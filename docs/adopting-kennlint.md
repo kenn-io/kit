@@ -4,7 +4,7 @@ title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
 generated:
   by: human:salmonumbrella
-  at: "2026-11-17T20:55:53Z"
+  at: "2026-11-17T21:02:23Z"
 ---
 
 # Adopting the shared Go lint policy (kennlint)
