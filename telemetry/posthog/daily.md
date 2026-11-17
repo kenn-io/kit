@@ -2,7 +2,9 @@
 type: Guide
 title: "Daily screen reports"
 description: "Define and send daily screen reports through PostHog."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated:
+  by: human:salmonumbrella
+  at: "2026-11-17T20:55:53Z"
 ---
 
 # Daily screen reports

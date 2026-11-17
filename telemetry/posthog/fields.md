@@ -2,7 +2,9 @@
 type: Reference
 title: "PostHog event fields"
 description: "Shared PostHog event fields and their meanings."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated:
+  by: human:salmonumbrella
+  at: "2026-11-17T20:55:53Z"
 ---
 
 # PostHog event fields

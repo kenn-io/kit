@@ -21,6 +21,21 @@ import (
 	"go.kenn.io/kit/pathresolve"
 )
 
+type trimmedText struct {
+	value string
+	set   bool
+}
+
+func (t *trimmedText) String() string { return t.value }
+func (t *trimmedText) Set(s string) error {
+	t.value = strings.TrimSpace(s)
+	t.set = true
+	if t.value == "" {
+		return errors.New("value must not be empty")
+	}
+	return nil
+}
+
 type frontmatterExcludes []string
 
 func (e *frontmatterExcludes) String() string { return strings.Join(*e, ", ") }
@@ -71,6 +86,57 @@ func frontmatterGit(ctx context.Context, dir string, args ...string) ([]byte, er
 	return out, nil
 }
 
+type frontmatterBlock struct {
+	doc     yaml.Node
+	fields  map[string]*yaml.Node
+	body    []byte
+	newline string
+}
+
+var errFrontmatterMissing = errors.New("missing opening --- frontmatter delimiter")
+
+func parseFrontmatter(src []byte) (*frontmatterBlock, error) {
+	lines := bytes.SplitAfter(src, []byte("\n"))
+	lineText := func(line []byte) string { return strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r") }
+	if lineText(lines[0]) != "---" {
+		return nil, errFrontmatterMissing
+	}
+	end := 1
+	for end < len(lines) && lineText(lines[end]) != "---" {
+		end++
+	}
+	if end == len(lines) {
+		return nil, errors.New("missing closing --- frontmatter delimiter")
+	}
+	b := &frontmatterBlock{body: bytes.Join(lines[end+1:], nil), newline: "\n"}
+	if bytes.HasSuffix(lines[0], []byte("\r\n")) {
+		b.newline = "\r\n"
+	}
+	header := bytes.Join(lines[1:end], nil)
+	dec := yaml.NewDecoder(bytes.NewReader(header))
+	if err := dec.Decode(&b.doc); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("invalid frontmatter YAML: %w", err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("frontmatter must contain a single YAML mapping")
+	}
+	if len(b.doc.Content) != 1 || b.doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("frontmatter must be a YAML mapping")
+	}
+	// Decode the whole mapping to reject duplicate keys at every depth.
+	var fields map[string]any
+	if err := b.doc.Decode(&fields); err != nil {
+		return nil, fmt.Errorf("invalid frontmatter YAML: %w", err)
+	}
+	b.fields = make(map[string]*yaml.Node)
+	content := b.doc.Content[0].Content
+	for i := 0; i < len(content); i += 2 {
+		b.fields[content[i].Value] = content[i+1]
+	}
+	return b, nil
+}
+
 func frontmatterInSkillDirectory(file string, skillDirs map[string]struct{}) bool {
 	for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
 		if _, ok := skillDirs[dir]; ok {
@@ -78,6 +144,59 @@ func frontmatterInSkillDirectory(file string, skillDirs map[string]struct{}) boo
 		}
 	}
 	return false
+}
+
+func frontmatterDate(n *yaml.Node) bool {
+	if n == nil || n.Kind != yaml.ScalarNode || len(n.Value) != len(time.DateOnly) {
+		return false
+	}
+	date, err := time.Parse(time.DateOnly, n.Value)
+	return err == nil && date.Year() > 0
+}
+
+func (b *frontmatterBlock) problems() []string {
+	var problems []string
+	for _, key := range []string{"title", "description"} {
+		n := b.fields[key]
+		if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!str" || strings.TrimSpace(n.Value) == "" {
+			problems = append(problems, key+" must be a non-empty string")
+		}
+	}
+	n := b.fields["last_edited"]
+	if n == nil || !frontmatterDate(n) || n.Tag != "!!timestamp" || n.Style != 0 {
+		problems = append(problems, "last_edited must be a bare YYYY-MM-DD date")
+	}
+	return problems
+}
+
+func (b *frontmatterBlock) fix(date string) ([]byte, bool, error) {
+	n := b.fields["last_edited"]
+	switch {
+	case n == nil:
+		n = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!timestamp", Value: date}
+		b.doc.Content[0].Content = append(b.doc.Content[0].Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "last_edited"}, n)
+		b.fields["last_edited"] = n
+	case frontmatterDate(n) && (n.Style == yaml.SingleQuotedStyle || n.Style == yaml.DoubleQuotedStyle):
+		n.Tag, n.Style = "!!timestamp", 0
+	default:
+		return nil, false, nil
+	}
+	return b.encode()
+}
+
+func (b *frontmatterBlock) encode() ([]byte, bool, error) {
+	var header bytes.Buffer
+	enc := yaml.NewEncoder(&header)
+	enc.SetIndent(2)
+	if err := enc.Encode(&b.doc); err != nil {
+		return nil, false, fmt.Errorf("encoding frontmatter: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return nil, false, err
+	}
+	result := []byte("---" + b.newline + strings.ReplaceAll(header.String(), "\n", b.newline) + "---" + b.newline)
+	return append(result, b.body...), true, nil
 }
 
 // frontmatterTracked lists tracked Markdown files and the directories that
@@ -104,8 +223,10 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 	flags := flag.NewFlagSet("kennlint frontmatter", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	changed := flags.String("changed", "", "require metadata to change for meaningful edits since this ref")
-	by := flags.String("by", "", "with -fix, actor for an absent generated mapping (producer/version, human:id, or process:id)")
-	description := flags.String("description", "", "with -fix, description for one selected file")
+	legacy := flags.Bool("legacy", false, "use the temporary last_edited profile")
+	var by, description trimmedText
+	flags.Var(&by, "by", "actor for missing generated.by")
+	flags.Var(&description, "description", "description for one selected file")
 	var rules frontmatterRules
 	flags.Var(&rules, "type-rule", "path rule GLOB=TYPE (repeatable)")
 	fix := flags.Bool("fix", false, "fill missing metadata where possible")
@@ -156,6 +277,19 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 	if *description != "" && len(targets) != 1 {
 		return 0, errors.New("-description requires exactly one selected file")
 	}
+	hasHead := len(bytes.TrimSpace(head)) != 0
+
+	var targets []string
+	for _, file := range files {
+		if frontmatterSelected(file, selected, excludes) && !frontmatterInSkillDirectory(file, skillDirs) {
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(file))); !errors.Is(err, fs.ErrNotExist) {
+				targets = append(targets, file)
+			}
+		}
+	}
+	if description.set && len(targets) != 1 {
+		return 0, errors.New("-description requires exactly one selected file")
+	}
 	total, fixed := 0, 0
 	report := func(file string, problems []string) {
 		for _, problem := range problems {
@@ -165,7 +299,7 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	var checked []string
 	for _, file := range targets {
-		problems, didFix, err := checkFrontmatterFile(root, file, *fix, rules, *by, *description)
+		problems, didFix, err := checkFrontmatterFile(ctx, root, file, *fix, hasHead, *legacy, rules, by.value, description.value)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // A tracked file deleted in the working tree needs no metadata.
 		}
@@ -179,12 +313,15 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 		report(file, problems)
 	}
 	if *changed != "" {
-		stale, err := frontmatterStaleDates(ctx, root, *changed, checked)
+		stale, err := frontmatterStaleDates(ctx, root, *changed, checked, *legacy)
 		if err != nil {
 			return total, err
 		}
 		for _, file := range stale {
-			message := "content changed without a later generated.at; set generated.at to the edit time and generated.by to the actual editor"
+			message := "content changed without a later generated.at; set generated.at to the edit time and generated.by to you"
+			if *legacy {
+				message = "content changed without changing last_edited"
+			}
 			report(file, []string{message})
 		}
 	}
@@ -219,16 +356,17 @@ func frontmatterSelected(file string, selected []string, excludes []string) bool
 	})
 }
 
-func checkFrontmatterFile(root, file string, fix bool, rules frontmatterRules, by, description string) ([]string, bool, error) {
+func checkFrontmatterFile(ctx context.Context, root, file string, fix, hasHead, legacy bool, rules frontmatterRules, by, description string) ([]string, bool, error) {
 	full := filepath.Join(root, filepath.FromSlash(file))
 	src, err := os.ReadFile(full)
 	if err != nil {
 		return nil, false, err
 	}
-	switch path.Base(file) {
-	case "log.md":
-		if bytes.HasPrefix(src, []byte("---\n")) || bytes.HasPrefix(src, []byte("---\r\n")) {
-			return []string{"log.md must not have frontmatter"}, false, nil
+	b, err := parseFrontmatter(src)
+	if fix && errors.Is(err, errFrontmatterMissing) {
+		b, err = parseFrontmatter(frontmatterScaffold(src))
+		if err == nil {
+			b.doc.Content[0].Style = 0
 		}
 		return nil, false, nil
 	case "index.md":
@@ -246,10 +384,25 @@ func checkFrontmatterFile(root, file string, fix bool, rules frontmatterRules, b
 	if err != nil {
 		return []string{err.Error()}, false, nil //nolint:nilerr // Count invalid metadata as a finding so scanning continues.
 	}
-	changed := fix && fixOKF(b, file, rules, by, description)
-	problems := profileProblems(b)
-	if !changed {
-		return problems, false, nil
+	if !legacy {
+		if !fix {
+			return b.okfProblems(), false, nil
+		}
+		changed, notes := b.fixOKF(file, rules, by, description)
+		if !changed {
+			return append(b.okfProblems(), notes...), false, nil
+		}
+		updated, _, err := b.encode()
+		if err != nil {
+			return nil, false, err
+		}
+		if err := atomicfile.WriteFile(full, updated, atomicfile.WithPreserveMode(), atomicfile.WithFollowLink()); err != nil {
+			return nil, false, err
+		}
+		return append(b.okfProblems(), notes...), true, nil
+	}
+	if !fix {
+		return b.problems(), false, nil
 	}
 	updated, err := b.Marshal()
 	if err != nil {
@@ -267,7 +420,7 @@ func checkFrontmatterFile(root, file string, fix bool, rules frontmatterRules, b
 // base with ref while the profile timestamp still matches. It runs after -fix so a fix
 // that restores the base content does not count as an edit, and it lets Git
 // apply attributes and line-ending rules so CRLF checkouts are not edits.
-func frontmatterStaleDates(ctx context.Context, root, ref string, files []string) ([]string, error) {
+func frontmatterStaleDates(ctx context.Context, root, ref string, files []string, legacy bool) ([]string, error) {
 	baseBytes, err := frontmatterGit(ctx, root, "merge-base", "HEAD", ref)
 	if err != nil {
 		return nil, err
@@ -308,18 +461,26 @@ func frontmatterStaleDates(ctx context.Context, root, ref string, files []string
 		if errBefore != nil || errAfter != nil {
 			continue // Missing or invalid metadata is reported, or was adopted in this change.
 		}
-		beforeTime, validBefore := okf.Timestamp(before.Field("generated", "at"))
-		afterTime, validAfter := okf.Timestamp(after.Field("generated", "at"))
-		if !validBefore || !validAfter || afterTime.After(beforeTime) {
+		if !legacy {
+			b, a := mappingField(before.fields["generated"], "at"), mappingField(after.fields["generated"], "at")
+			beforeTime, validBefore := parseTimestamp(b)
+			afterTime, validAfter := parseTimestamp(a)
+			if validBefore && validAfter && !afterTime.After(beforeTime) && frontmatterMeaningful(before, after) {
+				stale = append(stale, file)
+			}
 			continue
 		}
-		meaningful, err := frontmatterMeaningful(before, after)
-		if err != nil {
-			return nil, fmt.Errorf("comparing %s: %w", file, err)
-		}
-		if meaningful {
+		if b, a := before.fields["last_edited"], after.fields["last_edited"]; b != nil && a != nil && b.Value == a.Value {
 			stale = append(stale, file)
 		}
 	}
 	return stale, nil
+}
+
+func frontmatterScaffold(src []byte) []byte {
+	newline := "\n"
+	if i := bytes.IndexByte(src, '\n'); i > 0 && src[i-1] == '\r' {
+		newline = "\r\n"
+	}
+	return append([]byte("---"+newline+"{}"+newline+"---"+newline), src...)
 }

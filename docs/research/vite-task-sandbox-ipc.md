@@ -2,7 +2,9 @@
 type: Explanation
 title: "Vite Task's sandbox-compatible IPC changes"
 description: "Research on sandbox-compatible IPC behavior in Vite Task."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated:
+  by: human:salmonumbrella
+  at: "2026-11-17T20:55:53Z"
 ---
 
 # Vite Task's sandbox-compatible IPC changes

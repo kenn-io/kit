@@ -2,7 +2,9 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-01T01:52:05Z" }
+generated:
+  by: human:salmonumbrella
+  at: "2026-11-17T20:55:53Z"
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -121,7 +123,7 @@ it after adding rule labels and reasons to their suppressions.
    go run go.kenn.io/kit/cmd/kennlint@<kit version> frontmatter
    ```
 
-   Follow the [docs profile and autofix guide](adopting-docs.md) for metadata requirements.
+   Follow the [docs profile and autofix guide](adopting-docs.md) for metadata and migration.
 
    Add `frontmatter` to the lint target and a Markdown pre-commit hook.
    On pull requests, also run:

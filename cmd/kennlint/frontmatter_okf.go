@@ -8,8 +8,6 @@ import (
 	"github.com/yuin/goldmark/v2/ast"
 	"github.com/yuin/goldmark/v2/parser"
 	"gopkg.in/yaml.v3"
-
-	"go.kenn.io/kit/okf"
 )
 
 type (
@@ -17,7 +15,13 @@ type (
 	frontmatterRules []frontmatterRule
 )
 
-func (r *frontmatterRules) String() string { return fmt.Sprint(*r) }
+func (r *frontmatterRules) String() string {
+	var s []string
+	for _, v := range *r {
+		s = append(s, v.glob+"="+v.kind)
+	}
+	return strings.Join(s, ", ")
+}
 
 func (r *frontmatterRules) Set(s string) error {
 	glob, kind, ok := strings.Cut(s, "=")
@@ -25,62 +29,80 @@ func (r *frontmatterRules) Set(s string) error {
 	if !ok || glob == "" || kind == "" {
 		return fmt.Errorf("invalid type rule %q: expected GLOB=TYPE", s)
 	}
-	if err := (&frontmatterExcludes{}).Set(glob); err != nil {
+	var e frontmatterExcludes
+	if err := e.Set(glob); err != nil {
 		return err
 	}
 	*r = append(*r, frontmatterRule{glob, kind})
 	return nil
 }
 
-// typeForFile returns the type every matching rule agrees on, or "".
-func typeForFile(rules frontmatterRules, file string) string {
-	kind := ""
-	for _, rule := range rules {
-		if frontmatterGlob(rule.glob, file) {
-			if kind != "" && kind != rule.kind {
-				return ""
-			}
-			kind = rule.kind
-		}
-	}
-	return kind
-}
+var frontmatterNow = time.Now
 
-func nonEmptyString(n *yaml.Node) bool {
+func validString(n *yaml.Node) bool {
 	return n != nil && n.Kind == yaml.ScalarNode && n.Tag == "!!str" && strings.TrimSpace(n.Value) != ""
 }
 
-// profileProblems checks the Kenn profile: OKF's required type plus title,
-// description, and generated provenance. Each message says how to fix it.
-func profileProblems(d *okf.Document) []string {
-	var p []string
-	required := []struct{ key, hint string }{
-		{"type", "set it, or when absent use -fix with one matching -type-rule"},
-		{"title", "set it, or when absent use -fix with an H1 as the first block"},
-		{"description", "set it, or when absent use -fix -description TEXT for one file"},
+func validTimestamp(n *yaml.Node) bool {
+	_, ok := parseTimestamp(n)
+	return ok
+}
+
+func parseTimestamp(n *yaml.Node) (time.Time, bool) {
+	if n == nil || n.Kind != yaml.ScalarNode || (n.Tag != "!!str" && n.Tag != "!!timestamp") || !strings.HasSuffix(n.Value, "Z") {
+		return time.Time{}, false
 	}
-	for _, f := range required {
-		if !nonEmptyString(d.Field(f.key)) {
-			p = append(p, fmt.Sprintf("%s must be a non-empty string; %s", f.key, f.hint))
+	parsed, err := time.Parse(time.RFC3339, n.Value)
+	return parsed, err == nil
+}
+
+func mappingField(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
 		}
 	}
-	if s := d.Field("status"); s != nil && s.Tag != "!!null" && s.Tag != "!!str" {
-		p = append(p, "status must be a string")
+	return nil
+}
+
+func appendField(n *yaml.Node, key string, value *yaml.Node) {
+	n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
+}
+
+func stringNode(s string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
+}
+
+func (b *frontmatterBlock) okfProblems() []string {
+	var p []string
+	for _, k := range []string{"type", "title", "description"} {
+		if !validString(b.fields[k]) {
+			p = append(p, k+" must be a non-empty string")
+		}
 	}
-	if g := d.Field("generated"); g != nil && g.Kind != yaml.MappingNode {
+	if status := b.fields["status"]; status != nil &&
+		(!validString(status) || (status.Value != "stable" && status.Value != "draft" && status.Value != "deprecated")) {
+		p = append(p, "status must be one of stable, draft, or deprecated")
+	}
+	g := b.fields["generated"]
+	if g != nil && g.Kind != yaml.MappingNode {
 		return append(p, "generated must be a mapping")
 	}
-	if !nonEmptyString(d.Field("generated", "by")) {
-		p = append(p, "generated.by must be a non-empty string; use -fix -by ACTOR when generated is absent")
+	if !validString(mappingField(g, "by")) {
+		p = append(p, "generated.by must be a non-empty string")
 	}
-	if _, ok := okf.Timestamp(d.Field("generated", "at")); !ok {
-		p = append(p, "generated.at must be an RFC 3339 timestamp with an offset or a YYYY-MM-DD date")
+	if !validTimestamp(mappingField(g, "at")) {
+		p = append(p, "generated.at must be an RFC 3339 UTC timestamp ending in Z")
 	}
 	return p
 }
 
 func headingTitle(body []byte) string {
-	h, ok := parser.New().Parse(body).FirstChild().(*ast.Heading)
+	n := parser.New().Parse(body).FirstChild()
+	h, ok := n.(*ast.Heading)
 	if !ok || h.Level != 1 {
 		return ""
 	}
@@ -88,8 +110,6 @@ func headingTitle(body []byte) string {
 	_ = ast.Walk(h, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
 			switch v := n.(type) {
-			case *ast.Image:
-				return ast.WalkSkipChildren, nil
 			case *ast.Text:
 				parts = append(parts, v.Value.Value(body))
 				if v.SoftLineBreak() || v.HardLineBreak() {
@@ -106,33 +126,96 @@ func headingTitle(body []byte) string {
 	return strings.TrimSpace(strings.Join(parts, ""))
 }
 
-// fixOKF fills absent fields whose values are known and never touches
-// present ones. generated is written only when it is absent entirely.
-func fixOKF(d *okf.Document, file string, rules frontmatterRules, by, description string) bool {
+func (b *frontmatterBlock) fixOKF(file string, rules frontmatterRules, by, description string) (bool, []string) {
+	var notes []string
+	for _, key := range []string{"type", "title", "description"} {
+		if n := b.fields[key]; n != nil && !validString(n) {
+			return false, nil
+		}
+	}
+	if g := b.fields["generated"]; g != nil {
+		if g.Kind != yaml.MappingNode {
+			return false, nil
+		}
+		if n := mappingField(g, "by"); n != nil && !validString(n) {
+			return false, nil
+		}
+		if n := mappingField(g, "at"); n != nil && !validTimestamp(n) {
+			return false, nil
+		}
+	}
 	changed := false
-	put := func(n *yaml.Node, key, value string) {
-		if value != "" && d.Field(key) == nil {
-			n.Content = append(n.Content, stringNode(key), stringNode(value))
+	root := b.doc.Content[0]
+	put := func(k, v string) {
+		if b.fields[k] == nil && strings.TrimSpace(v) != "" {
+			n := stringNode(v)
+			appendField(root, k, n)
+			b.fields[k] = n
 			changed = true
 		}
 	}
-	put(&d.Metadata, "type", typeForFile(rules, file))
-	if d.Field("title") == nil {
-		put(&d.Metadata, "title", headingTitle(d.Body))
-	}
-	put(&d.Metadata, "description", description)
-	if by != "" && d.Field("generated") == nil {
-		g := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Style: yaml.FlowStyle}
-		g.Content = []*yaml.Node{
-			stringNode("by"), stringNode(by),
-			stringNode("at"), stringNode(time.Now().UTC().Format(time.RFC3339)),
+	if b.fields["type"] == nil {
+		var matches []string
+		kind := ""
+		ambiguous := false
+		for _, r := range rules {
+			if frontmatterGlob(r.glob, file) {
+				matches = append(matches, r.glob+"="+r.kind)
+				if kind != "" && kind != r.kind {
+					ambiguous = true
+				}
+				kind = r.kind
+			}
 		}
-		d.Metadata.Content = append(d.Metadata.Content, stringNode("generated"), g)
+		if ambiguous {
+			notes = append(notes, "type rules disagree: "+strings.Join(matches, ", "))
+		} else if kind == "" {
+			notes = append(notes, "add type: or a matching -type-rule")
+		} else {
+			put("type", kind)
+		}
+	}
+	if b.fields["title"] == nil {
+		put("title", headingTitle(b.body))
+		if b.fields["title"] == nil {
+			notes = append(notes, "add title: (first block is not an H1)")
+		}
+	}
+	put("description", description)
+	if b.fields["description"] == nil {
+		notes = append(notes, "supply -description TEXT")
+	}
+	g := b.fields["generated"]
+	if g == nil && strings.TrimSpace(by) != "" {
+		g = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		appendField(root, "generated", g)
+		b.fields["generated"] = g
 		changed = true
 	}
-	return changed
-}
-
-func stringNode(s string) *yaml.Node {
-	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
+	if g == nil {
+		notes = append(notes, "supply -by ACTOR")
+	} else if g.Kind == yaml.MappingNode {
+		if mappingField(g, "by") == nil && strings.TrimSpace(by) != "" {
+			appendField(g, "by", stringNode(by))
+			changed = true
+		}
+		if mappingField(g, "by") == nil {
+			notes = append(notes, "supply -by ACTOR")
+		}
+		if validString(mappingField(g, "by")) && mappingField(g, "at") == nil {
+			appendField(g, "at", stringNode(frontmatterNow().UTC().Truncate(time.Second).Format(time.RFC3339)))
+			changed = true
+		}
+	}
+	if validString(mappingField(g, "by")) && validTimestamp(mappingField(g, "at")) {
+		for i := 0; i < len(root.Content); i += 2 {
+			if root.Content[i].Value == "last_edited" {
+				root.Content = append(root.Content[:i], root.Content[i+2:]...)
+				delete(b.fields, "last_edited")
+				changed = true
+				break
+			}
+		}
+	}
+	return changed, notes
 }

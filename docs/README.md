@@ -10,7 +10,8 @@ verification records belong in kata and pull request discussion.
 
 ## Adoption
 
-- [Adopting Bombadil for UI property tests](adopting-bombadil.md)
+- [Documentation profile](adopting-docs.md)
+
 - [Secret sources](secrets.md)
 - [Task-based command discovery](../clisearch/README.md)
 - [Local embedding server installation](kennembed.md)

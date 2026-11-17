@@ -2,7 +2,9 @@
 type: Guide
 title: "CLI command design template"
 description: "Worksheet and review checklist for designing a CLI command or command family."
-generated: { by: codex/gpt-6, at: "2026-11-20T15:03:29Z" }
+generated:
+  by: human:salmonumbrella
+  at: "2026-11-17T20:55:53Z"
 ---
 
 # CLI command design template

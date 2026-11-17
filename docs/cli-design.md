@@ -1,8 +1,10 @@
 ---
 type: Guide
 title: "Shared CLI design guidance"
-description: "Help, flag, output, result hint, error, exit code, and migration conventions for kenn-io CLIs, grounded in Kata, Roborev, and Docbank."
-generated: { by: codex/gpt-6, at: "2026-11-20T15:03:29Z" }
+description: "Help, output, result hints, error, exit code, and migration conventions for kenn-io CLIs, grounded in Kata, Roborev, and Docbank."
+generated:
+  by: human:salmonumbrella
+  at: "2026-11-17T20:55:53Z"
 ---
 
 # Shared CLI design guidance
