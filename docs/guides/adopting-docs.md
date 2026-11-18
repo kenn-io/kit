@@ -2,9 +2,7 @@
 type: Guide
 title: Adopting the Kenn documentation profile
 description: Use the Kenn OKF metadata profile and check meaningful documentation edits.
-generated:
-  by: human:salmonumbrella
-  at: "2026-11-17T22:25:31Z"
+generated: { by: codex, at: 2026-11-18T11:16:46Z }
 ---
 
 # Adopting the Kenn documentation profile
@@ -15,6 +13,8 @@ Each page has nonempty string `type`, `title`, and `description` fields, plus
 `generated.at` with the actual edit time in UTC, in RFC 3339 format ending in
 `Z`. Use Guide for instructions, Reference for facts and formats, and
 Explanation for architecture and research. Extra metadata is allowed.
+Write provenance on one line: `generated: { by: codex, at: 2026-11-18T10:00:00Z }`.
+The fixer emits a flow mapping; equivalent existing block mappings remain valid.
 
 The optional top-level `status` is `stable`, `draft`, or `deprecated`. An
 omitted status means stable; explicitly marking a page stable does not mean it
@@ -60,59 +60,28 @@ Repositories migrating after Kit can temporarily pass `-legacy` to retain the
 `last_edited` profile. Remove this bridge as each repository adopts the Kenn
 OKF profile; it is not an alternative standard.
 
-## Skills
+## Sources and links
 
-List Kenn-managed skills with repeatable `-managed-skill 'skills/*/SKILL.md'`
-only when their loaders and sync targets preserve nested YAML mappings. This
-profile is a Kenn extension, not strict Agent Skills metadata, which allows
-only string values. Portable, third-party, and imported skills stay unlisted
-and untouched; symlinked skill files and all bundle resources, assets,
-templates, and fixtures are skipped. A tracked repository-root `SKILL.md` makes
-the repository root its bundle, whether or not the skill is listed.
-
-Keep native `name` and `description` fields. The managed profile adds:
+`sources` is optional. When present, it is a sequence of mappings, each with a
+nonempty string `resource`. A resource can be a URL, a path, or an opaque scope
+description such as `all queries in project X`. Optional string `id` values
+must be nonempty and unique within the list. Other source fields are allowed.
 
 ```yaml
-metadata:
-  type: Skill
-  generated:
-    by: human:alex
-    at: "2026-11-17T19:00:00Z"
-  status: deprecated # only when the skill has been retired
+sources:
+  - id: api-guide
+    resource: references/api.md
+  - resource: all queries in project X
 ```
 
-Omitted `metadata.status` means stable; use draft for provisional skills. If a
-retired skill is retained, set `metadata.status: deprecated` and link to its
-replacement when one exists. The fixer leaves status and native fields alone.
-The `-fix` option re-encodes the header, preserving native values while their
-layout, such as indentation and folded scalars, may change.
+For per-claim attribution, use a Markdown footnote with the source ID as its
+label, for example `[^api-guide]`, and supply the ordinary footnote definition.
+The declared ID links the note to its source. OKF uses the same syntax as
+ordinary footnotes: an unknown label cannot reliably be identified as a
+misspelled source ID. The check therefore validates declared source IDs, not
+unmatched footnote labels, and does not require every source to be cited.
 
-Under `-changed`, meaningful skill edits, including status changes, require
-updating `metadata.generated.at` to a later edit time and
-`metadata.generated.by` to the editor.
-
-## Layout and indexes
-
-Keep the root README as the project overview and link it to `docs/index.md`.
-Move a nested landing-page README to `index.md`. Organize pages in `tutorials/`
-(learn), `guides/` (do), `reference/` (look up), and `explanation/`
-(understand), creating sections only where content exists. No folder needs an
-index, and no new `log.md` is required. Indexes and logs have no concept header.
-
-A parent managed index also lists pages under a nested managed index.
-
-A folder can opt into its own recursive list by adding these whole-line markers
-to its `index.md`:
-
-```markdown
-<!-- BEGIN kennlint index -->
-<!-- END kennlint index -->
-```
-
-Each entry is `- [Title](relative/path.md) - description`; only tracked files
-are listed. Run `make fix-frontmatter` in Kit to regenerate it; the read-only
-check reports stale lists and the Make target prints the local fix command. Unmarked indexes are left alone. Skills, skill bundle
-files, deprecated pages, README and AGENTS files, and release notes are never
-listed. Retain deprecated pages as linked pointers to preserve public URLs. Repeat
-the original headings in each pointer so old fragment links land on a heading
-that links to the new section.
+No sources or backlinks are required. Validation never opens source resources
+or fetches remote links, including private URLs. Ordinary document links can
+be relative or bundle-root-relative; missing targets are tolerated because
+linked knowledge may not exist yet. Authored links are not rewritten.

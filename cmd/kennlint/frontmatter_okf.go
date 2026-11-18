@@ -25,7 +25,7 @@ func (r *frontmatterRules) Set(s string) error {
 	if !ok || glob == "" || kind == "" {
 		return fmt.Errorf("invalid type rule %q: expected GLOB=TYPE", s)
 	}
-	var e frontmatterExcludes
+	e := frontmatterExcludes{}
 	if err := e.Set(glob); err != nil {
 		return err
 	}
@@ -68,7 +68,7 @@ func stringNode(s string) *yaml.Node {
 }
 
 func (b *frontmatterBlock) okfProblems() []string {
-	var p []string
+	p := sourcesProblems(b.fields["sources"], "sources")
 	if b.fields["last_edited"] != nil {
 		p = append(p, "last_edited is replaced by generated.at; remove it")
 	}
@@ -223,15 +223,29 @@ func (b *frontmatterBlock) fixOKF(file string, rules frontmatterRules, by, descr
 	if b.fields["description"] == nil {
 		notes["description"] = "supply -description TEXT"
 	}
-	complete := validString(b.fields["type"]) && validString(b.fields["title"]) && validString(b.fields["description"])
-	generatedChanged, generatedNotes := fillGenerated(root, by, "generated", complete)
-	changed = changed || generatedChanged
-	maps.Copy(notes, generatedNotes)
-	b.fields["generated"] = mappingField(root, "generated")
-	if generatedChanged {
-		if i := slices.Index(root.Content, b.fields["last_edited"]); i > 0 {
-			root.Content = slices.Delete(root.Content, i-1, i+1)
-			delete(b.fields, "last_edited")
+	if (oldBy == nil) != (oldAt == nil) {
+		missing := "generated.by"
+		if oldAt == nil {
+			missing = "generated.at"
+		}
+		notes[missing] = missing + " is missing; supply both generated.by and generated.at by hand"
+	} else if oldBy == nil {
+		if by == "" {
+			notes["generated.by"] = "generated.by: supply -by ACTOR"
+		} else if validString(b.fields["type"]) && validString(b.fields["title"]) && validString(b.fields["description"]) {
+			if g == nil {
+				g = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+				appendField(root, "generated", g)
+				b.fields["generated"] = g
+			}
+			g.Style |= yaml.FlowStyle
+			appendField(g, "by", stringNode(by))
+			appendField(g, "at", stringNode(frontmatterNow().UTC().Truncate(time.Second).Format(time.RFC3339)))
+			if i := slices.Index(root.Content, b.fields["last_edited"]); i > 0 {
+				root.Content = slices.Delete(root.Content, i-1, i+1)
+				delete(b.fields, "last_edited")
+			}
+			changed = true
 		}
 	}
 	return changed, notes
