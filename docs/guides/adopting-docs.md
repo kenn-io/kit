@@ -113,3 +113,41 @@ consumer may try the bundle root for an unresolved bare path only for v0.2,
 earlier, or undeclared bundles. This validator checks metadata and does not
 resolve or traverse those targets. Missing targets are tolerated because
 linked knowledge may not exist yet. Authored links are not rewritten.
+
+## Skills
+
+List Kenn-managed skills with repeatable `-managed-skill 'skills/*/SKILL.md'`
+only after confirming their loaders and sync targets preserve nested YAML
+mappings. This
+profile is a Kenn extension, not strict Agent Skills metadata, which allows
+only string values. Portable, third-party, and imported skills stay unlisted
+and untouched; symlinked skill files and all bundle resources, assets,
+templates, and fixtures are skipped. A tracked repository-root `SKILL.md` makes
+the repository root its bundle, whether or not the skill is listed.
+
+Keep native `name` and `description` fields; do not require a separate
+`title` on a skill. Apply the same actor and UTC-time rules to the Kenn
+extension:
+
+```yaml
+metadata:
+  type: Skill
+  generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T08:00:00Z" }
+  status: deprecated # only when the skill has been retired
+```
+
+Keep the skill timestamp quoted so its YAML type is string; this Kenn
+loader constraint is stricter than ordinary OKF documents, which also accept
+native YAML timestamps. Quoted offsets and dates are accepted as above.
+Omitted `metadata.status` means stable; use draft for provisional skills. If a
+retired skill is retained, set `metadata.status: deprecated` and link to its
+replacement when one exists. Unknown status strings remain unchanged and
+are excluded from current knowledge, as for ordinary documents. Extension
+keys are permitted inside `metadata` and `metadata.generated`, including `x-`
+keys. The fixer leaves status and native fields alone.
+The `-fix` option re-encodes the header, preserving native values while their
+layout, such as indentation and folded scalars, may change.
+
+Under `-changed`, meaningful skill edits, including status changes, require
+updating `metadata.generated.at` to a later edit time and
+`metadata.generated.by` to the editor.
