@@ -1,8 +1,10 @@
 ---
 type: Guide
 title: Adopting the Kenn documentation profile
-description: Use the Kenn OKF metadata profile and check meaningful documentation edits.
-generated: { by: codex/gpt-6.1-sol, at: "2026-11-19T16:24:14Z" }
+description: The Kenn documentation profile guide has moved to guides/adopting-docs.md.
+status: deprecated
+generated: { by: codex/gpt-6.1-sol, at: "2026-11-19T16:26:52Z" }
+superseded_by: guides/adopting-docs.md
 ---
 
 # Adopting the Kenn documentation profile
