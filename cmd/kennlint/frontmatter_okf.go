@@ -88,36 +88,30 @@ func (b *frontmatterBlock) okfProblems() []string {
 		!validString(status) {
 		p = append(p, "status must be a non-empty string")
 	}
-	p = append(p, generatedProblems(b.fields["generated"], "generated", false)...)
+	p = append(p, generatedProblems(b.fields["generated"], "generated")...)
 
 	return p
 }
 
-func validStatus(n *yaml.Node) bool {
-	return validString(n)
-}
-
-// generatedProblems checks a generated mapping; the skill profile also
-// requires block style and a quoted at.
-func generatedProblems(g *yaml.Node, path string, skill bool) []string {
-	if g != nil && (g.Kind != yaml.MappingNode || (skill && g.Style&yaml.FlowStyle != 0)) {
-		if skill {
-			return []string{path + " must be a block mapping"}
-		}
+// generatedProblems checks a generated mapping shared by docs and opted-in skills.
+func generatedProblems(g *yaml.Node, path string) []string {
+	if g != nil && g.Kind != yaml.MappingNode {
 		return []string{path + " must be a mapping"}
 	}
 	var p []string
 	if !validString(mappingField(g, "by")) {
 		p = append(p, path+".by must be a non-empty string")
 	}
-	if _, ok := parseTimestamp(mappingField(g, "at")); !ok {
-		p = append(p, "generated.at must be an RFC 3339 timestamp with an offset or a YYYY-MM-DD date")
+	at := mappingField(g, "at")
+	_, validAt := parseTimestamp(at)
+	if !validAt {
+		p = append(p, path+".at must be an RFC 3339 timestamp with an offset or a YYYY-MM-DD date")
 	}
 	return p
 }
 
 func fillGenerated(parent *yaml.Node, by, path string, complete bool) (bool, map[string]string) {
-	g := mappingField(parent, "generated")
+	g := writableMappingField(parent, "generated")
 	oldBy, oldAt := mappingField(g, "by"), mappingField(g, "at")
 	if (oldBy == nil) != (oldAt == nil) {
 		missing := "at"
