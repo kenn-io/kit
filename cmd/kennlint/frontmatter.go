@@ -700,14 +700,6 @@ func frontmatterExcludedTarget(root, file string, skillDirs map[string]struct{},
 	if err != nil {
 		return false, nil //nolint:nilerr // A target on another volume is external, so repository exclusions do not apply.
 	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false, nil
-	}
-	target := filepath.ToSlash(rel)
-	if frontmatterHiddenPath(target) || frontmatterInSkillDirectory(target, skillDirs) || !frontmatterSelected(target, nil, excludes) {
-		return true, nil
-	}
-	// A differently named alias must not turn an index or log into a concept.
-	base := path.Base(target)
-	return (base == "index.md" || base == "log.md") && path.Base(file) != base, nil
+	reserved := (path.Base(file) == "index.md" || base == "index.md" || base == "log.md" || isSkillFile(target)) && target != file
+	return !inside || frontmatterHiddenPath(target) || frontmatterInSkillDirectory(container, skillDirs) || !frontmatterSelected(target, nil, excludes) || reserved, nil
 }
