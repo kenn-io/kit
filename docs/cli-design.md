@@ -1,11 +1,8 @@
 ---
 type: Guide
 title: "Shared CLI design guidance"
-description: Moved to guides/cli-design.md
-status: deprecated
-generated:
-  by: human:salmonumbrella
-  at: "2026-11-17T21:02:43Z"
+description: "Help, flag, output, result hint, error, exit code, and migration conventions for kenn-io CLIs, grounded in Kata, Roborev, and Docbank."
+generated: { by: codex, at: "2026-11-21T19:55:11Z" }
 ---
 
 This page moved to [guides/cli-design.md](guides/cli-design.md).
