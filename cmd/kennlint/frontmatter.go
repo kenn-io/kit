@@ -329,7 +329,13 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 		// A symlinked SKILL.md is an import and is never checked or rewritten.
 		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(file)))
-		if errors.Is(err, fs.ErrNotExist) || (err == nil && info.Mode()&os.ModeSymlink != 0 && (skill || path.Base(file) == "index.md")) {
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("%s: inspect selected path: %w", file, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 && (skill || path.Base(file) == "index.md") {
 			continue
 		}
 		if skill {
