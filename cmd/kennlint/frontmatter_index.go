@@ -126,7 +126,8 @@ func indexPages(root, index string, files []string, skillDirs map[string]struct{
 		if status := b.fields["status"]; status != nil && !emptyOptional(status) && (!validString(status) || (status.Value != "stable" && status.Value != "draft")) {
 			continue
 		}
-		if !validString(b.fields["title"]) || !validString(b.fields["description"]) {
+		title, description := b.Field("title"), b.Field("description")
+		if title == nil || description == nil || !nonEmptyString(title) || !nonEmptyString(description) {
 			return nil, &indexPageError{file, errors.New("index page requires a valid title and description")}
 		}
 		pages = append(pages, indexPage{rel, b.fields["title"].Value, b.fields["description"].Value})
