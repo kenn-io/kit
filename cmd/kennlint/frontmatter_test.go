@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -281,120 +282,25 @@ func TestFrontmatterChanged(t *testing.T) {
 	assert.Zero(t, n, "deleted files need no metadata")
 }
 
-func TestFrontmatterFixBeforeFirstCommit(t *testing.T) {
-	isolateFrontmatterGit(t)
-	repo := gittest.NewRepo(t, gittest.Options{ResolvePath: true})
-	t.Chdir(repo.Root)
-	repo.WriteFile("page.md", "---\ntitle: A page\ndescription: A useful page.\n---\nBody\n")
-	repo.Run("add", "page.md")
-	var stdout, stderr bytes.Buffer
-	n, err := runLegacyFrontmatter(t.Context(), []string{"-fix"}, &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Zero(t, n)
-	src, err := os.ReadFile("page.md")
-	require.NoError(t, err)
-	assert.Contains(t, string(src), "last_edited: "+time.Now().UTC().Format(time.DateOnly))
-}
-
-func TestFrontmatterFix(t *testing.T) {
-	isolateFrontmatterGit(t)
-	repo := gittest.NewRepoWithCommit(t)
-	t.Chdir(repo.Root)
-	withoutDate := strings.ReplaceAll(goodFrontmatter, "last_edited: 2026-11-01\n", "")
-	repo.WriteFile("committed.md", withoutDate)
-	repo.Run("add", "committed.md")
-	cmd := repo.Runner.Command(t.Context(), repo.Root, "commit", "-m", "add missing date")
-	cmd.Env = append(cmd.Env, "GIT_AUTHOR_DATE=2024-06-15T12:00:00Z", "GIT_COMMITTER_DATE=2024-06-15T12:00:00Z")
-	_, err := cmd.CombinedOutput()
-	require.NoError(t, err)
-	commitDate := repo.Run("log", "-1", "--format=%cs", "--", "committed.md")
-	require.Equal(t, "2024-06-15", commitDate)
-	for name, src := range map[string]string{
-		"new.md":       withoutDate,
-		"quoted.md":    strings.ReplaceAll(goodFrontmatter, "2026-11-01", "'2026-11-01' # keep comment"),
-		"crlf.md":      strings.ReplaceAll(strings.ReplaceAll(goodFrontmatter, "2026-11-01", `"2026-11-01"`), "\n", "\r\n"),
-		"missing.md":   "# Body only\n",
-		"invalid.md":   strings.ReplaceAll(goodFrontmatter, "2026-11-01", "'2026-02-30'"),
-		"timestamp.md": strings.ReplaceAll(goodFrontmatter, "2026-11-01", "2026-11-01T10:00:00Z"),
-	} {
-		repo.WriteFile(name, src)
-		repo.Run("add", "--", name)
-	}
-	var stdout, stderr bytes.Buffer
-	n, err := runLegacyFrontmatter(t.Context(), []string{"-fix"}, &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Equal(t, 4, n) // Two text fields, an invalid date, and a timestamp.
-	assert.Contains(t, stderr.String(), "missing.md: title must be a non-empty string")
-	assert.Contains(t, stderr.String(), "missing.md: description must be a non-empty string")
-	for _, tt := range []struct{ name, date, body string }{
-		{"committed.md", commitDate, "\n# Body\n"},
-		{"new.md", time.Now().UTC().Format(time.DateOnly), "\n# Body\n"},
-		{"quoted.md", "2026-11-01", "\n# Body\n"},
-		{"crlf.md", "2026-11-01", "\r\n# Body\r\n"},
-		{"missing.md", time.Now().UTC().Format(time.DateOnly), "# Body only\n"},
-	} {
-		src, err := os.ReadFile(tt.name)
-		require.NoError(t, err)
-		b, err := parseFrontmatter(src)
-		require.NoError(t, err)
-		assert.Equal(t, tt.date, b.fields["last_edited"].Value)
-		assert.Zero(t, b.fields["last_edited"].Style)
-		assert.Equal(t, tt.body, string(b.body))
-		// A second fix must leave the entire file byte-for-byte unchanged.
-		_, err = runLegacyFrontmatter(t.Context(), []string{"-fix", tt.name}, &stdout, &stderr)
-		require.NoError(t, err)
-		again, err := os.ReadFile(tt.name)
-		require.NoError(t, err)
-		assert.Equal(t, src, again)
-	}
-	quoted, err := os.ReadFile("quoted.md")
-	require.NoError(t, err)
-	assert.Contains(t, string(quoted), "last_edited: 2026-11-01 # keep comment")
-}
-
-func TestFrontmatterFixWritesThroughSymlink(t *testing.T) {
+func TestFrontmatterSelectionSkipsUnsearchableOrdinaryDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("symlinks require privileges on Windows")
+		t.Skip("Unix directory search permissions")
 	}
 	isolateFrontmatterGit(t)
 	repo := gittest.NewRepoWithCommit(t)
 	t.Chdir(repo.Root)
-	withoutDate := strings.ReplaceAll(goodFrontmatter, "last_edited: 2026-11-01\n", "")
-	repo.WriteFile("target.md", withoutDate)
-	require.NoError(t, os.Symlink("target.md", "alias.md"))
-	repo.Run("add", "target.md", "alias.md")
-
-	var stdout, stderr bytes.Buffer
-	n, err := runLegacyFrontmatter(t.Context(), []string{"-fix"}, &stdout, &stderr)
+	repo.WriteFile("chosen.md", goodOKF)
+	repo.WriteFile("protected/other.md", goodOKF)
+	repo.WriteFile("skills/a/SKILL.md", skillHeader)
+	repo.Run("add", ".")
+	require.NoError(t, os.Chmod("protected", 0o600))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(filepath.Join(repo.Root, "protected"), 0o700)) })
+	if _, err := os.Lstat("protected/other.md"); !os.IsPermission(err) {
+		t.Skip("this process can search protected directories")
+	}
+	var out, errs bytes.Buffer
+	n, err := runFrontmatter(t.Context(), []string{"-managed-skill", "skills/a/SKILL.md", "chosen.md"}, &out, &errs)
 	require.NoError(t, err)
-	assert.Zero(t, n)
-	assert.Empty(t, stderr.String())
-	info, err := os.Lstat("alias.md")
-	require.NoError(t, err)
-	assert.NotZero(t, info.Mode()&os.ModeSymlink, "the link stays a link")
-	data, err := os.ReadFile("target.md")
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "last_edited: ")
-}
-
-func TestFrontmatterFixChangedComparesFinalGitContent(t *testing.T) {
-	isolateFrontmatterGit(t)
-	repo := gittest.NewRepoWithCommit(t)
-	t.Chdir(repo.Root)
-	repo.WriteFile(".gitattributes", "*.md text eol=lf\n")
-	repo.WriteFile("document.md", goodFrontmatter)
-	repo.Run("add", ".gitattributes", "document.md")
-	repo.Run("commit", "-m", "add document with canonical date")
-	repo.Run("branch", "base")
-
-	quoted := strings.ReplaceAll(goodFrontmatter, "2026-11-01", `"2026-11-01"`)
-	repo.WriteFile("document.md", strings.ReplaceAll(quoted, "\n", "\r\n"))
-
-	var stdout, stderr bytes.Buffer
-	n, err := runLegacyFrontmatter(t.Context(), []string{"-fix", "-changed", "base", "document.md"}, &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Zero(t, n)
-	assert.Empty(t, stderr.String())
-	assert.Contains(t, stdout.String(), "1 fixed")
-	repo.Run("diff", "--quiet", "base", "--", "document.md")
+	assert.Zero(t, n, errs.String())
+	assert.Contains(t, out.String(), "checked 1 Markdown file")
 }

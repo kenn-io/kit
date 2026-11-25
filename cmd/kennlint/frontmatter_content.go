@@ -31,7 +31,34 @@ func frontmatterMeaningful(a, b *frontmatterBlock, skill bool) bool {
 	return !reflect.DeepEqual(x, y) || canonicalHTML(a.body) != canonicalHTML(b.body)
 }
 
-func stripProvenance(header map[string]any) {
+func profileMeaningful(a, b *okf.Document, skill bool) (bool, error) {
+	x, err := metadataWithoutProvenance(a, skill)
+	if err != nil {
+		return false, err
+	}
+	y, err := metadataWithoutProvenance(b, skill)
+	if err != nil {
+		return false, err
+	}
+	return !reflect.DeepEqual(x, y) || (!bytes.Equal(a.Body, b.Body) && canonicalHTML(a.Body) != canonicalHTML(b.Body)), nil
+}
+
+func metadataWithoutProvenance(d *okf.Document, skill bool) (map[string]any, error) {
+	fields := map[string]any{}
+	if err := d.Metadata.Decode(&fields); err != nil {
+		return nil, err
+	}
+	header := fields
+	if skill {
+		header, _ = fields["metadata"].(map[string]any)
+	}
+	// Omitted status and explicit stable are equivalent under the Kenn profile.
+	status := header["status"]
+	emptyList, list := status.([]any)
+	if status == "stable" || (skill && (status == nil || status == "" || (list && len(emptyList) == 0))) {
+		delete(header, "status")
+	}
+	delete(header, "verified")
 	if generated, ok := header["generated"].(map[string]any); ok {
 		delete(generated, "by")
 		delete(generated, "at")
