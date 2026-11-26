@@ -2,7 +2,7 @@
 type: Guide
 title: Adopting the Kenn documentation profile
 description: Use the Kenn OKF metadata profile and check meaningful documentation edits.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-11-24T16:37:57Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-11-26T16:11:19Z" }
 ---
 
 # Adopting the Kenn documentation profile
@@ -107,25 +107,28 @@ existing document checks alongside a root skill.
 ```yaml
 metadata:
   type: Skill
-  generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T08:00:00Z" }
-  status: deprecated # only when the skill has been retired
+  status: stable
+  generated: { by: human:editor, at: "2026-11-17T19:00:00Z" }
 ```
 
-Validation accepts quoted and native YAML timestamps, including offsets and
-date-only values, as for ordinary documents. Kenn producers emit quoted UTC
-date-times. Compatible loaders and sync paths must be confirmed by callers
-before opting in; these metadata checks do not establish loader compatibility.
-Equivalent block and flow mappings are accepted, including a flow-style root.
-Document symlinks are followed only when their resolved targets stay inside
-the supplied repository boundary.
-Omitted `metadata.status` means stable; use draft for provisional skills. If a
-retired skill is retained, set `metadata.status: deprecated` and link to its
-replacement when one exists. Unknown status strings remain unchanged and
-are excluded from current knowledge, as for ordinary documents. Extension
-keys are permitted inside `metadata` and `metadata.generated`, including `x-`
-keys. The fixer leaves status and native fields alone.
-The `-fix` option re-encodes the header, preserving native values while their
-layout, such as indentation and folded scalars, may change.
+`metadata.status` is required on a managed skill, directly under `type`.
+OKF reads an absent `status` as stable, but a skill is instructions that an
+agent follows, so its standing must be visible. Use one of OKF's three values:
+
+- `draft`: not yet reviewed and possibly incomplete. Agents should use it
+  with care.
+- `stable`: ready to use.
+- `deprecated`: kept for links and history, but not current. Agents should
+  not follow it. When a replacement exists, also set `metadata.superseded_by`
+  to the replacing skill's path.
+
+`status` is lifecycle, not freshness: `metadata.generated.at` records the
+last meaningful change. Writing `status: stable` on a skill that had none is
+not a meaningful edit and needs no new timestamp; any other status change is.
+
+With `-fix -by ACTOR`, the checker fills missing metadata, including a missing
+`status` as `stable`, only when the resulting profile is complete.
+It preserves user fields and never advances an existing valid timestamp.
 
 Files inside a skill bundle carry no YAML frontmatter: no OKF keys and no
 `title`. The Agent Skills format defines frontmatter only for `SKILL.md`, and
