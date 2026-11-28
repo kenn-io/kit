@@ -61,10 +61,11 @@ of those typed request checks.
 
 ## Supported agents
 
-`Names` returns thirteen concrete CLI adapters. The modes below describe this
+`Names` returns fourteen concrete CLI adapters. The modes below describe this
 package, not every mode offered by the underlying command. Interactive mode
 opens the agent's own terminal UI and takes no prompt for Gemini, GitHub
-Copilot, OpenCode, Cursor Agent, Factory Droid, Hermes, and Qwen Code.
+Copilot, OpenCode, Cursor Agent, Factory Droid, Hermes, Qwen Code, and
+Antigravity.
 Interactive Droid accepts only autonomy and the built-in skills control;
 its other controls are `exec` flags. This package passes no prompt or model
 to interactive OpenCode, though OpenCode itself accepts `--prompt`.
@@ -86,6 +87,7 @@ Interactive Muse Code takes a prompt only when starting a session, because
 | Hermes | interactive | none | `--resume ID` | text | none |
 | Qwen Code | interactive | none | `--resume ID` | text | none |
 | Muse Code | interactive, noninteractive | argument, start only when interactive | `resume ID`, `exec --session-id ID` | text, JSONL | low, medium, high, xhigh, maximum |
+| Antigravity | interactive, noninteractive | stdin, noninteractive only | `--conversation ID` | text, JSON, JSONL | low, medium, high, xhigh, maximum |
 
 `ReasoningXHigh` and `ReasoningMaximum` are distinct. Adapters with a native
 `max` value, including Codex, map only `ReasoningMaximum` to it. Droid accepts
@@ -110,6 +112,7 @@ The remaining controls are intentionally uneven:
 | Hermes | none | none | none |
 | Qwen Code | none | none | none |
 | Muse Code | schema file, noninteractive only | approval modes; full-access sandbox; `--yolo` bypass | disable session storage; config overrides |
+| Antigravity | none | permission bypass | disable slash commands and skills, noninteractive only |
 
 The adapters reflect these CLI contracts:
 
@@ -128,6 +131,8 @@ The adapters reflect these CLI contracts:
 - [Qwen Code source](https://github.com/QwenLM/qwen-code)
 - [Muse Code headless mode](https://dev.meta.ai/docs/muse-code/extending#headless-and-ci)
 - [Muse Code launch flags](https://dev.meta.ai/docs/muse-code/configuration#launch-flags)
+- Antigravity CLI `agy --help`. Noninteractive agy runs one turn from a
+  prompt on stdin; `--print` would take the prompt as an argument instead.
 
 The first consumer migrations should replace Forge's temporary command-option
 validator together with its interactive resume switch; Forge should pass its

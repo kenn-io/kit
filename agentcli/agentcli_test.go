@@ -19,7 +19,7 @@ func mustAgent(t *testing.T, name agentcli.Name, command agentcli.Command) agent
 func TestSupportedAgents(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	want := []agentcli.Name{agentcli.Codex, agentcli.Claude, agentcli.Gemini, agentcli.Copilot, agentcli.OpenCode, agentcli.Cursor, agentcli.Kiro, agentcli.Kilo, agentcli.Droid, agentcli.Pi, agentcli.Hermes, agentcli.Qwen, agentcli.Muse}
+	want := []agentcli.Name{agentcli.Codex, agentcli.Claude, agentcli.Gemini, agentcli.Copilot, agentcli.OpenCode, agentcli.Cursor, agentcli.Kiro, agentcli.Kilo, agentcli.Droid, agentcli.Pi, agentcli.Hermes, agentcli.Qwen, agentcli.Muse, agentcli.Agy}
 	assert.Equal(want, agentcli.Names())
 	for _, name := range want {
 		assert.Equal(name, mustAgent(t, name, agentcli.Command{}).Name())
@@ -41,6 +41,8 @@ func TestInvocationContracts(t *testing.T) {
 		want    []string
 	}{
 		{agentcli.Codex, "thread-id", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "gpt-test", Reasoning: agentcli.ReasoningXHigh, OutputFormat: agentcli.OutputJSONL, Sandbox: agentcli.SandboxReadOnly, Approval: agentcli.ApprovalNever, DisableSkills: true, DisableHooks: true, DisableUserConfig: true, DisableSessionStorage: true, ConfigOverrides: []string{"feature.test=true"}}, []string{"codex", "exec", "resume", "-c", "feature.test=true", "--ignore-user-config", "-c", "skills.include_instructions=false", "--disable", "hooks", "--ephemeral", "--model", "gpt-test", "-c", `model_reasoning_effort="xhigh"`, "-c", `sandbox_mode="read-only"`, "-c", `approval_policy="never"`, "--json", "thread-id", "-"}},
+		{agentcli.Codex, "", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Sandbox: agentcli.SandboxWorkspaceWrite, Approval: agentcli.ApprovalNever}, []string{"codex", "exec", "--sandbox", "workspace-write", "-c", `approval_policy="never"`, "-"}},
+		{agentcli.Agy, "conversation-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: "--classify"}, Model: "agy-test", Reasoning: agentcli.ReasoningMaximum, OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalBypass, DisableSkills: true}, []string{"agy", "--output-format", "stream-json", "--model", "agy-test", "--effort", "max", "--disable-slash-commands", "--dangerously-skip-permissions", "--conversation", "conversation-1"}},
 		{agentcli.Claude, "", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "sonnet", Reasoning: agentcli.ReasoningHigh, OutputFormat: agentcli.OutputJSONL, Schema: agentcli.JSONSchema{Inline: `{"type":"object"}`}, Approval: agentcli.ApprovalNever, AllowedTools: []string{"Read", "Glob"}, DeniedTools: []string{"Bash"}, DisableSkills: true}, []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--json-schema", `{"type":"object"}`, "--model", "sonnet", "--effort", "high", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Glob", "--disallowedTools", "Bash"}},
 		{agentcli.Gemini, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "gemini-test", OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalNever}, []string{"gemini", "--output-format", "stream-json", "--resume", "session-1", "--model", "gemini-test", "--approval-mode", "plan", "--prompt", ""}},
 		{agentcli.Copilot, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "copilot-test", Reasoning: agentcli.ReasoningXHigh, OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalBypass, DeniedTools: []string{"write"}, DisableBuiltInMCPs: true, DisableContextFiles: true}, []string{"copilot", "--silent", "--allow-all-tools", "--stream", "off", "--output-format", "json", "--resume=session-1", "--model", "copilot-test", "--reasoning-effort", "xhigh", "--allow-all", "--deny-tool", "write", "--disable-builtin-mcps", "--no-custom-instructions", "--prompt", prompt}},
@@ -67,7 +69,7 @@ func TestInvocationContracts(t *testing.T) {
 			}
 			require.NoError(err)
 			assert.Equal(test.want, got.Argv)
-			if test.name == agentcli.Codex || test.name == agentcli.Claude || test.name == agentcli.Gemini || test.name == agentcli.OpenCode || test.name == agentcli.Cursor || test.name == agentcli.Kilo || test.name == agentcli.Droid {
+			if test.name == agentcli.Codex || test.name == agentcli.Claude || test.name == agentcli.Gemini || test.name == agentcli.OpenCode || test.name == agentcli.Cursor || test.name == agentcli.Kilo || test.name == agentcli.Droid || test.name == agentcli.Agy {
 				require.NotNil(got.Stdin)
 				assert.Equal(test.request.Prompt.Text, *got.Stdin)
 			} else {
@@ -134,6 +136,9 @@ func TestUnsupportedRequestsReturnTypedErrors(t *testing.T) {
 		{agentcli.OpenCode, agentcli.Request{Model: "provider/model"}, "model"},
 		{agentcli.Muse, agentcli.Request{Schema: agentcli.JSONSchema{Path: "schema.json"}}, "JSON schema path"},
 		{agentcli.Muse, agentcli.Request{Sandbox: agentcli.SandboxReadOnly}, "sandbox"},
+		{agentcli.Agy, agentcli.Request{Prompt: agentcli.Prompt{Text: "review"}}, "prompt"},
+		{agentcli.Agy, agentcli.Request{DisableSkills: true}, "disable skills"},
+		{agentcli.Agy, agentcli.Request{Mode: agentcli.NonInteractive, Approval: agentcli.ApprovalNever}, "approval mode"},
 	}
 	for _, test := range tests {
 		_, err := mustAgent(t, test.name, agentcli.Command{}).Start(test.request)
