@@ -25,8 +25,10 @@ func ompProfile() profileSpec {
 	return spec
 }
 
-var ompProfileName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-var ompReservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
+var (
+	ompProfileName  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	ompReservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
+)
 
 func ompName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)

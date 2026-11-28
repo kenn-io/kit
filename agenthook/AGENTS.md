@@ -54,10 +54,11 @@
   validate native outputs and report failures in the TUI. omp aggregates decision
   handlers in registration order. Lifecycle callbacks share a 25-second deadline
   across both replacement phases, reserving half for SessionStart; Stop honors
-  cancellation. Each decision command has a 25-second cap (omp defaults to 30
-  seconds per handler). Pi and omp use separate files; in a shared directory, a
-  Pi module predating its omp guard can duplicate SessionStart and
-  UserPromptSubmit until Pi hooks are reinstalled.
+  cancellation silently, since an interrupt is not a hook failure. Each
+  decision command has a 25-second cap (omp defaults to 30 seconds per
+  handler). Pi and omp use separate files, and the Pi module stays inert under
+  omp; in a shared directory, a Pi module predating its omp guard can duplicate
+  SessionStart and UserPromptSubmit until Pi hooks are reinstalled.
   The OpenCode module retires its reported root with SessionEnd as soon as
   its terminal shows a session with another root or that root is deleted,
   and never from cleanup, which also runs on hot reload and reinstall. Setup

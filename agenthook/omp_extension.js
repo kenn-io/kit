@@ -40,7 +40,10 @@ export default function (omp) {
 					const data = makePayload(event, ctx);
 					if (!data) return;
 					const timeout = Math.min(handler.timeout > 0 ? handler.timeout : 25, 25);
+					// Only session_stop carries a signal; omp releases tool calls outside the event.
 					const { failure, response } = await runCommand({ ...handler, timeout }, data, { collect: true, signal: event.signal });
+					// omp drops results after a release, and a user interrupt is not a hook failure.
+					if (event.signal?.aborted) return;
 					if (failure) { ctx.ui.notify("agenthook: " + [handler.command, ...handler.args].join(" ") + ": " + failure, "error"); return; }
 					if (response === undefined) return;
 					if (!valid(name, response)) { ctx.ui.notify("agenthook: invalid " + name + " response", "error"); return; }

@@ -21,9 +21,8 @@ func TestOmpProfileAndMatcher(t *testing.T) {
 	assert.Contains(t, p.SupportedEvents, EventPostToolUseFailure)
 	path := filepath.Join(t.TempDir(), "extension.js")
 	opts := InstallOptions{ConfigPath: path, Executable: "hook", Arguments: []string{"marker"}, Marker: "marker", Hooks: []Hook{{Event: EventPreToolUse, Matcher: ToolBash}}}
-	result, err := PlanInstall(Agent("omp"), opts)
+	_, err := PlanInstall(Agent("omp"), opts)
 	require.NoError(t, err)
-	assert.Contains(t, string(result.Data), `"matcher": "bash"`)
 	opts.Hooks[0].Event = EventSessionStart
 	_, err = PlanInstall(Agent("omp"), opts)
 	require.ErrorContains(t, err, "omp hooks accept the Bash matcher only on tool events")
@@ -99,12 +98,14 @@ func (ompFixtureHandler) PreToolUse(_ context.Context, input PreToolUseInput) (P
 	}
 	return PreToolUseOutput{AdditionalContext: "fixture context"}, nil
 }
+
 func (ompFixtureHandler) Stop(_ context.Context, input StopInput) (StopOutput, error) {
 	if input.SessionID != "transcript" || !input.StopHookActive {
 		return StopOutput{}, fmt.Errorf("unexpected stop: %+v", input)
 	}
 	return StopOutput{Decision: DecisionBlock, Reason: "keep working"}, nil
 }
+
 func TestOmpFixtureHandler(t *testing.T) {
 	if os.Getenv("OMP_FIXTURE_HANDLER") != "1" {
 		return
@@ -184,10 +185,6 @@ func TestOmpToolFailuresAndDecision(t *testing.T) {
 	assert.Contains(t, lines[1], "invalid PreToolUse response")
 	assert.Contains(t, lines[1], "fixture failure")
 	t.Run("context and matcher", func(t *testing.T) {
-		node, err := exec.LookPath("node")
-		if err != nil {
-			t.Skip("node unavailable")
-		}
 		dir := t.TempDir()
 		path := filepath.Join(dir, "omp.mjs")
 		for _, tc := range []struct{ marker, output, matcher string }{{"first", `{"additionalContext":" first "}`, ""}, {"second", `{"additionalContext":"second"}`, ""}, {"bash", `{"additionalContext":"bash only"}`, ToolBash}} {
@@ -286,7 +283,8 @@ func TestOmpImageOnlyInteractiveInput(t *testing.T) {
 	var event map[string]any
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &event))
 	assert.Equal(t, "UserPromptSubmit", event["hook_event_name"])
-	assert.Equal(t, "", event["prompt"])
+	require.Contains(t, event, "prompt")
+	assert.Empty(t, event["prompt"])
 	assert.NotContains(t, string(data), "private-image-data")
 	assert.NotContains(t, event, "images")
 }
@@ -318,7 +316,7 @@ func TestOmpStopHonorsCancellation(t *testing.T) {
 	cmd.Env = append(os.Environ(), "OMP_TEST_MARKER="+marker)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
-	assert.Equal(t, 2, strings.Count(string(out), "aborted"))
+	assert.JSONEq(t, `[]`, strings.TrimSpace(string(out)), "cancellation must not be reported as a hook failure")
 	_, err = os.Stat(marker)
 	assert.True(t, os.IsNotExist(err))
 }

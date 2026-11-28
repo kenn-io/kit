@@ -37,9 +37,11 @@
 // SessionStart. Each decision command is
 // capped at 25 seconds against omp's default 30-second handler timeout; omp
 // does not expose a lower custom tool-call timeout to the extension. Stop
-// honors cancellation. In a shared directory, a Pi module predating the omp
-// guard can duplicate SessionStart and UserPromptSubmit until Pi hooks are
-// reinstalled. The omp mappings follow omp v19.2.1; session_stop needs v16.1.0.
+// honors cancellation without reporting it as a failure. A current Pi module
+// does nothing under omp, so omp sessions report only through this profile; in
+// a shared directory, a Pi module predating that guard can duplicate
+// SessionStart and UserPromptSubmit until Pi hooks are reinstalled. The omp
+// mappings follow omp v19.2.1; session_stop needs v16.1.0.
 // Several terminals can report the same session_id, so hosts should keep one
 // record per terminal.
 //
