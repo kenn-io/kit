@@ -45,8 +45,9 @@ assert.match(result.failures[3], /stdout exceeds/);
 config.hooks.test = [command('process.stdout.write("junk".repeat(5*1024*1024))')];
 assert.equal(await runHooks("test", {cwd:dir}), undefined);
 // A descendant holds stdout open after the parent writes a complete response.
+// On Windows, libuv kills a non-detached child when its parent exits.
 config.hooks.test = [command(` + "`" + `const {spawn} = require("node:child_process");
-const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], {stdio:["ignore", "inherit", "ignore"]});
+const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], {stdio:["ignore", "inherit", "ignore"], detached:true, windowsHide:true});
 require("fs").writeFileSync(process.argv[1], String(child.pid));
 process.stdout.write(" ".repeat(8*1024*1024) + JSON.stringify({held:true})); child.unref();` + "`" + `)];
 const pidfile = dir + "/pid";
@@ -66,5 +67,9 @@ try {
  await new Promise(resolve => setTimeout(resolve, 10));
  process.kill(Number(readFileSync(pidfile, "utf8")), 0);
  assert.equal(captured.deref() === undefined, true, "completed command retained stdout chunks");
-} finally { Buffer.concat = concat; process.kill(Number(readFileSync(pidfile, "utf8"))); }
+} finally {
+ Buffer.concat = concat;
+ // Cleanup must not replace an assertion failure when the descendant already exited.
+ try { process.kill(Number(readFileSync(pidfile, "utf8"))); } catch {}
+}
 `
