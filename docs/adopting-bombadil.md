@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting Bombadil for UI property tests"
 description: "Add bounded, isolated browser property testing to Kenn applications without replacing deterministic regression tests."
-generated: { by: codex/gpt-6.2-sol, at: "2026-11-28T16:24:49Z" }
+generated: { by: claude-code/claude-opus-5.5, at: "2026-11-29T13:25:32Z" }
 ---
 
 # Adopting Bombadil for UI property tests
@@ -46,10 +46,27 @@ npm install --save-dev --save-exact @antithesishq/bombadil@0.8.0
 ./node_modules/.bin/bombadil browser test --help
 ```
 
-Use the application's existing package manager if it is not npm. Upstream publishes binaries for
-Apple silicon macOS and x86-64 Linux, plus the npm package. See the [installation manual](https://antithesishq.github.io/bombadil/browser/2.1-installation.html)
-for current platform requirements. Do not invent a Homebrew dependency or
-silently disable the browser sandbox to make a test launch.
+Use the application's existing package manager if it is not npm. The v0.8.0
+npm package runs on Apple silicon macOS, x86-64 Linux and arm64 Linux. On
+Windows and Intel macOS the install succeeds, but `bombadil` exits with
+`unsupported platform`. Run it there in a Linux container or VM. See the
+[installation manual](https://antithesishq.github.io/bombadil/browser/2.1-installation.html)
+for release binaries, the Docker image and the GitHub Action. Do not invent a
+Homebrew dependency.
+
+The package does not include a browser. Install Chrome or Chromium and put it
+on `PATH`. Without one, a run stops with
+`failed to locate chromium/chrome executable`.
+
+Ubuntu 23.10 and later block the unprivileged user namespaces that Chrome's
+sandbox needs. Chrome then exits at launch, and Bombadil reports only
+`timed out while waiting for chrome/chromium to log 'DevTools listening on ...'`.
+Run the browser by hand with `--headless` to see Chrome's `No usable sandbox`
+error. Fix the host with an AppArmor profile for the browser binary, as
+Chromium's [AppArmor guide](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
+describes. Pass `--no-sandbox` only when a disposable container or VM is the
+isolation boundary, and say so next to the command. Do not add it just to make
+a test launch.
 
 Pin the version and check its CLI help when upgrading. In v0.8.0 the
 specification is a **positional argument**, not `--specification`.
@@ -100,9 +117,9 @@ Start and health-check the application's fixture server first. With that server
 listening at `127.0.0.1:4173`, run a bounded smoke check:
 
 ```sh
-mkdir -p .bombadil
-run_dir=$(mktemp -d .bombadil/smoke.XXXXXX) || exit 1
-trace_file="$run_dir/trace.bin"
+mkdir -p .bombadil &&
+run_dir=$(mktemp -d .bombadil/smoke.XXXXXX) &&
+trace_file="$run_dir/trace.bin" &&
 ./node_modules/.bin/bombadil browser test \
   --headless --exit-on-violation --time-limit 1m \
   --output-path "$trace_file" \
@@ -110,20 +127,26 @@ trace_file="$run_dir/trace.bin"
 ```
 
 Use a fresh output file for each run; the example creates a unique parent
-directory. Add `.bombadil/` to the application's `.gitignore`. In v0.8.0,
-`--output-path` names a compressed binary trace file with embedded screenshots;
-its parent directory must exist. For fuzz campaigns it names a file base, such
-as `run.bin`, producing `run-0.bin`, `run-1.bin`, and so on. Traces from earlier
+directory. Bombadil refuses to replace an existing trace, and a run whose
+browser fails to start still leaves a small trace file behind. Add `.bombadil/`
+to the application's `.gitignore`. In v0.8.0, `--output-path` names a
+compressed binary trace file with embedded screenshots; its parent directory
+must exist. For fuzz campaigns it names a file base, such as `run.bin`,
+producing `run-0.bin`, `run-1.bin`, and so on. Traces from earlier
 releases are incompatible with v0.8.0. Use `bombadil trace "$trace_file" --json`
 to produce JSONL for processing rather than reading the binary directly. See the
 [v0.8.0 release notes](https://github.com/antithesishq/bombadil/releases/tag/v0.8.0).
 
-Inspect a failure and reproduce it against reset fixture state:
+Inspect a failure, then reproduce it against reset fixture state. The inspector
+is a web server that runs until you press Ctrl-C. It serves on port 1073 by
+default and opens a browser tab. On a headless host, pass `--no-open` and open
+the URL it prints. In v0.8.0 it listens on all network interfaces, so anyone who
+can reach the host can read the trace and its screenshots. Run it only on a
+trusted network.
 
 ```sh
 ./node_modules/.bin/bombadil browser inspect "$trace_file"
-# Stop the inspector before replaying. Pass --no-open to inspect on a headless host.
-replay_dir=$(mktemp -d .bombadil/replay.XXXXXX) || exit 1
+replay_dir=$(mktemp -d .bombadil/replay.XXXXXX) &&
 ./node_modules/.bin/bombadil browser test \
   --headless --reproduce "$trace_file" \
   --output-path "$replay_dir/trace.bin" \
@@ -151,3 +174,6 @@ access. Avoid passing production secrets into PR jobs.
 Start with short PR runs and a separately configured longer stress job. Longer
 runs increase exploration, not certainty. Report runner/setup failures separately
 from property violations, and never report an unstarted browser as a passing test.
+In v0.8.0, `browser test` exits 0 when no property fails and 2 on a property
+violation. It exits 1 when the run could not proceed, for example with no
+browser found, a browser that failed to start, or an existing trace file.
