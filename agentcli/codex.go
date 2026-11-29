@@ -71,7 +71,8 @@ func buildCodex(a *adapter, sessionID string, request Request) (Invocation, erro
 			}
 		}
 		if request.Approval != ApprovalDefault {
-			if mode == NonInteractive && sessionID != "" {
+			// codex exec has no --ask-for-approval flag, fresh or resumed.
+			if mode == NonInteractive {
 				args = append(args, "-c", fmt.Sprintf("approval_policy=%q", request.Approval))
 			} else {
 				args = append(args, "--ask-for-approval", string(request.Approval))
