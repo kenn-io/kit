@@ -20,12 +20,15 @@ const (
 	stdoutLimit = 16 << 10
 )
 
-// Run executes path with args, returning stdout separately from diagnostics.
+// Run executes path with args for at most a minute and returns its stdout,
+// which must fit in 16 KiB. A failed run reports the start of its combined
+// stdout and stderr.
 func Run(ctx context.Context, path string, args []string) ([]byte, error) {
 	return run(ctx, path, args, true)
 }
 
-// RunDiscard executes a binary without requiring its stdout to fit the limit.
+// RunDiscard executes path with args like [Run] but discards stdout of any
+// size.
 func RunDiscard(ctx context.Context, path string, args []string) error {
 	_, err := run(ctx, path, args, false)
 	return err
@@ -64,7 +67,7 @@ func run(ctx context.Context, path string, args []string, requireStdout bool) ([
 		return nil, nil
 	}
 	if stdout.truncated {
-		return nil, errors.New("stdout exceeds 16 KiB limit")
+		return nil, fmt.Errorf("stdout exceeds %d KiB limit", stdoutLimit>>10)
 	}
 	return stdout.buf, nil
 }

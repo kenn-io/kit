@@ -24,9 +24,10 @@
 // Equivalent RFC 3339 offsets agree, and a zero expected time requires the
 // binary to report no such timestamp: a pipeline that stamps only a source
 // time passes no BuildTime.
-// Parsing follows encoding/json; ordinary whitespace, key order and unknown
-// fields do not affect the comparison. A mismatch reports what the binary
-// printed alongside the expected record.
+// Check parses the record with encoding/json/v2: key names are case-sensitive,
+// a repeated key or trailing data is an error, and whitespace, key order and
+// unknown fields do not affect the comparison. A mismatch names each field
+// that differs, with the printed and expected values.
 //
 // Which channels exist and which timestamps to stamp stay policy of each
 // pipeline, as do extracting the archive or installing the package. Check the

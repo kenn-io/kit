@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/internal/binaryprobe"
 )
 
 // Other goroutines can start processes while an update writes its staged copy.
@@ -20,7 +22,7 @@ func TestInstallBinaryWhileStartingProcesses(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "installed")
 			for range 50 {
 				err := installBinary(src, dst, func(path string) error {
-					return runNewBinary(t.Context(), path, nil)
+					return binaryprobe.RunDiscard(t.Context(), path, nil)
 				})
 				require.NoError(t, err)
 			}

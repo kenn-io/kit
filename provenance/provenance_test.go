@@ -59,46 +59,68 @@ func TestCheckFinalBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*Info)
+		err    string
 	}{
-		{"version with uppercase commit", func(i *Info) { i.Commit = strings.ToUpper(i.Commit); i.Version = "v1.2.3" }},
-		{"commit", func(i *Info) { i.Commit = strings.Repeat("a", 40) }},
-		{"distribution", func(i *Info) { i.Distribution = "core" }},
-		{"build time", func(i *Info) { i.BuildTime = i.BuildTime.Add(time.Second) }},
-		{"source time", func(i *Info) { i.SourceTime = i.SourceTime.Add(time.Second) }},
-		{"unexpected build time", func(i *Info) { i.BuildTime = time.Time{} }},
-		{"swapped times", func(i *Info) { i.BuildTime, i.SourceTime = i.SourceTime, i.BuildTime }},
+		{
+			"version with uppercase commit", func(i *Info) { i.Commit = strings.ToUpper(i.Commit); i.Version = "v1.2.3" },
+			`provenance mismatch: version: got "1.2.3", want "v1.2.3"`,
+		},
+		{
+			"commit", func(i *Info) { i.Commit = strings.Repeat("a", 40) },
+			`provenance mismatch: commit: got "` + commit + `", want "` + strings.Repeat("a", 40) + `"`,
+		},
+		{
+			"distribution", func(i *Info) { i.Distribution = "core" },
+			`provenance mismatch: distribution: got "tap", want "core"`,
+		},
+		{
+			"build time", func(i *Info) { i.BuildTime = i.BuildTime.Add(time.Second) },
+			`provenance mismatch: build_time: got 2026-01-02T03:04:05Z, want 2026-01-02T03:04:06Z`,
+		},
+		{
+			"source time", func(i *Info) { i.SourceTime = i.SourceTime.Add(time.Second) },
+			`provenance mismatch: source_time: got 2026-01-01T03:04:05Z, want 2026-01-01T03:04:06Z`,
+		},
+		{
+			"unexpected build time", func(i *Info) { i.BuildTime = time.Time{} },
+			`provenance mismatch: build_time: got 2026-01-02T03:04:05Z, want absent`,
+		},
+		{
+			"swapped times", func(i *Info) { i.BuildTime, i.SourceTime = i.SourceTime, i.BuildTime },
+			`provenance mismatch: build_time: got 2026-01-02T03:04:05Z, want 2026-01-01T03:04:05Z; source_time: got 2026-01-01T03:04:05Z, want 2026-01-02T03:04:05Z`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wrong := want
 			tc.change(&wrong)
-			err := Check(t.Context(), path, nil, wrong)
-			require.ErrorContains(t, err, "provenance mismatch")
-			assert.Contains(t, err.Error(), " got:")
-			assert.Contains(t, err.Error(), "want:")
+			assert.EqualError(t, Check(t.Context(), path, nil, wrong), tc.err)
 		})
 	}
 	valid := `{"schema_version":1,"version":"1.2.3","commit":"` + commit + `","distribution":"tap","build_time":"2026-01-02T04:04:05+01:00","source_time":"` + sourceStamp + `","extra":true}`
-	for _, tc := range []struct{ name, output, contains string }{
-		{"reordered offset additive", valid, ""},
-		{"source only", strings.Replace(valid, `"build_time":"2026-01-02T04:04:05+01:00",`, "", 1), ""},
-		{"equal times", strings.Replace(valid, sourceStamp, buildStamp, 1), ""},
-		{"zero build time", strings.Replace(valid, `2026-01-02T04:04:05+01:00`, `0001-01-01T00:00:00Z`, 1), "build_time must not be zero or null"},
-		{"zero source time", strings.Replace(valid, sourceStamp, `0001-01-01T00:00:00Z`, 1), "source_time must not be zero or null"},
-		{"malformed", "{", "decode provenance JSON"},
-		{"missing schema", strings.Replace(valid, `"schema_version":1,`, "", 1), "unsupported observed schema_version: 0"},
-		{"future schema", strings.Replace(valid, `"schema_version":1`, `"schema_version":2`, 1), "unsupported observed schema_version: 2"},
+	noBuildTime := func(i *Info) { i.BuildTime = time.Time{} }
+	noSourceTime := func(i *Info) { i.SourceTime = time.Time{} }
+	for _, tc := range []struct {
+		name, output string
+		change       func(*Info)
+		contains     string
+	}{
+		{"offset and unknown field", valid, nil, ""},
+		{"source only", strings.Replace(valid, `"build_time":"2026-01-02T04:04:05+01:00",`, "", 1), noBuildTime, ""},
+		{"equal times", strings.Replace(valid, sourceStamp, buildStamp, 1), func(i *Info) { i.SourceTime = i.BuildTime }, ""},
+		{"zero build time", strings.Replace(valid, `2026-01-02T04:04:05+01:00`, `0001-01-01T00:00:00Z`, 1), noBuildTime, "build_time must not be zero or null"},
+		{"null source time", strings.Replace(valid, `"`+sourceStamp+`"`, `null`, 1), noSourceTime, "source_time must not be zero or null"},
+		{"key case differs", strings.Replace(valid, `"build_time"`, `"BUILD_TIME"`, 1), nil, "provenance mismatch: build_time: got absent, want 2026-01-02T03:04:05Z"},
+		{"repeated key", strings.Replace(valid, `"extra":true`, `"version":"1.2.3"`, 1), nil, "decode provenance JSON"},
+		{"malformed", "{", nil, "decode provenance JSON"},
+		{"missing schema", strings.Replace(valid, `"schema_version":1,`, "", 1), nil, "unsupported observed schema_version: 0"},
+		{"future schema", strings.Replace(valid, `"schema_version":1`, `"schema_version":2`, 1), nil, "unsupported observed schema_version: 2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Each row's expectation matches its output except for the
+			// defect under test, so only that defect can fail the check.
 			rowWant := want
-			switch tc.name {
-			case "zero build time":
-				rowWant.BuildTime = time.Time{}
-			case "zero source time":
-				rowWant.SourceTime = time.Time{}
-			case "source only":
-				rowWant.BuildTime = time.Time{}
-			case "equal times":
-				rowWant.SourceTime = rowWant.BuildTime
+			if tc.change != nil {
+				tc.change(&rowWant)
 			}
 			err := Check(t.Context(), path, []string{"output", tc.output}, rowWant)
 			if tc.contains == "" {
@@ -108,16 +130,14 @@ func TestCheckFinalBinary(t *testing.T) {
 			}
 		})
 	}
-	require.ErrorContains(t, Check(t.Context(), path, []string{"fail"}, want), "run provenance command")
+	err := Check(t.Context(), path, []string{"fail"}, want)
+	require.ErrorContains(t, err, "run provenance command")
+	require.ErrorContains(t, err, "fixture failed")
 
-	// Exercise the release artifact built with only the version linker stamp.
+	// A release artifact built with only the version linker stamp.
 	versionOnly := fixture(t, map[string]string{"version": "1.2.3"})
-	out, err := exec.CommandContext(t.Context(), versionOnly).Output()
-	require.NoError(t, err)
-	var linked Info
-	require.NoError(t, json.Unmarshal(out, &linked))
-	assert.Equal(t, Info{SchemaVersion: SchemaVersion, Version: "1.2.3"}, linked)
-	require.ErrorContains(t, Check(t.Context(), versionOnly, nil, want), "provenance mismatch")
+	assert.EqualError(t, Check(t.Context(), versionOnly, nil, want),
+		`provenance mismatch: commit: got "", want "`+commit+`"; build_time: got absent, want 2026-01-02T03:04:05Z; source_time: got absent, want 2026-01-01T03:04:05Z; distribution: got "", want "tap"`)
 }
 
 func TestInvalidExpectations(t *testing.T) {

@@ -3,11 +3,13 @@ package provenance
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,9 +29,14 @@ type Info struct {
 	Distribution  string    `json:"distribution,omitzero"`
 }
 
-// Check runs the binary and compares its JSON provenance with want. Commit
-// hashes compare case-insensitively, and timestamps compare in UTC. All other
-// fields must match exactly.
+// Check runs the executable at path with args and compares the JSON record it
+// prints on stdout with want. Path names a file, not a command: a bare name
+// such as "tool" runs ./tool and is never looked up in PATH. The run may take
+// at most a minute and print at most 16 KiB on stdout.
+//
+// Commit hashes compare case-insensitively and timestamps as instants; the
+// other fields must match exactly. A mismatch error names every field that
+// differs.
 func Check(ctx context.Context, path string, args []string, want Info) error {
 	_, hexErr := hex.DecodeString(want.Commit)
 	switch {
@@ -59,35 +66,50 @@ func Check(ctx context.Context, path string, args []string, want Info) error {
 	if got.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("unsupported observed schema_version: %d (want %d)", got.SchemaVersion, SchemaVersion)
 	}
-	got.BuildTime, got.SourceTime = got.BuildTime.UTC(), got.SourceTime.UTC()
-	want.BuildTime, want.SourceTime = want.BuildTime.UTC(), want.SourceTime.UTC()
-	if strings.EqualFold(got.Commit, want.Commit) {
-		got.Commit = want.Commit
-	}
-	if got != want {
-		expected, err := json.Marshal(want)
-		if err != nil {
-			return fmt.Errorf("encode expectation: %w", err)
+	var diffs []string
+	for _, f := range []struct {
+		name      string
+		equal     bool
+		got, want string
+	}{
+		{"version", got.Version == want.Version, strconv.Quote(got.Version), strconv.Quote(want.Version)},
+		{"commit", strings.EqualFold(got.Commit, want.Commit), strconv.Quote(got.Commit), strconv.Quote(want.Commit)},
+		{"build_time", got.BuildTime.Equal(want.BuildTime), stamp(got.BuildTime), stamp(want.BuildTime)},
+		{"source_time", got.SourceTime.Equal(want.SourceTime), stamp(got.SourceTime), stamp(want.SourceTime)},
+		{"distribution", got.Distribution == want.Distribution, strconv.Quote(got.Distribution), strconv.Quote(want.Distribution)},
+	} {
+		if !f.equal {
+			diffs = append(diffs, fmt.Sprintf("%s: got %s, want %s", f.name, f.got, f.want))
 		}
-		return fmt.Errorf("provenance mismatch:\n got: %s\nwant: %s", out, expected)
+	}
+	if len(diffs) > 0 {
+		return fmt.Errorf("provenance mismatch: %s", strings.Join(diffs, "; "))
 	}
 	return nil
 }
 
-// decode parses a provenance record. A timestamp that is present must be a
-// non-zero RFC 3339 time; omitted timestamps stay zero.
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return "absent"
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// decode parses a provenance record with encoding/json/v2, so key names are
+// case-sensitive and a repeated key is an error. A timestamp that is present
+// must be a non-zero RFC 3339 time; omitted timestamps stay zero.
 func decode(out []byte) (Info, error) {
 	var rec struct {
 		Info
-		BuildTime  json.RawMessage `json:"build_time"`
-		SourceTime json.RawMessage `json:"source_time"`
+		BuildTime  jsontext.Value `json:"build_time"`
+		SourceTime jsontext.Value `json:"source_time"`
 	}
 	if err := json.Unmarshal(out, &rec); err != nil {
 		return Info{}, err
 	}
 	for _, f := range []struct {
 		name string
-		raw  json.RawMessage
+		raw  jsontext.Value
 		dst  *time.Time
 	}{
 		{"build_time", rec.BuildTime, &rec.Info.BuildTime},

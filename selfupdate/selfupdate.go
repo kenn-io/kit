@@ -333,7 +333,7 @@ func (c Client) Install(ctx context.Context, info *Info, opts InstallOptions) er
 
 	var verify func(string) error
 	if len(opts.VerifyArgs) > 0 {
-		verify = func(path string) error { return runNewBinary(ctx, path, opts.VerifyArgs) }
+		verify = func(path string) error { return binaryprobe.RunDiscard(ctx, path, opts.VerifyArgs) }
 	}
 	return InstallArchive(archivePath, info.Checksum, dstPath, InstallArchiveOptions{
 		Verify:                 verify,
@@ -413,12 +413,6 @@ func InstallArchive(archivePath, expectedChecksum, dstPath string, opts InstallA
 		return err
 	}
 	return installBinary(srcPath, dstPath, opts.Verify)
-}
-
-// runNewBinary runs the staged binary at path with args and returns its output
-// when it fails.
-func runNewBinary(ctx context.Context, path string, args []string) error {
-	return binaryprobe.RunDiscard(ctx, path, args)
 }
 
 // HashFile computes the SHA-256 hash of a file.
