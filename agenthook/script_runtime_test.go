@@ -46,7 +46,8 @@ config.hooks.test = [command('process.stdout.write("junk".repeat(5*1024*1024))')
 assert.equal(await runHooks("test", {cwd:dir}), undefined);
 // A descendant holds stdout open after the parent writes a complete response.
 config.hooks.test = [command(` + "`" + `const {spawn} = require("node:child_process");
-const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], {stdio:["ignore", "inherit", "ignore"]});
+// Windows kills a non-detached child when this command exits; the test needs it alive.
+const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], {stdio:["ignore", "inherit", "ignore"], detached: process.platform === "win32"});
 require("fs").writeFileSync(process.argv[1], String(child.pid));
 process.stdout.write(" ".repeat(8*1024*1024) + JSON.stringify({held:true})); child.unref();` + "`" + `)];
 const pidfile = dir + "/pid";
