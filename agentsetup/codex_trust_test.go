@@ -75,6 +75,22 @@ func TestTrustCodexConformance(t *testing.T) {
 			other := agenthook.InstallOptions{Executable: executable, Arguments: []string{"other-marker"}, Marker: "other-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
 			_, err = agenthook.Install(agenthook.AgentCodex, other)
 			require.NoError(t, err)
+			first := agenthook.InstallOptions{Executable: executable, Arguments: []string{"first-marker"}, Marker: "first-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop, Matcher: "first"}}}
+			shifted := agenthook.InstallOptions{Executable: executable, Arguments: []string{"shifted-marker"}, Marker: "shifted-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop, Matcher: "second"}}}
+			_, err = agenthook.Install(agenthook.AgentCodex, first)
+			require.NoError(t, err)
+			_, err = agenthook.Install(agenthook.AgentCodex, shifted)
+			require.NoError(t, err)
+			before, err := testSnapshot(t.Context())
+			require.NoError(t, err)
+			var previousHook codexapp.Hook
+			for _, hook := range before {
+				if strings.Contains(hook.Command, "shifted-marker") {
+					previousHook = hook
+				}
+			}
+			require.NotEmpty(t, previousHook.Key)
+			require.NotEmpty(t, previousHook.CurrentHash)
 			var ours []agenthook.InstallOptions
 			for _, event := range []agenthook.Event{agenthook.EventSessionStart, agenthook.EventStop, agenthook.EventSessionEnd} {
 				marker := "our-marker-" + string(event)
@@ -100,6 +116,9 @@ func TestTrustCodexConformance(t *testing.T) {
 			t.Cleanup(func() { isTerminal = previous })
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example agent setup", Items: func(string) ([]Item, error) {
 				return []Item{{Name: "custom hook", Install: func(context.Context) error {
+					if _, err := agenthook.Uninstall(agenthook.AgentCodex, "", first.Marker); err != nil {
+						return err
+					}
 					if _, err := agenthook.Install(agenthook.AgentCodex, outside); err != nil {
 						return err
 					}
@@ -122,11 +141,15 @@ func TestTrustCodexConformance(t *testing.T) {
 						}
 					}
 					return status, nil
+				}}, {Name: "shifted hook", Install: func(context.Context) error { return nil }, Check: func(ctx context.Context) (Status, error) {
+					result, err := agenthook.Check(ctx, agenthook.AgentCodex, shifted)
+					return Status{State: State(result.State), Reason: result.Reason, NextStep: result.NextStep}, err
 				}}, {Name: "other", Install: func(context.Context) error { return errors.New("other item failed") }, Check: func(context.Context) (Status, error) { return Status{State: StateOK}, nil }}}, nil
 			}}
 			report, err := run(t.Context(), opts, in, out)
 			require.NoError(t, err)
-			assert.Equal(t, StateFailed, report.Rows[1].State)
+			assert.Equal(t, StateUntrusted, report.Rows[1].State)
+			assert.Equal(t, StateFailed, report.Rows[2].State)
 			if tc.trusted {
 				assert.Equal(t, StateOK, report.Rows[0].State)
 			} else {
@@ -140,26 +163,34 @@ func TestTrustCodexConformance(t *testing.T) {
 				assert.Contains(t, string(output), "our-marker")
 				assert.NotContains(t, string(output), "other-marker")
 				assert.NotContains(t, string(output), "outside-marker")
+				assert.NotContains(t, string(output), "shifted-marker")
 			} else {
 				assert.Empty(t, output)
 			}
 			hooks, err := testSnapshot(t.Context())
 			require.NoError(t, err)
-			require.Len(t, hooks, 5)
+			require.Len(t, hooks, 6)
 			wantChecks := 1
 			if tc.trusted {
 				wantChecks++
 			}
 			assert.Equal(t, wantChecks, checks)
+			sawShifted := false
 			for _, hook := range hooks {
-				if strings.Contains(hook.Command, "other-marker") || strings.Contains(hook.Command, "outside-marker") {
+				if strings.Contains(hook.Command, "other-marker") || strings.Contains(hook.Command, "outside-marker") || strings.Contains(hook.Command, "shifted-marker") {
 					assert.Equal(t, "untrusted", hook.TrustStatus)
+					if strings.Contains(hook.Command, "shifted-marker") {
+						sawShifted = true
+						assert.NotEqual(t, previousHook.Key, hook.Key)
+						assert.Equal(t, previousHook.CurrentHash, hook.CurrentHash)
+					}
 				} else if tc.trusted {
 					assert.Equal(t, "trusted", hook.TrustStatus)
 				} else {
 					assert.Equal(t, "untrusted", hook.TrustStatus)
 				}
 			}
+			assert.True(t, sawShifted)
 		})
 	}
 }
@@ -388,7 +419,7 @@ func TestHookWorkspaceConsent(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("CODEX_HOME", dir)
 	t.Setenv("SETUP_HELPER", "1")
-	t.Setenv("SETUP_WORKSPACE_ONLY", workspace)
+	t.Setenv("SETUP_HOOKS_ENABLED_WORKSPACE", workspace)
 	t.Setenv("SETUP_CONSENT_MARKER", filepath.Join(dir, "hooks.json"))
 	executable := testserver.InstallExecutable(t, "codex")
 	registration := agenthook.InstallOptions{WorkspaceDir: workspace, Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
@@ -431,13 +462,31 @@ func TestHookWorkspaceConsent(t *testing.T) {
 	data, err = os.ReadFile(secondOut.Name())
 	require.NoError(t, err)
 	assert.Empty(t, data)
+
+	// A custom item's check can inspect a workspace that was not snapshotted.
+	mismatch := Item{Name: "custom hook", Install: func(context.Context) error { return nil }, Check: check}
+	mismatchIn, mismatchWriter, err := os.Pipe()
+	require.NoError(t, err)
+	defer mismatchIn.Close()
+	_, err = mismatchWriter.WriteString("y\n")
+	require.NoError(t, err)
+	require.NoError(t, mismatchWriter.Close())
+	mismatchOut, err := os.CreateTemp(dir, "mismatch-output")
+	require.NoError(t, err)
+	defer mismatchOut.Close()
+	report, err = run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{mismatch}, nil }}, mismatchIn, mismatchOut)
+	require.NoError(t, err)
+	assert.Equal(t, StateUntrusted, report.Rows[0].State)
+	data, err = os.ReadFile(mismatchOut.Name())
+	require.NoError(t, err)
+	assert.Empty(t, data)
 }
 
 func TestHookReportsCompareEachWorkspace(t *testing.T) {
 	first := codexapp.Hook{SourcePath: "user", Key: "first", CurrentHash: "hash", Command: "example", Enabled: true, TrustStatus: "untrusted"}
 	second, fresh := first, first
 	second.Key, fresh.Key = "second", "fresh"
-	before := map[string][]codexapp.Hook{"one": {first}, "two": {first, second}}
+	before := map[string][]codexapp.Hook{"one": {first, second}, "two": {first, second}}
 	reports := newHookReports(before, 2)
 	reports.callback(0)("one", []codexapp.Hook{first})
 	reports.callback(1)("two", []codexapp.Hook{second, fresh})

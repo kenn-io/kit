@@ -47,15 +47,16 @@ func runHelper() int {
 		}
 		switch request.Method {
 		case "config/read":
+			// Model a workspace override that disables Codex hooks outside the selected workspace.
 			cwd, _ := os.Getwd()
-			workspace := os.Getenv("SETUP_WORKSPACE_ONLY")
+			workspace := os.Getenv("SETUP_HOOKS_ENABLED_WORKSPACE")
 			enabled := workspace == "" || workspace == cwd
 			fmt.Printf("{\"id\":%d,\"result\":{\"config\":{\"features\":{\"hooks\":%t}}}}\n", request.ID, enabled)
 		case "hooks/list":
 			if marker := os.Getenv("SETUP_CONSENT_MARKER"); marker != "" {
 				var hooks []any
 				cwd, _ := os.Getwd()
-				workspace := os.Getenv("SETUP_WORKSPACE_ONLY")
+				workspace := os.Getenv("SETUP_HOOKS_ENABLED_WORKSPACE")
 				if _, err := os.Stat(marker); err == nil && (workspace == "" || workspace == cwd) {
 					path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
 					var config struct {

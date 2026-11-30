@@ -948,4 +948,15 @@ func TestCheckCodexReportsOwnedHooks(t *testing.T) {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	assert.Equal(t, cwd, workspace)
+
+	// A changed command at the same native key is not the owned registration.
+	reply, err = json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": []any{
+		map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "command": "foreign command", "trustStatus": "untrusted", "enabled": true},
+	}, "errors": []any{}}}})
+	require.NoError(t, err)
+	t.Setenv("KIT_HOOK_CHECK_REPLY", string(reply))
+	reported = nil
+	_, err = Check(ctx, AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Empty(t, reported)
 }
