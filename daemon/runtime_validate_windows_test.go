@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
@@ -17,11 +18,196 @@ import (
 	"go.kenn.io/kit/safefileio"
 )
 
-func TestRuntimeStoreValidateFilesWithoutRepair(t *testing.T) {
-	for _, name := range []string{"valid", "junction", "invalid-json", "pid-mismatch", "missing-address"} {
+func TestRuntimeStoreDefaultAvoidsRepair(t *testing.T) {
+	for _, operation := range []string{"list", "write", "cleanup", "read", "writable", "lock-path", "listen-lock-path", "start", "try-start", "owner"} {
+		t.Run(operation, func(t *testing.T) {
+			store := daemon.RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
+			path, err := store.Write(daemon.RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:123"})
+			require.NoError(t, err)
+			child := filepath.Join(store.Dir, "nested", "deeper", "file")
+			require.NoError(t, os.MkdirAll(filepath.Dir(child), 0o700))
+			require.NoError(t, os.WriteFile(child, nil, 0o600))
+			before := changeTime(t, child)
+			switch operation {
+			case "list":
+				records, err := store.List()
+				require.NoError(t, err)
+				require.Len(t, records, 1)
+			case "write":
+				_, err := store.Write(daemon.RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:456"})
+				require.NoError(t, err)
+			case "cleanup":
+				count, err := store.CleanupDead()
+				require.NoError(t, err)
+				require.Zero(t, count)
+			case "read":
+				record, err := store.Read(path)
+				require.NoError(t, err)
+				require.Equal(t, os.Getpid(), record.PID)
+			case "writable":
+				require.NoError(t, store.CheckWritable())
+			case "lock-path":
+				_, err := store.LockPath()
+				require.NoError(t, err)
+			case "listen-lock-path":
+				_, err := store.ListenLockPath()
+				require.NoError(t, err)
+			case "start":
+				release, err := store.AcquireStartLock(t.Context())
+				require.NoError(t, err)
+				release()
+			case "try-start":
+				release, acquired, err := store.TryAcquireStartLock(t.Context())
+				require.NoError(t, err)
+				require.True(t, acquired)
+				release()
+			case "owner":
+				release, err := store.AcquireOwnerLock(t.Context())
+				require.NoError(t, err)
+				release()
+			}
+			require.Equal(t, before, changeTime(t, child))
+		})
+	}
+}
+
+func TestRuntimeStoreBusyRecordAvoidsRepair(t *testing.T) {
+	for _, operation := range []string{"list", "write", "cleanup", "read", "lock-path", "repair-later-record"} {
+		t.Run(operation, func(t *testing.T) {
+			store := daemon.RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
+			_, err := store.Write(daemon.RuntimeRecord{PID: 100, Address: "127.0.0.1:100"})
+			require.NoError(t, err)
+			busyPath, err := store.Write(daemon.RuntimeRecord{PID: 200, Address: "127.0.0.1:200"})
+			require.NoError(t, err)
+			if operation == "lock-path" {
+				busyPath, err = store.LockPath()
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(busyPath, nil, 0o600))
+			}
+			child := filepath.Join(store.Dir, "nested", "deeper", "file")
+			require.NoError(t, os.MkdirAll(filepath.Dir(child), 0o700))
+			require.NoError(t, os.WriteFile(child, nil, 0o600))
+			var broadPath, broadBefore string
+			if operation == "repair-later-record" {
+				broadPath, err = store.Write(daemon.RuntimeRecord{PID: 300, Address: "127.0.0.1:300"})
+				require.NoError(t, err)
+				setBroadACL(t, broadPath)
+				broadBefore = fileDACL(t, broadPath)
+			}
+			path16, err := windows.UTF16PtrFromString(busyPath)
+			require.NoError(t, err)
+			handle, err := windows.CreateFile(path16, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, windows.CloseHandle(handle)) })
+			before := changeTime(t, child)
+			switch operation {
+			case "list":
+				records, err := store.List()
+				require.NoError(t, err)
+				require.Len(t, records, 1)
+				require.Equal(t, 100, records[0].PID)
+			case "write":
+				path, err := store.Write(daemon.RuntimeRecord{PID: 300, Address: "127.0.0.1:300"})
+				require.NoError(t, err)
+				require.FileExists(t, path)
+			case "cleanup":
+				_, err := store.CleanupDead()
+				require.NoError(t, err)
+				require.FileExists(t, busyPath)
+			case "read":
+				_, err := store.Read(busyPath)
+				require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+			case "lock-path":
+				_, err := store.LockPath()
+				require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+			case "repair-later-record":
+				_, err := store.List()
+				require.NoError(t, err)
+				require.NotEqual(t, broadBefore, fileDACL(t, broadPath))
+			}
+			if operation == "repair-later-record" {
+				require.NotEqual(t, before, changeTime(t, child))
+			} else {
+				require.Equal(t, before, changeTime(t, child))
+			}
+		})
+	}
+}
+
+func changeTime(t *testing.T, path string) int64 {
+	t.Helper()
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, file.Close()) })
+	var info struct {
+		CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
+		FileAttributes                                          uint32
+	}
+	require.NoError(t, windows.GetFileInformationByHandleEx(windows.Handle(file.Fd()), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))))
+	return info.ChangeTime
+}
+
+func TestRuntimeStoreListenWithoutRepair(t *testing.T) {
+	socket := unixSocketPath(t)
+	store := daemon.RuntimeStore{Dir: filepath.Dir(socket)}
+	require.NoError(t, safefileio.EnsurePrivateDir(store.Dir))
+	child := filepath.Join(store.Dir, "nested", "deeper", "file")
+	require.NoError(t, os.MkdirAll(filepath.Dir(child), 0o700))
+	require.NoError(t, os.WriteFile(child, nil, 0o600))
+	before := changeTime(t, child)
+	listener, err := daemon.Listen(t.Context(), daemon.Endpoint{Network: daemon.NetworkUnix, Address: socket}, daemon.WithRuntimeStore(store))
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	require.Equal(t, before, changeTime(t, child))
+}
+
+func TestRuntimeStoreRepairsRelevantFile(t *testing.T) {
+	for _, operation := range []string{"read", "start", "owner", "listen"} {
+		t.Run(operation, func(t *testing.T) {
+			store := daemon.RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
+			path, err := store.Write(daemon.RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:123"})
+			require.NoError(t, err)
+			switch operation {
+			case "start":
+				path, err = store.LockPath()
+			case "owner":
+				path = filepath.Join(store.Dir, "daemon.lock.owner")
+			case "listen":
+				path, err = store.ListenLockPath()
+			}
+			require.NoError(t, err)
+			if operation != "read" {
+				require.NoError(t, os.WriteFile(path, nil, 0o600))
+			}
+			setBroadACL(t, path)
+			before := fileDACL(t, path)
+			switch operation {
+			case "read":
+				record, err := store.Read(path)
+				require.NoError(t, err)
+				require.Equal(t, os.Getpid(), record.PID)
+			case "start":
+				release, err := store.AcquireStartLock(t.Context())
+				require.NoError(t, err)
+				release()
+			case "owner":
+				release, err := store.AcquireOwnerLock(t.Context())
+				require.NoError(t, err)
+				release()
+			case "listen":
+				_, err := store.ListenLockPath()
+				require.NoError(t, err)
+			}
+			require.NotEqual(t, before, fileDACL(t, path))
+		})
+	}
+}
+
+func TestRuntimeStoreDefaultSkipsInvalidRecords(t *testing.T) {
+	for _, name := range []string{"junction", "invalid-json", "pid-mismatch", "missing-address"} {
 		t.Run(name, func(t *testing.T) {
 			base := t.TempDir()
-			store := daemon.RuntimeStore{Dir: filepath.Join(base, "runtime"), ValidateFiles: true}
+			store := daemon.RuntimeStore{Dir: filepath.Join(base, "runtime")}
 			_, err := store.Write(daemon.RuntimeRecord{PID: 123, Address: "127.0.0.1:123"})
 			require.NoError(t, err)
 			path := filepath.Join(store.Dir, "daemon.999.json")
@@ -99,7 +285,11 @@ func TestRuntimeStoreValidateFilesFallsBackToRepair(t *testing.T) {
 				require.Len(t, records, 1)
 				require.Equal(t, 123, records[0].PID)
 			}
-			require.NotEqual(t, before, fileDACL(t, child))
+			if name == "read-failure" {
+				require.Equal(t, before, fileDACL(t, child))
+			} else {
+				require.NotEqual(t, before, fileDACL(t, child))
+			}
 		})
 	}
 }
@@ -160,7 +350,7 @@ func TestRuntimeStoreRecordPreparation(t *testing.T) {
 					require.NoFileExists(t, deadPath)
 					require.FileExists(t, livePath)
 				}
-				if mode == "validated" || mode == "read-failure" {
+				if mode == "validated" || mode == "default" || mode == "read-failure" {
 					require.Equal(t, before, fileDACL(t, child))
 				} else {
 					require.NotEqual(t, before, fileDACL(t, child))
@@ -223,7 +413,7 @@ func TestRuntimeStoreStartLockPreparation(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, listener.Close()) })
 			}
-			if store.ValidateFiles {
+			if tc.operation != "listen-explicit" && tc.operation != "listen-derived" {
 				require.Equal(t, before, fileDACL(t, child))
 			} else {
 				require.NotEqual(t, before, fileDACL(t, child))

@@ -11,7 +11,7 @@ import (
 )
 
 func TestRuntimeStoreCleanupOpensValidatedRecordsOnce(t *testing.T) {
-	store := RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime"), ValidateFiles: true}
+	store := RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
 	for _, pid := range []int{os.Getpid(), os.Getpid() + 1000000} {
 		_, err := store.Write(RuntimeRecord{PID: pid, Address: "127.0.0.1:123"})
 		require.NoError(t, err)

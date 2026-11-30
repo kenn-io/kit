@@ -9,7 +9,7 @@ databases, command parsing, and shutdown policy belong to the caller.
 
 ## Invariants
 
-- On Windows, use `RuntimeStore.ValidateFiles` to validate the directory and each record before deep repair in `List`, `Write`, and `CleanupDead`; validate the directory and lock for `LockPath` and start locks. Fall back to deep repair after a failed or unsupported check.
+- On Windows, validate the writable runtime directory and each relevant record or lock before deep repair by default. Skip records that cannot be opened because of a sharing violation during scans; return that error for direct requests without reading the record. In `List`, skip records whose permissions pass but whose contents cannot be read. Force deep repair after other failed or unsupported permission checks, and only then repair other descendants.
 - Never infer live daemon state from a runtime record alone. Probe the endpoint
   before claiming a process is reachable.
 - With PID-aware discovery, retain a live record's probe failure until another
