@@ -135,46 +135,41 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		}
 		report.Rows[i] = Row{Agent: string(e.agent), AgentName: e.name, Piece: e.item.Name, State: StateUnknown, Reason: "Setup interrupted; readiness was not checked", NextStep: opts.repairCommand()}
 	}
-	var before []codexapp.Hook
-	var snapshotOK bool
-	if !opts.CheckOnly && terminal(in) && terminal(errOut) {
-		for _, e := range entries {
-			if e.agent == agenthook.AgentCodex {
-				before, err = snapshot(ctx)
-				snapshotOK = err == nil
-				break
-			}
-		}
-	}
+	interactive := !opts.CheckOnly && terminal(in) && terminal(errOut)
+	baselines := make([]map[owner]codexapp.Observation, len(entries))
+	success := make([]bool, len(entries))
+	codexInstallFailed := false
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
 		if e.item.Install != nil && !opts.CheckOnly {
-			if err := e.item.Install(ctx); err != nil {
+			installCtx := ctx
+			if interactive && e.agent == agenthook.AgentCodex {
+				baselines[i] = make(map[owner]codexapp.Observation)
+				installCtx = codexapp.WithObserver(ctx, func(o codexapp.Observation) {
+					key := ownerOf(o)
+					if _, exists := baselines[i][key]; !exists {
+						baselines[i][key] = o
+					}
+				})
+			}
+			if err := e.item.Install(installCtx); err != nil {
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
 				if e.agent == agenthook.AgentCodex {
-					snapshotOK = false
+					codexInstallFailed = true
 				}
+			} else {
+				success[i] = true
 			}
 		}
 	}
-	var trustErr error
-	if snapshotOK && ctx.Err() == nil {
-		if after, err := snapshot(ctx); err == nil {
-			hooks := written(before, after)
-			if len(hooks) > 0 && confirmHooks(in, errOut, opts.SetupCommand, hooks) {
-				trustErr = trustHooks(ctx, hooks)
-			}
-		}
-	}
-	for i, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return report, err
-		}
-		status, err := e.item.Check(ctx)
+	var candidates []codexapp.Hook
+	affected := make(map[int]bool)
+	check := func(i int, e entry, checkCtx context.Context) error {
+		status, err := e.item.Check(checkCtx)
 		if ctx.Err() != nil {
-			return report, ctx.Err()
+			return ctx.Err()
 		}
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
@@ -191,12 +186,46 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			status.State, status.Reason = StateFailed, row.Reason
 		}
 		report.Rows[i].Status = status
+		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		return report, err
+	for i, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		checkCtx := ctx
+		var observations []codexapp.Observation
+		if success[i] && len(baselines[i]) > 0 {
+			checkCtx = codexapp.WithObserver(ctx, func(o codexapp.Observation) { observations = append(observations, o) })
+		}
+		if err := check(i, e, checkCtx); err != nil {
+			return report, err
+		}
+		for _, o := range observations {
+			before, ok := baselines[i][ownerOf(o)]
+			if ok && before.Known && o.Known {
+				hooks := written(before.Hooks, o.Hooks)
+				if len(hooks) > 0 {
+					affected[i] = true
+					candidates = append(candidates, hooks...)
+				}
+			}
+		}
 	}
-	if trustErr != nil {
-		return report, fmt.Errorf("record Codex hook trust: %w", trustErr)
+	candidates = uniqueHooks(candidates)
+	if !codexInstallFailed && len(candidates) > 0 && confirmHooks(ctx, in, errOut, opts.SetupCommand, candidates) {
+		trustErr := trustHooks(ctx, candidates)
+		for i := range affected {
+			if err := check(i, entries[i], ctx); err != nil {
+				return report, err
+			}
+			if trustErr != nil {
+				report.Rows[i].State = StateFailed
+				report.Rows[i].Reason = "Could not record Codex hook trust: " + trustErr.Error()
+				if report.Rows[i].NextStep == "" {
+					report.Rows[i].NextStep = "Open Codex and run /hooks to review the hooks"
+				}
+			}
+		}
 	}
-	return report, nil
+	return report, ctx.Err()
 }

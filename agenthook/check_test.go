@@ -626,7 +626,7 @@ func TestCheckCodexConformance(t *testing.T) {
 			require.Len(t, listed.Data[0].Hooks, 1)
 			hook := listed.Data[0].Hooks[0]
 			require.NotEmpty(t, hook.Hash)
-			err = client.Call("config/batchWrite", map[string]any{"edits": []any{map[string]any{"keyPath": toml.Key{"hooks", "state", hook.Key, "trusted_hash"}.String(), "value": hook.Hash, "mergeStrategy": "replace"}}}, nil)
+			err = codexapp.TrustHooks(client, []codexapp.Hook{{Key: hook.Key, CurrentHash: hook.Hash}})
 			client.Close()
 			require.NoError(t, err)
 		case CheckOK:

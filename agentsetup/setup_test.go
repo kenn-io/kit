@@ -44,7 +44,8 @@ func runHelper() int {
 			if marker := os.Getenv("SETUP_CONSENT_MARKER"); marker != "" {
 				var hooks []any
 				if _, err := os.Stat(marker); err == nil {
-					hooks = append(hooks, map[string]any{"source": "user", "key": "example:stop:0:0", "eventName": "Stop", "command": "example hook", "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
+					path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
+					hooks = append(hooks, map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "eventName": "Stop", "command": "example hook", "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
 				}
 				data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
 				fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, data)

@@ -41,7 +41,7 @@ func codexProfile() profileSpec {
 }
 
 // checkCodex reads native discovery and consent state. It never writes trust.
-func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string) {
+func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration, observation *codexapp.Observation) (CheckState, string, string) {
 	const retryPause = 500 * time.Millisecond
 	const addedWaitBudget = 10 * time.Second
 	var state CheckState
@@ -57,7 +57,7 @@ func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration
 		}
 		defer cancel()
 		var err error
-		state, reason, step, err = checkCodexAttempt(attemptCtx, path, cwd, owned)
+		state, reason, step, err = checkCodexAttempt(attemptCtx, path, cwd, owned, observation)
 		if err == nil {
 			return struct{}{}, nil
 		}
@@ -83,7 +83,7 @@ func transientCodexError(err error) bool {
 	return ok && !errors.Is(err, os.ErrPermission) && (pathErr.Op == "read" || pathErr.Op == "write")
 }
 
-func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string, error) {
+func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration, observation *codexapp.Observation) (CheckState, string, string, error) {
 	client, err := codexapp.Start(ctx, "codex", cwd)
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check Codex app-server startup and retry")
@@ -115,6 +115,7 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	if len(loadErrors) > 0 {
 		return CheckUnknown, fmt.Sprintf("Codex reported errors while loading hooks: %s", loadErrors), "Fix the reported hook errors", nil
 	}
+	var matched []codexapp.Hook
 	states := make(map[string]bool)
 	count := 0
 	for _, hook := range hooks {
@@ -131,6 +132,9 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 				continue
 			}
 			count++
+			if strings.Contains(hook.Command, observation.Marker) && hook.CurrentHash != "" {
+				matched = append(matched, hook)
+			}
 			if !hook.Enabled {
 				states["disabled"] = true
 			}
@@ -144,6 +148,10 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	}
 	if count != len(owned) {
 		return CheckUnknown, "Codex didn't list all of this application's installed hooks", "Open Codex and run /hooks to review the hooks", nil
+	}
+	if len(matched) == len(owned) {
+		observation.Known = true
+		observation.Hooks = matched
 	}
 	for _, state := range []CheckState{CheckDisabled, CheckModified, CheckUntrusted} {
 		if states[string(state)] {

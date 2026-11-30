@@ -3,6 +3,7 @@ package agentsetup
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +34,11 @@ func TestWrittenCodexHooks(t *testing.T) {
 	assert.Equal(t, []codexapp.Hook{newHook}, written([]codexapp.Hook{old}, []codexapp.Hook{shifted, newHook, project, disabled, trusted}))
 	project.CurrentHash = newHook.CurrentHash
 	assert.Equal(t, []codexapp.Hook{newHook}, written([]codexapp.Hook{project}, []codexapp.Hook{project, newHook}))
+	modified := newHook
+	modified.TrustStatus = "modified"
+	assert.Equal(t, []codexapp.Hook{modified}, written([]codexapp.Hook{old}, []codexapp.Hook{modified}))
+	assert.Empty(t, written([]codexapp.Hook{old}, []codexapp.Hook{shifted}))
+	assert.Equal(t, []codexapp.Hook{newHook}, uniqueHooks([]codexapp.Hook{newHook, newHook}))
 }
 
 func TestConfirmHooks(t *testing.T) {
@@ -43,13 +50,13 @@ func TestConfirmHooks(t *testing.T) {
 		{"y\n", true}, {"YES\n", true}, {"n\n", false}, {"\n", false}, {"y", false},
 	} {
 		var out bytes.Buffer
-		assert.Equal(t, tc.want, confirmHooks(strings.NewReader(tc.input), &out, "example setup", hooks))
+		assert.Equal(t, tc.want, confirmHooks(t.Context(), strings.NewReader(tc.input), &out, "example setup", hooks))
 		assert.Contains(t, out.String(), `Stop: "echo test"`)
 	}
 	out, err := os.CreateTemp(t.TempDir(), "closed")
 	require.NoError(t, err)
 	require.NoError(t, out.Close())
-	assert.False(t, confirmHooks(strings.NewReader("y\n"), out, "example setup", hooks))
+	assert.False(t, confirmHooks(t.Context(), strings.NewReader("y\n"), out, "example setup", hooks))
 }
 
 func TestTrustCodexConformance(t *testing.T) {
@@ -57,10 +64,10 @@ func TestTrustCodexConformance(t *testing.T) {
 		t.Skip("Codex CLI is required for native conformance")
 	}
 	for _, tc := range []struct {
-		name, answer      string
-		terminal, trusted bool
+		name, answer             string
+		terminal, trusted, delay bool
 	}{
-		{"yes", "yes\n", true, true}, {"no", "n\n", true, false}, {"blank", "\n", true, false}, {"eof", "", true, false}, {"nonterminal", "y\n", false, false},
+		{"yes", "yes\n", true, true, false}, {"no", "n\n", true, false, false}, {"blank", "\n", true, false, false}, {"eof", "", true, false, false}, {"nonterminal", "y\n", false, false, false}, {"delayed", "y\n", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -76,14 +83,23 @@ func TestTrustCodexConformance(t *testing.T) {
 			other := agenthook.InstallOptions{Executable: executable, Arguments: []string{"other-marker"}, Marker: "other-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
 			_, err = agenthook.Install(agenthook.AgentCodex, other)
 			require.NoError(t, err)
-			ours := agenthook.InstallOptions{Executable: executable, Arguments: []string{"our-marker"}, Marker: "our-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventSessionStart}, {Event: agenthook.EventStop}, {Event: agenthook.EventSessionEnd}}}
-			in, err := os.CreateTemp(dir, "input")
+			var ours []agenthook.InstallOptions
+			for _, event := range []agenthook.Event{agenthook.EventSessionStart, agenthook.EventStop, agenthook.EventSessionEnd} {
+				marker := "our-marker-" + string(event)
+				ours = append(ours, agenthook.InstallOptions{Executable: executable, Arguments: []string{marker}, Marker: marker, Hooks: []agenthook.Hook{{Event: event}}})
+			}
+			outside := agenthook.InstallOptions{Executable: executable, Arguments: []string{"outside-marker"}, Marker: "outside-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
+			checks := 0
+			in, writer, err := os.Pipe()
 			require.NoError(t, err)
 			defer in.Close()
-			_, err = in.WriteString(tc.answer)
-			require.NoError(t, err)
-			_, err = in.Seek(0, 0)
-			require.NoError(t, err)
+			if tc.delay {
+				go func() { time.Sleep(11 * time.Second); _, _ = writer.WriteString(tc.answer); _ = writer.Close() }()
+			} else {
+				_, err = writer.WriteString(tc.answer)
+				require.NoError(t, err)
+				require.NoError(t, writer.Close())
+			}
 			out, err := os.CreateTemp(dir, "output")
 			require.NoError(t, err)
 			defer out.Close()
@@ -91,24 +107,64 @@ func TestTrustCodexConformance(t *testing.T) {
 			isTerminal = func(int) bool { return tc.terminal }
 			t.Cleanup(func() { isTerminal = previous })
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example agent setup", Items: func(string) ([]Item, error) {
-				return []Item{{Name: "hooks", Install: func(_ context.Context) error { _, err := agenthook.Install(agenthook.AgentCodex, ours); return err }, Check: func(_ context.Context) (Status, error) { return Status{State: StateOK}, nil }}}, nil
+				return []Item{{Name: "hooks", Install: func(ctx context.Context) error {
+					for _, registration := range ours {
+						if _, err := agenthook.Check(ctx, agenthook.AgentCodex, registration); err != nil {
+							return err
+						}
+					}
+					if _, err := agenthook.Install(agenthook.AgentCodex, outside); err != nil {
+						return err
+					}
+					for _, registration := range ours {
+						if _, err := agenthook.Install(agenthook.AgentCodex, registration); err != nil {
+							return err
+						}
+					}
+					return nil
+				}, Check: func(ctx context.Context) (Status, error) {
+					checks++
+					status := Status{State: StateOK}
+					for _, registration := range ours {
+						result, err := agenthook.Check(ctx, agenthook.AgentCodex, registration)
+						if err != nil {
+							return Status{}, err
+						}
+						if result.State != agenthook.CheckOK {
+							status = Status{State: State(result.State), Reason: result.Reason, NextStep: result.NextStep}
+						}
+					}
+					return status, nil
+				}}}, nil
 			}}
-			_, err = run(t.Context(), opts, in, out)
+			report, err := run(t.Context(), opts, in, out)
 			require.NoError(t, err)
+			if tc.trusted {
+				assert.Equal(t, StateOK, report.Rows[0].State)
+			} else {
+				assert.Equal(t, StateUntrusted, report.Rows[0].State)
+				assert.Contains(t, report.Rows[0].NextStep, "/hooks")
+			}
 			output, err := os.ReadFile(out.Name())
 			require.NoError(t, err)
 			if tc.terminal {
 				assert.Contains(t, string(output), "Trust these 3 example hooks in Codex? [y/N]")
 				assert.Contains(t, string(output), "our-marker")
 				assert.NotContains(t, string(output), "other-marker")
+				assert.NotContains(t, string(output), "outside-marker")
 			} else {
 				assert.Empty(t, output)
 			}
-			hooks, err := snapshot(t.Context())
+			hooks, err := testSnapshot(t.Context())
 			require.NoError(t, err)
-			require.Len(t, hooks, 4)
+			require.Len(t, hooks, 5)
+			if tc.trusted {
+				assert.Equal(t, 2, checks)
+			} else {
+				assert.Equal(t, 1, checks)
+			}
 			for _, hook := range hooks {
-				if strings.Contains(hook.Command, "other-marker") {
+				if strings.Contains(hook.Command, "other-marker") || strings.Contains(hook.Command, "outside-marker") {
 					assert.Equal(t, "untrusted", hook.TrustStatus)
 				} else if tc.trusted {
 					assert.Equal(t, "trusted", hook.TrustStatus)
@@ -120,10 +176,25 @@ func TestTrustCodexConformance(t *testing.T) {
 	}
 }
 
+func testSnapshot(ctx context.Context) ([]codexapp.Hook, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	client, err := codexapp.Start(ctx, "codex", cwd)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	hooks, _, err := codexapp.ListHooks(client, cwd)
+	return hooks, err
+}
+
 func TestCodexConsentInstallAndWriteErrors(t *testing.T) {
 	for _, partial := range []bool{true, false} {
 		t.Run(fmt.Sprint("partial=", partial), func(t *testing.T) {
 			dir := t.TempDir()
+			t.Setenv("CODEX_HOME", dir)
 			t.Setenv("SETUP_HELPER", "1")
 			marker := filepath.Join(dir, "installed")
 			t.Setenv("SETUP_CONSENT_MARKER", marker)
@@ -131,18 +202,27 @@ func TestCodexConsentInstallAndWriteErrors(t *testing.T) {
 			previous := isTerminal
 			isTerminal = func(int) bool { return true }
 			t.Cleanup(func() { isTerminal = previous })
-			in, err := os.CreateTemp(dir, "input")
+			in, writer, err := os.Pipe()
 			require.NoError(t, err)
 			defer in.Close()
-			_, err = in.WriteString("y\n")
+			_, err = writer.WriteString("y\n")
 			require.NoError(t, err)
-			_, err = in.Seek(0, 0)
-			require.NoError(t, err)
+			require.NoError(t, writer.Close())
 			out, err := os.CreateTemp(dir, "output")
 			require.NoError(t, err)
 			defer out.Close()
+			executable, err := os.Executable()
+			require.NoError(t, err)
+			registration := agenthook.InstallOptions{Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) {
-				return []Item{{Name: "hooks", Install: func(context.Context) error {
+				return []Item{{Name: "hooks", Install: func(ctx context.Context) error {
+					_, err := agenthook.Check(ctx, agenthook.AgentCodex, registration)
+					if err != nil {
+						return err
+					}
+					if _, err := agenthook.Install(agenthook.AgentCodex, registration); err != nil {
+						return err
+					}
 					if err := os.WriteFile(marker, []byte("installed"), 0o600); err != nil {
 						return err
 					}
@@ -150,22 +230,175 @@ func TestCodexConsentInstallAndWriteErrors(t *testing.T) {
 						return errors.New("installation failed")
 					}
 					return nil
-				}, Check: func(context.Context) (Status, error) {
-					return Status{State: StateUntrusted, NextStep: "Review in Codex"}, nil
+				}, Check: func(ctx context.Context) (Status, error) {
+					result, err := agenthook.Check(ctx, agenthook.AgentCodex, registration)
+					return Status{State: State(result.State), Reason: result.Reason, NextStep: result.NextStep}, err
 				}}}, nil
 			}}
 			report, err := run(t.Context(), opts, in, out)
-			output, readErr := os.ReadFile(out.Name())
-			require.NoError(t, readErr)
+			require.NoError(t, err)
+			output, err := os.ReadFile(out.Name())
+			require.NoError(t, err)
+			assert.Equal(t, StateFailed, report.Rows[0].State)
 			if partial {
-				require.NoError(t, err)
 				assert.Empty(t, output)
-				assert.Equal(t, StateFailed, report.Rows[0].State)
+				assert.Contains(t, report.Rows[0].Reason, "installation failed")
 			} else {
-				require.ErrorContains(t, err, "write failed")
 				assert.Contains(t, string(output), "Trust these 1 example hooks")
-				assert.Equal(t, StateUntrusted, report.Rows[0].State)
+				assert.Contains(t, report.Rows[0].Reason, "write failed")
 			}
 		})
 	}
+}
+
+func TestConfirmHooksCancellation(t *testing.T) {
+	in, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	defer writer.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	prompted := make(chan struct{})
+	out := &signalWriter{ready: prompted}
+	done := make(chan bool, 1)
+	go func() {
+		done <- confirmHooks(ctx, in, out, "example setup", []codexapp.Hook{{EventName: "Stop", Command: "example"}})
+	}()
+	<-prompted
+	cancel()
+	select {
+	case accepted := <-done:
+		assert.False(t, accepted)
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "prompt did not stop on cancellation")
+	}
+}
+
+type signalWriter struct {
+	ready  chan struct{}
+	writes int
+}
+
+func (w *signalWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == 2 {
+		close(w.ready)
+	}
+	return len(p), nil
+}
+
+func TestBuiltinHooksConsent(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("Codex CLI is required for native conformance")
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(key, dir)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[features]\nplugins = false\n"), 0o600))
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	registration := agenthook.InstallOptions{Executable: executable, Arguments: []string{"builtin-marker"}, Marker: "builtin-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
+	opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{Hooks("codex", registration)}, nil }}
+	previous := isTerminal
+	isTerminal = func(int) bool { return true }
+	t.Cleanup(func() { isTerminal = previous })
+	firstPromptSeen := false
+	for _, checkOnly := range []bool{false, false, true} {
+		in, writer, err := os.Pipe()
+		require.NoError(t, err)
+		_, err = writer.WriteString("y\n")
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		out, err := os.CreateTemp(dir, "output")
+		require.NoError(t, err)
+		opts.CheckOnly = checkOnly
+		report, err := run(t.Context(), opts, in, out)
+		require.NoError(t, err)
+		assert.Equal(t, StateOK, report.Rows[0].State)
+		data, err := os.ReadFile(out.Name())
+		require.NoError(t, err)
+		if checkOnly || firstPromptSeen {
+			assert.Empty(t, data)
+		} else {
+			assert.Contains(t, string(data), "Trust these 1 example hooks")
+			firstPromptSeen = true
+		}
+		require.NoError(t, in.Close())
+		require.NoError(t, out.Close())
+	}
+}
+
+func TestUncertainBaselineDoesNotPrompt(t *testing.T) {
+	in, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	_, err = writer.WriteString("y\n")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	out, err := os.CreateTemp(t.TempDir(), "output")
+	require.NoError(t, err)
+	defer out.Close()
+	previous := isTerminal
+	isTerminal = func(int) bool { return true }
+	t.Cleanup(func() { isTerminal = previous })
+	observation := codexapp.Observation{Path: "config", Marker: "example", Workspace: "workspace"}
+	opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) {
+		return []Item{{Name: "hooks", Install: func(ctx context.Context) error { codexapp.Observe(ctx, observation); return nil }, Check: func(ctx context.Context) (Status, error) {
+			after := observation
+			after.Known = true
+			after.Hooks = []codexapp.Hook{{Source: "user", Key: "key", CurrentHash: "hash", Command: "example", TrustStatus: "untrusted", Enabled: true}}
+			codexapp.Observe(ctx, after)
+			return Status{State: StateUntrusted}, nil
+		}}}, nil
+	}}
+	report, err := run(t.Context(), opts, in, out)
+	require.NoError(t, err)
+	assert.Equal(t, StateUntrusted, report.Rows[0].State)
+	data, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	assert.Empty(t, data)
+}
+
+func TestCodexConsentJSONOutput(t *testing.T) {
+	t.Setenv("SETUP_HELPER", "1")
+	testserver.InstallExecutable(t, "codex")
+	previous := isTerminal
+	isTerminal = func(int) bool { return true }
+	t.Cleanup(func() { isTerminal = previous })
+	in, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	_, err = writer.WriteString("y\n")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	errOut, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	defer errOut.Close()
+	observation := codexapp.Observation{Path: "config", Marker: "example", Workspace: "workspace", Known: true}
+	opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) {
+		return []Item{{Name: "hooks", Install: func(ctx context.Context) error { codexapp.Observe(ctx, observation); return nil }, Check: func(ctx context.Context) (Status, error) {
+			after := observation
+			after.Hooks = []codexapp.Hook{{Source: "user", Key: "key", CurrentHash: "hash", Command: "example", TrustStatus: "untrusted", Enabled: true}}
+			codexapp.Observe(ctx, after)
+			return Status{State: StateUntrusted, NextStep: "Review hooks"}, nil
+		}}}, nil
+	}}
+	var stdout bytes.Buffer
+	cmd := NewCommand(opts)
+	cmd.SetIn(in)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(errOut)
+	cmd.SetArgs([]string{"--json"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	require.ErrorIs(t, cmd.ExecuteContext(t.Context()), ErrNotReady)
+	var report Report
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+	require.Len(t, report.Rows, 1)
+	assert.Equal(t, StateFailed, report.Rows[0].State)
+	prompt, err := os.ReadFile(errOut.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(prompt), "Trust these 1 example hooks")
 }

@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/BurntSushi/toml"
+	uv "github.com/charmbracelet/ultraviolet"
 	"go.kenn.io/kit/internal/codexapp"
 	"golang.org/x/term"
 )
@@ -20,24 +20,20 @@ func terminal(v any) bool {
 	return ok && isTerminal(int(f.Fd()))
 }
 
-func snapshot(ctx context.Context) ([]codexapp.Hook, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
+type owner struct{ path, marker, workspace string }
+
+func ownerOf(o codexapp.Observation) owner { return owner{o.Path, o.Marker, o.Workspace} }
+
+func uniqueHooks(hooks []codexapp.Hook) []codexapp.Hook {
+	seen := make(map[string]bool)
+	var result []codexapp.Hook
+	for _, hook := range hooks {
+		if !seen[hook.Key] {
+			seen[hook.Key] = true
+			result = append(result, hook)
+		}
 	}
-	client, err := codexapp.Start(ctx, "codex", cwd)
-	if err != nil {
-		return nil, err
-	}
-	defer client.Close()
-	hooks, errs, err := codexapp.ListHooks(client, cwd)
-	if err != nil {
-		return nil, err
-	}
-	if len(errs) != 0 {
-		return nil, fmt.Errorf("Codex hook discovery: %s", errs)
-	}
-	return hooks, nil
+	return result
 }
 
 func written(before, after []codexapp.Hook) []codexapp.Hook {
@@ -63,7 +59,7 @@ func written(before, after []codexapp.Hook) []codexapp.Hook {
 	return result
 }
 
-func confirmHooks(in io.Reader, out io.Writer, setupCommand string, hooks []codexapp.Hook) bool {
+func confirmHooks(ctx context.Context, in io.Reader, out io.Writer, setupCommand string, hooks []codexapp.Hook) bool {
 	for _, hook := range hooks {
 		if _, err := fmt.Fprintf(out, "%s: %q\n", hook.EventName, hook.Command); err != nil {
 			return false
@@ -76,7 +72,17 @@ func confirmHooks(in io.Reader, out io.Writer, setupCommand string, hooks []code
 	if _, err := fmt.Fprintf(out, "Trust these %d %s hooks in Codex? [y/N] ", len(hooks), fields[0]); err != nil {
 		return false
 	}
-	line, err := bufio.NewReader(in).ReadString('\n')
+	reader, err := uv.NewCancelReader(in)
+	if err != nil {
+		return false
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { reader.Cancel(); close(done) })
+	line, err := bufio.NewReader(reader).ReadString('\n')
+	if !stop() {
+		<-done
+	}
+	_ = reader.Close()
 	if err != nil {
 		return false
 	}
@@ -93,9 +99,5 @@ func trustHooks(ctx context.Context, hooks []codexapp.Hook) error {
 		return err
 	}
 	defer client.Close()
-	edits := make([]any, 0, len(hooks))
-	for _, hook := range hooks {
-		edits = append(edits, map[string]any{"keyPath": toml.Key{"hooks", "state", hook.Key, "trusted_hash"}.String(), "value": hook.CurrentHash, "mergeStrategy": "replace"})
-	}
-	return client.Call("config/batchWrite", map[string]any{"edits": edits}, nil)
+	return codexapp.TrustHooks(client, hooks)
 }
