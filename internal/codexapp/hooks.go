@@ -43,14 +43,14 @@ func ListHooks(client *Client, cwd string) ([]Hook, []jsontext.Value, error) {
 type hookReportKey struct{}
 
 // WithHookReport attaches a callback for hooks matched by a check.
-func WithHookReport(ctx context.Context, report func([]Hook)) context.Context {
+func WithHookReport(ctx context.Context, report func(string, []Hook)) context.Context {
 	return context.WithValue(ctx, hookReportKey{}, report)
 }
 
 // ReportHooks delivers matched hooks when the caller requested them.
-func ReportHooks(ctx context.Context, hooks []Hook) {
-	if report, ok := ctx.Value(hookReportKey{}).(func([]Hook)); ok {
-		report(hooks)
+func ReportHooks(ctx context.Context, cwd string, hooks []Hook) {
+	if report, ok := ctx.Value(hookReportKey{}).(func(string, []Hook)); ok {
+		report(cwd, hooks)
 	}
 }
 

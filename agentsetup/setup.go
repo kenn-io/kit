@@ -28,12 +28,15 @@ type Options struct {
 // Item describes one independently installed and checked piece of setup.
 // Install must be idempotent and complete its item before returning nil. Check is required by Run.
 type Item struct {
-	Name       string
-	Install    func(context.Context) error
-	Check      func(context.Context) (Status, error)
-	Commands   func() (agenthook.Commands, error)
-	retrySetup bool
-	noHooks    bool
+	Name string
+	// WorkspaceDir identifies the Codex workspace inspected by Check; blank uses the process directory.
+	// Set it when a custom item's Check inspects another workspace so setup can offer consent.
+	WorkspaceDir string
+	Install      func(context.Context) error
+	Check        func(context.Context) (Status, error)
+	Commands     func() (agenthook.Commands, error)
+	retrySetup   bool
+	noHooks      bool
 }
 
 type entry struct {
@@ -136,17 +139,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		}
 		report.Rows[i] = Row{Agent: string(e.agent), AgentName: e.name, Piece: e.item.Name, State: StateUnknown, Reason: "Setup interrupted; readiness was not checked", NextStep: opts.repairCommand()}
 	}
-	var before []codexapp.Hook
-	var snapshotOK bool
-	if !opts.CheckOnly && terminal(in) && terminal(errOut) {
-		for _, e := range entries {
-			if e.agent == agenthook.AgentCodex && e.item.Install != nil && !e.item.noHooks {
-				before, err = snapshot(ctx)
-				snapshotOK = err == nil
-				break
-			}
-		}
-	}
+	before := hookSnapshots(ctx, entries, opts.CheckOnly || !terminal(in) || !terminal(errOut), errOut)
 	success := make([]bool, len(entries))
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
@@ -182,25 +175,20 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		report.Rows[i].Status = status
 		return nil
 	}
-	var reports [][]codexapp.Hook
-	reports = make([][]codexapp.Hook, len(entries))
-	var reported []codexapp.Hook
+	reports := newHookReports(before, len(entries))
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
 		checkCtx := ctx
-		if snapshotOK && success[i] && e.agent == agenthook.AgentCodex {
-			checkCtx = codexapp.WithHookReport(ctx, func(hooks []codexapp.Hook) {
-				reports[i] = append(reports[i], hooks...)
-				reported = append(reported, hooks...)
-			})
+		if len(before) > 0 && success[i] && e.agent == agenthook.AgentCodex {
+			checkCtx = codexapp.WithHookReport(ctx, reports.callback(i))
 		}
 		if err := check(i, e, checkCtx); err != nil {
 			return report, err
 		}
 	}
-	hooks := newHooks(before, reported)
+	hooks := reports.newHooks()
 	if len(hooks) > 0 && confirmHooks(ctx, in, errOut, opts.SetupCommand, hooks) {
 		if err := trustHooks(ctx, hooks); err != nil {
 			_, _ = fmt.Fprintf(errOut, "Could not record Codex hook trust: %v\n", err)
@@ -210,7 +198,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 				trusted[hook.Key] = true
 			}
 			for i, entry := range entries {
-				for _, hook := range reports[i] {
+				for _, hook := range reports.items[i] {
 					if trusted[hook.Key] {
 						if err := check(i, entry, ctx); err != nil {
 							return report, err

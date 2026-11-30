@@ -154,7 +154,7 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	if count != len(owned) {
 		return CheckUnknown, "Codex didn't list all of this application's installed hooks", "Open Codex and run /hooks to review the hooks", nil
 	}
-	codexapp.ReportHooks(ctx, matched)
+	codexapp.ReportHooks(ctx, cwd, matched)
 	for _, state := range []CheckState{CheckDisabled, CheckModified, CheckUntrusted} {
 		if states[string(state)] {
 			return state, "Codex says these hooks need review: " + string(state), "Open Codex and run /hooks to review the hooks", nil

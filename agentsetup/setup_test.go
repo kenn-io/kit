@@ -51,7 +51,9 @@ func runHelper() int {
 		case "hooks/list":
 			if marker := os.Getenv("SETUP_CONSENT_MARKER"); marker != "" {
 				var hooks []any
-				if _, err := os.Stat(marker); err == nil {
+				cwd, _ := os.Getwd()
+				workspace := os.Getenv("SETUP_WORKSPACE_ONLY")
+				if _, err := os.Stat(marker); err == nil && (workspace == "" || workspace == cwd) {
 					path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
 					var config struct {
 						Hooks struct {
