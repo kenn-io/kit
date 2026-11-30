@@ -113,3 +113,8 @@ actions-lock-check: gh-actions-lock-install
 .PHONY: test-embedlocal
 test-embedlocal:
 	go test -race ./embedlocal
+
+.PHONY: test-runtime-store-permissions
+test-runtime-store-permissions:
+	go test ./daemon -run 'RuntimeStore|CleanupDead' -count=1
+	go test ./safefileio -run 'PrivateDir' -count=1

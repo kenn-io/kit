@@ -104,6 +104,72 @@ func TestRuntimeStoreValidateFilesFallsBackToRepair(t *testing.T) {
 	}
 }
 
+func TestRuntimeStoreRecordPreparation(t *testing.T) {
+	for _, operation := range []string{"write", "cleanup"} {
+		for _, mode := range []string{"validated", "default", "directory-dacl", "record-dacl", "read-failure", "read-only-directory"} {
+			t.Run(operation+"/"+mode, func(t *testing.T) {
+				store := daemon.RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
+				dead := deadPID(t)
+				deadPath, err := store.Write(daemon.RuntimeRecord{PID: dead, Address: "127.0.0.1:123"})
+				require.NoError(t, err)
+				livePath, err := store.Write(daemon.RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:456"})
+				require.NoError(t, err)
+				store.ValidateFiles = mode != "default"
+				switch mode {
+				case "record-dacl":
+					setBroadACL(t, deadPath)
+				case "read-failure":
+					locked, err := os.OpenFile(livePath, os.O_RDWR, 0)
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, locked.Close()) })
+					var overlapped windows.Overlapped
+					require.NoError(t, windows.LockFileEx(windows.Handle(locked.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped))
+					t.Cleanup(func() { require.NoError(t, windows.UnlockFileEx(windows.Handle(locked.Fd()), 0, 1, 0, &overlapped)) })
+				case "directory-dacl":
+					require.NoError(t, safefileio.EnsurePrivateDir(filepath.Dir(store.Dir)))
+					sd, err := windows.GetNamedSecurityInfo(store.Dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+					require.NoError(t, err)
+					acl, _, err := sd.DACL()
+					require.NoError(t, err)
+					require.NoError(t, windows.SetNamedSecurityInfo(store.Dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil))
+				}
+				child := filepath.Join(store.Dir, "clone")
+				require.NoError(t, os.WriteFile(child, nil, 0o600))
+				setBroadACL(t, child)
+				before := fileDACL(t, child)
+				if mode == "read-only-directory" {
+					t.Cleanup(func() { require.NoError(t, safefileio.EnsurePrivateDir(store.Dir)) })
+					user, err := windows.GetCurrentProcessToken().GetTokenUser()
+					require.NoError(t, err)
+					sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;GRGX;;;" + user.User.Sid.String() + ")")
+					require.NoError(t, err)
+					acl, _, err := sd.DACL()
+					require.NoError(t, err)
+					require.NoError(t, windows.SetNamedSecurityInfo(store.Dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, user.User.Sid, nil, acl, nil))
+					require.NoError(t, safefileio.ValidatePrivateDir(store.Dir))
+				}
+
+				if operation == "write" {
+					path, err := store.Write(daemon.RuntimeRecord{PID: 123, Address: "127.0.0.1:789"})
+					require.NoError(t, err)
+					require.FileExists(t, path)
+				} else {
+					removed, err := store.CleanupDead()
+					require.NoError(t, err)
+					require.Equal(t, 1, removed)
+					require.NoFileExists(t, deadPath)
+					require.FileExists(t, livePath)
+				}
+				if mode == "validated" || mode == "read-failure" {
+					require.Equal(t, before, fileDACL(t, child))
+				} else {
+					require.NotEqual(t, before, fileDACL(t, child))
+				}
+			})
+		}
+	}
+}
+
 func TestRuntimeStoreStartLockPreparation(t *testing.T) {
 	for _, tc := range []struct{ operation, mode string }{
 		{"acquire", "default"},

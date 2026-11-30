@@ -105,3 +105,8 @@ func ValidatePrivateDir(path string) error {
 	}
 	return nil
 }
+
+// ValidatePrivateDirForWrite is unsupported outside Windows.
+func ValidatePrivateDirForWrite(string) error {
+	return errors.ErrUnsupported
+}

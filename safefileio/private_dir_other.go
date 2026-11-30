@@ -29,3 +29,8 @@ func ValidatePrivateDir(string) error {
 		runtime.GOOS,
 	)
 }
+
+// ValidatePrivateDirForWrite fails closed like ValidatePrivateDir.
+func ValidatePrivateDirForWrite(path string) error {
+	return ValidatePrivateDir(path)
+}

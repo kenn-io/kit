@@ -9,7 +9,7 @@ databases, command parsing, and shutdown policy belong to the caller.
 
 ## Invariants
 
-- `RuntimeStore.ValidateFiles` validates the directory and each record or lock independently. Validation never repairs; failure falls back to deep repair.
+- On Windows, use `RuntimeStore.ValidateFiles` to validate the directory and each record before deep repair in `List`, `Write`, and `CleanupDead`; validate the directory and lock for `LockPath` and start locks. Fall back to deep repair after a failed or unsupported check.
 - Never infer live daemon state from a runtime record alone. Probe the endpoint
   before claiming a process is reachable.
 - With PID-aware discovery, retain a live record's probe failure until another
