@@ -106,7 +106,7 @@ func TestRuntimeStoreValidateFilesFallsBackToRepair(t *testing.T) {
 
 func TestRuntimeStoreRecordPreparation(t *testing.T) {
 	for _, operation := range []string{"write", "cleanup"} {
-		for _, mode := range []string{"validated", "default", "directory-dacl", "record-dacl"} {
+		for _, mode := range []string{"validated", "default", "directory-dacl", "record-dacl", "read-failure"} {
 			t.Run(operation+"/"+mode, func(t *testing.T) {
 				store := daemon.RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
 				dead := deadPID(t)
@@ -117,7 +117,14 @@ func TestRuntimeStoreRecordPreparation(t *testing.T) {
 				store.ValidateFiles = mode != "default"
 				switch mode {
 				case "record-dacl":
-					setBroadACL(t, livePath)
+					setBroadACL(t, deadPath)
+				case "read-failure":
+					locked, err := os.OpenFile(livePath, os.O_RDWR, 0)
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, locked.Close()) })
+					var overlapped windows.Overlapped
+					require.NoError(t, windows.LockFileEx(windows.Handle(locked.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped))
+					t.Cleanup(func() { require.NoError(t, windows.UnlockFileEx(windows.Handle(locked.Fd()), 0, 1, 0, &overlapped)) })
 				case "directory-dacl":
 					require.NoError(t, safefileio.EnsurePrivateDir(filepath.Dir(store.Dir)))
 					sd, err := windows.GetNamedSecurityInfo(store.Dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
@@ -142,7 +149,7 @@ func TestRuntimeStoreRecordPreparation(t *testing.T) {
 					require.NoFileExists(t, deadPath)
 					require.FileExists(t, livePath)
 				}
-				if mode == "validated" {
+				if mode == "validated" || mode == "read-failure" {
 					require.Equal(t, before, fileDACL(t, child))
 				} else {
 					require.NotEqual(t, before, fileDACL(t, child))

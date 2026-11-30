@@ -124,11 +124,30 @@ func (s RuntimeStore) prepareDir() error {
 }
 
 func (s RuntimeStore) prepareDirForRecords() error {
-	if s.ValidateFiles {
-		_, err := s.List()
+	prefix, err := s.validatePrefix()
+	if err != nil {
 		return err
 	}
+	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDir(s.Dir) == nil && s.validateRecords(prefix) == nil {
+		return nil
+	}
 	return s.prepareDir()
+}
+
+func (s RuntimeStore) validateRecords(prefix string) error {
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if _, ok := pidFromName(prefix, entry.Name()); !ok || !entry.Type().IsRegular() {
+			continue
+		}
+		if err := validateRuntimeFile(filepath.Join(s.Dir, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CheckWritable verifies that the calling process can create and remove a file
@@ -175,7 +194,7 @@ func (s RuntimeStore) LockPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if s.ValidateFiles && validatePrivateRuntimeDir(s.Dir) == nil && validateLockFile(path) == nil {
+	if s.ValidateFiles && validatePrivateRuntimeDir(s.Dir) == nil && validateRuntimeFile(path) == nil {
 		return path, nil
 	}
 	if err := s.prepareDir(); err != nil {
@@ -184,7 +203,7 @@ func (s RuntimeStore) LockPath() (string, error) {
 	return path, nil
 }
 
-func validateLockFile(path string) error {
+func validateRuntimeFile(path string) error {
 	file, err := openRuntimeFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

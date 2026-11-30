@@ -51,37 +51,6 @@ func TestNewRuntimeRecordPersistsCurrentProcessIdentity(t *testing.T) {
 }
 
 func TestRuntimeStoreCleanupDeadLeavesMismatchedFiles(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	store := daemon.RuntimeStore{Dir: t.TempDir()}
-	pid := deadPID(t)
-	dead := daemon.RuntimeRecord{
-		PID:       pid,
-		Network:   daemon.NetworkTCP,
-		Address:   "127.0.0.1:7474",
-		StartedAt: time.Now(),
-	}
-	_, err := store.Write(dead)
-	require.NoError(err)
-
-	mismatchPath, err := store.Path(pid + 1)
-	require.NoError(err)
-	err = os.WriteFile(mismatchPath, []byte(`{"pid":`+strconv.Itoa(pid)+`,"address":"127.0.0.1:7475"}`), 0o644)
-	require.NoError(err)
-
-	removed, err := store.CleanupDead()
-	require.NoError(err)
-	assert.Equal(1, removed)
-	deadPath, err := store.Path(pid)
-	require.NoError(err)
-	_, err = os.Stat(deadPath)
-	assert.True(os.IsNotExist(err), "dead runtime still exists or unexpected stat error: %v", err)
-	_, err = os.Stat(mismatchPath)
-	require.NoError(err)
-}
-
-func TestRuntimeStoreCleanupDeadValidationModes(t *testing.T) {
 	for _, validate := range []bool{false, true} {
 		t.Run(strconv.FormatBool(validate), func(t *testing.T) {
 			store := daemon.RuntimeStore{Dir: t.TempDir(), ValidateFiles: validate}
