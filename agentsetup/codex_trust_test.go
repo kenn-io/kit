@@ -380,7 +380,7 @@ func TestHookReports(t *testing.T) {
 }
 
 func TestHookConsentFlow(t *testing.T) {
-	for _, name := range []string{"failed install", "check failure", "workspace write failure", "baseline", "mcp", "decline", "nonterminal"} {
+	for _, name := range []string{"failed install", "check failure", "check error", "workspace write failure", "baseline", "mcp", "decline", "nonterminal"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			workspace := filepath.Join(dir, "workspace")
@@ -441,13 +441,16 @@ func TestHookConsentFlow(t *testing.T) {
 					if name == "check failure" && checksAfterInstall == 1 {
 						return Status{State: StateUnknown, Reason: "Codex didn't list all hooks"}, nil
 					}
-					if name == "check failure" && checksAfterInstall > 1 {
+					if name == "check error" && checksAfterInstall == 1 {
+						return Status{}, errors.New("custom check failed")
+					}
+					if (name == "check failure" || name == "check error") && checksAfterInstall > 1 {
 						return Status{State: StateOK}, nil
 					}
 				}
 				return status, err
 			}
-			if name == "check failure" {
+			if name == "check failure" || name == "check error" {
 				item.workspaceDir = ""
 			}
 			if name == "mcp" {
@@ -477,7 +480,7 @@ func TestHookConsentFlow(t *testing.T) {
 				assert.Equal(t, StateFailed, report.Rows[0].State)
 				assert.Contains(t, report.Rows[0].Reason, "installation failed")
 				assert.Empty(t, output)
-			case "check failure":
+			case "check failure", "check error":
 				assert.Equal(t, StateOK, report.Rows[0].State)
 				assert.Equal(t, 2, checksAfterInstall)
 				assert.Contains(t, string(output), "Trust these 1 example hooks")
