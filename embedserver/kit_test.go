@@ -120,11 +120,16 @@ func TestKitBackendsDirectAndHTTP(t *testing.T) {
 					}
 					w.Header().Set("Content-Type", "application/json")
 					if kind == "vertex" {
-						parts := req["content"].(map[string]any)["parts"].([]any)
-						if text, ok := parts[0].(map[string]any)["text"].(string); ok {
-							seen = append(seen, text)
+						requests := req["requests"].([]any)
+						embeddings := make([]map[string]any, len(requests))
+						for i, request := range requests {
+							parts := request.(map[string]any)["content"].(map[string]any)["parts"].([]any)
+							if text, ok := parts[0].(map[string]any)["text"].(string); ok {
+								seen = append(seen, text)
+							}
+							embeddings[i] = map[string]any{"values": []float32{0.6, 0.8}}
 						}
-						_, _ = w.Write([]byte(`{"embedding":{"values":[0.6,0.8]}}`))
+						assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"embeddings": embeddings}))
 						return
 					}
 					inputs := req["input"].([]any)
