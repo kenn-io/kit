@@ -45,6 +45,12 @@
 - Normalize with L2 only when the model normalization says so. Always reject
   a non-finite component, a null component, or a zero norm.
 - Do not copy provider bodies into errors.
+- Vertex `gemini-embedding-2` models use `:batchEmbedContents` with up to
+  250 inputs and send `autoTruncate: false` in every request's
+  `embedContentConfig`. That endpoint has no `truncated` flag, so without it
+  Vertex silently returns a vector of the first 8,192 tokens. With it, an
+  over-limit input fails the batch with a 400 that classifies as
+  `ReasonInputTooLong`, and the batch is split until that input is alone.
 - A Vertex `gemini-embedding-2` client needs a role prefix or formatter.
   The model ignores task types, so without one a query and a document with
   the same text get the same vector. Kit must not add prefixes itself: they

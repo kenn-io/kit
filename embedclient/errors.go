@@ -108,10 +108,9 @@ func (r Reason) String() string {
 	}
 }
 
-// APIError is a non-2xx embedding response, or a 200 from Gemini Embedding 2
-// that reports truncated input. Reason classifies it; the provider body is
-// read only to classify and is never kept or echoed. Message holds guidance
-// for selected errors from a Kit service.
+// APIError is a non-2xx embedding response. Reason classifies it; the
+// provider body is read only to classify and is never kept or echoed.
+// Message holds guidance for selected errors from a Kit service.
 type APIError struct {
 	StatusCode int
 	RetryAfter time.Duration
@@ -134,8 +133,7 @@ func (e *APIError) Is(target error) bool {
 // InputRejected reports that the endpoint refused this input itself: it is
 // too long or refused by policy. The same input will fail again, and other
 // inputs may succeed. A 400 Kit cannot attribute to the input is not an input
-// rejection. A Gemini Embedding 2 response with truncated:true is one, with
-// StatusCode 200, because its vector covers only part of the input.
+// rejection.
 func (e *APIError) InputRejected() bool {
 	return e.Reason == ReasonInputTooLong || e.Reason == ReasonContentPolicy
 }

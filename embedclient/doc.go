@@ -1,19 +1,23 @@
 // Package embedclient calls Kit, OpenAI-compatible, and Vertex embedding endpoints.
 //
 // Vertex predict requests use task type RETRIEVAL_DOCUMENT for document roles
-// and RETRIEVAL_QUERY for query roles. Gemini embedding 2 uses embedContent
-// and ignores task types, so New requires a role prefix or formatter that
-// carries its task, such as "task: search result | query: " for queries and
-// "title: none | text: " for documents. Both request Model.Dimensions and
-// always return float vectors. InputTypeMode, RequestDimensions, and
-// EncodingFormat do not change a Vertex request.
+// and RETRIEVAL_QUERY for query roles. Gemini embedding 2 uses
+// batchEmbedContents and ignores task types, so New requires a role prefix or
+// formatter that carries its task, such as "task: search result | query: " for
+// queries and "title: none | text: " for documents. Both request
+// Model.Dimensions with automatic truncation off and always return float
+// vectors. InputTypeMode, RequestDimensions, and EncodingFormat do not change
+// a Vertex request.
 //
-// Vertex sends up to 250 inputs per request for gemini-embedding-001,
-// text-embedding-005, and text-multilingual-embedding-002, and one for other
-// models, further capped by Batch.Items. A Vertex 400 that names a
-// token limit is an input rejection; a request with more than one input is split
-// in halves when it receives one. Set Batch.Items so a request stays under
-// 20,000 tokens to avoid failed first attempts.
+// Vertex sends up to 250 inputs per request for gemini-embedding-2,
+// gemini-embedding-001, text-embedding-005, and
+// text-multilingual-embedding-002, and one for other models, further capped
+// by Batch.Items. A Vertex 400 that names a token limit is an input rejection;
+// a request with more than one input is split in halves when it receives one.
+// For gemini-embedding-2 that 400 means one input is over 8,192 tokens, since
+// a full batch of inputs under that limit is accepted. For the predict models,
+// set Batch.Items so a request stays under 20,000 tokens to avoid failed first
+// attempts.
 // GoogleHTTPClient supplies Application Default Credentials; pass it as
 // Options.HTTP.
 //

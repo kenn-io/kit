@@ -16,9 +16,13 @@ import (
 
 func TestVertexMedia(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := readBody(t, r)
-		assert.Equal(t, map[string]any{"parts": []any{map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": "AQID"}}}}, body["content"])
-		writeJSON(t, w, map[string]any{"embedding": map[string]any{"values": []float64{3, 4}}})
+		assert.Equal(t, "/publishers/google/models/gemini-embedding-2:batchEmbedContents", r.URL.Path)
+		requests := readBody(t, r)["requests"].([]any)
+		assert.Equal(t, []any{map[string]any{
+			"content":            map[string]any{"parts": []any{map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": "AQID"}}}},
+			"embedContentConfig": map[string]any{"outputDimensionality": float64(2), "autoTruncate": false},
+		}}, requests)
+		writeJSON(t, w, map[string]any{"embeddings": []any{map[string]any{"values": []float64{3, 4}}}})
 	}))
 	t.Cleanup(server.Close)
 	model := unitModel()

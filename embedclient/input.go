@@ -63,7 +63,7 @@ func (c *Client) encodeInputs(ctx context.Context, dims int, inputs []Input, for
 		if err := in.Validate(); err != nil {
 			return nil, fmt.Errorf("embed input %d: %w", i, err)
 		}
-		if in.MediaType != "" && c.api != embedconfig.APIKit && (c.api != embedconfig.APIVertex || !strings.HasPrefix(c.model.Name, "gemini-embedding-2")) {
+		if in.MediaType != "" && c.api != embedconfig.APIKit && (c.api != embedconfig.APIVertex || !isGeminiEmbedding2(c.model.Name)) {
 			return nil, fmt.Errorf("embed input %d: %w", i, embedmodel.ErrUnsupportedContent)
 		}
 		if format && in.MediaType == "" {
@@ -82,7 +82,7 @@ func (c *Client) encodeInputs(ctx context.Context, dims int, inputs []Input, for
 }
 
 func (c *Client) formatText(role embedconfig.Role, text string) (string, error) {
-	if c.api == embedconfig.APIKit && strings.HasPrefix(c.model.Name, "gemini-embedding-2") {
+	if c.api == embedconfig.APIKit && isGeminiEmbedding2(c.model.Name) {
 		if err := validateGeminiEmbedding2Roles(c.roles); err != nil {
 			return "", err
 		}
