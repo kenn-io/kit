@@ -99,12 +99,7 @@ func TestTrustCodexConformance(t *testing.T) {
 			isTerminal = func(int) bool { return tc.terminal }
 			t.Cleanup(func() { isTerminal = previous })
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example agent setup", Items: func(string) ([]Item, error) {
-				return []Item{{Name: "hooks", Install: func(ctx context.Context) error {
-					for _, registration := range ours {
-						if _, err := agenthook.Check(ctx, agenthook.AgentCodex, registration); err != nil {
-							return err
-						}
-					}
+				return []Item{{Name: "hooks", Install: func(context.Context) error {
 					if _, err := agenthook.Install(agenthook.AgentCodex, outside); err != nil {
 						return err
 					}
@@ -208,11 +203,7 @@ func TestCodexConsentInstallAndWriteErrors(t *testing.T) {
 			registration := agenthook.InstallOptions{Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
 			checks := 0
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) {
-				return []Item{{Name: "hooks", Install: func(ctx context.Context) error {
-					_, err := agenthook.Check(ctx, agenthook.AgentCodex, registration)
-					if err != nil {
-						return err
-					}
+				return []Item{{Name: "hooks", Install: func(context.Context) error {
 					if _, err := agenthook.Install(agenthook.AgentCodex, registration); err != nil {
 						return err
 					}
@@ -283,51 +274,6 @@ func (w *signalWriter) Write(p []byte) (int, error) {
 		close(w.ready)
 	}
 	return len(p), nil
-}
-
-func TestBuiltinHooksConsent(t *testing.T) {
-	if _, err := exec.LookPath("codex"); err != nil {
-		t.Skip("Codex CLI is required for native conformance")
-	}
-	dir := t.TempDir()
-	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
-		t.Setenv(key, dir)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Chdir(dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[features]\nplugins = false\n"), 0o600))
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	registration := agenthook.InstallOptions{Executable: executable, Arguments: []string{"builtin-marker"}, Marker: "builtin-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
-	opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{Hooks("codex", registration)}, nil }}
-	previous := isTerminal
-	isTerminal = func(int) bool { return true }
-	t.Cleanup(func() { isTerminal = previous })
-	firstPromptSeen := false
-	for _, checkOnly := range []bool{false, false, true} {
-		in, writer, err := os.Pipe()
-		require.NoError(t, err)
-		_, err = writer.WriteString("y\n")
-		require.NoError(t, err)
-		require.NoError(t, writer.Close())
-		out, err := os.CreateTemp(dir, "output")
-		require.NoError(t, err)
-		opts.CheckOnly = checkOnly
-		report, err := run(t.Context(), opts, in, out)
-		require.NoError(t, err)
-		assert.Equal(t, StateOK, report.Rows[0].State)
-		data, err := os.ReadFile(out.Name())
-		require.NoError(t, err)
-		if checkOnly || firstPromptSeen {
-			assert.Empty(t, data)
-		} else {
-			assert.Contains(t, string(data), "Trust these 1 example hooks")
-			firstPromptSeen = true
-		}
-		require.NoError(t, in.Close())
-		require.NoError(t, out.Close())
-	}
 }
 
 func TestCustomHookInstallWithoutPrecheck(t *testing.T) {
@@ -609,61 +555,51 @@ func cwdForTest(t *testing.T) string {
 }
 
 func TestHookWorkspaceConsent(t *testing.T) {
-	for _, builtin := range []bool{true, false} {
-		t.Run(fmt.Sprint("builtin=", builtin), func(t *testing.T) {
-			dir := t.TempDir()
-			workspace := filepath.Join(dir, "workspace")
-			require.NoError(t, os.Mkdir(workspace, 0o700))
-			t.Chdir(dir)
-			t.Setenv("CODEX_HOME", dir)
-			t.Setenv("SETUP_HELPER", "1")
-			t.Setenv("SETUP_WORKSPACE_ONLY", workspace)
-			t.Setenv("SETUP_CONSENT_MARKER", filepath.Join(dir, "hooks.json"))
-			executable := testserver.InstallExecutable(t, "codex")
-			registration := agenthook.InstallOptions{WorkspaceDir: workspace, Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
-			item := Hooks("codex", registration)
-			if !builtin {
-				item = Item{Name: "custom hook", WorkspaceDir: workspace, Install: func(context.Context) error {
-					_, err := agenthook.Install(agenthook.AgentCodex, registration)
-					return err
-				}, Check: item.Check}
-			}
-			previous := isTerminal
-			isTerminal = func(int) bool { return true }
-			t.Cleanup(func() { isTerminal = previous })
-			in, writer, err := os.Pipe()
-			require.NoError(t, err)
-			defer in.Close()
-			_, err = writer.WriteString("y\n")
-			require.NoError(t, err)
-			require.NoError(t, writer.Close())
-			out, err := os.CreateTemp(dir, "output")
-			require.NoError(t, err)
-			defer out.Close()
-			report, err := run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, in, out)
-			require.NoError(t, err)
-			assert.Equal(t, StateUntrusted, report.Rows[0].State)
-			data, err := os.ReadFile(out.Name())
-			require.NoError(t, err)
-			assert.Contains(t, string(data), "Trust these 1 example hooks")
-			assert.Contains(t, string(data), "write failed")
-			secondIn, secondWriter, err := os.Pipe()
-			require.NoError(t, err)
-			defer secondIn.Close()
-			_, err = secondWriter.WriteString("y\n")
-			require.NoError(t, err)
-			require.NoError(t, secondWriter.Close())
-			secondOut, err := os.CreateTemp(dir, "second-output")
-			require.NoError(t, err)
-			defer secondOut.Close()
-			report, err = run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, secondIn, secondOut)
-			require.NoError(t, err)
-			assert.Equal(t, StateUntrusted, report.Rows[0].State)
-			data, err = os.ReadFile(secondOut.Name())
-			require.NoError(t, err)
-			assert.Empty(t, data)
-		})
-	}
+	dir := t.TempDir()
+	workspace := filepath.Join(dir, "workspace")
+	require.NoError(t, os.Mkdir(workspace, 0o700))
+	t.Chdir(dir)
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("SETUP_HELPER", "1")
+	t.Setenv("SETUP_WORKSPACE_ONLY", workspace)
+	t.Setenv("SETUP_CONSENT_MARKER", filepath.Join(dir, "hooks.json"))
+	executable := testserver.InstallExecutable(t, "codex")
+	registration := agenthook.InstallOptions{WorkspaceDir: workspace, Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
+	item := Hooks("codex", registration)
+	previous := isTerminal
+	isTerminal = func(int) bool { return true }
+	t.Cleanup(func() { isTerminal = previous })
+	in, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	_, err = writer.WriteString("y\n")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	out, err := os.CreateTemp(dir, "output")
+	require.NoError(t, err)
+	defer out.Close()
+	report, err := run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, in, out)
+	require.NoError(t, err)
+	assert.Equal(t, StateUntrusted, report.Rows[0].State)
+	data, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "Trust these 1 example hooks")
+	assert.Contains(t, string(data), "write failed")
+	secondIn, secondWriter, err := os.Pipe()
+	require.NoError(t, err)
+	defer secondIn.Close()
+	_, err = secondWriter.WriteString("y\n")
+	require.NoError(t, err)
+	require.NoError(t, secondWriter.Close())
+	secondOut, err := os.CreateTemp(dir, "second-output")
+	require.NoError(t, err)
+	defer secondOut.Close()
+	report, err = run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, secondIn, secondOut)
+	require.NoError(t, err)
+	assert.Equal(t, StateUntrusted, report.Rows[0].State)
+	data, err = os.ReadFile(secondOut.Name())
+	require.NoError(t, err)
+	assert.Empty(t, data)
 }
 
 func TestHookReportsCompareEachWorkspace(t *testing.T) {

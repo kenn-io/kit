@@ -49,7 +49,7 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 		if e.agent != agenthook.AgentCodex || e.item.Install == nil || e.item.noHooks {
 			continue
 		}
-		cwd, err := filepath.Abs(e.item.WorkspaceDir)
+		cwd, err := filepath.Abs(e.item.workspaceDir)
 		if err == nil && !attempted[cwd] {
 			attempted[cwd] = true
 			var hooks []codexapp.Hook
@@ -66,26 +66,19 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 }
 
 type hookReports struct {
-	before      map[string][]codexapp.Hook
-	items       [][]codexapp.Hook
-	byWorkspace map[string][]codexapp.Hook
-	order       []string
+	before map[string][]codexapp.Hook
+	items  [][]codexapp.Hook
 }
 
 func newHookReports(before map[string][]codexapp.Hook, count int) *hookReports {
-	return &hookReports{before: before, items: make([][]codexapp.Hook, count), byWorkspace: make(map[string][]codexapp.Hook)}
+	return &hookReports{before: before, items: make([][]codexapp.Hook, count)}
 }
 
 func (r *hookReports) callback(index int) func(string, []codexapp.Hook) {
 	return func(cwd string, hooks []codexapp.Hook) {
-		if _, ok := r.before[cwd]; !ok {
-			return
+		if _, ok := r.before[cwd]; ok {
+			r.items[index] = append(r.items[index], hooks...)
 		}
-		if _, ok := r.byWorkspace[cwd]; !ok {
-			r.order = append(r.order, cwd)
-		}
-		r.items[index] = append(r.items[index], hooks...)
-		r.byWorkspace[cwd] = append(r.byWorkspace[cwd], hooks...)
 	}
 }
 
@@ -104,8 +97,8 @@ func (r *hookReports) newHooks() []codexapp.Hook {
 			}
 		}
 	}
-	for _, cwd := range r.order {
-		reported = append(reported, r.byWorkspace[cwd]...)
+	for _, hooks := range r.items {
+		reported = append(reported, hooks...)
 	}
 	return newHooks(before, reported)
 }

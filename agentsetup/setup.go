@@ -28,15 +28,13 @@ type Options struct {
 // Item describes one independently installed and checked piece of setup.
 // Install must be idempotent and complete its item before returning nil. Check is required by Run.
 type Item struct {
-	Name string
-	// WorkspaceDir identifies the Codex workspace inspected by Check; blank uses the process directory.
-	// Set it when a custom item's Check inspects another workspace so setup can offer consent.
-	WorkspaceDir string
+	Name         string
 	Install      func(context.Context) error
 	Check        func(context.Context) (Status, error)
 	Commands     func() (agenthook.Commands, error)
 	retrySetup   bool
 	noHooks      bool
+	workspaceDir string
 }
 
 type entry struct {

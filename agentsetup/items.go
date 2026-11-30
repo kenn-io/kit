@@ -15,7 +15,7 @@ import (
 func Hooks(agent string, opts agenthook.InstallOptions) Item {
 	a := agenthook.Agent(agent)
 	_, known := agenthook.LookupProfile(a)
-	item := Item{Name: "hooks", WorkspaceDir: opts.WorkspaceDir, retrySetup: true, Check: func(ctx context.Context) (Status, error) {
+	item := Item{Name: "hooks", workspaceDir: opts.WorkspaceDir, retrySetup: true, Check: func(ctx context.Context) (Status, error) {
 		if !known {
 			return Status{State: StateUnknown, Reason: "Hook inspection is unavailable for " + agent, NextStep: "Inspect hooks in " + agent}, nil
 		}
