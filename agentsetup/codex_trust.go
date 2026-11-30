@@ -79,6 +79,10 @@ func confirmHooks(ctx context.Context, in io.Reader, out io.Writer, setupCommand
 	if err != nil {
 		return false
 	}
+	if err := setConsentInputMode(in); err != nil {
+		_ = reader.Close()
+		return false
+	}
 	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { reader.Cancel(); close(done) })
 	line, err := bufio.NewReader(reader).ReadString('\n')

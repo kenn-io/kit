@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/internal/codexapp"
 	"go.kenn.io/kit/internal/codexapp/testserver"
 )
@@ -246,6 +248,9 @@ func TestCodexConsentInstallAndWriteErrors(t *testing.T) {
 }
 
 func TestConfirmHooksCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows console cancellation is covered by TestConsentWindowsConsole")
+	}
 	in, writer, err := os.Pipe()
 	require.NoError(t, err)
 	defer in.Close()
@@ -521,4 +526,32 @@ func TestCodexConsentJSONOutput(t *testing.T) {
 	prompt, err := os.ReadFile(errOut.Name())
 	require.NoError(t, err)
 	assert.Contains(t, string(prompt), "Trust these 1 example hooks")
+}
+
+func TestMCPOnlySkipsHookDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SETUP_HELPER", "1")
+	launches := filepath.Join(dir, "launches")
+	t.Setenv("SETUP_LAUNCHES", launches)
+	testserver.InstallExecutable(t, "codex")
+	previous := isTerminal
+	isTerminal = func(int) bool { return true }
+	t.Cleanup(func() { isTerminal = previous })
+	in, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	require.NoError(t, writer.Close())
+	out, err := os.CreateTemp(dir, "output")
+	require.NoError(t, err)
+	defer out.Close()
+	item := MCP("codex", "example", agentmcp.Server{Command: "example"})
+	installed := false
+	item.Install = func(context.Context) error { installed = true; return nil }
+	item.Check = func(context.Context) (Status, error) { return Status{State: StateOK}, nil }
+	report, err := run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, in, out)
+	require.NoError(t, err)
+	assert.True(t, installed)
+	assert.Equal(t, StateOK, report.Rows[0].State)
+	_, err = os.Stat(launches)
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

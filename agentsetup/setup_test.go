@@ -15,6 +15,14 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("SETUP_HELPER") != "" {
+		if path := os.Getenv("SETUP_LAUNCHES"); path != "" {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				os.Exit(1)
+			}
+			_, _ = f.WriteString("x")
+			_ = f.Close()
+		}
 		os.Exit(runHelper())
 	}
 	os.Exit(m.Run())

@@ -38,7 +38,7 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 func MCP(agent, name string, server agentmcp.Server) Item {
 	a := agentmcp.Agent(agent)
 	_, known := agentmcp.LookupProfile(a)
-	item := Item{Name: "mcp " + name, retrySetup: true, Check: func(ctx context.Context) (Status, error) {
+	item := Item{Name: "mcp " + name, retrySetup: true, noHooks: true, Check: func(ctx context.Context) (Status, error) {
 		if !known {
 			return Status{State: StateUnknown, Reason: "MCP inspection is unavailable for " + agent, NextStep: "Inspect the server in " + agent}, nil
 		}

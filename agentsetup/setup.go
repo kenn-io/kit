@@ -33,6 +33,7 @@ type Item struct {
 	Check      func(context.Context) (Status, error)
 	Commands   func() (agenthook.Commands, error)
 	retrySetup bool
+	noHooks    bool
 }
 
 type entry struct {
@@ -139,7 +140,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	var snapshotOK bool
 	if !opts.CheckOnly && terminal(in) && terminal(errOut) {
 		for _, e := range entries {
-			if e.agent == agenthook.AgentCodex && e.item.Install != nil {
+			if e.agent == agenthook.AgentCodex && e.item.Install != nil && !e.item.noHooks {
 				before, err = snapshot(ctx)
 				snapshotOK = err == nil
 				break
