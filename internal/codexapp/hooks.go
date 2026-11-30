@@ -21,7 +21,7 @@ type Hook struct {
 }
 
 // ErrHooksUnreported means Codex did not report the requested workspace.
-var ErrHooksUnreported = errors.New("Codex didn't report hooks for this folder")
+var ErrHooksUnreported = errors.New("the Codex app server didn't report hooks for this folder")
 
 // ListHooks returns discovery results for one workspace.
 func ListHooks(client *Client, cwd string) ([]Hook, []jsontext.Value, error) {

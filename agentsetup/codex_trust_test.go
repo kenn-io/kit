@@ -101,16 +101,54 @@ func TestTrustCodexConformance(t *testing.T) {
 			in, writer, err := os.Pipe()
 			require.NoError(t, err)
 			defer in.Close()
+			out, err := os.CreateTemp(dir, "output")
+			require.NoError(t, err)
+			defer out.Close()
+			outputReader, outputWriter, err := os.Pipe()
+			require.NoError(t, err)
+			defer outputReader.Close()
+			defer outputWriter.Close()
+			promptWritten := make(chan struct{})
+			outputDone := make(chan struct{})
+			go func() {
+				defer close(outputDone)
+				var captured strings.Builder
+				buf := make([]byte, 4096)
+				promptSignaled := false
+				for {
+					n, err := outputReader.Read(buf)
+					if n > 0 {
+						_, _ = out.Write(buf[:n])
+						_, _ = captured.Write(buf[:n])
+						if !promptSignaled && strings.Contains(captured.String(), "Trust these") {
+							close(promptWritten)
+							promptSignaled = true
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var answerDone chan struct{}
 			if tc.delay {
-				go func() { time.Sleep(11 * time.Second); _, _ = writer.WriteString(tc.answer); _ = writer.Close() }()
+				answerDone = make(chan struct{})
+				go func() {
+					defer close(answerDone)
+					select {
+					case <-promptWritten:
+						_, _ = writer.WriteString(tc.answer)
+					case <-ctx.Done():
+					}
+					_ = writer.Close()
+				}()
 			} else {
 				_, err = writer.WriteString(tc.answer)
 				require.NoError(t, err)
 				require.NoError(t, writer.Close())
 			}
-			out, err := os.CreateTemp(dir, "output")
-			require.NoError(t, err)
-			defer out.Close()
 			previous := isTerminal
 			isTerminal = func(int) bool { return tc.terminal }
 			t.Cleanup(func() { isTerminal = previous })
@@ -146,8 +184,14 @@ func TestTrustCodexConformance(t *testing.T) {
 					return Status{State: State(result.State), Reason: result.Reason, NextStep: result.NextStep}, err
 				}}, {Name: "other", Install: func(context.Context) error { return errors.New("other item failed") }, Check: func(context.Context) (Status, error) { return Status{State: StateOK}, nil }}}, nil
 			}}
-			report, err := run(t.Context(), opts, in, out)
+			report, err := run(ctx, opts, in, outputWriter)
 			require.NoError(t, err)
+			cancel()
+			require.NoError(t, outputWriter.Close())
+			<-outputDone
+			if answerDone != nil {
+				<-answerDone
+			}
 			assert.Equal(t, StateUntrusted, report.Rows[1].State)
 			assert.Equal(t, StateFailed, report.Rows[2].State)
 			if tc.trusted {

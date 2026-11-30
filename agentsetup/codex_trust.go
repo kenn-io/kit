@@ -33,7 +33,7 @@ func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
 		return nil, err
 	}
 	if len(loadErrors) > 0 {
-		return nil, fmt.Errorf("Codex hook discovery: %s", loadErrors)
+		return nil, fmt.Errorf("discover Codex hooks: %s", loadErrors)
 	}
 	return hooks, nil
 }
