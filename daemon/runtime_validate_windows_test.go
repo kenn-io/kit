@@ -71,6 +71,69 @@ func TestRuntimeStoreDefaultAvoidsRepair(t *testing.T) {
 	}
 }
 
+func TestRuntimeStoreBusyRecordAvoidsRepair(t *testing.T) {
+	for _, operation := range []string{"list", "write", "cleanup", "read", "lock-path", "repair-later-record"} {
+		t.Run(operation, func(t *testing.T) {
+			store := daemon.RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
+			_, err := store.Write(daemon.RuntimeRecord{PID: 100, Address: "127.0.0.1:100"})
+			require.NoError(t, err)
+			busyPath, err := store.Write(daemon.RuntimeRecord{PID: 200, Address: "127.0.0.1:200"})
+			require.NoError(t, err)
+			if operation == "lock-path" {
+				busyPath, err = store.LockPath()
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(busyPath, nil, 0o600))
+			}
+			child := filepath.Join(store.Dir, "nested", "deeper", "file")
+			require.NoError(t, os.MkdirAll(filepath.Dir(child), 0o700))
+			require.NoError(t, os.WriteFile(child, nil, 0o600))
+			var broadPath, broadBefore string
+			if operation == "repair-later-record" {
+				broadPath, err = store.Write(daemon.RuntimeRecord{PID: 300, Address: "127.0.0.1:300"})
+				require.NoError(t, err)
+				setBroadACL(t, broadPath)
+				broadBefore = fileDACL(t, broadPath)
+			}
+			path16, err := windows.UTF16PtrFromString(busyPath)
+			require.NoError(t, err)
+			handle, err := windows.CreateFile(path16, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, windows.CloseHandle(handle)) })
+			before := changeTime(t, child)
+			switch operation {
+			case "list":
+				records, err := store.List()
+				require.NoError(t, err)
+				require.Len(t, records, 1)
+				require.Equal(t, 100, records[0].PID)
+			case "write":
+				path, err := store.Write(daemon.RuntimeRecord{PID: 300, Address: "127.0.0.1:300"})
+				require.NoError(t, err)
+				require.FileExists(t, path)
+			case "cleanup":
+				_, err := store.CleanupDead()
+				require.NoError(t, err)
+				require.FileExists(t, busyPath)
+			case "read":
+				_, err := store.Read(busyPath)
+				require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+			case "lock-path":
+				_, err := store.LockPath()
+				require.ErrorIs(t, err, windows.ERROR_SHARING_VIOLATION)
+			case "repair-later-record":
+				_, err := store.List()
+				require.NoError(t, err)
+				require.NotEqual(t, broadBefore, fileDACL(t, broadPath))
+			}
+			if operation == "repair-later-record" {
+				require.NotEqual(t, before, changeTime(t, child))
+			} else {
+				require.Equal(t, before, changeTime(t, child))
+			}
+		})
+	}
+}
+
 func changeTime(t *testing.T, path string) int64 {
 	t.Helper()
 	file, err := os.Open(path)
@@ -140,11 +203,11 @@ func TestRuntimeStoreRepairsRelevantFile(t *testing.T) {
 	}
 }
 
-func TestRuntimeStoreValidateFilesWithoutRepair(t *testing.T) {
-	for _, name := range []string{"valid", "junction", "invalid-json", "pid-mismatch", "missing-address"} {
+func TestRuntimeStoreDefaultSkipsInvalidRecords(t *testing.T) {
+	for _, name := range []string{"junction", "invalid-json", "pid-mismatch", "missing-address"} {
 		t.Run(name, func(t *testing.T) {
 			base := t.TempDir()
-			store := daemon.RuntimeStore{Dir: filepath.Join(base, "runtime"), ValidateFiles: true}
+			store := daemon.RuntimeStore{Dir: filepath.Join(base, "runtime")}
 			_, err := store.Write(daemon.RuntimeRecord{PID: 123, Address: "127.0.0.1:123"})
 			require.NoError(t, err)
 			path := filepath.Join(store.Dir, "daemon.999.json")

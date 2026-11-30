@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/fsname"
+	"go.kenn.io/kit/internal/renamebusy"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -69,8 +70,8 @@ func (r RuntimeRecord) Endpoint() Endpoint {
 type RuntimeStore struct {
 	Dir    string
 	Prefix string
-	// ValidateFiles enables validation before deep repair. Windows enables it by
-	// default. Failed or unsupported checks use deep repair.
+	// ValidateFiles enables validation before deep repair. Windows validates
+	// regardless of this field's value. Failed or unsupported checks use deep repair.
 	// On Windows, other descendants are repaired only when a directory or relevant file check fails.
 	ValidateFiles bool
 }
@@ -138,8 +139,13 @@ func (s RuntimeStore) prepareDirForRecords(prefix string) error {
 }
 
 func (s RuntimeStore) prepareFile(path string) error {
-	if s.validateFiles() && s.validateDir() == nil && validatePrivateRuntimeDirForWrite(s.Dir) == nil && (path == "" || validateLockFile(path) == nil) {
-		return nil
+	if s.validateFiles() && s.validateDir() == nil && validatePrivateRuntimeDirForWrite(s.Dir) == nil {
+		if path == "" {
+			return nil
+		}
+		if err := validateLockFile(path); err == nil || renamebusy.Busy(err) {
+			return err
+		}
 	}
 	return s.prepareDir()
 }
@@ -351,7 +357,7 @@ func (s RuntimeStore) scanValidated(prefix string, read, failOnRead bool) ([]Run
 			continue
 		}
 		file, err := openValidated(filepath.Join(s.Dir, entry.Name()))
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || renamebusy.Busy(err) {
 			continue
 		}
 		if err != nil {

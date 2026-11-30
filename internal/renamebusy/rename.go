@@ -16,6 +16,9 @@ const (
 	defaultPoll    = 5 * time.Millisecond
 )
 
+// Busy reports whether a Windows sharing violation caused err.
+func Busy(err error) bool { return fileBusy(err) }
+
 // Replace retries Windows sharing violations for timeout. It returns the last
 // filesystem error. timeout must be positive; a nonpositive elapsed limit
 // permits unlimited retries.
