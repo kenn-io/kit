@@ -90,6 +90,8 @@
 - Do not silently enable an agent's hook auto-approval setting. Setup may record
   Codex trust only for hooks it wrote in that run, after a terminal prompt lists
   their commands and gets an explicit yes. Check never writes trust.
+- Codex Check reports its validated workspace through setup's internal hook
+  callback before returning Missing, even when no hooks are installed.
 - JSON and YAML writes must preserve symlinked config paths and existing file
   mode bits. `writeConfig` resolves a symlinked path only to create the
   target's directory, then writes through the original path with

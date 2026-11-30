@@ -109,7 +109,7 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	}
 	hooks, loadErrors, err := codexapp.ListHooks(client, cwd)
 	if errors.Is(err, codexapp.ErrHooksUnreported) {
-		return CheckUnknown, err.Error(), "Check hooks in Codex and retry", nil
+		return CheckUnknown, "Codex didn't report hooks for this folder", "Check hooks in Codex and retry", nil
 	}
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check hooks in Codex and retry")
@@ -151,10 +151,10 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 			}
 		}
 	}
+	codexapp.ReportHooks(ctx, cwd, matched)
 	if count != len(owned) {
 		return CheckUnknown, "Codex didn't list all of this application's installed hooks", "Open Codex and run /hooks to review the hooks", nil
 	}
-	codexapp.ReportHooks(ctx, cwd, matched)
 	for _, state := range []CheckState{CheckDisabled, CheckModified, CheckUntrusted} {
 		if states[string(state)] {
 			return state, "Codex says these hooks need review: " + string(state), "Open Codex and run /hooks to review the hooks", nil

@@ -934,8 +934,6 @@ func TestCheckCodexReportsOwnedHooks(t *testing.T) {
 	require.NoError(t, err)
 	reply, err := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": []any{
 		map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "command": command.POSIX, "trustStatus": "untrusted", "enabled": true},
-		map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:1:0", "trustStatus": "untrusted", "enabled": true},
-		map[string]any{"source": "project", "sourcePath": path, "key": path + ":stop:0:0", "trustStatus": "untrusted", "enabled": true},
 	}, "errors": []any{}}}})
 	require.NoError(t, err)
 	t.Setenv("KIT_HOOK_CHECK_REPLY", string(reply))

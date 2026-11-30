@@ -3,6 +3,7 @@ package agentsetup
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,7 +39,45 @@ func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
 	return hooks, nil
 }
 
-// hookSnapshots reads each declared workspace before any installer runs.
+// checkWorkspaces returns the workspaces an item's Codex check reports hooks from. A
+// declared workspace is used as is; otherwise the check runs once, before install, so
+// the baseline comes from the workspace it reports, falling back to the process directory.
+func checkWorkspaces(ctx context.Context, item Item) ([]string, error) {
+	if item.workspaceDir != "" {
+		cwd, err := filepath.Abs(item.workspaceDir)
+		return []string{cwd}, err
+	}
+	var cwds []string
+	_, _ = item.Check(codexapp.WithHookReport(ctx, func(cwd string, _ []codexapp.Hook) { cwds = append(cwds, cwd) }))
+	if len(cwds) > 0 {
+		return cwds, nil
+	}
+	// No workspace reported: snapshot the process directory so a failure still surfaces.
+	// Consent only counts hooks reported from a snapshotted workspace, so this baseline
+	// cannot authorize a different workspace.
+	cwd, err := filepath.Abs("")
+	return []string{cwd}, err
+}
+
+// snapshotNew reads each workspace not yet attempted into before.
+func snapshotNew(ctx context.Context, cwds []string, attempted map[string]bool, before map[string][]codexapp.Hook) error {
+	var errs []error
+	for _, cwd := range cwds {
+		if attempted[cwd] {
+			continue
+		}
+		attempted[cwd] = true
+		hooks, err := snapshot(ctx, cwd)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		before[cwd] = hooks
+	}
+	return errors.Join(errs...)
+}
+
+// hookSnapshots reads each workspace an installer's check reports before any installer runs.
 func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Writer) map[string][]codexapp.Hook {
 	before := make(map[string][]codexapp.Hook)
 	attempted := make(map[string]bool)
@@ -49,15 +88,8 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 		if e.agent != agenthook.AgentCodex || e.item.Install == nil || e.item.noHooks {
 			continue
 		}
-		cwd, err := filepath.Abs(e.item.workspaceDir)
-		if err == nil && !attempted[cwd] {
-			attempted[cwd] = true
-			var hooks []codexapp.Hook
-			hooks, err = snapshot(ctx, cwd)
-			if err == nil {
-				before[cwd] = hooks
-			}
-		}
+		cwds, err := checkWorkspaces(ctx, e.item)
+		err = errors.Join(err, snapshotNew(ctx, cwds, attempted, before))
 		if err != nil {
 			_, _ = fmt.Fprintf(out, "Could not inspect Codex hooks: %v\n", err)
 		}
@@ -121,7 +153,7 @@ func newHooks(before, reported []codexapp.Hook) []codexapp.Hook {
 			counts[key]--
 			continue
 		}
-		if hook.Enabled && (hook.TrustStatus == "untrusted" || hook.TrustStatus == "modified") && hook.Key != "" && hook.CurrentHash != "" && hook.Command != "" {
+		if hook.Enabled && (hook.TrustStatus == "untrusted" || hook.TrustStatus == "modified") && hook.CurrentHash != "" {
 			result = append(result, hook)
 		}
 	}

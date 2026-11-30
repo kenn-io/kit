@@ -138,7 +138,6 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		report.Rows[i] = Row{Agent: string(e.agent), AgentName: e.name, Piece: e.item.Name, State: StateUnknown, Reason: "Setup interrupted; readiness was not checked", NextStep: opts.repairCommand()}
 	}
 	before := hookSnapshots(ctx, entries, opts.CheckOnly || !terminal(in) || !terminal(errOut), errOut)
-	success := make([]bool, len(entries))
 	installFailed := make([]bool, len(entries))
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
@@ -148,8 +147,6 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			if err := e.item.Install(ctx); err != nil {
 				installFailed[i] = true
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
-			} else {
-				success[i] = true
 			}
 		}
 	}
@@ -182,7 +179,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			return report, err
 		}
 		checkCtx := ctx
-		if len(before) > 0 && success[i] && e.agent == agenthook.AgentCodex {
+		if len(before) > 0 && e.item.Install != nil && !installFailed[i] && e.agent == agenthook.AgentCodex {
 			checkCtx = codexapp.WithHookReport(ctx, reports.callback(i))
 		}
 		if err := check(i, e, checkCtx); err != nil {

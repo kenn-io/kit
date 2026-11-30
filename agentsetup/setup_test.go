@@ -70,8 +70,10 @@ func runHelper() int {
 					}
 					data, _ := os.ReadFile(path)
 					_ = json.Unmarshal(data, &config)
-					if len(config.Hooks.Stop) > 0 && len(config.Hooks.Stop[0].Hooks) > 0 {
-						hooks = append(hooks, map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "eventName": "Stop", "command": config.Hooks.Stop[0].Hooks[0].Command, "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
+					for i, group := range config.Hooks.Stop {
+						if len(group.Hooks) > 0 {
+							hooks = append(hooks, map[string]any{"source": "user", "sourcePath": path, "key": fmt.Sprintf("%s:stop:%d:0", path, i), "eventName": "Stop", "command": group.Hooks[0].Command, "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
+						}
 					}
 				}
 				data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
@@ -90,6 +92,10 @@ func runHelper() int {
 			data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, string(data))
 		case "config/batchWrite":
+			if path := os.Getenv("SETUP_TRUST_WRITE_LOG"); path != "" {
+				data, _ := json.Marshal(request.Params)
+				_ = os.WriteFile(path, data, 0o600)
+			}
 			if os.Getenv("SETUP_TRUST_WRITE_SUCCESS") == "1" {
 				fmt.Printf("{\"id\":%d,\"result\":{}}\n", request.ID)
 			} else {
