@@ -43,10 +43,15 @@ func snapshot(ctx context.Context) ([]codexapp.Hook, error) {
 func written(before, after []codexapp.Hook) []codexapp.Hook {
 	counts := make(map[string]int)
 	for _, hook := range before {
-		counts[hook.CurrentHash]++
+		if hook.Source == "user" {
+			counts[hook.CurrentHash]++
+		}
 	}
 	var result []codexapp.Hook
 	for _, hook := range after {
+		if hook.Source != "user" {
+			continue
+		}
 		if counts[hook.CurrentHash] > 0 {
 			counts[hook.CurrentHash]--
 			continue

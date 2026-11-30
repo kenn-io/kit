@@ -3,6 +3,8 @@ package agentsetup
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/internal/codexapp"
+	"go.kenn.io/kit/internal/codexapp/testserver"
 )
 
 func TestWrittenCodexHooks(t *testing.T) {
@@ -27,6 +30,8 @@ func TestWrittenCodexHooks(t *testing.T) {
 	trusted := newHook
 	trusted.CurrentHash, trusted.TrustStatus = "trusted", "trusted"
 	assert.Equal(t, []codexapp.Hook{newHook}, written([]codexapp.Hook{old}, []codexapp.Hook{shifted, newHook, project, disabled, trusted}))
+	project.CurrentHash = newHook.CurrentHash
+	assert.Equal(t, []codexapp.Hook{newHook}, written([]codexapp.Hook{project}, []codexapp.Hook{project, newHook}))
 }
 
 func TestConfirmHooks(t *testing.T) {
@@ -110,6 +115,56 @@ func TestTrustCodexConformance(t *testing.T) {
 				} else {
 					assert.Equal(t, "untrusted", hook.TrustStatus)
 				}
+			}
+		})
+	}
+}
+
+func TestCodexConsentInstallAndWriteErrors(t *testing.T) {
+	for _, partial := range []bool{true, false} {
+		t.Run(fmt.Sprint("partial=", partial), func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("SETUP_HELPER", "1")
+			marker := filepath.Join(dir, "installed")
+			t.Setenv("SETUP_CONSENT_MARKER", marker)
+			testserver.InstallExecutable(t, "codex")
+			previous := isTerminal
+			isTerminal = func(int) bool { return true }
+			t.Cleanup(func() { isTerminal = previous })
+			in, err := os.CreateTemp(dir, "input")
+			require.NoError(t, err)
+			defer in.Close()
+			_, err = in.WriteString("y\n")
+			require.NoError(t, err)
+			_, err = in.Seek(0, 0)
+			require.NoError(t, err)
+			out, err := os.CreateTemp(dir, "output")
+			require.NoError(t, err)
+			defer out.Close()
+			opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) {
+				return []Item{{Name: "hooks", Install: func(context.Context) error {
+					if err := os.WriteFile(marker, []byte("installed"), 0o600); err != nil {
+						return err
+					}
+					if partial {
+						return errors.New("installation failed")
+					}
+					return nil
+				}, Check: func(context.Context) (Status, error) {
+					return Status{State: StateUntrusted, NextStep: "Review in Codex"}, nil
+				}}}, nil
+			}}
+			report, err := run(t.Context(), opts, in, out)
+			output, readErr := os.ReadFile(out.Name())
+			require.NoError(t, readErr)
+			if partial {
+				require.NoError(t, err)
+				assert.Empty(t, output)
+				assert.Equal(t, StateFailed, report.Rows[0].State)
+			} else {
+				require.ErrorContains(t, err, "write failed")
+				assert.Contains(t, string(output), "Trust these 1 example hooks")
+				assert.Equal(t, StateUntrusted, report.Rows[0].State)
 			}
 		})
 	}

@@ -114,7 +114,8 @@ func (opts Options) repairCommand() string {
 }
 
 // Run installs each item once in order, then checks final readiness. On cancellation,
-// it returns completed checks and marks unchecked items unknown.
+// it returns completed checks and marks unchecked items unknown. On a terminal,
+// it may read a consent answer from standard input and write the prompt to stderr.
 func Run(ctx context.Context, opts Options) (Report, error) {
 	return run(ctx, opts, os.Stdin, os.Stderr)
 }
@@ -152,14 +153,18 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if e.item.Install != nil && !opts.CheckOnly {
 			if err := e.item.Install(ctx); err != nil {
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
+				if e.agent == agenthook.AgentCodex {
+					snapshotOK = false
+				}
 			}
 		}
 	}
+	var trustErr error
 	if snapshotOK && ctx.Err() == nil {
 		if after, err := snapshot(ctx); err == nil {
 			hooks := written(before, after)
 			if len(hooks) > 0 && confirmHooks(in, errOut, opts.SetupCommand, hooks) {
-				_ = trustHooks(ctx, hooks)
+				trustErr = trustHooks(ctx, hooks)
 			}
 		}
 	}
@@ -187,5 +192,11 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		}
 		report.Rows[i].Status = status
 	}
-	return report, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
+	if trustErr != nil {
+		return report, fmt.Errorf("record Codex hook trust: %w", trustErr)
+	}
+	return report, nil
 }

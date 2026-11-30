@@ -41,6 +41,15 @@ func runHelper() int {
 		case "config/read":
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, `{"config":{"features":{"hooks":true}}}`)
 		case "hooks/list":
+			if marker := os.Getenv("SETUP_CONSENT_MARKER"); marker != "" {
+				var hooks []any
+				if _, err := os.Stat(marker); err == nil {
+					hooks = append(hooks, map[string]any{"source": "user", "key": "example:stop:0:0", "eventName": "Stop", "command": "example hook", "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
+				}
+				data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
+				fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, data)
+				continue
+			}
 			path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
 			trust := os.Getenv("SETUP_TRUST")
 			if trust == "" {
@@ -52,6 +61,8 @@ func runHelper() int {
 			}
 			data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, string(data))
+		case "config/batchWrite":
+			fmt.Printf("{\"id\":%d,\"error\":{\"code\":-1,\"message\":\"write failed\"}}\n", request.ID)
 		case "mcpServerStatus/list":
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, `{"data":[{"name":"example","tools":{},"toolsError":null}]}`)
 		default:
