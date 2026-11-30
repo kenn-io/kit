@@ -81,6 +81,33 @@ func TestRuntimeStoreCleanupDeadLeavesMismatchedFiles(t *testing.T) {
 	require.NoError(err)
 }
 
+func TestRuntimeStoreCleanupDeadValidationModes(t *testing.T) {
+	for _, validate := range []bool{false, true} {
+		t.Run(strconv.FormatBool(validate), func(t *testing.T) {
+			store := daemon.RuntimeStore{Dir: t.TempDir(), ValidateFiles: validate}
+			pid := deadPID(t)
+			dead, err := store.Write(daemon.RuntimeRecord{PID: pid, Address: "127.0.0.1:7474"})
+			require.NoError(t, err)
+			empty := filepath.Join(store.Dir, "daemon.0"+strconv.Itoa(pid)+".json")
+			require.NoError(t, os.WriteFile(empty, []byte(`{"pid":`+strconv.Itoa(pid)+`}`), 0o644))
+			mismatch, err := store.Path(pid + 1)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(mismatch, []byte(`{"pid":`+strconv.Itoa(pid)+`}`), 0o644))
+			malformed, err := store.Path(pid + 2)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(malformed, []byte("{"), 0o644))
+
+			removed, err := store.CleanupDead()
+			require.NoError(t, err)
+			assert.Equal(t, 2, removed)
+			assert.NoFileExists(t, dead)
+			assert.NoFileExists(t, empty)
+			assert.FileExists(t, mismatch)
+			assert.FileExists(t, malformed)
+		})
+	}
+}
+
 func TestRuntimeStoreRejectsPrefixTraversal(t *testing.T) {
 	require := require.New(t)
 

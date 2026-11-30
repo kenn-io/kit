@@ -67,8 +67,8 @@ func (r RuntimeRecord) Endpoint() Endpoint {
 type RuntimeStore struct {
 	Dir    string
 	Prefix string
-	// ValidateFiles opts List, LockPath and start locks into validation before
-	// deep repair. Other methods keep deep repair.
+	// ValidateFiles opts List, Write, CleanupDead, LockPath and start locks into
+	// validation before deep repair. Other methods keep deep repair.
 	ValidateFiles bool
 }
 
@@ -121,6 +121,14 @@ func (s RuntimeStore) prepareDir() error {
 		return fmt.Errorf("prepare runtime dir: %w", err)
 	}
 	return nil
+}
+
+func (s RuntimeStore) prepareDirForRecords() error {
+	if s.ValidateFiles {
+		_, err := s.List()
+		return err
+	}
+	return s.prepareDir()
 }
 
 // CheckWritable verifies that the calling process can create and remove a file
@@ -213,7 +221,7 @@ func (s RuntimeStore) ListenLockPath() (string, error) {
 
 // Write saves rec atomically and returns the final path.
 func (s RuntimeStore) Write(rec RuntimeRecord) (string, error) {
-	if err := s.prepareDir(); err != nil {
+	if err := s.prepareDirForRecords(); err != nil {
 		return "", err
 	}
 	if rec.PID <= 0 {
@@ -383,7 +391,7 @@ func (s RuntimeStore) CleanupDead() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := s.prepareDir(); err != nil {
+	if err := s.prepareDirForRecords(); err != nil {
 		return 0, err
 	}
 	entries, err := os.ReadDir(s.Dir)
