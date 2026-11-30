@@ -106,8 +106,9 @@ func New(opts Options) (*Client, error) {
 		method := ":predict"
 		limit := 1
 		switch {
-		case strings.HasPrefix(model.Name, "gemini-embedding-2"):
-			method = ":embedContent"
+		case isGeminiEmbedding2(model.Name):
+			method = ":batchEmbedContents"
+			limit = vertexMaxBatchItems
 			if err := validateGeminiEmbedding2Roles(roles); err != nil {
 				return nil, err
 			}

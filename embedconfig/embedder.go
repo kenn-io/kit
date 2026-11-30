@@ -23,7 +23,7 @@ type Embedder struct {
 	// /embed to a base ending in /v1. For Vertex, use
 	// VertexBaseURL to construct the publisher-model URL, or set base_url to
 	// https://us-central1-aiplatform.googleapis.com/v1/projects/project-a/locations/us-central1/publishers/google/models.
-	// The client appends the model name and its :predict or :embedContent method.
+	// The client appends the model name and its :predict or :batchEmbedContents method.
 	BaseURL string `toml:"base_url"`
 	// Model is the provider model name.
 	Model string `toml:"model"`

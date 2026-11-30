@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,41 +49,86 @@ func TestVertexPredict(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func TestVertexEmbedContent(t *testing.T) {
-	for _, truncated := range []bool{false, true} {
-		t.Run(strconv.FormatBool(truncated), func(t *testing.T) {
+func TestVertexBatchEmbedContents(t *testing.T) {
+	for _, name := range []string{"gemini-embedding-2", "gemini-embedding-2-preview"} {
+		t.Run(name, func(t *testing.T) {
 			var calls int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
-				assert.Equal(t, "/publishers/google/models/gemini-embedding-2-preview:embedContent", r.URL.Path)
-				body := readBody(t, r)
-				assert.Equal(t, map[string]any{"parts": []any{map[string]any{"text": "query: text"}}}, body["content"])
-				assert.InDelta(t, 2, body["embedContentConfig"].(map[string]any)["outputDimensionality"], 0)
-				writeJSON(t, w, map[string]any{"embedding": map[string]any{"values": []float64{3, 4}}, "truncated": truncated})
+				assert.Equal(t, "/publishers/google/models/"+name+":batchEmbedContents", r.URL.Path)
+				config := map[string]any{"outputDimensionality": float64(2), "autoTruncate": false}
+				assert.Equal(t, map[string]any{"requests": []any{
+					map[string]any{"content": map[string]any{"parts": []any{map[string]any{"text": "doc: alpha"}}}, "embedContentConfig": config},
+					map[string]any{"content": map[string]any{"parts": []any{map[string]any{"text": "query: beta"}}}, "embedContentConfig": config},
+				}}, readBody(t, r))
+				writeJSON(t, w, map[string]any{
+					"embeddings":    []any{map[string]any{"values": []float64{3, 4}}, map[string]any{"values": []float64{0, 1}}},
+					"usageMetadata": map[string]any{"promptTokenCount": 4},
+				})
 			}))
 			t.Cleanup(server.Close)
 			model := unitModel()
-			model.Name = "gemini-embedding-2-preview"
-			client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{QueryPrefix: "query: "}, Batch: embedconfig.Batch{Items: 300}})
+			model.Name = name
+			model.Normalization = embedconfig.NormalizationL2
+			client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{DocumentPrefix: "doc: ", QueryPrefix: "query: "}})
 			require.NoError(t, err)
-			vectors, err := client.EmbedTexts(t.Context(), embedconfig.RoleQuery, []string{"text", "text"})
-			if truncated {
-				var apiErr *embedclient.APIError
-				require.ErrorAs(t, err, &apiErr)
-				assert.Equal(t, http.StatusOK, apiErr.StatusCode)
-				assert.True(t, apiErr.InputRejected())
-				assert.Nil(t, vectors)
-				assert.Equal(t, 1, calls)
-			} else {
-				require.NoError(t, err)
-				require.Len(t, vectors, 2)
-				for _, vector := range vectors {
-					assert.InDeltaSlice(t, []float32{0.6, 0.8}, vector, 1e-6)
-				}
-				assert.Equal(t, 2, calls)
-			}
+			vectors, err := client.Embed(t.Context(), []embedmodel.Content{{Role: embedconfig.RoleDocument, Text: "alpha"}, {Role: embedconfig.RoleQuery, Text: "beta"}})
+			require.NoError(t, err)
+			require.Len(t, vectors, 2)
+			assert.InDeltaSlice(t, []float32{0.6, 0.8}, vectors[0], 1e-6)
+			assert.Equal(t, []float32{0, 1}, vectors[1])
+			assert.Equal(t, 1, calls)
 		})
 	}
+}
+
+// Vertex rejects a :batchEmbedContents input over the token limit with this
+// 400 when autoTruncate is false. The batch is split until the long input is
+// alone, and the error reports it as an input rejection.
+func TestVertexBatchEmbedContentsInputTooLong(t *testing.T) {
+	var sizes []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests := readBody(t, r)["requests"].([]any)
+		sizes = append(sizes, len(requests))
+		embeddings := make([]any, len(requests))
+		for i, request := range requests {
+			text := request.(map[string]any)["content"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"]
+			if text == "long" {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(t, w, map[string]any{"error": map[string]any{"code": 400, "status": "INVALID_ARGUMENT", "message": fmt.Sprintf("The input text at index %d exceeds the maximum number of tokens this model can process (8192), and auto_truncate has been set to false so the input cannot be processed. Actual token count: 60890", i)}})
+				return
+			}
+			embeddings[i] = map[string]any{"values": []float64{1, 0}}
+		}
+		writeJSON(t, w, map[string]any{"embeddings": embeddings})
+	}))
+	t.Cleanup(server.Close)
+	model := unitModel()
+	model.Name = "gemini-embedding-2"
+	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{DocumentFormatter: "titled"}})
+	require.NoError(t, err)
+	vectors, err := client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"a", "b", "long", "c"})
+	var apiErr *embedclient.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+	assert.Equal(t, embedclient.ReasonInputTooLong, apiErr.Reason)
+	assert.True(t, apiErr.InputRejected())
+	assert.Nil(t, vectors)
+	assert.Equal(t, []int{4, 2, 2, 1}, sizes)
+}
+
+func TestVertexBatchEmbedContentsCountMismatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"embeddings": []any{map[string]any{"values": []float64{1, 0}}}})
+	}))
+	t.Cleanup(server.Close)
+	model := unitModel()
+	model.Name = "gemini-embedding-2"
+	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{QueryPrefix: "query: "}})
+	require.NoError(t, err)
+	vectors, err := client.EmbedTexts(t.Context(), embedconfig.RoleQuery, []string{"a", "b"})
+	require.ErrorContains(t, err, "1 vectors for 2 inputs")
+	assert.Nil(t, vectors)
 }
 
 func TestVertexGeminiEmbedding2RequiresTaskRoles(t *testing.T) {
@@ -147,6 +193,8 @@ func TestVertexBatchItemsAndRequests(t *testing.T) {
 		message     string
 	}{
 		{"gemini capped", "gemini-embedding-001", 300, 251, []int{250, 1}, 0, ""},
+		{"gemini 2 capped", "gemini-embedding-2", 300, 251, []int{250, 1}, 0, ""},
+		{"gemini 2 preview capped", "gemini-embedding-2-preview", 300, 251, []int{250, 1}, 0, ""},
 		{"gemini caller cap", "gemini-embedding-001", 3, 4, []int{3, 1}, 0, ""},
 		{"text embedding capped", "text-embedding-005", 300, 251, []int{250, 1}, 0, ""},
 		{"multilingual capped", "text-multilingual-embedding-002", 300, 251, []int{250, 1}, 0, ""},
@@ -157,19 +205,36 @@ func TestVertexBatchItemsAndRequests(t *testing.T) {
 			var sizes []int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body := readBody(t, r)
-				instances := body["instances"].([]any)
-				sizes = append(sizes, len(instances))
-				if tc.rejectAbove > 0 && len(instances) > tc.rejectAbove {
+				gemini2 := strings.HasSuffix(r.URL.Path, ":batchEmbedContents")
+				items, _ := body["instances"].([]any)
+				if gemini2 {
+					items, _ = body["requests"].([]any)
+				}
+				sizes = append(sizes, len(items))
+				if tc.rejectAbove > 0 && len(items) > tc.rejectAbove {
 					w.WriteHeader(http.StatusBadRequest)
 					writeJSON(t, w, map[string]any{"error": map[string]any{"message": tc.message}})
 					return
 				}
-				predictions := make([]any, len(instances))
-				for i := range predictions {
-					content := instances[i].(map[string]any)["content"].(string)
-					value, err := strconv.Atoi(content)
+				vectors := make([]any, len(items))
+				for i, item := range items {
+					var content any
+					if gemini2 {
+						content = item.(map[string]any)["content"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"]
+					} else {
+						content = item.(map[string]any)["content"]
+					}
+					value, err := strconv.Atoi(content.(string))
 					assert.NoError(t, err)
-					predictions[i] = map[string]any{"embeddings": map[string]any{"values": []float64{float64(value), 1}}}
+					vectors[i] = map[string]any{"values": []float64{float64(value), 1}}
+				}
+				if gemini2 {
+					writeJSON(t, w, map[string]any{"embeddings": vectors})
+					return
+				}
+				predictions := make([]any, len(vectors))
+				for i, vector := range vectors {
+					predictions[i] = map[string]any{"embeddings": vector}
 				}
 				writeJSON(t, w, map[string]any{"predictions": predictions})
 			}))
@@ -177,13 +242,15 @@ func TestVertexBatchItemsAndRequests(t *testing.T) {
 			model := unitModel()
 			model.Name = tc.model
 			model.Normalization = embedconfig.NormalizationNone
-			client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Batch: embedconfig.Batch{Items: tc.items}})
+			// The formatter satisfies the Gemini Embedding 2 role check;
+			// EncodeFunc sends texts unformatted.
+			client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{DocumentFormatter: "titled"}, Batch: embedconfig.Batch{Items: tc.items}})
 			require.NoError(t, err)
 			texts := make([]string, tc.texts)
 			for i := range texts {
 				texts[i] = strconv.Itoa(i + 1)
 			}
-			vectors, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, texts)
+			vectors, err := client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), texts)
 			require.NoError(t, err)
 			require.Len(t, vectors, len(texts))
 			assert.Equal(t, tc.sizes, sizes)

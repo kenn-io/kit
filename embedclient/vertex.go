@@ -3,7 +3,6 @@ package embedclient
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	json "encoding/json/v2"
@@ -11,15 +10,21 @@ import (
 	"go.kenn.io/kit/embedconfig"
 )
 
-// vertexMaxBatchItems is the most texts Vertex takes in one :predict request.
+// vertexMaxBatchItems is the most texts Vertex takes in one :predict or
+// :batchEmbedContents request.
 const vertexMaxBatchItems = 250
 
 // vertexBatchModels take vertexMaxBatchItems texts per :predict request.
-// Other :predict models send one text per request.
+// Other :predict models send one text per request. Gemini Embedding 2 uses
+// :batchEmbedContents with the same cap.
 var vertexBatchModels = map[string]bool{
 	"gemini-embedding-001":            true,
 	"text-embedding-005":              true,
 	"text-multilingual-embedding-002": true,
+}
+
+func isGeminiEmbedding2(model string) bool {
+	return strings.HasPrefix(model, "gemini-embedding-2")
 }
 
 // validateGeminiEmbedding2Roles rejects roles that carry no task instruction.
@@ -38,15 +43,23 @@ type vertexInstance struct {
 }
 
 func (c *Client) vertexRequestBody(inputs []encoded) ([]byte, error) {
-	if strings.HasPrefix(c.model.Name, "gemini-embedding-2") {
-		part := map[string]any{"text": inputs[0].text}
-		if inputs[0].input.MediaType != "" {
-			part = map[string]any{"inlineData": map[string]any{"mimeType": inputs[0].input.MediaType, "data": inputs[0].input.Data}}
+	if isGeminiEmbedding2(c.model.Name) {
+		// autoTruncate false makes Vertex reject an input over the token limit.
+		// :batchEmbedContents has no truncated flag, so a truncated vector
+		// would otherwise be indistinguishable from a full one.
+		config := map[string]any{"outputDimensionality": c.model.Dimensions, "autoTruncate": false}
+		requests := make([]any, len(inputs))
+		for i, input := range inputs {
+			part := map[string]any{"text": input.text}
+			if input.input.MediaType != "" {
+				part = map[string]any{"inlineData": map[string]any{"mimeType": input.input.MediaType, "data": input.input.Data}}
+			}
+			requests[i] = map[string]any{
+				"content":            map[string]any{"parts": []any{part}},
+				"embedContentConfig": config,
+			}
 		}
-		body, err := json.Marshal(map[string]any{
-			"content":            map[string]any{"parts": []any{part}},
-			"embedContentConfig": map[string]any{"outputDimensionality": c.model.Dimensions},
-		})
+		body, err := json.Marshal(map[string]any{"requests": requests})
 		if err != nil {
 			return nil, fmt.Errorf("embed request encoding failed: %w", err)
 		}
@@ -77,20 +90,23 @@ func (c *Client) vertexRequestBody(inputs []encoded) ([]byte, error) {
 }
 
 func (c *Client) classifyVertex(payload []byte, count int) ([][]float32, []error, error) {
-	if strings.HasPrefix(c.model.Name, "gemini-embedding-2") {
+	if isGeminiEmbedding2(c.model.Name) {
 		var response struct {
-			Embedding struct {
+			Embeddings []struct {
 				Values wireEmbedding `json:"values"`
-			} `json:"embedding"`
-			Truncated bool `json:"truncated"`
+			} `json:"embeddings"`
 		}
 		if err := json.Unmarshal(payload, &response); err != nil {
 			return nil, nil, errors.New("embed response is invalid")
 		}
-		if response.Truncated {
-			return nil, nil, &APIError{StatusCode: http.StatusOK, Reason: ReasonInputTooLong}
+		if len(response.Embeddings) != count {
+			return nil, nil, fmt.Errorf("embed response contained %d vectors for %d inputs", len(response.Embeddings), count)
 		}
-		out, problems := c.decodeVectors([]wireEmbedding{response.Embedding.Values})
+		raw := make([]wireEmbedding, count)
+		for i, item := range response.Embeddings {
+			raw[i] = item.Values
+		}
+		out, problems := c.decodeVectors(raw)
 		return out, problems, nil
 	}
 	var response struct {
