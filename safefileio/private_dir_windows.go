@@ -101,6 +101,17 @@ func windowsDirDACLMatches(handle windows.Handle, acl *windows.ACL) bool {
 // a DACL restricted to those trusted principals. It never creates or changes
 // the directory.
 func ValidatePrivateDir(path string) error {
+	return validatePrivateDir(path, false)
+}
+
+// ValidatePrivateDirForWrite verifies path has the exact protected private
+// directory ACL, including full control and inheritance for new children.
+// It never creates or changes the directory.
+func ValidatePrivateDirForWrite(path string) error {
+	return validatePrivateDir(path, true)
+}
+
+func validatePrivateDir(path string, forWrite bool) error {
 	if path == "" {
 		return errors.New("path is empty")
 	}
@@ -129,6 +140,16 @@ func ValidatePrivateDir(path string) error {
 	}
 	if err := verifyWindowsDirHandle(path, handle, userSID, ownerSID); err != nil {
 		return err
+	}
+	if forWrite {
+		acl, err := privateWindowsACL(userSID, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+		if err != nil {
+			return err
+		}
+		if !windowsDirDACLMatches(handle, acl) {
+			return fmt.Errorf("%s DACL does not match the private directory ACL", path)
+		}
+		return nil
 	}
 	return verifyWindowsDirDACL(path, handle, userSID, ownerSID)
 }

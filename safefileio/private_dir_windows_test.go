@@ -88,6 +88,29 @@ func TestValidatePrivateDirAcceptsPrivateDir(t *testing.T) {
 	require.NoError(t, ValidatePrivateDir(dir))
 }
 
+func TestValidatePrivateDirForWrite(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, EnsurePrivateDir(dir))
+	t.Cleanup(func() { require.NoError(t, EnsurePrivateDir(dir)) })
+	require.NoError(t, ValidatePrivateDirForWrite(dir))
+	userSID, err := currentWindowsUserSID()
+	require.NoError(t, err)
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;OICI;GRGX;;;" + userSID.String() + ")")
+	require.NoError(t, err)
+	acl, _, err := descriptor.DACL()
+	require.NoError(t, err)
+	require.NoError(t, windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, userSID, nil, acl, nil))
+	before, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	require.NoError(t, ValidatePrivateDir(dir))
+
+	require.Error(t, ValidatePrivateDirForWrite(dir))
+
+	after, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	assert.Equal(t, before.String(), after.String())
+}
+
 func TestEnsurePrivateDirShallowLeavesMatchingDACLUntouched(t *testing.T) {
 	require := require.New(t)
 	dir := filepath.Join(t.TempDir(), "runtime")

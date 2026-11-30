@@ -14,6 +14,10 @@ func validatePrivateRuntimeDir(path string) error {
 	return safefileio.ValidatePrivateDir(path)
 }
 
+func validatePrivateRuntimeDirForWrite(path string) error {
+	return safefileio.ValidatePrivateDirForWrite(path)
+}
+
 func openRuntimeFile(path string) (*os.File, error) {
 	return safefileio.OpenCurrentUserFile(path)
 }

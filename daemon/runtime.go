@@ -124,7 +124,7 @@ func (s RuntimeStore) prepareDir() error {
 }
 
 func (s RuntimeStore) prepareDirForRecords(prefix string) error {
-	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDir(s.Dir) == nil {
+	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDirForWrite(s.Dir) == nil {
 		if _, err := s.scanValidated(prefix, false); err == nil {
 			return nil
 		}
@@ -176,7 +176,7 @@ func (s RuntimeStore) LockPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if s.ValidateFiles && validatePrivateRuntimeDir(s.Dir) == nil && validateRuntimeFile(path) == nil {
+	if s.ValidateFiles && validatePrivateRuntimeDir(s.Dir) == nil && validateLockFile(path) == nil {
 		return path, nil
 	}
 	if err := s.prepareDir(); err != nil {
@@ -185,7 +185,7 @@ func (s RuntimeStore) LockPath() (string, error) {
 	return path, nil
 }
 
-func validateRuntimeFile(path string) error {
+func validateLockFile(path string) error {
 	file, err := openRuntimeFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -222,16 +222,6 @@ func (s RuntimeStore) ListenLockPath() (string, error) {
 
 // Write saves rec atomically and returns the final path.
 func (s RuntimeStore) Write(rec RuntimeRecord) (string, error) {
-	prefix, err := s.validatePrefix()
-	if err != nil {
-		return "", err
-	}
-	if err := s.prepareDirForRecords(prefix); err != nil {
-		return "", err
-	}
-	if rec.PID <= 0 {
-		return "", errors.New("pid must be > 0")
-	}
 	if rec.Address == "" {
 		return "", errors.New("runtime address is empty")
 	}
@@ -240,6 +230,9 @@ func (s RuntimeStore) Write(rec RuntimeRecord) (string, error) {
 	}
 	final, err := s.Path(rec.PID)
 	if err != nil {
+		return "", err
+	}
+	if err := s.prepareDirForRecords(s.prefix()); err != nil {
 		return "", err
 	}
 	body, err := json.MarshalIndent(rec, "", "  ")
