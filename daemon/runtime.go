@@ -346,9 +346,7 @@ func (s RuntimeStore) scanValidated(prefix string, read, failOnRead bool) ([]Run
 			return nil, err
 		}
 		if !read {
-			if err := file.Close(); err != nil {
-				return nil, err
-			}
+			_ = file.Close()
 			continue
 		}
 		body, err := readRuntimeFile(file)
