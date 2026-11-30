@@ -3,6 +3,7 @@
 package safefileio_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,6 +63,14 @@ func TestValidatePrivateDirAcceptsPrivateDir(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 
 	require.NoError(t, safefileio.ValidatePrivateDir(dir))
+}
+
+func TestValidatePrivateDirForWriteUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	require.NoError(t, safefileio.ValidatePrivateDir(dir))
+
+	require.ErrorIs(t, safefileio.ValidatePrivateDirForWrite(dir), errors.ErrUnsupported)
 }
 
 func TestEnsurePrivateDirRejectsEmptyPath(t *testing.T) {

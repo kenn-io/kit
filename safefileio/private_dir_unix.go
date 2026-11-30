@@ -106,8 +106,7 @@ func ValidatePrivateDir(path string) error {
 	return nil
 }
 
-// ValidatePrivateDirForWrite verifies path has current-user ownership and mode
-// 0700 without creating or changing the directory.
-func ValidatePrivateDirForWrite(path string) error {
-	return ValidatePrivateDir(path)
+// ValidatePrivateDirForWrite is unsupported outside Windows.
+func ValidatePrivateDirForWrite(string) error {
+	return errors.ErrUnsupported
 }

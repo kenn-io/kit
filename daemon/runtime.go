@@ -68,7 +68,8 @@ type RuntimeStore struct {
 	Dir    string
 	Prefix string
 	// ValidateFiles opts List, Write, CleanupDead, LockPath and start locks into
-	// validation before deep repair. Other methods keep deep repair.
+	// validation before deep repair on Windows. Failed or unsupported checks use
+	// deep repair. Other methods keep deep repair.
 	ValidateFiles bool
 }
 
