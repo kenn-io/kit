@@ -28,6 +28,9 @@ func TestRuntimeStoreWriteListAndRead(t *testing.T) {
 	path, err := store.Write(rec)
 	require.NoError(err)
 	assert.Equal("daemon."+strconv.Itoa(os.Getpid())+".json", filepath.Base(path))
+	store.ValidateFiles = true
+	_, err = store.Write(rec)
+	require.NoError(err)
 
 	records, err := store.List()
 	require.NoError(err)

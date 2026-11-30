@@ -128,26 +128,12 @@ func (s RuntimeStore) prepareDirForRecords() error {
 	if err != nil {
 		return err
 	}
-	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDir(s.Dir) == nil && s.validateRecords(prefix) == nil {
-		return nil
+	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDir(s.Dir) == nil {
+		if _, err := s.scanValidated(prefix, false); err == nil {
+			return nil
+		}
 	}
 	return s.prepareDir()
-}
-
-func (s RuntimeStore) validateRecords(prefix string) error {
-	entries, err := os.ReadDir(s.Dir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if _, ok := pidFromName(prefix, entry.Name()); !ok || !entry.Type().IsRegular() {
-			continue
-		}
-		if err := validateRuntimeFile(filepath.Join(s.Dir, entry.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // CheckWritable verifies that the calling process can create and remove a file
@@ -317,7 +303,7 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 		return nil, err
 	}
 	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDir(s.Dir) == nil {
-		records, err := s.listValidated(prefix)
+		records, err := s.scanValidated(prefix, true)
 		if err == nil {
 			return records, nil
 		}
@@ -328,7 +314,7 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 	return s.listPrepared(prefix)
 }
 
-func (s RuntimeStore) listValidated(prefix string) ([]RuntimeRecord, error) {
+func (s RuntimeStore) scanValidated(prefix string, read bool) ([]RuntimeRecord, error) {
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("read runtime dir: %w", err)
@@ -348,6 +334,12 @@ func (s RuntimeStore) listValidated(prefix string) ([]RuntimeRecord, error) {
 		}
 		if err := safefileio.ValidateTrustedFile(file); err != nil {
 			return nil, errors.Join(err, file.Close())
+		}
+		if !read {
+			if err := file.Close(); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		body, err := readRuntimeFile(file)
 		_ = file.Close()
