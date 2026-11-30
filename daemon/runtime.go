@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,7 +127,7 @@ func (s RuntimeStore) prepareDir() error {
 
 func (s RuntimeStore) prepareDirForRecords(prefix string) error {
 	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDirForWrite(s.Dir) == nil {
-		if _, err := s.scanValidated(prefix, false); err == nil {
+		if _, err := s.scanValidated(prefix, false, true); err == nil {
 			return nil
 		}
 	}
@@ -296,9 +297,16 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDir(s.Dir) == nil {
-		records, err := s.scanValidated(prefix, true)
-		if err == nil {
+	records, err := s.records(prefix, validatePrivateRuntimeDir, true)
+	return slices.DeleteFunc(records, func(rec RuntimeRecord) bool { return rec.Address == "" }), err
+}
+
+// records returns the records whose filename PID matches their own, reading
+// each validated file once when validateDir accepts the directory as it is.
+// failOnRead sends a record that can't be read to repair instead of skipping it.
+func (s RuntimeStore) records(prefix string, validateDir func(string) error, failOnRead bool) ([]RuntimeRecord, error) {
+	if s.ValidateFiles && s.validateDir() == nil && validateDir(s.Dir) == nil {
+		if records, err := s.scanValidated(prefix, true, failOnRead); err == nil {
 			return records, nil
 		}
 	}
@@ -308,7 +316,18 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 	return s.listPrepared(prefix)
 }
 
-func (s RuntimeStore) scanValidated(prefix string, read bool) ([]RuntimeRecord, error) {
+func openValidated(path string) (*os.File, error) {
+	file, err := openRuntimeFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := safefileio.ValidateTrustedFile(file); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
+}
+
+func (s RuntimeStore) scanValidated(prefix string, read, failOnRead bool) ([]RuntimeRecord, error) {
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("read runtime dir: %w", err)
@@ -319,15 +338,12 @@ func (s RuntimeStore) scanValidated(prefix string, read bool) ([]RuntimeRecord, 
 		if !entry.Type().IsRegular() || !ok {
 			continue
 		}
-		file, err := openRuntimeFile(filepath.Join(s.Dir, entry.Name()))
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, err
+		file, err := openValidated(filepath.Join(s.Dir, entry.Name()))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-		if err := safefileio.ValidateTrustedFile(file); err != nil {
-			return nil, errors.Join(err, file.Close())
+		if err != nil {
+			return nil, err
 		}
 		if !read {
 			if err := file.Close(); err != nil {
@@ -337,11 +353,14 @@ func (s RuntimeStore) scanValidated(prefix string, read bool) ([]RuntimeRecord, 
 		}
 		body, err := readRuntimeFile(file)
 		_ = file.Close()
-		if err != nil {
+		if err != nil && failOnRead {
 			return nil, err
 		}
+		if err != nil {
+			continue
+		}
 		rec, err := parseRuntimeFile(file.Name(), body)
-		if err == nil && rec.PID == pid && rec.Address != "" {
+		if err == nil && rec.PID == pid {
 			records = append(records, rec)
 		}
 	}
@@ -371,7 +390,7 @@ func (s RuntimeStore) listPrepared(prefix string) ([]RuntimeRecord, error) {
 		}
 		path := filepath.Join(s.Dir, name)
 		rec, err := s.readPrepared(path)
-		if err != nil || rec.PID != filenamePID || rec.Address == "" {
+		if err != nil || rec.PID != filenamePID {
 			continue
 		}
 		records = append(records, rec)
@@ -398,32 +417,13 @@ func (s RuntimeStore) CleanupDead() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := s.prepareDirForRecords(prefix); err != nil {
+	records, err := s.records(prefix, validatePrivateRuntimeDirForWrite, false)
+	if err != nil {
 		return 0, err
 	}
-	entries, err := os.ReadDir(s.Dir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("read runtime dir: %w", err)
-	}
 	removed := 0
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		filenamePID, ok := pidFromName(prefix, name)
-		if !ok {
-			continue
-		}
-		path := filepath.Join(s.Dir, name)
-		rec, err := s.readPrepared(path)
-		if err != nil || rec.PID != filenamePID || RuntimeProcessAlive(rec) {
-			continue
-		}
-		if err := os.Remove(path); err == nil {
+	for _, rec := range records {
+		if !RuntimeProcessAlive(rec) && os.Remove(rec.SourcePath) == nil {
 			removed++
 		}
 	}

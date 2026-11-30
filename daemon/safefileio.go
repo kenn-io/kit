@@ -1,10 +1,6 @@
 package daemon
 
-import (
-	"os"
-
-	"go.kenn.io/kit/safefileio"
-)
+import "go.kenn.io/kit/safefileio"
 
 func ensurePrivateRuntimeDir(path string) error {
 	return safefileio.EnsurePrivateDir(path)
@@ -18,6 +14,4 @@ func validatePrivateRuntimeDirForWrite(path string) error {
 	return safefileio.ValidatePrivateDirForWrite(path)
 }
 
-func openRuntimeFile(path string) (*os.File, error) {
-	return safefileio.OpenCurrentUserFile(path)
-}
+var openRuntimeFile = safefileio.OpenCurrentUserFile
