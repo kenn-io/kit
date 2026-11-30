@@ -70,8 +70,9 @@ func (r RuntimeRecord) Endpoint() Endpoint {
 type RuntimeStore struct {
 	Dir    string
 	Prefix string
-	// ValidateFiles enables validation before deep repair. Windows validates
-	// regardless of this field's value. Failed or unsupported checks use deep repair.
+	// ValidateFiles opts into validation before deep repair where it is not enabled
+	// by default. Windows always validates. On Windows, List skips validated records
+	// whose contents cannot be read. Failed or unsupported permission checks use deep repair.
 	// On Windows, other descendants are repaired only when a directory or relevant file check fails.
 	ValidateFiles bool
 }
