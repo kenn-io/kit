@@ -920,3 +920,41 @@ func TestMovedCodexHooksKeepMatchingPositions(t *testing.T) {
 	assert.Equal(t, first, entries[0].(map[string]any)["hooks"].([]any)[0])
 	assert.Equal(t, second, entries[1].(map[string]any)["hooks"].([]any)[0])
 }
+
+func TestCheckCodexReportsOwnedHooks(t *testing.T) {
+	executable := testserver.InstallExecutable(t, "codex")
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("KIT_HOOK_CHECK_HELPER", "normal")
+	opts := InstallOptions{Executable: executable, Arguments: []string{"example-marker"}, Marker: "example-marker", Hooks: []Hook{{Event: EventStop}}}
+	_, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "hooks.json")
+	command, err := BuildCommand(executable, "example-marker")
+	require.NoError(t, err)
+	reply, err := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": []any{
+		map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "command": command.POSIX, "trustStatus": "untrusted", "enabled": true},
+	}, "errors": []any{}}}})
+	require.NoError(t, err)
+	t.Setenv("KIT_HOOK_CHECK_REPLY", string(reply))
+	var reported []codexapp.Hook
+	var workspace string
+	ctx := codexapp.WithHookReport(t.Context(), func(cwd string, hooks []codexapp.Hook) { workspace = cwd; reported = append(reported, hooks...) })
+	_, err = Check(ctx, AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Len(t, reported, 1)
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, cwd, workspace)
+
+	// A changed command at the same native key is not the owned registration.
+	reply, err = json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": []any{
+		map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "command": "foreign command", "trustStatus": "untrusted", "enabled": true},
+	}, "errors": []any{}}}})
+	require.NoError(t, err)
+	t.Setenv("KIT_HOOK_CHECK_REPLY", string(reply))
+	reported = nil
+	_, err = Check(ctx, AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Empty(t, reported)
+}

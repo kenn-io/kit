@@ -15,6 +15,14 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("SETUP_HELPER") != "" {
+		if path := os.Getenv("SETUP_LAUNCHES"); path != "" {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				os.Exit(1)
+			}
+			_, _ = f.WriteString("x")
+			_ = f.Close()
+		}
 		os.Exit(runHelper())
 	}
 	os.Exit(m.Run())
@@ -39,8 +47,39 @@ func runHelper() int {
 		}
 		switch request.Method {
 		case "config/read":
-			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, `{"config":{"features":{"hooks":true}}}`)
+			// Model a workspace override that disables Codex hooks outside the selected workspace.
+			cwd, _ := os.Getwd()
+			workspace := os.Getenv("SETUP_HOOKS_ENABLED_WORKSPACE")
+			enabled := workspace == "" || workspace == cwd
+			fmt.Printf("{\"id\":%d,\"result\":{\"config\":{\"features\":{\"hooks\":%t}}}}\n", request.ID, enabled)
 		case "hooks/list":
+			if marker := os.Getenv("SETUP_CONSENT_MARKER"); marker != "" {
+				var hooks []any
+				cwd, _ := os.Getwd()
+				workspace := os.Getenv("SETUP_HOOKS_ENABLED_WORKSPACE")
+				if _, err := os.Stat(marker); err == nil && (workspace == "" || workspace == cwd) {
+					path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
+					var config struct {
+						Hooks struct {
+							Stop []struct {
+								Hooks []struct {
+									Command string `json:"command"`
+								} `json:"hooks"`
+							} `json:"Stop"`
+						} `json:"hooks"`
+					}
+					data, _ := os.ReadFile(path)
+					_ = json.Unmarshal(data, &config)
+					for i, group := range config.Hooks.Stop {
+						if len(group.Hooks) > 0 {
+							hooks = append(hooks, map[string]any{"source": "user", "sourcePath": path, "key": fmt.Sprintf("%s:stop:%d:0", path, i), "eventName": "Stop", "command": group.Hooks[0].Command, "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
+						}
+					}
+				}
+				data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
+				fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, data)
+				continue
+			}
 			path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
 			trust := os.Getenv("SETUP_TRUST")
 			if trust == "" {
@@ -52,6 +91,16 @@ func runHelper() int {
 			}
 			data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, string(data))
+		case "config/batchWrite":
+			if path := os.Getenv("SETUP_TRUST_WRITE_LOG"); path != "" {
+				data, _ := json.Marshal(request.Params)
+				_ = os.WriteFile(path, data, 0o600)
+			}
+			if os.Getenv("SETUP_TRUST_WRITE_SUCCESS") == "1" {
+				fmt.Printf("{\"id\":%d,\"result\":{}}\n", request.ID)
+			} else {
+				fmt.Printf("{\"id\":%d,\"error\":{\"code\":-1,\"message\":\"write failed\"}}\n", request.ID)
+			}
 		case "mcpServerStatus/list":
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, `{"data":[{"name":"example","tools":{},"toolsError":null}]}`)
 		default:

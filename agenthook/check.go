@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"go.kenn.io/kit/internal/codexapp"
 	"go.kenn.io/kit/pathresolve"
 )
 
@@ -30,6 +31,21 @@ type CheckResult struct {
 	HookCount  int
 	Reason     string
 	NextStep   string
+}
+
+// checkWorkspace returns the workspace's absolute path, or false when it isn't a directory. For
+// Codex it also reports the workspace, with no hooks, through the internal hook
+// callback, so setup can snapshot it before install even when no hooks are installed.
+func checkWorkspace(ctx context.Context, agent Agent, dir string) (string, bool) {
+	cwd, err := filepath.Abs(dir)
+	info, statErr := os.Stat(cwd)
+	if err != nil || statErr != nil || !info.IsDir() {
+		return "", false
+	}
+	if agent == AgentCodex {
+		codexapp.ReportHooks(ctx, cwd, nil)
+	}
+	return cwd, true
 }
 
 // Check inspects registrations without running hooks or changing hook config or trust.
@@ -65,9 +81,8 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
 	result.HookCount = len(records)
-	cwd, err := filepath.Abs(opts.WorkspaceDir)
-	info, statErr := os.Stat(cwd)
-	if err != nil || statErr != nil || !info.IsDir() {
+	cwd, ok := checkWorkspace(ctx, agent, opts.WorkspaceDir)
+	if !ok {
 		return set(CheckUnknown, fmt.Sprintf("Can't access workspace %q", opts.WorkspaceDir), "Choose a working directory for the hook check")
 	}
 	if len(records) == 0 {

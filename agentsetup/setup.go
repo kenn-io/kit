@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/internal/codexapp"
 )
 
 // Options describes agent selection and the items each agent needs.
@@ -25,11 +28,13 @@ type Options struct {
 // Item describes one independently installed and checked piece of setup.
 // Install must be idempotent and complete its item before returning nil. Check is required by Run.
 type Item struct {
-	Name       string
-	Install    func(context.Context) error
-	Check      func(context.Context) (Status, error)
-	Commands   func() (agenthook.Commands, error)
-	retrySetup bool
+	Name         string
+	Install      func(context.Context) error
+	Check        func(context.Context) (Status, error)
+	Commands     func() (agenthook.Commands, error)
+	retrySetup   bool
+	noHooks      bool
+	workspaceDir string
 }
 
 type entry struct {
@@ -111,8 +116,13 @@ func (opts Options) repairCommand() string {
 }
 
 // Run installs each item once in order, then checks final readiness. On cancellation,
-// it returns completed checks and marks unchecked items unknown.
+// it returns completed checks and marks unchecked items unknown. On a terminal,
+// it may read a consent answer from standard input and write the prompt to stderr.
 func Run(ctx context.Context, opts Options) (Report, error) {
+	return run(ctx, opts, os.Stdin, os.Stderr)
+}
+
+func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Report, error) {
 	if strings.TrimSpace(opts.SetupCommand) == "" {
 		return Report{}, errors.New("setup command is required")
 	}
@@ -127,23 +137,23 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		}
 		report.Rows[i] = Row{Agent: string(e.agent), AgentName: e.name, Piece: e.item.Name, State: StateUnknown, Reason: "Setup interrupted; readiness was not checked", NextStep: opts.repairCommand()}
 	}
+	before := hookSnapshots(ctx, entries, opts.CheckOnly || !terminal(in) || !terminal(errOut), errOut)
+	installFailed := make([]bool, len(entries))
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
 		if e.item.Install != nil && !opts.CheckOnly {
 			if err := e.item.Install(ctx); err != nil {
+				installFailed[i] = true
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
 			}
 		}
 	}
-	for i, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return report, err
-		}
-		status, err := e.item.Check(ctx)
+	check := func(i int, e entry, checkCtx context.Context) error {
+		status, err := e.item.Check(checkCtx)
 		if ctx.Err() != nil {
-			return report, ctx.Err()
+			return ctx.Err()
 		}
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
@@ -153,13 +163,49 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
 			status.NextStep += "; " + opts.repairCommand()
 		}
-		if row := report.Rows[i]; row.State == StateFailed {
+		if installFailed[i] {
+			row := report.Rows[i]
 			if status.NextStep == "" || status.Reason == "" || !strings.Contains(row.Reason, status.Reason) {
 				status.NextStep = row.NextStep
 			}
 			status.State, status.Reason = StateFailed, row.Reason
 		}
 		report.Rows[i].Status = status
+		return nil
+	}
+	reports := newHookReports(before, len(entries))
+	for i, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		checkCtx := ctx
+		if len(before) > 0 && e.item.Install != nil && !installFailed[i] && e.agent == agenthook.AgentCodex {
+			checkCtx = codexapp.WithHookReport(ctx, reports.callback(i))
+		}
+		if err := check(i, e, checkCtx); err != nil {
+			return report, err
+		}
+	}
+	hooks := reports.newHooks()
+	if len(hooks) > 0 && confirmHooks(ctx, in, errOut, opts.SetupCommand, hooks) {
+		if err := trustHooks(ctx, hooks); err != nil {
+			_, _ = fmt.Fprintf(errOut, "Could not record Codex hook trust: %v\n", err)
+		} else {
+			trusted := make(map[string]bool)
+			for _, hook := range hooks {
+				trusted[hook.Key] = true
+			}
+			for i, entry := range entries {
+				for _, hook := range reports.items[i] {
+					if trusted[hook.Key] {
+						if err := check(i, entry, ctx); err != nil {
+							return report, err
+						}
+						break
+					}
+				}
+			}
+		}
 	}
 	return report, ctx.Err()
 }
