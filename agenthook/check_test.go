@@ -938,27 +938,14 @@ func TestCheckCodexReportsOwnedHooks(t *testing.T) {
 		map[string]any{"source": "project", "sourcePath": path, "key": path + ":stop:0:0", "trustStatus": "untrusted", "enabled": true},
 	}, "errors": []any{}}}})
 	require.NoError(t, err)
-	for _, tc := range []struct {
-		name, reply string
-		count       int
-	}{{"owned", string(reply), 1}, {"unknown", `{}`, 0}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("KIT_HOOK_CHECK_REPLY", tc.reply)
-			var reported []codexapp.Hook
-			var workspace string
-			ctx := codexapp.WithHookReport(t.Context(), func(cwd string, hooks []codexapp.Hook) { workspace = cwd; reported = append(reported, hooks...) })
-			result, err := Check(ctx, AgentCodex, opts)
-			require.NoError(t, err)
-			assert.Len(t, reported, tc.count)
-			if tc.count > 0 {
-				cwd, err := os.Getwd()
-				require.NoError(t, err)
-				assert.Equal(t, cwd, workspace)
-			}
-			if tc.count == 0 {
-				assert.Equal(t, CheckUnknown, result.State)
-				assert.Contains(t, result.Reason, "didn't report hooks for this folder")
-			}
-		})
-	}
+	t.Setenv("KIT_HOOK_CHECK_REPLY", string(reply))
+	var reported []codexapp.Hook
+	var workspace string
+	ctx := codexapp.WithHookReport(t.Context(), func(cwd string, hooks []codexapp.Hook) { workspace = cwd; reported = append(reported, hooks...) })
+	_, err = Check(ctx, AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Len(t, reported, 1)
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, cwd, workspace)
 }

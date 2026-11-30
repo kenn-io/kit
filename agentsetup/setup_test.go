@@ -47,7 +47,10 @@ func runHelper() int {
 		}
 		switch request.Method {
 		case "config/read":
-			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, `{"config":{"features":{"hooks":true}}}`)
+			cwd, _ := os.Getwd()
+			workspace := os.Getenv("SETUP_WORKSPACE_ONLY")
+			enabled := workspace == "" || workspace == cwd
+			fmt.Printf("{\"id\":%d,\"result\":{\"config\":{\"features\":{\"hooks\":%t}}}}\n", request.ID, enabled)
 		case "hooks/list":
 			if marker := os.Getenv("SETUP_CONSENT_MARKER"); marker != "" {
 				var hooks []any
