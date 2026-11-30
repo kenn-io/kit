@@ -123,11 +123,7 @@ func (s RuntimeStore) prepareDir() error {
 	return nil
 }
 
-func (s RuntimeStore) prepareDirForRecords() error {
-	prefix, err := s.validatePrefix()
-	if err != nil {
-		return err
-	}
+func (s RuntimeStore) prepareDirForRecords(prefix string) error {
 	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDir(s.Dir) == nil {
 		if _, err := s.scanValidated(prefix, false); err == nil {
 			return nil
@@ -226,7 +222,11 @@ func (s RuntimeStore) ListenLockPath() (string, error) {
 
 // Write saves rec atomically and returns the final path.
 func (s RuntimeStore) Write(rec RuntimeRecord) (string, error) {
-	if err := s.prepareDirForRecords(); err != nil {
+	prefix, err := s.validatePrefix()
+	if err != nil {
+		return "", err
+	}
+	if err := s.prepareDirForRecords(prefix); err != nil {
 		return "", err
 	}
 	if rec.PID <= 0 {
@@ -351,7 +351,9 @@ func (s RuntimeStore) scanValidated(prefix string, read bool) ([]RuntimeRecord, 
 			records = append(records, rec)
 		}
 	}
-	sortRuntimeRecords(records)
+	if read {
+		sortRuntimeRecords(records)
+	}
 	return records, nil
 }
 
@@ -402,7 +404,7 @@ func (s RuntimeStore) CleanupDead() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := s.prepareDirForRecords(); err != nil {
+	if err := s.prepareDirForRecords(prefix); err != nil {
 		return 0, err
 	}
 	entries, err := os.ReadDir(s.Dir)

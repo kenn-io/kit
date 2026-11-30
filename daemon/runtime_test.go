@@ -64,7 +64,7 @@ func TestRuntimeStoreCleanupDeadLeavesMismatchedFiles(t *testing.T) {
 			require.NoError(t, os.WriteFile(empty, []byte(`{"pid":`+strconv.Itoa(pid)+`}`), 0o644))
 			mismatch, err := store.Path(pid + 1)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(mismatch, []byte(`{"pid":`+strconv.Itoa(pid)+`}`), 0o644))
+			require.NoError(t, os.WriteFile(mismatch, []byte(`{"pid":`+strconv.Itoa(pid)+`,"address":"127.0.0.1:7475"}`), 0o644))
 			malformed, err := store.Path(pid + 2)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(malformed, []byte("{"), 0o644))
