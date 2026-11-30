@@ -500,7 +500,7 @@ func TestHookConsentFlow(t *testing.T) {
 			case "mcp":
 				assert.True(t, installed)
 				_, err := os.Stat(launches)
-				assert.ErrorIs(t, err, os.ErrNotExist)
+				require.ErrorIs(t, err, os.ErrNotExist)
 			case "decline", "nonterminal":
 				assert.Equal(t, StateUntrusted, report.Rows[0].State)
 				assert.Equal(t, 1, checksAfterInstall)
@@ -510,7 +510,7 @@ func TestHookConsentFlow(t *testing.T) {
 					assert.Empty(t, output)
 				}
 				_, err := os.Stat(log)
-				assert.ErrorIs(t, err, os.ErrNotExist)
+				require.ErrorIs(t, err, os.ErrNotExist)
 			}
 		})
 	}
