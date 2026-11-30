@@ -9,7 +9,7 @@ databases, command parsing, and shutdown policy belong to the caller.
 
 ## Invariants
 
-- On Windows, validate the writable runtime directory and each relevant record or lock before deep repair by default. Force deep repair after any failed or unsupported check.
+- On Windows, validate the writable runtime directory and each relevant record or lock before deep repair by default. Force deep repair after any failed or unsupported check. Repair other descendants only when a directory or relevant file check fails.
 - Never infer live daemon state from a runtime record alone. Probe the endpoint
   before claiming a process is reachable.
 - With PID-aware discovery, retain a live record's probe failure until another

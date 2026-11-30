@@ -71,6 +71,7 @@ type RuntimeStore struct {
 	Prefix string
 	// ValidateFiles enables validation before deep repair. Windows enables it by
 	// default. Failed or unsupported checks use deep repair.
+	// On Windows, other descendants are repaired only when a directory or relevant file check fails.
 	ValidateFiles bool
 }
 
@@ -304,7 +305,11 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := s.records(prefix, validatePrivateRuntimeDirForWrite, false)
+	validateDir, failOnRead := validatePrivateRuntimeDir, true
+	if runtime.GOOS == "windows" {
+		validateDir, failOnRead = validatePrivateRuntimeDirForWrite, false
+	}
+	records, err := s.records(prefix, validateDir, failOnRead)
 	return slices.DeleteFunc(records, func(rec RuntimeRecord) bool { return rec.Address == "" }), err
 }
 

@@ -2,9 +2,7 @@ package daemon
 
 import "go.kenn.io/kit/safefileio"
 
-func ensurePrivateRuntimeDir(path string) error {
-	return safefileio.EnsurePrivateDir(path)
-}
+var ensurePrivateRuntimeDir = safefileio.EnsurePrivateDir
 
 func validatePrivateRuntimeDir(path string) error {
 	return safefileio.ValidatePrivateDir(path)
