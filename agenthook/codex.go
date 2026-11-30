@@ -2,7 +2,6 @@ package agenthook
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -108,32 +107,17 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	if enabled := config.Config.Features.Hooks; enabled != nil && !*enabled {
 		return CheckDisabled, "Codex hooks are turned off for this workspace", "Set features.hooks to true in the Codex config that applies to this workspace", nil
 	}
-	var listed struct {
-		Data []struct {
-			Hooks []struct {
-				Key         string `json:"key"`
-				Source      string `json:"source"`
-				SourcePath  string `json:"sourcePath"`
-				TrustStatus string `json:"trustStatus"`
-				Enabled     bool   `json:"enabled"`
-			} `json:"hooks"`
-			Errors []jsontext.Value `json:"errors"`
-		} `json:"data"`
-	}
-	if err := client.Call("hooks/list", map[string]any{"cwds": []string{cwd}}, &listed); err != nil {
+	hooks, loadErrors, err := codexapp.ListHooks(client, cwd)
+	if err != nil {
 		state, reason, step := codexFailure(err, "Check hooks in Codex and retry")
 		return state, reason, step, err
 	}
-	if len(listed.Data) != 1 {
-		return CheckUnknown, "Codex didn't report hooks for this folder", "Check hooks in Codex and retry", nil
-	}
-	entry := listed.Data[0]
-	if len(entry.Errors) > 0 {
-		return CheckUnknown, fmt.Sprintf("Codex reported errors while loading hooks: %s", entry.Errors), "Fix the reported hook errors", nil
+	if len(loadErrors) > 0 {
+		return CheckUnknown, fmt.Sprintf("Codex reported errors while loading hooks: %s", loadErrors), "Fix the reported hook errors", nil
 	}
 	states := make(map[string]bool)
 	count := 0
-	for _, hook := range entry.Hooks {
+	for _, hook := range hooks {
 		if hook.Source != "user" || !sameConfigPath(hook.SourcePath, path) {
 			continue
 		}

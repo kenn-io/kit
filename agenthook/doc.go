@@ -83,7 +83,8 @@
 // Codex checks the selected workspace's effective feature, discovery, enablement,
 // and trust through app-server. For discovered Codex hooks, states take precedence:
 // disabled, modified, outdated, untrusted, ok. Only enabled trusted or managed
-// hooks can be ok. Review consent remains with Codex's /hooks interface.
+// hooks can be ok. Review hooks in Codex with /hooks, or consent during
+// interactive agentsetup when it writes them.
 // Claude Code has no native hook probe here: ok covers its active user
 // registrations, disableAllHooks in user, project, and local settings for the
 // selected workspace, and executable resolution. Managed policy remains unverified.

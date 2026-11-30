@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/internal/codexapp"
 )
 
 // Options describes agent selection and the items each agent needs.
@@ -113,6 +116,10 @@ func (opts Options) repairCommand() string {
 // Run installs each item once in order, then checks final readiness. On cancellation,
 // it returns completed checks and marks unchecked items unknown.
 func Run(ctx context.Context, opts Options) (Report, error) {
+	return run(ctx, opts, os.Stdin, os.Stderr)
+}
+
+func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Report, error) {
 	if strings.TrimSpace(opts.SetupCommand) == "" {
 		return Report{}, errors.New("setup command is required")
 	}
@@ -127,6 +134,17 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		}
 		report.Rows[i] = Row{Agent: string(e.agent), AgentName: e.name, Piece: e.item.Name, State: StateUnknown, Reason: "Setup interrupted; readiness was not checked", NextStep: opts.repairCommand()}
 	}
+	var before []codexapp.Hook
+	var snapshotOK bool
+	if !opts.CheckOnly && terminal(in) && terminal(errOut) {
+		for _, e := range entries {
+			if e.agent == agenthook.AgentCodex {
+				before, err = snapshot(ctx)
+				snapshotOK = err == nil
+				break
+			}
+		}
+	}
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
@@ -134,6 +152,14 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		if e.item.Install != nil && !opts.CheckOnly {
 			if err := e.item.Install(ctx); err != nil {
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
+			}
+		}
+	}
+	if snapshotOK && ctx.Err() == nil {
+		if after, err := snapshot(ctx); err == nil {
+			hooks := written(before, after)
+			if len(hooks) > 0 && confirmHooks(in, errOut, opts.SetupCommand, hooks) {
+				_ = trustHooks(ctx, hooks)
 			}
 		}
 	}

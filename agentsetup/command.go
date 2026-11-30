@@ -21,7 +21,7 @@ func NewCommand(setup Options) *cobra.Command {
 		if setup.SetupCommand == "" {
 			setup.SetupCommand = cmd.CommandPath()
 		}
-		report, err := Run(cmd.Context(), setup)
+		report, err := run(cmd.Context(), setup, cmd.InOrStdin(), cmd.ErrOrStderr())
 		if err != nil && len(report.Rows) == 0 {
 			return err
 		}
