@@ -139,12 +139,14 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	}
 	before := hookSnapshots(ctx, entries, opts.CheckOnly || !terminal(in) || !terminal(errOut), errOut)
 	success := make([]bool, len(entries))
+	installFailed := make([]bool, len(entries))
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
 		if e.item.Install != nil && !opts.CheckOnly {
 			if err := e.item.Install(ctx); err != nil {
+				installFailed[i] = true
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
 			} else {
 				success[i] = true
@@ -164,7 +166,8 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
 			status.NextStep += "; " + opts.repairCommand()
 		}
-		if row := report.Rows[i]; row.State == StateFailed {
+		if installFailed[i] {
+			row := report.Rows[i]
 			if status.NextStep == "" || status.Reason == "" || !strings.Contains(row.Reason, status.Reason) {
 				status.NextStep = row.NextStep
 			}

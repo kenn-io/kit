@@ -419,6 +419,50 @@ func TestCodexConsentJSONOutput(t *testing.T) {
 	assert.Contains(t, string(prompt), "Trust these 1 example hooks")
 }
 
+func TestConsentReplacesEarlierCheckFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("SETUP_HELPER", "1")
+	t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
+	path := filepath.Join(dir, "hooks.json")
+	t.Setenv("SETUP_CONSENT_MARKER", path)
+	executable := testserver.InstallExecutable(t, "codex")
+	previous := isTerminal
+	isTerminal = func(int) bool { return true }
+	t.Cleanup(func() { isTerminal = previous })
+	in, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer in.Close()
+	_, err = writer.WriteString("y\n")
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	out, err := os.CreateTemp(dir, "output")
+	require.NoError(t, err)
+	defer out.Close()
+	registration := agenthook.InstallOptions{Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
+	checks := 0
+	item := Item{Name: "custom hook", Install: func(context.Context) error {
+		_, err := agenthook.Install(agenthook.AgentCodex, registration)
+		return err
+	}, Check: func(ctx context.Context) (Status, error) {
+		checks++
+		codexapp.ReportHooks(ctx, cwdForTest(t), []codexapp.Hook{{SourcePath: path, Key: path + ":stop:0:0", CurrentHash: "new", Command: "example hook", TrustStatus: "untrusted", Enabled: true}})
+		if checks == 1 {
+			return Status{}, errors.New("initial check failed")
+		}
+		return Status{State: StateOK}, nil
+	}}
+	options := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}
+	report, err := run(t.Context(), options, in, out)
+	require.NoError(t, err)
+	assert.Equal(t, StateOK, report.Rows[0].State)
+	assert.Equal(t, 2, checks)
+	assert.Zero(t, report.ExitCode())
+	output, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(output), "Trust these 1 example hooks")
+}
+
 func TestMCPOnlySkipsHookDiscovery(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SETUP_HELPER", "1")

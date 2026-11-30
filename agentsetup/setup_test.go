@@ -90,7 +90,11 @@ func runHelper() int {
 			data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, string(data))
 		case "config/batchWrite":
-			fmt.Printf("{\"id\":%d,\"error\":{\"code\":-1,\"message\":\"write failed\"}}\n", request.ID)
+			if os.Getenv("SETUP_TRUST_WRITE_SUCCESS") == "1" {
+				fmt.Printf("{\"id\":%d,\"result\":{}}\n", request.ID)
+			} else {
+				fmt.Printf("{\"id\":%d,\"error\":{\"code\":-1,\"message\":\"write failed\"}}\n", request.ID)
+			}
 		case "mcpServerStatus/list":
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, `{"data":[{"name":"example","tools":{},"toolsError":null}]}`)
 		default:
