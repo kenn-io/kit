@@ -138,7 +138,8 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	interactive := !opts.CheckOnly && terminal(in) && terminal(errOut)
 	baselines := make([]map[owner]codexapp.Observation, len(entries))
 	success := make([]bool, len(entries))
-	codexInstallFailed := false
+	failedOwners := make(map[owner]bool)
+	unknownHookFailure := false
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
@@ -153,11 +154,28 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 						baselines[i][key] = o
 					}
 				})
+				if e.item.Name == "hooks" {
+					status, err := e.item.Check(installCtx)
+					if err != nil || status.State == StateUnknown || status.State == StateFailed {
+						for key, observation := range baselines[i] {
+							observation.Known = false
+							baselines[i][key] = observation
+						}
+					}
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return report, err
 			}
 			if err := e.item.Install(installCtx); err != nil {
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
 				if e.agent == agenthook.AgentCodex {
-					codexInstallFailed = true
+					if e.item.Name == "hooks" && len(baselines[i]) == 0 {
+						unknownHookFailure = true
+					}
+					for key := range baselines[i] {
+						failedOwners[key] = true
+					}
 				}
 			} else {
 				success[i] = true
@@ -202,7 +220,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		}
 		for _, o := range observations {
 			before, ok := baselines[i][ownerOf(o)]
-			if ok && before.Known && o.Known {
+			if ok && before.Known && o.Known && !failedOwners[ownerOf(o)] {
 				hooks := written(before.Hooks, o.Hooks)
 				if len(hooks) > 0 {
 					affected[i] = true
@@ -212,7 +230,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		}
 	}
 	candidates = uniqueHooks(candidates)
-	if !codexInstallFailed && len(candidates) > 0 && confirmHooks(ctx, in, errOut, opts.SetupCommand, candidates) {
+	if !unknownHookFailure && len(candidates) > 0 && confirmHooks(ctx, in, errOut, opts.SetupCommand, candidates) {
 		trustErr := trustHooks(ctx, candidates)
 		for i := range affected {
 			if err := check(i, entries[i], ctx); err != nil {

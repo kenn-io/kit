@@ -37,22 +37,18 @@ func uniqueHooks(hooks []codexapp.Hook) []codexapp.Hook {
 }
 
 func written(before, after []codexapp.Hook) []codexapp.Hook {
-	counts := make(map[string]int)
+	previous := make(map[string]string)
 	for _, hook := range before {
 		if hook.Source == "user" {
-			counts[hook.CurrentHash]++
+			previous[hook.Key] = hook.CurrentHash
 		}
 	}
 	var result []codexapp.Hook
 	for _, hook := range after {
-		if hook.Source != "user" {
+		if hook.Source != "user" || previous[hook.Key] == hook.CurrentHash {
 			continue
 		}
-		if counts[hook.CurrentHash] > 0 {
-			counts[hook.CurrentHash]--
-			continue
-		}
-		if hook.Source == "user" && hook.Enabled && (hook.TrustStatus == "untrusted" || hook.TrustStatus == "modified") && hook.Command != "" && hook.CurrentHash != "" && hook.Key != "" {
+		if hook.Enabled && (hook.TrustStatus == "untrusted" || hook.TrustStatus == "modified") && hook.Command != "" && hook.CurrentHash != "" && hook.Key != "" {
 			result = append(result, hook)
 		}
 	}

@@ -51,12 +51,6 @@ func WithObserver(ctx context.Context, observe func(Observation)) context.Contex
 	return context.WithValue(ctx, observerKey{}, observe)
 }
 
-// Observing reports whether a check has an interested caller.
-func Observing(ctx context.Context) bool {
-	_, ok := ctx.Value(observerKey{}).(func(Observation))
-	return ok
-}
-
 // Observe delivers a check's result to its caller, if requested.
 func Observe(ctx context.Context, observation Observation) {
 	if observe, ok := ctx.Value(observerKey{}).(func(Observation)); ok {

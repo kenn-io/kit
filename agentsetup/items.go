@@ -9,7 +9,6 @@ import (
 
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
-	"go.kenn.io/kit/internal/codexapp"
 )
 
 // Hooks installs and checks one hook registration.
@@ -27,10 +26,7 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 		return Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath, HookCount: r.HookCount}, nil
 	}}
 	if known {
-		item.Install = func(ctx context.Context) error {
-			if a == agenthook.AgentCodex && codexapp.Observing(ctx) {
-				_, _ = agenthook.Check(ctx, a, opts)
-			}
+		item.Install = func(context.Context) error {
 			_, err := agenthook.Install(a, opts)
 			return err
 		}
