@@ -41,7 +41,7 @@ func codexProfile() profileSpec {
 }
 
 // checkCodex reads native discovery and consent state. It never writes trust.
-func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration, observation *codexapp.Observation) (CheckState, string, string) {
+func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string) {
 	const retryPause = 500 * time.Millisecond
 	const addedWaitBudget = 10 * time.Second
 	var state CheckState
@@ -57,7 +57,7 @@ func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration
 		}
 		defer cancel()
 		var err error
-		state, reason, step, err = checkCodexAttempt(attemptCtx, path, cwd, owned, observation)
+		state, reason, step, err = checkCodexAttempt(attemptCtx, path, cwd, owned)
 		if err == nil {
 			return struct{}{}, nil
 		}
@@ -83,7 +83,7 @@ func transientCodexError(err error) bool {
 	return ok && !errors.Is(err, os.ErrPermission) && (pathErr.Op == "read" || pathErr.Op == "write")
 }
 
-func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration, observation *codexapp.Observation) (CheckState, string, string, error) {
+func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string, error) {
 	client, err := codexapp.Start(ctx, "codex", cwd)
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check Codex app-server startup and retry")
@@ -108,6 +108,9 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 		return CheckDisabled, "Codex hooks are turned off for this workspace", "Set features.hooks to true in the Codex config that applies to this workspace", nil
 	}
 	hooks, loadErrors, err := codexapp.ListHooks(client, cwd)
+	if errors.Is(err, codexapp.ErrHooksUnreported) {
+		return CheckUnknown, err.Error(), "Check hooks in Codex and retry", nil
+	}
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check hooks in Codex and retry")
 		return state, reason, step, err
@@ -132,7 +135,9 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 				continue
 			}
 			count++
-			if strings.Contains(hook.Command, observation.Marker) && hook.CurrentHash != "" {
+			command, _ := registration.handler["command"].(string)
+			windows, _ := registration.handler["commandWindows"].(string)
+			if hook.Command != "" && (hook.Command == command || hook.Command == windows) {
 				matched = append(matched, hook)
 			}
 			if !hook.Enabled {
@@ -149,10 +154,7 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	if count != len(owned) {
 		return CheckUnknown, "Codex didn't list all of this application's installed hooks", "Open Codex and run /hooks to review the hooks", nil
 	}
-	if len(matched) == len(owned) {
-		observation.Known = true
-		observation.Hooks = matched
-	}
+	codexapp.ReportHooks(ctx, matched)
 	for _, state := range []CheckState{CheckDisabled, CheckModified, CheckUntrusted} {
 		if states[string(state)] {
 			return state, "Codex says these hooks need review: " + string(state), "Open Codex and run /hooks to review the hooks", nil

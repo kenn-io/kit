@@ -920,3 +920,39 @@ func TestMovedCodexHooksKeepMatchingPositions(t *testing.T) {
 	assert.Equal(t, first, entries[0].(map[string]any)["hooks"].([]any)[0])
 	assert.Equal(t, second, entries[1].(map[string]any)["hooks"].([]any)[0])
 }
+
+func TestCheckCodexReportsOwnedHooks(t *testing.T) {
+	executable := testserver.InstallExecutable(t, "codex")
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("KIT_HOOK_CHECK_HELPER", "normal")
+	opts := InstallOptions{Executable: executable, Arguments: []string{"example-marker"}, Marker: "example-marker", Hooks: []Hook{{Event: EventStop}}}
+	_, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "hooks.json")
+	command, err := BuildCommand(executable, "example-marker")
+	require.NoError(t, err)
+	reply, err := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": []any{
+		map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "command": command.POSIX, "trustStatus": "untrusted", "enabled": true},
+		map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:1:0", "trustStatus": "untrusted", "enabled": true},
+		map[string]any{"source": "project", "sourcePath": path, "key": path + ":stop:0:0", "trustStatus": "untrusted", "enabled": true},
+	}, "errors": []any{}}}})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, reply string
+		count       int
+	}{{"owned", string(reply), 1}, {"unknown", `{}`, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KIT_HOOK_CHECK_REPLY", tc.reply)
+			var reported []codexapp.Hook
+			ctx := codexapp.WithHookReport(t.Context(), func(hooks []codexapp.Hook) { reported = append(reported, hooks...) })
+			result, err := Check(ctx, AgentCodex, opts)
+			require.NoError(t, err)
+			assert.Len(t, reported, tc.count)
+			if tc.count == 0 {
+				assert.Equal(t, CheckUnknown, result.State)
+				assert.Contains(t, result.Reason, "didn't report hooks for this folder")
+			}
+		})
+	}
+}

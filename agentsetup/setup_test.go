@@ -45,7 +45,20 @@ func runHelper() int {
 				var hooks []any
 				if _, err := os.Stat(marker); err == nil {
 					path := filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
-					hooks = append(hooks, map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "eventName": "Stop", "command": "example hook", "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
+					var config struct {
+						Hooks struct {
+							Stop []struct {
+								Hooks []struct {
+									Command string `json:"command"`
+								} `json:"hooks"`
+							} `json:"Stop"`
+						} `json:"hooks"`
+					}
+					data, _ := os.ReadFile(path)
+					_ = json.Unmarshal(data, &config)
+					if len(config.Hooks.Stop) > 0 && len(config.Hooks.Stop[0].Hooks) > 0 {
+						hooks = append(hooks, map[string]any{"source": "user", "sourcePath": path, "key": path + ":stop:0:0", "eventName": "Stop", "command": config.Hooks.Stop[0].Hooks[0].Command, "currentHash": "new", "trustStatus": "untrusted", "enabled": true})
+					}
 				}
 				data, _ := json.Marshal(map[string]any{"data": []any{map[string]any{"hooks": hooks, "errors": []any{}}}})
 				fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, data)

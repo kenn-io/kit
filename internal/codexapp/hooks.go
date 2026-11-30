@@ -3,7 +3,7 @@ package codexapp
 import (
 	"context"
 	"encoding/json/jsontext"
-	"fmt"
+	"errors"
 
 	"github.com/BurntSushi/toml"
 )
@@ -20,6 +20,9 @@ type Hook struct {
 	Enabled     bool   `json:"enabled"`
 }
 
+// ErrHooksUnreported means Codex did not report the requested workspace.
+var ErrHooksUnreported = errors.New("Codex didn't report hooks for this folder")
+
 // ListHooks returns discovery results for one workspace.
 func ListHooks(client *Client, cwd string) ([]Hook, []jsontext.Value, error) {
 	var listed struct {
@@ -32,29 +35,22 @@ func ListHooks(client *Client, cwd string) ([]Hook, []jsontext.Value, error) {
 		return nil, nil, err
 	}
 	if len(listed.Data) != 1 {
-		return nil, nil, fmt.Errorf("Codex didn't report hooks for this folder")
+		return nil, nil, ErrHooksUnreported
 	}
 	return listed.Data[0].Hooks, listed.Data[0].Errors, nil
 }
 
-// Observation describes the native hooks belonging to one checked registration.
-type Observation struct {
-	Path, Marker, Workspace string
-	Known                   bool
-	Hooks                   []Hook
+type hookReportKey struct{}
+
+// WithHookReport attaches a callback for hooks matched by a check.
+func WithHookReport(ctx context.Context, report func([]Hook)) context.Context {
+	return context.WithValue(ctx, hookReportKey{}, report)
 }
 
-type observerKey struct{}
-
-// WithObserver attaches an observation callback to checks in this call.
-func WithObserver(ctx context.Context, observe func(Observation)) context.Context {
-	return context.WithValue(ctx, observerKey{}, observe)
-}
-
-// Observe delivers a check's result to its caller, if requested.
-func Observe(ctx context.Context, observation Observation) {
-	if observe, ok := ctx.Value(observerKey{}).(func(Observation)); ok {
-		observe(observation)
+// ReportHooks delivers matched hooks when the caller requested them.
+func ReportHooks(ctx context.Context, hooks []Hook) {
+	if report, ok := ctx.Value(hookReportKey{}).(func([]Hook)); ok {
+		report(hooks)
 	}
 }
 

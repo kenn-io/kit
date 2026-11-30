@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"go.kenn.io/kit/internal/codexapp"
 	"go.kenn.io/kit/pathresolve"
 )
 
@@ -42,16 +41,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if err != nil {
 		return CheckResult{}, err
 	}
-	observation := codexapp.Observation{Path: path, Marker: opts.Marker, Workspace: opts.WorkspaceDir}
 	result := CheckResult{Agent: agent, ConfigPath: path}
-	if agent == AgentCodex {
-		defer func() {
-			if result.State == CheckUnknown {
-				observation.Known = false
-			}
-			codexapp.Observe(ctx, observation)
-		}()
-	}
 	set := func(state CheckState, reason, step string) (CheckResult, error) {
 		result.State, result.Reason, result.NextStep = state, reason, step
 		return result, nil
@@ -80,9 +70,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if err != nil || statErr != nil || !info.IsDir() {
 		return set(CheckUnknown, fmt.Sprintf("Can't access workspace %q", opts.WorkspaceDir), "Choose a working directory for the hook check")
 	}
-	observation.Workspace = cwd
 	if len(records) == 0 {
-		observation.Known = true
 		return set(CheckMissing, "This application's hooks are not installed", "Install the application's hooks")
 	}
 	if agent == AgentClaude {
@@ -96,7 +84,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	}
 	state, reason, step := CheckOK, "", ""
 	if agent == AgentCodex {
-		state, reason, step = checkCodex(ctx, path, cwd, records, &observation)
+		state, reason, step = checkCodex(ctx, path, cwd, records)
 		if state != CheckOK && state != CheckUntrusted {
 			return set(state, reason, step)
 		}

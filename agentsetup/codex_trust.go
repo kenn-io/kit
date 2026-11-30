@@ -20,35 +20,45 @@ func terminal(v any) bool {
 	return ok && isTerminal(int(f.Fd()))
 }
 
-type owner struct{ path, marker, workspace string }
-
-func ownerOf(o codexapp.Observation) owner { return owner{o.Path, o.Marker, o.Workspace} }
-
-func uniqueHooks(hooks []codexapp.Hook) []codexapp.Hook {
-	seen := make(map[string]bool)
-	var result []codexapp.Hook
-	for _, hook := range hooks {
-		if !seen[hook.Key] {
-			seen[hook.Key] = true
-			result = append(result, hook)
-		}
+func snapshot(ctx context.Context) ([]codexapp.Hook, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
 	}
-	return result
+	client, err := codexapp.Start(ctx, "codex", cwd)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+	hooks, loadErrors, err := codexapp.ListHooks(client, cwd)
+	if err != nil {
+		return nil, err
+	}
+	if len(loadErrors) > 0 {
+		return nil, fmt.Errorf("Codex hook discovery: %s", loadErrors)
+	}
+	return hooks, nil
 }
 
-func written(before, after []codexapp.Hook) []codexapp.Hook {
-	previous := make(map[string]string)
+func newHooks(before, reported []codexapp.Hook) []codexapp.Hook {
+	type identity struct{ path, hash string }
+	counts := make(map[identity]int)
 	for _, hook := range before {
-		if hook.Source == "user" {
-			previous[hook.Key] = hook.CurrentHash
-		}
+		counts[identity{hook.SourcePath, hook.CurrentHash}]++
 	}
+	seen := make(map[string]bool)
 	var result []codexapp.Hook
-	for _, hook := range after {
-		if hook.Source != "user" || previous[hook.Key] == hook.CurrentHash {
+	for _, hook := range reported {
+		if seen[hook.Key] {
 			continue
 		}
-		if hook.Enabled && (hook.TrustStatus == "untrusted" || hook.TrustStatus == "modified") && hook.Command != "" && hook.CurrentHash != "" && hook.Key != "" {
+		seen[hook.Key] = true
+		key := identity{hook.SourcePath, hook.CurrentHash}
+		if counts[key] > 0 {
+			counts[key]--
+			continue
+		}
+		if hook.Enabled && (hook.TrustStatus == "untrusted" || hook.TrustStatus == "modified") && hook.Key != "" && hook.CurrentHash != "" && hook.Command != "" {
 			result = append(result, hook)
 		}
 	}
@@ -62,9 +72,6 @@ func confirmHooks(ctx context.Context, in io.Reader, out io.Writer, setupCommand
 		}
 	}
 	fields := strings.Fields(setupCommand)
-	if len(fields) == 0 {
-		return false
-	}
 	if _, err := fmt.Fprintf(out, "Trust these %d %s hooks in Codex? [y/N] ", len(hooks), fields[0]); err != nil {
 		return false
 	}
