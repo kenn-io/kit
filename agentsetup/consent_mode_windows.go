@@ -16,8 +16,8 @@ func setConsentInputMode(in io.Reader) error {
 	}
 	handle := windows.Handle(f.Fd())
 	var mode uint32
-	if err := windows.GetConsoleMode(handle, &mode); err != nil {
-		return nil // A redirected input uses the reader's fallback.
+	if windows.GetConsoleMode(handle, &mode) == nil {
+		return windows.SetConsoleMode(handle, mode&^windows.ENABLE_VIRTUAL_TERMINAL_INPUT|windows.ENABLE_LINE_INPUT|windows.ENABLE_ECHO_INPUT|windows.ENABLE_PROCESSED_INPUT)
 	}
-	return windows.SetConsoleMode(handle, mode&^windows.ENABLE_VIRTUAL_TERMINAL_INPUT|windows.ENABLE_LINE_INPUT|windows.ENABLE_ECHO_INPUT|windows.ENABLE_PROCESSED_INPUT)
+	return nil // A redirected input uses the reader's fallback.
 }

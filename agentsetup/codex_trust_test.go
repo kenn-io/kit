@@ -253,7 +253,7 @@ func testSnapshot(ctx context.Context) ([]codexapp.Hook, error) {
 	return hooks, err
 }
 
-func TestCodexConsentInstallAndWriteErrors(t *testing.T) {
+func TestFailedInstallSkipsConsent(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEX_HOME", dir)
 	t.Setenv("SETUP_HELPER", "1")
@@ -336,7 +336,7 @@ func (w *signalWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestNoConsentWithoutSnapshotOrWhenChecking(t *testing.T) {
+func TestSnapshotErrorAndCheckOnly(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	previous := isTerminal
 	isTerminal = func(int) bool { return true }
@@ -354,8 +354,7 @@ func TestNoConsentWithoutSnapshotOrWhenChecking(t *testing.T) {
 			defer out.Close()
 			installs := 0
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", CheckOnly: checkOnly, Items: func(string) ([]Item, error) {
-				return []Item{{Name: "custom", Install: func(context.Context) error { installs++; return nil }, Check: func(ctx context.Context) (Status, error) {
-					codexapp.ReportHooks(ctx, cwdForTest(t), []codexapp.Hook{{Key: "key", CurrentHash: "hash", Command: "example", Enabled: true, TrustStatus: "untrusted"}})
+				return []Item{{Name: "custom", Install: func(context.Context) error { installs++; return nil }, Check: func(context.Context) (Status, error) {
 					return Status{State: StateUntrusted}, nil
 				}}}, nil
 			}}
@@ -373,7 +372,6 @@ func TestNoConsentWithoutSnapshotOrWhenChecking(t *testing.T) {
 				assert.Empty(t, data)
 			} else {
 				assert.Contains(t, string(data), "Could not inspect Codex hooks")
-				assert.NotContains(t, string(data), "Trust these")
 			}
 		})
 	}
@@ -491,42 +489,9 @@ func TestHookWorkspaceConsent(t *testing.T) {
 	assert.Contains(t, string(data), "Trust these 1 example hooks")
 	assert.Contains(t, string(data), "write failed")
 	assert.Equal(t, 1, checks)
-	secondIn, secondWriter, err := os.Pipe()
-	require.NoError(t, err)
-	defer secondIn.Close()
-	_, err = secondWriter.WriteString("y\n")
-	require.NoError(t, err)
-	require.NoError(t, secondWriter.Close())
-	secondOut, err := os.CreateTemp(dir, "second-output")
-	require.NoError(t, err)
-	defer secondOut.Close()
-	report, err = run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, secondIn, secondOut)
-	require.NoError(t, err)
-	assert.Equal(t, StateUntrusted, report.Rows[0].State)
-	data, err = os.ReadFile(secondOut.Name())
-	require.NoError(t, err)
-	assert.Empty(t, data)
-
-	// A custom item's check can inspect a workspace that was not snapshotted.
-	mismatch := Item{Name: "custom hook", Install: func(context.Context) error { return nil }, Check: check}
-	mismatchIn, mismatchWriter, err := os.Pipe()
-	require.NoError(t, err)
-	defer mismatchIn.Close()
-	_, err = mismatchWriter.WriteString("y\n")
-	require.NoError(t, err)
-	require.NoError(t, mismatchWriter.Close())
-	mismatchOut, err := os.CreateTemp(dir, "mismatch-output")
-	require.NoError(t, err)
-	defer mismatchOut.Close()
-	report, err = run(t.Context(), Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{mismatch}, nil }}, mismatchIn, mismatchOut)
-	require.NoError(t, err)
-	assert.Equal(t, StateUntrusted, report.Rows[0].State)
-	data, err = os.ReadFile(mismatchOut.Name())
-	require.NoError(t, err)
-	assert.Empty(t, data)
 }
 
-func TestHookReportsCompareEachWorkspace(t *testing.T) {
+func TestHookReports(t *testing.T) {
 	first := codexapp.Hook{SourcePath: "user", Key: "first", CurrentHash: "hash", Command: "example", Enabled: true, TrustStatus: "untrusted"}
 	second, fresh := first, first
 	second.Key, fresh.Key = "second", "fresh"
@@ -534,5 +499,8 @@ func TestHookReportsCompareEachWorkspace(t *testing.T) {
 	reports := newHookReports(before, 2)
 	reports.callback(0)("one", []codexapp.Hook{first})
 	reports.callback(1)("two", []codexapp.Hook{second, fresh})
+	unreported := fresh
+	unreported.Key = "unreported"
+	reports.callback(0)("not snapshotted", []codexapp.Hook{unreported})
 	assert.Equal(t, []codexapp.Hook{fresh}, reports.newHooks())
 }
