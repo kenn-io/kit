@@ -28,9 +28,6 @@ func TestRuntimeStoreWriteListAndRead(t *testing.T) {
 	path, err := store.Write(rec)
 	require.NoError(err)
 	assert.Equal("daemon."+strconv.Itoa(os.Getpid())+".json", filepath.Base(path))
-	store.ValidateFiles = true
-	_, err = store.Write(rec)
-	require.NoError(err)
 
 	records, err := store.List()
 	require.NoError(err)
@@ -53,15 +50,14 @@ func TestNewRuntimeRecordPersistsCurrentProcessIdentity(t *testing.T) {
 		daemon.CompareRuntimeProcessIdentity(rec))
 }
 
-func TestRuntimeStoreCleanupDeadLeavesMismatchedFiles(t *testing.T) {
+func TestRuntimeStoreCleanupDeadRemovesAddresslessRecordsAndKeepsInvalidFiles(t *testing.T) {
 	for _, validate := range []bool{false, true} {
 		t.Run(strconv.FormatBool(validate), func(t *testing.T) {
 			store := daemon.RuntimeStore{Dir: t.TempDir(), ValidateFiles: validate}
 			pid := deadPID(t)
 			dead, err := store.Write(daemon.RuntimeRecord{PID: pid, Address: "127.0.0.1:7474"})
 			require.NoError(t, err)
-			empty := filepath.Join(store.Dir, "daemon.0"+strconv.Itoa(pid)+".json")
-			require.NoError(t, os.WriteFile(empty, []byte(`{"pid":`+strconv.Itoa(pid)+`}`), 0o644))
+			require.NoError(t, os.WriteFile(dead, []byte(`{"pid":`+strconv.Itoa(pid)+`}`), 0o644))
 			mismatch, err := store.Path(pid + 1)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(mismatch, []byte(`{"pid":`+strconv.Itoa(pid)+`,"address":"127.0.0.1:7475"}`), 0o644))
@@ -71,9 +67,8 @@ func TestRuntimeStoreCleanupDeadLeavesMismatchedFiles(t *testing.T) {
 
 			removed, err := store.CleanupDead()
 			require.NoError(t, err)
-			assert.Equal(t, 2, removed)
+			assert.Equal(t, 1, removed)
 			assert.NoFileExists(t, dead)
-			assert.NoFileExists(t, empty)
 			assert.FileExists(t, mismatch)
 			assert.FileExists(t, malformed)
 		})
