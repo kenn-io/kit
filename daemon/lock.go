@@ -53,7 +53,7 @@ func (s RuntimeStore) AcquireStartLock(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	return acquireDaemonLock(ctx, path, "acquire daemon start lock", s.ValidateFiles)
+	return acquireDaemonLock(ctx, path, "acquire daemon start lock", s.validateFiles())
 }
 
 // TryAcquireStartLock attempts to acquire the same lock as AcquireStartLock
@@ -79,7 +79,7 @@ func (s RuntimeStore) TryAcquireStartLock(ctx context.Context) (release func(), 
 	if err != nil {
 		return nil, false, err
 	}
-	lock, err := getDaemonLock(path, action, s.ValidateFiles)
+	lock, err := getDaemonLock(path, action, s.validateFiles())
 	if err != nil {
 		return nil, false, err
 	}
@@ -108,15 +108,15 @@ func (s RuntimeStore) AcquireOwnerLock(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.prepareDir(); err != nil {
+	path := filepath.Join(s.Dir, prefix+".lock.owner")
+	if err := s.prepareFile(path); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(s.Dir, prefix+".lock.owner")
-	return acquireDaemonLock(ctx, path, "acquire daemon owner lock", false)
+	return acquireDaemonLock(ctx, path, "acquire daemon owner lock", s.validateFiles())
 }
 
 // getDaemonLock skips directory repair when validated reports that a
-// ValidateFiles store's LockPath already checked or repaired the directory.
+// runtime store already checked or repaired the directory and lock file.
 func getDaemonLock(lockPath, action string, validated bool) (*daemonLock, error) {
 	if lockPath == "" {
 		return nil, fmt.Errorf("%s: empty daemon lock path", action)

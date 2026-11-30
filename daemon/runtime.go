@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -68,11 +69,12 @@ func (r RuntimeRecord) Endpoint() Endpoint {
 type RuntimeStore struct {
 	Dir    string
 	Prefix string
-	// ValidateFiles opts List, Write, CleanupDead, LockPath and start locks into
-	// validation before deep repair on Windows. Failed or unsupported checks use
-	// deep repair. Other methods keep deep repair.
+	// ValidateFiles enables validation before deep repair. Windows enables it by
+	// default. Failed or unsupported checks use deep repair.
 	ValidateFiles bool
 }
+
+func (s RuntimeStore) validateFiles() bool { return s.ValidateFiles || runtime.GOOS == "windows" }
 
 const (
 	runtimeWriteCheckPattern = ".%s.write-check-*"
@@ -126,10 +128,17 @@ func (s RuntimeStore) prepareDir() error {
 }
 
 func (s RuntimeStore) prepareDirForRecords(prefix string) error {
-	if s.ValidateFiles && s.validateDir() == nil && validatePrivateRuntimeDirForWrite(s.Dir) == nil {
+	if s.validateFiles() && s.validateDir() == nil && validatePrivateRuntimeDirForWrite(s.Dir) == nil {
 		if _, err := s.scanValidated(prefix, false, true); err == nil {
 			return nil
 		}
+	}
+	return s.prepareDir()
+}
+
+func (s RuntimeStore) prepareFile(path string) error {
+	if s.validateFiles() && s.validateDir() == nil && validatePrivateRuntimeDirForWrite(s.Dir) == nil && (path == "" || validateLockFile(path) == nil) {
+		return nil
 	}
 	return s.prepareDir()
 }
@@ -142,7 +151,7 @@ func (s RuntimeStore) CheckWritable() error {
 	if err != nil {
 		return err
 	}
-	if err := s.prepareDir(); err != nil {
+	if err := s.prepareFile(""); err != nil {
 		return err
 	}
 	probe, err := os.CreateTemp(s.Dir, fmt.Sprintf(runtimeWriteCheckPattern, prefix))
@@ -178,10 +187,7 @@ func (s RuntimeStore) LockPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if s.ValidateFiles && validatePrivateRuntimeDir(s.Dir) == nil && validateLockFile(path) == nil {
-		return path, nil
-	}
-	if err := s.prepareDir(); err != nil {
+	if err := s.prepareFile(path); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -216,10 +222,11 @@ func (s RuntimeStore) ListenLockPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.prepareDir(); err != nil {
+	path := filepath.Join(s.Dir, prefix+".listen.lock")
+	if err := s.prepareFile(path); err != nil {
 		return "", err
 	}
-	return filepath.Join(s.Dir, prefix+".listen.lock"), nil
+	return path, nil
 }
 
 // Write saves rec atomically and returns the final path.
@@ -254,7 +261,7 @@ var writeAtomicFile = atomicfile.WriteFile
 
 // Read parses one runtime file.
 func (s RuntimeStore) Read(path string) (RuntimeRecord, error) {
-	if err := s.prepareDir(); err != nil {
+	if err := s.prepareFile(path); err != nil {
 		return RuntimeRecord{}, err
 	}
 	return s.readPrepared(path)
@@ -297,7 +304,7 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := s.records(prefix, validatePrivateRuntimeDir, true)
+	records, err := s.records(prefix, validatePrivateRuntimeDirForWrite, false)
 	return slices.DeleteFunc(records, func(rec RuntimeRecord) bool { return rec.Address == "" }), err
 }
 
@@ -305,7 +312,7 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 // each validated file once when validateDir accepts the directory as it is.
 // failOnRead sends a record that can't be read to repair instead of skipping it.
 func (s RuntimeStore) records(prefix string, validateDir func(string) error, failOnRead bool) ([]RuntimeRecord, error) {
-	if s.ValidateFiles && s.validateDir() == nil && validateDir(s.Dir) == nil {
+	if s.validateFiles() && s.validateDir() == nil && validateDir(s.Dir) == nil {
 		if records, err := s.scanValidated(prefix, true, failOnRead); err == nil {
 			return records, nil
 		}

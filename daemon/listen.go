@@ -75,7 +75,8 @@ func Listen(ctx context.Context, ep Endpoint, options ...ListenOption) (net.List
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := acquireDaemonLock(ctx, lockPath, "acquire daemon listen lock", false)
+	validated := opts.lockPath == "" && opts.store.Dir != "" && opts.store.validateFiles()
+	unlock, err := acquireDaemonLock(ctx, lockPath, "acquire daemon listen lock", validated)
 	if err != nil {
 		return nil, err
 	}
