@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -13,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/pack"
@@ -249,48 +249,56 @@ func TestPackBoundedVerificationReportsDamagedPackedEntryWithoutLooseCopy(t *tes
 	assert.Equal(t, damaged, indexed[damaged.Hash])
 }
 
-func TestPackBoundedVerificationDetectsDamageAboveWindowLimit(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	content := bytes.Repeat([]byte("bounded window "), 128)
-	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(1<<20), zstd.WithSingleSegment(false))
-	require.NoError(t, err)
-	encoded := encoder.EncodeAll(content, nil)
-	encoder.Close()
-	writer, err := pack.NewWriter(t.TempDir(), pack.WriterOptions{})
-	require.NoError(t, err)
-	id := pack.ComputeBlobID(content)
-	_, err = writer.AppendEncoded(id, encoded, uint64(len(content)), true)
-	require.NoError(t, err)
-	packID := writer.ID()
-	path := layout.PackPath(packID)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	entries, err := writer.Seal(path)
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	entry := entries[0]
-	hash, err := ParseHash(id.String())
-	require.NoError(t, err)
-	damaged := IndexEntry{Hash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}
-	catalog.members[hash] = Reference{Hash: hash, OriginalHashes: []string{hash.String()}}
-	catalog.entries[hash] = damaged
-	catalog.packs[packID] = PackRecord{PackID: packID, EntryCount: 1, StoredBytes: damaged.StoredLen, CreatedAt: time.Now()}
-	file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
-	require.NoError(t, err)
-	var payload [1]byte
-	offset := damaged.Offset + damaged.StoredLen - 1
-	_, err = file.ReadAt(payload[:], offset)
-	require.NoError(t, err)
-	payload[0] ^= 0xff
-	_, err = file.WriteAt(payload[:], offset)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	limits := DefaultLimits()
-	limits.BlobBytes = int64(len(content))
-	maintainer := newMaintainerForTest(t, catalog, layout, limits)
-	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 4096})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsCorrupt)
+func TestPackBoundedVerificationCountsReadAboveWindowLimit(t *testing.T) {
+	for _, damage := range []bool{false, true} {
+		t.Run(fmt.Sprintf("damage=%t", damage), func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			content := bytes.Repeat([]byte("bounded window "), 128)
+			encoded := encodeLegacyWindow(t, content)
+			writer, err := pack.NewWriter(t.TempDir(), pack.WriterOptions{})
+			require.NoError(t, err)
+			id := pack.ComputeBlobID(content)
+			_, err = writer.AppendEncoded(id, encoded, uint64(len(content)), true)
+			require.NoError(t, err)
+			packID := writer.ID()
+			path := layout.PackPath(packID)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			entries, err := writer.Seal(path)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			entry := entries[0]
+			hash, err := ParseHash(id.String())
+			require.NoError(t, err)
+			damaged := IndexEntry{Hash: hash, PackID: packID, Offset: int64(entry.Offset), StoredLen: int64(entry.StoredLen), RawLen: int64(entry.RawLen), Flags: uint8(entry.Flags), CRC32C: entry.CRC32C}
+			catalog.members[hash] = Reference{Hash: hash, OriginalHashes: []string{hash.String()}}
+			catalog.entries[hash] = damaged
+			catalog.packs[packID] = PackRecord{PackID: packID, EntryCount: 1, StoredBytes: damaged.StoredLen, CreatedAt: time.Now()}
+			file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
+			require.NoError(t, err)
+			var payload [1]byte
+			offset := damaged.Offset + damaged.StoredLen - 1
+			_, err = file.ReadAt(payload[:], offset)
+			require.NoError(t, err)
+			payload[0] ^= 0xff
+			if damage {
+				_, err = file.WriteAt(payload[:], offset)
+				require.NoError(t, err)
+			}
+			require.NoError(t, file.Close())
+			limits := DefaultLimits()
+			limits.BlobBytes = int64(len(content))
+			maintainer := newMaintainerForTest(t, catalog, layout, limits)
+			stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 4096})
+			require.NoError(t, err)
+			assert.Equal(t, 1, stats.BlobsChecked)
+			if damage {
+				assert.Equal(t, 1, stats.BlobsCorrupt)
+			} else {
+				assert.Zero(t, stats.BlobsCorrupt)
+			}
+		})
+	}
 }
 
 func TestPackExhaustiveVerificationCountsOnlyEntriesItReads(t *testing.T) {

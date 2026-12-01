@@ -65,6 +65,16 @@ func (s *storedStream) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func (s *storedStream) verify(entry Entry) error {
+	if s.count != entry.StoredLen {
+		return fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d", ErrCorrupt, entry.ID, s.count, entry.StoredLen)
+	}
+	if s.crc.Sum32() != entry.CRC32C {
+		return fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, entry.ID)
+	}
+	return nil
+}
+
 // OpenBlob opens a verified-on-EOF stream for one plain entry. Entry must
 // exactly match a value returned by this Reader's Entries method.
 func (r *Reader) OpenBlob(ctx context.Context, entry Entry) (*BlobReader, error) {
@@ -126,11 +136,15 @@ func (r *Reader) OpenBlobWithOptions(
 				if _, err := io.Copy(io.Discard, stored); err != nil {
 					return nil, err
 				}
-				if stored.count != entry.StoredLen || stored.crc.Sum32() != entry.CRC32C {
-					return nil, &payloadReadError{fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, entry.ID)}
+				if err := stored.verify(entry); err != nil {
+					return nil, &payloadReadError{err}
 				}
 			}
-			return nil, &StreamLimitError{Dimension: StreamLimitWindowBytes, Actual: window, Limit: windowLimit}
+			limitErr := &StreamLimitError{Dimension: StreamLimitWindowBytes, Actual: window, Limit: windowLimit}
+			if opts.VerifyOnWindowLimit {
+				return nil, &payloadReadError{limitErr}
+			}
+			return nil, limitErr
 		}
 		decoderMemory := max(entry.RawLen, window, uint64(zstd.MinWindowSize))
 		decoder, err := zstd.NewReader(stored,
@@ -265,12 +279,8 @@ func (r *BlobReader) finish() error {
 		}
 		return r.fail(fmt.Errorf("%w: finishing blob %s decode: %w", ErrCorrupt, r.entry.ID, err))
 	}
-	if r.stored.count != r.entry.StoredLen {
-		return r.fail(fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d",
-			ErrCorrupt, r.entry.ID, r.stored.count, r.entry.StoredLen))
-	}
-	if r.stored.crc.Sum32() != r.entry.CRC32C {
-		return r.fail(fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, r.entry.ID))
+	if err := r.stored.verify(r.entry); err != nil {
+		return r.fail(err)
 	}
 	var got BlobID
 	copy(got[:], r.hash.Sum(nil))

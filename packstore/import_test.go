@@ -342,17 +342,23 @@ func TestPrepareImportVerifiesEligibleSelectedPayloadOnce(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func TestPrepareImportAcceptsLegacyZstdWindowWithinLimit(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	content := bytes.Repeat([]byte("legacy bounded window "), 128)
+func encodeLegacyWindow(t *testing.T, content []byte) []byte {
+	t.Helper()
 	encoder, err := zstd.NewWriter(nil,
 		zstd.WithEncoderConcurrency(1),
 		zstd.WithWindowSize(1<<20),
 		zstd.WithSingleSegment(false))
-	require.NoError(err)
+	require.NoError(t, err)
 	encoded := encoder.EncodeAll(content, nil)
 	encoder.Close()
+	return encoded
+}
+
+func TestPrepareImportAcceptsLegacyZstdWindowWithinLimit(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	content := bytes.Repeat([]byte("legacy bounded window "), 128)
+	encoded := encodeLegacyWindow(t, content)
 
 	dir := t.TempDir()
 	writer, err := pack.NewWriter(dir, pack.WriterOptions{})

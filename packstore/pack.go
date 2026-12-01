@@ -329,7 +329,7 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 		return nil, true, nil
 	}
 	corrupt := errors.Is(ClassifyIntegrityError(err), ErrPhysicalCorrupt)
-	read = read && corrupt
+	read = payloadRead || (read && corrupt)
 	if corrupt {
 		stats.BlobsCorrupt++
 	}
