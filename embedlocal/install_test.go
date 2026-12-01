@@ -17,10 +17,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,6 +77,27 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 		case "/archive":
 			_, _ = w.Write(archive.Bytes())
 		case "/model.onnx", "/tokenizer.json", "/glintr100.onnx", "/yunet.onnx":
+			if req.URL.Path == "/model.onnx" {
+				switch mode {
+				case "limited":
+					w.Header().Set("RateLimit", `"resolvers";r=0;t=121`)
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				case "missing":
+					http.NotFound(w, req)
+					return
+				case "flaky":
+					switch count.(*atomic.Int64).Load() {
+					case 1:
+						w.Header().Set("Content-Length", strconv.Itoa(len(modelFixture)))
+						_, _ = w.Write(modelFixture[:len(modelFixture)*2/3])
+						return
+					case 2:
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+				}
+			}
 			if req.URL.Path == "/tokenizer.json" && mode == "canceled" && !interrupted.Swap(true) {
 				cancel()
 				<-req.Context().Done()
@@ -103,6 +126,37 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 		assets = append(assets, embedassets.Asset{Name: name, URL: server.URL + "/" + name, Digest: hex.EncodeToString(sum[:]), Size: int64(len(modelFixture))})
 	}
 	return &http.Client{Transport: transport}, assets, calls, server.Close
+}
+
+func TestInstallRetriesDownloads(t *testing.T) {
+	for _, mode := range []string{"flaky", "missing", "limited"} {
+		t.Run(mode, func(t *testing.T) {
+			client, assets, calls, _ := installFixture(t, mode, nil)
+			var confirmations atomic.Int64
+			var downloaded, total int64
+			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { confirmations.Add(1); return true, nil }, Progress: func(d, n int64) { downloaded, total = d, n }}
+			ctx := t.Context()
+			if mode == "limited" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+			}
+			_, err := install(ctx, opts, client, assets)
+			switch mode {
+			case "flaky":
+				require.NoError(t, err)
+				assert.Equal(t, int64(3), requestCount(calls, "/model.onnx"))
+				assert.Equal(t, total, downloaded)
+			case "missing":
+				require.ErrorContains(t, err, "HTTP 404")
+				assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))
+			case "limited":
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))
+			}
+			assert.Equal(t, int64(1), confirmations.Load())
+		})
+	}
 }
 
 func requestCount(calls *sync.Map, path string) int64 {
