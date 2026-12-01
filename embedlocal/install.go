@@ -3,11 +3,12 @@
 // Call Install with the shared directory chosen by server discovery and startup
 // and an app-owned Confirm callback. The callback receives approximate missing bytes
 // before network access. A fresh install needs about 275 MB of model files plus
-// a 20 MB bundle allowance. An older complete bundle remains usable if its
-// upgrade is declined or fails. Missing files require approval; cancellation
-// returns an error. Set Progress to draw a progress bar while files download. Launch
-// Installation.Executable with --data-dir Installation.DataDir; both paths are
-// absolute.
+// a 20 MB bundle allowance. When only an older complete bundle is cached, an
+// approved install downloads the pinned bundle. If the model files are complete,
+// Install returns the older bundle when approval is absent or the download fails.
+// Missing model files need approval. Set Progress to draw
+// a progress bar while files download. Launch Installation.Executable with
+// --data-dir Installation.DataDir; both paths are absolute.
 package embedlocal
 
 import (
@@ -36,9 +37,10 @@ type InstallOptions struct {
 	DataDir string
 	// Model selects TextModel (the default) or FaceModel.
 	Model string
-	// Confirm runs once before any network request with the approximate missing
-	// download bytes, including an optional upgrade of an older cached bundle.
-	// A missing callback or refusal prevents downloads and keeps a usable older bundle.
+	// Confirm runs once before any network request with the approximate download
+	// bytes, including the pinned bundle when it would replace an older cached
+	// one. A missing callback, refusal, or error prevents downloads. Install then
+	// returns the older bundle if no model files are missing, or an error if any are.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
@@ -72,10 +74,12 @@ const (
 )
 
 // Install reuses the pinned server offline or confirms before downloading missing
-// files or upgrading an older cached bundle. If an upgrade is declined or fails,
-// Install keeps the older bundle. Concurrent callers share one installation. Use
-// the shared DataDir from the caller's server discovery and startup integration. Pass the returned paths
-// to the launcher; the installation lock is released before return.
+// model files or the pinned bundle. When an older complete bundle is cached and
+// the upgrade isn't approved or fails, Install returns the older bundle if the
+// model files are complete and the context is active.
+// Concurrent callers share one installation. Use the shared DataDir from the
+// caller's server discovery and startup integration. Pass the returned paths to
+// the launcher; the installation lock is released before return.
 func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 	_, assets, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
 	if err != nil {
