@@ -232,13 +232,60 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 }
 
 func validateManifestForLoad(data []byte, id string, m *Manifest) error {
+	if mayContainInvalidManifestNull(data) && invalidManifestNull(json.NewDecoder(bytes.NewReader(data)), reflect.TypeFor[Manifest]()) {
+		return fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
+	}
 	if err := checkManifest(id, m); err != nil {
-		if invalidManifestNull(json.NewDecoder(bytes.NewReader(data)), reflect.TypeFor[Manifest]()) {
-			return fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
-		}
 		return &damagedManifestError{err}
 	}
 	return nil
+}
+
+// Skip the recursive scan when each null follows a field that permits it.
+// Ambiguous text, including escaped keys and array elements, gets the scan.
+func mayContainInvalidManifestNull(data []byte) bool {
+	for pos := 0; pos < len(data); {
+		i := bytes.Index(data[pos:], []byte("null"))
+		if i < 0 {
+			return false
+		}
+		i += pos
+		pos = i + len("null")
+		j := i - 1
+		for j >= 0 && (data[j] == ' ' || data[j] == '\n' || data[j] == '\r' || data[j] == '\t') {
+			j--
+		}
+		if j < 0 || data[j] != ':' {
+			return true
+		}
+		j--
+		for j >= 0 && (data[j] == ' ' || data[j] == '\n' || data[j] == '\r' || data[j] == '\t') {
+			j--
+		}
+		if j < 0 || data[j] != '"' {
+			return true
+		}
+		end := j
+		j--
+		for j >= 0 && data[j] != '"' && data[j] != '\\' {
+			j--
+		}
+		if j < 0 || data[j] != '"' {
+			return true
+		}
+		key := data[j+1 : end]
+		allowed := false
+		for _, name := range []string{"metadata", "auxiliary", "excluded", "stats", "new_packs", "layout", "recipes", "lists"} {
+			if bytes.EqualFold(key, []byte(name)) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return true
+		}
+	}
+	return false
 }
 
 // The JSON decoder silently accepts null into non-pointer fields. Inspect every

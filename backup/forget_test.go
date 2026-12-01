@@ -302,9 +302,15 @@ func TestForgetClassifiesManifestDamage(t *testing.T) {
 		{name: "null scalar", change: func(b []byte) []byte {
 			return bytes.Replace(b, []byte(`"created_at": "2026-07-01T00:00:00Z"`), []byte(`"created_at": null`), 1)
 		}},
+		{name: "null scalar with escaped key", change: func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"created_at": "2026-07-01T00:00:00Z"`), []byte(`"created_\u0061t": null`), 1)
+		}},
 		{name: "null manifest", change: func([]byte) []byte { return []byte(`null`) }},
 		{name: "null nested scalar", change: func(b []byte) []byte {
 			return bytes.Replace(b, []byte(`"page_size": 4096`), []byte(`"page_size": null`), 1)
+		}},
+		{name: "null duplicate scalar", change: func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"page_size":`), []byte(`"page_size": null, "page_size":`), 1)
 		}},
 		{name: "null duplicate scalar with failed ID check", change: func(b []byte) []byte {
 			b = bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
