@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -232,7 +232,7 @@ func TestPackExhaustiveVerificationKeepsRetryableRepairBeforeBoundedCursor(t *te
 
 func TestPackBoundedVerificationReportsDamagedPackedEntryWithoutLooseCopy(t *testing.T) {
 	for _, budget := range []int64{4096, 2048} {
-		t.Run(fmt.Sprint(budget), func(t *testing.T) {
+		t.Run(strconv.FormatInt(budget, 10), func(t *testing.T) {
 			layout := layoutForStoreTest(t)
 			catalog := newMaintenanceCatalog()
 			entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3, 4), time.Now())
