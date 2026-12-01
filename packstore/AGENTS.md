@@ -76,8 +76,8 @@
   `pack.ErrBlobMismatch`) or exceeds a size limit. Other read failures, such
   as permissions or a full scratch disk, count once per hash in `BlobsRetryable`,
   never in `BlobsCorrupt`, and are not remembered by readiness. A proven mismatch
-  in another copy still counts in `BlobsCorrupt`. A refused noncanonical path
-  keeps the hash loose so a later pass can retry it. Conflicts and
+  in another canonical copy still counts in `BlobsCorrupt`. A refused
+  noncanonical path does not prevent packing a verified copy. Conflicts and
   missing files are rechecked every pass. The decoder and verifier wrap file
   read errors in `ErrContentMismatch`, so loose file reads go through
   `looseFileReader`, which marks them as `looseReadError`; that marker wins. A remembered rejection holds only

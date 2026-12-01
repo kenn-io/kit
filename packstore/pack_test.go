@@ -858,7 +858,7 @@ func TestPackPreservesDualCopiesWhenNeitherVerifies(t *testing.T) {
 	}
 }
 
-func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
+func TestPackReadableCopyWithRefusedNoncanonicalCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		compressed bool
@@ -887,37 +887,33 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			addMaintenanceCandidate(catalog, Candidate{Hash: hash, Paths: paths, Size: int64(len(content))})
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			original := readLooseFile
-			refuse := true
 			reads := 0
 			readLooseFile = func(file *os.File) io.Reader {
 				if file.Name() == alternate {
 					reads++
-					if refuse {
-						return failingReader{}
-					}
+					return failingReader{}
 				}
 				return file
 			}
 			t.Cleanup(func() { readLooseFile = original })
 			stats, err := maintainer.Pack(t.Context(), PackOptions{})
 			require.NoError(t, err)
-			assert.Zero(t, stats.BlobsPacked)
-			assert.Equal(t, 1, stats.BlobsRetryable)
+			assert.Equal(t, 1, stats.BlobsPacked)
+			assert.Zero(t, stats.BlobsRetryable)
 			if tc.corrupt {
 				assert.Equal(t, 1, stats.BlobsCorrupt)
 			} else {
 				assert.Zero(t, stats.BlobsCorrupt)
 			}
-			refuse = false
 			reads = 0
 			stats, err = maintainer.Pack(t.Context(), PackOptions{})
 			require.NoError(t, err)
-			assert.Positive(t, reads)
+			assert.Zero(t, reads)
 			assert.Zero(t, stats.BlobsRetryable)
 			if !tc.corrupt {
 				assert.Zero(t, stats.BlobsCorrupt)
 			}
-			assert.Equal(t, 1, stats.BlobsPacked)
+			assert.Zero(t, stats.BlobsPacked)
 			got, _ := readStoreTest(t, maintainer.store, hash)
 			assert.Equal(t, content, got)
 		})
