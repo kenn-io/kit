@@ -44,6 +44,9 @@ var sharedLockPostPlantHook = func() {}
 // no-clobber copy fallback must take over.
 var osLink = os.Link
 
+// readLockFile is swapped by tests to simulate read errors.
+var readLockFile = os.ReadFile
+
 // LockInfo is the JSON body of a repo lock file. Freshness is carried by the
 // file's mtime (heartbeat), not by fields, so observers need no clock sync.
 type LockInfo struct {
@@ -513,10 +516,13 @@ func (l *RepoLock) heartbeat() {
 			// briefly-descheduled process. Refreshing the file's mtime in
 			// that case would keep the successor's lock artificially fresh
 			// forever. Re-read and compare identity every tick, matching
-			// Release's ownership check, and stop for good on any mismatch
-			// or read error (including the file having vanished).
+			// Release's ownership check. Skip a tick on a read error, and
+			// stop if the file vanished or its identity does not match.
 			current, ok, err := currentLockInfo(l.path)
-			if err != nil || !ok || current != l.info {
+			if err != nil {
+				continue
+			}
+			if !ok || current != l.info {
 				return
 			}
 			now := time.Now()
@@ -538,7 +544,7 @@ func (l *RepoLock) stopHeartbeat() {
 // Release does) can still surface a real I/O failure; a missing file or an
 // unparsable body are reported as ok == false, err == nil.
 func currentLockInfo(path string) (info LockInfo, ok bool, err error) {
-	data, readErr := os.ReadFile(path)
+	data, readErr := readLockFile(path)
 	if errors.Is(readErr, os.ErrNotExist) {
 		return LockInfo{}, false, nil
 	}

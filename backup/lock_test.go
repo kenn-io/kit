@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,6 +165,39 @@ func TestHeartbeatTouchesLockFile(t *testing.T) {
 		info, statErr := os.Stat(r.Path("locks", "exclusive.json"))
 		return statErr == nil && time.Since(info.ModTime()) < time.Minute
 	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestHeartbeatSurvivesOneReadError(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+
+	oldInterval := lockHeartbeatInterval
+	lockHeartbeatInterval = 30 * time.Millisecond
+	t.Cleanup(func() { lockHeartbeatInterval = oldInterval })
+
+	oldRead := readLockFile
+	var reads atomic.Int32
+	readLockFile = func(path string) ([]byte, error) {
+		if reads.Add(1) == 1 {
+			return nil, os.ErrPermission
+		}
+		return os.ReadFile(path)
+	}
+	t.Cleanup(func() { readLockFile = oldRead })
+
+	l, err := r.AcquireExclusiveLock("create", false)
+	require.NoError(err)
+	defer func() { require.NoError(l.Release()) }()
+
+	path := r.Path("locks", "exclusive.json")
+	past := time.Now().Add(-time.Hour)
+	require.NoError(os.Chtimes(path, past, past))
+	require.Eventually(func() bool {
+		info, statErr := os.Stat(path)
+		return reads.Load() >= 2 && statErr == nil && time.Since(info.ModTime()) < time.Minute
+	}, 2*time.Second, 10*time.Millisecond)
+	_, err = r.AcquireExclusiveLock("prune", false)
+	require.ErrorIs(err, ErrRepoLocked)
 }
 
 // TestHeartbeatStopsAfterReplant pins the fix for the heartbeat goroutine
