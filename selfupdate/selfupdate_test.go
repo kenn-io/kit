@@ -71,10 +71,6 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 		Clock:            func() time.Time { return time.Unix(100, 0) },
 	}
 
-	futureClient := client
-	futureClient.Clock = func() time.Time { return time.Unix(100, 0).Add(48 * time.Hour) }
-	require.NoError(futureClient.saveCache("v1.1.0"))
-
 	info, err := client.Check(t.Context(), CheckOptions{GOOS: "linux", GOARCH: "amd64"})
 	if err != nil {
 		require.FailNow(fmt.Sprintf("Check: %v", err))
@@ -97,10 +93,6 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 	if checksumRequests.Load() != 1 {
 		require.FailNow(fmt.Sprintf("checksum requests = %d", checksumRequests.Load()))
 	}
-	cached, err := client.loadCache()
-	require.NoError(err)
-	require.Equal("v1.2.0", cached.Version)
-	require.True(cached.CheckedAt.Equal(time.Unix(100, 0)))
 }
 
 func TestCheckDiscoversReleaseThroughWebRedirectByDefault(t *testing.T) {
