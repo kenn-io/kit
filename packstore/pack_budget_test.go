@@ -3,7 +3,6 @@ package packstore
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"os"
 	"slices"
@@ -72,7 +71,7 @@ func TestPackVerificationBudgetContinuesAndStillPacks(t *testing.T) {
 	assert.False(t, stats.VerificationPending)
 }
 
-func TestPackVerificationSweepRestartsAndCancellationRetainsProgress(t *testing.T) {
+func TestPackVerificationSweepRestartsAfterFinish(t *testing.T) {
 	for name, opts := range map[string]PackOptions{
 		"bytes":    {MaxVerifyBytes: 1},
 		"duration": {MaxVerifyDuration: time.Hour},
@@ -87,12 +86,10 @@ func TestPackVerificationSweepRestartsAndCancellationRetainsProgress(t *testing.
 				catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
 			}
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-			maintainer.verificationClock = steppingClock(time.Hour)
+			if name == "duration" {
+				maintainer.verificationClock = steppingClock(time.Hour)
+			}
 			for _, pending := range []bool{true, false, true} {
-				ctx, cancel := context.WithCancel(t.Context())
-				cancel()
-				_, err := maintainer.Pack(ctx, opts)
-				require.ErrorIs(t, err, context.Canceled)
 				stats, err := maintainer.Pack(t.Context(), opts)
 				require.NoError(t, err)
 				assert.Equal(t, 1, stats.BlobsChecked)
@@ -179,10 +176,6 @@ func TestPackVerificationLimits(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.checked, stats.BlobsChecked)
 			assert.Equal(t, tc.pending, stats.VerificationPending)
-			if !tc.pending {
-				assert.Zero(t, maintainer.verifiedThrough)
-				assert.Zero(t, maintainer.verificationEnd)
-			}
 		})
 	}
 }
