@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -148,7 +150,7 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return backoff.Permanent(err)
+		return downloadRequestError(ctx, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -189,6 +191,14 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 		return backoff.Permanent(err)
 	}
 	return nil
+}
+
+func downloadRequestError(ctx context.Context, err error) error {
+	netErr, isNetError := errors.AsType[net.Error](err)
+	if ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || isNetError && netErr.Timeout()) {
+		return err
+	}
+	return backoff.Permanent(err)
 }
 
 func retryAfter(header, date string) (time.Duration, bool) {

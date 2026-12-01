@@ -301,3 +301,17 @@ func TestDownloadTransportErrorFailsOnce(t *testing.T) {
 	require.ErrorIs(t, err, transport.err)
 	assert.Equal(t, 1, transport.calls)
 }
+
+func TestDownloadRetriesConnectionFailure(t *testing.T) {
+	for _, failure := range []error{syscall.ECONNRESET, io.EOF, io.ErrUnexpectedEOF, os.ErrDeadlineExceeded} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				transport := &errorTransport{err: &net.OpError{Op: "read", Err: failure}}
+				err := DownloadAsset(t.Context(), &http.Client{Transport: transport}, t.TempDir(), Asset{Name: "model", URL: "https://example.invalid"}, nil)
+				require.ErrorIs(t, err, failure)
+				assert.Equal(t, 4, transport.calls)
+				assert.ErrorContains(t, err, "gave up after 4 tries")
+			})
+		})
+	}
+}
