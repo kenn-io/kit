@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:27:35Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:28:22Z" }
 ---
 
 # Adopting packed content storage
@@ -240,10 +240,13 @@ excludes other processes only if every process that writes to the store takes
 the same lock.
 
 `Pack`, `SweepOrphans`, and `SweepLooseStaging` each scan only when the call
-reaches cleanup. Each then scans the content root and its lowercase two-hex shard directories; with
-`StagingStoreDirectory`, it also scans `LayoutOptions.StagingDir`. A missing
-content root is a no-op, and a content root that cannot be opened or listed
-returns an error. Below the content root, they skip entries denied by
+reaches cleanup. Each then scans the content root and its lowercase two-hex
+shard directories for `.write-` files; with `StagingStoreDirectory`, it also
+scans `LayoutOptions.StagingDir`. With a complete reference inventory, `Pack`
+and `SweepOrphans` scan the same locations a second time for `.staging-`
+files. These rules apply to both scans. A missing content root is a no-op, and
+a content root that cannot be opened or listed returns an error. Below the
+content root, they skip entries denied by
 permissions, a shard or staging directory that is gone when opened, and a file
 that is gone when checked or removed. A `.staging-` file that is gone when
 opened for inspection returns an error. Other open, list, stat, or remove
@@ -252,8 +255,9 @@ errors are returned, and so is context cancellation.
 A `.staging-` file can be a preserved repair copy or an interrupted write from
 an earlier Kit version. Only `Pack` and `SweepOrphans` inspect these files, in
 the same locations, and only with a complete reference inventory.
-`SweepOrphans` attempts this cleanup after canonical orphan removal, so an
-error there skips it. They keep a file while a reference matches its raw
+`Pack` does this after packing and canonical loose-file cleanup, and
+`SweepOrphans` after canonical orphan removal, so an error in the earlier step
+skips it. They keep a file while a reference matches its raw
 content hash or, for a compressed file, its decoded content hash. They also
 keep compressed files with an unsupported header version, and files denied by
 permissions. Every other `.staging-` file is removed, including files that are
