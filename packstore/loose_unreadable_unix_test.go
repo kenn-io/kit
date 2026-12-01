@@ -30,7 +30,7 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 		for _, shard := range []string{"aa", "ab", "ac"} {
 			dir := filepath.Join(root, shard)
 			require.NoError(t, os.Mkdir(dir, 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, ".staging-partial"), []byte("data"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".write-partial"), []byte("data"), 0o600))
 		}
 		require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o500))
 		if mode == "staging" {
@@ -54,13 +54,13 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 			stats, err = maintainer.SweepStaging(t.Context())
 		}
 		require.NoError(t, err)
-		expected := StagingSweepStats{FilesRemoved: 2, BytesRemoved: 8, FilesDeferred: 1}
+		expected := StagingSweepStats{FilesRemoved: 2, BytesRemoved: 8, Deferred: 1}
 		if mode == "staging" {
-			expected = StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4, FilesDeferred: 1, DirectoriesDeferred: 1}
+			expected = StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4, Deferred: 2}
 		}
 		assert.Equal(t, expected, stats)
-		assert.FileExists(t, filepath.Join(root, "aa", ".staging-partial"))
-		assert.NoFileExists(t, filepath.Join(root, "ab", ".staging-partial"))
+		assert.FileExists(t, filepath.Join(root, "aa", ".write-partial"))
+		assert.NoFileExists(t, filepath.Join(root, "ab", ".write-partial"))
 		return
 	}
 	for _, mode := range []string{"pack", "orphans", "staging"} {

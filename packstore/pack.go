@@ -61,8 +61,6 @@ const defaultMaxLooseAge = 24 * time.Hour
 
 // PackStats summarizes committed and repair outcomes.
 type PackStats struct {
-	// Staging reports abandoned loose staging files cleaned up before packing.
-	Staging StagingSweepStats
 	// BlobsChecked counts indexed entries examined, including those whose packed bytes are skipped.
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
@@ -89,6 +87,8 @@ type PackStats struct {
 	// they were below MinSealBytes and younger than MaxLooseAge.
 	LooseSealDeferred bool
 	BudgetExhausted   bool
+	// Staging reports abandoned loose staging files cleaned up before packing.
+	Staging StagingSweepStats
 }
 
 // Pack repairs inventory, reconciles orphan packs, packs loose members, and
@@ -125,7 +125,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	if err := m.cleanPackStaging(ctx); err != nil {
 		return stats, err
 	}
-	stats.Staging, err = m.removeLooseStaging(ctx)
+	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
 	if err != nil {
 		return stats, err
 	}
@@ -1560,64 +1560,86 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 	return removed, deferred, nil
 }
 
-// StagingSweepStats counts removed loose-write staging files and their bytes.
+// StagingSweepStats counts removed loose-write staging files and deferred work.
 type StagingSweepStats struct {
 	FilesRemoved int
 	// BytesRemoved is the sum of file sizes observed before removal.
 	BytesRemoved int64
-	// FilesDeferred counts staging files that could not be inspected or removed.
-	FilesDeferred int
-	// DirectoriesDeferred counts staging directories that could not be read.
-	DirectoriesDeferred int
+	// Deferred counts files and directories that could not be processed.
+	Deferred int
 }
 
-// SweepStaging removes abandoned loose-write staging files under the maintenance
-// lease. The lease excludes writers using the same in-process Coordinator;
-// callers must coordinate writers in other processes separately.
+// SweepStaging removes abandoned loose-write staging files under a maintenance lease.
 func (m *Maintainer) SweepStaging(ctx context.Context) (StagingSweepStats, error) {
 	lease, err := m.coordinator.AcquireMaintenance(ctx)
 	if err != nil {
 		return StagingSweepStats{}, err
 	}
 	defer func() { _ = lease.Release() }()
-	return m.removeLooseStaging(ctx)
+	return sweepLooseStaging(ctx, m.layout)
 }
 
-// removeLooseStaging runs under the maintenance lease, which excludes writers.
-func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats, error) {
+// SweepLooseStaging removes abandoned loose-write staging files under a live
+// maintenance lease. The lease excludes writers using the same Coordinator.
+func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (StagingSweepStats, error) {
+	if err := lease.ValidateMaintenance(); err != nil {
+		return StagingSweepStats{}, err
+	}
+	return sweepLooseStaging(ctx, layout)
+}
+
+func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, error) {
 	var stats StagingSweepStats
-	root := m.layout.Root()
-	entries, err := os.ReadDir(root)
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+	root, err := os.OpenRoot(layout.Root())
 	if errors.Is(err, fs.ErrNotExist) {
 		return stats, nil
 	}
 	if err != nil {
-		return stats, err
+		stats.Deferred++
+		return stats, nil
 	}
-	clean := func(dir string, files []os.DirEntry) error {
-		for _, file := range files {
+	defer func() { _ = root.Close() }()
+	clean := func(dir string) error {
+		file, err := root.Open(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			stats.Deferred++
+			return nil
+		}
+		entries, err := file.ReadDir(-1)
+		_ = file.Close()
+		if err != nil {
+			stats.Deferred++
+			return nil
+		}
+		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !strings.HasPrefix(file.Name(), looseStagingPrefix) {
+			if !strings.HasPrefix(entry.Name(), looseWritePrefix) || !entry.Type().IsRegular() {
 				continue
 			}
-			path := filepath.Join(dir, file.Name())
-			info, err := os.Lstat(path)
+			path := filepath.Join(dir, entry.Name())
+			info, err := root.Lstat(path)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			if err != nil {
-				stats.FilesDeferred++
+				stats.Deferred++
 				continue
 			}
 			if !info.Mode().IsRegular() {
 				continue
 			}
-			if err := os.Remove(path); errors.Is(err, fs.ErrNotExist) {
+			if err := root.Remove(path); errors.Is(err, fs.ErrNotExist) {
 				continue
 			} else if err != nil {
-				stats.FilesDeferred++
+				stats.Deferred++
 				continue
 			}
 			stats.FilesRemoved++
@@ -1625,33 +1647,29 @@ func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats,
 		}
 		return nil
 	}
-	if m.layout.staging == StagingStoreDirectory && m.layout.stagingDir == "." {
-		err := clean(root, entries)
+	if layout.staging == StagingStoreDirectory {
+		err := clean(layout.stagingDir)
 		return stats, err
+	}
+	file, err := root.Open(".")
+	if err != nil {
+		stats.Deferred++
+		return stats, nil
+	}
+	entries, err := file.ReadDir(-1)
+	_ = file.Close()
+	if err != nil {
+		stats.Deferred++
+		return stats, nil
 	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		name := entry.Name()
-		if !entry.IsDir() {
-			continue
-		}
-		if m.layout.staging == StagingSameDirectory && !isLooseShard(name) ||
-			m.layout.staging == StagingStoreDirectory && name != m.layout.stagingDir {
-			continue
-		}
-		dir := filepath.Join(root, name)
-		files, err := os.ReadDir(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			stats.DirectoriesDeferred++
-			continue
-		}
-		if err := clean(dir, files); err != nil {
-			return stats, err
+		if entry.IsDir() && isLooseShard(entry.Name()) {
+			if err := clean(entry.Name()); err != nil {
+				return stats, err
+			}
 		}
 	}
 	return stats, nil
@@ -1671,14 +1689,14 @@ func isLooseShard(name string) bool {
 
 // OrphanSweepStats summarizes an orphan sweep.
 type OrphanSweepStats struct {
-	// Staging reports abandoned loose staging files cleaned up before orphan removal.
-	Staging             StagingSweepStats
 	LooseOrphansRemoved int
 	// LooseOrphansDeferred counts orphans left in place because the store
 	// lacked permission to remove them. Later sweeps retry them.
 	LooseOrphansDeferred int
 	// Suppressed reports that an incomplete reference inventory prevented orphan removal.
 	Suppressed bool
+	// Staging reports abandoned loose staging files cleaned up before orphan removal.
+	Staging StagingSweepStats
 }
 
 // SweepOrphans removes canonical loose files the catalog does not reference,
@@ -1697,7 +1715,7 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 		return stats, err
 	}
 	defer func() { _ = lease.Release() }()
-	stats.Staging, err = m.removeLooseStaging(ctx)
+	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
 	if err != nil {
 		return stats, err
 	}

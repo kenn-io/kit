@@ -111,13 +111,15 @@ func TestSweepStagingPreservesOtherFilesAndWaitsForWriter(t *testing.T) {
 	require.NoError(t, err)
 	shard := filepath.Join(layout.Root(), "ab")
 	require.NoError(t, os.MkdirAll(shard, 0o700))
-	staging := filepath.Join(shard, ".staging-partial")
+	staging := filepath.Join(shard, ".write-partial")
+	retained := filepath.Join(shard, ".staging-retained")
+	require.NoError(t, os.WriteFile(retained, []byte("repair"), 0o600))
 	other := filepath.Join(shard, ".other")
 	require.NoError(t, os.WriteFile(staging, []byte("partial"), 0o600))
 	require.NoError(t, os.WriteFile(other, []byte("keep"), 0o600))
-	rootStaging := filepath.Join(layout.Root(), ".staging-root")
+	rootStaging := filepath.Join(layout.Root(), ".write-root")
 	require.NoError(t, os.WriteFile(rootStaging, []byte("root"), 0o600))
-	link := filepath.Join(shard, ".staging-link")
+	link := filepath.Join(shard, ".write-link")
 	if err := os.Symlink(other, link); err != nil {
 		t.Logf("symlink unavailable: %v", err)
 		link = ""
@@ -138,6 +140,7 @@ func TestSweepStagingPreservesOtherFilesAndWaitsForWriter(t *testing.T) {
 		stats, err := maintainer.SweepStaging(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 7}, stats)
+		assert.FileExists(t, retained)
 		assert.FileExists(t, other)
 		assert.FileExists(t, rootStaging)
 		if link != "" {
@@ -161,7 +164,7 @@ func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
 			layout, err := NewLayout(t.TempDir(), tt.opts)
 			require.NoError(t, err)
 			for _, dir := range []string{".", "ab", "xy", "AF", "pa"} {
-				path := filepath.Join(layout.Root(), dir, ".staging-test")
+				path := filepath.Join(layout.Root(), dir, ".write-test")
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 				require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
 			}
@@ -170,7 +173,7 @@ func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 1}, stats)
 			for _, dir := range []string{".", "ab", "xy", "AF", "pa"} {
-				path := filepath.Join(layout.Root(), dir, ".staging-test")
+				path := filepath.Join(layout.Root(), dir, ".write-test")
 				if dir == tt.removed {
 					assert.NoFileExists(t, path)
 				} else {
@@ -179,4 +182,78 @@ func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSweepLooseStagingLease(t *testing.T) {
+	layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "."})
+	require.NoError(t, err)
+	path := filepath.Join(layout.Root(), ".write-partial")
+	require.NoError(t, os.WriteFile(path, []byte("data"), 0o600))
+	coordinator := NewCoordinator()
+	mutation, err := coordinator.AcquireMutation(t.Context())
+	require.NoError(t, err)
+	_, err = SweepLooseStaging(t.Context(), layout, mutation)
+	require.ErrorIs(t, err, ErrWrongLeaseKind)
+	require.NoError(t, mutation.Release())
+	lease, err := coordinator.AcquireMaintenance(t.Context())
+	require.NoError(t, err)
+	stats, err := SweepLooseStaging(t.Context(), layout, lease)
+	require.NoError(t, err)
+	assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}, stats)
+	require.NoError(t, lease.Release())
+	_, err = SweepLooseStaging(t.Context(), layout, lease)
+	require.ErrorIs(t, err, ErrLeaseReleased)
+}
+
+func TestStagingSweepsPreserveRepairCopies(t *testing.T) {
+	for _, mode := range []string{"same", "tmp"} {
+		for _, sweep := range []string{"pack", "orphans", "staging"} {
+			t.Run(mode+"/"+sweep, func(t *testing.T) {
+				opts := LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"}
+				if mode == "same" {
+					opts = LayoutOptions{Staging: StagingSameDirectory}
+				}
+				layout, err := NewLayout(t.TempDir(), opts)
+				require.NoError(t, err)
+				dir := filepath.Join(layout.Root(), "tmp")
+				if mode == "same" {
+					dir = filepath.Join(layout.Root(), "ab")
+				}
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				retained := filepath.Join(dir, ".staging-retained")
+				require.NoError(t, os.WriteFile(retained, []byte("repair"), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".write-partial"), []byte("partial"), 0o600))
+				m := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+				var stats StagingSweepStats
+				switch sweep {
+				case "pack":
+					result, e := m.Pack(t.Context(), PackOptions{})
+					stats, err = result.Staging, e
+				case "orphans":
+					result, e := m.SweepOrphans(t.Context())
+					stats, err = result.Staging, e
+				case "staging":
+					stats, err = m.SweepStaging(t.Context())
+				}
+				require.NoError(t, err)
+				assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 7}, stats)
+				assert.FileExists(t, retained)
+			})
+		}
+	}
+}
+
+func TestStagingSweepCaseInsensitiveDirectory(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "TMP"), 0o700))
+	if _, err := os.Stat(filepath.Join(root, "tmp")); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	}
+	layout, err := NewLayout(root, LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "TMP", ".write-partial"), []byte("x"), 0o600))
+	m := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+	stats, err := m.SweepStaging(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 1}, stats)
 }

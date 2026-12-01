@@ -24,6 +24,7 @@ import (
 
 const (
 	looseStagingPrefix   = ".staging-"
+	looseWritePrefix     = ".write-"
 	looseCopyBufferBytes = 32 << 10
 	looseZstdWindowBytes = 1 << 20
 )
@@ -353,7 +354,11 @@ func (s *filesystemLooseStore) publish(
 			resultErr = errors.Join(resultErr, fmt.Errorf("packstore: clean loose staging: %w", err))
 		}
 	}()
-	raw, err := createLooseStagingFile(stagingDir)
+	prefix := looseWritePrefix
+	if replace {
+		prefix = looseStagingPrefix
+	}
+	raw, err := createLooseStagingFile(stagingDir, prefix)
 	if raw != nil {
 		staged = append(staged, raw)
 	}
@@ -364,7 +369,7 @@ func (s *filesystemLooseStore) publish(
 	var compressed *stagedLooseFile
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createLooseStagingFile(stagingDir)
+		compressed, err = createLooseStagingFile(stagingDir, prefix)
 		if compressed != nil {
 			staged = append(staged, compressed)
 		}
@@ -693,8 +698,8 @@ func hexNibble(value byte) byte {
 	return value - 'a' + 10
 }
 
-func createLooseStagingFile(dir string) (*stagedLooseFile, error) {
-	file, err := os.CreateTemp(dir, looseStagingPrefix)
+func createLooseStagingFile(dir, prefix string) (*stagedLooseFile, error) {
+	file, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}

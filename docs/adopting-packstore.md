@@ -138,8 +138,7 @@ if err != nil {
 If the database transaction fails, the durable loose object is an authority-free
 orphan and can be reconciled later. Do not delete it as transaction rollback
 unless the application can prove that no concurrent member references it.
-`Pack`, `SweepOrphans`, and `SweepStaging` remove abandoned loose staging files
-under the maintenance lease.
+`Pack`, `SweepOrphans`, `SweepStaging`, and `SweepLooseStaging` remove abandoned `.write-` files under a maintenance lease, which excludes writers sharing the same `Coordinator`. They preserve `.staging-` files, including older abandoned writes and repair copies that may contain the only verified bytes.
 
 `looseWriteLimit` is application ingestion policy and is independent of the
 packed-maintenance `limits.BlobBytes` value. Reusing the maintenance limit here

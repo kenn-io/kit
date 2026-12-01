@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1342,6 +1343,7 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	require.ErrorIs(err, publishErr)
 	assert.False(result.Created)
 	require.NotEmpty(staging)
+	assert.True(strings.HasPrefix(filepath.Base(staging), looseStagingPrefix))
 	assert.Equal(content, mustReadFile(t, staging))
 	assert.NoFileExists(canonical)
 }
@@ -2798,6 +2800,11 @@ func matchingFiles(t *testing.T, dir, pattern string) []string {
 	t.Helper()
 	matches, err := filepath.Glob(filepath.Join(dir, pattern+"*"))
 	require.NoError(t, err)
+	if pattern == looseStagingPrefix {
+		writes, err := filepath.Glob(filepath.Join(dir, looseWritePrefix+"*"))
+		require.NoError(t, err)
+		matches = append(matches, writes...)
+	}
 	return matches
 }
 
