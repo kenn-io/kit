@@ -189,6 +189,7 @@ func TestLooseRepairUnsupportedRecoveryRename(t *testing.T) {
 	publishLooseRepairFile = func(path, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
 		staging = path
 		assert.Contains(t, filepath.Base(path), looseStagingPrefix)
+		assert.Equal(t, content, mustReadFile(t, path))
 		assert.Empty(t, matchingFiles(t, filepath.Dir(path), looseWritePrefix))
 		return looseRepairPublishResult{}, publishErr
 	}
