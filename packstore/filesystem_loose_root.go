@@ -23,6 +23,10 @@ type rootStagedLoose struct {
 	closed bool
 }
 
+var linkRootLooseRepair = func(root *os.Root, oldname, newname string) error {
+	return root.Link(oldname, newname)
+}
+
 type loosePublicationMode uint8
 
 const (
@@ -227,10 +231,20 @@ func (b *FilesystemBackend) publishLooseRoot(
 			return result, err
 		}
 		preserved := looseStagingPrefix + strings.TrimPrefix(selected.name, looseWritePrefix)
-		if err := stagingRoot.Link(selected.name, preserved); err != nil {
-			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
-		}
-		if err := stagingRoot.Remove(selected.name); err != nil {
+		if err := linkRootLooseRepair(stagingRoot, selected.name, preserved); err != nil {
+			// Reserve a distinct name so rename cannot overwrite another recovery copy.
+			reserved, name, reserveErr := createRootTemp(stagingRoot, looseStagingPrefix)
+			if reserveErr != nil {
+				return result, fmt.Errorf("packstore: preserve verified repair staging: %w", errors.Join(err, reserveErr))
+			}
+			if closeErr := reserved.Close(); closeErr != nil {
+				return result, errors.Join(closeErr, stagingRoot.Remove(name))
+			}
+			if renameErr := stagingRoot.Rename(selected.name, name); renameErr != nil {
+				return result, errors.Join(fmt.Errorf("packstore: preserve verified repair staging: %w", errors.Join(err, renameErr)), stagingRoot.Remove(name))
+			}
+			preserved = name
+		} else if err := stagingRoot.Remove(selected.name); err != nil {
 			return result, fmt.Errorf("packstore: remove disposable repair staging: %w", err)
 		}
 		selected.name = preserved

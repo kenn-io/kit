@@ -185,6 +185,45 @@ func TestFilesystemRepairRetainsVerifiedStagingOnFailure(t *testing.T) {
 	}
 }
 
+func TestFilesystemRepairWithoutHardLinks(t *testing.T) {
+	for _, mode := range []string{"repair", "restore"} {
+		t.Run(mode, func(t *testing.T) {
+			original := linkRootLooseRepair
+			linkRootLooseRepair = func(*os.Root, string, string) error { return errors.ErrUnsupported }
+			t.Cleanup(func() { linkRootLooseRepair = original })
+			content := []byte("repair on a filesystem without hard links")
+			hash := hashForTest(content)
+			backend := attachedFilesystemBackend(t, "archive", "epoch-1")
+			path := backend.Layout().LoosePath(hash)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte("corrupt"), 0o600))
+			originalSync := syncFilesystemRootDir
+			t.Cleanup(func() { syncFilesystemRootDir = originalSync })
+			preserved := false
+			syncFilesystemRootDir = func(dir *os.Root) error {
+				files := matchingFiles(t, dir.Name(), looseStagingPrefix)
+				if len(files) > 0 {
+					assert.Equal(t, content, mustReadFile(t, files[0]))
+					preserved = true
+				}
+				return originalSync(dir)
+			}
+			if mode == "repair" {
+				_, err := backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: DurablePublication, ExpectedSize: int64(len(content)), SizeKnown: true})
+				require.NoError(t, err)
+			} else {
+				root, err := os.OpenRoot(backend.Layout().Root())
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, root.Close()) }()
+				_, err = RestoreLoose(t.Context(), root, hash, bytes.NewReader(content), WriteOptions{Durability: DurablePublication, Dedup: VerifyFullHash, ExpectedHash: hash, ExpectedSize: int64(len(content)), SizeKnown: true})
+				require.NoError(t, err)
+			}
+			assert.True(t, preserved)
+			assert.Equal(t, content, mustReadFile(t, path))
+		})
+	}
+}
+
 func TestSweepStagingScansBothLayouts(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
