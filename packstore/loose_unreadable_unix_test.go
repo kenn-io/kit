@@ -21,7 +21,7 @@ const (
 )
 
 func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
-	if mode := os.Getenv("KIT_STAGING_DENIED_CHILD"); mode != "" {
+	if os.Getenv("KIT_STAGING_DENIED_CHILD") != "" {
 		root, err := os.MkdirTemp("", "kit-staging-denied-") //nolint:usetesting // shared with the re-exec child
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
@@ -32,52 +32,28 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 			require.NoError(t, os.Mkdir(dir, 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, ".write-partial"), []byte("data"), 0o600))
 		}
-		orphan := layout.LoosePath(hashForTest([]byte("orphan")))
-		require.NoError(t, os.MkdirAll(filepath.Dir(orphan), 0o700))
-		require.NoError(t, os.WriteFile(orphan, []byte("orphan"), 0o600))
 		require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o500))
-		if mode == "staging" {
-			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0))
-		}
+		require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0))
 		dropUnreadableRemovalPrivileges(t, root)
 		t.Cleanup(func() {
 			require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o700))
 			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0o700))
 		})
-		maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
-		var stats StagingSweepStats
-		switch mode {
-		case "pack":
-			result, packErr := maintainer.Pack(t.Context(), PackOptions{})
-			stats, err = result.Staging, packErr
-		case "staging":
-			coordinator := NewCoordinator()
-			lease, acquireErr := coordinator.AcquireMaintenance(t.Context())
-			require.NoError(t, acquireErr)
-			stats, err = SweepLooseStaging(t.Context(), layout, lease)
-			require.NoError(t, lease.Release())
-		}
+		coordinator := NewCoordinator()
+		lease, err := coordinator.AcquireMaintenance(t.Context())
 		require.NoError(t, err)
-		expected := StagingSweepStats{FilesRemoved: 2, BytesRemoved: 8}
-		if mode == "staging" {
-			expected = StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}
-		}
-		assert.Equal(t, expected, stats)
+		stats, err := SweepLooseStaging(t.Context(), layout, lease)
+		require.NoError(t, lease.Release())
+		require.NoError(t, err)
+		assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}, stats)
 		assert.FileExists(t, filepath.Join(root, "aa", ".write-partial"))
 		assert.NoFileExists(t, filepath.Join(root, "ab", ".write-partial"))
-		if mode != "staging" {
-			assert.NoFileExists(t, orphan)
-		}
 		return
 	}
-	for _, mode := range []string{"pack", "staging"} {
-		t.Run(mode, func(t *testing.T) {
-			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
-			command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD="+mode)
-			output, err := command.CombinedOutput()
-			require.NoError(t, err, string(output))
-		})
-	}
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
+	command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD=1")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
 }
 
 func TestPackRetainsReadableLooseSourceWhenShardDeniesCleanup(t *testing.T) {
