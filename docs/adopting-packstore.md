@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:23:03Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:25:28Z" }
 ---
 
 # Adopting packed content storage
@@ -209,9 +209,9 @@ maxima.
 
 ## Maintenance
 
-`Maintainer.Pack`, `Repack`, and `Unpack` acquire maintenance leases
-internally. All application paths that change membership or physical content
-must use mutation leases from the same coordinator.
+`Maintainer.Pack`, `Repack`, `Unpack`, and `SweepOrphans` acquire maintenance
+leases internally. All application paths that change membership or physical
+content must use mutation leases from the same coordinator.
 
 A queued maintenance request blocks every later mutation lease until it runs.
 An optional background pass that should not hold up writes sets
@@ -222,16 +222,18 @@ starts, it holds the lease until it returns. `Coordinator.TryAcquireMaintenance`
 applies the same rule to application maintenance outside `Pack`.
 
 A killed writer can leave an abandoned `.write-` staging file. `Pack` and
-`SweepOrphans` remove these files under their maintenance lease on every run,
-whether or not the reference inventory is complete. To clean up without other
-maintenance, call `SweepLooseStaging(ctx, layout, lease)` with a live
-maintenance lease; it removes and counts only `.write-` files and never
-inspects or removes `.staging-` files. The lease excludes only writers holding
-mutation leases from its `Coordinator`; writes or repairs made without a
-mutation lease from that `Coordinator` are not excluded. Take the lease from
-the `Coordinator` your writes use, and take the application's store lock
-before acquiring the lease to exclude other processes. All three always scan
-the content root and its lowercase two-hex shard directories; with
+`SweepOrphans` remove these files under their maintenance lease on each run
+that reaches the sweep, whether or not the reference inventory is complete; a
+run that fails earlier, such as on invalid options or lease acquisition, does
+not clean up. To clean up without other maintenance, call
+`SweepLooseStaging(ctx, layout, lease)` with a live maintenance lease; it
+removes and counts only `.write-` files and never inspects or removes
+`.staging-` files. A maintenance lease excludes holders of any other lease
+from its `Coordinator`, mutation or maintenance; it does not exclude writes
+made without a lease from that `Coordinator`, or other processes. Take the
+lease from the `Coordinator` your writes use, and take the application's store
+lock before acquiring the lease to exclude other processes. All three always
+scan the content root and its lowercase two-hex shard directories; with
 `StagingStoreDirectory`, they also scan `LayoutOptions.StagingDir`. A missing
 content root is a no-op, and a content root that cannot be opened or listed
 returns an error. Below the content root, they can skip entries that are
@@ -240,13 +242,14 @@ errors are returned, and so is context cancellation.
 
 A `.staging-` file can be a preserved repair copy or an interrupted write from
 an earlier Kit version. Only `Pack` and `SweepOrphans` inspect these files, in
-the same locations, and only with a complete reference inventory. They keep a
-file while a reference matches its raw content hash or, for a compressed file,
-its decoded content hash. They also keep compressed files with an unsupported
-header version, and files denied by permissions. Every other `.staging-` file
-is removed, including files that are too short, truncated, or corrupt and
-cannot be decoded. Non-permission errors reading or hashing a `.staging-` file
-are returned.
+the same locations, and only with a complete reference inventory.
+`SweepOrphans` attempts this cleanup after canonical orphan removal, so an
+error there skips it. They keep a file while a reference matches its raw
+content hash or, for a compressed file, its decoded content hash. They also
+keep compressed files with an unsupported header version, and files denied by
+permissions. Every other `.staging-` file is removed, including files that are
+too short, truncated, or corrupt and cannot be decoded. Non-permission errors
+reading or hashing a `.staging-` file are returned.
 
 `PackStats.Staging` and `OrphanSweepStats.Staging` are `StagingSweepStats`
 values, which `SweepLooseStaging` also returns. `FilesRemoved` counts removed
