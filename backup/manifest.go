@@ -232,10 +232,10 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 }
 
 func validateManifestForLoad(data []byte, id string, m *Manifest) error {
-	if invalidManifestNull(json.NewDecoder(bytes.NewReader(data)), reflect.TypeFor[Manifest]()) {
-		return fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
-	}
 	if err := checkManifest(id, m); err != nil {
+		if invalidManifestNull(json.NewDecoder(bytes.NewReader(data)), reflect.TypeFor[Manifest]()) {
+			return fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
+		}
 		return &damagedManifestError{err}
 	}
 	return nil
