@@ -70,7 +70,7 @@ func TestKitDownload(t *testing.T) {
 			defer server.Close()
 			dir := t.TempDir()
 			sleeps := filepath.Join(dir, "sleeps")
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/usr/bin/env bash\necho \"$1\" >> "+sleeps+"\n"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/usr/bin/env bash\nprintf '%s\\n' \"$1\" >> \"$SLEEP_LOG\"\n"), 0o700))
 			dest := filepath.Join(dir, "artifact")
 			require.NoError(t, os.WriteFile(dest, []byte("original"), 0o644))
 			args := []string{server.URL, dest}
@@ -82,7 +82,7 @@ func TestKitDownload(t *testing.T) {
 				cmd = exec.CommandContext(t.Context(), "bash", append([]string{"kit-download"}, args...)...)
 				cmd.Dir = "../../.github/actions/kit-retry"
 			}
-			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "SLEEP_LOG="+sleeps)
 			out, err := cmd.CombinedOutput()
 			assert.Equal(t, tt.fails, err != nil, "%s", out)
 			assert.Equal(t, tt.attempts, attempts.Load())
