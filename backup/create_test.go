@@ -1079,7 +1079,8 @@ func TestCreateHonorsCancellationAfterAttachments(t *testing.T) {
 	require.Nil(latest, "no snapshot may be published after cancellation")
 }
 
-func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
+func createOptsWithLargeAttachment(t *testing.T) CreateOptions {
+	t.Helper()
 	require := require.New(t)
 	dbPath, contentDir, dataDir, db := seedBackupFixture(t)
 	content := make([]byte, 40<<20)
@@ -1090,6 +1091,12 @@ func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 	require.NoError(err)
 	opts := createOpts(dbPath, contentDir, dataDir, t.TempDir())
 	opts.Jobs = 1
+	return opts
+}
+
+func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
+	require := require.New(t)
+	opts := createOptsWithLargeAttachment(t)
 	r := initTestRepo(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -1098,7 +1105,7 @@ func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 			cancel()
 		}
 	}
-	_, err = Create(ctx, r, newTestApp(), opts)
+	_, err := Create(ctx, r, newTestApp(), opts)
 	require.Same(context.Canceled, err)
 	latest, err := r.LatestSnapshot()
 	require.NoError(err)
@@ -1135,7 +1142,11 @@ func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 	verified, err := Verify(t.Context(), r, newTestApp(), VerifyOptions{})
 	require.NoError(err)
 	require.Empty(verified.Problems)
+}
 
+func TestCreateReportsAbandonedIndexWriteFailure(t *testing.T) {
+	require := require.New(t)
+	opts := createOptsWithLargeAttachment(t)
 	failingRepo := initTestRepo(t)
 	wantErr := errors.New("injected index write failure")
 	originalPublish := publishFile
@@ -1153,7 +1164,7 @@ func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 			failingCancel()
 		}
 	}
-	_, err = Create(failingCtx, failingRepo, newTestApp(), opts)
+	_, err := Create(failingCtx, failingRepo, newTestApp(), opts)
 	require.ErrorIs(err, context.Canceled)
 	require.ErrorIs(err, wantErr)
 }
