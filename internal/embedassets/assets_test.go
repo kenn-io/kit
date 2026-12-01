@@ -240,8 +240,6 @@ func TestDownloadRetryAfter(t *testing.T) {
 		name      string
 		limit     string
 		header    func(time.Time) string
-		date      func(time.Time) string
-		noDate    bool
 		wantError string
 		wait      time.Duration
 		calls     int
@@ -249,9 +247,8 @@ func TestDownloadRetryAfter(t *testing.T) {
 		{name: "121 seconds", header: func(time.Time) string { return "121" }, wait: 121 * time.Second, calls: 2},
 		{name: "large delay", header: func(time.Time) string { return "5000000000" }, wait: 5000000000 * time.Second, calls: 2},
 		{name: "120 seconds", header: func(time.Time) string { return "120" }, wait: 120 * time.Second, calls: 2},
-		{name: "date", noDate: true, header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
+		{name: "date", header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
 		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }, calls: 2},
-		{name: "server clock skew", header: func(now time.Time) string { return now.Add(time.Hour + 5*time.Second).UTC().Format(http.TimeFormat) }, date: func(now time.Time) string { return now.Add(time.Hour).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
 		{name: "reset", limit: `"resolvers";r=0;t=30`, wait: 30 * time.Second, calls: 2},
 		{name: "121 second reset", limit: `"resolvers";r=0;t=121`, wait: 121 * time.Second, calls: 2},
 		{name: "remaining", limit: `"resolvers";r=1;t=30`, calls: 2},
@@ -268,11 +265,6 @@ func TestDownloadRetryAfter(t *testing.T) {
 						w.Header().Set("RateLimit", tt.limit)
 						if tt.header != nil {
 							w.Header().Set("Retry-After", tt.header(start))
-						}
-						if tt.noDate {
-							w.Header()["Date"] = nil
-						} else if tt.date != nil {
-							w.Header().Set("Date", tt.date(start))
 						}
 						w.WriteHeader(http.StatusTooManyRequests)
 						return
@@ -300,7 +292,7 @@ func TestDownloadRetryAfter(t *testing.T) {
 }
 
 func TestRetryAfterOverflow(t *testing.T) {
-	wait, ok := retryAfter("18446744073709551616", "")
+	wait, ok := retryAfter("18446744073709551616")
 	assert.True(t, ok)
 	assert.Equal(t, time.Duration(math.MaxInt64), wait)
 }

@@ -192,7 +192,7 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 }
 
 func retryWait(res *http.Response) (time.Duration, bool) {
-	wait, ok := retryAfter(res.Header.Get("Retry-After"), res.Header.Get("Date"))
+	wait, ok := retryAfter(res.Header.Get("Retry-After"))
 	if res.StatusCode == http.StatusTooManyRequests {
 		for _, field := range res.Header.Values("RateLimit") {
 			for limit := range strings.SplitSeq(field, ",") {
@@ -207,7 +207,7 @@ func retryWait(res *http.Response) (time.Duration, bool) {
 					}
 				}
 				if remaining == "0" {
-					if delay, valid := retryAfter(reset, ""); valid && (!ok || delay > wait) {
+					if delay, valid := retryAfter(reset); valid && (!ok || delay > wait) {
 						wait, ok = delay, true
 					}
 				}
@@ -230,7 +230,7 @@ func isReadError(err error) bool {
 	return ok && opErr.Op == "read"
 }
 
-func retryAfter(header, date string) (time.Duration, bool) {
+func retryAfter(header string) (time.Duration, bool) {
 	if delay, ok := retrySeconds(header); ok {
 		return delay, true
 	}
@@ -238,11 +238,7 @@ func retryAfter(header, date string) (time.Duration, bool) {
 	if err != nil {
 		return 0, false
 	}
-	base, err := http.ParseTime(date)
-	if err != nil {
-		base = time.Now()
-	}
-	return until.Sub(base), true
+	return time.Until(until), true
 }
 
 func retrySeconds(header string) (time.Duration, bool) {
