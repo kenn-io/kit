@@ -8,13 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -78,15 +76,13 @@ func CacheAsset(ctx context.Context, client *http.Client, dir string, a Asset, o
 	return DownloadAsset(ctx, client, dir, a, nil, opts...)
 }
 
-const downloadRetryInterval = 500 * time.Millisecond
-
 const maxRetryWait = 120 * time.Second
 
 // DownloadAsset verifies and publishes a download after the caller inspected the cache.
 // A non-nil progress writer receives each byte position at most once, before verification.
 func DownloadAsset(ctx context.Context, client *http.Client, dir string, a Asset, progress io.Writer, opts ...atomicfile.Option) error {
 	policy := backoff.NewExponentialBackOff()
-	policy.InitialInterval = downloadRetryInterval
+	policy.InitialInterval = 500 * time.Millisecond
 	policy.MaxInterval = 2 * time.Second
 	var highWater int64
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
@@ -122,12 +118,8 @@ func (p *downloadProgress) Write(b []byte) (int, error) {
 	p.offset += int64(len(b))
 	from, end := max(start, *p.highWater), min(p.offset, p.size)
 	if from < end {
-		n, err := p.writer.Write(b[from-start : end-start])
-		if err != nil {
+		if _, err := p.writer.Write(b[from-start : end-start]); err != nil {
 			return 0, err
-		}
-		if int64(n) != end-from {
-			return 0, io.ErrShortWrite
 		}
 		*p.highWater = end
 	}
@@ -157,9 +149,6 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() == nil && transientTransportError(err) {
-			return err
-		}
 		return backoff.Permanent(err)
 	}
 	defer res.Body.Close()
@@ -185,11 +174,7 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	if err != nil {
 		return backoff.Permanent(err)
 	}
-	defer func() {
-		if abortErr := file.Abort(); abortErr != nil {
-			err = backoff.Permanent(errors.Join(err, abortErr))
-		}
-	}()
+	defer func() { err = errors.Join(err, file.Abort()) }()
 	var body io.Reader = downloadBody{res.Body}
 	if progress != nil {
 		body = io.TeeReader(body, progress)
@@ -207,17 +192,9 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	return nil
 }
 
-func transientTransportError(err error) bool {
-	var netErr net.Error
-	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr) && netErr.Timeout()
-}
-
 func retryAfter(header, date string) (time.Duration, bool) {
 	header = strings.TrimSpace(header)
-	seconds, err := strconv.ParseUint(header, 10, 64)
-	if errors.Is(err, strconv.ErrRange) || err == nil && seconds > uint64((1<<63-1)/int64(time.Second)) {
-		return time.Duration(1<<63 - 1), true
-	}
+	seconds, err := strconv.ParseUint(header, 10, 32)
 	if err == nil {
 		return time.Duration(seconds) * time.Second, true
 	}
