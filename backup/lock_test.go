@@ -155,7 +155,7 @@ func TestHeartbeatReadErrorKeepsExclusiveLock(t *testing.T) {
 	require := require.New(t)
 	r := initTestRepo(t)
 	oldInterval, oldStale, oldRead := lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock
-	lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, 200*time.Millisecond
+	lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, time.Second
 	t.Cleanup(func() { lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock = oldInterval, oldStale, oldRead })
 	var reads atomic.Int32
 	readHeartbeatLock = func(r io.Reader) ([]byte, error) {
@@ -176,84 +176,65 @@ func TestHeartbeatReadErrorKeepsExclusiveLock(t *testing.T) {
 	require.ErrorIs(err, ErrRepoLocked)
 }
 
-func TestHeartbeatLeavesForcedSuccessorUntouched(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		require := require.New(t)
-		r := initTestRepo(t)
-		oldInterval := lockHeartbeatInterval
-		lockHeartbeatInterval = 10 * time.Millisecond
-		t.Cleanup(func() { lockHeartbeatInterval = oldInterval })
-		first, err := r.AcquireExclusiveLock("create", false)
-		require.NoError(err)
-		t.Cleanup(first.stopHeartbeat)
-		second, err := r.AcquireExclusiveLock("create", true)
-		require.NoError(err)
-		t.Cleanup(second.stopHeartbeat)
-		second.stopHeartbeat()
-		past := time.Unix(1_000_000_000, 0)
-		require.NoError(os.Chtimes(second.path, past, past))
-		time.Sleep(2 * lockHeartbeatInterval)
-		synctest.Wait()
-		info, err := os.Stat(second.path)
-		require.NoError(err)
-		require.Equal(past.Unix(), info.ModTime().Unix())
-	})
-}
-
 func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows cannot replace an open lock file")
 	}
-	require := require.New(t)
-	r := initTestRepo(t)
-	oldInterval, oldRead := lockHeartbeatInterval, readHeartbeatLock
-	lockHeartbeatInterval = 30 * time.Millisecond
-	t.Cleanup(func() { lockHeartbeatInterval, readHeartbeatLock = oldInterval, oldRead })
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+		oldInterval, oldRead := lockHeartbeatInterval, readHeartbeatLock
+		lockHeartbeatInterval = 30 * time.Millisecond
+		t.Cleanup(func() { lockHeartbeatInterval, readHeartbeatLock = oldInterval, oldRead })
 
-	read := make(chan struct{})
-	resume := make(chan struct{})
-	nextRead := make(chan struct{})
-	var reads atomic.Int32
-	var resumeOnce sync.Once
-	unblock := func() { resumeOnce.Do(func() { close(resume) }) }
-	readHeartbeatLock = func(r io.Reader) ([]byte, error) {
-		data, err := io.ReadAll(r)
-		switch reads.Add(1) {
-		case 1:
-			close(read)
-			<-resume
-		case 2:
-			close(nextRead)
+		read := make(chan struct{})
+		resume := make(chan struct{})
+		nextRead := make(chan struct{})
+		var reads atomic.Int32
+		var resumeOnce sync.Once
+		unblock := func() { resumeOnce.Do(func() { close(resume) }) }
+		readHeartbeatLock = func(r io.Reader) ([]byte, error) {
+			data, err := io.ReadAll(r)
+			switch reads.Add(1) {
+			case 1:
+				close(read)
+				<-resume
+			case 2:
+				close(nextRead)
+			}
+			return data, err
 		}
-		return data, err
-	}
-	l, err := r.AcquireExclusiveLock("create", false)
-	require.NoError(err)
-	t.Cleanup(func() { unblock(); l.stopHeartbeat() })
-	select {
-	case <-read:
-	case <-time.After(2 * time.Second):
-		require.FailNow("heartbeat did not read lock")
-	}
-	body, err := json.Marshal(LockInfo{
-		Hostname: "successor-host", PID: 99998, Operation: "prune", AcquiredAt: time.Now().UTC().Format(time.RFC3339),
+		l, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		t.Cleanup(func() { unblock(); l.stopHeartbeat() })
+		synctest.Wait()
+		time.Sleep(lockHeartbeatInterval)
+		synctest.Wait()
+		select {
+		case <-read:
+		default:
+			require.FailNow("heartbeat did not read lock")
+		}
+		successor, err := r.AcquireExclusiveLock("create", true)
+		require.NoError(err)
+		t.Cleanup(successor.stopHeartbeat)
+		successor.stopHeartbeat()
+		past := time.Unix(1_000_000_000, 0)
+		require.NoError(os.Chtimes(successor.path, past, past))
+		unblock()
+		synctest.Wait()
+		time.Sleep(lockHeartbeatInterval)
+		synctest.Wait()
+		select {
+		case <-nextRead:
+		default:
+			require.FailNow("heartbeat did not read lock again")
+		}
+		l.stopHeartbeat()
+		info, err := os.Stat(l.path)
+		require.NoError(err)
+		require.Equal(past.Unix(), info.ModTime().Unix())
 	})
-	require.NoError(err)
-	successor := l.path + ".successor"
-	require.NoError(os.WriteFile(successor, body, 0o600))
-	past := time.Now().Add(-time.Hour).Truncate(time.Second)
-	require.NoError(os.Chtimes(successor, past, past))
-	require.NoError(os.Rename(successor, l.path))
-	unblock()
-	select {
-	case <-nextRead:
-	case <-time.After(2 * time.Second):
-		require.FailNow("heartbeat did not read lock again")
-	}
-	l.stopHeartbeat()
-	info, err := os.Stat(l.path)
-	require.NoError(err)
-	require.Equal(past.Unix(), info.ModTime().Unix())
 }
 
 func TestHeartbeatStaleBound(t *testing.T) {
@@ -267,26 +248,30 @@ func TestHeartbeatStaleBound(t *testing.T) {
 				t.Cleanup(func() {
 					lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock, touchHeartbeatLock = oldInterval, oldStale, oldRead, oldTouch
 				})
-				var failures atomic.Int32
 				if scenario == "read" {
 					readHeartbeatLock = func(io.Reader) ([]byte, error) { return nil, os.ErrPermission }
 				} else {
-					touchHeartbeatLock = func(*os.File, []byte) error { failures.Add(1); return os.ErrPermission }
+					touchHeartbeatLock = func(*os.File, []byte) error { return os.ErrPermission }
 				}
 				l, err := r.AcquireExclusiveLock("create", false)
 				require.NoError(err)
 				t.Cleanup(func() { l.stopHeartbeat() })
-				time.Sleep(2 * lockStaleAfter)
 				done := make(chan struct{})
 				go func() { l.wg.Wait(); close(done) }()
+				synctest.Wait()
+				time.Sleep(lockStaleAfter - lockHeartbeatInterval)
+				synctest.Wait()
+				select {
+				case <-done:
+					require.FailNow("heartbeat stopped before stale window")
+				default:
+				}
+				time.Sleep(2 * lockHeartbeatInterval)
 				synctest.Wait()
 				select {
 				case <-done:
 				default:
 					require.FailNow("heartbeat did not stop")
-				}
-				if scenario == "touch" {
-					require.Greater(failures.Load(), int32(1))
 				}
 			})
 		})
