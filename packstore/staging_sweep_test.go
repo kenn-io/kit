@@ -102,6 +102,11 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, paths, 1)
 				if api == "repair" {
+					maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+					stats, err := maintainer.SweepOrphans(t.Context())
+					require.NoError(t, err)
+					assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 64 << 10}, stats.Staging)
+					assert.NoFileExists(t, paths[0])
 					return
 				}
 				coordinator := NewCoordinator()
