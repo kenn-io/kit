@@ -199,8 +199,8 @@ func (a *PackAppender) Finish() ([]string, []IndexEntry, error) {
 	return a.newPacks, a.newEntries, nil
 }
 
-// Abort discards the open pack; already-sealed packs remain (they are
-// unreferenced without a manifest and get ignored, see FORMAT.md, Crash Consistency).
+// Abort discards the open pack; already-sealed packs and their entries remain
+// available for the create path to index (see FORMAT.md, Crash Consistency).
 func (a *PackAppender) Abort() {
 	if a.w != nil {
 		_ = a.w.Abort()

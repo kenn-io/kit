@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pack"
 )
 
@@ -1075,6 +1077,82 @@ func TestCreateHonorsCancellationAfterAttachments(t *testing.T) {
 	latest, err := r.LatestSnapshot()
 	require.NoError(err)
 	require.Nil(latest, "no snapshot may be published after cancellation")
+}
+
+func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
+	require := require.New(t)
+	dbPath, contentDir, dataDir, db := seedBackupFixture(t)
+	content := make([]byte, 40<<20)
+	_, err := rand.Read(content)
+	require.NoError(err)
+	ref := writeLooseAttachment(t, contentDir, content)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO blobs (content_hash, storage_path, size, preview_hash, preview_path) VALUES (?, ?, ?, '', '')`, ref.Hash, ref.Hash[:2]+"/"+ref.Hash, ref.Size)
+	require.NoError(err)
+	opts := createOpts(dbPath, contentDir, dataDir, t.TempDir())
+	opts.Jobs = 1
+	r := initTestRepo(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cancelOnAttachments := func(ev ProgressEvent) {
+		if ev.Stage == ProgressStageAttachments && ev.Final {
+			cancel()
+		}
+	}
+	opts.Progress = cancelOnAttachments
+	_, err = Create(ctx, r, newTestApp(), opts)
+	require.Same(context.Canceled, err)
+	latest, err := r.LatestSnapshot()
+	require.NoError(err)
+	require.Nil(latest)
+	abandoned, err := r.LoadBlobIndex()
+	require.NoError(err)
+	require.NotEmpty(abandoned)
+	var abandonedBytes int64
+	for _, entry := range abandoned {
+		abandonedBytes += int64(entry.StoredLen)
+	}
+	opts.Progress = nil
+	retry, err := Create(t.Context(), r, newTestApp(), opts)
+	require.NoError(err)
+	indexData, err := os.ReadFile(r.Path(indexesDirName, retry.NewIndex+indexExt))
+	require.NoError(err)
+	retryEntries, err := DecodeIndex(indexData)
+	require.NoError(err)
+	for _, entry := range retryEntries {
+		require.NotContains(abandoned, entry.Blob)
+	}
+	combined, err := r.LoadBlobIndex()
+	require.NoError(err)
+	control := initTestRepo(t)
+	baseline, err := Create(t.Context(), control, newTestApp(), opts)
+	require.NoError(err)
+	controlIndex, err := control.LoadBlobIndex()
+	require.NoError(err)
+	require.Len(combined, len(controlIndex))
+	for id := range controlIndex {
+		require.Contains(combined, id)
+	}
+	require.Equal(baseline.BytesAdded-abandonedBytes, retry.BytesAdded)
+	verified, err := Verify(t.Context(), r, newTestApp(), VerifyOptions{})
+	require.NoError(err)
+	require.Empty(verified.Problems)
+
+	failingRepo := initTestRepo(t)
+	wantErr := errors.New("injected index write failure")
+	originalPublish := publishFile
+	t.Cleanup(func() { publishFile = originalPublish })
+	publishFile = func(path string, data []byte, options ...atomicfile.Option) error {
+		if filepath.Dir(path) == failingRepo.Path(indexesDirName) {
+			return wantErr
+		}
+		return originalPublish(path, data, options...)
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	opts.Progress = cancelOnAttachments
+	_, err = Create(ctx, failingRepo, newTestApp(), opts)
+	require.ErrorIs(err, context.Canceled)
+	require.ErrorIs(err, wantErr)
 }
 
 func TestCreateNoChanges(t *testing.T) {

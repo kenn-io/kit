@@ -14,7 +14,7 @@ import (
 
 func createPortable(
 	ctx context.Context, r *Repo, app App, opts CreateOptions,
-) (*Manifest, error) {
+) (_ *Manifest, retErr error) {
 	if err := validatePackExtension(app.PackFileExtension()); err != nil {
 		return nil, err
 	}
@@ -84,7 +84,9 @@ func createPortable(
 	ok := false
 	defer func() {
 		if !ok {
-			appender.Abort()
+			if err := abandonSnapshotCapture(r, appender); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
 		}
 	}()
 

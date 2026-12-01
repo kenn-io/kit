@@ -161,6 +161,20 @@ func preparePortableMetadata(
 	return metadataID, size, recipe, nil
 }
 
+func abandonSnapshotCapture(r *Repo, appender *PackAppender) error {
+	appender.Abort()
+	if len(appender.newEntries) == 0 {
+		return nil
+	}
+	// WriteIndex is a short local write without a context. The create lock is
+	// still held, preventing Prune from removing the packs before indexing.
+	_, err := r.WriteIndex(appender.newEntries)
+	if err != nil {
+		return fmt.Errorf("backup: indexing abandoned capture: %w", err)
+	}
+	return nil
+}
+
 func sealSnapshotCapture(
 	ctx context.Context, r *Repo, appender *PackAppender, progress *progressEmitter,
 ) (sealedCapture, error) {
