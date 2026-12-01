@@ -157,7 +157,7 @@ func TestLooseDurableWriteSharesStagingAndShardParentSync(t *testing.T) {
 				stored, err := os.ReadFile(result.Path)
 				require.NoError(err)
 				assert.Equal(t, content, stored)
-				assert.Empty(t, matchingFiles(t, layout.LooseStagingDir(hash), ".staging-"))
+				assert.Empty(t, matchingFiles(t, layout.LooseStagingDir(hash), looseStagingPrefix, looseWritePrefix))
 			})
 		}
 	}
@@ -201,7 +201,7 @@ func TestLooseDurableWriteRequiresExistingDirectoryParentSync(t *testing.T) {
 			require.ErrorIs(err, syncErr)
 			assert.False(t, result.Created)
 			assert.NoFileExists(t, layout.LoosePath(hash))
-			assert.Empty(t, matchingFiles(t, stagingDir, ".staging-"))
+			assert.Empty(t, matchingFiles(t, stagingDir, looseStagingPrefix, looseWritePrefix))
 
 			result, err = store.WriteBytes(t.Context(), content, writeOpts)
 			require.NoError(err)
@@ -259,12 +259,12 @@ func TestLooseStreamDuplicateSyncsOnlyRetainedFile(t *testing.T) {
 				after, err := os.ReadFile(first.Path)
 				require.NoError(t, err)
 				assert.Equal(t, before, after)
-				assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(first.Hash), ".staging-"))
+				assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(first.Hash), looseStagingPrefix, looseWritePrefix))
 
 				retainedErr = errors.New("retained file sync failed")
 				_, err = store.Write(t.Context(), bytes.NewReader(content), opts)
 				require.ErrorIs(t, err, retainedErr)
-				assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(first.Hash), ".staging-"))
+				assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(first.Hash), looseStagingPrefix, looseWritePrefix))
 			})
 		}
 	}
@@ -350,7 +350,7 @@ func TestLooseStreamDuplicateSerializesWithRepair(t *testing.T) {
 					_, exists, err := store.Verify(first.Hash, first.Size, VerifyFullHash, DurablePublication)
 					require.NoError(t, err)
 					assert.True(t, exists)
-					assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(first.Hash), ".staging-"))
+					assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(first.Hash), looseStagingPrefix, looseWritePrefix))
 				})
 			})
 		}

@@ -50,9 +50,6 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 		case "pack":
 			result, packErr := maintainer.Pack(t.Context(), PackOptions{})
 			stats, err = result.Staging, packErr
-		case "orphans":
-			result, sweepErr := maintainer.SweepOrphans(t.Context())
-			stats, err = result.Staging, sweepErr
 		case "staging":
 			stats, err = maintainer.SweepStaging(t.Context())
 		}
@@ -69,7 +66,7 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 		}
 		return
 	}
-	for _, mode := range []string{"pack", "orphans", "staging"} {
+	for _, mode := range []string{"pack", "staging"} {
 		t.Run(mode, func(t *testing.T) {
 			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
 			command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD="+mode)

@@ -32,7 +32,7 @@ func TestSweepOrphansRemovesOnlyUnreferencedLooseContent(t *testing.T) {
 	assert.FileExists(t, layout.LoosePath(live), "referenced content stays loose; sweeping does not pack it")
 }
 
-func TestSweepOrphansKeepsEverythingWhenReferencesAreIncomplete(t *testing.T) {
+func TestSweepOrphansSweepsStagingWhenReferencesAreIncomplete(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
 	catalog.referencesComplete = false
