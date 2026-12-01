@@ -104,8 +104,7 @@ type FileOptions struct {
 	// DailyFilePrefix controls daily file names:
 	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app".
 	// After opening a daily log, BuildHandler deletes files and rotations with
-	// that prefix dated outside the last seven UTC dates. Cleanup errors go to
-	// stderr and are retried on a later call; see README for platform notes.
+	// that prefix dated outside the last seven UTC dates.
 	DailyFilePrefix string
 
 	// MaxBytes rotates the log file when the active file would grow beyond
@@ -387,10 +386,7 @@ func pruneDailyFiles(activePath string) error {
 	dir := filepath.Dir(activePath)
 	base := filepath.Base(activePath)
 	prefix := base[:len(base)-len("2006-01-02.log")]
-	today, err := time.Parse("2006-01-02", base[len(prefix):len(prefix)+10])
-	if err != nil {
-		return err
-	}
+	today, _ := time.Parse("2006-01-02", base[len(prefix):len(prefix)+10])
 	cutoff := today.AddDate(0, 0, 1-dailyKeepDates)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
