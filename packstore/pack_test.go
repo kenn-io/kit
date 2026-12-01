@@ -873,13 +873,15 @@ func TestPackPreservesDualCopiesWhenNeitherVerifies(t *testing.T) {
 
 func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		compressed       bool
-		corrupt          bool
-		corruptAlternate bool
+		name              string
+		compressed        bool
+		corrupt           bool
+		corruptAlternate  bool
+		selectedAlternate bool
 	}{
 		{name: "canonical copies", compressed: true},
 		{name: "corrupt canonical copy", compressed: true, corrupt: true},
+		{name: "corrupt canonical beside valid canonical", compressed: true, corrupt: true, selectedAlternate: true},
 		{name: "corrupt alternate copy", corruptAlternate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -887,6 +889,11 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			content := []byte("cataloged alternate copies")
 			hash := writeMaintenanceLoose(t, layout, content)
 			paths := []string{layout.LoosePath(hash)}
+			if tc.selectedAlternate {
+				selected := filepath.Join(layout.Root(), "selected")
+				require.NoError(t, os.WriteFile(selected, content, 0o600))
+				paths = append([]string{selected}, paths...)
+			}
 			if tc.compressed {
 				compressedContent := content
 				if tc.corrupt {
