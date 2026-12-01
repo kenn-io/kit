@@ -245,6 +245,8 @@ func TestDailyFileRetention(t *testing.T) {
 	for name := range files {
 		writeFile(t, filepath.Join(dir, name), "existing\n")
 	}
+	matchingDir := filepath.Join(dir, "kit-2026-01-02.log")
+	require.NoError(t, os.Mkdir(matchingDir, 0o700))
 	_, res, err := NewLogger(Options{
 		Stderr: io.Discard,
 		File:   FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
@@ -252,6 +254,7 @@ func TestDailyFileRetention(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, res.Close()) })
+	assert.DirExists(t, matchingDir)
 	for name, keep := range files {
 		_, err := os.Stat(filepath.Join(dir, name))
 		if keep {

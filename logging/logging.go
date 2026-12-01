@@ -99,14 +99,12 @@ type FileOptions struct {
 	Dir string
 
 	// Path, when non-empty, overrides the daily file path and runs no daily cleanup.
-	// Keep explicit paths outside the daily name pattern in any daily log directory.
 	Path string
 
 	// DailyFilePrefix controls daily file names:
-	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app".
-	// After opening a daily log, BuildHandler deletes files and rotations with
-	// that prefix dated before the last seven UTC dates, including matching
-	// explicit paths and symlinks.
+	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app". After opening one,
+	// BuildHandler deletes matching files and rotations dated before the last
+	// seven UTC dates, whoever created them.
 	DailyFilePrefix string
 
 	// MaxBytes rotates the log file when the active file would grow beyond
@@ -389,6 +387,9 @@ func pruneDailyFiles(activePath string) error {
 	}
 	var result error
 	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
 		name, ok := strings.CutPrefix(entry.Name(), prefix)
 		if !ok || len(name) < len("2006-01-02.log") {
 			continue
@@ -404,10 +405,8 @@ func pruneDailyFiles(activePath string) error {
 				continue
 			}
 		}
-		if !entry.IsDir() {
-			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-				result = errors.Join(result, fmt.Errorf("remove log file %q: %w", entry.Name(), err))
-			}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = errors.Join(result, fmt.Errorf("remove log file %q: %w", entry.Name(), err))
 		}
 	}
 	return result
