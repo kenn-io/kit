@@ -175,29 +175,18 @@ func TestLeaseValidateMutationRequiresLiveMutationLease(t *testing.T) {
 func TestTryAcquireMaintenanceReportsBusyWithoutQueueing(t *testing.T) {
 	tests := []struct {
 		name string
-		hold func(*testing.T, *Coordinator) *Lease
+		hold func(*Coordinator, context.Context) (*Lease, error)
 	}{
-		{"mutation held", func(t *testing.T, c *Coordinator) *Lease {
-			lease, err := c.AcquireMutation(t.Context())
-			require.NoError(t, err)
-			return lease
-		}},
-		{"maintenance held", func(t *testing.T, c *Coordinator) *Lease {
-			lease, err := c.AcquireMaintenance(t.Context())
-			require.NoError(t, err)
-			return lease
-		}},
-		{"try-acquired maintenance held", func(t *testing.T, c *Coordinator) *Lease {
-			lease, err := c.TryAcquireMaintenance(t.Context())
-			require.NoError(t, err)
-			return lease
-		}},
+		{"mutation held", (*Coordinator).AcquireMutation},
+		{"maintenance held", (*Coordinator).AcquireMaintenance},
+		{"try-acquired maintenance held", (*Coordinator).TryAcquireMaintenance},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			c := NewCoordinator()
-			held := tt.hold(t, c)
+			held, err := tt.hold(c, t.Context())
+			require.NoError(err)
 
 			lease, err := c.TryAcquireMaintenance(t.Context())
 			require.ErrorIs(err, ErrMaintenanceBusy)
