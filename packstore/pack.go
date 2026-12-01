@@ -1054,7 +1054,7 @@ func (m *Maintainer) prepareCandidate(
 	if selected != nil {
 		// The sweep cannot revisit noncanonical paths after the catalog packs this hash.
 		if refused != nil {
-			return nil, "", nil, false, errors.Join(refused, selected.Close(), closeIdentityPin(selectedPin))
+			return nil, "", nil, false, errors.Join(corrupt, selected.Close(), closeIdentityPin(selectedPin))
 		}
 		return selected, selectedPath, selectedPin, true, nil
 	}
