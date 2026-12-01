@@ -190,15 +190,16 @@ func TestFilesystemRepairRetainsVerifiedStagingOnPublicationFailure(t *testing.T
 	assert.Equal(t, content, mustReadFile(t, files[0]))
 }
 
-func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
+func TestSweepStagingScansBothLayouts(t *testing.T) {
 	for _, tt := range []struct {
-		name    string
-		opts    LayoutOptions
-		removed string
+		name     string
+		opts     LayoutOptions
+		storeDir string
 	}{
-		{"same", LayoutOptions{Staging: StagingSameDirectory}, "ab"},
+		{"same", LayoutOptions{Staging: StagingSameDirectory}, ""},
 		{"store", LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "xy"}, "xy"},
-		{"root", LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "."}, "."},
+		{"root", LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "."}, ""},
+		{"shard", LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "ab"}, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			layout, err := NewLayout(t.TempDir(), tt.opts)
@@ -216,11 +217,15 @@ func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
 			stats, err := SweepLooseStaging(t.Context(), layout, lease)
 			require.NoError(t, err)
 			require.NoError(t, lease.Release())
-			assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 1}, stats)
+			removed := 2
+			if tt.storeDir != "" {
+				removed++
+			}
+			assert.Equal(t, StagingSweepStats{FilesRemoved: removed, BytesRemoved: int64(removed)}, stats)
 			for _, dir := range []string{".", "ab", "xy", "AF"} {
 				path := filepath.Join(layout.Root(), dir, ".write-test")
 				legacy := filepath.Join(layout.Root(), dir, ".staging-test")
-				if dir == tt.removed {
+				if dir == "." || dir == "ab" || dir == tt.storeDir {
 					assert.NoFileExists(t, path)
 				} else {
 					assert.FileExists(t, path)
@@ -310,6 +315,13 @@ func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 			}
 			write := filepath.Join(dir, ".write-partial")
 			require.NoError(t, os.WriteFile(write, []byte("write"), 0o600))
+			shard := filepath.Dir(written.Path)
+			shardWrite := filepath.Join(shard, ".write-partial")
+			shardKept := filepath.Join(shard, ".staging-repair")
+			shardOrphan := filepath.Join(shard, ".staging-orphan")
+			require.NoError(t, os.WriteFile(shardWrite, []byte("shard"), 0o600))
+			require.NoError(t, os.WriteFile(shardKept, live, 0o600))
+			require.NoError(t, os.WriteFile(shardOrphan, []byte("orphan"), 0o600))
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			var stats StagingSweepStats
 			if method == "pack" {
@@ -322,8 +334,11 @@ func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 				stats = result.Staging
 			}
 			assert.FileExists(t, kept)
+			assert.FileExists(t, shardKept)
 			assert.NoFileExists(t, write)
-			assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}, stats)
+			assert.NoFileExists(t, shardWrite)
+			assert.NoFileExists(t, shardOrphan)
+			assert.Equal(t, StagingSweepStats{FilesRemoved: 3, BytesRemoved: 16}, stats)
 		})
 	}
 }
