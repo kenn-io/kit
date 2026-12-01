@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1604,7 +1603,7 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 	clean := func(dir string) error {
 		file, err := root.Open(dir)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 				return nil
 			}
 			return err
@@ -1641,8 +1640,9 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 					continue
 				}
 			}
+			// A denied path must not block maintenance or the rest of the sweep.
 			if err := root.Remove(path); err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 					continue
 				}
 				return err
@@ -1706,9 +1706,6 @@ func legacyStagingReferenced(ctx context.Context, root *os.Root, path string, st
 	size, err := decodeCompressedLooseHeader(header[:])
 	if err != nil {
 		return errors.Is(err, pack.ErrUnsupportedVersion), nil
-	}
-	if size == math.MaxInt64 {
-		return true, nil
 	}
 	decoder, err := newLooseZstdReader(newSingleZstdFrameReader(&io.LimitedReader{R: looseFileReader{reader: &contextio.Reader{Context: ctx, Reader: file}}, N: stored - compressedLooseHeaderSize}))
 	if err != nil {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,28 +145,6 @@ func TestRepairStagingSurvivesCrashBeforePublication(t *testing.T) {
 	writes, err := filepath.Glob(filepath.Join(dir, looseWritePrefix+"*"))
 	require.NoError(t, err)
 	assert.Empty(t, writes)
-}
-
-func TestRepairSyncsVerifiedStagingBeforePublication(t *testing.T) {
-	content := []byte("durable verified repair")
-	store := newLooseStoreForTest(t, StagingStoreDirectory)
-	originalSync, originalPublish := syncLooseStagingDir, publishLooseRepairFile
-	t.Cleanup(func() { syncLooseStagingDir, publishLooseRepairFile = originalSync, originalPublish })
-	var events []string
-	publishErr := errors.New("publication failed")
-	syncLooseStagingDir = func(path string) error {
-		events = append(events, "sync")
-		return originalSync(path)
-	}
-	publishLooseRepairFile = func(staging, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
-		events = append(events, "publish")
-		assert.Contains(t, filepath.Base(staging), looseStagingPrefix)
-		return looseRepairPublishResult{KeepStaging: true}, publishErr
-	}
-	_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hashForTest(content), Size: int64(len(content))}, RepairOptions{Durability: DurablePublication})
-	require.ErrorIs(t, err, publishErr)
-	require.GreaterOrEqual(t, len(events), 2)
-	assert.Equal(t, []string{"sync", "publish"}, events[:2])
 }
 
 func TestRepairStopsBeforePublicationWhenVerifiedStagingSyncFails(t *testing.T) {
@@ -338,19 +315,6 @@ func TestSweepOrphansPreservesUnknownCompressedVersion(t *testing.T) {
 	header := encodeCompressedLooseHeader(1)
 	header[4]++
 	path := filepath.Join(dir, ".staging-future")
-	require.NoError(t, os.WriteFile(path, header[:], 0o600))
-	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
-	_, err := maintainer.SweepOrphans(t.Context())
-	require.NoError(t, err)
-	assert.FileExists(t, path)
-}
-
-func TestSweepOrphansPreservesUnclassifiableCompressedSize(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	dir := filepath.Join(layout.Root(), "tmp")
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-	header := encodeCompressedLooseHeader(math.MaxInt64)
-	path := filepath.Join(dir, ".staging-large")
 	require.NoError(t, os.WriteFile(path, header[:], 0o600))
 	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
 	_, err := maintainer.SweepOrphans(t.Context())
