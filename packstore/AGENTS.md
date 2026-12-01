@@ -102,7 +102,7 @@
 
 ## Orphan removal
 
-- Sweep `.write-` staging under the maintenance lease, which excludes writers sharing the `Coordinator` only; preserve `.staging-` files, which repair may keep as its only verified copy.
+- Sweep `.write-` staging under the maintenance lease, which excludes writers sharing the `Coordinator` only. Sweep `.staging-` files only with a complete reference inventory; preserve referenced content and defer files whose content cannot be classified, since repair may have left its only verified copy there.
 
 - `Pack` removes unreferenced canonical loose files only at its end, after
   verification and packing. `SweepOrphans` runs that removal alone so a caller
