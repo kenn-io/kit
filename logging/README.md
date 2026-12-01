@@ -14,11 +14,14 @@ It supports:
 - Optional environment level override with a caller-supplied env var name.
 - Optional JSON file logging with daily paths, size rotation, retained rotated
   files, and stderr/file fanout.
-- Opening a daily log removes files and numbered rotations older than the seven
-  UTC calendar dates ending on that date. Cleanup errors are reported to stderr
-  and file logging continues. Cleanup removes only the pathname, so another
-  process that still has an expired log open keeps writing to it until it
-  closes the file. An explicit `Path` does not trim files.
+- After opening the day's log, file logging deletes regular files with the
+  daily prefix, including numbered rotations, whose UTC date falls outside the
+  seven dates ending on the current date. Cleanup errors are reported to stderr,
+  file logging continues, and a later `BuildHandler` call retries cleanup. On
+  Unix, deletion can succeed while another process still has the file open;
+  that process keeps writing to a file that no longer has a pathname. On
+  Windows, deleting a file another process has open fails, so the file stays
+  until a later cleanup succeeds. An explicit `Path` does not trim files.
 - Optional per-run id attributes and a file-only logger for TUI commands.
 
 ## Migration Notes

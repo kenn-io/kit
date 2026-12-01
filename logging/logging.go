@@ -103,7 +103,9 @@ type FileOptions struct {
 
 	// DailyFilePrefix controls daily file names:
 	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app".
-	// Opening a daily log removes older dated files and rotations with that prefix.
+	// After opening a daily log, BuildHandler deletes files and rotations with
+	// that prefix dated outside the last seven UTC dates. Cleanup errors go to
+	// stderr and are retried on a later call; see README for platform notes.
 	DailyFilePrefix string
 
 	// MaxBytes rotates the log file when the active file would grow beyond
