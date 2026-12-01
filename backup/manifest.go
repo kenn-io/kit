@@ -166,6 +166,11 @@ func (r *Repo) LoadManifest(id string) (*Manifest, error) {
 	return loadManifest(os.DirFS(r.Path(snapshotsDirName)), id)
 }
 
+type damagedManifestError struct{ err error }
+
+func (e *damagedManifestError) Error() string { return e.err.Error() }
+func (e *damagedManifestError) Unwrap() error { return e.err }
+
 func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	// The ID becomes a filename under snapshots/, and it arrives from
 	// untrusted places — a caller's RestoreOptions.SnapshotID, or the
@@ -180,9 +185,11 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backup: loading snapshot %s: %w", id, err)
 	}
-	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("backup: parsing snapshot %s: %w", id, err)
+	var version struct {
+		MinReaderVersion int `json:"min_reader_version"`
+	}
+	if err := json.Unmarshal(data, &version); err != nil {
+		return nil, &damagedManifestError{fmt.Errorf("backup: parsing snapshot %s: %w", id, err)}
 	}
 	// Unknown JSON fields are silently ignored above, so a manifest written
 	// by a newer format could otherwise be misread as current (e.g. an
@@ -191,11 +198,15 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	// run before the strict re-decode and the ID check below: a newer
 	// manifest must produce the actionable "upgrade the reader" error, not
 	// an unknown-field or corruption one.
-	if m.MinReaderVersion > SupportedReaderVersion {
+	if version.MinReaderVersion > SupportedReaderVersion {
 		return nil, fmt.Errorf(
 			"backup: snapshot %s requires reader version %d but this "+
 				"reader supports %d; upgrade the reader",
-			id, m.MinReaderVersion, SupportedReaderVersion)
+			id, version.MinReaderVersion, SupportedReaderVersion)
+	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, &damagedManifestError{fmt.Errorf("backup: parsing snapshot %s: %w", id, err)}
 	}
 	// A manifest claiming to be readable by this version must contain only
 	// fields this version knows: the ID recompute below hashes the parsed
@@ -221,26 +232,26 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	// verify.
 	createdAt, err := time.Parse(time.RFC3339, m.CreatedAt)
 	if err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s created_at %q: %w", id, m.CreatedAt, err)
+		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s created_at %q: %w", id, m.CreatedAt, err)}
 	}
 	computed, err := ComputeSnapshotID(createdAt, &m)
 	if err != nil {
-		return nil, err
+		return nil, &damagedManifestError{err}
 	}
 	if computed != id || m.SnapshotID != id {
-		return nil, fmt.Errorf(
+		return nil, &damagedManifestError{fmt.Errorf(
 			"backup: snapshot %s failed its content-derived ID check "+
 				"(computed %s, embedded %q); the manifest file is corrupted, renamed, or forged",
-			id, computed, m.SnapshotID)
+			id, computed, m.SnapshotID)}
 	}
 	if err := validateObjectManifest(&m); err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s: %w", id, err)
+		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s: %w", id, err)}
 	}
 	if err := validatePortableManifest(&m); err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s: %w", id, err)
+		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s: %w", id, err)}
 	}
 	if err := validateAuxiliaryManifest(&m); err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s: %w", id, err)
+		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s: %w", id, err)}
 	}
 	return &m, nil
 }

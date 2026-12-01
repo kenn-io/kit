@@ -144,7 +144,8 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 	for _, id := range ids {
 		m, err := loadManifest(snapshots, id)
 		if err != nil {
-			if !selected[id] {
+			var damagedErr *damagedManifestError
+			if !selected[id] || !errors.As(err, &damagedErr) {
 				return nil, err
 			}
 			damaged[id] = true

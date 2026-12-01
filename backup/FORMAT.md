@@ -552,8 +552,9 @@ order without deleting manifests. Duplicate IDs are ignored; unknown IDs fail
 before deletion. Removing the last recovery point requires `AllowEmpty`, which
 is independent of lock recovery's `ForceUnlock`.
 
-An unreadable manifest can be selected for removal if no retained readable
-snapshot needs it. Any unselected unreadable manifest blocks Forget.
+A damaged manifest can be selected for removal if no retained readable snapshot
+needs it. An unselected unreadable manifest, a read failure, or a manifest that
+needs a newer reader or contains unknown fields blocks Forget.
 
 Forget rejects a symlinked `snapshots` directory and keeps its validated directory
 handle for manifest reads, removals, and directory syncing. Waiting for active

@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -281,4 +282,56 @@ func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
 	result, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}, AllowEmpty: true})
 	require.NoError(err)
 	require.Equal([]string{first}, result.Forgotten)
+}
+
+func TestForgetRefusesUnreadableManifestWithoutProvenDamage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*testing.T, *Repo) string
+		message string
+	}{
+		{"newer reader", func(t *testing.T, r *Repo) string {
+			m := testManifest("2026-07-01T00:00:00Z", "", 0)
+			m.MinReaderVersion = SupportedReaderVersion + 1
+			id, err := r.WriteManifest(m)
+			require.NoError(t, err)
+			return id
+		}, "upgrade the reader"},
+		{"newer reader with changed field", func(t *testing.T, r *Repo) string {
+			m := testManifest("2026-07-01T00:00:00Z", "", 0)
+			m.MinReaderVersion = SupportedReaderVersion + 1
+			id, err := r.WriteManifest(m)
+			require.NoError(t, err)
+			path := r.Path(snapshotsDirName, id+manifestExt)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			changed := bytes.Replace(data, []byte(`"db": {`), []byte(`"db": "new format", "unused": {`), 1)
+			require.NotEqual(t, data, changed)
+			require.NoError(t, os.WriteFile(path, changed, 0o600))
+			return id
+		}, "upgrade the reader"},
+		{"unknown field", func(t *testing.T, r *Repo) string {
+			id, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", "", 0))
+			require.NoError(t, err)
+			path := r.Path(snapshotsDirName, id+manifestExt)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, bytes.Replace(data, []byte("{"), []byte(`{"unknown":true,`), 1), 0o600))
+			return id
+		}, "fields this reader does not know"},
+		{"read failure", func(t *testing.T, r *Repo) string {
+			id := "20260701T000000Z-00000000000000000000000000000000"
+			require.NoError(t, os.Mkdir(r.Path(snapshotsDirName, id+manifestExt), 0o700))
+			return id
+		}, "loading snapshot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := initTestRepo(t)
+			id := tc.prepare(t, r)
+			_, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}, AllowEmpty: true})
+			require.ErrorContains(t, err, tc.message)
+			_, err = os.Stat(r.Path(snapshotsDirName, id+manifestExt))
+			require.NoError(t, err)
+		})
+	}
 }
