@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:29:25Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:30:01Z" }
 ---
 
 # Adopting packed content storage
@@ -213,6 +213,17 @@ maxima.
 leases internally. All application paths that change membership or physical
 content must use mutation leases from the same coordinator.
 
+A writer killed mid-write can leave a `.write-` staging file. `Pack` and
+`SweepOrphans` remove these files under their maintenance lease and report the
+count and bytes removed in their `Staging` stats. To remove them without
+packing, hold the cross-process lock described above, take a maintenance lease
+from the coordinator your writers use, and call
+`SweepLooseStaging(ctx, layout, lease)`.
+
+A repair whose replacement can't be confirmed returns an error and keeps its
+verified copy as a `.staging-` file, so the good content is not lost. No sweep
+removes `.staging-` files.
+
 A queued maintenance request blocks every later mutation lease until it runs.
 An optional background pass that should not hold up writes sets
 `PackOptions.NoWait`. `Pack` then returns `ErrMaintenanceBusy` at once,
@@ -220,8 +231,6 @@ without touching packs or the catalog, if any lease is held or another
 maintenance request is queued. Retry it on the next schedule. Once a pass
 starts, it holds the lease until it returns. `Coordinator.TryAcquireMaintenance`
 applies the same rule to application maintenance outside `Pack`.
-
-A killed writer can leave a `.write-` staging file. `Pack` and `SweepOrphans` remove these files under their maintenance lease and report counts and bytes in their `Staging` stats. To sweep separately, call `SweepLooseStaging(ctx, layout, lease)` with a maintenance lease from the coordinator used by writers, while holding the application store lock. The sweep leaves existing `.staging-` files alone.
 
 `PackOptions.MaxBytes` is checked after each appended object. `Pack` can
 therefore overshoot by one object's raw size, then reports `BudgetExhausted`.
