@@ -270,7 +270,7 @@ made, so a bounded sweep with `MaxVerifyBytes` or `MaxVerifyDuration` moves forw
 when later steps time out. The progress is held by the `Maintainer`, so a new
 `Maintainer` starts a fresh sweep.
 Use a positive verification limit to find damaged packed entries without loose copies.
-The duration limit starts after entries are listed and sorted, and allows at least one entry to exceed it.
+The duration limit starts after entries are listed and sorted. The pass reads at least one live packed payload when available, even if that exceeds the duration, unless a positive `MaxVerifyBytes` stops it first.
 `BlobsCorrupt` includes damage found during verification, even when the pass repairs it.
 
 Maintenance preserves authority ordering:
