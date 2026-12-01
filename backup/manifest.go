@@ -225,10 +225,67 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 				"its writer failed to bump the version: %w",
 			id, version.MinReaderVersion, err)
 	}
+	// JSON null decodes silently into zero values for non-pointer fields. A
+	// writer cannot emit those nulls, so do not treat them as proven damage.
+	encoded, err := json.Marshal(&m)
+	if err != nil {
+		return nil, fmt.Errorf("backup: encoding snapshot %s: %w", id, err)
+	}
+	var input, output any
+	inputDecoder := json.NewDecoder(bytes.NewReader(data))
+	inputDecoder.UseNumber()
+	if err := inputDecoder.Decode(&input); err != nil {
+		return nil, err
+	}
+	outputDecoder := json.NewDecoder(bytes.NewReader(encoded))
+	outputDecoder.UseNumber()
+	if err := outputDecoder.Decode(&output); err != nil {
+		return nil, err
+	}
+	if unexpectedManifestNull(input, output) {
+		return nil, fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
+	}
 	if err := checkManifest(id, &m); err != nil {
 		return nil, &damagedManifestError{err}
 	}
 	return &m, nil
+}
+
+func unexpectedManifestNull(input, output any) bool {
+	if input == nil {
+		return output != nil
+	}
+	switch value := input.(type) {
+	case map[string]any:
+		out, ok := output.(map[string]any)
+		if !ok {
+			return false
+		}
+		for key, child := range value {
+			other, found := out[key]
+			if !found {
+				for name, field := range out {
+					if strings.EqualFold(name, key) {
+						other = field
+						break
+					}
+				}
+			}
+			if unexpectedManifestNull(child, other) {
+				return true
+			}
+		}
+	case []any:
+		out, ok := output.([]any)
+		if ok && len(value) == len(out) {
+			for i := range value {
+				if unexpectedManifestNull(value[i], out[i]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func checkManifest(id string, m *Manifest) error {

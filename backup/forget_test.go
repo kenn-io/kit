@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -307,6 +308,51 @@ func TestForgetRefusesTypeMismatch(t *testing.T) {
 			require.Equal(t, data, string(got))
 		})
 	}
+}
+
+func TestForgetRefusesNullNonNullableFields(t *testing.T) {
+	for _, field := range []string{"created_at", "min_reader_version", "db", "DB.page_size"} {
+		t.Run(field, func(t *testing.T) {
+			r := initTestRepo(t)
+			id, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", "", 0))
+			require.NoError(t, err)
+			_, err = r.WriteManifest(testManifest("2026-07-02T00:00:00Z", "", 0))
+			require.NoError(t, err)
+			path := r.Path(snapshotsDirName, id+manifestExt)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var manifest map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &manifest))
+			if field == "DB.page_size" {
+				var db map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(manifest["db"], &db))
+				db["page_size"] = json.RawMessage("null")
+				manifest["DB"], err = json.Marshal(db)
+				require.NoError(t, err)
+				delete(manifest, "db")
+			} else {
+				manifest[field] = json.RawMessage("null")
+			}
+			data, err = json.Marshal(manifest)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}})
+			require.ErrorContains(t, err, "non-nullable")
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, data, got)
+		})
+	}
+}
+
+func TestLoadManifestAcceptsWriterNulls(t *testing.T) {
+	r := initTestRepo(t)
+	m := testManifest("2026-07-01T00:00:00Z", "", 0)
+	m.Stats = json.RawMessage(`{"value":null,"large":1e1000}`)
+	id, err := r.WriteManifest(m)
+	require.NoError(t, err)
+	_, err = r.LoadManifest(id)
+	require.NoError(t, err)
 }
 
 func TestForgetRefusesUnreadableManifestWithoutProvenDamage(t *testing.T) {
