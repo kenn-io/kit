@@ -57,7 +57,6 @@ func TestPortableCreateIndexesSealedPacksAfterCancel(t *testing.T) {
 	abandoned, err := r.LoadBlobIndex()
 	require.NoError(err)
 	require.NotEmpty(abandoned)
-
 }
 
 type portableFile struct {
