@@ -43,7 +43,6 @@ type InstallOptions struct {
 	// bytes, including the pinned bundle when it would replace an older cached
 	// one. A missing callback, refusal, or error prevents downloads. Install then
 	// returns the older bundle if no model files are missing, or an error if any are.
-	// Failed confirmation or bundle download returns an error if the context is canceled.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
@@ -80,8 +79,7 @@ const (
 // Install reuses the pinned server offline or confirms before downloading missing
 // model files or the pinned bundle. When an older complete bundle is cached and
 // the model files are complete, Install returns the older bundle if the upgrade
-// isn't approved or fails. Failed confirmation or bundle download returns an
-// error if the context is canceled.
+// isn't approved or fails.
 // Concurrent callers share one installation. Use the shared DataDir from the
 // caller's server discovery and startup integration. Pass the returned paths to
 // the launcher; the installation lock is released before return.
