@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/selfupdate"
 )
 
 // Status describes shared local files and Ollama independently of app settings.
@@ -17,7 +18,7 @@ type Status struct {
 	// Installing means an installer holds the lock and has staged approved work.
 	Installing bool
 	// DownloadBytes estimates downloads for missing files and a pinned bundle
-	// upgrade. Zero means the pinned bundle and selected model files are present;
+	// upgrade. Zero means a suitable bundle and selected model files are present;
 	// Install still verifies model contents before reuse.
 	DownloadBytes int64
 }
@@ -67,7 +68,11 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 			}
 		}
 	}
-	if checkBundle(filepath.Join(dir, "bin", embedassets.BundleTag)) != nil {
+	bundle, ready, err := selectBundle(dir, opts.Model)
+	if err != nil {
+		return Status{}, err
+	}
+	if !ready || selfupdate.IsNewer(embedassets.BundleTag, filepath.Base(bundle)) {
 		status.DownloadBytes += bundleDownloadBytes
 	}
 	missing, err := embedassets.MissingModel(modelDir, assets, false)

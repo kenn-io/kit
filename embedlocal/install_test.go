@@ -423,6 +423,23 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 	}
 }
 
+func TestInstallKeepsNewerBundle(t *testing.T) {
+	client, assets, calls, _ := installFixture(t, "", nil)
+	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+	current, err := install(t.Context(), opts, client, assets)
+	require.NoError(t, err)
+	newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
+	require.NoError(t, os.Rename(filepath.Dir(current.Executable), newer))
+	opts.Confirm = func(context.Context, int64) (bool, error) {
+		assert.Fail(t, "unexpected confirmation")
+		return true, nil
+	}
+	got, err := install(t.Context(), opts, client, assets)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(newer, embedassets.ExecutableName()), got.Executable)
+	assert.Equal(t, int64(1), requestCount(calls, "/archive"))
+}
+
 func TestInstallOlderBundleWithMissingModel(t *testing.T) {
 	client, assets, _, _ := installFixture(t, "no archive", nil)
 	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}

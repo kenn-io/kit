@@ -124,7 +124,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	}
 	result := Installation{filepath.Join(bundle, embedassets.ExecutableName()), dir}
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
-	older := ready && bundle != pinned
+	older := ready && selfupdate.IsNewer(embedassets.BundleTag, filepath.Base(bundle))
 	modelDir, _, err := embedassets.SelectedModel(dir, opts.Model)
 	if err != nil {
 		return Installation{}, err
@@ -137,6 +137,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	for _, a := range missing {
 		modelBytes += a.Size
 	}
+	canFallback := older && len(missing) == 0
 	if ready && !older && len(missing) == 0 {
 		return result, nil
 	}
@@ -145,20 +146,20 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 		size += bundleDownloadBytes
 	}
 	if opts.Confirm == nil {
-		if older && len(missing) == 0 {
+		if canFallback {
 			return result, nil
 		}
 		return Installation{}, fmt.Errorf("install embeddings: provide Confirm to approve approximately %d download bytes", size)
 	}
 	approved, err := opts.Confirm(ctx, size)
 	if err != nil {
-		if older && len(missing) == 0 && ctx.Err() == nil {
+		if canFallback && ctx.Err() == nil {
 			return result, nil
 		}
 		return Installation{}, err
 	}
 	if !approved {
-		if older && len(missing) == 0 && ctx.Err() == nil {
+		if canFallback && ctx.Err() == nil {
 			return result, nil
 		}
 		return Installation{}, errors.New("embedding download declined; approve installation to use local embeddings")
@@ -170,7 +171,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	}
 	stage, err := os.MkdirTemp(dir, installStagePrefix+"*")
 	if err != nil {
-		if older && len(missing) == 0 && ctx.Err() == nil {
+		if canFallback && ctx.Err() == nil {
 			return result, nil
 		}
 		return Installation{}, err

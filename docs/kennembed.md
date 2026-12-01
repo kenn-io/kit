@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: process:docs-update, at: "2026-12-01T18:34:51Z" }
+generated: { by: codex/gpt-6.2-astra, at: "2026-12-01T19:15:58Z" }
 ---
 
 # Installing the local embedding server
@@ -25,7 +25,7 @@ Native acceptance uses the public astronaut sources and explicit person boxes un
 
 Missing or corrupt model assets return HTTP 424 with the installation error; clients can install the requested model and retry.
 
-Call `embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir})` before offering a download. It reports `OllamaAvailable`, `Installing`, and approximate `DownloadBytes` independently. The byte count adds each incomplete model file's pinned size and a 20 MB allowance when the pinned server bundle is absent or incomplete, including when an older bundle can still run. Zero means the pinned files are present by type and size; `Install` still verifies model contents, including same-size corruption.
+Call `embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir})` before offering a download. It reports `OllamaAvailable`, `Installing`, and approximate `DownloadBytes` independently. The byte count adds each incomplete model file's pinned size and a 20 MB allowance when the selected bundle needs an upgrade or repair, including when an older text bundle can still run. Zero means a suitable bundle and the model files are present by type and size; `Install` still verifies model contents, including same-size corruption.
 
 Inspection checks the install lock with a shared reader that coexists with other inspections. `Installing` means an installer holds the exclusive lock and has a staging directory for approved work. Waiting for confirmation and leftover staging from an interrupted install report idle. Inspection leaves missing directories absent and existing files untouched. The snapshot is advisory because another installer may publish files afterward. The only network request probes local Ollama for `nomic-embed-text`, with a 500 millisecond deadline and redirects refused. Set `SkipOllama` to inspect files alone. Caller cancellation returns an error. Apps keep ownership of their enabled setting, configured endpoint, provider labels, and indexing progress.
 
