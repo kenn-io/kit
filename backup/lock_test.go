@@ -54,6 +54,8 @@ func TestExclusiveLockConflicts(t *testing.T) {
 	require.NoError(err)
 	defer func() { require.NoError(l.Release()) }()
 
+	_, err = r.AcquireExclusiveLock("prune", false)
+	require.ErrorIs(err, ErrRepoLocked)
 	_, err = r.AcquireSharedLock("verify", false)
 	require.ErrorIs(err, ErrRepoLocked)
 }
@@ -183,11 +185,12 @@ func TestHeartbeatSurvivesOneReadError(t *testing.T) {
 	contents, err := os.ReadFile(path)
 	require.NoError(err)
 	require.Equal(original, contents)
-	_, err = r.AcquireExclusiveLock("prune", false)
-	require.ErrorIs(err, ErrRepoLocked)
 }
 
 func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot replace an open lock file")
+	}
 	require := require.New(t)
 	r := initTestRepo(t)
 	oldInterval, oldRead := lockHeartbeatInterval, readHeartbeatLock
@@ -219,18 +222,15 @@ func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		require.FailNow("heartbeat did not read lock")
 	}
-	original, err := os.ReadFile(l.path)
+	body, err := json.Marshal(LockInfo{
+		Hostname: "successor-host", PID: 99998, Operation: "prune", AcquiredAt: time.Now().UTC().Format(time.RFC3339),
+	})
 	require.NoError(err)
 	successor := l.path + ".successor"
-	require.NoError(os.WriteFile(successor, []byte(`{"operation":"successor"}`), 0o600))
+	require.NoError(os.WriteFile(successor, body, 0o600))
 	past := time.Now().Add(-time.Hour).Truncate(time.Second)
 	require.NoError(os.Chtimes(successor, past, past))
-	renameErr := os.Rename(successor, l.path)
-	if runtime.GOOS == "windows" {
-		require.Error(renameErr)
-	} else {
-		require.NoError(renameErr)
-	}
+	require.NoError(os.Rename(successor, l.path))
 	unblock()
 	select {
 	case <-nextRead:
@@ -240,14 +240,7 @@ func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 	l.stopHeartbeat()
 	info, err := os.Stat(l.path)
 	require.NoError(err)
-	if runtime.GOOS == "windows" {
-		require.Less(time.Since(info.ModTime()), time.Minute)
-		contents, readErr := os.ReadFile(l.path)
-		require.NoError(readErr)
-		require.Equal(original, contents)
-	} else {
-		require.Equal(past.Unix(), info.ModTime().Unix())
-	}
+	require.Equal(past.Unix(), info.ModTime().Unix())
 }
 
 func TestHeartbeatStaleBound(t *testing.T) {
@@ -297,50 +290,6 @@ func TestHeartbeatStaleBound(t *testing.T) {
 			})
 		})
 	}
-}
-
-// TestHeartbeatStopsAfterReplant pins the fix for the heartbeat goroutine
-// refreshing a lock file's mtime unconditionally. If this holder is reaped
-// as stale while still running and a successor replants the same path with
-// its own LockInfo, the original holder's heartbeat must detect the mismatch
-// on its next tick and stop touching the file, rather than keeping the
-// successor's lock artificially fresh forever.
-func TestHeartbeatStopsAfterReplant(t *testing.T) {
-	require := require.New(t)
-	r := initTestRepo(t)
-
-	oldInterval := lockHeartbeatInterval
-	lockHeartbeatInterval = 30 * time.Millisecond
-	t.Cleanup(func() { lockHeartbeatInterval = oldInterval })
-
-	l, err := r.AcquireExclusiveLock("create", false)
-	require.NoError(err)
-	t.Cleanup(func() { _ = os.Remove(l.path) })
-
-	// Simulate a stale reap-and-replant: a successor's LockInfo now occupies
-	// l.path even though l's heartbeat goroutine is still running.
-	successor := LockInfo{
-		Hostname:   "successor-host",
-		PID:        99998,
-		Operation:  "prune",
-		AcquiredAt: time.Now().UTC().Format(time.RFC3339),
-	}
-	body, err := json.Marshal(successor)
-	require.NoError(err)
-	require.NoError(os.WriteFile(l.path, body, 0o600))
-	past := time.Now().Add(-time.Hour)
-	require.NoError(os.Chtimes(l.path, past, past))
-
-	// Give the heartbeat goroutine several ticks' worth of time to observe
-	// the mismatch and stop.
-	time.Sleep(10 * lockHeartbeatInterval) //nolint:kennlint // sleeptest: heartbeat goroutine runs on the wall clock
-
-	info, statErr := os.Stat(l.path)
-	require.NoError(statErr)
-	require.Equal(past.Unix(), info.ModTime().Unix(),
-		"heartbeat must not refresh a replanted lock's mtime")
-
-	l.stopHeartbeat()
 }
 
 // TestSharedLockPostCreateRecheckDetectsExclusive pins the create-then-verify
