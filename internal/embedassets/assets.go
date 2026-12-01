@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -76,7 +78,7 @@ func CacheAsset(ctx context.Context, client *http.Client, dir string, a Asset, o
 	return DownloadAsset(ctx, client, dir, a, nil, opts...)
 }
 
-var downloadRetryInterval = 500 * time.Millisecond
+const downloadRetryInterval = 500 * time.Millisecond
 
 const maxRetryWait = 60 * time.Second
 
@@ -104,7 +106,7 @@ func DownloadAsset(ctx context.Context, client *http.Client, dir string, a Asset
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("download %s: %w", a.Name, err)
+		return fmt.Errorf("%s: %w", a.Name, err)
 	}
 	return nil
 }
@@ -155,14 +157,14 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && transientTransportError(err) {
 			return err
 		}
 		return backoff.Permanent(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		err := fmt.Errorf("download: HTTP %s", res.Status)
+		err := fmt.Errorf("HTTP %s", res.Status)
 		if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 && res.StatusCode <= 599 {
 			wait, ok := retryAfter(res.Header.Get("Retry-After"), res.Header.Get("Date"))
 			if ok && wait > maxRetryWait {
@@ -203,6 +205,11 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 		return backoff.Permanent(err)
 	}
 	return nil
+}
+
+func transientTransportError(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func retryAfter(header, date string) (time.Duration, bool) {

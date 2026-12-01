@@ -5,13 +5,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -118,25 +121,22 @@ func TestDownloadAssetRetries(t *testing.T) {
 }
 
 func TestDownloadAssetCancelDuringRetryWait(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	calls := 0
-	served := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.(http.Flusher).Flush()
-		close(served)
-	}))
-	defer server.Close()
-	done := make(chan error, 1)
-	dir := t.TempDir()
-	go func() { done <- DownloadAsset(ctx, server.Client(), dir, Asset{Name: "model", URL: server.URL}, nil) }()
-	<-served
-	cancel()
-	err := <-done
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, 1, calls)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		done := make(chan error, 1)
+		dir := t.TempDir()
+		go func() { done <- DownloadAsset(ctx, server.Client(), dir, Asset{Name: "model", URL: server.URL}, nil) }()
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		assert.Equal(t, 1, calls)
+	})
 }
 
 func TestVerifyStopsAfterSizeLimit(t *testing.T) {
@@ -290,4 +290,43 @@ func TestDownloadRetryAfter(t *testing.T) {
 			})
 		})
 	}
+}
+
+type errorTransport struct {
+	calls int
+	err   error
+}
+
+func (t *errorTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	t.calls++
+	return nil, t.err
+}
+
+func TestDownloadTransportErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		err   error
+		calls int
+	}{
+		{"connection refused", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, 1},
+		{"DNS failure", &net.DNSError{Err: "no such host", Name: "example.invalid", IsNotFound: true}, 1},
+		{"unsupported scheme", errors.New("unsupported protocol scheme"), 1},
+		{"connection reset", &net.OpError{Op: "read", Err: syscall.ECONNRESET}, 4},
+		{"timeout", &net.DNSError{Err: "timeout", Name: "example.invalid", IsTimeout: true}, 4},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				transport := &errorTransport{err: tt.err}
+				err := DownloadAsset(t.Context(), &http.Client{Transport: transport}, t.TempDir(), Asset{Name: "model", URL: "https://example.invalid"}, nil)
+				require.ErrorIs(t, err, tt.err)
+				assert.Equal(t, tt.calls, transport.calls)
+			})
+		})
+	}
+}
+
+func TestDownloadStatusErrorContext(t *testing.T) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
+	err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL}, nil)
+	require.EqualError(t, err, "model: HTTP 404 Not Found")
 }
