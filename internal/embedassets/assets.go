@@ -42,17 +42,13 @@ func verify(r io.Reader, w io.Writer, a Asset) error {
 	if err != nil {
 		return err
 	}
-	if n != a.Size || hex.EncodeToString(hash.Sum(nil)) != a.Digest {
-		return assetMismatch(n, a.Size)
-	}
-	return nil
-}
-
-func assetMismatch(size, expected int64) error {
-	if size < expected {
+	if n < a.Size {
 		return errShortAsset
 	}
-	return errors.New("asset size or SHA-256 mismatch")
+	if n != a.Size || hex.EncodeToString(hash.Sum(nil)) != a.Digest {
+		return errors.New("asset size or SHA-256 mismatch")
+	}
+	return nil
 }
 
 // DownloadClient bounds response headers while the caller controls download lifetime.
@@ -208,16 +204,12 @@ func retryWait(res *http.Response) (time.Duration, bool) {
 	if res.StatusCode == http.StatusTooManyRequests {
 		for _, field := range res.Header.Values("RateLimit") {
 			for limit := range strings.SplitSeq(field, ",") {
-				parts := strings.Split(limit, ";")
-				if strings.TrimSpace(parts[0]) != `"resolvers"` {
-					continue
-				}
 				var remaining, reset string
-				for _, part := range parts[1:] {
-					key, value, found := strings.Cut(strings.TrimSpace(part), "=")
-					if found && key == "r" {
+				for part := range strings.SplitSeq(limit, ";") {
+					key, value, _ := strings.Cut(strings.TrimSpace(part), "=")
+					if key == "r" {
 						remaining = value
-					} else if found && key == "t" {
+					} else if key == "t" {
 						reset = value
 					}
 				}

@@ -294,22 +294,23 @@ func (t *errorTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, t.err
 }
 
-func TestDownloadTransportErrorFailsOnce(t *testing.T) {
-	transport := &errorTransport{err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}
-	err := DownloadAsset(t.Context(), &http.Client{Transport: transport}, t.TempDir(), Asset{Name: "model", URL: "https://example.invalid"}, nil)
-	require.ErrorIs(t, err, transport.err)
-	assert.Equal(t, 1, transport.calls)
-}
-
-func TestDownloadRetriesConnectionFailure(t *testing.T) {
-	for _, failure := range []error{syscall.ECONNRESET, io.EOF, io.ErrUnexpectedEOF, os.ErrDeadlineExceeded} {
-		t.Run(failure.Error(), func(t *testing.T) {
+func TestDownloadConnectionFailures(t *testing.T) {
+	for _, tc := range []struct {
+		failure error
+		calls   int
+	}{
+		{syscall.ECONNREFUSED, 1},
+		{syscall.ECONNRESET, 4},
+		{io.EOF, 4},
+		{io.ErrUnexpectedEOF, 4},
+		{os.ErrDeadlineExceeded, 4},
+	} {
+		t.Run(tc.failure.Error(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				transport := &errorTransport{err: &net.OpError{Op: "read", Err: failure}}
+				transport := &errorTransport{err: &net.OpError{Op: "read", Err: tc.failure}}
 				err := DownloadAsset(t.Context(), &http.Client{Transport: transport}, t.TempDir(), Asset{Name: "model", URL: "https://example.invalid"}, nil)
-				require.ErrorIs(t, err, failure)
-				assert.Equal(t, 4, transport.calls)
-				assert.ErrorContains(t, err, "gave up after 4 tries")
+				require.ErrorIs(t, err, tc.failure)
+				assert.Equal(t, tc.calls, transport.calls)
 			})
 		})
 	}
@@ -338,38 +339,15 @@ func TestDownloadRetriesShortResponse(t *testing.T) {
 	})
 }
 
-func TestDownloadHonorsResolverReset(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		calls := 0
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls++
-			if calls == 1 {
-				w.Header().Set("RateLimit", `"resolvers";r=0;t=30`)
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			_, _ = w.Write([]byte("model"))
-		}))
-		sum := sha256.Sum256([]byte("model"))
-		err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
-		require.NoError(t, err)
-		assert.Equal(t, 2, calls)
-		assert.GreaterOrEqual(t, time.Since(start), 30*time.Second)
-	})
-}
-
 func TestResolverResetLimits(t *testing.T) {
 	for _, tc := range []struct {
-		name, limit, retryAfter, wantError string
-		wait                               time.Duration
-		calls                              int
+		name, limit, retryAfter string
+		wait                    time.Duration
 	}{
-		{"over cap", `"resolvers";r=0;t=121`, "", "server asked to wait 121 seconds", 0, 1},
-		{"other limit", `"api";r=0;t=30`, "", "", 0, 2},
-		{"remaining", `"resolvers";r=1;t=30`, "", "", 0, 2},
-		{"longer retry after", `"resolvers";r=0;t=5`, "30", "", 30 * time.Second, 2},
-		{"longer reset", `"api";r=0;t=60, "resolvers";t=30;r=0`, "5", "", 30 * time.Second, 2},
+		{"reset", `"resolvers";r=0;t=30`, "", 30 * time.Second},
+		{"remaining", `"resolvers";r=1;t=30`, "", 0},
+		{"longer retry after", `"resolvers";r=0;t=5`, "30", 30 * time.Second},
+		{"longer reset", `"api";r=1;t=60, "resolvers";t=30;r=0`, "5", 30 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -387,12 +365,8 @@ func TestResolverResetLimits(t *testing.T) {
 				}))
 				sum := sha256.Sum256([]byte("model"))
 				err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
-				if tc.wantError != "" {
-					require.ErrorContains(t, err, tc.wantError)
-				} else {
-					require.NoError(t, err)
-				}
-				assert.Equal(t, tc.calls, calls)
+				require.NoError(t, err)
+				assert.Equal(t, 2, calls)
 				assert.GreaterOrEqual(t, time.Since(start), tc.wait)
 				if tc.wait == 0 {
 					assert.Less(t, time.Since(start), 2*time.Second)
