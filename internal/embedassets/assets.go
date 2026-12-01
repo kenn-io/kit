@@ -80,7 +80,7 @@ func CacheAsset(ctx context.Context, client *http.Client, dir string, a Asset, o
 
 const downloadRetryInterval = 500 * time.Millisecond
 
-const maxRetryWait = 60 * time.Second
+const maxRetryWait = 120 * time.Second
 
 // DownloadAsset verifies and publishes a download after the caller inspected the cache.
 // A non-nil progress writer receives each byte position at most once, before verification.
