@@ -5,13 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -85,7 +85,7 @@ func TestDownloadAssetRetries(t *testing.T) {
 					status := tc.statuses[calls]
 					calls++
 					if status == 0 {
-						w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+						w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 						_, _ = w.Write(data[:2*len(data)/3])
 						return
 					}

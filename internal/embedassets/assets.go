@@ -179,8 +179,8 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 		body = io.TeeReader(body, progress)
 	}
 	if err := verify(body, file, a); err != nil {
-		var readErr bodyError
-		if ctx.Err() == nil && errors.As(err, &readErr) {
+		_, readErr := errors.AsType[bodyError](err)
+		if ctx.Err() == nil && readErr {
 			return err
 		}
 		return backoff.Permanent(err)
