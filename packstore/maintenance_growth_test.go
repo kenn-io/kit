@@ -219,6 +219,38 @@ func TestPackVerificationRetriesRepairSourceRead(t *testing.T) {
 	assert.Equal(t, content, got)
 }
 
+func TestPackVerificationClearsRetryAfterSamePassRepair(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := bytes.Repeat([]byte("a"), 1024)
+	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
+	writeMaintenanceLoose(t, layout, content)
+	writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
+	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt([]byte{0xff}, entry.Offset)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	original := readLooseFile
+	failed := false
+	readLooseFile = func(file *os.File) io.Reader {
+		if file.Name() == layout.CompressedLoosePath(entry.Hash) && !failed {
+			failed = true
+			return failingReader{}
+		}
+		return file
+	}
+	t.Cleanup(func() { readLooseFile = original })
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Zero(t, stats.BlobsRetryable)
+	assert.Zero(t, stats.BlobsCorrupt)
+	assert.Equal(t, 2, stats.LooseSwept)
+	assert.NoFileExists(t, layout.LoosePath(entry.Hash))
+	assert.NoFileExists(t, layout.CompressedLoosePath(entry.Hash))
+}
+
 func TestPackVerificationCountsRefusedAlternateRepairSourceOnce(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()

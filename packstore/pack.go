@@ -77,6 +77,7 @@ type PackStats struct {
 	MappingsPruned             int64
 	BlobsMissing               int
 	BlobsCorrupt               int
+	BlobsRetryable             int
 	BlobsDeferredOversized     int
 	PacksDeferredOversized     int
 	LooseSwept                 int
@@ -89,13 +90,34 @@ type PackStats struct {
 	BudgetExhausted   bool
 	// Staging reports loose staging files cleaned up during maintenance.
 	Staging StagingSweepStats
-	// BlobsRetryable counts blobs left for a later pass after a temporary read failure.
-	BlobsRetryable int
+}
+
+type retryHashes map[Hash]struct{}
+
+func (r retryHashes) mark(hash Hash) {
+	if r != nil {
+		r[hash] = struct{}{}
+	}
+}
+
+func (r retryHashes) settle(hash Hash, unfinished bool) {
+	if unfinished {
+		r.mark(hash)
+	} else {
+		delete(r, hash)
+	}
 }
 
 // Pack repairs inventory, reconciles orphan packs, packs loose members, and
 // sweeps verified redundant loose files in that order.
 func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, error) {
+	retry := make(retryHashes)
+	stats, err := m.pack(ctx, opts, retry)
+	stats.BlobsRetryable = len(retry)
+	return stats, err
+}
+
+func (m *Maintainer) pack(ctx context.Context, opts PackOptions, retry retryHashes) (PackStats, error) {
 	var stats PackStats
 	if err := ctx.Err(); err != nil {
 		return stats, err
@@ -135,20 +157,17 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	for _, reference := range inventory.References {
 		refs[reference.Hash] = reference
 	}
-	retryableRepairs := make(map[Hash]bool)
-	recoveries, err := m.dropDangling(ctx, &stats, refs, opts.MaxVerifyBytes, &progress, retryableRepairs)
+	recoveries, err := m.dropDangling(ctx, &stats, refs, opts.MaxVerifyBytes, &progress, retry)
 	if err != nil {
 		return stats, err
 	}
-	repairRetryable := stats.BlobsRetryable > 0
+	repairRetryable := false
 	if err := m.packCandidates(ctx, recoveries, opts, &stats, packCandidatePolicy{
 		commit:          m.catalog.AdoptPack,
 		openPin:         m.openVerificationPin,
 		replaceMappings: true,
-		noteSkip: func(_ context.Context, group candidateGroup, skip looseSkip) {
-			if skip == looseRetryable && retryableRepairs[group.Hash] {
-				stats.BlobsRetryable--
-			}
+		retry:           retry,
+		noteSkip: func(_ context.Context, _ candidateGroup, skip looseSkip) {
 			repairRetryable = repairRetryable || skip == looseRetryable
 		},
 	}); err != nil {
@@ -172,12 +191,12 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		}
 	}
 	if !stats.BudgetExhausted {
-		if err := m.packLoose(ctx, opts, &stats); err != nil {
+		if err := m.packLoose(ctx, opts, &stats, retry); err != nil {
 			return stats, err
 		}
 	}
 	var staging []string
-	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging, retryableRepairs); err != nil {
+	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging, retry); err != nil {
 		return stats, err
 	}
 	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
@@ -231,7 +250,7 @@ func (m *Maintainer) cleanPackStaging(ctx context.Context) error {
 }
 
 func (m *Maintainer) dropDangling(
-	ctx context.Context, stats *PackStats, refs map[Hash]Reference, maxVerifyBytes int64, progress *verificationProgress, retryableRepairs map[Hash]bool,
+	ctx context.Context, stats *PackStats, refs map[Hash]Reference, maxVerifyBytes int64, progress *verificationProgress, retry retryHashes,
 ) ([]Candidate, error) {
 	records, err := m.catalog.ListPackRecords(ctx)
 	if err != nil {
@@ -278,17 +297,13 @@ func (m *Maintainer) dropDangling(
 			stats.VerificationPending = true
 			return recoveries, nil
 		}
-		recovery, retryable, err := m.repairIndexed(ctx, stats, refs, entry)
+		recovery, err := m.repairIndexed(ctx, stats, refs, entry, retry)
 		if err != nil {
 			return nil, err
 		}
 		if recovery != nil {
 			recoveries = append(recoveries, *recovery)
 			progress.repairPending = true
-		}
-		progress.repairPending = progress.repairPending || retryable
-		if retryable {
-			retryableRepairs[entry.Hash] = true
 		}
 		stats.BlobsChecked++
 		progress.through = entry
@@ -307,23 +322,23 @@ func compareVerificationEntry(a, b IndexEntry) int {
 	return cmp.Or(cmp.Compare(a.PackID, b.PackID), cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Hash, b.Hash))
 }
 
-func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs map[Hash]Reference, entry IndexEntry) (*Candidate, bool, error) {
+func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs map[Hash]Reference, entry IndexEntry, retry retryHashes) (*Candidate, error) {
 	if _, err := os.Stat(m.layout.PackPath(entry.PackID)); errors.Is(err, fs.ErrNotExist) {
 		if err := m.catalog.DeleteIndexEntry(ctx, entry.Hash); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		stats.MappingsPruned++
-		return nil, false, nil
+		return nil, nil
 	} else if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	reference, live := refs[entry.Hash]
 	if !live {
-		return nil, false, nil
+		return nil, nil
 	}
 	// A damaged entry without a loose copy has nothing to repair from.
 	if candidate, err := m.hasCanonicalLooseCandidate(ctx, entry.Hash); err == nil && !candidate {
-		return nil, false, nil
+		return nil, nil
 	}
 	stream, _, err := m.store.openPackedStream(ctx, entry.Hash, &entry)
 	if err == nil {
@@ -331,27 +346,24 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 		err = errors.Join(err, stream.Close())
 	}
 	if err == nil {
-		return nil, false, nil
+		return nil, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	logicalSize, valid, retryable, err := m.findAnyValidCanonicalLoose(ctx, entry.Hash)
+	logicalSize, valid, err := m.findAnyValidCanonicalLoose(ctx, entry.Hash, retry)
 	if err != nil {
-		return nil, false, err
-	}
-	if retryable {
-		stats.BlobsRetryable++
+		return nil, err
 	}
 	if !valid {
-		return nil, retryable, nil
+		return nil, nil
 	}
 	// Keep the unreadable mapping authoritative until the verified replacement
 	// is sealed and AdoptPack atomically advances the catalog.
 	return &Candidate{
 		Hash: entry.Hash, OriginalHashes: append([]string(nil), reference.OriginalHashes...),
 		Paths: []string{m.layout.CompressedLoosePath(entry.Hash), m.layout.LoosePath(entry.Hash)}, Size: logicalSize,
-	}, retryable, nil
+	}, nil
 }
 
 func (m *Maintainer) reconcileOrphans(ctx context.Context, refs map[Hash]Reference, stats *PackStats) error {
@@ -572,7 +584,7 @@ func mergeLogicalCandidates(candidates []Candidate) []candidateGroup {
 	return groups
 }
 
-func (m *Maintainer) packLoose(ctx context.Context, opts PackOptions, stats *PackStats) (resultErr error) {
+func (m *Maintainer) packLoose(ctx context.Context, opts PackOptions, stats *PackStats, retry retryHashes) (resultErr error) {
 	candidates, err := m.catalog.ListUnpacked(ctx)
 	if err != nil {
 		return err
@@ -593,6 +605,7 @@ func (m *Maintainer) packLoose(ctx context.Context, opts PackOptions, stats *Pac
 		commit:       m.catalog.RecordPack,
 		openPin:      m.openVerificationPin,
 		removeSource: true,
+		retry:        retry,
 		noteSkip:     m.noteLooseSkip,
 	})
 }
@@ -781,6 +794,7 @@ func resolveCandidatePath(root, path string) string {
 type packCatalogCommit func(context.Context, PackRecord, []Adoption) error
 
 type packCandidatePolicy struct {
+	retry           retryHashes
 	commit          packCatalogCommit
 	openPin         identityPinOpener
 	replaceMappings bool
@@ -853,22 +867,12 @@ func (m *Maintainer) packCandidates(
 			if errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) {
 				return readErr
 			}
-			// A failure that may pass on a retry, such as a full scratch
-			// disk, must not hide the member from later readiness checks.
-			_, retryable := errors.AsType[*retryableLooseError](readErr)
-			skip := looseCorrupt
-			if errors.Is(readErr, ErrBlobTooLarge) {
-				stats.BlobsDeferredOversized++
-				skip = looseOversized
+			kinds := looseFailureKinds(readErr)
+			kinds.count(stats)
+			if kinds.retryable {
+				policy.retry.mark(group.Hash)
 			}
-			if _, corrupt := errors.AsType[*corruptLooseError](readErr); corrupt || (!retryable && !errors.Is(readErr, ErrBlobTooLarge)) {
-				stats.BlobsCorrupt++
-			}
-			if retryable {
-				stats.BlobsRetryable++
-				skip = looseRetryable
-			}
-			note(skip)
+			note(kinds.skip())
 			continue
 		}
 		if !found {
@@ -1071,6 +1075,36 @@ func classifyLooseFailure(err error) error {
 	return &retryableLooseError{err: err}
 }
 
+type looseKinds struct {
+	corrupt, retryable, oversized bool
+}
+
+func looseFailureKinds(err error) looseKinds {
+	_, retryable := errors.AsType[*retryableLooseError](err)
+	_, corrupt := errors.AsType[*corruptLooseError](err)
+	oversized := errors.Is(err, ErrBlobTooLarge)
+	return looseKinds{corrupt: corrupt || (!retryable && !oversized), retryable: retryable, oversized: oversized}
+}
+
+func (k looseKinds) count(stats *PackStats) {
+	if k.corrupt {
+		stats.BlobsCorrupt++
+	}
+	if k.oversized {
+		stats.BlobsDeferredOversized++
+	}
+}
+
+func (k looseKinds) skip() looseSkip {
+	if k.retryable {
+		return looseRetryable
+	}
+	if k.oversized {
+		return looseOversized
+	}
+	return looseCorrupt
+}
+
 func (m *Maintainer) pinOpenCandidate(
 	path string, expected fs.FileInfo, openPin identityPinOpener,
 ) (identityPin, error) {
@@ -1222,10 +1256,9 @@ func verifyLoosePathPinned(
 }
 
 func (m *Maintainer) findAnyValidCanonicalLoose(
-	ctx context.Context, hash Hash,
-) (int64, bool, bool, error) {
-	var size int64
-	var valid, retryable bool
+	ctx context.Context, hash Hash, retry retryHashes,
+) (int64, bool, error) {
+	var retryable bool
 	for _, candidate := range []struct {
 		path     string
 		encoding LooseEncoding
@@ -1234,7 +1267,7 @@ func (m *Maintainer) findAnyValidCanonicalLoose(
 		{path: m.layout.LoosePath(hash), encoding: LooseEncodingRaw},
 	} {
 		if err := ctx.Err(); err != nil {
-			return 0, false, false, err
+			return 0, false, err
 		}
 		pin, candidateSize, err := verifyLoosePathPinned(
 			ctx,
@@ -1246,17 +1279,20 @@ func (m *Maintainer) findAnyValidCanonicalLoose(
 		)
 		if err == nil {
 			if err := pin.Close(); err != nil {
-				return 0, false, false, err
+				return 0, false, err
 			}
-			size, valid = candidateSize, true
+			return candidateSize, true, nil
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, false, false, err
+			return 0, false, err
 		} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrBlobTooLarge) {
 			_, failedRead := errors.AsType[*retryableLooseError](classifyLooseFailure(err))
 			retryable = retryable || failedRead
 		}
 	}
-	return size, valid, retryable, nil
+	if retryable {
+		retry.mark(hash)
+	}
+	return 0, false, nil
 }
 
 func (m *Maintainer) hasAuthoritativeCanonicalLoose(ctx context.Context, hash Hash) (bool, error) {
@@ -1424,7 +1460,7 @@ func validateSealedOutput(path string, limits Limits) error {
 	return reader.Close()
 }
 
-func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats, staging *[]string, retryableRepairs map[Hash]bool) error {
+func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats, staging *[]string, retry retryHashes) error {
 	indexed, err := m.catalog.ListIndexed(ctx)
 	if err != nil {
 		return err
@@ -1440,7 +1476,8 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		if _, _, err := m.store.ReadBounded(ctx, entry.Hash, m.limits.BlobBytes); err != nil {
 			continue
 		}
-		var retryable, corrupt, oversized bool
+		var failure error
+		verified := 0
 		for _, candidate := range []struct {
 			path     string
 			encoding LooseEncoding
@@ -1469,17 +1506,13 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return err
 				}
-				_, failedRead := errors.AsType[*retryableLooseError](classifyLooseFailure(err))
-				switch {
-				case errors.Is(err, ErrBlobTooLarge):
-					oversized = true
-				case failedRead:
-					retryable = true
-				default:
-					corrupt = true
+				if !errors.Is(err, ErrBlobTooLarge) {
+					err = classifyLooseFailure(err)
 				}
+				failure = errors.Join(failure, err)
 				continue
 			}
+			verified++
 			verifiedIdentity, statErr := verificationPin.Stat()
 			removalPin, removalIdentity, openErr := m.openIdentityPin(candidate.path)
 			if openErr != nil {
@@ -1509,15 +1542,14 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 				stats.LooseSwept++
 			}
 		}
-		if retryable && !retryableRepairs[entry.Hash] {
-			stats.BlobsRetryable++
+		kinds := looseKinds{}
+		if failure != nil {
+			kinds = looseFailureKinds(failure)
+			if verified == 0 {
+				kinds.count(stats)
+			}
 		}
-		if corrupt {
-			stats.BlobsCorrupt++
-		}
-		if oversized {
-			stats.BlobsDeferredOversized++
-		}
+		retry.settle(entry.Hash, kinds.retryable)
 	}
 	if !allowOrphanRemoval {
 		stats.LooseOrphanSweepSuppressed = true

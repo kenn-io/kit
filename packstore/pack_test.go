@@ -511,15 +511,57 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 			}
 			t.Cleanup(func() { readLooseFile = original })
 			var stats PackStats
-			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
-			assert.Equal(t, 1, stats.BlobsRetryable)
+			retry := retryHashes{}
+			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), retry))
+			assert.Len(t, retry, 1)
 			assert.Equal(t, tc.wantCorrupt, stats.BlobsCorrupt)
 			assert.FileExists(t, layout.CompressedLoosePath(entry.Hash))
 			readLooseFile = original
 			stats = PackStats{}
-			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
+			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), retry))
 			assert.Equal(t, 1, stats.LooseSwept)
-			assert.Zero(t, stats.BlobsRetryable)
+			assert.Empty(t, retry)
+		})
+	}
+}
+
+func TestSweepLooseSettlesRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		damagePack   bool
+		corruptLoose bool
+		wantRetry    bool
+		wantCorrupt  int
+	}{
+		{name: "verified copy clears retry"},
+		{name: "damaged pack keeps retry", damagePack: true, wantRetry: true},
+		{name: "corrupt copy clears retry", corruptLoose: true, wantCorrupt: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			content := []byte("redundant copy")
+			entry := buildStoreTestPack(t, layout, content)
+			writeMaintenanceLoose(t, layout, content)
+			if tc.corruptLoose {
+				require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
+			}
+			if tc.damagePack {
+				file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+				require.NoError(t, err)
+				_, err = file.WriteAt([]byte{0xff}, entry.Offset)
+				require.NoError(t, err)
+				require.NoError(t, file.Close())
+			}
+			catalog := newMaintenanceCatalog()
+			catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
+			catalog.entries[entry.Hash] = entry
+			catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			retry := retryHashes{entry.Hash: {}}
+			var stats PackStats
+			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), retry))
+			assert.Equal(t, tc.wantRetry, len(retry) == 1)
+			assert.Equal(t, tc.wantCorrupt, stats.BlobsCorrupt)
 		})
 	}
 }
