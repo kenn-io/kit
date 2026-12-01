@@ -18,7 +18,7 @@ It supports:
   rotations dated before the seven UTC dates ending today. Future-dated files
   stay. Cleanup errors go to stderr, file logging continues, and a later open
   retries. On Unix, a process holding a deleted file keeps writing to it without
-  a pathname; on Windows, that file stays until a later cleanup. An explicit
+  a pathname; on Windows, that file stays until a later cleanup.
   Opening an explicit `Path` runs no daily cleanup. Keep explicit paths outside
   the daily name pattern in a daily log directory: cleanup removes matching
   paths, including symlinks, regardless of how they were created.
