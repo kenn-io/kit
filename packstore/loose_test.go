@@ -1348,6 +1348,46 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	assert.NoFileExists(canonical)
 }
 
+func TestLooseRepairProtectsVerifiedCopyWithoutRenameNoReplace(t *testing.T) {
+	store := newLooseStoreForTest(t, StagingStoreDirectory)
+	content := []byte("verified repair")
+	hash := hashForTest(content)
+	originalRename := renameLooseRepairStaging
+	originalPublish := publishLooseRepairFile
+	renameLooseRepairStaging = func(string, string) error { return errors.ErrUnsupported }
+	var protected string
+	publishLooseRepairFile = func(staging, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+		protected = staging
+		return looseRepairPublishResult{KeepStaging: true}, errors.New("replace failed")
+	}
+	t.Cleanup(func() {
+		renameLooseRepairStaging = originalRename
+		publishLooseRepairFile = originalPublish
+	})
+	_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+	require.Error(t, err)
+	require.NotEmpty(t, protected)
+	assert.True(t, strings.HasPrefix(filepath.Base(protected), looseStagingPrefix))
+	assert.Equal(t, content, mustReadFile(t, protected))
+	writes, err := filepath.Glob(filepath.Join(filepath.Dir(protected), looseWritePrefix+"*"))
+	require.NoError(t, err)
+	assert.Empty(t, writes)
+}
+
+func TestLooseRepairPublishesWithoutRenameNoReplace(t *testing.T) {
+	store := newLooseStoreForTest(t, StagingStoreDirectory)
+	content := []byte("verified repair")
+	hash := hashForTest(content)
+	original := renameLooseRepairStaging
+	renameLooseRepairStaging = func(string, string) error { return errors.ErrUnsupported }
+	t.Cleanup(func() { renameLooseRepairStaging = original })
+	result, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+	require.NoError(t, err)
+	assert.True(t, result.Created)
+	assert.Equal(t, content, mustReadFile(t, result.Path))
+	assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(hash), looseStagingPrefix))
+}
+
 func TestLooseRepairDurableBackupRestorationSyncsShardBeforeStagingCleanup(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
