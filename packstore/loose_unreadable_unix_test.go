@@ -51,12 +51,16 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 			result, packErr := maintainer.Pack(t.Context(), PackOptions{})
 			stats, err = result.Staging, packErr
 		case "staging":
-			stats, err = maintainer.SweepStaging(t.Context())
+			coordinator := NewCoordinator()
+			lease, acquireErr := coordinator.AcquireMaintenance(t.Context())
+			require.NoError(t, acquireErr)
+			stats, err = SweepLooseStaging(t.Context(), layout, lease)
+			require.NoError(t, lease.Release())
 		}
 		require.NoError(t, err)
-		expected := StagingSweepStats{FilesRemoved: 2, BytesRemoved: 8, Deferred: 1}
+		expected := StagingSweepStats{FilesRemoved: 2, BytesRemoved: 8}
 		if mode == "staging" {
-			expected = StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4, Deferred: 2}
+			expected = StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}
 		}
 		assert.Equal(t, expected, stats)
 		assert.FileExists(t, filepath.Join(root, "aa", ".write-partial"))

@@ -141,7 +141,6 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		legacy, sweepErr := sweepLegacyStaging(ctx, m.layout, refs, m.limits.BlobBytes)
 		stats.Staging.FilesRemoved += legacy.FilesRemoved
 		stats.Staging.BytesRemoved += legacy.BytesRemoved
-		stats.Staging.Deferred += legacy.Deferred
 		if sweepErr != nil {
 			return stats, sweepErr
 		}
@@ -1569,23 +1568,11 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 	return removed, deferred, nil
 }
 
-// StagingSweepStats counts removed loose-write staging files and deferred work.
+// StagingSweepStats counts removed loose-write staging files.
 type StagingSweepStats struct {
 	FilesRemoved int
 	// BytesRemoved is the sum of file sizes observed before removal.
 	BytesRemoved int64
-	// Deferred counts files and directories that could not be processed.
-	Deferred int
-}
-
-// SweepStaging removes abandoned loose-write staging files under a maintenance lease.
-func (m *Maintainer) SweepStaging(ctx context.Context) (StagingSweepStats, error) {
-	lease, err := m.coordinator.AcquireMaintenance(ctx)
-	if err != nil {
-		return StagingSweepStats{}, err
-	}
-	defer func() { _ = lease.Release() }()
-	return sweepLooseStaging(ctx, m.layout)
 }
 
 // SweepLooseStaging removes abandoned loose-write staging files under a live
@@ -1612,7 +1599,6 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 		return stats, nil
 	}
 	if err != nil {
-		stats.Deferred++
 		return stats, nil
 	}
 	defer func() { _ = root.Close() }()
@@ -1622,13 +1608,11 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 			return nil
 		}
 		if err != nil {
-			stats.Deferred++
 			return nil
 		}
 		entries, err := file.ReadDir(-1)
 		_ = file.Close()
 		if err != nil {
-			stats.Deferred++
 			return nil
 		}
 		for _, entry := range entries {
@@ -1648,7 +1632,6 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 				continue
 			}
 			if err != nil {
-				stats.Deferred++
 				continue
 			}
 			if !info.Mode().IsRegular() {
@@ -1660,7 +1643,6 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					stats.Deferred++
 					continue
 				}
 				if keep {
@@ -1668,14 +1650,12 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 				}
 				current, statErr := root.Lstat(path)
 				if statErr != nil || !sameLooseFileState(info, current) {
-					stats.Deferred++
 					continue
 				}
 			}
 			if err := root.Remove(path); errors.Is(err, fs.ErrNotExist) {
 				continue
 			} else if err != nil {
-				stats.Deferred++
 				continue
 			}
 			stats.FilesRemoved++
@@ -1684,24 +1664,16 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 		return nil
 	}
 	if layout.staging == StagingStoreDirectory {
-		if err := clean(layout.stagingDir); err != nil || refs == nil {
-			return stats, err
-		}
-	}
-	if refs != nil && (layout.staging != StagingStoreDirectory || layout.stagingDir != ".") {
-		if err := clean("."); err != nil {
-			return stats, err
-		}
+		err := clean(layout.stagingDir)
+		return stats, err
 	}
 	file, err := root.Open(".")
 	if err != nil {
-		stats.Deferred++
 		return stats, nil
 	}
 	entries, err := file.ReadDir(-1)
 	_ = file.Close()
 	if err != nil {
-		stats.Deferred++
 		return stats, nil
 	}
 	for _, entry := range entries {
@@ -1709,9 +1681,6 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 			return stats, err
 		}
 		if entry.IsDir() && isLooseShard(entry.Name()) {
-			if refs != nil && layout.staging == StagingStoreDirectory && layout.stagingDir == entry.Name() {
-				continue
-			}
 			if err := clean(entry.Name()); err != nil {
 				return stats, err
 			}
@@ -1835,7 +1804,6 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 	legacy, err := sweepLegacyStaging(ctx, m.layout, refs, m.limits.BlobBytes)
 	stats.Staging.FilesRemoved += legacy.FilesRemoved
 	stats.Staging.BytesRemoved += legacy.BytesRemoved
-	stats.Staging.Deferred += legacy.Deferred
 	if err != nil {
 		return stats, err
 	}
