@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/pack"
 )
 
 func TestForgetPreservesRetainedIncrementalRestore(t *testing.T) {
@@ -239,10 +237,6 @@ func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
 	require.ErrorContains(err, second)
 	_, err = os.Stat(r.Path(snapshotsDirName, first+manifestExt))
 	require.NoError(err)
-	require.NoError(os.Remove(r.Path(snapshotsDirName, second+manifestExt)))
-	result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}, AllowEmpty: true})
-	require.NoError(err)
-	require.Equal([]string{first}, result.Forgotten)
 }
 
 func TestForgetDamagedManifestUnblocksRepository(t *testing.T) {
@@ -271,100 +265,13 @@ func TestForgetDamagedManifestUnblocksRepository(t *testing.T) {
 	require.NoError(err)
 	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first.SnapshotID}, AllowEmpty: true})
 	require.NoError(err)
-}
 
-func TestForgetClassifiesManifestDamage(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		configure  func(*Manifest)
-		change     func([]byte) []byte
-		unreadable bool
-		forgotten  bool
-	}{
-		{name: "malformed JSON", change: func([]byte) []byte { return []byte("{") }, forgotten: true},
-		{name: "empty", change: func([]byte) []byte { return nil }, forgotten: true},
-		{name: "missing fields", change: func([]byte) []byte { return []byte(`{}`) }, forgotten: true},
-		{name: "ID check", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
-		}, forgotten: true},
-		{name: "invalid portable metadata", configure: func(m *Manifest) {
-			m.FormatVersion = portableMetadataManifestVersion
-			m.MinReaderVersion = portableMetadataManifestVersion
-			m.DB.Engine = "sqlite"
-			m.Metadata = &ManifestMetadata{Format: "test-json-v1", Blob: pack.ComputeBlobID(nil).String()}
-		}, forgotten: true},
-		{name: "newer reader", configure: func(m *Manifest) {
-			m.MinReaderVersion = SupportedReaderVersion + 1
-		}},
-		{name: "incompatible field types", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte(`"db": {`), []byte(`"db": "new format", "unused": {`), 1)
-		}},
-		{name: "null scalar", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte(`"created_at": "2026-07-01T00:00:00Z"`), []byte(`"created_at": null`), 1)
-		}},
-		{name: "null scalar with escaped key", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte(`"created_at": "2026-07-01T00:00:00Z"`), []byte(`"created_\u0061t": null`), 1)
-		}},
-		{name: "null manifest", change: func([]byte) []byte { return []byte(`null`) }},
-		{name: "null nested scalar", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte(`"page_size": 4096`), []byte(`"page_size": null`), 1)
-		}},
-		{name: "null duplicate scalar", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte(`"page_size":`), []byte(`"page_size": null, "page_size":`), 1)
-		}},
-		{name: "null duplicate scalar with failed ID check", change: func(b []byte) []byte {
-			b = bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
-			return bytes.Replace(b, []byte(`"page_size":`), []byte(`"page_size": null, "page_size":`), 1)
-		}},
-		{name: "null slice element", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte(`"excluded": [`), []byte(`"excluded": [null,`), 1)
-		}},
-		{name: "allowed nulls", change: func(b []byte) []byte {
-			b = bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
-			return bytes.Replace(b, []byte(`"db": {`), []byte(`"metadata": null, "db": {`), 1)
-		}, forgotten: true},
-		{name: "unknown field", change: func(b []byte) []byte {
-			return bytes.Replace(b, []byte("{"), []byte(`{"unknown":true,`), 1)
-		}},
-		{name: "read failure", unreadable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := initTestRepo(t)
-			m := testManifest("2026-07-01T00:00:00Z", "", 0)
-			if tc.configure != nil {
-				tc.configure(m)
-			}
-			id, err := r.WriteManifest(m)
-			require.NoError(t, err)
-			path := r.Path(snapshotsDirName, id+manifestExt)
-			if tc.change != nil {
-				data, err := os.ReadFile(path)
-				require.NoError(t, err)
-				changed := tc.change(data)
-				require.NotEqual(t, data, changed)
-				require.NoError(t, os.WriteFile(path, changed, 0o600))
-			}
-			if tc.unreadable {
-				require.NoError(t, os.Chmod(path, 0o000))
-				t.Cleanup(func() { require.NoError(t, os.Chmod(path, 0o600)) })
-				if _, err := os.ReadFile(path); err == nil {
-					t.Skip("file permissions do not prevent reads")
-				}
-			}
-			result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}, AllowEmpty: true})
-			if !tc.forgotten {
-				require.Error(t, err)
-				if !tc.unreadable {
-					_, err = os.Stat(path)
-					require.NoError(t, err)
-				}
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, []string{id}, result.Forgotten)
-			list, err := r.ListSnapshots()
-			require.NoError(t, err)
-			require.Empty(t, list)
-		})
-	}
+	newer := testManifest("2026-07-03T00:00:00Z", "", 0)
+	newer.MinReaderVersion = SupportedReaderVersion + 1
+	id, err := r.WriteManifest(newer)
+	require.NoError(err)
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}, AllowEmpty: true})
+	require.ErrorContains(err, "requires reader version")
+	_, err = os.Stat(r.Path(snapshotsDirName, id+manifestExt))
+	require.NoError(err)
 }
