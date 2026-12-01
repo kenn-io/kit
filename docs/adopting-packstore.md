@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:20:49Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:23:03Z" }
 ---
 
 # Adopting packed content storage
@@ -138,7 +138,6 @@ if err != nil {
 If the database transaction fails, the durable loose object is an authority-free
 orphan and can be reconciled later. Do not delete it as transaction rollback
 unless the application can prove that no concurrent member references it.
-`Pack`, `SweepOrphans`, and `SweepLooseStaging` remove abandoned `.write-` files under a maintenance lease, which excludes writers sharing the same `Coordinator`. With a complete reference inventory, `Pack` and `SweepOrphans` also remove unreferenced `.staging-` files; referenced repair copies remain until their content is unreferenced.
 
 `looseWriteLimit` is application ingestion policy and is independent of the
 packed-maintenance `limits.BlobBytes` value. Reusing the maintenance limit here
@@ -221,6 +220,41 @@ without touching packs or the catalog, if any lease is held or another
 maintenance request is queued. Retry it on the next schedule. Once a pass
 starts, it holds the lease until it returns. `Coordinator.TryAcquireMaintenance`
 applies the same rule to application maintenance outside `Pack`.
+
+A killed writer can leave an abandoned `.write-` staging file. `Pack` and
+`SweepOrphans` remove these files under their maintenance lease on every run,
+whether or not the reference inventory is complete. To clean up without other
+maintenance, call `SweepLooseStaging(ctx, layout, lease)` with a live
+maintenance lease; it removes and counts only `.write-` files and never
+inspects or removes `.staging-` files. The lease excludes only writers holding
+mutation leases from its `Coordinator`; writes or repairs made without a
+mutation lease from that `Coordinator` are not excluded. Take the lease from
+the `Coordinator` your writes use, and take the application's store lock
+before acquiring the lease to exclude other processes. All three always scan
+the content root and its lowercase two-hex shard directories; with
+`StagingStoreDirectory`, they also scan `LayoutOptions.StagingDir`. A missing
+content root is a no-op, and a content root that cannot be opened or listed
+returns an error. Below the content root, they can skip entries that are
+denied by permissions or already gone. Other open, list, stat, or remove
+errors are returned, and so is context cancellation.
+
+A `.staging-` file can be a preserved repair copy or an interrupted write from
+an earlier Kit version. Only `Pack` and `SweepOrphans` inspect these files, in
+the same locations, and only with a complete reference inventory. They keep a
+file while a reference matches its raw content hash or, for a compressed file,
+its decoded content hash. They also keep compressed files with an unsupported
+header version, and files denied by permissions. Every other `.staging-` file
+is removed, including files that are too short, truncated, or corrupt and
+cannot be decoded. Non-permission errors reading or hashing a `.staging-` file
+are returned.
+
+`PackStats.Staging` and `OrphanSweepStats.Staging` are `StagingSweepStats`
+values, which `SweepLooseStaging` also returns. `FilesRemoved` counts removed
+files, and `BytesRemoved` sums their sizes observed before removal. For `Pack`
+and `SweepOrphans`, they cover both `.write-` and `.staging-` files with a
+complete inventory, and only `.write-` files with an incomplete one; for
+`SweepLooseStaging`, they cover only `.write-` files. When a call returns an
+error, the returned counts cover only the removals made before it.
 
 `PackOptions.MaxBytes` is checked after each appended object. `Pack` can
 therefore overshoot by one object's raw size, then reports `BudgetExhausted`.
