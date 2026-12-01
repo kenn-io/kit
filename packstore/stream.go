@@ -130,14 +130,14 @@ func (s *Store) CopyVerified(ctx context.Context, contentHash Hash, dst io.Write
 func (s *Store) openPackedStream(
 	ctx context.Context, contentHash Hash, indexed *IndexEntry,
 ) (VerifiedReadCloser, int64, error) {
-	stream, size, _, err := s.openPackedStreamWithPolicy(ctx, contentHash, indexed, true)
+	stream, size, _, err := s.openPackedStreamWithPolicy(ctx, contentHash, indexed, true, false)
 	return stream, size, err
 }
 
 func (s *Store) openPackedCompatibilityStream(
 	ctx context.Context, contentHash Hash, indexed *IndexEntry,
 ) (VerifiedReadCloser, int64, error) {
-	stream, size, _, err := s.openPackedStreamWithPolicy(ctx, contentHash, indexed, false)
+	stream, size, _, err := s.openPackedStreamWithPolicy(ctx, contentHash, indexed, false, false)
 	return stream, size, err
 }
 
@@ -145,7 +145,7 @@ func (s *Store) openPackedStreamWithPolicy(
 	ctx context.Context,
 	contentHash Hash,
 	indexed *IndexEntry,
-	enforcePolicy bool,
+	enforcePolicy, verifyOnWindowLimit bool,
 ) (VerifiedReadCloser, int64, bool, error) {
 	slot, footer, release, err := s.acquirePackedEntry(contentHash, indexed, enforcePolicy)
 	if err != nil {
@@ -163,7 +163,7 @@ func (s *Store) openPackedStreamWithPolicy(
 			return nil, 0, false, errors.Join(newLimitError(LimitBlobStoredBytes, footer.StoredLen, limit), release())
 		}
 	}
-	var streamOptions pack.BlobReaderOptions
+	streamOptions := pack.BlobReaderOptions{VerifyOnWindowLimit: verifyOnWindowLimit}
 	if enforcePolicy {
 		streamOptions.WindowBytes = uint64(max(s.limits.BlobBytes, int64(1<<10)))
 	}

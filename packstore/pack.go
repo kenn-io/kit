@@ -320,7 +320,7 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 			return nil, false, nil
 		}
 	}
-	stream, _, read, err := m.store.openPackedStreamWithPolicy(ctx, entry.Hash, &entry, true)
+	stream, _, read, err := m.store.openPackedStreamWithPolicy(ctx, entry.Hash, &entry, true, true)
 	if err == nil {
 		_, err = io.Copy(io.Discard, stream)
 		err = errors.Join(err, stream.Close())

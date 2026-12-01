@@ -276,6 +276,41 @@ func TestPackBoundedVerificationCountsDamagedCompressedHeader(t *testing.T) {
 	assert.Equal(t, 1, stats.BlobsCorrupt)
 }
 
+func TestPackBoundedVerificationDetectsDamagedWindowDescriptor(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	for _, value := range []byte{1, 2, 3} {
+		content := bytes.Repeat([]byte{value}, 16<<20)
+		hash := writeMaintenanceLoose(t, layout, content)
+		catalog.addLoose(hash, layout.LoosePath(hash))
+	}
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 3, stats.BlobsPacked)
+	entries, _ := catalog.snapshot()
+	var damaged IndexEntry
+	for _, entry := range entries {
+		damaged = entry
+		break
+	}
+	require.NotZero(t, pack.BlobFlags(damaged.Flags)&pack.BlobCompressed)
+	require.NoFileExists(t, layout.LoosePath(damaged.Hash))
+	file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
+	require.NoError(t, err)
+	var descriptor [1]byte
+	_, err = file.ReadAt(descriptor[:], damaged.Offset+5)
+	require.NoError(t, err)
+	descriptor[0] ^= 0x80
+	_, err = file.WriteAt(descriptor[:], damaged.Offset+5)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 64 << 20})
+	require.NoError(t, err)
+	assert.Equal(t, 3, stats.BlobsChecked)
+	assert.Equal(t, 1, stats.BlobsCorrupt)
+}
+
 func TestPackExhaustiveVerificationCountsOnlyEntriesItReads(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()

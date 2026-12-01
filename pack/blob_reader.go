@@ -35,6 +35,8 @@ type BlobReader struct {
 // constructor limits. Zero fields retain the Reader limit.
 type BlobReaderOptions struct {
 	WindowBytes uint64
+	// VerifyOnWindowLimit checks stored bytes before returning a window limit error.
+	VerifyOnWindowLimit bool
 }
 
 type storedStream struct {
@@ -120,6 +122,14 @@ func (r *Reader) OpenBlobWithOptions(
 			windowLimit = opts.WindowBytes
 		}
 		if window > windowLimit {
+			if opts.VerifyOnWindowLimit {
+				if _, err := io.Copy(io.Discard, stored); err != nil {
+					return nil, err
+				}
+				if stored.count != entry.StoredLen || stored.crc.Sum32() != entry.CRC32C {
+					return nil, &payloadReadError{fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, entry.ID)}
+				}
+			}
 			return nil, &StreamLimitError{Dimension: StreamLimitWindowBytes, Actual: window, Limit: windowLimit}
 		}
 		decoderMemory := max(entry.RawLen, window, uint64(zstd.MinWindowSize))

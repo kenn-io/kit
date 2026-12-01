@@ -638,6 +638,9 @@ func TestBlobReaderEnforcesZstdWindowLimit(t *testing.T) {
 	require.ErrorAs(err, &limitErr)
 	assert.Equal(StreamLimitWindowBytes, limitErr.Dimension)
 	assert.Greater(limitErr.Actual, limitErr.Limit)
+	_, err = reader.OpenBlobWithOptions(t.Context(), reader.Entries()[0], BlobReaderOptions{VerifyOnWindowLimit: true})
+	require.ErrorAs(err, &limitErr)
+	assert.Equal(StreamLimitWindowBytes, limitErr.Dimension)
 	require.NoError(reader.Close())
 }
 
