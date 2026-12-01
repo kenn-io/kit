@@ -2,12 +2,10 @@ package pack
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -292,15 +290,8 @@ func (r *Reader) authoritativeEntry(entry Entry) (Entry, error) {
 
 // VerifyStored checks the stored bytes' CRC without decrypting or decoding.
 func (r *Reader) VerifyStored(e Entry) error {
-	e, err := r.authoritativeEntry(e)
-	if err != nil {
-		return err
-	}
-	stream := &storedStream{ctx: context.Background(), r: io.NewSectionReader(r.f, int64(e.Offset), int64(e.StoredLen)), crc: crc32.New(crc32cTable)}
-	if _, err := io.Copy(io.Discard, stream); err != nil {
-		return fmt.Errorf("%w: reading stored bytes for %s: %w", ErrCorrupt, e.ID, err)
-	}
-	return stream.verify(e)
+	_, err := r.readStored(e)
+	return err
 }
 
 // ReadBlob returns the raw content of e, verifying CRC, AEAD, and blob hash.
