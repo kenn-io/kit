@@ -96,7 +96,6 @@ var (
 	openLooseVerificationIdentityPin = func(path string) (looseVerificationIdentityPin, fs.FileInfo, error) {
 		return openLooseRepairPin(path)
 	}
-	renameLooseRepairStaging         = atomicfile.RenameNoReplace
 	publishLooseFile                 = atomicfile.PublishNoReplace
 	publishLooseRepairFile           = replaceLooseRepairFile
 	beforeLoosePublish               = func(Hash, LooseEncoding) {}
@@ -542,21 +541,11 @@ func (s *filesystemLooseStore) publish(
 		if !sameLooseFileState(pin.identity, current) {
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
-		// Preserve the verified copy if publication is interrupted or needs recovery.
-		protected := filepath.Join(stagingDir, looseStagingPrefix+filepath.Base(selected.path)[len(looseWritePrefix):])
-		if err := renameLooseRepairStaging(selected.path, protected); errors.Is(err, errors.ErrUnsupported) {
-			if err := atomicfile.PublishNoReplace(selected.path, protected); err != nil {
-				return identity, fmt.Errorf("packstore: protect verified loose repair: %w", err)
-			}
-			selected = &stagedLooseFile{path: protected, closed: true}
-			staged = append(staged, selected)
-		} else if err != nil {
-			return identity, fmt.Errorf("packstore: protect verified loose repair: %w", err)
-		} else {
-			selected.path = protected
-		}
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
+			// The kept copy may be the only verified bytes; move it out of the staging sweep's reach.
+			kept := filepath.Join(stagingDir, looseStagingPrefix+filepath.Base(selected.path)[len(looseWritePrefix):])
+			publicationErr = errors.Join(publicationErr, atomicfile.RenameNoReplace(selected.path, kept))
 			selected.path = ""
 		}
 		if !publication.Created {

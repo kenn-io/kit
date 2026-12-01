@@ -1590,9 +1590,6 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 
 func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, error) {
 	var stats StagingSweepStats
-	if err := ctx.Err(); err != nil {
-		return stats, err
-	}
 	root, err := os.OpenRoot(layout.Root())
 	if errors.Is(err, fs.ErrNotExist) {
 		return stats, nil
@@ -1631,9 +1628,6 @@ func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, e
 			}
 			if err != nil {
 				stats.Deferred++
-				continue
-			}
-			if !info.Mode().IsRegular() {
 				continue
 			}
 			if err := root.Remove(path); errors.Is(err, fs.ErrNotExist) {
