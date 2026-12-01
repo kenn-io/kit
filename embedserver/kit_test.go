@@ -397,7 +397,7 @@ func TestKitRetriesProviderQuotaAndRateLimits(t *testing.T) {
 			t.Cleanup(server.Close)
 			client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}, Retry: embedclient.Retry{MaxAttempts: 2, InitialBackoff: time.Millisecond, RetryRateLimits: true}})
 			require.NoError(t, err)
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second) //nolint:kennlint // deadlinetest: bounds retries if the quota code is lost
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			_, err = client.Encode(ctx, 2, []embedclient.Input{{Role: embedconfig.RoleDocument, Text: "hello"}})
 			if tc.code == "credit_balance_exhausted" {

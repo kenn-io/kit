@@ -135,7 +135,7 @@ func TestRetryRateLimitsStopsOnASpentQuota(t *testing.T) {
 						_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota"}}`)
 					}
 				})
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second) //nolint:kennlint // deadlinetest: bounds the test if quota errors retry indefinitely
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			_, err := client.Embed(ctx, oneText())
 			var apiErr *embedclient.APIError
