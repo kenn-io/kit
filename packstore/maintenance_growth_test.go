@@ -240,7 +240,7 @@ func TestPackBoundedVerificationReportsDamagedPackedEntryWithoutLooseCopy(t *tes
 			require.NoError(t, err)
 			offset := damaged.Offset
 			if position == "payload" {
-				offset += int64(damaged.StoredLen) - 1
+				offset += damaged.StoredLen - 1
 			}
 			_, err = file.WriteAt([]byte{0xff}, offset)
 			require.NoError(t, err)
