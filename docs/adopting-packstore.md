@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:18:18Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:18:41Z" }
 ---
 
 # Adopting packed content storage
