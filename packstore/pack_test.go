@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -49,6 +50,43 @@ func TestPackRepairsThenPacksAndSweepsLooseContent(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(1, stats.LooseSwept, "a later redundant loose copy is sweep work")
 	assert.NoFileExists(layout.LoosePath(hash))
+}
+
+func TestPackNoWaitReturnsBusyWithoutPackingWhileMaintenanceHeld(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	content := []byte("loose content waiting for a free maintenance lease")
+	hash := writeMaintenanceLoose(t, layout, content)
+	// synctest reports a deadlock instead of hanging if Pack waits for the lease.
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		catalog := newMaintenanceCatalog()
+		catalog.addLoose(hash, layout.LoosePath(hash))
+		coordinator := NewCoordinator()
+		maintainer, err := NewMaintainer(catalog, layout, MaintainerOptions{Coordinator: coordinator, Limits: DefaultLimits()})
+		require.NoError(err)
+		defer func() { assert.NoError(maintainer.Close()) }()
+		// Another maintenance holder, such as source cleanup after a move.
+		cleanup, err := coordinator.AcquireMaintenance(t.Context())
+		require.NoError(err)
+
+		stats, err := maintainer.Pack(t.Context(), PackOptions{NoWait: true})
+
+		require.ErrorIs(err, ErrMaintenanceBusy)
+		assert.Equal(PackStats{}, stats)
+		assert.FileExists(layout.LoosePath(hash))
+		assert.NoDirExists(layout.PacksDir(), "a busy pass must not prepare pack storage")
+		_, packs := catalog.snapshot()
+		assert.Empty(packs)
+
+		require.NoError(cleanup.Release())
+		stats, err = maintainer.Pack(t.Context(), PackOptions{NoWait: true})
+		require.NoError(err)
+		assert.Equal(1, stats.BlobsPacked)
+		assert.NoFileExists(layout.LoosePath(hash))
+		got, _ := readStoreTest(t, maintainer.store, hash)
+		assert.Equal(content, got)
+	})
 }
 
 func TestPackMixedLooseRepresentationsUsesLogicalIdentity(t *testing.T) {

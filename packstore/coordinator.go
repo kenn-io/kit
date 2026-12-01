@@ -13,6 +13,10 @@ var ErrLeaseReleased = errors.New("packstore: lease already released")
 // ErrWrongLeaseKind reports a live lease of a different kind than required.
 var ErrWrongLeaseKind = errors.New("packstore: wrong lease kind")
 
+// ErrMaintenanceBusy reports that a non-waiting maintenance acquisition found
+// a lease held or a maintenance waiter queued.
+var ErrMaintenanceBusy = errors.New("packstore: maintenance lease busy")
+
 // Coordinator serializes maintenance against application mutations while
 // allowing independent mutations to proceed concurrently.
 //
@@ -132,6 +136,24 @@ func (c *Coordinator) AcquireMaintenance(ctx context.Context) (*Lease, error) {
 		}
 		c.mu.Lock()
 	}
+}
+
+// TryAcquireMaintenance acquires exclusive access only if it is free now: no
+// mutation or maintenance lease is held and no maintenance waiter is queued.
+// Otherwise it returns ErrMaintenanceBusy without waiting, so it never
+// overtakes queued maintenance and never delays later mutations.
+func (c *Coordinator) TryAcquireMaintenance(ctx context.Context) (*Lease, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.maintenanceActive || c.activeMutations != 0 || c.waitingMaintenance != 0 {
+		return nil, ErrMaintenanceBusy
+	}
+	c.maintenanceActive = true
+	return &Lease{state: &leaseState{coordinator: c, kind: maintenanceLease}}, nil
 }
 
 // Release relinquishes the lease. A lease may be released exactly once.

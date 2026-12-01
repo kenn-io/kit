@@ -3,6 +3,7 @@ package packstore
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -51,10 +52,6 @@ func TestCoordinatorGivesQueuedMaintenancePriority(t *testing.T) {
 	active, err := c.AcquireMutation(t.Context())
 	require.NoError(err)
 
-	type leaseResult struct {
-		lease *Lease
-		err   error
-	}
 	maintenance := make(chan leaseResult, 1)
 	go func() {
 		lease, acquireErr := c.AcquireMaintenance(t.Context())
@@ -173,6 +170,112 @@ func TestLeaseValidateMutationRequiresLiveMutationLease(t *testing.T) {
 	require.ErrorIs(maintenance.ValidateMutation(), ErrWrongLeaseKind)
 	require.NoError(maintenance.Release())
 	require.ErrorIs(maintenance.ValidateMutation(), ErrLeaseReleased)
+}
+
+func TestTryAcquireMaintenanceReportsBusyWithoutQueueing(t *testing.T) {
+	tests := []struct {
+		name string
+		hold func(*Coordinator, context.Context) (*Lease, error)
+	}{
+		{"mutation held", (*Coordinator).AcquireMutation},
+		{"maintenance held", (*Coordinator).AcquireMaintenance},
+		{"try-acquired maintenance held", (*Coordinator).TryAcquireMaintenance},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			c := NewCoordinator()
+			held, err := tt.hold(c, t.Context())
+			require.NoError(err)
+
+			lease, err := c.TryAcquireMaintenance(t.Context())
+			require.ErrorIs(err, ErrMaintenanceBusy)
+			require.Nil(lease)
+			require.Zero(c.waitingMaintenanceCount(), "a busy try must not queue")
+
+			require.NoError(held.Release())
+			lease, err = c.TryAcquireMaintenance(t.Context())
+			require.NoError(err)
+			require.NoError(lease.Release())
+		})
+	}
+}
+
+func TestTryAcquireMaintenanceExcludesMutationsUntilReleased(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		c := NewCoordinator()
+		maintenance, err := c.TryAcquireMaintenance(t.Context())
+		require.NoError(err)
+		require.NoError(maintenance.Validate())
+
+		mutation := make(chan leaseResult, 1)
+		go func() {
+			lease, acquireErr := c.AcquireMutation(t.Context())
+			mutation <- leaseResult{lease: lease, err: acquireErr}
+		}()
+		synctest.Wait()
+		require.Empty(mutation, "a mutation must wait for try-acquired maintenance")
+
+		require.NoError(maintenance.Release())
+		synctest.Wait()
+		require.Len(mutation, 1)
+		acquired := <-mutation
+		require.NoError(acquired.err)
+		require.NoError(acquired.lease.Release())
+		require.ErrorIs(maintenance.Release(), ErrLeaseReleased)
+	})
+}
+
+func TestTryAcquireMaintenanceDoesNotOvertakeQueuedMaintenance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		c := NewCoordinator()
+		write, err := c.AcquireMutation(t.Context())
+		require.NoError(err)
+
+		queued := make(chan leaseResult, 1)
+		go func() {
+			lease, acquireErr := c.AcquireMaintenance(t.Context())
+			queued <- leaseResult{lease: lease, err: acquireErr}
+		}()
+		synctest.Wait()
+		require.Equal(1, c.waitingMaintenanceCount())
+
+		// The release wakes the queued waiter, but the try runs before it can
+		// claim the lease. The waiter still has the right of way.
+		require.NoError(write.Release())
+		lease, err := c.TryAcquireMaintenance(t.Context())
+		require.ErrorIs(err, ErrMaintenanceBusy)
+		require.Nil(lease)
+
+		synctest.Wait()
+		require.Len(queued, 1, "the queued waiter must get the lease")
+		acquired := <-queued
+		require.NoError(acquired.err)
+		require.NoError(acquired.lease.Release())
+		lease, err = c.TryAcquireMaintenance(t.Context())
+		require.NoError(err)
+		require.NoError(lease.Release())
+	})
+}
+
+func TestTryAcquireMaintenanceRejectsCanceledContext(t *testing.T) {
+	require := require.New(t)
+	c := NewCoordinator()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := c.TryAcquireMaintenance(ctx)
+	require.ErrorIs(err, context.Canceled)
+	lease, err := c.TryAcquireMaintenance(t.Context())
+	require.NoError(err, "a canceled try must not leave the lease held")
+	require.NoError(lease.Release())
+}
+
+type leaseResult struct {
+	lease *Lease
+	err   error
 }
 
 func (c *Coordinator) waitingMaintenanceCount() int {
