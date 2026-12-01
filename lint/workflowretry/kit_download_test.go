@@ -91,7 +91,7 @@ func TestKitDownload(t *testing.T) {
 			assert.Equal(t, tt.want, string(body))
 			recorded, err := os.ReadFile(sleeps)
 			if tt.sleeps == "" {
-				assert.ErrorIs(t, err, os.ErrNotExist)
+				require.ErrorIs(t, err, os.ErrNotExist)
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, tt.sleeps, string(recorded))
