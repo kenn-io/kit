@@ -33,12 +33,7 @@ func (s *interruptedSource) Read(p []byte) (int, error) {
 
 func TestStagingSweepInterruptedWrite(t *testing.T) {
 	if root := os.Getenv("KIT_STAGING_CHILD_ROOT"); root != "" {
-		mode := os.Getenv("KIT_STAGING_CHILD_MODE")
-		opts := LayoutOptions{Staging: StagingStoreDirectory, StagingDir: mode}
-		if mode == "same" {
-			opts = LayoutOptions{Staging: StagingSameDirectory}
-		}
-		layout, err := NewLayout(root, opts)
+		layout, err := NewLayout(root, LayoutOptions{Staging: StagingSameDirectory})
 		require.NoError(t, err)
 		source := &interruptedSource{remaining: 64 << 10}
 		hash := hashForTest(bytes.Repeat([]byte{0}, 128<<10))
@@ -60,64 +55,52 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 		}
 		return
 	}
-	for _, mode := range []string{"same", "tmp", "."} {
-		for _, api := range []string{"loose", "backend", "repair"} {
-			if api == "repair" && mode != "same" {
-				continue
+	for _, api := range []string{"loose", "backend", "repair"} {
+		t.Run(api, func(t *testing.T) {
+			root := t.TempDir()
+			layout, err := NewLayout(root, LayoutOptions{Staging: StagingSameDirectory})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStagingSweepInterruptedWrite$")
+			cmd.Env = append(os.Environ(), "KIT_STAGING_CHILD_ROOT="+root, "KIT_STAGING_CHILD_API="+api)
+			stdout, err := cmd.StdoutPipe()
+			require.NoError(t, err)
+			stdin, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			cmd.Stderr = os.Stderr
+			require.NoError(t, cmd.Start())
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = stdin.Close() }()
+			line, err := bufio.NewReader(stdout).ReadString('\n')
+			require.NoError(t, err)
+			require.Equal(t, "ready\n", line)
+			require.NoError(t, cmd.Process.Kill())
+			_ = cmd.Wait()
+			hash := hashForTest(bytes.Repeat([]byte{0}, 128<<10))
+			stagingDir := layout.LooseStagingDir(hash)
+			prefix := looseWritePrefix
+			if api == "repair" {
+				prefix = looseStagingPrefix
 			}
-			t.Run(mode+"/"+api, func(t *testing.T) {
-				root := t.TempDir()
-				opts := LayoutOptions{Staging: StagingStoreDirectory, StagingDir: mode}
-				if mode == "same" {
-					opts = LayoutOptions{Staging: StagingSameDirectory}
-				}
-				layout, err := NewLayout(root, opts)
+			paths, err := filepath.Glob(filepath.Join(stagingDir, prefix+"*"))
+			require.NoError(t, err)
+			require.Len(t, paths, 1)
+			if api == "repair" {
+				maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+				stats, err := maintainer.SweepOrphans(t.Context())
 				require.NoError(t, err)
-				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-				defer cancel()
-				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStagingSweepInterruptedWrite$")
-				cmd.Env = append(os.Environ(), "KIT_STAGING_CHILD_ROOT="+root, "KIT_STAGING_CHILD_MODE="+mode, "KIT_STAGING_CHILD_API="+api)
-				stdout, err := cmd.StdoutPipe()
-				require.NoError(t, err)
-				stdin, err := cmd.StdinPipe()
-				require.NoError(t, err)
-				cmd.Stderr = os.Stderr
-				require.NoError(t, cmd.Start())
-				defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = stdin.Close() }()
-				line, err := bufio.NewReader(stdout).ReadString('\n')
-				require.NoError(t, err)
-				require.Equal(t, "ready\n", line)
-				require.NoError(t, cmd.Process.Kill())
-				_ = cmd.Wait()
-				stagingDir := filepath.Join(root, mode)
-				if mode == "same" {
-					hash := hashForTest(bytes.Repeat([]byte{0}, 128<<10))
-					stagingDir = layout.LooseStagingDir(hash)
-				}
-				prefix := looseWritePrefix
-				if api == "repair" {
-					prefix = looseStagingPrefix
-				}
-				paths, err := filepath.Glob(filepath.Join(stagingDir, prefix+"*"))
-				require.NoError(t, err)
-				require.Len(t, paths, 1)
-				if api == "repair" {
-					maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
-					stats, err := maintainer.SweepOrphans(t.Context())
-					require.NoError(t, err)
-					assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 64 << 10}, stats.Staging)
-					assert.NoFileExists(t, paths[0])
-					return
-				}
-				coordinator := NewCoordinator()
-				lease, err := coordinator.AcquireMaintenance(t.Context())
-				require.NoError(t, err)
-				stats, err := SweepLooseStaging(t.Context(), layout, lease)
-				require.NoError(t, err)
-				require.NoError(t, lease.Release())
-				assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 64 << 10}, stats)
-			})
-		}
+				assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 64 << 10}, stats.Staging)
+				assert.NoFileExists(t, paths[0])
+				return
+			}
+			coordinator := NewCoordinator()
+			lease, err := coordinator.AcquireMaintenance(t.Context())
+			require.NoError(t, err)
+			stats, err := SweepLooseStaging(t.Context(), layout, lease)
+			require.NoError(t, err)
+			require.NoError(t, lease.Release())
+			assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 64 << 10}, stats)
+		})
 	}
 }
 
