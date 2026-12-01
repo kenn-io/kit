@@ -107,7 +107,8 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 }
 
 func TestSweepStagingPreservesOtherFilesAndWaitsForWriter(t *testing.T) {
-	layout := layoutForStoreTest(t)
+	layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingSameDirectory})
+	require.NoError(t, err)
 	shard := filepath.Join(layout.Root(), "ab")
 	require.NoError(t, os.MkdirAll(shard, 0o700))
 	staging := filepath.Join(shard, ".staging-partial")
@@ -136,11 +137,46 @@ func TestSweepStagingPreservesOtherFilesAndWaitsForWriter(t *testing.T) {
 		require.NoError(t, write.Release())
 		stats, err := maintainer.SweepStaging(t.Context())
 		require.NoError(t, err)
-		assert.Equal(t, StagingSweepStats{FilesRemoved: 2, BytesRemoved: 11}, stats)
+		assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 7}, stats)
 		assert.FileExists(t, other)
+		assert.FileExists(t, rootStaging)
 		if link != "" {
 			_, err := os.Lstat(link)
 			assert.NoError(t, err)
 		}
 	})
+}
+
+func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		opts    LayoutOptions
+		removed string
+	}{
+		{"same", LayoutOptions{Staging: StagingSameDirectory}, "ab"},
+		{"store", LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "xy"}, "xy"},
+		{"root", LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "."}, "."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			layout, err := NewLayout(t.TempDir(), tt.opts)
+			require.NoError(t, err)
+			for _, dir := range []string{".", "ab", "xy", "AF", "pa"} {
+				path := filepath.Join(layout.Root(), dir, ".staging-test")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+			}
+			maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+			stats, err := maintainer.SweepStaging(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 1}, stats)
+			for _, dir := range []string{".", "ab", "xy", "AF", "pa"} {
+				path := filepath.Join(layout.Root(), dir, ".staging-test")
+				if dir == tt.removed {
+					assert.NoFileExists(t, path)
+				} else {
+					assert.FileExists(t, path)
+				}
+			}
+		})
+	}
 }

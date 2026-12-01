@@ -37,7 +37,8 @@ func TestSweepOrphansKeepsEverythingWhenReferencesAreIncomplete(t *testing.T) {
 	catalog := newMaintenanceCatalog()
 	catalog.referencesComplete = false
 	orphan := writeMaintenanceLoose(t, layout, []byte("reachability unknown"))
-	staging := filepath.Join(layout.Root(), ".staging-partial")
+	staging := filepath.Join(layout.Root(), "tmp", ".staging-partial")
+	require.NoError(t, os.MkdirAll(filepath.Dir(staging), 0o700))
 	require.NoError(t, os.WriteFile(staging, []byte("partial"), 0o600))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 

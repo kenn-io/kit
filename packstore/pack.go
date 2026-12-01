@@ -61,6 +61,7 @@ const defaultMaxLooseAge = 24 * time.Hour
 
 // PackStats summarizes committed and repair outcomes.
 type PackStats struct {
+	// Staging reports abandoned loose staging files cleaned up before packing.
 	Staging StagingSweepStats
 	// BlobsChecked counts indexed entries examined, including those whose packed bytes are skipped.
 	BlobsChecked int
@@ -1562,10 +1563,17 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 // StagingSweepStats counts removed loose-write staging files and their bytes.
 type StagingSweepStats struct {
 	FilesRemoved int
+	// BytesRemoved is the sum of file sizes observed before removal.
 	BytesRemoved int64
+	// FilesDeferred counts staging files that could not be inspected or removed.
+	FilesDeferred int
+	// DirectoriesDeferred counts staging directories that could not be read.
+	DirectoriesDeferred int
 }
 
-// SweepStaging removes abandoned loose-write staging files under the maintenance lease.
+// SweepStaging removes abandoned loose-write staging files under the maintenance
+// lease. The lease excludes writers using the same in-process Coordinator;
+// callers must coordinate writers in other processes separately.
 func (m *Maintainer) SweepStaging(ctx context.Context) (StagingSweepStats, error) {
 	lease, err := m.coordinator.AcquireMaintenance(ctx)
 	if err != nil {
@@ -1600,7 +1608,8 @@ func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats,
 				continue
 			}
 			if err != nil {
-				return err
+				stats.FilesDeferred++
+				continue
 			}
 			if !info.Mode().IsRegular() {
 				continue
@@ -1608,14 +1617,16 @@ func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats,
 			if err := os.Remove(path); errors.Is(err, fs.ErrNotExist) {
 				continue
 			} else if err != nil {
-				return err
+				stats.FilesDeferred++
+				continue
 			}
 			stats.FilesRemoved++
 			stats.BytesRemoved += info.Size()
 		}
 		return nil
 	}
-	if err := clean(root, entries); err != nil {
+	if m.layout.staging == StagingStoreDirectory && m.layout.stagingDir == "." {
+		err := clean(root, entries)
 		return stats, err
 	}
 	for _, entry := range entries {
@@ -1623,7 +1634,11 @@ func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats,
 			return stats, err
 		}
 		name := entry.Name()
-		if !entry.IsDir() || (len(name) != 2 || name == "pa") && (m.layout.staging != StagingStoreDirectory || name != m.layout.stagingDir) {
+		if !entry.IsDir() {
+			continue
+		}
+		if m.layout.staging == StagingSameDirectory && !isLooseShard(name) ||
+			m.layout.staging == StagingStoreDirectory && name != m.layout.stagingDir {
 			continue
 		}
 		dir := filepath.Join(root, name)
@@ -1632,7 +1647,8 @@ func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats,
 			continue
 		}
 		if err != nil {
-			return stats, err
+			stats.DirectoriesDeferred++
+			continue
 		}
 		if err := clean(dir, files); err != nil {
 			return stats, err
@@ -1641,8 +1657,21 @@ func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats,
 	return stats, nil
 }
 
+func isLooseShard(name string) bool {
+	if len(name) != 2 {
+		return false
+	}
+	for _, c := range name {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // OrphanSweepStats summarizes an orphan sweep.
 type OrphanSweepStats struct {
+	// Staging reports abandoned loose staging files cleaned up before orphan removal.
 	Staging             StagingSweepStats
 	LooseOrphansRemoved int
 	// LooseOrphansDeferred counts orphans left in place because the store

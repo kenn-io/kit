@@ -20,6 +20,59 @@ const (
 	nonWritableShardPackingChild = "KIT_PACKSTORE_NONWRITABLE_SHARD_PACKING_CHILD"
 )
 
+func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
+	if mode := os.Getenv("KIT_STAGING_DENIED_CHILD"); mode != "" {
+		root, err := os.MkdirTemp("", "kit-staging-denied-") //nolint:usetesting // shared with the re-exec child
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+		layout, err := NewLayout(root, LayoutOptions{Staging: StagingSameDirectory})
+		require.NoError(t, err)
+		for _, shard := range []string{"aa", "ab", "ac"} {
+			dir := filepath.Join(root, shard)
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".staging-partial"), []byte("data"), 0o600))
+		}
+		require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o500))
+		if mode == "staging" {
+			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0))
+		}
+		dropUnreadableRemovalPrivileges(t, root)
+		t.Cleanup(func() {
+			require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o700))
+			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0o700))
+		})
+		maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+		var stats StagingSweepStats
+		switch mode {
+		case "pack":
+			result, packErr := maintainer.Pack(t.Context(), PackOptions{})
+			stats, err = result.Staging, packErr
+		case "orphans":
+			result, sweepErr := maintainer.SweepOrphans(t.Context())
+			stats, err = result.Staging, sweepErr
+		case "staging":
+			stats, err = maintainer.SweepStaging(t.Context())
+		}
+		require.NoError(t, err)
+		expected := StagingSweepStats{FilesRemoved: 2, BytesRemoved: 8, FilesDeferred: 1}
+		if mode == "staging" {
+			expected = StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4, FilesDeferred: 1, DirectoriesDeferred: 1}
+		}
+		assert.Equal(t, expected, stats)
+		assert.FileExists(t, filepath.Join(root, "aa", ".staging-partial"))
+		assert.NoFileExists(t, filepath.Join(root, "ab", ".staging-partial"))
+		return
+	}
+	for _, mode := range []string{"pack", "orphans", "staging"} {
+		t.Run(mode, func(t *testing.T) {
+			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
+			command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD="+mode)
+			output, err := command.CombinedOutput()
+			require.NoError(t, err, string(output))
+		})
+	}
+}
+
 func TestPackRetainsReadableLooseSourceWhenShardDeniesCleanup(t *testing.T) {
 	if os.Getenv(nonWritableShardPackingChild) != "" {
 		runNonWritableShardPackingChild(t)
