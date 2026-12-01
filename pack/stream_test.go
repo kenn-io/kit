@@ -655,7 +655,7 @@ func TestBlobReaderEnforcesZstdWindowLimit(t *testing.T) {
 		require.NoError(err)
 		_, err = reader.OpenBlobWithOptions(t.Context(), reader.Entries()[0], BlobReaderOptions{VerifyOnWindowLimit: true})
 		require.ErrorIs(err, ErrCorrupt)
-		var payloadRead interface{ PayloadRead() }
+		var payloadRead *PayloadReadError
 		require.ErrorAs(err, &payloadRead)
 		require.NoError(reader.Close())
 		_, err = file.WriteAt(original[:], offset)

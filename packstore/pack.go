@@ -332,6 +332,9 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 	read = payloadRead || (read && corrupt)
 	if corrupt {
 		stats.BlobsCorrupt++
+		countedCorrupt[entry.Hash] = struct{}{}
+	} else if bounded && errors.Is(err, ErrBlobTooLarge) {
+		stats.BlobsDeferredOversized++
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err

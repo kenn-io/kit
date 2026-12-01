@@ -46,12 +46,11 @@ type storedStream struct {
 	count uint64
 }
 
-// payloadReadError marks a failure after reading entry bytes during stream setup.
-type payloadReadError struct{ err error }
+// PayloadReadError wraps an error reached after reading entry bytes during stream setup.
+type PayloadReadError struct{ Err error }
 
-func (e *payloadReadError) Error() string { return e.err.Error() }
-func (e *payloadReadError) Unwrap() error { return e.err }
-func (e *payloadReadError) PayloadRead()  {}
+func (e *PayloadReadError) Error() string { return e.Err.Error() }
+func (e *PayloadReadError) Unwrap() error { return e.Err }
 
 func (s *storedStream) Read(p []byte) (int, error) {
 	if err := s.ctx.Err(); err != nil {
@@ -66,10 +65,14 @@ func (s *storedStream) Read(p []byte) (int, error) {
 }
 
 func (s *storedStream) verify(entry Entry) error {
-	if s.count != entry.StoredLen {
-		return fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d", ErrCorrupt, entry.ID, s.count, entry.StoredLen)
+	return verifyStoredChecksum(entry, s.count, s.crc.Sum32())
+}
+
+func verifyStoredChecksum(entry Entry, count uint64, checksum uint32) error {
+	if count != entry.StoredLen {
+		return fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d", ErrCorrupt, entry.ID, count, entry.StoredLen)
 	}
-	if s.crc.Sum32() != entry.CRC32C {
+	if checksum != entry.CRC32C {
 		return fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, entry.ID)
 	}
 	return nil
@@ -137,12 +140,12 @@ func (r *Reader) OpenBlobWithOptions(
 					return nil, err
 				}
 				if err := stored.verify(entry); err != nil {
-					return nil, &payloadReadError{err}
+					return nil, &PayloadReadError{err}
 				}
 			}
 			limitErr := &StreamLimitError{Dimension: StreamLimitWindowBytes, Actual: window, Limit: windowLimit}
 			if opts.VerifyOnWindowLimit {
-				return nil, &payloadReadError{limitErr}
+				return nil, &PayloadReadError{limitErr}
 			}
 			return nil, limitErr
 		}
@@ -170,10 +173,10 @@ func (r *Reader) streamingWindow(entry Entry) (uint64, error) {
 	}
 	var header zstd.Header
 	if err := header.Decode(headerBytes); err != nil {
-		return 0, &payloadReadError{fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)}
+		return 0, &PayloadReadError{fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)}
 	}
 	if header.HasFCS && header.FrameContentSize != entry.RawLen {
-		return 0, &payloadReadError{fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
+		return 0, &PayloadReadError{fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
 			ErrCorrupt, header.FrameContentSize, entry.RawLen, entry.ID)}
 	}
 	if header.SingleSegment {

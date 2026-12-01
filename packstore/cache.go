@@ -124,11 +124,6 @@ func (s *Store) releasePackReader(slot *cachedPackReader) error {
 	return nil
 }
 
-type payloadReadLimitError struct{ error }
-
-func (e *payloadReadLimitError) Unwrap() error { return e.error }
-func (e *payloadReadLimitError) PayloadRead()  {}
-
 func mapPackStreamLimit(err error) error {
 	limit, ok := errors.AsType[*pack.StreamLimitError](err)
 	if !ok {
@@ -152,11 +147,8 @@ func mapPackStreamLimit(err error) error {
 		return err
 	}
 	mapped := newLimitError(dimension, limit.Actual, limit.Limit)
-	if _, ok := errors.AsType[interface {
-		error
-		PayloadRead()
-	}](err); ok {
-		return &payloadReadLimitError{mapped}
+	if _, ok := errors.AsType[*pack.PayloadReadError](err); ok {
+		return &pack.PayloadReadError{Err: mapped}
 	}
 	return mapped
 }

@@ -296,6 +296,7 @@ func TestPackBoundedVerificationCountsReadAboveWindowLimit(t *testing.T) {
 				assert.Equal(t, 1, stats.BlobsCorrupt)
 			} else {
 				assert.Zero(t, stats.BlobsCorrupt)
+				assert.Equal(t, 1, stats.BlobsDeferredOversized)
 			}
 		})
 	}
@@ -344,6 +345,75 @@ func TestPackBoundedVerificationDoesNotCountUnreadPayload(t *testing.T) {
 			assert.Equal(t, tc.corrupt, stats.BlobsCorrupt)
 		})
 	}
+}
+
+func TestPackVerificationCountsDamagedPackedAndLooseCopiesOnce(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := repeatedContents(1)[0]
+	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
+	writeMaintenanceLoose(t, layout, content)
+	writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), bytes.Repeat([]byte("x"), len(content)), nil)
+	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt([]byte{0xff}, entry.Offset+entry.StoredLen-1)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 2048})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsCorrupt)
+	assert.Equal(t, 1, stats.BlobsPacked)
+}
+
+func TestPackVerificationCountsDamageOnceWhenRepairSourceChanges(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := repeatedContents(1)[0]
+	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
+	writeMaintenanceLoose(t, layout, content)
+	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt([]byte{0xff}, entry.Offset+entry.StoredLen-1)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	maintainer.beforeCandidatePath = func(int) {
+		require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
+	}
+	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 2048})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsCorrupt)
+	assert.Zero(t, stats.BlobsPacked)
+}
+
+func TestPackBoundedVerificationReportsOversizedEntriesAndContinues(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	contents := [][]byte{bytes.Repeat([]byte("a"), 256), bytes.Repeat([]byte("b"), 256), bytes.Repeat([]byte("c"), 2048)}
+	entries := seedOneEntryPacks(t, layout, catalog, contents, time.Now())
+	for _, entry := range entries {
+		if entry.RawLen > 1024 {
+			file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+			require.NoError(t, err)
+			_, err = file.WriteAt([]byte{0xff}, entry.Offset)
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
+		}
+	}
+	limits := DefaultLimits()
+	limits.BlobBytes = 1024
+	maintainer := newMaintainerForTest(t, catalog, layout, limits)
+	checked, deferred := 0, 0
+	for i := range 3 {
+		stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1})
+		require.NoError(t, err)
+		checked += stats.BlobsChecked
+		deferred += stats.BlobsDeferredOversized
+		assert.Equal(t, i < 2, stats.VerificationPending)
+	}
+	assert.Equal(t, 2, checked)
+	assert.Equal(t, 1, deferred)
 }
 
 // recordListingCatalog refuses per-pack record lookups.
