@@ -207,9 +207,10 @@ func retryWait(res *http.Response) (time.Duration, bool) {
 				var remaining, reset string
 				for part := range strings.SplitSeq(limit, ";") {
 					key, value, _ := strings.Cut(strings.TrimSpace(part), "=")
-					if key == "r" {
+					switch key {
+					case "r":
 						remaining = value
-					} else if key == "t" {
+					case "t":
 						reset = value
 					}
 				}
