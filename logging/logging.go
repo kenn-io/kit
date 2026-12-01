@@ -96,10 +96,9 @@ type FileOptions struct {
 	Enabled bool
 
 	// Dir is the directory for daily log files. Used when Path is empty.
-	// Opening a daily log removes older dated files and rotations with that prefix.
 	Dir string
 
-	// Path, when non-empty, names the log file.
+	// Path, when non-empty, overrides the daily file path.
 	Path string
 
 	// DailyFilePrefix controls daily file names:
@@ -234,7 +233,7 @@ func BuildHandler(opts Options) (*Result, error) {
 	}
 
 	if opts.File.Enabled {
-		filePath, fileHandler, closeFile, err := buildFileHandler(opts.File, opts.Now, handlerOpts, stderrHandler)
+		filePath, fileHandler, closeFile, err := buildFileHandler(opts.File, opts.Now, handlerOpts)
 		if err != nil {
 			target := filePath
 			if target == "" {
@@ -252,6 +251,13 @@ func BuildHandler(opts Options) (*Result, error) {
 			res.FileHandler = fileHandler
 			res.FilePath = filePath
 			res.closers = append(res.closers, closeFile)
+			if opts.File.Path == "" {
+				if err := pruneDailyFiles(filePath); err != nil {
+					record := slog.NewRecord(time.Now(), slog.LevelWarn, "could not prune daily log files", 0)
+					record.AddAttrs(slog.String("dir", filepath.Dir(filePath)), slog.String("error", err.Error()))
+					_ = stderrHandler.Handle(context.Background(), record)
+				}
+			}
 		}
 	}
 
@@ -340,7 +346,6 @@ func buildFileHandler(
 	opts FileOptions,
 	now Clock,
 	handlerOpts *slog.HandlerOptions,
-	stderrHandler slog.Handler,
 ) (string, slog.Handler, func() error, error) {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = defaultMaxFileBytes
@@ -353,20 +358,17 @@ func buildFileHandler(
 	}
 
 	path := opts.Path
-	var today time.Time
-	var prefix string
 	if path == "" {
 		if opts.Dir == "" {
 			return "", nil, nil, errors.New("missing log directory or file path")
 		}
-		prefix = opts.DailyFilePrefix
+		prefix := opts.DailyFilePrefix
 		if prefix == "" {
 			prefix = defaultDailyFilePrefix
 		}
-		today = now().UTC()
 		path = filepath.Join(
 			opts.Dir,
-			fmt.Sprintf("%s-%s.log", prefix, today.Format("2006-01-02")),
+			fmt.Sprintf("%s-%s.log", prefix, now().UTC().Format("2006-01-02")),
 		)
 	}
 
@@ -374,22 +376,20 @@ func buildFileHandler(
 	if err != nil {
 		return path, nil, nil, err
 	}
-	if opts.Path == "" {
-		if err := pruneDailyFiles(path, today); err != nil {
-			record := slog.NewRecord(time.Now(), slog.LevelWarn, "could not prune daily log files", 0)
-			record.AddAttrs(slog.String("dir", filepath.Dir(path)), slog.String("error", err.Error()))
-			_ = stderrHandler.Handle(context.Background(), record)
-		}
-	}
 
-	return path, slog.NewJSONHandler(file, handlerOpts), file.Close, nil
+	handler := slog.NewJSONHandler(file, handlerOpts)
+	return path, handler, file.Close, nil
 }
 
-func pruneDailyFiles(activePath string, today time.Time) error {
+func pruneDailyFiles(activePath string) error {
 	dir := filepath.Dir(activePath)
 	base := filepath.Base(activePath)
 	prefix := base[:len(base)-len("2006-01-02.log")]
-	cutoff := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(dailyKeepDates - 1))
+	today, err := time.Parse("2006-01-02", base[len(prefix):len(prefix)+10])
+	if err != nil {
+		return err
+	}
+	cutoff := today.AddDate(0, 0, 1-dailyKeepDates)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("read log directory %q: %w", dir, err)
@@ -411,14 +411,7 @@ func pruneDailyFiles(activePath string, today time.Time) error {
 				continue
 			}
 		}
-		info, err := entry.Info()
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				result = errors.Join(result, fmt.Errorf("stat log file %q: %w", entry.Name(), err))
-			}
-			continue
-		}
-		if info.Mode().IsRegular() {
+		if entry.Type().IsRegular() {
 			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				result = errors.Join(result, fmt.Errorf("remove log file %q: %w", entry.Name(), err))
 			}
