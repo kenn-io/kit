@@ -65,18 +65,19 @@ type PackStats struct {
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
 	// captured end wait for the next one.
-	VerificationPending        bool
-	PacksSealed                int
-	BlobsPacked                int
-	BytesPacked                int64
-	PacksAdopted               int
-	PacksRemoved               int
-	PacksQuarantined           int
-	PacksUnreadable            int
-	RecordsDropped             int
-	MappingsPruned             int64
-	BlobsMissing               int
-	BlobsCorrupt               int
+	VerificationPending bool
+	PacksSealed         int
+	BlobsPacked         int
+	BytesPacked         int64
+	PacksAdopted        int
+	PacksRemoved        int
+	PacksQuarantined    int
+	PacksUnreadable     int
+	RecordsDropped      int
+	MappingsPruned      int64
+	BlobsMissing        int
+	BlobsCorrupt        int
+	// BlobsRetryable counts distinct hashes left for retry at the end of the pass.
 	BlobsRetryable             int
 	BlobsDeferredOversized     int
 	PacksDeferredOversized     int
@@ -304,9 +305,6 @@ func (m *Maintainer) dropDangling(
 		}
 		if recovery != nil {
 			recoveries = append(recoveries, *recovery)
-			progress.repairPending = true
-		}
-		if _, pending := retry[entry.Hash]; pending {
 			progress.repairPending = true
 		}
 		stats.BlobsChecked++
@@ -1103,10 +1101,10 @@ func looseFailureKinds(err error) looseKinds {
 
 func (k looseKinds) count(stats *PackStats) {
 	if k.corrupt {
-		stats.BlobsCorrupt++
+		looseCorrupt.count(stats)
 	}
 	if k.oversized {
-		stats.BlobsDeferredOversized++
+		looseOversized.count(stats)
 	}
 }
 
