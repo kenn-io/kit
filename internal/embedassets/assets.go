@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -82,8 +83,6 @@ func CacheAsset(ctx context.Context, client *http.Client, dir string, a Asset, o
 	}
 	return DownloadAsset(ctx, client, dir, a, nil, opts...)
 }
-
-const maxRetryWait = 120 * time.Second
 
 // DownloadAsset verifies and publishes a download after the caller inspected the cache.
 // A non-nil progress writer receives each byte position at most once, before verification.
@@ -163,13 +162,6 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 		err := fmt.Errorf("HTTP %s", res.Status)
 		if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 && res.StatusCode <= 599 {
 			wait, ok := retryWait(res)
-			if ok && wait > maxRetryWait {
-				seconds := wait / time.Second
-				if wait%time.Second != 0 {
-					seconds++
-				}
-				return backoff.Permanent(fmt.Errorf("server asked to wait %d seconds; try again later", seconds))
-			}
 			if ok && wait > 0 {
 				return backoff.RetryAfter(wait, err)
 			}
@@ -227,16 +219,20 @@ func retryWait(res *http.Response) (time.Duration, bool) {
 
 func downloadRequestError(ctx context.Context, err error) error {
 	netErr, isNetError := errors.AsType[net.Error](err)
-	if ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || isNetError && netErr.Timeout()) {
+	if ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || isNetError && netErr.Timeout() || isReadError(err)) {
 		return err
 	}
 	return backoff.Permanent(err)
 }
 
+func isReadError(err error) bool {
+	opErr, ok := errors.AsType[*net.OpError](err)
+	return ok && opErr.Op == "read"
+}
+
 func retryAfter(header, date string) (time.Duration, bool) {
-	seconds, err := strconv.ParseUint(header, 10, 32)
-	if err == nil {
-		return time.Duration(seconds) * time.Second, true
+	if delay, ok := retrySeconds(header); ok {
+		return delay, true
 	}
 	until, err := http.ParseTime(header)
 	if err != nil {
@@ -247,6 +243,17 @@ func retryAfter(header, date string) (time.Duration, bool) {
 		base = time.Now()
 	}
 	return until.Sub(base), true
+}
+
+func retrySeconds(header string) (time.Duration, bool) {
+	seconds, err := strconv.ParseUint(header, 10, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	}
+	if seconds > uint64(math.MaxInt64/int64(time.Second)) {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 // ModelDir is the revision-specific cache directory shared with the server.

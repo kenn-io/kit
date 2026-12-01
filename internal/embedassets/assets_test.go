@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,7 @@ func TestDownloadAssetRetries(t *testing.T) {
 		{name: "exhausted", statuses: []int{503, 503, 503, 503}, wantCalls: 4, wantError: "gave up after 4 tries"},
 		{name: "refused", failure: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, wantCalls: 1},
 		{name: "reset", failure: &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, wantCalls: 4},
+		{name: "Windows reset", failure: &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.Errno(10054))}, wantCalls: 4},
 		{name: "EOF", failure: io.EOF, wantCalls: 4},
 		{name: "unexpected EOF", failure: io.ErrUnexpectedEOF, wantCalls: 4},
 		{name: "timeout", failure: &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, wantCalls: 4},
@@ -244,12 +246,14 @@ func TestDownloadRetryAfter(t *testing.T) {
 		wait      time.Duration
 		calls     int
 	}{
-		{name: "121 seconds", header: func(time.Time) string { return "121" }, wantError: "server asked to wait 121 seconds", calls: 1},
+		{name: "121 seconds", header: func(time.Time) string { return "121" }, wait: 121 * time.Second, calls: 2},
+		{name: "large delay", header: func(time.Time) string { return "5000000000" }, wait: 5000000000 * time.Second, calls: 2},
 		{name: "120 seconds", header: func(time.Time) string { return "120" }, wait: 120 * time.Second, calls: 2},
 		{name: "date", noDate: true, header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
 		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }, calls: 2},
 		{name: "server clock skew", header: func(now time.Time) string { return now.Add(time.Hour + 5*time.Second).UTC().Format(http.TimeFormat) }, date: func(now time.Time) string { return now.Add(time.Hour).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
 		{name: "reset", limit: `"resolvers";r=0;t=30`, wait: 30 * time.Second, calls: 2},
+		{name: "121 second reset", limit: `"resolvers";r=0;t=121`, wait: 121 * time.Second, calls: 2},
 		{name: "remaining", limit: `"resolvers";r=1;t=30`, calls: 2},
 		{name: "longer retry after", limit: `"resolvers";r=0;t=5`, header: func(time.Time) string { return "30" }, wait: 30 * time.Second, calls: 2},
 		{name: "longer reset", limit: `"api";r=1;t=60, "resolvers";t=30;r=0`, header: func(time.Time) string { return "5" }, wait: 30 * time.Second, calls: 2},
@@ -293,6 +297,12 @@ func TestDownloadRetryAfter(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRetryAfterOverflow(t *testing.T) {
+	wait, ok := retryAfter("18446744073709551616", "")
+	assert.True(t, ok)
+	assert.Equal(t, time.Duration(math.MaxInt64), wait)
 }
 
 type errorTransport struct {
