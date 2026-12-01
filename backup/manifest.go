@@ -189,7 +189,11 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 		MinReaderVersion int `json:"min_reader_version"`
 	}
 	if err := json.Unmarshal(data, &version); err != nil {
-		return nil, &damagedManifestError{fmt.Errorf("backup: parsing snapshot %s: %w", id, err)}
+		err = fmt.Errorf("backup: parsing snapshot %s: %w", id, err)
+		if !json.Valid(data) {
+			return nil, &damagedManifestError{err}
+		}
+		return nil, err
 	}
 	// Unknown JSON fields are silently ignored above, so a manifest written
 	// by a newer format could otherwise be misread as current (e.g. an
@@ -204,10 +208,6 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 				"reader supports %d; upgrade the reader",
 			id, version.MinReaderVersion, SupportedReaderVersion)
 	}
-	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, &damagedManifestError{fmt.Errorf("backup: parsing snapshot %s: %w", id, err)}
-	}
 	// A manifest claiming to be readable by this version must contain only
 	// fields this version knows: the ID recompute below hashes the parsed
 	// struct, so an unknown field would ride along in the file without
@@ -217,43 +217,49 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	// stay allowed: RawMessage captures them verbatim and the ID covers them.
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var strict Manifest
-	if err := dec.Decode(&strict); err != nil {
+	var m Manifest
+	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf(
 			"backup: snapshot %s carries fields this reader does not know "+
 				"but claims min_reader_version %d; the manifest is forged or "+
 				"its writer failed to bump the version: %w",
-			id, m.MinReaderVersion, err)
+			id, version.MinReaderVersion, err)
 	}
-	m = strict
+	if err := checkManifest(id, &m); err != nil {
+		return nil, &damagedManifestError{err}
+	}
+	return &m, nil
+}
+
+func checkManifest(id string, m *Manifest) error {
 	// The snapshot ID is content-derived, so recomputing it authenticates
 	// every manifest field against the filename. Without this, corrupted or
 	// hand-edited manifest metadata would be accepted by list, latest, and
 	// verify.
 	createdAt, err := time.Parse(time.RFC3339, m.CreatedAt)
 	if err != nil {
-		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s created_at %q: %w", id, m.CreatedAt, err)}
+		return fmt.Errorf("backup: snapshot %s created_at %q: %w", id, m.CreatedAt, err)
 	}
-	computed, err := ComputeSnapshotID(createdAt, &m)
+	computed, err := ComputeSnapshotID(createdAt, m)
 	if err != nil {
-		return nil, &damagedManifestError{err}
+		return err
 	}
 	if computed != id || m.SnapshotID != id {
-		return nil, &damagedManifestError{fmt.Errorf(
+		return fmt.Errorf(
 			"backup: snapshot %s failed its content-derived ID check "+
 				"(computed %s, embedded %q); the manifest file is corrupted, renamed, or forged",
-			id, computed, m.SnapshotID)}
+			id, computed, m.SnapshotID)
 	}
-	if err := validateObjectManifest(&m); err != nil {
-		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s: %w", id, err)}
+	if err := validateObjectManifest(m); err != nil {
+		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
-	if err := validatePortableManifest(&m); err != nil {
-		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s: %w", id, err)}
+	if err := validatePortableManifest(m); err != nil {
+		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
-	if err := validateAuxiliaryManifest(&m); err != nil {
-		return nil, &damagedManifestError{fmt.Errorf("backup: snapshot %s: %w", id, err)}
+	if err := validateAuxiliaryManifest(m); err != nil {
+		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
-	return &m, nil
+	return nil
 }
 
 func validateAuxiliaryManifest(m *Manifest) error {

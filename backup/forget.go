@@ -137,26 +137,19 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 	}
 	selected := make(map[string]bool, len(opts.SnapshotIDs))
 	for _, id := range opts.SnapshotIDs {
-		selected[id] = true
-	}
-	var manifests []*Manifest
-	damaged := make(map[string]bool)
-	for _, id := range ids {
-		m, err := loadManifest(snapshots, id)
-		if err != nil {
-			var damagedErr *damagedManifestError
-			if !selected[id] || !errors.As(err, &damagedErr) {
-				return nil, err
-			}
-			damaged[id] = true
-			continue
-		}
-		manifests = append(manifests, m)
-	}
-	for _, id := range opts.SnapshotIDs {
 		if !existing[id] {
 			return nil, fmt.Errorf("backup: snapshot %q: %w", id, os.ErrNotExist)
 		}
+		selected[id] = true
+	}
+	load := func(id string) (*Manifest, error) {
+		m, err := loadManifest(snapshots, id)
+		if err != nil {
+			if _, damaged := errors.AsType[*damagedManifestError](err); selected[id] && damaged {
+				return &Manifest{SnapshotID: id}, nil
+			}
+		}
+		return m, err
 	}
 	if len(selected) == len(ids) && !opts.AllowEmpty {
 		return nil, ErrLastSnapshot
@@ -168,20 +161,14 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 	var order []string
 	dependents := make(map[string][]string)
 	for _, id := range ids {
-		if damaged[id] {
-			order = append(order, id)
-		}
-	}
-	for _, m := range manifests {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		chain, err := walkManifestChain(m, func(id string) (*Manifest, error) {
-			if damaged[id] {
-				return &Manifest{SnapshotID: id}, nil
-			}
-			return loadManifest(snapshots, id)
-		})
+		m, err := load(id)
+		if err != nil {
+			return nil, err
+		}
+		chain, err := walkManifestChain(m, load)
 		if err != nil {
 			return nil, err
 		}

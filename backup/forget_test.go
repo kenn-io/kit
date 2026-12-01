@@ -214,7 +214,7 @@ func TestForgetDamagedManifestRestoresOperations(t *testing.T) {
 	opts := createOpts(dbPath, contentDir, dataDir, t.TempDir())
 	first, err := Create(t.Context(), r, newTestApp(), opts)
 	require.NoError(err)
-	second, err := Create(t.Context(), r, newTestApp(), opts)
+	_, err = Create(t.Context(), r, newTestApp(), opts)
 	require.NoError(err)
 	bad := "20260101T000000Z-00000000000000000000000000000000"
 	require.NoError(os.WriteFile(r.Path(snapshotsDirName, bad+manifestExt), []byte("{"), 0o600))
@@ -228,7 +228,9 @@ func TestForgetDamagedManifestRestoresOperations(t *testing.T) {
 	listed, err := r.ListSnapshots()
 	require.NoError(err)
 	require.Len(listed, 2)
-	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{second.SnapshotID}})
+	third, err := Create(t.Context(), r, newTestApp(), opts)
+	require.NoError(err)
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{third.SnapshotID}})
 	require.NoError(err)
 	_, err = Prune(t.Context(), r, newTestApp(), PruneOptions{})
 	require.NoError(err)
@@ -270,6 +272,8 @@ func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
 	require.NoError(os.WriteFile(r.Path(snapshotsDirName, first+manifestExt), []byte("{}"), 0o600))
 	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}})
 	require.ErrorIs(err, ErrLastSnapshot)
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first, "typo"}, AllowEmpty: true})
+	require.ErrorIs(err, os.ErrNotExist)
 	second, err := r.WriteManifest(testManifest("2026-07-02T00:00:00Z", "", 0))
 	require.NoError(err)
 	require.NoError(os.WriteFile(r.Path(snapshotsDirName, second+manifestExt), []byte("{}"), 0o600))
@@ -284,6 +288,27 @@ func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
 	require.Equal([]string{first}, result.Forgotten)
 }
 
+func TestForgetRefusesTypeMismatch(t *testing.T) {
+	for name, data := range map[string]string{
+		"unknown first": `{"unknown":true,"created_at":3}`,
+		"type first":    `{"created_at":3,"unknown":true}`,
+		"type alone":    `{"created_at":3}`,
+		"version type":  `{"min_reader_version":"new"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := initTestRepo(t)
+			id := "20260701T000000Z-00000000000000000000000000000000"
+			path := r.Path(snapshotsDirName, id+manifestExt)
+			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			_, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}, AllowEmpty: true})
+			require.Error(t, err)
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, data, string(got))
+		})
+	}
+}
+
 func TestForgetRefusesUnreadableManifestWithoutProvenDamage(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -291,6 +316,7 @@ func TestForgetRefusesUnreadableManifestWithoutProvenDamage(t *testing.T) {
 		message string
 	}{
 		{"newer reader", func(t *testing.T, r *Repo) string {
+			t.Helper()
 			m := testManifest("2026-07-01T00:00:00Z", "", 0)
 			m.MinReaderVersion = SupportedReaderVersion + 1
 			id, err := r.WriteManifest(m)
@@ -298,6 +324,7 @@ func TestForgetRefusesUnreadableManifestWithoutProvenDamage(t *testing.T) {
 			return id
 		}, "upgrade the reader"},
 		{"newer reader with changed field", func(t *testing.T, r *Repo) string {
+			t.Helper()
 			m := testManifest("2026-07-01T00:00:00Z", "", 0)
 			m.MinReaderVersion = SupportedReaderVersion + 1
 			id, err := r.WriteManifest(m)
@@ -311,6 +338,7 @@ func TestForgetRefusesUnreadableManifestWithoutProvenDamage(t *testing.T) {
 			return id
 		}, "upgrade the reader"},
 		{"unknown field", func(t *testing.T, r *Repo) string {
+			t.Helper()
 			id, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", "", 0))
 			require.NoError(t, err)
 			path := r.Path(snapshotsDirName, id+manifestExt)
@@ -320,6 +348,7 @@ func TestForgetRefusesUnreadableManifestWithoutProvenDamage(t *testing.T) {
 			return id
 		}, "fields this reader does not know"},
 		{"read failure", func(t *testing.T, r *Repo) string {
+			t.Helper()
 			id := "20260701T000000Z-00000000000000000000000000000000"
 			require.NoError(t, os.Mkdir(r.Path(snapshotsDirName, id+manifestExt), 0o700))
 			return id
