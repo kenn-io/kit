@@ -44,8 +44,11 @@ var sharedLockPostPlantHook = func() {}
 // no-clobber copy fallback must take over.
 var osLink = os.Link
 
-// readLockFile is swapped by tests to simulate read errors.
-var readLockFile = os.ReadFile
+// Tests swap these to simulate heartbeat I/O failures.
+var (
+	readHeartbeatLock  = io.ReadAll
+	touchHeartbeatLock = touchLockFile
+)
 
 // LockInfo is the JSON body of a repo lock file. Freshness is carried by the
 // file's mtime (heartbeat), not by fields, so observers need no clock sync.
@@ -505,28 +508,39 @@ func (l *RepoLock) heartbeat() {
 	defer l.wg.Done()
 	ticker := time.NewTicker(lockHeartbeatInterval)
 	defer ticker.Stop()
+	lastRefresh := time.Now()
 	for {
 		select {
 		case <-l.stop:
 			return
 		case <-ticker.C:
-			// A holder can be reaped as stale (clearConflicting or
-			// freshSharedLocks removing it) and replanted by a successor
-			// while this goroutine is still running, e.g. a slow or
-			// briefly-descheduled process. Refreshing the file's mtime in
-			// that case would keep the successor's lock artificially fresh
-			// forever. Re-read and compare identity every tick, matching
-			// Release's ownership check. Skip a tick on a read error, and
-			// stop if the file vanished or its identity does not match.
-			current, ok, err := currentLockInfo(l.path)
+			// Stop once the last refresh is stale. Read and touch the same
+			// open file so a replacement is never refreshed.
+			if time.Since(lastRefresh) >= lockStaleAfter {
+				return
+			}
+			f, err := os.OpenFile(l.path, os.O_RDWR, 0)
+			if errors.Is(err, os.ErrNotExist) {
+				return
+			}
 			if err != nil {
 				continue
 			}
-			if !ok || current != l.info {
+			data, err := readHeartbeatLock(f)
+			if err != nil {
+				_ = f.Close()
+				continue
+			}
+			var current LockInfo
+			if json.Unmarshal(data, &current) != nil || current != l.info {
+				_ = f.Close()
 				return
 			}
-			now := time.Now()
-			_ = os.Chtimes(l.path, now, now)
+			err = touchHeartbeatLock(f)
+			_ = f.Close()
+			if err == nil {
+				lastRefresh = time.Now()
+			}
 		}
 	}
 }
@@ -544,7 +558,7 @@ func (l *RepoLock) stopHeartbeat() {
 // Release does) can still surface a real I/O failure; a missing file or an
 // unparsable body are reported as ok == false, err == nil.
 func currentLockInfo(path string) (info LockInfo, ok bool, err error) {
-	data, readErr := readLockFile(path)
+	data, readErr := os.ReadFile(path)
 	if errors.Is(readErr, os.ErrNotExist) {
 		return LockInfo{}, false, nil
 	}
