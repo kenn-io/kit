@@ -514,8 +514,8 @@ func (l *RepoLock) heartbeat() {
 		case <-l.stop:
 			return
 		case <-ticker.C:
-			// Stop once the last refresh is stale. Read and touch the same
-			// open file so a replacement is never refreshed.
+			// Stop once the last refresh is stale. A passing I/O error skips
+			// this tick, without refreshing a file we could not verify.
 			if time.Since(lastRefresh) >= lockStaleAfter {
 				return
 			}
@@ -543,6 +543,17 @@ func (l *RepoLock) heartbeat() {
 			}
 		}
 	}
+}
+
+// touchLockFile refreshes mtime through the verified handle. A path-based
+// update could refresh a replacement planted after the ownership check.
+func touchLockFile(f *os.File) error {
+	var b [1]byte
+	if _, err := f.ReadAt(b[:], 0); err != nil {
+		return err
+	}
+	_, err := f.WriteAt(b[:], 0)
+	return err
 }
 
 func (l *RepoLock) stopHeartbeat() {
