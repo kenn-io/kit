@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/internal/contextio"
+	"go.kenn.io/kit/pack"
 )
 
 type rootStagedLoose struct {
@@ -232,18 +233,23 @@ func (b *FilesystemBackend) publishLooseRoot(
 		}
 		preserved := looseStagingPrefix + strings.TrimPrefix(selected.name, looseWritePrefix)
 		if err := linkRootLooseRepair(stagingRoot, selected.name, preserved); err != nil {
-			// Reserve a distinct name so rename cannot overwrite another recovery copy.
-			reserved, name, reserveErr := createRootTemp(stagingRoot, looseStagingPrefix)
-			if reserveErr != nil {
-				return result, fmt.Errorf("packstore: preserve verified repair staging: %w", errors.Join(err, reserveErr))
+			// The store lock excludes other writers while the name is checked and used.
+			for attempts := 0; ; attempts++ {
+				_, statErr := stagingRoot.Lstat(preserved)
+				if errors.Is(statErr, fs.ErrNotExist) {
+					break
+				}
+				if statErr != nil {
+					return result, fmt.Errorf("packstore: inspect repair staging name: %w", statErr)
+				}
+				if attempts == 99 {
+					return result, fmt.Errorf("packstore: exhausted repair staging names: %w", fs.ErrExist)
+				}
+				preserved = looseStagingPrefix + pack.NewPackID()
 			}
-			if closeErr := reserved.Close(); closeErr != nil {
-				return result, errors.Join(closeErr, stagingRoot.Remove(name))
+			if renameErr := stagingRoot.Rename(selected.name, preserved); renameErr != nil {
+				return result, fmt.Errorf("packstore: preserve verified repair staging: %w", errors.Join(err, renameErr))
 			}
-			if renameErr := stagingRoot.Rename(selected.name, name); renameErr != nil {
-				return result, errors.Join(fmt.Errorf("packstore: preserve verified repair staging: %w", errors.Join(err, renameErr)), stagingRoot.Remove(name))
-			}
-			preserved = name
 		} else if err := stagingRoot.Remove(selected.name); err != nil {
 			return result, fmt.Errorf("packstore: remove disposable repair staging: %w", err)
 		}

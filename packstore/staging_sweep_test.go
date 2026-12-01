@@ -189,7 +189,12 @@ func TestFilesystemRepairWithoutHardLinks(t *testing.T) {
 	for _, mode := range []string{"repair", "restore"} {
 		t.Run(mode, func(t *testing.T) {
 			original := linkRootLooseRepair
-			linkRootLooseRepair = func(*os.Root, string, string) error { return errors.ErrUnsupported }
+			var collision string
+			linkRootLooseRepair = func(dir *os.Root, _, name string) error {
+				collision = filepath.Join(dir.Name(), name)
+				require.NoError(t, dir.WriteFile(name, []byte("earlier recovery"), 0o600))
+				return errors.ErrUnsupported
+			}
 			t.Cleanup(func() { linkRootLooseRepair = original })
 			content := []byte("repair on a filesystem without hard links")
 			hash := hashForTest(content)
@@ -202,9 +207,10 @@ func TestFilesystemRepairWithoutHardLinks(t *testing.T) {
 			preserved := false
 			syncFilesystemRootDir = func(dir *os.Root) error {
 				files := matchingFiles(t, dir.Name(), looseStagingPrefix)
-				if len(files) > 0 {
-					assert.Equal(t, content, mustReadFile(t, files[0]))
-					preserved = true
+				for _, file := range files {
+					if file != collision && bytes.Equal(content, mustReadFile(t, file)) {
+						preserved = true
+					}
 				}
 				return originalSync(dir)
 			}
@@ -219,6 +225,8 @@ func TestFilesystemRepairWithoutHardLinks(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.True(t, preserved)
+			require.NotEmpty(t, collision)
+			assert.Equal(t, []byte("earlier recovery"), mustReadFile(t, collision))
 			assert.Equal(t, content, mustReadFile(t, path))
 		})
 	}
