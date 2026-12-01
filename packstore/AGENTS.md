@@ -79,8 +79,7 @@
   as permissions or a full scratch disk, count once per hash in `BlobsRetryable`,
   never in `BlobsCorrupt`, and are not remembered by readiness. A proven mismatch
   in another copy still counts in `BlobsCorrupt`. A refused noncanonical path
-  beside a verified copy counts as a retry for that pass; once packed, the hash
-  no longer lists that path, so later passes cannot retry it. Conflicts and
+  keeps the hash loose so a later pass can retry it. Conflicts and
   missing files are rechecked every pass. The decoder and verifier wrap file
   read errors in `ErrContentMismatch`, so loose file reads go through
   `looseFileReader`, which marks them as `looseReadError`; that marker wins. A remembered rejection holds only

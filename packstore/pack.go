@@ -1068,7 +1068,7 @@ func (m *Maintainer) prepareCandidate(
 	}
 	if selected != nil {
 		if _, refused := errors.AsType[*retryableLooseError](alternate); refused {
-			return selected, selectedPath, selectedPin, true, errors.Join(corrupt, alternate)
+			return nil, "", nil, false, errors.Join(corrupt, alternate, selected.Close(), closeIdentityPin(selectedPin))
 		}
 		return selected, selectedPath, selectedPin, true, nil
 	}
@@ -1578,10 +1578,8 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		kinds := looseKinds{}
 		if failure != nil {
 			kinds = looseFailureKinds(failure)
-			if verified == 0 {
-				counted := retry[entry.Hash].counted
-				looseKinds{corrupt: kinds.corrupt && !counted.corrupt, oversized: kinds.oversized && !counted.oversized}.count(stats)
-			}
+			counted := retry[entry.Hash].counted
+			looseKinds{corrupt: kinds.corrupt && !counted.corrupt, oversized: verified == 0 && kinds.oversized && !counted.oversized}.count(stats)
 		}
 		retry.settle(entry.Hash, kinds.retryable)
 	}
