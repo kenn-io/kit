@@ -381,7 +381,7 @@ func TestSweepLooseSkipsPackedAuthorityWhenNoCanonicalLooseCandidateExists(t *te
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 	var stats PackStats
 
-	err := maintainer.sweepLoose(t.Context(), base.members, true, &stats, new([]string))
+	err := maintainer.sweepLoose(t.Context(), base.members, true, &stats, new([]string), nil)
 
 	require.NoError(err)
 	assert.Zero(catalog.resolveCalls, "an absent loose namespace must not open packed authority")
@@ -412,7 +412,7 @@ func TestSweepLooseVerifiesPackedAuthorityForCanonicalLooseCandidate(t *testing.
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			var stats PackStats
 
-			err := maintainer.sweepLoose(t.Context(), base.members, true, &stats, new([]string))
+			err := maintainer.sweepLoose(t.Context(), base.members, true, &stats, new([]string), nil)
 
 			require.NoError(err)
 			assert.Equal(1, catalog.resolveCalls, "a loose candidate requires packed authority verification")
@@ -442,7 +442,7 @@ func TestSweepLooseDoesNotReportValidSourceCorruptWhenRemovalPinIsUnavailable(t 
 	}
 	var stats PackStats
 
-	err := maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string))
+	err := maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil)
 
 	require.NoError(err)
 	assert.Zero(stats.BlobsCorrupt)
@@ -467,45 +467,81 @@ func TestSweepLooseRetriesReadFailure(t *testing.T) {
 	t.Cleanup(func() { readLooseFile = original })
 	var stats PackStats
 
-	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats))
+	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
 	assert.Zero(stats.BlobsCorrupt)
 	assert.Equal(1, stats.BlobsRetryable)
 	assert.FileExists(layout.LoosePath(entry.Hash))
 
 	readLooseFile = original
 	stats = PackStats{}
-	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats))
+	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
 	assert.Equal(1, stats.LooseSwept)
 	assert.Zero(stats.BlobsRetryable)
 }
 
-func TestPackRetriesRefusedLooseRead(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	content := []byte("valid loose source")
-	hash := writeMaintenanceLoose(t, layout, content)
-	catalog.addLoose(hash, layout.LoosePath(hash))
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	maintainer.openVerificationPin = func(string) (identityPin, fs.FileInfo, error) {
-		return nil, nil, fs.ErrPermission
+func TestSweepLooseMixedCopies(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		rawCorrupt  bool
+		wantCorrupt int
+	}{
+		{name: "valid copy", rawCorrupt: false},
+		{name: "corrupt copy", rawCorrupt: true, wantCorrupt: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			content := []byte("redundant copies")
+			entry := buildStoreTestPack(t, layout, content)
+			writeMaintenanceLoose(t, layout, content)
+			writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
+			if tc.rawCorrupt {
+				require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
+			}
+			catalog := newMaintenanceCatalog()
+			catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
+			catalog.entries[entry.Hash] = entry
+			catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			original := readLooseFile
+			readLooseFile = func(file *os.File) io.Reader {
+				if file.Name() == layout.CompressedLoosePath(entry.Hash) {
+					return failingReader{}
+				}
+				return file
+			}
+			t.Cleanup(func() { readLooseFile = original })
+			var stats PackStats
+			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
+			assert.Equal(t, 1, stats.BlobsRetryable)
+			assert.Equal(t, tc.wantCorrupt, stats.BlobsCorrupt)
+			assert.FileExists(t, layout.CompressedLoosePath(entry.Hash))
+			readLooseFile = original
+			stats = PackStats{}
+			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
+			assert.Equal(t, 1, stats.LooseSwept)
+			assert.Zero(t, stats.BlobsRetryable)
+		})
 	}
+}
 
-	stats, err := maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(err)
-	assert.Zero(stats.BlobsCorrupt)
-	assert.Equal(1, stats.BlobsRetryable)
-	assert.Zero(stats.BlobsPacked)
-	assert.FileExists(layout.LoosePath(hash))
-
-	maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
-	stats, err = maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(err)
-	assert.Equal(1, stats.BlobsPacked)
-	assert.Zero(stats.BlobsRetryable)
-	got, _ := readStoreTest(t, maintainer.store, hash)
-	assert.Equal(content, got)
+func TestSweepLooseDefersOversizedCopy(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	content := []byte("packed content")
+	entry := buildStoreTestPack(t, layout, content)
+	writeMaintenanceLoose(t, layout, content)
+	require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), 1024), 0o600))
+	catalog := newMaintenanceCatalog()
+	catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
+	catalog.entries[entry.Hash] = entry
+	catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+	limits := DefaultLimits()
+	limits.BlobBytes = 512
+	maintainer := newMaintainerForTest(t, catalog, layout, limits)
+	var stats PackStats
+	require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
+	assert.Equal(t, 1, stats.BlobsDeferredOversized)
+	assert.Zero(t, stats.BlobsCorrupt)
+	assert.Zero(t, stats.BlobsRetryable)
 }
 
 func TestPackDoesNotRequireRemovalAuthorityForReadableCandidate(t *testing.T) {
@@ -818,6 +854,38 @@ func TestPackPreservesDualCopiesWhenNeitherVerifies(t *testing.T) {
 	assert.Zero(stats.BlobsPacked)
 	assert.FileExists(rawPath)
 	assert.FileExists(compressedPath)
+}
+
+func TestPackCountsRefusedAndCorruptCopies(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	content := []byte("expected dual-copy logical bytes")
+	hash := writeMaintenanceLoose(t, layout, content)
+	rawPath := layout.LoosePath(hash)
+	compressedPath := layout.CompressedLoosePath(hash)
+	writeCompressedLooseFixture(t, layout, hash, int64(len(content)), content, nil)
+	require.NoError(t, os.WriteFile(rawPath, bytes.Repeat([]byte("x"), len(content)), 0o600))
+	catalog := newMaintenanceCatalog()
+	addMaintenanceCandidate(catalog, Candidate{Hash: hash, Paths: []string{rawPath, compressedPath}, Size: int64(len(content))})
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	original := readLooseFile
+	readLooseFile = func(file *os.File) io.Reader {
+		if file.Name() == compressedPath {
+			return failingReader{}
+		}
+		return file
+	}
+	t.Cleanup(func() { readLooseFile = original })
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsCorrupt)
+	assert.Equal(t, 1, stats.BlobsRetryable)
+	assert.Zero(t, stats.BlobsPacked)
+
+	readLooseFile = original
+	stats, err = maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsPacked)
+	assert.Zero(t, stats.BlobsRetryable)
 }
 
 func TestPackPreservesSoleValidAndDiagnosticCopiesUntilAdoption(t *testing.T) {
