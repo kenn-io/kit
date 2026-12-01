@@ -926,6 +926,65 @@ func TestPackKeepsWorkingWhenAlternateIsPermanentlyRefused(t *testing.T) {
 	assert.Equal(t, content, got)
 }
 
+func TestPackRetriesSoleCanonicalCopy(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	content := []byte("sole canonical copy")
+	hash := writeMaintenanceLoose(t, layout, content)
+	catalog := newMaintenanceCatalog()
+	addMaintenanceCandidate(catalog, Candidate{Hash: hash, Paths: []string{layout.LoosePath(hash)}, Size: int64(len(content))})
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	original := readLooseFile
+	readLooseFile = func(*os.File) io.Reader { return failingReader{} }
+	t.Cleanup(func() { readLooseFile = original })
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Zero(t, stats.BlobsPacked)
+	assert.Equal(t, 1, stats.BlobsRetryable)
+	assert.Zero(t, stats.BlobsCorrupt)
+	assert.FileExists(t, layout.LoosePath(hash))
+	readLooseFile = original
+	stats, err = maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsPacked)
+	assert.Zero(t, stats.BlobsRetryable)
+	assert.NoFileExists(t, layout.LoosePath(hash))
+}
+
+func TestPackDoesNotRevisitRefusedNoncanonicalCopyAfterPacking(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	content := []byte("readable canonical copy")
+	hash := writeMaintenanceLoose(t, layout, content)
+	alternate := filepath.Join(layout.Root(), "alternate")
+	require.NoError(t, os.WriteFile(alternate, content, 0o600))
+	catalog := newMaintenanceCatalog()
+	addMaintenanceCandidate(catalog, Candidate{Hash: hash, Paths: []string{layout.LoosePath(hash), alternate}, Size: int64(len(content))})
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	original := readLooseFile
+	refuse := true
+	reads := 0
+	readLooseFile = func(file *os.File) io.Reader {
+		if file.Name() == alternate {
+			if refuse {
+				return failingReader{}
+			}
+			reads++
+		}
+		return file
+	}
+	t.Cleanup(func() { readLooseFile = original })
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsRetryable)
+	assert.Equal(t, 1, stats.BlobsPacked)
+	refuse = false
+	stats, err = maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Zero(t, reads)
+	assert.Zero(t, stats.BlobsPacked)
+	assert.FileExists(t, alternate)
+	assert.Zero(t, stats.BlobsRetryable)
+}
+
 func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	content := []byte("cataloged alternate copies")

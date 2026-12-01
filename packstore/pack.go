@@ -95,7 +95,7 @@ type PackStats struct {
 type retryHashes map[Hash]uint8
 
 const (
-	// The final sweep cannot revisit noncanonical candidate paths.
+	// A refused noncanonical path is reported for this pass; later passes cannot revisit it after packing.
 	retryOutsideSweep uint8 = 1 << iota
 	// Packing and the sweep can observe the same corrupt copy.
 	corruptionCounted

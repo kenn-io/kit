@@ -76,12 +76,15 @@
   Maintainer can seal once before it learns them. Remember only what reading
   proved: content that fails its hash or size check (`ErrContentMismatch`,
   `pack.ErrBlobMismatch`) or exceeds a size limit. Other read failures, such
-  as permissions or a full scratch disk, count in `BlobsRetryable` once per hash
-  left unfinished at the end of the pass, never in `BlobsCorrupt`; a proven
-  mismatch in another copy of the same hash still counts in `BlobsCorrupt`. Conflicts and
+  as permissions or a full scratch disk, count once per hash in `BlobsRetryable`,
+  never in `BlobsCorrupt`, and are not remembered by readiness. A proven mismatch
+  in another copy still counts in `BlobsCorrupt`. A refused noncanonical path
+  beside a verified copy counts as a retry for that pass; once packed, the hash
+  no longer lists that path, so later passes cannot retry it. Conflicts and
   missing files are rechecked every pass. The decoder and verifier wrap file
   read errors in `ErrContentMismatch`, so loose file reads go through
-  `looseFileReader`, which marks them as `looseReadError`; that marker wins. A remembered rejection holds only
+  `looseFileReader`, which marks them as `looseReadError`; that marker wins.
+  A remembered rejection holds only
   while the cataloged size, the row conflict state, and every path's
   existence, length, and modification time stay the same, so a repair, a new
   copy, or a catalog fix makes the member eligible again.
