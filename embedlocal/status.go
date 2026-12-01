@@ -9,7 +9,6 @@ import (
 
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/selfupdate"
 )
 
 // Status describes shared local files and Ollama independently of app settings.
@@ -68,11 +67,11 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 			}
 		}
 	}
-	bundle, ready, err := selectBundle(dir, opts.Model)
+	_, ready, older, err := selectBundle(dir, opts.Model)
 	if err != nil {
 		return Status{}, err
 	}
-	if !ready || selfupdate.IsNewer(embedassets.BundleTag, filepath.Base(bundle)) {
+	if !ready || older {
 		status.DownloadBytes += bundleDownloadBytes
 	}
 	missing, err := embedassets.MissingModel(modelDir, assets, false)

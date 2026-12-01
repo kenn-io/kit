@@ -117,13 +117,12 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 			}
 		}
 	}
-	bundle, ready, err := selectBundle(dir, opts.Model)
+	bundle, ready, older, err := selectBundle(dir, opts.Model)
 	if err != nil {
 		return Installation{}, err
 	}
 	result := Installation{filepath.Join(bundle, embedassets.ExecutableName()), dir}
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
-	older := ready && selfupdate.IsNewer(embedassets.BundleTag, filepath.Base(bundle))
 	modelDir, _, err := embedassets.SelectedModel(dir, opts.Model)
 	if err != nil {
 		return Installation{}, err
@@ -247,24 +246,26 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	return result, nil
 }
 
-// selectBundle prefers the pinned server, reusing complete cached bundles for text
-// only when the pinned directory is absent. An incomplete pinned bundle needs repair.
-func selectBundle(dir, model string) (string, bool, error) {
-	bundle := filepath.Join(dir, "bin", embedassets.BundleTag)
-	ready := checkBundle(bundle) == nil
-	if _, err := os.Stat(bundle); !ready && errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
-		older, err := os.ReadDir(filepath.Join(dir, "bin"))
+// selectBundle prefers the pinned server, reusing the highest complete cached bundle
+// for text only when the pinned directory is absent. It also reports whether a cached
+// bundle older than the pinned one makes an upgrade worth offering. An incomplete
+// pinned bundle needs repair.
+func selectBundle(dir, model string) (string, bool, bool, error) {
+	bundle, older := filepath.Join(dir, "bin", embedassets.BundleTag), false
+	if _, err := os.Stat(bundle); errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
+		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", false, err
+			return "", false, false, err
 		}
-		for _, entry := range older {
+		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			if entry.IsDir() && (!ready || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkBundle(candidate) == nil {
-				bundle, ready = candidate, true
+			older = older || entry.IsDir() && selfupdate.IsNewer(embedassets.BundleTag, entry.Name()) && checkBundle(candidate) == nil
+			if entry.IsDir() && (checkBundle(bundle) != nil || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkBundle(candidate) == nil {
+				bundle = candidate
 			}
 		}
 	}
-	return bundle, ready, nil
+	return bundle, checkBundle(bundle) == nil, older, nil
 }
 
 func checkBundle(dir string) error {
