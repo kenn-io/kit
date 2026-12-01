@@ -45,11 +45,11 @@
 
 ## Background verification
 
-- Bounded checks read every live packed entry; zero-budget checks read only entries with a canonical loose candidate. The preflight must stay at least as permissive as `findAnyValidCanonicalLoose`. `BlobsChecked` counts reads.
+- The canonical loose preflight must stay at least as permissive as `findAnyValidCanonicalLoose`. `BlobsChecked` counts payload reads.
 - A positive `PackOptions.MaxVerifyBytes` bounds existing packed-entry checks,
   continues in physical order across successful calls on the same maintainer,
-  and leaves packing and required deletion checks active. Zero examines every
-  indexed entry, reading packed bytes only as described above.
+  and reads live entries while leaving packing and required deletion checks active.
+  Zero examines every indexed entry, reading only those with a canonical loose candidate.
   Capture the last indexed entry at the start of each sweep
   so continued ingestion cannot postpone revisiting older entries. A failed or
   canceled pass keeps the entries it examined, so a deadline that keeps

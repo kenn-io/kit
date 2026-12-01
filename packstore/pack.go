@@ -29,8 +29,8 @@ type PackOptions struct {
 	// MaxVerifyBytes bounds existing packed-content checks by the larger of
 	// raw and stored bytes, allowing one entry to exceed the remaining budget.
 	// Zero examines every indexed entry, reading packed bytes for entries with
-	// a loose repair source. Positive values read live entries and resume across calls on
-	// this Maintainer, up to the last entry present when the sweep started.
+	// a loose repair source. Positive values read live entries and resume across
+	// calls on this Maintainer, up to the last entry present when the sweep started.
 	// A pass that fails or is canceled keeps the progress it made, except
 	// that it resumes before any repair it found but did not commit, unless
 	// the repair's loose source proved bad.
@@ -59,7 +59,8 @@ type PackOptions struct {
 
 const defaultMaxLooseAge = 24 * time.Hour
 
-// PackStats summarizes committed and repair outcomes.
+// PackStats summarizes committed and repair outcomes. BlobsCorrupt includes damaged
+// packed entries found during verification, even when repaired in the same pass.
 type PackStats struct {
 	// BlobsChecked counts indexed entries whose packed bytes were read.
 	BlobsChecked int
@@ -319,7 +320,7 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 			return nil, false, nil
 		}
 	}
-	stream, _, err := m.store.openPackedStream(ctx, entry.Hash, &entry)
+	stream, _, read, err := m.store.openPackedStreamWithPolicy(ctx, entry.Hash, &entry, true)
 	if err == nil {
 		_, err = io.Copy(io.Discard, stream)
 		err = errors.Join(err, stream.Close())
@@ -328,6 +329,10 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 		return nil, true, nil
 	}
 	corrupt := errors.Is(ClassifyIntegrityError(err), ErrPhysicalCorrupt)
+	read = read && corrupt
+	if corrupt {
+		stats.BlobsCorrupt++
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
@@ -336,17 +341,14 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 		return nil, false, err
 	}
 	if !valid {
-		if corrupt {
-			stats.BlobsCorrupt++
-		}
-		return nil, corrupt, nil
+		return nil, read, nil
 	}
 	// Keep the unreadable mapping authoritative until the verified replacement
 	// is sealed and AdoptPack atomically advances the catalog.
 	return &Candidate{
 		Hash: entry.Hash, OriginalHashes: append([]string(nil), reference.OriginalHashes...),
 		Paths: []string{m.layout.CompressedLoosePath(entry.Hash), m.layout.LoosePath(entry.Hash)}, Size: logicalSize,
-	}, corrupt, nil
+	}, read, nil
 }
 
 func (m *Maintainer) reconcileOrphans(ctx context.Context, refs map[Hash]Reference, stats *PackStats) error {

@@ -125,6 +125,7 @@ func TestPackVerificationRevisitsRepairsDeferredByPackingBudget(t *testing.T) {
 		require.NoError(t, err)
 		if pass == 0 {
 			assert.Equal(t, 2, stats.BlobsChecked)
+			assert.Equal(t, 2, stats.BlobsCorrupt, "both damaged entries were found before one repair was deferred")
 			assert.True(t, stats.VerificationPending)
 		}
 		assert.Equal(t, 1, stats.BlobsPacked)

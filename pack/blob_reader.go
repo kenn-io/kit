@@ -44,6 +44,12 @@ type storedStream struct {
 	count uint64
 }
 
+type payloadReadError struct{ err error }
+
+func (e *payloadReadError) Error() string { return e.err.Error() }
+func (e *payloadReadError) Unwrap() error { return e.err }
+func (e *payloadReadError) PayloadRead()  {}
+
 func (s *storedStream) Read(p []byte) (int, error) {
 	if err := s.ctx.Err(); err != nil {
 		return 0, err
@@ -121,7 +127,7 @@ func (r *Reader) OpenBlobWithOptions(
 			zstd.WithDecoderMaxMemory(decoderMemory),
 			zstd.WithDecoderMaxWindow(windowLimit))
 		if err != nil {
-			return nil, fmt.Errorf("%w: opening zstd stream for blob %s: %w", ErrCorrupt, entry.ID, err)
+			return nil, &payloadReadError{fmt.Errorf("%w: opening zstd stream for blob %s: %w", ErrCorrupt, entry.ID, err)}
 		}
 		result.decoder = decoder
 		result.decoded = decoder
@@ -134,16 +140,24 @@ func (r *Reader) OpenBlobWithOptions(
 
 func (r *Reader) streamingWindow(entry Entry) (uint64, error) {
 	headerBytes := make([]byte, min(entry.StoredLen, uint64(zstd.HeaderMaxSize)))
-	if _, err := r.f.ReadAt(headerBytes, int64(entry.Offset)); err != nil {
-		return 0, fmt.Errorf("%w: reading zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
+	if n, err := r.f.ReadAt(headerBytes, int64(entry.Offset)); err != nil {
+		err = fmt.Errorf("%w: reading zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
+		if n > 0 {
+			err = &payloadReadError{err}
+		}
+		return 0, err
 	}
 	var header zstd.Header
 	if err := header.Decode(headerBytes); err != nil {
-		return 0, fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
+		err = fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
+		if len(headerBytes) > 0 {
+			err = &payloadReadError{err}
+		}
+		return 0, err
 	}
 	if header.HasFCS && header.FrameContentSize != entry.RawLen {
-		return 0, fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
-			ErrCorrupt, header.FrameContentSize, entry.RawLen, entry.ID)
+		return 0, &payloadReadError{fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
+			ErrCorrupt, header.FrameContentSize, entry.RawLen, entry.ID)}
 	}
 	if header.SingleSegment {
 		return max(header.FrameContentSize, uint64(zstd.MinWindowSize)), nil

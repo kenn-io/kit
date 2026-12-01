@@ -270,6 +270,36 @@ func TestPackExhaustiveVerificationCountsOnlyEntriesItReads(t *testing.T) {
 	assert.Equal(t, 1, stats.BlobsChecked)
 }
 
+func TestPackBoundedVerificationDoesNotCountUnreadPayload(t *testing.T) {
+	for _, mismatch := range []bool{true, false} {
+		name := "unreadable pack"
+		if mismatch {
+			name = "index mismatch"
+		}
+		t.Run(name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			entry := seedOneEntryPacks(t, layout, catalog, repeatedContents(1), time.Now())[0]
+			limits := DefaultLimits()
+			if mismatch {
+				entry.CRC32C ^= 1
+				catalog.entries[entry.Hash] = entry
+			} else {
+				limits.BlobBytes = 512
+			}
+			maintainer := newMaintainerForTest(t, catalog, layout, limits)
+			stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 2048})
+			require.NoError(t, err)
+			assert.Zero(t, stats.BlobsChecked)
+			if mismatch {
+				assert.Equal(t, 1, stats.BlobsCorrupt)
+			} else {
+				assert.Zero(t, stats.BlobsCorrupt)
+			}
+		})
+	}
+}
+
 // recordListingCatalog refuses per-pack record lookups.
 type recordListingCatalog struct {
 	*maintenanceCatalog
