@@ -67,7 +67,6 @@ func TestPackVerificationBudgetContinuesAndStillPacks(t *testing.T) {
 	assert.NotEqual(t, second.PackID, catalog.entries[second.Hash].PackID)
 	got, _ = readStoreTest(t, maintainer.store, second.Hash)
 	assert.Equal(t, content, got)
-	// Exhaustive callers scan the inventory without reading packed-only entries.
 	stats, err = maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(t, err)
 	assert.False(t, stats.VerificationPending)
