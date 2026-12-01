@@ -54,12 +54,14 @@
   so continued ingestion cannot postpone revisiting older entries. A failed or
   canceled pass keeps the entries it examined, so a deadline that keeps
   expiring cannot pin the sweep to one window. A repair found but not
-  committed, through failure or a packing budget, moves the resume point back
-  to just before that repair. A source that cannot be read or is proven bad
-  lets the sweep advance and gets another chance on the next sweep. An
-  exhaustive pass (zero) starts from the beginning and records its own
-  position, so a retryable repair it finds is not hidden behind an earlier
-  bounded cursor. A new maintainer starts a fresh sweep.
+  committed, through failure, a packing budget, or a retryable read failure
+  such as a full disk, moves the resume point back to just before that repair
+  so it is found again; never advance past such a repair. Only a repair whose
+  loose source is proven bad (content mismatch or a size limit) lets the sweep
+  advance, so an unrepairable entry cannot pin it. An exhaustive pass (zero)
+  starts from the beginning and records its own position, so a retryable
+  repair it finds is not hidden behind an earlier bounded cursor. A new
+  maintainer starts a fresh sweep.
 
 ## Pack growth
 
@@ -74,10 +76,9 @@
   Maintainer can seal once before it learns them. Remember only what reading
   proved: content that fails its hash or size check (`ErrContentMismatch`,
   `pack.ErrBlobMismatch`) or exceeds a size limit. Other read failures, such
-  as permissions or a full scratch disk, count once per hash in `BlobsRetryable`,
-  never in `BlobsCorrupt`, and are not remembered by readiness. A proven mismatch
-  in another canonical copy still counts in `BlobsCorrupt`. A refused
-  noncanonical path does not prevent packing a verified copy. Conflicts and
+  as permissions or a full scratch disk, count once per hash in
+  `BlobsRetryable`, never in `BlobsCorrupt`; a proven mismatch in another
+  canonical copy still counts in `BlobsCorrupt`. Conflicts and
   missing files are rechecked every pass. The decoder and verifier wrap file
   read errors in `ErrContentMismatch`, so loose file reads go through
   `looseFileReader`, which marks them as `looseReadError`; that marker wins. A remembered rejection holds only

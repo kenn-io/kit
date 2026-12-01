@@ -65,20 +65,19 @@ type PackStats struct {
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
 	// captured end wait for the next one.
-	VerificationPending bool
-	PacksSealed         int
-	BlobsPacked         int
-	BytesPacked         int64
-	PacksAdopted        int
-	PacksRemoved        int
-	PacksQuarantined    int
-	PacksUnreadable     int
-	RecordsDropped      int
-	MappingsPruned      int64
-	BlobsMissing        int
-	BlobsCorrupt        int
-	// BlobsRetryable counts distinct hashes left for retry at the end of the pass.
-	BlobsRetryable             int
+	VerificationPending        bool
+	PacksSealed                int
+	BlobsPacked                int
+	BytesPacked                int64
+	PacksAdopted               int
+	PacksRemoved               int
+	PacksQuarantined           int
+	PacksUnreadable            int
+	RecordsDropped             int
+	MappingsPruned             int64
+	BlobsMissing               int
+	BlobsCorrupt               int
+	BlobsRetryable             int // distinct hashes left for retry at the end of the pass
 	BlobsDeferredOversized     int
 	PacksDeferredOversized     int
 	LooseSwept                 int
@@ -163,7 +162,7 @@ func (m *Maintainer) pack(ctx context.Context, opts PackOptions, retry retryHash
 	if err != nil {
 		return stats, err
 	}
-	repairRetryable := len(retry) > 0
+	repairRetryable := false
 	if err := m.packCandidates(ctx, recoveries, opts, &stats, packCandidatePolicy{
 		commit:          m.catalog.AdoptPack,
 		openPin:         m.openVerificationPin,

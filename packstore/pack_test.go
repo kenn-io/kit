@@ -860,29 +860,24 @@ func TestPackPreservesDualCopiesWhenNeitherVerifies(t *testing.T) {
 
 func TestPackReadableCopyWithRefusedNoncanonicalCopy(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		compressed bool
-		corrupt    bool
+		name    string
+		corrupt bool
 	}{
-		{name: "canonical copies", compressed: true},
-		{name: "corrupt canonical copy", compressed: true, corrupt: true},
+		{name: "canonical copies"},
+		{name: "corrupt canonical copy", corrupt: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
 			content := []byte("cataloged alternate copies")
 			hash := writeMaintenanceLoose(t, layout, content)
-			paths := []string{layout.LoosePath(hash)}
-			if tc.compressed {
-				compressedContent := content
-				if tc.corrupt {
-					compressedContent = bytes.Repeat([]byte("x"), len(content))
-				}
-				writeCompressedLooseFixture(t, layout, hash, int64(len(content)), compressedContent, nil)
-				paths = append(paths, layout.CompressedLoosePath(hash))
+			compressedContent := content
+			if tc.corrupt {
+				compressedContent = bytes.Repeat([]byte("x"), len(content))
 			}
+			writeCompressedLooseFixture(t, layout, hash, int64(len(content)), compressedContent, nil)
 			alternate := filepath.Join(layout.Root(), "alternate-one")
 			require.NoError(t, os.WriteFile(alternate, content, 0o600))
-			paths = append(paths, alternate)
+			paths := []string{layout.LoosePath(hash), layout.CompressedLoosePath(hash), alternate}
 			catalog := newMaintenanceCatalog()
 			addMaintenanceCandidate(catalog, Candidate{Hash: hash, Paths: paths, Size: int64(len(content))})
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
