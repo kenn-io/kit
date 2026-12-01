@@ -442,13 +442,14 @@ func TestPackRetriesLooseContentAfterOperationalFailure(t *testing.T) {
 	catalog.addLoose(first, layout.LoosePath(first))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 	maintainer.openVerificationPin = func(string) (identityPin, fs.FileInfo, error) {
-		return nil, nil, errors.New("scratch disk full")
+		return nil, nil, fs.ErrPermission
 	}
 	opts := PackOptions{MinSealBytes: 4096, MaxLooseAge: time.Hour, Now: now}
 
 	stats, err := maintainer.Pack(t.Context(), opts)
 	require.NoError(t, err)
-	require.Equal(t, 1, stats.BlobsCorrupt)
+	require.Zero(t, stats.BlobsCorrupt)
+	require.Equal(t, 1, stats.BlobsRetryable)
 	require.Zero(t, stats.PacksSealed)
 
 	maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
@@ -501,7 +502,8 @@ func TestPackRetriesCompressedLooseContentAfterReadFailure(t *testing.T) {
 
 	stats, err := maintainer.Pack(t.Context(), opts)
 	require.NoError(t, err)
-	require.Equal(t, 1, stats.BlobsCorrupt)
+	require.Zero(t, stats.BlobsCorrupt)
+	require.Equal(t, 1, stats.BlobsRetryable)
 	require.Zero(t, stats.BlobsPacked)
 
 	readLooseFile = original

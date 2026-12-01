@@ -450,6 +450,64 @@ func TestSweepLooseDoesNotReportValidSourceCorruptWhenRemovalPinIsUnavailable(t 
 	assert.FileExists(layout.LoosePath(entry.Hash))
 }
 
+func TestSweepLooseRetriesReadFailure(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	layout := layoutForStoreTest(t)
+	content := []byte("valid redundant loose source")
+	entry := buildStoreTestPack(t, layout, content)
+	require.Equal(entry.Hash, writeMaintenanceLoose(t, layout, content))
+	catalog := newMaintenanceCatalog()
+	catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
+	catalog.entries[entry.Hash] = entry
+	catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	original := readLooseFile
+	readLooseFile = func(*os.File) io.Reader { return failingReader{} }
+	t.Cleanup(func() { readLooseFile = original })
+	var stats PackStats
+
+	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats))
+	assert.Zero(stats.BlobsCorrupt)
+	assert.Equal(1, stats.BlobsRetryable)
+	assert.FileExists(layout.LoosePath(entry.Hash))
+
+	readLooseFile = original
+	stats = PackStats{}
+	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats))
+	assert.Equal(1, stats.LooseSwept)
+	assert.Zero(stats.BlobsRetryable)
+}
+
+func TestPackRetriesRefusedLooseRead(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := []byte("valid loose source")
+	hash := writeMaintenanceLoose(t, layout, content)
+	catalog.addLoose(hash, layout.LoosePath(hash))
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	maintainer.openVerificationPin = func(string) (identityPin, fs.FileInfo, error) {
+		return nil, nil, fs.ErrPermission
+	}
+
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(err)
+	assert.Zero(stats.BlobsCorrupt)
+	assert.Equal(1, stats.BlobsRetryable)
+	assert.Zero(stats.BlobsPacked)
+	assert.FileExists(layout.LoosePath(hash))
+
+	maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
+	stats, err = maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(err)
+	assert.Equal(1, stats.BlobsPacked)
+	assert.Zero(stats.BlobsRetryable)
+	got, _ := readStoreTest(t, maintainer.store, hash)
+	assert.Equal(content, got)
+}
+
 func TestPackDoesNotRequireRemovalAuthorityForReadableCandidate(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

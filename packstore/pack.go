@@ -65,18 +65,20 @@ type PackStats struct {
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
 	// captured end wait for the next one.
-	VerificationPending        bool
-	PacksSealed                int
-	BlobsPacked                int
-	BytesPacked                int64
-	PacksAdopted               int
-	PacksRemoved               int
-	PacksQuarantined           int
-	PacksUnreadable            int
-	RecordsDropped             int
-	MappingsPruned             int64
-	BlobsMissing               int
-	BlobsCorrupt               int
+	VerificationPending bool
+	PacksSealed         int
+	BlobsPacked         int
+	BytesPacked         int64
+	PacksAdopted        int
+	PacksRemoved        int
+	PacksQuarantined    int
+	PacksUnreadable     int
+	RecordsDropped      int
+	MappingsPruned      int64
+	BlobsMissing        int
+	BlobsCorrupt        int
+	// BlobsRetryable counts blobs left for a later pass after a temporary read failure.
+	BlobsRetryable             int
 	BlobsDeferredOversized     int
 	PacksDeferredOversized     int
 	LooseSwept                 int
@@ -847,6 +849,8 @@ func (m *Maintainer) packCandidates(
 			if errors.Is(readErr, ErrBlobTooLarge) {
 				stats.BlobsDeferredOversized++
 				skip = looseOversized
+			} else if retryable {
+				stats.BlobsRetryable++
 			} else {
 				stats.BlobsCorrupt++
 			}
@@ -1416,6 +1420,7 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		}
 		present := 0
 		verified := 0
+		retryable := false
 		for _, candidate := range []struct {
 			path     string
 			encoding LooseEncoding
@@ -1445,6 +1450,9 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return err
 				}
+				_, limit := errors.AsType[*LimitError](err)
+				_, failedRead := errors.AsType[*retryableLooseError](classifyLooseFailure(err))
+				retryable = retryable || (!limit && failedRead)
 				continue
 			}
 			verified++
@@ -1478,7 +1486,11 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 			}
 		}
 		if present > 0 && verified == 0 {
-			stats.BlobsCorrupt++
+			if retryable {
+				stats.BlobsRetryable++
+			} else {
+				stats.BlobsCorrupt++
+			}
 		}
 	}
 	if !allowOrphanRemoval {
