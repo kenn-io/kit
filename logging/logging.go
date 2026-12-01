@@ -400,8 +400,7 @@ func pruneDailyFiles(activePath string) error {
 		suffix := name[10:]
 		if suffix != ".log" {
 			number, ok := strings.CutPrefix(suffix, ".log.")
-			n, err := strconv.Atoi(number)
-			if !ok || err != nil || n < 1 || strconv.Itoa(n) != number {
+			if _, valid := rotationNumber(number); !ok || !valid {
 				continue
 			}
 		}
@@ -539,8 +538,8 @@ func pruneRotated(path string, keep int) error {
 	}
 	for _, match := range matches {
 		suffix := strings.TrimPrefix(match, path+".")
-		n, err := strconv.Atoi(suffix)
-		if err != nil || n <= keep {
+		n, ok := rotationNumber(suffix)
+		if !ok || n <= keep {
 			continue
 		}
 		if err := os.Remove(match); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -548,6 +547,11 @@ func pruneRotated(path string, keep int) error {
 		}
 	}
 	return nil
+}
+
+func rotationNumber(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n > 0 && strconv.Itoa(n) == s
 }
 
 func newRunID() string {

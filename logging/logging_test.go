@@ -194,6 +194,8 @@ func TestFileRotationAndRetention(t *testing.T) {
 	writeFile(t, path+".1", "old-1")
 	writeFile(t, path+".2", "old-2")
 	writeFile(t, path+".3", "stale")
+	writeFile(t, path+".+99", "unrelated")
+	writeFile(t, path+".099", "unrelated")
 
 	_, res, err := NewLogger(Options{
 		Stderr: &bytes.Buffer{},
@@ -224,6 +226,8 @@ func TestFileRotationAndRetention(t *testing.T) {
 	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
 		require.FailNow(fmt.Sprintf(".3 should be pruned, stat err = %v", err))
 	}
+	assert.FileExists(t, path+".+99")
+	assert.FileExists(t, path+".099")
 }
 
 func TestDailyFileRetention(t *testing.T) {
