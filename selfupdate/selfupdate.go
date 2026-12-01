@@ -27,6 +27,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"go.kenn.io/kit/internal/binaryprobe"
+	"go.kenn.io/kit/internal/httpretry"
 	"go.kenn.io/kit/internal/renamebusy"
 	"go.kenn.io/kit/pathresolve"
 )
@@ -1051,30 +1052,33 @@ func requireHTTPSURL(rawURL, label string) error {
 }
 
 func (c Client) fetchReleaseManifest(ctx context.Context) (*Release, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.ReleaseManifestURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", c.userAgent())
-
-	resp, err := c.doHTTPRequest(req, true)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("release manifest returned %s", resp.Status)
-	}
-
-	var release Release
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return nil, err
-	}
-	if release.TagName == "" {
-		return nil, errors.New("release manifest missing tag_name")
-	}
-	return &release, nil
+	c = c.retryClient()
+	return httpretry.Do(ctx, func() (*Release, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.ReleaseManifestURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", c.userAgent())
+		resp, err := c.doHTTPRequest(req, true)
+		if err != nil {
+			if resp == nil && ctx.Err() == nil && (isTemporary(err) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, httpretry.Temporary{Err: err}
+			}
+			return nil, backoff.Permanent(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, httpretry.Status(resp, fmt.Errorf("release manifest returned %s", resp.Status))
+		}
+		var release Release
+		if err := json.NewDecoder(httpretry.Body{ReadCloser: resp.Body}).Decode(&release); err != nil {
+			return nil, err
+		}
+		if release.TagName == "" {
+			return nil, errors.New("release manifest missing tag_name")
+		}
+		return &release, nil
+	})
 }
 
 func (c Client) fetchLatestReleaseFromWeb(ctx context.Context) (*Release, error) {
@@ -1218,16 +1222,9 @@ func releaseTagFromURL(u *url.URL) (string, error) {
 }
 
 func (c Client) fetchChecksumFromFile(ctx context.Context, url, assetName string) (string, error) {
-	client := *c.httpClient()
-	transport := client.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	defaultTransport, isHTTPTransport := transport.(*http.Transport)
-	client.Transport = checksumTransport{base: transport, custom: client.Transport != nil && (!isHTTPTransport || defaultTransport != http.DefaultTransport)}
-	c.HTTPClient = &client
+	c = c.retryClient()
 
-	body, err := checksumRetry(ctx, func() ([]byte, error) {
+	body, err := httpretry.Do(ctx, func() ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return nil, backoff.Permanent(err)
@@ -1235,8 +1232,8 @@ func (c Client) fetchChecksumFromFile(ctx context.Context, url, assetName string
 		req.Header.Set("User-Agent", c.userAgent())
 		resp, err := c.doHTTPRequest(req, c.requireHTTPSForUnsignedChecksums())
 		if err != nil {
-			if resp == nil && ctx.Err() == nil && (checksumTransportError(err) || errors.Is(err, context.DeadlineExceeded)) {
-				return nil, err
+			if resp == nil && ctx.Err() == nil && (isTemporary(err) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, httpretry.Temporary{Err: err}
 			}
 			return nil, backoff.Permanent(err)
 		}
@@ -1246,19 +1243,12 @@ func (c Client) fetchChecksumFromFile(ctx context.Context, url, assetName string
 			if resp.StatusCode == http.StatusNotFound {
 				return nil, backoff.Permanent(fmt.Errorf("%w: %s", errChecksumAssetNotFound, resp.Status))
 			}
-			err := fmt.Errorf("failed to fetch checksums: %s", resp.Status)
-			if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 && resp.StatusCode <= 599 {
-				if delay := checksumRetryAfter(resp.Header.Get("Retry-After")); delay > 0 {
-					return nil, backoff.RetryAfter(delay, err)
-				}
-				return nil, err
-			}
-			return nil, backoff.Permanent(err)
+			return nil, httpretry.Status(resp, fmt.Errorf("failed to fetch checksums: %s", resp.Status))
 		}
 
-		body, err := readLimited(checksumBody{resp.Body}, maxChecksumBytes)
+		body, err := readLimited(httpretry.Body{ReadCloser: resp.Body}, maxChecksumBytes)
 		if err != nil {
-			if checksumTransportError(err) && ctx.Err() == nil {
+			if isTemporary(err) && ctx.Err() == nil {
 				return nil, err
 			}
 			return nil, backoff.Permanent(err)

@@ -2012,12 +2012,15 @@ func TestCheckRetriesChecksum(t *testing.T) {
 }
 
 func TestChecksumRetryStatuses(t *testing.T) {
-	for _, status := range []int{408, 429, 500, 599} {
+	for _, status := range []int{403, 408, 429, 500, 599} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var requests atomic.Int32
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					if requests.Add(1) == 1 {
+						if status == 403 {
+							w.Header().Set("Retry-After", "1")
+						}
 						w.WriteHeader(status)
 						return
 					}
@@ -2077,8 +2080,8 @@ func TestChecksumRetryAfter(t *testing.T) {
 	}{
 		{"seconds", "2", 2 * time.Second},
 		{"date", "Sat, 01 Jan 2000 00:00:03 GMT", 3 * time.Second},
-		{"cap", "999999999999999999999999", 10 * time.Second},
-		{"date cap", "Sat, 01 Jan 2000 00:01:00 GMT", 10 * time.Second},
+		{"cap", "999999999999999999999999", 60 * time.Second},
+		{"date cap", "Sat, 01 Jan 2000 00:01:00 GMT", 60 * time.Second},
 		{"invalid", "garbage", 0},
 		{"negative", "-1", 0},
 		{"expired", "Fri, 31 Dec 1999 23:59:59 GMT", 0},
@@ -2211,7 +2214,7 @@ func TestChecksumRetryAllowsThreeCappedWaits(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, testHash64, checksum)
 		assert.EqualValues(t, 4, requests.Load())
-		assert.Equal(t, 30*time.Second, time.Since(start))
+		assert.Equal(t, 90*time.Second, time.Since(start))
 	})
 }
 
@@ -2322,6 +2325,35 @@ func TestChecksumRetryStopsOnCorruptGzip(t *testing.T) {
 					require.ErrorAs(t, err, &corrupt)
 				}
 				assert.EqualValues(t, 1, requests.Load())
+			})
+		})
+	}
+}
+
+func TestReleaseManifestRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		statuses []int
+		want     string
+	}{
+		{"retry", []int{503, 200}, ""}, {"missing", []int{404}, "404"}, {"exhausted", []int{503, 503, 503, 503}, "gave up after 4 tries"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					n := int(calls.Add(1)) - 1
+					w.WriteHeader(tc.statuses[min(n, len(tc.statuses)-1)])
+					_, _ = io.WriteString(w, `{"tag_name":"v1.0.0"}`)
+				}))
+				release, err := (Client{HTTPClient: server.Client(), ReleaseManifestURL: "https://example.com"}).fetchReleaseManifest(t.Context())
+				if tc.want != "" {
+					require.ErrorContains(t, err, tc.want)
+				} else {
+					require.NoError(t, err)
+					assert.Equal(t, "v1.0.0", release.TagName)
+				}
+				assert.EqualValues(t, len(tc.statuses), calls.Load())
 			})
 		})
 	}

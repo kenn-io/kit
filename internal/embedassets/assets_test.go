@@ -1,9 +1,11 @@
 package embedassets
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -43,11 +46,13 @@ func TestCacheRejectsBadDownloads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "model")
+			calls := 0
 			require.NoError(t, os.WriteFile(path, []byte("old corrupt cache"), 0o600))
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; _, _ = w.Write([]byte(tc.body)) }))
 			defer server.Close()
 			a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), tc.size}
 			require.Error(t, CacheAsset(t.Context(), server.Client(), dir, a))
+			assert.Equal(t, 1, calls)
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, "old corrupt cache", string(got))
@@ -56,6 +61,82 @@ func TestCacheRejectsBadDownloads(t *testing.T) {
 			assert.Len(t, entries, 1)
 		})
 	}
+}
+
+func TestDownloadAssetRetries(t *testing.T) {
+	data := []byte("a complete model")
+	digest := sha256.Sum256(data)
+	for _, tc := range []struct {
+		name      string
+		statuses  []int
+		wantCalls int
+		wantError string
+	}{
+		{"interrupted then unavailable", []int{0, 503, 200}, 3, ""},
+		{"missing", []int{404}, 1, "404 Not Found"},
+		{"exhausted", []int{503, 503, 503, 503}, 4, "gave up after 4 tries"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					status := tc.statuses[calls]
+					calls++
+					if status == 0 {
+						w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+						_, _ = w.Write(data[:len(data)/2])
+						return
+					}
+					w.WriteHeader(status)
+					if status == 200 {
+						_, _ = w.Write(data)
+					}
+				}))
+				dir := t.TempDir()
+				var progress bytes.Buffer
+				err := DownloadAsset(t.Context(), server.Client(), dir, Asset{"model", server.URL, hex.EncodeToString(digest[:]), int64(len(data))}, &progress)
+				if tc.wantError != "" {
+					require.ErrorContains(t, err, tc.wantError)
+				} else {
+					require.NoError(t, err)
+					got, err := os.ReadFile(filepath.Join(dir, "model"))
+					require.NoError(t, err)
+					assert.Equal(t, data, got)
+					assert.Equal(t, len(data), progress.Len())
+				}
+				assert.Equal(t, tc.wantCalls, calls)
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				if tc.wantError != "" {
+					assert.Empty(t, entries)
+				} else {
+					assert.Len(t, entries, 1)
+				}
+			})
+		})
+	}
+}
+
+func TestDownloadAssetCancelDuringRetryWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	served := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.(http.Flusher).Flush()
+		close(served)
+	}))
+	defer server.Close()
+	done := make(chan error, 1)
+	dir := t.TempDir()
+	go func() { done <- DownloadAsset(ctx, server.Client(), dir, Asset{Name: "model", URL: server.URL}, nil) }()
+	<-served
+	cancel()
+	err := <-done
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, calls)
 }
 
 func TestVerifyStopsAfterSizeLimit(t *testing.T) {
@@ -156,4 +237,55 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	loaded, err := InstalledModel(root, TextModel)
 	require.NoError(t, err)
 	assert.Equal(t, dir, loaded)
+}
+
+func TestDownloadRetryAfterCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 59*time.Second)
+		defer cancel()
+		err := DownloadAsset(ctx, server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL}, nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, 1, calls)
+	})
+}
+
+func TestDownloadRetryAfterWaitAndCorruptGzip(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprint(corrupt), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var calls int
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					if corrupt {
+						w.Header().Set("Content-Encoding", "gzip")
+						_, _ = w.Write([]byte("invalid gzip"))
+						return
+					}
+					if calls == 1 {
+						w.Header().Set("Retry-After", "60")
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					_, _ = w.Write([]byte("model"))
+				}))
+				sum := sha256.Sum256([]byte("model"))
+				err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
+				if corrupt {
+					require.Error(t, err)
+					assert.Equal(t, 1, calls)
+				} else {
+					require.NoError(t, err)
+					assert.Equal(t, 2, calls)
+					assert.Equal(t, time.Minute, time.Since(start))
+				}
+			})
+		})
+	}
 }

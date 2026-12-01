@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/internal/httpretry"
 )
 
 const revision = "e9b6763023c676ca8431644204f50c2b100d9aab"
@@ -74,8 +75,46 @@ func CacheAsset(ctx context.Context, client *http.Client, dir string, a Asset, o
 }
 
 // DownloadAsset verifies and publishes a download after the caller inspected the cache.
-// A non-nil progress writer receives response bytes as they arrive, before verification.
-func DownloadAsset(ctx context.Context, client *http.Client, dir string, a Asset, progress io.Writer, opts ...atomicfile.Option) (err error) {
+// A non-nil progress writer receives each byte position at most once, before verification.
+func DownloadAsset(ctx context.Context, client *http.Client, dir string, a Asset, progress io.Writer, opts ...atomicfile.Option) error {
+	var highWater int64
+	_, err := httpretry.Do(ctx, func() (struct{}, error) {
+		var writer io.Writer
+		if progress != nil {
+			writer = &downloadProgress{writer: progress, highWater: &highWater, size: a.Size}
+		}
+		return struct{}{}, downloadOnce(ctx, client, dir, a, writer, opts...)
+	})
+	if err != nil {
+		return fmt.Errorf("download %s: %w", a.Name, err)
+	}
+	return nil
+}
+
+type downloadProgress struct {
+	writer       io.Writer
+	highWater    *int64
+	offset, size int64
+}
+
+func (p *downloadProgress) Write(b []byte) (int, error) {
+	start := p.offset
+	p.offset += int64(len(b))
+	from, end := max(start, *p.highWater), min(p.offset, p.size)
+	if from < end {
+		n, err := p.writer.Write(b[from-start : end-start])
+		if err != nil {
+			return 0, err
+		}
+		if int64(n) != end-from {
+			return 0, io.ErrShortWrite
+		}
+		*p.highWater = end
+	}
+	return len(b), nil
+}
+
+func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset, progress io.Writer, opts ...atomicfile.Option) (err error) {
 	path := filepath.Join(dir, a.Name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
@@ -83,18 +122,21 @@ func DownloadAsset(ctx context.Context, client *http.Client, dir string, a Asset
 	}
 	res, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			return httpretry.Temporary{Err: err}
+		}
 		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("download: HTTP %d", res.StatusCode)
+		return httpretry.Status(res, fmt.Errorf("download: HTTP %s", res.Status))
 	}
 	file, err := atomicfile.Create(path, append(opts, atomicfile.WithPrivate())...)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Abort()) }()
-	var body io.Reader = res.Body
+	var body io.Reader = httpretry.Body{ReadCloser: res.Body}
 	if progress != nil {
 		body = io.TeeReader(body, progress)
 	}
