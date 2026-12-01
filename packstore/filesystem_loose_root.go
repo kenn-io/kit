@@ -292,7 +292,7 @@ func mutationDirectory(root *os.Root, rel string, durable bool) (*os.Root, bool,
 }
 
 func createRootStagedLoose(dir *os.Root) (*rootStagedLoose, error) {
-	file, name, err := createRootTemp(dir, ".staging-")
+	file, name, err := createRootTemp(dir, looseStagingPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}

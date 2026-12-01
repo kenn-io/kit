@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: claude-code/claude-opus-5.5, at: "2026-12-01T21:18:55Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:13:34Z" }
 ---
 
 # Adopting packed content storage
@@ -138,6 +138,8 @@ if err != nil {
 If the database transaction fails, the durable loose object is an authority-free
 orphan and can be reconciled later. Do not delete it as transaction rollback
 unless the application can prove that no concurrent member references it.
+`Pack`, `SweepOrphans`, and `SweepStaging` remove abandoned loose staging files
+under the maintenance lease.
 
 `looseWriteLimit` is application ingestion policy and is independent of the
 packed-maintenance `limits.BlobBytes` value. Reusing the maintenance limit here

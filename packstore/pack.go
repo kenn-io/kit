@@ -61,6 +61,7 @@ const defaultMaxLooseAge = 24 * time.Hour
 
 // PackStats summarizes committed and repair outcomes.
 type PackStats struct {
+	Staging StagingSweepStats
 	// BlobsChecked counts indexed entries examined, including those whose packed bytes are skipped.
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
@@ -121,6 +122,10 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		return stats, err
 	}
 	if err := m.cleanPackStaging(ctx); err != nil {
+		return stats, err
+	}
+	stats.Staging, err = m.removeLooseStaging(ctx)
+	if err != nil {
 		return stats, err
 	}
 	inventory, err := m.catalog.ListReferences(ctx)
@@ -1554,20 +1559,103 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 	return removed, deferred, nil
 }
 
+// StagingSweepStats counts removed loose-write staging files and their bytes.
+type StagingSweepStats struct {
+	FilesRemoved int
+	BytesRemoved int64
+}
+
+// SweepStaging removes abandoned loose-write staging files under the maintenance lease.
+func (m *Maintainer) SweepStaging(ctx context.Context) (StagingSweepStats, error) {
+	lease, err := m.coordinator.AcquireMaintenance(ctx)
+	if err != nil {
+		return StagingSweepStats{}, err
+	}
+	defer func() { _ = lease.Release() }()
+	return m.removeLooseStaging(ctx)
+}
+
+// removeLooseStaging runs under the maintenance lease, which excludes writers.
+func (m *Maintainer) removeLooseStaging(ctx context.Context) (StagingSweepStats, error) {
+	var stats StagingSweepStats
+	root := m.layout.Root()
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return stats, nil
+	}
+	if err != nil {
+		return stats, err
+	}
+	clean := func(dir string, files []os.DirEntry) error {
+		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(file.Name(), looseStagingPrefix) {
+				continue
+			}
+			path := filepath.Join(dir, file.Name())
+			info, err := os.Lstat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if err := os.Remove(path); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			stats.FilesRemoved++
+			stats.BytesRemoved += info.Size()
+		}
+		return nil
+	}
+	if err := clean(root, entries); err != nil {
+		return stats, err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		name := entry.Name()
+		if !entry.IsDir() || (len(name) != 2 || name == "pa") && (m.layout.staging != StagingStoreDirectory || name != m.layout.stagingDir) {
+			continue
+		}
+		dir := filepath.Join(root, name)
+		files, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return stats, err
+		}
+		if err := clean(dir, files); err != nil {
+			return stats, err
+		}
+	}
+	return stats, nil
+}
+
 // OrphanSweepStats summarizes an orphan sweep.
 type OrphanSweepStats struct {
+	Staging             StagingSweepStats
 	LooseOrphansRemoved int
 	// LooseOrphansDeferred counts orphans left in place because the store
 	// lacked permission to remove them. Later sweeps retry them.
 	LooseOrphansDeferred int
-	// Suppressed reports an incomplete reference inventory, so nothing was removed.
+	// Suppressed reports that an incomplete reference inventory prevented orphan removal.
 	Suppressed bool
 }
 
 // SweepOrphans removes canonical loose files the catalog does not reference,
 // without verifying, packing or repacking. Like Pack it holds the maintenance
-// lease, so it waits for in-flight writes, and it removes nothing when the
-// reference inventory is incomplete. A caller with a short time budget can
+// lease, so it waits for in-flight writes. An incomplete reference inventory
+// prevents canonical orphan removal. A caller with a short time budget can
 // run it before Pack so unreferenced space is reclaimed even when Pack does
 // not finish.
 func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error) {
@@ -1580,6 +1668,10 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 		return stats, err
 	}
 	defer func() { _ = lease.Release() }()
+	stats.Staging, err = m.removeLooseStaging(ctx)
+	if err != nil {
+		return stats, err
+	}
 	inventory, err := m.catalog.ListReferences(ctx)
 	if err != nil {
 		return stats, err

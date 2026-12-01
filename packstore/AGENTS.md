@@ -102,10 +102,11 @@
 
 ## Orphan removal
 
+- Loose staging cleanup holds the maintenance lease to exclude live writers.
 - `Pack` removes unreferenced canonical loose files only at its end, after
   verification and packing. `SweepOrphans` runs that removal alone so a caller
   with a short time budget can reclaim space before `Pack`. Both hold the
   maintenance lease, because a write publishes its file before the catalog
-  references it, and both remove nothing when the reference inventory is
-  incomplete. An orphan without removal permission is counted as deferred and
+  references it, and neither removes canonical orphans when the reference
+  inventory is incomplete. An orphan without removal permission is counted as deferred and
   skipped, so it cannot block reclaiming the orphans after it.

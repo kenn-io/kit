@@ -23,6 +23,7 @@ import (
 )
 
 const (
+	looseStagingPrefix   = ".staging-"
 	looseCopyBufferBytes = 32 << 10
 	looseZstdWindowBytes = 1 << 20
 )
@@ -693,7 +694,7 @@ func hexNibble(value byte) byte {
 }
 
 func createLooseStagingFile(dir string) (*stagedLooseFile, error) {
-	file, err := os.CreateTemp(dir, ".staging-")
+	file, err := os.CreateTemp(dir, looseStagingPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}
