@@ -185,12 +185,10 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backup: loading snapshot %s: %w", id, err)
 	}
-	var version struct {
-		MinReaderVersion int `json:"min_reader_version"`
-	}
-	if err := json.Unmarshal(data, &version); err != nil {
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
 		err = fmt.Errorf("backup: parsing snapshot %s: %w", id, err)
-		if !json.Valid(data) {
+		if _, ok := errors.AsType[*json.SyntaxError](err); ok {
 			return nil, &damagedManifestError{err}
 		}
 		return nil, err
@@ -202,11 +200,11 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	// run before the strict re-decode and the ID check below: a newer
 	// manifest must produce the actionable "upgrade the reader" error, not
 	// an unknown-field or corruption one.
-	if version.MinReaderVersion > SupportedReaderVersion {
+	if m.MinReaderVersion > SupportedReaderVersion {
 		return nil, fmt.Errorf(
 			"backup: snapshot %s requires reader version %d but this "+
 				"reader supports %d; upgrade the reader",
-			id, version.MinReaderVersion, SupportedReaderVersion)
+			id, m.MinReaderVersion, SupportedReaderVersion)
 	}
 	// A manifest claiming to be readable by this version must contain only
 	// fields this version knows: the ID recompute below hashes the parsed
@@ -217,84 +215,31 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	// stay allowed: RawMessage captures them verbatim and the ID covers them.
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var m Manifest
-	if err := dec.Decode(&m); err != nil {
+	var strict Manifest
+	if err := dec.Decode(&strict); err != nil {
 		return nil, fmt.Errorf(
 			"backup: snapshot %s carries fields this reader does not know "+
 				"but claims min_reader_version %d; the manifest is forged or "+
 				"its writer failed to bump the version: %w",
-			id, version.MinReaderVersion, err)
+			id, m.MinReaderVersion, err)
 	}
-	// JSON null decodes silently into zero values for non-pointer fields. A
-	// writer cannot emit those nulls, so do not treat them as proven damage.
-	probe := m
-	if m.Metadata != nil {
-		metadata := *m.Metadata
-		// Recipe is the only non-nullable field omitted when empty.
-		if metadata.Recipe == "" {
-			metadata.Recipe = "probe"
-		}
-		probe.Metadata = &metadata
-	}
-	encoded, err := json.Marshal(&probe)
-	if err != nil {
-		return nil, fmt.Errorf("backup: encoding snapshot %s: %w", id, err)
-	}
-	var input, output any
-	inputDecoder := json.NewDecoder(bytes.NewReader(data))
-	inputDecoder.UseNumber()
-	if err := inputDecoder.Decode(&input); err != nil {
-		return nil, err
-	}
-	outputDecoder := json.NewDecoder(bytes.NewReader(encoded))
-	outputDecoder.UseNumber()
-	if err := outputDecoder.Decode(&output); err != nil {
-		return nil, err
-	}
-	if unexpectedManifestNull(input, output) {
-		return nil, fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
-	}
+	m = strict
 	if err := checkManifest(id, &m); err != nil {
-		return nil, &damagedManifestError{err}
+		if canonicalManifest(data, &m) {
+			return nil, &damagedManifestError{err}
+		}
+		return nil, err
 	}
 	return &m, nil
 }
 
-func unexpectedManifestNull(input, output any) bool {
-	if input == nil {
-		return output != nil
+func canonicalManifest(data []byte, m *Manifest) bool {
+	var compact bytes.Buffer
+	if json.Compact(&compact, data) != nil {
+		return false
 	}
-	switch value := input.(type) {
-	case map[string]any:
-		out, ok := output.(map[string]any)
-		if !ok {
-			return false
-		}
-		for key, child := range value {
-			other, found := out[key]
-			if !found {
-				for name, field := range out {
-					if strings.EqualFold(name, key) {
-						other = field
-						break
-					}
-				}
-			}
-			if unexpectedManifestNull(child, other) {
-				return true
-			}
-		}
-	case []any:
-		out, ok := output.([]any)
-		if ok && len(value) == len(out) {
-			for i := range value {
-				if unexpectedManifestNull(value[i], out[i]) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	encoded, err := json.Marshal(m)
+	return err == nil && bytes.Equal(compact.Bytes(), encoded)
 }
 
 func checkManifest(id string, m *Manifest) error {
