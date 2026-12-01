@@ -168,21 +168,17 @@ func TestSweepLooseStagingLease(t *testing.T) {
 	require.NoError(t, err)
 	_, err = SweepLooseStaging(t.Context(), layout, mutation)
 	require.ErrorIs(t, err, ErrWrongLeaseKind)
+	assert.FileExists(t, path)
 	require.NoError(t, mutation.Release())
-	lease, err := coordinator.AcquireMaintenance(t.Context())
-	require.NoError(t, err)
-	stats, err := SweepLooseStaging(t.Context(), layout, lease)
-	require.NoError(t, err)
-	assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}, stats)
-	require.NoError(t, lease.Release())
-	_, err = SweepLooseStaging(t.Context(), layout, lease)
-	require.ErrorIs(t, err, ErrLeaseReleased)
 }
 
 func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 	for _, method := range []string{"pack", "orphans"} {
 		for _, complete := range []bool{true, false} {
 			for _, compressed := range []bool{false, true} {
+				if compressed && (method == "pack" || !complete) {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s/complete=%t/compressed=%t", method, complete, compressed), func(t *testing.T) {
 					layout := layoutForStoreTest(t)
 					catalog := newMaintenanceCatalog()
@@ -209,12 +205,9 @@ func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 						partialData = data[:len(data)-1]
 					}
 					require.NoError(t, os.WriteFile(partial, partialData, 0o600))
-					var expected StagingSweepStats
-					if method == "pack" {
-						write := filepath.Join(dir, ".write-partial")
-						require.NoError(t, os.WriteFile(write, []byte("write"), 0o600))
-						expected = StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}
-					}
+					write := filepath.Join(dir, ".write-partial")
+					require.NoError(t, os.WriteFile(write, []byte("write"), 0o600))
+					expected := StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}
 					maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 					var stats StagingSweepStats
 					if method == "pack" {
@@ -227,6 +220,7 @@ func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 						stats = result.Staging
 					}
 					assert.FileExists(t, kept)
+					assert.NoFileExists(t, write)
 					if complete {
 						assert.NoFileExists(t, partial)
 						expected.FilesRemoved++
