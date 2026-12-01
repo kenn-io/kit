@@ -11,10 +11,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"go.kenn.io/kit/internal/contextio"
-	"go.kenn.io/kit/pack"
 )
 
 type rootStagedLoose struct {
@@ -22,10 +20,6 @@ type rootStagedLoose struct {
 	file   *os.File
 	name   string
 	closed bool
-}
-
-var linkRootLooseRepair = func(root *os.Root, oldname, newname string) error {
-	return root.Link(oldname, newname)
 }
 
 type loosePublicationMode uint8
@@ -230,40 +224,6 @@ func (b *FilesystemBackend) publishLooseRoot(
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
-		}
-		preserved := looseStagingPrefix + strings.TrimPrefix(selected.name, looseWritePrefix)
-		if err := linkRootLooseRepair(stagingRoot, selected.name, preserved); err != nil {
-			// The store lock excludes other writers while the name is checked and used.
-			for attempts := 0; ; attempts++ {
-				_, statErr := stagingRoot.Lstat(preserved)
-				if errors.Is(statErr, fs.ErrNotExist) {
-					break
-				}
-				if statErr != nil {
-					return result, fmt.Errorf("packstore: inspect repair staging name: %w", statErr)
-				}
-				if attempts == 99 {
-					return result, fmt.Errorf("packstore: exhausted repair staging names: %w", fs.ErrExist)
-				}
-				preserved = looseStagingPrefix + pack.NewPackID()
-			}
-			if renameErr := stagingRoot.Rename(selected.name, preserved); renameErr != nil {
-				return result, fmt.Errorf("packstore: preserve verified repair staging: %w", errors.Join(err, renameErr))
-			}
-		} else if err := stagingRoot.Remove(selected.name); err != nil {
-			return result, fmt.Errorf("packstore: remove disposable repair staging: %w", err)
-		}
-		selected.name = preserved
-		defer func() {
-			if resultErr != nil && selected.name == preserved {
-				selected.name = ""
-			}
-		}()
-		stageRel = rootRelativeJoin(stagingRel, selected.name)
-		if durable {
-			if err := syncFilesystemRootDir(stagingRoot); err != nil {
-				return result, fmt.Errorf("packstore: sync verified repair staging: %w", err)
-			}
 		}
 		if err := root.Rename(stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)

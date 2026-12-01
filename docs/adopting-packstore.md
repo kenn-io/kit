@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:28:22Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:29:25Z" }
 ---
 
 # Adopting packed content storage
@@ -221,57 +221,7 @@ maintenance request is queued. Retry it on the next schedule. Once a pass
 starts, it holds the lease until it returns. `Coordinator.TryAcquireMaintenance`
 applies the same rule to application maintenance outside `Pack`.
 
-A killed writer can leave an abandoned `.write-` staging file. `Pack` and
-`SweepOrphans` remove these files under their maintenance lease on each run
-that reaches the sweep, whether or not the reference inventory is complete; a
-run that fails earlier, such as on invalid options or lease acquisition, does
-not clean up. To clean up without other maintenance, call
-`SweepLooseStaging(ctx, layout, lease)`. It acquires no lease itself: the
-caller takes the application's store lock, then acquires a maintenance lease
-and passes it. A nil, released, or mutation lease returns an error before any
-scan. It removes and counts only `.write-` files and never inspects or removes
-`.staging-` files.
-
-A maintenance lease excludes only other lease holders on the same
-`Coordinator`, mutation or maintenance. It does not exclude writes made
-without a lease, writes leased from another `Coordinator`, or other processes.
-Acquire it from the `Coordinator` your writes use. The store lock taken first
-excludes other processes only if every process that writes to the store takes
-the same lock.
-
-`Pack`, `SweepOrphans`, and `SweepLooseStaging` each scan only when the call
-reaches cleanup. Each then scans the content root and its lowercase two-hex
-shard directories for `.write-` files; with `StagingStoreDirectory`, it also
-scans `LayoutOptions.StagingDir`. With a complete reference inventory, `Pack`
-and `SweepOrphans` scan the same locations a second time for `.staging-`
-files. These rules apply to both scans. A missing content root is a no-op, and
-a content root that cannot be opened or listed returns an error. Below the
-content root, they skip entries denied by
-permissions, a shard or staging directory that is gone when opened, and a file
-that is gone when checked or removed. A `.staging-` file that is gone when
-opened for inspection returns an error. Other open, list, stat, or remove
-errors are returned, and so is context cancellation.
-
-A `.staging-` file can be a preserved repair copy or an interrupted write from
-an earlier Kit version. Only `Pack` and `SweepOrphans` inspect these files, in
-the same locations, and only with a complete reference inventory.
-`Pack` does this after packing and canonical loose-file cleanup, and
-`SweepOrphans` after canonical orphan removal, so an error in the earlier step
-skips it. They keep a file while a reference matches its raw
-content hash or, for a compressed file, its decoded content hash. They also
-keep compressed files with an unsupported header version, and files denied by
-permissions. Every other `.staging-` file is removed, including files that are
-too short, truncated, or hold compressed data that fails to decode. When
-reading the file itself fails with an error other than a permission error,
-the sweep keeps the file and returns the error.
-
-`PackStats.Staging` and `OrphanSweepStats.Staging` are `StagingSweepStats`
-values, which `SweepLooseStaging` also returns. `FilesRemoved` counts removed
-files, and `BytesRemoved` sums their sizes observed before removal. For `Pack`
-and `SweepOrphans`, they cover both `.write-` and `.staging-` files with a
-complete inventory, and only `.write-` files with an incomplete one; for
-`SweepLooseStaging`, they cover only `.write-` files. When a call returns an
-error, the returned counts cover only the removals made before it.
+A killed writer can leave a `.write-` staging file. `Pack` and `SweepOrphans` remove these files under their maintenance lease and report counts and bytes in their `Staging` stats. To sweep separately, call `SweepLooseStaging(ctx, layout, lease)` with a maintenance lease from the coordinator used by writers, while holding the application store lock. The sweep leaves existing `.staging-` files alone.
 
 `PackOptions.MaxBytes` is checked after each appended object. `Pack` can
 therefore overshoot by one object's raw size, then reports `BudgetExhausted`.

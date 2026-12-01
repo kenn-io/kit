@@ -28,43 +28,26 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 		layout, err := NewLayout(root, LayoutOptions{Staging: StagingSameDirectory})
 		require.NoError(t, err)
 		prefix := looseWritePrefix
-		if mode == "inspection" {
-			prefix = looseStagingPrefix
-		}
 		for _, shard := range []string{"aa", "ab", "ac"} {
 			dir := filepath.Join(root, shard)
 			require.NoError(t, os.Mkdir(dir, 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, prefix+"partial"), []byte("data"), 0o600))
 		}
-		if mode == "inspection" {
-			require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o400))
-			require.NoError(t, os.Chmod(filepath.Join(root, "ab", prefix+"partial"), 0))
-		} else {
-			require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o500))
-			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0))
-		}
+		require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o500))
+		require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0))
 		dropUnreadableRemovalPrivileges(t, root)
 		t.Cleanup(func() {
 			require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o700))
 			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0o700))
 		})
-		var refs map[Hash]Reference
-		if mode == "inspection" {
-			refs = map[Hash]Reference{}
-		}
-		stats, err := sweepLooseStaging(t.Context(), layout, refs)
+		stats, err := sweepLooseStaging(t.Context(), layout)
 		require.NoError(t, err)
 		assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}, stats)
-		if mode == "inspection" {
-			assert.FileExists(t, filepath.Join(root, "ab", prefix+"partial"))
-			assert.NoFileExists(t, filepath.Join(root, "ac", prefix+"partial"))
-		} else {
-			assert.FileExists(t, filepath.Join(root, "aa", prefix+"partial"))
-			assert.NoFileExists(t, filepath.Join(root, "ab", prefix+"partial"))
-		}
+		assert.FileExists(t, filepath.Join(root, "aa", prefix+"partial"))
+		assert.NoFileExists(t, filepath.Join(root, "ab", prefix+"partial"))
 		return
 	}
-	for _, mode := range []string{"removal", "inspection"} {
+	for _, mode := range []string{"removal"} {
 		t.Run(mode, func(t *testing.T) {
 			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
 			command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD="+mode)

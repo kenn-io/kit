@@ -33,9 +33,6 @@
   file keep a stable handle. Do not route Windows repair through `atomicfile`
   replace helpers without preserving those handle semantics and the
   reconcile/backup recovery paths.
-- Stage repairs under `.write-` until verification, then preserve the selected
-  file as `.staging-` before publication. Sync that staging entry before durable
-  publication so a retained recovery copy survives a crash.
 - Repair recovery and the Windows absent-target path use
   `atomicfile.RenameNoReplace` behind package-level seams
   (`linkLooseRepairRecoveryFile`, `renameLooseRepairRecoveryFile`,
@@ -105,7 +102,7 @@
 
 ## Orphan removal
 
-- Sweep `.write-` staging under the maintenance lease, which excludes other lease holders from the same `Coordinator`. Require a caller-held maintenance lease for `SweepLooseStaging`; it removes only `.write-` files. Sweep `.staging-` files only with a complete reference inventory; preserve referenced content and files with unsupported header versions, and skip files denied by permissions, since repair may have left its only verified copy there.
+- Writers stage under `.write-`; maintenance sweeps remove only `.write-` files, leaving retained `.staging-` repair copies alone.
 
 - `Pack` removes unreferenced canonical loose files only at its end, after
   verification and packing. `SweepOrphans` runs that removal alone so a caller
