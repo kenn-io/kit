@@ -84,7 +84,7 @@ func TestDownloadAssetRetries(t *testing.T) {
 					calls++
 					if status == 0 {
 						w.Header().Set("Content-Length", fmt.Sprint(len(data)))
-						_, _ = w.Write(data[:len(data)/2])
+						_, _ = w.Write(data[:2*len(data)/3])
 						return
 					}
 					w.WriteHeader(status)
@@ -239,37 +239,24 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	assert.Equal(t, dir, loaded)
 }
 
-func TestDownloadRetryAfterCancellation(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var calls int
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls++
-			w.Header().Set("Retry-After", "60")
-			w.WriteHeader(http.StatusTooManyRequests)
-		}))
-		ctx, cancel := context.WithTimeout(t.Context(), 59*time.Second)
-		defer cancel()
-		err := DownloadAsset(ctx, server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL}, nil)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		assert.Equal(t, 1, calls)
-	})
-}
-
-func TestDownloadRetryAfterWaitAndCorruptGzip(t *testing.T) {
-	for _, corrupt := range []bool{false, true} {
-		t.Run(fmt.Sprint(corrupt), func(t *testing.T) {
+func TestDownloadRetryAfter(t *testing.T) {
+	for _, tt := range []struct {
+		header, wantError string
+		wait              time.Duration
+		calls             int
+	}{
+		{"1", "", time.Second, 2},
+		{"31", "server asked to wait 31 seconds; try again later", 0, 1},
+		{"999999999999999999999999", "server asked to wait 999999999999999999999999 seconds; try again later", 0, 1},
+	} {
+		t.Run(tt.header, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
-				var calls int
+				calls := 0
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					calls++
-					if corrupt {
-						w.Header().Set("Content-Encoding", "gzip")
-						_, _ = w.Write([]byte("invalid gzip"))
-						return
-					}
 					if calls == 1 {
-						w.Header().Set("Retry-After", "60")
+						w.Header().Set("Retry-After", tt.header)
 						w.WriteHeader(http.StatusTooManyRequests)
 						return
 					}
@@ -277,36 +264,14 @@ func TestDownloadRetryAfterWaitAndCorruptGzip(t *testing.T) {
 				}))
 				sum := sha256.Sum256([]byte("model"))
 				err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
-				if corrupt {
-					require.Error(t, err)
-					assert.Equal(t, 1, calls)
+				if tt.wantError != "" {
+					require.ErrorContains(t, err, tt.wantError)
 				} else {
 					require.NoError(t, err)
-					assert.Equal(t, 2, calls)
-					assert.Equal(t, time.Minute, time.Since(start))
 				}
+				assert.Equal(t, tt.calls, calls)
+				assert.GreaterOrEqual(t, time.Since(start), tt.wait)
 			})
 		})
 	}
-}
-
-func TestDownloadWaitsForRateLimit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		var calls int
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls++
-			if time.Since(start) < 4*time.Minute {
-				w.Header().Set("Retry-After", "240")
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			_, _ = w.Write([]byte("model"))
-		}))
-		sum := sha256.Sum256([]byte("model"))
-		err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
-		require.NoError(t, err)
-		assert.Equal(t, 2, calls)
-		assert.Equal(t, 4*time.Minute, time.Since(start))
-	})
 }

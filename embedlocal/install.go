@@ -35,10 +35,9 @@ type InstallOptions struct {
 	DataDir string
 	// Model selects TextModel (the default) or FaceModel.
 	Model string
-	// Confirm runs once before any network request, including retries, with the approximate missing
+	// Confirm runs once before any network request with the approximate missing
 	// download bytes. A missing callback or refusal prevents downloads.
 	Confirm func(context.Context, int64) (bool, error)
-	// Progress pauses while a retried file catches up to its previous position.
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
 	// reports zero once the bundle's release size is known, and later calls

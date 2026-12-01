@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"go.kenn.io/kit/atomicfile"
-	"go.kenn.io/kit/internal/httpretry"
 )
 
 const revision = "e9b6763023c676ca8431644204f50c2b100d9aab"
@@ -74,17 +76,33 @@ func CacheAsset(ctx context.Context, client *http.Client, dir string, a Asset, o
 	return DownloadAsset(ctx, client, dir, a, nil, opts...)
 }
 
+var downloadRetryInterval = 500 * time.Millisecond
+
+const maxRetryWait = 30 * time.Second
+
 // DownloadAsset verifies and publishes a download after the caller inspected the cache.
 // A non-nil progress writer receives each byte position at most once, before verification.
 func DownloadAsset(ctx context.Context, client *http.Client, dir string, a Asset, progress io.Writer, opts ...atomicfile.Option) error {
+	policy := backoff.NewExponentialBackOff()
+	policy.InitialInterval = downloadRetryInterval
+	policy.MaxInterval = 2 * time.Second
 	var highWater int64
-	_, err := httpretry.Do(ctx, func() (struct{}, error) {
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		var writer io.Writer
 		if progress != nil {
 			writer = &downloadProgress{writer: progress, highWater: &highWater, size: a.Size}
 		}
 		return struct{}{}, downloadOnce(ctx, client, dir, a, writer, opts...)
-	})
+	}, backoff.WithBackOff(policy), backoff.WithMaxTries(4), backoff.WithMaxElapsedTime(0))
+	if retryErr := backoff.AsRetryError(err); retryErr != nil {
+		err = retryErr.LastErr
+		if errors.Is(retryErr.Cause, backoff.ErrExhausted) {
+			err = fmt.Errorf("gave up after 4 tries: %w", err)
+		}
+		if ctx.Err() != nil {
+			err = errors.Join(err, ctx.Err())
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("download %s: %w", a.Name, err)
 	}
@@ -114,36 +132,76 @@ func (p *downloadProgress) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+type bodyError struct{ err error }
+
+func (e bodyError) Error() string { return e.err.Error() }
+func (e bodyError) Unwrap() error { return e.err }
+
+type downloadBody struct{ io.Reader }
+
+func (b downloadBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		return n, bodyError{err}
+	}
+	return n, err
+}
+
 func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset, progress io.Writer, opts ...atomicfile.Option) (err error) {
 	path := filepath.Join(dir, a.Name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
-		return err
+		return backoff.Permanent(err)
 	}
 	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() == nil {
-			return httpretry.Temporary{Err: err}
+			return err
 		}
-		return err
+		return backoff.Permanent(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return httpretry.Status(res, fmt.Errorf("download: HTTP %s", res.Status), 0)
+		err := fmt.Errorf("download: HTTP %s", res.Status)
+		if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 && res.StatusCode <= 599 {
+			header := strings.TrimSpace(res.Header.Get("Retry-After"))
+			seconds, parseErr := strconv.ParseUint(header, 10, 64)
+			if errors.Is(parseErr, strconv.ErrRange) || parseErr == nil && seconds > uint64(maxRetryWait/time.Second) {
+				return backoff.Permanent(fmt.Errorf("server asked to wait %s seconds; try again later", header))
+			}
+			if parseErr == nil {
+				if seconds > 0 {
+					return backoff.RetryAfter(time.Duration(seconds)*time.Second, err)
+				}
+			}
+			return err
+		}
+		return backoff.Permanent(err)
 	}
 	file, err := atomicfile.Create(path, append(opts, atomicfile.WithPrivate())...)
 	if err != nil {
-		return err
+		return backoff.Permanent(err)
 	}
-	defer func() { err = errors.Join(err, file.Abort()) }()
-	var body io.Reader = httpretry.Body{ReadCloser: res.Body}
+	defer func() {
+		if abortErr := file.Abort(); abortErr != nil {
+			err = backoff.Permanent(errors.Join(err, abortErr))
+		}
+	}()
+	var body io.Reader = downloadBody{res.Body}
 	if progress != nil {
 		body = io.TeeReader(body, progress)
 	}
 	if err := verify(body, file, a); err != nil {
-		return err
+		var readErr bodyError
+		if ctx.Err() == nil && errors.As(err, &readErr) {
+			return err
+		}
+		return backoff.Permanent(err)
 	}
-	return file.Commit()
+	if err := file.Commit(); err != nil {
+		return backoff.Permanent(err)
+	}
+	return nil
 }
 
 // ModelDir is the revision-specific cache directory shared with the server.

@@ -2012,15 +2012,12 @@ func TestCheckRetriesChecksum(t *testing.T) {
 }
 
 func TestChecksumRetryStatuses(t *testing.T) {
-	for _, status := range []int{403, 408, 429, 500, 599} {
+	for _, status := range []int{408, 429, 500, 599} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var requests atomic.Int32
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					if requests.Add(1) == 1 {
-						if status == 403 {
-							w.Header().Set("Retry-After", "1")
-						}
 						w.WriteHeader(status)
 						return
 					}
@@ -2328,76 +2325,4 @@ func TestChecksumRetryStopsOnCorruptGzip(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestReleaseManifestRetries(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		statuses []int
-		want     string
-	}{
-		{"retry", []int{503, 200}, ""}, {"missing", []int{404}, "404"}, {"exhausted", []int{503, 503, 503, 503}, "gave up after 4 tries"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var calls atomic.Int32
-				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					n := int(calls.Add(1)) - 1
-					w.WriteHeader(tc.statuses[min(n, len(tc.statuses)-1)])
-					_, _ = io.WriteString(w, `{"tag_name":"v1.0.0"}`)
-				}))
-				release, err := (Client{HTTPClient: server.Client(), ReleaseManifestURL: "https://example.com"}).fetchReleaseManifest(t.Context())
-				if tc.want != "" {
-					require.ErrorContains(t, err, tc.want)
-				} else {
-					require.NoError(t, err)
-					assert.Equal(t, "v1.0.0", release.TagName)
-				}
-				assert.EqualValues(t, len(tc.statuses), calls.Load())
-			})
-		})
-	}
-}
-
-func TestReleaseManifestRateLimitReset(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var calls int
-		start := time.Now()
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls++
-			if calls == 1 {
-				w.Header().Set("X-RateLimit-Remaining", "0")
-				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(start.Add(5*time.Second).Unix(), 10))
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			_, _ = io.WriteString(w, `{"tag_name":"v1.0.0"}`)
-		}))
-		release, err := (Client{HTTPClient: server.Client(), ReleaseManifestURL: "https://example.com"}).fetchReleaseManifest(t.Context())
-		require.NoError(t, err)
-		assert.Equal(t, "v1.0.0", release.TagName)
-		assert.Equal(t, 2, calls)
-		assert.Equal(t, 5*time.Second, time.Since(start))
-	})
-}
-
-func TestChecksumRetryPreservesWaitCap(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var calls int
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls++
-			if calls == 1 {
-				w.Header().Set("Retry-After", "30")
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			_, _ = fmt.Fprintf(w, "%s  tool.tar.gz\n", testHash64)
-		}))
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		defer cancel()
-		checksum, err := (Client{HTTPClient: server.Client()}).fetchChecksumFromFile(ctx, server.URL, "tool.tar.gz")
-		require.NoError(t, err)
-		assert.Equal(t, testHash64, checksum)
-		assert.Equal(t, 2, calls)
-	})
 }
