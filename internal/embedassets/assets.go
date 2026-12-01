@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -193,7 +192,6 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 }
 
 func retryAfter(header, date string) (time.Duration, bool) {
-	header = strings.TrimSpace(header)
 	seconds, err := strconv.ParseUint(header, 10, 32)
 	if err == nil {
 		return time.Duration(seconds) * time.Second, true
