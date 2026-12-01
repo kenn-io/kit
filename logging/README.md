@@ -16,7 +16,9 @@ It supports:
   files, and stderr/file fanout.
 - Opening a daily log removes files and numbered rotations older than the seven
   UTC calendar dates ending on that date. Cleanup errors are reported to stderr
-  and file logging continues. An explicit `Path` does not trim files.
+  and file logging continues. Cleanup removes only the pathname, so another
+  process that still has an expired log open keeps writing to it until it
+  closes the file. An explicit `Path` does not trim files.
 - Optional per-run id attributes and a file-only logger for TUI commands.
 
 ## Migration Notes
