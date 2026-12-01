@@ -149,9 +149,9 @@ func (r *Repo) WriteIndex(entries []IndexEntry) (string, error) {
 //
 // An index can be orphaned if Create fails after WriteIndex succeeds but
 // before the manifest is written (e.g. SetPageSize or WriteManifest fails
-// afterward). That orphan is still safe to dedupe against: WriteIndex is
-// only ever called after appender.Finish() has sealed its packs durably
-// (create.go), so every entry in a published index — orphaned or not —
+// afterward), or when an abandoned capture indexes its sealed packs.
+// That orphan is still safe to dedupe against: Create writes only entries
+// from durably sealed packs, so every entry in a published index — orphaned or not —
 // points at a real, durable, sealed blob. A later run that re-derives the
 // same content will see it already indexed here and skip re-storing it,
 // reusing the orphaned blob instead of duplicating it. There is no unsafe

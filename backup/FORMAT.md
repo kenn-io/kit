@@ -376,9 +376,10 @@ Every repository file is published atomically: written to `staging/`, fsynced, r
 
 A crash at any point leaves either a complete snapshot or no snapshot, never a
 manifest referencing missing data. A failed capture can leave sealed packs even
-when a source fails whole-file hash or length verification. `Abort` discards only
-the open pack; sealed packs and any index written before the manifest remain
-unreferenced and reclaimable by `Prune`.
+when a source fails whole-file hash or length verification. A canceled or failed
+create discards its open pack and indexes its sealed packs, so the next create
+can reuse them. `Prune` reclaims them while no manifest references them. A killed
+process can leave sealed packs unindexed; `Prune` reclaims those too.
 
 ## Locking
 

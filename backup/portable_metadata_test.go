@@ -3,6 +3,7 @@ package backup_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,89 @@ import (
 type portableRecord struct {
 	Notes []string       `json:"notes"`
 	Files []portableFile `json:"files"`
+}
+
+func TestPortableCreateAfterCancelReusesSealedPacks(t *testing.T) {
+	require := require.New(t)
+	content := make([]byte, 40<<20)
+	_, err := rand.Read(content)
+	require.NoError(err)
+	hash := pack.ComputeBlobID(content).String()
+	contentDir := t.TempDir()
+	require.NoError(os.MkdirAll(filepath.Join(contentDir, hash[:2]), 0o700))
+	require.NoError(os.WriteFile(filepath.Join(contentDir, hash[:2], hash), content, 0o600))
+	source := &portableSource{
+		raw: []byte(`{"notes":[]}`), stats: []byte(`{"files":1}`),
+		info: &backup.ContentInfo{Refs: []backup.ContentRef{{Hash: hash, Size: int64(len(content))}}, Rows: 1},
+	}
+	opts := backup.CreateOptions{MetadataSource: source, ContentDir: contentDir, Jobs: 1}
+	r, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts.Progress = func(ev backup.ProgressEvent) {
+		if ev.Stage == backup.ProgressStageAttachments && ev.Final {
+			cancel()
+		}
+	}
+	_, err = backup.Create(ctx, r, portableApp{}, opts)
+	require.ErrorIs(err, context.Canceled)
+	latest, err := r.LatestSnapshot()
+	require.NoError(err)
+	require.Nil(latest)
+	abandoned, err := r.LoadBlobIndex()
+	require.NoError(err)
+	require.NotEmpty(abandoned)
+	var abandonedBytes int64
+	for _, entry := range abandoned {
+		abandonedBytes += int64(entry.StoredLen)
+	}
+	pruneRepo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(err)
+	pruneCtx, pruneCancel := context.WithCancel(t.Context())
+	defer pruneCancel()
+	opts.Progress = func(ev backup.ProgressEvent) {
+		if ev.Stage == backup.ProgressStageAttachments && ev.Final {
+			pruneCancel()
+		}
+	}
+	_, err = backup.Create(pruneCtx, pruneRepo, portableApp{}, opts)
+	require.ErrorIs(err, context.Canceled)
+	pruneIndex, err := pruneRepo.LoadBlobIndex()
+	require.NoError(err)
+	require.NotEmpty(pruneIndex)
+	pruned, err := backup.Prune(t.Context(), pruneRepo, portableApp{}, backup.PruneOptions{})
+	require.NoError(err)
+	require.NotEmpty(pruned.RemovedPacks)
+	pruneIndex, err = pruneRepo.LoadBlobIndex()
+	require.NoError(err)
+	require.Empty(pruneIndex)
+	opts.Progress = nil
+	retry, err := backup.Create(t.Context(), r, portableApp{}, opts)
+	require.NoError(err)
+	indexData, err := os.ReadFile(r.Path("indexes", retry.NewIndex+".mvidx"))
+	require.NoError(err)
+	retryEntries, err := backup.DecodeIndex(indexData)
+	require.NoError(err)
+	for _, entry := range retryEntries {
+		require.NotContains(abandoned, entry.Blob)
+	}
+	combined, err := r.LoadBlobIndex()
+	require.NoError(err)
+	control, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(err)
+	baseline, err := backup.Create(t.Context(), control, portableApp{}, opts)
+	require.NoError(err)
+	controlIndex, err := control.LoadBlobIndex()
+	require.NoError(err)
+	require.Len(combined, len(controlIndex))
+	for id := range controlIndex {
+		require.Contains(combined, id)
+	}
+	require.Equal(baseline.BytesAdded-abandonedBytes, retry.BytesAdded)
+	verified, err := backup.Verify(t.Context(), r, portableApp{}, backup.VerifyOptions{})
+	require.NoError(err)
+	require.Empty(verified.Problems)
 }
 
 type portableFile struct {

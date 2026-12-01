@@ -62,7 +62,7 @@ type CreateOptions struct {
 
 // Create captures one snapshot: freeze -> scan -> pack -> index -> manifest
 // (written last). See FORMAT.md.
-func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (*Manifest, error) {
+func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manifest, retErr error) {
 	if opts.MetadataSource != nil {
 		return createPortable(ctx, r, app, opts)
 	}
@@ -162,7 +162,7 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (*Manifes
 	ok := false
 	defer func() {
 		if !ok {
-			appender.Abort()
+			retErr = errors.Join(retErr, abandonSnapshotCapture(r, appender))
 		}
 	}()
 
