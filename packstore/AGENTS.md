@@ -33,6 +33,9 @@
   file keep a stable handle. Do not route Windows repair through `atomicfile`
   replace helpers without preserving those handle semantics and the
   reconcile/backup recovery paths.
+- Repair stages under `.write-` until verification, then renames the selected
+  file to `.staging-` before publication. Durable repairs sync that rename
+  before publication so a retained recovery copy survives a crash.
 - Repair recovery and the Windows absent-target path use
   `atomicfile.RenameNoReplace` behind package-level seams
   (`linkLooseRepairRecoveryFile`, `renameLooseRepairRecoveryFile`,
