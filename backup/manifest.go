@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -225,7 +226,7 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	}
 	m = strict
 	if err := checkManifest(id, &m); err != nil {
-		if canonicalManifest(data, &m) {
+		if sameManifestJSON(data, &m) {
 			return nil, &damagedManifestError{err}
 		}
 		return nil, err
@@ -233,13 +234,36 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	return &m, nil
 }
 
-func canonicalManifest(data []byte, m *Manifest) bool {
-	var compact bytes.Buffer
-	if json.Compact(&compact, data) != nil {
+func sameManifestJSON(data []byte, m *Manifest) bool {
+	encoded, err := json.Marshal(m)
+	if err != nil {
 		return false
 	}
-	encoded, err := json.Marshal(m)
-	return err == nil && bytes.Equal(compact.Bytes(), encoded)
+	left, right := json.NewDecoder(bytes.NewReader(data)), json.NewDecoder(bytes.NewReader(encoded))
+	left.UseNumber()
+	right.UseNumber()
+	for {
+		a, errA := left.Token()
+		b, errB := right.Token()
+		if errA == io.EOF && errB == io.EOF {
+			return true
+		}
+		if errA != nil || errB != nil {
+			return false
+		}
+		if a != b {
+			x, xOK := a.(json.Number)
+			y, yOK := b.(json.Number)
+			if !xOK || !yOK {
+				return false
+			}
+			xf, xErr := x.Float64()
+			yf, yErr := y.Float64()
+			if xErr != nil || yErr != nil || xf != yf {
+				return false
+			}
+		}
+	}
 }
 
 func checkManifest(id string, m *Manifest) error {

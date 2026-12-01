@@ -556,9 +556,7 @@ A manifest with invalid JSON or a failed ID or validation check can be selected
 for removal if no retained readable snapshot needs it. An unselected unreadable
 manifest, a read failure, or a manifest that needs a newer reader, contains
 unknown fields, or has incompatible field types blocks Forget.
-When an ID or validation check fails, Forget also refuses a manifest whose
-JSON differs from the writer's output, such as one with a repeated key or an
-unexpected null.
+When an ID or validation check fails, Forget also refuses a manifest whose JSON tokens differ from the reader's re-encoding, such as one with a repeated key or an unexpected null; differences only in whitespace, string escaping, or number spelling are allowed.
 
 Forget rejects a symlinked `snapshots` directory and keeps its validated directory
 handle for manifest reads, removals, and directory syncing. Waiting for active

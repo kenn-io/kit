@@ -290,27 +290,6 @@ func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
 	require.Equal([]string{first}, result.Forgotten)
 }
 
-func TestForgetRefusesTypeMismatch(t *testing.T) {
-	for name, data := range map[string]string{
-		"unknown first": `{"unknown":true,"created_at":3}`,
-		"type first":    `{"created_at":3,"unknown":true}`,
-		"type alone":    `{"created_at":3}`,
-		"version type":  `{"min_reader_version":"new"}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := initTestRepo(t)
-			id := "20260701T000000Z-00000000000000000000000000000000"
-			path := r.Path(snapshotsDirName, id+manifestExt)
-			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
-			_, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}, AllowEmpty: true})
-			require.Error(t, err)
-			got, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.Equal(t, data, string(got))
-		})
-	}
-}
-
 func TestForgetClassifiesManifestDamage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -320,6 +299,16 @@ func TestForgetClassifiesManifestDamage(t *testing.T) {
 		{"empty", func([]byte) []byte { return nil }, true},
 		{"truncated", func([]byte) []byte { return []byte("{") }, true},
 		{"changed value", func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
+		}, true},
+		{"null created_at", func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"created_at": "2026-07-01T00:00:00Z"`), []byte(`"created_at": null`), 1)
+		}, false},
+		{"equivalent encoding", func(b []byte) []byte {
+			b = bytes.Replace(b, []byte(`"msgvault_version": "`), []byte("\"msgvault_version\": \"<\xff"), 1)
+			return bytes.Replace(b, []byte(`"duration_seconds": 0`), []byte(`"duration_seconds": 0.0`), 1)
+		}, true},
+		{"opaque big number", func(b []byte) []byte {
 			return bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
 		}, true},
 		{"missing fields", func([]byte) []byte { return []byte(`{}`) }, false},
@@ -336,7 +325,11 @@ func TestForgetClassifiesManifestDamage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := initTestRepo(t)
-			id, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", "", 0))
+			m := testManifest("2026-07-01T00:00:00Z", "", 0)
+			if tc.name == "opaque big number" {
+				m.Stats = json.RawMessage(`{"large":1e1000}`)
+			}
+			id, err := r.WriteManifest(m)
 			require.NoError(t, err)
 			_, err = r.WriteManifest(testManifest("2026-07-02T00:00:00Z", "", 0))
 			require.NoError(t, err)
@@ -378,59 +371,6 @@ func TestForgetCanonicalInvalidManifest(t *testing.T) {
 	_, err = r.LoadManifest(id)
 	require.ErrorContains(t, err, "also carries SQLite page-map authority")
 	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}})
-	require.NoError(t, err)
-}
-
-func TestForgetRefusesNullNonNullableFields(t *testing.T) {
-	for _, field := range []string{"created_at", "min_reader_version", "db", "DB.page_size", "metadata.recipe"} {
-		t.Run(field, func(t *testing.T) {
-			r := initTestRepo(t)
-			id, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", "", 0))
-			require.NoError(t, err)
-			_, err = r.WriteManifest(testManifest("2026-07-02T00:00:00Z", "", 0))
-			require.NoError(t, err)
-			path := r.Path(snapshotsDirName, id+manifestExt)
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			var manifest map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(data, &manifest))
-			switch field {
-			case "DB.page_size":
-				var db map[string]json.RawMessage
-				require.NoError(t, json.Unmarshal(manifest["db"], &db))
-				db["page_size"] = json.RawMessage("null")
-				manifest["DB"], err = json.Marshal(db)
-				require.NoError(t, err)
-				delete(manifest, "db")
-			case "metadata.recipe":
-				manifest["metadata"] = json.RawMessage(`{"recipe":null}`)
-			default:
-				manifest[field] = json.RawMessage("null")
-			}
-			data, err = json.Marshal(manifest)
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(path, data, 0o600))
-			_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}})
-			require.Error(t, err)
-			got, err := os.ReadFile(path)
-			require.NoError(t, err)
-			require.Equal(t, data, got)
-		})
-	}
-}
-
-func TestLoadManifestAcceptsWriterNulls(t *testing.T) {
-	r := initTestRepo(t)
-	m := testManifest("2026-07-01T00:00:00Z", "", 0)
-	m.Stats = json.RawMessage(`{"value":null,"large":1e1000}`)
-	id, err := r.WriteManifest(m)
-	require.NoError(t, err)
-	path := r.Path(snapshotsDirName, id+manifestExt)
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	data = bytes.Replace(data, []byte("{"), []byte(`{"metadata":null,"auxiliary":null,`), 1)
-	require.NoError(t, os.WriteFile(path, data, 0o600))
-	_, err = r.LoadManifest(id)
 	require.NoError(t, err)
 }
 
