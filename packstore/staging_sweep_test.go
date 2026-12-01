@@ -52,13 +52,17 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 		} else {
 			loose, err := NewLooseStore(layout)
 			require.NoError(t, err)
-			_, err = loose.Write(t.Context(), source, WriteOptions{ExpectedHash: hash, Durability: AtomicPublication, Dedup: VerifyFullHash})
+			if os.Getenv("KIT_STAGING_CHILD_API") == "repair" {
+				_, err = loose.Repair(t.Context(), source, LooseIdentity{Hash: hash, Size: 128 << 10}, RepairOptions{Durability: AtomicPublication})
+			} else {
+				_, err = loose.Write(t.Context(), source, WriteOptions{ExpectedHash: hash, Durability: AtomicPublication, Dedup: VerifyFullHash})
+			}
 			require.NoError(t, err)
 		}
 		return
 	}
 	for _, mode := range []string{"same", "tmp", "."} {
-		for _, api := range []string{"loose", "backend"} {
+		for _, api := range []string{"loose", "backend", "repair"} {
 			t.Run(mode+"/"+api, func(t *testing.T) {
 				root := t.TempDir()
 				opts := LayoutOptions{Staging: StagingStoreDirectory, StagingDir: mode}
