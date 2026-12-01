@@ -72,29 +72,41 @@ func (b Body) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func Status(res *http.Response, err error) error {
+// Status classifies a response and honors its rate-limit headers. maxDelay limits
+// the wait when positive; a zero limit leaves it to the caller's context.
+func Status(res *http.Response, err error, maxDelay time.Duration) error {
 	code := res.StatusCode
-	if code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500 && code <= 599 || code == http.StatusForbidden && res.Header.Get("Retry-After") != "" {
-		return Temporary{Err: err, After: retryAfter(res.Header.Get("Retry-After"))}
+	delay := RetryAfter(res.Header.Get("Retry-After"))
+	reset, resetErr := strconv.ParseInt(res.Header.Get("X-RateLimit-Reset"), 10, 64)
+	limited := code == http.StatusForbidden && res.Header.Get("X-RateLimit-Remaining") == "0" && resetErr == nil
+	if limited {
+		delay = max(delay, max(0, time.Until(time.Unix(reset, 0))))
 	}
-	return backoff.Permanent(err)
+	if code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500 && code <= 599 || code == http.StatusForbidden && res.Header.Get("Retry-After") != "" || limited {
+		if maxDelay > 0 {
+			delay = min(delay, maxDelay)
+		}
+		return Temporary{Err: err, After: delay}
+	}
+	return err
 }
 
-func retryAfter(header string) time.Duration {
+// RetryAfter parses an HTTP Retry-After value.
+func RetryAfter(header string) time.Duration {
 	header = strings.TrimSpace(header)
 	if header == "" {
 		return 0
 	}
 	seconds, err := strconv.ParseInt(header, 10, 64)
 	if err == nil {
-		return time.Duration(min(max(seconds, 0), 60)) * time.Second
+		return time.Duration(min(max(seconds, 0), int64((1<<63-1)/int64(time.Second)))) * time.Second
 	}
 	if errors.Is(err, strconv.ErrRange) && header[0] != '-' {
-		return 60 * time.Second
+		return time.Duration(1<<63 - 1)
 	}
 	when, err := http.ParseTime(header)
 	if err != nil {
 		return 0
 	}
-	return max(0, min(time.Until(when), 60*time.Second))
+	return max(0, time.Until(when))
 }

@@ -289,3 +289,24 @@ func TestDownloadRetryAfterWaitAndCorruptGzip(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadWaitsForRateLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var calls int
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if time.Since(start) < 4*time.Minute {
+				w.Header().Set("Retry-After", "240")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte("model"))
+		}))
+		sum := sha256.Sum256([]byte("model"))
+		err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls)
+		assert.Equal(t, 4*time.Minute, time.Since(start))
+	})
+}

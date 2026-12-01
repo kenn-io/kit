@@ -129,7 +129,7 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return httpretry.Status(res, fmt.Errorf("download: HTTP %s", res.Status))
+		return httpretry.Status(res, fmt.Errorf("download: HTTP %s", res.Status), 0)
 	}
 	file, err := atomicfile.Create(path, append(opts, atomicfile.WithPrivate())...)
 	if err != nil {

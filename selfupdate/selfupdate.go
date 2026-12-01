@@ -1068,7 +1068,7 @@ func (c Client) fetchReleaseManifest(ctx context.Context) (*Release, error) {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, httpretry.Status(resp, fmt.Errorf("release manifest returned %s", resp.Status))
+			return nil, httpretry.Status(resp, fmt.Errorf("release manifest returned %s", resp.Status), 0)
 		}
 		var release Release
 		if err := json.NewDecoder(httpretry.Body{ReadCloser: resp.Body}).Decode(&release); err != nil {
@@ -1243,7 +1243,7 @@ func (c Client) fetchChecksumFromFile(ctx context.Context, url, assetName string
 			if resp.StatusCode == http.StatusNotFound {
 				return nil, backoff.Permanent(fmt.Errorf("%w: %s", errChecksumAssetNotFound, resp.Status))
 			}
-			return nil, httpretry.Status(resp, fmt.Errorf("failed to fetch checksums: %s", resp.Status))
+			return nil, httpretry.Status(resp, fmt.Errorf("failed to fetch checksums: %s", resp.Status), 10*time.Second)
 		}
 
 		body, err := readLimited(httpretry.Body{ReadCloser: resp.Body}, maxChecksumBytes)

@@ -2080,8 +2080,8 @@ func TestChecksumRetryAfter(t *testing.T) {
 	}{
 		{"seconds", "2", 2 * time.Second},
 		{"date", "Sat, 01 Jan 2000 00:00:03 GMT", 3 * time.Second},
-		{"cap", "999999999999999999999999", 60 * time.Second},
-		{"date cap", "Sat, 01 Jan 2000 00:01:00 GMT", 60 * time.Second},
+		{"cap", "999999999999999999999999", 10 * time.Second},
+		{"date cap", "Sat, 01 Jan 2000 00:01:00 GMT", 10 * time.Second},
 		{"invalid", "garbage", 0},
 		{"negative", "-1", 0},
 		{"expired", "Fri, 31 Dec 1999 23:59:59 GMT", 0},
@@ -2214,7 +2214,7 @@ func TestChecksumRetryAllowsThreeCappedWaits(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, testHash64, checksum)
 		assert.EqualValues(t, 4, requests.Load())
-		assert.Equal(t, 90*time.Second, time.Since(start))
+		assert.Equal(t, 30*time.Second, time.Since(start))
 	})
 }
 
@@ -2357,4 +2357,47 @@ func TestReleaseManifestRetries(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestReleaseManifestRateLimitReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		start := time.Now()
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if calls == 1 {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(start.Add(5*time.Second).Unix(), 10))
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = io.WriteString(w, `{"tag_name":"v1.0.0"}`)
+		}))
+		release, err := (Client{HTTPClient: server.Client(), ReleaseManifestURL: "https://example.com"}).fetchReleaseManifest(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, "v1.0.0", release.TagName)
+		assert.Equal(t, 2, calls)
+		assert.Equal(t, 5*time.Second, time.Since(start))
+	})
+}
+
+func TestChecksumRetryPreservesWaitCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if calls == 1 {
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = fmt.Fprintf(w, "%s  tool.tar.gz\n", testHash64)
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		checksum, err := (Client{HTTPClient: server.Client()}).fetchChecksumFromFile(ctx, server.URL, "tool.tar.gz")
+		require.NoError(t, err)
+		assert.Equal(t, testHash64, checksum)
+		assert.Equal(t, 2, calls)
+	})
 }

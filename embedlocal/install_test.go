@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,6 +68,12 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 		count.(*atomic.Int64).Add(1)
 		switch req.URL.Path {
 		case "/repos/kenn-io/kit/releases/tags/" + embedassets.BundleTag:
+			if mode == "rate-limit" && requestCount(calls, req.URL.Path) == 1 {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", fmt.Sprint(time.Now().Add(time.Second).Unix()))
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			_ = json.MarshalWrite(w, selfupdate.Release{TagName: embedassets.BundleTag, Assets: []selfupdate.Asset{{Name: name, Size: int64(archive.Len()), BrowserDownloadURL: server.URL + "/archive"}, {Name: "SHA256SUMS", BrowserDownloadURL: server.URL + "/checksums"}}})
 		case "/repos/kenn-io/kit/releases/latest":
 			_ = json.MarshalWrite(w, selfupdate.Release{TagName: "v99.0.0"})
@@ -144,6 +151,18 @@ func TestInstallRetriesTemporaryFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInstallRetriesReleaseRateLimit(t *testing.T) {
+	client, assets, calls, _ := installFixture(t, "rate-limit", nil)
+	confirmations := 0
+	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { confirmations++; return true, nil }}
+	_, err := install(t.Context(), opts, client, assets)
+	require.NoError(t, err)
+	assert.Equal(t, 1, confirmations)
+	assert.Equal(t, int64(2), requestCount(calls, "/repos/kenn-io/kit/releases/tags/"+embedassets.BundleTag))
+	assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))
+	assert.Equal(t, int64(1), requestCount(calls, "/tokenizer.json"))
 }
 
 func requestCount(calls *sync.Map, path string) int64 {
