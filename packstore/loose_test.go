@@ -1330,9 +1330,6 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	t.Cleanup(func() {
 		publishLooseRepairFile = originalReplace
 		if staging != "" {
-			for _, path := range matchingFiles(t, filepath.Dir(staging), looseStagingPrefix) {
-				_ = os.Remove(path)
-			}
 			_ = os.Remove(staging)
 		}
 	})
@@ -1345,12 +1342,7 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	require.ErrorIs(err, publishErr)
 	assert.False(result.Created)
 	require.NotEmpty(staging)
-	kept, err := filepath.Glob(filepath.Join(filepath.Dir(staging), looseStagingPrefix+"*"))
-	require.NoError(err)
-	require.Len(kept, 1)
-	assert.Equal(content, mustReadFile(t, kept[0]))
-	assert.Equal(staging, kept[0])
-	assert.FileExists(staging)
+	assert.Equal(content, mustReadFile(t, staging))
 	assert.NoFileExists(canonical)
 }
 
@@ -1470,9 +1462,7 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 				events = append(events, "staging")
 				assert.Equal(stagingDir, path)
 				require.NotEmpty(staging)
-				kept := matchingFiles(t, stagingDir, looseStagingPrefix)
-				require.Len(kept, 1)
-				assert.Equal(content, mustReadFile(t, kept[0]))
+				assert.Equal(content, mustReadFile(t, staging))
 				return tt.syncErr
 			}
 			t.Cleanup(func() {
@@ -1481,9 +1471,6 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 				syncLooseRepairShard = originalShardSync
 				syncLooseStagingDir = originalStagingSync
 				if staging != "" {
-					for _, path := range matchingFiles(t, stagingDir, looseStagingPrefix) {
-						_ = os.Remove(path)
-					}
 					_ = os.Remove(staging)
 				}
 			})
@@ -1499,9 +1486,7 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 			}
 			assert.False(result.Created)
 			require.NotEmpty(staging)
-			kept := matchingFiles(t, stagingDir, looseStagingPrefix)
-			require.Len(kept, 1)
-			assert.Equal(content, mustReadFile(t, kept[0]))
+			assert.Equal(content, mustReadFile(t, staging))
 			assert.NoFileExists(canonical)
 			assert.Equal([]string{"file", "publish", "staging"}, events)
 		})

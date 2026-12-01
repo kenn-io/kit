@@ -547,7 +547,6 @@ func (s *filesystemLooseStore) publish(
 		}
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
-			// The kept copy may be the only verified bytes.
 			selected.path = ""
 		}
 		if !publication.Created {
