@@ -223,7 +223,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 			if !older || ctx.Err() != nil {
 				return Installation{}, err
 			}
-			if counter, ok := progress.(*downloadProgress); ok {
+			if counter, ok := progress.(*downloadProgress); ok && counter.downloaded+modelBytes > 0 {
 				counter.total = counter.downloaded + modelBytes
 				counter.report(counter.downloaded, counter.total)
 			}
