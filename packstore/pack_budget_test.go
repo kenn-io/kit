@@ -164,6 +164,10 @@ func TestPackVerificationLimits(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.checked, stats.BlobsChecked)
 			assert.Equal(t, tc.pending, stats.VerificationPending)
+			if !tc.pending {
+				assert.Zero(t, maintainer.verifiedThrough)
+				assert.Zero(t, maintainer.verificationEnd)
+			}
 		})
 	}
 }
