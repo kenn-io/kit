@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -166,6 +167,11 @@ func (r *Repo) LoadManifest(id string) (*Manifest, error) {
 	return loadManifest(os.DirFS(r.Path(snapshotsDirName)), id)
 }
 
+type damagedManifestError struct{ err error }
+
+func (e *damagedManifestError) Error() string { return e.err.Error() }
+func (e *damagedManifestError) Unwrap() error { return e.err }
+
 func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	// The ID becomes a filename under snapshots/, and it arrives from
 	// untrusted places — a caller's RestoreOptions.SnapshotID, or the
@@ -182,7 +188,11 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("backup: parsing snapshot %s: %w", id, err)
+		err = fmt.Errorf("backup: parsing snapshot %s: %w", id, err)
+		if _, ok := errors.AsType[*json.SyntaxError](err); ok {
+			return nil, &damagedManifestError{err}
+		}
+		return nil, err
 	}
 	// Unknown JSON fields are silently ignored above, so a manifest written
 	// by a newer format could otherwise be misread as current (e.g. an
@@ -215,34 +225,151 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 			id, m.MinReaderVersion, err)
 	}
 	m = strict
+	if err := validateManifestForLoad(data, id, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func validateManifestForLoad(data []byte, id string, m *Manifest) error {
+	if mayContainInvalidManifestNull(data) && invalidManifestNull(json.NewDecoder(bytes.NewReader(data)), reflect.TypeFor[Manifest]()) {
+		return fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
+	}
+	if err := checkManifest(id, m); err != nil {
+		return &damagedManifestError{err}
+	}
+	return nil
+}
+
+// Skip the recursive scan when each null follows a field that permits it.
+// Ambiguous text, including escaped keys and array elements, gets the scan.
+func mayContainInvalidManifestNull(data []byte) bool {
+	for pos := 0; pos < len(data); {
+		i := bytes.Index(data[pos:], []byte("null"))
+		if i < 0 {
+			return false
+		}
+		i += pos
+		pos = i + len("null")
+		j := i - 1
+		for j >= 0 && (data[j] == ' ' || data[j] == '\n' || data[j] == '\r' || data[j] == '\t') {
+			j--
+		}
+		if j < 0 || data[j] != ':' {
+			return true
+		}
+		j--
+		for j >= 0 && (data[j] == ' ' || data[j] == '\n' || data[j] == '\r' || data[j] == '\t') {
+			j--
+		}
+		if j < 0 || data[j] != '"' {
+			return true
+		}
+		end := j
+		j--
+		for j >= 0 && data[j] != '"' && data[j] != '\\' {
+			j--
+		}
+		if j < 0 || data[j] != '"' {
+			return true
+		}
+		key := data[j+1 : end]
+		allowed := false
+		for _, name := range []string{"metadata", "auxiliary", "excluded", "stats", "new_packs", "layout", "recipes", "lists"} {
+			if bytes.EqualFold(key, []byte(name)) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return true
+		}
+	}
+	return false
+}
+
+// The JSON decoder silently accepts null into non-pointer fields. Inspect every
+// occurrence, including repeated keys, before treating a failed check as damage.
+func invalidManifestNull(dec *json.Decoder, typ reflect.Type) bool {
+	if typ == reflect.TypeFor[json.RawMessage]() {
+		var raw json.RawMessage
+		return dec.Decode(&raw) != nil
+	}
+	var raw json.RawMessage
+	if dec.Decode(&raw) != nil {
+		return true
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return typ.Kind() != reflect.Pointer && typ.Kind() != reflect.Slice && typ.Kind() != reflect.Map && typ.Kind() != reflect.Interface
+	}
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	child := json.NewDecoder(bytes.NewReader(raw))
+	switch typ.Kind() {
+	case reflect.Struct:
+		_, _ = child.Token()
+		for child.More() {
+			key, _ := child.Token()
+			name, ok := key.(string)
+			if !ok {
+				return true
+			}
+			var fieldType reflect.Type
+			for field := range typ.Fields() {
+				tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				if strings.EqualFold(tag, name) {
+					fieldType = field.Type
+					if tag == name {
+						break
+					}
+				}
+			}
+			if fieldType == nil || invalidManifestNull(child, fieldType) {
+				return true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		_, _ = child.Token()
+		for child.More() {
+			if invalidManifestNull(child, typ.Elem()) {
+				return true
+			}
+		}
+	default:
+	}
+	return false
+}
+
+func checkManifest(id string, m *Manifest) error {
 	// The snapshot ID is content-derived, so recomputing it authenticates
 	// every manifest field against the filename. Without this, corrupted or
 	// hand-edited manifest metadata would be accepted by list, latest, and
 	// verify.
 	createdAt, err := time.Parse(time.RFC3339, m.CreatedAt)
 	if err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s created_at %q: %w", id, m.CreatedAt, err)
+		return fmt.Errorf("backup: snapshot %s created_at %q: %w", id, m.CreatedAt, err)
 	}
-	computed, err := ComputeSnapshotID(createdAt, &m)
+	computed, err := ComputeSnapshotID(createdAt, m)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if computed != id || m.SnapshotID != id {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"backup: snapshot %s failed its content-derived ID check "+
 				"(computed %s, embedded %q); the manifest file is corrupted, renamed, or forged",
 			id, computed, m.SnapshotID)
 	}
-	if err := validateObjectManifest(&m); err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s: %w", id, err)
+	if err := validateObjectManifest(m); err != nil {
+		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
-	if err := validatePortableManifest(&m); err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s: %w", id, err)
+	if err := validatePortableManifest(m); err != nil {
+		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
-	if err := validateAuxiliaryManifest(&m); err != nil {
-		return nil, fmt.Errorf("backup: snapshot %s: %w", id, err)
+	if err := validateAuxiliaryManifest(m); err != nil {
+		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
-	return &m, nil
+	return nil
 }
 
 func validateAuxiliaryManifest(m *Manifest) error {

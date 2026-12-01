@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 )
 
 var (
@@ -126,13 +127,13 @@ func (r *Repo) openRepositoryDir(name string) (*os.Root, error) {
 }
 
 func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]string, error) {
-	manifests, err := listSnapshots(snapshots)
+	ids, err := snapshotIDs(snapshots)
 	if err != nil {
 		return nil, err
 	}
-	existing := make(map[string]bool, len(manifests))
-	for _, m := range manifests {
-		existing[m.SnapshotID] = true
+	existing := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		existing[id] = true
 	}
 	selected := make(map[string]bool, len(opts.SnapshotIDs))
 	for _, id := range opts.SnapshotIDs {
@@ -141,7 +142,16 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 		}
 		selected[id] = true
 	}
-	if len(selected) == len(manifests) && !opts.AllowEmpty {
+	load := func(id string) (*Manifest, error) {
+		m, err := loadManifest(snapshots, id)
+		if err != nil {
+			if _, damaged := errors.AsType[*damagedManifestError](err); selected[id] && damaged {
+				return &Manifest{SnapshotID: id}, nil
+			}
+		}
+		return m, err
+	}
+	if len(selected) == len(ids) && !opts.AllowEmpty {
 		return nil, ErrLastSnapshot
 	}
 
@@ -149,13 +159,16 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 	// not timestamps or the declared depth, put every child before its parent.
 	depths := make(map[string]int, len(selected))
 	var order []string
-	for _, m := range manifests {
+	dependents := make(map[string][]string)
+	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		chain, err := walkManifestChain(m, func(id string) (*Manifest, error) {
-			return loadManifest(snapshots, id)
-		})
+		m, err := load(id)
+		if err != nil {
+			return nil, err
+		}
+		chain, err := walkManifestChain(m, load)
 		if err != nil {
 			return nil, err
 		}
@@ -166,8 +179,13 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 		}
 		for _, dependency := range chain[1:] {
 			if selected[dependency.SnapshotID] {
-				return nil, fmt.Errorf("%w: %s is needed by %s", ErrSnapshotRequired, dependency.SnapshotID, m.SnapshotID)
+				dependents[dependency.SnapshotID] = append(dependents[dependency.SnapshotID], m.SnapshotID)
 			}
+		}
+	}
+	for _, id := range ids {
+		if len(dependents[id]) > 0 {
+			return nil, fmt.Errorf("%w: %s is needed by %s", ErrSnapshotRequired, id, strings.Join(dependents[id], ", "))
 		}
 	}
 	sort.SliceStable(order, func(i, j int) bool { return depths[order[i]] > depths[order[j]] })

@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/pack"
 )
 
 func testManifest(created string, parent string, depth int) *Manifest {
@@ -222,6 +224,8 @@ func TestLoadManifestRejectsNewerMinReaderVersion(t *testing.T) {
 	_, err = repo.LoadManifest(id)
 	require.ErrorContains(err, "requires reader version")
 	require.ErrorContains(err, "upgrade the reader")
+	_, damaged := errors.AsType[*damagedManifestError](err)
+	require.False(damaged)
 }
 
 func TestManifestRejectsRecipesBelowRequiredVersion(t *testing.T) {
@@ -363,6 +367,17 @@ func TestLoadManifestRejectsUnknownFields(t *testing.T) {
 	require.NoError(os.WriteFile(path, doctored, 0o600))
 	_, err = repo.LoadManifest(id)
 	require.ErrorContains(err, "fields this reader does not know")
+	_, damaged := errors.AsType[*damagedManifestError](err)
+	require.False(damaged)
+
+	doctored = bytes.Replace(data, []byte(`"db": {`), []byte(`"db": "new format", "unused": {`), 1)
+	require.NoError(os.WriteFile(path, doctored, 0o600))
+	_, err = repo.LoadManifest(id)
+	require.Error(err)
+	_, typeError := errors.AsType[*json.UnmarshalTypeError](err)
+	require.True(typeError)
+	_, damaged = errors.AsType[*damagedManifestError](err)
+	require.False(damaged)
 }
 
 // TestLoadManifestRecomputesIDWithRawStats guards the json.RawMessage
@@ -399,5 +414,74 @@ func TestLoadManifestRecomputesIDWithRawStats(t *testing.T) {
 		loaded, err := r.LoadManifest(id) // internal ID recompute IS the assertion
 		require.NoError(err, name)
 		assert.Equal(t, id, loaded.SnapshotID, name)
+	}
+}
+
+func TestLoadManifestClassifiesDamage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configure  func(*Manifest)
+		change     func([]byte) []byte
+		unreadable bool
+		damaged    bool
+	}{
+		{name: "malformed JSON", change: func([]byte) []byte { return []byte("{") }, damaged: true},
+		{name: "missing fields", change: func([]byte) []byte { return []byte(`{}`) }, damaged: true},
+		{name: "ID check", change: func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
+		}, damaged: true},
+		{name: "invalid portable metadata", configure: func(m *Manifest) {
+			m.FormatVersion = portableMetadataManifestVersion
+			m.MinReaderVersion = portableMetadataManifestVersion
+			m.DB.Engine = "sqlite"
+			m.Metadata = &ManifestMetadata{Format: "test-json-v1", Blob: pack.ComputeBlobID(nil).String()}
+		}, damaged: true},
+		{name: "null scalar with escaped key", change: func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"created_at": "2026-07-01T00:00:00Z"`), []byte(`"created_\u0061t": null`), 1)
+		}},
+		{name: "null manifest", change: func([]byte) []byte { return []byte(`null`) }},
+		{name: "null nested scalar", change: func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"page_size": 4096`), []byte(`"page_size": null`), 1)
+		}},
+		{name: "null duplicate scalar", change: func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"page_size":`), []byte(`"page_size": null, "page_size":`), 1)
+		}},
+		{name: "null slice element", change: func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"excluded": [`), []byte(`"excluded": [null,`), 1)
+		}},
+		{name: "allowed nulls", change: func(b []byte) []byte {
+			b = bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
+			return bytes.Replace(b, []byte(`"db": {`), []byte(`"metadata": null, "db": {`), 1)
+		}, damaged: true},
+		{name: "read failure", unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := initTestRepo(t)
+			m := testManifest("2026-07-01T00:00:00Z", "", 0)
+			if tc.configure != nil {
+				tc.configure(m)
+			}
+			id, err := r.WriteManifest(m)
+			require.NoError(t, err)
+			path := r.Path(snapshotsDirName, id+manifestExt)
+			if tc.change != nil {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				changed := tc.change(data)
+				require.NotEqual(t, data, changed)
+				require.NoError(t, os.WriteFile(path, changed, 0o600))
+			}
+			if tc.unreadable {
+				require.NoError(t, os.Remove(path))
+				require.NoError(t, os.Mkdir(path, 0o700))
+			}
+			_, err = r.LoadManifest(id)
+			require.Error(t, err)
+			_, damaged := errors.AsType[*damagedManifestError](err)
+			require.Equal(t, tc.damaged, damaged)
+			if !tc.damaged && !tc.unreadable {
+				require.ErrorContains(t, err, "contains null for a non-nullable field")
+			}
+		})
 	}
 }

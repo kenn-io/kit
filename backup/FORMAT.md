@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: human:rodboev, at: "2026-12-01T15:50:30Z" }
+generated: { by: human:rodboev, at: "2026-12-01T15:50:50Z" }
 ---
 
 # Backup Repository Format
@@ -268,8 +268,9 @@ snapshots, create backups, prune, or select the latest snapshot for restore or
 verification; verifying all snapshots also fails. Restore and verification of
 an older supported snapshot still work when its ID is supplied explicitly.
 Current readers select the latest snapshot by validating only its manifest,
-plus any ancestors needed for recovery; listing, prune, forget, and verification
-of all snapshots check the whole history.
+plus any ancestors needed for recovery; listing, prune, and verification
+of all snapshots check the whole history. Forget alone accepts a selected
+damaged manifest.
 Upgrade every reader before writing chunked extras to a shared repository.
 
 Restore stages each extra as a complete temporary file before replacing its
@@ -551,6 +552,11 @@ repository lock. `DryRun` validates the same selection and reports the removal
 order without deleting manifests. Duplicate IDs are ignored; unknown IDs fail
 before deletion. Removing the last recovery point requires `AllowEmpty`, which
 is independent of lock recovery's `ForceUnlock`.
+
+A manifest with invalid JSON or a failed ID or validation check can be selected
+for removal if no retained readable snapshot needs it. An unselected unreadable
+manifest, a read failure, or a manifest that needs a newer reader, contains
+unknown fields, or has incompatible field types blocks Forget.
 
 Forget rejects a symlinked `snapshots` directory and keeps its validated directory
 handle for manifest reads, removals, and directory syncing. Waiting for active

@@ -205,3 +205,73 @@ func TestForgetCancelsWhileWaitingForSharedLock(t *testing.T) {
 	require.NoError(err)
 	require.NoError(reader.Release())
 }
+
+func TestForgetDamagedParentNamesReadableChildren(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+	parent, err := r.WriteManifest(testManifest("2026-07-03T00:00:00Z", "", 0))
+	require.NoError(err)
+	child, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", parent, 1))
+	require.NoError(err)
+	sibling, err := r.WriteManifest(testManifest("2026-07-02T00:00:00Z", parent, 1))
+	require.NoError(err)
+	require.NoError(os.WriteFile(r.Path(snapshotsDirName, parent+manifestExt), []byte("{"), 0o600))
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{parent}})
+	require.ErrorIs(err, ErrSnapshotRequired)
+	require.ErrorContains(err, child)
+	require.ErrorContains(err, sibling)
+}
+
+func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+	first, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", "", 0))
+	require.NoError(err)
+	require.NoError(os.WriteFile(r.Path(snapshotsDirName, first+manifestExt), []byte("{"), 0o600))
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}})
+	require.ErrorIs(err, ErrLastSnapshot)
+	second, err := r.WriteManifest(testManifest("2026-07-02T00:00:00Z", "", 0))
+	require.NoError(err)
+	require.NoError(os.WriteFile(r.Path(snapshotsDirName, second+manifestExt), []byte("{"), 0o600))
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}, AllowEmpty: true})
+	require.ErrorContains(err, second)
+	_, err = os.Stat(r.Path(snapshotsDirName, first+manifestExt))
+	require.NoError(err)
+}
+
+func TestForgetDamagedManifestUnblocksRepository(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+	dbPath, contentDir, dataDir, _ := seedBackupFixture(t)
+	opts := createOpts(dbPath, contentDir, dataDir, t.TempDir())
+	first, err := Create(t.Context(), r, newTestApp(), opts)
+	require.NoError(err)
+	second, err := Create(t.Context(), r, newTestApp(), opts)
+	require.NoError(err)
+	require.NoError(os.WriteFile(r.Path(snapshotsDirName, second.SnapshotID+manifestExt), []byte("{"), 0o600))
+	_, err = r.ListSnapshots()
+	require.ErrorContains(err, second.SnapshotID)
+	_, err = Prune(t.Context(), r, newTestApp(), PruneOptions{})
+	require.ErrorContains(err, second.SnapshotID)
+
+	result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{second.SnapshotID}})
+	require.NoError(err)
+	require.Equal([]string{second.SnapshotID}, result.Forgotten)
+	list, err := r.ListSnapshots()
+	require.NoError(err)
+	require.Len(list, 1)
+	require.Equal(first.SnapshotID, list[0].SnapshotID)
+	_, err = Prune(t.Context(), r, newTestApp(), PruneOptions{})
+	require.NoError(err)
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first.SnapshotID}, AllowEmpty: true})
+	require.NoError(err)
+
+	newer := testManifest("2026-07-03T00:00:00Z", "", 0)
+	newer.MinReaderVersion = SupportedReaderVersion + 1
+	id, err := r.WriteManifest(newer)
+	require.NoError(err)
+	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{id}, AllowEmpty: true})
+	require.ErrorContains(err, "requires reader version")
+	_, err = os.Stat(r.Path(snapshotsDirName, id+manifestExt))
+	require.NoError(err)
+}
