@@ -514,7 +514,7 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 			}
 			t.Cleanup(func() { readLooseFile = original })
 			var stats PackStats
-			retry := retryHashes{entry.Hash: {}}
+			retry := retryHashes{entry.Hash: false}
 			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), retry))
 			assert.Equal(t, tc.wantCorrupt, stats.BlobsCorrupt)
 			if tc.soleCopy {
