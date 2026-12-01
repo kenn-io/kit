@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated: { by: claude-code/claude-opus-5.5, at: "2026-12-01T21:18:55Z" }
 ---
 
 # Adopting packed content storage
@@ -212,6 +212,14 @@ maxima.
 `Maintainer.Pack`, `Repack`, and `Unpack` acquire maintenance leases
 internally. All application paths that change membership or physical content
 must use mutation leases from the same coordinator.
+
+A queued maintenance request blocks every later mutation lease until it runs.
+An optional background pass that should not hold up writes sets
+`PackOptions.NoWait`. `Pack` then returns `ErrMaintenanceBusy` at once,
+without touching packs or the catalog, if any lease is held or another
+maintenance request is queued. Retry it on the next schedule. Once a pass
+starts, it holds the lease until it returns. `Coordinator.TryAcquireMaintenance`
+applies the same rule to application maintenance outside `Pack`.
 
 `PackOptions.MaxBytes` is checked after each appended object. `Pack` can
 therefore overshoot by one object's raw size, then reports `BudgetExhausted`.

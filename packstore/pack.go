@@ -50,6 +50,11 @@ type PackOptions struct {
 	MaxLooseAge time.Duration
 	// Now dates loose ages. Zero uses the current time.
 	Now time.Time
+	// NoWait makes Pack return ErrMaintenanceBusy at once, without touching
+	// packs or the catalog, when the Coordinator's maintenance lease is not
+	// free. Use it for optional background passes that must not queue behind
+	// writes or other maintenance. A pass that starts still runs to the end.
+	NoWait bool
 }
 
 const defaultMaxLooseAge = 24 * time.Hour
@@ -95,7 +100,11 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		opts.MinSealBytes < 0 || opts.MaxLooseAge < 0 {
 		return stats, ErrInvalidPolicy
 	}
-	lease, err := m.coordinator.AcquireMaintenance(ctx)
+	acquire := m.coordinator.AcquireMaintenance
+	if opts.NoWait {
+		acquire = m.coordinator.TryAcquireMaintenance
+	}
+	lease, err := acquire(ctx)
 	if err != nil {
 		return stats, err
 	}
