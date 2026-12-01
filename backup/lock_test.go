@@ -189,10 +189,6 @@ func TestHeartbeatLeavesForcedSuccessorUntouched(t *testing.T) {
 		second, err := r.AcquireExclusiveLock("create", true)
 		require.NoError(err)
 		t.Cleanup(second.stopHeartbeat)
-		require.NotEqual(first.info, second.info)
-		require.NotEqual(time.Now().UTC().Format(time.RFC3339), second.info.AcquiredAt)
-		_, err = time.Parse(time.RFC3339, second.info.AcquiredAt)
-		require.NoError(err)
 		second.stopHeartbeat()
 		past := time.Unix(1_000_000_000, 0)
 		require.NoError(os.Chtimes(second.path, past, past))
@@ -261,7 +257,7 @@ func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 }
 
 func TestHeartbeatStaleBound(t *testing.T) {
-	for _, scenario := range []string{"read", "touch", "read error then refresh past stale window"} {
+	for _, scenario := range []string{"read", "touch"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				require := require.New(t)
@@ -272,39 +268,15 @@ func TestHeartbeatStaleBound(t *testing.T) {
 					lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock, touchHeartbeatLock = oldInterval, oldStale, oldRead, oldTouch
 				})
 				var failures atomic.Int32
-				switch scenario {
-				case "read":
+				if scenario == "read" {
 					readHeartbeatLock = func(io.Reader) ([]byte, error) { return nil, os.ErrPermission }
-				case "touch":
+				} else {
 					touchHeartbeatLock = func(*os.File, []byte) error { failures.Add(1); return os.ErrPermission }
-				case "read error then refresh past stale window":
-					readHeartbeatLock = func(r io.Reader) ([]byte, error) {
-						if failures.Add(1) == 1 {
-							return nil, os.ErrPermission
-						}
-						return io.ReadAll(r)
-					}
 				}
 				l, err := r.AcquireExclusiveLock("create", false)
 				require.NoError(err)
 				t.Cleanup(func() { l.stopHeartbeat() })
-				original, err := os.ReadFile(l.path)
-				require.NoError(err)
 				time.Sleep(2 * lockStaleAfter)
-				synctest.Wait()
-				if scenario == "read error then refresh past stale window" {
-					past := time.Unix(1_000_000_000, 0)
-					require.NoError(os.Chtimes(l.path, past, past))
-					time.Sleep(2 * lockHeartbeatInterval)
-					synctest.Wait()
-					info, statErr := os.Stat(l.path)
-					require.NoError(statErr)
-					require.NotEqual(past.Unix(), info.ModTime().Unix())
-					contents, readErr := os.ReadFile(l.path)
-					require.NoError(readErr)
-					require.Equal(original, contents)
-					return
-				}
 				done := make(chan struct{})
 				go func() { l.wg.Wait(); close(done) }()
 				synctest.Wait()

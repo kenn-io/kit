@@ -453,13 +453,11 @@ func reapLock(path string, force bool) (removed bool, err error) {
 func plantLock(path, operation string) (*RepoLock, error) {
 	hostname, _ := os.Hostname()
 	info := LockInfo{
-		ID:        pack.NewPackID(),
-		Hostname:  hostname,
-		PID:       os.Getpid(),
-		Operation: operation,
-		// Fixed fractional seconds distinguish this record for older readers
-		// that compare the original fields and do not know about ID.
-		AcquiredAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00"),
+		ID:         pack.NewPackID(),
+		Hostname:   hostname,
+		PID:        os.Getpid(),
+		Operation:  operation,
+		AcquiredAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	body, err := json.Marshal(info)
 	if err != nil {
