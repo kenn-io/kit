@@ -642,6 +642,26 @@ func TestBlobReaderEnforcesZstdWindowLimit(t *testing.T) {
 	require.ErrorAs(err, &limitErr)
 	assert.Equal(StreamLimitWindowBytes, limitErr.Dimension)
 	require.NoError(reader.Close())
+
+	file, err := os.OpenFile(final, os.O_RDWR, 0)
+	require.NoError(err)
+	for _, offset := range []int64{int64(entry.Offset), int64(entry.Offset + entry.StoredLen - 1)} {
+		var original [1]byte
+		_, err = file.ReadAt(original[:], offset)
+		require.NoError(err)
+		_, err = file.WriteAt([]byte{original[0] ^ 0xff}, offset)
+		require.NoError(err)
+		reader, err = OpenReaderWithOptions(final, nil, ReaderOptions{Limits: ReaderLimits{WindowBytes: 64 << 10}})
+		require.NoError(err)
+		_, err = reader.OpenBlobWithOptions(t.Context(), reader.Entries()[0], BlobReaderOptions{VerifyOnWindowLimit: true})
+		require.ErrorIs(err, ErrCorrupt)
+		var payloadRead interface{ PayloadRead() }
+		require.ErrorAs(err, &payloadRead)
+		require.NoError(reader.Close())
+		_, err = file.WriteAt(original[:], offset)
+		require.NoError(err)
+	}
+	require.NoError(file.Close())
 }
 
 func TestBlobReaderReadsFrozenV1Fixture(t *testing.T) {

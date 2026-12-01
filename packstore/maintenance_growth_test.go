@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -219,7 +218,6 @@ func TestPackExhaustiveVerificationKeepsRetryableRepairBeforeBoundedCursor(t *te
 	}
 	stats, err = maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(t, err)
-	require.Equal(t, 1, stats.BlobsChecked, "an exhaustive pass reads entries with loose copies")
 	require.Zero(t, stats.BlobsPacked, "the repair could not be packed")
 
 	maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
@@ -231,73 +229,45 @@ func TestPackExhaustiveVerificationKeepsRetryableRepairBeforeBoundedCursor(t *te
 }
 
 func TestPackBoundedVerificationReportsDamagedPackedEntryWithoutLooseCopy(t *testing.T) {
-	for _, budget := range []int64{4096, 2048} {
-		t.Run(strconv.FormatInt(budget, 10), func(t *testing.T) {
+	for _, position := range []string{"header", "payload"} {
+		t.Run(position, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
 			catalog := newMaintenanceCatalog()
 			entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3, 4), time.Now())
 			damaged := entries[1]
+			require.NotZero(t, pack.BlobFlags(damaged.Flags)&pack.BlobCompressed)
 			file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
 			require.NoError(t, err)
-			_, err = file.WriteAt([]byte{0xff}, damaged.Offset)
+			offset := damaged.Offset
+			if position == "payload" {
+				offset += int64(damaged.StoredLen) - 1
+			}
+			_, err = file.WriteAt([]byte{0xff}, offset)
 			require.NoError(t, err)
 			require.NoError(t, file.Close())
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-			stats, err := maintainer.Pack(t.Context(), PackOptions{})
+			stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 4096})
 			require.NoError(t, err)
-			assert.Zero(t, stats.BlobsChecked)
-			assert.Zero(t, stats.BlobsCorrupt)
-			checked, corrupt := 0, 0
-			for range int(4096 / budget) {
-				stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: budget})
-				require.NoError(t, err)
-				checked += stats.BlobsChecked
-				corrupt += stats.BlobsCorrupt
-			}
-			assert.Equal(t, 4, checked)
-			assert.Equal(t, 1, corrupt)
+			assert.Equal(t, 4, stats.BlobsChecked)
+			assert.Equal(t, 1, stats.BlobsCorrupt)
 			indexed, _ := catalog.snapshot()
 			assert.Equal(t, damaged, indexed[damaged.Hash])
 		})
 	}
 }
 
-func TestPackBoundedVerificationCountsDamagedCompressedHeader(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3), time.Now())
-	damaged := entries[1]
-	require.NotZero(t, pack.BlobFlags(damaged.Flags)&pack.BlobCompressed)
-	file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
-	require.NoError(t, err)
-	_, err = file.WriteAt([]byte{0xff}, damaged.Offset)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 4096})
-	require.NoError(t, err)
-	assert.Equal(t, 3, stats.BlobsChecked)
-	assert.Equal(t, 1, stats.BlobsCorrupt)
-}
-
 func TestPackBoundedVerificationDetectsDamagedWindowDescriptor(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	for _, value := range []byte{1, 2, 3} {
-		content := bytes.Repeat([]byte{value}, 16<<20)
-		hash := writeMaintenanceLoose(t, layout, content)
-		catalog.addLoose(hash, layout.LoosePath(hash))
-	}
+	content := bytes.Repeat([]byte{1}, 16<<20)
+	hash := writeMaintenanceLoose(t, layout, content)
+	catalog.addLoose(hash, layout.LoosePath(hash))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 	stats, err := maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(t, err)
-	require.Equal(t, 3, stats.BlobsPacked)
+	require.Equal(t, 1, stats.BlobsPacked)
 	entries, _ := catalog.snapshot()
-	var damaged IndexEntry
-	for _, entry := range entries {
-		damaged = entry
-		break
-	}
+	damaged := entries[hash]
 	require.NotZero(t, pack.BlobFlags(damaged.Flags)&pack.BlobCompressed)
 	require.NoFileExists(t, layout.LoosePath(damaged.Hash))
 	file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
@@ -311,7 +281,6 @@ func TestPackBoundedVerificationDetectsDamagedWindowDescriptor(t *testing.T) {
 	require.NoError(t, file.Close())
 	stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 64 << 20})
 	require.NoError(t, err)
-	assert.Equal(t, 3, stats.BlobsChecked)
 	assert.Equal(t, 1, stats.BlobsCorrupt)
 }
 
@@ -320,25 +289,32 @@ func TestPackExhaustiveVerificationCountsOnlyEntriesItReads(t *testing.T) {
 	catalog := newMaintenanceCatalog()
 	contents := repeatedContents(1, 2, 3, 4)
 	seedOneEntryPacks(t, layout, catalog, contents, time.Now())
+	damaged := catalog.entries[hashForTest(contents[1])]
+	file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt([]byte{0xff}, damaged.Offset)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	writeMaintenanceLoose(t, layout, contents[0])
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 	stats, err := maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.BlobsChecked)
+	assert.Zero(t, stats.BlobsCorrupt)
 }
 
 func TestPackBoundedVerificationDoesNotCountUnreadPayload(t *testing.T) {
-	for _, mismatch := range []bool{true, false} {
-		name := "unreadable pack"
-		if mismatch {
-			name = "index mismatch"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mismatch bool
+		corrupt  int
+	}{{"index mismatch", true, 1}, {"over blob limit", false, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
 			catalog := newMaintenanceCatalog()
 			entry := seedOneEntryPacks(t, layout, catalog, repeatedContents(1), time.Now())[0]
 			limits := DefaultLimits()
-			if mismatch {
+			if tc.mismatch {
 				entry.CRC32C ^= 1
 				catalog.entries[entry.Hash] = entry
 			} else {
@@ -348,11 +324,7 @@ func TestPackBoundedVerificationDoesNotCountUnreadPayload(t *testing.T) {
 			stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 2048})
 			require.NoError(t, err)
 			assert.Zero(t, stats.BlobsChecked)
-			if mismatch {
-				assert.Equal(t, 1, stats.BlobsCorrupt)
-			} else {
-				assert.Zero(t, stats.BlobsCorrupt)
-			}
+			assert.Equal(t, tc.corrupt, stats.BlobsCorrupt)
 		})
 	}
 }

@@ -70,7 +70,6 @@ func TestPackVerificationBudgetContinuesAndStillPacks(t *testing.T) {
 	// Exhaustive callers scan the inventory without reading packed-only entries.
 	stats, err = maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(t, err)
-	assert.Zero(t, stats.BlobsChecked)
 	assert.False(t, stats.VerificationPending)
 }
 

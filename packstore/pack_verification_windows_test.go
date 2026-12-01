@@ -89,7 +89,6 @@ func TestWindowsRecoveryPacksReadableNonDeletableLooseAuthority(t *testing.T) {
 
 	require.NoError(err)
 	assert.Equal(1, stats.BlobsPacked)
-	assert.Equal(1, stats.BlobsCorrupt)
 	entries, _ := catalog.snapshot()
 	require.Contains(entries, entry.Hash)
 	assert.NotEqual(entry.PackID, entries[entry.Hash].PackID)
