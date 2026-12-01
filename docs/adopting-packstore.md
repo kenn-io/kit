@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:25:28Z" }
+generated: { by: human:rodboev, at: "2026-12-02T01:27:02Z" }
 ---
 
 # Adopting packed content storage
@@ -226,15 +226,21 @@ A killed writer can leave an abandoned `.write-` staging file. `Pack` and
 that reaches the sweep, whether or not the reference inventory is complete; a
 run that fails earlier, such as on invalid options or lease acquisition, does
 not clean up. To clean up without other maintenance, call
-`SweepLooseStaging(ctx, layout, lease)` with a live maintenance lease; it
-removes and counts only `.write-` files and never inspects or removes
-`.staging-` files. A maintenance lease excludes holders of any other lease
-from its `Coordinator`, mutation or maintenance; it does not exclude writes
-made without a lease from that `Coordinator`, or other processes. Take the
-lease from the `Coordinator` your writes use, and take the application's store
-lock before acquiring the lease to exclude other processes. All three always
-scan the content root and its lowercase two-hex shard directories; with
-`StagingStoreDirectory`, they also scan `LayoutOptions.StagingDir`. A missing
+`SweepLooseStaging(ctx, layout, lease)`. It acquires no lease itself: the
+caller takes the application's store lock, then acquires a maintenance lease
+and passes it. A nil, released, or mutation lease returns an error before any
+scan. It removes and counts only `.write-` files and never inspects or removes
+`.staging-` files.
+
+A maintenance lease excludes only other lease holders on the same
+`Coordinator`, mutation or maintenance. It does not exclude writes made
+without a lease, writes leased from another `Coordinator`, or other processes.
+Acquire it from the `Coordinator` your writes use; the store lock taken first
+is what excludes other processes.
+
+Each of the three scans only when the call reaches cleanup. It then scans the
+content root and its lowercase two-hex shard directories; with
+`StagingStoreDirectory`, it also scans `LayoutOptions.StagingDir`. A missing
 content root is a no-op, and a content root that cannot be opened or listed
 returns an error. Below the content root, they can skip entries that are
 denied by permissions or already gone. Other open, list, stat, or remove
