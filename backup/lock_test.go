@@ -151,42 +151,6 @@ func TestForceOverridesFreshLock(t *testing.T) {
 	require.NoError(l2.Release())
 }
 
-func TestHeartbeatSurvivesOneReadError(t *testing.T) {
-	require := require.New(t)
-	r := initTestRepo(t)
-
-	oldInterval := lockHeartbeatInterval
-	lockHeartbeatInterval = 30 * time.Millisecond
-	t.Cleanup(func() { lockHeartbeatInterval = oldInterval })
-
-	oldRead := readHeartbeatLock
-	var reads atomic.Int32
-	readHeartbeatLock = func(r io.Reader) ([]byte, error) {
-		if reads.Add(1) == 1 {
-			return nil, os.ErrPermission
-		}
-		return io.ReadAll(r)
-	}
-	t.Cleanup(func() { readHeartbeatLock = oldRead })
-
-	l, err := r.AcquireExclusiveLock("create", false)
-	require.NoError(err)
-	defer func() { require.NoError(l.Release()) }()
-
-	path := r.Path("locks", "exclusive.json")
-	original, err := os.ReadFile(path)
-	require.NoError(err)
-	past := time.Now().Add(-time.Hour)
-	require.NoError(os.Chtimes(path, past, past))
-	require.Eventually(func() bool {
-		info, statErr := os.Stat(path)
-		return reads.Load() >= 2 && statErr == nil && time.Since(info.ModTime()) < time.Minute
-	}, 2*time.Second, 10*time.Millisecond)
-	contents, err := os.ReadFile(path)
-	require.NoError(err)
-	require.Equal(original, contents)
-}
-
 func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows cannot replace an open lock file")
@@ -244,7 +208,7 @@ func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 }
 
 func TestHeartbeatStaleBound(t *testing.T) {
-	for _, scenario := range []string{"read", "touch", "reset"} {
+	for _, scenario := range []string{"read", "touch", "read error then refresh past stale window"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				require := require.New(t)
@@ -260,13 +224,22 @@ func TestHeartbeatStaleBound(t *testing.T) {
 					readHeartbeatLock = func(io.Reader) ([]byte, error) { return nil, os.ErrPermission }
 				case "touch":
 					touchHeartbeatLock = func(*os.File, []byte) error { failures.Add(1); return os.ErrPermission }
+				case "read error then refresh past stale window":
+					readHeartbeatLock = func(r io.Reader) ([]byte, error) {
+						if failures.Add(1) == 1 {
+							return nil, os.ErrPermission
+						}
+						return io.ReadAll(r)
+					}
 				}
 				l, err := r.AcquireExclusiveLock("create", false)
 				require.NoError(err)
 				t.Cleanup(func() { l.stopHeartbeat() })
+				original, err := os.ReadFile(l.path)
+				require.NoError(err)
 				time.Sleep(2 * lockStaleAfter)
 				synctest.Wait()
-				if scenario == "reset" {
+				if scenario == "read error then refresh past stale window" {
 					past := time.Unix(1_000_000_000, 0)
 					require.NoError(os.Chtimes(l.path, past, past))
 					time.Sleep(2 * lockHeartbeatInterval)
@@ -274,6 +247,9 @@ func TestHeartbeatStaleBound(t *testing.T) {
 					info, statErr := os.Stat(l.path)
 					require.NoError(statErr)
 					require.NotEqual(past.Unix(), info.ModTime().Unix())
+					contents, readErr := os.ReadFile(l.path)
+					require.NoError(readErr)
+					require.Equal(original, contents)
 					return
 				}
 				done := make(chan struct{})
