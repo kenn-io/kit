@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated: { by: codex/gpt-6, at: "2026-12-01T15:50:30Z" }
 ---
 
 # Backup Repository Format
