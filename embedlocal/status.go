@@ -67,11 +67,7 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 			}
 		}
 	}
-	bundle, ready, err := selectBundle(dir, opts.Model)
-	if err != nil {
-		return Status{}, err
-	}
-	if !ready || bundle != filepath.Join(dir, "bin", embedassets.BundleTag) {
+	if checkBundle(filepath.Join(dir, "bin", embedassets.BundleTag)) != nil {
 		status.DownloadBytes += bundleDownloadBytes
 	}
 	missing, err := embedassets.MissingModel(modelDir, assets, false)

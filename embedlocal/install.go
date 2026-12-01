@@ -229,12 +229,12 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 			if !older {
 				return Installation{}, err
 			}
-			if len(missing) == 0 {
-				return result, nil
-			}
 			if counter, ok := progress.(*downloadProgress); ok {
 				counter.total = counter.downloaded + modelBytes
 				counter.report(counter.downloaded, counter.total)
+			}
+			if len(missing) == 0 {
+				return result, nil
 			}
 		}
 	}

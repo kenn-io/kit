@@ -487,3 +487,29 @@ func TestInstallUpgradeFailureWithSymlinkedModel(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
 }
+
+func TestInstallUpgradeFailureReportsCompletion(t *testing.T) {
+	for _, mode := range []string{"no archive", "partial archive"} {
+		t.Run(mode, func(t *testing.T) {
+			client, assets, _, _ := installFixture(t, mode, nil)
+			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+			current, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+			type update struct{ downloaded, total int64 }
+			var updates []update
+			opts.Progress = func(downloaded, total int64) { updates = append(updates, update{downloaded, total}) }
+			got, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
+			require.GreaterOrEqual(t, len(updates), 2)
+			last := updates[len(updates)-1]
+			assert.Equal(t, updates[len(updates)-2].downloaded, last.downloaded)
+			assert.Equal(t, last.downloaded, last.total)
+			if mode == "partial archive" {
+				assert.Greater(t, last.downloaded, int64(0))
+			}
+		})
+	}
+}
