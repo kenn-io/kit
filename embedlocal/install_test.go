@@ -444,29 +444,38 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 }
 
 func TestInstallUpgradesWhenOlderAndNewerBundlesCached(t *testing.T) {
-	client, assets, calls, _ := installFixture(t, "", nil)
-	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-	current, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
-	newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
-	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-	require.NoError(t, os.MkdirAll(newer, 0o700))
-	for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
-		require.NoError(t, os.WriteFile(filepath.Join(newer, name), []byte("fixture"), 0o755))
+	for _, approved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("approved=%t", approved), func(t *testing.T) {
+			client, assets, calls, _ := installFixture(t, "", nil)
+			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+			current, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+			newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
+			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+			require.NoError(t, os.MkdirAll(newer, 0o700))
+			for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+				require.NoError(t, os.WriteFile(filepath.Join(newer, name), []byte("fixture"), 0o755))
+			}
+			var confirmed int64
+			opts.Confirm = func(_ context.Context, size int64) (bool, error) {
+				confirmed = size
+				return approved, nil
+			}
+			got, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			assert.Equal(t, int64(bundleDownloadBytes), confirmed)
+			if approved {
+				assert.Equal(t, current.Executable, got.Executable)
+				assert.Equal(t, int64(2), requestCount(calls, "/archive"))
+			} else {
+				assert.Equal(t, filepath.Join(newer, embedassets.ExecutableName()), got.Executable)
+				assert.Equal(t, int64(1), requestCount(calls, "/archive"))
+			}
+			assert.NoError(t, checkBundle(older))
+			assert.NoError(t, checkBundle(newer))
+		})
 	}
-	var confirmed int64
-	opts.Confirm = func(_ context.Context, size int64) (bool, error) {
-		confirmed = size
-		return true, nil
-	}
-	got, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	assert.Equal(t, int64(bundleDownloadBytes), confirmed)
-	assert.Equal(t, current.Executable, got.Executable)
-	assert.Equal(t, int64(2), requestCount(calls, "/archive"))
-	assert.NoError(t, checkBundle(older))
-	assert.NoError(t, checkBundle(newer))
 }
 
 func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
