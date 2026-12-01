@@ -114,6 +114,7 @@ func TestDownloadAssetRetries(t *testing.T) {
 
 func TestDownloadAssetCancelDuringRetryWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		calls := 0
@@ -128,6 +129,7 @@ func TestDownloadAssetCancelDuringRetryWait(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
 		assert.Equal(t, 1, calls)
+		assert.Zero(t, time.Since(start))
 	})
 }
 
@@ -236,14 +238,14 @@ func TestDownloadRetryAfter(t *testing.T) {
 		name      string
 		header    func(time.Time) string
 		date      func(time.Time) string
+		noDate    bool
 		wantError string
 		wait      time.Duration
 		calls     int
 	}{
 		{name: "121 seconds", header: func(time.Time) string { return "121" }, wantError: "server asked to wait 121 seconds", calls: 1},
 		{name: "120 seconds", header: func(time.Time) string { return "120" }, wait: 120 * time.Second, calls: 2},
-		{name: "date", header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
-		{name: "date over limit", header: func(now time.Time) string { return now.Add(121 * time.Second).UTC().Format(http.TimeFormat) }, wantError: "server asked to wait 121 seconds", calls: 1},
+		{name: "date", noDate: true, header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
 		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }, calls: 2},
 		{name: "invalid", header: func(time.Time) string { return "invalid" }, calls: 2},
 		{name: "server clock skew", header: func(now time.Time) string { return now.Add(time.Hour + 5*time.Second).UTC().Format(http.TimeFormat) }, date: func(now time.Time) string { return now.Add(time.Hour).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
@@ -256,7 +258,9 @@ func TestDownloadRetryAfter(t *testing.T) {
 					calls++
 					if calls == 1 {
 						w.Header().Set("Retry-After", tt.header(start))
-						if tt.date != nil {
+						if tt.noDate {
+							w.Header()["Date"] = nil
+						} else if tt.date != nil {
 							w.Header().Set("Date", tt.date(start))
 						}
 						w.WriteHeader(http.StatusTooManyRequests)

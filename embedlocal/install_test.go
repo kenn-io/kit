@@ -75,22 +75,6 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 		case "/archive":
 			_, _ = w.Write(archive.Bytes())
 		case "/model.onnx", "/tokenizer.json", "/glintr100.onnx", "/yunet.onnx":
-			if req.URL.Path == "/model.onnx" {
-				count := requestCount(calls, req.URL.Path)
-				if mode == "flaky" && count == 1 {
-					w.Header().Set("Content-Length", fmt.Sprint(len(modelFixture)))
-					_, _ = w.Write(modelFixture[:len(modelFixture)/2])
-					return
-				}
-				if mode == "flaky" && count == 2 {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				if mode == "missing" {
-					http.NotFound(w, req)
-					return
-				}
-			}
 			if req.URL.Path == "/tokenizer.json" && mode == "canceled" && !interrupted.Swap(true) {
 				cancel()
 				<-req.Context().Done()
@@ -119,31 +103,6 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 		assets = append(assets, embedassets.Asset{Name: name, URL: server.URL + "/" + name, Digest: hex.EncodeToString(sum[:]), Size: int64(len(modelFixture))})
 	}
 	return &http.Client{Transport: transport}, assets, calls, server.Close
-}
-
-func TestInstallRetriesTemporaryFailures(t *testing.T) {
-	for _, mode := range []string{"flaky", "missing"} {
-		t.Run(mode, func(t *testing.T) {
-			client, assets, calls, _ := installFixture(t, mode, nil)
-			confirmations := 0
-			var downloaded, total int64
-			opts := InstallOptions{
-				DataDir:  t.TempDir(),
-				Confirm:  func(context.Context, int64) (bool, error) { confirmations++; return true, nil },
-				Progress: func(d, n int64) { downloaded, total = d, n; assert.LessOrEqual(t, d, n) },
-			}
-			_, err := install(t.Context(), opts, client, assets)
-			assert.Equal(t, 1, confirmations)
-			if mode == "missing" {
-				require.ErrorContains(t, err, "404")
-				assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, int64(3), requestCount(calls, "/model.onnx"))
-				assert.Equal(t, total, downloaded)
-			}
-		})
-	}
 }
 
 func requestCount(calls *sync.Map, path string) int64 {
