@@ -39,8 +39,8 @@ type PackOptions struct {
 	MaxVerifyBytes int64
 	// MaxVerifyDuration is a soft limit on packed-entry checks per pass. The
 	// timer starts after listing and sorting entries. At least one indexed entry
-	// is examined unless the byte limit stops the pass first, so a slow entry
-	// can exceed the duration. Cancellation still errors.
+	// is examined, so a slow entry can exceed the duration. Cancellation still
+	// errors.
 	// A positive limit reads live entries and resumes like MaxVerifyBytes. When
 	// both limits are positive, the first reached stops the sweep. Zero is unlimited.
 	MaxVerifyDuration time.Duration
@@ -76,7 +76,8 @@ type PackStats struct {
 	// BlobsChecked counts indexed entries whose packed bytes were read.
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
-	// captured end wait for the next one.
+	// captured end wait for the next one. The time limit counts every examined
+	// entry, including those whose packed bytes were not read.
 	VerificationPending        bool
 	PacksSealed                int
 	BlobsPacked                int
@@ -264,7 +265,7 @@ func (m *Maintainer) dropDangling(
 	}
 	// Physical ordering avoids reopening packs for hash-interleaved entries.
 	slices.SortFunc(indexed, compareVerificationEntry)
-	started := time.Now()
+	started := m.verificationClock()
 	bounded := opts.MaxVerifyBytes > 0 || opts.MaxVerifyDuration > 0
 	if bounded && progress.end == (IndexEntry{}) && len(indexed) > 0 {
 		// New packs must not keep a sweep from returning to older entries.
@@ -307,7 +308,7 @@ func (m *Maintainer) dropDangling(
 		if opts.MaxVerifyBytes > 0 {
 			remaining = max(0, remaining-max(1, entry.RawLen, entry.StoredLen))
 		}
-		timeUp = opts.MaxVerifyDuration > 0 && time.Since(started) >= opts.MaxVerifyDuration
+		timeUp = opts.MaxVerifyDuration > 0 && m.verificationClock().Sub(started) >= opts.MaxVerifyDuration
 	}
 	progress.finished = true
 	return recoveries, nil
