@@ -98,13 +98,15 @@ type FileOptions struct {
 	// Dir is the directory for daily log files. Used when Path is empty.
 	Dir string
 
-	// Path, when non-empty, overrides the daily file path.
+	// Path, when non-empty, overrides the daily file path and runs no daily cleanup.
+	// Keep explicit paths outside the daily name pattern in any daily log directory.
 	Path string
 
 	// DailyFilePrefix controls daily file names:
 	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app".
 	// After opening a daily log, BuildHandler deletes files and rotations with
-	// that prefix dated outside the last seven UTC dates.
+	// that prefix dated before the last seven UTC dates, including matching
+	// explicit paths and symlinks.
 	DailyFilePrefix string
 
 	// MaxBytes rotates the log file when the active file would grow beyond
@@ -246,7 +248,7 @@ func BuildHandler(opts Options) (*Result, error) {
 			if target == "" {
 				target = "log file"
 			}
-			emitFileLoggingWarning(stderrHandler, target, err)
+			emitWarning(stderrHandler, "could not prepare log file", slog.String("path", target), slog.String("error", err.Error()), slog.String("fallback", "stderr-only"))
 		} else {
 			handlers = append(handlers, fileHandler)
 			res.FileHandler = fileHandler
@@ -254,9 +256,7 @@ func BuildHandler(opts Options) (*Result, error) {
 			res.closers = append(res.closers, closeFile)
 			if opts.File.Path == "" {
 				if err := pruneDailyFiles(filePath); err != nil {
-					record := slog.NewRecord(time.Now(), slog.LevelWarn, "could not prune daily log files", 0)
-					record.AddAttrs(slog.String("dir", filepath.Dir(filePath)), slog.String("error", err.Error()))
-					_ = stderrHandler.Handle(context.Background(), record)
+					emitWarning(stderrHandler, "could not prune daily log files", slog.String("dir", filepath.Dir(filePath)), slog.String("error", err.Error()))
 				}
 			}
 		}
@@ -332,15 +332,10 @@ func newHandler(w io.Writer, format Format, opts *slog.HandlerOptions) slog.Hand
 	}
 }
 
-func emitFileLoggingWarning(handler slog.Handler, target string, err error) {
-	ctx := context.Background()
-	record := slog.NewRecord(time.Now(), slog.LevelWarn, "could not prepare log file", 0)
-	record.AddAttrs(
-		slog.String("path", target),
-		slog.String("error", err.Error()),
-		slog.String("fallback", "stderr-only"),
-	)
-	_ = handler.Handle(ctx, record)
+func emitWarning(handler slog.Handler, message string, attrs ...slog.Attr) {
+	record := slog.NewRecord(time.Now(), slog.LevelWarn, message, 0)
+	record.AddAttrs(attrs...)
+	_ = handler.Handle(context.Background(), record)
 }
 
 func buildFileHandler(
@@ -405,11 +400,12 @@ func pruneDailyFiles(activePath string) error {
 		suffix := name[10:]
 		if suffix != ".log" {
 			number, ok := strings.CutPrefix(suffix, ".log.")
-			if !ok || number == "" || strings.Trim(number, "0123456789") != "" {
+			n, err := strconv.Atoi(number)
+			if !ok || err != nil || n < 1 || strconv.Itoa(n) != number {
 				continue
 			}
 		}
-		if entry.Type().IsRegular() {
+		if !entry.IsDir() {
 			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				result = errors.Join(result, fmt.Errorf("remove log file %q: %w", entry.Name(), err))
 			}

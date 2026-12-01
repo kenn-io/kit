@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -229,11 +230,13 @@ func TestDailyFileRetention(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	files := map[string]bool{
-		"kit-2026-01-01.log": false, "kit-2026-01-01.log.lock": true,
+		"kit-2026-01-01.log": false,
 		"kit-2026-11-23.log": false, "kit-2026-11-23.log.1": false,
 		"kit-2026-11-24.log": true, "kit-2026-11-24.log.1": true, "kit-2026-11-30.log": true,
 		"kit-2026-12-01.log": true, "kit-other-2026-01-01.log": true, "kit-notes.log": true,
-		"kit-2026-01-01.txt": true,
+		"kit-2026-01-01.txt":   true,
+		"kit-2026-01-01.log.0": true, "kit-2026-01-01.log.01": true,
+		"kit-2026-01-01.log.+1": true,
 	}
 	for name := range files {
 		writeFile(t, filepath.Join(dir, name), "existing\n")
@@ -248,11 +251,35 @@ func TestDailyFileRetention(t *testing.T) {
 	for name, keep := range files {
 		_, err := os.Stat(filepath.Join(dir, name))
 		if keep {
-			require.NoError(t, err, name)
+			assert.NoError(t, err, name)
 		} else {
-			require.ErrorIs(t, err, os.ErrNotExist, name)
+			assert.ErrorIs(t, err, os.ErrNotExist, name)
 		}
 	}
+}
+
+func TestDailyFileRetentionSymlink(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	writeFile(t, target, "existing")
+	old := filepath.Join(dir, "kit-2026-01-01.log")
+	if err := os.Symlink(target, old); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		require.NoError(t, err)
+	}
+	_, res, err := NewLogger(Options{
+		Stderr: io.Discard,
+		File:   FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
+		Now:    func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, res.Close()) })
+	_, err = os.Lstat(old)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.FileExists(t, target)
 }
 
 func TestDailyFileRetentionExplicitPath(t *testing.T) {
@@ -268,6 +295,26 @@ func TestDailyFileRetentionExplicitPath(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, explicit.Close()) })
 	require.FileExists(t, old)
+}
+
+func TestDailyFileRetentionExplicitPathNamespace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, name := range []string{"app-2026-01-01.log", "explicit.log"} {
+		logger, explicit, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Path: filepath.Join(dir, name)}})
+		require.NoError(t, err)
+		logger.Info("explicit log")
+		require.NoError(t, explicit.Close())
+	}
+	_, daily, err := NewLogger(Options{
+		Stderr: io.Discard,
+		File:   FileOptions{Enabled: true, Dir: dir},
+		Now:    func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, daily.Close()) })
+	assert.NoFileExists(t, filepath.Join(dir, "app-2026-01-01.log"))
+	assert.FileExists(t, filepath.Join(dir, "explicit.log"))
 }
 
 func TestDailyRetentionCleanupFailureWarns(t *testing.T) {
