@@ -652,6 +652,7 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 		{"unauthorized", http.StatusUnauthorized, "invalid token", embedclient.ReasonCredentials, false},
 		{"forbidden", http.StatusForbidden, "forbidden", embedclient.ReasonCredentials, false},
 		{"rate limited", http.StatusTooManyRequests, "input rate limited", embedclient.ReasonRateLimited, false},
+		{"openai insufficient quota", http.StatusTooManyRequests, `{"error":{"code":"insufficient_quota"}}`, embedclient.ReasonQuotaExhausted, false},
 		{"server error", http.StatusInternalServerError, "token error", embedclient.ReasonUnavailable, false},
 		{"bad gateway", http.StatusBadGateway, "", embedclient.ReasonUnavailable, false},
 		{"vertex single token limit", http.StatusBadRequest, `{"error":{"message":"input token count is 3000 but the model supports up to 2048"}}`, embedclient.ReasonInputTooLong, true},

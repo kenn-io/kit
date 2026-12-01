@@ -116,6 +116,37 @@ func TestRetryRateLimitsOutlastMaxAttempts(t *testing.T) {
 	assert.Equal(t, int32(6), calls.Load(), "429s do not spend MaxAttempts")
 }
 
+func TestRetryRateLimitsStopsOnASpentQuota(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		rateLimits int32
+		attempts   int
+	}{
+		{"quota only", 0, 3},
+		{"rate limits before quota", 4, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := retryClient(t, embedclient.Retry{MaxAttempts: test.attempts, InitialBackoff: time.Millisecond, RetryRateLimits: true},
+				func(w http.ResponseWriter, _ *http.Request) {
+					count := calls.Add(1)
+					w.WriteHeader(http.StatusTooManyRequests)
+					if count > test.rateLimits {
+						_, _ = io.WriteString(w, `{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}`)
+					}
+				})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second) //nolint:kennlint // deadlinetest: bounds the test if quota errors retry indefinitely
+			defer cancel()
+			_, err := client.Embed(ctx, oneText())
+			var apiErr *embedclient.APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, embedclient.ReasonQuotaExhausted, apiErr.Reason)
+			assert.Contains(t, err.Error(), "quota exhausted")
+			assert.Equal(t, test.rateLimits+int32(test.attempts), calls.Load())
+		})
+	}
+}
+
 func TestRetryRateLimitsKeepsTheBudgetForOtherFailures(t *testing.T) {
 	var calls atomic.Int32
 	client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond, RetryRateLimits: true},

@@ -28,10 +28,9 @@ type Retry struct {
 	// MaxRetryAfter caps how long a provider's Retry-After can make a retry
 	// wait. Zero uses 60s.
 	MaxRetryAfter time.Duration
-	// RetryRateLimits keeps retrying HTTP 429 responses until the call
-	// succeeds or its context ends. A 429 does not count toward MaxAttempts,
-	// which then bounds only the other failures. A long-running build sets it
-	// so a provider's rate limit never fails the build.
+	// RetryRateLimits keeps retrying rate-limit 429 responses until the call
+	// succeeds or its context ends. These do not count toward MaxAttempts.
+	// A 429 reporting insufficient quota still counts toward MaxAttempts.
 	RetryRateLimits bool
 }
 
@@ -62,7 +61,7 @@ func retryCall[T any](ctx context.Context, r Retry, splitTimeout bool, call func
 			if !apiErr.Retryable() {
 				return zero, backoff.Permanent(err)
 			}
-			if (!r.RetryRateLimits || apiErr.StatusCode != http.StatusTooManyRequests) && spent() {
+			if (!r.RetryRateLimits || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.Reason == ReasonQuotaExhausted) && spent() {
 				return zero, backoff.Permanent(err)
 			}
 			if apiErr.RetryAfter > 0 {

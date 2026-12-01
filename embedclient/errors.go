@@ -80,11 +80,13 @@ const (
 	ReasonInvalidRequest
 	// ReasonCredentials is a refused key or permission (401 or 403).
 	ReasonCredentials
-	// ReasonRateLimited is a 429.
+	// ReasonRateLimited is a rate-limit 429.
 	ReasonRateLimited
 	// ReasonUnavailable is a timeout or server failure (408 or 5xx).
 	ReasonUnavailable
 	ReasonUnsupportedContent
+	// ReasonQuotaExhausted is a 429 reporting insufficient quota.
+	ReasonQuotaExhausted
 )
 
 func (r Reason) String() string {
@@ -99,6 +101,8 @@ func (r Reason) String() string {
 		return "credentials rejected"
 	case ReasonRateLimited:
 		return "rate limited"
+	case ReasonQuotaExhausted:
+		return "quota exhausted"
 	case ReasonUnsupportedContent:
 		return "unsupported content"
 	case ReasonUnavailable:

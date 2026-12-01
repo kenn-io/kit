@@ -25,6 +25,8 @@ func classifyFailure(status int, body []byte) Reason {
 		return ReasonInvalidRequest
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return ReasonCredentials
+	case status == http.StatusTooManyRequests && code == "insufficient_quota":
+		return ReasonQuotaExhausted
 	case status == http.StatusTooManyRequests:
 		return ReasonRateLimited
 	case status == http.StatusRequestTimeout || status >= 500:
