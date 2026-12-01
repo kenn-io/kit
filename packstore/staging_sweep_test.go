@@ -109,6 +109,23 @@ func TestRepairStagingSurvivesCrashBeforePublication(t *testing.T) {
 	if root := os.Getenv("KIT_REPAIR_CRASH_ROOT"); root != "" {
 		layout, err := NewLayout(root, LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"})
 		require.NoError(t, err)
+		if os.Getenv("KIT_REPAIR_CRASH_BACKEND") != "" {
+			backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
+			require.NoError(t, err)
+			require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
+			originalSync := syncFilesystemRootDir
+			syncFilesystemRootDir = func(dir *os.Root) error {
+				files, globErr := filepath.Glob(filepath.Join(root, "tmp", looseStagingPrefix+"*"))
+				if globErr == nil && len(files) > 0 {
+					fmt.Fprintln(os.Stdout, "ready")
+					_, _ = io.Copy(io.Discard, os.Stdin)
+				}
+				return originalSync(dir)
+			}
+			_, err = backend.RepairLoose(t.Context(), hashForTest(content), bytes.NewReader(content), PublishOptions{Durability: DurablePublication, SizeKnown: true, ExpectedSize: int64(len(content))})
+			require.NoError(t, err)
+			return
+		}
 		store, err := NewLooseStore(layout)
 		require.NoError(t, err)
 		publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
@@ -120,31 +137,56 @@ func TestRepairStagingSurvivesCrashBeforePublication(t *testing.T) {
 		require.NoError(t, err)
 		return
 	}
-	root := t.TempDir()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRepairStagingSurvivesCrashBeforePublication$")
-	cmd.Env = append(os.Environ(), "KIT_REPAIR_CRASH_ROOT="+root)
-	stdout, err := cmd.StdoutPipe()
+	for _, api := range []string{"store", "backend"} {
+		t.Run(api, func(t *testing.T) {
+			root := t.TempDir()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRepairStagingSurvivesCrashBeforePublication$")
+			cmd.Env = append(os.Environ(), "KIT_REPAIR_CRASH_ROOT="+root)
+			if api == "backend" {
+				cmd.Env = append(cmd.Env, "KIT_REPAIR_CRASH_BACKEND=1")
+			}
+			stdout, err := cmd.StdoutPipe()
+			require.NoError(t, err)
+			stdin, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			cmd.Stderr = os.Stderr
+			require.NoError(t, cmd.Start())
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = stdin.Close() }()
+			line, err := bufio.NewReader(stdout).ReadString('\n')
+			require.NoError(t, err)
+			require.Equal(t, "ready\n", line)
+			require.NoError(t, cmd.Process.Kill())
+			_ = cmd.Wait()
+			dir := filepath.Join(root, "tmp")
+			paths, err := filepath.Glob(filepath.Join(dir, looseStagingPrefix+"*"))
+			require.NoError(t, err)
+			require.Len(t, paths, 1)
+			assert.Equal(t, content, mustReadFile(t, paths[0]))
+			writes, err := filepath.Glob(filepath.Join(dir, looseWritePrefix+"*"))
+			require.NoError(t, err)
+			assert.Empty(t, writes)
+			layout, err := NewLayout(root, LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"})
+			require.NoError(t, err)
+			stats, err := sweepLooseStaging(t.Context(), layout, map[Hash]Reference{hashForTest(content): {}})
+			require.NoError(t, err)
+			assert.Zero(t, stats.FilesRemoved)
+			assert.FileExists(t, paths[0])
+		})
+	}
+}
+
+func TestLooseRepairUnsupportedRecoveryRename(t *testing.T) {
+	store := newLooseStoreForTest(t, StagingStoreDirectory)
+	original := renameLooseRepairRecoveryFile
+	renameLooseRepairRecoveryFile = func(_, _ string) error { return errors.ErrUnsupported }
+	t.Cleanup(func() { renameLooseRepairRecoveryFile = original })
+	content := []byte("repair without exclusive rename")
+	hash := hashForTest(content)
+	result, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
 	require.NoError(t, err)
-	stdin, err := cmd.StdinPipe()
-	require.NoError(t, err)
-	cmd.Stderr = os.Stderr
-	require.NoError(t, cmd.Start())
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = stdin.Close() }()
-	line, err := bufio.NewReader(stdout).ReadString('\n')
-	require.NoError(t, err)
-	require.Equal(t, "ready\n", line)
-	require.NoError(t, cmd.Process.Kill())
-	_ = cmd.Wait()
-	dir := filepath.Join(root, "tmp")
-	paths, err := filepath.Glob(filepath.Join(dir, looseStagingPrefix+"*"))
-	require.NoError(t, err)
-	require.Len(t, paths, 1)
-	assert.Equal(t, content, mustReadFile(t, paths[0]))
-	writes, err := filepath.Glob(filepath.Join(dir, looseWritePrefix+"*"))
-	require.NoError(t, err)
-	assert.Empty(t, writes)
+	assert.Equal(t, content, mustReadFile(t, result.Path))
 }
 
 func TestRepairStopsBeforePublicationWhenVerifiedStagingSyncFails(t *testing.T) {

@@ -1611,6 +1611,9 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 		entries, err := file.ReadDir(-1)
 		_ = file.Close()
 		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				return nil
+			}
 			return err
 		}
 		for _, entry := range entries {
@@ -1623,7 +1626,7 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 			path := filepath.Join(dir, entry.Name())
 			info, err := root.Lstat(path)
 			if err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 					continue
 				}
 				return err
@@ -1633,6 +1636,9 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 				if verifyErr != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
+					}
+					if errors.Is(verifyErr, fs.ErrPermission) {
+						continue
 					}
 					return verifyErr
 				}

@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.kenn.io/kit/internal/contextio"
 )
@@ -224,6 +225,21 @@ func (b *FilesystemBackend) publishLooseRoot(
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
+		}
+		preserved := looseStagingPrefix + strings.TrimPrefix(selected.name, looseWritePrefix)
+		if err := stagingRoot.Link(selected.name, preserved); err != nil {
+			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
+		}
+		if err := stagingRoot.Remove(selected.name); err != nil {
+			_ = stagingRoot.Remove(preserved)
+			return result, fmt.Errorf("packstore: remove disposable repair staging: %w", err)
+		}
+		selected.name = preserved
+		stageRel = rootRelativeJoin(stagingRel, selected.name)
+		if durable {
+			if err := syncFilesystemRootDir(stagingRoot); err != nil {
+				return result, fmt.Errorf("packstore: sync verified repair staging: %w", err)
+			}
 		}
 		if err := root.Rename(stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)

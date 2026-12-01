@@ -543,10 +543,11 @@ func (s *filesystemLooseStore) publish(
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
 		preserved := filepath.Join(stagingDir, looseStagingPrefix+strings.TrimPrefix(filepath.Base(selected.path), looseWritePrefix))
-		if err := atomicfile.RenameNoReplace(selected.path, preserved); err != nil {
+		if err := renameLooseRepairRecoveryFile(selected.path, preserved); err != nil && !errors.Is(err, errors.ErrUnsupported) {
 			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
+		} else if err == nil {
+			selected.path = preserved
 		}
-		selected.path = preserved
 		if opts.Durability == DurablePublication {
 			if err := syncLooseStagingDir(stagingDir); err != nil {
 				return identity, fmt.Errorf("packstore: sync verified repair staging: %w", err)

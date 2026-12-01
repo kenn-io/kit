@@ -56,6 +56,34 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 	require.NoError(t, err, string(output))
 }
 
+func TestStagingSweepContinuesPastDeniedInspection(t *testing.T) {
+	if os.Getenv("KIT_STAGING_INSPECTION_CHILD") != "" {
+		root, err := os.MkdirTemp("", "kit-staging-inspection-") //nolint:usetesting // shared with the re-exec child
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+		layout, err := NewLayout(root, LayoutOptions{Staging: StagingSameDirectory})
+		require.NoError(t, err)
+		for _, shard := range []string{"aa", "ab", "ac"} {
+			require.NoError(t, os.Mkdir(filepath.Join(root, shard), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, shard, ".staging-file"), []byte("data"), 0o600))
+		}
+		require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o400))
+		require.NoError(t, os.Chmod(filepath.Join(root, "ab", ".staging-file"), 0))
+		dropUnreadableRemovalPrivileges(t, root)
+		t.Cleanup(func() { require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o700)) })
+		stats, err := sweepLooseStaging(t.Context(), layout, map[Hash]Reference{})
+		require.NoError(t, err)
+		assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}, stats)
+		assert.FileExists(t, filepath.Join(root, "ab", ".staging-file"))
+		assert.NoFileExists(t, filepath.Join(root, "ac", ".staging-file"))
+		return
+	}
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedInspection$")
+	command.Env = append(os.Environ(), "KIT_STAGING_INSPECTION_CHILD=1")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
+}
+
 func TestPackRetainsReadableLooseSourceWhenShardDeniesCleanup(t *testing.T) {
 	if os.Getenv(nonWritableShardPackingChild) != "" {
 		runNonWritableShardPackingChild(t)
