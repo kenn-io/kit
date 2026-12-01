@@ -498,9 +498,11 @@ func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
 			got, err := install(t.Context(), opts, client, assets)
 			require.NoError(t, err)
 			assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
+			require.NotEmpty(t, updates)
+			for _, u := range updates {
+				assert.Positive(t, u.total)
+			}
 			if mode == "no archive" {
-				require.GreaterOrEqual(t, len(updates), 2)
-				assert.Equal(t, update{0, 0}, updates[len(updates)-1])
 				return
 			}
 			require.GreaterOrEqual(t, len(updates), 3)
