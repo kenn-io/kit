@@ -32,6 +32,9 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 			require.NoError(t, os.Mkdir(dir, 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, ".write-partial"), []byte("data"), 0o600))
 		}
+		orphan := layout.LoosePath(hashForTest([]byte("orphan")))
+		require.NoError(t, os.MkdirAll(filepath.Dir(orphan), 0o700))
+		require.NoError(t, os.WriteFile(orphan, []byte("orphan"), 0o600))
 		require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o500))
 		if mode == "staging" {
 			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0))
@@ -61,6 +64,9 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 		assert.Equal(t, expected, stats)
 		assert.FileExists(t, filepath.Join(root, "aa", ".write-partial"))
 		assert.NoFileExists(t, filepath.Join(root, "ab", ".write-partial"))
+		if mode != "staging" {
+			assert.NoFileExists(t, orphan)
+		}
 		return
 	}
 	for _, mode := range []string{"pack", "orphans", "staging"} {

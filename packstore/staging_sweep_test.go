@@ -59,32 +59,45 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 	}
 	for _, mode := range []string{"same", "tmp", "."} {
 		for _, api := range []string{"loose", "backend"} {
-			for _, sweep := range []string{"orphans", "pack", "staging"} {
-				t.Run(mode+"/"+api+"/"+sweep, func(t *testing.T) {
-					root := t.TempDir()
-					opts := LayoutOptions{Staging: StagingStoreDirectory, StagingDir: mode}
-					if mode == "same" {
-						opts = LayoutOptions{Staging: StagingSameDirectory}
+			t.Run(mode+"/"+api, func(t *testing.T) {
+				root := t.TempDir()
+				opts := LayoutOptions{Staging: StagingStoreDirectory, StagingDir: mode}
+				if mode == "same" {
+					opts = LayoutOptions{Staging: StagingSameDirectory}
+				}
+				layout, err := NewLayout(root, opts)
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStagingSweepInterruptedWrite$")
+				cmd.Env = append(os.Environ(), "KIT_STAGING_CHILD_ROOT="+root, "KIT_STAGING_CHILD_MODE="+mode, "KIT_STAGING_CHILD_API="+api)
+				stdout, err := cmd.StdoutPipe()
+				require.NoError(t, err)
+				stdin, err := cmd.StdinPipe()
+				require.NoError(t, err)
+				cmd.Stderr = os.Stderr
+				require.NoError(t, cmd.Start())
+				defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = stdin.Close() }()
+				line, err := bufio.NewReader(stdout).ReadString('\n')
+				require.NoError(t, err)
+				require.Equal(t, "ready\n", line)
+				require.NoError(t, cmd.Process.Kill())
+				_ = cmd.Wait()
+				stagingDir := filepath.Join(root, mode)
+				if mode == "same" {
+					hash := hashForTest(bytes.Repeat([]byte{0}, 128<<10))
+					stagingDir = layout.LooseStagingDir(hash)
+				}
+				paths, err := filepath.Glob(filepath.Join(stagingDir, looseWritePrefix+"*"))
+				require.NoError(t, err)
+				require.Len(t, paths, 1)
+				data, err := os.ReadFile(paths[0])
+				require.NoError(t, err)
+				maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+				for i, sweep := range []string{"orphans", "pack", "staging"} {
+					if i > 0 {
+						require.NoError(t, os.WriteFile(paths[0], data, 0o600))
 					}
-					layout, err := NewLayout(root, opts)
-					require.NoError(t, err)
-					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-					defer cancel()
-					cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStagingSweepInterruptedWrite$")
-					cmd.Env = append(os.Environ(), "KIT_STAGING_CHILD_ROOT="+root, "KIT_STAGING_CHILD_MODE="+mode, "KIT_STAGING_CHILD_API="+api)
-					stdout, err := cmd.StdoutPipe()
-					require.NoError(t, err)
-					stdin, err := cmd.StdinPipe()
-					require.NoError(t, err)
-					cmd.Stderr = os.Stderr
-					require.NoError(t, cmd.Start())
-					defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = stdin.Close() }()
-					line, err := bufio.NewReader(stdout).ReadString('\n')
-					require.NoError(t, err)
-					require.Equal(t, "ready\n", line)
-					require.NoError(t, cmd.Process.Kill())
-					_ = cmd.Wait()
-					maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
 					var stats StagingSweepStats
 					switch sweep {
 					case "orphans":
@@ -100,8 +113,8 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 					}
 					require.NoError(t, err)
 					assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 64 << 10}, stats)
-				})
-			}
+				}
+			})
 		}
 	}
 }
