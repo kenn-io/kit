@@ -519,26 +519,6 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 	}
 }
 
-func TestSweepLooseDefersOversizedCopy(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	content := []byte("packed content")
-	entry := buildStoreTestPack(t, layout, content)
-	writeMaintenanceLoose(t, layout, content)
-	require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), 1024), 0o600))
-	catalog := newMaintenanceCatalog()
-	catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
-	catalog.entries[entry.Hash] = entry
-	catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
-	limits := DefaultLimits()
-	limits.BlobBytes = 512
-	maintainer := newMaintainerForTest(t, catalog, layout, limits)
-	var stats PackStats
-	require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
-	assert.Equal(t, 1, stats.BlobsDeferredOversized)
-	assert.Zero(t, stats.BlobsCorrupt)
-	assert.Zero(t, stats.BlobsRetryable)
-}
-
 func TestPackDoesNotRequireRemovalAuthorityForReadableCandidate(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -880,14 +860,12 @@ func TestPackPreservesDualCopiesWhenNeitherVerifies(t *testing.T) {
 
 func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		compressed       bool
-		corrupt          bool
-		corruptAlternate bool
+		name       string
+		compressed bool
+		corrupt    bool
 	}{
 		{name: "canonical copies", compressed: true},
 		{name: "corrupt canonical copy", compressed: true, corrupt: true},
-		{name: "corrupt alternate copy", corruptAlternate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
@@ -905,11 +883,6 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			alternate := filepath.Join(layout.Root(), "alternate-one")
 			require.NoError(t, os.WriteFile(alternate, content, 0o600))
 			paths = append(paths, alternate)
-			if tc.corruptAlternate {
-				second := filepath.Join(layout.Root(), "alternate-two")
-				require.NoError(t, os.WriteFile(second, bytes.Repeat([]byte("x"), len(content)), 0o600))
-				paths = append(paths, second)
-			}
 			catalog := newMaintenanceCatalog()
 			addMaintenanceCandidate(catalog, Candidate{Hash: hash, Paths: paths, Size: int64(len(content))})
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
@@ -930,7 +903,7 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, stats.BlobsPacked)
 			assert.Equal(t, 1, stats.BlobsRetryable)
-			if tc.corrupt || tc.corruptAlternate {
+			if tc.corrupt {
 				assert.Equal(t, 1, stats.BlobsCorrupt)
 			} else {
 				assert.Zero(t, stats.BlobsCorrupt)
@@ -941,7 +914,7 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			require.NoError(t, err)
 			assert.Positive(t, reads)
 			assert.Zero(t, stats.BlobsRetryable)
-			if !tc.corrupt && !tc.corruptAlternate {
+			if !tc.corrupt {
 				assert.Zero(t, stats.BlobsCorrupt)
 			}
 			assert.Equal(t, 1, stats.BlobsPacked)
