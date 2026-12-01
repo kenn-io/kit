@@ -273,7 +273,7 @@ func (m *Maintainer) dropDangling(
 	}
 	var recoveries []Candidate
 	remaining := opts.MaxVerifyBytes
-	timeUp := false
+	stop := false
 	for _, entry := range indexed {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -286,7 +286,7 @@ func (m *Maintainer) dropDangling(
 				continue
 			}
 		}
-		if (opts.MaxVerifyBytes > 0 && remaining == 0) || timeUp {
+		if stop {
 			stats.VerificationPending = true
 			return recoveries, nil
 		}
@@ -308,7 +308,8 @@ func (m *Maintainer) dropDangling(
 		if opts.MaxVerifyBytes > 0 {
 			remaining = max(0, remaining-max(1, entry.RawLen, entry.StoredLen))
 		}
-		timeUp = opts.MaxVerifyDuration > 0 && m.verificationClock().Sub(started) >= opts.MaxVerifyDuration
+		stop = (opts.MaxVerifyBytes > 0 && remaining == 0) ||
+			(opts.MaxVerifyDuration > 0 && m.verificationClock().Sub(started) >= opts.MaxVerifyDuration)
 	}
 	progress.finished = true
 	return recoveries, nil
