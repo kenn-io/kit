@@ -241,22 +241,35 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 
 func TestDownloadRetryAfter(t *testing.T) {
 	for _, tt := range []struct {
-		header, wantError string
-		wait              time.Duration
-		calls             int
+		name      string
+		header    func(time.Time) string
+		date      func(time.Time) string
+		wantError string
+		wait      time.Duration
+		calls     int
 	}{
-		{"1", "", time.Second, 2},
-		{"31", "server asked to wait 31 seconds; try again later", 0, 1},
-		{"999999999999999999999999", "server asked to wait 999999999999999999999999 seconds; try again later", 0, 1},
+		{name: "one second", header: func(time.Time) string { return "1" }, wait: time.Second, calls: 2},
+		{name: "31 seconds", header: func(time.Time) string { return "31" }, wait: 31 * time.Second, calls: 2},
+		{name: "60 seconds", header: func(time.Time) string { return "60" }, wait: time.Minute, calls: 2},
+		{name: "61 seconds", header: func(time.Time) string { return "61" }, wantError: "server asked to wait 61 seconds", calls: 1},
+		{name: "overflow", header: func(time.Time) string { return "999999999999999999999999" }, wantError: "server asked to wait", calls: 1},
+		{name: "date", header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
+		{name: "date over limit", header: func(now time.Time) string { return now.Add(61 * time.Second).UTC().Format(http.TimeFormat) }, wantError: "server asked to wait 61 seconds", calls: 1},
+		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }, calls: 2},
+		{name: "invalid", header: func(time.Time) string { return "invalid" }, calls: 2},
+		{name: "server clock skew", header: func(now time.Time) string { return now.Add(time.Hour + 5*time.Second).UTC().Format(http.TimeFormat) }, date: func(now time.Time) string { return now.Add(time.Hour).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
 	} {
-		t.Run(tt.header, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
 				calls := 0
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					calls++
 					if calls == 1 {
-						w.Header().Set("Retry-After", tt.header)
+						w.Header().Set("Retry-After", tt.header(start))
+						if tt.date != nil {
+							w.Header().Set("Date", tt.date(start))
+						}
 						w.WriteHeader(http.StatusTooManyRequests)
 						return
 					}
@@ -270,6 +283,9 @@ func TestDownloadRetryAfter(t *testing.T) {
 					require.NoError(t, err)
 				}
 				assert.Equal(t, tt.calls, calls)
+				if tt.calls == 2 {
+					assert.Positive(t, time.Since(start))
+				}
 				assert.GreaterOrEqual(t, time.Since(start), tt.wait)
 			})
 		})
