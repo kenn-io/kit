@@ -92,26 +92,19 @@ type PackStats struct {
 	Staging StagingSweepStats
 }
 
-// retryHashes tracks unfinished hashes and failures counted before the sweep.
-type retryHashes map[Hash]retryState
+// retryHashes holds the hashes a pass leaves for a later pass to retry.
+type retryHashes map[Hash]struct{}
 
-type retryState struct {
-	outsideSweep bool
-	counted      looseKinds
-}
-
-func (r retryHashes) mark(hash Hash, outsideSweep bool) {
+func (r retryHashes) mark(hash Hash) {
 	if r != nil {
-		state := r[hash]
-		state.outsideSweep = state.outsideSweep || outsideSweep
-		r[hash] = state
+		r[hash] = struct{}{}
 	}
 }
 
 func (r retryHashes) settle(hash Hash, unfinished bool) {
 	if unfinished {
-		r.mark(hash, false)
-	} else if !r[hash].outsideSweep {
+		r.mark(hash)
+	} else {
 		delete(r, hash)
 	}
 }
@@ -881,17 +874,10 @@ func (m *Maintainer) packCandidates(
 			kinds := looseFailureKinds(readErr)
 			kinds.count(stats)
 			if kinds.retryable {
-				policy.retry.mark(group.Hash, found)
-				if found && policy.retry != nil {
-					state := policy.retry[group.Hash]
-					state.counted = kinds
-					policy.retry[group.Hash] = state
-				}
+				policy.retry.mark(group.Hash)
 			}
-			if !found {
-				note(kinds.skip())
-				continue
-			}
+			note(kinds.skip())
+			continue
 		}
 		if !found {
 			stats.BlobsMissing++
@@ -1320,7 +1306,7 @@ func (m *Maintainer) findAnyValidCanonicalLoose(
 		}
 	}
 	if retryable {
-		retry.mark(hash, false)
+		retry.mark(hash)
 	}
 	if corrupt {
 		stats.BlobsCorrupt++
@@ -1578,8 +1564,7 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		kinds := looseKinds{}
 		if failure != nil {
 			kinds = looseFailureKinds(failure)
-			counted := retry[entry.Hash].counted
-			looseKinds{corrupt: kinds.corrupt && !counted.corrupt, oversized: verified == 0 && kinds.oversized && !counted.oversized}.count(stats)
+			looseKinds{corrupt: kinds.corrupt, oversized: verified == 0 && kinds.oversized}.count(stats)
 		}
 		retry.settle(entry.Hash, kinds.retryable)
 	}
