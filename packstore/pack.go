@@ -1661,7 +1661,7 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 	if err := clean("."); err != nil {
 		return stats, err
 	}
-	if layout.staging == StagingStoreDirectory && layout.stagingDir != "." && !isLooseShard(layout.stagingDir) {
+	if layout.staging == StagingStoreDirectory {
 		if err := clean(layout.stagingDir); err != nil {
 			return stats, err
 		}
