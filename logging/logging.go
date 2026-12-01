@@ -431,7 +431,7 @@ func pruneDailyFiles(activePath string, today time.Time) error {
 	prefix, _, _, _ := parseDailyName(filepath.Base(activePath))
 	cutoff := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
 	cutoff = cutoff.AddDate(0, 0, -(dailyKeepDates - 1))
-	gate := flock.New(filepath.Join(dir, dailyGateName))
+	gate := flock.New(filepath.Join(dir, dailyGateName), flock.SetPermissions(0o666))
 	if err := gate.Lock(); err != nil {
 		return fmt.Errorf("lock log directory: %w", err)
 	}
@@ -466,7 +466,7 @@ func pruneDailyFiles(activePath string, today time.Time) error {
 	}
 	for date, files := range groups {
 		lockPath := filepath.Join(dir, prefix+"-"+date.Format("2006-01-02")+".log.lock")
-		lock := flock.New(lockPath)
+		lock := flock.New(lockPath, flock.SetPermissions(0o666))
 		locked, err := lock.TryLock()
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("lock log file %q: %w", lockPath, err))
@@ -518,11 +518,11 @@ func openRotatingFile(path string, maxBytes int64, keepRotated int) (*rotatingFi
 	}
 	if lockPath, ok := dailyLockPath(lockTarget); ok {
 		path = lockTarget
-		gate := flock.New(filepath.Join(filepath.Dir(lockTarget), dailyGateName))
+		gate := flock.New(filepath.Join(filepath.Dir(lockTarget), dailyGateName), flock.SetPermissions(0o666))
 		if err := gate.Lock(); err != nil {
 			return nil, fmt.Errorf("lock log file: %w", err)
 		}
-		lock = flock.New(lockPath)
+		lock = flock.New(lockPath, flock.SetPermissions(0o666))
 		err := lock.RLock()
 		gateErr := gate.Close()
 		if err != nil || gateErr != nil {

@@ -468,6 +468,31 @@ func TestDailyNameAndLockLifecycle(t *testing.T) {
 	require.ErrorContains(t, err, "collides with a retention lock")
 }
 
+func TestDailyLockPermissions(t *testing.T) {
+	if dir := os.Getenv("KIT_LOG_LOCK_PERMISSIONS_DIR"); dir != "" {
+		file, err := openRotatingFile(filepath.Join(dir, "kit-2026-01-01.log"), 100, 2)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file modes and umask do not apply on Windows")
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	sh, err := exec.LookPath("sh")
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), sh, "-c", `umask 022; exec "$1" -test.run=^TestDailyLockPermissions$`, "sh", os.Args[0])
+	cmd.Env = append(os.Environ(), "KIT_LOG_LOCK_PERMISSIONS_DIR="+dir)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	for _, name := range []string{dailyGateName, "kit-2026-01-01.log.lock"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), name)
+	}
+}
+
 func TestDailyRetentionExplicitPathAndRotation(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
