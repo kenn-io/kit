@@ -50,7 +50,7 @@ func TestPortableCreateAfterCancelReusesSealedPacks(t *testing.T) {
 		}
 	}
 	_, err = backup.Create(ctx, r, portableApp{}, opts)
-	require.ErrorIs(err, context.Canceled)
+	require.True(err == context.Canceled, "got %v", err)
 	latest, err := r.LatestSnapshot()
 	require.NoError(err)
 	require.Nil(latest)

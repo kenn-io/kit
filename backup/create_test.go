@@ -1098,7 +1098,7 @@ func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 		}
 	}
 	_, err = Create(ctx, r, newTestApp(), opts)
-	require.ErrorIs(err, context.Canceled)
+	require.True(err == context.Canceled, "got %v", err)
 	latest, err := r.LatestSnapshot()
 	require.NoError(err)
 	require.Nil(latest)

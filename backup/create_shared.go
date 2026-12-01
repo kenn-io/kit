@@ -167,7 +167,7 @@ func abandonSnapshotCapture(r *Repo, appender *PackAppender) error {
 		return nil
 	}
 	// WriteIndex is a short local write without a context. The create lock is
-	// still held, so sealed packs remain available even after cancellation.
+	// still held, preventing Prune from removing the packs before indexing.
 	_, err := r.WriteIndex(appender.newEntries)
 	if err != nil {
 		return fmt.Errorf("backup: indexing abandoned capture: %w", err)
