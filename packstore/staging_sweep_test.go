@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,6 +161,19 @@ func TestSweepLooseStagingLease(t *testing.T) {
 	require.NoError(t, mutation.Release())
 }
 
+func TestSweepLooseStagingReportsUnreadableRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(root, []byte("not a directory"), 0o600))
+	layout, err := NewLayout(root, LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "."})
+	require.NoError(t, err)
+	coordinator := NewCoordinator()
+	lease, err := coordinator.AcquireMaintenance(t.Context())
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, lease.Release()) }()
+	_, err = SweepLooseStaging(t.Context(), layout, lease)
+	require.Error(t, err)
+}
+
 func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 	for _, method := range []string{"pack", "orphans"} {
 		compressed := method == "orphans"
@@ -210,4 +224,75 @@ func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 			assert.Equal(t, expected, stats)
 		})
 	}
+}
+
+func TestSweepOrphansReclaimsCanonicalBeforeLegacyStaging(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	orphan := writeMaintenanceLoose(t, layout, []byte("orphan"))
+	dir := filepath.Join(layout.Root(), "tmp")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	legacy := filepath.Join(dir, ".staging-partial")
+	require.NoError(t, os.WriteFile(legacy, []byte("partial"), 0o600))
+	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	maintainer.openIdentityPin = func(path string) (identityPin, os.FileInfo, error) {
+		cancel()
+		return openLooseIdentityPin(path)
+	}
+	stats, err := maintainer.SweepOrphans(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, stats.LooseOrphansRemoved)
+	assert.NoFileExists(t, layout.LoosePath(orphan))
+	assert.FileExists(t, legacy)
+}
+
+func TestSweepOrphansPreservesUnknownCompressedVersion(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	dir := filepath.Join(layout.Root(), "tmp")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	header := encodeCompressedLooseHeader(1)
+	header[4]++
+	path := filepath.Join(dir, ".staging-future")
+	require.NoError(t, os.WriteFile(path, header[:], 0o600))
+	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+	_, err := maintainer.SweepOrphans(t.Context())
+	require.NoError(t, err)
+	assert.FileExists(t, path)
+}
+
+func TestSweepOrphansPreservesUnclassifiableCompressedSize(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	dir := filepath.Join(layout.Root(), "tmp")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	header := encodeCompressedLooseHeader(math.MaxInt64)
+	path := filepath.Join(dir, ".staging-large")
+	require.NoError(t, os.WriteFile(path, header[:], 0o600))
+	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
+	_, err := maintainer.SweepOrphans(t.Context())
+	require.NoError(t, err)
+	assert.FileExists(t, path)
+}
+
+func TestSweepOrphansRemovesCompressedStagingAtSizeLimit(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	content := bytes.Repeat([]byte("compressible"), 1024)
+	store, err := NewLooseStore(layout)
+	require.NoError(t, err)
+	written, err := store.WriteBytes(t.Context(), content, WriteOptions{Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: true}})
+	require.NoError(t, err)
+	require.Equal(t, LooseEncodingZstd, written.Encoding)
+	data, err := os.ReadFile(written.Path)
+	require.NoError(t, err)
+	dir := filepath.Join(layout.Root(), "tmp")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, ".staging-orphan")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	limits := DefaultLimits()
+	limits.BlobBytes = int64(len(content))
+	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, limits)
+	stats, err := maintainer.SweepOrphans(t.Context())
+	require.NoError(t, err)
+	assert.NoFileExists(t, path)
+	assert.Equal(t, 1, stats.Staging.FilesRemoved)
 }

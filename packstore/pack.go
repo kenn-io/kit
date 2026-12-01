@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -125,7 +126,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	if err := m.cleanPackStaging(ctx); err != nil {
 		return stats, err
 	}
-	stats.Staging, err = sweepLooseStaging(ctx, m.layout, nil, 0)
+	stats.Staging, err = sweepLooseStaging(ctx, m.layout, nil)
 	if err != nil {
 		return stats, err
 	}
@@ -138,7 +139,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		refs[reference.Hash] = reference
 	}
 	if inventory.Complete {
-		legacy, sweepErr := sweepLooseStaging(ctx, m.layout, refs, m.limits.BlobBytes)
+		legacy, sweepErr := sweepLooseStaging(ctx, m.layout, refs)
 		stats.Staging.FilesRemoved += legacy.FilesRemoved
 		stats.Staging.BytesRemoved += legacy.BytesRemoved
 		if sweepErr != nil {
@@ -1581,16 +1582,19 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 	if err := lease.ValidateMaintenance(); err != nil {
 		return StagingSweepStats{}, err
 	}
-	return sweepLooseStaging(ctx, layout, nil, 0)
+	return sweepLooseStaging(ctx, layout, nil)
 }
 
 // sweepLooseStaging removes .write- files, or with refs, .staging- files
 // whose content refs does not hold.
-func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Reference, limit int64) (StagingSweepStats, error) {
+func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Reference) (StagingSweepStats, error) {
 	var stats StagingSweepStats
 	root, err := os.OpenRoot(layout.Root())
 	if err != nil {
-		return stats, nil
+		if errors.Is(err, fs.ErrNotExist) {
+			return stats, nil
+		}
+		return stats, err
 	}
 	defer func() { _ = root.Close() }()
 	prefix := looseWritePrefix
@@ -1600,12 +1604,15 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 	clean := func(dir string) error {
 		file, err := root.Open(dir)
 		if err != nil {
-			return nil //nolint:nilerr // Skip unreadable directories and continue with other shards.
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
 		}
 		entries, err := file.ReadDir(-1)
 		_ = file.Close()
 		if err != nil {
-			return nil //nolint:nilerr // Skip unreadable directories and continue with other shards.
+			return err
 		}
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
@@ -1617,22 +1624,28 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 			path := filepath.Join(dir, entry.Name())
 			info, err := root.Lstat(path)
 			if err != nil {
-				continue
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				return err
 			}
 			if refs != nil {
-				keep, verifyErr := legacyStagingReferenced(ctx, root, path, info.Size(), refs, limit)
+				keep, verifyErr := legacyStagingReferenced(ctx, root, path, info.Size(), refs)
 				if verifyErr != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					continue
+					return verifyErr
 				}
 				if keep {
 					continue
 				}
 			}
 			if err := root.Remove(path); err != nil {
-				continue
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				return err
 			}
 			stats.FilesRemoved++
 			stats.BytesRemoved += info.Size()
@@ -1645,12 +1658,12 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 	}
 	file, err := root.Open(".")
 	if err != nil {
-		return stats, nil
+		return stats, err
 	}
 	entries, err := file.ReadDir(-1)
 	_ = file.Close()
 	if err != nil {
-		return stats, nil
+		return stats, err
 	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -1667,7 +1680,7 @@ func sweepLooseStaging(ctx context.Context, layout Layout, refs map[Hash]Referen
 
 // legacyStagingReferenced keeps a possible repair source until the catalog no
 // longer references its content. Both raw and compressed repairs used this name.
-func legacyStagingReferenced(ctx context.Context, root *os.Root, path string, stored int64, refs map[Hash]Reference, limit int64) (bool, error) {
+func legacyStagingReferenced(ctx context.Context, root *os.Root, path string, stored int64, refs map[Hash]Reference) (bool, error) {
 	file, err := root.Open(path)
 	if err != nil {
 		return false, err
@@ -1692,10 +1705,10 @@ func legacyStagingReferenced(ctx context.Context, root *os.Root, path string, st
 	}
 	size, err := decodeCompressedLooseHeader(header[:])
 	if err != nil {
-		return false, nil
+		return errors.Is(err, pack.ErrUnsupportedVersion), nil
 	}
-	if size >= limit {
-		return false, ErrContentMismatch
+	if size == math.MaxInt64 {
+		return true, nil
 	}
 	decoder, err := newLooseZstdReader(newSingleZstdFrameReader(&io.LimitedReader{R: looseFileReader{reader: &contextio.Reader{Context: ctx, Reader: file}}, N: stored - compressedLooseHeaderSize}))
 	if err != nil {
@@ -1734,7 +1747,7 @@ type OrphanSweepStats struct {
 	LooseOrphansDeferred int
 	// Suppressed reports that an incomplete reference inventory prevented orphan removal.
 	Suppressed bool
-	// Staging reports abandoned loose staging files cleaned up before orphan removal.
+	// Staging reports abandoned loose staging files cleaned up during the sweep.
 	Staging StagingSweepStats
 }
 
@@ -1754,7 +1767,7 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 		return stats, err
 	}
 	defer func() { _ = lease.Release() }()
-	stats.Staging, err = sweepLooseStaging(ctx, m.layout, nil, 0)
+	stats.Staging, err = sweepLooseStaging(ctx, m.layout, nil)
 	if err != nil {
 		return stats, err
 	}
@@ -1770,13 +1783,13 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 	for _, reference := range inventory.References {
 		refs[reference.Hash] = reference
 	}
-	legacy, err := sweepLooseStaging(ctx, m.layout, refs, m.limits.BlobBytes)
-	stats.Staging.FilesRemoved += legacy.FilesRemoved
-	stats.Staging.BytesRemoved += legacy.BytesRemoved
+	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
 	if err != nil {
 		return stats, err
 	}
-	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
+	legacy, err := sweepLooseStaging(ctx, m.layout, refs)
+	stats.Staging.FilesRemoved += legacy.FilesRemoved
+	stats.Staging.BytesRemoved += legacy.BytesRemoved
 	return stats, err
 }
 
