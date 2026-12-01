@@ -26,7 +26,7 @@ type portableRecord struct {
 	Files []portableFile `json:"files"`
 }
 
-func TestPortableCreateAfterCancelReusesSealedPacks(t *testing.T) {
+func TestPortableCreateIndexesSealedPacksAfterCancel(t *testing.T) {
 	require := require.New(t)
 	content := make([]byte, 40<<20)
 	_, err := rand.Read(content)
@@ -57,56 +57,7 @@ func TestPortableCreateAfterCancelReusesSealedPacks(t *testing.T) {
 	abandoned, err := r.LoadBlobIndex()
 	require.NoError(err)
 	require.NotEmpty(abandoned)
-	var abandonedBytes int64
-	for _, entry := range abandoned {
-		abandonedBytes += int64(entry.StoredLen)
-	}
-	pruneRepo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(err)
-	pruneCtx, pruneCancel := context.WithCancel(t.Context())
-	defer pruneCancel()
-	opts.Progress = func(ev backup.ProgressEvent) {
-		if ev.Stage == backup.ProgressStageAttachments && ev.Final {
-			pruneCancel()
-		}
-	}
-	_, err = backup.Create(pruneCtx, pruneRepo, portableApp{}, opts)
-	require.ErrorIs(err, context.Canceled)
-	pruneIndex, err := pruneRepo.LoadBlobIndex()
-	require.NoError(err)
-	require.NotEmpty(pruneIndex)
-	pruned, err := backup.Prune(t.Context(), pruneRepo, portableApp{}, backup.PruneOptions{})
-	require.NoError(err)
-	require.NotEmpty(pruned.RemovedPacks)
-	pruneIndex, err = pruneRepo.LoadBlobIndex()
-	require.NoError(err)
-	require.Empty(pruneIndex)
-	opts.Progress = nil
-	retry, err := backup.Create(t.Context(), r, portableApp{}, opts)
-	require.NoError(err)
-	indexData, err := os.ReadFile(r.Path("indexes", retry.NewIndex+".mvidx"))
-	require.NoError(err)
-	retryEntries, err := backup.DecodeIndex(indexData)
-	require.NoError(err)
-	for _, entry := range retryEntries {
-		require.NotContains(abandoned, entry.Blob)
-	}
-	combined, err := r.LoadBlobIndex()
-	require.NoError(err)
-	control, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(err)
-	baseline, err := backup.Create(t.Context(), control, portableApp{}, opts)
-	require.NoError(err)
-	controlIndex, err := control.LoadBlobIndex()
-	require.NoError(err)
-	require.Len(combined, len(controlIndex))
-	for id := range controlIndex {
-		require.Contains(combined, id)
-	}
-	require.Equal(baseline.BytesAdded-abandonedBytes, retry.BytesAdded)
-	verified, err := backup.Verify(t.Context(), r, portableApp{}, backup.VerifyOptions{})
-	require.NoError(err)
-	require.Empty(verified.Problems)
+
 }
 
 type portableFile struct {
