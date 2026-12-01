@@ -101,18 +101,25 @@ func TestPackVerificationSweepRestartsAndCancellationRetainsProgress(t *testing.
 	}
 }
 
+func TestPackVerificationDurationCountsUnreadEntries(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3), time.Now())
+	limits := DefaultLimits()
+	limits.BlobBytes = 512
+	maintainer := newMaintainerForTest(t, catalog, layout, limits)
+	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyDuration: time.Nanosecond})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsDeferredOversized)
+	assert.Zero(t, stats.BlobsChecked)
+	assert.True(t, stats.VerificationPending)
+	assert.Equal(t, entries[0], maintainer.verifiedThrough)
+}
+
 func TestPackVerificationDurationStopsAndStillPacks(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	var entries []IndexEntry
-	for _, body := range []string{"first packed entry", "second packed entry", "third packed entry"} {
-		entry := buildStoreTestPack(t, layout, []byte(body))
-		catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
-		catalog.entries[entry.Hash] = entry
-		catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
-		entries = append(entries, entry)
-	}
-	slices.SortFunc(entries, compareVerificationEntry)
+	entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3), time.Now())
 	fresh := []byte("new loose content")
 	hash := writeMaintenanceLoose(t, layout, fresh)
 	catalog.addLoose(hash, layout.LoosePath(hash))
@@ -141,18 +148,13 @@ func TestPackVerificationLimits(t *testing.T) {
 	}{
 		{"duration first", PackOptions{MaxVerifyBytes: 1 << 30, MaxVerifyDuration: time.Nanosecond}, 1, true, false},
 		{"bytes first", PackOptions{MaxVerifyBytes: 1, MaxVerifyDuration: time.Hour}, 1, true, false},
-		{"unlimited", PackOptions{}, 0, false, false},
+		{"duration not reached", PackOptions{MaxVerifyDuration: time.Hour}, 2, false, false},
 		{"negative duration", PackOptions{MaxVerifyDuration: -time.Second}, 0, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
 			catalog := newMaintenanceCatalog()
-			for _, body := range []string{"first packed entry", "second packed entry"} {
-				entry := buildStoreTestPack(t, layout, []byte(body))
-				catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
-				catalog.entries[entry.Hash] = entry
-				catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
-			}
+			seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2), time.Now())
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			stats, err := maintainer.Pack(t.Context(), tc.opts)
 			if tc.invalid {
@@ -164,28 +166,6 @@ func TestPackVerificationLimits(t *testing.T) {
 			assert.Equal(t, tc.pending, stats.VerificationPending)
 		})
 	}
-}
-
-func TestPackVerificationDurationSkipsUnreadEntries(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	var entries []IndexEntry
-	for _, body := range []string{"unreferenced entry", "first live entry", "second live entry"} {
-		entry := buildStoreTestPack(t, layout, []byte(body))
-		catalog.entries[entry.Hash] = entry
-		catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
-		entries = append(entries, entry)
-	}
-	slices.SortFunc(entries, compareVerificationEntry)
-	for _, entry := range entries[1:] {
-		catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
-	}
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyDuration: time.Nanosecond})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsChecked)
-	assert.True(t, stats.VerificationPending)
-	assert.Equal(t, entries[1], maintainer.verifiedThrough)
 }
 
 func TestPackVerificationRevisitsRepairsDeferredByPackingBudget(t *testing.T) {
