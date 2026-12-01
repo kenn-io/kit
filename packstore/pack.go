@@ -92,20 +92,49 @@ type PackStats struct {
 	Staging StagingSweepStats
 }
 
-type retryHashes map[Hash]struct{}
+type retryHashes map[Hash]uint8
 
-func (r retryHashes) mark(hash Hash) {
+const (
+	// The final sweep cannot revisit noncanonical candidate paths.
+	retryOutsideSweep uint8 = 1 << iota
+	// Packing and the sweep can observe the same corrupt copy.
+	corruptionCounted
+)
+
+func retryFlag(outsideSweep bool) uint8 {
+	if outsideSweep {
+		return retryOutsideSweep
+	}
+	return 0
+}
+
+func (r retryHashes) mark(hash Hash, outsideSweep bool) {
 	if r != nil {
-		r[hash] = struct{}{}
+		r[hash] |= retryFlag(outsideSweep)
 	}
 }
 
 func (r retryHashes) settle(hash Hash, unfinished bool) {
 	if unfinished {
-		r.mark(hash)
-	} else {
+		r.mark(hash, false)
+	} else if r[hash]&retryOutsideSweep == 0 {
 		delete(r, hash)
 	}
+}
+
+func (r retryHashes) countFailure(hash Hash, kinds looseKinds, found bool, stats *PackStats) {
+	kinds.count(stats)
+	if kinds.retryable {
+		r.mark(hash, found)
+	}
+	if found && kinds.corrupt && r != nil {
+		r[hash] |= corruptionCounted
+	}
+}
+
+func (r retryHashes) countSweepFailure(hash Hash, kinds looseKinds, stats *PackStats) {
+	kinds.corrupt = kinds.corrupt && r[hash]&corruptionCounted == 0
+	kinds.count(stats)
 }
 
 // Pack repairs inventory, reconciles orphan packs, packs loose members, and
@@ -806,6 +835,8 @@ type packCandidatePolicy struct {
 	noteSkip func(context.Context, candidateGroup, looseSkip)
 }
 
+// Readiness checks conflicting sizes, the size limit, and missing files on every
+// pass, so packing remembers only what it learns by reading content.
 func (m *Maintainer) packCandidates(
 	ctx context.Context,
 	candidates []Candidate,
@@ -846,9 +877,6 @@ func (m *Maintainer) packCandidates(
 				policy.noteSkip(ctx, group, skip)
 			}
 		}
-		// Readiness checks conflicting sizes, the size limit, and missing
-		// files itself on every pass, so packing remembers only what it learns
-		// by reading content.
 		if group.err != nil {
 			stats.BlobsCorrupt++
 			note(looseUsable)
@@ -871,12 +899,11 @@ func (m *Maintainer) packCandidates(
 				return readErr
 			}
 			kinds := looseFailureKinds(readErr)
-			kinds.count(stats)
-			if kinds.retryable {
-				policy.retry.mark(group.Hash)
+			policy.retry.countFailure(group.Hash, kinds, found, stats)
+			if !found {
+				note(kinds.skip())
+				continue
 			}
-			note(kinds.skip())
-			continue
 		}
 		if !found {
 			stats.BlobsMissing++
@@ -1052,9 +1079,8 @@ func (m *Maintainer) prepareCandidate(
 		}
 	}
 	if selected != nil {
-		// The sweep cannot revisit noncanonical paths after the catalog packs this hash.
 		if refused != nil {
-			return nil, "", nil, false, errors.Join(corrupt, selected.Close(), closeIdentityPin(selectedPin))
+			return selected, selectedPath, selectedPin, true, corrupt
 		}
 		return selected, selectedPath, selectedPin, true, nil
 	}
@@ -1306,7 +1332,7 @@ func (m *Maintainer) findAnyValidCanonicalLoose(
 		}
 	}
 	if retryable {
-		retry.mark(hash)
+		retry.mark(hash, false)
 	}
 	if corrupt {
 		stats.BlobsCorrupt++
@@ -1565,7 +1591,7 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		if failure != nil {
 			kinds = looseFailureKinds(failure)
 			if verified == 0 {
-				kinds.count(stats)
+				retry.countSweepFailure(entry.Hash, kinds, stats)
 			}
 		}
 		retry.settle(entry.Hash, kinds.retryable)
