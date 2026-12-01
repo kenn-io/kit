@@ -1309,7 +1309,9 @@ func TestLooseRepairPublicationFailurePreservesAllCanonicalCopies(t *testing.T) 
 	require.ErrorIs(err, publishErr)
 	assert.Equal(rawBefore, mustReadFile(t, rawPath))
 	assert.Equal(compressedBefore, mustReadFile(t, compressedPath))
-	assert.Empty(matchingFiles(t, store.layout.LooseStagingDir(hash), looseStagingPrefix, looseWritePrefix))
+	files := matchingFiles(t, store.layout.LooseStagingDir(hash), looseStagingPrefix)
+	require.Len(files, 1)
+	assert.Equal(content, mustReadFile(t, files[0]))
 }
 
 func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testing.T) {

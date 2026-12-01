@@ -543,11 +543,24 @@ func (s *filesystemLooseStore) publish(
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
 		preserved := filepath.Join(stagingDir, looseStagingPrefix+strings.TrimPrefix(filepath.Base(selected.path), looseWritePrefix))
-		if err := renameLooseRepairRecoveryFile(selected.path, preserved); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+		if err := renameLooseRepairRecoveryFile(selected.path, preserved); errors.Is(err, errors.ErrUnsupported) {
+			if err := linkLooseRepairRecoveryFile(selected.path, preserved); err != nil {
+				return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
+			}
+			if err := os.Remove(selected.path); err != nil {
+				return identity, fmt.Errorf("packstore: remove disposable repair staging: %w", err)
+			}
+		} else if err != nil {
 			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
-		} else if err == nil {
-			selected.path = preserved
 		}
+		selected.path = preserved
+		defer func() {
+			if resultErr != nil && selected.path == preserved {
+				if _, err := os.Lstat(preserved); !errors.Is(err, fs.ErrNotExist) {
+					selected.path = ""
+				}
+			}
+		}()
 		if opts.Durability == DurablePublication {
 			if err := syncLooseStagingDir(stagingDir); err != nil {
 				return identity, fmt.Errorf("packstore: sync verified repair staging: %w", err)

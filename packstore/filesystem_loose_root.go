@@ -231,10 +231,14 @@ func (b *FilesystemBackend) publishLooseRoot(
 			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
 		}
 		if err := stagingRoot.Remove(selected.name); err != nil {
-			_ = stagingRoot.Remove(preserved)
 			return result, fmt.Errorf("packstore: remove disposable repair staging: %w", err)
 		}
 		selected.name = preserved
+		defer func() {
+			if resultErr != nil && selected.name == preserved {
+				selected.name = ""
+			}
+		}()
 		stageRel = rootRelativeJoin(stagingRel, selected.name)
 		if durable {
 			if err := syncFilesystemRootDir(stagingRoot); err != nil {

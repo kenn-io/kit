@@ -179,11 +179,24 @@ func TestRepairStagingSurvivesCrashBeforePublication(t *testing.T) {
 
 func TestLooseRepairUnsupportedRecoveryRename(t *testing.T) {
 	store := newLooseStoreForTest(t, StagingStoreDirectory)
-	original := renameLooseRepairRecoveryFile
+	original, originalPublish := renameLooseRepairRecoveryFile, publishLooseRepairFile
 	renameLooseRepairRecoveryFile = func(_, _ string) error { return errors.ErrUnsupported }
-	t.Cleanup(func() { renameLooseRepairRecoveryFile = original })
+	t.Cleanup(func() { renameLooseRepairRecoveryFile, publishLooseRepairFile = original, originalPublish })
 	content := []byte("repair without exclusive rename")
 	hash := hashForTest(content)
+	publishErr := errors.New("publication failed")
+	var staging string
+	publishLooseRepairFile = func(path, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+		staging = path
+		assert.Contains(t, filepath.Base(path), looseStagingPrefix)
+		assert.Empty(t, matchingFiles(t, filepath.Dir(path), looseWritePrefix))
+		return looseRepairPublishResult{}, publishErr
+	}
+	_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+	require.ErrorIs(t, err, publishErr)
+	require.NotEmpty(t, staging)
+	assert.Equal(t, content, mustReadFile(t, staging))
+	publishLooseRepairFile = originalPublish
 	result, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
 	require.NoError(t, err)
 	assert.Equal(t, content, mustReadFile(t, result.Path))
@@ -205,7 +218,30 @@ func TestRepairStopsBeforePublicationWhenVerifiedStagingSyncFails(t *testing.T) 
 	require.ErrorIs(t, err, syncErr)
 	assert.False(t, called)
 	assert.False(t, result.Created)
-	assert.Empty(t, matchingFiles(t, store.layout.LooseStagingDir(hashForTest(content)), looseStagingPrefix, looseWritePrefix))
+	files := matchingFiles(t, store.layout.LooseStagingDir(hashForTest(content)), looseStagingPrefix)
+	require.Len(t, files, 1)
+	assert.Equal(t, content, mustReadFile(t, files[0]))
+}
+
+func TestFilesystemRepairRetainsVerifiedStagingOnSyncFailure(t *testing.T) {
+	backend := attachedFilesystemBackend(t, "archive", "epoch-1")
+	content := []byte("verified backend repair sync failure")
+	syncErr := errors.New("staging sync failed")
+	original := syncFilesystemRootDir
+	t.Cleanup(func() { syncFilesystemRootDir = original })
+	syncFilesystemRootDir = func(dir *os.Root) error {
+		files, err := filepath.Glob(filepath.Join(dir.Name(), looseStagingPrefix+"*"))
+		if err == nil && len(files) > 0 {
+			return syncErr
+		}
+		return original(dir)
+	}
+	hash := hashForTest(content)
+	_, err := backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: DurablePublication, SizeKnown: true, ExpectedSize: int64(len(content))})
+	require.ErrorIs(t, err, syncErr)
+	files := matchingFiles(t, backend.Layout().LooseStagingDir(hash), looseStagingPrefix)
+	require.Len(t, files, 1)
+	assert.Equal(t, content, mustReadFile(t, files[0]))
 }
 
 func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
