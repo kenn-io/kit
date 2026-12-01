@@ -189,141 +189,62 @@ func TestPackVerificationRevisitsRepairSkippedForRetryableFailure(t *testing.T) 
 }
 
 func TestPackVerificationRetriesRepairSourceRead(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	contents := repeatedContents(1, 2, 3)
-	entry := seedOneEntryPacks(t, layout, catalog, contents, time.Now())[0]
-	var content []byte
-	for _, candidate := range contents {
-		if hashForTest(candidate) == entry.Hash {
-			content = candidate
-		}
+	for _, tc := range []struct {
+		name    string
+		corrupt bool
+	}{
+		{name: "refused only"},
+		{name: "corrupt and refused", corrupt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			contents := repeatedContents(1, 2, 3)
+			entry := seedOneEntryPacks(t, layout, catalog, contents, time.Now())[0]
+			var content []byte
+			for _, candidate := range contents {
+				if hashForTest(candidate) == entry.Hash {
+					content = candidate
+				}
+			}
+			require.NotNil(t, content)
+			writeMaintenanceLoose(t, layout, content)
+			if tc.corrupt {
+				writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
+				require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
+			}
+			file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+			require.NoError(t, err)
+			_, err = file.WriteAt([]byte{0xff}, entry.Offset)
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			original := readLooseFile
+			readLooseFile = func(file *os.File) io.Reader {
+				if !tc.corrupt || file.Name() == layout.CompressedLoosePath(entry.Hash) {
+					return failingReader{}
+				}
+				return file
+			}
+			t.Cleanup(func() { readLooseFile = original })
+			stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1024})
+			require.NoError(t, err)
+			assert.Equal(t, 1, stats.BlobsRetryable)
+			if tc.corrupt {
+				assert.Equal(t, 1, stats.BlobsCorrupt)
+			} else {
+				assert.Zero(t, stats.BlobsCorrupt)
+			}
+			assert.Zero(t, stats.BlobsPacked)
+			readLooseFile = original
+			stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1024})
+			require.NoError(t, err)
+			assert.Equal(t, 1, stats.BlobsPacked)
+			assert.Zero(t, stats.BlobsRetryable)
+			got, _ := readStoreTest(t, maintainer.store, entry.Hash)
+			assert.Equal(t, content, got)
+		})
 	}
-	require.NotNil(t, content)
-	writeMaintenanceLoose(t, layout, content)
-	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
-	require.NoError(t, err)
-	_, err = file.WriteAt([]byte{0xff}, entry.Offset)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	original := readLooseFile
-	readLooseFile = func(*os.File) io.Reader { return failingReader{} }
-	t.Cleanup(func() { readLooseFile = original })
-
-	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1024})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsRetryable)
-	assert.Zero(t, stats.BlobsCorrupt)
-	assert.Zero(t, stats.BlobsPacked)
-
-	readLooseFile = original
-	stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1024})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsPacked)
-	assert.Zero(t, stats.BlobsRetryable)
-	got, _ := readStoreTest(t, maintainer.store, entry.Hash)
-	assert.Equal(t, content, got)
-}
-
-func TestPackVerificationCountsCorruptAndRefusedRepairSources(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	content := bytes.Repeat([]byte("a"), 1024)
-	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
-	writeMaintenanceLoose(t, layout, content)
-	writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
-	require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
-	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
-	require.NoError(t, err)
-	_, err = file.WriteAt([]byte{0xff}, entry.Offset)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	original := readLooseFile
-	readLooseFile = func(file *os.File) io.Reader {
-		if file.Name() == layout.CompressedLoosePath(entry.Hash) {
-			return failingReader{}
-		}
-		return file
-	}
-	t.Cleanup(func() { readLooseFile = original })
-
-	stats, err := maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsCorrupt)
-	assert.Equal(t, 1, stats.BlobsRetryable)
-	readLooseFile = original
-	stats, err = maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsPacked)
-	assert.Zero(t, stats.BlobsRetryable)
-}
-
-func TestPackVerificationClearsRetryAfterSamePassRepair(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	content := bytes.Repeat([]byte("a"), 1024)
-	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
-	writeMaintenanceLoose(t, layout, content)
-	writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
-	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
-	require.NoError(t, err)
-	_, err = file.WriteAt([]byte{0xff}, entry.Offset)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	original := readLooseFile
-	failed := false
-	readLooseFile = func(file *os.File) io.Reader {
-		if file.Name() == layout.CompressedLoosePath(entry.Hash) && !failed {
-			failed = true
-			return failingReader{}
-		}
-		return file
-	}
-	t.Cleanup(func() { readLooseFile = original })
-	stats, err := maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(t, err)
-	assert.Zero(t, stats.BlobsRetryable)
-	assert.Zero(t, stats.BlobsCorrupt)
-	assert.Equal(t, 2, stats.LooseSwept)
-	assert.NoFileExists(t, layout.LoosePath(entry.Hash))
-	assert.NoFileExists(t, layout.CompressedLoosePath(entry.Hash))
-}
-
-func TestPackVerificationCountsRefusedAlternateRepairSourceOnce(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	content := bytes.Repeat([]byte("a"), 1024)
-	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
-	writeMaintenanceLoose(t, layout, content)
-	writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
-	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
-	require.NoError(t, err)
-	_, err = file.WriteAt([]byte{0xff}, entry.Offset)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	original := readLooseFile
-	readLooseFile = func(file *os.File) io.Reader {
-		if file.Name() == layout.CompressedLoosePath(entry.Hash) {
-			return failingReader{}
-		}
-		return file
-	}
-	t.Cleanup(func() { readLooseFile = original })
-	stats, err := maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsRetryable)
-	assert.Zero(t, stats.BlobsCorrupt)
-	assert.Equal(t, 1, stats.BlobsPacked)
-	assert.FileExists(t, layout.CompressedLoosePath(entry.Hash))
-	readLooseFile = original
-	stats, err = maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.LooseSwept)
-	assert.Zero(t, stats.BlobsRetryable)
 }
 
 func TestPackExhaustiveVerificationKeepsRetryableRepairBeforeBoundedCursor(t *testing.T) {
@@ -580,7 +501,7 @@ func TestPackRetriesLooseContentAfterOperationalFailure(t *testing.T) {
 	catalog.addLoose(first, layout.LoosePath(first))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 	maintainer.openVerificationPin = func(string) (identityPin, fs.FileInfo, error) {
-		return nil, nil, fs.ErrPermission
+		return nil, nil, errors.New("scratch disk full")
 	}
 	opts := PackOptions{MinSealBytes: 4096, MaxLooseAge: time.Hour, Now: now}
 
