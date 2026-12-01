@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pack"
 )
 
@@ -1098,7 +1099,7 @@ func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 		}
 	}
 	_, err = Create(ctx, r, newTestApp(), opts)
-	require.True(err == context.Canceled, "got %v", err)
+	require.Same(context.Canceled, err)
 	latest, err := r.LatestSnapshot()
 	require.NoError(err)
 	require.Nil(latest)
@@ -1134,6 +1135,27 @@ func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 	verified, err := Verify(t.Context(), r, newTestApp(), VerifyOptions{})
 	require.NoError(err)
 	require.Empty(verified.Problems)
+
+	failingRepo := initTestRepo(t)
+	wantErr := errors.New("injected index write failure")
+	originalPublish := publishFile
+	t.Cleanup(func() { publishFile = originalPublish })
+	publishFile = func(path string, data []byte, options ...atomicfile.Option) error {
+		if filepath.Dir(path) == failingRepo.Path(indexesDirName) {
+			return wantErr
+		}
+		return originalPublish(path, data, options...)
+	}
+	failingCtx, failingCancel := context.WithCancel(t.Context())
+	defer failingCancel()
+	opts.Progress = func(ev ProgressEvent) {
+		if ev.Stage == ProgressStageAttachments && ev.Final {
+			failingCancel()
+		}
+	}
+	_, err = Create(failingCtx, failingRepo, newTestApp(), opts)
+	require.ErrorIs(err, context.Canceled)
+	require.ErrorIs(err, wantErr)
 }
 
 func TestCreateNoChanges(t *testing.T) {
