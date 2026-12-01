@@ -270,6 +270,7 @@ made, so a bounded sweep with `MaxVerifyBytes` moves forward across passes even
 when later steps time out. The progress is held by the `Maintainer`, so a new
 `Maintainer` starts a fresh sweep.
 Use a positive `MaxVerifyBytes` to find damaged packed entries without loose copies.
+`BlobsCorrupt` includes damage found during verification, even when the pass repairs it.
 
 Maintenance preserves authority ordering:
 

@@ -243,6 +243,10 @@ func TestPackBoundedVerificationReportsDamagedPackedEntryWithoutLooseCopy(t *tes
 			require.NoError(t, err)
 			require.NoError(t, file.Close())
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			stats, err := maintainer.Pack(t.Context(), PackOptions{})
+			require.NoError(t, err)
+			assert.Zero(t, stats.BlobsChecked)
+			assert.Zero(t, stats.BlobsCorrupt)
 			checked, corrupt := 0, 0
 			for range int(4096 / budget) {
 				stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: budget})
