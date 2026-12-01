@@ -105,7 +105,7 @@ entries: blob_id [32] | pack_ulid [16] | offset u64 | stored_len u64 | flags u8 
 SHA-256 trailer
 ```
 
-Entries are strictly sorted by blob ID; decoders reject unsorted or duplicate entries. Readers load the union of all index files. An index file orphaned by an interrupted backup (index written, manifest never written) is safe by construction: indexes are only ever written after their packs are durably sealed, so an orphan references real, valid blobs and deduplicating against it is correct.
+Entries are strictly sorted by blob ID; decoders reject unsorted or duplicate entries. Readers load the union of all index files. An index file orphaned by an interrupted backup (written on abandonment, or before a manifest that was never written) is safe by construction: indexes are only ever written after their packs are durably sealed, so an orphan references real, valid blobs and deduplicating against it is correct.
 
 ## Page-Hash Objects (magic `MVHK` keyframe / `MVHD` delta)
 
