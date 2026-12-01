@@ -536,7 +536,7 @@ func (l *RepoLock) heartbeat() {
 				_ = f.Close()
 				return
 			}
-			err = touchHeartbeatLock(f)
+			err = touchHeartbeatLock(f, data[:1])
 			_ = f.Close()
 			if err == nil {
 				lastRefresh = time.Now()
@@ -547,12 +547,8 @@ func (l *RepoLock) heartbeat() {
 
 // touchLockFile refreshes mtime through the verified handle. A path-based
 // update could refresh a replacement planted after the ownership check.
-func touchLockFile(f *os.File) error {
-	var b [1]byte
-	if _, err := f.ReadAt(b[:], 0); err != nil {
-		return err
-	}
-	_, err := f.WriteAt(b[:], 0)
+func touchLockFile(f *os.File, b []byte) error {
+	_, err := f.WriteAt(b, 0)
 	return err
 }
 

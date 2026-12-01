@@ -226,8 +226,8 @@ func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 		readOnce.Do(func() { close(read); <-resume })
 		return data, err
 	}
-	touchHeartbeatLock = func(f *os.File) error {
-		err := touchLockFile(f)
+	touchHeartbeatLock = func(f *os.File, b []byte) error {
+		err := touchLockFile(f, b)
 		touchOnce.Do(func() { close(touched) })
 		return err
 	}
@@ -292,10 +292,10 @@ func TestHeartbeatSuccessfulTouchResetsStaleBound(t *testing.T) {
 			}
 			return io.ReadAll(r)
 		}
-		touchHeartbeatLock = func(f *os.File) error {
+		touchHeartbeatLock = func(f *os.File, b []byte) error {
 			close(started)
 			<-resume
-			err := touchLockFile(f)
+			err := touchLockFile(f, b)
 			refreshed.Store(true)
 			return err
 		}
@@ -339,7 +339,7 @@ func TestHeartbeatStopsAfterRepeatedIOErrors(t *testing.T) {
 			if failure == "read" {
 				readHeartbeatLock = func(io.Reader) ([]byte, error) { failures.Add(1); return nil, os.ErrPermission }
 			} else {
-				touchHeartbeatLock = func(*os.File) error { failures.Add(1); return os.ErrPermission }
+				touchHeartbeatLock = func(*os.File, []byte) error { failures.Add(1); return os.ErrPermission }
 			}
 			l, err := r.AcquireExclusiveLock("create", false)
 			require.NoError(err)
