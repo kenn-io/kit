@@ -45,7 +45,7 @@
 
 ## Background verification
 
-- Existing-entry checks read packed content only for live entries with a canonical loose candidate; the preflight must stay at least as permissive as `findAnyValidCanonicalLoose`.
+- Bounded checks read every live packed entry; zero-budget checks read only entries with a canonical loose candidate. The preflight must stay at least as permissive as `findAnyValidCanonicalLoose`. `BlobsChecked` counts reads.
 - A positive `PackOptions.MaxVerifyBytes` bounds existing packed-entry checks,
   continues in physical order across successful calls on the same maintainer,
   and leaves packing and required deletion checks active. Zero examines every

@@ -29,7 +29,7 @@ type PackOptions struct {
 	// MaxVerifyBytes bounds existing packed-content checks by the larger of
 	// raw and stored bytes, allowing one entry to exceed the remaining budget.
 	// Zero examines every indexed entry, reading packed bytes for entries with
-	// a loose repair source. Positive values resume across calls on
+	// a loose repair source. Positive values read live entries and resume across calls on
 	// this Maintainer, up to the last entry present when the sweep started.
 	// A pass that fails or is canceled keeps the progress it made, except
 	// that it resumes before any repair it found but did not commit, unless
@@ -61,7 +61,7 @@ const defaultMaxLooseAge = 24 * time.Hour
 
 // PackStats summarizes committed and repair outcomes.
 type PackStats struct {
-	// BlobsChecked counts indexed entries examined, including those whose packed bytes are skipped.
+	// BlobsChecked counts indexed entries whose packed bytes were read.
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
 	// captured end wait for the next one.
@@ -272,7 +272,7 @@ func (m *Maintainer) dropDangling(
 			stats.VerificationPending = true
 			return recoveries, nil
 		}
-		recovery, err := m.repairIndexed(ctx, stats, refs, entry)
+		recovery, read, err := m.repairIndexed(ctx, stats, refs, entry, maxVerifyBytes > 0)
 		if err != nil {
 			return nil, err
 		}
@@ -280,7 +280,9 @@ func (m *Maintainer) dropDangling(
 			recoveries = append(recoveries, *recovery)
 			progress.repairPending = true
 		}
-		stats.BlobsChecked++
+		if read {
+			stats.BlobsChecked++
+		}
 		progress.through = entry
 		if !progress.repairPending {
 			progress.safe = entry
@@ -297,23 +299,25 @@ func compareVerificationEntry(a, b IndexEntry) int {
 	return cmp.Or(cmp.Compare(a.PackID, b.PackID), cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Hash, b.Hash))
 }
 
-func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs map[Hash]Reference, entry IndexEntry) (*Candidate, error) {
+func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs map[Hash]Reference, entry IndexEntry, bounded bool) (*Candidate, bool, error) {
 	if _, err := os.Stat(m.layout.PackPath(entry.PackID)); errors.Is(err, fs.ErrNotExist) {
 		if err := m.catalog.DeleteIndexEntry(ctx, entry.Hash); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		stats.MappingsPruned++
-		return nil, nil
+		return nil, false, nil
 	} else if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	reference, live := refs[entry.Hash]
 	if !live {
-		return nil, nil
+		return nil, false, nil
 	}
-	// A damaged entry without a loose copy has nothing to repair from.
-	if candidate, err := m.hasCanonicalLooseCandidate(ctx, entry.Hash); err == nil && !candidate {
-		return nil, nil
+	// The unbounded packing pass skips entries with nothing to repair from.
+	if !bounded {
+		if candidate, err := m.hasCanonicalLooseCandidate(ctx, entry.Hash); err == nil && !candidate {
+			return nil, false, nil
+		}
 	}
 	stream, _, err := m.store.openPackedStream(ctx, entry.Hash, &entry)
 	if err == nil {
@@ -321,24 +325,28 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 		err = errors.Join(err, stream.Close())
 	}
 	if err == nil {
-		return nil, nil
+		return nil, true, nil
 	}
+	corrupt := errors.Is(ClassifyIntegrityError(err), ErrPhysicalCorrupt)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	logicalSize, valid, err := m.findAnyValidCanonicalLoose(ctx, entry.Hash)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !valid {
-		return nil, nil
+		if corrupt {
+			stats.BlobsCorrupt++
+		}
+		return nil, corrupt, nil
 	}
 	// Keep the unreadable mapping authoritative until the verified replacement
 	// is sealed and AdoptPack atomically advances the catalog.
 	return &Candidate{
 		Hash: entry.Hash, OriginalHashes: append([]string(nil), reference.OriginalHashes...),
 		Paths: []string{m.layout.CompressedLoosePath(entry.Hash), m.layout.LoosePath(entry.Hash)}, Size: logicalSize,
-	}, nil
+	}, corrupt, nil
 }
 
 func (m *Maintainer) reconcileOrphans(ctx context.Context, refs map[Hash]Reference, stats *PackStats) error {

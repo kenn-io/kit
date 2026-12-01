@@ -269,6 +269,7 @@ A pass that fails or reaches its deadline keeps the verification progress it
 made, so a bounded sweep with `MaxVerifyBytes` moves forward across passes even
 when later steps time out. The progress is held by the `Maintainer`, so a new
 `Maintainer` starts a fresh sweep.
+Use a positive `MaxVerifyBytes` to find damaged packed entries without loose copies.
 
 Maintenance preserves authority ordering:
 

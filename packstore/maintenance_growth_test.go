@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -101,7 +102,7 @@ func TestPackVerificationKeepsProgressMadeBeforeCancellation(t *testing.T) {
 
 	stats, err := maintainer.Pack(ctx, PackOptions{MaxVerifyBytes: 2048})
 	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 2, stats.BlobsChecked)
+	require.Equal(t, 1, stats.BlobsChecked)
 	require.Equal(t, int64(1), stats.MappingsPruned)
 
 	stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 2048})
@@ -218,7 +219,7 @@ func TestPackExhaustiveVerificationKeepsRetryableRepairBeforeBoundedCursor(t *te
 	}
 	stats, err = maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(t, err)
-	require.Equal(t, 4, stats.BlobsChecked, "an exhaustive pass checks every entry")
+	require.Equal(t, 1, stats.BlobsChecked, "an exhaustive pass reads entries with loose copies")
 	require.Zero(t, stats.BlobsPacked, "the repair could not be packed")
 
 	maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
@@ -227,6 +228,46 @@ func TestPackExhaustiveVerificationKeepsRetryableRepairBeforeBoundedCursor(t *te
 	assert.Equal(t, 1, stats.BlobsPacked, "the bounded pass must find the repair again")
 	got, _ := readStoreTest(t, maintainer.store, damaged.Hash)
 	assert.Equal(t, damagedContent, got)
+}
+
+func TestPackBoundedVerificationReportsDamagedPackedEntryWithoutLooseCopy(t *testing.T) {
+	for _, budget := range []int64{4096, 2048} {
+		t.Run(fmt.Sprint(budget), func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3, 4), time.Now())
+			damaged := entries[1]
+			file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
+			require.NoError(t, err)
+			_, err = file.WriteAt([]byte{0xff}, damaged.Offset)
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			checked, corrupt := 0, 0
+			for range int(4096 / budget) {
+				stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: budget})
+				require.NoError(t, err)
+				checked += stats.BlobsChecked
+				corrupt += stats.BlobsCorrupt
+			}
+			assert.Equal(t, 4, checked)
+			assert.Equal(t, 1, corrupt)
+			indexed, _ := catalog.snapshot()
+			assert.Equal(t, damaged, indexed[damaged.Hash])
+		})
+	}
+}
+
+func TestPackExhaustiveVerificationCountsOnlyEntriesItReads(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	contents := repeatedContents(1, 2, 3, 4)
+	seedOneEntryPacks(t, layout, catalog, contents, time.Now())
+	writeMaintenanceLoose(t, layout, contents[0])
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsChecked)
 }
 
 // recordListingCatalog refuses per-pack record lookups.
