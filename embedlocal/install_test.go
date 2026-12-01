@@ -372,6 +372,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 		{name: "archive fails", mode: "no archive"},
 		{name: "symlinked model"},
 		{name: "newer bundle"},
+		{name: "older and newer bundles"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, assets, calls, closeServer := installFixture(t, tc.mode, nil)
@@ -384,6 +385,13 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 			}
 			older := filepath.Join(opts.DataDir, "bin", version)
 			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+			if tc.name == "older and newer bundles" {
+				newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
+				require.NoError(t, os.MkdirAll(newer, 0o700))
+				for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+					require.NoError(t, os.WriteFile(filepath.Join(newer, name), []byte("fixture"), 0o755))
+				}
+			}
 			if tc.name == "symlinked model" {
 				modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
 				require.NoError(t, err)
@@ -416,9 +424,19 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 			if tc.name == "offline" {
 				closeServer()
 			}
+			var progressCalls int
+			if tc.name == "archive fails" {
+				opts.Progress = func(_, total int64) {
+					progressCalls++
+					assert.Positive(t, total)
+				}
+			}
 			got, err := install(t.Context(), opts, client, assets)
 			require.NoError(t, err)
-			if tc.name == "approved" || tc.name == "symlinked model" {
+			if tc.name == "archive fails" {
+				assert.Positive(t, progressCalls)
+			}
+			if tc.name == "approved" || tc.name == "symlinked model" || tc.name == "older and newer bundles" {
 				assert.Equal(t, current.Executable, got.Executable)
 				assert.Equal(t, int64(2), requestCount(calls, "/archive"))
 			} else {
@@ -443,76 +461,32 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 	}
 }
 
-func TestInstallUpgradesWhenOlderAndNewerBundlesCached(t *testing.T) {
-	for _, approved := range []bool{true, false} {
-		t.Run(fmt.Sprintf("approved=%t", approved), func(t *testing.T) {
-			client, assets, calls, _ := installFixture(t, "", nil)
-			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-			current, err := install(t.Context(), opts, client, assets)
-			require.NoError(t, err)
-			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
-			newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
-			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-			require.NoError(t, os.MkdirAll(newer, 0o700))
-			for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
-				require.NoError(t, os.WriteFile(filepath.Join(newer, name), []byte("fixture"), 0o755))
-			}
-			var confirmed int64
-			opts.Confirm = func(_ context.Context, size int64) (bool, error) {
-				confirmed = size
-				return approved, nil
-			}
-			got, err := install(t.Context(), opts, client, assets)
-			require.NoError(t, err)
-			assert.Equal(t, int64(bundleDownloadBytes), confirmed)
-			if approved {
-				assert.Equal(t, current.Executable, got.Executable)
-				assert.Equal(t, int64(2), requestCount(calls, "/archive"))
-			} else {
-				assert.Equal(t, filepath.Join(newer, embedassets.ExecutableName()), got.Executable)
-				assert.Equal(t, int64(1), requestCount(calls, "/archive"))
-			}
-			assert.NoError(t, checkBundle(older))
-			assert.NoError(t, checkBundle(newer))
-		})
-	}
-}
-
 func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
-	for _, mode := range []string{"partial archive", "no archive"} {
-		t.Run(mode, func(t *testing.T) {
-			client, assets, _, _ := installFixture(t, mode, nil)
-			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-			current, err := install(t.Context(), opts, client, assets)
-			require.NoError(t, err)
-			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
-			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-			if mode == "partial archive" {
-				modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
-				require.NoError(t, err)
-				require.NoError(t, os.Remove(filepath.Join(modelDir, assets[0].Name)))
-			}
-			type update struct{ downloaded, total int64 }
-			var updates []update
-			opts.Progress = func(downloaded, total int64) { updates = append(updates, update{downloaded, total}) }
-			got, err := install(t.Context(), opts, client, assets)
-			require.NoError(t, err)
-			assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
-			require.NotEmpty(t, updates)
-			for _, u := range updates {
-				assert.Positive(t, u.total)
-			}
-			if mode == "no archive" {
-				return
-			}
-			require.GreaterOrEqual(t, len(updates), 3)
-			revised := slices.IndexFunc(updates, func(u update) bool { return u.total != updates[0].total })
-			require.Greater(t, revised, 0)
-			assert.Greater(t, updates[revised].downloaded, int64(0))
-			assert.Equal(t, updates[revised].downloaded+assets[0].Size, updates[revised].total)
-			assert.Equal(t, updates[revised-1].downloaded, updates[revised].downloaded)
-			assert.Equal(t, updates[revised].total, updates[len(updates)-1].downloaded)
-			assert.Equal(t, updates[revised].total, updates[len(updates)-1].total)
-		})
+	client, assets, _, _ := installFixture(t, "partial archive", nil)
+	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+	current, err := install(t.Context(), opts, client, assets)
+	require.NoError(t, err)
+	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+	modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(modelDir, assets[0].Name)))
+	type update struct{ downloaded, total int64 }
+	var updates []update
+	opts.Progress = func(downloaded, total int64) { updates = append(updates, update{downloaded, total}) }
+	got, err := install(t.Context(), opts, client, assets)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
+	require.NotEmpty(t, updates)
+	for _, u := range updates {
+		assert.Positive(t, u.total)
 	}
+	require.GreaterOrEqual(t, len(updates), 3)
+	revised := slices.IndexFunc(updates, func(u update) bool { return u.total != updates[0].total })
+	require.Greater(t, revised, 0)
+	assert.Greater(t, updates[revised].downloaded, int64(0))
+	assert.Equal(t, updates[revised].downloaded+assets[0].Size, updates[revised].total)
+	assert.Equal(t, updates[revised-1].downloaded, updates[revised].downloaded)
+	assert.Equal(t, updates[revised].total, updates[len(updates)-1].downloaded)
+	assert.Equal(t, updates[revised].total, updates[len(updates)-1].total)
 }
