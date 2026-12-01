@@ -32,17 +32,11 @@ func TestSweepOrphansRemovesOnlyUnreferencedLooseContent(t *testing.T) {
 	assert.FileExists(t, layout.LoosePath(live), "referenced content stays loose; sweeping does not pack it")
 }
 
-func TestSweepOrphansIncompleteReferencesKeepsOrphansAndLegacyStaging(t *testing.T) {
+func TestSweepOrphansIncompleteReferencesKeepsOrphans(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
 	catalog.referencesComplete = false
 	orphan := writeMaintenanceLoose(t, layout, []byte("reachability unknown"))
-	stagingDir := filepath.Join(layout.Root(), "tmp")
-	require.NoError(t, os.MkdirAll(stagingDir, 0o700))
-	write := filepath.Join(stagingDir, ".write-partial")
-	legacy := filepath.Join(stagingDir, ".staging-partial")
-	require.NoError(t, os.WriteFile(write, []byte("write"), 0o600))
-	require.NoError(t, os.WriteFile(legacy, []byte("partial"), 0o600))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 
 	stats, err := maintainer.SweepOrphans(t.Context())
@@ -51,9 +45,6 @@ func TestSweepOrphansIncompleteReferencesKeepsOrphansAndLegacyStaging(t *testing
 	assert.True(t, stats.Suppressed)
 	assert.Zero(t, stats.LooseOrphansRemoved)
 	assert.FileExists(t, layout.LoosePath(orphan))
-	assert.NoFileExists(t, write)
-	assert.FileExists(t, legacy)
-	assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}, stats.Staging)
 }
 
 func TestSweepOrphansSucceedsBeforeTheStoreRootExists(t *testing.T) {

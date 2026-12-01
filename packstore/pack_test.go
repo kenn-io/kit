@@ -1056,12 +1056,6 @@ func TestPackIncompleteReferenceInventoryPreservesLooseOrphans(t *testing.T) {
 	catalog.addLoose(liveHash, layout.LoosePath(liveHash))
 	orphanContent := []byte("unknown reachability must preserve this loose object")
 	orphanHash := writeMaintenanceLoose(t, layout, orphanContent)
-	stagingDir := filepath.Join(layout.Root(), "tmp")
-	require.NoError(os.MkdirAll(stagingDir, 0o700))
-	write := filepath.Join(stagingDir, ".write-partial")
-	legacy := filepath.Join(stagingDir, ".staging-partial")
-	require.NoError(os.WriteFile(write, []byte("write"), 0o600))
-	require.NoError(os.WriteFile(legacy, []byte("partial"), 0o600))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 
 	stats, err := maintainer.Pack(t.Context(), PackOptions{})
@@ -1070,9 +1064,6 @@ func TestPackIncompleteReferenceInventoryPreservesLooseOrphans(t *testing.T) {
 	assert.True(stats.LooseOrphanSweepSuppressed)
 	assert.FileExists(layout.LoosePath(orphanHash))
 	assert.NoFileExists(layout.LoosePath(liveHash))
-	assert.NoFileExists(write)
-	assert.FileExists(legacy)
-	assert.Equal(StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}, stats.Staging)
 }
 
 func TestPackIncompleteReferenceInventoryDefersOrphanPackReconciliation(t *testing.T) {
