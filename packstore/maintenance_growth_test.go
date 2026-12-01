@@ -88,26 +88,36 @@ func (c *cancelOnIndexDeleteCatalog) DeleteIndexEntry(ctx context.Context, hash 
 }
 
 func TestPackVerificationKeepsProgressMadeBeforeCancellation(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3, 4), time.Now())
-	// The second entry's pack is gone; dropping its mapping cancels the pass
-	// before the third entry is examined.
-	delete(catalog.packs, entries[1].PackID)
-	require.NoError(t, os.Remove(layout.PackPath(entries[1].PackID)))
-	ctx, cancel := context.WithCancel(t.Context())
-	canceling := &cancelOnIndexDeleteCatalog{maintenanceCatalog: catalog, cancel: cancel}
-	maintainer := newMaintainerForTest(t, canceling, layout, DefaultLimits())
+	for name, opts := range map[string]PackOptions{
+		"bytes":    {MaxVerifyBytes: 2048},
+		"duration": {MaxVerifyDuration: time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3, 4), time.Now())
+			// Dropping the missing second entry cancels before the third is examined.
+			delete(catalog.packs, entries[1].PackID)
+			require.NoError(t, os.Remove(layout.PackPath(entries[1].PackID)))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			canceling := &cancelOnIndexDeleteCatalog{maintenanceCatalog: catalog, cancel: cancel}
+			maintainer := newMaintainerForTest(t, canceling, layout, DefaultLimits())
+			if name == "duration" {
+				maintainer.verificationClock = steppingClock(30 * time.Minute)
+			}
 
-	stats, err := maintainer.Pack(ctx, PackOptions{MaxVerifyBytes: 2048})
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, stats.BlobsChecked)
-	require.Equal(t, int64(1), stats.MappingsPruned)
+			stats, err := maintainer.Pack(ctx, opts)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Equal(t, 1, stats.BlobsChecked)
+			require.Equal(t, int64(1), stats.MappingsPruned)
 
-	stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 2048})
-	require.NoError(t, err)
-	assert.Equal(t, 2, stats.BlobsChecked)
-	assert.False(t, stats.VerificationPending, "the retry must start after the dropped mapping")
+			stats, err = maintainer.Pack(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, 2, stats.BlobsChecked)
+			assert.False(t, stats.VerificationPending, "the retry must start after the dropped mapping")
+		})
+	}
 }
 
 func TestPackVerificationRevisitsUncommittedRepairButNotEarlierEntries(t *testing.T) {
