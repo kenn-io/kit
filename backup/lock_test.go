@@ -151,6 +151,59 @@ func TestForceOverridesFreshLock(t *testing.T) {
 	require.NoError(l2.Release())
 }
 
+func TestHeartbeatReadErrorKeepsExclusiveLock(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+	oldInterval, oldStale, oldRead := lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock
+	lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock = oldInterval, oldStale, oldRead })
+	var reads atomic.Int32
+	readHeartbeatLock = func(r io.Reader) ([]byte, error) {
+		if reads.Add(1) == 1 {
+			return nil, os.ErrPermission
+		}
+		return io.ReadAll(r)
+	}
+	l, err := r.AcquireExclusiveLock("create", false)
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(l.Release()) })
+	require.Eventually(func() bool { return reads.Load() > 1 }, time.Second, 10*time.Millisecond)
+	time.Sleep(2 * lockStaleAfter) //nolint:kennlint // sleeptest: let the real file mtime cross the stale window
+	other, err := r.AcquireExclusiveLock("prune", false)
+	if err == nil {
+		t.Cleanup(func() { require.NoError(other.Release()) })
+	}
+	require.ErrorIs(err, ErrRepoLocked)
+}
+
+func TestHeartbeatLeavesForcedSuccessorUntouched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+		oldInterval := lockHeartbeatInterval
+		lockHeartbeatInterval = 10 * time.Millisecond
+		t.Cleanup(func() { lockHeartbeatInterval = oldInterval })
+		first, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		t.Cleanup(first.stopHeartbeat)
+		second, err := r.AcquireExclusiveLock("create", true)
+		require.NoError(err)
+		t.Cleanup(second.stopHeartbeat)
+		require.NotEqual(first.info, second.info)
+		require.NotEqual(time.Now().UTC().Format(time.RFC3339), second.info.AcquiredAt)
+		_, err = time.Parse(time.RFC3339, second.info.AcquiredAt)
+		require.NoError(err)
+		second.stopHeartbeat()
+		past := time.Unix(1_000_000_000, 0)
+		require.NoError(os.Chtimes(second.path, past, past))
+		time.Sleep(2 * lockHeartbeatInterval)
+		synctest.Wait()
+		info, err := os.Stat(second.path)
+		require.NoError(err)
+		require.Equal(past.Unix(), info.ModTime().Unix())
+	})
+}
+
 func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows cannot replace an open lock file")
