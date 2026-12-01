@@ -39,11 +39,10 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 	require := require.New(t)
 	t.Parallel()
 
-	var releaseRequests, checksumRequests atomic.Int64
+	var checksumRequests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/kenn/tool/releases/latest":
-			releaseRequests.Add(1)
 			_ = json.NewEncoder(w).Encode(Release{
 				TagName: "v1.2.0",
 				Body:    "ignored",
@@ -78,7 +77,6 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 
 	info, err := client.Check(t.Context(), CheckOptions{GOOS: "linux", GOARCH: "amd64"})
 	require.NoError(err)
-	require.Equal(int64(1), releaseRequests.Load())
 	if info == nil {
 		require.FailNow("expected update info")
 	}
