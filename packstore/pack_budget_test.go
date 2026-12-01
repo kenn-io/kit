@@ -73,24 +73,96 @@ func TestPackVerificationBudgetContinuesAndStillPacks(t *testing.T) {
 }
 
 func TestPackVerificationSweepRestartsAndCancellationRetainsProgress(t *testing.T) {
+	for name, opts := range map[string]PackOptions{
+		"bytes":    {MaxVerifyBytes: 1},
+		"duration": {MaxVerifyDuration: time.Nanosecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			for _, body := range []string{"first packed entry", "second packed entry"} {
+				entry := buildStoreTestPack(t, layout, []byte(body))
+				catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
+				catalog.entries[entry.Hash] = entry
+				catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+			}
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			for _, pending := range []bool{true, false, true} {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				_, err := maintainer.Pack(ctx, opts)
+				require.ErrorIs(t, err, context.Canceled)
+				stats, err := maintainer.Pack(t.Context(), opts)
+				require.NoError(t, err)
+				assert.Equal(t, 1, stats.BlobsChecked)
+				assert.Equal(t, pending, stats.VerificationPending)
+			}
+		})
+	}
+}
+
+func TestPackVerificationDurationStopsAndStillPacks(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	for _, body := range []string{"first packed entry", "second packed entry"} {
+	var entries []IndexEntry
+	for _, body := range []string{"first packed entry", "second packed entry", "third packed entry"} {
 		entry := buildStoreTestPack(t, layout, []byte(body))
 		catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
 		catalog.entries[entry.Hash] = entry
 		catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+		entries = append(entries, entry)
 	}
+	slices.SortFunc(entries, compareVerificationEntry)
+	fresh := []byte("new loose content")
+	hash := writeMaintenanceLoose(t, layout, fresh)
+	catalog.addLoose(hash, layout.LoosePath(hash))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	for _, pending := range []bool{true, false, true} {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err := maintainer.Pack(ctx, PackOptions{MaxVerifyBytes: 1})
-		require.ErrorIs(t, err, context.Canceled)
-		stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1})
+	for i := range 2 {
+		stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyDuration: time.Nanosecond})
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.BlobsChecked)
-		assert.Equal(t, pending, stats.VerificationPending)
+		assert.True(t, stats.VerificationPending)
+		assert.Equal(t, entries[i], maintainer.verifiedThrough)
+		if i == 0 {
+			assert.Equal(t, 1, stats.BlobsPacked)
+			got, _ := readStoreTest(t, maintainer.store, hash)
+			assert.Equal(t, fresh, got)
+		}
+	}
+}
+
+func TestPackVerificationLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    PackOptions
+		checked int
+		pending bool
+		invalid bool
+	}{
+		{"duration first", PackOptions{MaxVerifyBytes: 1 << 30, MaxVerifyDuration: time.Nanosecond}, 1, true, false},
+		{"bytes first", PackOptions{MaxVerifyBytes: 1, MaxVerifyDuration: time.Hour}, 1, true, false},
+		{"unlimited", PackOptions{}, 0, false, false},
+		{"negative duration", PackOptions{MaxVerifyDuration: -time.Second}, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			for _, body := range []string{"first packed entry", "second packed entry"} {
+				entry := buildStoreTestPack(t, layout, []byte(body))
+				catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
+				catalog.entries[entry.Hash] = entry
+				catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+			}
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			stats, err := maintainer.Pack(t.Context(), tc.opts)
+			if tc.invalid {
+				require.ErrorIs(t, err, ErrInvalidPolicy)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.checked, stats.BlobsChecked)
+			assert.Equal(t, tc.pending, stats.VerificationPending)
+		})
 	}
 }
 

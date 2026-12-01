@@ -266,10 +266,11 @@ check its length and SHA-256. It holds one frame of up to 16 MiB in memory at a
 time; larger entries are recompressed through disk scratch.
 
 A pass that fails or reaches its deadline keeps the verification progress it
-made, so a bounded sweep with `MaxVerifyBytes` moves forward across passes even
+made, so a bounded sweep with `MaxVerifyBytes` or `MaxVerifyDuration` moves forward across passes even
 when later steps time out. The progress is held by the `Maintainer`, so a new
 `Maintainer` starts a fresh sweep.
-Use a positive `MaxVerifyBytes` to find damaged packed entries without loose copies.
+Use a positive verification limit to find damaged packed entries without loose copies.
+The duration limit starts after entries are listed and sorted, and allows at least one entry to exceed it.
 `BlobsCorrupt` includes damage found during verification, even when the pass repairs it.
 
 Maintenance preserves authority ordering:

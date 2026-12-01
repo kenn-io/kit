@@ -51,7 +51,9 @@
   and reads live entries while leaving packing and required deletion checks active.
   Count entries blocked by a size limit in `BlobsDeferredOversized` and advance
   the cursor past them.
-  Zero examines every indexed entry, reading only those with a canonical loose candidate.
+  `MaxVerifyDuration` bounds the same sweep by time after listing and sorting,
+  allowing at least one entry per pass. When both limits are zero, examine every
+  indexed entry, reading only those with a canonical loose candidate.
   Capture the last indexed entry at the start of each sweep
   so continued ingestion cannot postpone revisiting older entries. A failed or
   canceled pass keeps the entries it examined, so a deadline that keeps
@@ -60,7 +62,7 @@
   such as a full disk, moves the resume point back to just before that repair
   so it is found again; never advance past such a repair. Only a repair whose
   loose source is proven bad (content mismatch or a size limit) lets the sweep
-  advance, so an unrepairable entry cannot pin it. An exhaustive pass (zero)
+  advance, so an unrepairable entry cannot pin it. An exhaustive pass (both limits zero)
   starts from the beginning and records its own position, so a retryable
   repair it finds is not hidden behind an earlier bounded cursor. A new
   maintainer starts a fresh sweep.
