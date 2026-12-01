@@ -15,13 +15,13 @@ It supports:
 - Optional JSON file logging with daily paths, size rotation, retained rotated
   files, and stderr/file fanout.
 - After opening the day's log, file logging deletes daily files and numbered
-  rotations dated before the seven UTC dates ending today. Future-dated files
-  stay. Cleanup errors go to stderr, file logging continues, and a later open
-  retries. On Unix, a process holding a deleted file keeps writing to it without
-  a pathname; on Windows, that file stays until a later cleanup.
-  Opening an explicit `Path` runs no daily cleanup. Keep explicit paths outside
-  the daily name pattern in a daily log directory: cleanup removes matching
-  paths, including symlinks, regardless of how they were created.
+  rotations dated before the seven UTC dates ending today. Cleanup errors go to
+  stderr, file logging continues, and a later open retries. On Unix, a process
+  holding a deleted file keeps writing to it without a pathname; on Windows,
+  that file stays until a later cleanup. Opening an explicit `Path` runs no
+  daily cleanup. Keep explicit paths outside the daily name pattern in a daily
+  log directory: cleanup removes matching paths, including symlinks, regardless
+  of how they were created.
 - Optional per-run id attributes and a file-only logger for TUI commands.
 
 ## Migration Notes
