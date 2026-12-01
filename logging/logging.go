@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
 	"golang.org/x/term"
 
 	"go.kenn.io/kit/atomicfile"
@@ -97,16 +96,15 @@ type FileOptions struct {
 	Enabled bool
 
 	// Dir is the directory for daily log files. Used when Path is empty.
-	// Opening a daily log removes older dated files unless a writer has them open.
+	// Opening a daily log removes older dated files and rotations with that prefix.
 	Dir string
 
 	// Path, when non-empty, names the log file.
-	// A dated file is locked while open; an explicit Path does not trim files.
 	Path string
 
 	// DailyFilePrefix controls daily file names:
 	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app".
-	// Opening a daily log removes older dated files and rotations unless a writer has them open.
+	// Opening a daily log removes older dated files and rotations with that prefix.
 	DailyFilePrefix string
 
 	// MaxBytes rotates the log file when the active file would grow beyond
@@ -387,65 +385,31 @@ func buildFileHandler(
 	return path, slog.NewJSONHandler(file, handlerOpts), file.Close, nil
 }
 
-type dailyKind int
-
-const (
-	dailyData dailyKind = iota
-	dailySidecar
-	dailyGateName = ".log-retention.lock"
-)
-
-func parseDailyName(name string) (string, time.Time, dailyKind, bool) {
-	index := strings.LastIndex(name, ".log")
-	if index < len("-2006-01-02") {
-		return "", time.Time{}, 0, false
-	}
-	base, suffix := name[:index], name[index+len(".log"):]
-	kind := dailyData
-	switch {
-	case suffix == "":
-	case suffix == ".lock":
-		kind = dailySidecar
-	case strings.HasPrefix(suffix, ".") && len(suffix) > 1 && strings.Trim(suffix[1:], "0123456789") == "":
-	default:
-		return "", time.Time{}, 0, false
-	}
-	dateStart := len(base) - len("2006-01-02")
-	if dateStart < 1 || base[dateStart-1] != '-' {
-		return "", time.Time{}, 0, false
-	}
-	date, err := time.Parse("2006-01-02", base[dateStart:])
-	return base[:dateStart-1], date, kind, err == nil
-}
-
-func dailyLockPath(path string) (string, bool) {
-	prefix, date, kind, ok := parseDailyName(filepath.Base(path))
-	if !ok || kind != dailyData {
-		return "", false
-	}
-	return filepath.Join(filepath.Dir(path), prefix+"-"+date.Format("2006-01-02")+".log.lock"), true
-}
-
 func pruneDailyFiles(activePath string, today time.Time) error {
 	dir := filepath.Dir(activePath)
-	prefix, _, _, _ := parseDailyName(filepath.Base(activePath))
-	cutoff := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
-	cutoff = cutoff.AddDate(0, 0, -(dailyKeepDates - 1))
-	gate := flock.New(filepath.Join(dir, dailyGateName), flock.SetPermissions(0o666))
-	if err := gate.Lock(); err != nil {
-		return fmt.Errorf("lock log directory: %w", err)
-	}
-	defer func() { _ = gate.Close() }()
+	base := filepath.Base(activePath)
+	prefix := base[:len(base)-len("2006-01-02.log")]
+	cutoff := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(dailyKeepDates - 1))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("read log directory %q: %w", dir, err)
 	}
-	groups := make(map[time.Time][]string)
 	var result error
 	for _, entry := range entries {
-		namePrefix, date, kind, ok := parseDailyName(entry.Name())
-		if !ok || namePrefix != prefix || !date.Before(cutoff) {
+		name, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || len(name) < len("2006-01-02.log") {
 			continue
+		}
+		date, err := time.Parse("2006-01-02", name[:10])
+		if err != nil || !date.Before(cutoff) {
+			continue
+		}
+		suffix := name[10:]
+		if suffix != ".log" {
+			number, ok := strings.CutPrefix(suffix, ".log.")
+			if !ok || number == "" || strings.Trim(number, "0123456789") != "" {
+				continue
+			}
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -454,39 +418,10 @@ func pruneDailyFiles(activePath string, today time.Time) error {
 			}
 			continue
 		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		if _, ok := groups[date]; !ok {
-			groups[date] = nil
-		}
-		if kind == dailyData {
-			groups[date] = append(groups[date], filepath.Join(dir, entry.Name()))
-		}
-	}
-	for date, files := range groups {
-		lockPath := filepath.Join(dir, prefix+"-"+date.Format("2006-01-02")+".log.lock")
-		lock := flock.New(lockPath, flock.SetPermissions(0o666))
-		locked, err := lock.TryLock()
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("lock log file %q: %w", lockPath, err))
-			_ = lock.Close()
-			continue
-		}
-		if !locked {
-			_ = lock.Close()
-			continue
-		}
-		for _, path := range files {
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				result = errors.Join(result, fmt.Errorf("remove log file %q: %w", path, err))
+		if info.Mode().IsRegular() {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, fmt.Errorf("remove log file %q: %w", entry.Name(), err))
 			}
-		}
-		if err := lock.Close(); err != nil {
-			result = errors.Join(result, fmt.Errorf("unlock log file %q: %w", lockPath, err))
-		}
-		if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			result = errors.Join(result, fmt.Errorf("remove log lock %q: %w", lockPath, err))
 		}
 	}
 	return result
@@ -498,7 +433,6 @@ type rotatingFile struct {
 	maxBytes    int64
 	keepRotated int
 	file        *os.File
-	lock        *flock.Flock
 	size        int64
 }
 
@@ -506,36 +440,6 @@ func openRotatingFile(path string, maxBytes int64, keepRotated int) (*rotatingFi
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir log dir: %w", err)
 	}
-	if _, _, kind, ok := parseDailyName(filepath.Base(path)); ok && kind == dailySidecar {
-		return nil, fmt.Errorf("log path %q collides with a retention lock", path)
-	}
-	var lock *flock.Flock
-	lockTarget := path
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		lockTarget = resolved
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("resolve log path: %w", err)
-	}
-	if lockPath, ok := dailyLockPath(lockTarget); ok {
-		path = lockTarget
-		gate := flock.New(filepath.Join(filepath.Dir(lockTarget), dailyGateName), flock.SetPermissions(0o666))
-		if err := gate.Lock(); err != nil {
-			return nil, fmt.Errorf("lock log file: %w", err)
-		}
-		lock = flock.New(lockPath, flock.SetPermissions(0o666))
-		err := lock.RLock()
-		gateErr := gate.Close()
-		if err != nil || gateErr != nil {
-			_ = lock.Close()
-			return nil, fmt.Errorf("lock log file: %w", errors.Join(err, gateErr))
-		}
-	}
-	success := false
-	defer func() {
-		if !success && lock != nil {
-			_ = lock.Close()
-		}
-	}()
 	if fi, err := os.Stat(path); err == nil && fi.Size() >= maxBytes {
 		if err := rotate(path, keepRotated); err != nil {
 			return nil, fmt.Errorf("rotate log file: %w", err)
@@ -553,13 +457,11 @@ func openRotatingFile(path string, maxBytes int64, keepRotated int) (*rotatingFi
 		_ = file.Close()
 		return nil, fmt.Errorf("stat open log file: %w", err)
 	}
-	success = true
 	return &rotatingFile{
 		path:        path,
 		maxBytes:    maxBytes,
 		keepRotated: keepRotated,
 		file:        file,
-		lock:        lock,
 		size:        fi.Size(),
 	}, nil
 }
@@ -585,15 +487,11 @@ func (f *rotatingFile) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	var err error
-	if f.file != nil {
-		err = f.file.Close()
-		f.file = nil
+	if f.file == nil {
+		return nil
 	}
-	if f.lock != nil {
-		err = errors.Join(err, f.lock.Close())
-		f.lock = nil
-	}
+	err := f.file.Close()
+	f.file = nil
 	return err
 }
 

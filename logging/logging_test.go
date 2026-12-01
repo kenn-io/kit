@@ -1,21 +1,18 @@
 package logging
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -232,7 +229,7 @@ func TestDailyFileRetention(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	files := map[string]bool{
-		"kit-2026-01-01.log": false, "kit-2026-01-01.log.lock": false, "kit-2026-02-01.log.lock": false, "kit-2026-03-01.log": false,
+		"kit-2026-01-01.log": false, "kit-2026-01-01.log.lock": true, "kit-2026-02-01.log.lock": true, "kit-2026-03-01.log": false,
 		"kit-2026-11-23.log": false, "kit-2026-11-23.log.1": false, "kit-2026-11-23.log.5": false,
 		"kit-2026-11-24.log.lock": true, "kit-2026-11-24.log": true, "kit-2026-11-24.log.1": true, "kit-2026-11-30.log": true,
 		"kit-2026-12-01.log": true, "kit-other-2026-01-01.log": true, "kit-notes.log": true,
@@ -292,117 +289,20 @@ func TestDailyFileRetentionDefaultPrefixAndExplicitPath(t *testing.T) {
 	}
 }
 
-func TestDailyRetentionKeepsActiveWriter(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"daily", "kit-2026-01-01.log", "kit-2026-01-01.log.2"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			options := Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}}
-			options.Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
-			if name != "daily" {
-				options.File.Path = filepath.Join(dir, name)
-			}
-			oldLogger, oldResult, err := NewLogger(options)
-			require.NoError(t, err)
-			require.NotEmpty(t, oldResult.FilePath)
-			options.File.Path = ""
-			options.Now = func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) }
-			_, newResult, err := NewLogger(options)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, newResult.Close()) })
-			oldLogger.Info("still writing")
-			require.Contains(t, readFile(t, oldResult.FilePath), "still writing")
-			require.NoError(t, oldResult.Close())
-			_, nextResult, err := NewLogger(options)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, nextResult.Close()) })
-			require.NoFileExists(t, oldResult.FilePath)
-			require.NoFileExists(t, filepath.Join(dir, "kit-2026-01-01.log.lock"))
-		})
-	}
-}
-
-func TestDailyRetentionKeepsSymlinkTarget(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	old := filepath.Join(dir, "kit-2026-01-01.log")
-	writeFile(t, old, "old\n")
-	link := filepath.Join(t.TempDir(), "current.log")
-	if err := os.Symlink(old, link); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	logger, writer, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Path: link}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, writer.Close()) })
-	_, newer, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time {
-		return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC)
-	}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, newer.Close()) })
-	logger.Info("still writing")
-	require.Contains(t, readFile(t, old), "still writing")
-}
-
-func TestDailyRetentionKeepsWriterInAnotherProcess(t *testing.T) {
-	if dir := os.Getenv("KIT_LOG_TEST_DIR"); dir != "" {
-		logger, result, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time {
-			return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		}})
-		require.NoError(t, err)
-		fmt.Println("ready")
-		_, err = bufio.NewReader(os.Stdin).ReadString('\n')
-		require.NoError(t, err)
-		logger.Info("still writing")
-		require.NoError(t, result.Close())
-		return
-	}
-	t.Parallel()
-	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDailyRetentionKeepsWriterInAnotherProcess$")
-	cmd.Env = append(os.Environ(), "KIT_LOG_TEST_DIR="+dir)
-	stdin, err := cmd.StdinPipe()
-	require.NoError(t, err)
-	stdout, err := cmd.StdoutPipe()
-	require.NoError(t, err)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-	})
-	line, err := bufio.NewReader(stdout).ReadString('\n')
-	require.NoError(t, err)
-	require.Equal(t, "ready\n", line)
-	_, result, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time {
-		return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC)
-	}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, result.Close()) })
-	_, err = io.WriteString(stdin, "continue\n")
-	require.NoError(t, err)
-	require.NoError(t, stdin.Close())
-	require.NoError(t, cmd.Wait(), stderr.String())
-	require.Contains(t, readFile(t, filepath.Join(dir, "kit-2026-01-01.log")), "still writing")
-}
-
 func TestDailyRetentionNestedPrefixAndCleanupWarning(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("directory lock behavior differs on Windows")
+		t.Skip("Unix directory permissions required")
 	}
 	t.Parallel()
 	dir := t.TempDir()
 	nested := filepath.Join(dir, "nested")
 	require.NoError(t, os.Mkdir(nested, 0o700))
 	old := filepath.Join(nested, "kit-2026-01-01.log")
-	blocked := filepath.Join(nested, "kit-2026-01-02.log")
+	active := filepath.Join(nested, "kit-2026-01-09.log")
 	writeFile(t, old, "old")
-	writeFile(t, blocked, "old")
-	require.NoError(t, os.Mkdir(blocked+".lock", 0o700))
+	writeFile(t, active, "existing")
+	require.NoError(t, os.Chmod(nested, 0o500))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(nested, 0o700)) })
 	var stderr bytes.Buffer
 	logger, result, err := NewLogger(Options{
 		Stderr: &stderr, Format: FormatText,
@@ -411,110 +311,23 @@ func TestDailyRetentionNestedPrefixAndCleanupWarning(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, result.Close()) })
-	_, err = os.Stat(old)
-	require.ErrorIs(t, err, os.ErrNotExist)
-	require.FileExists(t, blocked)
+	require.FileExists(t, old)
 	require.Equal(t, 1, strings.Count(stderr.String(), "could not prune daily log files"))
 	logger.Info("file logging remains available")
 	require.Contains(t, readFile(t, result.FilePath), "file logging remains available")
 }
 
-func TestDailyNameAndLockLifecycle(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name string
-		kind dailyKind
-		ok   bool
-	}{
-		{"kit-2026-01-01.log", dailyData, true},
-		{"kit-2026-01-01.log.3", dailyData, true},
-		{"kit-2026-01-01.log.lock", dailySidecar, true},
-		{"kit-2026-01-01.log.lockx", 0, false},
-		{"kit-2026-01-01.log.", 0, false},
-		{"kit-2026-01-01.log.-1", 0, false},
-		{"kit-2026-13-40.log", 0, false},
-	} {
-		_, _, kind, ok := parseDailyName(tt.name)
-		require.Equal(t, tt.ok, ok, tt.name)
-		if ok {
-			require.Equal(t, tt.kind, kind, tt.name)
-		}
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "kit-2026-01-01.log")
-	file, err := openRotatingFile(path, 100, 2)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	checkLock := func() {
-		lock := flock.New(path + ".lock")
-		locked, err := lock.TryLock()
-		require.NoError(t, err)
-		require.True(t, locked)
-		require.NoError(t, lock.Close())
-	}
-	checkLock()
-	file, err = openRotatingFile(path, 100, 2)
-	require.NoError(t, err)
-	require.NoError(t, file.file.Close())
-	file.file = nil
-	require.NoError(t, file.Close())
-	checkLock()
-	require.NoError(t, os.Remove(path))
-	require.NoError(t, os.Mkdir(path, 0o700))
-	_, err = openRotatingFile(path, 100, 2)
-	require.Error(t, err)
-	checkLock()
-	_, err = openRotatingFile(path+".lock", 100, 2)
-	require.ErrorContains(t, err, "collides with a retention lock")
-}
-
-func TestDailyLockPermissions(t *testing.T) {
-	if dir := os.Getenv("KIT_LOG_LOCK_PERMISSIONS_DIR"); dir != "" {
-		file, err := openRotatingFile(filepath.Join(dir, "kit-2026-01-01.log"), 100, 2)
-		require.NoError(t, err)
-		require.NoError(t, file.Close())
-		return
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix file modes and umask do not apply on Windows")
-	}
+func TestDailyRetentionNestedPrefix(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	sh, err := exec.LookPath("sh")
-	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), sh, "-c", `umask 022; exec "$1" -test.run=^TestDailyLockPermissions$`, "sh", os.Args[0])
-	cmd.Env = append(os.Environ(), "KIT_LOG_LOCK_PERMISSIONS_DIR="+dir)
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(output))
-	for _, name := range []string{dailyGateName, "kit-2026-01-01.log.lock"} {
-		info, err := os.Stat(filepath.Join(dir, name))
-		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), name)
-	}
-}
-
-func TestDailyRetentionExplicitPathAndRotation(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	plain := filepath.Join(dir, "plain.log")
-	file, err := openRotatingFile(plain, 100, 2)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	require.NoFileExists(t, filepath.Join(dir, dailyGateName))
-	old := filepath.Join(dir, "kit-2026-01-01.log")
-	file, err = openRotatingFile(old, 10, 2)
-	require.NoError(t, err)
-	for range 3 {
-		_, err = file.Write([]byte("1234567890"))
-		require.NoError(t, err)
-	}
-	_, result, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) }})
+	nested := filepath.Join(dir, "nested")
+	require.NoError(t, os.Mkdir(nested, 0o700))
+	old := filepath.Join(nested, "kit-2026-01-01.log")
+	writeFile(t, old, "old")
+	_, result, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: filepath.Join("nested", "kit")}, Now: func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) }})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, result.Close()) })
-	for _, suffix := range []string{"", ".1", ".2"} {
-		require.FileExists(t, old+suffix)
-	}
-	require.NoError(t, file.Close())
+	require.NoFileExists(t, old)
 }
 
 func TestFileRotatesWhileLogging(t *testing.T) {
