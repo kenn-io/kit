@@ -640,25 +640,30 @@ func TestBlobReaderEnforcesZstdWindowLimit(t *testing.T) {
 	assert.Greater(limitErr.Actual, limitErr.Limit)
 	_, err = reader.OpenBlobWithOptions(t.Context(), reader.Entries()[0], BlobReaderOptions{VerifyOnWindowLimit: true})
 	require.ErrorAs(err, &limitErr)
+	var payloadRead *PayloadReadError
+	require.ErrorAs(err, &payloadRead)
 	assert.Equal(StreamLimitWindowBytes, limitErr.Dimension)
 	require.NoError(reader.Close())
 
 	file, err := os.OpenFile(final, os.O_RDWR, 0)
 	require.NoError(err)
-	for _, offset := range []int64{int64(entry.Offset), int64(entry.Offset + entry.StoredLen - 1)} {
+	for _, tc := range []struct {
+		name   string
+		offset int64
+	}{{"header", int64(entry.Offset)}, {"stored payload", int64(entry.Offset + entry.StoredLen - 1)}} {
 		var original [1]byte
-		_, err = file.ReadAt(original[:], offset)
+		_, err = file.ReadAt(original[:], tc.offset)
 		require.NoError(err)
-		_, err = file.WriteAt([]byte{original[0] ^ 0xff}, offset)
+		_, err = file.WriteAt([]byte{original[0] ^ 0xff}, tc.offset)
 		require.NoError(err)
 		reader, err = OpenReaderWithOptions(final, nil, ReaderOptions{Limits: ReaderLimits{WindowBytes: 64 << 10}})
 		require.NoError(err)
 		_, err = reader.OpenBlobWithOptions(t.Context(), reader.Entries()[0], BlobReaderOptions{VerifyOnWindowLimit: true})
-		require.ErrorIs(err, ErrCorrupt)
+		require.ErrorIs(err, ErrCorrupt, tc.name)
 		var payloadRead *PayloadReadError
-		require.ErrorAs(err, &payloadRead)
+		require.ErrorAs(err, &payloadRead, tc.name)
 		require.NoError(reader.Close())
-		_, err = file.WriteAt(original[:], offset)
+		_, err = file.WriteAt(original[:], tc.offset)
 		require.NoError(err)
 	}
 	require.NoError(file.Close())
