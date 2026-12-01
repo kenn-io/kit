@@ -1,13 +1,35 @@
 #!/usr/bin/env bash
 set -eu
 
-if [ "$#" -ne 2 ] || [ -d "$2" ]; then
-    echo 'usage: kit-download URL DEST' >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || [ -d "$2" ]; then
+    echo 'usage: kit-download URL DEST [SHA256]' >&2
     exit 2
 fi
 URL=$1
 DEST=$2
+SHA256=${3:-}
 tmp="$DEST.part.$$"
 trap 'rm -f "$tmp"' EXIT
-"$(dirname -- "${BASH_SOURCE[0]}")/kit-retry" 3 5 curl --silent --show-error --fail --location --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$tmp" "$URL"
+
+# Each attempt requests URL again and, given SHA256, checks the bytes, so a
+# cache or CDN that answers with an error page or a stale signed redirect gets
+# another try. GitHub release redirects can stay stale for a minute or more,
+# so the waits add up to 100 seconds.
+# shellcheck disable=SC2016 # the script expands its own positional parameters
+attempt='
+curl --silent --show-error --fail --location --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1" || exit
+[ -n "$3" ] || exit 0
+if command -v sha256sum >/dev/null; then
+    actual=$(sha256sum "$2")
+else
+    actual=$(shasum -a 256 "$2")
+fi
+actual=${actual%% *}
+expected=$(printf "%s" "$3" | tr "[:upper:]" "[:lower:]")
+if [ "$actual" != "$expected" ]; then
+    echo "kit-download: $1 has SHA-256 $actual, expected $expected" >&2
+    exit 1
+fi
+'
+"$(dirname -- "${BASH_SOURCE[0]}")/kit-retry" 5 10 bash -c "$attempt" kit-download "$URL" "$tmp" "$SHA256"
 mv -f "$tmp" "$DEST"

@@ -41,6 +41,10 @@ func Scan(src []byte) ([]Finding, error) {
 			for step.Kind == yaml.AliasNode {
 				step = step.Alias
 			}
+			if message := unretriedAction(step); message != "" {
+				key := keyNode(step, "uses")
+				findings = append(findings, Finding{key.Line, key.Column, job, stepName(step, i), message})
+			}
 			run := value(step, "run")
 			if run == nil {
 				continue
@@ -52,17 +56,8 @@ func Scan(src []byte) ([]Finding, error) {
 			if skipShell(selected) {
 				continue
 			}
-			name := text(step, "name")
-			if name == "" {
-				name = strconv.Itoa(i + 1)
-			}
-			key := run
-			for k := 0; k+1 < len(step.Content); k += 2 {
-				if step.Content[k].Value == "run" {
-					key = step.Content[k]
-					break
-				}
-			}
+			name := stepName(step, i)
+			key := keyNode(step, "run")
 			script := strings.Split(run.Value, "\n")
 			for _, hit := range scanScript(run.Value) {
 				line, column := key.Line, key.Column
@@ -93,6 +88,44 @@ func Scan(src []byte) ([]Finding, error) {
 		check(value(runs, "steps"), "composite", "")
 	}
 	return findings, nil
+}
+
+// unretriedActions maps third-party actions that download a tool without
+// retrying to the input that makes them use a tool installed earlier.
+var unretriedActions = map[string]string{
+	"jdx/jactionlint": "executable",
+}
+
+// unretriedAction reports a step that uses a listed action without its bypass input.
+func unretriedAction(step *yaml.Node) string {
+	repo, _, _ := strings.Cut(text(step, "uses"), "@")
+	parts := strings.SplitN(strings.ToLower(repo), "/", 3)
+	if len(parts) < 2 {
+		return ""
+	}
+	action := parts[0] + "/" + parts[1]
+	input, ok := unretriedActions[action]
+	if !ok || text(value(step, "with"), input) != "" {
+		return ""
+	}
+	return action + ": downloads without retry; install with kit-download and set " + input
+}
+
+func stepName(step *yaml.Node, index int) string {
+	if name := text(step, "name"); name != "" {
+		return name
+	}
+	return strconv.Itoa(index + 1)
+}
+
+// keyNode returns the key node of a mapping entry, which holds its position.
+func keyNode(node *yaml.Node, key string) *yaml.Node {
+	for k := 0; k+1 < len(node.Content); k += 2 {
+		if node.Content[k].Value == key {
+			return node.Content[k]
+		}
+	}
+	return node
 }
 
 func value(node *yaml.Node, key string) *yaml.Node {
