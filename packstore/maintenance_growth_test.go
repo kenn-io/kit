@@ -258,6 +258,24 @@ func TestPackBoundedVerificationReportsDamagedPackedEntryWithoutLooseCopy(t *tes
 	}
 }
 
+func TestPackBoundedVerificationCountsDamagedCompressedHeader(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3), time.Now())
+	damaged := entries[1]
+	require.NotZero(t, pack.BlobFlags(damaged.Flags)&pack.BlobCompressed)
+	file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt([]byte{0xff}, damaged.Offset)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 4096})
+	require.NoError(t, err)
+	assert.Equal(t, 3, stats.BlobsChecked)
+	assert.Equal(t, 1, stats.BlobsCorrupt)
+}
+
 func TestPackExhaustiveVerificationCountsOnlyEntriesItReads(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()

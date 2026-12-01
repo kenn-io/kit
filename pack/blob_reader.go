@@ -44,6 +44,7 @@ type storedStream struct {
 	count uint64
 }
 
+// payloadReadError marks a failure after reading entry bytes during stream setup.
 type payloadReadError struct{ err error }
 
 func (e *payloadReadError) Error() string { return e.err.Error() }
