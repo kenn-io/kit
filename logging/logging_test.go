@@ -224,6 +224,70 @@ func TestFileRotationAndRetention(t *testing.T) {
 	}
 }
 
+func TestDailyFileRetention(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	files := map[string]bool{
+		"kit-2026-01-01.log": false, "kit-2026-02-01.log": false, "kit-2026-03-01.log": false,
+		"kit-2026-11-23.log": false, "kit-2026-11-23.log.1": false, "kit-2026-11-23.log.5": false,
+		"kit-2026-11-24.log": true, "kit-2026-11-24.log.1": true, "kit-2026-11-30.log": true,
+		"kit-2026-12-01.log": true, "kit-other-2026-01-01.log": true, "kit-notes.log": true,
+		"kit-2026-13-40.log": true, "kit-2026-01-01.txt": true, "kit-2026-01-01.log.x": true,
+	}
+	for name := range files {
+		writeFile(t, filepath.Join(dir, name), "existing\n")
+	}
+	directory := filepath.Join(dir, "kit-2026-01-02.log")
+	require.NoError(t, os.Mkdir(directory, 0o700))
+
+	logger, res, err := NewLogger(Options{
+		Stderr: io.Discard,
+		File:   FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
+		Now:    func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, res.Close()) })
+	logger.Info("new record")
+	for name, keep := range files {
+		_, err := os.Stat(filepath.Join(dir, name))
+		if keep {
+			require.NoError(t, err, name)
+		} else {
+			require.ErrorIs(t, err, os.ErrNotExist, name)
+		}
+	}
+	require.DirExists(t, directory)
+	require.Contains(t, readFile(t, res.FilePath), "existing\n")
+	require.Contains(t, readFile(t, res.FilePath), `"msg":"new record"`)
+}
+
+func TestDailyFileRetentionDefaultPrefixAndExplicitPath(t *testing.T) {
+	t.Parallel()
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			old := filepath.Join(dir, "app-2026-01-01.log")
+			writeFile(t, old, "old")
+			file := FileOptions{Enabled: true, Dir: dir}
+			if explicit {
+				file.Path = filepath.Join(dir, "explicit.log")
+			}
+			_, res, err := NewLogger(Options{Stderr: io.Discard, File: file, Now: func() time.Time {
+				return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+			}})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, res.Close()) })
+			_, err = os.Stat(old)
+			if explicit {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+		})
+	}
+}
+
 func TestFileRotatesWhileLogging(t *testing.T) {
 	require := require.New(t)
 	t.Parallel()

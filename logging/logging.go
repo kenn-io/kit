@@ -42,6 +42,7 @@ const (
 	defaultDailyFilePrefix = "app"
 	defaultMaxFileBytes    = 50 * 1024 * 1024
 	defaultKeepRotated     = 5
+	dailyKeepDates         = 7
 )
 
 // TerminalDetector reports whether w is attached to a terminal.
@@ -349,17 +350,20 @@ func buildFileHandler(
 	}
 
 	path := opts.Path
+	var today time.Time
+	var prefix string
 	if path == "" {
 		if opts.Dir == "" {
 			return "", nil, nil, errors.New("missing log directory or file path")
 		}
-		prefix := opts.DailyFilePrefix
+		prefix = opts.DailyFilePrefix
 		if prefix == "" {
 			prefix = defaultDailyFilePrefix
 		}
+		today = now().UTC()
 		path = filepath.Join(
 			opts.Dir,
-			fmt.Sprintf("%s-%s.log", prefix, now().UTC().Format("2006-01-02")),
+			fmt.Sprintf("%s-%s.log", prefix, today.Format("2006-01-02")),
 		)
 	}
 
@@ -367,9 +371,41 @@ func buildFileHandler(
 	if err != nil {
 		return path, nil, nil, err
 	}
+	if opts.Path == "" {
+		pruneDailyFiles(opts.Dir, prefix, today)
+	}
 
 	handler := slog.NewJSONHandler(file, handlerOpts)
 	return path, handler, file.Close, nil
+}
+
+func pruneDailyFiles(dir, prefix string, today time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(dailyKeepDates - 1))
+	for _, entry := range entries {
+		name, ok := strings.CutPrefix(entry.Name(), prefix+"-")
+		if !ok || len(name) < len("2006-01-02.log") {
+			continue
+		}
+		date, err := time.Parse("2006-01-02", name[:10])
+		if err != nil || !date.Before(cutoff) {
+			continue
+		}
+		suffix := name[10:]
+		if suffix != ".log" {
+			number, ok := strings.CutPrefix(suffix, ".log.")
+			if !ok || number == "" || strings.Trim(number, "0123456789") != "" {
+				continue
+			}
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 type rotatingFile struct {
