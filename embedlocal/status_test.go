@@ -42,8 +42,10 @@ func TestInspectFiles(t *testing.T) {
 		{name: "faces missing from text installation", selected: FaceModel, bundle: true, model: true, bytes: totalFaceBytes},
 		{name: "text missing from face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true, bytes: totalModelBytes},
 		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
-		{name: "cached text default", cached: true, model: true},
-		{name: "cached text explicit", selected: TextModel, cached: true, model: true},
+		{name: "cached text default", cached: true, model: true, bytes: bundleDownloadBytes},
+		{name: "cached text explicit", selected: TextModel, cached: true, model: true, bytes: bundleDownloadBytes},
+		{name: "cached text and missing model", cached: true, bytes: totalModelBytes + bundleDownloadBytes},
+		{name: "pinned and cached text", bundle: true, cached: true, model: true},
 		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: true, model: true, bytes: bundleDownloadBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
