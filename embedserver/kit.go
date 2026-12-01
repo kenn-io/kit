@@ -219,6 +219,10 @@ func Handler(backend embedclient.Backend, models []string) http.Handler {
 					if api.RetryAfter > 0 {
 						w.Header().Set("Retry-After", strconv.FormatInt(int64((api.RetryAfter+time.Second-1)/time.Second), 10))
 					}
+					if api.Reason == embedclient.ReasonQuotaExhausted {
+						fail(429, "insufficient_quota", "upstream quota exhausted")
+						return
+					}
 					fail(429, "rate_limited", "upstream rate limited")
 					return
 				case api.Reason == embedclient.ReasonInvalidRequest || api.StatusCode >= 400 && api.StatusCode < 500 && !api.Retryable():
