@@ -43,7 +43,6 @@ func TestCacheRejectsBadDownloads(t *testing.T) {
 		size       int64
 	}{
 		{"digest mismatch", "wrong", 5},
-		{"too short", "valid", 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -311,6 +310,93 @@ func TestDownloadRetriesConnectionFailure(t *testing.T) {
 				require.ErrorIs(t, err, failure)
 				assert.Equal(t, 4, transport.calls)
 				assert.ErrorContains(t, err, "gave up after 4 tries")
+			})
+		})
+	}
+}
+
+func TestDownloadRetriesShortResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		data := []byte("complete model")
+		sum := sha256.Sum256(data)
+		calls := 0
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if calls == 1 {
+				_, _ = w.Write(data[:4])
+				return
+			}
+			_, _ = w.Write(data)
+		}))
+		dir := t.TempDir()
+		err := DownloadAsset(t.Context(), server.Client(), dir, Asset{Name: "model", URL: server.URL, Size: int64(len(data)), Digest: hex.EncodeToString(sum[:])}, nil)
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(dir, "model"))
+		require.NoError(t, err)
+		assert.Equal(t, data, got)
+		assert.Equal(t, 2, calls)
+	})
+}
+
+func TestDownloadHonorsResolverReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		calls := 0
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if calls == 1 {
+				w.Header().Set("RateLimit", `"resolvers";r=0;t=30`)
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte("model"))
+		}))
+		sum := sha256.Sum256([]byte("model"))
+		err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls)
+		assert.GreaterOrEqual(t, time.Since(start), 30*time.Second)
+	})
+}
+
+func TestResolverResetLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, limit, retryAfter, wantError string
+		wait                               time.Duration
+		calls                              int
+	}{
+		{"over cap", `"resolvers";r=0;t=121`, "", "server asked to wait 121 seconds", 0, 1},
+		{"other limit", `"api";r=0;t=30`, "", "", 0, 2},
+		{"remaining", `"resolvers";r=1;t=30`, "", "", 0, 2},
+		{"longer retry after", `"resolvers";r=0;t=5`, "30", "", 30 * time.Second, 2},
+		{"longer reset", `"api";r=0;t=60, "resolvers";t=30;r=0`, "5", "", 30 * time.Second, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				calls := 0
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					if calls == 1 {
+						w.Header().Set("RateLimit", tc.limit)
+						w.Header().Set("Retry-After", tc.retryAfter)
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					_, _ = w.Write([]byte("model"))
+				}))
+				sum := sha256.Sum256([]byte("model"))
+				err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
+				if tc.wantError != "" {
+					require.ErrorContains(t, err, tc.wantError)
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.calls, calls)
+				assert.GreaterOrEqual(t, time.Since(start), tc.wait)
+				if tc.wait == 0 {
+					assert.Less(t, time.Since(start), 2*time.Second)
+				}
 			})
 		})
 	}

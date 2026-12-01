@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,8 @@ var modelAssets = []Asset{
 	{"tokenizer.json", "tokenizer.json", "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", 711396},
 }
 
+var errShortAsset = errors.New("asset size or SHA-256 mismatch")
+
 func verify(r io.Reader, w io.Writer, a Asset) error {
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(w, hash), io.LimitReader(r, a.Size+1))
@@ -40,9 +43,16 @@ func verify(r io.Reader, w io.Writer, a Asset) error {
 		return err
 	}
 	if n != a.Size || hex.EncodeToString(hash.Sum(nil)) != a.Digest {
-		return errors.New("asset size or SHA-256 mismatch")
+		return assetMismatch(n, a.Size)
 	}
 	return nil
+}
+
+func assetMismatch(size, expected int64) error {
+	if size < expected {
+		return errShortAsset
+	}
+	return errors.New("asset size or SHA-256 mismatch")
 }
 
 // DownloadClient bounds response headers while the caller controls download lifetime.
@@ -156,7 +166,7 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	if res.StatusCode != http.StatusOK {
 		err := fmt.Errorf("HTTP %s", res.Status)
 		if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 && res.StatusCode <= 599 {
-			wait, ok := retryAfter(res.Header.Get("Retry-After"), res.Header.Get("Date"))
+			wait, ok := retryWait(res)
 			if ok && wait > maxRetryWait {
 				seconds := wait / time.Second
 				if wait%time.Second != 0 {
@@ -182,7 +192,7 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	}
 	if err := verify(body, file, a); err != nil {
 		_, readErr := errors.AsType[bodyError](err)
-		if ctx.Err() == nil && readErr {
+		if ctx.Err() == nil && (readErr || errors.Is(err, errShortAsset)) {
 			return err
 		}
 		return backoff.Permanent(err)
@@ -191,6 +201,35 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 		return backoff.Permanent(err)
 	}
 	return nil
+}
+
+func retryWait(res *http.Response) (time.Duration, bool) {
+	wait, ok := retryAfter(res.Header.Get("Retry-After"), res.Header.Get("Date"))
+	if res.StatusCode == http.StatusTooManyRequests {
+		for _, field := range res.Header.Values("RateLimit") {
+			for limit := range strings.SplitSeq(field, ",") {
+				parts := strings.Split(limit, ";")
+				if strings.TrimSpace(parts[0]) != `"resolvers"` {
+					continue
+				}
+				var remaining, reset string
+				for _, part := range parts[1:] {
+					key, value, found := strings.Cut(strings.TrimSpace(part), "=")
+					if found && key == "r" {
+						remaining = value
+					} else if found && key == "t" {
+						reset = value
+					}
+				}
+				if remaining == "0" {
+					if delay, valid := retryAfter(reset, ""); valid && (!ok || delay > wait) {
+						wait, ok = delay, true
+					}
+				}
+			}
+		}
+	}
+	return wait, ok
 }
 
 func downloadRequestError(ctx context.Context, err error) error {
