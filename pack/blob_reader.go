@@ -138,7 +138,7 @@ func (r *Reader) OpenBlobWithOptions(
 			zstd.WithDecoderMaxMemory(decoderMemory),
 			zstd.WithDecoderMaxWindow(windowLimit))
 		if err != nil {
-			return nil, &payloadReadError{fmt.Errorf("%w: opening zstd stream for blob %s: %w", ErrCorrupt, entry.ID, err)}
+			return nil, fmt.Errorf("%w: opening zstd stream for blob %s: %w", ErrCorrupt, entry.ID, err)
 		}
 		result.decoder = decoder
 		result.decoded = decoder
@@ -151,20 +151,12 @@ func (r *Reader) OpenBlobWithOptions(
 
 func (r *Reader) streamingWindow(entry Entry) (uint64, error) {
 	headerBytes := make([]byte, min(entry.StoredLen, uint64(zstd.HeaderMaxSize)))
-	if n, err := r.f.ReadAt(headerBytes, int64(entry.Offset)); err != nil {
-		err = fmt.Errorf("%w: reading zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
-		if n > 0 {
-			err = &payloadReadError{err}
-		}
-		return 0, err
+	if _, err := r.f.ReadAt(headerBytes, int64(entry.Offset)); err != nil {
+		return 0, fmt.Errorf("%w: reading zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
 	}
 	var header zstd.Header
 	if err := header.Decode(headerBytes); err != nil {
-		err = fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
-		if len(headerBytes) > 0 {
-			err = &payloadReadError{err}
-		}
-		return 0, err
+		return 0, &payloadReadError{fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)}
 	}
 	if header.HasFCS && header.FrameContentSize != entry.RawLen {
 		return 0, &payloadReadError{fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
