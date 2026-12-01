@@ -1349,7 +1349,8 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	require.NoError(err)
 	require.Len(kept, 1)
 	assert.Equal(content, mustReadFile(t, kept[0]))
-	assert.NoFileExists(staging)
+	assert.Equal(staging, kept[0])
+	assert.FileExists(staging)
 	assert.NoFileExists(canonical)
 }
 

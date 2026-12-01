@@ -354,7 +354,11 @@ func (s *filesystemLooseStore) publish(
 			resultErr = errors.Join(resultErr, fmt.Errorf("packstore: clean loose staging: %w", err))
 		}
 	}()
-	raw, err := createLooseStagingFile(stagingDir, looseWritePrefix)
+	stagingPrefix := looseWritePrefix
+	if replace {
+		stagingPrefix = looseStagingPrefix
+	}
+	raw, err := createLooseStagingFile(stagingDir, stagingPrefix)
 	if raw != nil {
 		staged = append(staged, raw)
 	}
@@ -365,7 +369,7 @@ func (s *filesystemLooseStore) publish(
 	var compressed *stagedLooseFile
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createLooseStagingFile(stagingDir, looseWritePrefix)
+		compressed, err = createLooseStagingFile(stagingDir, stagingPrefix)
 		if compressed != nil {
 			staged = append(staged, compressed)
 		}
@@ -543,9 +547,7 @@ func (s *filesystemLooseStore) publish(
 		}
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
-			// The kept copy may be the only verified bytes; move it out of the staging sweep's reach.
-			kept := filepath.Join(stagingDir, looseStagingPrefix+filepath.Base(selected.path)[len(looseWritePrefix):])
-			publicationErr = errors.Join(publicationErr, atomicfile.RenameNoReplace(selected.path, kept))
+			// The kept copy may be the only verified bytes.
 			selected.path = ""
 		}
 		if !publication.Created {
