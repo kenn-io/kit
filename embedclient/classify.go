@@ -132,7 +132,7 @@ func errorDetail(body []byte) (code, message string) {
 	var nested struct {
 		Code    any    `json:"code"`
 		Message string `json:"message"`
-		Type    string `json:"type"`
+		Type    any    `json:"type"`
 	}
 	var text string
 	switch {
@@ -140,7 +140,7 @@ func errorDetail(body []byte) (code, message string) {
 		if c := stringCode(nested.Code); c != "" {
 			code = c
 		}
-		if strings.EqualFold(nested.Type, "insufficient_quota") {
+		if strings.EqualFold(stringCode(nested.Type), "insufficient_quota") {
 			code = "insufficient_quota"
 		}
 		if nested.Message != "" {

@@ -653,6 +653,7 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 		{"forbidden", http.StatusForbidden, "forbidden", embedclient.ReasonCredentials, false},
 		{"rate limited", http.StatusTooManyRequests, "input rate limited", embedclient.ReasonRateLimited, false},
 		{"openai quota type", http.StatusTooManyRequests, `{"error":{"type":"insufficient_quota","code":null}}`, embedclient.ReasonQuotaExhausted, false},
+		{"openai quota code with numeric type", http.StatusTooManyRequests, `{"error":{"type":123,"code":"insufficient_quota"}}`, embedclient.ReasonQuotaExhausted, false},
 		{"openai credit balance", http.StatusTooManyRequests, `{"error":{"code":"credit_balance_exhausted"}}`, embedclient.ReasonQuotaExhausted, false},
 		{"openai organization usage", http.StatusTooManyRequests, `{"error":{"code":"organization_usage_limit_exceeded"}}`, embedclient.ReasonQuotaExhausted, false},
 		{"openai organization spend", http.StatusTooManyRequests, `{"error":{"code":"organization_spend_limit_exceeded"}}`, embedclient.ReasonQuotaExhausted, false},
