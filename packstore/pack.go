@@ -1568,7 +1568,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 	return removed, deferred, nil
 }
 
-// StagingSweepStats counts removed loose-write staging files.
+// StagingSweepStats counts removed .write- and eligible .staging- files.
 type StagingSweepStats struct {
 	FilesRemoved int
 	// BytesRemoved is the sum of file sizes observed before removal.
