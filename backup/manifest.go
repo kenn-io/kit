@@ -227,7 +227,16 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 	}
 	// JSON null decodes silently into zero values for non-pointer fields. A
 	// writer cannot emit those nulls, so do not treat them as proven damage.
-	encoded, err := json.Marshal(&m)
+	probe := m
+	if m.Metadata != nil {
+		metadata := *m.Metadata
+		// Recipe is the only non-nullable field omitted when empty.
+		if metadata.Recipe == "" {
+			metadata.Recipe = "probe"
+		}
+		probe.Metadata = &metadata
+	}
+	encoded, err := json.Marshal(&probe)
 	if err != nil {
 		return nil, fmt.Errorf("backup: encoding snapshot %s: %w", id, err)
 	}

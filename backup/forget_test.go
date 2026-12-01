@@ -311,7 +311,7 @@ func TestForgetRefusesTypeMismatch(t *testing.T) {
 }
 
 func TestForgetRefusesNullNonNullableFields(t *testing.T) {
-	for _, field := range []string{"created_at", "min_reader_version", "db", "DB.page_size"} {
+	for _, field := range []string{"created_at", "min_reader_version", "db", "DB.page_size", "metadata.recipe"} {
 		t.Run(field, func(t *testing.T) {
 			r := initTestRepo(t)
 			id, err := r.WriteManifest(testManifest("2026-07-01T00:00:00Z", "", 0))
@@ -330,6 +330,8 @@ func TestForgetRefusesNullNonNullableFields(t *testing.T) {
 				manifest["DB"], err = json.Marshal(db)
 				require.NoError(t, err)
 				delete(manifest, "db")
+			} else if field == "metadata.recipe" {
+				manifest["metadata"] = json.RawMessage(`{"recipe":null}`)
 			} else {
 				manifest[field] = json.RawMessage("null")
 			}
@@ -351,6 +353,11 @@ func TestLoadManifestAcceptsWriterNulls(t *testing.T) {
 	m.Stats = json.RawMessage(`{"value":null,"large":1e1000}`)
 	id, err := r.WriteManifest(m)
 	require.NoError(t, err)
+	path := r.Path(snapshotsDirName, id+manifestExt)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	data = bytes.Replace(data, []byte("{"), []byte(`{"metadata":null,"auxiliary":null,`), 1)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 	_, err = r.LoadManifest(id)
 	require.NoError(t, err)
 }
