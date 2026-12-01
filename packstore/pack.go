@@ -951,7 +951,7 @@ func (m *Maintainer) prepareCandidate(
 			LimitBlobRawBytes, uint64(candidate.Size), uint64(m.limits.BlobBytes),
 		)
 	}
-	var corrupt error
+	var corrupt, refused error
 	var selected *pack.PreparedBlob
 	var selectedPath string
 	var selectedPin identityPin
@@ -971,6 +971,14 @@ func (m *Maintainer) prepareCandidate(
 			continue
 		}
 		seenPaths[path] = struct{}{}
+		canonical := canonicalLoosePathEqual(path, m.layout.LoosePath(candidate.Hash)) || canonicalLoosePathEqual(path, m.layout.CompressedLoosePath(candidate.Hash))
+		classify := func(err error) error {
+			failure := classifyLooseFailure(err)
+			if _, retryable := errors.AsType[*retryableLooseError](failure); retryable && !canonical {
+				refused = errors.Join(refused, failure)
+			}
+			return failure
+		}
 		encoding := LooseEncodingRaw
 		if canonicalLoosePathEqual(path, m.layout.CompressedLoosePath(candidate.Hash)) {
 			encoding = LooseEncodingZstd
@@ -980,7 +988,7 @@ func (m *Maintainer) prepareCandidate(
 			continue
 		}
 		if err != nil {
-			corrupt = errors.Join(corrupt, classifyLooseFailure(err))
+			corrupt = errors.Join(corrupt, classify(err))
 			continue
 		}
 		if object.storedSize > m.limits.BlobBytes {
@@ -999,13 +1007,13 @@ func (m *Maintainer) prepareCandidate(
 		if selected == nil {
 			pin, err = m.pinOpenCandidate(path, identity, openPin)
 			if err != nil {
-				corrupt = errors.Join(corrupt, classifyLooseFailure(err), object.file.Close())
+				corrupt = errors.Join(corrupt, classify(err), object.file.Close())
 				continue
 			}
 		}
 		stream, err := newLooseVerifiedStream(ctx, candidate.Hash, object)
 		if err != nil {
-			corrupt = errors.Join(corrupt, classifyLooseFailure(err), closeIdentityPin(pin))
+			corrupt = errors.Join(corrupt, classify(err), closeIdentityPin(pin))
 			continue
 		}
 		var prepared *pack.PreparedBlob
@@ -1028,7 +1036,7 @@ func (m *Maintainer) prepareCandidate(
 				}
 				return nil, "", nil, false, err
 			}
-			corrupt = errors.Join(corrupt, classifyLooseFailure(err))
+			corrupt = errors.Join(corrupt, classify(err))
 			continue
 		}
 		if selected == nil && prepared == nil {
@@ -1044,6 +1052,10 @@ func (m *Maintainer) prepareCandidate(
 		}
 	}
 	if selected != nil {
+		// The sweep cannot revisit noncanonical paths after the catalog packs this hash.
+		if refused != nil {
+			return nil, "", nil, false, errors.Join(refused, selected.Close(), closeIdentityPin(selectedPin))
+		}
 		return selected, selectedPath, selectedPin, true, nil
 	}
 	return nil, "", nil, false, corrupt
