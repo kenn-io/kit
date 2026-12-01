@@ -1697,15 +1697,18 @@ func legacyStagingReferenced(ctx context.Context, root *os.Root, path string, st
 	if size >= limit {
 		return false, ErrContentMismatch
 	}
-	decoder, err := newLooseZstdReader(newSingleZstdFrameReader(&io.LimitedReader{R: &contextio.Reader{Context: ctx, Reader: file}, N: stored - compressedLooseHeaderSize}))
+	decoder, err := newLooseZstdReader(newSingleZstdFrameReader(&io.LimitedReader{R: looseFileReader{reader: &contextio.Reader{Context: ctx, Reader: file}}, N: stored - compressedLooseHeaderSize}))
 	if err != nil {
 		return false, err
 	}
 	defer decoder.Close()
 	digest.Reset()
 	written, err := io.Copy(digest, io.LimitReader(decoder, size+1))
+	if _, failedRead := errors.AsType[*looseReadError](err); failedRead {
+		return false, err
+	}
 	if err != nil || written != size {
-		return false, errors.Join(err, ErrContentMismatch)
+		return false, nil
 	}
 	_, ok := refs[Hash(hex.EncodeToString(digest.Sum(nil)))]
 	return ok, nil

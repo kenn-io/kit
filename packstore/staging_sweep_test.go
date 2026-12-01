@@ -272,11 +272,15 @@ func TestMaintenancePreservesCompressedRepairStaging(t *testing.T) {
 	data, err := os.ReadFile(written.Path)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(kept, data, 0o600))
+	partial := filepath.Join(dir, ".staging-compressed-partial")
+	require.Greater(t, len(data), compressedLooseHeaderSize+1)
+	require.NoError(t, os.WriteFile(partial, data[:len(data)-1], 0o600))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 
 	stats, err := maintainer.SweepOrphans(t.Context())
 
 	require.NoError(t, err)
-	assert.Equal(t, StagingSweepStats{}, stats.Staging)
+	assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: int64(len(data) - 1)}, stats.Staging)
 	assert.FileExists(t, kept)
+	assert.NoFileExists(t, partial)
 }
