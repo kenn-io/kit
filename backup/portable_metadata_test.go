@@ -57,6 +57,19 @@ func TestPortableCreateIndexesSealedPacksAfterCancel(t *testing.T) {
 	abandoned, err := r.LoadBlobIndex()
 	require.NoError(err)
 	require.NotEmpty(abandoned)
+	opts.Progress = nil
+	retry, err := backup.Create(t.Context(), r, portableApp{}, opts)
+	require.NoError(err)
+	indexData, err := os.ReadFile(r.Path("indexes", retry.NewIndex+".mvidx"))
+	require.NoError(err)
+	retryEntries, err := backup.DecodeIndex(indexData)
+	require.NoError(err)
+	for _, entry := range retryEntries {
+		require.NotContains(abandoned, entry.Blob)
+	}
+	verified, err := backup.Verify(t.Context(), r, portableApp{}, backup.VerifyOptions{})
+	require.NoError(err)
+	require.Empty(verified.Problems)
 }
 
 type portableFile struct {
