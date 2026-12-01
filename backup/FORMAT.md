@@ -269,7 +269,8 @@ verification; verifying all snapshots also fails. Restore and verification of
 an older supported snapshot still work when its ID is supplied explicitly.
 Current readers select the latest snapshot by validating only its manifest,
 plus any ancestors needed for recovery; listing, prune, and verification
-of all snapshots check the whole history. Forget permits selected damaged manifests.
+of all snapshots check the whole history. Forget alone accepts a selected
+damaged manifest.
 Upgrade every reader before writing chunked extras to a shared repository.
 
 Restore stages each extra as a complete temporary file before replacing its
@@ -556,7 +557,6 @@ A manifest with invalid JSON or a failed ID or validation check can be selected
 for removal if no retained readable snapshot needs it. An unselected unreadable
 manifest, a read failure, or a manifest that needs a newer reader, contains
 unknown fields, or has incompatible field types blocks Forget.
-When an ID or validation check fails, Forget also refuses a manifest whose JSON tokens differ from the reader's re-encoding, such as one with a repeated key or an unexpected null; differences only in whitespace, string escaping, or number spelling are allowed.
 
 Forget rejects a symlinked `snapshots` directory and keeps its validated directory
 handle for manifest reads, removals, and directory syncing. Waiting for active

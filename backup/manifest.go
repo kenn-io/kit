@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -225,45 +225,73 @@ func loadManifest(snapshots fs.FS, id string) (*Manifest, error) {
 			id, m.MinReaderVersion, err)
 	}
 	m = strict
-	if err := checkManifest(id, &m); err != nil {
-		if sameManifestJSON(data, &m) {
-			return nil, &damagedManifestError{err}
-		}
+	if err := validateManifestForLoad(data, id, &m); err != nil {
 		return nil, err
 	}
 	return &m, nil
 }
 
-func sameManifestJSON(data []byte, m *Manifest) bool {
-	encoded, err := json.Marshal(m)
-	if err != nil {
-		return false
+func validateManifestForLoad(data []byte, id string, m *Manifest) error {
+	if invalidManifestNull(json.NewDecoder(bytes.NewReader(data)), reflect.TypeFor[Manifest]()) {
+		return fmt.Errorf("backup: snapshot %s contains null for a non-nullable field", id)
 	}
-	left, right := json.NewDecoder(bytes.NewReader(data)), json.NewDecoder(bytes.NewReader(encoded))
-	left.UseNumber()
-	right.UseNumber()
-	for {
-		a, errA := left.Token()
-		b, errB := right.Token()
-		if errA == io.EOF && errB == io.EOF {
-			return true
-		}
-		if errA != nil || errB != nil {
-			return false
-		}
-		if a != b {
-			x, xOK := a.(json.Number)
-			y, yOK := b.(json.Number)
-			if !xOK || !yOK {
-				return false
-			}
-			xf, xErr := x.Float64()
-			yf, yErr := y.Float64()
-			if xErr != nil || yErr != nil || xf != yf {
-				return false
-			}
-		}
+	if err := checkManifest(id, m); err != nil {
+		return &damagedManifestError{err}
 	}
+	return nil
+}
+
+// The JSON decoder silently accepts null into non-pointer fields. Inspect every
+// occurrence, including repeated keys, before treating a failed check as damage.
+func invalidManifestNull(dec *json.Decoder, typ reflect.Type) bool {
+	if typ == reflect.TypeFor[json.RawMessage]() {
+		var raw json.RawMessage
+		return dec.Decode(&raw) != nil
+	}
+	var raw json.RawMessage
+	if dec.Decode(&raw) != nil {
+		return true
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return typ.Kind() != reflect.Pointer && typ.Kind() != reflect.Slice && typ.Kind() != reflect.Map && typ.Kind() != reflect.Interface
+	}
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	child := json.NewDecoder(bytes.NewReader(raw))
+	switch typ.Kind() {
+	case reflect.Struct:
+		_, _ = child.Token()
+		for child.More() {
+			key, _ := child.Token()
+			name, ok := key.(string)
+			if !ok {
+				return true
+			}
+			var fieldType reflect.Type
+			for field := range typ.Fields() {
+				tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				if strings.EqualFold(tag, name) {
+					fieldType = field.Type
+					if tag == name {
+						break
+					}
+				}
+			}
+			if fieldType == nil || invalidManifestNull(child, fieldType) {
+				return true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		_, _ = child.Token()
+		for child.More() {
+			if invalidManifestNull(child, typ.Elem()) {
+				return true
+			}
+		}
+	default:
+	}
+	return false
 }
 
 func checkManifest(id string, m *Manifest) error {
