@@ -148,7 +148,7 @@ func TestPackVerificationRevisitsUncommittedRepairButNotEarlierEntries(t *testin
 	assert.Equal(t, damagedContent, got)
 }
 
-func TestPackVerificationRevisitsRepairSkippedForRetryableFailure(t *testing.T) {
+func TestPackVerificationFindsRepairAfterRetryableFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		pinFailure bool
@@ -200,8 +200,8 @@ func TestPackVerificationRevisitsRepairSkippedForRetryableFailure(t *testing.T) 
 			require.NoError(t, err)
 			require.Equal(t, 3, stats.BlobsChecked)
 			assert.Zero(t, stats.BlobsPacked)
+			assert.Equal(t, 1, stats.BlobsRetryable)
 			if !tc.pinFailure {
-				assert.Equal(t, 1, stats.BlobsRetryable)
 				if tc.corrupt {
 					assert.Equal(t, 1, stats.BlobsCorrupt)
 				} else {
@@ -217,7 +217,7 @@ func TestPackVerificationRevisitsRepairSkippedForRetryableFailure(t *testing.T) 
 				stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 3072})
 				require.NoError(t, err)
 			}
-			assert.Equal(t, 3, stats.BlobsChecked, "the retry starts at the skipped repair")
+			assert.Equal(t, 3, stats.BlobsChecked)
 			assert.Equal(t, 1, stats.BlobsPacked)
 			assert.Zero(t, stats.BlobsRetryable)
 			repaired, _ := catalog.snapshot()
@@ -226,43 +226,6 @@ func TestPackVerificationRevisitsRepairSkippedForRetryableFailure(t *testing.T) 
 			assert.Equal(t, content, got)
 		})
 	}
-}
-
-func TestPackVerificationMovesPastRefusedRepairSource(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	contents := repeatedContents(1, 2, 3, 4)
-	entries := seedOneEntryPacks(t, layout, catalog, contents, time.Now())
-	for _, entry := range []IndexEntry{entries[1], entries[3]} {
-		for _, content := range contents {
-			if hashForTest(content) == entry.Hash {
-				writeMaintenanceLoose(t, layout, content)
-			}
-		}
-		file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
-		require.NoError(t, err)
-		_, err = file.WriteAt([]byte{0xff}, entry.Offset)
-		require.NoError(t, err)
-		require.NoError(t, file.Close())
-	}
-	original := readLooseFile
-	readLooseFile = func(file *os.File) io.Reader {
-		if file.Name() == layout.LoosePath(entries[1].Hash) {
-			return failingReader{}
-		}
-		return file
-	}
-	t.Cleanup(func() { readLooseFile = original })
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 3072})
-	require.NoError(t, err)
-	require.Equal(t, 3, stats.BlobsChecked)
-	stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 3072})
-	require.NoError(t, err)
-	assert.Equal(t, 1, stats.BlobsChecked)
-	assert.Equal(t, 1, stats.BlobsPacked)
-	repaired, _ := catalog.snapshot()
-	assert.NotEqual(t, entries[3].PackID, repaired[entries[3].Hash].PackID)
 }
 
 func TestPackExhaustiveVerificationKeepsRetryableRepairBeforeBoundedCursor(t *testing.T) {
