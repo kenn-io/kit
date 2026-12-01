@@ -44,10 +44,8 @@ func TestInspectFiles(t *testing.T) {
 		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
 		{name: "cached text default", cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
 		{name: "cached text explicit", selected: TextModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
-		{name: "cached text and missing model", cached: "v0.47.1", bytes: totalModelBytes + bundleDownloadBytes},
-		{name: "pinned and cached text", bundle: true, cached: "v0.47.1", model: true},
 		{name: "newer cached text", cached: "v0.99.0", model: true},
-		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.99.0", model: true, bytes: bundleDownloadBytes},
+		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "shared")

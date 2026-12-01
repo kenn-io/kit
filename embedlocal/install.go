@@ -170,9 +170,6 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	}
 	stage, err := os.MkdirTemp(dir, installStagePrefix+"*")
 	if err != nil {
-		if canFallback && ctx.Err() == nil {
-			return result, nil
-		}
 		return Installation{}, err
 	}
 	defer os.RemoveAll(stage)
@@ -223,10 +220,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	}
 	if !ready || older {
 		if err := downloadBundle(); err != nil {
-			if ctx.Err() != nil {
-				return Installation{}, ctx.Err()
-			}
-			if !older {
+			if !older || ctx.Err() != nil {
 				return Installation{}, err
 			}
 			if counter, ok := progress.(*downloadProgress); ok {

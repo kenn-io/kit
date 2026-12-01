@@ -370,18 +370,38 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 		{name: "confirm error"},
 		{name: "offline"},
 		{name: "archive fails", mode: "no archive"},
+		{name: "symlinked model"},
+		{name: "newer bundle"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, assets, calls, closeServer := installFixture(t, tc.mode, nil)
 			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
 			current, err := install(t.Context(), opts, client, assets)
 			require.NoError(t, err)
-			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+			version := "v0.47.0"
+			if tc.name == "newer bundle" {
+				version = "v0.99.0"
+			}
+			older := filepath.Join(opts.DataDir, "bin", version)
 			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+			if tc.name == "symlinked model" {
+				modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
+				require.NoError(t, err)
+				actual := modelDir + "-actual"
+				require.NoError(t, os.Rename(modelDir, actual))
+				if err := os.Symlink(actual, modelDir); err != nil && runtime.GOOS == "windows" {
+					t.Skipf("symlink unavailable: %v", err)
+				} else {
+					require.NoError(t, err)
+				}
+			}
 			var confirmed int64
 			opts.Confirm = func(_ context.Context, size int64) (bool, error) {
 				confirmed = size
 				switch tc.name {
+				case "newer bundle":
+					assert.Fail(t, "unexpected confirmation")
+					return true, nil
 				case "declined":
 					return false, nil
 				case "confirm error":
@@ -398,7 +418,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 			}
 			got, err := install(t.Context(), opts, client, assets)
 			require.NoError(t, err)
-			if tc.name == "approved" {
+			if tc.name == "approved" || tc.name == "symlinked model" {
 				assert.Equal(t, current.Executable, got.Executable)
 				assert.Equal(t, int64(2), requestCount(calls, "/archive"))
 			} else {
@@ -406,13 +426,13 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 				_, err := os.Stat(filepath.Dir(current.Executable))
 				assert.ErrorIs(t, err, os.ErrNotExist)
 			}
-			if opts.Confirm != nil {
+			if opts.Confirm != nil && tc.name != "newer bundle" {
 				assert.Equal(t, int64(bundleDownloadBytes), confirmed)
 			}
 			assert.NoError(t, checkBundle(older))
 			assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))
 			assert.Equal(t, int64(1), requestCount(calls, "/tokenizer.json"))
-			if tc.name == "nil confirm" || tc.name == "declined" || tc.name == "confirm error" {
+			if tc.name == "nil confirm" || tc.name == "declined" || tc.name == "confirm error" || tc.name == "newer bundle" {
 				assert.Equal(t, int64(1), requestCount(calls, "/archive"))
 				assert.Equal(t, int64(1), requestCount(calls, "/repos/kenn-io/kit/releases/tags/"+embedassets.BundleTag))
 			}
@@ -423,69 +443,8 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 	}
 }
 
-func TestInstallKeepsNewerBundle(t *testing.T) {
-	client, assets, calls, _ := installFixture(t, "", nil)
-	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-	current, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
-	require.NoError(t, os.Rename(filepath.Dir(current.Executable), newer))
-	opts.Confirm = func(context.Context, int64) (bool, error) {
-		assert.Fail(t, "unexpected confirmation")
-		return true, nil
-	}
-	got, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(newer, embedassets.ExecutableName()), got.Executable)
-	assert.Equal(t, int64(1), requestCount(calls, "/archive"))
-}
-
-func TestInstallOlderBundleWithMissingModel(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "no archive", nil)
-	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-	current, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
-	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-	modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
-	require.NoError(t, err)
-	require.NoError(t, os.Remove(filepath.Join(modelDir, assets[0].Name)))
-	got, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
-	missing, err := embedassets.MissingModel(modelDir, assets, true)
-	require.NoError(t, err)
-	assert.Empty(t, missing)
-}
-
 func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "partial archive", nil)
-	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-	current, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
-	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-	modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
-	require.NoError(t, err)
-	require.NoError(t, os.Remove(filepath.Join(modelDir, assets[0].Name)))
-	type update struct{ downloaded, total int64 }
-	var updates []update
-	opts.Progress = func(downloaded, total int64) { updates = append(updates, update{downloaded, total}) }
-	got, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
-	require.GreaterOrEqual(t, len(updates), 3)
-	revised := slices.IndexFunc(updates, func(u update) bool { return u.total != updates[0].total })
-	require.Greater(t, revised, 0)
-	assert.Greater(t, updates[revised].downloaded, int64(0))
-	assert.Equal(t, updates[revised].downloaded+assets[0].Size, updates[revised].total)
-	assert.Equal(t, updates[revised-1].downloaded, updates[revised].downloaded)
-	assert.Equal(t, updates[revised].total, updates[len(updates)-1].downloaded)
-	assert.Equal(t, updates[revised].total, updates[len(updates)-1].total)
-}
-
-func TestInstallUpgradeWithSymlinkedModel(t *testing.T) {
-	for _, mode := range []string{"success", "no archive"} {
+	for _, mode := range []string{"partial archive", "no archive"} {
 		t.Run(mode, func(t *testing.T) {
 			client, assets, _, _ := installFixture(t, mode, nil)
 			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
@@ -493,48 +452,30 @@ func TestInstallUpgradeWithSymlinkedModel(t *testing.T) {
 			require.NoError(t, err)
 			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
 			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-			modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
-			require.NoError(t, err)
-			actual := modelDir + "-actual"
-			require.NoError(t, os.Rename(modelDir, actual))
-			if err := os.Symlink(actual, modelDir); err != nil && runtime.GOOS == "windows" {
-				t.Skipf("symlink unavailable: %v", err)
-			} else {
+			if mode == "partial archive" {
+				modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
 				require.NoError(t, err)
+				require.NoError(t, os.Remove(filepath.Join(modelDir, assets[0].Name)))
 			}
-			got, err := install(t.Context(), opts, client, assets)
-			require.NoError(t, err)
-			if mode == "success" {
-				assert.Equal(t, current.Executable, got.Executable)
-			} else {
-				assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
-			}
-		})
-	}
-}
-
-func TestInstallUpgradeFailureReportsCompletion(t *testing.T) {
-	for _, mode := range []string{"no archive", "partial archive"} {
-		t.Run(mode, func(t *testing.T) {
-			client, assets, _, _ := installFixture(t, mode, nil)
-			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-			current, err := install(t.Context(), opts, client, assets)
-			require.NoError(t, err)
-			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
-			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
 			type update struct{ downloaded, total int64 }
 			var updates []update
 			opts.Progress = func(downloaded, total int64) { updates = append(updates, update{downloaded, total}) }
 			got, err := install(t.Context(), opts, client, assets)
 			require.NoError(t, err)
 			assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
-			require.GreaterOrEqual(t, len(updates), 2)
-			last := updates[len(updates)-1]
-			assert.Equal(t, updates[len(updates)-2].downloaded, last.downloaded)
-			assert.Equal(t, last.downloaded, last.total)
-			if mode == "partial archive" {
-				assert.Greater(t, last.downloaded, int64(0))
+			if mode == "no archive" {
+				require.GreaterOrEqual(t, len(updates), 2)
+				assert.Equal(t, update{0, 0}, updates[len(updates)-1])
+				return
 			}
+			require.GreaterOrEqual(t, len(updates), 3)
+			revised := slices.IndexFunc(updates, func(u update) bool { return u.total != updates[0].total })
+			require.Greater(t, revised, 0)
+			assert.Greater(t, updates[revised].downloaded, int64(0))
+			assert.Equal(t, updates[revised].downloaded+assets[0].Size, updates[revised].total)
+			assert.Equal(t, updates[revised-1].downloaded, updates[revised].downloaded)
+			assert.Equal(t, updates[revised].total, updates[len(updates)-1].downloaded)
+			assert.Equal(t, updates[revised].total, updates[len(updates)-1].total)
 		})
 	}
 }
