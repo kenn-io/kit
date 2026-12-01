@@ -273,8 +273,9 @@ func (r *Reader) readStored(e Entry) ([]byte, error) {
 			fmt.Errorf("%w: reading stored bytes for %s: %w", ErrCorrupt,
 				e.ID, err)
 	}
-	if err := verifyStoredChecksum(e, uint64(len(buf)), crc32.Checksum(buf, crc32cTable)); err != nil {
-		return nil, err
+	if crc32.Checksum(buf, crc32cTable) != e.CRC32C {
+		return nil, fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt,
+			e.ID)
 	}
 	return buf, nil
 }

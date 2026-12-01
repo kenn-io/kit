@@ -65,14 +65,10 @@ func (s *storedStream) Read(p []byte) (int, error) {
 }
 
 func (s *storedStream) verify(entry Entry) error {
-	return verifyStoredChecksum(entry, s.count, s.crc.Sum32())
-}
-
-func verifyStoredChecksum(entry Entry, count uint64, checksum uint32) error {
-	if count != entry.StoredLen {
-		return fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d", ErrCorrupt, entry.ID, count, entry.StoredLen)
+	if s.count != entry.StoredLen {
+		return fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d", ErrCorrupt, entry.ID, s.count, entry.StoredLen)
 	}
-	if checksum != entry.CRC32C {
+	if s.crc.Sum32() != entry.CRC32C {
 		return fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, entry.ID)
 	}
 	return nil
@@ -135,19 +131,17 @@ func (r *Reader) OpenBlobWithOptions(
 			windowLimit = opts.WindowBytes
 		}
 		if window > windowLimit {
-			if opts.VerifyOnWindowLimit {
-				if _, err := io.Copy(io.Discard, stored); err != nil {
-					return nil, err
-				}
-				if err := stored.verify(entry); err != nil {
-					return nil, &PayloadReadError{err}
-				}
-			}
 			limitErr := &StreamLimitError{Dimension: StreamLimitWindowBytes, Actual: window, Limit: windowLimit}
-			if opts.VerifyOnWindowLimit {
-				return nil, &PayloadReadError{limitErr}
+			if !opts.VerifyOnWindowLimit {
+				return nil, limitErr
 			}
-			return nil, limitErr
+			if _, err := io.Copy(io.Discard, stored); err != nil {
+				return nil, err
+			}
+			if err := stored.verify(entry); err != nil {
+				return nil, &PayloadReadError{err}
+			}
+			return nil, &PayloadReadError{limitErr}
 		}
 		decoderMemory := max(entry.RawLen, window, uint64(zstd.MinWindowSize))
 		decoder, err := zstd.NewReader(stored,

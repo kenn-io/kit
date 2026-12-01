@@ -60,7 +60,10 @@ type PackOptions struct {
 const defaultMaxLooseAge = 24 * time.Hour
 
 // PackStats summarizes committed and repair outcomes. BlobsCorrupt includes damaged
-// packed entries found during verification, even when repaired in the same pass.
+// packed entries found during verification, even when repaired in the same pass,
+// and can exceed BlobsChecked when metadata proves damage before a payload read.
+// BlobsDeferredOversized includes entries a bounded sweep could not fully verify
+// because they exceed the configured size limits.
 type PackStats struct {
 	// BlobsChecked counts indexed entries whose packed bytes were read.
 	BlobsChecked int
