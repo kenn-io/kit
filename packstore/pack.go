@@ -87,7 +87,7 @@ type PackStats struct {
 	// they were below MinSealBytes and younger than MaxLooseAge.
 	LooseSealDeferred bool
 	BudgetExhausted   bool
-	// Staging reports abandoned loose staging files cleaned up before packing.
+	// Staging reports loose staging files cleaned up during maintenance.
 	Staging StagingSweepStats
 }
 
@@ -137,14 +137,6 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	for _, reference := range inventory.References {
 		refs[reference.Hash] = reference
 	}
-	if inventory.Complete {
-		legacy, sweepErr := sweepLooseStaging(ctx, m.layout, refs)
-		stats.Staging.FilesRemoved += legacy.FilesRemoved
-		stats.Staging.BytesRemoved += legacy.BytesRemoved
-		if sweepErr != nil {
-			return stats, sweepErr
-		}
-	}
 	recoveries, err := m.dropDangling(ctx, &stats, refs, opts.MaxVerifyBytes, &progress)
 	if err != nil {
 		return stats, err
@@ -184,6 +176,14 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	}
 	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats); err != nil {
 		return stats, err
+	}
+	if inventory.Complete {
+		legacy, sweepErr := sweepLooseStaging(ctx, m.layout, refs)
+		stats.Staging.FilesRemoved += legacy.FilesRemoved
+		stats.Staging.BytesRemoved += legacy.BytesRemoved
+		if sweepErr != nil {
+			return stats, sweepErr
+		}
 	}
 	return stats, nil
 }

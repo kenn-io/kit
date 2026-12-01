@@ -382,6 +382,42 @@ func TestMaintenanceSweepsStaging(t *testing.T) {
 	}
 }
 
+func TestPackProgressBeforeLegacyStagingCancellation(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := []byte("loose content to pack")
+	hash := writeMaintenanceLoose(t, layout, content)
+	catalog.addLoose(hash, layout.LoosePath(hash))
+	stagingDir := filepath.Join(layout.Root(), "tmp")
+	require.NoError(t, os.MkdirAll(stagingDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stagingDir, ".write-partial"), []byte("write"), 0o600))
+	store := newLooseStoreForTest(t, StagingStoreDirectory)
+	staged, err := store.WriteBytes(t.Context(), bytes.Repeat([]byte("legacy data"), 8192), WriteOptions{Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: true}})
+	require.NoError(t, err)
+	require.Equal(t, LooseEncodingZstd, staged.Encoding)
+	data := mustReadFile(t, staged.Path)
+	require.NoError(t, os.WriteFile(filepath.Join(layout.Root(), ".staging-a"), []byte("x"), 0o600))
+	legacy := filepath.Join(stagingDir, ".staging-z")
+	require.NoError(t, os.WriteFile(legacy, data, 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	original := newLooseZstdReader
+	t.Cleanup(func() { newLooseZstdReader = original })
+	newLooseZstdReader = func(src io.Reader) (looseZstdReader, error) {
+		reader, err := original(src)
+		cancel()
+		return reader, err
+	}
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	stats, err := maintainer.Pack(ctx, PackOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, stats.BlobsPacked)
+	assert.Equal(t, StagingSweepStats{FilesRemoved: 2, BytesRemoved: 6}, stats.Staging)
+	assert.FileExists(t, legacy)
+	got, _ := readStoreTest(t, maintainer.store, hash)
+	assert.Equal(t, content, got)
+}
+
 func TestSweepOrphansReclaimsCanonicalBeforeLegacyStaging(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	orphan := writeMaintenanceLoose(t, layout, []byte("orphan"))
