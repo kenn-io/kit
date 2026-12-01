@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gofrs/flock"
 	"golang.org/x/term"
 
 	"go.kenn.io/kit/atomicfile"
@@ -232,7 +233,7 @@ func BuildHandler(opts Options) (*Result, error) {
 	}
 
 	if opts.File.Enabled {
-		filePath, fileHandler, closeFile, err := buildFileHandler(opts.File, opts.Now, handlerOpts)
+		filePath, fileHandler, closeFile, err := buildFileHandler(opts.File, opts.Now, handlerOpts, stderrHandler)
 		if err != nil {
 			target := filePath
 			if target == "" {
@@ -338,6 +339,7 @@ func buildFileHandler(
 	opts FileOptions,
 	now Clock,
 	handlerOpts *slog.HandlerOptions,
+	stderrHandler slog.Handler,
 ) (string, slog.Handler, func() error, error) {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = defaultMaxFileBytes
@@ -365,25 +367,57 @@ func buildFileHandler(
 			opts.Dir,
 			fmt.Sprintf("%s-%s.log", prefix, today.Format("2006-01-02")),
 		)
+		prefix = strings.TrimSuffix(filepath.Base(path), "-"+today.Format("2006-01-02")+".log")
 	}
 
+	var lock *flock.Flock
+	if opts.Path == "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return path, nil, nil, fmt.Errorf("mkdir log dir: %w", err)
+		}
+		gate := flock.New(filepath.Join(filepath.Dir(path), prefix+".daily.lock"))
+		if err := gate.Lock(); err != nil {
+			return path, nil, nil, fmt.Errorf("lock log directory: %w", err)
+		}
+		defer func() { _ = gate.Close() }()
+		lock = flock.New(path + ".lock")
+		if err := lock.RLock(); err != nil {
+			_ = lock.Close()
+			return path, nil, nil, fmt.Errorf("lock log file: %w", err)
+		}
+	}
 	file, err := openRotatingFile(path, opts.MaxBytes, opts.KeepRotated)
 	if err != nil {
+		if lock != nil {
+			_ = lock.Close()
+		}
 		return path, nil, nil, err
 	}
 	if opts.Path == "" {
-		pruneDailyFiles(opts.Dir, prefix, today)
+		if err := pruneDailyFiles(filepath.Dir(path), prefix, today, os.Remove); err != nil {
+			record := slog.NewRecord(time.Now(), slog.LevelWarn, "could not prune daily log files", 0)
+			record.AddAttrs(slog.String("error", err.Error()))
+			_ = stderrHandler.Handle(context.Background(), record)
+		}
 	}
 
 	handler := slog.NewJSONHandler(file, handlerOpts)
-	return path, handler, file.Close, nil
+	return path, handler, func() error {
+		err := file.Close()
+		if lock != nil {
+			err = errors.Join(err, lock.Close())
+		}
+		return err
+	}, nil
 }
 
-func pruneDailyFiles(dir, prefix string, today time.Time) {
+func pruneDailyFiles(dir, prefix string, today time.Time, remove func(string) error) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return fmt.Errorf("read log directory %q: %w", dir, err)
 	}
+	var result error
+	locks := make(map[string]bool)
 	cutoff := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(dailyKeepDates - 1))
 	for _, entry := range entries {
 		name, ok := strings.CutPrefix(entry.Name(), prefix+"-")
@@ -402,10 +436,55 @@ func pruneDailyFiles(dir, prefix string, today time.Time) {
 			}
 		}
 		info, err := entry.Info()
-		if err == nil && info.Mode().IsRegular() {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, fmt.Errorf("stat log file %q: %w", entry.Name(), err))
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		base := filepath.Join(dir, prefix+"-"+name[:10]+".log")
+		if _, seen := locks[base]; !seen {
+			locks[base] = true
+		}
+		lock := flock.New(base + ".lock")
+		locked, err := lock.TryLock()
+		if err != nil {
+			locks[base] = false
+			result = errors.Join(result, fmt.Errorf("lock log file %q: %w", base, err))
+			continue
+		}
+		if locked {
+			if err := remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, fmt.Errorf("remove log file %q: %w", entry.Name(), err))
+				locks[base] = false
+			}
+		} else {
+			locks[base] = false
+		}
+		if err := lock.Close(); err != nil {
+			result = errors.Join(result, fmt.Errorf("unlock log file %q: %w", base, err))
 		}
 	}
+	for base, removable := range locks {
+		if !removable {
+			continue
+		}
+		// The directory gate prevents another writer from opening this lock
+		// while it is removed. Existing writers hold a shared lock.
+		lock := flock.New(base + ".lock")
+		locked, err := lock.TryLock()
+		err = errors.Join(err, lock.Close())
+		if err == nil && locked {
+			err = os.Remove(base + ".lock")
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = errors.Join(result, fmt.Errorf("remove log lock %q: %w", base, err))
+		}
+	}
+	return result
 }
 
 type rotatingFile struct {

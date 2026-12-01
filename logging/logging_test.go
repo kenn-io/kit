@@ -1,12 +1,14 @@
 package logging
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -286,6 +288,119 @@ func TestDailyFileRetentionDefaultPrefixAndExplicitPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDailyRetentionKeepsActiveWriter(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	options := Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}}
+	options.Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+	oldLogger, oldResult, err := NewLogger(options)
+	require.NoError(t, err)
+	oldLogger.Info("before")
+	options.Now = func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) }
+	_, newResult, err := NewLogger(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, newResult.Close()) })
+	oldLogger.Info("still writing")
+	require.Contains(t, readFile(t, oldResult.FilePath), "still writing")
+	require.NoError(t, oldResult.Close())
+	_, nextResult, err := NewLogger(options)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, nextResult.Close()) })
+	_, err = os.Stat(oldResult.FilePath)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestDailyRetentionKeepsWriterInAnotherProcess(t *testing.T) {
+	if dir := os.Getenv("KIT_LOG_TEST_DIR"); dir != "" {
+		logger, result, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time {
+			return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		}})
+		require.NoError(t, err)
+		fmt.Println("ready")
+		_, err = bufio.NewReader(os.Stdin).ReadString('\n')
+		require.NoError(t, err)
+		logger.Info("still writing")
+		require.NoError(t, result.Close())
+		return
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDailyRetentionKeepsWriterInAnotherProcess$")
+	cmd.Env = append(os.Environ(), "KIT_LOG_TEST_DIR="+dir)
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "ready\n", line)
+	_, result, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time {
+		return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC)
+	}})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, result.Close()) })
+	_, err = io.WriteString(stdin, "continue\n")
+	require.NoError(t, err)
+	require.NoError(t, stdin.Close())
+	require.NoError(t, cmd.Wait(), stderr.String())
+	require.Contains(t, readFile(t, filepath.Join(dir, "kit-2026-01-01.log")), "still writing")
+}
+
+func TestDailyRetentionNestedPrefixAndCleanupWarning(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "nested")
+	require.NoError(t, os.Mkdir(nested, 0o700))
+	old := filepath.Join(nested, "kit-2026-01-01.log")
+	blocked := filepath.Join(nested, "kit-2026-01-02.log")
+	writeFile(t, old, "old")
+	writeFile(t, blocked, "old")
+	require.NoError(t, os.Mkdir(blocked+".lock", 0o700))
+	var stderr bytes.Buffer
+	logger, result, err := NewLogger(Options{
+		Stderr: &stderr, Format: FormatText,
+		File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: filepath.Join("nested", "kit")},
+		Now:  func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, result.Close()) })
+	_, err = os.Stat(old)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.FileExists(t, blocked)
+	require.Contains(t, stderr.String(), "could not prune daily log files")
+	logger.Info("file logging remains available")
+	require.Contains(t, readFile(t, result.FilePath), "file logging remains available")
+}
+
+func TestDailyRetentionReportsPartialRemoval(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	blocked := filepath.Join(dir, "kit-2026-01-01.log")
+	removed := filepath.Join(dir, "kit-2026-01-02.log")
+	writeFile(t, blocked, "old")
+	writeFile(t, removed, "old")
+	err := pruneDailyFiles(dir, "kit", time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC), func(path string) error {
+		if path == blocked {
+			return os.ErrPermission
+		}
+		return os.Remove(path)
+	})
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.FileExists(t, blocked)
+	_, err = os.Stat(removed)
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestFileRotatesWhileLogging(t *testing.T) {
