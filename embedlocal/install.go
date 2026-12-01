@@ -6,9 +6,9 @@
 // a 20 MB bundle allowance. When only an older complete bundle is cached, an
 // approved install downloads the pinned bundle. If the model files are complete,
 // Install returns the older bundle when approval is absent or the bundle
-// download fails. If the context is canceled and confirmation or the bundle
-// download fails, Install returns an error instead. Missing model files need
-// approval. Set Progress to draw a progress bar while files download. Launch
+// download fails. Failed confirmation or bundle download returns an error if
+// the context is canceled. Missing model files need approval. Set Progress to
+// draw a progress bar while files download. Launch
 // Installation.Executable with --data-dir Installation.DataDir; both paths are
 // absolute.
 package embedlocal
@@ -43,8 +43,7 @@ type InstallOptions struct {
 	// bytes, including the pinned bundle when it would replace an older cached
 	// one. A missing callback, refusal, or error prevents downloads. Install then
 	// returns the older bundle if no model files are missing, or an error if any are.
-	// If the context is canceled and Confirm or the bundle download fails,
-	// Install returns an error even when no model files are missing.
+	// Failed confirmation or bundle download returns an error if the context is canceled.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
@@ -81,8 +80,8 @@ const (
 // Install reuses the pinned server offline or confirms before downloading missing
 // model files or the pinned bundle. When an older complete bundle is cached and
 // the model files are complete, Install returns the older bundle if the upgrade
-// isn't approved or fails. If the context is canceled and confirmation or the
-// bundle download fails, Install returns an error instead.
+// isn't approved or fails. Failed confirmation or bundle download returns an
+// error if the context is canceled.
 // Concurrent callers share one installation. Use the shared DataDir from the
 // caller's server discovery and startup integration. Pass the returned paths to
 // the launcher; the installation lock is released before return.
