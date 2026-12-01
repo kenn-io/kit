@@ -116,6 +116,21 @@ func TestRetryRateLimitsOutlastMaxAttempts(t *testing.T) {
 	assert.Equal(t, int32(6), calls.Load(), "429s do not spend MaxAttempts")
 }
 
+func TestRetryRateLimitsStopsOnASpentQuota(t *testing.T) {
+	var calls atomic.Int32
+	client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond, RetryRateLimits: true},
+		func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota"}}`)
+		})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := client.Embed(ctx, oneText())
+	require.Error(t, err)
+	assert.Equal(t, int32(3), calls.Load())
+}
+
 func TestRetryRateLimitsKeepsTheBudgetForOtherFailures(t *testing.T) {
 	var calls atomic.Int32
 	client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond, RetryRateLimits: true},

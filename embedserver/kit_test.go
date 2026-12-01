@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -343,6 +344,7 @@ func TestKitBackendErrorClasses(t *testing.T) {
 		{"long", &embedclient.APIError{StatusCode: 413, Reason: embedclient.ReasonInputTooLong, Message: "upstream service guidance"}, 413, embedclient.ReasonInputTooLong, true, false, false, 0, "input too long"},
 		{"credentials", &embedclient.APIError{StatusCode: 401, Reason: embedclient.ReasonCredentials}, 502, embedclient.ReasonCredentials, false, true, false, 0, ""},
 		{"rate", &embedclient.APIError{StatusCode: 429, Reason: embedclient.ReasonRateLimited, RetryAfter: 3 * time.Second}, 429, embedclient.ReasonRateLimited, false, false, true, 3 * time.Second, ""},
+		{"quota", &embedclient.APIError{StatusCode: 429, Reason: embedclient.ReasonQuotaExhausted, RetryAfter: 3 * time.Second}, 429, embedclient.ReasonQuotaExhausted, false, false, true, 3 * time.Second, ""},
 		{"timeout", context.DeadlineExceeded, 503, embedclient.ReasonUnavailable, false, false, true, 0, ""},
 		{"load", &modelLoadError{errors.New("missing model")}, 424, embedclient.ReasonInvalidRequest, false, false, false, 0, ""},
 	}
@@ -366,6 +368,31 @@ func TestKitBackendErrorClasses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKitKeepsAQuotaRefusalForAClient(t *testing.T) {
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"code":"credit_balance_exhausted"}}`)
+	}))
+	t.Cleanup(provider.Close)
+	model := embedconfig.Model{Name: "example", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}
+	backend, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: provider.URL}})
+	require.NoError(t, err)
+	server := httptest.NewServer(Handler(backend, []string{"example"}))
+	t.Cleanup(server.Close)
+	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}, Retry: embedclient.Retry{MaxAttempts: 2, InitialBackoff: time.Millisecond, RetryRateLimits: true}})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err = client.Encode(ctx, 2, []embedclient.Input{{Role: embedconfig.RoleDocument, Text: "hello"}})
+	var apiErr *embedclient.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, embedclient.ReasonQuotaExhausted, apiErr.Reason)
+	assert.Contains(t, err.Error(), "quota exhausted")
+	assert.Equal(t, int32(2), calls.Load())
 }
 
 func TestKitLocalLongNative(t *testing.T) {

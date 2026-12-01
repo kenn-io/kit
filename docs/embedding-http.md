@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: unattributed, at: "2026-11-27T01:16:53Z" }
+generated: { by: unattributed, at: "2026-12-01T07:43:06Z" }
 ---
 
 # Embedding HTTP contract
@@ -81,6 +81,7 @@ Use these statuses and codes. Kit clients classify errors by them. "Retryable" m
 | 415 | `unsupported_content` | The service cannot embed a media input | Unsupported content; not retried |
 | 424 | `model_unavailable` | The service's own model cannot load | Configuration error; not retried |
 | 429 | `rate_limited` | The provider is rate limiting the service; send `Retry-After` in whole seconds when the provider gave a delay | Retryable |
+| 429 | `insufficient_quota` | The provider's balance, usage cap, or spend limit is exhausted; send `Retry-After` in whole seconds when the provider gave a delay | Retryable, counts toward `MaxAttempts` even with `RetryRateLimits` enabled |
 | 500 | `internal_error` | The service produced an invalid result | Retryable |
 | 502 | `upstream_credentials` | The provider rejected the service's credentials | Credentials error; not retried |
 | 503 | `unavailable` | Any other provider or service failure, including a provider timeout and a provider rejection the service cannot classify | Retryable |

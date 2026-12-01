@@ -6,8 +6,8 @@
   retries. When set, retry only a `Retryable` `APIError` and a
   `TransportError`, never an input or credential rejection, and stop when the
   context ends. `Retry-After` stays on `APIError` either way.
-  `Retry.RetryRateLimits` retries 429 without limit and keeps it off
-  `MaxAttempts`.
+  `Retry.RetryRateLimits` retries a rate-limit 429 without limit; a
+  spent-quota 429 spends `MaxAttempts`.
   `OllamaMetalRecovery` is separate: keep usable vectors and recover the
   others through Ollama's native embed route.
 - A transport timeout on a multi-input text request splits it into halves
@@ -19,7 +19,8 @@
 - `Embed` applies role prefixes to raw content. `EncodeFunc` sends the
   strings it is given, because fitted text already includes them.
 - Every non-2xx response is an `APIError` with a `Reason`. Kit reads at
-  most 4 KiB of the body to classify it. It keeps normalized guidance from
+  most 4 KiB of the body to classify it. A 429 reporting a spent balance or
+  limit has `ReasonQuotaExhausted`. It keeps normalized guidance from
   complete Kit responses of at most 4 KiB only for matching statuses and codes
   `input_too_long`, `unsupported_content`, and `model_not_found`. Only
   `ReasonInputTooLong` and `ReasonContentPolicy` are `InputRejected`; a 400
