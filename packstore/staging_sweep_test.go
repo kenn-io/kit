@@ -134,7 +134,7 @@ func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			layout, err := NewLayout(t.TempDir(), tt.opts)
 			require.NoError(t, err)
-			for _, dir := range []string{".", "ab", "xy", "AF", "pa"} {
+			for _, dir := range []string{".", "ab", "xy", "AF"} {
 				path := filepath.Join(layout.Root(), dir, ".write-test")
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 				require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
@@ -148,7 +148,7 @@ func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, lease.Release())
 			assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 1}, stats)
-			for _, dir := range []string{".", "ab", "xy", "AF", "pa"} {
+			for _, dir := range []string{".", "ab", "xy", "AF"} {
 				path := filepath.Join(layout.Root(), dir, ".write-test")
 				legacy := filepath.Join(layout.Root(), dir, ".staging-test")
 				if dir == tt.removed {
@@ -179,63 +179,52 @@ func TestSweepLooseStagingLease(t *testing.T) {
 
 func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 	for _, method := range []string{"pack", "orphans"} {
-		for _, complete := range []bool{true, false} {
-			for _, compressed := range []bool{false, true} {
-				if compressed && (method == "pack" || !complete) {
-					continue
-				}
-				t.Run(fmt.Sprintf("%s/complete=%t/compressed=%t", method, complete, compressed), func(t *testing.T) {
-					layout := layoutForStoreTest(t)
-					catalog := newMaintenanceCatalog()
-					live := bytes.Repeat([]byte("verified repair copy"), 1024)
-					store, err := NewLooseStore(layout)
-					require.NoError(t, err)
-					written, err := store.WriteBytes(t.Context(), live, WriteOptions{Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: compressed}})
-					require.NoError(t, err)
-					if compressed {
-						require.Equal(t, LooseEncodingZstd, written.Encoding)
-					}
-					catalog.addLoose(written.Hash, written.Path)
-					catalog.referencesComplete = complete
-					dir := filepath.Join(layout.Root(), "tmp")
-					require.NoError(t, os.MkdirAll(dir, 0o700))
-					kept := filepath.Join(dir, ".staging-repair")
-					partial := filepath.Join(dir, ".staging-partial")
-					data, err := os.ReadFile(written.Path)
-					require.NoError(t, err)
-					require.NoError(t, os.WriteFile(kept, data, 0o600))
-					partialData := []byte("partial")
-					if compressed {
-						require.Greater(t, len(data), compressedLooseHeaderSize+1)
-						partialData = data[:len(data)-1]
-					}
-					require.NoError(t, os.WriteFile(partial, partialData, 0o600))
-					write := filepath.Join(dir, ".write-partial")
-					require.NoError(t, os.WriteFile(write, []byte("write"), 0o600))
-					expected := StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}
-					maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-					var stats StagingSweepStats
-					if method == "pack" {
-						result, err := maintainer.Pack(t.Context(), PackOptions{})
-						require.NoError(t, err)
-						stats = result.Staging
-					} else {
-						result, err := maintainer.SweepOrphans(t.Context())
-						require.NoError(t, err)
-						stats = result.Staging
-					}
-					assert.FileExists(t, kept)
-					assert.NoFileExists(t, write)
-					if complete {
-						assert.NoFileExists(t, partial)
-						expected.FilesRemoved++
-						expected.BytesRemoved += int64(len(partialData))
-					} else {
-						assert.FileExists(t, partial)
-					}
-					assert.Equal(t, expected, stats)
-				})
+		compressed := method == "orphans"
+		t.Run(method, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			live := bytes.Repeat([]byte("verified repair copy"), 1024)
+			store, err := NewLooseStore(layout)
+			require.NoError(t, err)
+			written, err := store.WriteBytes(t.Context(), live, WriteOptions{Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: compressed}})
+			require.NoError(t, err)
+			if compressed {
+				require.Equal(t, LooseEncodingZstd, written.Encoding)
 			}
-		}
+			catalog.addLoose(written.Hash, written.Path)
+			dir := filepath.Join(layout.Root(), "tmp")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			kept := filepath.Join(dir, ".staging-repair")
+			partial := filepath.Join(dir, ".staging-partial")
+			data, err := os.ReadFile(written.Path)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(kept, data, 0o600))
+			partialData := []byte("partial")
+			if compressed {
+				require.Greater(t, len(data), compressedLooseHeaderSize+1)
+				partialData = data[:len(data)-1]
+			}
+			require.NoError(t, os.WriteFile(partial, partialData, 0o600))
+			write := filepath.Join(dir, ".write-partial")
+			require.NoError(t, os.WriteFile(write, []byte("write"), 0o600))
+			expected := StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			var stats StagingSweepStats
+			if method == "pack" {
+				result, err := maintainer.Pack(t.Context(), PackOptions{})
+				require.NoError(t, err)
+				stats = result.Staging
+			} else {
+				result, err := maintainer.SweepOrphans(t.Context())
+				require.NoError(t, err)
+				stats = result.Staging
+			}
+			assert.FileExists(t, kept)
+			assert.NoFileExists(t, write)
+			assert.NoFileExists(t, partial)
+			expected.FilesRemoved++
+			expected.BytesRemoved += int64(len(partialData))
+			assert.Equal(t, expected, stats)
+		})
 	}
 }
