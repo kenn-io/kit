@@ -3,8 +3,9 @@
 // Call Install with the shared directory chosen by server discovery and startup
 // and an app-owned Confirm callback. The callback receives approximate missing bytes
 // before network access. A fresh install needs about 275 MB of model files plus
-// a 20 MB bundle allowance. Refusal, cancellation, or a missing callback returns
-// an error. Set Progress to draw a progress bar while files download. Launch
+// a 20 MB bundle allowance. An older complete bundle remains usable if its
+// upgrade is declined or fails. Missing files require approval; cancellation
+// returns an error. Set Progress to draw a progress bar while files download. Launch
 // Installation.Executable with --data-dir Installation.DataDir; both paths are
 // absolute.
 package embedlocal
@@ -36,7 +37,8 @@ type InstallOptions struct {
 	// Model selects TextModel (the default) or FaceModel.
 	Model string
 	// Confirm runs once before any network request with the approximate missing
-	// download bytes. A missing callback or refusal prevents downloads.
+	// download bytes, including an optional upgrade of an older cached bundle.
+	// A missing callback or refusal prevents downloads and keeps a usable older bundle.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
@@ -70,8 +72,9 @@ const (
 )
 
 // Install reuses the pinned server offline or confirms before downloading missing
-// files. Concurrent callers share one installation. Use the shared DataDir from
-// the caller's server discovery and startup integration. Pass the returned paths
+// files or upgrading an older cached bundle. If an upgrade is declined or fails,
+// Install keeps the older bundle. Concurrent callers share one installation. Use
+// the shared DataDir from the caller's server discovery and startup integration. Pass the returned paths
 // to the launcher; the installation lock is released before return.
 func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 	_, assets, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
@@ -110,6 +113,8 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 		return Installation{}, err
 	}
 	result := Installation{filepath.Join(bundle, embedassets.ExecutableName()), dir}
+	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
+	older := ready && bundle != pinned
 	modelDir, _, err := embedassets.SelectedModel(dir, opts.Model)
 	if err != nil {
 		return Installation{}, err
@@ -122,21 +127,30 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	for _, a := range missing {
 		modelBytes += a.Size
 	}
-	if ready && len(missing) == 0 {
+	if ready && !older && len(missing) == 0 {
 		return result, nil
 	}
 	size := modelBytes
-	if !ready {
+	if !ready || older {
 		size += bundleDownloadBytes
 	}
 	if opts.Confirm == nil {
+		if older && len(missing) == 0 {
+			return result, nil
+		}
 		return Installation{}, fmt.Errorf("install embeddings: provide Confirm to approve approximately %d download bytes", size)
 	}
 	approved, err := opts.Confirm(ctx, size)
 	if err != nil {
+		if older && len(missing) == 0 && ctx.Err() == nil {
+			return result, nil
+		}
 		return Installation{}, err
 	}
 	if !approved {
+		if older && len(missing) == 0 && ctx.Err() == nil {
+			return result, nil
+		}
 		return Installation{}, errors.New("embedding download declined; approve installation to use local embeddings")
 	}
 	if !ready {
@@ -146,57 +160,71 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	}
 	stage, err := os.MkdirTemp(dir, installStagePrefix+"*")
 	if err != nil {
+		if older && len(missing) == 0 && ctx.Err() == nil {
+			return result, nil
+		}
 		return Installation{}, err
 	}
 	defer os.RemoveAll(stage)
-	stagedBundle := filepath.Join(stage, "bin")
 	httpClient := cmp.Or(client, embedassets.DownloadClient())
 	defer httpClient.CloseIdleConnections()
-	var info *selfupdate.Info
-	if !ready {
+	var progress io.Writer
+	downloadBundle := func() error {
 		releaseClient := selfupdate.Client{
 			Owner: "kenn-io", Repo: "kit", BinaryName: "kennembed", HTTPClient: client, AllowUnsignedChecksums: true,
 			ReleaseManifestURL: "https://api.github.com/repos/kenn-io/kit/releases/tags/" + embedassets.BundleTag,
 		}
-		info, err = releaseClient.Check(ctx, selfupdate.CheckOptions{Force: true})
+		info, err := releaseClient.Check(ctx, selfupdate.CheckOptions{Force: true})
 		if err != nil {
-			return Installation{}, fmt.Errorf("resolve kennembed bundle: %w", err)
+			return fmt.Errorf("resolve kennembed bundle: %w", err)
 		}
 		if info == nil {
-			return Installation{}, errors.New("no kennembed bundle is available")
+			return errors.New("no kennembed bundle is available")
 		}
-	}
-	var progress io.Writer
-	if opts.Progress != nil {
-		counter := &downloadProgress{report: opts.Progress, total: modelBytes}
-		if info != nil {
-			counter.total += info.Size
+		if opts.Progress != nil {
+			counter := &downloadProgress{report: opts.Progress, total: modelBytes + info.Size}
+			opts.Progress(0, counter.total)
+			progress = counter
 		}
-		opts.Progress(0, counter.total)
-		progress = counter
-	}
-	if info != nil {
 		if err := embedassets.DownloadAsset(ctx, httpClient, stage, embedassets.Asset{Name: "archive", URL: info.DownloadURL, Digest: info.Checksum, Size: info.Size}, progress); err != nil {
-			return Installation{}, fmt.Errorf("download kennembed: %w", err)
+			return fmt.Errorf("download kennembed: %w", err)
 		}
 		archive := filepath.Join(stage, "archive")
+		stagedBundle := filepath.Join(stage, "bin")
 		if strings.HasSuffix(info.AssetName, ".zip") {
 			err = selfupdate.ExtractZip(archive, stagedBundle)
 		} else {
 			err = selfupdate.ExtractTarGz(archive, stagedBundle)
 		}
 		if err != nil {
-			return Installation{}, err
+			return err
 		}
 		if err := checkBundle(stagedBundle); err != nil {
-			return Installation{}, err
+			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(bundle), 0o700); err != nil {
-			return Installation{}, err
+		if err := os.MkdirAll(filepath.Dir(pinned), 0o700); err != nil {
+			return err
 		}
-		if err := renamebusy.Replace(stagedBundle, bundle, renamebusy.DefaultTimeout); err != nil {
-			return Installation{}, fmt.Errorf("publish kennembed: %w", err)
+		if err := renamebusy.Replace(stagedBundle, pinned, renamebusy.DefaultTimeout); err != nil {
+			return fmt.Errorf("publish kennembed: %w", err)
 		}
+		result.Executable = filepath.Join(pinned, embedassets.ExecutableName())
+		return nil
+	}
+	if !ready || older {
+		if err := downloadBundle(); err != nil {
+			if ctx.Err() != nil {
+				return Installation{}, ctx.Err()
+			}
+			if !older {
+				return Installation{}, err
+			}
+		}
+	}
+	if progress == nil && opts.Progress != nil && len(missing) > 0 {
+		counter := &downloadProgress{report: opts.Progress, total: modelBytes}
+		opts.Progress(0, counter.total)
+		progress = counter
 	}
 	if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
 		return Installation{}, err

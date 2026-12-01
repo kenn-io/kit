@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -73,6 +74,10 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 		case "/checksums":
 			_, _ = fmt.Fprintf(w, "%x  %s\n", digest, name)
 		case "/archive":
+			if mode == "no archive" && requestCount(calls, "/archive") > 1 {
+				http.NotFound(w, req)
+				return
+			}
 			_, _ = w.Write(archive.Bytes())
 		case "/model.onnx", "/tokenizer.json", "/glintr100.onnx", "/yunet.onnx":
 			if req.URL.Path == "/tokenizer.json" && mode == "canceled" && !interrupted.Swap(true) {
@@ -349,4 +354,85 @@ func TestInstallReusesNewestTextBundle(t *testing.T) {
 			assert.Equal(t, int64(1), requestCount(calls, "/archive"))
 		})
 	}
+}
+
+func TestInstallUpgradesOlderBundle(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+	}{
+		{name: "approved"},
+		{name: "nil confirm"},
+		{name: "declined"},
+		{name: "confirm error"},
+		{name: "offline"},
+		{name: "archive fails", mode: "no archive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, assets, calls, closeServer := installFixture(t, tc.mode, nil)
+			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+			current, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+			var confirmed int64
+			opts.Confirm = func(_ context.Context, size int64) (bool, error) {
+				confirmed = size
+				switch tc.name {
+				case "declined":
+					return false, nil
+				case "confirm error":
+					return false, errors.New("approval required")
+				default:
+					return true, nil
+				}
+			}
+			if tc.name == "nil confirm" {
+				opts.Confirm = nil
+			}
+			if tc.name == "offline" {
+				closeServer()
+			}
+			got, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			if tc.name == "approved" {
+				assert.Equal(t, current.Executable, got.Executable)
+				assert.Equal(t, int64(2), requestCount(calls, "/archive"))
+			} else {
+				assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
+				_, err := os.Stat(filepath.Dir(current.Executable))
+				assert.True(t, errors.Is(err, os.ErrNotExist))
+			}
+			if opts.Confirm != nil {
+				assert.Equal(t, int64(bundleDownloadBytes), confirmed)
+			}
+			assert.NoError(t, checkBundle(older))
+			assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))
+			assert.Equal(t, int64(1), requestCount(calls, "/tokenizer.json"))
+			if tc.name == "nil confirm" || tc.name == "declined" || tc.name == "confirm error" {
+				assert.Equal(t, int64(1), requestCount(calls, "/archive"))
+				assert.Equal(t, int64(1), requestCount(calls, "/repos/kenn-io/kit/releases/tags/"+embedassets.BundleTag))
+			}
+			stages, err := filepath.Glob(filepath.Join(opts.DataDir, ".install-*"))
+			require.NoError(t, err)
+			assert.Empty(t, stages)
+		})
+	}
+}
+
+func TestInstallOlderBundleWithMissingModel(t *testing.T) {
+	client, assets, _, _ := installFixture(t, "no archive", nil)
+	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+	current, err := install(t.Context(), opts, client, assets)
+	require.NoError(t, err)
+	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+	modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(modelDir, assets[0].Name)))
+	got, err := install(t.Context(), opts, client, assets)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
+	missing, err := embedassets.MissingModel(modelDir, assets, true)
+	require.NoError(t, err)
+	assert.Empty(t, missing)
 }
