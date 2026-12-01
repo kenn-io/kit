@@ -132,7 +132,7 @@ func TestRetryRateLimitsStopsOnASpentQuota(t *testing.T) {
 					count := calls.Add(1)
 					w.WriteHeader(http.StatusTooManyRequests)
 					if count > test.rateLimits {
-						_, _ = io.WriteString(w, `{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}`)
+						_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota"}}`)
 					}
 				})
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second) //nolint:kennlint // deadlinetest: bounds the test if quota errors retry indefinitely

@@ -375,14 +375,14 @@ func TestKitRetriesProviderQuotaAndRateLimits(t *testing.T) {
 		name string
 		code string
 	}{
-		{"quota", "insufficient_quota"},
+		{"quota", "credit_balance_exhausted"},
 		{"rate limit", "rate_limit_exceeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				count := calls.Add(1)
-				if tc.code != "insufficient_quota" && count == 4 {
+				if tc.code == "rate_limit_exceeded" && count == 4 {
 					_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
 					return
 				}
@@ -400,7 +400,7 @@ func TestKitRetriesProviderQuotaAndRateLimits(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second) //nolint:kennlint // deadlinetest: bounds retries if the quota code is lost
 			defer cancel()
 			_, err = client.Encode(ctx, 2, []embedclient.Input{{Role: embedconfig.RoleDocument, Text: "hello"}})
-			if tc.code == "insufficient_quota" {
+			if tc.code == "credit_balance_exhausted" {
 				var apiErr *embedclient.APIError
 				require.ErrorAs(t, err, &apiErr)
 				assert.Equal(t, embedclient.ReasonQuotaExhausted, apiErr.Reason)

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -61,7 +60,7 @@ func retryCall[T any](ctx context.Context, r Retry, splitTimeout bool, call func
 			if !apiErr.Retryable() {
 				return zero, backoff.Permanent(err)
 			}
-			if (!r.RetryRateLimits || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.Reason == ReasonQuotaExhausted) && spent() {
+			if (!r.RetryRateLimits || apiErr.Reason != ReasonRateLimited) && spent() {
 				return zero, backoff.Permanent(err)
 			}
 			if apiErr.RetryAfter > 0 {

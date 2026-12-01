@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -25,7 +26,7 @@ func classifyFailure(status int, body []byte) Reason {
 		return ReasonInvalidRequest
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return ReasonCredentials
-	case status == http.StatusTooManyRequests && code == "insufficient_quota":
+	case status == http.StatusTooManyRequests && slices.Contains(spentQuotaCodes, code):
 		return ReasonQuotaExhausted
 	case status == http.StatusTooManyRequests:
 		return ReasonRateLimited
@@ -49,6 +50,14 @@ func classifyFailure(status int, body []byte) Reason {
 		return ReasonInputTooLong
 	}
 	return ReasonUnknown
+}
+
+var spentQuotaCodes = []string{
+	"insufficient_quota",
+	"credit_balance_exhausted",
+	"organization_usage_limit_exceeded",
+	"organization_spend_limit_exceeded",
+	"project_spend_limit_exceeded",
 }
 
 // errorCodeReasons maps the string error codes providers send to a Reason.
@@ -123,12 +132,16 @@ func errorDetail(body []byte) (code, message string) {
 	var nested struct {
 		Code    any    `json:"code"`
 		Message string `json:"message"`
+		Type    string `json:"type"`
 	}
 	var text string
 	switch {
 	case jsonv2.Unmarshal(envelope.Error, &nested) == nil:
 		if c := stringCode(nested.Code); c != "" {
 			code = c
+		}
+		if strings.EqualFold(nested.Type, "insufficient_quota") {
+			code = "insufficient_quota"
 		}
 		if nested.Message != "" {
 			message = nested.Message
