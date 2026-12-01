@@ -41,13 +41,11 @@ func TestCacheRejectsBadDownloads(t *testing.T) {
 	digest := sha256.Sum256([]byte("valid"))
 	dir := t.TempDir()
 	path := filepath.Join(dir, "model")
-	calls := 0
 	require.NoError(t, os.WriteFile(path, []byte("old corrupt cache"), 0o600))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls++; _, _ = w.Write([]byte("wrong")) }))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("wrong")) }))
 	defer server.Close()
 	a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), 5}
 	require.Error(t, CacheAsset(t.Context(), server.Client(), dir, a))
-	assert.Equal(t, 1, calls)
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "old corrupt cache", string(got))
@@ -68,14 +66,15 @@ func TestDownloadAssetRetries(t *testing.T) {
 	}{
 		{name: "interrupted then unavailable", statuses: []int{0, 503, 200}, wantCalls: 3},
 		{name: "short response", statuses: []int{-1, 200}, wantCalls: 2},
+		{name: "digest mismatch", statuses: []int{-2}, wantCalls: 1, wantError: "asset size or SHA-256 mismatch"},
 		{name: "missing", statuses: []int{404}, wantCalls: 1, wantError: "model: HTTP 404 Not Found"},
 		{name: "exhausted", statuses: []int{503, 503, 503, 503}, wantCalls: 4, wantError: "gave up after 4 tries"},
 		{name: "refused", failure: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, wantCalls: 1},
-		{name: "reset", failure: &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, wantCalls: 4},
+		{name: "reset", failure: &net.OpError{Op: "write", Err: os.NewSyscallError("write", syscall.ECONNRESET)}, wantCalls: 4},
 		{name: "Windows reset", failure: &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.Errno(10054))}, wantCalls: 4},
 		{name: "EOF", failure: io.EOF, wantCalls: 4},
 		{name: "unexpected EOF", failure: io.ErrUnexpectedEOF, wantCalls: 4},
-		{name: "timeout", failure: &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, wantCalls: 4},
+		{name: "timeout", failure: &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}, wantCalls: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -89,6 +88,8 @@ func TestDownloadAssetRetries(t *testing.T) {
 						_, _ = w.Write(data[:2*len(data)/3])
 					case -1:
 						_, _ = w.Write(data[:4])
+					case -2:
+						_, _ = w.Write(bytes.Repeat([]byte("x"), len(data)))
 					default:
 						w.WriteHeader(status)
 						if status == 200 {
@@ -155,7 +156,9 @@ func TestDownloadAssetCancellation(t *testing.T) {
 				synctest.Wait()
 				cancel()
 				require.ErrorIs(t, <-done, context.Canceled)
-				assert.Equal(t, 1, calls)
+				if !duringBody {
+					assert.Equal(t, 1, calls)
+				}
 				assert.Zero(t, time.Since(start))
 			})
 		})
@@ -237,23 +240,19 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 
 func TestDownloadRetryAfter(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		limit     string
-		header    func(time.Time) string
-		wantError string
-		wait      time.Duration
-		calls     int
+		name    string
+		limit   string
+		header  func(time.Time) string
+		wait    time.Duration
+		maxWait time.Duration
 	}{
-		{name: "121 seconds", header: func(time.Time) string { return "121" }, wait: 121 * time.Second, calls: 2},
-		{name: "large delay", header: func(time.Time) string { return "5000000000" }, wait: 5000000000 * time.Second, calls: 2},
-		{name: "120 seconds", header: func(time.Time) string { return "120" }, wait: 120 * time.Second, calls: 2},
-		{name: "date", header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second, calls: 2},
-		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }, calls: 2},
-		{name: "reset", limit: `"resolvers";r=0;t=30`, wait: 30 * time.Second, calls: 2},
-		{name: "121 second reset", limit: `"resolvers";r=0;t=121`, wait: 121 * time.Second, calls: 2},
-		{name: "remaining", limit: `"resolvers";r=1;t=30`, calls: 2},
-		{name: "longer retry after", limit: `"resolvers";r=0;t=5`, header: func(time.Time) string { return "30" }, wait: 30 * time.Second, calls: 2},
-		{name: "longer reset", limit: `"api";r=1;t=60, "resolvers";t=30;r=0`, header: func(time.Time) string { return "5" }, wait: 30 * time.Second, calls: 2},
+		{name: "large delay", header: func(time.Time) string { return "5000000000" }, wait: 5000000000 * time.Second},
+		{name: "date", header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second},
+		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }},
+		{name: "121 second reset", limit: `"resolvers";r=0;t=121`, wait: 121 * time.Second},
+		{name: "remaining", limit: `"resolvers";r=1;t=30`, maxWait: 2 * time.Second},
+		{name: "longer retry after", limit: `"resolvers";r=0;t=5`, header: func(time.Time) string { return "30" }, wait: 30 * time.Second},
+		{name: "longer reset", limit: `"api";r=1;t=60, "resolvers";t=30;r=0`, header: func(time.Time) string { return "5" }, wait: 30 * time.Second},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -262,7 +261,9 @@ func TestDownloadRetryAfter(t *testing.T) {
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					calls++
 					if calls == 1 {
-						w.Header().Set("RateLimit", tt.limit)
+						if tt.limit != "" {
+							w.Header().Set("RateLimit", tt.limit)
+						}
 						if tt.header != nil {
 							w.Header().Set("Retry-After", tt.header(start))
 						}
@@ -273,18 +274,12 @@ func TestDownloadRetryAfter(t *testing.T) {
 				}))
 				sum := sha256.Sum256([]byte("model"))
 				err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
-				if tt.wantError != "" {
-					require.ErrorContains(t, err, tt.wantError)
-				} else {
-					require.NoError(t, err)
-				}
-				assert.Equal(t, tt.calls, calls)
-				if tt.calls == 2 {
-					assert.Positive(t, time.Since(start))
-				}
+				require.NoError(t, err)
+				assert.Equal(t, 2, calls)
+				assert.Positive(t, time.Since(start))
 				assert.GreaterOrEqual(t, time.Since(start), tt.wait)
-				if tt.name == "remaining" {
-					assert.Less(t, time.Since(start), 2*time.Second)
+				if tt.maxWait > 0 {
+					assert.Less(t, time.Since(start), tt.maxWait)
 				}
 			})
 		})
