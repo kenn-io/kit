@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: codex/gpt-6.2-astra, at: "2026-12-01T17:51:06Z" }
+generated: { by: process:docs-update, at: "2026-12-01T17:51:06Z" }
 ---
 
 # Installing the local embedding server
