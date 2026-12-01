@@ -110,3 +110,38 @@ func TestScanPositions(t *testing.T) {
 		})
 	}
 }
+
+func TestScanUnretriedActions(t *testing.T) {
+	const message = "jdx/jactionlint: downloads without retry; install with kit-download and set executable"
+	for _, tt := range []struct {
+		name, step string
+		messages   []string
+	}{
+		{"tag", "uses: jdx/jactionlint@v2.3.0", []string{"4:9: " + message}},
+		{"commit", "uses: jdx/jactionlint@a65ab044e916760429068fe5794b8306abdfcbb9", []string{"4:9: " + message}},
+		{"case", "uses: JDX/JActionlint@v2", []string{"4:9: " + message}},
+		{"version only", "uses: jdx/jactionlint@v2.3.0\n        with: {version: 2.3.0}", []string{"4:9: " + message}},
+		{"empty executable", "uses: jdx/jactionlint@v2.3.0\n        with: {executable: ''}", []string{"4:9: " + message}},
+		{"named step", "name: Lint\n        uses: jdx/jactionlint@v2.3.0", []string{"5:9: " + message}},
+		{"executable", "uses: jdx/jactionlint@v2.3.0\n        with: {executable: '${{ runner.temp }}/jactionlint'}", nil},
+		{"other action", "uses: actions/checkout@v7", nil},
+		{"same owner", "uses: jdx/mise-action@v3", nil},
+		{"local action", "uses: ./.github/actions/jactionlint", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "jobs:\n  test:\n    steps:\n      - " + tt.step + "\n"
+			findings, err := Scan([]byte(src))
+			require.NoError(t, err)
+			var got []string
+			for _, finding := range findings {
+				got = append(got, fmt.Sprintf("%d:%d: %s", finding.Line, finding.Column, finding.Message))
+			}
+			assert.Equal(t, tt.messages, got)
+		})
+	}
+	findings, err := Scan([]byte("runs: {using: composite, steps: [{name: Lint, uses: jdx/jactionlint@v2}]}"))
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	assert.Equal(t, "composite", findings[0].Job)
+	assert.Equal(t, "Lint", findings[0].Step)
+}

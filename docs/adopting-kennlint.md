@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: codex/gpt-6, at: "2026-11-23T18:13:35Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-01T01:52:05Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -258,6 +258,11 @@ yarn, bun, pip, Docker pulls, apk, brew, cargo, pipx, and dnf.
 A bare `yarn`, with only options, counts as an install.
 Findings point at the command in `run: |` blocks and single-line plain values,
 and at the `run:` key otherwise.
+It also reports a step that uses a third-party action known to download a
+tool without retrying, unless the step sets the input that makes the action use
+an installed tool instead. The list holds `jdx/jactionlint`, whose bypass input
+is `executable`. Install the tool with `kit-download URL DEST SHA256`, then pass
+its path.
 The check does not follow other launchers (`timeout`, `xargs`, `bash -c`, or
 value-taking options of `sudo`, `env`, and `exec`), and does not flag unlisted
 commands that fetch, such as `docker run`, `go run module@version`, or
@@ -280,9 +285,14 @@ then twice that delay, between attempts. The example makes three attempts
 with waits of five and ten seconds. APT's error mode makes a failed mirror
 fetch return an error; plain `apt-get update` can exit successfully.
 
-`kit-download URL DEST` replaces DEST only after a successful download and
-removes its temporary file on failure. It retries three times with waits of
-five and ten seconds, a 30-second connection timeout, and a low-speed timeout.
+`kit-download URL DEST [SHA256]` replaces DEST only after a successful download
+and removes its temporary file on failure. With SHA256, a download whose bytes
+have another digest fails and is retried. It makes five attempts with waits of
+10, 20, 30, and 40 seconds, a 30-second connection timeout, and a low-speed
+timeout. Each attempt requests URL again. GitHub release downloads redirect to a
+signed URL that expires, github.com can hand out a redirect that has already
+expired, and the CDN then answers with status 618 until a fresh redirect
+arrives, which can take a minute or more.
 For `curl | sh` installers, download a file first, then run it. Downloads with
 authentication headers need a custom download command with an allow comment.
 Put `# workflowretry: allow <reason>` on the line where the command starts,

@@ -16,7 +16,8 @@
 - `lint/gclplugin` registers the analyzers as the `kennlint` golangci-lint
   module plugin.
 - `cmd/kennlint` runs analyzers, renders or checks configuration, and scans
-  workflow downloads with `kennlint workflow-retries`. Its `frontmatter`
+  workflow downloads, and uses of third-party actions that download without
+  retrying, with `kennlint workflow-retries`. Its `frontmatter`
   command checks git-tracked Markdown metadata against the Kenn OKF profile.
   Fixes fill only absent fields, preserve bodies, and never bump
   timestamps. Meaningful edits require a changed
