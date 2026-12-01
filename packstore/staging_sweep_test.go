@@ -244,6 +244,28 @@ func TestFilesystemRepairRetainsVerifiedStagingOnSyncFailure(t *testing.T) {
 	assert.Equal(t, content, mustReadFile(t, files[0]))
 }
 
+func TestFilesystemRepairRetainsVerifiedStagingOnPublicationFailure(t *testing.T) {
+	backend := attachedFilesystemBackend(t, "archive", "epoch-1")
+	content := []byte("verified backend repair publication failure")
+	hash := hashForTest(content)
+	original := syncFilesystemRootDir
+	t.Cleanup(func() { syncFilesystemRootDir = original })
+	blocked := false
+	syncFilesystemRootDir = func(dir *os.Root) error {
+		files, err := filepath.Glob(filepath.Join(dir.Name(), looseStagingPrefix+"*"))
+		if err == nil && len(files) > 0 && !blocked {
+			require.NoError(t, os.Mkdir(backend.Layout().LoosePath(hash), 0o700))
+			blocked = true
+		}
+		return original(dir)
+	}
+	_, err := backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: DurablePublication, SizeKnown: true, ExpectedSize: int64(len(content))})
+	require.Error(t, err)
+	files := matchingFiles(t, backend.Layout().LooseStagingDir(hash), looseStagingPrefix)
+	require.Len(t, files, 1)
+	assert.Equal(t, content, mustReadFile(t, files[0]))
+}
+
 func TestSweepStagingOnlyScansSelectedLayout(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
