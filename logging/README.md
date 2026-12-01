@@ -16,8 +16,10 @@ It supports:
   files, and stderr/file fanout.
 - Opening a daily log removes files and numbered rotations older than the seven
   UTC calendar dates ending on that date, except dates with active writers.
-  Cleanup errors are reported to stderr and file logging continues. Daily logs
-  use lock files in the same directory. An explicit `Path` is not trimmed.
+  Writers opened by daily mode or an explicit `Path` keep their date. Cleanup
+  errors are reported to stderr and file logging continues. Dated logs use
+  `.log.lock` sidecars and one `.log-retention.lock` per directory. An explicit
+  `Path` does not trim files.
 - Optional per-run id attributes and a file-only logger for TUI commands.
 
 ## Migration Notes
