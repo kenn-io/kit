@@ -952,7 +952,9 @@ func (c Client) checkCache(currentVersion, cleanVersion string, isDevBuild bool)
 	if isDevBuild {
 		cacheWindow = c.devCacheDuration()
 	}
-	if c.now().Sub(cached.CheckedAt) >= cacheWindow {
+	age := c.now().Sub(cached.CheckedAt)
+	// A future timestamp means the clock was wrong when the cache was saved.
+	if age < 0 || age >= cacheWindow {
 		return nil, false
 	}
 

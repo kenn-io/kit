@@ -39,10 +39,11 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 	require := require.New(t)
 	t.Parallel()
 
-	var checksumRequests atomic.Int64
+	var releaseRequests, checksumRequests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/kenn/tool/releases/latest":
+			releaseRequests.Add(1)
 			_ = json.NewEncoder(w).Encode(Release{
 				TagName: "v1.2.0",
 				Body:    "ignored",
@@ -71,10 +72,13 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 		Clock:            func() time.Time { return time.Unix(100, 0) },
 	}
 
+	futureClient := client
+	futureClient.Clock = func() time.Time { return time.Unix(100, 0).Add(48 * time.Hour) }
+	require.NoError(futureClient.saveCache("v1.1.0"))
+
 	info, err := client.Check(t.Context(), CheckOptions{GOOS: "linux", GOARCH: "amd64"})
-	if err != nil {
-		require.FailNow(fmt.Sprintf("Check: %v", err))
-	}
+	require.NoError(err)
+	require.Equal(int64(1), releaseRequests.Load())
 	if info == nil {
 		require.FailNow("expected update info")
 	}
@@ -93,6 +97,10 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 	if checksumRequests.Load() != 1 {
 		require.FailNow(fmt.Sprintf("checksum requests = %d", checksumRequests.Load()))
 	}
+	cached, err := client.loadCache()
+	require.NoError(err)
+	require.Equal("v1.2.0", cached.Version)
+	require.True(cached.CheckedAt.Equal(time.Unix(100, 0)))
 }
 
 func TestCheckDiscoversReleaseThroughWebRedirectByDefault(t *testing.T) {
@@ -952,6 +960,19 @@ func TestCheckCache(t *testing.T) {
 			cachedVersion:  "v1.0.0",
 			cacheAge:       2 * time.Hour,
 			wantDone:       false,
+		},
+		{
+			name:           "future cache on release build",
+			currentVersion: "v1.0.0",
+			cachedVersion:  "v1.0.0",
+			cacheAge:       -48 * time.Hour,
+		},
+		{
+			name:           "future cache on dev build",
+			currentVersion: "0.16.1-2-g75d300a",
+			isDevBuild:     true,
+			cachedVersion:  "v1.0.0",
+			cacheAge:       -48 * time.Hour,
 		},
 	}
 
