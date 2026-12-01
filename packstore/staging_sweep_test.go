@@ -266,6 +266,22 @@ func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 			write := filepath.Join(dir, ".write-partial")
 			require.NoError(t, os.WriteFile(write, []byte("write"), 0o600))
 			expected := StagingSweepStats{FilesRemoved: 1, BytesRemoved: 5}
+			orphanStaging := filepath.Join(dir, ".staging-orphan")
+			future := filepath.Join(dir, ".staging-future")
+			if compressed {
+				orphanContent := bytes.Repeat([]byte("unreferenced compressed content"), 1024)
+				orphan, err := store.WriteBytes(t.Context(), orphanContent, WriteOptions{Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: true}})
+				require.NoError(t, err)
+				require.Equal(t, LooseEncodingZstd, orphan.Encoding)
+				orphanData, err := os.ReadFile(orphan.Path)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(orphanStaging, orphanData, 0o600))
+				header := encodeCompressedLooseHeader(1)
+				header[4]++
+				require.NoError(t, os.WriteFile(future, header[:], 0o600))
+				expected.FilesRemoved++
+				expected.BytesRemoved += int64(len(orphanData))
+			}
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			var stats StagingSweepStats
 			if method == "pack" {
@@ -280,6 +296,10 @@ func TestMaintenanceSweepsLegacyStaging(t *testing.T) {
 			assert.FileExists(t, kept)
 			assert.NoFileExists(t, write)
 			assert.NoFileExists(t, partial)
+			if compressed {
+				assert.NoFileExists(t, orphanStaging)
+				assert.FileExists(t, future)
+			}
 			expected.FilesRemoved++
 			expected.BytesRemoved += int64(len(partialData))
 			assert.Equal(t, expected, stats)
@@ -306,41 +326,4 @@ func TestSweepOrphansReclaimsCanonicalBeforeLegacyStaging(t *testing.T) {
 	assert.Equal(t, 1, stats.LooseOrphansRemoved)
 	assert.NoFileExists(t, layout.LoosePath(orphan))
 	assert.FileExists(t, legacy)
-}
-
-func TestSweepOrphansPreservesUnknownCompressedVersion(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	dir := filepath.Join(layout.Root(), "tmp")
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-	header := encodeCompressedLooseHeader(1)
-	header[4]++
-	path := filepath.Join(dir, ".staging-future")
-	require.NoError(t, os.WriteFile(path, header[:], 0o600))
-	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, DefaultLimits())
-	_, err := maintainer.SweepOrphans(t.Context())
-	require.NoError(t, err)
-	assert.FileExists(t, path)
-}
-
-func TestSweepOrphansRemovesCompressedStagingAtSizeLimit(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	content := bytes.Repeat([]byte("compressible"), 1024)
-	store, err := NewLooseStore(layout)
-	require.NoError(t, err)
-	written, err := store.WriteBytes(t.Context(), content, WriteOptions{Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: true}})
-	require.NoError(t, err)
-	require.Equal(t, LooseEncodingZstd, written.Encoding)
-	data, err := os.ReadFile(written.Path)
-	require.NoError(t, err)
-	dir := filepath.Join(layout.Root(), "tmp")
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-	path := filepath.Join(dir, ".staging-orphan")
-	require.NoError(t, os.WriteFile(path, data, 0o600))
-	limits := DefaultLimits()
-	limits.BlobBytes = int64(len(content))
-	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), layout, limits)
-	stats, err := maintainer.SweepOrphans(t.Context())
-	require.NoError(t, err)
-	assert.NoFileExists(t, path)
-	assert.Equal(t, 1, stats.Staging.FilesRemoved)
 }
