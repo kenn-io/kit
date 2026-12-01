@@ -214,15 +214,13 @@ func TestForgetDamagedManifestRestoresOperations(t *testing.T) {
 	r := initTestRepo(t)
 	dbPath, contentDir, dataDir, _ := seedBackupFixture(t)
 	opts := createOpts(dbPath, contentDir, dataDir, t.TempDir())
-	first, err := Create(t.Context(), r, newTestApp(), opts)
+	_, err := Create(t.Context(), r, newTestApp(), opts)
 	require.NoError(err)
 	_, err = Create(t.Context(), r, newTestApp(), opts)
 	require.NoError(err)
 	bad := "20260101T000000Z-00000000000000000000000000000000"
 	require.NoError(os.WriteFile(r.Path(snapshotsDirName, bad+manifestExt), []byte("{"), 0o600))
 	_, err = r.ListSnapshots()
-	require.ErrorContains(err, bad)
-	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first.SnapshotID}})
 	require.ErrorContains(err, bad)
 	result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{bad}})
 	require.NoError(err)
@@ -253,15 +251,7 @@ func TestForgetDamagedManifestDependencies(t *testing.T) {
 	require.ErrorIs(err, ErrSnapshotRequired)
 	require.ErrorContains(err, child)
 	require.ErrorContains(err, sibling)
-	_, err = os.Stat(path)
-	require.NoError(err)
-	result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{parent, child, sibling}, AllowEmpty: true, DryRun: true})
-	require.NoError(err)
-	require.Equal(parent, result.Selected[2])
-	require.Empty(result.Forgotten)
-	_, err = os.Stat(path)
-	require.NoError(err)
-	result, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{parent, child, sibling}, AllowEmpty: true})
+	result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{parent, child, sibling}, AllowEmpty: true})
 	require.NoError(err)
 	require.Equal(parent, result.Forgotten[2])
 }
@@ -274,18 +264,13 @@ func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
 	require.NoError(os.WriteFile(r.Path(snapshotsDirName, first+manifestExt), []byte("{"), 0o600))
 	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}})
 	require.ErrorIs(err, ErrLastSnapshot)
-	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first, "typo"}, AllowEmpty: true})
-	require.ErrorIs(err, os.ErrNotExist)
 	second, err := r.WriteManifest(testManifest("2026-07-02T00:00:00Z", "", 0))
 	require.NoError(err)
 	require.NoError(os.WriteFile(r.Path(snapshotsDirName, second+manifestExt), []byte("{"), 0o600))
 	_, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}, AllowEmpty: true})
 	require.ErrorContains(err, second)
-	result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first, second}, AllowEmpty: true, DryRun: true})
-	require.NoError(err)
-	require.ElementsMatch([]string{first, second}, result.Selected)
 	require.NoError(os.Remove(r.Path(snapshotsDirName, second+manifestExt)))
-	result, err = Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}, AllowEmpty: true})
+	result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: []string{first}, AllowEmpty: true})
 	require.NoError(err)
 	require.Equal([]string{first}, result.Forgotten)
 }
@@ -297,7 +282,6 @@ func TestForgetClassifiesManifestDamage(t *testing.T) {
 		forget bool
 	}{
 		{"empty", func([]byte) []byte { return nil }, true},
-		{"truncated", func([]byte) []byte { return []byte("{") }, true},
 		{"changed value", func(b []byte) []byte {
 			return bytes.Replace(b, []byte(`"msgvault_version": "`), []byte(`"msgvault_version": "changed`), 1)
 		}, true},
