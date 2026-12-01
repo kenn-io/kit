@@ -1608,12 +1608,12 @@ func sweepStagingFiles(ctx context.Context, layout Layout, refs map[Hash]Referen
 			return nil
 		}
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr // Skip unreadable directories and continue with other shards.
 		}
 		entries, err := file.ReadDir(-1)
 		_ = file.Close()
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr // Skip unreadable directories and continue with other shards.
 		}
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
