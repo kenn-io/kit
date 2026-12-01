@@ -100,7 +100,7 @@ type FileOptions struct {
 	// Opening a daily log removes older dated files unless a writer has them open.
 	Dir string
 
-	// Path, when non-empty, names the log file itself, not a symlink to it.
+	// Path, when non-empty, names the log file.
 	// A dated file is locked while open; an explicit Path does not trim files.
 	Path string
 
@@ -510,8 +510,15 @@ func openRotatingFile(path string, maxBytes int64, keepRotated int) (*rotatingFi
 		return nil, fmt.Errorf("log path %q collides with a retention lock", path)
 	}
 	var lock *flock.Flock
-	if lockPath, ok := dailyLockPath(path); ok {
-		gate := flock.New(filepath.Join(filepath.Dir(path), dailyGateName))
+	lockTarget := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		lockTarget = resolved
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("resolve log path: %w", err)
+	}
+	if lockPath, ok := dailyLockPath(lockTarget); ok {
+		path = lockTarget
+		gate := flock.New(filepath.Join(filepath.Dir(lockTarget), dailyGateName))
 		if err := gate.Lock(); err != nil {
 			return nil, fmt.Errorf("lock log file: %w", err)
 		}

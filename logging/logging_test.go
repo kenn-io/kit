@@ -323,6 +323,27 @@ func TestDailyRetentionKeepsActiveWriter(t *testing.T) {
 	}
 }
 
+func TestDailyRetentionKeepsSymlinkTarget(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	old := filepath.Join(dir, "kit-2026-01-01.log")
+	writeFile(t, old, "old\n")
+	link := filepath.Join(t.TempDir(), "current.log")
+	if err := os.Symlink(old, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	logger, writer, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Path: link}})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	_, newer, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time {
+		return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC)
+	}})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, newer.Close()) })
+	logger.Info("still writing")
+	require.Contains(t, readFile(t, old), "still writing")
+}
+
 func TestDailyRetentionKeepsWriterInAnotherProcess(t *testing.T) {
 	if dir := os.Getenv("KIT_LOG_TEST_DIR"); dir != "" {
 		logger, result, err := NewLogger(Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time {
