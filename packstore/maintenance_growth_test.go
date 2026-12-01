@@ -191,8 +191,15 @@ func TestPackVerificationRevisitsRepairSkippedForRetryableFailure(t *testing.T) 
 func TestPackVerificationRetriesRepairSourceRead(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	content := bytes.Repeat([]byte("a"), 1024)
-	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
+	contents := repeatedContents(1, 2, 3)
+	entry := seedOneEntryPacks(t, layout, catalog, contents, time.Now())[0]
+	var content []byte
+	for _, candidate := range contents {
+		if hashForTest(candidate) == entry.Hash {
+			content = candidate
+		}
+	}
+	require.NotNil(t, content)
 	writeMaintenanceLoose(t, layout, content)
 	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
 	require.NoError(t, err)
@@ -217,6 +224,40 @@ func TestPackVerificationRetriesRepairSourceRead(t *testing.T) {
 	assert.Zero(t, stats.BlobsRetryable)
 	got, _ := readStoreTest(t, maintainer.store, entry.Hash)
 	assert.Equal(t, content, got)
+}
+
+func TestPackVerificationCountsCorruptAndRefusedRepairSources(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := bytes.Repeat([]byte("a"), 1024)
+	entry := seedOneEntryPacks(t, layout, catalog, [][]byte{content}, time.Now())[0]
+	writeMaintenanceLoose(t, layout, content)
+	writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
+	require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
+	file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+	require.NoError(t, err)
+	_, err = file.WriteAt([]byte{0xff}, entry.Offset)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	original := readLooseFile
+	readLooseFile = func(file *os.File) io.Reader {
+		if file.Name() == layout.CompressedLoosePath(entry.Hash) {
+			return failingReader{}
+		}
+		return file
+	}
+	t.Cleanup(func() { readLooseFile = original })
+
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsCorrupt)
+	assert.Equal(t, 1, stats.BlobsRetryable)
+	readLooseFile = original
+	stats, err = maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsPacked)
+	assert.Zero(t, stats.BlobsRetryable)
 }
 
 func TestPackVerificationClearsRetryAfterSamePassRepair(t *testing.T) {

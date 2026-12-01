@@ -161,7 +161,7 @@ func (m *Maintainer) pack(ctx context.Context, opts PackOptions, retry retryHash
 	if err != nil {
 		return stats, err
 	}
-	repairRetryable := false
+	repairRetryable := len(retry) > 0
 	if err := m.packCandidates(ctx, recoveries, opts, &stats, packCandidatePolicy{
 		commit:          m.catalog.AdoptPack,
 		openPin:         m.openVerificationPin,
@@ -305,6 +305,9 @@ func (m *Maintainer) dropDangling(
 			recoveries = append(recoveries, *recovery)
 			progress.repairPending = true
 		}
+		if _, pending := retry[entry.Hash]; pending {
+			progress.repairPending = true
+		}
 		stats.BlobsChecked++
 		progress.through = entry
 		if !progress.repairPending {
@@ -351,7 +354,7 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	logicalSize, valid, err := m.findAnyValidCanonicalLoose(ctx, entry.Hash, retry)
+	logicalSize, valid, err := m.findAnyValidCanonicalLoose(ctx, entry.Hash, stats, retry)
 	if err != nil {
 		return nil, err
 	}
@@ -1256,9 +1259,9 @@ func verifyLoosePathPinned(
 }
 
 func (m *Maintainer) findAnyValidCanonicalLoose(
-	ctx context.Context, hash Hash, retry retryHashes,
+	ctx context.Context, hash Hash, stats *PackStats, retry retryHashes,
 ) (int64, bool, error) {
-	var retryable bool
+	var retryable, corrupt bool
 	for _, candidate := range []struct {
 		path     string
 		encoding LooseEncoding
@@ -1285,12 +1288,16 @@ func (m *Maintainer) findAnyValidCanonicalLoose(
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return 0, false, err
 		} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrBlobTooLarge) {
-			_, failedRead := errors.AsType[*retryableLooseError](classifyLooseFailure(err))
-			retryable = retryable || failedRead
+			kinds := looseFailureKinds(classifyLooseFailure(err))
+			retryable = retryable || kinds.retryable
+			corrupt = corrupt || kinds.corrupt
 		}
 	}
 	if retryable {
 		retry.mark(hash)
+	}
+	if corrupt {
+		stats.BlobsCorrupt++
 	}
 	return 0, false, nil
 }

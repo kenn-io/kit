@@ -465,16 +465,15 @@ func TestSweepLooseRetriesReadFailure(t *testing.T) {
 	original := readLooseFile
 	readLooseFile = func(*os.File) io.Reader { return failingReader{} }
 	t.Cleanup(func() { readLooseFile = original })
-	var stats PackStats
-
-	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(err)
 	assert.Zero(stats.BlobsCorrupt)
 	assert.Equal(1, stats.BlobsRetryable)
 	assert.FileExists(layout.LoosePath(entry.Hash))
 
 	readLooseFile = original
-	stats = PackStats{}
-	require.NoError(maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), nil))
+	stats, err = maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(err)
 	assert.Equal(1, stats.LooseSwept)
 	assert.Zero(stats.BlobsRetryable)
 }
