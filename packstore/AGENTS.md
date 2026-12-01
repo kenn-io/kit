@@ -52,8 +52,9 @@
   Count entries blocked by a size limit in `BlobsDeferredOversized` and advance
   the cursor past them.
   `MaxVerifyDuration` bounds the same sweep by time after listing and sorting,
-  allowing at least one entry per pass. When both limits are zero, examine every
-  indexed entry, reading only those with a canonical loose candidate.
+  allowing at least one packed payload read when available unless the byte
+  limit stops the pass first. When both limits are zero, examine every indexed
+  entry, reading only those with a canonical loose candidate.
   Capture the last indexed entry at the start of each sweep
   so continued ingestion cannot postpone revisiting older entries. A failed or
   canceled pass keeps the entries it examined, so a deadline that keeps

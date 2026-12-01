@@ -38,8 +38,9 @@ type PackOptions struct {
 	// A new Maintainer starts a fresh sweep.
 	MaxVerifyBytes int64
 	// MaxVerifyDuration is a soft limit on packed-entry checks per pass. The
-	// timer starts after listing and sorting entries, and at least one entry is
-	// examined, so a slow entry can exceed the limit. Cancellation still errors.
+	// timer starts after listing and sorting entries. At least one packed payload
+	// is read when available unless the byte limit stops the pass first, so a
+	// slow entry can exceed the duration. Cancellation still errors.
 	// A positive limit reads live entries and resumes like MaxVerifyBytes. When
 	// both limits are positive, the first reached stops the sweep. Zero is unlimited.
 	MaxVerifyDuration time.Duration
@@ -271,7 +272,6 @@ func (m *Maintainer) dropDangling(
 	}
 	var recoveries []Candidate
 	remaining := opts.MaxVerifyBytes
-	examined := false
 	for _, entry := range indexed {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -285,7 +285,7 @@ func (m *Maintainer) dropDangling(
 			}
 		}
 		if (opts.MaxVerifyBytes > 0 && remaining == 0) ||
-			(opts.MaxVerifyDuration > 0 && examined && time.Since(started) >= opts.MaxVerifyDuration) {
+			(opts.MaxVerifyDuration > 0 && stats.BlobsChecked > 0 && time.Since(started) >= opts.MaxVerifyDuration) {
 			stats.VerificationPending = true
 			return recoveries, nil
 		}
@@ -293,7 +293,6 @@ func (m *Maintainer) dropDangling(
 		if err != nil {
 			return nil, err
 		}
-		examined = true
 		if recovery != nil {
 			recoveries = append(recoveries, *recovery)
 			progress.repairPending = true
