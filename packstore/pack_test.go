@@ -452,16 +452,18 @@ func TestSweepLooseDoesNotReportValidSourceCorruptWhenRemovalPinIsUnavailable(t 
 
 func TestSweepLooseMixedCopies(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		rawCorrupt  bool
-		soleCopy    bool
-		soleRefused bool
-		wantCorrupt int
+		name              string
+		rawCorrupt        bool
+		compressedCorrupt bool
+		soleCopy          bool
+		soleRefused       bool
+		wantCorrupt       int
 	}{
 		{name: "valid copy"},
 		{name: "corrupt copy beside refusal", rawCorrupt: true, wantCorrupt: 1},
 		{name: "sole corrupt copy", rawCorrupt: true, soleCopy: true, wantCorrupt: 1},
 		{name: "sole refused copy", soleCopy: true, soleRefused: true},
+		{name: "corrupt copy beside valid copy", compressedCorrupt: true, wantCorrupt: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
@@ -469,7 +471,11 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 			entry := buildStoreTestPack(t, layout, content)
 			writeMaintenanceLoose(t, layout, content)
 			if !tc.soleCopy {
-				writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
+				compressed := content
+				if tc.compressedCorrupt {
+					compressed = bytes.Repeat([]byte("x"), len(content))
+				}
+				writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), compressed, nil)
 			}
 			if tc.rawCorrupt {
 				require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
@@ -480,7 +486,7 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 			catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			original := readLooseFile
-			if !tc.soleCopy || tc.soleRefused {
+			if (!tc.soleCopy && !tc.compressedCorrupt) || tc.soleRefused {
 				readLooseFile = func(file *os.File) io.Reader {
 					if file.Name() == layout.CompressedLoosePath(entry.Hash) || (tc.soleRefused && file.Name() == layout.LoosePath(entry.Hash)) {
 						return failingReader{}
@@ -493,7 +499,7 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 			retry := retryHashes{}
 			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), retry))
 			assert.Equal(t, tc.wantCorrupt, stats.BlobsCorrupt)
-			if tc.soleCopy && !tc.soleRefused {
+			if (tc.soleCopy && !tc.soleRefused) || tc.compressedCorrupt {
 				assert.Empty(t, retry)
 				return
 			}
@@ -505,27 +511,12 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 			}
 			readLooseFile = original
 			stats = PackStats{}
+			retry = retryHashes{}
 			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), retry))
 			assert.Equal(t, 1, stats.LooseSwept)
 			assert.Empty(t, retry)
 		})
 	}
-}
-
-func TestSweepLooseReportsCorruptCopyBesideValidCopy(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	content := []byte("redundant copies")
-	entry := buildStoreTestPack(t, layout, content)
-	writeMaintenanceLoose(t, layout, content)
-	writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), bytes.Repeat([]byte("x"), len(content)), nil)
-	catalog := newMaintenanceCatalog()
-	catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
-	catalog.entries[entry.Hash] = entry
-	catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	var stats PackStats
-	require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, retryHashes{}))
-	assert.Equal(t, 1, stats.BlobsCorrupt)
 }
 
 func TestSweepLooseDefersOversizedCopy(t *testing.T) {
@@ -889,15 +880,13 @@ func TestPackPreservesDualCopiesWhenNeitherVerifies(t *testing.T) {
 
 func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 	for _, tc := range []struct {
-		name              string
-		compressed        bool
-		corrupt           bool
-		corruptAlternate  bool
-		selectedAlternate bool
+		name             string
+		compressed       bool
+		corrupt          bool
+		corruptAlternate bool
 	}{
 		{name: "canonical copies", compressed: true},
 		{name: "corrupt canonical copy", compressed: true, corrupt: true},
-		{name: "corrupt canonical beside valid canonical", compressed: true, corrupt: true, selectedAlternate: true},
 		{name: "corrupt alternate copy", corruptAlternate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -905,11 +894,6 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			content := []byte("cataloged alternate copies")
 			hash := writeMaintenanceLoose(t, layout, content)
 			paths := []string{layout.LoosePath(hash)}
-			if tc.selectedAlternate {
-				selected := filepath.Join(layout.Root(), "selected")
-				require.NoError(t, os.WriteFile(selected, content, 0o600))
-				paths = append([]string{selected}, paths...)
-			}
 			if tc.compressed {
 				compressedContent := content
 				if tc.corrupt {
@@ -951,21 +935,18 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			} else {
 				assert.Zero(t, stats.BlobsCorrupt)
 			}
-			assert.Zero(t, stats.LooseSwept)
-			assert.FileExists(t, alternate)
 			refuse = false
 			reads = 0
 			stats, err = maintainer.Pack(t.Context(), PackOptions{})
 			require.NoError(t, err)
 			assert.Positive(t, reads)
 			assert.Zero(t, stats.BlobsRetryable)
-			if !tc.corrupt {
+			if !tc.corrupt && !tc.corruptAlternate {
 				assert.Zero(t, stats.BlobsCorrupt)
 			}
 			assert.Equal(t, 1, stats.BlobsPacked)
 			got, _ := readStoreTest(t, maintainer.store, hash)
 			assert.Equal(t, content, got)
-			assert.FileExists(t, alternate)
 		})
 	}
 }

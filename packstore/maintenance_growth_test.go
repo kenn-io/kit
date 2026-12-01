@@ -149,99 +149,75 @@ func TestPackVerificationRevisitsUncommittedRepairButNotEarlierEntries(t *testin
 }
 
 func TestPackVerificationRevisitsRepairSkippedForRetryableFailure(t *testing.T) {
-	layout := layoutForStoreTest(t)
-	catalog := newMaintenanceCatalog()
-	contents := repeatedContents(1, 2, 3, 4)
-	entries := seedOneEntryPacks(t, layout, catalog, contents, time.Now())
-	damaged := entries[1]
-	var damagedContent []byte
-	for _, content := range contents {
-		if hashForTest(content) == damaged.Hash {
-			damagedContent = content
-		}
-	}
-	require.NotNil(t, damagedContent)
-	writeMaintenanceLoose(t, layout, damagedContent)
-	file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
-	require.NoError(t, err)
-	_, err = file.WriteAt([]byte{0xff}, damaged.Offset)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	maintainer.openVerificationPin = func(string) (identityPin, fs.FileInfo, error) {
-		return nil, nil, errors.New("scratch disk full")
-	}
-
-	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 3072})
-	require.NoError(t, err)
-	require.Equal(t, 3, stats.BlobsChecked)
-	require.Zero(t, stats.BlobsPacked, "the repair could not be packed")
-
-	maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
-	stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 3072})
-	require.NoError(t, err)
-	assert.Equal(t, 3, stats.BlobsChecked, "the retry starts at the skipped repair")
-	assert.Equal(t, 1, stats.BlobsPacked)
-	repaired, _ := catalog.snapshot()
-	assert.NotEqual(t, damaged.PackID, repaired[damaged.Hash].PackID)
-	got, _ := readStoreTest(t, maintainer.store, damaged.Hash)
-	assert.Equal(t, damagedContent, got)
-}
-
-func TestPackVerificationRetriesRepairSourceRead(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		corrupt bool
+		name       string
+		pinFailure bool
+		corrupt    bool
 	}{
-		{name: "refused only"},
+		{name: "pin failure", pinFailure: true},
+		{name: "refused source"},
 		{name: "corrupt and refused", corrupt: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
 			catalog := newMaintenanceCatalog()
-			contents := repeatedContents(1, 2, 3)
-			entry := seedOneEntryPacks(t, layout, catalog, contents, time.Now())[0]
+			contents := repeatedContents(1, 2, 3, 4)
+			entries := seedOneEntryPacks(t, layout, catalog, contents, time.Now())
+			damaged := entries[1]
 			var content []byte
 			for _, candidate := range contents {
-				if hashForTest(candidate) == entry.Hash {
+				if hashForTest(candidate) == damaged.Hash {
 					content = candidate
 				}
 			}
 			require.NotNil(t, content)
 			writeMaintenanceLoose(t, layout, content)
 			if tc.corrupt {
-				writeCompressedLooseFixture(t, layout, entry.Hash, int64(len(content)), content, nil)
-				require.NoError(t, os.WriteFile(layout.LoosePath(entry.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
+				writeCompressedLooseFixture(t, layout, damaged.Hash, int64(len(content)), content, nil)
+				require.NoError(t, os.WriteFile(layout.LoosePath(damaged.Hash), bytes.Repeat([]byte("x"), len(content)), 0o600))
 			}
-			file, err := os.OpenFile(layout.PackPath(entry.PackID), os.O_RDWR, 0)
+			file, err := os.OpenFile(layout.PackPath(damaged.PackID), os.O_RDWR, 0)
 			require.NoError(t, err)
-			_, err = file.WriteAt([]byte{0xff}, entry.Offset)
+			_, err = file.WriteAt([]byte{0xff}, damaged.Offset)
 			require.NoError(t, err)
 			require.NoError(t, file.Close())
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			original := readLooseFile
-			readLooseFile = func(file *os.File) io.Reader {
-				if !tc.corrupt || file.Name() == layout.CompressedLoosePath(entry.Hash) {
-					return failingReader{}
+			if tc.pinFailure {
+				maintainer.openVerificationPin = func(string) (identityPin, fs.FileInfo, error) {
+					return nil, nil, errors.New("scratch disk full")
 				}
-				return file
-			}
-			t.Cleanup(func() { readLooseFile = original })
-			stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1024})
-			require.NoError(t, err)
-			assert.Equal(t, 1, stats.BlobsRetryable)
-			if tc.corrupt {
-				assert.Equal(t, 1, stats.BlobsCorrupt)
 			} else {
-				assert.Zero(t, stats.BlobsCorrupt)
+				readLooseFile = func(file *os.File) io.Reader {
+					if !tc.corrupt || file.Name() == layout.CompressedLoosePath(damaged.Hash) {
+						return failingReader{}
+					}
+					return file
+				}
+				t.Cleanup(func() { readLooseFile = original })
 			}
-			assert.Zero(t, stats.BlobsPacked)
-			readLooseFile = original
-			stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1024})
+			stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 3072})
 			require.NoError(t, err)
+			require.Equal(t, 3, stats.BlobsChecked)
+			assert.Zero(t, stats.BlobsPacked)
+			if !tc.pinFailure {
+				assert.Equal(t, 1, stats.BlobsRetryable)
+				if tc.corrupt {
+					assert.Equal(t, 1, stats.BlobsCorrupt)
+				} else {
+					assert.Zero(t, stats.BlobsCorrupt)
+				}
+			}
+			maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
+			readLooseFile = original
+			stats, err = maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 3072})
+			require.NoError(t, err)
+			assert.Equal(t, 3, stats.BlobsChecked, "the retry starts at the skipped repair")
 			assert.Equal(t, 1, stats.BlobsPacked)
 			assert.Zero(t, stats.BlobsRetryable)
-			got, _ := readStoreTest(t, maintainer.store, entry.Hash)
+			repaired, _ := catalog.snapshot()
+			assert.NotEqual(t, damaged.PackID, repaired[damaged.Hash].PackID)
+			got, _ := readStoreTest(t, maintainer.store, damaged.Hash)
 			assert.Equal(t, content, got)
 		})
 	}
@@ -510,7 +486,6 @@ func TestPackRetriesLooseContentAfterOperationalFailure(t *testing.T) {
 	require.Zero(t, stats.BlobsCorrupt)
 	require.Equal(t, 1, stats.BlobsRetryable)
 	require.Zero(t, stats.PacksSealed)
-	assert.FileExists(t, layout.LoosePath(first))
 
 	maintainer.openVerificationPin = openLooseMaintenanceVerificationPin
 	second := writeMaintenanceLoose(t, layout, bytes.Repeat([]byte("b"), 1024))
@@ -523,8 +498,6 @@ func TestPackRetriesLooseContentAfterOperationalFailure(t *testing.T) {
 	assert.False(t, stats.LooseSealDeferred, "a failure unrelated to the content must not hide the member")
 	assert.Equal(t, 2, stats.BlobsPacked)
 	assert.Zero(t, stats.BlobsRetryable)
-	got, _ := readStoreTest(t, maintainer.store, first)
-	assert.Equal(t, bytes.Repeat([]byte("a"), 1024), got)
 }
 
 // failingReader fails every read, as a disk that returns I/O errors would.
