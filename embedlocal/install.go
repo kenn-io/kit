@@ -49,8 +49,9 @@ type InstallOptions struct {
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
 	// reports zero once the bundle's release size is known, and later calls
-	// follow each chunk read from the network. Progress runs on the installing
-	// goroutine and should return quickly.
+	// follow each chunk read from the network. If an optional bundle upgrade fails,
+	// the total changes to bytes already downloaded plus remaining model bytes.
+	// Progress runs on the installing goroutine and should return quickly.
 	Progress func(downloaded, total int64)
 }
 
@@ -227,6 +228,13 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 			}
 			if !older {
 				return Installation{}, err
+			}
+			if len(missing) == 0 {
+				return result, nil
+			}
+			if counter, ok := progress.(*downloadProgress); ok {
+				counter.total = counter.downloaded + modelBytes
+				counter.report(counter.downloaded, counter.total)
 			}
 		}
 	}
