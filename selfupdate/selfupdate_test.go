@@ -76,7 +76,9 @@ func TestCheckFindsUpdateAndChecksumAsset(t *testing.T) {
 	require.NoError(futureClient.saveCache("v1.1.0"))
 
 	info, err := client.Check(t.Context(), CheckOptions{GOOS: "linux", GOARCH: "amd64"})
-	require.NoError(err)
+	if err != nil {
+		require.FailNow(fmt.Sprintf("Check: %v", err))
+	}
 	if info == nil {
 		require.FailNow("expected update info")
 	}
@@ -964,6 +966,7 @@ func TestCheckCache(t *testing.T) {
 			currentVersion: "v1.0.0",
 			cachedVersion:  "v1.0.0",
 			cacheAge:       -48 * time.Hour,
+			wantDone:       false,
 		},
 		{
 			name:           "future cache on dev build",
@@ -971,6 +974,7 @@ func TestCheckCache(t *testing.T) {
 			isDevBuild:     true,
 			cachedVersion:  "v1.0.0",
 			cacheAge:       -48 * time.Hour,
+			wantDone:       false,
 		},
 	}
 
