@@ -467,25 +467,33 @@ func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
 	assert.Equal(t, updates[revised].total, updates[len(updates)-1].total)
 }
 
-func TestInstallUpgradeFailureWithSymlinkedModel(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "no archive", nil)
-	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-	current, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
-	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-	modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
-	require.NoError(t, err)
-	actual := modelDir + "-actual"
-	require.NoError(t, os.Rename(modelDir, actual))
-	if err := os.Symlink(actual, modelDir); err != nil && runtime.GOOS == "windows" {
-		t.Skipf("symlink unavailable: %v", err)
-	} else {
-		require.NoError(t, err)
+func TestInstallUpgradeWithSymlinkedModel(t *testing.T) {
+	for _, mode := range []string{"success", "no archive"} {
+		t.Run(mode, func(t *testing.T) {
+			client, assets, _, _ := installFixture(t, mode, nil)
+			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+			current, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+			require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+			modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
+			require.NoError(t, err)
+			actual := modelDir + "-actual"
+			require.NoError(t, os.Rename(modelDir, actual))
+			if err := os.Symlink(actual, modelDir); err != nil && runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable: %v", err)
+			} else {
+				require.NoError(t, err)
+			}
+			got, err := install(t.Context(), opts, client, assets)
+			require.NoError(t, err)
+			if mode == "success" {
+				assert.Equal(t, current.Executable, got.Executable)
+			} else {
+				assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
+			}
+		})
 	}
-	got, err := install(t.Context(), opts, client, assets)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
 }
 
 func TestInstallUpgradeFailureReportsCompletion(t *testing.T) {

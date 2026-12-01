@@ -233,22 +233,21 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 				counter.total = counter.downloaded + modelBytes
 				counter.report(counter.downloaded, counter.total)
 			}
-			if len(missing) == 0 {
-				return result, nil
-			}
 		}
 	}
-	if progress == nil && opts.Progress != nil && len(missing) > 0 {
-		counter := &downloadProgress{report: opts.Progress, total: modelBytes}
-		opts.Progress(0, counter.total)
-		progress = counter
-	}
-	if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
-		return Installation{}, err
-	}
-	for _, a := range missing {
-		if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
+	if len(missing) > 0 {
+		if progress == nil && opts.Progress != nil {
+			counter := &downloadProgress{report: opts.Progress, total: modelBytes}
+			opts.Progress(0, counter.total)
+			progress = counter
+		}
+		if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
 			return Installation{}, err
+		}
+		for _, a := range missing {
+			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
+				return Installation{}, err
+			}
 		}
 	}
 	return result, nil
