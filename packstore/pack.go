@@ -92,20 +92,27 @@ type PackStats struct {
 	Staging StagingSweepStats
 }
 
-// retryHashes maps each hash left for a later pass to whether a noncanonical
-// path, which the final sweep cannot revisit, was refused.
-type retryHashes map[Hash]bool
+// retryHashes tracks unfinished hashes and failures already counted before
+// the final sweep. A refused noncanonical path cannot be revisited there.
+type retryHashes map[Hash]retryState
+
+type retryState struct {
+	outsideSweep bool
+	counted      looseKinds
+}
 
 func (r retryHashes) mark(hash Hash, outsideSweep bool) {
 	if r != nil {
-		r[hash] = r[hash] || outsideSweep
+		state := r[hash]
+		state.outsideSweep = state.outsideSweep || outsideSweep
+		r[hash] = state
 	}
 }
 
 func (r retryHashes) settle(hash Hash, unfinished bool) {
 	if unfinished {
 		r.mark(hash, false)
-	} else if !r[hash] {
+	} else if !r[hash].outsideSweep {
 		delete(r, hash)
 	}
 }
@@ -876,6 +883,11 @@ func (m *Maintainer) packCandidates(
 			kinds.count(stats)
 			if kinds.retryable {
 				policy.retry.mark(group.Hash, found)
+				if found && policy.retry != nil {
+					state := policy.retry[group.Hash]
+					state.counted = kinds
+					policy.retry[group.Hash] = state
+				}
 			}
 			if !found {
 				note(kinds.skip())
@@ -1057,7 +1069,7 @@ func (m *Maintainer) prepareCandidate(
 	}
 	if selected != nil {
 		if refused != nil {
-			return selected, selectedPath, selectedPin, true, refused
+			return selected, selectedPath, selectedPin, true, errors.Join(corrupt, refused)
 		}
 		return selected, selectedPath, selectedPin, true, nil
 	}
@@ -1568,7 +1580,8 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		if failure != nil {
 			kinds = looseFailureKinds(failure)
 			if verified == 0 {
-				kinds.count(stats)
+				counted := retry[entry.Hash].counted
+				looseKinds{corrupt: kinds.corrupt && !counted.corrupt, oversized: kinds.oversized && !counted.oversized}.count(stats)
 			}
 		}
 		retry.settle(entry.Hash, kinds.retryable)

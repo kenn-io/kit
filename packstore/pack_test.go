@@ -514,7 +514,7 @@ func TestSweepLooseMixedCopies(t *testing.T) {
 			}
 			t.Cleanup(func() { readLooseFile = original })
 			var stats PackStats
-			retry := retryHashes{entry.Hash: false}
+			retry := retryHashes{entry.Hash: {}}
 			require.NoError(t, maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, new([]string), retry))
 			assert.Equal(t, tc.wantCorrupt, stats.BlobsCorrupt)
 			if tc.soleCopy {
@@ -866,14 +866,16 @@ func TestPackPreservesDualCopiesWhenNeitherVerifies(t *testing.T) {
 
 func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		compressed    bool
-		corrupt       bool
-		twoAlternates bool
+		name             string
+		compressed       bool
+		corrupt          bool
+		twoAlternates    bool
+		corruptAlternate bool
 	}{
 		{name: "canonical copies", compressed: true},
 		{name: "two alternates", twoAlternates: true},
 		{name: "corrupt canonical copy", compressed: true, corrupt: true},
+		{name: "corrupt alternate copy", twoAlternates: true, corruptAlternate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
@@ -893,7 +895,11 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			paths = append(paths, alternate)
 			if tc.twoAlternates {
 				second := filepath.Join(layout.Root(), "alternate-two")
-				require.NoError(t, os.WriteFile(second, content, 0o600))
+				secondContent := content
+				if tc.corruptAlternate {
+					secondContent = bytes.Repeat([]byte("x"), len(content))
+				}
+				require.NoError(t, os.WriteFile(second, secondContent, 0o600))
 				paths = append(paths, second)
 			}
 			catalog := newMaintenanceCatalog()
@@ -911,7 +917,7 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 1, stats.BlobsPacked)
 			assert.Equal(t, 1, stats.BlobsRetryable)
-			if tc.corrupt {
+			if tc.corrupt || tc.corruptAlternate {
 				assert.Equal(t, 1, stats.BlobsCorrupt)
 			} else {
 				assert.Zero(t, stats.BlobsCorrupt)
@@ -922,9 +928,13 @@ func TestPackReportsRefusedNoncanonicalCopy(t *testing.T) {
 			assert.FileExists(t, alternate)
 			got, _ := readStoreTest(t, maintainer.store, hash)
 			assert.Equal(t, content, got)
+			readLooseFile = original
 			stats, err = maintainer.Pack(t.Context(), PackOptions{})
 			require.NoError(t, err)
 			assert.Zero(t, stats.BlobsRetryable)
+			if !tc.corrupt {
+				assert.Zero(t, stats.BlobsCorrupt)
+			}
 			assert.Zero(t, stats.BlobsPacked)
 			assert.FileExists(t, alternate)
 			if tc.twoAlternates {
