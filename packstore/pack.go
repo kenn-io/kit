@@ -137,7 +137,8 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	for _, reference := range inventory.References {
 		refs[reference.Hash] = reference
 	}
-	recoveries, err := m.dropDangling(ctx, &stats, refs, opts.MaxVerifyBytes, &progress)
+	countedCorrupt := make(map[Hash]struct{})
+	recoveries, err := m.dropDangling(ctx, &stats, refs, opts.MaxVerifyBytes, &progress, countedCorrupt)
 	if err != nil {
 		return stats, err
 	}
@@ -146,6 +147,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		commit:          m.catalog.AdoptPack,
 		openPin:         m.openVerificationPin,
 		replaceMappings: true,
+		countedCorrupt:  countedCorrupt,
 		noteSkip: func(_ context.Context, _ candidateGroup, skip looseSkip) {
 			repairRetryable = repairRetryable || skip == looseRetryable
 		},
@@ -175,7 +177,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		}
 	}
 	var staging []string
-	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging); err != nil {
+	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging, countedCorrupt); err != nil {
 		return stats, err
 	}
 	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
@@ -229,7 +231,7 @@ func (m *Maintainer) cleanPackStaging(ctx context.Context) error {
 }
 
 func (m *Maintainer) dropDangling(
-	ctx context.Context, stats *PackStats, refs map[Hash]Reference, maxVerifyBytes int64, progress *verificationProgress,
+	ctx context.Context, stats *PackStats, refs map[Hash]Reference, maxVerifyBytes int64, progress *verificationProgress, countedCorrupt map[Hash]struct{},
 ) ([]Candidate, error) {
 	records, err := m.catalog.ListPackRecords(ctx)
 	if err != nil {
@@ -276,7 +278,7 @@ func (m *Maintainer) dropDangling(
 			stats.VerificationPending = true
 			return recoveries, nil
 		}
-		recovery, read, err := m.repairIndexed(ctx, stats, refs, entry, maxVerifyBytes > 0)
+		recovery, read, err := m.repairIndexed(ctx, stats, refs, entry, maxVerifyBytes > 0, countedCorrupt)
 		if err != nil {
 			return nil, err
 		}
@@ -303,7 +305,7 @@ func compareVerificationEntry(a, b IndexEntry) int {
 	return cmp.Or(cmp.Compare(a.PackID, b.PackID), cmp.Compare(a.Offset, b.Offset), cmp.Compare(a.Hash, b.Hash))
 }
 
-func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs map[Hash]Reference, entry IndexEntry, bounded bool) (*Candidate, bool, error) {
+func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs map[Hash]Reference, entry IndexEntry, bounded bool, countedCorrupt map[Hash]struct{}) (*Candidate, bool, error) {
 	if _, err := os.Stat(m.layout.PackPath(entry.PackID)); errors.Is(err, fs.ErrNotExist) {
 		if err := m.catalog.DeleteIndexEntry(ctx, entry.Hash); err != nil {
 			return nil, false, err
@@ -332,7 +334,7 @@ func (m *Maintainer) repairIndexed(ctx context.Context, stats *PackStats, refs m
 		return nil, true, nil
 	}
 	corrupt := errors.Is(ClassifyIntegrityError(err), ErrPhysicalCorrupt)
-	read = payloadRead || (read && corrupt)
+	read = read && (corrupt || errors.Is(err, ErrBlobTooLarge))
 	if corrupt {
 		stats.BlobsCorrupt++
 		countedCorrupt[entry.Hash] = struct{}{}
@@ -784,6 +786,7 @@ func resolveCandidatePath(root, path string) string {
 type packCatalogCommit func(context.Context, PackRecord, []Adoption) error
 
 type packCandidatePolicy struct {
+	countedCorrupt  map[Hash]struct{}
 	commit          packCatalogCommit
 	openPin         identityPinOpener
 	replaceMappings bool
@@ -864,7 +867,9 @@ func (m *Maintainer) packCandidates(
 				stats.BlobsDeferredOversized++
 				skip = looseOversized
 			} else {
-				stats.BlobsCorrupt++
+				if _, counted := policy.countedCorrupt[candidate.Hash]; !counted {
+					stats.BlobsCorrupt++
+				}
 			}
 			if retryable {
 				skip = looseRetryable
@@ -1414,7 +1419,7 @@ func validateSealedOutput(path string, limits Limits) error {
 	return reader.Close()
 }
 
-func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats, staging *[]string) error {
+func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats, staging *[]string, countedCorrupt map[Hash]struct{}) error {
 	indexed, err := m.catalog.ListIndexed(ctx)
 	if err != nil {
 		return err
@@ -1493,7 +1498,7 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 				stats.LooseSwept++
 			}
 		}
-		if present > 0 && verified == 0 {
+		if _, counted := countedCorrupt[entry.Hash]; present > 0 && verified == 0 && !counted {
 			stats.BlobsCorrupt++
 		}
 	}

@@ -169,10 +169,7 @@ func (s *Store) openPackedStreamWithPolicy(
 	}
 	stream, err := slot.reader.OpenBlobWithOptions(ctx, footer, streamOptions)
 	if err != nil {
-		_, payloadRead := errors.AsType[interface {
-			error
-			PayloadRead()
-		}](err)
+		_, payloadRead := errors.AsType[*pack.PayloadReadError](err)
 		return nil, 0, payloadRead, errors.Join(mapPackStreamLimit(err), release())
 	}
 	return &packedVerifiedStream{reader: stream, release: release}, int64(footer.RawLen), true, nil
