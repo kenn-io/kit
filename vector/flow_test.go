@@ -179,7 +179,7 @@ func TestFillAndSearchAfterRequestRefusal(t *testing.T) {
 	}{
 		{"413", http.StatusRequestEntityTooLarge, ""},
 		{"400 count", http.StatusBadRequest, `{"error":{"message":"maximum number of inputs per request is 1"}}`},
-		{"400 tokens", http.StatusBadRequest, `{"error":{"message":"max 1 token per request"}}`},
+		{"400 alibaba", http.StatusBadRequest, `{"error":"Value error, batch size is invalid, it should not be larger than 1."}`},
 		{"422", http.StatusUnprocessableEntity, `{"message":"batch size 2 > maximum allowed batch size 1","code":422}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {

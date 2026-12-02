@@ -43,10 +43,6 @@ lint-config:
 lint-config-check:
 	go run ./cmd/kennlint config -check
 
-.PHONY: test-embedclient-request-limits
-test-embedclient-request-limits:
-	go test ./embedclient ./vector -run '^(TestEmbedSplitsRequestLimit|TestEmbedClassifiesFailedResponses|TestFillAndSearchAfterRequestRefusal|TestRequestLimitErrorBoundary|TestRequestLimitErrorCancellation)$$'
-
 .PHONY: test-embedclient-vertex
 test-embedclient-vertex:
 	go test ./embedclient -run '^(TestVertex.*|TestGoogleHTTPClientOverridesAPIKey|TestEmbedClassifiesFailedResponses)$$'

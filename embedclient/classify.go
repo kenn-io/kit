@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -126,11 +127,12 @@ func messageReason(message string) Reason {
 	return ReasonUnknown
 }
 
-// requestLimit recognizes explicit limits on a request's input count or tokens.
+// requestLimit recognizes complete, known upper-limit messages. A range or
+// unfamiliar wording must retain the original refusal.
+var requestLimitPatterns = regexp.MustCompile(`^(?:maximum number of inputs(?: per request)? is [0-9]+|maximum inputs per request is [0-9]+|too many inputs\. the max number of inputs is [0-9]+\.?|batch size [0-9]+ > maximum allowed batch size [0-9]+|batch size limit is [0-9]+|batch size exceeds maximum (?:[0-9]+ tokens|context)|batch size must be <= [0-9]+|at most [0-9]+ inputs? per request|(?:value error, )?batch size is invalid, it should not be larger than [0-9]+|batch size must not be greater than [0-9]+|batch size is greater than the maximum allowed batch size [0-9]+|max (?:[0-9]+ tokens?|allowed tokens) per (?:request|batch|submitted batch))\.?$`)
+
 func requestLimit(message string) bool {
-	count := containsAny(message, "number of inputs", "too many inputs", "inputs per request", "input per request", "batch size")
-	tokens := strings.Contains(message, "token") && containsAny(message, "per request", "per batch", "per submitted batch")
-	return (count || tokens) && !containsAny(message, "minimum", "min ", "at least", "greater than", ">=") && containsAny(message, "maximum", "max ", "too many", "exceed", "less than", "larger than", "limit", "<=", "at most")
+	return requestLimitPatterns.MatchString(strings.TrimSpace(message))
 }
 
 func sizeLimit(message string) bool {

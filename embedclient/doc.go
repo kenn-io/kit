@@ -27,8 +27,8 @@
 // while the caller's context remains active. Single-input timeouts and other
 // eligible failures are retried only when the caller sets Options.Retry.
 // A multi-input request refused with a 413 is split in halves. An unclassified
-// 400/422 that names an input-count limit, a batch-size token or context
-// limit, or a per-request or per-batch token limit also splits it. A
+// 400/422 with a recognized wording of an upper input-count, batch, or request
+// limit also splits it. Other 400/422 responses are returned unchanged. A
 // single-input refusal keeps its classification.
 // A non-2xx response, a short body, or a vector that fails validation fails
 // the whole call.

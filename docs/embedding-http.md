@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: unattributed, at: "2026-12-02T15:58:36Z" }
+generated: { by: unattributed, at: "2026-12-02T21:19:33Z" }
 ---
 
 # Embedding HTTP contract
@@ -86,7 +86,7 @@ Use these statuses and codes. Kit clients classify errors by them. "Retryable" m
 | 502 | `upstream_credentials` | The provider rejected the service's credentials | Credentials error; not retried |
 | 503 | `unavailable` | Any other provider or service failure, including a provider timeout and a provider rejection the service cannot classify | Retryable |
 
-An unclassified 400 or 422 that explicitly names an input-count limit, a batch-size token or context limit, or a per-request or per-batch token limit splits multi-input requests in halves. A refusal of one input is returned unchanged.
+An unclassified 400 or 422 with a recognized wording of an upper input-count, batch, or request limit splits multi-input requests in halves. Other 400 and 422 responses and a refusal of one input are returned unchanged.
 
 A Kit client also treats 401 and 403 as rejected credentials, except a 403 with code `model_not_found`, which is a configuration error. Neither is retried. It treats 408 and any other 5xx as retryable. It reads `Retry-After` as seconds or an HTTP date, and when its retry settings retry a status, it waits that long, up to their cap. Use the codes above: Kit reads a 400, 413, or 422 by its code, then by its message, and one it cannot classify is unknown and not retried.
 
