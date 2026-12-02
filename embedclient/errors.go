@@ -85,7 +85,7 @@ const (
 	// ReasonUnavailable is a timeout or server failure (408 or 5xx).
 	ReasonUnavailable
 	ReasonUnsupportedContent
-	// ReasonQuotaExhausted is a 429 reporting insufficient quota.
+	// ReasonQuotaExhausted is a 429 reporting a spent balance or daily quota.
 	ReasonQuotaExhausted
 )
 

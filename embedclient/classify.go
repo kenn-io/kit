@@ -26,7 +26,7 @@ func classifyFailure(status int, body []byte) Reason {
 		return ReasonInvalidRequest
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return ReasonCredentials
-	case status == http.StatusTooManyRequests && slices.Contains(spentQuotaCodes, code):
+	case status == http.StatusTooManyRequests && (slices.Contains(spentQuotaCodes, code) || spentDailyQuota(body)):
 		return ReasonQuotaExhausted
 	case status == http.StatusTooManyRequests:
 		return ReasonRateLimited
@@ -50,6 +50,29 @@ func classifyFailure(status int, body []byte) Reason {
 		return ReasonInputTooLong
 	}
 	return ReasonUnknown
+}
+
+func spentDailyQuota(body []byte) bool {
+	var envelope struct {
+		Error struct {
+			Details []struct {
+				Violations []struct {
+					QuotaID string `json:"quotaId"`
+				} `json:"violations"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if jsonv2.Unmarshal(body, &envelope) != nil {
+		return false
+	}
+	for _, detail := range envelope.Error.Details {
+		for _, violation := range detail.Violations {
+			if strings.Contains(violation.QuotaID, "PerDay") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var spentQuotaCodes = []string{
