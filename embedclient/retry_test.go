@@ -133,16 +133,16 @@ func TestRetryRateLimitsStopsOnASpentQuota(t *testing.T) {
 
 func TestRetryRateLimitsGoogleQuotas(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		quota     string
-		wrapped   bool
-		daily     bool
-		wantCalls int32
+		name       string
+		violations string
+		wrapped    bool
+		daily      bool
+		wantCalls  int32
 	}{
-		{"daily", "RequestsPerDay", false, true, 3},
-		{"minute", "RequestsPerMinute", false, false, 6},
-		{"array daily", "RequestsPerDay", true, true, 3},
-		{"array minute", "RequestsPerMinute", true, false, 6},
+		{"daily", `{"quotaId":"RequestsPerDay"}`, false, true, 3},
+		{"minute", `{"quotaId":"RequestsPerMinute"}`, false, false, 6},
+		{"array daily", `{"quotaId":"RequestsPerMinute"},{"quotaId":"RequestsPerDay"}`, true, true, 3},
+		{"array minute", `{"quotaId":"RequestsPerMinute"}`, true, false, 6},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -153,7 +153,7 @@ func TestRetryRateLimitsGoogleQuotas(t *testing.T) {
 						return
 					}
 					w.WriteHeader(http.StatusTooManyRequests)
-					body := `{"error":{"details":[{"violations":[{"quotaId":"` + test.quota + `"}]}]}}`
+					body := `{"error":{"details":[{"violations":[` + test.violations + `]}]}}`
 					if test.wrapped {
 						body = `[` + body + `]`
 					}
