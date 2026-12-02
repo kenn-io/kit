@@ -142,6 +142,28 @@ func TestVertex413SplitsUnclassifiedResponse(t *testing.T) {
 	assert.Equal(t, []int{2, 1, 1}, sizes)
 }
 
+func TestVertex413SingletonReturnsAPIError(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write([]byte(`{"error":{"code":"invalid_request","message":"request body too large"}}`))
+	}))
+	t.Cleanup(server.Close)
+	model := unitModel()
+	model.Name = "gemini-embedding-2"
+	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{DocumentFormatter: "titled"}})
+	require.NoError(t, err)
+	vectors, err := client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"a"})
+	var apiErr *embedclient.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, apiErr.StatusCode)
+	assert.Equal(t, embedclient.ReasonInvalidRequest, apiErr.Reason)
+	assert.False(t, apiErr.InputRejected())
+	assert.Nil(t, vectors)
+	assert.Equal(t, 1, calls)
+}
+
 func TestVertexBatchEmbedContentsCountMismatch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{"embeddings": []any{map[string]any{"values": []float64{1, 0}}}})
