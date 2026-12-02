@@ -230,6 +230,30 @@ func TestKitBatchSingletonRejection(t *testing.T) {
 	assert.Nil(t, vectors)
 }
 
+func TestKit413SplitsModelNotFoundResponse(t *testing.T) {
+	var sizes []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inputs := readBody(t, r)["inputs"].([]any)
+		sizes = append(sizes, len(inputs))
+		if len(inputs) > 1 {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte(`{"error":{"code":"model_not_found","message":"model unavailable"}}`))
+			return
+		}
+		text := inputs[0].(map[string]any)["text"].(string)
+		writeJSON(t, w, map[string]any{"data": []any{map[string]any{"index": 0, "embedding": []float64{float64(text[0]), 1}}}})
+	}))
+	t.Cleanup(server.Close)
+	model := unitModel()
+	model.Normalization = embedconfig.NormalizationNone
+	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
+	require.NoError(t, err)
+	vectors, err := client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"a", "b"})
+	require.NoError(t, err)
+	assert.Equal(t, [][]float32{{97, 1}, {98, 1}}, vectors)
+	assert.Equal(t, []int{2, 1, 1}, sizes)
+}
+
 func TestOpenAI413SingletonRejection(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
