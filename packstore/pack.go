@@ -1587,6 +1587,24 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 	return sweepLooseStagingCollected(ctx, layout, nil, false)
 }
 
+// removeStagingFile removes path under dirRoot and counts it in stats. A file
+// that is already gone or that the store may not remove is skipped.
+func removeStagingFile(dirRoot *os.Root, path string, stats *StagingSweepStats) error {
+	info, err := dirRoot.Lstat(path)
+	if err == nil {
+		err = dirRoot.Remove(path)
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	stats.FilesRemoved++
+	stats.BytesRemoved += info.Size()
+	return nil
+}
+
 // sweepLooseStagingCollected removes abandoned .write- files: the collected
 // shard paths and the configured store directory. Restore files use their own
 // prefix in shards when the store stages ordinary writes elsewhere.
@@ -1600,26 +1618,11 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		return stats, err
 	}
 	defer func() { _ = root.Close() }()
-	remove := func(dirRoot *os.Root, path string) error {
-		info, err := dirRoot.Lstat(path)
-		if err == nil {
-			err = dirRoot.Remove(path)
-		}
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		stats.FilesRemoved++
-		stats.BytesRemoved += info.Size()
-		return nil
-	}
 	for _, path := range collected {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		if err := remove(root, path); err != nil {
+		if err := removeStagingFile(root, path, &stats); err != nil {
 			return stats, err
 		}
 	}
@@ -1673,7 +1676,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 				if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
 					continue
 				}
-				if err := remove(dirRoot, entry.Name()); err != nil {
+				if err := removeStagingFile(dirRoot, entry.Name(), &stats); err != nil {
 					return err
 				}
 			}
