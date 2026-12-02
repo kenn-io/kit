@@ -212,7 +212,7 @@ func TestFillAndSearchAfter413(t *testing.T) {
 			assert.Equal(t, vector.Vector{float32(content[i]), 1}, chunk.Vector)
 		}
 	}
-	hits, err := vector.Search(t.Context(), store, "a", func(int) vector.EncodeFunc { return encode }, vector.SearchOptions{})
+	hits, err := vector.Search(t.Context(), store, "a", func(int) vector.EncodeFunc { return client.EncodeFunc(embedconfig.RoleQuery) }, vector.SearchOptions{})
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
 	assert.ElementsMatch(t, []int64{1, 2}, []int64{hits[0].Doc, hits[1].Doc})
