@@ -215,14 +215,17 @@ content must use mutation leases from the same coordinator.
 
 A writer killed mid-write can leave a `.write-` staging file. `Pack` and
 `SweepOrphans` remove these files under their maintenance lease and report the
-count and bytes removed in their `Staging` stats. To remove them without
+count and bytes removed in their `Staging` stats. The sweep runs after the main
+maintenance work; if its context expires, the stats report what it removed.
+To remove them without
 packing, hold the cross-process lock described above, take a maintenance lease
 from the coordinator your writers use, and call
 `SweepLooseStaging(ctx, layout, lease)`.
 
-A repair moves its verified `.write-` copy to a new `.staging-` file before it
-replaces the damaged object, so the good content survives a failed or
-interrupted replacement. No sweep removes `.staging-` files. Earlier releases
+A repair moves its verified `.write-` copy to `.staging-<hash>` before it
+replaces the damaged object, so the good content survives an interrupted
+replacement. A failed repair keeps the copy when recovery needs it. No sweep
+removes `.staging-` files. Earlier releases
 also used that prefix for in-progress writes, so inspect each one before you
 recover or delete it by hand.
 

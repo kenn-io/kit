@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/kit/internal/contextio"
-	"go.kenn.io/kit/pack"
 )
 
 type rootStagedLoose struct {
@@ -82,12 +81,16 @@ func (b *FilesystemBackend) publishLooseRoot(
 		defer func() { resultErr = errors.Join(resultErr, stagingRoot.Close()) }()
 	}
 	var staged []*rootStagedLoose
+	var releaseStripe func()
 	defer func() {
 		for _, file := range staged {
 			resultErr = errors.Join(resultErr, file.cleanup())
 		}
 		if durable && len(staged) > 0 {
 			resultErr = errors.Join(resultErr, syncFilesystemRootDir(stagingRoot))
+		}
+		if releaseStripe != nil {
+			releaseStripe()
 		}
 	}()
 	raw, err := createRootStagedLoose(stagingRoot)
@@ -184,11 +187,10 @@ func (b *FilesystemBackend) publishLooseRoot(
 		return result, fmt.Errorf("packstore: close loose staging file: %w", err)
 	}
 
-	release, err := acquireLooseWriteStripe(ctx, hash)
+	releaseStripe, err = acquireLooseWriteStripe(ctx, hash)
 	if err != nil {
 		return result, err
 	}
-	defer release()
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
@@ -230,14 +232,12 @@ func (b *FilesystemBackend) publishLooseRoot(
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
 		}
-		// The source may be gone. Once promotion succeeds, the verified copy has
-		// a .staging- name that sweeps keep for recovery if replacement fails.
-		// A fresh ULID never names an existing copy, so one rename promotes it.
-		preserved := looseStagingPrefix + pack.NewPackID()
+		// A single rename leaves a verified copy if the process stops during repair.
+		preserved := looseStagingPrefix + hash.String()
 		if err := stagingRoot.Rename(selected.name, preserved); err != nil {
 			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
 		}
-		selected.name = ""
+		selected.name = preserved
 		if durable {
 			if err := syncFilesystemRootDir(stagingRoot); err != nil {
 				return result, fmt.Errorf("packstore: sync preserved loose repair staging: %w", err)

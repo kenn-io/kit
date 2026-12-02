@@ -349,9 +349,13 @@ func (s *filesystemLooseStore) publish(
 		return identity, fmt.Errorf("packstore: prepare loose staging: %w", err)
 	}
 	var staged []*stagedLooseFile
+	var releaseStripe func()
 	defer func() {
 		if err := cleanupLooseStaging(stagingDir, opts.Durability, staged...); err != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("packstore: clean loose staging: %w", err))
+		}
+		if releaseStripe != nil {
+			releaseStripe()
 		}
 	}()
 	raw, err := createLooseStagingFile(stagingDir, looseWritePrefix)
@@ -489,11 +493,10 @@ func (s *filesystemLooseStore) publish(
 	}
 
 	beforeLoosePublish(identity.Hash, identity.Encoding)
-	releaseStripe, err := acquireLooseWriteStripe(ctx, identity.Hash)
+	releaseStripe, err = acquireLooseWriteStripe(ctx, identity.Hash)
 	if err != nil {
 		return identity, err
 	}
-	defer releaseStripe()
 	afterLooseStripeAcquire(identity.Hash, identity.Encoding)
 	if err := ctx.Err(); err != nil {
 		return identity, err
@@ -541,23 +544,20 @@ func (s *filesystemLooseStore) publish(
 		if !sameLooseFileState(pin.identity, current) {
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
-		// The source may be gone. Once promotion succeeds, the verified copy has
-		// a .staging- name that sweeps keep for recovery if replacement fails.
-		// A fresh ULID never names an existing copy, so one rename promotes it.
-		preserved := filepath.Join(stagingDir, looseStagingPrefix+pack.NewPackID())
+		// A single rename leaves a verified copy if the process stops during repair.
+		preserved := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
 		if err := atomicfile.Replace(selected.path, preserved); err != nil {
 			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
 		}
-		selected.path = ""
+		selected.path = preserved
 		if opts.Durability == DurablePublication {
 			if err := syncLooseStagingDir(stagingDir); err != nil {
 				return identity, fmt.Errorf("packstore: sync preserved loose repair staging: %w", err)
 			}
 		}
 		publication, publicationErr := publishLooseRepairFile(preserved, final, pin.identity)
-		if publication.Created && publicationErr == nil && !publication.KeepStaging {
-			// Publication may leave the source name behind, as a hard link does.
-			selected.path = preserved
+		if publication.KeepStaging {
+			selected.path = ""
 		}
 		if !publication.Created {
 			if publicationErr == nil {

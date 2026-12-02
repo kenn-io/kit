@@ -1381,7 +1381,7 @@ func TestLooseRepairDurableBackupRestorationSyncsRestoredShard(t *testing.T) {
 			assert.False(result.Created)
 			assert.Equal(oldCanonical, mustReadFile(t, canonical))
 			assert.Empty(matchingFiles(t, stagingDir, looseStagingPrefix, looseWritePrefix))
-			assert.Equal([]string{"file", "staging", "publish", "shard"}, events)
+			assert.Equal([]string{"file", "staging", "publish", "shard", "staging"}, events)
 		})
 	}
 }

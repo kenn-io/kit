@@ -125,10 +125,6 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	if err := m.cleanPackStaging(ctx); err != nil {
 		return stats, err
 	}
-	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
-	if err != nil {
-		return stats, err
-	}
 	inventory, err := m.catalog.ListReferences(ctx)
 	if err != nil {
 		return stats, err
@@ -177,7 +173,11 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats); err != nil {
 		return stats, err
 	}
-	return stats, nil
+	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		err = nil
+	}
+	return stats, err
 }
 
 // verificationProgress tracks one pass through a bounded verification sweep.
@@ -1630,7 +1630,7 @@ func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, e
 		dirs = append(dirs, layout.stagingDir)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && len(entry.Name()) == 2 && entry.Name() != "pa" {
+		if entry.IsDir() && len(entry.Name()) == 2 {
 			dirs = append(dirs, entry.Name())
 		}
 	}
@@ -1674,23 +1674,26 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 		return stats, err
 	}
 	defer func() { _ = lease.Release() }()
-	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
-	if err != nil {
-		return stats, err
-	}
 	inventory, err := m.catalog.ListReferences(ctx)
 	if err != nil {
 		return stats, err
 	}
 	if !inventory.Complete {
 		stats.Suppressed = true
-		return stats, nil
+	} else {
+		refs := make(map[Hash]Reference, len(inventory.References))
+		for _, reference := range inventory.References {
+			refs[reference.Hash] = reference
+		}
+		stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
+		if err != nil {
+			return stats, err
+		}
 	}
-	refs := make(map[Hash]Reference, len(inventory.References))
-	for _, reference := range inventory.References {
-		refs[reference.Hash] = reference
+	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		err = nil
 	}
-	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
 	return stats, err
 }
 
