@@ -244,7 +244,7 @@ func TestRepairLeavesEarlierRetainedCopy(t *testing.T) {
 				dir := layout.LooseStagingDir(hash)
 				require.NoError(t, os.MkdirAll(dir, 0o700))
 				retained := filepath.Join(dir, looseStagingPrefix+hash.String())
-				previous := []byte("earlier verified copy")
+				previous := content
 				require.NoError(t, os.WriteFile(retained, previous, 0o600))
 				if api == "loose" {
 					_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
@@ -272,7 +272,7 @@ func TestLooseRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
 			dir := store.layout.LooseStagingDir(hash)
 			require.NoError(t, os.MkdirAll(dir, 0o700))
 			retained := filepath.Join(dir, looseStagingPrefix+hash.String())
-			previous := []byte("earlier verified copy")
+			previous := content
 			require.NoError(t, os.WriteFile(retained, previous, 0o600))
 			original := publishLooseRepairFile
 			publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {

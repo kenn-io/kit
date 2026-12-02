@@ -239,7 +239,7 @@ func TestBackendRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
 	require.NoError(t, os.MkdirAll(shard, 0o700))
 	require.NoError(t, os.MkdirAll(stagingDir, 0o700))
 	retained := filepath.Join(stagingDir, looseStagingPrefix+hash.String())
-	previous := []byte("earlier verified copy")
+	previous := content
 	require.NoError(t, os.WriteFile(retained, previous, 0o600))
 	backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
 	require.NoError(t, err)
