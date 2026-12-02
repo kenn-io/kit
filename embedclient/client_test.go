@@ -574,6 +574,7 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 		{"text body token overflow", http.StatusBadRequest, "token window overflow", embedclient.ReasonInputTooLong, false},
 		{"payload too large", http.StatusRequestEntityTooLarge, "input too large", embedclient.ReasonInputTooLong, false},
 		{"payload too large without a body", http.StatusRequestEntityTooLarge, "", embedclient.ReasonInputTooLong, false},
+		{"payload too large invalid request", http.StatusRequestEntityTooLarge, `{"error":{"code":"invalid_request","message":"request body too large"}}`, embedclient.ReasonInvalidRequest, false},
 		{"content policy", http.StatusUnprocessableEntity, "content policy violation", embedclient.ReasonContentPolicy, false},
 		{
 			"unsupported dimensions", http.StatusBadRequest,
