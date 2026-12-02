@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/kit/internal/contextio"
+	"go.kenn.io/kit/pack"
 )
 
 type rootStagedLoose struct {
@@ -225,6 +226,20 @@ func (b *FilesystemBackend) publishLooseRoot(
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
 		}
+		// A process stop before the rename must not leave the only good bytes
+		// under a name staging sweeps remove.
+		protected := looseStagingPrefix + hash.String() + "-" + pack.NewPackID()
+		if err := stagingRoot.Rename(selected.name, protected); err != nil {
+			return result, fmt.Errorf("packstore: protect verified repair staging: %w", err)
+		}
+		selected.name = protected
+		if durable {
+			if err := syncFilesystemRootDir(stagingRoot); err != nil {
+				return result, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
+			}
+		}
+		stageRel = rootRelativeJoin(stagingRel, protected)
+		afterLooseRepairVerify(filepath.Join(b.layout.Root(), stageRel))
 		if err := root.Rename(stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)
 		}

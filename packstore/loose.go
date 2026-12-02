@@ -542,25 +542,32 @@ func (s *filesystemLooseStore) publish(
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
 		// Publication can leave this copy holding the only good bytes, so move
-		// it out of reach of staging sweeps first. An existing retained copy
-		// already holds verified bytes for this hash and is left in place.
-		preserved := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
-		if _, err := os.Lstat(preserved); errors.Is(err, fs.ErrNotExist) {
-			if err := atomicfile.Replace(selected.path, preserved); err != nil {
-				return identity, fmt.Errorf("packstore: protect verified repair staging: %w", err)
+		// it out of reach of staging sweeps first. A fresh name never replaces
+		// an earlier retained copy.
+		protected := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String()+"-"+pack.NewPackID())
+		if err := atomicfile.Replace(selected.path, protected); err != nil {
+			return identity, fmt.Errorf("packstore: protect verified repair staging: %w", err)
+		}
+		selected.path = protected
+		if opts.Durability == DurablePublication {
+			if err := syncLooseStagingDir(stagingDir); err != nil {
+				return identity, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
 			}
-			selected.path = preserved
-		} else if err != nil {
-			return identity, fmt.Errorf("packstore: inspect retained repair staging: %w", err)
 		}
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
-			if selected.path != preserved {
-				if err := atomicfile.Replace(selected.path, preserved); err != nil {
-					publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: preserve verified repair staging: %w", err))
+			// Keep one copy per hash: an earlier retained copy wins, and cleanup
+			// removes this one.
+			retained := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
+			if _, err := os.Lstat(retained); errors.Is(err, fs.ErrNotExist) {
+				if err := atomicfile.Replace(selected.path, retained); err != nil {
+					publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: retain verified repair staging: %w", err))
 				}
+				selected.path = ""
+			} else if err != nil {
+				publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: inspect retained repair staging: %w", err))
+				selected.path = ""
 			}
-			selected.path = ""
 		}
 		if !publication.Created {
 			if publicationErr == nil {

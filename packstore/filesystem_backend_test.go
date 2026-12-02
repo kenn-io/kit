@@ -1101,6 +1101,49 @@ func TestFilesystemBackendRepairLooseOverwritesCorruptCanonical(t *testing.T) {
 	assert.Equal(content, got)
 }
 
+func TestFilesystemBackendRepairLooseProtectsVerifiedCopyFromSweepBeforePublication(t *testing.T) {
+	for _, mode := range []StagingMode{StagingSameDirectory, StagingStoreDirectory} {
+		t.Run(stagingName(mode), func(t *testing.T) {
+			require := require.New(t)
+			options := LayoutOptions{Staging: mode}
+			if mode == StagingStoreDirectory {
+				options.StagingDir = "tmp"
+			}
+			layout, err := NewLayout(t.TempDir(), options)
+			require.NoError(err)
+			backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
+			require.NoError(err)
+			t.Cleanup(func() { require.NoError(backend.Close()) })
+			require.NoError(backend.ReplaceOwnership(t.Context(), Ownership{
+				Format: OwnershipFormatV1, Vault: "test-vault", Store: "archive", Epoch: "epoch-1",
+			}, nil))
+			content := []byte("root-backed verified repair copy")
+			hash := hashForTest(content)
+			opts := PublishOptions{ExpectedSize: int64(len(content)), SizeKnown: true}
+			_, err = backend.PublishLoose(t.Context(), hash, bytes.NewReader(content), opts)
+			require.NoError(err)
+			require.NoError(os.WriteFile(layout.LoosePath(hash), []byte("corrupt"), 0o600))
+			var verified string
+			original := afterLooseRepairVerify
+			afterLooseRepairVerify = func(path string) {
+				// A process stop here leaves the verified copy for a later sweep.
+				verified = path
+				stats, err := sweepLooseStagingCollected(t.Context(), layout, nil, false)
+				require.NoError(err)
+				assert.Zero(t, stats.FilesRemoved, "sweep must not remove the verified repair copy")
+				assert.Equal(t, content, mustReadFile(t, path))
+			}
+			t.Cleanup(func() { afterLooseRepairVerify = original })
+
+			_, err = backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), opts)
+			require.NoError(err)
+			require.NotEmpty(verified)
+			assert.Equal(t, content, mustReadFile(t, layout.LoosePath(hash)))
+			assert.Empty(t, matchingFiles(t, layout.LooseStagingDir(hash), looseStagingPrefix, looseWritePrefix))
+		})
+	}
+}
+
 func TestFilesystemBackendClassifiesTerminalStreamIntegrityErrors(t *testing.T) {
 	tests := []struct {
 		name   string
