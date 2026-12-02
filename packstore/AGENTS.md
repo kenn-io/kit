@@ -103,8 +103,6 @@
 ## Orphan removal
 
 - Writers stage under `.write-`; maintenance sweeps remove only `.write-` files, leaving retained `.staging-` repair copies alone.
-  Repairs rename the verified copy to `.staging-<hash>` in one step before replacement, and durable repairs sync that rename first.
-  A publisher keeps that copy only when its result requests it; an interrupted repair may also leave the copy behind.
 
 - `Pack` removes unreferenced canonical loose files only at its end, after
   verification and packing. `SweepOrphans` runs that removal alone so a caller

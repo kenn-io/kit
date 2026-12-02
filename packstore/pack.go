@@ -1503,7 +1503,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 		if err := ctx.Err(); err != nil {
 			return removed, deferred, err
 		}
-		if !shard.IsDir() || len(shard.Name()) != 2 || shard.Name() == "pa" {
+		if !shard.IsDir() || !isLooseShard(shard.Name()) {
 			continue
 		}
 		files, err := os.ReadDir(filepath.Join(m.layout.Root(), shard.Name()))
@@ -1562,6 +1562,10 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 		}
 	}
 	return removed, deferred, nil
+}
+
+func isLooseShard(name string) bool {
+	return len(name) == 2 && strings.IndexByte("0123456789abcdef", name[0]) >= 0 && strings.IndexByte("0123456789abcdef", name[1]) >= 0
 }
 
 // StagingSweepStats counts removed .write- files.
@@ -1641,7 +1645,12 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		}
 		return entries, nil
 	}
-	entries, err := clean(".")
+	rootDir, err := root.Open(".")
+	if err != nil {
+		return stats, err
+	}
+	entries, err := rootDir.ReadDir(-1)
+	_ = rootDir.Close()
 	if err != nil {
 		return stats, err
 	}
@@ -1650,7 +1659,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		dirs = append(dirs, layout.stagingDir)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && len(entry.Name()) == 2 && (!shardsScanned || entry.Name() == "pa") {
+		if entry.IsDir() && isLooseShard(entry.Name()) && !shardsScanned {
 			dirs = append(dirs, entry.Name())
 		}
 	}

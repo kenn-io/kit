@@ -22,10 +22,6 @@ type rootStagedLoose struct {
 	closed bool
 }
 
-var replaceRootLoose = func(root *os.Root, oldname, newname string) error {
-	return root.Rename(oldname, newname)
-}
-
 type loosePublicationMode uint8
 
 const (
@@ -81,16 +77,12 @@ func (b *FilesystemBackend) publishLooseRoot(
 		defer func() { resultErr = errors.Join(resultErr, stagingRoot.Close()) }()
 	}
 	var staged []*rootStagedLoose
-	var releaseStripe func()
 	defer func() {
 		for _, file := range staged {
 			resultErr = errors.Join(resultErr, file.cleanup())
 		}
 		if durable && len(staged) > 0 {
 			resultErr = errors.Join(resultErr, syncFilesystemRootDir(stagingRoot))
-		}
-		if releaseStripe != nil {
-			releaseStripe()
 		}
 	}()
 	raw, err := createRootStagedLoose(stagingRoot)
@@ -187,10 +179,11 @@ func (b *FilesystemBackend) publishLooseRoot(
 		return result, fmt.Errorf("packstore: close loose staging file: %w", err)
 	}
 
-	releaseStripe, err = acquireLooseWriteStripe(ctx, hash)
+	release, err := acquireLooseWriteStripe(ctx, hash)
 	if err != nil {
 		return result, err
 	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
@@ -232,21 +225,10 @@ func (b *FilesystemBackend) publishLooseRoot(
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
 		}
-		// A single rename leaves a verified copy if the process stops during repair.
-		preserved := looseStagingPrefix + hash.String()
-		if err := stagingRoot.Rename(selected.name, preserved); err != nil {
-			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
-		}
-		selected.name = preserved
-		if durable {
-			if err := syncFilesystemRootDir(stagingRoot); err != nil {
-				return result, fmt.Errorf("packstore: sync preserved loose repair staging: %w", err)
-			}
-		}
-		stageRel = rootRelativeJoin(stagingRel, preserved)
-		if err := replaceRootLoose(root, stageRel, finalRel); err != nil {
+		if err := root.Rename(stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)
 		}
+		selected.name = ""
 		result.Created = true
 		alternate := hash.String() + ".zst"
 		alternateEncoding := LooseEncodingZstd

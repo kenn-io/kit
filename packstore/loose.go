@@ -349,13 +349,9 @@ func (s *filesystemLooseStore) publish(
 		return identity, fmt.Errorf("packstore: prepare loose staging: %w", err)
 	}
 	var staged []*stagedLooseFile
-	var releaseStripe func()
 	defer func() {
 		if err := cleanupLooseStaging(stagingDir, opts.Durability, staged...); err != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("packstore: clean loose staging: %w", err))
-		}
-		if releaseStripe != nil {
-			releaseStripe()
 		}
 	}()
 	raw, err := createLooseStagingFile(stagingDir, looseWritePrefix)
@@ -493,10 +489,11 @@ func (s *filesystemLooseStore) publish(
 	}
 
 	beforeLoosePublish(identity.Hash, identity.Encoding)
-	releaseStripe, err = acquireLooseWriteStripe(ctx, identity.Hash)
+	releaseStripe, err := acquireLooseWriteStripe(ctx, identity.Hash)
 	if err != nil {
 		return identity, err
 	}
+	defer releaseStripe()
 	afterLooseStripeAcquire(identity.Hash, identity.Encoding)
 	if err := ctx.Err(); err != nil {
 		return identity, err
@@ -544,19 +541,12 @@ func (s *filesystemLooseStore) publish(
 		if !sameLooseFileState(pin.identity, current) {
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
-		// A single rename leaves a verified copy if the process stops during repair.
-		preserved := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
-		if err := atomicfile.Replace(selected.path, preserved); err != nil {
-			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
-		}
-		selected.path = preserved
-		if opts.Durability == DurablePublication {
-			if err := syncLooseStagingDir(stagingDir); err != nil {
-				return identity, fmt.Errorf("packstore: sync preserved loose repair staging: %w", err)
-			}
-		}
-		publication, publicationErr := publishLooseRepairFile(preserved, final, pin.identity)
+		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
+			preserved := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
+			if err := atomicfile.Replace(selected.path, preserved); err != nil {
+				publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: preserve verified repair staging: %w", err))
+			}
 			selected.path = ""
 		}
 		if !publication.Created {

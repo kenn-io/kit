@@ -1311,7 +1311,32 @@ func TestLooseRepairPublicationFailurePreservesAllCanonicalCopies(t *testing.T) 
 	assert.Equal(compressedBefore, mustReadFile(t, compressedPath))
 }
 
-func TestLooseRepairDurableBackupRestorationSyncsRestoredShard(t *testing.T) {
+func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testing.T) {
+	for _, mode := range []StagingMode{StagingSameDirectory, StagingStoreDirectory} {
+		t.Run(stagingName(mode), func(t *testing.T) {
+			content := []byte("last verified repair staging copy")
+			store := newLooseStoreForTest(t, mode)
+			hash := hashForTest(content)
+			dir := store.layout.LooseStagingDir(hash)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			retained := filepath.Join(dir, looseStagingPrefix+hash.String())
+			require.NoError(t, os.WriteFile(retained, []byte("earlier copy"), 0o600))
+			publishErr := errors.New("injected unrecoverable replacement failure")
+			original := publishLooseRepairFile
+			publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+				return looseRepairPublishResult{KeepStaging: true}, publishErr
+			}
+			t.Cleanup(func() { publishLooseRepairFile = original })
+			result, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+			require.ErrorIs(t, err, publishErr)
+			assert.False(t, result.Created)
+			assert.Equal(t, content, mustReadFile(t, retained))
+			assert.Empty(t, matchingFiles(t, dir, looseWritePrefix))
+		})
+	}
+}
+
+func TestLooseRepairDurableBackupRestorationSyncsShardBeforeStagingCleanup(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		syncErr error
@@ -1360,6 +1385,7 @@ func TestLooseRepairDurableBackupRestorationSyncsRestoredShard(t *testing.T) {
 			syncLooseStagingDir = func(path string) error {
 				events = append(events, "staging")
 				assert.Equal(stagingDir, path)
+				assert.Empty(matchingFiles(t, stagingDir, ".staging-"))
 				return originalStagingSync(path)
 			}
 			t.Cleanup(func() {
@@ -1380,8 +1406,7 @@ func TestLooseRepairDurableBackupRestorationSyncsRestoredShard(t *testing.T) {
 			}
 			assert.False(result.Created)
 			assert.Equal(oldCanonical, mustReadFile(t, canonical))
-			assert.Empty(matchingFiles(t, stagingDir, looseStagingPrefix, looseWritePrefix))
-			assert.Equal([]string{"file", "staging", "publish", "shard", "staging"}, events)
+			assert.Equal([]string{"file", "publish", "shard", "staging"}, events)
 		})
 	}
 }
@@ -1409,7 +1434,6 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 			originalStagingSync := syncLooseStagingDir
 			var events []string
 			var staging string
-			var syncs int
 			syncLooseFile = func(file *os.File) error {
 				events = append(events, "file")
 				return originalFileSync(file)
@@ -1427,13 +1451,8 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 			syncLooseStagingDir = func(path string) error {
 				events = append(events, "staging")
 				assert.Equal(stagingDir, path)
-				if syncs++; syncs == 1 {
-					files := matchingFiles(t, stagingDir, looseStagingPrefix)
-					require.Len(files, 1)
-					assert.Equal(content, mustReadFile(t, files[0]))
-					return originalStagingSync(path)
-				}
-				assert.Equal(content, mustReadFile(t, staging))
+				require.NotEmpty(staging)
+				assert.Equal(content, mustReadFile(t, filepath.Join(stagingDir, looseStagingPrefix+hash.String())))
 				return tt.syncErr
 			}
 			t.Cleanup(func() {
@@ -1457,9 +1476,9 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 			}
 			assert.False(result.Created)
 			require.NotEmpty(staging)
-			assert.Equal(content, mustReadFile(t, staging))
+			assert.Equal(content, mustReadFile(t, filepath.Join(stagingDir, looseStagingPrefix+hash.String())))
 			assert.NoFileExists(canonical)
-			assert.Equal([]string{"file", "staging", "publish", "staging"}, events)
+			assert.Equal([]string{"file", "publish", "staging"}, events)
 		})
 	}
 }
@@ -1758,7 +1777,6 @@ func TestLooseRepairDurablePublicationSyncsReplacementAndReconciliation(t *testi
 	originalShardSync := syncLooseRepairShard
 	originalStagingSync := syncLooseStagingDir
 	var events []string
-	var syncs int
 	syncLooseFile = func(file *os.File) error {
 		events = append(events, "file")
 		return originalFileSync(file)
@@ -1772,9 +1790,7 @@ func TestLooseRepairDurablePublicationSyncsReplacementAndReconciliation(t *testi
 	}
 	syncLooseStagingDir = func(path string) error {
 		assert.Equal(filepath.Clean(stagingDir), filepath.Clean(path))
-		if syncs++; syncs > 1 {
-			assert.Empty(matchingFiles(t, stagingDir, looseStagingPrefix, looseWritePrefix))
-		}
+		assert.Empty(matchingFiles(t, stagingDir, ".staging-"))
 		events = append(events, "staging")
 		return originalStagingSync(path)
 	}
@@ -1791,7 +1807,7 @@ func TestLooseRepairDurablePublicationSyncsReplacementAndReconciliation(t *testi
 
 	require.NoError(err)
 	assert.Equal(LooseEncodingRaw, result.Encoding)
-	assert.Equal([]string{"file", "staging", "shard", "staging"}, events)
+	assert.Equal([]string{"file", "shard", "staging"}, events)
 }
 
 func TestLooseRepairAlternateRemovalFailureReturnsPublishedReceipt(t *testing.T) {
@@ -1879,14 +1895,9 @@ func TestLooseRepairStagingSyncFailureReturnsPublishedReceipt(t *testing.T) {
 	require.NoError(os.WriteFile(compressedPath, []byte("old compressed evidence"), 0o600))
 	syncErr := errors.New("injected repair staging sync failure")
 	originalSync := syncLooseStagingDir
-	var syncs int
 	syncLooseStagingDir = func(path string) error {
 		assert.Equal(stagingDir, path)
-		if syncs++; syncs == 1 {
-			// The first sync makes the promoted repair copy durable.
-			return originalSync(path)
-		}
-		assert.Empty(matchingFiles(t, stagingDir, looseStagingPrefix, looseWritePrefix))
+		assert.Empty(matchingFiles(t, stagingDir, ".staging-"))
 		return syncErr
 	}
 	t.Cleanup(func() { syncLooseStagingDir = originalSync })
@@ -1905,7 +1916,7 @@ func TestLooseRepairStagingSyncFailureReturnsPublishedReceipt(t *testing.T) {
 	assert.True(result.Created)
 	assert.Equal(content, mustReadFile(t, rawPath))
 	assert.NoFileExists(compressedPath)
-	assert.Empty(matchingFiles(t, stagingDir, looseStagingPrefix, looseWritePrefix))
+	assert.Empty(matchingFiles(t, stagingDir, ".staging-"))
 }
 
 func TestLooseRepairKeepsActiveReadersStableAcrossRepresentations(t *testing.T) {
