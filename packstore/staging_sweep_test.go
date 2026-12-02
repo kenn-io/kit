@@ -283,3 +283,37 @@ func TestStagingSweepLayouts(t *testing.T) {
 		}
 	}
 }
+
+func TestStagingSweepRejectsSymlinkedStoreDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	for _, method := range []string{"standalone", "pack", "orphans"} {
+		t.Run(method, func(t *testing.T) {
+			layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"})
+			require.NoError(t, err)
+			target := filepath.Join(layout.Root(), "application")
+			require.NoError(t, os.Mkdir(target, 0o700))
+			file := filepath.Join(target, ".write-report")
+			require.NoError(t, os.WriteFile(file, []byte("report"), 0o600))
+			require.NoError(t, os.Symlink("application", filepath.Join(layout.Root(), "tmp")))
+			if method == "standalone" {
+				lease, err := NewCoordinator().AcquireMaintenance(t.Context())
+				require.NoError(t, err)
+				_, err = SweepLooseStaging(t.Context(), layout, lease)
+				require.NoError(t, lease.Release())
+				assert.Error(t, err)
+			} else {
+				catalog := newMaintenanceCatalog()
+				maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+				if method == "pack" {
+					_, err = maintainer.Pack(t.Context(), PackOptions{})
+				} else {
+					_, err = maintainer.SweepOrphans(t.Context())
+				}
+				assert.Error(t, err)
+			}
+			assert.Equal(t, []byte("report"), mustReadFile(t, file))
+		})
+	}
+}

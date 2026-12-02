@@ -1600,10 +1600,10 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		return stats, err
 	}
 	defer func() { _ = root.Close() }()
-	remove := func(path string) error {
-		info, err := root.Lstat(path)
+	remove := func(dirRoot *os.Root, path string) error {
+		info, err := dirRoot.Lstat(path)
 		if err == nil {
-			err = root.Remove(path)
+			err = dirRoot.Remove(path)
 		}
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 			return nil
@@ -1619,7 +1619,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		if err := remove(path); err != nil {
+		if err := remove(root, path); err != nil {
 			return stats, err
 		}
 	}
@@ -1642,7 +1642,18 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		entries, err := fs.ReadDir(root.FS(), dir)
+		dirRoot := root
+		if dir != "." {
+			dirRoot, err = openRootDirNoSymlinks(root, dir)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+				continue
+			}
+			if err != nil {
+				return stats, err
+			}
+			defer func() { _ = dirRoot.Close() }()
+		}
+		entries, err := fs.ReadDir(dirRoot.FS(), ".")
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 			continue
 		}
@@ -1660,7 +1671,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 			if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
 				continue
 			}
-			if err := remove(filepath.Join(dir, entry.Name())); err != nil {
+			if err := remove(dirRoot, entry.Name()); err != nil {
 				return stats, err
 			}
 		}
