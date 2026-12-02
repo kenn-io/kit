@@ -232,8 +232,9 @@ func (b *FilesystemBackend) publishLooseRoot(
 		}
 		// The source may be gone. Once promotion succeeds, the verified copy has
 		// a .staging- name that sweeps keep for recovery if replacement fails.
-		preserved, err := promoteRootLooseRepair(stagingRoot, selected.name)
-		if err != nil {
+		// A fresh ULID never names an existing copy, so one rename promotes it.
+		preserved := looseStagingPrefix + pack.NewPackID()
+		if err := stagingRoot.Rename(selected.name, preserved); err != nil {
 			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
 		}
 		selected.name = ""
@@ -314,26 +315,6 @@ func createRootStagedLoose(dir *os.Root) (*rootStagedLoose, error) {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}
 	return &rootStagedLoose{dir: dir, file: file, name: name}, nil
-}
-
-// promoteRootLooseRepair renames a verified repair file to an unused
-// `.staging-` name in one step, so a process killed at any point leaves the
-// copy under a name sweeps keep. The name is a fresh ULID checked against
-// retained copies, so the rename never replaces one and needs no hard links.
-func promoteRootLooseRepair(dir *os.Root, name string) (string, error) {
-	for range 100 {
-		preserved := looseStagingPrefix + pack.NewPackID()
-		if _, err := dir.Lstat(preserved); err == nil {
-			continue
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-		if err := dir.Rename(name, preserved); err != nil {
-			return "", err
-		}
-		return preserved, nil
-	}
-	return "", fmt.Errorf("packstore: exhausted repair staging names: %w", fs.ErrExist)
 }
 
 func rootRelativeJoin(dir, name string) string {

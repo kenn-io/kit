@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: human:rodboev, at: "2026-12-02T01:31:19Z" }
+generated: { by: claude-code/claude-opus-5.5, at: "2026-12-02T02:57:44Z" }
 ---
 
 # Adopting packed content storage
@@ -220,11 +220,11 @@ packing, hold the cross-process lock described above, take a maintenance lease
 from the coordinator your writers use, and call
 `SweepLooseStaging(ctx, layout, lease)`.
 
-A repair verifies its `.write-` copy, then moves it to a new `.staging-` file
-before it replaces the damaged object. A durable repair syncs that move first.
-Once the move succeeds, the `.staging-` file keeps the good content if the
-replacement fails or the process dies before the replacement finishes. No sweep
-removes `.staging-` files, so recover or delete them by hand.
+A repair moves its verified `.write-` copy to a new `.staging-` file before it
+replaces the damaged object, so the good content survives a failed or
+interrupted replacement. No sweep removes `.staging-` files. Earlier releases
+also used that prefix for in-progress writes, so inspect each one before you
+recover or delete it by hand.
 
 A queued maintenance request blocks every later mutation lease until it runs.
 An optional background pass that should not hold up writes sets

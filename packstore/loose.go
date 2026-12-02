@@ -543,8 +543,9 @@ func (s *filesystemLooseStore) publish(
 		}
 		// The source may be gone. Once promotion succeeds, the verified copy has
 		// a .staging- name that sweeps keep for recovery if replacement fails.
-		preserved, err := promoteLooseRepair(stagingDir, selected.path)
-		if err != nil {
+		// A fresh ULID never names an existing copy, so one rename promotes it.
+		preserved := filepath.Join(stagingDir, looseStagingPrefix+pack.NewPackID())
+		if err := atomicfile.Replace(selected.path, preserved); err != nil {
 			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
 		}
 		selected.path = ""
@@ -717,26 +718,6 @@ func createLooseStagingFile(dir, prefix string) (*stagedLooseFile, error) {
 		return staged, fmt.Errorf("packstore: chmod loose staging file: %w", err)
 	}
 	return staged, nil
-}
-
-// promoteLooseRepair renames a verified repair file to an unused `.staging-`
-// name in dir in one step, so a process killed at any point leaves the copy
-// under a name sweeps keep. The name is a fresh ULID checked against retained
-// copies, so the rename never replaces one and needs no hard links.
-func promoteLooseRepair(dir, path string) (string, error) {
-	for range 100 {
-		preserved := filepath.Join(dir, looseStagingPrefix+pack.NewPackID())
-		if _, err := os.Lstat(preserved); err == nil {
-			continue
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-		if err := atomicfile.Replace(path, preserved); err != nil {
-			return "", err
-		}
-		return preserved, nil
-	}
-	return "", fmt.Errorf("packstore: exhausted repair staging names: %w", fs.ErrExist)
 }
 
 func cleanupLooseStaging(dir string, durability Durability, staged ...*stagedLooseFile) error {

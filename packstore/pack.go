@@ -1587,74 +1587,60 @@ func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, e
 		return stats, err
 	}
 	defer func() { _ = root.Close() }()
-	clean := func(dir string) error {
+	clean := func(dir string) ([]fs.DirEntry, error) {
 		file, err := root.Open(dir)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-				return nil
-			}
-			return err
+			return nil, err
 		}
 		entries, err := file.ReadDir(-1)
 		_ = file.Close()
 		if err != nil {
-			if errors.Is(err, fs.ErrPermission) {
-				return nil
-			}
-			return err
+			return nil, err
 		}
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
-				return err
+				return nil, err
 			}
 			if !strings.HasPrefix(entry.Name(), looseWritePrefix) || !entry.Type().IsRegular() {
 				continue
 			}
 			path := filepath.Join(dir, entry.Name())
 			info, err := root.Lstat(path)
-			if err != nil {
-				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-					continue
-				}
-				return err
+			if err == nil {
+				err = root.Remove(path)
 			}
 			// A denied path must not block maintenance or the rest of the sweep.
-			if err := root.Remove(path); err != nil {
-				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-					continue
-				}
-				return err
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+				continue
+			}
+			if err != nil {
+				return nil, err
 			}
 			stats.FilesRemoved++
 			stats.BytesRemoved += info.Size()
 		}
-		return nil
+		return entries, nil
 	}
-	if err := clean("."); err != nil {
+	entries, err := clean(".")
+	if err != nil {
 		return stats, err
 	}
+	var dirs []string
 	if layout.staging == StagingStoreDirectory {
-		if err := clean(layout.stagingDir); err != nil {
-			return stats, err
-		}
-	}
-	file, err := root.Open(".")
-	if err != nil {
-		return stats, err
-	}
-	entries, err := file.ReadDir(-1)
-	_ = file.Close()
-	if err != nil {
-		return stats, err
+		dirs = append(dirs, layout.stagingDir)
 	}
 	for _, entry := range entries {
+		if entry.IsDir() && len(entry.Name()) == 2 && entry.Name() != "pa" {
+			dirs = append(dirs, entry.Name())
+		}
+	}
+	for _, dir := range dirs {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		if entry.IsDir() && len(entry.Name()) == 2 && entry.Name() != "pa" {
-			if err := clean(entry.Name()); err != nil {
-				return stats, err
-			}
+		_, err := clean(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+			return stats, err
 		}
 	}
 	return stats, nil
