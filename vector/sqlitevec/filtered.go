@@ -2,6 +2,7 @@ package sqlitevec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -23,6 +24,11 @@ type FilteredQuery struct {
 	// a group. The closest chunk represents each group, retaining its document
 	// and chunk identity. NULL values form one group, as in SQL GROUP BY.
 	GroupColumn string
+	// Documents, when non-empty, limits the search to these document keys.
+	// The query looks their chunks up by key instead of reading every chunk
+	// of the generation, so its cost follows the listed documents. Keys must
+	// encode as JSON strings or numbers. SourcePredicate still applies.
+	Documents []any
 }
 
 // BuildFilteredQuery returns doc_key, chunk_index, revision, and distance in
@@ -61,14 +67,28 @@ func (s *Store[K, G]) BuildFilteredQuery(ctx context.Context, db sqlquery.Querye
 	if q.GroupColumn != "" {
 		group = fmt.Sprintf(`, d."%s" AS group_key`, q.GroupColumn)
 	}
+	source := s.chunksTable() + " c"
+	var args []any
+	if len(q.Documents) > 0 {
+		keys, err := json.Marshal(q.Documents)
+		if err != nil {
+			return sqlquery.Query{}, fmt.Errorf("sqlitevec: encode documents: %w", err)
+		}
+		// Driving the join from the listed keys lets SQLite probe the
+		// numeric doc-key index instead of scanning the generation's chunks.
+		source = fmt.Sprintf(`(SELECT DISTINCT value FROM json_each(?)) k
+      CROSS JOIN %s c ON c.ordinal = ? AND %s = %s AND c.doc_key = k.value`,
+			s.chunksTable(), numericDocKey("c.doc_key"), numericDocKey("k.value"))
+		args = append(args, string(keys), ordinal)
+	}
 	text := fmt.Sprintf(`WITH eligible AS MATERIALIZED (
     SELECT c.doc_key, c.chunk_index, stamp.revision, c.vec_rowid%s
-      FROM %s c
+      FROM %s
       JOIN %s d ON d.%s = c.doc_key
       LEFT JOIN %s stamp ON stamp.ordinal = c.ordinal AND stamp.doc_key = c.doc_key
-     WHERE c.ordinal = ? AND %s`, group, s.chunksTable(), s.schema.DocsTable,
+     WHERE c.ordinal = ? AND %s`, group, source, s.schema.DocsTable,
 		s.schema.IDColumn, s.stampsTable(), s.coveredPredicate("d", "stamp"))
-	args := []any{ordinal}
+	args = append(args, ordinal)
 	if predicate != "" {
 		text += " AND (" + predicate + ")"
 		args = append(args, q.SourcePredicate.Args...)

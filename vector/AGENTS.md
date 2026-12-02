@@ -128,6 +128,11 @@ pipeline. Preserve these invariants when changing it.
   both for empty content and for documents `OnEncodeError` elects to
   skip after a permanent encode failure — without it, one poison document
   would wedge every future fill.
+- `FilteredQuery.Documents` drives the exact filtered search from the
+  listed keys through the numeric doc-key chunk index. A `SourcePredicate`
+  on `d` alone cannot do that: SQLite scans the generation's chunk map and
+  tests each chunk's document, so a search over a few documents costs as
+  much as one over all of them.
 - `sqlitevec.SaveDocuments` applies these rules to each document in one
   transaction, and a failure persists none of the batch. `SaveVectors` is
   the one-document case; keep both on the same per-document save path.
