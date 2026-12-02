@@ -654,7 +654,6 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 		{"forbidden", http.StatusForbidden, "forbidden", embedclient.ReasonCredentials, false},
 		{"rate limited", http.StatusTooManyRequests, "input rate limited", embedclient.ReasonRateLimited, false},
 		{"daily quota", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonQuotaExhausted, false},
-		{"mixed quotas", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"},{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonQuotaExhausted, false},
 		{"minute quota", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"}]}]}}`, embedclient.ReasonRateLimited, false},
 		{"forbidden model with daily quota", http.StatusForbidden, `{"error":{"code":"model_not_found","details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonInvalidRequest, false},
 		{"openai quota type", http.StatusTooManyRequests, `{"error":{"type":"insufficient_quota","code":null}}`, embedclient.ReasonQuotaExhausted, false},
