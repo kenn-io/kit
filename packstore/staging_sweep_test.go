@@ -233,7 +233,7 @@ func TestMaintenanceRemovesOrphansBeforeStagingError(t *testing.T) {
 	}
 }
 
-func TestRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
+func TestRepairLeavesEarlierRetainedCopy(t *testing.T) {
 	content := []byte("repair content")
 	hash := hashForTest(content)
 	for _, mode := range []StagingMode{StagingSameDirectory, StagingStoreDirectory} {
@@ -247,23 +247,41 @@ func TestRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
 				previous := []byte("earlier verified copy")
 				require.NoError(t, os.WriteFile(retained, previous, 0o600))
 				if api == "loose" {
-					original := publishLooseRepairFile
-					publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
-						return looseRepairPublishResult{}, fmt.Errorf("injected failure")
-					}
-					t.Cleanup(func() { publishLooseRepairFile = original })
 					_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
-					require.Error(t, err)
+					require.NoError(t, err)
 				} else {
-					require.NoError(t, os.MkdirAll(layout.LoosePath(hash), 0o700))
 					backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
 					require.NoError(t, err)
 					require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
 					_, err = backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: AtomicPublication, ExpectedSize: int64(len(content)), SizeKnown: true})
-					require.Error(t, err)
+					require.NoError(t, err)
 				}
 				assert.Equal(t, previous, mustReadFile(t, retained))
+				assert.Equal(t, content, mustReadFile(t, layout.LoosePath(hash)))
 			})
 		}
+	}
+}
+
+func TestLooseRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
+	content := []byte("repair content")
+	hash := hashForTest(content)
+	for _, mode := range []StagingMode{StagingSameDirectory, StagingStoreDirectory} {
+		t.Run(stagingName(mode), func(t *testing.T) {
+			store := newLooseStoreForTest(t, mode)
+			dir := store.layout.LooseStagingDir(hash)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			retained := filepath.Join(dir, looseStagingPrefix+hash.String())
+			previous := []byte("earlier verified copy")
+			require.NoError(t, os.WriteFile(retained, previous, 0o600))
+			original := publishLooseRepairFile
+			publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+				return looseRepairPublishResult{}, fmt.Errorf("injected failure")
+			}
+			t.Cleanup(func() { publishLooseRepairFile = original })
+			_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+			require.Error(t, err)
+			assert.Equal(t, previous, mustReadFile(t, retained))
+		})
 	}
 }
