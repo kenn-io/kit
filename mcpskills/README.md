@@ -35,6 +35,7 @@ retrieval contains one entry. The structured result never repeats the Markdown.
 `Output` provides a type for consumers decoding that metadata.
 
 `ToolName` must match `^[a-zA-Z0-9_-]{1,64}$`.
+Before upgrading, rename dotted tool names such as `example.skills` to `example_skills`.
 Guide names are case-sensitive ASCII identifiers matching `[a-z][a-z0-9_-]*`.
 The optional `name` must be a nonempty string when present. Null, padded names,
 unknown fields, repeated fields, malformed input and unknown names return a

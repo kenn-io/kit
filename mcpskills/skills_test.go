@@ -107,13 +107,18 @@ func TestInvalidConfig(t *testing.T) {
 			mutate(&config)
 			catalog, err := mcpskills.New(config)
 			require.Error(t, err)
-			if name == "empty tool" || name == "bad tool" || name == "dotted tool" || name == "long tool" {
-				assert.Contains(t, err.Error(), `^[a-zA-Z0-9_-]{1,64}$`)
-			}
 			assert.Nil(t, catalog)
 			assert.NotContains(t, err.Error(), "Authored text")
 		})
 	}
+}
+
+func TestInvalidToolNameError(t *testing.T) {
+	config := fixture()
+	config.ToolName = "alpha.skills"
+	catalog, err := mcpskills.New(config)
+	require.EqualError(t, err, "skills tool name must match ^[a-zA-Z0-9_-]{1,64}$")
+	assert.Nil(t, catalog)
 }
 
 func TestToolNameAtLimit(t *testing.T) {
