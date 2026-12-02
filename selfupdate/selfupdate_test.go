@@ -953,6 +953,21 @@ func TestCheckCache(t *testing.T) {
 			cacheAge:       2 * time.Hour,
 			wantDone:       false,
 		},
+		{
+			name:           "future cache on release build",
+			currentVersion: "v1.0.0",
+			cachedVersion:  "v1.0.0",
+			cacheAge:       -48 * time.Hour,
+			wantDone:       false,
+		},
+		{
+			name:           "future cache on dev build",
+			currentVersion: "0.16.1-2-g75d300a",
+			isDevBuild:     true,
+			cachedVersion:  "v1.0.0",
+			cacheAge:       -48 * time.Hour,
+			wantDone:       false,
+		},
 	}
 
 	for _, tt := range tests {
