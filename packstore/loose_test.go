@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1323,7 +1322,7 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	originalReplace := publishLooseRepairFile
 	var staging string
 	publishLooseRepairFile = func(gotStaging, final string, _ fs.FileInfo) (looseRepairPublishResult, error) {
-		staging = filepath.Join(filepath.Dir(gotStaging), looseStagingPrefix+strings.TrimPrefix(filepath.Base(gotStaging), looseWritePrefix))
+		staging = gotStaging
 		assert.Equal(canonical, final)
 		return looseRepairPublishResult{KeepStaging: true}, publishErr
 	}
@@ -1348,28 +1347,6 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	_, err = maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(err)
 	assert.Equal(content, mustReadFile(t, staging))
-}
-
-func TestLooseRepairKeepStagingRenameFailure(t *testing.T) {
-	content := []byte("repair staging survives rename failure")
-	store := newLooseStoreForTest(t, StagingStoreDirectory)
-	hash := hashForTest(content)
-	publishErr := errors.New("repair publication failed")
-	renameErr := errors.New("staging rename failed")
-	originalPublish, originalRename := publishLooseRepairFile, renameLooseRepairRecoveryFile
-	var staging string
-	publishLooseRepairFile = func(path, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
-		staging = path
-		return looseRepairPublishResult{KeepStaging: true}, publishErr
-	}
-	renameLooseRepairRecoveryFile = func(_, _ string) error { return renameErr }
-	t.Cleanup(func() {
-		publishLooseRepairFile, renameLooseRepairRecoveryFile = originalPublish, originalRename
-	})
-	_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
-	require.ErrorIs(t, err, publishErr)
-	require.ErrorIs(t, err, renameErr)
-	assert.Equal(t, content, mustReadFile(t, staging))
 }
 
 func TestLooseRepairDurableBackupRestorationSyncsShardBeforeStagingCleanup(t *testing.T) {
@@ -1476,7 +1453,7 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 			}
 			publishLooseRepairFile = func(gotStaging, final string, _ fs.FileInfo) (looseRepairPublishResult, error) {
 				events = append(events, "publish")
-				staging = filepath.Join(filepath.Dir(gotStaging), looseStagingPrefix+strings.TrimPrefix(filepath.Base(gotStaging), looseWritePrefix))
+				staging = gotStaging
 				assert.Equal(canonical, final)
 				return looseRepairPublishResult{KeepStaging: true, SyncStaging: true}, publishErr
 			}

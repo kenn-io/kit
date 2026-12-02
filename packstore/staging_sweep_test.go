@@ -201,3 +201,45 @@ func TestMaintenanceSweepsStaging(t *testing.T) {
 		}
 	}
 }
+
+func TestStagingSweepKeepsVerifiedRepairBeforeReplace(t *testing.T) {
+	content := []byte("verified repair awaiting replacement")
+	hash := hashForTest(content)
+	for _, api := range []string{"loose", "backend"} {
+		t.Run(api, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			// A sweep at the replacement step stands in for one that runs after
+			// the process dies there with the caller's source already consumed.
+			sweepAtReplace := func(staged string) {
+				_, err := sweepLooseStaging(t.Context(), layout)
+				require.NoError(t, err)
+				assert.FileExists(t, staged)
+			}
+			if api == "loose" {
+				original := publishLooseRepairFile
+				publishLooseRepairFile = func(staged, final string, pin fs.FileInfo) (looseRepairPublishResult, error) {
+					sweepAtReplace(staged)
+					return original(staged, final, pin)
+				}
+				t.Cleanup(func() { publishLooseRepairFile = original })
+				store, err := NewLooseStore(layout)
+				require.NoError(t, err)
+				_, err = store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+				require.NoError(t, err)
+			} else {
+				original := replaceRootLoose
+				replaceRootLoose = func(root *os.Root, staged, final string) error {
+					sweepAtReplace(filepath.Join(layout.Root(), staged))
+					return original(root, staged, final)
+				}
+				t.Cleanup(func() { replaceRootLoose = original })
+				backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
+				require.NoError(t, err)
+				require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
+				_, err = backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: AtomicPublication, ExpectedSize: int64(len(content)), SizeKnown: true})
+				require.NoError(t, err)
+			}
+			assert.Equal(t, content, mustReadFile(t, layout.LoosePath(hash)))
+		})
+	}
+}

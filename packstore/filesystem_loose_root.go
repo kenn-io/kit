@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.kenn.io/kit/internal/contextio"
 )
@@ -20,6 +21,10 @@ type rootStagedLoose struct {
 	file   *os.File
 	name   string
 	closed bool
+}
+
+var replaceRootLoose = func(root *os.Root, oldname, newname string) error {
+	return root.Rename(oldname, newname)
 }
 
 type loosePublicationMode uint8
@@ -225,7 +230,15 @@ func (b *FilesystemBackend) publishLooseRoot(
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
 		}
-		if err := root.Rename(stageRel, finalRel); err != nil {
+		// The source may be gone, so a process that dies before replacement must
+		// leave the verified copy under a name sweeps keep.
+		preserved := looseStagingPrefix + strings.TrimPrefix(selected.name, looseWritePrefix)
+		if err := stagingRoot.Rename(selected.name, preserved); err != nil {
+			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
+		}
+		selected.name = preserved
+		stageRel = rootRelativeJoin(stagingRel, selected.name)
+		if err := replaceRootLoose(root, stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)
 		}
 		selected.name = ""

@@ -542,12 +542,15 @@ func (s *filesystemLooseStore) publish(
 		if !sameLooseFileState(pin.identity, current) {
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
+		// The source may be gone, so a process that dies before replacement must
+		// leave the verified copy under a name sweeps keep.
+		preserved := filepath.Join(stagingDir, looseStagingPrefix+strings.TrimPrefix(filepath.Base(selected.path), looseWritePrefix))
+		if err := os.Rename(selected.path, preserved); err != nil {
+			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
+		}
+		selected.path = preserved
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
-			preserved := filepath.Join(stagingDir, looseStagingPrefix+strings.TrimPrefix(filepath.Base(selected.path), looseWritePrefix))
-			if err := renameLooseRepairRecoveryFile(selected.path, preserved); err != nil {
-				publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: preserve repair staging: %w", err))
-			}
 			selected.path = ""
 		}
 		if !publication.Created {
