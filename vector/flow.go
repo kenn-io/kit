@@ -635,30 +635,30 @@ type heldError struct {
 // originalResponseSupportsSkips requires an invalid input for each held
 // document and a valid input from a different document in the same response.
 func originalResponseSupportsSkips(refs []fillChunkRef, held []heldError, response *badvector.Error) bool {
-	good, bad := make(map[string]bool), make(map[string]bool)
+	good, bad := make(map[string]int), make(map[string]bool)
 	for _, text := range response.Valid {
-		good[text] = true
+		good[text]++
 	}
 	for _, text := range response.Invalid {
 		bad[text] = true
 	}
 	for _, item := range held {
 		invalid, otherValid := false, false
-		own := make(map[string]bool)
+		own := make(map[string]int)
 		for _, ref := range refs {
 			if ref.doc == item.doc {
-				own[ref.value.Text] = true
+				own[ref.value.Text]++
 			}
 		}
 		for _, ref := range refs {
 			text := ref.value.Text
-			if good[text] && bad[text] {
+			if good[text] > 0 && bad[text] {
 				return false
 			}
 			if ref.doc == item.doc && bad[text] {
 				invalid = true
 			}
-			if ref.doc != item.doc && good[text] && !own[text] {
+			if ref.doc != item.doc && good[text] > own[text] {
 				otherValid = true
 			}
 		}

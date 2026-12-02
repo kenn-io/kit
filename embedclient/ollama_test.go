@@ -2,6 +2,7 @@ package embedclient_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -288,8 +289,8 @@ func TestOllamaRecoveryIsNotBoundByTheRequestTimeout(t *testing.T) {
 }
 
 func TestOllamaRecoveryExposesOnlyFinalFailure(t *testing.T) {
-	for _, cpuStatus := range []int{http.StatusOK, http.StatusServiceUnavailable} {
-		t.Run(http.StatusText(cpuStatus), func(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timeout_%v", timeout), func(t *testing.T) {
 			calls := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -299,51 +300,33 @@ func TestOllamaRecoveryExposesOnlyFinalFailure(t *testing.T) {
 					_, _ = io.WriteString(w, `{"models":[]}`)
 				case "/api/embed":
 					calls++
-					if calls == 3 && cpuStatus != http.StatusOK {
-						w.WriteHeader(cpuStatus)
+					if !timeout && calls == 3 {
+						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
 					_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
 				}
 			}))
 			t.Cleanup(srv.Close)
-			client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true})
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if timeout && r.URL.Path == "/api/ps" {
+					return nil, context.DeadlineExceeded
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})
+			client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true, HTTP: &http.Client{Transport: transport}})
 			require.NoError(t, err)
 			_, err = client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"good", "bad"})
-			require.Error(t, err)
 			var invalid *embedclient.VectorError
-			var api *embedclient.APIError
-			if cpuStatus == http.StatusOK {
+			if timeout {
 				require.ErrorAs(t, err, &invalid)
+				assert.NotErrorIs(t, err, context.DeadlineExceeded)
 			} else {
+				var api *embedclient.APIError
 				require.ErrorAs(t, err, &api)
-				assert.Equal(t, cpuStatus, api.StatusCode)
+				assert.Equal(t, http.StatusServiceUnavailable, api.StatusCode)
 				assert.NotErrorAs(t, err, &invalid)
 			}
 		})
 	}
-}
-
-func TestOllamaRecoveryUnloadTimeoutKeepsCPUFailure(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/embeddings":
-			_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]},{"embedding":[0,0]}]}`)
-		case "/api/embed":
-			_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/api/ps" {
-			return nil, context.DeadlineExceeded
-		}
-		return http.DefaultTransport.RoundTrip(r)
-	})
-	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true, HTTP: &http.Client{Transport: transport}})
-	require.NoError(t, err)
-	_, err = client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"good", "bad"})
-	var invalid *embedclient.VectorError
-	require.ErrorAs(t, err, &invalid)
-	assert.NotErrorIs(t, err, context.DeadlineExceeded)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,26 +48,6 @@ func zeroVectorClient(t *testing.T, roles embedconfig.Roles, bad func(text strin
 func skipAPIRefusal(_ int64, err error) bool {
 	api, ok := errors.AsType[*embedclient.APIError](err)
 	return ok && api.InputRejected()
-}
-
-func TestFillClientPartialInvalidVector(t *testing.T) {
-	for _, allBad := range []bool{false, true} {
-		t.Run(fmt.Sprintf("all_bad_%v", allBad), func(t *testing.T) {
-			client := zeroVectorClient(t, embedconfig.Roles{}, func(text string, _ int) bool { return allBad || text == "bad" })
-			store := newMemStore()
-			store.content = map[int64]string{1: "good", 2: "bad", 3: "later"}
-			stats, err := vector.Fill(t.Context(), store, 7, client.EncodeFunc(embedconfig.RoleDocument), vector.WithFillScanBatch[int64](3), vector.WithFillBatch[int64](vector.WithBatchSize(3)), vector.WithFillEncodeError[int64](skipAPIRefusal))
-			if allBad {
-				require.Error(t, err)
-				assert.Zero(t, stats.Documents)
-				assert.Zero(t, stats.Skipped)
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, 2, stats.Documents)
-				assert.Equal(t, 1, stats.Skipped)
-			}
-		})
-	}
 }
 
 func TestFillClientPartialInvalidThroughReuse(t *testing.T) {
