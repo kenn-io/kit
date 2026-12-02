@@ -86,7 +86,7 @@ Use these statuses and codes. Kit clients classify errors by them. "Retryable" m
 | 502 | `upstream_credentials` | The provider rejected the service's credentials | Credentials error; not retried |
 | 503 | `unavailable` | Any other provider or service failure, including a provider timeout and a provider rejection the service cannot classify | Retryable |
 
-An unclassified 400 or 422 that explicitly names an input-count or per-request token limit splits multi-input requests in halves. A refusal of one input is returned unchanged.
+An unclassified 400 or 422 that explicitly names an input-count limit, a batch-size token or context limit, or a per-request token limit splits multi-input requests in halves. A refusal of one input is returned unchanged.
 
 A Kit client also treats 401 and 403 as rejected credentials, except a 403 with code `model_not_found`, which is a configuration error. Neither is retried. It treats 408 and any other 5xx as retryable. It reads `Retry-After` as seconds or an HTTP date, and when its retry settings retry a status, it waits that long, up to their cap. Use the codes above: Kit reads a 400, 413, or 422 by its code, then by its message, and one it cannot classify is unknown and not retried.
 
