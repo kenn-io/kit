@@ -908,6 +908,61 @@ func TestStoreDeleteVectorsStopsBeforeMutationWhenChunkScanFails(t *testing.T) {
 	assert.Equal(int64(0), rowsErrDeleteCount.Load(), "no vector or chunk rows are deleted after a partial chunk-map scan")
 }
 
+func TestStoreVectorChunkSizeKeepsResults(t *testing.T) {
+	ctx := t.Context()
+	for _, size := range []int{-8, 12} {
+		_, err := sqlitevec.New[int64, int64](ctx, nil, sqlitevec.Schema{
+			DocsTable: "messages", IDColumn: "id",
+			ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors", VectorChunkSize: size,
+		})
+		require.Error(t, err, "chunk size %d", size)
+	}
+
+	search := func(size int) []int64 {
+		db, err := openSQLiteTestDB(t, filepath.Join(t.TempDir(), "vec.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER)`)
+		require.NoError(t, err)
+		store, err := sqlitevec.New[int64, int64](ctx, db, sqlitevec.Schema{
+			DocsTable: "messages", IDColumn: "id",
+			ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors", VectorChunkSize: size,
+		})
+		require.NoError(t, err)
+		require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+		var docs []sqlitevec.Document[int64]
+		for id := int64(1); id <= 200; id++ {
+			_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (?, 'x')`, id)
+			require.NoError(t, err)
+			docs = append(docs, sqlitevec.Document[int64]{Doc: id, Vectors: []vector.ChunkVector{{Vector: vector.Vector{1, float32(id), 0}}}})
+		}
+		require.NoError(t, store.SaveDocuments(ctx, 1, docs))
+		var ddl string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE name='message_vectors_v1'`).Scan(&ddl))
+		if size > 0 {
+			assert.Contains(t, ddl, fmt.Sprintf("chunk_size=%d", size), "the generation table uses the configured chunk size")
+		}
+		q, err := store.BuildFilteredQuery(ctx, db, 1, vector.Vector{1, 150, 0}, sqlitevec.FilteredQuery{
+			ResultLimit: 5,
+			Documents:   []any{int64(3), int64(70), int64(140), int64(150), int64(199)},
+		})
+		require.NoError(t, err)
+		ids, err := q.All(ctx, db, func(rows *sql.Rows) (int64, error) {
+			var id int64
+			var chunk int
+			var revision any
+			var distance float64
+			err := rows.Scan(&id, &chunk, &revision, &distance)
+			return id, err
+		})
+		require.NoError(t, err)
+		return ids
+	}
+	want := search(0)
+	assert.Equal(t, []int64{150, 140, 199, 70, 3}, want)
+	assert.Equal(t, want, search(64), "vectors spread over several chunks rank the same")
+}
+
 func TestNewRejectsUnsafeIdentifiers(t *testing.T) {
 	_, err := sqlitevec.New[int64, int64](t.Context(), nil, sqlitevec.Schema{
 		DocsTable: "messages; DROP TABLE messages",

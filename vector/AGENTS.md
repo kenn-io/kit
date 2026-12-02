@@ -133,6 +133,11 @@ pipeline. Preserve these invariants when changing it.
   on `d` alone cannot do that: SQLite scans the generation's chunk map and
   tests each chunk's document, so a search over a few documents costs as
   much as one over all of them.
+- `Schema.VectorChunkSize` applies to generations created afterwards.
+  Reading one vector walks its chunk's overflow-page chain, so with
+  1024-dimension vectors the sqlite-vec default of 1024 per chunk costs
+  about 0.3 ms per row read; 64 per chunk costs microseconds and leaves KNN
+  scan time unchanged.
 - `sqlitevec.SaveDocuments` applies these rules to each document in one
   transaction, and a failure persists none of the batch. `SaveVectors` is
   the one-document case; keep both on the same per-document save path.

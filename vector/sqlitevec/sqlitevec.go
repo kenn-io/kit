@@ -64,6 +64,14 @@ type Schema struct {
 	// concurrent edit is never overwritten by a stale stamp. Leave it
 	// empty only when documents are immutable while a fill runs.
 	RevisionColumn string
+
+	// VectorChunkSize optionally sets how many vectors sqlite-vec packs into
+	// one stored chunk for generations created from now on; zero keeps the
+	// sqlite-vec default of 1024. Reading one vector by row walks its
+	// chunk's page chain, so large high-dimension chunks make exact filtered
+	// queries slow. 64 keeps a 1024-dimension chunk to 64 4 KiB pages
+	// without slowing KNN scans. Positive values must be multiples of 8.
+	VectorChunkSize int
 }
 
 func (s Schema) validate() error {
@@ -80,6 +88,9 @@ func (s Schema) validate() error {
 	}
 	if s.RevisionColumn != "" && !identifierPattern.MatchString(s.RevisionColumn) {
 		return fmt.Errorf("invalid revision column %q", s.RevisionColumn)
+	}
+	if s.VectorChunkSize < 0 || s.VectorChunkSize%8 != 0 {
+		return fmt.Errorf("invalid vector chunk size %d: use zero or a positive multiple of 8", s.VectorChunkSize)
 	}
 	return nil
 }
@@ -245,9 +256,13 @@ WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.
 	if err != nil {
 		return err
 	}
+	chunkSize := ""
+	if s.schema.VectorChunkSize > 0 {
+		chunkSize = fmt.Sprintf(", chunk_size=%d", s.schema.VectorChunkSize)
+	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-		`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%d] distance_metric=%s)`,
-		s.vecTable(layout.ordinal), layout.dimension, vec0DistanceMetric(layout.metric))); err != nil {
+		`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%d] distance_metric=%s%s)`,
+		s.vecTable(layout.ordinal), layout.dimension, vec0DistanceMetric(layout.metric), chunkSize)); err != nil {
 		return fmt.Errorf("create vec0 table: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
