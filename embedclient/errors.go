@@ -122,6 +122,19 @@ type APIError struct {
 	Message    string
 }
 
+type requestLimitError struct{ err *APIError }
+
+func (e *requestLimitError) Error() string { return e.err.Error() }
+
+func (e *requestLimitError) Unwrap() error { return e.err }
+
+func publicError(err error) error {
+	if limited, ok := err.(*requestLimitError); ok {
+		return limited.err
+	}
+	return err
+}
+
 func (e *APIError) Error() string {
 	result := fmt.Sprintf("embed endpoint returned %d (%s)", e.StatusCode, e.Reason)
 	if e.Message != "" {
@@ -171,7 +184,7 @@ var guidanceStatusCodes = map[statusCode]struct{}{
 
 // newAPIError reads one byte past maxErrorBody to detect oversized responses.
 // It classifies the first maxErrorBody bytes and retains selected guidance.
-func newAPIError(resp *http.Response, api embedconfig.API) (*APIError, bool) {
+func newAPIError(resp *http.Response, api embedconfig.API) error {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
 	complete := readErr == nil && len(body) <= maxErrorBody
 	if len(body) > maxErrorBody {
@@ -190,8 +203,10 @@ func newAPIError(resp *http.Response, api embedconfig.API) (*APIError, bool) {
 	if api == embedconfig.APIVertex && resp.StatusCode == http.StatusBadRequest && err.Reason == ReasonUnknown && strings.Contains(message, "token") && (sizeLimit(message) || containsAny(message, "up to")) {
 		err.Reason = ReasonInputTooLong
 	}
-	requestLimited := (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && err.Reason == ReasonUnknown && requestLimit(message)
-	return err, requestLimited
+	if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && err.Reason == ReasonUnknown && requestLimit(message) {
+		return &requestLimitError{err: err}
+	}
+	return err
 }
 
 func guidanceText(message string) string {

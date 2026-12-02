@@ -163,7 +163,7 @@ func (c *Client) ollamaNativeEmbed(ctx context.Context, embedURL string, inputs 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr, _ := newAPIError(resp, "")
+		apiErr := publicError(newAPIError(resp, ""))
 		return nil, apiErr
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
@@ -232,7 +232,7 @@ func (c *Client) ollamaModelLoaded(ctx context.Context, psURL string) (bool, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr, _ := newAPIError(resp, "")
+		apiErr := publicError(newAPIError(resp, ""))
 		return false, apiErr
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))

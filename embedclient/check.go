@@ -173,9 +173,9 @@ func checkWireEncoding(ctx context.Context, c *Client, opts CheckOptions, format
 	if err != nil {
 		return err
 	}
-	payload, _, err := c.postJSON(ctx, c.endpoint, body)
+	payload, err := c.postJSON(ctx, c.endpoint, body)
 	if err != nil {
-		return err
+		return publicError(err)
 	}
 	var response struct {
 		Data []struct {

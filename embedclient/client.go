@@ -205,18 +205,15 @@ func splittableTimeout(err error) bool {
 }
 
 func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, error) {
-	var requestLimited bool
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
-		var vectors [][]float32
-		var err error
-		vectors, requestLimited, err = c.post(ctx, inputs)
-		return vectors, err
+		return c.post(ctx, inputs)
 	})
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
+	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
 	splitRefusal := !isRecoveryError && isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
 	if (!splittableTimeout(err) && !splitRefusal) || len(inputs) < 2 || ctx.Err() != nil {
-		return vectors, err
+		return vectors, publicError(err)
 	}
 	middle := len(inputs) / 2
 	left, err := c.postBatch(ctx, inputs[:middle])
@@ -297,7 +294,7 @@ func (c *Client) prepare(inputs []embedmodel.Content, format bool) ([]encoded, e
 	return out, nil
 }
 
-func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, bool, error) {
+func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, error) {
 	texts := make([]string, len(inputs))
 	for i, input := range inputs {
 		texts[i] = input.text
@@ -326,11 +323,11 @@ func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, bool,
 		body, err = c.requestBody(inputs[0].role, texts)
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	payload, requestLimited, err := c.postJSON(ctx, c.endpoint, body)
+	payload, err := c.postJSON(ctx, c.endpoint, body)
 	if err != nil {
-		return nil, requestLimited, err
+		return nil, err
 	}
 	var vectors [][]float32
 	var problems []error
@@ -340,19 +337,19 @@ func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, bool,
 		vectors, problems, err = c.classify(payload, len(texts))
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if len(problems) == 0 {
-		return vectors, false, nil
+		return vectors, nil
 	}
 	if !c.ollamaRecovery {
-		return nil, false, problems[0]
+		return nil, problems[0]
 	}
 	vectors, err = c.recoverOllama(ctx, texts, vectors, problems)
 	if err != nil {
 		err = &recoveryError{err: err}
 	}
-	return vectors, false, err
+	return vectors, err
 }
 
 func embeddingsURL(canonical string) string {

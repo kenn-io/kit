@@ -3,6 +3,7 @@ package embedclient
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"image"
 	"image/png"
 	"math"
@@ -18,6 +19,26 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedconfig"
 )
+
+func TestRequestLimitErrorBoundary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, err := w.Write([]byte("maximum number of inputs per request is 1"))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	client, err := faceTestClient(server.URL, Retry{})
+	require.NoError(t, err)
+	_, err = client.postJSON(t.Context(), server.URL, []byte(`{}`))
+	require.Error(t, err)
+	apiErr, ok := errors.AsType[*APIError](err)
+	require.True(t, ok)
+	assert.Same(t, apiErr, errors.Unwrap(err))
+	assert.Equal(t, apiErr.Error(), err.Error())
+	_, err = client.EmbedFaces(t.Context(), []byte("preview"), []FaceBox{{Width: 1, Height: 1}})
+	require.IsType(t, &APIError{}, err)
+	assert.Equal(t, apiErr, err)
+}
 
 func TestEmbedFaces(t *testing.T) {
 	meta := `{"model":"` + FaceModel + `","revision":"` + FaceRevision + `","recipe":"` + FaceRecipe + `","data":`
