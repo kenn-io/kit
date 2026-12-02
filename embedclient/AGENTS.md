@@ -65,3 +65,7 @@
   and must not silently accept dot_product or l2.
 - Encoding format must be empty, float, or base64. An embedding is a JSON
   array of finite numbers or a base64 string of little-endian float32 values.
+
+- Preserve whether an invalid-vector response also held a usable vector for
+  Fill's per-document probes. Ollama recovery exposes only its final failure
+  in the error chain.

@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"sync"
 	"unicode/utf8"
+
+	"go.kenn.io/kit/internal/badvector"
+	"go.kenn.io/kit/internal/inputrefusal"
 )
 
 type fillOptions[K comparable] struct {
@@ -70,6 +73,9 @@ func WithFillConcurrency[K comparable](concurrency int) FillOption[K] {
 // skips and stamp-saves that document so later Fill calls do not retry it.
 // Returning false aborts Fill, which is the right default for transient
 // failures. Omitting this option also aborts on the first encode error.
+// When a shared response contains both valid and invalid vectors, Fill probes
+// every document again. If another document succeeds, the invalid document's
+// error implements InputRejected() bool, including for custom encoders.
 func WithFillEncodeError[K comparable](handler func(doc K, err error) bool) FillOption[K] {
 	return func(o *fillOptions[K]) { o.onEncodeError = handler }
 }
@@ -78,7 +84,8 @@ func WithFillEncodeError[K comparable](handler func(doc K, err error) bool) Fill
 // worth diagnosing at document-slice granularity. Returning true permits
 // diagnosis only; WithFillEncodeError still decides whether to skip an
 // attributed document. Fill bypasses this handler for single-document calls,
-// context errors, and errors with an exact *InvalidVectorError position.
+// context errors, partial invalid-vector responses, and errors with an exact
+// *InvalidVectorError position.
 // A nil classify diagnoses nothing. Without this option, Fill diagnoses every
 // shared-call error when WithFillEncodeError is set, so one bad document can
 // still be skipped, and diagnoses none otherwise, because the first
@@ -165,7 +172,10 @@ type FillStats struct {
 // document cannot starve the loop.
 //
 // Chunks from adjacent documents in one scan page may share an encode call.
-// Errors with exact document attribution go directly to the
+// Partial invalid-vector responses are probed per document, including the bad
+// document. If another document succeeds, the invalid document reports input
+// rejection.
+// Errors with exact document attribution otherwise go directly to the
 // WithFillEncodeError handler. Other shared-call errors are diagnosed at
 // document-slice granularity as WithFillBatchErrorIsolation describes.
 // WithFillEncodeError remains the sole authority for skip-stamping an
@@ -562,9 +572,15 @@ func decideFillDocumentError[K comparable](
 func probeFillDocumentSlices[K, G comparable](
 	ctx context.Context, store Store[K, G], gen G, enc EncodeFunc, o fillOptions[K],
 	refs []fillChunkRef, states []fillDocumentState[K], orderedSaves bool,
-	stale map[K]struct{}, stats *FillStats,
+	stale map[K]struct{}, stats *FillStats, partial bool,
 ) (bool, error) {
 	failed := false
+	succeeded := false
+	type heldError struct {
+		doc int
+		err error
+	}
+	var held []heldError
 	for _, documentSlice := range splitFillRefsByDocument(refs) {
 		active := activeFillRefs(documentSlice, states)
 		if len(active) == 0 {
@@ -584,11 +600,28 @@ func probeFillDocumentSlices[K, G comparable](
 			}
 			failed = true
 			err := offsetInvalidVectorError(probe.err, active[0].chunk)
+			if _, ok := errors.AsType[*badvector.Error](err); partial && ok {
+				held = append(held, heldError{active[0].doc, err})
+				continue
+			}
 			if err := decideFillDocumentError(ctx, o, states, active[0].doc, err); err != nil {
 				return failed, err
 			}
 		} else {
+			succeeded = true
 			applyFillVectors(active, probe.vectors, states)
+		}
+		if err := saveReadyDocuments(ctx, store, gen, o, states, orderedSaves, stale, stats); err != nil {
+			return failed, err
+		}
+	}
+	for _, item := range held {
+		err := item.err
+		if succeeded {
+			err = fmt.Errorf("%w: %w", &inputrefusal.APIError{Reason: inputrefusal.ReasonInvalidVector}, err)
+		}
+		if err := decideFillDocumentError(ctx, o, states, item.doc, err); err != nil {
+			return failed, err
 		}
 		if err := saveReadyDocuments(ctx, store, gen, o, states, orderedSaves, stale, stats); err != nil {
 			return failed, err
@@ -627,7 +660,7 @@ func applyAttributedInvalidFillBatch[K, G comparable](
 		}
 	}
 	_, err := probeFillDocumentSlices(ctx, store, gen, enc, o, recovery, states,
-		orderedSaves, stale, stats)
+		orderedSaves, stale, stats, false)
 	return err
 }
 
@@ -645,6 +678,11 @@ func applyFillBatch[K, G comparable](
 	}
 	if errors.Is(batch.err, context.Canceled) || errors.Is(batch.err, context.DeadlineExceeded) {
 		return fillBatchContextError(batch.err, batch.refs, states)
+	}
+	if bad, ok := errors.AsType[*badvector.Error](batch.err); ok && bad.Partial && o.onEncodeError != nil && batch.refs[0].doc != batch.refs[len(batch.refs)-1].doc {
+		active := activeFillRefs(batch.refs, states)
+		_, err := probeFillDocumentSlices(ctx, store, gen, enc, o, active, states, orderedSaves, stale, stats, true)
+		return err
 	}
 	if invalid, ok := errors.AsType[*InvalidVectorError](batch.err); ok {
 		return applyAttributedInvalidFillBatch(ctx, store, gen, enc, o, batch, invalid,
@@ -672,7 +710,7 @@ func applyFillBatch[K, G comparable](
 		return fillBatchContextError(batch.err, active, states)
 	}
 	failed, err := probeFillDocumentSlices(ctx, store, gen, enc, o, active, states,
-		orderedSaves, stale, stats)
+		orderedSaves, stale, stats, false)
 	if err != nil {
 		return err
 	}

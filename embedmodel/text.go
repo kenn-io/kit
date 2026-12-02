@@ -7,6 +7,8 @@ import (
 	"unicode"
 
 	"go.kenn.io/kit/embedconfig"
+
+	"go.kenn.io/kit/internal/inputrefusal"
 )
 
 const (
@@ -52,7 +54,7 @@ type Content struct {
 
 // ErrUnsupportedContent reports that the shared text path cannot encode this
 // input. Callers keep their existing image and file encoders.
-var ErrUnsupportedContent = errors.New("embed content is not text")
+var ErrUnsupportedContent = inputrefusal.ErrUnsupportedContent
 
 // BlankText reports whether text has nothing an embedding model can represent.
 // The rule matches vector.blank: empty, or every rune is whitespace, Unicode

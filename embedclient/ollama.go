@@ -134,7 +134,7 @@ func (c *Client) recoverOllama(ctx context.Context, texts []string, vectors [][]
 	recovered, cpuErr := c.ollamaNativeEmbed(ctx, embedURL, inputs, &ollamaEmbedOptions{NumGPU: 0}, "0s")
 	if cpuErr != nil {
 		cpuErr = remapVectorIndex(cpuErr, batchIndex)
-		return nil, errors.Join(unloadErr, waitErr, reloadErr, fmt.Errorf("ollama CPU recovery: %w", cpuErr))
+		return nil, fmt.Errorf("ollama recovery (unload: %v; wait: %v; reload: %v), CPU recovery: %w", unloadErr, waitErr, reloadErr, cpuErr)
 	}
 	return mergeVectors(vectors, indexes, recovered), nil
 }

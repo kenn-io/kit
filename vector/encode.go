@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	"go.kenn.io/kit/internal/badvector"
 )
 
 // Vector is a single embedding.
@@ -209,12 +211,20 @@ launch:
 			}
 			// Each batch owns a disjoint index range, so writes to out
 			// never overlap across goroutines.
+			var invalid error
+			valid := false
 			for i, v := range vecs {
 				if err := validateVector(v, start+i); err != nil {
-					setErr(fmt.Errorf("encode batch at %d: %w", start, err))
-					return
+					if invalid == nil {
+						invalid = err
+					}
+				} else {
+					valid = true
+					out[start+i] = Vector(v)
 				}
-				out[start+i] = Vector(v)
+			}
+			if invalid != nil {
+				setErr(fmt.Errorf("encode batch at %d: %w", start, &badvector.Error{Err: invalid, Partial: valid}))
 			}
 		}(start, texts)
 	}

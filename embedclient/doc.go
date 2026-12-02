@@ -87,4 +87,6 @@
 // other Vertex models reject media with embedmodel.ErrUnsupportedContent. The
 // same error identifies a Kit service that reports unsupported content. Embed
 // remains text-only.
+// A partly invalid response lets vector.Fill probe each document again,
+// including the invalid document, and apply its input-refusal rule.
 package embedclient

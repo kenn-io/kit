@@ -66,10 +66,12 @@ pipeline. Preserve these invariants when changing it.
 - A document slice is one document's refs within the failed batch, not
   necessarily its complete chunk list. Probes, classification, hook decisions,
   and saves stay on the serialized collector and use Fill's outer context.
-- Errors carrying an in-range `*InvalidVectorError` batch index bypass
+- A partial invalid-vector response bypasses classification and probes every
+  document again. Give invalid probes an input-refusal error only when another
+  document succeeds. This works for custom encoders without embedclient.
+- Other errors carrying an in-range `*InvalidVectorError` batch index bypass
   classification. Decide the attributed document before recovering other
-  slices, never retry the known-invalid slice, and make an out-of-range index
-  fatal.
+  slices and make an out-of-range index fatal.
 - Consult `OnEncodeError` exactly once per failed document. Record an accepted
   skip before saving so `saveEncoded` does not consult the hook again; a nil or
   rejected hook aborts immediately.

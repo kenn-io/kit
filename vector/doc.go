@@ -17,6 +17,10 @@
 //   - Flows: Fill runs the scan-and-fill embedding loop and Search runs
 //     the cross-generation query-and-merge, both over a Store.
 //
+// Fill probes each document again after a partly invalid shared response.
+// It reports an invalid document as an input refusal only when another probe
+// succeeds, including when the encoder does not use embedclient.
+//
 // Nothing in this package opens a database, holds an index, or constructs
 // backend SQL — the flows delegate every storage operation to the Store.
 // Document identity is the caller's own key type K, and generation

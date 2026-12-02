@@ -151,7 +151,14 @@ func TestFillSharedInvalidVectorRejectedWithoutProbe(t *testing.T) {
 	var calls, classifiers, hooks int
 	enc := func(_ context.Context, texts []string) ([][]float32, error) {
 		calls++
-		return [][]float32{{1}, {0}, {1}}, nil
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			out[i] = []float32{1}
+			if text == "bad" {
+				out[i] = []float32{0}
+			}
+		}
+		return out, nil
 	}
 	_, err := vector.Fill(t.Context(), store, 7, enc,
 		vector.WithFillScanBatch[int64](3),
@@ -170,7 +177,7 @@ func TestFillSharedInvalidVectorRejectedWithoutProbe(t *testing.T) {
 		}),
 	)
 	require.Error(t, err)
-	assert.Equal(1, calls)
+	assert.Equal(4, calls)
 	assert.Zero(classifiers)
 	assert.Equal(1, hooks)
 }
@@ -219,7 +226,7 @@ func TestFillSharedInvalidVectorRecoversOnlyOtherSlices(t *testing.T) {
 		}),
 	)
 	require.NoError(t, err)
-	assert.Equal([][]string{{"good", "bad", "later"}, {"good"}, {"later"}}, calls)
+	assert.Equal([][]string{{"good", "bad", "later"}, {"good"}, {"bad"}, {"later"}}, calls)
 	assert.Equal(map[int64]int{2: 1}, hooks)
 	assert.Equal(2, stats.Documents)
 	assert.Equal(1, stats.Skipped)
@@ -251,7 +258,7 @@ func TestFillSharedInvalidRecoveryFailureUsesProbeRules(t *testing.T) {
 	require.Error(err)
 	var providerErr *fillProviderError
 	require.ErrorAs(err, &providerErr)
-	assert.Equal(2, calls)
+	assert.Equal(3, calls)
 	assert.Zero(classifiers, "recovery failures are never reclassified")
 	assert.Equal(map[int64]int{1: 1, 2: 1}, hooks)
 }
@@ -522,6 +529,116 @@ func TestFillBatchClassifierExclusions(t *testing.T) {
 			}
 			assert.Zero(classifiers)
 			assert.Equal(tc.wantHook, hooks)
+		})
+	}
+}
+
+func TestFillPartialInvalidVectorRefusal(t *testing.T) {
+	for _, allBad := range []bool{false, true} {
+		t.Run(fmt.Sprintf("all_bad_%v", allBad), func(t *testing.T) {
+			store := newMemStore()
+			store.content = map[int64]string{1: "good", 2: "bad", 3: "later"}
+			enc := func(_ context.Context, texts []string) ([][]float32, error) {
+				out := make([][]float32, len(texts))
+				for i, text := range texts {
+					out[i] = []float32{1}
+					if allBad || text == "bad" {
+						out[i] = []float32{0}
+					}
+				}
+				return out, nil
+			}
+			stats, err := vector.Fill(t.Context(), store, 7, enc,
+				vector.WithFillScanBatch[int64](3), vector.WithFillBatch[int64](vector.WithBatchSize(3)),
+				vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+					var refusal interface{ InputRejected() bool }
+					return errors.As(err, &refusal) && refusal.InputRejected()
+				}))
+			if allBad {
+				require.Error(t, err)
+				assert.Zero(t, stats.Documents)
+				assert.Zero(t, stats.Skipped)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, 2, stats.Documents)
+				assert.Equal(t, 1, stats.Skipped)
+			}
+		})
+	}
+}
+
+func TestFillPartialInvalidRequiresAnotherDocumentSuccess(t *testing.T) {
+	store := newMemStore()
+	store.content = map[int64]string{1: "bad", 2: "unavailable"}
+	enc := func(_ context.Context, texts []string) ([][]float32, error) {
+		if len(texts) > 1 {
+			return [][]float32{{0}, {1}}, nil
+		}
+		if texts[0] == "unavailable" {
+			return nil, &fillProviderError{code: 503}
+		}
+		return [][]float32{{0}}, nil
+	}
+	stats, err := vector.Fill(t.Context(), store, 7, enc, vector.WithFillScanBatch[int64](2), vector.WithFillBatch[int64](vector.WithBatchSize(2)), vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+		var refusal interface{ InputRejected() bool }
+		return errors.As(err, &refusal) && refusal.InputRejected()
+	}))
+	require.Error(t, err)
+	assert.Zero(t, stats.Skipped)
+}
+
+func TestFillPartialInvalidWithDeduplicatingCache(t *testing.T) {
+	for _, allBad := range []bool{false, true} {
+		t.Run(fmt.Sprintf("all_bad_%v", allBad), func(t *testing.T) {
+			store := newMemStore()
+			store.content = map[int64]string{1: "cached", 2: "bad", 3: "bad", 4: "good", 5: "good"}
+			cache := map[string]vector.Vector{"cached": {1}}
+			enc := func(ctx context.Context, texts []string) ([][]float32, error) {
+				seen := map[string]bool{}
+				var missing []vector.Chunk
+				for _, text := range texts {
+					if _, ok := cache[text]; !ok && !seen[text] {
+						missing = append(missing, vector.Chunk{Text: text})
+						seen[text] = true
+					}
+				}
+				if len(missing) > 0 {
+					result, err := vector.EncodeBatched(ctx, func(_ context.Context, inputs []string) ([][]float32, error) {
+						out := make([][]float32, len(inputs))
+						for i, text := range inputs {
+							out[i] = []float32{1}
+							if allBad || text == "bad" {
+								out[i] = []float32{0}
+							}
+						}
+						return out, nil
+					}, missing)
+					if err != nil {
+						return nil, err
+					}
+					for i, chunk := range missing {
+						cache[chunk.Text] = result[i]
+					}
+				}
+				out := make([][]float32, len(texts))
+				for i, text := range texts {
+					out[i] = cache[text]
+				}
+				return out, nil
+			}
+			stats, err := vector.Fill(t.Context(), store, 7, enc, vector.WithFillScanBatch[int64](5), vector.WithFillBatch[int64](vector.WithBatchSize(5)), vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+				var refusal interface{ InputRejected() bool }
+				return errors.As(err, &refusal) && refusal.InputRejected()
+			}))
+			if allBad {
+				require.Error(t, err)
+				assert.Zero(t, stats.Documents)
+				assert.Zero(t, stats.Skipped)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, 3, stats.Documents)
+				assert.Equal(t, 2, stats.Skipped)
+			}
 		})
 	}
 }

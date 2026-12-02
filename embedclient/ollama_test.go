@@ -286,3 +286,40 @@ func TestOllamaRecoveryIsNotBoundByTheRequestTimeout(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 0.6, got[0][0], 0.0001)
 }
+
+func TestOllamaRecoveryExposesOnlyFinalFailure(t *testing.T) {
+	for _, cpuStatus := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(cpuStatus), func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/embeddings":
+					_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]},{"embedding":[0,0]}]}`)
+				case "/api/ps":
+					_, _ = io.WriteString(w, `{"models":[]}`)
+				case "/api/embed":
+					calls++
+					if calls == 3 && cpuStatus != http.StatusOK {
+						w.WriteHeader(cpuStatus)
+						return
+					}
+					_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true})
+			require.NoError(t, err)
+			_, err = client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"good", "bad"})
+			require.Error(t, err)
+			var invalid *embedclient.VectorError
+			var api *embedclient.APIError
+			if cpuStatus == http.StatusOK {
+				require.ErrorAs(t, err, &invalid)
+			} else {
+				require.ErrorAs(t, err, &api)
+				assert.Equal(t, cpuStatus, api.StatusCode)
+				assert.NotErrorAs(t, err, &invalid)
+			}
+		})
+	}
+}

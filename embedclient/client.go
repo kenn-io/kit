@@ -13,6 +13,8 @@ import (
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
 	"go.kenn.io/kit/vector"
+
+	"go.kenn.io/kit/internal/badvector"
 )
 
 // Options configures a text embedding client.
@@ -342,10 +344,14 @@ func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, error
 		return vectors, nil
 	}
 	if !c.ollamaRecovery {
-		return nil, problems[0]
+		return nil, &badvector.Error{Err: problems[0], Partial: len(problems) < len(vectors)}
 	}
+	partial := len(problems) < len(vectors)
 	vectors, err = c.recoverOllama(ctx, texts, vectors, problems)
 	if err != nil {
+		if _, ok := errors.AsType[*VectorError](err); ok {
+			err = &badvector.Error{Err: err, Partial: partial}
+		}
 		err = &recoveryError{err: err}
 	}
 	return vectors, err
