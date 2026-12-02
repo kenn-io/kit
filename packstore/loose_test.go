@@ -1319,10 +1319,11 @@ func TestLooseRepairProtectsVerifiedCopyFromSweepBeforePublication(t *testing.T)
 			content := []byte("verified repair copy during publication")
 			store := newLooseStoreForTest(t, mode)
 			hash := hashForTest(content)
-			retained := filepath.Join(store.layout.LooseStagingDir(hash), looseStagingPrefix+hash.String())
 			publishErr := errors.New("injected stop before preservation")
 			original := publishLooseRepairFile
+			var protected string
 			publishLooseRepairFile = func(staging, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+				protected = staging
 				// A process stop here leaves the verified copy for a later sweep.
 				stats, err := sweepLooseStagingCollected(t.Context(), store.layout, nil, false)
 				require.NoError(t, err)
@@ -1334,7 +1335,7 @@ func TestLooseRepairProtectsVerifiedCopyFromSweepBeforePublication(t *testing.T)
 
 			_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
 			require.ErrorIs(t, err, publishErr)
-			assert.Equal(t, content, mustReadFile(t, retained))
+			assert.Equal(t, content, mustReadFile(t, protected))
 		})
 	}
 }
@@ -1509,7 +1510,7 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 					return originalStagingSync(path)
 				}
 				events = append(events, "staging")
-				assert.Equal(content, mustReadFile(t, filepath.Join(stagingDir, looseStagingPrefix+hash.String())))
+				assert.Equal(content, mustReadFile(t, staging))
 				return tt.syncErr
 			}
 			t.Cleanup(func() {
@@ -1533,7 +1534,7 @@ func TestLooseRepairDurableKeepStagingSyncsPreservedEntryBeforeReturn(t *testing
 			}
 			assert.False(result.Created)
 			require.NotEmpty(staging)
-			assert.Equal(content, mustReadFile(t, filepath.Join(stagingDir, looseStagingPrefix+hash.String())))
+			assert.Equal(content, mustReadFile(t, staging))
 			assert.NoFileExists(canonical)
 			assert.Equal([]string{"file", "protect", "publish", "staging"}, events)
 		})

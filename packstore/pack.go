@@ -1515,7 +1515,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			if err := ctx.Err(); err != nil {
 				return removed, deferred, err
 			}
-			if staging != nil && file.Type().IsRegular() && (strings.HasPrefix(file.Name(), looseRestorePrefix) || m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix)) {
+			if file.Type().IsRegular() && (strings.HasPrefix(file.Name(), looseRestorePrefix) || m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix)) {
 				*staging = append(*staging, filepath.Join(shard.Name(), file.Name()))
 			}
 			hash, encoding, ok := parseCanonicalLooseName(file.Name())
@@ -1615,14 +1615,6 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		stats.BytesRemoved += info.Size()
 		return nil
 	}
-	readDir := func(dir string) ([]fs.DirEntry, error) {
-		file, err := root.Open(dir)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = file.Close() }()
-		return file.ReadDir(-1)
-	}
 	for _, path := range collected {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -1636,7 +1628,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		dirs = append(dirs, layout.stagingDir)
 	}
 	if !shardsScanned {
-		entries, err := readDir(".")
+		entries, err := fs.ReadDir(root.FS(), ".")
 		if err != nil {
 			return stats, err
 		}
@@ -1650,7 +1642,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		entries, err := readDir(dir)
+		entries, err := fs.ReadDir(root.FS(), dir)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 			continue
 		}
