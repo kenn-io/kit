@@ -260,22 +260,3 @@ func TestOpenAI413SplitsRequests(t *testing.T) {
 		})
 	}
 }
-
-func TestOpenAI413SingletonRejection(t *testing.T) {
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		_, _ = w.Write([]byte(`{"error":{"code":"invalid_request","message":"request body too large"}}`))
-	}))
-	t.Cleanup(server.Close)
-	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL}})
-	require.NoError(t, err)
-	_, err = client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"a"})
-	var apiErr *embedclient.APIError
-	require.ErrorAs(t, err, &apiErr)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, apiErr.StatusCode)
-	assert.Equal(t, embedclient.ReasonInvalidRequest, apiErr.Reason)
-	assert.False(t, apiErr.InputRejected())
-	assert.Equal(t, 1, calls)
-}

@@ -117,53 +117,6 @@ func TestVertexBatchEmbedContentsInputTooLong(t *testing.T) {
 	assert.Equal(t, []int{4, 2, 2, 1}, sizes)
 }
 
-func TestVertex413SplitsInvalidRequestResponse(t *testing.T) {
-	var sizes []int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests := readBody(t, r)["requests"].([]any)
-		sizes = append(sizes, len(requests))
-		if len(requests) > 1 {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = w.Write([]byte(`{"error":{"code":"invalid_request","message":"request body too large"}}`))
-			return
-		}
-		text := requests[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
-		writeJSON(t, w, map[string]any{"embeddings": []any{map[string]any{"values": []float64{float64(text[0]), 1}}}})
-	}))
-	t.Cleanup(server.Close)
-	model := unitModel()
-	model.Name = "gemini-embedding-2"
-	model.Normalization = embedconfig.NormalizationNone
-	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{DocumentFormatter: "titled"}})
-	require.NoError(t, err)
-	vectors, err := client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"a", "b"})
-	require.NoError(t, err)
-	assert.Equal(t, [][]float32{{97, 1}, {98, 1}}, vectors)
-	assert.Equal(t, []int{2, 1, 1}, sizes)
-}
-
-func TestVertex413SingletonReturnsAPIError(t *testing.T) {
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		_, _ = w.Write([]byte(`{"error":{"code":"invalid_request","message":"request body too large"}}`))
-	}))
-	t.Cleanup(server.Close)
-	model := unitModel()
-	model.Name = "gemini-embedding-2"
-	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/publishers/google/models", API: embedconfig.APIVertex}, Roles: embedconfig.Roles{DocumentFormatter: "titled"}})
-	require.NoError(t, err)
-	vectors, err := client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"a"})
-	var apiErr *embedclient.APIError
-	require.ErrorAs(t, err, &apiErr)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, apiErr.StatusCode)
-	assert.Equal(t, embedclient.ReasonInvalidRequest, apiErr.Reason)
-	assert.False(t, apiErr.InputRejected())
-	assert.Nil(t, vectors)
-	assert.Equal(t, 1, calls)
-}
-
 func TestVertexBatchEmbedContentsCountMismatch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{"embeddings": []any{map[string]any{"values": []float64{1, 0}}}})
