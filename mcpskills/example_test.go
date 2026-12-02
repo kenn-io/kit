@@ -11,26 +11,26 @@ import (
 
 func ExampleCatalog() {
 	ctx := context.Background()
-	for _, toolName := range []string{"alpha.skills", "beta.skills"} {
+	for _, toolName := range []string{"alpha_skills", "beta_skills"} {
 		if err := exampleConsumer(ctx, toolName); err != nil {
 			panic(err)
 		}
 	}
 	// Output:
-	// alpha.skills: Workflow
+	// alpha_skills: Workflow
 	// # Workflow
 	//
-	// Use alpha.search to find items.
-	// beta.skills: Workflow
+	// Use alpha_search to find items.
+	// beta_skills: Workflow
 	// # Workflow
 	//
-	// Use beta.search to find items.
+	// Use beta_search to find items.
 }
 
 func exampleConsumer(ctx context.Context, toolName string) error {
-	searchTool := "alpha.search"
-	if toolName == "beta.skills" {
-		searchTool = "beta.search"
+	searchTool := "alpha_search"
+	if toolName == "beta_skills" {
+		searchTool = "beta_search"
 	}
 	// Reuse the application's bundled guide, then add its MCP adaptation.
 	const bundledWorkflow = "# Workflow\n"

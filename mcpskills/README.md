@@ -6,7 +6,7 @@ it does not load paths or execute skills.
 
 ```go
 catalog, err := mcpskills.New(mcpskills.Config{
-    ToolName: "example.skills",
+    ToolName: "example_skills",
     Guides: []mcpskills.Guide{{
         Entry: mcpskills.Entry{
             Name: "workflow", Title: "Workflow", Summary: "Start here",
@@ -28,13 +28,14 @@ ships the guide, reuse that source. Render any existing application templates at
 startup, then append accurate command-to-tool mappings and MCP differences in
 the application. Kit does not interpret those mappings or templates.
 
-Call `example.skills {}` to list `{name, title, summary}` entries in authored
-order. Call `example.skills {"name":"workflow"}` to retrieve exact Markdown as
+Call `example_skills {}` to list `{name, title, summary}` entries in authored
+order. Call `example_skills {"name":"workflow"}` to retrieve exact Markdown as
 text content. Both calls return a structured object with a `skills` array;
 retrieval contains one entry. The structured result never repeats the Markdown.
 `Output` provides a type for consumers decoding that metadata.
 
-Names are case-sensitive ASCII identifiers matching `[a-z][a-z0-9_-]*`.
+`ToolName` must match `^[a-zA-Z0-9_-]{1,64}$`.
+Guide names are case-sensitive ASCII identifiers matching `[a-z][a-z0-9_-]*`.
 The optional `name` must be a nonempty string when present. Null, padded names,
 unknown fields, repeated fields, malformed input and unknown names return a
 tool result with `isError` set and a message telling the client how to list the

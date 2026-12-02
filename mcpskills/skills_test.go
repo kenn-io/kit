@@ -14,7 +14,7 @@ import (
 )
 
 func fixture() mcpskills.Config {
-	return mcpskills.Config{ToolName: "alpha.skills", Guides: []mcpskills.Guide{
+	return mcpskills.Config{ToolName: "alpha_skills", Guides: []mcpskills.Guide{
 		{Name: "workflow", Title: "Workflow", Summary: "Start here", Markdown: "# Workflow\n\nAuthored text.\n"},
 		{Name: "search", Title: "Search", Summary: "Find things", Markdown: "# Search\n"},
 	}}
@@ -71,7 +71,7 @@ func TestInvalidArguments(t *testing.T) {
 			assert.Nil(t, result.StructuredContent)
 			require.Len(t, result.Content, 1)
 			text := result.Content[0].(*mcp.TextContent).Text
-			assert.Contains(t, text, "call alpha.skills {} to list available guides")
+			assert.Contains(t, text, "call alpha_skills {} to list available guides")
 			assert.Less(t, len(text), 256)
 		})
 	}
@@ -88,7 +88,8 @@ func TestInvalidConfig(t *testing.T) {
 	cases := map[string]func(*mcpskills.Config){
 		"empty tool":       func(c *mcpskills.Config) { c.ToolName = "" },
 		"bad tool":         func(c *mcpskills.Config) { c.ToolName = "alpha/skills" },
-		"long tool":        func(c *mcpskills.Config) { c.ToolName = strings.Repeat("x", 129) },
+		"dotted tool":      func(c *mcpskills.Config) { c.ToolName = "alpha.skills" },
+		"long tool":        func(c *mcpskills.Config) { c.ToolName = strings.Repeat("x", 65) },
 		"no guides":        func(c *mcpskills.Config) { c.Guides = nil },
 		"duplicate":        func(c *mcpskills.Config) { c.Guides[1].Name = c.Guides[0].Name },
 		"empty name":       func(c *mcpskills.Config) { c.Guides[0].Name = "" },
@@ -106,10 +107,21 @@ func TestInvalidConfig(t *testing.T) {
 			mutate(&config)
 			catalog, err := mcpskills.New(config)
 			require.Error(t, err)
+			if name == "empty tool" || name == "bad tool" || name == "dotted tool" || name == "long tool" {
+				assert.Contains(t, err.Error(), `^[a-zA-Z0-9_-]{1,64}$`)
+			}
 			assert.Nil(t, catalog)
 			assert.NotContains(t, err.Error(), "Authored text")
 		})
 	}
+}
+
+func TestToolNameAtLimit(t *testing.T) {
+	config := fixture()
+	config.ToolName = "Aa0_-" + strings.Repeat("x", 59)
+	catalog, err := mcpskills.New(config)
+	require.NoError(t, err)
+	assert.Equal(t, config.ToolName, catalog.Tool().Name)
 }
 
 func TestSnapshot(t *testing.T) {
@@ -148,7 +160,7 @@ func TestSnapshot(t *testing.T) {
 	assert.Equal(t, fixture().Guides[0].Markdown, fresh.Content[0].(*mcp.TextContent).Text)
 	assert.Equal(t, fixture().Guides[0].Entry, fresh.StructuredContent.(mcpskills.Output).Skills[0])
 	assert.Equal(t, fixture().Guides[0].Entry, metadata(t, call(t, catalog, `{}`)).Skills[0])
-	assert.Equal(t, "alpha.skills", catalog.Tool().Name)
+	assert.Equal(t, "alpha_skills", catalog.Tool().Name)
 	assert.True(t, catalog.Tool().Annotations.ReadOnlyHint)
 	assert.Equal(t, "object", catalog.Tool().InputSchema.(map[string]any)["type"])
 }
