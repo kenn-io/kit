@@ -1591,13 +1591,16 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 // that is already gone or that the store may not remove is skipped.
 func removeStagingFile(dirRoot *os.Root, path string, stats *StagingSweepStats) error {
 	info, err := dirRoot.Lstat(path)
-	if err == nil {
-		err = dirRoot.Remove(path)
-	}
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := dirRoot.Remove(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			return nil
+		}
 		return err
 	}
 	stats.FilesRemoved++
