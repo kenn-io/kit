@@ -79,8 +79,12 @@ const (
 
 // APIError describes an endpoint failure. StatusCode is the HTTP status,
 // RetryAfter is the requested delay, Reason classifies the failure, and Message
-// holds selected guidance. InputRejected, CredentialsRejected, and Retryable
-// classify the failure; Is matches embedmodel.ErrUnsupportedContent.
+// holds selected guidance. InputRejected reports an input that can be skipped:
+// one that is too long, refused by policy, or has an invalid vector. The last
+// applies only when Fill identifies a different valid document in the response.
+// CredentialsRejected reports refused credentials; Retryable reports a timeout,
+// rate limit, or server failure unless credentials were rejected. Is matches
+// embedmodel.ErrUnsupportedContent for ReasonUnsupportedContent.
 type APIError = inputrefusal.APIError
 
 // maxErrorBody bounds how much of a failed response Kit reads to classify it.

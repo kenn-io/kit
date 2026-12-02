@@ -265,10 +265,11 @@ func (c *Client) EncodeFunc(role embedconfig.Role) vector.EncodeFunc {
 }
 
 type encoded struct {
-	index int
-	role  embedconfig.Role
-	text  string
-	input Input
+	index    int
+	role     embedconfig.Role
+	text     string
+	original string
+	input    Input
 }
 
 func (c *Client) prepare(inputs []embedmodel.Content, format bool) ([]encoded, error) {
@@ -281,7 +282,7 @@ func (c *Client) prepare(inputs []embedmodel.Content, format bool) ([]encoded, e
 		if embedmodel.BlankText(text) {
 			return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
 		}
-		if format {
+		if out[i].original = text; format {
 			text, err = c.formatText(input.Role, text)
 			if err != nil {
 				return nil, fmt.Errorf("embed input %d: %w", i, err)
@@ -290,7 +291,7 @@ func (c *Client) prepare(inputs []embedmodel.Content, format bool) ([]encoded, e
 				return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
 			}
 		}
-		out[i] = encoded{index: i, role: input.Role, text: text}
+		out[i].index, out[i].role, out[i].text = i, input.Role, text
 	}
 	return out, nil
 }
@@ -344,13 +345,12 @@ func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, error
 		return vectors, nil
 	}
 	if !c.ollamaRecovery {
-		return nil, &badvector.Error{Err: problems[0], Partial: len(problems) < len(vectors)}
+		return nil, badVectorResponse(problems[0], inputs, problems)
 	}
-	partial := len(problems) < len(vectors)
 	vectors, err = c.recoverOllama(ctx, texts, vectors, problems)
 	if err != nil {
 		if _, ok := errors.AsType[*VectorError](err); ok {
-			err = &badvector.Error{Err: err, Partial: partial}
+			err = badVectorResponse(err, inputs, problems)
 		}
 		err = &recoveryError{err: err}
 	}
@@ -422,4 +422,23 @@ func batchInputError(err error, inputs []encoded) error {
 		return fmt.Errorf("embed input %d: %w", inputs[0].index, err)
 	}
 	return err
+}
+
+func badVectorResponse(err error, inputs []encoded, problems []error) error {
+	invalid := make(map[int]bool, len(problems))
+	for _, problem := range problems {
+		if v, ok := errors.AsType[*VectorError](problem); ok {
+			invalid[v.Index] = true
+		}
+	}
+	result := &badvector.Error{Err: err}
+	for i, input := range inputs {
+		if invalid[i] {
+			result.Invalid = append(result.Invalid, input.original)
+		} else {
+			result.Valid = append(result.Valid, input.original)
+		}
+	}
+	result.Partial = len(result.Valid) > 0
+	return result
 }

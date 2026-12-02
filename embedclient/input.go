@@ -66,7 +66,7 @@ func (c *Client) encodeInputs(ctx context.Context, dims int, inputs []Input, for
 		if in.MediaType != "" && c.api != embedconfig.APIKit && (c.api != embedconfig.APIVertex || !isGeminiEmbedding2(c.model.Name)) {
 			return nil, fmt.Errorf("embed input %d: %w", i, embedmodel.ErrUnsupportedContent)
 		}
-		if format && in.MediaType == "" {
+		if prepared[i].original = in.Text; format && in.MediaType == "" {
 			var err error
 			in.Text, err = c.formatText(in.Role, in.Text)
 			if err != nil {
@@ -76,7 +76,7 @@ func (c *Client) encodeInputs(ctx context.Context, dims int, inputs []Input, for
 				return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
 			}
 		}
-		prepared[i] = encoded{index: i, role: in.Role, text: in.Text, input: in}
+		prepared[i].index, prepared[i].role, prepared[i].text, prepared[i].input = i, in.Role, in.Text, in
 	}
 	return c.embedPrepared(ctx, prepared)
 }

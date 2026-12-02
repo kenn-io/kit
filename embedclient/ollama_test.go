@@ -331,12 +331,16 @@ func TestOllamaRecoveryUnloadTimeoutKeepsCPUFailure(t *testing.T) {
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]},{"embedding":[0,0]}]}`)
 		case "/api/embed":
 			_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
-		case "/api/ps":
-			<-r.Context().Done()
 		}
 	}))
 	t.Cleanup(srv.Close)
-	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true})
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/ps" {
+			return nil, context.DeadlineExceeded
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})
+	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true, HTTP: &http.Client{Transport: transport}})
 	require.NoError(t, err)
 	_, err = client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"good", "bad"})
 	var invalid *embedclient.VectorError

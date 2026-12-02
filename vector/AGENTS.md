@@ -60,15 +60,18 @@ pipeline. Preserve these invariants when changing it.
 - Vectors from a shared encode batch must be scattered back to their exact
   document and chunk indexes before `SaveVectors`. Saves and `OnEncodeError`
   remain serialized and per document.
-- A failed shared encode batch is isolated only when
-  `ShouldIsolateBatchError` permits document-slice diagnosis. A nil or false
-  classifier aborts without probes; classification never authorizes a skip.
+- A shared encode failure is isolated when `ShouldIsolateBatchError` permits
+  diagnosis, or when a partial invalid-vector response bypasses it. A nil or
+  false classifier aborts other shared errors without probes; classification
+  never authorizes a skip.
 - A document slice is one document's refs within the failed batch, not
   necessarily its complete chunk list. Probes, classification, hook decisions,
   and saves stay on the serialized collector and use Fill's outer context.
 - A partial invalid-vector response bypasses classification and probes every
-  document again. Give invalid probes an input-refusal error only when another
-  document succeeds. This works for custom encoders without embedclient.
+  document again. Give invalid probes an input-refusal error only when their
+  original response identifies an invalid vector for that document and a valid
+  vector for another, and another document succeeds on retry. Preserve input
+  text identity across encoder wrappers; conflicting outcomes are ambiguous.
 - Other errors carrying an in-range `*InvalidVectorError` batch index bypass
   classification. Decide the attributed document before recovering other
   slices and make an out-of-range index fatal.
@@ -79,7 +82,8 @@ pipeline. Preserve these invariants when changing it.
   result. Filter concurrently completed results against documents already
   saved or skip-decided, and cancel in-flight workers promptly on abort.
 - If every active slice succeeds in isolation and no already-failed document
-  explains the shared error, keep the original error fatal. Preserve provider,
+  explains the shared error, keep the original error fatal, except for partial
+  invalid-vector responses, which may succeed when retried. Preserve provider,
   invalid-vector, and context causes through all wrappers with `%w`.
 - With one fill worker, finish the current bounded encode window and its saves
   before starting another window. A save failure must not launch later encode

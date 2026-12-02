@@ -209,22 +209,8 @@ launch:
 				setErr(fmt.Errorf("encode batch at %d: got %d vectors for %d texts", start, len(vecs), len(texts)))
 				return
 			}
-			// Each batch owns a disjoint index range, so writes to out
-			// never overlap across goroutines.
-			var invalid error
-			valid := false
-			for i, v := range vecs {
-				if err := validateVector(v, start+i); err != nil {
-					if invalid == nil {
-						invalid = err
-					}
-				} else {
-					valid = true
-					out[start+i] = Vector(v)
-				}
-			}
-			if invalid != nil {
-				setErr(fmt.Errorf("encode batch at %d: %w", start, &badvector.Error{Err: invalid, Partial: valid}))
+			if err := validateBatchVectors(vecs, texts, out[start:], start); err != nil {
+				setErr(fmt.Errorf("encode batch at %d: %w", start, err))
 			}
 		}(start, texts)
 	}
@@ -290,4 +276,25 @@ func validateVector(v []float32, chunk int) error {
 		return &InvalidVectorError{Chunk: chunk, Component: -1, Reason: "zero norm"}
 	}
 	return nil
+}
+
+// validateBatchVectors retains the input texts from this response for fill diagnosis.
+func validateBatchVectors(vecs [][]float32, texts []string, out []Vector, start int) error {
+	var invalid error
+	var good, bad []string
+	for i, v := range vecs {
+		if err := validateVector(v, start+i); err != nil {
+			if invalid == nil {
+				invalid = err
+			}
+			bad = append(bad, texts[i])
+		} else {
+			out[i] = Vector(v)
+			good = append(good, texts[i])
+		}
+	}
+	if invalid == nil {
+		return nil
+	}
+	return &badvector.Error{Err: invalid, Partial: len(good) > 0, Valid: good, Invalid: bad}
 }

@@ -144,7 +144,7 @@ func TestFillSharedErrorAllowsTwoPoisonDocuments(t *testing.T) {
 	assert.Zero(stats.Documents)
 }
 
-func TestFillSharedInvalidVectorRejectedWithoutProbe(t *testing.T) {
+func TestFillSharedInvalidVectorRejectedAfterProbes(t *testing.T) {
 	assert := assert.New(t)
 	store := newMemStore()
 	store.content = map[int64]string{1: "good", 2: "bad", 3: "later"}
@@ -665,5 +665,100 @@ func TestFillPartialInvalidSavesBeforeLaterFailure(t *testing.T) {
 	}))
 	require.Error(t, err)
 	assert.Equal(t, 1, stats.Documents)
+	assert.Zero(t, stats.Skipped)
+}
+func TestFillPartialInvalidOriginalResponseHasNoOtherValidDocument(t *testing.T) {
+	store := newMemStore()
+	store.content = map[int64]string{1: "first", 2: "second"}
+	enc := func(_ context.Context, texts []string) ([][]float32, error) {
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			out[i] = []float32{1}
+			if text == "b" || (text == "c" && len(texts) > 1) {
+				out[i] = []float32{0}
+			}
+		}
+		return out, nil
+	}
+	stats, err := vector.Fill(t.Context(), store, 7, enc, vector.WithFillScanBatch[int64](2), vector.WithFillBatch[int64](vector.WithBatchSize(3)), vector.WithFillPrepared[int64](func(_ context.Context, p vector.Pending[int64]) ([]vector.PreparedChunk, error) {
+		if p.Doc == 1 {
+			return []vector.PreparedChunk{{Index: 0, Text: "a"}, {Index: 1, Text: "b"}}, nil
+		}
+		return []vector.PreparedChunk{{Text: "c"}}, nil
+	}), vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+		var r interface{ InputRejected() bool }
+		return errors.As(err, &r) && r.InputRejected()
+	}))
+	require.Error(t, err)
+	assert.Zero(t, stats.Skipped)
+}
+
+func TestFillPartialInvalidEndpointDegradesDuringProbes(t *testing.T) {
+	store := newMemStore()
+	store.content = map[int64]string{1: "good", 2: "bad", 3: "later"}
+	calls := 0
+	enc := func(_ context.Context, texts []string) ([][]float32, error) {
+		calls++
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			out[i] = []float32{1}
+			if text == "bad" || calls > 2 {
+				out[i] = []float32{0}
+			}
+		}
+		return out, nil
+	}
+	stats, err := vector.Fill(t.Context(), store, 7, enc, vector.WithFillScanBatch[int64](3), vector.WithFillBatch[int64](vector.WithBatchSize(3)), vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+		var r interface{ InputRejected() bool }
+		return errors.As(err, &r) && r.InputRejected()
+	}))
+	require.Error(t, err)
+	assert.Zero(t, stats.Skipped)
+}
+
+func TestFillPartialInvalidAmbiguousRepeatedText(t *testing.T) {
+	store := newMemStore()
+	store.content = map[int64]string{1: "same", 2: "same", 3: "good"}
+	enc := func(_ context.Context, texts []string) ([][]float32, error) {
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			out[i] = []float32{1}
+			if text == "same" && (len(texts) == 1 || i == 1) {
+				out[i] = []float32{0}
+			}
+		}
+		return out, nil
+	}
+	stats, err := vector.Fill(t.Context(), store, 7, enc, vector.WithFillScanBatch[int64](3), vector.WithFillBatch[int64](vector.WithBatchSize(3)), vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+		var r interface{ InputRejected() bool }
+		return errors.As(err, &r) && r.InputRejected()
+	}))
+	require.Error(t, err)
+	assert.Zero(t, stats.Skipped)
+}
+
+func TestFillPartialInvalidSharedValidTextIsAmbiguous(t *testing.T) {
+	store := newMemStore()
+	store.content = map[int64]string{1: "first", 2: "second"}
+	enc := func(_ context.Context, texts []string) ([][]float32, error) {
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			out[i] = []float32{1}
+			if text == "bad" {
+				out[i] = []float32{0}
+			}
+		}
+		return out, nil
+	}
+	stats, err := vector.Fill(t.Context(), store, 7, enc, vector.WithFillScanBatch[int64](2), vector.WithFillBatch[int64](vector.WithBatchSize(3)), vector.WithFillPrepared[int64](func(_ context.Context, p vector.Pending[int64]) ([]vector.PreparedChunk, error) {
+		if p.Doc == 1 {
+			return []vector.PreparedChunk{{Text: "same"}, {Index: 1, Text: "bad"}}, nil
+		}
+		return []vector.PreparedChunk{{Text: "same"}}, nil
+	}), vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+		var r interface{ InputRejected() bool }
+		return errors.As(err, &r) && r.InputRejected()
+	}))
+	require.Error(t, err)
 	assert.Zero(t, stats.Skipped)
 }

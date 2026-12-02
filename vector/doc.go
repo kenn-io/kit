@@ -18,7 +18,8 @@
 //     the cross-generation query-and-merge, both over a Store.
 //
 // Fill probes each document again after a partly invalid shared response.
-// It reports an invalid document as an input refusal only when another probe
+// It reports an invalid document as an input refusal only when the original
+// response identifies a valid vector for another document and another probe
 // succeeds, including when the encoder does not use embedclient.
 //
 // Nothing in this package opens a database, holds an index, or constructs
