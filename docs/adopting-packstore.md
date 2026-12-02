@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: codex/gpt-6, at: "2026-12-02T16:52:11Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-02T16:52:11Z" }
 ---
 
 # Adopting packed content storage
