@@ -323,3 +323,23 @@ func TestOllamaRecoveryExposesOnlyFinalFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestOllamaRecoveryUnloadTimeoutKeepsCPUFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/embeddings":
+			_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]},{"embedding":[0,0]}]}`)
+		case "/api/embed":
+			_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
+		case "/api/ps":
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true})
+	require.NoError(t, err)
+	_, err = client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"good", "bad"})
+	var invalid *embedclient.VectorError
+	require.ErrorAs(t, err, &invalid)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded)
+}
