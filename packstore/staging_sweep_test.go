@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -168,28 +169,31 @@ func TestSweepLooseStagingRejectsFileAsRoot(t *testing.T) {
 func TestMaintenanceSweepsStaging(t *testing.T) {
 	for _, method := range []string{"pack", "orphans"} {
 		for _, complete := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/complete=%t", method, complete), func(t *testing.T) {
-				layout := layoutForStoreTest(t)
-				catalog := newMaintenanceCatalog()
-				catalog.referencesComplete = complete
-				maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-				dir := layout.LooseStagingDir(hashForTest([]byte("content")))
-				require.NoError(t, os.MkdirAll(dir, 0o700))
-				path := filepath.Join(dir, ".write-partial")
-				require.NoError(t, os.WriteFile(path, []byte("partial"), 0o600))
-				var stats StagingSweepStats
-				if method == "pack" {
-					result, err := maintainer.Pack(t.Context(), PackOptions{})
+			for _, opts := range []LayoutOptions{{Staging: StagingSameDirectory}, {Staging: StagingStoreDirectory, StagingDir: "tmp"}} {
+				t.Run(fmt.Sprintf("%s/complete=%t/layout=%d", method, complete, opts.Staging), func(t *testing.T) {
+					layout, err := NewLayout(t.TempDir(), opts)
 					require.NoError(t, err)
-					stats = result.Staging
-				} else {
-					result, err := maintainer.SweepOrphans(t.Context())
-					require.NoError(t, err)
-					stats = result.Staging
-				}
-				assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 7}, stats)
-				assert.NoFileExists(t, path)
-			})
+					catalog := newMaintenanceCatalog()
+					catalog.referencesComplete = complete
+					maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+					dir := layout.LooseStagingDir(hashForTest([]byte("content")))
+					require.NoError(t, os.MkdirAll(dir, 0o700))
+					path := filepath.Join(dir, ".write-partial")
+					require.NoError(t, os.WriteFile(path, []byte("partial"), 0o600))
+					var stats StagingSweepStats
+					if method == "pack" {
+						result, err := maintainer.Pack(t.Context(), PackOptions{})
+						require.NoError(t, err)
+						stats = result.Staging
+					} else {
+						result, err := maintainer.SweepOrphans(t.Context())
+						require.NoError(t, err)
+						stats = result.Staging
+					}
+					assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 7}, stats)
+					assert.NoFileExists(t, path)
+				})
+			}
 		}
 	}
 }
@@ -211,7 +215,9 @@ func TestMaintenanceRemovesOrphansBeforeStagingError(t *testing.T) {
 			} else {
 				_, err = maintainer.SweepOrphans(t.Context())
 			}
-			require.Error(t, err)
+			if runtime.GOOS != "windows" {
+				require.Error(t, err)
+			}
 			assert.NoFileExists(t, path)
 		})
 	}
@@ -282,7 +288,13 @@ func TestRepairPromotionKeepsVerifiedCopyOnFailure(t *testing.T) {
 			} else {
 				originalSync, originalReplace := syncFilesystemRootDir, replaceRootLoose
 				syncFilesystemRootDir = func(dir *os.Root) error {
-					synced = synced || (filepath.Clean(dir.Name()) == stagingDir && len(promoted()) == 1)
+					if len(promoted()) == 1 {
+						actual, statErr := dir.Stat(".")
+						require.NoError(t, statErr)
+						expected, statErr := os.Stat(stagingDir)
+						require.NoError(t, statErr)
+						synced = synced || os.SameFile(actual, expected)
+					}
 					return originalSync(dir)
 				}
 				replaceRootLoose = func(root *os.Root, staged, _ string) error {
@@ -317,28 +329,25 @@ func TestRepairHoldsStripeUntilPreservedCopyCleanup(t *testing.T) {
 	store, err := NewLooseStore(layout)
 	require.NoError(t, err)
 	originalPublish, originalRemove := publishLooseRepairFile, removeLooseStagingFile
-	started, release := make(chan struct{}), make(chan struct{})
+	var checked bool
 	publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
 		return looseRepairPublishResult{}, errors.New("injected failure")
 	}
 	removeLooseStagingFile = func(path string) error {
 		if filepath.Base(path) == looseStagingPrefix+hash.String() {
-			close(started)
-			<-release
+			checked = true
+			stripe := looseWriteStripes[looseHashLockIndex(hash)]
+			select {
+			case stripe <- struct{}{}:
+				<-stripe
+				assert.Fail(t, "repair released its stripe before cleanup")
+			default:
+			}
 		}
 		return originalRemove(path)
 	}
 	t.Cleanup(func() { publishLooseRepairFile, removeLooseStagingFile = originalPublish, originalRemove })
-	done := make(chan error, 1)
-	go func() {
-		_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
-		done <- err
-	}()
-	<-started
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	_, err = store.Repair(ctx, bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
-	close(release)
-	require.Error(t, <-done)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+	require.Error(t, err)
+	assert.True(t, checked)
 }

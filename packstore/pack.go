@@ -170,10 +170,11 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 			return stats, err
 		}
 	}
-	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats); err != nil {
+	var staging []string
+	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging); err != nil {
 		return stats, err
 	}
-	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
+	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		err = nil
 	}
@@ -1396,7 +1397,7 @@ func validateSealedOutput(path string, limits Limits) error {
 	return reader.Close()
 }
 
-func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats) error {
+func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats, staging *[]string) error {
 	indexed, err := m.catalog.ListIndexed(ctx)
 	if err != nil {
 		return err
@@ -1483,14 +1484,14 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		stats.LooseOrphanSweepSuppressed = true
 		return nil
 	}
-	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
+	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs, staging)
 	return err
 }
 
 // removeLooseOrphans removes canonical loose files absent from a complete reference
 // inventory and counts those it removed and those it lacked permission to remove.
 // A missing root holds no files. The caller holds the maintenance lease.
-func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Reference) (removed, deferred int, err error) {
+func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Reference, staging *[]string) (removed, deferred int, err error) {
 	entries, err := os.ReadDir(m.layout.Root())
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, 0, nil
@@ -1512,6 +1513,9 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 		for _, file := range files {
 			if err := ctx.Err(); err != nil {
 				return removed, deferred, err
+			}
+			if staging != nil && strings.HasPrefix(file.Name(), looseWritePrefix) && file.Type().IsRegular() {
+				*staging = append(*staging, filepath.Join(shard.Name(), file.Name()))
 			}
 			hash, encoding, ok := parseCanonicalLooseName(file.Name())
 			if !ok || hash.String()[:2] != shard.Name() || !file.Type().IsRegular() {
@@ -1578,6 +1582,10 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 
 // sweepLooseStaging removes abandoned .write- files.
 func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, error) {
+	return sweepLooseStagingCollected(ctx, layout, nil, false)
+}
+
+func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []string, shardsScanned bool) (StagingSweepStats, error) {
 	var stats StagingSweepStats
 	root, err := os.OpenRoot(layout.Root())
 	if err != nil {
@@ -1587,6 +1595,29 @@ func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, e
 		return stats, err
 	}
 	defer func() { _ = root.Close() }()
+	remove := func(path string) error {
+		info, err := root.Lstat(path)
+		if err == nil {
+			err = root.Remove(path)
+		}
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		stats.FilesRemoved++
+		stats.BytesRemoved += info.Size()
+		return nil
+	}
+	for _, path := range collected {
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		if err := remove(path); err != nil {
+			return stats, err
+		}
+	}
 	clean := func(dir string) ([]fs.DirEntry, error) {
 		file, err := root.Open(dir)
 		if err != nil {
@@ -1604,20 +1635,9 @@ func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, e
 			if !strings.HasPrefix(entry.Name(), looseWritePrefix) || !entry.Type().IsRegular() {
 				continue
 			}
-			path := filepath.Join(dir, entry.Name())
-			info, err := root.Lstat(path)
-			if err == nil {
-				err = root.Remove(path)
-			}
-			// A denied path must not block maintenance or the rest of the sweep.
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-				continue
-			}
-			if err != nil {
+			if err := remove(filepath.Join(dir, entry.Name())); err != nil {
 				return nil, err
 			}
-			stats.FilesRemoved++
-			stats.BytesRemoved += info.Size()
 		}
 		return entries, nil
 	}
@@ -1630,7 +1650,7 @@ func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, e
 		dirs = append(dirs, layout.stagingDir)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && len(entry.Name()) == 2 {
+		if entry.IsDir() && len(entry.Name()) == 2 && (!shardsScanned || entry.Name() == "pa") {
 			dirs = append(dirs, entry.Name())
 		}
 	}
@@ -1678,6 +1698,7 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 	if err != nil {
 		return stats, err
 	}
+	var staging []string
 	if !inventory.Complete {
 		stats.Suppressed = true
 	} else {
@@ -1685,12 +1706,12 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 		for _, reference := range inventory.References {
 			refs[reference.Hash] = reference
 		}
-		stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
+		stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs, &staging)
 		if err != nil {
 			return stats, err
 		}
 	}
-	stats.Staging, err = sweepLooseStaging(ctx, m.layout)
+	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		err = nil
 	}

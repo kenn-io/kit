@@ -381,7 +381,7 @@ func TestSweepLooseSkipsPackedAuthorityWhenNoCanonicalLooseCandidateExists(t *te
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 	var stats PackStats
 
-	err := maintainer.sweepLoose(t.Context(), base.members, true, &stats)
+	err := maintainer.sweepLoose(t.Context(), base.members, true, &stats, nil)
 
 	require.NoError(err)
 	assert.Zero(catalog.resolveCalls, "an absent loose namespace must not open packed authority")
@@ -412,7 +412,7 @@ func TestSweepLooseVerifiesPackedAuthorityForCanonicalLooseCandidate(t *testing.
 			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 			var stats PackStats
 
-			err := maintainer.sweepLoose(t.Context(), base.members, true, &stats)
+			err := maintainer.sweepLoose(t.Context(), base.members, true, &stats, nil)
 
 			require.NoError(err)
 			assert.Equal(1, catalog.resolveCalls, "a loose candidate requires packed authority verification")
@@ -442,7 +442,7 @@ func TestSweepLooseDoesNotReportValidSourceCorruptWhenRemovalPinIsUnavailable(t 
 	}
 	var stats PackStats
 
-	err := maintainer.sweepLoose(t.Context(), catalog.members, true, &stats)
+	err := maintainer.sweepLoose(t.Context(), catalog.members, true, &stats, nil)
 
 	require.NoError(err)
 	assert.Zero(stats.BlobsCorrupt)
