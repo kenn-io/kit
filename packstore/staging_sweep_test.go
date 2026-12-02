@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -276,7 +277,7 @@ func TestLooseRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
 			require.NoError(t, os.WriteFile(retained, previous, 0o600))
 			original := publishLooseRepairFile
 			publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
-				return looseRepairPublishResult{}, fmt.Errorf("injected failure")
+				return looseRepairPublishResult{}, errors.New("injected failure")
 			}
 			t.Cleanup(func() { publishLooseRepairFile = original })
 			_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
