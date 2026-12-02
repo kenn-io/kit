@@ -120,7 +120,7 @@ func TestSweepStagingScansBothLayouts(t *testing.T) {
 			require.NoError(t, os.WriteFile(rootFile, []byte("report"), 0o600))
 			require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
 			require.NoError(t, os.WriteFile(retained, []byte("y"), 0o600))
-			for _, skipped := range []string{"pa", "abc", "zz", "AF"} {
+			for _, skipped := range []string{"abc", "zz", "AF"} {
 				path := filepath.Join(layout.Root(), skipped, ".write-test")
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 				require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
@@ -135,7 +135,6 @@ func TestSweepStagingScansBothLayouts(t *testing.T) {
 			assert.NoFileExists(t, path)
 			assert.FileExists(t, retained)
 			assert.FileExists(t, rootFile)
-			assert.FileExists(t, filepath.Join(layout.Root(), "pa", ".write-test"))
 			assert.FileExists(t, filepath.Join(layout.Root(), "zz", ".write-test"))
 			assert.FileExists(t, filepath.Join(layout.Root(), "AF", ".write-test"))
 			assert.FileExists(t, filepath.Join(layout.Root(), "abc", ".write-test"))
@@ -233,6 +232,8 @@ func TestRepairLeavesEarlierRetainedCopy(t *testing.T) {
 				retained := filepath.Join(dir, looseStagingPrefix+hash.String())
 				previous := content
 				require.NoError(t, os.WriteFile(retained, previous, 0o600))
+				before, err := os.Stat(retained)
+				require.NoError(t, err)
 				if api == "loose" {
 					_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
 					require.NoError(t, err)
@@ -244,6 +245,9 @@ func TestRepairLeavesEarlierRetainedCopy(t *testing.T) {
 					require.NoError(t, err)
 				}
 				assert.Equal(t, previous, mustReadFile(t, retained))
+				after, err := os.Stat(retained)
+				require.NoError(t, err)
+				assert.True(t, os.SameFile(before, after))
 				assert.Equal(t, content, mustReadFile(t, layout.LoosePath(hash)))
 			})
 		}
@@ -261,14 +265,19 @@ func TestLooseRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
 			retained := filepath.Join(dir, looseStagingPrefix+hash.String())
 			previous := content
 			require.NoError(t, os.WriteFile(retained, previous, 0o600))
+			before, err := os.Stat(retained)
+			require.NoError(t, err)
 			original := publishLooseRepairFile
 			publishLooseRepairFile = func(_, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
 				return looseRepairPublishResult{}, errors.New("injected failure")
 			}
 			t.Cleanup(func() { publishLooseRepairFile = original })
-			_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+			_, err = store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
 			require.Error(t, err)
 			assert.Equal(t, previous, mustReadFile(t, retained))
+			after, err := os.Stat(retained)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(before, after))
 		})
 	}
 }

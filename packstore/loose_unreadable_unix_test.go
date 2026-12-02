@@ -241,6 +241,8 @@ func TestBackendRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
 	retained := filepath.Join(stagingDir, looseStagingPrefix+hash.String())
 	previous := content
 	require.NoError(t, os.WriteFile(retained, previous, 0o600))
+	before, err := os.Stat(retained)
+	require.NoError(t, err)
 	backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
 	require.NoError(t, err)
 	require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
@@ -251,4 +253,7 @@ func TestBackendRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrPermission)
 	require.ErrorContains(t, err, "replace loose content")
 	assert.Equal(t, previous, mustReadFile(t, retained))
+	after, err := os.Stat(retained)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(before, after))
 }
