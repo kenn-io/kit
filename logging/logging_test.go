@@ -240,6 +240,7 @@ func TestDailyFileRetention(t *testing.T) {
 		"kit-2026-12-01.log": {true, old}, "kit-other-2026-01-01.log": {true, old}, "kit-notes.log": {true, old},
 		"kit-2026-01-01.txt": {true, old}, "kit-2026-01-01.log.0": {true, old}, "kit-2026-01-01.log.01": {true, old},
 		"kit-2026-11-01.log": {true, recent}, "kit-2026-11-01.log.1": {true, recent},
+		"kit-2026-11-01.log.99999999999999999999": {false, old},
 	}
 	for name, file := range files {
 		path := filepath.Join(dir, name)
@@ -265,6 +266,32 @@ func TestDailyFileRetention(t *testing.T) {
 			assert.ErrorIs(t, err, os.ErrNotExist, name)
 		}
 	}
+}
+
+func TestDailyRetentionKeepsSymlinkToRecentLog(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	target := filepath.Join(dir, "target.log")
+	writeFile(t, target, "recent log")
+	recent := today.AddDate(0, 0, 3)
+	require.NoError(t, os.Chtimes(target, recent, recent))
+	link := filepath.Join(dir, "kit-"+today.AddDate(0, 0, -8).Format("2006-01-02")+".log")
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("creating symlinks requires privileges: %v", err)
+		}
+		require.NoError(t, err)
+	}
+	_, res, err := NewLogger(Options{
+		Stderr: io.Discard,
+		File:   FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
+		Now:    func() time.Time { return today.AddDate(0, 0, 8) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, res.Close()) })
+	_, err = os.Lstat(link)
+	assert.NoError(t, err)
 }
 
 func TestDailyFileRetentionExplicitPath(t *testing.T) {
