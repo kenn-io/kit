@@ -2,10 +2,13 @@ package vector_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/vector"
 )
 
@@ -164,6 +169,56 @@ func TestFillEmbedsAllPendingThenStops(t *testing.T) {
 	again, err := vector.Fill(ctx, store, 7, lenEncoder())
 	require.NoError(err)
 	assert.Equal(0, again.Documents)
+}
+
+func TestFillAndSearchAfter413(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []string `json:"input"`
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			return
+		}
+		if len(body.Input) > 1 {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": []float32{float32(body.Input[0][0]), 1}}}}))
+	}))
+	t.Cleanup(server.Close)
+	client, err := embedclient.New(embedclient.Options{
+		Model:      embedconfig.Model{Name: "m", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
+		Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL},
+		Batch:      embedconfig.Batch{Items: 8},
+	})
+	require.NoError(t, err)
+	store := newMemStore()
+	store.content[1], store.content[2] = "abc", "def"
+	store.live = []int{7}
+	encode := client.EncodeFunc(embedconfig.RoleDocument)
+	skips := 0
+	stats, err := vector.Fill(t.Context(), store, 7, encode,
+		vector.WithFillSplit[int64](vector.SplitOptions{MaxRunes: 1}),
+		vector.WithFillEncodeError[int64](func(_ int64, _ error) bool { skips++; return true }),
+	)
+	require.NoError(t, err)
+	assert.Zero(t, stats.Skipped)
+	assert.Zero(t, skips)
+	for id, content := range store.content {
+		chunks := store.vectors[7][id]
+		require.Len(t, chunks, len(content))
+		for i, chunk := range chunks {
+			assert.Equal(t, i, chunk.ChunkIndex)
+			assert.Equal(t, vector.Vector{float32(content[i]), 1}, chunk.Vector)
+		}
+	}
+	hits, err := vector.Search(t.Context(), store, "a", func(int) vector.EncodeFunc { return encode }, vector.SearchOptions{})
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.ElementsMatch(t, []int64{1, 2}, []int64{hits[0].Doc, hits[1].Doc})
+	again, err := vector.Fill(t.Context(), store, 7, encode)
+	require.NoError(t, err)
+	assert.Zero(t, again.Documents)
 }
 
 func TestFillBatchesChunksAcrossDocumentsWithinTokenBudget(t *testing.T) {
