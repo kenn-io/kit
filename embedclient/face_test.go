@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedconfig"
@@ -27,7 +28,7 @@ func TestRequestLimitErrorBoundary(t *testing.T) {
 		assert.NoError(t, err)
 	}))
 	t.Cleanup(server.Close)
-	client, err := faceTestClient(server.URL, Retry{})
+	client, err := faceTestClient(server.URL, Retry{MaxAttempts: 2})
 	require.NoError(t, err)
 	_, err = client.postJSON(t.Context(), server.URL, []byte(`{}`))
 	require.Error(t, err)
@@ -35,6 +36,7 @@ func TestRequestLimitErrorBoundary(t *testing.T) {
 	require.True(t, ok)
 	assert.Same(t, apiErr, errors.Unwrap(err))
 	assert.Equal(t, apiErr.Error(), err.Error())
+	assert.Same(t, apiErr, publicError(backoff.Permanent(err)))
 	_, err = client.EmbedFaces(t.Context(), []byte("preview"), []FaceBox{{Width: 1, Height: 1}})
 	require.IsType(t, &APIError{}, err)
 	assert.Equal(t, apiErr, err)

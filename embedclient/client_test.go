@@ -561,6 +561,8 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		{"too many", 400, `{"error":"Too many inputs. The max number of inputs is 1."}`, true, embedclient.ReasonUnknown},
 		{"tei", 422, `{"message":"batch size 64 > maximum allowed batch size 32"}`, true, embedclient.ReasonUnknown},
 		{"batch limit", 400, "batch size limit is 1", true, embedclient.ReasonUnknown},
+		{"batch token limit", 400, "batch size exceeds maximum 100 tokens", true, embedclient.ReasonUnknown},
+		{"batch context limit", 422, "batch size exceeds maximum context", true, embedclient.ReasonUnknown},
 		{"less or equal", 400, "batch size must be <= 1", true, embedclient.ReasonUnknown},
 		{"at most", 400, "at most 1 input per request", true, embedclient.ReasonUnknown},
 		{"alibaba", 400, `{"error":"batch size is invalid, it should not be larger than 10"}`, true, embedclient.ReasonUnknown},
@@ -600,6 +602,23 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("retry returns the original API error", func(t *testing.T) {
+		var sizes []int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := readBody(t, r)
+			sizes = append(sizes, len(body["input"].([]any)))
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := w.Write([]byte("maximum number of inputs per request is 1"))
+			assert.NoError(t, err)
+		}))
+		t.Cleanup(server.Close)
+		client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL}, Batch: embedconfig.Batch{Items: 8}, Retry: embedclient.Retry{MaxAttempts: 2}})
+		require.NoError(t, err)
+		_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
+		require.IsType(t, &embedclient.APIError{}, err)
+		assert.Equal(t, &embedclient.APIError{StatusCode: http.StatusBadRequest, Reason: embedclient.ReasonUnknown}, err)
+		assert.Equal(t, []int{2, 1}, sizes)
+	})
 }
 
 // TestEmbedClassifiesFailedResponses pins how a failed response becomes a

@@ -129,7 +129,7 @@ func (e *requestLimitError) Error() string { return e.err.Error() }
 func (e *requestLimitError) Unwrap() error { return e.err }
 
 func publicError(err error) error {
-	if limited, ok := err.(*requestLimitError); ok {
+	if limited, ok := errors.AsType[*requestLimitError](err); ok {
 		return limited.err
 	}
 	return err
