@@ -313,3 +313,75 @@ func TestStoreStagingSweepLeavesShardFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestStagingSweepInterruptedVerifiedRepair(t *testing.T) {
+	content := []byte("verified repair bytes")
+	hash := hashForTest(content)
+	if root := os.Getenv("KIT_REPAIR_CHILD_ROOT"); root != "" {
+		opts := LayoutOptions{Staging: StagingSameDirectory}
+		if os.Getenv("KIT_REPAIR_CHILD_LAYOUT") == "store" {
+			opts = LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"}
+		}
+		layout, err := NewLayout(root, opts)
+		require.NoError(t, err)
+		afterLooseRepairVerify = func(string) {
+			fmt.Fprintln(os.Stdout, "ready")
+			_, _ = io.Copy(io.Discard, os.Stdin)
+		}
+		if os.Getenv("KIT_REPAIR_CHILD_API") == "backend" {
+			backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
+			require.NoError(t, err)
+			require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
+			_, err = backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: AtomicPublication, ExpectedSize: int64(len(content)), SizeKnown: true})
+			require.NoError(t, err)
+		} else {
+			store, err := NewLooseStore(layout)
+			require.NoError(t, err)
+			_, err = store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+			require.NoError(t, err)
+		}
+		return
+	}
+	for _, api := range []string{"loose", "backend"} {
+		for _, mode := range []string{"same", "store"} {
+			t.Run(api+"/"+mode, func(t *testing.T) {
+				root := t.TempDir()
+				opts := LayoutOptions{Staging: StagingSameDirectory}
+				if mode == "store" {
+					opts = LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"}
+				}
+				layout, err := NewLayout(root, opts)
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStagingSweepInterruptedVerifiedRepair$")
+				cmd.Env = append(os.Environ(), "KIT_REPAIR_CHILD_ROOT="+root, "KIT_REPAIR_CHILD_API="+api, "KIT_REPAIR_CHILD_LAYOUT="+mode)
+				stdout, err := cmd.StdoutPipe()
+				require.NoError(t, err)
+				stdin, err := cmd.StdinPipe()
+				require.NoError(t, err)
+				cmd.Stderr = os.Stderr
+				require.NoError(t, cmd.Start())
+				defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = stdin.Close() }()
+				line, err := bufio.NewReader(stdout).ReadString('\n')
+				require.NoError(t, err)
+				require.Equal(t, "ready\n", line)
+				require.NoError(t, cmd.Process.Kill())
+				_ = cmd.Wait()
+				dir := layout.LooseStagingDir(hash)
+				abandoned := filepath.Join(dir, looseWritePrefix+"abandoned")
+				require.NoError(t, os.WriteFile(abandoned, []byte("partial"), 0o600))
+				lease, err := NewCoordinator().AcquireMaintenance(t.Context())
+				require.NoError(t, err)
+				_, err = SweepLooseStaging(t.Context(), layout, lease)
+				require.NoError(t, err)
+				require.NoError(t, lease.Release())
+				assert.NoFileExists(t, abandoned)
+				paths, err := filepath.Glob(filepath.Join(dir, looseStagingPrefix+"*"))
+				require.NoError(t, err)
+				require.Len(t, paths, 1)
+				assert.Equal(t, content, mustReadFile(t, paths[0]))
+			})
+		}
+	}
+}

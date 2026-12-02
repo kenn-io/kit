@@ -354,7 +354,11 @@ func (s *filesystemLooseStore) publish(
 			resultErr = errors.Join(resultErr, fmt.Errorf("packstore: clean loose staging: %w", err))
 		}
 	}()
-	raw, err := createLooseStagingFile(stagingDir, looseWritePrefix)
+	prefix := looseWritePrefix
+	if replace {
+		prefix = looseStagingPrefix
+	}
+	raw, err := createLooseStagingFile(stagingDir, prefix)
 	if raw != nil {
 		staged = append(staged, raw)
 	}
@@ -365,7 +369,7 @@ func (s *filesystemLooseStore) publish(
 	var compressed *stagedLooseFile
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createLooseStagingFile(stagingDir, looseWritePrefix)
+		compressed, err = createLooseStagingFile(stagingDir, prefix)
 		if compressed != nil {
 			staged = append(staged, compressed)
 		}

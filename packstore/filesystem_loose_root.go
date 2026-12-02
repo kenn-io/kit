@@ -86,7 +86,11 @@ func (b *FilesystemBackend) publishLooseRoot(
 			resultErr = errors.Join(resultErr, syncFilesystemRootDir(stagingRoot))
 		}
 	}()
-	raw, err := createRootStagedLoose(stagingRoot)
+	prefix := looseWritePrefix
+	if mode != loosePublish {
+		prefix = looseStagingPrefix
+	}
+	raw, err := createRootStagedLoose(stagingRoot, prefix)
 	if err != nil {
 		return result, err
 	}
@@ -94,7 +98,7 @@ func (b *FilesystemBackend) publishLooseRoot(
 	var compressed *rootStagedLoose
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createRootStagedLoose(stagingRoot)
+		compressed, err = createRootStagedLoose(stagingRoot, prefix)
 		if err != nil {
 			return result, err
 		}
@@ -219,6 +223,7 @@ func (b *FilesystemBackend) publishLooseRoot(
 		); err != nil {
 			return result, fmt.Errorf("packstore: verify staged loose repair: %w", err)
 		}
+		afterLooseRepairVerify(filepath.Join(b.layout.Root(), stageRel))
 		if info, err := finalRoot.Lstat(finalName); err == nil {
 			if err := validateRegularNoFollow(result.Path, info); err != nil {
 				return result, err
@@ -239,7 +244,6 @@ func (b *FilesystemBackend) publishLooseRoot(
 			}
 		}
 		stageRel = rootRelativeJoin(stagingRel, protected)
-		afterLooseRepairVerify(filepath.Join(b.layout.Root(), stageRel))
 		if err := root.Rename(stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)
 		}
@@ -306,8 +310,8 @@ func mutationDirectory(root *os.Root, rel string, durable bool) (*os.Root, bool,
 	return dir, true, err
 }
 
-func createRootStagedLoose(dir *os.Root) (*rootStagedLoose, error) {
-	file, name, err := createRootTemp(dir, looseWritePrefix)
+func createRootStagedLoose(dir *os.Root, prefix string) (*rootStagedLoose, error) {
+	file, name, err := createRootTemp(dir, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}
