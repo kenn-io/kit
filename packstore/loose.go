@@ -720,25 +720,24 @@ func createLooseStagingFile(dir, prefix string) (*stagedLooseFile, error) {
 	return staged, nil
 }
 
-// promoteLooseRepair moves a verified repair file to a new `.staging-` name in
-// dir. It claims the name with an exclusive create, so it never replaces a
-// retained copy and needs no hard links.
+// promoteLooseRepair renames a verified repair file to an unused `.staging-`
+// name in dir in one step, so a process killed at any point leaves the copy
+// under a name sweeps keep. The name is a fresh ULID checked against retained
+// copies, so the rename never replaces one and needs no hard links.
 func promoteLooseRepair(dir, path string) (string, error) {
-	placeholder, err := createLooseStagingFile(dir, looseStagingPrefix)
-	if placeholder == nil {
-		return "", err
+	for range 100 {
+		preserved := filepath.Join(dir, looseStagingPrefix+pack.NewPackID())
+		if _, err := os.Lstat(preserved); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if err := atomicfile.Replace(path, preserved); err != nil {
+			return "", err
+		}
+		return preserved, nil
 	}
-	preserved := placeholder.path
-	if err == nil {
-		err = placeholder.close()
-	}
-	if err == nil {
-		err = atomicfile.Replace(path, preserved)
-	}
-	if err != nil {
-		return "", errors.Join(err, os.Remove(preserved))
-	}
-	return preserved, nil
+	return "", fmt.Errorf("packstore: exhausted repair staging names: %w", fs.ErrExist)
 }
 
 func cleanupLooseStaging(dir string, durability Durability, staged ...*stagedLooseFile) error {

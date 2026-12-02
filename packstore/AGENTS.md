@@ -103,7 +103,7 @@
 ## Orphan removal
 
 - Writers stage under `.write-`; maintenance sweeps remove only `.write-` files, leaving retained `.staging-` repair copies alone.
-  Repairs move the verified copy to a newly created `.staging-` name before replacement, never over an existing one, and durable repairs sync that move first.
+  Repairs rename the verified copy to an unused `.staging-` name in one step before replacement, never creating that name first or renaming over an existing one, and durable repairs sync that rename first.
   After that move, a failed repair keeps the `.staging-` copy.
 
 - `Pack` removes unreferenced canonical loose files only at its end, after

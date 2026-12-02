@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/kit/internal/contextio"
+	"go.kenn.io/kit/pack"
 )
 
 type rootStagedLoose struct {
@@ -316,21 +317,24 @@ func createRootStagedLoose(dir *os.Root) (*rootStagedLoose, error) {
 	return &rootStagedLoose{dir: dir, file: file, name: name}, nil
 }
 
-// promoteRootLooseRepair moves a verified repair file to a new `.staging-` name.
-// It claims the name with an exclusive create, so it never replaces a retained
-// copy and needs no hard links.
+// promoteRootLooseRepair renames a verified repair file to an unused
+// `.staging-` name in one step, so a process killed at any point leaves the
+// copy under a name sweeps keep. The name is a fresh ULID checked against
+// retained copies, so the rename never replaces one and needs no hard links.
 func promoteRootLooseRepair(dir *os.Root, name string) (string, error) {
-	placeholder, preserved, err := createRootTemp(dir, looseStagingPrefix)
-	if err != nil {
-		return "", err
+	for range 100 {
+		preserved := looseStagingPrefix + pack.NewPackID()
+		if _, err := dir.Lstat(preserved); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if err := dir.Rename(name, preserved); err != nil {
+			return "", err
+		}
+		return preserved, nil
 	}
-	if err := placeholder.Close(); err != nil {
-		return "", errors.Join(err, dir.Remove(preserved))
-	}
-	if err := dir.Rename(name, preserved); err != nil {
-		return "", errors.Join(err, dir.Remove(preserved))
-	}
-	return preserved, nil
+	return "", fmt.Errorf("packstore: exhausted repair staging names: %w", fs.ErrExist)
 }
 
 func rootRelativeJoin(dir, name string) string {
