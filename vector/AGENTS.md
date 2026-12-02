@@ -128,6 +128,9 @@ pipeline. Preserve these invariants when changing it.
   both for empty content and for documents `OnEncodeError` elects to
   skip after a permanent encode failure — without it, one poison document
   would wedge every future fill.
+- `sqlitevec.SaveDocuments` applies these rules to each document in one
+  transaction, and a failure persists none of the batch. `SaveVectors` is
+  the one-document case; keep both on the same per-document save path.
 
 ## Metrics are part of a generation
 

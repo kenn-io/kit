@@ -107,17 +107,36 @@ SELECT %s
 // document's current value; on a mismatch nothing is persisted and the
 // returned error wraps vector.ErrStale.
 func (s *Store[K, G]) SaveVectors(ctx context.Context, gen G, doc K, revision any, vectors []vector.ChunkVector) error {
-	if revision != nil && s.schema.RevisionColumn == "" {
-		return fmt.Errorf("revision given for document %v but schema names no revision column", doc)
+	return s.SaveDocuments(ctx, gen, []Document[K]{{Doc: doc, Revision: revision, Vectors: vectors}})
+}
+
+// Document is one document's chunk vectors for SaveDocuments.
+type Document[K comparable] struct {
+	Doc      K
+	Revision any
+	Vectors  []vector.ChunkVector
+}
+
+// SaveDocuments saves several documents for gen in one transaction, each
+// under the same rules as SaveVectors. One commit for many documents avoids a
+// durable sync per document when a caller indexes a large corpus. A stale or
+// missing document fails the batch and nothing is persisted.
+func (s *Store[K, G]) SaveDocuments(ctx context.Context, gen G, docs []Document[K]) error {
+	if len(docs) == 0 {
+		return nil
 	}
 	layout, err := s.lookupGeneration(ctx, gen)
 	if err != nil {
 		return err
 	}
-	ordinal := layout.ordinal
-	for _, cv := range vectors {
-		if len(cv.Vector) != layout.dimension {
-			return fmt.Errorf("chunk %d has %d dimensions, generation expects %d", cv.ChunkIndex, len(cv.Vector), layout.dimension)
+	for _, doc := range docs {
+		if doc.Revision != nil && s.schema.RevisionColumn == "" {
+			return fmt.Errorf("revision given for document %v but schema names no revision column", doc.Doc)
+		}
+		for _, cv := range doc.Vectors {
+			if len(cv.Vector) != layout.dimension {
+				return fmt.Errorf("chunk %d has %d dimensions, generation expects %d", cv.ChunkIndex, len(cv.Vector), layout.dimension)
+			}
 		}
 	}
 
@@ -126,7 +145,18 @@ func (s *Store[K, G]) SaveVectors(ctx context.Context, gen G, doc K, revision an
 		return fmt.Errorf("begin save vectors: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	for _, doc := range docs {
+		if err := s.saveDocumentTx(ctx, tx, gen, layout.ordinal, doc.Doc, doc.Revision, doc.Vectors); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit save vectors: %w", err)
+	}
+	return nil
+}
 
+func (s *Store[K, G]) saveDocumentTx(ctx context.Context, tx *sql.Tx, gen G, ordinal int64, doc K, revision any, vectors []vector.ChunkVector) error {
 	invalidated, err := s.docInvalidated(ctx, tx, doc)
 	if err != nil {
 		return err
@@ -214,9 +244,6 @@ func (s *Store[K, G]) SaveVectors(ctx context.Context, gen G, doc K, revision an
 ON CONFLICT(ordinal, doc_key) DO UPDATE SET revision = excluded.revision`, s.stampsTable()),
 		ordinal, doc, stampRevision); err != nil {
 		return fmt.Errorf("stamp revision: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit save vectors: %w", err)
 	}
 	return nil
 }

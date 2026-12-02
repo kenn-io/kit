@@ -442,6 +442,38 @@ func TestStoreSaveVectorsRejectsMissingDocument(t *testing.T) {
 	assert.Empty(hits, "no orphan vectors are committed when the source row is missing")
 }
 
+func TestStoreSaveDocumentsSavesBatchOrNothing(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	db, store := setup(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (1, 'a'), (2, 'b')`)
+	require.NoError(err)
+	require.NoError(store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+
+	missing := []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}}}},
+		{Doc: 999, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{0, 1, 0}}}},
+	}
+	require.Error(store.SaveDocuments(ctx, 1, missing), "a document absent from the source table fails the batch")
+	hits, err := store.QueryGeneration(ctx, 1, vector.Vector{1, 0, 0}, 10)
+	require.NoError(err)
+	assert.Empty(hits, "a failed batch persists none of its documents")
+
+	require.NoError(store.SaveDocuments(ctx, 1, []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}}}},
+		{Doc: 2, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{0, 1, 0}}, {ChunkIndex: 1, Vector: vector.Vector{0, 0, 1}}}},
+	}))
+	hits, err = store.QueryGeneration(ctx, 1, vector.Vector{0, 0, 1}, 10)
+	require.NoError(err)
+	require.Len(hits, 3, "every chunk of every document in the batch is searchable")
+	assert.Equal(int64(2), hits[0].Doc)
+	assert.Equal(1, hits[0].ChunkIndex)
+	pending, err := store.PendingForGeneration(ctx, 1, nil, 10)
+	require.NoError(err)
+	assert.Empty(pending, "the batch stamps every document")
+}
+
 // setupWithRevision mirrors setup but adds a last_modified revision column
 // so SaveVectors stamps optimistically.
 func setupWithRevision(t *testing.T) (*sql.DB, *sqlitevec.Store[int64, int64]) {
