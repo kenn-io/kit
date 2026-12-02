@@ -129,7 +129,7 @@ func messageReason(message string) Reason {
 
 // requestLimit recognizes complete, known upper-limit messages. A range or
 // unfamiliar wording must retain the original refusal.
-var requestLimitPatterns = regexp.MustCompile(`^(?:maximum number of inputs(?: per request)? is [0-9]+|maximum inputs per request is [0-9]+|too many inputs\. the max number of inputs is [0-9]+|batch size [0-9]+ > maximum allowed batch size [0-9]+|batch size limit is [0-9]+|batch size exceeds maximum (?:[0-9]+ tokens|context)|batch size must be <= [0-9]+|at most [0-9]+ inputs? per request|(?:value error, )?batch size is invalid, it should not be larger than [0-9]+|batch size must not be greater than [0-9]+|batch size is greater than the maximum allowed batch size [0-9]+|(?:requested [0-9]+ tokens, )?max (?:[0-9]+ tokens|allowed tokens) per (?:request|batch|submitted batch))\.?$`)
+var requestLimitPatterns = regexp.MustCompile(`^(?:maximum number of inputs(?: per request)? is [0-9]+|maximum inputs per request is [0-9]+|too many inputs\. the max number of inputs is [0-9]+|batch size [0-9]+ > maximum allowed batch size [0-9]+|batch size limit is [0-9]+|batch size exceeds maximum (?:[0-9]+ tokens|context)|batch size must be <= [0-9]+|at most [0-9]+ inputs? per request|(?:<400> internalerror\.algo\.invalidparameter: )?(?:value error, )?batch size is invalid, it should not be larger than [0-9]+(?:\.: input\.contents)?|batch size must not be greater than [0-9]+|batch size is greater than the maximum allowed batch size [0-9]+|(?:requested [0-9]+ tokens, )?max (?:[0-9]+ tokens|allowed tokens) per (?:request|batch|submitted batch)|request to model '[^']+' failed\. the max allowed tokens per submitted batch is [0-9]+\. your batch has [0-9]+ tokens after truncation\. please lower the number of tokens in the batch)\.?$`)
 
 func requestLimit(message string) bool {
 	return requestLimitPatterns.MatchString(strings.TrimSpace(message))
@@ -156,18 +156,23 @@ func containsAny(s string, needles ...string) bool {
 // errorDetail extracts an error code and message from the error shapes
 // OpenAI-compatible servers send: {"error":{"code","message"}} (OpenAI,
 // LiteLLM, vLLM), {"error":"message"} (Ollama's native route), and a flat
-// {"code","message"} (TEI, older vLLM). A body that is not JSON, such as a
-// framework's plain-text rejection, is used whole as the message.
+// {"code","message"} (TEI, older vLLM), and a string "detail" (Voyage).
+// A body that is not JSON, such as a framework's plain-text rejection, is
+// used whole as the message.
 func errorDetail(body []byte) (code, message string) {
 	var envelope struct {
 		Error   jsontext.Value `json:"error"`
 		Code    any            `json:"code"`
 		Message string         `json:"message"`
+		Detail  any            `json:"detail"`
 	}
 	if err := jsonv2.Unmarshal(body, &envelope); err != nil {
 		return "", string(body)
 	}
 	code, message = stringCode(envelope.Code), envelope.Message
+	if message == "" {
+		message = stringCode(envelope.Detail)
+	}
 	var nested struct {
 		Code    any    `json:"code"`
 		Message string `json:"message"`

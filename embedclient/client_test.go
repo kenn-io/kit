@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	jsonv2 "encoding/json/v2"
@@ -551,6 +552,7 @@ const geminiDailyQuotaResponse = `{"error":{"code":429,"message":"You exceeded y
 func TestEmbedSplitsRequestLimit(t *testing.T) {
 	t.Run("face boundary", testRequestLimitErrorBoundary)
 	t.Run("cancellation", testRequestLimitErrorCancellation)
+	t.Run("incomplete read", testRequestLimitIncompleteRead)
 	tests := []struct {
 		name   string
 		status int
@@ -563,6 +565,7 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		{"inputs per request", 400, `{"error":"maximum inputs per request is 1"}`, true, embedclient.ReasonUnknown},
 		{"tei", 422, `{"message":"batch size 64 > maximum allowed batch size 32"}`, true, embedclient.ReasonUnknown},
 		{"batch limit", 400, "batch size limit is 1", true, embedclient.ReasonUnknown},
+		{"truncated limit", 400, "batch size limit is 1" + strings.Repeat(" ", 4096) + " at minimum", false, embedclient.ReasonUnknown},
 		{"suffix qualifier", 400, "batch size limit is 10 at minimum", false, embedclient.ReasonUnknown},
 		{"prefix qualifier", 422, "at minimum, batch size limit is 10", false, embedclient.ReasonUnknown},
 		{"batch token limit", 400, "batch size exceeds maximum 100 tokens", true, embedclient.ReasonUnknown},
@@ -572,10 +575,17 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		{"greater than maximum", 400, "batch size is greater than the maximum allowed batch size 1", true, embedclient.ReasonUnknown},
 		{"alibaba documented", 400, `{"error":"Value error, batch size is invalid, it should not be larger than 1."}`, true, embedclient.ReasonUnknown},
 		{"alibaba", 400, `{"error":"batch size is invalid, it should not be larger than 10"}`, true, embedclient.ReasonUnknown},
+		{"alibaba response", 400, `{"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}`, true, embedclient.ReasonUnknown},
 		{"other status", 409, `{"error":"maximum number of inputs is 1"}`, false, embedclient.ReasonUnknown},
 		{"invalid request", 400, `{"error":{"code":"invalid_request","message":"maximum number of inputs is 1"}}`, false, embedclient.ReasonInvalidRequest},
+		{"unknown model", 400, `{"error":{"message":"model not found"}}`, false, embedclient.ReasonInvalidRequest},
+		{"invalid dimensions", 400, `{"error":{"message":"invalid dimensions"}}`, false, embedclient.ReasonInvalidRequest},
+		{"rejected key", 401, `{"error":{"message":"invalid api key"}}`, false, embedclient.ReasonCredentials},
+		{"unrecognized refusal", 400, `{"error":{"message":"invalid request"}}`, false, embedclient.ReasonUnknown},
+		{"too many inputs", 400, `{"error":{"message":"Too many inputs. The max number of inputs is 2048."}}`, true, embedclient.ReasonUnknown},
 		{"tokens per request", 400, `{"error":{"message":"Requested 400000 tokens, max 300000 tokens per request","code":null}}`, true, embedclient.ReasonUnknown},
 		{"voyage batch tokens", 400, "max allowed tokens per submitted batch", true, embedclient.ReasonUnknown},
+		{"voyage response", 400, `{"detail":"Request to model 'voyage-3-large' failed. The max allowed tokens per submitted batch is 120000. Your batch has 128810 tokens after truncation. Please lower the number of tokens in the batch."}`, true, embedclient.ReasonUnknown},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -602,6 +612,20 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testRequestLimitIncompleteRead(t *testing.T) {
+	calls := 0
+	owned := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		body := io.MultiReader(strings.NewReader("batch size limit is 1"), iotest.ErrReader(io.ErrUnexpectedEOF))
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(body)}, nil
+	})}
+	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: "https://example.com"}, Batch: embedconfig.Batch{Items: 8}, HTTP: owned})
+	require.NoError(t, err)
+	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
+	require.Error(t, err)
+	assert.Equal(t, 1, calls)
 }
 
 func testRequestLimitErrorBoundary(t *testing.T) {
