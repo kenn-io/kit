@@ -61,25 +61,29 @@ func (e *TransportError) Timeout() bool {
 
 func (e *TransportError) Unwrap() error { return e.Err }
 
-// Reason classifies an embedding endpoint failure.
+// Reason classifies an embedding endpoint failure. String returns a short
+// description of the reason, or "unknown" for an unrecognized value.
 type Reason = inputrefusal.Reason
 
 const (
-	ReasonUnknown            = inputrefusal.ReasonUnknown
-	ReasonInputTooLong       = inputrefusal.ReasonInputTooLong
-	ReasonContentPolicy      = inputrefusal.ReasonContentPolicy
-	ReasonInvalidRequest     = inputrefusal.ReasonInvalidRequest
-	ReasonCredentials        = inputrefusal.ReasonCredentials
-	ReasonRateLimited        = inputrefusal.ReasonRateLimited
-	ReasonUnavailable        = inputrefusal.ReasonUnavailable
-	ReasonUnsupportedContent = inputrefusal.ReasonUnsupportedContent
-	ReasonQuotaExhausted     = inputrefusal.ReasonQuotaExhausted
-	ReasonInvalidVector      = inputrefusal.ReasonInvalidVector
+	ReasonUnknown            = inputrefusal.ReasonUnknown            // The failure could not be classified.
+	ReasonInputTooLong       = inputrefusal.ReasonInputTooLong       // The input exceeds the model's limit.
+	ReasonContentPolicy      = inputrefusal.ReasonContentPolicy      // The provider refused the content.
+	ReasonInvalidRequest     = inputrefusal.ReasonInvalidRequest     // The request itself is invalid.
+	ReasonCredentials        = inputrefusal.ReasonCredentials        // The credentials or permission were refused.
+	ReasonRateLimited        = inputrefusal.ReasonRateLimited        // The provider rate-limited the request.
+	ReasonUnavailable        = inputrefusal.ReasonUnavailable        // The provider timed out or failed.
+	ReasonUnsupportedContent = inputrefusal.ReasonUnsupportedContent // The content type is unsupported.
+	ReasonQuotaExhausted     = inputrefusal.ReasonQuotaExhausted     // The provider's quota is exhausted.
+	ReasonInvalidVector      = inputrefusal.ReasonInvalidVector      // The endpoint produced an invalid vector.
 )
 
 // APIError describes an endpoint failure. StatusCode is the HTTP status,
-// RetryAfter is the requested delay, Reason classifies the failure, and Message
-// holds selected guidance. InputRejected reports an input that can be skipped:
+// RetryAfter is the requested delay as a time.Duration, Reason classifies the
+// failure, and Message holds guidance from selected Kit responses. The provider
+// body is discarded after classification. Error formats the status, reason, and
+// any guidance; an invalid vector has its own message.
+// InputRejected reports an input that can be skipped:
 // one that is too long, refused by policy, or has an invalid vector. The last
 // applies only when Fill identifies a different valid document in the response.
 // CredentialsRejected reports refused credentials; Retryable reports a timeout,
