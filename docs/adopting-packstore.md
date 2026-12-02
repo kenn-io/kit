@@ -217,9 +217,8 @@ A writer killed mid-write can leave a `.write-` staging file. `Pack` and
 `SweepOrphans` remove these files under their maintenance lease and report the
 count and bytes removed in their `Staging` stats. The sweep runs after the main
 maintenance work; if its context expires, the stats report what it removed.
-To remove them without
-packing, hold the cross-process lock described above, take a maintenance lease
-from the coordinator your writers use, and call
+To remove them without packing, hold the cross-process lock described above,
+take a maintenance lease from the coordinator your writers use, and call
 `SweepLooseStaging(ctx, layout, lease)`.
 
 No sweep removes `.staging-` files. Earlier releases used that prefix for

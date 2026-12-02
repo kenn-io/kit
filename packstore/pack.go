@@ -1581,14 +1581,12 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 	if err := lease.ValidateMaintenance(); err != nil {
 		return StagingSweepStats{}, err
 	}
-	return sweepLooseStaging(ctx, layout)
-}
-
-// sweepLooseStaging removes abandoned .write- files.
-func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, error) {
 	return sweepLooseStagingCollected(ctx, layout, nil, false)
 }
 
+// sweepLooseStagingCollected removes abandoned .write- files: the collected
+// shard paths, the store staging directory, and, unless the caller already
+// scanned the shards, every lowercase-hex shard.
 func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []string, shardsScanned bool) (StagingSweepStats, error) {
 	var stats StagingSweepStats
 	root, err := os.OpenRoot(layout.Root())
@@ -1614,6 +1612,14 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		stats.BytesRemoved += info.Size()
 		return nil
 	}
+	readDir := func(dir string) ([]fs.DirEntry, error) {
+		file, err := root.Open(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		return file.ReadDir(-1)
+	}
 	for _, path := range collected {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -1622,54 +1628,42 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 			return stats, err
 		}
 	}
-	clean := func(dir string) ([]fs.DirEntry, error) {
-		file, err := root.Open(dir)
-		if err != nil {
-			return nil, err
-		}
-		entries, err := file.ReadDir(-1)
-		_ = file.Close()
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if !strings.HasPrefix(entry.Name(), looseWritePrefix) || !entry.Type().IsRegular() {
-				continue
-			}
-			if err := remove(filepath.Join(dir, entry.Name())); err != nil {
-				return nil, err
-			}
-		}
-		return entries, nil
-	}
-	rootDir, err := root.Open(".")
-	if err != nil {
-		return stats, err
-	}
-	entries, err := rootDir.ReadDir(-1)
-	_ = rootDir.Close()
-	if err != nil {
-		return stats, err
-	}
 	var dirs []string
 	if layout.staging == StagingStoreDirectory {
 		dirs = append(dirs, layout.stagingDir)
 	}
-	for _, entry := range entries {
-		if entry.IsDir() && isLooseShard(entry.Name()) && !shardsScanned {
-			dirs = append(dirs, entry.Name())
+	if !shardsScanned {
+		entries, err := readDir(".")
+		if err != nil {
+			return stats, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && isLooseShard(entry.Name()) {
+				dirs = append(dirs, entry.Name())
+			}
 		}
 	}
 	for _, dir := range dirs {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		_, err := clean(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+		entries, err := readDir(dir)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			continue
+		}
+		if err != nil {
 			return stats, err
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return stats, err
+			}
+			if !strings.HasPrefix(entry.Name(), looseWritePrefix) || !entry.Type().IsRegular() {
+				continue
+			}
+			if err := remove(filepath.Join(dir, entry.Name())); err != nil {
+				return stats, err
+			}
 		}
 	}
 	return stats, nil

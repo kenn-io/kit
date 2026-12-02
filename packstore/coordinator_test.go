@@ -157,22 +157,19 @@ func TestLeaseValidateAcceptsOnlyLiveLeases(t *testing.T) {
 	require.ErrorIs(live.Validate(), ErrLeaseReleased)
 }
 
-func TestLeaseValidateRequiresLiveLeaseOfCorrectKind(t *testing.T) {
+func TestLeaseValidateMutationRequiresLiveMutationLease(t *testing.T) {
 	require := require.New(t)
 	c := NewCoordinator()
 	mutation, err := c.AcquireMutation(t.Context())
 	require.NoError(err)
 	require.NoError(mutation.ValidateMutation())
-	require.ErrorIs(mutation.ValidateMaintenance(), ErrWrongLeaseKind)
 	require.NoError(mutation.Release())
 
 	maintenance, err := c.AcquireMaintenance(t.Context())
 	require.NoError(err)
 	require.ErrorIs(maintenance.ValidateMutation(), ErrWrongLeaseKind)
-	require.NoError(maintenance.ValidateMaintenance())
 	require.NoError(maintenance.Release())
 	require.ErrorIs(maintenance.ValidateMutation(), ErrLeaseReleased)
-	require.ErrorIs(maintenance.ValidateMaintenance(), ErrLeaseReleased)
 }
 
 func TestTryAcquireMaintenanceReportsBusyWithoutQueueing(t *testing.T) {

@@ -42,7 +42,7 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 			require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o700))
 			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0o700))
 		})
-		stats, err := sweepLooseStaging(t.Context(), layout)
+		stats, err := sweepLooseStagingCollected(t.Context(), layout, nil, false)
 		require.NoError(t, err)
 		assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}, stats)
 		assert.FileExists(t, filepath.Join(root, "aa", prefix+"partial"))
