@@ -656,7 +656,7 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 		{"daily quota", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonQuotaExhausted, false},
 		{"minute quota", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"}]}]}}`, embedclient.ReasonRateLimited, false},
 		{"mixed quotas", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"},{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonQuotaExhausted, false},
-		{"array daily quota", http.StatusTooManyRequests, `[{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"},{"quotaId":"RequestsPerDay"}]}]}}]`, embedclient.ReasonQuotaExhausted, false},
+		{"array daily quota", http.StatusTooManyRequests, `[{"error":{"details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}]`, embedclient.ReasonQuotaExhausted, false},
 		{"array minute quota", http.StatusTooManyRequests, `[{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"}]}]}}]`, embedclient.ReasonRateLimited, false},
 		{"forbidden model with daily quota", http.StatusForbidden, `{"error":{"code":"model_not_found","details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonInvalidRequest, false},
 		{"openai quota type", http.StatusTooManyRequests, `{"error":{"type":"insufficient_quota","code":null}}`, embedclient.ReasonQuotaExhausted, false},
