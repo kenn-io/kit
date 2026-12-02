@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: "human:rodboev", at: "2026-12-02T08:17:37Z" }
+generated: { by: "human:rodboev", at: "2026-12-02T10:35:19Z" }
 ---
 
 # Adopting packed content storage
@@ -216,7 +216,8 @@ content must use mutation leases from the same coordinator.
 A writer killed mid-write can leave a `.write-` staging file. `Pack` and
 `SweepOrphans` remove these files under their maintenance lease and report the
 count and bytes removed in their `Staging` stats. The sweep runs after the main
-maintenance work; if its context expires, the stats report what it removed.
+maintenance work; if its context ends during the sweep, `Staging.Truncated`
+is true and the stats report what it removed.
 To remove them without packing, hold the cross-process lock described above,
 take a maintenance lease from the coordinator your writers use, and call
 `SweepLooseStaging(ctx, layout, lease)`.

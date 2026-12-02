@@ -216,12 +216,13 @@ func TestMaintenanceRemovesOrphansBeforeStagingError(t *testing.T) {
 type cancelAfterRemoval struct {
 	context.Context
 	paths []string
+	err   error
 }
 
 func (c cancelAfterRemoval) Err() error {
 	for _, path := range c.paths {
 		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
-			return context.Canceled
+			return c.err
 		}
 	}
 	return c.Context.Err()
@@ -229,37 +230,40 @@ func (c cancelAfterRemoval) Err() error {
 
 func TestMaintenanceReturnsPartialStagingCountsOnCancellation(t *testing.T) {
 	for _, method := range []string{"pack", "orphans"} {
-		t.Run(method, func(t *testing.T) {
-			layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "."})
-			require.NoError(t, err)
-			first := filepath.Join(layout.Root(), ".write-a")
-			second := filepath.Join(layout.Root(), ".write-b")
-			require.NoError(t, os.WriteFile(first, []byte("first"), 0o600))
-			require.NoError(t, os.WriteFile(second, []byte("second"), 0o600))
-			catalog := newMaintenanceCatalog()
-			catalog.referencesComplete = false
-			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-			ctx := cancelAfterRemoval{Context: t.Context(), paths: []string{first, second}}
-			var stats StagingSweepStats
-			if method == "pack" {
-				result, err := maintainer.Pack(ctx, PackOptions{})
+		for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+			t.Run(method+"/"+cause.Error(), func(t *testing.T) {
+				layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "."})
 				require.NoError(t, err)
-				stats = result.Staging
-			} else {
-				result, err := maintainer.SweepOrphans(ctx)
-				require.NoError(t, err)
-				stats = result.Staging
-			}
-			assert.Equal(t, 1, stats.FilesRemoved)
-			if _, err := os.Stat(first); errors.Is(err, fs.ErrNotExist) {
-				assert.EqualValues(t, 5, stats.BytesRemoved)
-				assert.FileExists(t, second)
-			} else {
-				assert.EqualValues(t, 6, stats.BytesRemoved)
-				assert.FileExists(t, first)
-				assert.NoFileExists(t, second)
-			}
-		})
+				first := filepath.Join(layout.Root(), ".write-a")
+				second := filepath.Join(layout.Root(), ".write-b")
+				require.NoError(t, os.WriteFile(first, []byte("first"), 0o600))
+				require.NoError(t, os.WriteFile(second, []byte("second"), 0o600))
+				catalog := newMaintenanceCatalog()
+				catalog.referencesComplete = false
+				maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+				ctx := cancelAfterRemoval{Context: t.Context(), paths: []string{first, second}, err: cause}
+				var stats StagingSweepStats
+				if method == "pack" {
+					result, err := maintainer.Pack(ctx, PackOptions{})
+					require.NoError(t, err)
+					stats = result.Staging
+				} else {
+					result, err := maintainer.SweepOrphans(ctx)
+					require.NoError(t, err)
+					stats = result.Staging
+				}
+				assert.True(t, stats.Truncated)
+				assert.Equal(t, 1, stats.FilesRemoved)
+				if _, err := os.Stat(first); errors.Is(err, fs.ErrNotExist) {
+					assert.EqualValues(t, 5, stats.BytesRemoved)
+					assert.FileExists(t, second)
+				} else {
+					assert.EqualValues(t, 6, stats.BytesRemoved)
+					assert.FileExists(t, first)
+					assert.NoFileExists(t, second)
+				}
+			})
+		}
 	}
 }
 

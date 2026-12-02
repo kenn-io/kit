@@ -176,6 +176,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	}
 	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		stats.Staging.Truncated = true
 		err = nil
 	}
 	return stats, err
@@ -1573,6 +1574,8 @@ type StagingSweepStats struct {
 	FilesRemoved int
 	// BytesRemoved is the sum of file sizes observed before removal.
 	BytesRemoved int64
+	// Truncated reports that Pack or SweepOrphans stopped staging cleanup when its context ended.
+	Truncated bool
 }
 
 // SweepLooseStaging removes abandoned loose-write staging files under a live
@@ -1716,6 +1719,7 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 	}
 	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		stats.Staging.Truncated = true
 		err = nil
 	}
 	return stats, err
