@@ -135,26 +135,34 @@ func TestRetryRateLimitsGoogleQuotas(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		quota     string
+		wrapped   bool
+		daily     bool
 		wantCalls int32
 	}{
-		{"daily", "RequestsPerDay", 3},
-		{"minute", "RequestsPerMinute", 6},
+		{"daily", "RequestsPerDay", false, true, 3},
+		{"minute", "RequestsPerMinute", false, false, 6},
+		{"array daily", "RequestsPerDay", true, true, 3},
+		{"array minute", "RequestsPerMinute", true, false, 6},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
 			client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond, RetryRateLimits: true},
 				func(w http.ResponseWriter, _ *http.Request) {
-					if calls.Add(1) == 6 && test.name == "minute" {
+					if calls.Add(1) == 6 && !test.daily {
 						_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
 						return
 					}
 					w.WriteHeader(http.StatusTooManyRequests)
-					_, _ = io.WriteString(w, `{"error":{"details":[{"violations":[{"quotaId":"`+test.quota+`"}]}]}}`)
+					body := `{"error":{"details":[{"violations":[{"quotaId":"` + test.quota + `"}]}]}}`
+					if test.wrapped {
+						body = `[` + body + `]`
+					}
+					_, _ = io.WriteString(w, body)
 				})
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			_, err := client.Embed(ctx, oneText())
-			if test.name == "daily" {
+			if test.daily {
 				var apiErr *embedclient.APIError
 				require.ErrorAs(t, err, &apiErr)
 				assert.Equal(t, embedclient.ReasonQuotaExhausted, apiErr.Reason)

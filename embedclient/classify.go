@@ -53,7 +53,7 @@ func classifyFailure(status int, body []byte) Reason {
 }
 
 func spentDailyQuota(body []byte) bool {
-	var envelope struct {
+	type quotaEnvelope struct {
 		Error struct {
 			Details []struct {
 				Violations []struct {
@@ -62,13 +62,20 @@ func spentDailyQuota(body []byte) bool {
 			} `json:"details"`
 		} `json:"error"`
 	}
-	if jsonv2.Unmarshal(body, &envelope) != nil {
-		return false
+	var envelopes []quotaEnvelope
+	if jsonv2.Unmarshal(body, &envelopes) != nil {
+		var envelope quotaEnvelope
+		if jsonv2.Unmarshal(body, &envelope) != nil {
+			return false
+		}
+		envelopes = append(envelopes, envelope)
 	}
-	for _, detail := range envelope.Error.Details {
-		for _, violation := range detail.Violations {
-			if strings.Contains(violation.QuotaID, "PerDay") {
-				return true
+	for _, envelope := range envelopes {
+		for _, detail := range envelope.Error.Details {
+			for _, violation := range detail.Violations {
+				if strings.Contains(violation.QuotaID, "PerDay") {
+					return true
+				}
 			}
 		}
 	}
