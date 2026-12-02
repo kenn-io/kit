@@ -1,7 +1,5 @@
 # embedclient invariants
 
-- Split a multi-input request in halves on a 413 classified as input too long;
-  a single-input refusal remains an input rejection.
 - Accept a caller-owned `*http.Client` without modifying it. A nil client
   uses Transport.Timeout from embedconfig.
 - Do not retry unless the caller sets `Options.Retry`; its zero value never
