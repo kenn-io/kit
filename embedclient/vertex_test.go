@@ -117,14 +117,14 @@ func TestVertexBatchEmbedContentsInputTooLong(t *testing.T) {
 	assert.Equal(t, []int{4, 2, 2, 1}, sizes)
 }
 
-func TestVertex413SplitsUnclassifiedResponse(t *testing.T) {
+func TestVertex413SplitsInvalidRequestResponse(t *testing.T) {
 	var sizes []int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests := readBody(t, r)["requests"].([]any)
 		sizes = append(sizes, len(requests))
 		if len(requests) > 1 {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = w.Write([]byte(`{"error":{"code":"unknown_code","message":"unknown error"}}`))
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_request","message":"request body too large"}}`))
 			return
 		}
 		text := requests[0].(map[string]any)["content"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
