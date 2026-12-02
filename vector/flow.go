@@ -611,7 +611,7 @@ func probeFillDocumentSlices[K, G comparable](
 			succeeded = true
 			applyFillVectors(active, probe.vectors, states)
 		}
-		if err := saveReadyDocuments(ctx, store, gen, o, states, orderedSaves, stale, stats); err != nil {
+		if err := saveReadyDocuments(ctx, store, gen, o, states, orderedSaves && !partial, stale, stats); err != nil {
 			return failed, err
 		}
 	}
@@ -623,7 +623,7 @@ func probeFillDocumentSlices[K, G comparable](
 		if err := decideFillDocumentError(ctx, o, states, item.doc, err); err != nil {
 			return failed, err
 		}
-		if err := saveReadyDocuments(ctx, store, gen, o, states, orderedSaves, stale, stats); err != nil {
+		if err := saveReadyDocuments(ctx, store, gen, o, states, orderedSaves && !partial, stale, stats); err != nil {
 			return failed, err
 		}
 	}

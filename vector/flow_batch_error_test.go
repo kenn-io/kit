@@ -642,3 +642,28 @@ func TestFillPartialInvalidWithDeduplicatingCache(t *testing.T) {
 		})
 	}
 }
+
+func TestFillPartialInvalidSavesBeforeLaterFailure(t *testing.T) {
+	store := newMemStore()
+	store.content = map[int64]string{1: "bad", 2: "good", 3: "unavailable"}
+	enc := func(_ context.Context, texts []string) ([][]float32, error) {
+		if len(texts) == 1 && texts[0] == "unavailable" {
+			return nil, &fillProviderError{code: 503}
+		}
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			out[i] = []float32{1}
+			if text == "bad" {
+				out[i] = []float32{0}
+			}
+		}
+		return out, nil
+	}
+	stats, err := vector.Fill(t.Context(), store, 7, enc, vector.WithFillScanBatch[int64](3), vector.WithFillBatch[int64](vector.WithBatchSize(3)), vector.WithFillEncodeError[int64](func(_ int64, err error) bool {
+		var r interface{ InputRejected() bool }
+		return errors.As(err, &r) && r.InputRejected()
+	}))
+	require.Error(t, err)
+	assert.Equal(t, 1, stats.Documents)
+	assert.Zero(t, stats.Skipped)
+}
