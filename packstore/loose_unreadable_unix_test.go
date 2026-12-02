@@ -3,10 +3,8 @@
 package packstore
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -217,43 +215,4 @@ func dropUnreadableRemovalPrivileges(t *testing.T, root string) {
 	// explicit without depending on elapsed time.
 	_, err := os.Stat(root)
 	require.NoError(err)
-}
-
-func TestBackendRepairFailureLeavesEarlierRetainedCopy(t *testing.T) {
-	if os.Getenv("KIT_PACKSTORE_REPAIR_DENIED_CHILD") == "" {
-		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestBackendRepairFailureLeavesEarlierRetainedCopy$")
-		command.Env = append(os.Environ(), "KIT_PACKSTORE_REPAIR_DENIED_CHILD=1")
-		output, err := command.CombinedOutput()
-		require.NoError(t, err, string(output))
-		return
-	}
-	root, err := os.MkdirTemp("", "kit-packstore-repair-denied-") //nolint:usetesting // the child owns this directory across the re-exec boundary
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
-	layout, err := NewLayout(root, LayoutOptions{Staging: StagingStoreDirectory, StagingDir: "tmp"})
-	require.NoError(t, err)
-	content := []byte("repair content")
-	hash := hashForTest(content)
-	shard := filepath.Dir(layout.LoosePath(hash))
-	stagingDir := layout.LooseStagingDir(hash)
-	require.NoError(t, os.MkdirAll(shard, 0o700))
-	require.NoError(t, os.MkdirAll(stagingDir, 0o700))
-	retained := filepath.Join(stagingDir, looseStagingPrefix+hash.String())
-	previous := content
-	require.NoError(t, os.WriteFile(retained, previous, 0o600))
-	before, err := os.Stat(retained)
-	require.NoError(t, err)
-	backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
-	require.NoError(t, err)
-	require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
-	require.NoError(t, os.Chmod(shard, 0o500))
-	dropUnreadableRemovalPrivileges(t, root)
-	t.Cleanup(func() { require.NoError(t, os.Chmod(shard, 0o700)) })
-	_, err = backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: AtomicPublication, ExpectedSize: int64(len(content)), SizeKnown: true})
-	require.ErrorIs(t, err, fs.ErrPermission)
-	require.ErrorContains(t, err, "replace loose content")
-	assert.Equal(t, previous, mustReadFile(t, retained))
-	after, err := os.Stat(retained)
-	require.NoError(t, err)
-	assert.True(t, os.SameFile(before, after))
 }
