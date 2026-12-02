@@ -216,3 +216,32 @@ func dropUnreadableRemovalPrivileges(t *testing.T, root string) {
 	_, err := os.Stat(root)
 	require.NoError(err)
 }
+
+func TestStagingSweepClosesShardDirectories(t *testing.T) {
+	if os.Getenv("KIT_STAGING_LIMIT_CHILD") == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepClosesShardDirectories$")
+		cmd.Env = append(os.Environ(), "KIT_STAGING_LIMIT_CHILD=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return
+	}
+	layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingSameDirectory})
+	require.NoError(t, err)
+	for i := range 256 {
+		dir := filepath.Join(layout.Root(), fmt.Sprintf("%02x", i))
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".write-partial"), []byte("x"), 0o600))
+	}
+	var limit unix.Rlimit
+	require.NoError(t, unix.Getrlimit(unix.RLIMIT_NOFILE, &limit))
+	original := limit
+	limit.Cur = min(limit.Cur, 128)
+	require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &limit))
+	t.Cleanup(func() { require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &original)) })
+	lease, err := NewCoordinator().AcquireMaintenance(t.Context())
+	require.NoError(t, err)
+	stats, err := SweepLooseStaging(t.Context(), layout, lease)
+	require.NoError(t, lease.Release())
+	require.NoError(t, err)
+	assert.Equal(t, 256, stats.FilesRemoved)
+}

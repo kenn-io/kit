@@ -1639,41 +1639,48 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 		}
 	}
 	for _, dir := range dirs {
-		if err := ctx.Err(); err != nil {
-			return stats, err
-		}
-		dirRoot := root
-		if dir != "." {
-			dirRoot, err = openRootDirNoSymlinks(root, dir)
+		err := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			dirRoot := root
+			if dir != "." {
+				var err error
+				dirRoot, err = openRootDirNoSymlinks(root, dir)
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				defer func() { _ = dirRoot.Close() }()
+			}
+			entries, err := fs.ReadDir(dirRoot.FS(), ".")
 			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-				continue
+				return nil
 			}
 			if err != nil {
-				return stats, err
+				return err
 			}
-			defer func() { _ = dirRoot.Close() }()
-		}
-		entries, err := fs.ReadDir(dirRoot.FS(), ".")
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-			continue
-		}
+			for _, entry := range entries {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				prefix := looseWritePrefix
+				if layout.staging == StagingStoreDirectory && dir != layout.stagingDir {
+					prefix = looseRestorePrefix
+				}
+				if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
+					continue
+				}
+				if err := remove(dirRoot, entry.Name()); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
 		if err != nil {
 			return stats, err
-		}
-		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
-				return stats, err
-			}
-			prefix := looseWritePrefix
-			if layout.staging == StagingStoreDirectory && dir != layout.stagingDir {
-				prefix = looseRestorePrefix
-			}
-			if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
-				continue
-			}
-			if err := remove(dirRoot, entry.Name()); err != nil {
-				return stats, err
-			}
 		}
 	}
 	return stats, nil

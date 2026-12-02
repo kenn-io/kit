@@ -1324,39 +1324,41 @@ func TestLooseRepairPublicationFailureKeepsEarlierRetainedCopy(t *testing.T) {
 		{StagingStoreDirectory, false},
 	} {
 		t.Run(fmt.Sprintf("%s/keep=%t", stagingName(tt.mode), tt.keepStaging), func(t *testing.T) {
-			content := []byte("current verified repair copy")
-			earlier := []byte("earlier retained copy")
+			content := []byte("verified repair copy")
 			store := newLooseStoreForTest(t, tt.mode)
 			hash := hashForTest(content)
 			dir := store.layout.LooseStagingDir(hash)
-			require.NoError(t, os.MkdirAll(dir, 0o700))
-			retained := filepath.Join(dir, looseStagingPrefix+hash.String()+"-"+pack.NewPackID())
-			require.NoError(t, os.WriteFile(retained, earlier, 0o600))
 			publishErr := errors.New("injected unrecoverable replacement failure")
 			original := publishLooseRepairFile
-			var current string
+			var paths []string
 			publishLooseRepairFile = func(staging, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
-				current = staging
-				// A process stop here leaves both copies for a later sweep.
+				paths = append(paths, staging)
 				stats, err := sweepLooseStagingCollected(t.Context(), store.layout, nil, false)
 				require.NoError(t, err)
-				assert.Zero(t, stats.FilesRemoved, "sweep must not remove the verified repair copy")
-				assert.NotEqual(t, retained, staging)
+				assert.Zero(t, stats.FilesRemoved)
 				assert.Equal(t, content, mustReadFile(t, staging))
-				assert.Equal(t, earlier, mustReadFile(t, retained))
+				if len(paths) == 1 {
+					return looseRepairPublishResult{KeepStaging: true}, publishErr
+				}
+				require.NotEqual(t, paths[0], staging)
+				assert.Equal(t, content, mustReadFile(t, paths[0]))
 				return looseRepairPublishResult{KeepStaging: tt.keepStaging}, publishErr
 			}
 			t.Cleanup(func() { publishLooseRepairFile = original })
-			result, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
-			require.ErrorIs(t, err, publishErr)
-			assert.False(t, result.Created)
-			assert.Equal(t, earlier, mustReadFile(t, retained))
+			identity := LooseIdentity{Hash: hash, Size: int64(len(content))}
+			for range 2 {
+				result, err := store.Repair(t.Context(), bytes.NewReader(content), identity, RepairOptions{Durability: AtomicPublication})
+				require.ErrorIs(t, err, publishErr)
+				assert.False(t, result.Created)
+			}
+			require.Len(t, paths, 2)
+			assert.Equal(t, content, mustReadFile(t, paths[0]))
 			if !tt.keepStaging {
-				assert.Equal(t, []string{retained}, matchingFiles(t, dir, looseStagingPrefix, looseWritePrefix))
+				assert.Equal(t, []string{paths[0]}, matchingFiles(t, dir, looseStagingPrefix, looseWritePrefix))
 				return
 			}
-			assert.ElementsMatch(t, []string{retained, current}, matchingFiles(t, dir, looseStagingPrefix, looseWritePrefix))
-			assert.Equal(t, content, mustReadFile(t, current))
+			assert.ElementsMatch(t, paths, matchingFiles(t, dir, looseStagingPrefix, looseWritePrefix))
+			assert.Equal(t, content, mustReadFile(t, paths[1]))
 		})
 	}
 }
