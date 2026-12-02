@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: unattributed, at: "2026-12-02T11:39:28Z" }
+generated: { by: unattributed, at: "2026-12-02T12:02:15Z" }
 ---
 
 # Embedding HTTP contract
@@ -88,7 +88,7 @@ Use these statuses and codes. Kit clients classify errors by them. "Retryable" m
 
 A Kit client also treats 401 and 403 as rejected credentials, except a 403 with code `model_not_found`, which is a configuration error. Neither is retried. It treats 408 and any other 5xx as retryable. It reads `Retry-After` as seconds or an HTTP date, and when its retry settings retry a status, it waits that long, up to their cap. Use the codes above: Kit reads a 400, 413, or 422 by its code, then by its message, and one it cannot classify is unknown and not retried.
 
-For a Gemini 429, Kit treats a `quotaId` containing `PerDay` in the error's quota violations as exhausted quota. It counts those responses toward `MaxAttempts`, even with `RetryRateLimits` enabled. A response naming only per-minute quotas is a rate limit; with `RetryRateLimits` enabled, Kit retries it until the call succeeds or its context ends, without spending `MaxAttempts`.
+For a Gemini 429, Kit treats a `quotaId` containing `PerDay` in the error's quota violations as exhausted quota. It counts those responses toward `MaxAttempts`, even with `RetryRateLimits` enabled. A response naming only per-minute quotas is a rate limit.
 
 A service may close the connection without a response once the caller has disconnected. While the caller is waiting, a failure gets a status from the table.
 
