@@ -171,7 +171,7 @@ var guidanceStatusCodes = map[statusCode]struct{}{
 
 // newAPIError reads one byte past maxErrorBody to detect oversized responses.
 // It classifies the first maxErrorBody bytes and retains selected guidance.
-func newAPIError(resp *http.Response, api embedconfig.API) *APIError {
+func newAPIError(resp *http.Response, api embedconfig.API) (*APIError, bool) {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
 	complete := readErr == nil && len(body) <= maxErrorBody
 	if len(body) > maxErrorBody {
@@ -190,7 +190,8 @@ func newAPIError(resp *http.Response, api embedconfig.API) *APIError {
 	if api == embedconfig.APIVertex && resp.StatusCode == http.StatusBadRequest && err.Reason == ReasonUnknown && strings.Contains(message, "token") && (sizeLimit(message) || containsAny(message, "up to")) {
 		err.Reason = ReasonInputTooLong
 	}
-	return err
+	countLimit := (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && err.Reason == ReasonUnknown && requestInputLimit(message)
+	return err, countLimit
 }
 
 func guidanceText(message string) string {

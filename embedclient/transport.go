@@ -47,27 +47,28 @@ func pinClient(caller *http.Client, origin, apiKey string, timeout time.Duration
 }
 
 // postJSON owns the common bounded HTTP exchange for text and face requests.
-func (c *Client) postJSON(ctx context.Context, endpoint string, body []byte) ([]byte, error) {
+func (c *Client) postJSON(ctx context.Context, endpoint string, body []byte) ([]byte, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, errors.New("embed request failed")
+		return nil, false, errors.New("embed request failed")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, classifyTransport(err)
+		return nil, false, classifyTransport(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, newAPIError(resp, c.api)
+		apiErr, countLimit := newAPIError(resp, c.api)
+		return nil, countLimit, apiErr
 	}
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
 	if err != nil {
-		return nil, &TransportError{Err: err}
+		return nil, false, &TransportError{Err: err}
 	}
 	if int64(len(payload)) > c.maxResponse {
-		return nil, ErrResponseTooLarge
+		return nil, false, ErrResponseTooLarge
 	}
-	return payload, nil
+	return payload, false, nil
 }

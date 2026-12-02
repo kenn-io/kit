@@ -117,13 +117,22 @@ func messageReason(message string) Reason {
 		return ReasonInvalidRequest
 	case strings.Contains(message, "content") && strings.Contains(message, "policy"):
 		return ReasonContentPolicy
-	case containsAny(message, "batch", "per request", "number of inputs", "too many inputs"):
+	case containsAny(message, "batch", "per request", "number of inputs", "too many inputs", "inputs per request"):
 		return ReasonUnknown
 	case sizeLimit(message) &&
 		containsAny(message, "token", "context", "input", "text", "character"):
 		return ReasonInputTooLong
 	}
 	return ReasonUnknown
+}
+
+// requestInputLimit recognizes explicit limits on the number of inputs.
+func requestInputLimit(message string) bool {
+	if containsAny(message, "token", "context") {
+		return false
+	}
+	return containsAny(message, "number of inputs", "too many inputs", "inputs per request", "batch size") &&
+		containsAny(message, "maximum", "max ", "max number", "too many", "exceed", "less than", "larger than")
 }
 
 func sizeLimit(message string) bool {
