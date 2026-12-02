@@ -541,9 +541,8 @@ func (s *filesystemLooseStore) publish(
 		if !sameLooseFileState(pin.identity, current) {
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
-		// The source may be gone, so a process that dies before replacement must
-		// leave the verified copy under a name sweeps keep. From here on a failure
-		// leaves that copy for recovery.
+		// The source may be gone. Once promotion succeeds, the verified copy has
+		// a .staging- name that sweeps keep for recovery if replacement fails.
 		preserved, err := promoteLooseRepair(stagingDir, selected.path)
 		if err != nil {
 			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)

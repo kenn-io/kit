@@ -230,9 +230,8 @@ func (b *FilesystemBackend) publishLooseRoot(
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
 		}
-		// The source may be gone, so a process that dies before replacement must
-		// leave the verified copy under a name sweeps keep. From here on a failure
-		// leaves that copy for recovery.
+		// The source may be gone. Once promotion succeeds, the verified copy has
+		// a .staging- name that sweeps keep for recovery if replacement fails.
 		preserved, err := promoteRootLooseRepair(stagingRoot, selected.name)
 		if err != nil {
 			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
