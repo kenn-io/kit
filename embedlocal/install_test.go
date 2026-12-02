@@ -442,7 +442,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 			} else {
 				assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
 				_, err := os.Stat(filepath.Dir(current.Executable))
-				assert.ErrorIs(t, err, os.ErrNotExist)
+				require.ErrorIs(t, err, os.ErrNotExist)
 			}
 			if opts.Confirm != nil && tc.name != "newer bundle" {
 				assert.Equal(t, int64(bundleDownloadBytes), confirmed)
@@ -483,8 +483,8 @@ func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, len(updates), 3)
 	revised := slices.IndexFunc(updates, func(u update) bool { return u.total != updates[0].total })
-	require.Greater(t, revised, 0)
-	assert.Greater(t, updates[revised].downloaded, int64(0))
+	require.Positive(t, revised)
+	assert.Positive(t, updates[revised].downloaded)
 	assert.Equal(t, updates[revised].downloaded+assets[0].Size, updates[revised].total)
 	assert.Equal(t, updates[revised-1].downloaded, updates[revised].downloaded)
 	assert.Equal(t, updates[revised].total, updates[len(updates)-1].downloaded)
