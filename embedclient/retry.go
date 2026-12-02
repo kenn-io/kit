@@ -29,7 +29,7 @@ type Retry struct {
 	MaxRetryAfter time.Duration
 	// RetryRateLimits keeps retrying rate-limit 429 responses until the call
 	// succeeds or its context ends. These do not count toward MaxAttempts.
-	// A 429 reporting insufficient quota still counts toward MaxAttempts.
+	// A 429 reporting a spent balance or daily quota still counts toward MaxAttempts.
 	RetryRateLimits bool
 }
 

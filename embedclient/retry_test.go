@@ -117,18 +117,27 @@ func TestRetryRateLimitsOutlastMaxAttempts(t *testing.T) {
 }
 
 func TestRetryRateLimitsStopsOnASpentQuota(t *testing.T) {
-	var calls atomic.Int32
-	client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond, RetryRateLimits: true},
-		func(w http.ResponseWriter, _ *http.Request) {
-			calls.Add(1)
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota"}}`)
+	for _, test := range []struct{ name, body string }{
+		{"openai", `{"error":{"type":"insufficient_quota"}}`},
+		{"gemini", geminiDailyQuotaResponse},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond, RetryRateLimits: true},
+				func(w http.ResponseWriter, _ *http.Request) {
+					calls.Add(1)
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, test.body)
+				})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := client.Embed(ctx, oneText())
+			var apiErr *embedclient.APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, embedclient.ReasonQuotaExhausted, apiErr.Reason)
+			assert.Equal(t, int32(3), calls.Load())
 		})
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	_, err := client.Embed(ctx, oneText())
-	require.Error(t, err)
-	assert.Equal(t, int32(3), calls.Load())
+	}
 }
 
 func TestRetryRateLimitsKeepsTheBudgetForOtherFailures(t *testing.T) {
