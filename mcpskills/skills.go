@@ -52,15 +52,16 @@ type Catalog struct {
 
 var (
 	guideName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
-	toolName  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	toolName  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
-// New validates and snapshots config. Names are exact, case-sensitive ASCII
-// identifiers. Titles, summaries and Markdown must be nonblank valid UTF-8;
-// their bytes are preserved. At least one guide is required.
+// New validates and snapshots config. ToolName must match ^[a-zA-Z0-9_-]{1,64}$.
+// Guide names are exact, case-sensitive ASCII identifiers. Titles, summaries
+// and Markdown must be nonblank valid UTF-8; their bytes are preserved. At least
+// one guide is required.
 func New(config Config) (*Catalog, error) {
 	if !toolName.MatchString(config.ToolName) {
-		return nil, errors.New("skills tool name must contain 1 to 128 ASCII letters, digits, underscores, hyphens or dots")
+		return nil, fmt.Errorf("skills tool name %q must match %s", config.ToolName, toolName)
 	}
 	if len(config.Guides) == 0 {
 		return nil, errors.New("skills catalog requires at least one guide")

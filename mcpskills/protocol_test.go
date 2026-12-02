@@ -17,7 +17,7 @@ func TestTwoConsumersOverMCP(t *testing.T) {
 		name     string
 		register func(*mcpskills.Catalog, *mcp.Server)
 	}{
-		{"alpha.skills", func(c *mcpskills.Catalog, s *mcp.Server) { c.Register(s) }},
+		{"alpha_skills", func(c *mcpskills.Catalog, s *mcp.Server) { c.Register(s) }},
 		{"beta_guides", func(c *mcpskills.Catalog, s *mcp.Server) { s.AddTool(c.Tool(), c.Handler) }},
 	} {
 		t.Run(consumer.name, func(t *testing.T) {
