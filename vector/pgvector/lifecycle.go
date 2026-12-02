@@ -38,11 +38,15 @@ func (s *Store[K, G]) lookup(ctx context.Context, q interface {
 	if lock {
 		suffix = " FOR UPDATE"
 	}
+	hasMetric, err := s.hasMetricColumn(ctx, q)
+	if err != nil {
+		return r, err
+	}
 	metric := "'cosine'"
-	if s.metricColumn {
+	if hasMetric {
 		metric = "COALESCE(metric,'cosine')"
 	}
-	err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,fingerprint,dimension,state,%s FROM %s WHERE gen_key=$1%s`, metric, s.generations(), suffix), gen).Scan(&r.id, &r.fingerprint, &r.dim, &r.state, &r.metric)
+	err = q.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,fingerprint,dimension,state,%s FROM %s WHERE gen_key=$1%s`, metric, s.generations(), suffix), gen).Scan(&r.id, &r.fingerprint, &r.dim, &r.state, &r.metric)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("generation %v: %w", gen, vector.ErrGenerationNotFound)
 	}
@@ -70,16 +74,20 @@ func knownState(state vector.State) bool {
 // insertGeneration adds a missing generation. A concurrent insert is read back instead.
 func (s *Store[K, G]) insertGeneration(ctx context.Context, tx *sql.Tx, gen G, fingerprint string, dimensions int, state vector.State, metric vector.Metric) (generationRow, error) {
 	r := generationRow{fingerprint: fingerprint, dim: dimensions, state: state, metric: metric}
-	if !s.metricColumn && metric != vector.MetricCosine {
+	hasMetric, err := s.hasMetricColumn(ctx, tx)
+	if err != nil {
+		return r, err
+	}
+	if !hasMetric && metric != vector.MetricCosine {
 		return r, fmt.Errorf("generation %v: %s needs a metric column on %s; run Install", gen, metric, s.generations())
 	}
 	query := fmt.Sprintf(`INSERT INTO %s (gen_key,fingerprint,dimension,state) VALUES ($1,$2,$3,$4) ON CONFLICT(gen_key) DO NOTHING RETURNING id`, s.generations())
 	args := []any{gen, fingerprint, dimensions, state}
-	if s.metricColumn {
+	if hasMetric {
 		query = fmt.Sprintf(`INSERT INTO %s (gen_key,fingerprint,dimension,state,metric) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(gen_key) DO NOTHING RETURNING id`, s.generations())
 		args = append(args, string(metric))
 	}
-	err := tx.QueryRowContext(ctx, query, args...).Scan(&r.id)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&r.id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.lookup(ctx, tx, gen, true)
 	}

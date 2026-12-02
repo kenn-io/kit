@@ -915,7 +915,7 @@ func TestStoreVectorChunkSizeKeepsResults(t *testing.T) {
 			DocsTable: "messages", IDColumn: "id",
 			ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors", VectorChunkSize: size,
 		})
-		require.Error(t, err, "chunk size %d", size)
+		require.ErrorContains(t, err, "invalid vector chunk size", "chunk size %d", size)
 	}
 
 	search := func(size int) []int64 {

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"go.kenn.io/kit/search/postgres"
 )
@@ -92,9 +93,11 @@ type Store[K comparable, G ~string] struct {
 	db     *sql.DB
 	schema Schema
 	ext    string
-	// metricColumn reports whether the generations table records a metric.
+	// metricColumn is set once the generations table records a metric.
 	// Catalogs installed before metrics existed hold only cosine generations.
-	metricColumn bool
+	// A store keeps checking until Install adds the column, so a store opened
+	// before the upgrade reads metrics that other stores record after it.
+	metricColumn atomic.Bool
 }
 
 // New attaches to installed tables without running DDL.
@@ -113,9 +116,8 @@ func New[K comparable, G ~string](ctx context.Context, db *sql.DB, schema Schema
 	if err := checkCatalog(ctx, db, schema); err != nil {
 		return nil, err
 	}
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=pg_catalog.to_regclass($1) AND attname='metric' AND attnum>0 AND NOT attisdropped)`,
-		postgres.QuoteIdentifier(schema.Prefix+"_generations")).Scan(&s.metricColumn); err != nil {
-		return nil, fmt.Errorf("check generation metric column: %w", err)
+	if _, err := s.hasMetricColumn(ctx, db); err != nil {
+		return nil, err
 	}
 	if schema.SharedChunks {
 		name := schema.Prefix + "_chunks"
@@ -175,4 +177,24 @@ func checkTable(ctx context.Context, db *sql.DB, name, columns string) error {
 	}
 	defer func() { _ = rows.Close() }()
 	return rows.Err()
+}
+
+// hasMetricColumn reports whether the generations table has a metric column,
+// checking the catalog through q until the column appears.
+func (s *Store[K, G]) hasMetricColumn(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+},
+) (bool, error) {
+	if s.metricColumn.Load() {
+		return true, nil
+	}
+	var present bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=pg_catalog.to_regclass($1) AND attname='metric' AND attnum>0 AND NOT attisdropped)`,
+		s.generations()).Scan(&present); err != nil {
+		return false, fmt.Errorf("check generation metric column: %w", err)
+	}
+	if present {
+		s.metricColumn.Store(true)
+	}
+	return present, nil
 }

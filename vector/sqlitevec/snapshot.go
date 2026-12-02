@@ -25,9 +25,13 @@ type GenerationInfo[G comparable] struct {
 // Generations lists every registered generation in creation order,
 // whatever its state. LiveGenerations remains the search-time view.
 func (s *Store[K, G]) Generations(ctx context.Context) ([]GenerationInfo[G], error) {
+	metric, err := s.metricSelect(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT gen_key, fingerprint, dimension, state, COALESCE(metric, 'cosine') FROM %s ORDER BY ordinal`,
-		s.generationsTable()))
+		`SELECT gen_key, fingerprint, dimension, state, %s FROM %s ORDER BY ordinal`,
+		metric, s.generationsTable()))
 	if err != nil {
 		return nil, fmt.Errorf("list generations: %w", err)
 	}
@@ -64,9 +68,14 @@ func (s *Store[K, G]) Snapshot(ctx context.Context, gen G) (*Snapshot[K, G], err
 	}
 	var info GenerationInfo[G]
 	var ordinal int64
+	metric, err := s.metricSelect(ctx, tx)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
 	err = tx.QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT ordinal, gen_key, fingerprint, dimension, state, COALESCE(metric, 'cosine') FROM %s WHERE gen_key = ?`,
-		s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State, &info.Metric)
+		`SELECT ordinal, gen_key, fingerprint, dimension, state, %s FROM %s WHERE gen_key = ?`,
+		metric, s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State, &info.Metric)
 	if err != nil {
 		_ = tx.Rollback()
 		if errors.Is(err, sql.ErrNoRows) {

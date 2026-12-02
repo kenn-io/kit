@@ -222,7 +222,12 @@ func (s *Store[K, G]) lookupGenerationOn(ctx context.Context, db sqlquery.Querye
 	if db == nil {
 		return generationLayout{}, errors.New("sqlitevec: query handle is required")
 	}
-	rows, err := db.QueryContext(ctx, s.layoutQuery(), gen)
+	metric, err := s.metricSelect(ctx, db)
+	if err != nil {
+		return generationLayout{}, err
+	}
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(
+		`SELECT ordinal, dimension, %s FROM %s WHERE gen_key = ?`, metric, s.generationsTable()), gen)
 	if err != nil {
 		return generationLayout{}, fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
 	}

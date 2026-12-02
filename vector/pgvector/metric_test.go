@@ -102,9 +102,8 @@ CREATE TABLE vectors_stamps (generation_id BIGINT NOT NULL, doc_key BIGINT NOT N
 	require.NoError(t, store.EnsureGeneration(ctx, "cosine", vector.Generation{Model: "m", Dimensions: 3}, vector.StateActive))
 	require.ErrorContains(t, store.EnsureGeneration(ctx, "l2", vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricL2}, vector.StateActive), "metric column")
 
+	// A store opened before Install added the column sees it afterward.
 	require.NoError(t, pgvector.Install(ctx, db, schema))
-	store, err = pgvector.New[int64, string](ctx, db, schema)
-	require.NoError(t, err)
 	require.NoError(t, store.EnsureGeneration(ctx, "l2", vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricL2}, vector.StateActive))
 	require.Error(t, store.EnsureGeneration(ctx, "l2", vector.Generation{Model: "m", Dimensions: 3}, vector.StateActive), "metric is part of the model")
 }

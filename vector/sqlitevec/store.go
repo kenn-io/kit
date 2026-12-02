@@ -504,7 +504,10 @@ func (layout generationLayout) distanceArgs(query vector.Vector) []any {
 // distance, or the negated inner product. from is the statement's FROM
 // clause. sqlite-vec has no inner-product function, so inner product uses
 // -(a.b) = (|a-b|^2 - |a+b|^2) / 4, binding the query and its negation; its
-// rows also carry the dq and dn columns that formula reads.
+// rows also carry the dq and dn columns that formula reads. sqlite-vec
+// computes those distances in float32, so the result is accurate to about
+// 1e-7 of |a|^2 + |q|^2. Scores closer than that can tie; in practice only
+// rows nearly orthogonal to the query score that close.
 func (layout generationLayout) distanceSelect(columns, column, from string) string {
 	switch layout.metric {
 	case vector.MetricInnerProduct:

@@ -3,7 +3,9 @@ package sqlitevec_test
 import (
 	"database/sql"
 	"math"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -172,4 +174,57 @@ INSERT INTO messages (id, body) VALUES (1, 'a'), (2, 'b');`)
 	require.Len(t, hits, 1)
 	assert.Equal(t, int64(1), hits[0].Doc)
 	assert.InDelta(t, 1, hits[0].Score, 1e-6)
+}
+
+func TestReadOnlyStoreReadsGenerationsWithoutMetricColumn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "vec.db")
+	db, err := openSQLiteTestDB(t, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER);
+INSERT INTO messages (id, body) VALUES (1, 'a'), (2, 'b');`)
+	require.NoError(t, err)
+	schema := sqlitevec.Schema{
+		DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors",
+	}
+	legacy, err := sqlitevec.New[int64, int64](ctx, db, schema)
+	require.NoError(t, err)
+	require.NoError(t, legacy.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	// Catalogs written before generations recorded a metric lack the column.
+	_, err = db.ExecContext(ctx, `ALTER TABLE message_vectors_generations DROP COLUMN metric`)
+	require.NoError(t, err)
+
+	uriPath := filepath.ToSlash(path)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	reader, err := openSQLiteTestDB(t, (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}).String())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, reader.Close()) })
+	readStore, err := sqlitevec.New[int64, int64](ctx, reader, schema)
+	require.NoError(t, err, "a read-only handle opens a catalog that predates metrics")
+	gens, err := readStore.Generations(ctx)
+	require.NoError(t, err)
+	require.Len(t, gens, 1)
+	assert.Equal(t, vector.MetricCosine, gens[0].Metric)
+
+	writeStore, err := sqlitevec.New[int64, int64](ctx, db, schema)
+	require.NoError(t, err)
+	require.NoError(t, writeStore.EnsureGeneration(ctx, 2, vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricL2}, sqlitevec.StateActive))
+	require.NoError(t, writeStore.SaveVectors(ctx, 2, 1, nil, []vector.ChunkVector{{Vector: vector.Vector{10, 0, 0}}}))
+	require.NoError(t, writeStore.SaveVectors(ctx, 2, 2, nil, []vector.ChunkVector{{Vector: vector.Vector{0, 1, 0}}}))
+
+	// The read-only store sees the column the writer added.
+	active, ok, err := readStore.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, int64(2), active.Key)
+	assert.Equal(t, vector.MetricL2, active.Metric)
+	hits, err := readStore.QueryGeneration(ctx, 2, vector.Vector{1, 0, 0}, 2)
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.Equal(t, int64(2), hits[0].Doc, "L2 ranks the nearer vector first, unlike cosine")
+	assert.InDelta(t, -math.Sqrt(2), hits[0].Score, 1e-6)
 }
