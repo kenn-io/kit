@@ -130,7 +130,7 @@ func messageReason(message string) Reason {
 func requestLimit(message string) bool {
 	count := containsAny(message, "number of inputs", "too many inputs", "inputs per request", "input per request", "batch size")
 	tokens := strings.Contains(message, "token") && strings.Contains(message, "per request")
-	return (count || tokens) && containsAny(message, "maximum", "max ", "too many", "exceed", "less than", "larger than", "limit", "<=", "at most")
+	return (count || tokens) && !containsAny(message, "minimum", "min ", "at least", "greater than", ">=") && containsAny(message, "maximum", "max ", "too many", "exceed", "less than", "larger than", "limit", "<=", "at most")
 }
 
 func sizeLimit(message string) bool {

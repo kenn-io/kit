@@ -559,6 +559,8 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		{"too many", 400, `{"error":"Too many inputs. The max number of inputs is 1."}`, true, embedclient.ReasonUnknown},
 		{"tei", 422, `{"message":"batch size 64 > maximum allowed batch size 32"}`, true, embedclient.ReasonUnknown},
 		{"batch limit", 400, "batch size limit is 1", true, embedclient.ReasonUnknown},
+		{"minimum batch limit", 400, "batch size limit: minimum 10 inputs", false, embedclient.ReasonUnknown},
+		{"minimum per request", 422, "at least 10 inputs per request limit", false, embedclient.ReasonUnknown},
 		{"batch token limit", 400, "batch size exceeds maximum 100 tokens", true, embedclient.ReasonUnknown},
 		{"batch context limit", 422, "batch size exceeds maximum context", true, embedclient.ReasonUnknown},
 		{"less or equal", 400, "batch size must be <= 1", true, embedclient.ReasonUnknown},
