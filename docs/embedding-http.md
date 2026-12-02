@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: "Codex (GPT-6)", at: "2026-12-02T10:16:41Z" }
+generated: { by: unattributed, at: "2026-12-02T10:16:41Z" }
 ---
 
 # Embedding HTTP contract
