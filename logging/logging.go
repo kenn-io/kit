@@ -402,12 +402,18 @@ func pruneDailyFiles(activePath string) error {
 		suffix := name[10:]
 		if suffix != ".log" {
 			number, ok := strings.CutPrefix(suffix, ".log.")
-			n, err := strconv.Atoi(number)
-			if !ok || err != nil || n <= 0 || strconv.Itoa(n) != number {
+			if !ok || number == "" || number[0] == '0' || strings.Trim(number, "0123456789") != "" {
 				continue
 			}
 		}
 		info, err := entry.Info()
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if target, statErr := os.Stat(filepath.Join(dir, entry.Name())); statErr == nil {
+				info = target
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				err = statErr
+			}
+		}
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				result = errors.Join(result, fmt.Errorf("stat log file %q: %w", entry.Name(), err))
