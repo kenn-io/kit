@@ -220,10 +220,11 @@ packing, hold the cross-process lock described above, take a maintenance lease
 from the coordinator your writers use, and call
 `SweepLooseStaging(ctx, layout, lease)`.
 
-A repair moves its verified copy to a new `.staging-` file before it replaces
-the damaged object, and a durable repair syncs that move first. If the
-replacement fails or the process dies, the `.staging-` file keeps the good
-content. No sweep removes `.staging-` files, so recover or delete them by hand.
+A repair verifies its `.write-` copy, then moves it to a new `.staging-` file
+before it replaces the damaged object. A durable repair syncs that move first.
+Once the move succeeds, the `.staging-` file keeps the good content if the
+replacement fails or the process dies before the replacement finishes. No sweep
+removes `.staging-` files, so recover or delete them by hand.
 
 A queued maintenance request blocks every later mutation lease until it runs.
 An optional background pass that should not hold up writes sets

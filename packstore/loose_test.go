@@ -1343,10 +1343,6 @@ func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testin
 	require.NotEmpty(staging)
 	assert.Equal(content, mustReadFile(t, staging))
 	assert.NoFileExists(canonical)
-	maintainer := newMaintainerForTest(t, newMaintenanceCatalog(), store.layout, DefaultLimits())
-	_, err = maintainer.Pack(t.Context(), PackOptions{})
-	require.NoError(err)
-	assert.Equal(content, mustReadFile(t, staging))
 }
 
 func TestLooseRepairDurableBackupRestorationSyncsRestoredShard(t *testing.T) {

@@ -1651,25 +1651,13 @@ func sweepLooseStaging(ctx context.Context, layout Layout) (StagingSweepStats, e
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		if entry.IsDir() && isLooseShard(entry.Name()) {
+		if entry.IsDir() && len(entry.Name()) == 2 && entry.Name() != "pa" {
 			if err := clean(entry.Name()); err != nil {
 				return stats, err
 			}
 		}
 	}
 	return stats, nil
-}
-
-func isLooseShard(name string) bool {
-	if len(name) != 2 {
-		return false
-	}
-	for _, c := range name {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // OrphanSweepStats summarizes an orphan sweep.

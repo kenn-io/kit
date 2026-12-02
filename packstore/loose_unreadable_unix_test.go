@@ -21,7 +21,7 @@ const (
 )
 
 func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
-	if mode := os.Getenv("KIT_STAGING_DENIED_CHILD"); mode != "" {
+	if os.Getenv("KIT_STAGING_DENIED_CHILD") != "" {
 		root, err := os.MkdirTemp("", "kit-staging-denied-") //nolint:usetesting // shared with the re-exec child
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
@@ -47,14 +47,10 @@ func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(root, "ab", prefix+"partial"))
 		return
 	}
-	for _, mode := range []string{"removal"} {
-		t.Run(mode, func(t *testing.T) {
-			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
-			command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD="+mode)
-			output, err := command.CombinedOutput()
-			require.NoError(t, err, string(output))
-		})
-	}
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
+	command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD=1")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
 }
 
 func TestPackRetainsReadableLooseSourceWhenShardDeniesCleanup(t *testing.T) {
