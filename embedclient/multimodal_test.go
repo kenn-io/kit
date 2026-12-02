@@ -229,3 +229,34 @@ func TestKitBatchSingletonRejection(t *testing.T) {
 	assert.Equal(t, []int{2, 1, 1}, counts)
 	assert.Nil(t, vectors)
 }
+
+func TestOpenAI413SplitsRequests(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":           "",
+		"invalid request": `{"error":{"code":"invalid_request","message":"request body too large"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sizes []int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				inputs := readBody(t, r)["input"].([]any)
+				sizes = append(sizes, len(inputs))
+				if len(inputs) > 1 {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					_, _ = w.Write([]byte(body))
+					return
+				}
+				text := inputs[0].(string)
+				writeJSON(t, w, map[string]any{"data": []any{map[string]any{"index": 0, "embedding": []float64{float64(text[0]), 1}}}})
+			}))
+			t.Cleanup(server.Close)
+			model := unitModel()
+			model.Normalization = embedconfig.NormalizationNone
+			client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL}})
+			require.NoError(t, err)
+			vectors, err := client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"a", "b"})
+			require.NoError(t, err)
+			assert.Equal(t, [][]float32{{97, 1}, {98, 1}}, vectors)
+			assert.Equal(t, []int{2, 1, 1}, sizes)
+		})
+	}
+}
