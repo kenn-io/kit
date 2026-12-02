@@ -129,7 +129,7 @@ func messageReason(message string) Reason {
 
 // requestLimit recognizes complete, known upper-limit messages. A range or
 // unfamiliar wording must retain the original refusal.
-var requestLimitPatterns = regexp.MustCompile(`^(?:maximum number of inputs(?: per request)? is [0-9]+|maximum inputs per request is [0-9]+|too many inputs\. the max number of inputs is [0-9]+\.?|batch size [0-9]+ > maximum allowed batch size [0-9]+|batch size limit is [0-9]+|batch size exceeds maximum (?:[0-9]+ tokens|context)|batch size must be <= [0-9]+|at most [0-9]+ inputs? per request|(?:value error, )?batch size is invalid, it should not be larger than [0-9]+|batch size must not be greater than [0-9]+|batch size is greater than the maximum allowed batch size [0-9]+|max (?:[0-9]+ tokens?|allowed tokens) per (?:request|batch|submitted batch))\.?$`)
+var requestLimitPatterns = regexp.MustCompile(`^(?:maximum number of inputs(?: per request)? is [0-9]+|maximum inputs per request is [0-9]+|too many inputs\. the max number of inputs is [0-9]+|batch size [0-9]+ > maximum allowed batch size [0-9]+|batch size limit is [0-9]+|batch size exceeds maximum (?:[0-9]+ tokens|context)|batch size must be <= [0-9]+|at most [0-9]+ inputs? per request|(?:value error, )?batch size is invalid, it should not be larger than [0-9]+|batch size must not be greater than [0-9]+|batch size is greater than the maximum allowed batch size [0-9]+|(?:requested [0-9]+ tokens, )?max (?:[0-9]+ tokens|allowed tokens) per (?:request|batch|submitted batch))\.?$`)
 
 func requestLimit(message string) bool {
 	return requestLimitPatterns.MatchString(strings.TrimSpace(message))
