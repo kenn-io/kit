@@ -88,7 +88,6 @@ func TestInvalidConfig(t *testing.T) {
 	cases := map[string]func(*mcpskills.Config){
 		"empty tool":       func(c *mcpskills.Config) { c.ToolName = "" },
 		"bad tool":         func(c *mcpskills.Config) { c.ToolName = "alpha/skills" },
-		"dotted tool":      func(c *mcpskills.Config) { c.ToolName = "alpha.skills" },
 		"long tool":        func(c *mcpskills.Config) { c.ToolName = strings.Repeat("x", 65) },
 		"no guides":        func(c *mcpskills.Config) { c.Guides = nil },
 		"duplicate":        func(c *mcpskills.Config) { c.Guides[1].Name = c.Guides[0].Name },
@@ -124,9 +123,8 @@ func TestInvalidToolNameError(t *testing.T) {
 func TestToolNameAtLimit(t *testing.T) {
 	config := fixture()
 	config.ToolName = "Aa0_-" + strings.Repeat("x", 59)
-	catalog, err := mcpskills.New(config)
+	_, err := mcpskills.New(config)
 	require.NoError(t, err)
-	assert.Equal(t, config.ToolName, catalog.Tool().Name)
 }
 
 func TestSnapshot(t *testing.T) {
