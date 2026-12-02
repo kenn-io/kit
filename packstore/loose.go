@@ -541,11 +541,24 @@ func (s *filesystemLooseStore) publish(
 		if !sameLooseFileState(pin.identity, current) {
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
+		// Publication can leave this copy holding the only good bytes, so move
+		// it out of reach of staging sweeps first. An existing retained copy
+		// already holds verified bytes for this hash and is left in place.
+		preserved := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
+		if _, err := os.Lstat(preserved); errors.Is(err, fs.ErrNotExist) {
+			if err := atomicfile.Replace(selected.path, preserved); err != nil {
+				return identity, fmt.Errorf("packstore: protect verified repair staging: %w", err)
+			}
+			selected.path = preserved
+		} else if err != nil {
+			return identity, fmt.Errorf("packstore: inspect retained repair staging: %w", err)
+		}
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
-			preserved := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
-			if err := atomicfile.Replace(selected.path, preserved); err != nil {
-				publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: preserve verified repair staging: %w", err))
+			if selected.path != preserved {
+				if err := atomicfile.Replace(selected.path, preserved); err != nil {
+					publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: preserve verified repair staging: %w", err))
+				}
 			}
 			selected.path = ""
 		}

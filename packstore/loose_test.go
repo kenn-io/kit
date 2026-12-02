@@ -1312,6 +1312,32 @@ func TestLooseRepairPublicationFailurePreservesAllCanonicalCopies(t *testing.T) 
 	assert.Empty(matchingFiles(t, store.layout.LooseStagingDir(hash), looseStagingPrefix, looseWritePrefix))
 }
 
+func TestLooseRepairProtectsVerifiedCopyFromSweepBeforePublication(t *testing.T) {
+	for _, mode := range []StagingMode{StagingSameDirectory, StagingStoreDirectory} {
+		t.Run(stagingName(mode), func(t *testing.T) {
+			content := []byte("verified repair copy during publication")
+			store := newLooseStoreForTest(t, mode)
+			hash := hashForTest(content)
+			retained := filepath.Join(store.layout.LooseStagingDir(hash), looseStagingPrefix+hash.String())
+			publishErr := errors.New("injected stop before preservation")
+			original := publishLooseRepairFile
+			publishLooseRepairFile = func(staging, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+				// A process stop here leaves the verified copy for a later sweep.
+				stats, err := sweepLooseStagingCollected(t.Context(), store.layout, nil, false)
+				require.NoError(t, err)
+				assert.Zero(t, stats.FilesRemoved, "sweep must not remove the verified repair copy")
+				assert.Equal(t, content, mustReadFile(t, staging))
+				return looseRepairPublishResult{KeepStaging: true}, publishErr
+			}
+			t.Cleanup(func() { publishLooseRepairFile = original })
+
+			_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
+			require.ErrorIs(t, err, publishErr)
+			assert.Equal(t, content, mustReadFile(t, retained))
+		})
+	}
+}
+
 func TestLooseRepairPublicationFailurePreservesLastVerifiedStagingCopy(t *testing.T) {
 	for _, mode := range []StagingMode{StagingSameDirectory, StagingStoreDirectory} {
 		t.Run(stagingName(mode), func(t *testing.T) {
