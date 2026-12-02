@@ -103,7 +103,7 @@
 ## Orphan removal
 
 - Writers stage under `.write-`; maintenance sweeps remove only `.write-` files, leaving retained `.staging-` repair copies alone.
-- Repair renames its verified copy to a fresh `.staging-<hash>-<id>` name before publication, so a stop there leaves it out of sweeps' reach. When publication asks to keep staging, repair keeps its verified copy, as `.staging-<hash>` when that name is free and under its unique name otherwise, and never changes an earlier copy; otherwise cleanup removes it.
+- Before publication, rename each verified repair copy to a fresh `.staging-<hash>-<id>` name, so a process stop can leave it for inspection out of sweeps' reach. On Windows, when a failed `LooseStore` publication returns `KeepStaging`, retain the copy as `.staging-<hash>` if that name is free and under its unique name otherwise; never overwrite an earlier copy. Remove the copy on every other normal return, including all root-backed repairs (`FilesystemBackend.RepairLoose`, `RestoreLoose`).
 
 - `Pack` removes unreferenced canonical loose files only at its end, after
   verification and packing. `SweepOrphans` runs that removal alone so a caller
