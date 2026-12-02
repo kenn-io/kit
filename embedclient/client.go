@@ -439,6 +439,5 @@ func badVectorResponse(err error, inputs []encoded, problems []error) error {
 			result.Valid = append(result.Valid, input.original)
 		}
 	}
-	result.Partial = len(result.Valid) > 0
 	return result
 }

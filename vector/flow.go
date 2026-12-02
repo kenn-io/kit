@@ -620,7 +620,7 @@ func probeFillDocumentSlices[K, G comparable](
 		if err := decideFillDocumentError(ctx, o, states, item.doc, err); err != nil {
 			return failed, err
 		}
-		if err := saveReadyDocuments(ctx, store, gen, o, states, orderedSaves && partial == nil, stale, stats); err != nil {
+		if err := saveReadyDocuments(ctx, store, gen, o, states, false, stale, stats); err != nil {
 			return failed, err
 		}
 	}
@@ -718,7 +718,7 @@ func applyFillBatch[K, G comparable](
 	if errors.Is(batch.err, context.Canceled) || errors.Is(batch.err, context.DeadlineExceeded) {
 		return fillBatchContextError(batch.err, batch.refs, states)
 	}
-	if bad, ok := errors.AsType[*badvector.Error](batch.err); ok && bad.Partial && o.onEncodeError != nil && batch.refs[0].doc != batch.refs[len(batch.refs)-1].doc {
+	if bad, ok := errors.AsType[*badvector.Error](batch.err); ok && len(bad.Valid) > 0 && o.onEncodeError != nil && batch.refs[0].doc != batch.refs[len(batch.refs)-1].doc {
 		active := activeFillRefs(batch.refs, states)
 		_, err := probeFillDocumentSlices(ctx, store, gen, enc, o, active, states, orderedSaves, stale, stats, bad)
 		return err

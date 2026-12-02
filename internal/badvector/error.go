@@ -3,7 +3,6 @@ package badvector
 
 type Error struct {
 	Err     error
-	Partial bool
 	Valid   []string
 	Invalid []string
 }

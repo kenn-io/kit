@@ -296,5 +296,5 @@ func validateBatchVectors(vecs [][]float32, texts []string, out []Vector, start 
 	if invalid == nil {
 		return nil
 	}
-	return &badvector.Error{Err: invalid, Partial: len(good) > 0, Valid: good, Invalid: bad}
+	return &badvector.Error{Err: invalid, Valid: good, Invalid: bad}
 }
