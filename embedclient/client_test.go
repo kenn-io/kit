@@ -544,6 +544,8 @@ func writeJSON(t *testing.T, w http.ResponseWriter, body any) {
 	require.NoError(t, err)
 }
 
+const geminiDailyQuotaResponse = `{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/embed_content_free_tier_requests","quotaId":"EmbedContentRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`
+
 // TestEmbedClassifiesFailedResponses pins how a failed response becomes a
 // Reason: the status decides most classes, and for 400, 413, and 422 the
 // provider's error code or message separates an input the endpoint refuses
@@ -653,12 +655,12 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 		{"unauthorized", http.StatusUnauthorized, "invalid token", embedclient.ReasonCredentials, false},
 		{"forbidden", http.StatusForbidden, "forbidden", embedclient.ReasonCredentials, false},
 		{"rate limited", http.StatusTooManyRequests, "input rate limited", embedclient.ReasonRateLimited, false},
-		{"daily quota", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonQuotaExhausted, false},
-		{"minute quota", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"}]}]}}`, embedclient.ReasonRateLimited, false},
-		{"mixed quotas", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"},{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonQuotaExhausted, false},
-		{"array daily quota", http.StatusTooManyRequests, `[{"error":{"details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}]`, embedclient.ReasonQuotaExhausted, false},
-		{"array minute quota", http.StatusTooManyRequests, `[{"error":{"details":[{"violations":[{"quotaId":"RequestsPerMinute"}]}]}}]`, embedclient.ReasonRateLimited, false},
-		{"forbidden model with daily quota", http.StatusForbidden, `{"error":{"code":"model_not_found","details":[{"violations":[{"quotaId":"RequestsPerDay"}]}]}}`, embedclient.ReasonInvalidRequest, false},
+		{"daily quota", http.StatusTooManyRequests, geminiDailyQuotaResponse, embedclient.ReasonQuotaExhausted, false},
+		{"minute quota", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"EmbedContentRequestsPerMinutePerProjectPerModel"}]}]}}`, embedclient.ReasonRateLimited, false},
+		{"mixed quotas", http.StatusTooManyRequests, `{"error":{"details":[{"violations":[{"quotaId":"EmbedContentRequestsPerMinutePerProjectPerModel"},{"quotaId":"EmbedContentRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`, embedclient.ReasonQuotaExhausted, false},
+		{"array daily quota", http.StatusTooManyRequests, `[` + geminiDailyQuotaResponse + `]`, embedclient.ReasonQuotaExhausted, false},
+		{"array minute quota", http.StatusTooManyRequests, `[{"error":{"details":[{"violations":[{"quotaId":"EmbedContentRequestsPerMinutePerProjectPerModel"}]}]}}]`, embedclient.ReasonRateLimited, false},
+		{"forbidden model with daily quota", http.StatusForbidden, `{"error":{"code":"model_not_found","details":[{"violations":[{"quotaId":"EmbedContentRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`, embedclient.ReasonInvalidRequest, false},
 		{"openai quota type", http.StatusTooManyRequests, `{"error":{"type":"insufficient_quota","code":null}}`, embedclient.ReasonQuotaExhausted, false},
 		{"openai quota code with numeric type", http.StatusTooManyRequests, `{"error":{"type":123,"code":"insufficient_quota"}}`, embedclient.ReasonQuotaExhausted, false},
 		{"openai credit balance", http.StatusTooManyRequests, `{"error":{"code":"credit_balance_exhausted"}}`, embedclient.ReasonQuotaExhausted, false},
