@@ -1,16 +1,22 @@
 package embedassets
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -33,27 +39,128 @@ func TestCacheVerifiedAndOffline(t *testing.T) {
 
 func TestCacheRejectsBadDownloads(t *testing.T) {
 	digest := sha256.Sum256([]byte("valid"))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "model")
+	require.NoError(t, os.WriteFile(path, []byte("old corrupt cache"), 0o600))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("wrong")) }))
+	defer server.Close()
+	a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), 5}
+	require.Error(t, CacheAsset(t.Context(), server.Client(), dir, a))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "old corrupt cache", string(got))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+}
+
+func TestDownloadAssetRetries(t *testing.T) {
+	data := []byte("a complete model")
+	digest := sha256.Sum256(data)
 	for _, tc := range []struct {
-		name, body string
-		size       int64
+		name      string
+		statuses  []int
+		failure   error
+		wantCalls int
+		wantError string
 	}{
-		{"digest mismatch", "wrong", 5},
-		{"too short", "valid", 7},
+		{name: "interrupted then unavailable", statuses: []int{0, 503, 200}, wantCalls: 3},
+		{name: "short response", statuses: []int{-1, 200}, wantCalls: 2},
+		{name: "digest mismatch", statuses: []int{-2}, wantCalls: 1, wantError: "asset size or SHA-256 mismatch"},
+		{name: "missing", statuses: []int{404}, wantCalls: 1, wantError: "model: HTTP 404 Not Found"},
+		{name: "exhausted", statuses: []int{503, 503, 503, 503}, wantCalls: 4, wantError: "gave up after 4 tries"},
+		{name: "refused", failure: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, wantCalls: 1},
+		{name: "reset", failure: &net.OpError{Op: "write", Err: os.NewSyscallError("write", syscall.ECONNRESET)}, wantCalls: 4},
+		{name: "Windows reset", failure: &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.Errno(10054))}, wantCalls: 4},
+		{name: "EOF", failure: io.EOF, wantCalls: 4},
+		{name: "unexpected EOF", failure: io.ErrUnexpectedEOF, wantCalls: 4},
+		{name: "timeout", failure: &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}, wantCalls: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "model")
-			require.NoError(t, os.WriteFile(path, []byte("old corrupt cache"), 0o600))
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
-			defer server.Close()
-			a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), tc.size}
-			require.Error(t, CacheAsset(t.Context(), server.Client(), dir, a))
-			got, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Equal(t, "old corrupt cache", string(got))
-			entries, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			assert.Len(t, entries, 1)
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					status := tc.statuses[calls]
+					calls++
+					switch status {
+					case 0:
+						w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+						_, _ = w.Write(data[:2*len(data)/3])
+					case -1:
+						_, _ = w.Write(data[:4])
+					case -2:
+						_, _ = w.Write(bytes.Repeat([]byte("x"), len(data)))
+					default:
+						w.WriteHeader(status)
+						if status == 200 {
+							_, _ = w.Write(data)
+						}
+					}
+				}))
+				client := server.Client()
+				var transport *errorTransport
+				if tc.failure != nil {
+					transport = &errorTransport{err: tc.failure}
+					client = &http.Client{Transport: transport}
+				}
+				dir := t.TempDir()
+				var progress bytes.Buffer
+				err := DownloadAsset(t.Context(), client, dir, Asset{"model", server.URL, hex.EncodeToString(digest[:]), int64(len(data))}, &progress)
+				if tc.failure != nil {
+					require.ErrorIs(t, err, tc.failure)
+					calls = transport.calls
+				} else if tc.wantError != "" {
+					require.ErrorContains(t, err, tc.wantError)
+				} else {
+					require.NoError(t, err)
+					got, err := os.ReadFile(filepath.Join(dir, "model"))
+					require.NoError(t, err)
+					assert.Equal(t, data, got)
+					assert.Equal(t, len(data), progress.Len())
+				}
+				assert.Equal(t, tc.wantCalls, calls)
+			})
+		})
+	}
+}
+
+func TestDownloadAssetCancellation(t *testing.T) {
+	for _, duringBody := range []bool{true, false} {
+		name := "retry wait"
+		if duringBody {
+			name = "body read"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				calls := 0
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if !duringBody {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = w.Write([]byte("partial"))
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					panic(http.ErrAbortHandler)
+				}))
+				client := server.Client()
+				digest := sha256.Sum256([]byte("complete model"))
+				a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), int64(len("complete model"))}
+				done := make(chan error, 1)
+				dir := t.TempDir()
+				go func() { done <- CacheAsset(ctx, client, dir, a) }()
+				synctest.Wait()
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+				if !duringBody {
+					assert.Equal(t, 1, calls)
+				}
+				assert.Zero(t, time.Since(start))
+			})
 		})
 	}
 }
@@ -63,33 +170,6 @@ func TestVerifyStopsAfterSizeLimit(t *testing.T) {
 	digest := sha256.Sum256([]byte("vali"))
 	require.Error(t, verify(reader, io.Discard, Asset{Size: 4, Digest: hex.EncodeToString(digest[:])}))
 	assert.Equal(t, 9, reader.Len())
-}
-
-func TestCacheInterrupted(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("partial"))
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-		// Abort so a completed partial response cannot race with cancellation.
-		panic(http.ErrAbortHandler)
-	}))
-	defer func() { cancel(); server.CloseClientConnections(); server.Close() }()
-	dir := t.TempDir()
-	a := Asset{"model", server.URL, "unused", 100}
-	done := make(chan error, 1)
-	go func() { done <- CacheAsset(ctx, server.Client(), dir, a) }()
-	require.Eventually(t, func() bool {
-		entries, err := os.ReadDir(dir)
-		return err == nil && len(entries) == 1 && entries[0].Name() != "model"
-	}, 5*time.Second, time.Millisecond)
-	cancel()
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "cancellation did not interrupt the download")
-	}
 }
 
 func TestMissingModel(t *testing.T) {
@@ -156,4 +236,68 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	loaded, err := InstalledModel(root, TextModel)
 	require.NoError(t, err)
 	assert.Equal(t, dir, loaded)
+}
+
+func TestDownloadRetryAfter(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		limit   string
+		header  func(time.Time) string
+		wait    time.Duration
+		maxWait time.Duration
+	}{
+		{name: "large delay", header: func(time.Time) string { return "5000000000" }, wait: 5000000000 * time.Second},
+		{name: "date", header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second},
+		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }},
+		{name: "121 second reset", limit: `"resolvers";r=0;t=121`, wait: 121 * time.Second},
+		{name: "remaining", limit: `"resolvers";r=1;t=30`, maxWait: 2 * time.Second},
+		{name: "longer retry after", limit: `"resolvers";r=0;t=5`, header: func(time.Time) string { return "30" }, wait: 30 * time.Second},
+		{name: "longer reset", limit: `"api";r=1;t=60, "resolvers";t=30;r=0`, header: func(time.Time) string { return "5" }, wait: 30 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				calls := 0
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					if calls == 1 {
+						if tt.limit != "" {
+							w.Header().Set("RateLimit", tt.limit)
+						}
+						if tt.header != nil {
+							w.Header().Set("Retry-After", tt.header(start))
+						}
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					_, _ = w.Write([]byte("model"))
+				}))
+				sum := sha256.Sum256([]byte("model"))
+				err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
+				require.NoError(t, err)
+				assert.Equal(t, 2, calls)
+				assert.Positive(t, time.Since(start))
+				assert.GreaterOrEqual(t, time.Since(start), tt.wait)
+				if tt.maxWait > 0 {
+					assert.Less(t, time.Since(start), tt.maxWait)
+				}
+			})
+		})
+	}
+}
+
+func TestRetryAfterOverflow(t *testing.T) {
+	wait, ok := retryAfter("18446744073709551616")
+	assert.True(t, ok)
+	assert.Equal(t, time.Duration(math.MaxInt64), wait)
+}
+
+type errorTransport struct {
+	calls int
+	err   error
+}
+
+func (t *errorTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	t.calls++
+	return nil, t.err
 }
