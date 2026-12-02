@@ -407,18 +407,27 @@ func pruneDailyFiles(activePath string) error {
 			}
 		}
 		info, err := entry.Info()
-		if err == nil && info.Mode()&os.ModeSymlink != 0 {
-			if target, statErr := os.Stat(filepath.Join(dir, entry.Name())); statErr == nil {
-				info = target
-			} else if !errors.Is(statErr, os.ErrNotExist) {
-				err = statErr
-			}
-		}
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				result = errors.Join(result, fmt.Errorf("stat log file %q: %w", entry.Name(), err))
 			}
 			continue
+		}
+		if info == nil {
+			result = errors.Join(result, fmt.Errorf("stat log file %q: missing file information", entry.Name()))
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if target, statErr := os.Stat(filepath.Join(dir, entry.Name())); statErr == nil {
+				if target == nil {
+					result = errors.Join(result, fmt.Errorf("stat log file %q: missing symlink target information", entry.Name()))
+					continue
+				}
+				info = target
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				result = errors.Join(result, fmt.Errorf("stat log file %q: %w", entry.Name(), statErr))
+				continue
+			}
 		}
 		if !info.ModTime().Before(cutoff) {
 			continue
