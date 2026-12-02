@@ -9,7 +9,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 	"time"
 
@@ -567,10 +566,10 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		{"alibaba", 400, `{"error":"batch size is invalid, it should not be larger than 10"}`, true, embedclient.ReasonUnknown},
 		{"model", 400, `{"error":"model not found, maximum number of inputs is 1"}`, false, embedclient.ReasonInvalidRequest},
 		{"dimensions", 400, `{"error":"dimensions exceed maximum number of inputs"}`, false, embedclient.ReasonInvalidRequest},
-		{"credentials", 401, `{"error":"maximum number of inputs is 1"}`, false, embedclient.ReasonCredentials},
+		{"other status", 409, `{"error":"maximum number of inputs is 1"}`, false, embedclient.ReasonUnknown},
 		{"invalid request", 400, `{"error":{"code":"invalid_request","message":"maximum number of inputs is 1"}}`, false, embedclient.ReasonInvalidRequest},
-		{"empty", 400, "", false, embedclient.ReasonUnknown},
-		{"batch", 400, "failed to process batch", false, embedclient.ReasonUnknown},
+		{"token limit without request", 400, "total token limit reached", false, embedclient.ReasonUnknown},
+		{"batch", 400, "invalid batch size", false, embedclient.ReasonUnknown},
 		{"tokens per request", 400, "max 300000 tokens per request", true, embedclient.ReasonUnknown},
 		{"total tokens", 400, "total tokens exceed maximum", false, embedclient.ReasonInputTooLong},
 	}
@@ -590,7 +589,7 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 			_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
 			apiErr, ok := errors.AsType[*embedclient.APIError](err)
 			require.True(t, ok)
-			assert.Equal(t, reflect.TypeOf(apiErr), reflect.TypeOf(err))
+			assert.IsType(t, apiErr, err)
 			assert.Equal(t, &embedclient.APIError{StatusCode: test.status, Reason: test.reason}, apiErr)
 			if test.split {
 				assert.Equal(t, []int{2, 1}, sizes)
