@@ -26,7 +26,8 @@ type FilteredQuery struct {
 }
 
 // BuildFilteredQuery returns doc_key, chunk_index, revision, and distance in
-// ascending cosine distance order, breaking ties by document key and chunk
+// ascending distance order for the generation's metric (see
+// vector.Metric.ScoreFromDistance), breaking ties by document key and chunk
 // index. Filtering and optional grouping precede ResultLimit, so ineligible
 // documents and long groups cannot consume the result window.
 //
@@ -48,17 +49,14 @@ func (s *Store[K, G]) BuildFilteredQuery(ctx context.Context, db sqlquery.Querye
 	if predicate == "" && len(q.SourcePredicate.Args) != 0 {
 		return sqlquery.Query{}, errors.New("sqlitevec: source predicate arguments require SQL")
 	}
-	ordinal, dimension, err := s.lookupGenerationOn(ctx, db, gen)
+	layout, err := s.lookupGenerationOn(ctx, db, gen)
 	if err != nil {
 		return sqlquery.Query{}, err
 	}
-	if len(query) != dimension {
-		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), dimension)
+	if len(query) != layout.dimension {
+		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
 	}
-	expr, value, err := vectorValue(query)
-	if err != nil {
-		return sqlquery.Query{}, fmt.Errorf("serialize query: %w", err)
-	}
+	ordinal := layout.ordinal
 	group := ""
 	if q.GroupColumn != "" {
 		group = fmt.Sprintf(`, d."%s" AS group_key`, q.GroupColumn)
@@ -75,12 +73,11 @@ func (s *Store[K, G]) BuildFilteredQuery(ctx context.Context, db sqlquery.Querye
 		text += " AND (" + predicate + ")"
 		args = append(args, q.SourcePredicate.Args...)
 	}
-	text += fmt.Sprintf(`
+	text += `
 ), scored AS MATERIALIZED (
-    SELECT e.*, vec_distance_cosine(v.embedding, %s) AS distance
-      FROM eligible e CROSS JOIN %s v ON v.rowid = e.vec_rowid
-)`, expr, s.vecTable(ordinal))
-	args = append(args, value)
+    ` + layout.distanceSelect("e.*", "v.embedding", "FROM eligible e CROSS JOIN "+s.vecTable(ordinal)+" v ON v.rowid = e.vec_rowid") + `
+)`
+	args = append(args, layout.distanceArgs(query)...)
 	from := "scored"
 	if q.GroupColumn != "" {
 		text += `, ranked AS (

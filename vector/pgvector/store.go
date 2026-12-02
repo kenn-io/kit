@@ -49,6 +49,37 @@ func (s *Store[K, G]) PendingForGeneration(ctx context.Context, gen G, after *K,
 	return out, rows.Err()
 }
 
+// metricOps maps a metric to its pgvector distance operator, HNSW operator
+// class, and the expression that turns the operator's result into
+// Hit.Score. <#> returns the negated inner product.
+var metricOps = map[vector.Metric]struct{ operator, opclass, score string }{
+	vector.MetricCosine:       {operator: "<=>", opclass: "halfvec_cosine_ops", score: "1-(%s)"},
+	vector.MetricL2:           {operator: "<->", opclass: "halfvec_l2_ops", score: "-(%s)"},
+	vector.MetricInnerProduct: {operator: "<#>", opclass: "halfvec_ip_ops", score: "-(%s)"},
+}
+
+// maxHalfvec is the largest finite half-precision magnitude.
+const maxHalfvec = 65504
+
+// halfvecFor formats v for a generation's metric. Cosine scales v (see
+// halfvec). L2 and inner-product distances depend on magnitude, so their
+// components are stored as given and must fit half precision.
+func halfvecFor(metric vector.Metric, v vector.Vector) (string, error) {
+	if metric == vector.MetricCosine {
+		return halfvec(v)
+	}
+	for i, component := range v {
+		value := float64(component)
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return "", fmt.Errorf("pgvector: vector component %d is non-finite", i)
+		}
+		if math.Abs(value) > maxHalfvec {
+			return "", fmt.Errorf("pgvector: vector component %d exceeds half precision", i)
+		}
+	}
+	return vectorliteral.Format(v), nil
+}
+
 // halfvec preserves cosine direction by scaling the largest component to one.
 // Scaling in float64 handles the full range of finite float32 inputs.
 func halfvec(v vector.Vector) (string, error) {
@@ -99,7 +130,7 @@ func (s *Store[K, G]) saveDocument(ctx context.Context, tx *sql.Tx, row generati
 		if len(cv.Vector) != row.dim {
 			return fmt.Errorf("chunk %d has %d dimensions, expected %d", cv.ChunkIndex, len(cv.Vector), row.dim)
 		}
-		halfvecs[i], err = halfvec(cv.Vector)
+		halfvecs[i], err = halfvecFor(row.metric, cv.Vector)
 		if err != nil {
 			return fmt.Errorf("chunk %d: %w", cv.ChunkIndex, err)
 		}
@@ -162,7 +193,7 @@ func (s *Store[K, G]) LiveGenerations(ctx context.Context) ([]G, error) {
 	return gens, rows.Err()
 }
 
-// QueryGeneration returns current chunk hits ordered by cosine similarity. Stale
+// QueryGeneration returns current chunk hits ordered by the generation's metric. Stale
 // chunks are filtered while the index is scanned, so they do not take result slots.
 func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.Vector, limit int) ([]vector.Hit[K], error) {
 	return s.QueryGenerationWithPredicate(ctx, gen, query, limit, sqlquery.Predicate{})
@@ -184,7 +215,7 @@ func (s *Store[K, G]) QueryGenerationWithPredicate(ctx context.Context, gen G, q
 	if len(query) != row.dim {
 		return nil, fmt.Errorf("query has %d dimensions, expected %d", len(query), row.dim)
 	}
-	sqlText, args, err := s.candidateQuery(row.id, query, limit, predicate)
+	sqlText, args, err := s.candidateQuery(row, query, limit, predicate)
 	if err != nil {
 		return nil, err
 	}
@@ -249,14 +280,17 @@ func (s *Store[K, G]) lockChunks(ctx context.Context, tx *sql.Tx, gen G, row gen
 	return false, err
 }
 
-// candidateQuery selects the nearest fresh chunks and returns their stamp revision.
+// candidateQuery selects the nearest fresh chunks under the generation's
+// metric and returns their stamp revision.
 // The inner ORDER BY is distance alone; ties are broken by document key after
 // the candidate limit. Default storage uses an HNSW index and iterative scans
 // to fill the limit while checking freshness. Shared storage searches exactly
 // when the caller has not installed a vector index.
-func (s *Store[K, G]) candidateQuery(id int64, query vector.Vector, limit int, predicate sqlquery.Predicate) (string, []any, error) {
+func (s *Store[K, G]) candidateQuery(row generationRow, query vector.Vector, limit int, predicate sqlquery.Predicate) (string, []any, error) {
+	id := row.id
 	ext, docs, key := postgres.QuoteIdentifier(s.ext), postgres.QuoteIdentifier(s.schema.DocsTable), postgres.QuoteIdentifier(s.schema.IDColumn)
-	queryVector, err := halfvec(query)
+	ops := metricOps[row.metric]
+	queryVector, err := halfvecFor(row.metric, query)
 	if err != nil {
 		return "", nil, fmt.Errorf("query vector: %w", err)
 	}
@@ -276,13 +310,13 @@ func (s *Store[K, G]) candidateQuery(id int64, query vector.Vector, limit int, p
 	}
 	limitArg := len(args) + 1
 	args = append(args, limit)
-	distance := fmt.Sprintf(`c.embedding OPERATOR(%s.<=>) $1::%s.halfvec`, ext, ext)
+	distance := fmt.Sprintf(`c.embedding OPERATOR(%s.%s) $1::%s.halfvec`, ext, ops.operator, ext)
 	filter := ""
 	if s.schema.SharedChunks {
 		filter = " AND c.generation_id=$2"
 	}
-	text := fmt.Sprintf(`SELECT candidate.doc_key,candidate.revision,candidate.score,candidate.chunk_index FROM (SELECT c.doc_key,stamp.revision,1-(%s) AS score,c.chunk_index FROM %s c JOIN %s d ON d.%s=c.doc_key JOIN %s stamp ON stamp.generation_id=$2 AND stamp.doc_key=d.%s WHERE stamp.revision IS NOT DISTINCT FROM d.%s%s%s ORDER BY %s LIMIT $%d) candidate ORDER BY candidate.score DESC,candidate.doc_key`,
-		distance, s.chunkTable(id), docs, key, s.stamps(), key, postgres.QuoteIdentifier(s.schema.RevisionColumn), filter, predicateSQL, distance, limitArg)
+	text := fmt.Sprintf(`SELECT candidate.doc_key,candidate.revision,candidate.score,candidate.chunk_index FROM (SELECT c.doc_key,stamp.revision,%s AS score,c.chunk_index FROM %s c JOIN %s d ON d.%s=c.doc_key JOIN %s stamp ON stamp.generation_id=$2 AND stamp.doc_key=d.%s WHERE stamp.revision IS NOT DISTINCT FROM d.%s%s%s ORDER BY %s LIMIT $%d) candidate ORDER BY candidate.score DESC,candidate.doc_key`,
+		fmt.Sprintf(ops.score, distance), s.chunkTable(id), docs, key, s.stamps(), key, postgres.QuoteIdentifier(s.schema.RevisionColumn), filter, predicateSQL, distance, limitArg)
 	return text, args, nil
 }
 

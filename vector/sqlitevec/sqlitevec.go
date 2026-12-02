@@ -110,7 +110,8 @@ CREATE TABLE IF NOT EXISTS %s (
     gen_key     UNIQUE,
     fingerprint TEXT NOT NULL,
     dimension   INTEGER NOT NULL,
-    state       TEXT NOT NULL
+    state       TEXT NOT NULL,
+    metric      TEXT
 );
 CREATE TABLE IF NOT EXISTS %s (
     ordinal     INTEGER NOT NULL,
@@ -134,6 +135,9 @@ CREATE INDEX IF NOT EXISTS %s ON %s (doc_key, revision);`,
 		s.stampsByDocRevisionIndex(), s.stampsTable())); err != nil {
 		return nil, fmt.Errorf("create bookkeeping tables: %w", err)
 	}
+	if err := s.ensureMetricColumn(ctx); err != nil {
+		return nil, err
+	}
 	var indexesExist bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?) AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?)`,
 		s.stampsByDocNumericIndex(), s.chunksByDocNumericIndex()).Scan(&indexesExist); err != nil {
@@ -149,6 +153,23 @@ CREATE INDEX IF NOT EXISTS %s ON %s (ordinal, %s, doc_key);`,
 			s.chunksByDocNumericIndex(), s.chunksTable(), numericDocKey("doc_key")))
 	}
 	return s, nil
+}
+
+// ensureMetricColumn adds the metric column to a generations table created
+// before generations recorded a metric. A NULL metric is cosine.
+func (s *Store[K, G]) ensureMetricColumn(ctx context.Context) error {
+	var present bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = 'metric')`,
+		s.generationsTable()).Scan(&present); err != nil {
+		return fmt.Errorf("check generation metric column: %w", err)
+	}
+	if present {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN metric TEXT`, s.generationsTable())); err != nil {
+		return fmt.Errorf("add generation metric column: %w", err)
+	}
+	return nil
 }
 
 func (s *Store[K, G]) generationsTable() string { return s.schema.VectorsPrefix + "_generations" }
@@ -184,6 +205,10 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	if model.Dimensions <= 0 {
 		return fmt.Errorf("generation dimension must be positive, got %d", model.Dimensions)
 	}
+	metric, err := model.Metric.Canonical()
+	if err != nil {
+		return err
+	}
 	fingerprint := model.Fingerprint()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -203,10 +228,10 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	}
 
 	res, err := tx.ExecContext(ctx, fmt.Sprintf(`
-INSERT INTO %s (gen_key, fingerprint, dimension, state) VALUES (?, ?, ?, ?)
+INSERT INTO %s (gen_key, fingerprint, dimension, state, metric) VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(gen_key) DO UPDATE SET state = excluded.state
 WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.generationsTable()),
-		gen, fingerprint, model.Dimensions, string(state))
+		gen, fingerprint, model.Dimensions, string(state), string(metric))
 	if err != nil {
 		return fmt.Errorf("upsert generation: %w", err)
 	}
@@ -216,13 +241,13 @@ WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.
 		return fmt.Errorf("generation %v already exists with different model fingerprint or dimension", gen)
 	}
 
-	ordinal, dimension, err := s.lookupGenerationTx(ctx, tx, gen)
+	layout, err := s.lookupGenerationTx(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-		`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%d] distance_metric=cosine)`,
-		s.vecTable(ordinal), dimension)); err != nil {
+		`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%d] distance_metric=%s)`,
+		s.vecTable(layout.ordinal), layout.dimension, vec0DistanceMetric(layout.metric))); err != nil {
 		return fmt.Errorf("create vec0 table: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -277,24 +302,50 @@ func (s *Store[K, G]) generationStateTx(ctx context.Context, tx *sql.Tx, gen G) 
 	return State(state), true, nil
 }
 
-func (s *Store[K, G]) lookupGeneration(ctx context.Context, gen G) (ordinal int64, dimension int, err error) {
-	return s.scanGeneration(s.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT ordinal, dimension FROM %s WHERE gen_key = ?`, s.generationsTable()), gen), gen)
+// generationLayout is what queries need to know about a generation.
+type generationLayout struct {
+	ordinal   int64
+	dimension int
+	metric    vector.Metric
 }
 
-func (s *Store[K, G]) lookupGenerationTx(ctx context.Context, tx *sql.Tx, gen G) (int64, int, error) {
-	return s.scanGeneration(tx.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT ordinal, dimension FROM %s WHERE gen_key = ?`, s.generationsTable()), gen), gen)
-}
-
-func (s *Store[K, G]) scanGeneration(row *sql.Row, gen G) (int64, int, error) {
-	var ordinal int64
-	var dimension int
-	if err := row.Scan(&ordinal, &dimension); err != nil {
-		if err == sql.ErrNoRows {
-			return 0, 0, fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
-		}
-		return 0, 0, fmt.Errorf("lookup generation %v: %w", gen, err)
+// vec0DistanceMetric names the vec0 KNN metric. vec0 has no inner-product
+// metric; inner-product generations never use vec0 MATCH and rank with
+// innerProductDistanceSQL instead, so their table keeps the l2 default.
+func vec0DistanceMetric(metric vector.Metric) string {
+	if metric == vector.MetricCosine {
+		return "cosine"
 	}
-	return ordinal, dimension, nil
+	return "l2"
+}
+
+func (s *Store[K, G]) layoutQuery() string {
+	return fmt.Sprintf(`SELECT ordinal, dimension, COALESCE(metric, 'cosine') FROM %s WHERE gen_key = ?`, s.generationsTable())
+}
+
+func (s *Store[K, G]) lookupGeneration(ctx context.Context, gen G) (generationLayout, error) {
+	return s.scanGeneration(s.db.QueryRowContext(ctx, s.layoutQuery(), gen), gen)
+}
+
+func (s *Store[K, G]) lookupGenerationTx(ctx context.Context, tx *sql.Tx, gen G) (generationLayout, error) {
+	return s.scanGeneration(tx.QueryRowContext(ctx, s.layoutQuery(), gen), gen)
+}
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func (s *Store[K, G]) scanGeneration(row rowScanner, gen G) (generationLayout, error) {
+	var layout generationLayout
+	var metric string
+	if err := row.Scan(&layout.ordinal, &layout.dimension, &metric); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return generationLayout{}, fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
+		}
+		return generationLayout{}, fmt.Errorf("lookup generation %v: %w", gen, err)
+	}
+	canonical, err := vector.Metric(metric).Canonical()
+	if err != nil {
+		return generationLayout{}, fmt.Errorf("generation %v: %w", gen, err)
+	}
+	layout.metric = canonical
+	return layout, nil
 }

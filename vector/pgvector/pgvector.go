@@ -92,6 +92,9 @@ type Store[K comparable, G ~string] struct {
 	db     *sql.DB
 	schema Schema
 	ext    string
+	// metricColumn reports whether the generations table records a metric.
+	// Catalogs installed before metrics existed hold only cosine generations.
+	metricColumn bool
 }
 
 // New attaches to installed tables without running DDL.
@@ -109,6 +112,10 @@ func New[K comparable, G ~string](ctx context.Context, db *sql.DB, schema Schema
 	s := &Store[K, G]{db: db, schema: schema, ext: ext}
 	if err := checkCatalog(ctx, db, schema); err != nil {
 		return nil, err
+	}
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=pg_catalog.to_regclass($1) AND attname='metric' AND attnum>0 AND NOT attisdropped)`,
+		postgres.QuoteIdentifier(schema.Prefix+"_generations")).Scan(&s.metricColumn); err != nil {
+		return nil, fmt.Errorf("check generation metric column: %w", err)
 	}
 	if schema.SharedChunks {
 		name := schema.Prefix + "_chunks"

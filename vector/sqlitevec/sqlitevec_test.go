@@ -60,7 +60,7 @@ func (rowsErrConn) ExecContext(_ context.Context, query string, _ []driver.Named
 }
 
 func (rowsErrConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
-	return &rowsErrRows{indexCheck: strings.Contains(query, "sqlite_master")}, nil
+	return &rowsErrRows{indexCheck: strings.Contains(query, "sqlite_master") || strings.Contains(query, "pragma_table_info")}, nil
 }
 
 type rowsErrTx struct{}

@@ -129,6 +129,26 @@ pipeline. Preserve these invariants when changing it.
   skip after a permanent encode failure — without it, one poison document
   would wedge every future fill.
 
+## Metrics are part of a generation
+
+- `Generation.Metric` selects cosine (the zero value), L2, or inner product.
+  It is part of the fingerprint, except that `MetricCosine` encodes as the
+  zero value so existing cosine fingerprints never change.
+- Every backend ranks by a distance where lower is closer: cosine distance,
+  Euclidean distance, or the negated inner product. `Metric.ScoreFromDistance`
+  is the one conversion to `Hit.Score`, so higher scores are closer under
+  every metric.
+- Both backends store the metric on the generation row. A NULL or missing
+  metric is cosine, so catalogs created before metrics existed keep working.
+  sqlitevec adds the column in `New`; pgvector adds it in `Install` and refuses
+  non-cosine generations until it exists.
+- sqlite-vec has no inner-product distance or vec0 metric. Inner-product
+  generations score every row with `-(a.b) = (|a-b|^2 - |a+b|^2) / 4`, binding
+  the query and its negation, and never use vec0 `MATCH`.
+- pgvector stores halfvec. Cosine generations scale each vector so its largest
+  component is one; L2 and inner product depend on magnitude, so their vectors
+  are stored unscaled and must fit half precision.
+
 ## Merge semantics
 
 - `Merge` takes per-generation lists in descending preference and keeps

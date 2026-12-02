@@ -15,6 +15,7 @@ type generationRow struct {
 	fingerprint string
 	dim         int
 	state       vector.State
+	metric      vector.Metric
 }
 
 func (s *Store[K, G]) lifecycleLock(ctx context.Context, tx *sql.Tx) error {
@@ -37,14 +38,24 @@ func (s *Store[K, G]) lookup(ctx context.Context, q interface {
 	if lock {
 		suffix = " FOR UPDATE"
 	}
-	err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,fingerprint,dimension,state FROM %s WHERE gen_key=$1%s`, s.generations(), suffix), gen).Scan(&r.id, &r.fingerprint, &r.dim, &r.state)
+	metric := "'cosine'"
+	if s.metricColumn {
+		metric = "COALESCE(metric,'cosine')"
+	}
+	err := q.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,fingerprint,dimension,state,%s FROM %s WHERE gen_key=$1%s`, metric, s.generations(), suffix), gen).Scan(&r.id, &r.fingerprint, &r.dim, &r.state, &r.metric)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("generation %v: %w", gen, vector.ErrGenerationNotFound)
 	}
-	if err == nil && !knownState(r.state) {
+	if err != nil {
+		return r, err
+	}
+	if !knownState(r.state) {
 		return r, fmt.Errorf("generation %v has unknown generation state %q", gen, r.state)
 	}
-	return r, err
+	if r.metric, err = r.metric.Canonical(); err != nil {
+		return r, fmt.Errorf("generation %v: %w", gen, err)
+	}
+	return r, nil
 }
 
 func knownState(state vector.State) bool {
@@ -57,9 +68,18 @@ func knownState(state vector.State) bool {
 }
 
 // insertGeneration adds a missing generation. A concurrent insert is read back instead.
-func (s *Store[K, G]) insertGeneration(ctx context.Context, tx *sql.Tx, gen G, fingerprint string, dimensions int, state vector.State) (generationRow, error) {
-	r := generationRow{fingerprint: fingerprint, dim: dimensions, state: state}
-	err := tx.QueryRowContext(ctx, fmt.Sprintf(`INSERT INTO %s (gen_key,fingerprint,dimension,state) VALUES ($1,$2,$3,$4) ON CONFLICT(gen_key) DO NOTHING RETURNING id`, s.generations()), gen, fingerprint, dimensions, state).Scan(&r.id)
+func (s *Store[K, G]) insertGeneration(ctx context.Context, tx *sql.Tx, gen G, fingerprint string, dimensions int, state vector.State, metric vector.Metric) (generationRow, error) {
+	r := generationRow{fingerprint: fingerprint, dim: dimensions, state: state, metric: metric}
+	if !s.metricColumn && metric != vector.MetricCosine {
+		return r, fmt.Errorf("generation %v: %s needs a metric column on %s; run Install", gen, metric, s.generations())
+	}
+	query := fmt.Sprintf(`INSERT INTO %s (gen_key,fingerprint,dimension,state) VALUES ($1,$2,$3,$4) ON CONFLICT(gen_key) DO NOTHING RETURNING id`, s.generations())
+	args := []any{gen, fingerprint, dimensions, state}
+	if s.metricColumn {
+		query = fmt.Sprintf(`INSERT INTO %s (gen_key,fingerprint,dimension,state,metric) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(gen_key) DO NOTHING RETURNING id`, s.generations())
+		args = append(args, string(metric))
+	}
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&r.id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.lookup(ctx, tx, gen, true)
 	}
@@ -67,7 +87,7 @@ func (s *Store[K, G]) insertGeneration(ctx context.Context, tx *sql.Tx, gen G, f
 }
 
 // ensureStorage creates a generation's chunk table and HNSW index unless the table exists.
-func (s *Store[K, G]) ensureStorage(ctx context.Context, tx *sql.Tx, id int64, dimensions int) error {
+func (s *Store[K, G]) ensureStorage(ctx context.Context, tx *sql.Tx, id int64, dimensions int, metric vector.Metric) error {
 	var exists bool
 	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.chunks(id)).Scan(&exists); err != nil || exists {
 		return err
@@ -76,7 +96,7 @@ func (s *Store[K, G]) ensureStorage(ctx context.Context, tx *sql.Tx, id int64, d
 	if err := tx.QueryRowContext(ctx, `SELECT format_type(a.atttypid,a.atttypmod) FROM pg_attribute a WHERE a.attrelid=to_regclass($1) AND a.attname='doc_key' AND a.attnum>0`, s.stamps()).Scan(&keyType); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (doc_key %s NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, chunk_index INTEGER NOT NULL, embedding %s.halfvec(%d) NOT NULL, PRIMARY KEY(doc_key,chunk_index)); CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding %s.halfvec_cosine_ops)`, s.chunks(id), keyType, postgres.QuoteIdentifier(s.schema.DocsTable), postgres.QuoteIdentifier(s.schema.IDColumn), postgres.QuoteIdentifier(s.ext), dimensions, postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d_hnsw", s.schema.Prefix, id)), s.chunks(id), postgres.QuoteIdentifier(s.ext)))
+	_, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (doc_key %s NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, chunk_index INTEGER NOT NULL, embedding %s.halfvec(%d) NOT NULL, PRIMARY KEY(doc_key,chunk_index)); CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding %s.%s)`, s.chunks(id), keyType, postgres.QuoteIdentifier(s.schema.DocsTable), postgres.QuoteIdentifier(s.schema.IDColumn), postgres.QuoteIdentifier(s.ext), dimensions, postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d_hnsw", s.schema.Prefix, id)), s.chunks(id), postgres.QuoteIdentifier(s.ext), metricOps[metric].opclass))
 	if err != nil {
 		return fmt.Errorf("create generation storage: %w", err)
 	}
@@ -94,6 +114,10 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	if model.Dimensions <= 0 || model.Dimensions > 4000 {
 		return fmt.Errorf("invalid generation dimension %d", model.Dimensions)
 	}
+	metric, err := model.Metric.Canonical()
+	if err != nil {
+		return err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
@@ -104,7 +128,7 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	}
 	row, err := s.lookup(ctx, tx, gen, true)
 	if errors.Is(err, vector.ErrGenerationNotFound) {
-		row, err = s.insertGeneration(ctx, tx, gen, model.Fingerprint(), model.Dimensions, state)
+		row, err = s.insertGeneration(ctx, tx, gen, model.Fingerprint(), model.Dimensions, state, metric)
 	}
 	if err != nil {
 		return err
@@ -115,14 +139,14 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	if row.state == vector.StateRetired && (!s.schema.SharedChunks || state != vector.StateBuilding) {
 		return vector.ErrRetired
 	}
-	if row.fingerprint != model.Fingerprint() || row.dim != model.Dimensions {
+	if row.fingerprint != model.Fingerprint() || row.dim != model.Dimensions || row.metric != metric {
 		return fmt.Errorf("generation %v has different model", gen)
 	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET state=$1 WHERE id=$2`, s.generations()), state, row.id); err != nil {
 		return err
 	}
 	if !s.schema.SharedChunks {
-		if err = s.ensureStorage(ctx, tx, row.id, model.Dimensions); err != nil {
+		if err = s.ensureStorage(ctx, tx, row.id, model.Dimensions, metric); err != nil {
 			return err
 		}
 	}

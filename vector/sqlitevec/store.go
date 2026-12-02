@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math"
 
 	"go.kenn.io/kit/vector"
 )
@@ -14,10 +13,11 @@ import (
 // When the schema names a revision column, each row's revision is returned
 // so SaveVectors can stamp optimistically.
 func (s *Store[K, G]) PendingForGeneration(ctx context.Context, gen G, after *K, limit int) ([]vector.Pending[K], error) {
-	ordinal, _, err := s.lookupGeneration(ctx, gen)
+	layout, err := s.lookupGeneration(ctx, gen)
 	if err != nil {
 		return nil, err
 	}
+	ordinal := layout.ordinal
 	columns := fmt.Sprintf("d.%s, d.%s", s.schema.IDColumn, s.schema.ContentColumn)
 	args := []any{ordinal}
 	if after != nil {
@@ -110,13 +110,14 @@ func (s *Store[K, G]) SaveVectors(ctx context.Context, gen G, doc K, revision an
 	if revision != nil && s.schema.RevisionColumn == "" {
 		return fmt.Errorf("revision given for document %v but schema names no revision column", doc)
 	}
-	ordinal, dimension, err := s.lookupGeneration(ctx, gen)
+	layout, err := s.lookupGeneration(ctx, gen)
 	if err != nil {
 		return err
 	}
+	ordinal := layout.ordinal
 	for _, cv := range vectors {
-		if len(cv.Vector) != dimension {
-			return fmt.Errorf("chunk %d has %d dimensions, generation expects %d", cv.ChunkIndex, len(cv.Vector), dimension)
+		if len(cv.Vector) != layout.dimension {
+			return fmt.Errorf("chunk %d has %d dimensions, generation expects %d", cv.ChunkIndex, len(cv.Vector), layout.dimension)
 		}
 	}
 
@@ -389,8 +390,8 @@ SELECT gen_key FROM %s
 // queryGenerationSQL builds QueryGeneration's statement: the KNN runs
 // against the vec0 table alone (its required form), then joins to the chunk
 // map to recover document keys and to the source and stamps tables to keep
-// only covered documents. expr is the placeholder expression for the query
-// vector; the statement binds (query vector, limit, ordinal) in that order.
+// only covered documents. The statement binds the generation's query-vector
+// arguments, then limit and ordinal.
 //
 // MATERIALIZED and CROSS JOIN are load-bearing, not style. Without them
 // SQLite is free to plan the CTE as a co-routine on the inner side of the
@@ -399,17 +400,17 @@ SELECT gen_key FROM %s
 // single scan takes ~300ms. MATERIALIZED forces one evaluation of the KNN,
 // and CROSS JOIN pins knn as the outermost loop so the chunk map is probed
 // by its (ordinal, vec_rowid) index limit times, never the reverse.
-func (s *Store[K, G]) queryGenerationSQL(ordinal int64, expr string) string {
-	return s.candidateCTEs(ordinal, expr, "", "", false) +
+func (s *Store[K, G]) queryGenerationSQL(layout generationLayout) string {
+	return s.candidateCTEs(layout, "", "", false) +
 		" SELECT doc_key, chunk_index, distance, revision FROM candidates ORDER BY distance, vec_rowid"
 }
 
 func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.Vector, limit int) ([]vector.Hit[K], error) {
-	ordinal, expr, value, err := s.prepareQuery(ctx, gen, query)
+	layout, queryArgs, err := s.prepareQuery(ctx, gen, query)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, s.queryGenerationSQL(ordinal, expr), value, limit, ordinal)
+	rows, err := s.db.QueryContext(ctx, s.queryGenerationSQL(layout), append(queryArgs, limit, layout.ordinal)...)
 	if err != nil {
 		return nil, fmt.Errorf("query generation: %w", err)
 	}
@@ -426,7 +427,7 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 		if err := rows.Scan(&doc, &chunkIndex, &distance, &revision); err != nil {
 			return nil, fmt.Errorf("scan hit: %w", err)
 		}
-		score, err := scoreFromDistance(distance)
+		score, err := layout.score(distance)
 		if err != nil {
 			return nil, err
 		}
@@ -435,19 +436,59 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 	return hits, rows.Err()
 }
 
-// ScoreFromDistance turns a raw neighbor distance into the similarity stored
-// on a hit. A NaN or infinite distance makes the score non-finite, which is
+// ScoreFromDistance turns a raw cosine distance into the similarity stored
+// on a hit. Generations with another metric convert with
+// vector.Metric.ScoreFromDistance. A NaN or infinite distance makes the score non-finite, which is
 // an error and is not stored.
 func ScoreFromDistance(distance float64) (float32, error) {
 	return scoreFromDistance(distance)
 }
 
 func scoreFromDistance(distance float64) (float32, error) {
-	score := float32(1 - distance)
-	if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
-		return 0, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+	return generationLayout{metric: vector.MetricCosine}.score(distance)
+}
+
+// score converts a distance column to Hit.Score for the generation's metric.
+func (layout generationLayout) score(distance float64) (float32, error) {
+	score, err := layout.metric.ScoreFromDistance(distance)
+	if err != nil {
+		return 0, fmt.Errorf("sqlitevec: %w", err)
 	}
 	return score, nil
+}
+
+// distanceArgs binds query for distanceSQL and the KNN window. Inner
+// product binds the query and its negation.
+func (layout generationLayout) distanceArgs(query vector.Vector) []any {
+	_, value, _ := vectorValue(query)
+	if layout.metric != vector.MetricInnerProduct {
+		return []any{value}
+	}
+	negated := make([]float32, len(query))
+	for i, component := range query {
+		negated[i] = -component
+	}
+	_, negatedValue, _ := vectorValue(negated)
+	return []any{value, negatedValue}
+}
+
+// distanceSelect selects columns plus distance, the ranking distance between
+// column and the query bound by distanceArgs: the cosine or Euclidean
+// distance, or the negated inner product. from is the statement's FROM
+// clause. sqlite-vec has no inner-product function, so inner product uses
+// -(a.b) = (|a-b|^2 - |a+b|^2) / 4, binding the query and its negation; its
+// rows also carry the dq and dn columns that formula reads.
+func (layout generationLayout) distanceSelect(columns, column, from string) string {
+	switch layout.metric {
+	case vector.MetricInnerProduct:
+		return fmt.Sprintf(`SELECT m.*, (m.dq * m.dq - m.dn * m.dn) / 4.0 AS distance FROM (
+        SELECT %s, vec_distance_l2(%s, vec_f32(?)) AS dq, vec_distance_l2(%s, vec_f32(?)) AS dn %s) m`,
+			columns, column, column, from)
+	case vector.MetricL2:
+		return fmt.Sprintf("SELECT %s, vec_distance_l2(%s, vec_f32(?)) AS distance %s", columns, column, from)
+	default:
+		return fmt.Sprintf("SELECT %s, vec_distance_cosine(%s, vec_f32(?)) AS distance %s", columns, column, from)
+	}
 }
 
 // txQuerier is the read surface shared by *sql.DB and *sql.Tx.

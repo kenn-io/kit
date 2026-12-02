@@ -1,5 +1,7 @@
 package sqlitevec
 
+import "go.kenn.io/kit/vector"
+
 func (s *Store[K, G]) PendingQueryForTest(columns string, cursor bool) string {
 	return s.pendingQuery(columns, cursor)
 }
@@ -14,9 +16,6 @@ func (s *Store[K, G]) CoverageQueryForTest(where string) string {
 func (s *Store[K, G]) QueryGenerationSQLForTest(
 	ordinal int64, query []float32, limit int,
 ) (string, []any, error) {
-	expr, value, err := vectorValue(query)
-	if err != nil {
-		return "", nil, err
-	}
-	return s.queryGenerationSQL(ordinal, expr), []any{value, limit, ordinal}, nil
+	layout := generationLayout{ordinal: ordinal, dimension: len(query), metric: vector.MetricCosine}
+	return s.queryGenerationSQL(layout), append(layout.distanceArgs(query), limit, ordinal), nil
 }
