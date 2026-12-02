@@ -302,7 +302,7 @@ func TestStagingSweepRejectsSymlinkedStoreDirectory(t *testing.T) {
 				require.NoError(t, err)
 				_, err = SweepLooseStaging(t.Context(), layout, lease)
 				require.NoError(t, lease.Release())
-				assert.Error(t, err)
+				require.Error(t, err)
 			} else {
 				catalog := newMaintenanceCatalog()
 				maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
@@ -311,7 +311,7 @@ func TestStagingSweepRejectsSymlinkedStoreDirectory(t *testing.T) {
 				} else {
 					_, err = maintainer.SweepOrphans(t.Context())
 				}
-				assert.Error(t, err)
+				require.Error(t, err)
 			}
 			assert.Equal(t, []byte("report"), mustReadFile(t, file))
 		})
