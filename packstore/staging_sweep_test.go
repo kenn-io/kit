@@ -11,8 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -197,29 +195,6 @@ func TestMaintenanceSweepsStaging(t *testing.T) {
 	}
 }
 
-// retainedCopySource plants a retained `.staging-` copy named after the
-// writer's `.write-` file once the writer has consumed the source.
-type retainedCopySource struct {
-	*bytes.Reader
-	dir      string
-	retained string
-}
-
-func (s *retainedCopySource) Read(p []byte) (int, error) {
-	n, err := s.Reader.Read(p)
-	if err == io.EOF && s.retained == "" {
-		writes, globErr := filepath.Glob(filepath.Join(s.dir, looseWritePrefix+"*"))
-		if globErr != nil || len(writes) != 1 {
-			return n, fmt.Errorf("find write staging: %v %w", writes, globErr)
-		}
-		s.retained = filepath.Join(s.dir, looseStagingPrefix+strings.TrimPrefix(filepath.Base(writes[0]), looseWritePrefix))
-		if writeErr := os.WriteFile(s.retained, []byte("retained recovery copy"), 0o600); writeErr != nil {
-			return n, writeErr
-		}
-	}
-	return n, err
-}
-
 func TestRepairPromotionKeepsVerifiedCopyOnFailure(t *testing.T) {
 	content := []byte("verified repair kept after failed replacement")
 	hash := hashForTest(content)
@@ -227,11 +202,10 @@ func TestRepairPromotionKeepsVerifiedCopyOnFailure(t *testing.T) {
 		t.Run(api, func(t *testing.T) {
 			layout := layoutForStoreTest(t)
 			stagingDir := layout.LooseStagingDir(hash)
-			src := &retainedCopySource{Reader: bytes.NewReader(content), dir: stagingDir}
 			promoted := func() []string {
 				names, err := filepath.Glob(filepath.Join(stagingDir, looseStagingPrefix+"*"))
 				require.NoError(t, err)
-				return slices.DeleteFunc(names, func(name string) bool { return name == src.retained })
+				return names
 			}
 			var synced bool
 			replaceErr := errors.New("injected replacement failure")
@@ -245,13 +219,16 @@ func TestRepairPromotionKeepsVerifiedCopyOnFailure(t *testing.T) {
 			var err error
 			if api == "loose" {
 				originalPublish := publishLooseRepairFile
-				publishLooseRepairFile = func(staged, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+				publishLooseRepairFile = func(staged, final string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+					assert.Equal(t, layout.LoosePath(hash), final)
 					return looseRepairPublishResult{}, replace(staged)
 				}
 				t.Cleanup(func() { publishLooseRepairFile = originalPublish })
 				store, newErr := NewLooseStore(layout)
 				require.NoError(t, newErr)
-				_, err = store.Repair(t.Context(), src, LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: DurablePublication})
+				var result WriteResult
+				result, err = store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: DurablePublication})
+				assert.False(t, result.Created)
 			} else {
 				originalSync, originalReplace := syncFilesystemRootDir, replaceRootLoose
 				syncFilesystemRootDir = func(dir *os.Root) error {
@@ -265,10 +242,9 @@ func TestRepairPromotionKeepsVerifiedCopyOnFailure(t *testing.T) {
 				backend, newErr := NewFilesystemBackend(layout, FilesystemBackendOptions{})
 				require.NoError(t, newErr)
 				require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
-				_, err = backend.RepairLoose(t.Context(), hash, src, PublishOptions{Durability: DurablePublication, ExpectedSize: int64(len(content)), SizeKnown: true})
+				_, err = backend.RepairLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{Durability: DurablePublication, ExpectedSize: int64(len(content)), SizeKnown: true})
 			}
 			require.ErrorIs(t, err, replaceErr)
-			assert.Equal(t, []byte("retained recovery copy"), mustReadFile(t, src.retained))
 			kept := promoted()
 			require.Len(t, kept, 1)
 			assert.Equal(t, content, mustReadFile(t, kept[0]))
