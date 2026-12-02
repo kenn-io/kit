@@ -102,7 +102,7 @@
 
 ## Orphan removal
 
-- Writes stage under `.write-`; once replacement is known, rename the selected repair copy to a fresh `.staging-<hash>-<id>` name before verification, so a stopped repair stays out of maintenance sweeps.
+- Writes stage under `.write-`; restores use `.write-restore-` so maintenance can find them in shards regardless of the store layout. Once replacement is known, rename the selected repair copy to a fresh `.staging-<hash>-<id>` name before verification, so a stopped repair stays out of maintenance sweeps.
 - On Windows, when a failed `LooseStore` publication returns `KeepStaging`, retain the copy as `.staging-<hash>` if that name is free and under its unique name otherwise; never overwrite an earlier copy. Remove the copy on every other normal return, including all root-backed repairs (`FilesystemBackend.RepairLoose`, `RestoreLoose`).
 
 - `Pack` removes unreferenced canonical loose files only at its end, after

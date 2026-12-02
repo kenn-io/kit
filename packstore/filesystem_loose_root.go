@@ -86,7 +86,11 @@ func (b *FilesystemBackend) publishLooseRoot(
 			resultErr = errors.Join(resultErr, syncFilesystemRootDir(stagingRoot))
 		}
 	}()
-	raw, err := createRootStagedLoose(stagingRoot, looseWritePrefix)
+	prefix := looseWritePrefix
+	if mode == looseRestore {
+		prefix = looseRestorePrefix
+	}
+	raw, err := createRootStagedLoose(stagingRoot, prefix)
 	if err != nil {
 		return result, err
 	}
@@ -94,7 +98,7 @@ func (b *FilesystemBackend) publishLooseRoot(
 	var compressed *rootStagedLoose
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createRootStagedLoose(stagingRoot, looseWritePrefix)
+		compressed, err = createRootStagedLoose(stagingRoot, prefix)
 		if err != nil {
 			return result, err
 		}

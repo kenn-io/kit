@@ -74,9 +74,6 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 	}
 	for _, api := range []string{"loose", "backend", "loose-repair", "backend-repair", "restore"} {
 		for _, mode := range []string{"same", "store"} {
-			if api == "restore" && mode == "store" {
-				continue
-			}
 			t.Run(api+"/"+mode, func(t *testing.T) {
 				root := t.TempDir()
 				opts := LayoutOptions{Staging: StagingSameDirectory}
@@ -103,6 +100,9 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 				_ = cmd.Wait()
 				hash := hashForTest(bytes.Repeat([]byte{0}, 128<<10))
 				stagingDir := layout.LooseStagingDir(hash)
+				if api == "restore" {
+					stagingDir = filepath.Dir(layout.LoosePath(hash))
+				}
 				paths, err := filepath.Glob(filepath.Join(stagingDir, looseWritePrefix+"*"))
 				require.NoError(t, err)
 				require.Len(t, paths, 1)
@@ -294,6 +294,8 @@ func TestStoreStagingSweepLeavesShardFiles(t *testing.T) {
 					shardFile := filepath.Join(layout.Root(), "ab", ".write-app")
 					require.NoError(t, os.MkdirAll(filepath.Dir(shardFile), 0o700))
 					require.NoError(t, os.WriteFile(shardFile, []byte("application"), 0o600))
+					restoreFile := filepath.Join(filepath.Dir(shardFile), looseRestorePrefix+"partial")
+					require.NoError(t, os.WriteFile(restoreFile, []byte("restore"), 0o600))
 					dir := layout.LooseStagingDir(hashForTest([]byte("content")))
 					require.NoError(t, os.MkdirAll(dir, 0o700))
 					staged := filepath.Join(dir, ".write-partial")
@@ -321,7 +323,8 @@ func TestStoreStagingSweepLeavesShardFiles(t *testing.T) {
 							stats = result.Staging
 						}
 					}
-					assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 7}, stats)
+					assert.Equal(t, StagingSweepStats{FilesRemoved: 2, BytesRemoved: 14}, stats)
+					assert.NoFileExists(t, restoreFile)
 					assert.NoFileExists(t, staged)
 					assert.FileExists(t, retained)
 					assert.FileExists(t, shardFile)

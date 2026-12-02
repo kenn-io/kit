@@ -25,6 +25,7 @@ import (
 const (
 	looseStagingPrefix   = ".staging-"
 	looseWritePrefix     = ".write-"
+	looseRestorePrefix   = ".write-restore-"
 	looseCopyBufferBytes = 32 << 10
 	looseZstdWindowBytes = 1 << 20
 )

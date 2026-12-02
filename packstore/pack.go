@@ -1515,7 +1515,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			if err := ctx.Err(); err != nil {
 				return removed, deferred, err
 			}
-			if staging != nil && m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix) && file.Type().IsRegular() {
+			if staging != nil && file.Type().IsRegular() && (strings.HasPrefix(file.Name(), looseRestorePrefix) || m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix)) {
 				*staging = append(*staging, filepath.Join(shard.Name(), file.Name()))
 			}
 			hash, encoding, ok := parseCanonicalLooseName(file.Name())
@@ -1588,8 +1588,8 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 }
 
 // sweepLooseStagingCollected removes abandoned .write- files: the collected
-// shard paths for same-directory staging or the configured store directory.
-// If the caller has not scanned same-directory shards, it scans them here.
+// shard paths and the configured store directory. Restore files use their own
+// prefix in shards when the store stages ordinary writes elsewhere.
 func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []string, shardsScanned bool) (StagingSweepStats, error) {
 	var stats StagingSweepStats
 	root, err := os.OpenRoot(layout.Root())
@@ -1635,7 +1635,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 	if layout.staging == StagingStoreDirectory {
 		dirs = append(dirs, layout.stagingDir)
 	}
-	if layout.staging == StagingSameDirectory && !shardsScanned {
+	if !shardsScanned {
 		entries, err := readDir(".")
 		if err != nil {
 			return stats, err
@@ -1661,7 +1661,11 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 			if err := ctx.Err(); err != nil {
 				return stats, err
 			}
-			if !strings.HasPrefix(entry.Name(), looseWritePrefix) || !entry.Type().IsRegular() {
+			prefix := looseWritePrefix
+			if layout.staging == StagingStoreDirectory && dir != layout.stagingDir {
+				prefix = looseRestorePrefix
+			}
+			if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
 				continue
 			}
 			if err := remove(filepath.Join(dir, entry.Name())); err != nil {
