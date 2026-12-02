@@ -77,6 +77,17 @@ func (l *Lease) ValidateMutation() error {
 	return nil
 }
 
+// ValidateMaintenance reports whether the lease is a live maintenance lease.
+func (l *Lease) ValidateMaintenance() error {
+	if err := l.Validate(); err != nil {
+		return err
+	}
+	if l.state.kind != maintenanceLease {
+		return ErrWrongLeaseKind
+	}
+	return nil
+}
+
 // AcquireMutation waits until no maintenance lease is active or queued.
 func (c *Coordinator) AcquireMutation(ctx context.Context) (*Lease, error) {
 	if err := ctx.Err(); err != nil {

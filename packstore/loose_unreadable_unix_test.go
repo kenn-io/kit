@@ -20,6 +20,39 @@ const (
 	nonWritableShardPackingChild = "KIT_PACKSTORE_NONWRITABLE_SHARD_PACKING_CHILD"
 )
 
+func TestStagingSweepContinuesPastDeniedPaths(t *testing.T) {
+	if os.Getenv("KIT_STAGING_DENIED_CHILD") != "" {
+		root, err := os.MkdirTemp("", "kit-staging-denied-") //nolint:usetesting // shared with the re-exec child
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+		layout, err := NewLayout(root, LayoutOptions{Staging: StagingSameDirectory})
+		require.NoError(t, err)
+		prefix := looseWritePrefix
+		for _, shard := range []string{"aa", "ab", "ac"} {
+			dir := filepath.Join(root, shard)
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, prefix+"partial"), []byte("data"), 0o600))
+		}
+		require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o500))
+		require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0))
+		dropUnreadableRemovalPrivileges(t, root)
+		t.Cleanup(func() {
+			require.NoError(t, os.Chmod(filepath.Join(root, "aa"), 0o700))
+			require.NoError(t, os.Chmod(filepath.Join(root, "ac"), 0o700))
+		})
+		stats, err := sweepLooseStagingCollected(t.Context(), layout, nil, false)
+		require.NoError(t, err)
+		assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 4}, stats)
+		assert.FileExists(t, filepath.Join(root, "aa", prefix+"partial"))
+		assert.NoFileExists(t, filepath.Join(root, "ab", prefix+"partial"))
+		return
+	}
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepContinuesPastDeniedPaths$")
+	command.Env = append(os.Environ(), "KIT_STAGING_DENIED_CHILD=1")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
+}
+
 func TestPackRetainsReadableLooseSourceWhenShardDeniesCleanup(t *testing.T) {
 	if os.Getenv(nonWritableShardPackingChild) != "" {
 		runNonWritableShardPackingChild(t)
@@ -182,4 +215,33 @@ func dropUnreadableRemovalPrivileges(t *testing.T, root string) {
 	// explicit without depending on elapsed time.
 	_, err := os.Stat(root)
 	require.NoError(err)
+}
+
+func TestStagingSweepClosesShardDirectories(t *testing.T) {
+	if os.Getenv("KIT_STAGING_LIMIT_CHILD") == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStagingSweepClosesShardDirectories$")
+		cmd.Env = append(os.Environ(), "KIT_STAGING_LIMIT_CHILD=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return
+	}
+	layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingSameDirectory})
+	require.NoError(t, err)
+	for i := range 256 {
+		dir := filepath.Join(layout.Root(), fmt.Sprintf("%02x", i))
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".write-partial"), []byte("x"), 0o600))
+	}
+	var limit unix.Rlimit
+	require.NoError(t, unix.Getrlimit(unix.RLIMIT_NOFILE, &limit))
+	original := limit
+	limit.Cur = min(limit.Cur, 128)
+	require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &limit))
+	t.Cleanup(func() { require.NoError(t, unix.Setrlimit(unix.RLIMIT_NOFILE, &original)) })
+	lease, err := NewCoordinator().AcquireMaintenance(t.Context())
+	require.NoError(t, err)
+	stats, err := SweepLooseStaging(t.Context(), layout, lease)
+	require.NoError(t, lease.Release())
+	require.NoError(t, err)
+	assert.Equal(t, 256, stats.FilesRemoved)
 }

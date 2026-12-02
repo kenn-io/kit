@@ -23,6 +23,9 @@ import (
 )
 
 const (
+	looseStagingPrefix   = ".staging-"
+	looseWritePrefix     = ".write-"
+	looseRestorePrefix   = ".write-restore-"
 	looseCopyBufferBytes = 32 << 10
 	looseZstdWindowBytes = 1 << 20
 )
@@ -352,7 +355,7 @@ func (s *filesystemLooseStore) publish(
 			resultErr = errors.Join(resultErr, fmt.Errorf("packstore: clean loose staging: %w", err))
 		}
 	}()
-	raw, err := createLooseStagingFile(stagingDir)
+	raw, err := createLooseStagingFile(stagingDir, looseWritePrefix)
 	if raw != nil {
 		staged = append(staged, raw)
 	}
@@ -363,7 +366,7 @@ func (s *filesystemLooseStore) publish(
 	var compressed *stagedLooseFile
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createLooseStagingFile(stagingDir)
+		compressed, err = createLooseStagingFile(stagingDir, looseWritePrefix)
 		if compressed != nil {
 			staged = append(staged, compressed)
 		}
@@ -520,6 +523,19 @@ func (s *filesystemLooseStore) publish(
 		return identity, err
 	}
 	if replace {
+		// Publication can leave this copy holding the only good bytes, so move
+		// it out of reach of staging sweeps first. A fresh name never replaces
+		// an earlier retained copy.
+		protected := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String()+"-"+pack.NewPackID())
+		if err := atomicfile.Replace(selected.path, protected); err != nil {
+			return identity, fmt.Errorf("packstore: protect repair staging: %w", err)
+		}
+		selected.path = protected
+		if opts.Durability == DurablePublication {
+			if err := syncLooseStagingDir(stagingDir); err != nil {
+				return identity, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
+			}
+		}
 		pin, err := pinAndVerifyStagedLooseRepair(ctx, selected.path, identity)
 		if err != nil {
 			return identity, fmt.Errorf("packstore: verify staged loose repair: %w", err)
@@ -692,8 +708,8 @@ func hexNibble(value byte) byte {
 	return value - 'a' + 10
 }
 
-func createLooseStagingFile(dir string) (*stagedLooseFile, error) {
-	file, err := os.CreateTemp(dir, ".staging-")
+func createLooseStagingFile(dir, prefix string) (*stagedLooseFile, error) {
+	file, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}

@@ -87,6 +87,8 @@ type PackStats struct {
 	// they were below MinSealBytes and younger than MaxLooseAge.
 	LooseSealDeferred bool
 	BudgetExhausted   bool
+	// Staging reports loose staging files cleaned up during maintenance.
+	Staging StagingSweepStats
 }
 
 // Pack repairs inventory, reconciles orphan packs, packs loose members, and
@@ -168,10 +170,16 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 			return stats, err
 		}
 	}
-	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats); err != nil {
+	var staging []string
+	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging); err != nil {
 		return stats, err
 	}
-	return stats, nil
+	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		stats.Staging.Truncated = true
+		err = nil
+	}
+	return stats, err
 }
 
 // verificationProgress tracks one pass through a bounded verification sweep.
@@ -1390,7 +1398,7 @@ func validateSealedOutput(path string, limits Limits) error {
 	return reader.Close()
 }
 
-func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats) error {
+func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats, staging *[]string) error {
 	indexed, err := m.catalog.ListIndexed(ctx)
 	if err != nil {
 		return err
@@ -1477,14 +1485,14 @@ func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, al
 		stats.LooseOrphanSweepSuppressed = true
 		return nil
 	}
-	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
+	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs, staging)
 	return err
 }
 
 // removeLooseOrphans removes canonical loose files absent from a complete reference
 // inventory and counts those it removed and those it lacked permission to remove.
 // A missing root holds no files. The caller holds the maintenance lease.
-func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Reference) (removed, deferred int, err error) {
+func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Reference, staging *[]string) (removed, deferred int, err error) {
 	entries, err := os.ReadDir(m.layout.Root())
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, 0, nil
@@ -1496,7 +1504,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 		if err := ctx.Err(); err != nil {
 			return removed, deferred, err
 		}
-		if !shard.IsDir() || len(shard.Name()) != 2 || shard.Name() == "pa" {
+		if !shard.IsDir() || !isLooseShard(shard.Name()) {
 			continue
 		}
 		files, err := os.ReadDir(filepath.Join(m.layout.Root(), shard.Name()))
@@ -1506,6 +1514,9 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 		for _, file := range files {
 			if err := ctx.Err(); err != nil {
 				return removed, deferred, err
+			}
+			if file.Type().IsRegular() && (strings.HasPrefix(file.Name(), looseRestorePrefix) || m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix)) {
+				*staging = append(*staging, filepath.Join(shard.Name(), file.Name()))
 			}
 			hash, encoding, ok := parseCanonicalLooseName(file.Name())
 			if !ok || hash.String()[:2] != shard.Name() || !file.Type().IsRegular() {
@@ -1554,20 +1565,149 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 	return removed, deferred, nil
 }
 
+func isLooseShard(name string) bool {
+	return len(name) == 2 && strings.IndexByte("0123456789abcdef", name[0]) >= 0 && strings.IndexByte("0123456789abcdef", name[1]) >= 0
+}
+
+// StagingSweepStats counts removed .write- and .write-restore- files.
+type StagingSweepStats struct {
+	FilesRemoved int
+	// BytesRemoved is the sum of file sizes observed before removal.
+	BytesRemoved int64
+	// Truncated reports that Pack or SweepOrphans stopped staging cleanup when its context ended.
+	Truncated bool
+}
+
+// SweepLooseStaging removes abandoned loose-write staging files under a live
+// maintenance lease. The lease excludes writers using the same Coordinator.
+func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (StagingSweepStats, error) {
+	if err := lease.ValidateMaintenance(); err != nil {
+		return StagingSweepStats{}, err
+	}
+	return sweepLooseStagingCollected(ctx, layout, nil, false)
+}
+
+// removeStagingFile removes path under dirRoot and counts it in stats. A file
+// that is already gone or that the store may not remove is skipped.
+func removeStagingFile(dirRoot *os.Root, path string, stats *StagingSweepStats) error {
+	info, err := dirRoot.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := dirRoot.Remove(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			return nil
+		}
+		return err
+	}
+	stats.FilesRemoved++
+	stats.BytesRemoved += info.Size()
+	return nil
+}
+
+// sweepLooseStagingCollected removes abandoned .write- files: the collected
+// shard paths and the configured store directory. Restore files use their own
+// prefix in shards when the store stages ordinary writes elsewhere.
+func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []string, shardsScanned bool) (StagingSweepStats, error) {
+	var stats StagingSweepStats
+	root, err := os.OpenRoot(layout.Root())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return stats, nil
+		}
+		return stats, err
+	}
+	defer func() { _ = root.Close() }()
+	for _, path := range collected {
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		if err := removeStagingFile(root, path, &stats); err != nil {
+			return stats, err
+		}
+	}
+	var dirs []string
+	if layout.staging == StagingStoreDirectory {
+		dirs = append(dirs, layout.stagingDir)
+	}
+	if !shardsScanned {
+		entries, err := fs.ReadDir(root.FS(), ".")
+		if err != nil {
+			return stats, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && isLooseShard(entry.Name()) {
+				dirs = append(dirs, entry.Name())
+			}
+		}
+	}
+	for _, dir := range dirs {
+		err := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			dirRoot := root
+			if dir != "." {
+				var err error
+				dirRoot, err = openRootDirNoSymlinks(root, dir)
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				defer func() { _ = dirRoot.Close() }()
+			}
+			entries, err := fs.ReadDir(dirRoot.FS(), ".")
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				prefix := looseWritePrefix
+				if layout.staging == StagingStoreDirectory && dir != layout.stagingDir {
+					prefix = looseRestorePrefix
+				}
+				if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
+					continue
+				}
+				if err := removeStagingFile(dirRoot, entry.Name(), &stats); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+		if err != nil {
+			return stats, err
+		}
+	}
+	return stats, nil
+}
+
 // OrphanSweepStats summarizes an orphan sweep.
 type OrphanSweepStats struct {
 	LooseOrphansRemoved int
 	// LooseOrphansDeferred counts orphans left in place because the store
 	// lacked permission to remove them. Later sweeps retry them.
 	LooseOrphansDeferred int
-	// Suppressed reports an incomplete reference inventory, so nothing was removed.
+	// Suppressed reports that an incomplete reference inventory prevented orphan removal.
 	Suppressed bool
+	// Staging reports abandoned loose staging files cleaned up during the sweep.
+	Staging StagingSweepStats
 }
 
 // SweepOrphans removes canonical loose files the catalog does not reference,
 // without verifying, packing or repacking. Like Pack it holds the maintenance
-// lease, so it waits for in-flight writes, and it removes nothing when the
-// reference inventory is incomplete. A caller with a short time budget can
+// lease, so it waits for in-flight writes. An incomplete reference inventory
+// prevents canonical orphan removal. A caller with a short time budget can
 // run it before Pack so unreferenced space is reclaimed even when Pack does
 // not finish.
 func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error) {
@@ -1584,15 +1724,24 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 	if err != nil {
 		return stats, err
 	}
+	var staging []string
 	if !inventory.Complete {
 		stats.Suppressed = true
-		return stats, nil
+	} else {
+		refs := make(map[Hash]Reference, len(inventory.References))
+		for _, reference := range inventory.References {
+			refs[reference.Hash] = reference
+		}
+		stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs, &staging)
+		if err != nil {
+			return stats, err
+		}
 	}
-	refs := make(map[Hash]Reference, len(inventory.References))
-	for _, reference := range inventory.References {
-		refs[reference.Hash] = reference
+	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		stats.Staging.Truncated = true
+		err = nil
 	}
-	stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs)
 	return stats, err
 }
 

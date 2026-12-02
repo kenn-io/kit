@@ -117,6 +117,9 @@ func TestSweepOrphansWaitsForInFlightWrites(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	// A write publishes its file before the catalog references it.
 	unreferenced := writeMaintenanceLoose(t, layout, []byte("published, not yet referenced"))
+	staging := filepath.Join(layout.Root(), "tmp", ".write-partial")
+	require.NoError(t, os.MkdirAll(filepath.Dir(staging), 0o700))
+	require.NoError(t, os.WriteFile(staging, []byte("partial"), 0o600))
 	synctest.Test(t, func(t *testing.T) {
 		coordinator := NewCoordinator()
 		maintainer, err := NewMaintainer(newMaintenanceCatalog(), layout, MaintainerOptions{Coordinator: coordinator, Limits: DefaultLimits()})
@@ -131,6 +134,7 @@ func TestSweepOrphansWaitsForInFlightWrites(t *testing.T) {
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.FileExists(t, layout.LoosePath(unreferenced))
+		assert.FileExists(t, staging)
 		require.NoError(t, write.Release())
 	})
 }

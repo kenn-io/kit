@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/kit/internal/contextio"
+	"go.kenn.io/kit/pack"
 )
 
 type rootStagedLoose struct {
@@ -85,7 +86,11 @@ func (b *FilesystemBackend) publishLooseRoot(
 			resultErr = errors.Join(resultErr, syncFilesystemRootDir(stagingRoot))
 		}
 	}()
-	raw, err := createRootStagedLoose(stagingRoot)
+	prefix := looseWritePrefix
+	if mode == looseRestore {
+		prefix = looseRestorePrefix
+	}
+	raw, err := createRootStagedLoose(stagingRoot, prefix)
 	if err != nil {
 		return result, err
 	}
@@ -93,7 +98,7 @@ func (b *FilesystemBackend) publishLooseRoot(
 	var compressed *rootStagedLoose
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createRootStagedLoose(stagingRoot)
+		compressed, err = createRootStagedLoose(stagingRoot, prefix)
 		if err != nil {
 			return result, err
 		}
@@ -213,11 +218,25 @@ func (b *FilesystemBackend) publishLooseRoot(
 	stageRel := rootRelativeJoin(stagingRel, selected.name)
 	finalRel := filepath.Join(hash.String()[:2], finalName)
 	if replace {
+		// A process stop before the rename must not leave the only good bytes
+		// under a name staging sweeps remove.
+		protected := looseStagingPrefix + hash.String() + "-" + pack.NewPackID()
+		if err := stagingRoot.Rename(selected.name, protected); err != nil {
+			return result, fmt.Errorf("packstore: protect repair staging: %w", err)
+		}
+		selected.name = protected
+		if durable {
+			if err := syncFilesystemRootDir(stagingRoot); err != nil {
+				return result, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
+			}
+		}
+		stageRel = rootRelativeJoin(stagingRel, protected)
 		if _, _, err := verifyRootLoose(
 			ctx, stagingRoot, selected.name, hash, size, result.Encoding, false,
 		); err != nil {
 			return result, fmt.Errorf("packstore: verify staged loose repair: %w", err)
 		}
+		afterLooseRepairVerify(filepath.Join(b.layout.Root(), stageRel))
 		if info, err := finalRoot.Lstat(finalName); err == nil {
 			if err := validateRegularNoFollow(result.Path, info); err != nil {
 				return result, err
@@ -291,8 +310,8 @@ func mutationDirectory(root *os.Root, rel string, durable bool) (*os.Root, bool,
 	return dir, true, err
 }
 
-func createRootStagedLoose(dir *os.Root) (*rootStagedLoose, error) {
-	file, name, err := createRootTemp(dir, ".staging-")
+func createRootStagedLoose(dir *os.Root, prefix string) (*rootStagedLoose, error) {
+	file, name, err := createRootTemp(dir, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}
