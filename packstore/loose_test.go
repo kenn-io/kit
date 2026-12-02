@@ -1360,7 +1360,9 @@ func TestLooseRepairPublicationFailureKeepsEarlierRetainedCopy(t *testing.T) {
 			require.NoError(t, os.WriteFile(retained, earlier, 0o600))
 			publishErr := errors.New("injected unrecoverable replacement failure")
 			original := publishLooseRepairFile
+			var current string
 			publishLooseRepairFile = func(staging, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+				current = staging
 				// A process stop here leaves both copies for a later sweep.
 				stats, err := sweepLooseStagingCollected(t.Context(), store.layout, nil, false)
 				require.NoError(t, err)
@@ -1375,7 +1377,12 @@ func TestLooseRepairPublicationFailureKeepsEarlierRetainedCopy(t *testing.T) {
 			require.ErrorIs(t, err, publishErr)
 			assert.False(t, result.Created)
 			assert.Equal(t, earlier, mustReadFile(t, retained))
-			assert.Equal(t, []string{retained}, matchingFiles(t, dir, looseStagingPrefix, looseWritePrefix))
+			if !tt.keepStaging {
+				assert.Equal(t, []string{retained}, matchingFiles(t, dir, looseStagingPrefix, looseWritePrefix))
+				return
+			}
+			assert.ElementsMatch(t, []string{retained, current}, matchingFiles(t, dir, looseStagingPrefix, looseWritePrefix))
+			assert.Equal(t, content, mustReadFile(t, current))
 		})
 	}
 }

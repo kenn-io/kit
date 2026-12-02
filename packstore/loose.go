@@ -556,18 +556,17 @@ func (s *filesystemLooseStore) publish(
 		}
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
-			// Keep one copy per hash: an earlier retained copy wins, and cleanup
-			// removes this one.
+			// Keep this verified copy. It takes the plain retained name only when
+			// no earlier copy holds it; an earlier copy stays unchanged.
 			retained := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String())
 			if _, err := os.Lstat(retained); errors.Is(err, fs.ErrNotExist) {
 				if err := atomicfile.Replace(selected.path, retained); err != nil {
 					publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: retain verified repair staging: %w", err))
 				}
-				selected.path = ""
 			} else if err != nil {
 				publicationErr = errors.Join(publicationErr, fmt.Errorf("packstore: inspect retained repair staging: %w", err))
-				selected.path = ""
 			}
+			selected.path = ""
 		}
 		if !publication.Created {
 			if publicationErr == nil {
