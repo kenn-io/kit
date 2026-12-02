@@ -44,22 +44,39 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 		require.NoError(t, err)
 		source := &interruptedSource{remaining: 64 << 10}
 		hash := hashForTest(bytes.Repeat([]byte{0}, 128<<10))
-		if os.Getenv("KIT_STAGING_CHILD_API") == "backend" {
+		if os.Getenv("KIT_STAGING_CHILD_API") == "restore" {
+			rootHandle, err := os.OpenRoot(root)
+			require.NoError(t, err)
+			defer func() { _ = rootHandle.Close() }()
+			_, err = RestoreLoose(t.Context(), rootHandle, hash, source, WriteOptions{ExpectedHash: hash, ExpectedSize: 128 << 10, SizeKnown: true, Durability: AtomicPublication, Dedup: VerifyFullHash})
+			require.NoError(t, err)
+		} else if os.Getenv("KIT_STAGING_CHILD_API") == "backend" || os.Getenv("KIT_STAGING_CHILD_API") == "backend-repair" {
 			backend, err := NewFilesystemBackend(layout, FilesystemBackendOptions{})
 			require.NoError(t, err)
 			require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
-			_, err = backend.PublishLoose(t.Context(), hash, source, PublishOptions{})
+			if os.Getenv("KIT_STAGING_CHILD_API") == "backend-repair" {
+				_, err = backend.RepairLoose(t.Context(), hash, source, PublishOptions{ExpectedSize: 128 << 10, SizeKnown: true})
+			} else {
+				_, err = backend.PublishLoose(t.Context(), hash, source, PublishOptions{})
+			}
 			require.NoError(t, err)
 		} else {
 			loose, err := NewLooseStore(layout)
 			require.NoError(t, err)
-			_, err = loose.Write(t.Context(), source, WriteOptions{ExpectedHash: hash, Durability: AtomicPublication, Dedup: VerifyFullHash})
+			if os.Getenv("KIT_STAGING_CHILD_API") == "loose-repair" {
+				_, err = loose.Repair(t.Context(), source, LooseIdentity{Hash: hash, Size: 128 << 10}, RepairOptions{Durability: AtomicPublication})
+			} else {
+				_, err = loose.Write(t.Context(), source, WriteOptions{ExpectedHash: hash, Durability: AtomicPublication, Dedup: VerifyFullHash})
+			}
 			require.NoError(t, err)
 		}
 		return
 	}
-	for _, api := range []string{"loose", "backend"} {
+	for _, api := range []string{"loose", "backend", "loose-repair", "backend-repair", "restore"} {
 		for _, mode := range []string{"same", "store"} {
+			if api == "restore" && mode == "store" {
+				continue
+			}
 			t.Run(api+"/"+mode, func(t *testing.T) {
 				root := t.TempDir()
 				opts := LayoutOptions{Staging: StagingSameDirectory}

@@ -86,11 +86,7 @@ func (b *FilesystemBackend) publishLooseRoot(
 			resultErr = errors.Join(resultErr, syncFilesystemRootDir(stagingRoot))
 		}
 	}()
-	prefix := looseWritePrefix
-	if mode != loosePublish {
-		prefix = looseStagingPrefix
-	}
-	raw, err := createRootStagedLoose(stagingRoot, prefix)
+	raw, err := createRootStagedLoose(stagingRoot, looseWritePrefix)
 	if err != nil {
 		return result, err
 	}
@@ -98,7 +94,7 @@ func (b *FilesystemBackend) publishLooseRoot(
 	var compressed *rootStagedLoose
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createRootStagedLoose(stagingRoot, prefix)
+		compressed, err = createRootStagedLoose(stagingRoot, looseWritePrefix)
 		if err != nil {
 			return result, err
 		}
@@ -218,6 +214,19 @@ func (b *FilesystemBackend) publishLooseRoot(
 	stageRel := rootRelativeJoin(stagingRel, selected.name)
 	finalRel := filepath.Join(hash.String()[:2], finalName)
 	if replace {
+		// A process stop before the rename must not leave the only good bytes
+		// under a name staging sweeps remove.
+		protected := looseStagingPrefix + hash.String() + "-" + pack.NewPackID()
+		if err := stagingRoot.Rename(selected.name, protected); err != nil {
+			return result, fmt.Errorf("packstore: protect repair staging: %w", err)
+		}
+		selected.name = protected
+		if durable {
+			if err := syncFilesystemRootDir(stagingRoot); err != nil {
+				return result, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
+			}
+		}
+		stageRel = rootRelativeJoin(stagingRel, protected)
 		if _, _, err := verifyRootLoose(
 			ctx, stagingRoot, selected.name, hash, size, result.Encoding, false,
 		); err != nil {
@@ -231,19 +240,6 @@ func (b *FilesystemBackend) publishLooseRoot(
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return result, err
 		}
-		// A process stop before the rename must not leave the only good bytes
-		// under a name staging sweeps remove.
-		protected := looseStagingPrefix + hash.String() + "-" + pack.NewPackID()
-		if err := stagingRoot.Rename(selected.name, protected); err != nil {
-			return result, fmt.Errorf("packstore: protect verified repair staging: %w", err)
-		}
-		selected.name = protected
-		if durable {
-			if err := syncFilesystemRootDir(stagingRoot); err != nil {
-				return result, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
-			}
-		}
-		stageRel = rootRelativeJoin(stagingRel, protected)
 		if err := root.Rename(stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)
 		}

@@ -354,11 +354,7 @@ func (s *filesystemLooseStore) publish(
 			resultErr = errors.Join(resultErr, fmt.Errorf("packstore: clean loose staging: %w", err))
 		}
 	}()
-	prefix := looseWritePrefix
-	if replace {
-		prefix = looseStagingPrefix
-	}
-	raw, err := createLooseStagingFile(stagingDir, prefix)
+	raw, err := createLooseStagingFile(stagingDir, looseWritePrefix)
 	if raw != nil {
 		staged = append(staged, raw)
 	}
@@ -369,7 +365,7 @@ func (s *filesystemLooseStore) publish(
 	var compressed *stagedLooseFile
 	var encoder io.WriteCloser
 	if opts.Compression.Enabled {
-		compressed, err = createLooseStagingFile(stagingDir, prefix)
+		compressed, err = createLooseStagingFile(stagingDir, looseWritePrefix)
 		if compressed != nil {
 			staged = append(staged, compressed)
 		}
@@ -526,6 +522,19 @@ func (s *filesystemLooseStore) publish(
 		return identity, err
 	}
 	if replace {
+		// Publication can leave this copy holding the only good bytes, so move
+		// it out of reach of staging sweeps first. A fresh name never replaces
+		// an earlier retained copy.
+		protected := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String()+"-"+pack.NewPackID())
+		if err := atomicfile.Replace(selected.path, protected); err != nil {
+			return identity, fmt.Errorf("packstore: protect repair staging: %w", err)
+		}
+		selected.path = protected
+		if opts.Durability == DurablePublication {
+			if err := syncLooseStagingDir(stagingDir); err != nil {
+				return identity, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
+			}
+		}
 		pin, err := pinAndVerifyStagedLooseRepair(ctx, selected.path, identity)
 		if err != nil {
 			return identity, fmt.Errorf("packstore: verify staged loose repair: %w", err)
@@ -544,19 +553,6 @@ func (s *filesystemLooseStore) publish(
 		}
 		if !sameLooseFileState(pin.identity, current) {
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
-		}
-		// Publication can leave this copy holding the only good bytes, so move
-		// it out of reach of staging sweeps first. A fresh name never replaces
-		// an earlier retained copy.
-		protected := filepath.Join(stagingDir, looseStagingPrefix+identity.Hash.String()+"-"+pack.NewPackID())
-		if err := atomicfile.Replace(selected.path, protected); err != nil {
-			return identity, fmt.Errorf("packstore: protect verified repair staging: %w", err)
-		}
-		selected.path = protected
-		if opts.Durability == DurablePublication {
-			if err := syncLooseStagingDir(stagingDir); err != nil {
-				return identity, fmt.Errorf("packstore: sync protected loose repair staging: %w", err)
-			}
 		}
 		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
 		if publication.KeepStaging {
