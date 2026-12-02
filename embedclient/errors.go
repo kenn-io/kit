@@ -190,8 +190,8 @@ func newAPIError(resp *http.Response, api embedconfig.API) (*APIError, bool) {
 	if api == embedconfig.APIVertex && resp.StatusCode == http.StatusBadRequest && err.Reason == ReasonUnknown && strings.Contains(message, "token") && (sizeLimit(message) || containsAny(message, "up to")) {
 		err.Reason = ReasonInputTooLong
 	}
-	countLimit := (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && err.Reason == ReasonUnknown && requestInputLimit(message)
-	return err, countLimit
+	requestLimited := (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && err.Reason == ReasonUnknown && requestLimit(message)
+	return err, requestLimited
 }
 
 func guidanceText(message string) string {

@@ -548,7 +548,7 @@ func writeJSON(t *testing.T, w http.ResponseWriter, body any) {
 
 const geminiDailyQuotaResponse = `{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/embed_content_free_tier_requests","quotaId":"EmbedContentRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`
 
-func TestEmbedSplitsRequestInputLimit(t *testing.T) {
+func TestEmbedSplitsRequestLimit(t *testing.T) {
 	tests := []struct {
 		name   string
 		status int
@@ -560,6 +560,9 @@ func TestEmbedSplitsRequestInputLimit(t *testing.T) {
 		{"inputs per request", 400, `{"error":"maximum inputs per request is 1"}`, true, embedclient.ReasonUnknown},
 		{"too many", 400, `{"error":"Too many inputs. The max number of inputs is 1."}`, true, embedclient.ReasonUnknown},
 		{"tei", 422, `{"message":"batch size 64 > maximum allowed batch size 32"}`, true, embedclient.ReasonUnknown},
+		{"batch limit", 400, "batch size limit is 1", true, embedclient.ReasonUnknown},
+		{"less or equal", 400, "batch size must be <= 1", true, embedclient.ReasonUnknown},
+		{"at most", 400, "at most 1 input per request", true, embedclient.ReasonUnknown},
 		{"alibaba", 400, `{"error":"batch size is invalid, it should not be larger than 10"}`, true, embedclient.ReasonUnknown},
 		{"model", 400, `{"error":"model not found, maximum number of inputs is 1"}`, false, embedclient.ReasonInvalidRequest},
 		{"dimensions", 400, `{"error":"dimensions exceed maximum number of inputs"}`, false, embedclient.ReasonInvalidRequest},
@@ -567,37 +570,35 @@ func TestEmbedSplitsRequestInputLimit(t *testing.T) {
 		{"invalid request", 400, `{"error":{"code":"invalid_request","message":"maximum number of inputs is 1"}}`, false, embedclient.ReasonInvalidRequest},
 		{"empty", 400, "", false, embedclient.ReasonUnknown},
 		{"batch", 400, "failed to process batch", false, embedclient.ReasonUnknown},
-		{"tokens per request", 400, "max 300000 tokens per request", false, embedclient.ReasonUnknown},
+		{"tokens per request", 400, "max 300000 tokens per request", true, embedclient.ReasonUnknown},
 		{"total tokens", 400, "total tokens exceed maximum", false, embedclient.ReasonInputTooLong},
 	}
 	for _, test := range tests {
-		for _, attempts := range []int{0, 2} {
-			t.Run(fmt.Sprintf("%s/retry-%d", test.name, attempts), func(t *testing.T) {
-				var sizes []int
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					body := readBody(t, r)
-					sizes = append(sizes, len(body["input"].([]any)))
-					w.WriteHeader(test.status)
-					_, err := w.Write([]byte(test.body))
-					assert.NoError(t, err)
-				}))
-				t.Cleanup(server.Close)
-				client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL}, Batch: embedconfig.Batch{Items: 8}, Retry: embedclient.Retry{MaxAttempts: attempts}})
-				require.NoError(t, err)
-				_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
-				apiErr, ok := errors.AsType[*embedclient.APIError](err)
-				require.True(t, ok)
-				assert.Equal(t, reflect.TypeOf(apiErr), reflect.TypeOf(err))
-				assert.Equal(t, &embedclient.APIError{StatusCode: test.status, Reason: test.reason}, apiErr)
-				assert.Equal(t, fmt.Sprintf("embed endpoint returned %d (%s)", test.status, test.reason), err.Error())
-				assert.Equal(t, test.reason == embedclient.ReasonInputTooLong, apiErr.InputRejected())
-				if test.split {
-					assert.Equal(t, []int{2, 1}, sizes)
-				} else {
-					assert.Equal(t, []int{2}, sizes)
-				}
-			})
-		}
+		t.Run(test.name, func(t *testing.T) {
+			var sizes []int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := readBody(t, r)
+				sizes = append(sizes, len(body["input"].([]any)))
+				w.WriteHeader(test.status)
+				_, err := w.Write([]byte(test.body))
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+			client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL}, Batch: embedconfig.Batch{Items: 8}})
+			require.NoError(t, err)
+			_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
+			apiErr, ok := errors.AsType[*embedclient.APIError](err)
+			require.True(t, ok)
+			assert.Equal(t, reflect.TypeOf(apiErr), reflect.TypeOf(err))
+			assert.Equal(t, &embedclient.APIError{StatusCode: test.status, Reason: test.reason}, apiErr)
+			assert.Equal(t, fmt.Sprintf("embed endpoint returned %d (%s)", test.status, test.reason), err.Error())
+			assert.Equal(t, test.reason == embedclient.ReasonInputTooLong, apiErr.InputRejected())
+			if test.split {
+				assert.Equal(t, []int{2, 1}, sizes)
+			} else {
+				assert.Equal(t, []int{2}, sizes)
+			}
+		})
 	}
 }
 

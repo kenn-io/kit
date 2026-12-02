@@ -60,8 +60,8 @@ func (c *Client) postJSON(ctx context.Context, endpoint string, body []byte) ([]
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr, countLimit := newAPIError(resp, c.api)
-		return nil, countLimit, apiErr
+		apiErr, requestLimited := newAPIError(resp, c.api)
+		return nil, requestLimited, apiErr
 	}
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
 	if err != nil {

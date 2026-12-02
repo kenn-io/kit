@@ -13,7 +13,7 @@
 - A transport timeout on a multi-input text request splits it into halves
   before retrying. Continue splitting until requests succeed or reach one
   input. Do not split after the caller's context ends.
-- Split a multi-input request refused with a 413 or an unclassified 400/422 that names an input-count limit. Return a single-input refusal unchanged.
+- Split a multi-input request refused with a 413 or an unclassified 400/422 that names an input-count or per-request token limit. Return a single-input refusal unchanged.
 - Do not return a short vector slice. A failed request fails the call.
 - Reorder by the per-request `index`. Do not treat that index as an offset
   into a larger `vector.EncodeBatched` input.

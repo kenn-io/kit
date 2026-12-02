@@ -205,16 +205,16 @@ func splittableTimeout(err error) bool {
 }
 
 func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, error) {
-	var countLimit bool
+	var requestLimited bool
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
 		var vectors [][]float32
 		var err error
-		vectors, countLimit, err = c.post(ctx, inputs)
+		vectors, requestLimited, err = c.post(ctx, inputs)
 		return vectors, err
 	})
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
-	splitRefusal := !isRecoveryError && isAPIError && (countLimit || apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
+	splitRefusal := !isRecoveryError && isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
 	if (!splittableTimeout(err) && !splitRefusal) || len(inputs) < 2 || ctx.Err() != nil {
 		return vectors, err
 	}
@@ -328,9 +328,9 @@ func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, bool,
 	if err != nil {
 		return nil, false, err
 	}
-	payload, countLimit, err := c.postJSON(ctx, c.endpoint, body)
+	payload, requestLimited, err := c.postJSON(ctx, c.endpoint, body)
 	if err != nil {
-		return nil, countLimit, err
+		return nil, requestLimited, err
 	}
 	var vectors [][]float32
 	var problems []error

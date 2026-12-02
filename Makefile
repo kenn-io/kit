@@ -45,7 +45,7 @@ lint-config-check:
 
 .PHONY: test-embedclient-request-limits
 test-embedclient-request-limits:
-	go test ./embedclient ./vector -run '^(TestEmbedSplitsRequestInputLimit|TestEmbedClassifiesFailedResponses|TestFillAndSearchAfterRequestRefusal)$$'
+	go test ./embedclient ./vector -run '^(TestEmbedSplitsRequestLimit|TestEmbedClassifiesFailedResponses|TestFillAndSearchAfterRequestRefusal)$$'
 
 .PHONY: test-embedclient-vertex
 test-embedclient-vertex:
