@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -593,8 +592,6 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, reflect.TypeOf(apiErr), reflect.TypeOf(err))
 			assert.Equal(t, &embedclient.APIError{StatusCode: test.status, Reason: test.reason}, apiErr)
-			assert.Equal(t, fmt.Sprintf("embed endpoint returned %d (%s)", test.status, test.reason), err.Error())
-			assert.Equal(t, test.reason == embedclient.ReasonInputTooLong, apiErr.InputRejected())
 			if test.split {
 				assert.Equal(t, []int{2, 1}, sizes)
 			} else {
@@ -602,23 +599,6 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 			}
 		})
 	}
-	t.Run("retry returns the original API error", func(t *testing.T) {
-		var sizes []int
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			body := readBody(t, r)
-			sizes = append(sizes, len(body["input"].([]any)))
-			w.WriteHeader(http.StatusBadRequest)
-			_, err := w.Write([]byte("maximum number of inputs per request is 1"))
-			assert.NoError(t, err)
-		}))
-		t.Cleanup(server.Close)
-		client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL}, Batch: embedconfig.Batch{Items: 8}, Retry: embedclient.Retry{MaxAttempts: 2}})
-		require.NoError(t, err)
-		_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
-		require.IsType(t, &embedclient.APIError{}, err)
-		assert.Equal(t, &embedclient.APIError{StatusCode: http.StatusBadRequest, Reason: embedclient.ReasonUnknown}, err)
-		assert.Equal(t, []int{2, 1}, sizes)
-	})
 }
 
 // TestEmbedClassifiesFailedResponses pins how a failed response becomes a

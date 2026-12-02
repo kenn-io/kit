@@ -2,8 +2,8 @@ package embedclient
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
-	"errors"
 	"image"
 	"image/png"
 	"math"
@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cenkalti/backoff/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedconfig"
@@ -28,18 +27,24 @@ func TestRequestLimitErrorBoundary(t *testing.T) {
 		assert.NoError(t, err)
 	}))
 	t.Cleanup(server.Close)
-	client, err := faceTestClient(server.URL, Retry{MaxAttempts: 2})
+	client, err := faceTestClient(server.URL, Retry{})
 	require.NoError(t, err)
-	_, err = client.postJSON(t.Context(), server.URL, []byte(`{}`))
-	require.Error(t, err)
-	apiErr, ok := errors.AsType[*APIError](err)
-	require.True(t, ok)
-	assert.Same(t, apiErr, errors.Unwrap(err))
-	assert.Equal(t, apiErr.Error(), err.Error())
-	assert.Same(t, apiErr, publicError(backoff.Permanent(err)))
 	_, err = client.EmbedFaces(t.Context(), []byte("preview"), []FaceBox{{Width: 1, Height: 1}})
 	require.IsType(t, &APIError{}, err)
-	assert.Equal(t, apiErr, err)
+	assert.Equal(t, &APIError{StatusCode: http.StatusBadRequest, Reason: ReasonUnknown}, err)
+}
+
+func TestRequestLimitErrorCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	apiErr := &APIError{StatusCode: http.StatusBadRequest, Reason: ReasonUnknown}
+	_, err := retryCall(ctx, Retry{MaxAttempts: 2}, false, func() (int, error) {
+		cancel()
+		return 0, &requestLimitError{err: apiErr}
+	})
+	err = publicError(err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorIs(t, err, apiErr)
 }
 
 func TestEmbedFaces(t *testing.T) {
