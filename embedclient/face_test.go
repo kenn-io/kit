@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -30,7 +31,7 @@ func TestRequestLimitErrorBoundary(t *testing.T) {
 	client, err := faceTestClient(server.URL, Retry{})
 	require.NoError(t, err)
 	_, err = client.EmbedFaces(t.Context(), []byte("preview"), []FaceBox{{Width: 1, Height: 1}})
-	require.IsType(t, &APIError{}, err)
+	require.Equal(t, reflect.TypeOf(&APIError{}), reflect.TypeOf(err))
 	assert.Equal(t, &APIError{StatusCode: http.StatusBadRequest, Reason: ReasonUnknown}, err)
 }
 
@@ -43,6 +44,7 @@ func TestRequestLimitErrorCancellation(t *testing.T) {
 		return 0, &requestLimitError{err: apiErr}
 	})
 	err = publicError(err)
+	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.ErrorIs(t, err, apiErr)
 }

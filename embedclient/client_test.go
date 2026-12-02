@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -592,7 +593,7 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 			_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
 			apiErr, ok := errors.AsType[*embedclient.APIError](err)
 			require.True(t, ok)
-			assert.IsType(t, apiErr, err)
+			assert.Equal(t, reflect.TypeOf(apiErr), reflect.TypeOf(err))
 			assert.Equal(t, &embedclient.APIError{StatusCode: test.status, Reason: test.reason}, apiErr)
 			if test.split {
 				assert.Equal(t, []int{2, 1}, sizes)
