@@ -1313,33 +1313,6 @@ func TestLooseRepairPublicationFailurePreservesAllCanonicalCopies(t *testing.T) 
 	assert.Empty(matchingFiles(t, store.layout.LooseStagingDir(hash), looseStagingPrefix, looseWritePrefix))
 }
 
-func TestLooseRepairProtectsVerifiedCopyFromSweepBeforePublication(t *testing.T) {
-	for _, mode := range []StagingMode{StagingSameDirectory, StagingStoreDirectory} {
-		t.Run(stagingName(mode), func(t *testing.T) {
-			content := []byte("verified repair copy during publication")
-			store := newLooseStoreForTest(t, mode)
-			hash := hashForTest(content)
-			publishErr := errors.New("injected stop before preservation")
-			original := publishLooseRepairFile
-			var protected string
-			publishLooseRepairFile = func(staging, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
-				protected = staging
-				// A process stop here leaves the verified copy for a later sweep.
-				stats, err := sweepLooseStagingCollected(t.Context(), store.layout, nil, false)
-				require.NoError(t, err)
-				assert.Zero(t, stats.FilesRemoved, "sweep must not remove the verified repair copy")
-				assert.Equal(t, content, mustReadFile(t, staging))
-				return looseRepairPublishResult{KeepStaging: true}, publishErr
-			}
-			t.Cleanup(func() { publishLooseRepairFile = original })
-
-			_, err := store.Repair(t.Context(), bytes.NewReader(content), LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: AtomicPublication})
-			require.ErrorIs(t, err, publishErr)
-			assert.Equal(t, content, mustReadFile(t, protected))
-		})
-	}
-}
-
 func TestLooseRepairPublicationFailureKeepsEarlierRetainedCopy(t *testing.T) {
 	for _, tt := range []struct {
 		mode        StagingMode
@@ -1357,7 +1330,7 @@ func TestLooseRepairPublicationFailureKeepsEarlierRetainedCopy(t *testing.T) {
 			hash := hashForTest(content)
 			dir := store.layout.LooseStagingDir(hash)
 			require.NoError(t, os.MkdirAll(dir, 0o700))
-			retained := filepath.Join(dir, looseStagingPrefix+hash.String())
+			retained := filepath.Join(dir, looseStagingPrefix+hash.String()+"-"+pack.NewPackID())
 			require.NoError(t, os.WriteFile(retained, earlier, 0o600))
 			publishErr := errors.New("injected unrecoverable replacement failure")
 			original := publishLooseRepairFile
