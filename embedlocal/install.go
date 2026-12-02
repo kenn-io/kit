@@ -3,8 +3,12 @@
 // Call Install with the shared directory chosen by server discovery and startup
 // and an app-owned Confirm callback. The callback receives approximate missing bytes
 // before network access. A fresh install needs about 275 MB of model files plus
-// a 20 MB bundle allowance. Refusal, cancellation, or a missing callback returns
-// an error. Set Progress to draw a progress bar while files download. Launch
+// a 20 MB bundle allowance. When only an older complete bundle is cached, an
+// approved install downloads the pinned bundle. If the model files are complete,
+// Install returns the older bundle when approval is absent or the bundle
+// download fails. Failed confirmation or bundle download returns an error if
+// the context is canceled. Missing model files need approval. Set Progress to
+// draw a progress bar while files download. Launch
 // Installation.Executable with --data-dir Installation.DataDir; both paths are
 // absolute.
 package embedlocal
@@ -35,14 +39,17 @@ type InstallOptions struct {
 	DataDir string
 	// Model selects TextModel (the default) or FaceModel.
 	Model string
-	// Confirm runs once before any network request with the approximate missing
-	// download bytes. A missing callback or refusal prevents downloads.
+	// Confirm runs once before any network request with the approximate download
+	// bytes, including the pinned bundle when it would replace an older cached
+	// one. A missing callback, refusal, or error prevents downloads. Install then
+	// returns the older bundle if no model files are missing, or an error if any are.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
 	// reports zero once the bundle's release size is known, and later calls
-	// follow each chunk read from the network. Progress runs on the installing
-	// goroutine and should return quickly.
+	// follow each chunk read from the network. If an optional bundle upgrade fails,
+	// the total changes to bytes already downloaded plus remaining model bytes.
+	// Progress runs on the installing goroutine and should return quickly.
 	Progress func(downloaded, total int64)
 }
 
@@ -70,9 +77,12 @@ const (
 )
 
 // Install reuses the pinned server offline or confirms before downloading missing
-// files. Concurrent callers share one installation. Use the shared DataDir from
-// the caller's server discovery and startup integration. Pass the returned paths
-// to the launcher; the installation lock is released before return.
+// model files or the pinned bundle. When an older complete bundle is cached and
+// the model files are complete, Install returns the older bundle if the upgrade
+// isn't approved or fails.
+// Concurrent callers share one installation. Use the shared DataDir from the
+// caller's server discovery and startup integration. Pass the returned paths to
+// the launcher; the installation lock is released before return.
 func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 	_, assets, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
 	if err != nil {
@@ -105,11 +115,12 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 			}
 		}
 	}
-	bundle, ready, err := selectBundle(dir, opts.Model)
+	bundle, ready, older, err := selectBundle(dir, opts.Model)
 	if err != nil {
 		return Installation{}, err
 	}
 	result := Installation{filepath.Join(bundle, embedassets.ExecutableName()), dir}
+	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
 	modelDir, _, err := embedassets.SelectedModel(dir, opts.Model)
 	if err != nil {
 		return Installation{}, err
@@ -122,21 +133,31 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	for _, a := range missing {
 		modelBytes += a.Size
 	}
-	if ready && len(missing) == 0 {
+	canFallback := older && len(missing) == 0
+	if ready && !older && len(missing) == 0 {
 		return result, nil
 	}
 	size := modelBytes
-	if !ready {
+	if !ready || older {
 		size += bundleDownloadBytes
 	}
 	if opts.Confirm == nil {
+		if canFallback {
+			return result, nil
+		}
 		return Installation{}, fmt.Errorf("install embeddings: provide Confirm to approve approximately %d download bytes", size)
 	}
 	approved, err := opts.Confirm(ctx, size)
 	if err != nil {
+		if canFallback && ctx.Err() == nil {
+			return result, nil
+		}
 		return Installation{}, err
 	}
 	if !approved {
+		if canFallback && ctx.Err() == nil {
+			return result, nil
+		}
 		return Installation{}, errors.New("embedding download declined; approve installation to use local embeddings")
 	}
 	if !ready {
@@ -149,84 +170,100 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 		return Installation{}, err
 	}
 	defer os.RemoveAll(stage)
-	stagedBundle := filepath.Join(stage, "bin")
 	httpClient := cmp.Or(client, embedassets.DownloadClient())
 	defer httpClient.CloseIdleConnections()
-	var info *selfupdate.Info
-	if !ready {
+	var progress io.Writer
+	downloadBundle := func() error {
 		releaseClient := selfupdate.Client{
 			Owner: "kenn-io", Repo: "kit", BinaryName: "kennembed", HTTPClient: client, AllowUnsignedChecksums: true,
 			ReleaseManifestURL: "https://api.github.com/repos/kenn-io/kit/releases/tags/" + embedassets.BundleTag,
 		}
-		info, err = releaseClient.Check(ctx, selfupdate.CheckOptions{Force: true})
+		info, err := releaseClient.Check(ctx, selfupdate.CheckOptions{Force: true})
 		if err != nil {
-			return Installation{}, fmt.Errorf("resolve kennembed bundle: %w", err)
+			return fmt.Errorf("resolve kennembed bundle: %w", err)
 		}
 		if info == nil {
-			return Installation{}, errors.New("no kennembed bundle is available")
+			return errors.New("no kennembed bundle is available")
 		}
-	}
-	var progress io.Writer
-	if opts.Progress != nil {
-		counter := &downloadProgress{report: opts.Progress, total: modelBytes}
-		if info != nil {
-			counter.total += info.Size
+		if opts.Progress != nil {
+			counter := &downloadProgress{report: opts.Progress, total: modelBytes + info.Size}
+			opts.Progress(0, counter.total)
+			progress = counter
 		}
-		opts.Progress(0, counter.total)
-		progress = counter
-	}
-	if info != nil {
 		if err := embedassets.DownloadAsset(ctx, httpClient, stage, embedassets.Asset{Name: "archive", URL: info.DownloadURL, Digest: info.Checksum, Size: info.Size}, progress); err != nil {
-			return Installation{}, fmt.Errorf("download kennembed: %w", err)
+			return fmt.Errorf("download kennembed: %w", err)
 		}
 		archive := filepath.Join(stage, "archive")
+		stagedBundle := filepath.Join(stage, "bin")
 		if strings.HasSuffix(info.AssetName, ".zip") {
 			err = selfupdate.ExtractZip(archive, stagedBundle)
 		} else {
 			err = selfupdate.ExtractTarGz(archive, stagedBundle)
 		}
 		if err != nil {
-			return Installation{}, err
+			return err
 		}
 		if err := checkBundle(stagedBundle); err != nil {
-			return Installation{}, err
+			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(bundle), 0o700); err != nil {
-			return Installation{}, err
+		if err := os.MkdirAll(filepath.Dir(pinned), 0o700); err != nil {
+			return err
 		}
-		if err := renamebusy.Replace(stagedBundle, bundle, renamebusy.DefaultTimeout); err != nil {
-			return Installation{}, fmt.Errorf("publish kennembed: %w", err)
+		if err := renamebusy.Replace(stagedBundle, pinned, renamebusy.DefaultTimeout); err != nil {
+			return fmt.Errorf("publish kennembed: %w", err)
+		}
+		result.Executable = filepath.Join(pinned, embedassets.ExecutableName())
+		return nil
+	}
+	if !ready || older {
+		if err := downloadBundle(); err != nil {
+			if !older || ctx.Err() != nil {
+				return Installation{}, err
+			}
+			if counter, ok := progress.(*downloadProgress); ok && counter.downloaded+modelBytes > 0 {
+				counter.total = counter.downloaded + modelBytes
+				counter.report(counter.downloaded, counter.total)
+			}
 		}
 	}
-	if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
-		return Installation{}, err
-	}
-	for _, a := range missing {
-		if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
+	if len(missing) > 0 {
+		if progress == nil && opts.Progress != nil {
+			counter := &downloadProgress{report: opts.Progress, total: modelBytes}
+			opts.Progress(0, counter.total)
+			progress = counter
+		}
+		if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
 			return Installation{}, err
+		}
+		for _, a := range missing {
+			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
+				return Installation{}, err
+			}
 		}
 	}
 	return result, nil
 }
 
-// selectBundle prefers the pinned server, reusing complete cached bundles for text
-// only when the pinned directory is absent. An incomplete pinned bundle needs repair.
-func selectBundle(dir, model string) (string, bool, error) {
-	bundle := filepath.Join(dir, "bin", embedassets.BundleTag)
-	ready := checkBundle(bundle) == nil
-	if _, err := os.Stat(bundle); !ready && errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
-		older, err := os.ReadDir(filepath.Join(dir, "bin"))
+// selectBundle prefers the pinned server, reusing the highest complete cached bundle
+// for text only when the pinned directory is absent. It also reports whether a cached
+// bundle older than the pinned one makes an upgrade worth offering. An incomplete
+// pinned bundle needs repair.
+func selectBundle(dir, model string) (string, bool, bool, error) {
+	bundle, older := filepath.Join(dir, "bin", embedassets.BundleTag), false
+	if _, err := os.Stat(bundle); errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
+		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", false, err
+			return "", false, false, err
 		}
-		for _, entry := range older {
+		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			if entry.IsDir() && (!ready || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkBundle(candidate) == nil {
-				bundle, ready = candidate, true
+			older = older || entry.IsDir() && selfupdate.IsNewer(embedassets.BundleTag, entry.Name()) && checkBundle(candidate) == nil
+			if entry.IsDir() && (checkBundle(bundle) != nil || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkBundle(candidate) == nil {
+				bundle = candidate
 			}
 		}
 	}
-	return bundle, ready, nil
+	return bundle, checkBundle(bundle) == nil, older, nil
 }
 
 func checkBundle(dir string) error {

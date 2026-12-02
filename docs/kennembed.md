@@ -2,14 +2,14 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-01T19:31:15Z" }
 ---
 
 # Installing the local embedding server
 
 Apps share a verified server and installed models under `~/.kenn/embeddings` while retaining their own provider and enabled settings. See [embedlocal](https://pkg.go.dev/go.kenn.io/kit/embedlocal) for when to record and read the shared choice and how to handle errors. Completed installations work offline. Downloading missing files asks for their remaining download size. An optional `Progress` callback reports bytes downloaded against the exact total as data arrives, so apps can draw a progress bar. The installer serializes callers and reserves `.install-*` directories for temporary downloads.
 
-`InstallOptions.Model` selects `embedlocal.TextModel`, the default, or `embedlocal.FaceModel`. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text installations prefer the current bundle and reuse an older complete bundle whenever the current bundle is absent. Face installations require the current bundle. Call `Install` before requesting inference. Direct `kennembed` launches also require installation first; they no longer download the text model at startup. The server loads verified, installed models on demand and makes no network requests. Installing another model makes it available to the running server.
+`InstallOptions.Model` selects `embedlocal.TextModel`, the default, or `embedlocal.FaceModel`. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. If the model files are complete, the install keeps the older bundle when approval is absent or the download fails. Failed approval or bundle download returns an error if the context is canceled. Face installations require the current bundle. Call `Install` before requesting inference. Direct `kennembed` launches also require installation first; they no longer download the text model at startup. The server loads verified, installed models on demand and makes no network requests. Installing another model makes it available to the running server.
 
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
 
@@ -25,7 +25,7 @@ Native acceptance uses the public astronaut sources and explicit person boxes un
 
 Missing or corrupt model assets return HTTP 424 with the installation error; clients can install the requested model and retry.
 
-Call `embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir})` before offering a download. It reports `OllamaAvailable`, `Installing`, and approximate `DownloadBytes` independently. The byte count adds each incomplete model file's pinned size and a 20 MB allowance when the server bundle needs replacement. Zero means the pinned files are present by type and size; `Install` still verifies model contents, including same-size corruption.
+Call `embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir})` before offering a download. It reports `OllamaAvailable`, `Installing`, and approximate `DownloadBytes` independently. The byte count adds each incomplete model file's pinned size and a 20 MB allowance when the selected bundle needs an upgrade or repair, including when an older text bundle can still run. Zero means a suitable bundle and the model files are present by type and size; `Install` still verifies model contents, including same-size corruption.
 
 Inspection checks the install lock with a shared reader that coexists with other inspections. `Installing` means an installer holds the exclusive lock and has a staging directory for approved work. Waiting for confirmation and leftover staging from an interrupted install report idle. Inspection leaves missing directories absent and existing files untouched. The snapshot is advisory because another installer may publish files afterward. The only network request probes local Ollama for `nomic-embed-text`, with a 500 millisecond deadline and redirects refused. Set `SkipOllama` to inspect files alone. Caller cancellation returns an error. Apps keep ownership of their enabled setting, configured endpoint, provider labels, and indexing progress.
 

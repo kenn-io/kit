@@ -32,7 +32,7 @@ func TestInspectFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name, selected, installed string
 		bundle, model             bool
-		cached                    bool
+		cached, otherCached       string
 		bytes                     int64
 	}{
 		{name: "missing directory", bytes: totalModelBytes + bundleDownloadBytes},
@@ -42,9 +42,11 @@ func TestInspectFiles(t *testing.T) {
 		{name: "faces missing from text installation", selected: FaceModel, bundle: true, model: true, bytes: totalFaceBytes},
 		{name: "text missing from face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true, bytes: totalModelBytes},
 		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
-		{name: "cached text default", cached: true, model: true},
-		{name: "cached text explicit", selected: TextModel, cached: true, model: true},
-		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: true, model: true, bytes: bundleDownloadBytes},
+		{name: "cached text default", cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
+		{name: "cached text explicit", selected: TextModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
+		{name: "newer cached text", cached: "v0.99.0", model: true},
+		{name: "older and newer cached text", cached: "v0.47.1", otherCached: "v0.99.0", model: true, bytes: bundleDownloadBytes},
+		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "shared")
@@ -52,8 +54,11 @@ func TestInspectFiles(t *testing.T) {
 			if tc.bundle {
 				versions = append(versions, embedassets.BundleTag)
 			}
-			if tc.cached {
-				versions = append(versions, "v0.47.1")
+			if tc.cached != "" {
+				versions = append(versions, tc.cached)
+			}
+			if tc.otherCached != "" {
+				versions = append(versions, tc.otherCached)
 			}
 			for _, version := range versions {
 				bundle := filepath.Join(dir, "bin", version)

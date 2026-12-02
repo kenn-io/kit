@@ -16,8 +16,9 @@ type Status struct {
 	OllamaAvailable bool
 	// Installing means an installer holds the lock and has staged approved work.
 	Installing bool
-	// DownloadBytes estimates missing downloads. Zero means all selected files are
-	// present by metadata; Install still verifies model contents before reuse.
+	// DownloadBytes estimates downloads for missing files and a pinned bundle
+	// upgrade. Zero means a suitable bundle and selected model files are present;
+	// Install still verifies model contents before reuse.
 	DownloadBytes int64
 }
 
@@ -66,11 +67,11 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 			}
 		}
 	}
-	_, ready, err := selectBundle(dir, opts.Model)
+	_, ready, older, err := selectBundle(dir, opts.Model)
 	if err != nil {
 		return Status{}, err
 	}
-	if !ready {
+	if !ready || older {
 		status.DownloadBytes += bundleDownloadBytes
 	}
 	missing, err := embedassets.MissingModel(modelDir, assets, false)
