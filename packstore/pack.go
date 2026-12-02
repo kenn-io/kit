@@ -1569,7 +1569,7 @@ func isLooseShard(name string) bool {
 	return len(name) == 2 && strings.IndexByte("0123456789abcdef", name[0]) >= 0 && strings.IndexByte("0123456789abcdef", name[1]) >= 0
 }
 
-// StagingSweepStats counts removed .write- files.
+// StagingSweepStats counts removed .write- and .write-restore- files.
 type StagingSweepStats struct {
 	FilesRemoved int
 	// BytesRemoved is the sum of file sizes observed before removal.

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,6 +107,9 @@ func TestStagingSweepInterruptedWrite(t *testing.T) {
 				paths, err := filepath.Glob(filepath.Join(stagingDir, looseWritePrefix+"*"))
 				require.NoError(t, err)
 				require.Len(t, paths, 1)
+				if api == "restore" {
+					assert.True(t, strings.HasPrefix(filepath.Base(paths[0]), looseRestorePrefix))
+				}
 				coordinator := NewCoordinator()
 				lease, err := coordinator.AcquireMaintenance(t.Context())
 				require.NoError(t, err)
