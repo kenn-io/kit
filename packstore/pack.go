@@ -1514,7 +1514,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			if err := ctx.Err(); err != nil {
 				return removed, deferred, err
 			}
-			if staging != nil && strings.HasPrefix(file.Name(), looseWritePrefix) && file.Type().IsRegular() {
+			if staging != nil && m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix) && file.Type().IsRegular() {
 				*staging = append(*staging, filepath.Join(shard.Name(), file.Name()))
 			}
 			hash, encoding, ok := parseCanonicalLooseName(file.Name())
@@ -1585,8 +1585,8 @@ func SweepLooseStaging(ctx context.Context, layout Layout, lease *Lease) (Stagin
 }
 
 // sweepLooseStagingCollected removes abandoned .write- files: the collected
-// shard paths, the store staging directory, and, unless the caller already
-// scanned the shards, every lowercase-hex shard.
+// shard paths for same-directory staging or the configured store directory.
+// If the caller has not scanned same-directory shards, it scans them here.
 func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []string, shardsScanned bool) (StagingSweepStats, error) {
 	var stats StagingSweepStats
 	root, err := os.OpenRoot(layout.Root())
@@ -1632,7 +1632,7 @@ func sweepLooseStagingCollected(ctx context.Context, layout Layout, collected []
 	if layout.staging == StagingStoreDirectory {
 		dirs = append(dirs, layout.stagingDir)
 	}
-	if !shardsScanned {
+	if layout.staging == StagingSameDirectory && !shardsScanned {
 		entries, err := readDir(".")
 		if err != nil {
 			return stats, err

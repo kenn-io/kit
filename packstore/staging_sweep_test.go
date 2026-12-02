@@ -262,3 +262,50 @@ func TestMaintenanceReturnsPartialStagingCountsOnCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreStagingSweepLeavesShardFiles(t *testing.T) {
+	for _, stagingDir := range []string{"tmp", "."} {
+		for _, method := range []string{"standalone", "pack", "orphans"} {
+			for _, complete := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/complete=%t", stagingDir, method, complete), func(t *testing.T) {
+					layout, err := NewLayout(t.TempDir(), LayoutOptions{Staging: StagingStoreDirectory, StagingDir: stagingDir})
+					require.NoError(t, err)
+					shardFile := filepath.Join(layout.Root(), "ab", ".write-app")
+					require.NoError(t, os.MkdirAll(filepath.Dir(shardFile), 0o700))
+					require.NoError(t, os.WriteFile(shardFile, []byte("application"), 0o600))
+					dir := layout.LooseStagingDir(hashForTest([]byte("content")))
+					require.NoError(t, os.MkdirAll(dir, 0o700))
+					staged := filepath.Join(dir, ".write-partial")
+					retained := filepath.Join(dir, ".staging-retained")
+					require.NoError(t, os.WriteFile(staged, []byte("partial"), 0o600))
+					require.NoError(t, os.WriteFile(retained, []byte("retained"), 0o600))
+					var stats StagingSweepStats
+					if method == "standalone" {
+						lease, err := NewCoordinator().AcquireMaintenance(t.Context())
+						require.NoError(t, err)
+						stats, err = SweepLooseStaging(t.Context(), layout, lease)
+						require.NoError(t, err)
+						require.NoError(t, lease.Release())
+					} else {
+						catalog := newMaintenanceCatalog()
+						catalog.referencesComplete = complete
+						maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+						if method == "pack" {
+							result, err := maintainer.Pack(t.Context(), PackOptions{})
+							require.NoError(t, err)
+							stats = result.Staging
+						} else {
+							result, err := maintainer.SweepOrphans(t.Context())
+							require.NoError(t, err)
+							stats = result.Staging
+						}
+					}
+					assert.Equal(t, StagingSweepStats{FilesRemoved: 1, BytesRemoved: 7}, stats)
+					assert.NoFileExists(t, staged)
+					assert.FileExists(t, retained)
+					assert.FileExists(t, shardFile)
+				})
+			}
+		}
+	}
+}
