@@ -209,7 +209,7 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.post(ctx, inputs)
 	})
 	apiErr, isAPIError := errors.AsType[*APIError](err)
-	splitInputTooLong := isAPIError && apiErr.Reason == ReasonInputTooLong && (c.api == embedconfig.APIVertex || c.api == embedconfig.APIKit && apiErr.StatusCode == http.StatusRequestEntityTooLarge)
+	splitInputTooLong := isAPIError && apiErr.Reason == ReasonInputTooLong && (c.api == embedconfig.APIVertex || apiErr.StatusCode == http.StatusRequestEntityTooLarge)
 	if (!splittableTimeout(err) && !splitInputTooLong) || len(inputs) < 2 || ctx.Err() != nil {
 		return vectors, err
 	}
