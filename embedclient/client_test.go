@@ -573,6 +573,7 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		{"token limit without request", 400, "total token limit reached", false, embedclient.ReasonUnknown},
 		{"batch", 400, "invalid batch size", false, embedclient.ReasonUnknown},
 		{"tokens per request", 400, "max 300000 tokens per request", true, embedclient.ReasonUnknown},
+		{"voyage batch tokens", 400, "max allowed tokens per submitted batch", true, embedclient.ReasonUnknown},
 		{"total tokens", 400, "total tokens exceed maximum", false, embedclient.ReasonInputTooLong},
 	}
 	for _, test := range tests {

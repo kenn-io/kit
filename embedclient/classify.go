@@ -129,7 +129,7 @@ func messageReason(message string) Reason {
 // requestLimit recognizes explicit limits on a request's input count or tokens.
 func requestLimit(message string) bool {
 	count := containsAny(message, "number of inputs", "too many inputs", "inputs per request", "input per request", "batch size")
-	tokens := strings.Contains(message, "token") && strings.Contains(message, "per request")
+	tokens := strings.Contains(message, "token") && containsAny(message, "per request", "per batch", "per submitted batch")
 	return (count || tokens) && !containsAny(message, "minimum", "min ", "at least", "greater than", ">=") && containsAny(message, "maximum", "max ", "too many", "exceed", "less than", "larger than", "limit", "<=", "at most")
 }
 
