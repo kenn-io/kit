@@ -61,7 +61,7 @@ var (
 // one guide is required.
 func New(config Config) (*Catalog, error) {
 	if !toolName.MatchString(config.ToolName) {
-		return nil, fmt.Errorf("skills tool name must match %s", toolName)
+		return nil, fmt.Errorf("skills tool name %q must match %s", config.ToolName, toolName)
 	}
 	if len(config.Guides) == 0 {
 		return nil, errors.New("skills catalog requires at least one guide")

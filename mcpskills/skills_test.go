@@ -117,7 +117,7 @@ func TestInvalidToolNameError(t *testing.T) {
 	config := fixture()
 	config.ToolName = "alpha.skills"
 	catalog, err := mcpskills.New(config)
-	require.EqualError(t, err, "skills tool name must match ^[a-zA-Z0-9_-]{1,64}$")
+	require.EqualError(t, err, `skills tool name "alpha.skills" must match ^[a-zA-Z0-9_-]{1,64}$`)
 	assert.Nil(t, catalog)
 }
 
