@@ -54,6 +54,41 @@ func TestOllamaMetalRecoveryKeepsTheGoodVector(t *testing.T) {
 	assert.Contains(t, nativeBodies[0], `"input":["beta"]`)
 }
 
+func TestOllamaRecovery413DoesNotSplitOriginalBatch(t *testing.T) {
+	var primaryCalls int
+	var nativeBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/embeddings":
+			primaryCalls++
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[3,4]},{"index":1,"embedding":[null,1]}]}`)
+		case "/api/embed":
+			body, _ := io.ReadAll(r.Body)
+			nativeBodies = append(nativeBodies, string(body))
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		case "/api/ps":
+			_, _ = io.WriteString(w, `{"models":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client, err := embedclient.New(embedclient.Options{
+		Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"},
+		Batch: embedconfig.Batch{Items: 4}, OllamaMetalRecovery: true,
+	})
+	require.NoError(t, err)
+	_, err = client.EncodeFunc(embedconfig.RoleDocument)(t.Context(), []string{"alpha", "beta"})
+	var apiErr *embedclient.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, apiErr.StatusCode)
+	assert.Equal(t, 1, primaryCalls)
+	require.Len(t, nativeBodies, 3)
+	for _, body := range nativeBodies {
+		assert.Contains(t, body, `"input":["beta"]`)
+	}
+}
+
 func TestOllamaRecoverySendsDimensionsOnlyWhenRequested(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

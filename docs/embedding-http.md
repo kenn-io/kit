@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: unattributed, at: "2026-12-01T07:43:06Z" }
+generated: { by: "Codex (GPT-6)", at: "2026-12-02T10:16:41Z" }
 ---
 
 # Embedding HTTP contract
@@ -77,7 +77,7 @@ Use these statuses and codes. Kit clients classify errors by them. "Retryable" m
 | 400 | `content_policy_violation` | The provider refused an input under its content policy | Input rejected; not retried |
 | 404 | `model_not_found` | The service does not serve `model` | Configuration error; not retried |
 | 405 | `method_not_allowed` | The method is not `POST`; also send `Allow: POST` | Configuration error; not retried |
-| 413 | `input_too_long` | The body exceeds the service's limit, or an input exceeds the model's input limit and the service does not truncate it | Input rejected; not retried |
+| 413 | `input_too_long` | The body exceeds the service's limit, or an input exceeds the model's input limit and the service does not truncate it | Multi-input requests split in halves; a single input is rejected without retry |
 | 415 | `unsupported_content` | The service cannot embed a media input | Unsupported content; not retried |
 | 424 | `model_unavailable` | The service's own model cannot load | Configuration error; not retried |
 | 429 | `rate_limited` | The provider is rate limiting the service; send `Retry-After` in whole seconds when the provider gave a delay | Retryable |

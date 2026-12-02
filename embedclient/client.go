@@ -208,6 +208,9 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
 		return c.post(ctx, inputs)
 	})
+	if _, ok := errors.AsType[*recoveryError](err); ok {
+		return vectors, err
+	}
 	apiErr, isAPIError := errors.AsType[*APIError](err)
 	splitInputTooLong := isAPIError && apiErr.Reason == ReasonInputTooLong && (c.api == embedconfig.APIVertex || apiErr.StatusCode == http.StatusRequestEntityTooLarge)
 	if (!splittableTimeout(err) && !splitInputTooLong) || len(inputs) < 2 || ctx.Err() != nil {
