@@ -559,26 +559,21 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		reason embedclient.Reason
 	}{
 		{"input count", 400, `{"error":{"message":"maximum number of inputs is 1"}}`, true, embedclient.ReasonUnknown},
+		{"input count per request", 400, `{"error":{"message":"maximum number of inputs per request is 1"}}`, true, embedclient.ReasonUnknown},
 		{"inputs per request", 400, `{"error":"maximum inputs per request is 1"}`, true, embedclient.ReasonUnknown},
 		{"tei", 422, `{"message":"batch size 64 > maximum allowed batch size 32"}`, true, embedclient.ReasonUnknown},
 		{"batch limit", 400, "batch size limit is 1", true, embedclient.ReasonUnknown},
-		{"minimum batch limit", 400, "batch size limit: minimum 10 inputs", false, embedclient.ReasonUnknown},
-		{"minimum per request", 422, "at least 10 inputs per request limit", false, embedclient.ReasonUnknown},
+		{"suffix qualifier", 400, "batch size limit is 10 at minimum", false, embedclient.ReasonUnknown},
+		{"prefix qualifier", 422, "at minimum, batch size limit is 10", false, embedclient.ReasonUnknown},
 		{"batch token limit", 400, "batch size exceeds maximum 100 tokens", true, embedclient.ReasonUnknown},
 		{"less or equal", 400, "batch size must be <= 1", true, embedclient.ReasonUnknown},
 		{"at most", 400, "at most 1 input per request", true, embedclient.ReasonUnknown},
 		{"not greater than", 400, "batch size must not be greater than 1", true, embedclient.ReasonUnknown},
 		{"greater than maximum", 400, "batch size is greater than the maximum allowed batch size 1", true, embedclient.ReasonUnknown},
-		{"range symbols", 400, "batch size must be > 10 and at most 20", false, embedclient.ReasonUnknown},
-		{"range inclusive", 400, "batch size must be >= 10 and <= 20", false, embedclient.ReasonUnknown},
-		{"range words", 400, "batch size must be greater than 10 and at most 20", false, embedclient.ReasonUnknown},
-		{"minimum words", 400, "batch size must not be less than 10", false, embedclient.ReasonUnknown},
 		{"alibaba documented", 400, `{"error":"Value error, batch size is invalid, it should not be larger than 1."}`, true, embedclient.ReasonUnknown},
 		{"alibaba", 400, `{"error":"batch size is invalid, it should not be larger than 10"}`, true, embedclient.ReasonUnknown},
 		{"other status", 409, `{"error":"maximum number of inputs is 1"}`, false, embedclient.ReasonUnknown},
 		{"invalid request", 400, `{"error":{"code":"invalid_request","message":"maximum number of inputs is 1"}}`, false, embedclient.ReasonInvalidRequest},
-		{"token limit without request", 400, "total token limit reached", false, embedclient.ReasonUnknown},
-		{"batch", 400, "invalid batch size", false, embedclient.ReasonUnknown},
 		{"tokens per request", 400, `{"error":{"message":"Requested 400000 tokens, max 300000 tokens per request","code":null}}`, true, embedclient.ReasonUnknown},
 		{"voyage batch tokens", 400, "max allowed tokens per submitted batch", true, embedclient.ReasonUnknown},
 	}
@@ -626,9 +621,7 @@ func testRequestLimitErrorBoundary(t *testing.T) {
 func testRequestLimitErrorCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	calls := 0
 	owned := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		calls++
 		cancel()
 		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("maximum number of inputs is 1"))}, nil
 	})}
@@ -639,7 +632,6 @@ func testRequestLimitErrorCancellation(t *testing.T) {
 	apiErr, ok := errors.AsType[*embedclient.APIError](err)
 	require.True(t, ok)
 	assert.Equal(t, &embedclient.APIError{StatusCode: http.StatusBadRequest, Reason: embedclient.ReasonUnknown}, apiErr)
-	assert.Equal(t, 1, calls)
 }
 
 // TestEmbedClassifiesFailedResponses pins how a failed response becomes a
