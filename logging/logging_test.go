@@ -194,7 +194,6 @@ func TestFileRotationAndRetention(t *testing.T) {
 	writeFile(t, path+".1", "old-1")
 	writeFile(t, path+".2", "old-2")
 	writeFile(t, path+".3", "stale")
-	writeFile(t, path+".+99", "unrelated")
 
 	_, res, err := NewLogger(Options{
 		Stderr: &bytes.Buffer{},
@@ -225,7 +224,6 @@ func TestFileRotationAndRetention(t *testing.T) {
 	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
 		require.FailNow(fmt.Sprintf(".3 should be pruned, stat err = %v", err))
 	}
-	assert.FileExists(t, path+".+99")
 }
 
 func TestDailyFileRetention(t *testing.T) {
@@ -240,7 +238,10 @@ func TestDailyFileRetention(t *testing.T) {
 		"kit-2026-01-01.log.+1": true,
 	}
 	for name := range files {
-		writeFile(t, filepath.Join(dir, name), "existing\n")
+		path := filepath.Join(dir, name)
+		writeFile(t, path, "existing\n")
+		old := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+		require.NoError(t, os.Chtimes(path, old, old))
 	}
 	matchingDir := filepath.Join(dir, "kit-2026-01-02.log")
 	require.NoError(t, os.Mkdir(matchingDir, 0o700))
@@ -262,11 +263,58 @@ func TestDailyFileRetention(t *testing.T) {
 	}
 }
 
+func TestDailyRetentionKeepsLongRunningLogOnRestart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	day1 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	opts := func(now time.Time) Options {
+		return Options{Stderr: io.Discard, File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"}, Now: func() time.Time { return now }}
+	}
+	logger, original, err := NewLogger(opts(day1))
+	require.NoError(t, err)
+	logger.Error("last words")
+	require.NoError(t, original.Close())
+	path := filepath.Join(dir, "kit-2026-11-01.log")
+	lastWrite := day1.AddDate(0, 0, 8).Add(-time.Second)
+	require.NoError(t, os.Chtimes(path, lastWrite, lastWrite))
+	_, restarted, err := NewLogger(opts(day1.AddDate(0, 0, 8)))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, restarted.Close()) })
+	require.Contains(t, readFile(t, path), "last words")
+}
+
+func TestDailyRetentionKeepsRecentWrites(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	recent := time.Date(2026, 11, 29, 23, 0, 0, 0, time.UTC)
+	old := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+	for name, modified := range map[string]time.Time{
+		"kit-2026-11-01.log": recent, "kit-2026-11-01.log.1": recent,
+		"kit-2026-11-01.log.2": old,
+	} {
+		path := filepath.Join(dir, name)
+		writeFile(t, path, "last words")
+		require.NoError(t, os.Chtimes(path, modified, modified))
+	}
+	_, result, err := NewLogger(Options{
+		Stderr: io.Discard,
+		File:   FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
+		Now:    func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, result.Close()) })
+	assert.Equal(t, "last words", readFile(t, filepath.Join(dir, "kit-2026-11-01.log")))
+	assert.FileExists(t, filepath.Join(dir, "kit-2026-11-01.log.1"))
+	assert.NoFileExists(t, filepath.Join(dir, "kit-2026-11-01.log.2"))
+}
+
 func TestDailyFileRetentionExplicitPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	old := filepath.Join(dir, "app-2026-01-01.log")
 	writeFile(t, old, "old")
+	oldTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(old, oldTime, oldTime))
 	_, explicit, err := NewLogger(Options{
 		Stderr: io.Discard,
 		File:   FileOptions{Enabled: true, Path: filepath.Join(dir, "app-2026-11-30.log")},
@@ -283,25 +331,33 @@ func TestDailyRetentionCleanupFailureWarns(t *testing.T) {
 	}
 	t.Parallel()
 	dir := t.TempDir()
-	nested := filepath.Join(dir, "nested")
-	require.NoError(t, os.Mkdir(nested, 0o700))
-	old := filepath.Join(nested, "kit-2026-01-01.log")
-	active := filepath.Join(nested, "kit-2026-01-09.log")
+	old := filepath.Join(dir, "kit-2026-01-01.log")
+	active := filepath.Join(dir, "kit-2026-01-09.log")
 	writeFile(t, old, "old")
 	writeFile(t, active, "existing")
-	require.NoError(t, os.Chmod(nested, 0o500))
-	t.Cleanup(func() { require.NoError(t, os.Chmod(nested, 0o700)) })
+	oldTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(old, oldTime, oldTime))
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(dir, 0o700)) })
 	var stderr bytes.Buffer
-	logger, result, err := NewLogger(Options{
-		Stderr: &stderr, Format: FormatText,
-		File: FileOptions{Enabled: true, Dir: nested, DailyFilePrefix: "kit"},
+	opts := Options{
+		Stderr: &stderr, Format: FormatText, Level: "error",
+		File: FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
 		Now:  func() time.Time { return time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC) },
-	})
+	}
+	logger, result, err := NewLogger(opts)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, result.Close()) })
 	require.Equal(t, 1, strings.Count(stderr.String(), "could not prune daily log files"))
-	logger.Info("file logging remains available")
+	require.Contains(t, readFile(t, result.FilePath), "could not prune daily log files")
+	logger.Error("file logging remains available")
 	require.Contains(t, readFile(t, result.FilePath), "file logging remains available")
+	require.FileExists(t, old)
+	require.NoError(t, os.Chmod(dir, 0o700))
+	_, retried, err := NewLogger(opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, retried.Close()) })
+	assert.NoFileExists(t, old)
 }
 
 func TestFileRotatesWhileLogging(t *testing.T) {

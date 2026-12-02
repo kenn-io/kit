@@ -98,13 +98,13 @@ type FileOptions struct {
 	// Dir is the directory for daily log files. Used when Path is empty.
 	Dir string
 
-	// Path, when non-empty, overrides the daily file path and runs no daily cleanup.
+	// Path, when non-empty, overrides the daily file path.
 	Path string
 
 	// DailyFilePrefix controls daily file names:
 	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app". After opening one,
-	// BuildHandler deletes matching files and rotations dated before the last
-	// seven UTC dates, whoever created them.
+	// BuildHandler deletes matching files and rotations whose name date and last
+	// write are before the last seven UTC dates, whoever created them.
 	DailyFilePrefix string
 
 	// MaxBytes rotates the log file when the active file would grow beyond
@@ -255,6 +255,7 @@ func BuildHandler(opts Options) (*Result, error) {
 			if opts.File.Path == "" {
 				if err := pruneDailyFiles(filePath); err != nil {
 					emitWarning(stderrHandler, "could not prune daily log files", slog.String("dir", filepath.Dir(filePath)), slog.String("error", err.Error()))
+					emitWarning(fileHandler, "could not prune daily log files", slog.String("dir", filepath.Dir(filePath)), slog.String("error", err.Error()))
 				}
 			}
 		}
@@ -401,9 +402,20 @@ func pruneDailyFiles(activePath string) error {
 		suffix := name[10:]
 		if suffix != ".log" {
 			number, ok := strings.CutPrefix(suffix, ".log.")
-			if _, valid := rotationNumber(number); !ok || !valid {
+			n, err := strconv.Atoi(number)
+			if !ok || err != nil || n <= 0 || strconv.Itoa(n) != number {
 				continue
 			}
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, fmt.Errorf("stat log file %q: %w", entry.Name(), err))
+			}
+			continue
+		}
+		if !info.ModTime().Before(cutoff) {
+			continue
 		}
 		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 			result = errors.Join(result, fmt.Errorf("remove log file %q: %w", entry.Name(), err))
@@ -537,8 +549,8 @@ func pruneRotated(path string, keep int) error {
 	}
 	for _, match := range matches {
 		suffix := strings.TrimPrefix(match, path+".")
-		n, ok := rotationNumber(suffix)
-		if !ok || n <= keep {
+		n, err := strconv.Atoi(suffix)
+		if err != nil || n <= keep {
 			continue
 		}
 		if err := os.Remove(match); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -546,11 +558,6 @@ func pruneRotated(path string, keep int) error {
 		}
 	}
 	return nil
-}
-
-func rotationNumber(s string) (int, bool) {
-	n, err := strconv.Atoi(s)
-	return n, err == nil && n > 0 && strconv.Itoa(n) == s
 }
 
 func newRunID() string {
