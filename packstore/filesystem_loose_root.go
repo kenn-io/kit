@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"go.kenn.io/kit/internal/contextio"
 )
@@ -231,17 +230,22 @@ func (b *FilesystemBackend) publishLooseRoot(
 			return result, err
 		}
 		// The source may be gone, so a process that dies before replacement must
-		// leave the verified copy under a name sweeps keep.
-		preserved := looseStagingPrefix + strings.TrimPrefix(selected.name, looseWritePrefix)
-		if err := stagingRoot.Rename(selected.name, preserved); err != nil {
+		// leave the verified copy under a name sweeps keep. From here on a failure
+		// leaves that copy for recovery.
+		preserved, err := promoteRootLooseRepair(stagingRoot, selected.name)
+		if err != nil {
 			return result, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
 		}
-		selected.name = preserved
-		stageRel = rootRelativeJoin(stagingRel, selected.name)
+		selected.name = ""
+		if durable {
+			if err := syncFilesystemRootDir(stagingRoot); err != nil {
+				return result, fmt.Errorf("packstore: sync preserved loose repair staging: %w", err)
+			}
+		}
+		stageRel = rootRelativeJoin(stagingRel, preserved)
 		if err := replaceRootLoose(root, stageRel, finalRel); err != nil {
 			return result, fmt.Errorf("packstore: replace loose content: %w", err)
 		}
-		selected.name = ""
 		result.Created = true
 		alternate := hash.String() + ".zst"
 		alternateEncoding := LooseEncodingZstd
@@ -310,6 +314,23 @@ func createRootStagedLoose(dir *os.Root) (*rootStagedLoose, error) {
 		return nil, fmt.Errorf("packstore: create loose staging file: %w", err)
 	}
 	return &rootStagedLoose{dir: dir, file: file, name: name}, nil
+}
+
+// promoteRootLooseRepair moves a verified repair file to a new `.staging-` name.
+// It claims the name with an exclusive create, so it never replaces a retained
+// copy and needs no hard links.
+func promoteRootLooseRepair(dir *os.Root, name string) (string, error) {
+	placeholder, preserved, err := createRootTemp(dir, looseStagingPrefix)
+	if err != nil {
+		return "", err
+	}
+	if err := placeholder.Close(); err != nil {
+		return "", errors.Join(err, dir.Remove(preserved))
+	}
+	if err := dir.Rename(name, preserved); err != nil {
+		return "", errors.Join(err, dir.Remove(preserved))
+	}
+	return preserved, nil
 }
 
 func rootRelativeJoin(dir, name string) string {

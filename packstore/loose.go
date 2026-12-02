@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -543,15 +542,22 @@ func (s *filesystemLooseStore) publish(
 			return identity, fmt.Errorf("%w: %w", ErrContentMismatch, errIdentityChanged)
 		}
 		// The source may be gone, so a process that dies before replacement must
-		// leave the verified copy under a name sweeps keep.
-		preserved := filepath.Join(stagingDir, looseStagingPrefix+strings.TrimPrefix(filepath.Base(selected.path), looseWritePrefix))
-		if err := os.Rename(selected.path, preserved); err != nil {
+		// leave the verified copy under a name sweeps keep. From here on a failure
+		// leaves that copy for recovery.
+		preserved, err := promoteLooseRepair(stagingDir, selected.path)
+		if err != nil {
 			return identity, fmt.Errorf("packstore: preserve verified repair staging: %w", err)
 		}
-		selected.path = preserved
-		publication, publicationErr := publishLooseRepairFile(selected.path, final, pin.identity)
-		if publication.KeepStaging {
-			selected.path = ""
+		selected.path = ""
+		if opts.Durability == DurablePublication {
+			if err := syncLooseStagingDir(stagingDir); err != nil {
+				return identity, fmt.Errorf("packstore: sync preserved loose repair staging: %w", err)
+			}
+		}
+		publication, publicationErr := publishLooseRepairFile(preserved, final, pin.identity)
+		if publication.Created && publicationErr == nil && !publication.KeepStaging {
+			// Publication may leave the source name behind, as a hard link does.
+			selected.path = preserved
 		}
 		if !publication.Created {
 			if publicationErr == nil {
@@ -712,6 +718,27 @@ func createLooseStagingFile(dir, prefix string) (*stagedLooseFile, error) {
 		return staged, fmt.Errorf("packstore: chmod loose staging file: %w", err)
 	}
 	return staged, nil
+}
+
+// promoteLooseRepair moves a verified repair file to a new `.staging-` name in
+// dir. It claims the name with an exclusive create, so it never replaces a
+// retained copy and needs no hard links.
+func promoteLooseRepair(dir, path string) (string, error) {
+	placeholder, err := createLooseStagingFile(dir, looseStagingPrefix)
+	if placeholder == nil {
+		return "", err
+	}
+	preserved := placeholder.path
+	if err == nil {
+		err = placeholder.close()
+	}
+	if err == nil {
+		err = atomicfile.Replace(path, preserved)
+	}
+	if err != nil {
+		return "", errors.Join(err, os.Remove(preserved))
+	}
+	return preserved, nil
 }
 
 func cleanupLooseStaging(dir string, durability Durability, staged ...*stagedLooseFile) error {

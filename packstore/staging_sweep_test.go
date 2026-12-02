@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +243,91 @@ func TestStagingSweepKeepsVerifiedRepairBeforeReplace(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, content, mustReadFile(t, layout.LoosePath(hash)))
+		})
+	}
+}
+
+// retainedCopySource plants a retained `.staging-` copy named after the
+// writer's `.write-` file once the writer has consumed the source.
+type retainedCopySource struct {
+	*bytes.Reader
+	dir      string
+	retained string
+}
+
+func (s *retainedCopySource) Read(p []byte) (int, error) {
+	n, err := s.Reader.Read(p)
+	if err == io.EOF && s.retained == "" {
+		writes, globErr := filepath.Glob(filepath.Join(s.dir, looseWritePrefix+"*"))
+		if globErr != nil || len(writes) != 1 {
+			return n, fmt.Errorf("find write staging: %v %w", writes, globErr)
+		}
+		s.retained = filepath.Join(s.dir, looseStagingPrefix+strings.TrimPrefix(filepath.Base(writes[0]), looseWritePrefix))
+		if writeErr := os.WriteFile(s.retained, []byte("retained recovery copy"), 0o600); writeErr != nil {
+			return n, writeErr
+		}
+	}
+	return n, err
+}
+
+func TestRepairPromotionKeepsVerifiedCopyOnFailure(t *testing.T) {
+	content := []byte("verified repair kept after failed replacement")
+	hash := hashForTest(content)
+	for _, api := range []string{"loose", "backend"} {
+		t.Run(api, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			stagingDir := layout.LooseStagingDir(hash)
+			src := &retainedCopySource{Reader: bytes.NewReader(content), dir: stagingDir}
+			promoted := func() []string {
+				names, err := filepath.Glob(filepath.Join(stagingDir, looseStagingPrefix+"*"))
+				require.NoError(t, err)
+				return slices.DeleteFunc(names, func(name string) bool { return name == src.retained })
+			}
+			var synced bool
+			replaceErr := errors.New("injected replacement failure")
+			replace := func(staged string) error {
+				assert.True(t, synced, "promotion must be synced before replacement")
+				assert.Equal(t, []string{staged}, promoted())
+				return replaceErr
+			}
+			var err error
+			if api == "loose" {
+				originalSync, originalPublish := syncLooseStagingDir, publishLooseRepairFile
+				syncLooseStagingDir = func(dir string) error {
+					synced = synced || (dir == stagingDir && len(promoted()) == 1)
+					return originalSync(dir)
+				}
+				publishLooseRepairFile = func(staged, _ string, _ fs.FileInfo) (looseRepairPublishResult, error) {
+					return looseRepairPublishResult{}, replace(staged)
+				}
+				t.Cleanup(func() { syncLooseStagingDir, publishLooseRepairFile = originalSync, originalPublish })
+				store, newErr := NewLooseStore(layout)
+				require.NoError(t, newErr)
+				_, err = store.Repair(t.Context(), src, LooseIdentity{Hash: hash, Size: int64(len(content))}, RepairOptions{Durability: DurablePublication})
+			} else {
+				originalSync, originalReplace := syncFilesystemRootDir, replaceRootLoose
+				syncFilesystemRootDir = func(dir *os.Root) error {
+					synced = synced || (filepath.Clean(dir.Name()) == stagingDir && len(promoted()) == 1)
+					return originalSync(dir)
+				}
+				replaceRootLoose = func(root *os.Root, staged, _ string) error {
+					return replace(filepath.Join(layout.Root(), staged))
+				}
+				t.Cleanup(func() { syncFilesystemRootDir, replaceRootLoose = originalSync, originalReplace })
+				backend, newErr := NewFilesystemBackend(layout, FilesystemBackendOptions{})
+				require.NoError(t, newErr)
+				require.NoError(t, backend.ReplaceOwnership(t.Context(), Ownership{Format: OwnershipFormatV1, Vault: "test-vault", Store: "test-store", Epoch: "epoch-1"}, nil))
+				_, err = backend.RepairLoose(t.Context(), hash, src, PublishOptions{Durability: DurablePublication, ExpectedSize: int64(len(content)), SizeKnown: true})
+			}
+			require.ErrorIs(t, err, replaceErr)
+			assert.Equal(t, []byte("retained recovery copy"), mustReadFile(t, src.retained))
+			kept := promoted()
+			require.Len(t, kept, 1)
+			assert.Equal(t, content, mustReadFile(t, kept[0]))
+			_, err = sweepLooseStaging(t.Context(), layout)
+			require.NoError(t, err)
+			assert.Equal(t, content, mustReadFile(t, kept[0]))
+			assert.NoFileExists(t, layout.LoosePath(hash))
 		})
 	}
 }
