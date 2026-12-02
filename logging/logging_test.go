@@ -229,18 +229,22 @@ func TestFileRotationAndRetention(t *testing.T) {
 func TestDailyFileRetention(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	files := map[string]bool{
-		"kit-2026-11-23.log": false, "kit-2026-11-23.log.1": false,
-		"kit-2026-11-24.log": true, "kit-2026-11-24.log.1": true, "kit-2026-11-30.log": true,
-		"kit-2026-12-01.log": true, "kit-other-2026-01-01.log": true, "kit-notes.log": true,
-		"kit-2026-01-01.txt":   true,
-		"kit-2026-01-01.log.0": true, "kit-2026-01-01.log.01": true,
-	}
 	old := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
-	for name := range files {
+	recent := time.Date(2026, 11, 29, 23, 0, 0, 0, time.UTC)
+	files := map[string]struct {
+		keep     bool
+		modified time.Time
+	}{
+		"kit-2026-11-23.log": {false, old}, "kit-2026-11-23.log.1": {false, old},
+		"kit-2026-11-24.log": {true, old}, "kit-2026-11-24.log.1": {true, old}, "kit-2026-11-30.log": {true, old},
+		"kit-2026-12-01.log": {true, old}, "kit-other-2026-01-01.log": {true, old}, "kit-notes.log": {true, old},
+		"kit-2026-01-01.txt": {true, old}, "kit-2026-01-01.log.0": {true, old}, "kit-2026-01-01.log.01": {true, old},
+		"kit-2026-11-01.log": {true, recent}, "kit-2026-11-01.log.1": {true, recent},
+	}
+	for name, file := range files {
 		path := filepath.Join(dir, name)
 		writeFile(t, path, "existing\n")
-		require.NoError(t, os.Chtimes(path, old, old))
+		require.NoError(t, os.Chtimes(path, file.modified, file.modified))
 	}
 	matchingDir := filepath.Join(dir, "kit-2026-01-02.log")
 	require.NoError(t, os.Mkdir(matchingDir, 0o700))
@@ -253,36 +257,14 @@ func TestDailyFileRetention(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, res.Close()) })
 	assert.DirExists(t, matchingDir)
-	for name, keep := range files {
+	for name, file := range files {
 		_, err := os.Stat(filepath.Join(dir, name))
-		if keep {
+		if file.keep {
 			assert.NoError(t, err, name)
 		} else {
 			assert.ErrorIs(t, err, os.ErrNotExist, name)
 		}
 	}
-}
-
-func TestDailyRetentionKeepsRecentWrites(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	recent := time.Date(2026, 11, 29, 23, 0, 0, 0, time.UTC)
-	for name, modified := range map[string]time.Time{
-		"kit-2026-11-01.log": recent, "kit-2026-11-01.log.1": recent,
-	} {
-		path := filepath.Join(dir, name)
-		writeFile(t, path, "last words")
-		require.NoError(t, os.Chtimes(path, modified, modified))
-	}
-	_, result, err := NewLogger(Options{
-		Stderr: io.Discard,
-		File:   FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
-		Now:    func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) },
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, result.Close()) })
-	assert.Equal(t, "last words", readFile(t, filepath.Join(dir, "kit-2026-11-01.log")))
-	assert.FileExists(t, filepath.Join(dir, "kit-2026-11-01.log.1"))
 }
 
 func TestDailyFileRetentionExplicitPath(t *testing.T) {
