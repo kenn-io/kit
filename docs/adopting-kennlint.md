@@ -222,7 +222,7 @@ its only extension points are the module plugin used here, which needs the
 `golangci-lint custom` build, and Go `.so` plugins. Repositories that already
 build a custom binary for nilaway pay nothing extra for the plugin.
 
-Put `-optional` immediately after `run` to include opt-in analyzers. For example, `kennlint run -optional -errcollapse ./...` selects only that check.
+Put `-optional` immediately after `run` to include opt-in analyzers. For example, `kennlint run -optional -errcollapse ./...` selects only that check. Without a selection every opt-in analyzer runs, and `compatmarker` then fails each package until it gets `-compatmarker.current-version`; pass the version or `-compatmarker=false`.
 
 Without a custom binary, `kennlint run ./...` runs the default analyzers directly
 through the standard `go/analysis` multichecker, with the usual `-json`,

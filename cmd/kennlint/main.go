@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/multichecker"
 
 	"go.kenn.io/kit/lint"
@@ -50,16 +51,23 @@ func main() {
 	}
 	if os.Args[1] == "run" {
 		// multichecker parses os.Args itself; drop the subcommand.
-		os.Args = append(os.Args[:1], os.Args[2:]...)
-		analyzers := lint.Analyzers()
-		if len(os.Args) > 1 && os.Args[1] == "-optional" {
-			os.Args = append(os.Args[:1], os.Args[2:]...)
-			analyzers = append(analyzers, lint.OptionalAnalyzers()...)
-		}
+		analyzers, rest := runAnalyzers(os.Args[2:])
+		os.Args = append(os.Args[:1], rest...)
 		multichecker.Main(analyzers...)
 		return
 	}
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runAnalyzers selects the analyzers for `kennlint run` and returns the
+// arguments left for multichecker. The optional flag must come first:
+// multichecker owns every later flag and rejects ones it does not define.
+func runAnalyzers(args []string) ([]*analysis.Analyzer, []string) {
+	analyzers := lint.Analyzers()
+	if len(args) > 0 && (args[0] == "-optional" || args[0] == "--optional") {
+		return append(analyzers, lint.OptionalAnalyzers()...), args[1:]
+	}
+	return analyzers, args
 }
 
 func runCLI(args []string, stdout, stderr io.Writer) int {
