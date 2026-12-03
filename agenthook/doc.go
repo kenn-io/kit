@@ -67,9 +67,10 @@
 //		},
 //	})
 //
-// Check inspects an application's registrations for Claude Code or Codex without
-// executing hooks or changing hook config or trust. Starting Codex app-server may
-// create state files and install bundled skills. Pass the desired InstallOptions
+// Check inspects an application's registrations for Claude Code, Codex, or
+// Antigravity CLI without executing hooks or changing hook config or trust.
+// Starting Codex app-server may create state files and install bundled skills.
+// Pass the desired InstallOptions
 // directly. Set WorkspaceDir to inspect another workspace; it defaults to the
 // process directory, and a missing workspace is unknown. State is ok, missing,
 // outdated, untrusted, modified, disabled, or unknown; Reason and NextStep
@@ -88,12 +89,15 @@
 // Claude Code has no native hook probe here: ok covers its active user
 // registrations, disableAllHooks in user, project, and local settings for the
 // selected workspace, and executable resolution. Managed policy remains unverified.
+// Antigravity CLI checks the selected user hooks.json or the workspace's
+// .agents/hooks.json for matching enabled registrations and resolves their
+// executable. Use /hooks in Antigravity to inspect the active registrations.
 // Raw POSIX commands inspect only the executable word; argument execution remains
 // unverified. Executable expansions, compound commands, and executable lookup
-// failures return unknown with the reason and a corrective step. Neither check
-// establishes runtime permissions or successful hook execution. A config outside
-// the active user config returns unknown; set CODEX_HOME or CLAUDE_CONFIG_DIR to
-// inspect a separate user config.
+// failures return unknown with the reason and a corrective step. Runtime permissions
+// and successful hook execution remain unverified. A config outside
+// the supported paths returns unknown. Set CODEX_HOME or CLAUDE_CONFIG_DIR to
+// inspect a separate Codex or Claude Code user config.
 //
 // Installing a Hermes profile does not enable hooks_auto_accept. Hermes retains
 // its first-use consent flow for every event and command pair.

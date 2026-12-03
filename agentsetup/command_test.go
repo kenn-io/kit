@@ -8,7 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
+	"go.kenn.io/kit/internal/codexapp/testserver"
 )
 
 func execute(ctx context.Context, opts Options, args ...string) (string, error) {
@@ -19,6 +21,25 @@ func execute(ctx context.Context, opts Options, args ...string) (string, error) 
 	root.SetArgs(append([]string{"setup"}, args...))
 	err := root.ExecuteContext(ctx)
 	return out.String(), err
+}
+
+func TestSetupDetectsAgy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir())
+	executable := testserver.InstallExecutable(t, "agy")
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		return []Item{Hooks(agent, agenthook.InstallOptions{
+			Executable: executable,
+			Arguments:  []string{"example-hook"},
+			Marker:     "example-hook",
+			Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+		})}, nil
+	}}
+	out, err := execute(t.Context(), opts)
+	require.NoError(t, err)
+	require.Contains(t, out, "1 hook in ~/.gemini/config/hooks.json")
 }
 
 func TestCommandCheckAndPrint(t *testing.T) {

@@ -363,6 +363,50 @@ func TestCheckCodexNativeStates(t *testing.T) {
 	}
 }
 
+func TestCheckAgyWorkspaceHooks(t *testing.T) {
+	const marker = "example-marker"
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	commands, err := BuildCommand(executable, marker)
+	require.NoError(t, err)
+	command, err := json.Marshal(commands.Native)
+	require.NoError(t, err)
+	const group = `"example-marker":{%s"PreToolUse":[{"matcher":%q,"hooks":[{"type":"command","command":%s}]}]}`
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, tc := range []struct {
+		name, config string
+		want         CheckState
+		count        int
+	}{
+		{"ready", `{"foreign":{"Stop":[]},` + fmt.Sprintf(group, "", "run_command", command) + `}`, CheckOK, 1},
+		{"disabled", `{` + fmt.Sprintf(group, `"enabled":false,`, "run_command", command) + `}`, CheckDisabled, 1},
+		{"outdated matcher", `{` + fmt.Sprintf(group, "", "*", command) + `}`, CheckOutdated, 1},
+		{"missing", ``, CheckMissing, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			path := filepath.Join(workspace, ".agents", "hooks.json")
+			if tc.config != "" {
+				require.NoError(t, os.Mkdir(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
+			}
+			result, err := Check(t.Context(), AgentAgy, InstallOptions{
+				WorkspaceDir: workspace,
+				ConfigPath:   path,
+				Executable:   executable,
+				Arguments:    []string{marker},
+				Marker:       marker,
+				Hooks:        []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result.State, result.Reason)
+			assert.Equal(t, tc.count, result.HookCount)
+		})
+	}
+}
+
 func TestCheckClaudeRegistrations(t *testing.T) {
 	t.Chdir(t.TempDir())
 	executable, err := os.Executable()

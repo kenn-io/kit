@@ -307,7 +307,8 @@ func planConfig(
 	case formatScript:
 		return planScriptConfig(spec, path, marker, argv, hooks, uninstall)
 	case formatAgyJSON:
-		return planAgyJSONConfig(path, marker, command, hooks, uninstall)
+		plan, err := planAgyJSONConfig(path, marker, command, hooks, uninstall)
+		return plan.data, plan.changed, err
 	default:
 		return nil, false, errors.New("unsupported agent hook config format")
 	}

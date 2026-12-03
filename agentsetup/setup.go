@@ -63,9 +63,9 @@ func resolve(opts Options) ([]entry, error) {
 	}
 	names := opts.Agents
 	if len(names) == 0 {
-		names = detectedAgents()
+		names = detectedAgents("claude", "codex", "agy")
 		if len(names) == 0 {
-			return nil, errors.New("no supported agent found; install Claude Code or Codex, or pass --agent")
+			return nil, errors.New("no supported agent found on PATH. Install Claude Code, Codex, or Antigravity CLI, or pass --agent")
 		}
 	}
 	names, err := normalizeAgents(names)
@@ -90,9 +90,9 @@ func resolve(opts Options) ([]entry, error) {
 	return entries, nil
 }
 
-func detectedAgents() []string {
+func detectedAgents(candidates ...string) []string {
 	var names []string
-	for _, name := range []string{"claude", "codex"} {
+	for _, name := range candidates {
 		if _, err := exec.LookPath(name); err == nil {
 			names = append(names, name)
 		}
