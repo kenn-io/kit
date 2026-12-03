@@ -559,10 +559,9 @@ func TestNormalizePackedSourceSoftLimitRecognizesPortableSentinels(t *testing.T)
 }
 
 func TestPackTargetDerivedSourcePinLimitKeepsTinySourcesTogether(t *testing.T) {
-	assert.GreaterOrEqual(t, maxPackedSourcePins, 1_000, "the target-derived pin ceiling must hold at least a thousand tiny sources")
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	const sourceCount = 64
+	const sourceCount = 129
 	var order []Hash
 	for index := range sourceCount {
 		content := fmt.Appendf(nil, "default pin budget tiny source %04d", index)

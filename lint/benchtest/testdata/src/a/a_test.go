@@ -91,6 +91,51 @@ func TestWallClockDurationComparisons(t *testing.T) {
 	}
 	lateDur = time.Since(start)
 	checkLate()
+	lateDur = time.Second
+
+	// Direct deferred testify duration comparison is reported.
+	defer assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Nested closure defer runs before the closure returns to its caller.
+	innerDeferDur := time.Second
+	func() {
+		defer func() { innerDeferDur = time.Since(start) }()
+	}()
+	assert.Less(t, innerDeferDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Conditional closure overwrite does not erase incoming wall-clock origin on untaken branch.
+	condClosureDur := time.Since(start)
+	maybeReset := func() {}
+	if ready() {
+		maybeReset = func() { condClosureDur = time.Second }
+	}
+	maybeReset()
+	assert.Less(t, condClosureDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Goroutine writing a wall-clock duration propagates to later observations.
+	asyncDur := time.Second
+	done := make(chan struct{})
+	go func() {
+		asyncDur = time.Since(start)
+		close(done)
+	}()
+	<-done
+	assert.Less(t, asyncDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Parallel subtest suspends until parent returns, so it cannot clear parent wall-clock origins.
+	parDur := time.Since(start)
+	t.Run("parallel", func(t *testing.T) {
+		t.Parallel()
+		parDur = time.Second
+	})
+	assert.Less(t, parDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Nested uncalled closures (such as nested t.Cleanup) are still checked.
+	t.Cleanup(func() {
+		t.Cleanup(func() {
+			rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+		})
+	})
 
 	// Zero-iteration loop cannot clear an incoming wall-clock origin.
 	maybeCleared := time.Since(start)
@@ -159,6 +204,40 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 		loopDur = time.Since(start)
 		loopDur = time.Second
 	}
+
+	// Returning branch assigning wall-clock duration does not taint later deterministic code.
+	retDur := time.Second
+	if ready() {
+		retDur = time.Since(start)
+		return
+	}
+	assert.Less(t, retDur, 2*time.Second)
+
+	// Synchronous subtest defer resetting elapsed duration runs before parent continues.
+	subReset := time.Since(start)
+	t.Run("sync-defer-reset", func(t *testing.T) {
+		defer func() { subReset = time.Second }()
+	})
+	assert.Less(t, subReset, 2*time.Second)
+
+	// Guaranteed-nonempty loop overwriting elapsed duration clears it for subsequent code.
+	nonEmptyDur := time.Since(start)
+	for range 1 {
+		nonEmptyDur = time.Second
+	}
+	assert.Less(t, nonEmptyDur, 2*time.Second)
+
+	// Switch break inside a loop exits the switch, not the loop.
+	switchLoopDur := time.Since(start)
+	for {
+		switch {
+		default:
+			break
+		}
+		switchLoopDur = time.Second
+		break
+	}
+	assert.Less(t, switchLoopDur, 2*time.Second)
 }
 
 func TestPollingLoopsAreAllowed(t *testing.T) {
@@ -220,6 +299,10 @@ func TestPollingLoopsAreAllowed(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return time.Since(start) >= 300*time.Millisecond
 	}, 5*time.Second, 50*time.Millisecond)
+	namedPoll := func() bool {
+		return time.Since(start) >= 300*time.Millisecond
+	}
+	require.Eventually(t, namedPoll, 5*time.Second, 50*time.Millisecond)
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		if time.Since(start) < 100*time.Millisecond {
 			doWork()
@@ -440,13 +523,16 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	for size := 1; size <= 65536; size *= 2 {
 		_ = size
 	}
-	// Strided loop: 4096 / 512 = 8 iterations.
-	for off := 0; off < 4096; off += 512 {
+	// Strided loop: ceil(4000 / 512) = 8 iterations (non-power-of-two bound).
+	for off := 0; off < 4000; off += 512 {
 		_ = off
 	}
 	// Byte/size allocations and power-of-two byte loops.
 	buf := make([]byte, 4096)
 	for i := range 4096 {
+		buf[i] = byte(i)
+	}
+	for i := 1; i < 4096; i++ {
 		buf[i] = byte(i)
 	}
 	bigBuf := make([]byte, 1<<20)
@@ -496,6 +582,9 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 999) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+100 FROM n WHERE x < 1000) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000 / 100) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE (x < 5000) AND x < 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 AND (x < 20 OR x < 5000)) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 5000 / 1000`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x*2 FROM n WHERE x < 5000) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 LIMIT 5000) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id < 40010) SELECT id FROM ids`)

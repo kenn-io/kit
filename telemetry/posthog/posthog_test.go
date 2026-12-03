@@ -160,11 +160,23 @@ func TestReporterCloseGivesUpAfterShutdownTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, reporter.Capture("daemon_active", nil))
 
-	err = reporter.Close()
+	// Bound Close below a 10s regression while giving ShutdownTimeout (2s)
+	// comfortable CI headroom.
+	finished := make(chan struct{})
+	var closeErr error
+	go func() {
+		closeErr = reporter.Close()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(6 * time.Second):
+		require.FailNow(t, "Close must give up after ShutdownTimeout")
+	}
 
 	// Returning an error while the server handler is still blocked on release
 	// proves Close gave up after ShutdownTimeout instead of waiting forever.
-	require.Error(t, err)
+	require.Error(t, closeErr)
 	assert.False(t, reporter.Enabled())
 }
 
