@@ -167,6 +167,11 @@ func isolationConfigEntry(key, value, hooksPath string, classifierDirs []string)
 }
 
 func sameHooksPath(value, hooksPath string) bool {
+	// Isolation writes an absolute path. A relative value is a user edit, and
+	// Stat would resolve it against this process's directory.
+	if !filepath.IsAbs(value) {
+		return false
+	}
 	if filepath.Clean(value) == filepath.Clean(hooksPath) {
 		return true
 	}

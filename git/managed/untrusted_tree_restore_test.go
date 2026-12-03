@@ -92,6 +92,7 @@ func TestRestoreTrustedCheckoutKeepsValuesTheUserChanged(t *testing.T) {
 	edited := strings.Replace(worktreeOnlyConfig(t, path, "merge.owned.driver"), "--diff3", "--zdiff3", 1)
 	lifecycleGit(t, path, "config", "--worktree", "merge.owned.driver", edited)
 	lifecycleGit(t, path, "config", "--worktree", "core.fsmonitor", "user-monitor")
+	lifecycleGit(t, path, "config", "--worktree", "core.hooksPath", ".git/kit-managed/empty-hooks")
 	lifecycleGit(t, path, "config", "--worktree", "--add", "filter.owned.clean", "user-clean")
 
 	require.NoError(t, RestoreTrustedCheckout(t.Context(), RestoreTrustedCheckoutOptions{
@@ -102,7 +103,8 @@ func TestRestoreTrustedCheckoutKeepsValuesTheUserChanged(t *testing.T) {
 	assert.Equal("user-monitor", worktreeOnlyConfig(t, path, "core.fsmonitor"))
 	assert.Equal("\x00user-clean\x00", lifecycleGit(t, path, "config", "--worktree", "--null", "--get-all", "filter.owned.clean"),
 		"a key with any user value keeps every value")
-	assert.Empty(worktreeOnlyConfig(t, path, "core.hooksPath"))
+	assert.Equal(".git/kit-managed/empty-hooks", worktreeOnlyConfig(t, path, "core.hooksPath"),
+		"a relative hooks path is a user edit")
 	assert.Empty(worktreeOnlyConfig(t, path, "filter.owned.required"))
 }
 
