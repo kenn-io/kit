@@ -31,6 +31,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"go.kenn.io/kit/lint"
+	"go.kenn.io/kit/lint/compatmarker"
 	"go.kenn.io/kit/lint/errtext"
 	"go.kenn.io/kit/lint/literaltimeout"
 	"go.kenn.io/kit/lint/nolintdirective"
@@ -51,6 +52,10 @@ type Settings struct {
 	Literaltimeout struct {
 		Allow []string `json:"allow"`
 	} `json:"literaltimeout"`
+	// Compatmarker compares shim markers against the current released version.
+	Compatmarker struct {
+		CurrentVersion string `json:"current-version"`
+	} `json:"compatmarker"`
 	// Errtext configures the errtext analyzer.
 	Errtext ErrtextSettings `json:"errtext"`
 	// Sleeptest configures the sleeptest analyzer.
@@ -127,6 +132,11 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 			continue
 		}
 		switch a.Name {
+		case compatmarker.Analyzer.Name:
+			a = compatmarker.New()
+			if err := a.Flags.Set("current-version", p.settings.Compatmarker.CurrentVersion); err != nil {
+				return nil, fmt.Errorf("compatmarker current-version: %w", err)
+			}
 		case literaltimeout.Analyzer.Name:
 			a = literaltimeout.New(p.settings.Literaltimeout.Allow)
 		case testifyhelper.Analyzer.Name:

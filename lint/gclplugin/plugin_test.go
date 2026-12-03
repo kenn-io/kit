@@ -100,10 +100,17 @@ func TestDirectivePluginIsRegistered(t *testing.T) {
 }
 
 func TestOptionalAnalyzers(t *testing.T) {
-	names := []string{"errcollapse", "detachedctx", "literaltimeout", "logdrop"}
-	p, err := New(map[string]any{"enable": names})
+	names := []string{"errcollapse", "compatmarker", "detachedctx", "literaltimeout", "logdrop"}
+	p, err := New(map[string]any{"enable": names, "compatmarker": map[string]any{"current-version": "v1.2.0"}})
 	require.NoError(t, err)
 	assert.Subset(t, analyzerNames(t, p), names)
 	_, err = New(map[string]any{"enable": []string{"unknown"}})
 	require.ErrorContains(t, err, "unknown optional analyzer")
+}
+
+func TestCompatmarkerRejectsInvalidVersion(t *testing.T) {
+	p, err := New(map[string]any{"enable": []string{"compatmarker"}, "compatmarker": map[string]any{"current-version": "next"}})
+	require.NoError(t, err)
+	_, err = p.BuildAnalyzers()
+	require.ErrorContains(t, err, "compatmarker current-version")
 }

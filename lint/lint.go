@@ -10,6 +10,7 @@ package lint
 import (
 	"golang.org/x/tools/go/analysis"
 
+	"go.kenn.io/kit/lint/compatmarker"
 	"go.kenn.io/kit/lint/detachedctx"
 	"go.kenn.io/kit/lint/errcollapse"
 	"go.kenn.io/kit/lint/errtext"
@@ -41,8 +42,9 @@ func Analyzers() []*analysis.Analyzer {
 // OptionalAnalyzers returns the checks that require explicit adoption.
 func OptionalAnalyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
-		errcollapse.Analyzer,
+		compatmarker.Analyzer,
 		detachedctx.Analyzer,
+		errcollapse.Analyzer,
 		literaltimeout.Analyzer,
 		logdrop.Analyzer,
 	}

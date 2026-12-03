@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: codex/gpt-6.2-astra, at: "2026-12-03T19:00:02Z" }
+generated: { by: codex/gpt-6.2-astra, at: "2026-12-03T19:01:23Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -50,6 +50,7 @@ it after adding rule labels and reasons to their suppressions.
 | `logdrop` (opt-in) | An error branch uses the error only in standard log or slog output and then returns or continues. Return the error with context. Sending, storing, or passing it to another function counts as handling it. |
 | `literaltimeout` (opt-in) | An inline constant duration in a production context timeout, a deadline built with `time.Now().Add`, or an HTTP client timeout. Use configuration or a named policy constant. Set `literaltimeout.allow` to exact import paths or fully qualified functions, such as `example.org/service.NewClient` or `(*example.org/service.Client).Open`. The standalone flag `-literaltimeout.allow` is repeatable. |
 | `detachedctx` (opt-in) | A `context.WithoutCancel` result reaches a blocking SQL operation, dial, resolver lookup, TLS handshake, or HTTP server shutdown. Give the detached work its own deadline with `WithTimeout` or `WithDeadline`. The check follows local aliases, `WithValue`, and cancel-only children. It stops at unknown calls and control-flow merges. |
+| `compatmarker` (opt-in) | A line comment starting with `// compat:until=<version>` has an invalid version or is due for removal. Set `compatmarker.current-version` to the released module version (standalone flag `-compatmarker.current-version`). Go module semantic versions may omit the leading `v`. A marker expires at equality, including normal prerelease ordering. Remove the shim or advance its version with a reason. |
 | `errtext` | Deciding on error identity by matching `err.Error()` text: `strings.Contains(err.Error(), …)`, `err.Error() == …`, and similar. Use `errors.Is` or `errors.AsType`. Test files are skipped unless `errtext.include-tests` is set. |
 | `sqlcheck` | SQL `CHECK` constraints and `CREATE TYPE ... AS ENUM` in Go string literals outside tests. A CHECK locks a validation rule into the schema, so every change to the rule (most often a new allowed value for a status-like column) needs a migration that rewrites the constraint. Validate in application code or keep allowed values in a lookup table. `kennlint sql` applies the same check to `.sql` migration files. |
 | `nohttpmux` | `Handle`/`HandleFunc` on `*http.ServeMux` or the default mux outside tests, for repositories that route every operation through a typed API layer such as Huma. Disable it in repositories that serve plain `net/http`. |
