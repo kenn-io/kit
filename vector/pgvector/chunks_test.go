@@ -135,21 +135,12 @@ func TestChunks(t *testing.T) {
 		ctx := t.Context()
 		_, err := db.ExecContext(ctx, `CREATE TABLE insert_counts (n integer); CREATE FUNCTION count_inserts() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO insert_counts VALUES (1); RETURN NULL; END $$; CREATE TRIGGER count_inserts AFTER INSERT ON "Mixed chunks" FOR EACH STATEMENT EXECUTE FUNCTION count_inserts()`)
 		require.NoError(t, err)
-		tx, err := db.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
-		n, err := chunks.ReplaceTx(ctx, tx, []string{"a", "b"}, func(yield func(pgvector.Chunk[string], error) bool) {
-			if yield(pgvector.Chunk[string]{Doc: "a", Vector: vector.Vector{1, 0}}, nil) {
-				yield(pgvector.Chunk[string]{Doc: "b", Vector: vector.Vector{0, 1}}, nil)
-			}
-		})
-		require.NoError(t, err)
-		assert.Equal(t, 2, n)
+		seed(t, db, chunks, "a", "b")
 		var inserts int
-		require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM insert_counts`).Scan(&inserts))
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM insert_counts`).Scan(&inserts))
 		assert.Equal(t, 1, inserts)
 		var keys string
-		require.NoError(t, tx.QueryRowContext(ctx, `SELECT string_agg(doc_key, ',' ORDER BY doc_key) FROM "Mixed chunks"`).Scan(&keys))
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT string_agg(doc_key, ',' ORDER BY doc_key) FROM "Mixed chunks"`).Scan(&keys))
 		assert.Equal(t, "a,b", keys)
 	})
 
