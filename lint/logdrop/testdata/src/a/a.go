@@ -148,6 +148,39 @@ func abandoned(attempt func() error) error {
 	return fmt.Errorf("gave up")
 }
 
+// A deferred handler can replace the nil error the branch returns.
+func rewritten(run func() error) (err error) {
+	failed := false
+	defer func() {
+		if failed {
+			err = errPublic
+		}
+	}()
+	if failure := run(); failure != nil {
+		log.Print(failure)
+		failed = true
+		return nil
+	}
+	return nil
+}
+
+func rewrittenAfterLoop(jobs []func() error) (err error) {
+	failed := false
+	defer func() {
+		if failed {
+			err = errPublic
+		}
+	}()
+	for _, job := range jobs {
+		if failure := job(); failure != nil {
+			log.Print(failure)
+			failed = true
+			continue
+		}
+	}
+	return nil
+}
+
 // A labeled branch jumps past the return after the innermost loop.
 func labeled(groups [][]func() error) error {
 outer:

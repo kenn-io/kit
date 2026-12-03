@@ -11,8 +11,9 @@
 // A continue or break is reported only when the statement right after the
 // loop or switch it leaves returns a nil error, so a retry loop that gives up
 // with an error is not, and neither is a labeled branch, which may jump past
-// that return. A bare return is reported only when the function
-// never mentions its named error result, which could already hold a failure.
+// that return. A function that mentions its named error result anywhere is
+// not checked: an earlier assignment or a deferred handler can make the
+// function return a failure even where the branch returns nil.
 //
 // Only the standard log and log/slog packages count as loggers. An error
 // copied to another variable before the branch is not followed.
@@ -55,13 +56,9 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		switch exit {
-		case errbranch.NilError:
+		case errbranch.NilError, errbranch.BareReturn:
 		case errbranch.Skip:
 			if !errbranch.SucceedsAfterSkip(info, branch, v) {
-				continue
-			}
-		case errbranch.BareReturn:
-			if errbranch.UsesErrorResult(info, branch) {
 				continue
 			}
 		default:
@@ -77,7 +74,7 @@ func run(pass *analysis.Pass) (any, error) {
 				break
 			}
 		}
-		if logged && !errbranch.ReadByClosure(info, branch, v) {
+		if logged && !errbranch.ReadByClosure(info, branch, v) && !errbranch.UsesErrorResult(info, branch) {
 			pass.Reportf(stmt.Pos(), "logging discards %s on exit; return or wrap %s with context", v.Name(), v.Name())
 		}
 	}
