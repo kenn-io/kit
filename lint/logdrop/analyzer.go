@@ -10,7 +10,8 @@
 //
 // A continue or break is reported only when the statement right after the
 // loop or switch it leaves returns a nil error, so a retry loop that gives up
-// with an error is not. A bare return is reported only when the function
+// with an error is not, and neither is a labeled branch, which may jump past
+// that return. A bare return is reported only when the function
 // never mentions its named error result, which could already hold a failure.
 //
 // Only the standard log and log/slog packages count as loggers. An error

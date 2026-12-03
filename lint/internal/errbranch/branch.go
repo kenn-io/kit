@@ -157,14 +157,15 @@ func nilErrorReturn(info *types.Info, ret *ast.ReturnStmt, results *types.Tuple)
 // break, the statement right after the loop or switch it leaves returns with
 // every error result nil. A retry loop that logs each failed attempt and
 // returns an error once it gives up reports the failure, and code between
-// the loop and the return could too, so anything else counts as unknown.
+// the loop and the return could too, so anything else counts as unknown. A
+// labeled branch may jump past that return, so it counts as unknown too.
 func SucceedsAfterSkip(info *types.Info, branch inspector.Cursor, checked *types.Var) bool {
 	body := branch.Node().(*ast.IfStmt).Body.List
 	if len(body) == 0 {
 		return false
 	}
 	last, ok := body[len(body)-1].(*ast.BranchStmt)
-	if !ok {
+	if !ok || last.Label != nil {
 		return false
 	}
 	sig := signature(info, branch, checked)

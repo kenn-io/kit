@@ -148,6 +148,35 @@ func abandoned(attempt func() error) error {
 	return fmt.Errorf("gave up")
 }
 
+// A labeled branch jumps past the return after the innermost loop.
+func labeled(groups [][]func() error) error {
+outer:
+	for _, jobs := range groups {
+		for _, job := range jobs {
+			if err := job(); err != nil {
+				log.Print(err)
+				break outer
+			}
+		}
+		return nil
+	}
+	return errPublic
+}
+
+func retriedLabeled(attempts [][]func() error) error {
+retry:
+	for _, round := range attempts {
+		for _, attempt := range round {
+			if err := attempt(); err != nil {
+				log.Print(err)
+				continue retry
+			}
+		}
+		return nil
+	}
+	return errPublic
+}
+
 // Code between the loop and the return could still report the failure.
 func tallied(jobs []func() error, failed *int) error {
 	for _, job := range jobs {
