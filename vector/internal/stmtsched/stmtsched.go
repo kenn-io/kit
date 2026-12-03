@@ -44,11 +44,16 @@ type Step struct {
 type Run struct {
 	choices []int
 	trace   []decision
+	// ctx is the actors' context. Wait cancels it to abort the run, which
+	// fails their statements and rolls back their transactions.
+	ctx    context.Context //nolint:containedctx // Actors outlive no call; the run owns their lifetime.
+	cancel context.CancelFunc
 
 	mu      sync.Mutex
 	changed *sync.Cond
 	actors  map[string]*actor
 	steps   []Step
+	aborted bool
 	// OnStep, when set, is called after each released step finishes and
 	// before the next one is released, while no actor is running. It may
 	// read the database through a handle without an actor.
@@ -92,7 +97,7 @@ func (r *Run) Go(name string, fn func(ctx context.Context) error) {
 	a := &actor{name: name, release: make(chan struct{})}
 	r.actors[name] = a
 	r.mu.Unlock()
-	ctx := context.WithValue(context.Background(), actorKey{}, actorRef{run: r, name: name})
+	ctx := context.WithValue(r.ctx, actorKey{}, actorRef{run: r, name: name})
 	go func() {
 		err := fn(ctx)
 		r.mu.Lock()
@@ -105,11 +110,15 @@ func (r *Run) Go(name string, fn func(ctx context.Context) error) {
 // Wait runs the actors to completion in this run's order and returns their
 // errors by actor name. It returns an error when an actor stays inside the
 // database longer than timeout, or when the run diverged from an earlier run
-// with the same order, which means the scenario is not deterministic.
+// with the same order, which means the scenario is not deterministic. On an
+// error it aborts the run first: it cancels the actors' context, releases
+// every parked actor, and waits up to timeout for them to finish, so no
+// actor is left holding a transaction open.
 func (r *Run) Wait(timeout time.Duration) (map[string]error, error) {
 	for {
 		r.mu.Lock()
 		if err := r.settle(timeout); err != nil {
+			err = r.abort(err, timeout)
 			r.mu.Unlock()
 			return nil, err
 		}
@@ -133,8 +142,9 @@ func (r *Run) Wait(timeout time.Duration) (map[string]error, error) {
 		if depth < len(r.choices) {
 			chosen = r.choices[depth]
 			if chosen >= len(parked) {
+				err := r.abort(fmt.Errorf("stmtsched: run diverged at step %d: %d actors waiting, replay chose %d", depth, len(parked), chosen), timeout)
 				r.mu.Unlock()
-				return nil, fmt.Errorf("stmtsched: run diverged at step %d: %d actors waiting, replay chose %d", depth, len(parked), chosen)
+				return nil, err
 			}
 		}
 		r.trace = append(r.trace, decision{options: parked, chosen: chosen})
@@ -146,6 +156,7 @@ func (r *Run) Wait(timeout time.Duration) (map[string]error, error) {
 		a.release = make(chan struct{})
 		// Wait for the released statement to finish before observing.
 		if err := r.settle(timeout); err != nil {
+			err = r.abort(err, timeout)
 			r.mu.Unlock()
 			return nil, err
 		}
@@ -159,6 +170,36 @@ func (r *Run) Wait(timeout time.Duration) (map[string]error, error) {
 
 // settle waits, holding r.mu, until every actor is parked or done.
 func (r *Run) settle(timeout time.Duration) error {
+	running := r.waitFor(timeout, func(a *actor) bool { return a.done || a.parked != nil })
+	if len(running) == 0 {
+		return nil
+	}
+	return fmt.Errorf("stmtsched: %s still running after %s; an actor may be waiting on another's lock", strings.Join(running, ", "), timeout)
+}
+
+// abort ends the run after err, holding r.mu: it cancels the actors'
+// context, releases every parked actor, and stops parking, so each actor's
+// statements fail and its transactions roll back. It waits up to timeout
+// for every actor to finish.
+func (r *Run) abort(err error, timeout time.Duration) error {
+	r.aborted = true
+	r.cancel()
+	for _, a := range r.actors {
+		if a.parked != nil {
+			a.parked = nil
+			close(a.release)
+			a.release = make(chan struct{})
+		}
+	}
+	if running := r.waitFor(timeout, func(a *actor) bool { return a.done }); len(running) > 0 {
+		return fmt.Errorf("%w; %s did not stop within %s of the abort", err, strings.Join(running, ", "), timeout)
+	}
+	return err
+}
+
+// waitFor waits, holding r.mu, up to timeout until ready holds for every
+// actor, and returns the sorted names of those it does not hold for.
+func (r *Run) waitFor(timeout time.Duration, ready func(*actor) bool) []string {
 	deadline := time.Now().Add(timeout)
 	timer := time.AfterFunc(timeout, func() {
 		r.mu.Lock()
@@ -167,18 +208,15 @@ func (r *Run) settle(timeout time.Duration) error {
 	})
 	defer timer.Stop()
 	for {
-		var running []string
+		var waiting []string
 		for name, a := range r.actors {
-			if !a.done && a.parked == nil {
-				running = append(running, name)
+			if !ready(a) {
+				waiting = append(waiting, name)
 			}
 		}
-		if len(running) == 0 {
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			slices.Sort(running)
-			return fmt.Errorf("stmtsched: %s still running after %s; an actor may be waiting on another's lock", strings.Join(running, ", "), timeout)
+		if len(waiting) == 0 || !time.Now().Before(deadline) {
+			slices.Sort(waiting)
+			return waiting
 		}
 		r.changed.Wait()
 	}
@@ -218,12 +256,26 @@ func (r *Run) park(name, kind, query string) {
 		return
 	}
 	r.mu.Lock()
+	if r.aborted {
+		// The context is canceled, so the statement fails at once.
+		r.mu.Unlock()
+		return
+	}
 	a := r.actors[name]
 	a.parked = &step
 	release := a.release
 	r.changed.Broadcast()
 	r.mu.Unlock()
 	<-release
+}
+
+// newRun starts a run that replays choices, under a context its actors
+// inherit until the run is canceled.
+func newRun(ctx context.Context, choices []int) *Run {
+	run := &Run{choices: choices, actors: map[string]*actor{}}
+	run.changed = sync.NewCond(&run.mu)
+	run.ctx, run.cancel = context.WithCancel(ctx)
+	return run
 }
 
 // Explore calls scenario once for every order of the actors' statements,
@@ -235,9 +287,9 @@ func Explore(tb testing.TB, maxRuns int, scenario func(run *Run)) int {
 	tb.Helper()
 	var choices []int
 	for runs := 1; ; runs++ {
-		run := &Run{choices: choices, actors: map[string]*actor{}}
-		run.changed = sync.NewCond(&run.mu)
+		run := newRun(tb.Context(), choices)
 		scenario(run)
+		run.cancel()
 		if tb.Failed() {
 			tb.Logf("stmtsched: failing order: %s", run.Order())
 			return runs

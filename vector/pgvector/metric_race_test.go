@@ -53,7 +53,11 @@ func TestMetricLookupDuringInstall(t *testing.T) {
 		_, err := admin.ExecContext(ctx, `CREATE SCHEMA `+name)
 		require.NoError(t, err)
 		defer func() {
-			_, err := admin.ExecContext(context.WithoutCancel(ctx), `DROP SCHEMA `+name+` CASCADE`)
+			// Wait stops a failed run's actors, so no transaction should
+			// hold a lock here; the timeout reports one that does.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			_, err := admin.ExecContext(cleanup, `DROP SCHEMA `+name+` CASCADE`)
 			assert.NoError(t, err)
 		}()
 		u, err := url.Parse(dsn)
