@@ -19,6 +19,9 @@
 //	  sleeptest:
 //	    helper-packages: false    # only check _test.go files (default true)
 //	    eventually: true          # also report testify Eventually outside bubbles
+//	    tickers: true             # also report waits on real tickers
+//	  deadlinetest:
+//	    all-budgets: true         # report wall-clock budgets of any duration
 //	  testifyhelper:
 //	    require-helpers: true     # require assert.New/require.New (default false)
 package gclplugin
@@ -48,6 +51,8 @@ type Settings struct {
 	Errtext ErrtextSettings `json:"errtext"`
 	// Sleeptest configures the sleeptest analyzer.
 	Sleeptest SleeptestSettings `json:"sleeptest"`
+	// Deadlinetest configures the deadlinetest analyzer.
+	Deadlinetest DeadlinetestSettings `json:"deadlinetest"`
 	// Testifyhelper configures the testifyhelper analyzer.
 	Testifyhelper TestifyhelperSettings `json:"testifyhelper"`
 }
@@ -72,6 +77,16 @@ type SleeptestSettings struct {
 	// Eventually also reports testify Eventually, EventuallyWithT, and Never
 	// outside a bubble.
 	Eventually bool `json:"eventually"`
+	// Tickers also reports blocking receives and ranges on time.Tick and
+	// time.NewTicker outside a bubble.
+	Tickers bool `json:"tickers"`
+}
+
+// DeadlinetestSettings configures the deadlinetest analyzer.
+type DeadlinetestSettings struct {
+	// AllBudgets reports positive wall-clock budgets of any duration,
+	// including variable budgets and test helper packages.
+	AllBudgets bool `json:"all-budgets"`
 }
 
 func init() {
@@ -102,6 +117,8 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	errtext.IncludeTests = p.settings.Errtext.IncludeTests
 	sleeptest.HelperPackages = p.settings.Sleeptest.HelperPackages == nil || *p.settings.Sleeptest.HelperPackages
 	sleeptest.Eventually = p.settings.Sleeptest.Eventually
+	sleeptest.Tickers = p.settings.Sleeptest.Tickers
+	sleeptest.AllBudgets = p.settings.Deadlinetest.AllBudgets
 	var analyzers []*analysis.Analyzer
 	for _, a := range lint.Analyzers() {
 		if slices.Contains(p.settings.Disable, a.Name) {
