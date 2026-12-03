@@ -388,7 +388,7 @@ func TestScanInvalidYAML(t *testing.T) {
 		},
 		{
 			name: "second document",
-			src:  "on: push\njobs: {}\n---\non: [pull_request_target\n",
+			src:  "on: pull_request_target\njobs: {}\n---\non: [pull_request_target\n",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
