@@ -78,3 +78,36 @@ func TestSQLReportsCheckConstraintsInSQLFiles(t *testing.T) {
 	require.Error(err)
 	assert.Zero(n)
 }
+
+func TestRunAnalyzersAddsOptionalChecksOnlyOnRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		optional bool
+		rest     []string
+	}{
+		{name: "default", args: []string{"./..."}, rest: []string{"./..."}},
+		{name: "single dash", args: []string{"-optional", "-errcollapse", "./..."}, optional: true, rest: []string{"-errcollapse", "./..."}},
+		{name: "double dash", args: []string{"--optional", "./..."}, optional: true, rest: []string{"./..."}},
+		// multichecker owns later flags and rejects this one itself.
+		{name: "not first", args: []string{"-errtext", "-optional"}, rest: []string{"-errtext", "-optional"}},
+		{name: "no arguments"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			analyzers, rest := runAnalyzers(tc.args)
+			var names []string
+			for _, a := range analyzers {
+				names = append(names, a.Name)
+			}
+			assert.Equal(t, tc.rest, rest)
+			assert.Contains(t, names, "errtext")
+			for _, name := range []string{"compatmarker", "detachedctx", "errcollapse", "literaltimeout", "logdrop"} {
+				if tc.optional {
+					assert.Contains(t, names, name)
+				} else {
+					assert.NotContains(t, names, name)
+				}
+			}
+		})
+	}
+}

@@ -105,3 +105,40 @@ func TestDirectivePluginIsRegistered(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"kennnolint"}, analyzerNames(t, p))
 }
+
+func TestOptionalAnalyzers(t *testing.T) {
+	names := []string{"errcollapse", "compatmarker", "detachedctx", "literaltimeout", "logdrop"}
+	p, err := New(map[string]any{"enable": names, "compatmarker": map[string]any{"current-version": "v1.2.0"}})
+	require.NoError(t, err)
+	assert.Subset(t, analyzerNames(t, p), names)
+	_, err = New(map[string]any{"enable": []string{"unknown"}})
+	require.ErrorContains(t, err, "unknown optional analyzer")
+}
+
+func TestCompatmarkerRejectsInvalidVersion(t *testing.T) {
+	p, err := New(map[string]any{"enable": []string{"compatmarker"}, "compatmarker": map[string]any{"current-version": "next"}})
+	require.NoError(t, err)
+	_, err = p.BuildAnalyzers()
+	require.ErrorContains(t, err, "compatmarker current-version")
+}
+
+// The fixtures expect a.deliberate and package allowed to stay unreported,
+// which holds only when the plugin hands the allow list to the analyzer.
+func TestLiteralTimeoutAllowSetting(t *testing.T) {
+	testdata, err := filepath.Abs(filepath.Join("..", "literaltimeout", "testdata"))
+	require.NoError(t, err)
+	p, err := New(map[string]any{
+		"enable":         []string{"literaltimeout"},
+		"literaltimeout": map[string]any{"allow": []string{"a.deliberate", "allowed"}},
+	})
+	require.NoError(t, err)
+	analyzers, err := p.BuildAnalyzers()
+	require.NoError(t, err)
+	for _, a := range analyzers {
+		if a.Name == "literaltimeout" {
+			analysistest.Run(t, testdata, a, "a", "allowed")
+			return
+		}
+	}
+	require.Fail(t, "the plugin did not build literaltimeout")
+}

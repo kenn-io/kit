@@ -1,7 +1,7 @@
 // Command kennlint runs the kit Go analyzers and renders the shared
 // golangci-lint configuration.
 //
-//	kennlint run [analysis flags] ./...
+//	kennlint run [-optional] [analysis flags] ./...
 //	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
 //	kennlint sql [path ...]
@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/multichecker"
 
 	"go.kenn.io/kit/lint"
@@ -34,7 +35,7 @@ import (
 )
 
 const usage = `usage:
-  kennlint run [analysis flags] [packages]   run the kit analyzers (go vet style)
+  kennlint run [-optional] [analysis flags] [packages]   run the kit analyzers (go vet style)
   kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
@@ -52,11 +53,23 @@ func main() {
 	}
 	if os.Args[1] == "run" {
 		// multichecker parses os.Args itself; drop the subcommand.
-		os.Args = append(os.Args[:1], os.Args[2:]...)
-		multichecker.Main(lint.Analyzers()...)
+		analyzers, rest := runAnalyzers(os.Args[2:])
+		os.Args = append(os.Args[:1], rest...)
+		multichecker.Main(analyzers...)
 		return
 	}
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runAnalyzers selects the analyzers for `kennlint run` and returns the
+// arguments left for multichecker. The optional flag must come first:
+// multichecker owns every later flag and rejects ones it does not define.
+func runAnalyzers(args []string) ([]*analysis.Analyzer, []string) {
+	analyzers := lint.Analyzers()
+	if len(args) > 0 && (args[0] == "-optional" || args[0] == "--optional") {
+		return append(analyzers, lint.OptionalAnalyzers()...), args[1:]
+	}
+	return analyzers, args
 }
 
 func runCLI(args []string, stdout, stderr io.Writer) int {
@@ -110,7 +123,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	case "analyzers":
-		for _, a := range lint.Analyzers() {
+		for _, a := range append(lint.Analyzers(), lint.OptionalAnalyzers()...) {
 			fmt.Fprintf(stdout, "%-14s %s\n", a.Name, a.Doc)
 		}
 	default:

@@ -34,7 +34,9 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"go.kenn.io/kit/lint"
+	"go.kenn.io/kit/lint/compatmarker"
 	"go.kenn.io/kit/lint/errtext"
+	"go.kenn.io/kit/lint/literaltimeout"
 	"go.kenn.io/kit/lint/nolintdirective"
 	"go.kenn.io/kit/lint/sleeptest"
 	"go.kenn.io/kit/lint/testifyhelper"
@@ -45,8 +47,18 @@ const Name = "kennlint"
 
 // Settings is the plugin configuration accepted under linters.settings.custom.kennlint.settings.
 type Settings struct {
+	// Enable lists optional analyzers to run.
+	Enable []string `json:"enable"`
 	// Disable lists analyzer names that should not run.
 	Disable []string `json:"disable"`
+	// Literaltimeout configures the optional timeout policy check.
+	Literaltimeout struct {
+		Allow []string `json:"allow"`
+	} `json:"literaltimeout"`
+	// Compatmarker compares shim markers against the current released version.
+	Compatmarker struct {
+		CurrentVersion string `json:"current-version"`
+	} `json:"compatmarker"`
 	// Errtext configures the errtext analyzer.
 	Errtext ErrtextSettings `json:"errtext"`
 	// Sleeptest configures the sleeptest analyzer.
@@ -100,7 +112,13 @@ func New(conf any) (register.LinterPlugin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kennlint settings: %w", err)
 	}
-	known := lint.Analyzers()
+	optional := lint.OptionalAnalyzers()
+	for _, name := range settings.Enable {
+		if !slices.ContainsFunc(optional, func(a *analysis.Analyzer) bool { return a.Name == name }) {
+			return nil, fmt.Errorf("kennlint settings: unknown optional analyzer %q", name)
+		}
+	}
+	known := append(lint.Analyzers(), optional...)
 	for _, name := range settings.Disable {
 		if !slices.ContainsFunc(known, func(a *analysis.Analyzer) bool { return a.Name == name }) {
 			return nil, fmt.Errorf("kennlint settings: unknown analyzer %q in disable", name)
@@ -120,11 +138,25 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	sleeptest.Tickers = p.settings.Sleeptest.Tickers
 	sleeptest.AllBudgets = p.settings.Deadlinetest.AllBudgets
 	var analyzers []*analysis.Analyzer
-	for _, a := range lint.Analyzers() {
+	enabled := lint.Analyzers()
+	for _, a := range lint.OptionalAnalyzers() {
+		if slices.Contains(p.settings.Enable, a.Name) {
+			enabled = append(enabled, a)
+		}
+	}
+	for _, a := range enabled {
 		if slices.Contains(p.settings.Disable, a.Name) {
 			continue
 		}
-		if a.Name == testifyhelper.Analyzer.Name {
+		switch a.Name {
+		case compatmarker.Analyzer.Name:
+			a = compatmarker.New()
+			if err := a.Flags.Set("current-version", p.settings.Compatmarker.CurrentVersion); err != nil {
+				return nil, fmt.Errorf("compatmarker current-version: %w", err)
+			}
+		case literaltimeout.Analyzer.Name:
+			a = literaltimeout.New(p.settings.Literaltimeout.Allow)
+		case testifyhelper.Analyzer.Name:
 			a = testifyhelper.New(p.settings.Testifyhelper.RequireHelpers)
 		}
 
@@ -141,7 +173,7 @@ type directivePlugin struct{}
 
 func (*directivePlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	var names []string
-	for _, a := range lint.Analyzers() {
+	for _, a := range append(lint.Analyzers(), lint.OptionalAnalyzers()...) {
 		names = append(names, a.Name)
 	}
 	return []*analysis.Analyzer{nolintdirective.New(names)}, nil

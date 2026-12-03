@@ -7,7 +7,7 @@
 - `lint/config/golangci.yml` is the canonical golangci-lint configuration and
   `lint/config` merges a repository overlay into it.
 - `lint/<name>/` packages are `go/analysis` analyzers; `lint.Analyzers()` is
-  the complete list.
+  the default list. New opt-in checks belong in `lint.OptionalAnalyzers()`.
 - `lint/sqlcheck` also exposes `Scan` for raw SQL; `kennlint sql` uses it on
   `.sql` files because golangci-lint only analyzes Go. It reports every
   `CHECK` constraint and `CREATE TYPE ... AS ENUM` outside comments and string
@@ -71,6 +71,12 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   defined row type can add any method.
 - Diagnostic strings are asserted in fixture `// want` comments; change both
   together.
+- `errcollapse` and `logdrop` report only an error the function really
+  drops. `errcollapse` leaves nil error results to `nilerr`. `logdrop` covers
+  the logged errors `nilerr` skips, and only in a function that has an error
+  result. Do not widen either to an exit after which the error can still be
+  read: a variable that outlives its loop, a named result, or a variable a
+  closure reads.
 - Baseline entries match one occurrence each. Render literal selectors as
   anchored regexes and check counts against a complete, unsuppressed report.
   Keep an empty list for an adopted rule after its last entry is removed.
