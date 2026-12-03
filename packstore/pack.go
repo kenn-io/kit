@@ -28,14 +28,22 @@ type PackOptions struct {
 	MaxBytes   int64
 	// MaxVerifyBytes bounds existing packed-content checks by the larger of
 	// raw and stored bytes, allowing one entry to exceed the remaining budget.
-	// Zero examines every indexed entry, reading packed bytes for entries with
-	// a loose repair source. Positive values read live entries and resume across
+	// With both verification limits zero, every indexed entry is examined,
+	// reading packed bytes for entries with a loose repair source. Positive
+	// values read live entries and resume across
 	// calls on this Maintainer, up to the last entry present when the sweep started.
 	// A pass that fails or is canceled keeps the progress it made, except
 	// that it resumes before any repair it found but did not commit, unless
 	// the repair's loose source proved bad.
 	// A new Maintainer starts a fresh sweep.
 	MaxVerifyBytes int64
+	// MaxVerifyDuration is a soft limit on packed-entry checks per pass. The
+	// timer starts after listing and sorting entries. At least one indexed entry
+	// is examined, so a slow entry can exceed the duration. Cancellation still
+	// errors.
+	// A positive limit reads live entries and resumes like MaxVerifyBytes. When
+	// both limits are positive, the first reached stops the sweep. Zero is unlimited.
+	MaxVerifyDuration time.Duration
 	// MinSealBytes holds loose members until their combined logical size
 	// reaches it or the oldest reaches MaxLooseAge, so frequent passes do not
 	// seal one small pack each. Zero packs whatever is loose on every pass.
@@ -68,7 +76,8 @@ type PackStats struct {
 	// BlobsChecked counts indexed entries whose packed bytes were read.
 	BlobsChecked int
 	// VerificationPending reports an unfinished sweep. Entries beyond its
-	// captured end wait for the next one.
+	// captured end wait for the next one. The time limit counts every examined
+	// entry, including those whose packed bytes were not read.
 	VerificationPending        bool
 	PacksSealed                int
 	BlobsPacked                int
@@ -102,7 +111,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	if err := ctx.Err(); err != nil {
 		return stats, err
 	}
-	if opts.TargetSize < 0 || opts.MaxBytes < 0 || opts.MaxVerifyBytes < 0 ||
+	if opts.TargetSize < 0 || opts.MaxBytes < 0 || opts.MaxVerifyBytes < 0 || opts.MaxVerifyDuration < 0 ||
 		opts.MinSealBytes < 0 || opts.MaxLooseAge < 0 {
 		return stats, ErrInvalidPolicy
 	}
@@ -119,7 +128,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 	// its own position; a bounded sweep's saved cursor could lie past a repair
 	// that this pass finds but cannot commit.
 	var progress verificationProgress
-	if opts.MaxVerifyBytes > 0 {
+	if opts.MaxVerifyBytes > 0 || opts.MaxVerifyDuration > 0 {
 		progress = verificationProgress{through: m.verifiedThrough, safe: m.verifiedThrough, end: m.verificationEnd}
 	}
 	defer func() { m.verifiedThrough, m.verificationEnd = progress.resume() }()
@@ -138,7 +147,7 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		refs[reference.Hash] = reference
 	}
 	countedCorrupt := make(map[Hash]struct{})
-	recoveries, err := m.dropDangling(ctx, &stats, refs, opts.MaxVerifyBytes, &progress, countedCorrupt)
+	recoveries, err := m.dropDangling(ctx, &stats, refs, opts, &progress, countedCorrupt)
 	if err != nil {
 		return stats, err
 	}
@@ -231,7 +240,7 @@ func (m *Maintainer) cleanPackStaging(ctx context.Context) error {
 }
 
 func (m *Maintainer) dropDangling(
-	ctx context.Context, stats *PackStats, refs map[Hash]Reference, maxVerifyBytes int64, progress *verificationProgress, countedCorrupt map[Hash]struct{},
+	ctx context.Context, stats *PackStats, refs map[Hash]Reference, opts PackOptions, progress *verificationProgress, countedCorrupt map[Hash]struct{},
 ) ([]Candidate, error) {
 	records, err := m.catalog.ListPackRecords(ctx)
 	if err != nil {
@@ -256,17 +265,20 @@ func (m *Maintainer) dropDangling(
 	}
 	// Physical ordering avoids reopening packs for hash-interleaved entries.
 	slices.SortFunc(indexed, compareVerificationEntry)
-	if maxVerifyBytes > 0 && progress.end == (IndexEntry{}) && len(indexed) > 0 {
+	started := m.verificationClock()
+	bounded := opts.MaxVerifyBytes > 0 || opts.MaxVerifyDuration > 0
+	if bounded && progress.end == (IndexEntry{}) && len(indexed) > 0 {
 		// New packs must not keep a sweep from returning to older entries.
 		progress.end = indexed[len(indexed)-1]
 	}
 	var recoveries []Candidate
-	remaining := maxVerifyBytes
+	remaining := opts.MaxVerifyBytes
+	stop := false
 	for _, entry := range indexed {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if maxVerifyBytes > 0 {
+		if bounded {
 			if compareVerificationEntry(entry, progress.end) > 0 {
 				break
 			}
@@ -274,11 +286,11 @@ func (m *Maintainer) dropDangling(
 				continue
 			}
 		}
-		if maxVerifyBytes > 0 && remaining == 0 {
+		if stop {
 			stats.VerificationPending = true
 			return recoveries, nil
 		}
-		recovery, read, err := m.repairIndexed(ctx, stats, refs, entry, maxVerifyBytes > 0, countedCorrupt)
+		recovery, read, err := m.repairIndexed(ctx, stats, refs, entry, bounded, countedCorrupt)
 		if err != nil {
 			return nil, err
 		}
@@ -293,9 +305,11 @@ func (m *Maintainer) dropDangling(
 		if !progress.repairPending {
 			progress.safe = entry
 		}
-		if maxVerifyBytes > 0 {
+		if opts.MaxVerifyBytes > 0 {
 			remaining = max(0, remaining-max(1, entry.RawLen, entry.StoredLen))
 		}
+		stop = (opts.MaxVerifyBytes > 0 && remaining == 0) ||
+			(opts.MaxVerifyDuration > 0 && m.verificationClock().Sub(started) >= opts.MaxVerifyDuration)
 	}
 	progress.finished = true
 	return recoveries, nil
