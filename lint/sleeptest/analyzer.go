@@ -17,7 +17,11 @@
 // variants, outside bubbles, for repositories that decide polling assertions
 // should be replaced by signals.
 //
-// DeadlineAnalyzer (deadlinetest) reports sub-second wall-clock budgets in
+// The optional tickers check reports waits on time.Tick and time.NewTicker.
+// DeadlineAnalyzer's all-budgets mode also checks test helper packages and
+// reports wall-clock API calls regardless of the duration or deadline.
+//
+// By default DeadlineAnalyzer (deadlinetest) reports sub-second wall-clock budgets in
 // _test.go files outside a bubble: context.WithTimeout, WithTimeoutCause,
 // WithDeadline, and WithDeadlineCause, time.After, NewTimer, and AfterFunc,
 // and the waitFor argument of testify's Eventually and EventuallyWithT and
@@ -66,7 +70,11 @@ var HelperPackages = true
 // outside a bubble. They poll on a wall clock just like a sleep does.
 var Eventually bool
 
+// Tickers reports receives and ranges that wait on a real ticker.
+var Tickers bool
+
 func init() {
+	Analyzer.Flags.BoolVar(&Tickers, "tickers", false, "also report waits on time.Tick and time.NewTicker outside a bubble")
 	Analyzer.Flags.BoolVar(&HelperPackages, "helper-packages", true, "also check packages named testutil or ending in \"test\"")
 	Analyzer.Flags.BoolVar(&Eventually, "eventually", false, "also report testify Eventually, EventuallyWithT, and Never outside a bubble")
 }
@@ -77,6 +85,11 @@ func run(pass *analysis.Pass) (any, error) {
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	inBubble := bubbleChecker(pass, inspect)
 	helperPackage := HelperPackages && isHelperPackage(pass.Pkg.Name())
+	if Tickers {
+		checkTickerWaits(pass, inspect, func(n ast.Node) bool {
+			return (helperPackage || isTestFile(pass, n)) && !inBubble(n)
+		})
+	}
 	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
 		if !helperPackage && !isTestFile(pass, call) {

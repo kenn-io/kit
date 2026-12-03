@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T13:10:15Z" }
+generated: { by: codex/gpt-6.2-astra, at: "2026-12-03T19:00:40Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -45,7 +45,7 @@ it after adding rule labels and reasons to their suppressions.
 | `interfacecheck` | Mark a base interface declaration with `//kit:interfacecheck`. Types implementing that base must assert each exported, non-generic interface in its package whose explicitly declared method IDs overlap the type's declared methods. Requires package-level `var _ I = (*T)(nil)` assertions in production and test files; the compiler checks signatures. Generics and aliases are intentionally unsupported: generic interfaces, interface aliases, constraint interfaces, and generic types are skipped. Markers propagate to dependents through analysis facts. |
 | `testifyhelper` | Imports and assertion objects must be named `assert` or `require`. Set `testifyhelper.require-helpers: true` in plugin settings to also require local helpers for repeated package calls; the default is false for both libraries. Parent scopes retain package calls when nested functions need package access. Run with `--fix` to apply object-aware renames and, when enabled, local-helper conversions. |
 | `sleeptest` | `time.Sleep` in a `_test.go` file outside a `synctest.Test` bubble. Wall-clock sleeps make tests slow and timing-dependent. A bubble is the body of the function passed to `synctest.Test`, inline or by name, at any nesting depth including goroutines. A helper that sleeps and is only called from inside a bubble is still reported: give it a channel to wait on instead. Dot-imported and parenthesized `time.Sleep` calls match too. Packages named `testutil` or ending in `test` are checked too (`helper-packages`, default on). Set `eventually: true` to also report testify `Eventually`, `EventuallyWithT`, and `Never`, and their `f` variants, outside bubbles; that is off by default because some repositories endorse `Eventually` for awaiting a fake's channel. |
-| `deadlinetest` | Sub-second wall-clock budgets in `_test.go` files outside a `synctest.Test` bubble: `context.WithTimeout` and `WithTimeoutCause`, `context.WithDeadline` and `WithDeadlineCause` written as `time.Now().Add(d)`, `time.After`, `time.NewTimer`, `time.AfterFunc`, and the `waitFor` of testify's `Eventually` and `EventuallyWithT` and their `f` variants. A budget under 1s fails on a loaded CI runner even when the code is right; wait on a real event or run the test in a bubble. Duration fields in keyed and positional struct literals, including implicit pointer literals, plain `=` field assignments, duration arguments to statically resolved same-module functions and methods, and standalone `time.Now().Add(d)` deadlines are also checked. For duration fields and helper arguments, field and formal parameter names must have timeout, deadline, budget, or wait as a camelCase or snake_case word, singular or plural, ignoring case. Polling intervals, ticks, and retry delays are not checked: a short cadence speeds a test up and cannot fail it. Standalone `time.Now().Add(d)` checks apply regardless of the destination name. Record ages and generic durations are outside this vocabulary. Duration elements in maps and slices, closures, and interface calls are outside the statically resolved scope. Only constant budgets are reported, and zero and negative ones only for polling assertions, which still pass or fail by timing. Testify's `Never` and `Neverf` are reported only with a zero or negative budget, which passes vacuously: a short positive window checks fewer times on a loaded runner but cannot fail. Same-module helper calls from `_test.go` files are checked, including calls into helper packages; helper package source files themselves are not scanned. Two cases are legitimate `//nolint:kennlint // deadlinetest: <reason>` exemptions: a test whose asserted result is the deadline expiring, and a `select` on `time.After` that shows an event does not happen. With sleeptest's `eventually: true`, a sub-second `Eventually` or `EventuallyWithT` call gets one diagnostic from each analyzer; `//nolint:kennlint // sleeptest,deadlinetest: <reason>` covers both. A repository with a backlog can list `deadlinetest` under the `kennlint` plugin's `disable` settings while it burns it down. |
+| `deadlinetest` | Sub-second wall-clock budgets in `_test.go` files outside a `synctest.Test` bubble: `context.WithTimeout` and `WithTimeoutCause`, `context.WithDeadline` and `WithDeadlineCause` written as `time.Now().Add(d)`, `time.After`, `time.NewTimer`, `time.AfterFunc`, and the `waitFor` of testify's `Eventually` and `EventuallyWithT` and their `f` variants. A budget under 1s fails on a loaded CI runner even when the code is right; wait on a real event or run the test in a bubble. Duration fields in keyed and positional struct literals, including implicit pointer literals, plain `=` field assignments, duration arguments to statically resolved same-module functions and methods, and standalone `time.Now().Add(d)` deadlines are also checked. For duration fields and helper arguments, field and formal parameter names must have timeout, deadline, budget, or wait as a camelCase or snake_case word, singular or plural, ignoring case. Polling intervals, ticks, and retry delays are not checked: a short cadence speeds a test up and cannot fail it. Standalone `time.Now().Add(d)` checks apply regardless of the destination name. Record ages and generic durations are outside this vocabulary. Duration elements in maps and slices, closures, and interface calls are outside the statically resolved scope. By default, only constant budgets are reported, and zero and negative ones only for polling assertions, which still pass or fail by timing. Testify's `Never` and `Neverf` are reported only with a zero or negative budget, which passes vacuously: a short positive window checks fewer times on a loaded runner but cannot fail. Same-module helper calls from `_test.go` files are checked, including calls into helper packages; helper package source files themselves are skipped by default. Two cases are legitimate `//nolint:kennlint // deadlinetest: <reason>` exemptions: a test whose asserted result is the deadline expiring, and a `select` on `time.After` that shows an event does not happen. With sleeptest's `eventually: true`, a sub-second `Eventually` or `EventuallyWithT` call gets one diagnostic from each analyzer; `//nolint:kennlint // sleeptest,deadlinetest: <reason>` covers both. A repository with a backlog can list `deadlinetest` under the `kennlint` plugin's `disable` settings while it burns it down. |
 | `errtext` | Deciding on error identity by matching `err.Error()` text: `strings.Contains(err.Error(), …)`, `err.Error() == …`, and similar. Use `errors.Is` or `errors.AsType`. Test files are skipped unless `errtext.include-tests` is set. |
 | `sqlcheck` | SQL `CHECK` constraints and `CREATE TYPE ... AS ENUM` in Go string literals outside tests. A CHECK locks a validation rule into the schema, so every change to the rule (most often a new allowed value for a status-like column) needs a migration that rewrites the constraint. Validate in application code or keep allowed values in a lookup table. `kennlint sql` applies the same check to `.sql` migration files. |
 | `nohttpmux` | `Handle`/`HandleFunc` on `*http.ServeMux` or the default mux outside tests, for repositories that route every operation through a typed API layer such as Huma. Disable it in repositories that serve plain `net/http`. |
@@ -165,10 +165,124 @@ linters:
             include-tests: true     # also report err.Error() matching in tests
 ```
 
+## Adding a guard with a baseline
+
+Enable the guard in the repository overlay and set its top-level `baseline`
+to a path relative to the overlay. For example, this overlay adopts the
+strict wall-clock checks:
+
+```yaml
+baseline: .lint-baseline.yml
+linters:
+  settings:
+    custom:
+      kennlint:
+        settings:
+          sleeptest:
+            tickers: true
+          deadlinetest:
+            all-budgets: true
+```
+
+`tickers` checks channel receives and ranges on `time.Tick` and
+`time.NewTicker`, including local channel aliases. Constructing or stopping a
+ticker alone is fine, as is checking one in a nonblocking select. The analyzer
+follows local bindings. A channel passed through another function can lose
+its association with the ticker.
+
+`all-budgets` checks the context deadline and timeout constructors (including
+their Cause forms), `time.After`, `time.NewTimer`, `time.AfterFunc` and the
+testify Eventually, EventuallyWithT and Never families, including methods and
+formatted variants. Variables and absolute deadlines count too. The existing
+checks of constant named budgets and `time.Now().Add` also cover long waits.
+In this mode `deadlinetest` includes source files in test helper packages named
+`testutil` or ending in `test`. Both options default to false, and
+`sleeptest.eventually` remains independent. A test can wait for a signal, use
+a fake clock it advances, or run its timed code in a `synctest.Test` bubble.
+
+### Generate the initial entries
+
+Run these commands from the repository root with the matching `kennlint`
+and custom golangci-lint binaries. Keep the temporary config in the root so
+golangci-lint resolves paths from the same directory. Collect the entire
+repository with relative output paths, no path prefix and no new-code filter.
+
+```sh
+kennlint config -no-baseline -out .golangci.raw.yml
+./custom-gcl run -c .golangci.raw.yml --uniq-by-line=false \
+  --max-issues-per-linter=0 --max-same-issues=0 --issues-exit-code=0 \
+  --output.json.path=findings.json ./...
+kennlint baseline generate -rule kennlint/deadlinetest findings.json
+kennlint baseline generate -rule kennlint/sleeptest findings.json
+kennlint config
+```
+
+Use `-file PATH` on baseline commands when the overlay selects a file other
+than `.lint-baseline.yml`. Commit the overlay, baseline and rendered config.
+The raw config and JSON report are temporary. A scanner error must stop the
+job before it consumes the report.
+
+The baseline is a YAML mapping from rule IDs to lists. Use a golangci linter
+name, `linter/analyzer` for messages prefixed with `analyzer: `, or
+`external/name` for a separate check. Every entry covers one occurrence.
+Paths and optional diagnostic text and source lines are exact strings.
+Line numbers can move without invalidating an entry. In a file that can
+contain several violations, the generator keeps the diagnostic and reported
+source line. A file-level guard can use just the path.
+
+```yaml
+kennlint/deadlinetest:
+  - path: worker/queue_test.go
+    source: '    <-time.After(time.Minute)'
+external/style:
+  - path: web/example.css
+```
+
+### Check the baseline in CI
+
+Run the usual `kennlint config -check` and `./custom-gcl run ./...`.
+Also collect a fresh raw report with the commands above, then run:
+
+```sh
+kennlint baseline check findings.json
+```
+
+The check compares counts for every rule in the baseline. A second identical
+finding fails even when golangci's rendered exclusion matches both. A stale
+entry fails with its rule, path and selectors. Delete that occurrence, render
+the config again, and commit both changes with the cleanup. Keep the rule
+with an empty list (`[]`) after removing its last entry.
+
+On pull requests, also compare against the baseline at the merge base.
+This rejects hand-added entries for an existing guard while allowing the
+first list for a new guard. Use an empty mapping (`{}`) as the previous file
+for the first adoption.
+
+```sh
+git show "$(git merge-base HEAD origin/main):.lint-baseline.yml" > previous.yml
+kennlint baseline check -previous previous.yml findings.json
+```
+
+A grep or frontend check can emit a second report in the same JSON shape.
+Supply all reports to one check, for example
+`kennlint baseline check findings.json style.json`. The external report
+lists each occurrence, including existing ones, and emits an empty
+`Issues` array on a clean run. For a file-level guard its report can be as
+small as:
+
+```json
+{"Issues":[{"FromLinter":"external/style","Pos":{"Filename":"web/example.css"}}]}
+```
+
+Use `Text` and `SourceLines` to distinguish findings within a file.
+Generate its initial entries with
+`kennlint baseline generate -rule external/style style.json`.
+External rules stay in the shared baseline and produce no golangci exclusions.
+
 ## Rolling out on a repository with a backlog
 
 Turning the full policy on a large repository usually surfaces hundreds of
-existing findings. Two staged approaches work:
+existing findings. The baseline above keeps adopted guards active across the repository. Two other rollout options are:
 
 - **Backlog overlay.** Disable the linters with large counts in the overlay,
   file an issue listing them, and remove entries as the backlog burns down.

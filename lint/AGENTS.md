@@ -46,11 +46,13 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   limitation. `sleeptest`'s testify `Eventually` check stays off by default;
   consumers opt in per repository. `deadlinetest` checks testify `waitFor`
   budgets by default, but reports `Never` and `Neverf` only for zero or
-  negative budgets: a short positive window cannot fail under load.
+  negative budgets by default. Strict wall-clock settings are opt-in.
+  With `deadlinetest.all-budgets`, test helper package sources are checked too.
+  With `sleeptest.tickers`, a receive or range on a real ticker is checked.
 - `deadlinetest` checks duration fields and same-module parameters whose names
   have timeout, deadline, budget, or wait as a camelCase word, plus
   standalone `time.Now().Add` deadlines. Same-module helper calls from test
-  files are covered; helper package source files aren't scanned.
+  files are covered; helper package source files are skipped by default.
   Intervals, ticks, and delays are cadences: a short one speeds a test up
   and cannot fail it, so they stay out of the vocabulary.
   `kennnolint` requires grouped kit suppressions to name their rules and reason.
@@ -69,6 +71,9 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   defined row type can add any method.
 - Diagnostic strings are asserted in fixture `// want` comments; change both
   together.
+- Baseline entries match one occurrence each. Render literal selectors as
+  anchored regexes and check counts against a complete, unsuppressed report.
+  Keep an empty list for an adopted rule after its last entry is removed.
 - The canonical configuration must stay valid for the golangci-lint version in
   the kit `Makefile`, and `kennlint config` must render it without warnings.
   Adding a linter to the canonical config affects every consuming repository;
