@@ -35,6 +35,8 @@ func TestPluginIsRegistered(t *testing.T) {
 	assert.False(errtext.IncludeTests)
 	assert.True(sleeptest.HelperPackages)
 	assert.False(sleeptest.Eventually)
+	assert.False(sleeptest.Tickers)
+	assert.False(sleeptest.AllBudgets)
 }
 
 func TestPluginSettings(t *testing.T) {
@@ -43,17 +45,22 @@ func TestPluginSettings(t *testing.T) {
 		errtext.IncludeTests = false
 		sleeptest.HelperPackages = true
 		sleeptest.Eventually = false
+		sleeptest.Tickers = false
+		sleeptest.AllBudgets = false
 	})
 	p, err := New(map[string]any{
-		"disable":   []any{"sleeptest", "nohttpmux", "deadlinetest"},
-		"errtext":   map[string]any{"include-tests": true},
-		"sleeptest": map[string]any{"helper-packages": false, "eventually": true},
+		"deadlinetest": map[string]any{"all-budgets": true},
+		"disable":      []any{"sleeptest", "nohttpmux", "deadlinetest"},
+		"errtext":      map[string]any{"include-tests": true},
+		"sleeptest":    map[string]any{"helper-packages": false, "eventually": true, "tickers": true},
 	})
 	require.NoError(t, err)
 	assert.Equal([]string{"errtext", "interfacecheck", "sqlcheck", "sqlclosecheck", "rowserrcheck", "testifyhelper"}, analyzerNames(t, p))
 	assert.True(errtext.IncludeTests)
 	assert.False(sleeptest.HelperPackages)
 	assert.True(sleeptest.Eventually)
+	assert.True(sleeptest.Tickers)
+	assert.True(sleeptest.AllBudgets)
 }
 
 func TestPluginRejectsUnknownSettings(t *testing.T) {

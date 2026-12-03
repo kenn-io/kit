@@ -7,6 +7,7 @@
 //	kennlint sql [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
 //	kennlint config [-overlay FILE] [-out FILE] [-check]
+//	kennlint baseline {generate|check} [flags] REPORT...
 //	kennlint profile [-tags LIST] [-disable LIST] [-parallel] [-cpuprofile FILE] [packages]
 //	kennlint analyzers
 package main
@@ -40,6 +41,7 @@ const usage = `usage:
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
+  kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings
   kennlint profile [flags] [packages]        time each analyzer, split between packages and dependencies
   kennlint analyzers                         list the analyzers and their documentation
 `
@@ -105,6 +107,11 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		if n > 0 {
 			return 1
 		}
+	case "baseline":
+		if err := runBaseline(args[1:], stderr); err != nil {
+			fmt.Fprintf(stderr, "kennlint baseline: %v\n", err)
+			return 1
+		}
 	case "config":
 		if err := runConfig(args[1:], stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "kennlint config: %v\n", err)
@@ -134,6 +141,7 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	overlayPath := flags.String("overlay", ".golangci.overlay.yml", "repository overlay merged into the canonical config; skipped when absent")
 	outPath := flags.String("out", ".golangci.yml", "file to write; - writes to stdout")
+	raw := flags.Bool("no-baseline", false, "omit baseline exclusions to collect findings")
 	check := flags.Bool("check", false, "exit non-zero when -out differs from the rendered config instead of writing it")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -146,7 +154,11 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("reading overlay %s: %w", *overlayPath, err)
 	}
-	rendered, err := config.Render(overlay)
+	files := os.DirFS(filepath.Dir(*overlayPath))
+	if *raw {
+		files = nil
+	}
+	rendered, err := config.RenderFS(overlay, files)
 	if err != nil {
 		return err
 	}
