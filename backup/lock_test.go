@@ -3,10 +3,15 @@ package backup
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -146,68 +151,131 @@ func TestForceOverridesFreshLock(t *testing.T) {
 	require.NoError(l2.Release())
 }
 
-func TestHeartbeatTouchesLockFile(t *testing.T) {
+func TestHeartbeatReadErrorKeepsExclusiveLock(t *testing.T) {
 	require := require.New(t)
 	r := initTestRepo(t)
-
-	oldInterval := lockHeartbeatInterval
-	lockHeartbeatInterval = 30 * time.Millisecond
-	t.Cleanup(func() { lockHeartbeatInterval = oldInterval })
-
+	oldInterval, oldStale, oldRead := lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock
+	lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, time.Second
+	t.Cleanup(func() { lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock = oldInterval, oldStale, oldRead })
+	var reads atomic.Int32
+	readHeartbeatLock = func(r io.Reader) ([]byte, error) {
+		if reads.Add(1) == 1 {
+			return nil, os.ErrPermission
+		}
+		return io.ReadAll(r)
+	}
 	l, err := r.AcquireExclusiveLock("create", false)
 	require.NoError(err)
-	defer func() { require.NoError(l.Release()) }()
-
-	past := time.Now().Add(-time.Hour)
-	require.NoError(os.Chtimes(r.Path("locks", "exclusive.json"), past, past))
-	require.Eventually(func() bool {
-		info, statErr := os.Stat(r.Path("locks", "exclusive.json"))
-		return statErr == nil && time.Since(info.ModTime()) < time.Minute
-	}, 2*time.Second, 10*time.Millisecond)
+	t.Cleanup(func() { require.NoError(l.Release()) })
+	require.Eventually(func() bool { return reads.Load() > 1 }, time.Second, 10*time.Millisecond)
+	time.Sleep(2 * lockStaleAfter) //nolint:kennlint // sleeptest: let the real file mtime cross the stale window
+	other, err := r.AcquireExclusiveLock("prune", false)
+	if err == nil {
+		t.Cleanup(func() { require.NoError(other.Release()) })
+	}
+	require.ErrorIs(err, ErrRepoLocked)
 }
 
-// TestHeartbeatStopsAfterReplant pins the fix for the heartbeat goroutine
-// refreshing a lock file's mtime unconditionally. If this holder is reaped
-// as stale while still running and a successor replants the same path with
-// its own LockInfo, the original holder's heartbeat must detect the mismatch
-// on its next tick and stop touching the file, rather than keeping the
-// successor's lock artificially fresh forever.
-func TestHeartbeatStopsAfterReplant(t *testing.T) {
-	require := require.New(t)
-	r := initTestRepo(t)
-
-	oldInterval := lockHeartbeatInterval
-	lockHeartbeatInterval = 30 * time.Millisecond
-	t.Cleanup(func() { lockHeartbeatInterval = oldInterval })
-
-	l, err := r.AcquireExclusiveLock("create", false)
-	require.NoError(err)
-	t.Cleanup(func() { _ = os.Remove(l.path) })
-
-	// Simulate a stale reap-and-replant: a successor's LockInfo now occupies
-	// l.path even though l's heartbeat goroutine is still running.
-	successor := LockInfo{
-		Hostname:   "successor-host",
-		PID:        99998,
-		Operation:  "prune",
-		AcquiredAt: time.Now().UTC().Format(time.RFC3339),
+func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot replace an open lock file")
 	}
-	body, err := json.Marshal(successor)
-	require.NoError(err)
-	require.NoError(os.WriteFile(l.path, body, 0o600))
-	past := time.Now().Add(-time.Hour)
-	require.NoError(os.Chtimes(l.path, past, past))
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+		oldInterval, oldRead := lockHeartbeatInterval, readHeartbeatLock
+		lockHeartbeatInterval = 30 * time.Millisecond
+		t.Cleanup(func() { lockHeartbeatInterval, readHeartbeatLock = oldInterval, oldRead })
 
-	// Give the heartbeat goroutine several ticks' worth of time to observe
-	// the mismatch and stop.
-	time.Sleep(10 * lockHeartbeatInterval) //nolint:kennlint // sleeptest: heartbeat goroutine runs on the wall clock
+		read := make(chan struct{})
+		resume := make(chan struct{})
+		nextRead := make(chan struct{})
+		var reads atomic.Int32
+		var resumeOnce sync.Once
+		unblock := func() { resumeOnce.Do(func() { close(resume) }) }
+		readHeartbeatLock = func(r io.Reader) ([]byte, error) {
+			data, err := io.ReadAll(r)
+			switch reads.Add(1) {
+			case 1:
+				close(read)
+				<-resume
+			case 2:
+				close(nextRead)
+			}
+			return data, err
+		}
+		l, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		t.Cleanup(func() { unblock(); l.stopHeartbeat() })
+		synctest.Wait()
+		time.Sleep(lockHeartbeatInterval)
+		synctest.Wait()
+		select {
+		case <-read:
+		default:
+			require.FailNow("heartbeat did not read lock")
+		}
+		successor, err := r.AcquireExclusiveLock("create", true)
+		require.NoError(err)
+		t.Cleanup(successor.stopHeartbeat)
+		successor.stopHeartbeat()
+		past := time.Unix(1_000_000_000, 0)
+		require.NoError(os.Chtimes(successor.path, past, past))
+		unblock()
+		synctest.Wait()
+		time.Sleep(lockHeartbeatInterval)
+		synctest.Wait()
+		select {
+		case <-nextRead:
+		default:
+			require.FailNow("heartbeat did not read lock again")
+		}
+		l.stopHeartbeat()
+		info, err := os.Stat(l.path)
+		require.NoError(err)
+		require.Equal(past.Unix(), info.ModTime().Unix())
+	})
+}
 
-	info, statErr := os.Stat(l.path)
-	require.NoError(statErr)
-	require.Equal(past.Unix(), info.ModTime().Unix(),
-		"heartbeat must not refresh a replanted lock's mtime")
-
-	l.stopHeartbeat()
+func TestHeartbeatStaleBound(t *testing.T) {
+	for _, scenario := range []string{"read", "touch"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				require := require.New(t)
+				r := initTestRepo(t)
+				oldInterval, oldStale, oldRead, oldTouch := lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock, touchHeartbeatLock
+				lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, 100*time.Millisecond
+				t.Cleanup(func() {
+					lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock, touchHeartbeatLock = oldInterval, oldStale, oldRead, oldTouch
+				})
+				if scenario == "read" {
+					readHeartbeatLock = func(io.Reader) ([]byte, error) { return nil, os.ErrPermission }
+				} else {
+					touchHeartbeatLock = func(*os.File, []byte) error { return os.ErrPermission }
+				}
+				l, err := r.AcquireExclusiveLock("create", false)
+				require.NoError(err)
+				t.Cleanup(func() { l.stopHeartbeat() })
+				done := make(chan struct{})
+				go func() { l.wg.Wait(); close(done) }()
+				synctest.Wait()
+				time.Sleep(lockStaleAfter - lockHeartbeatInterval)
+				synctest.Wait()
+				select {
+				case <-done:
+					require.FailNow("heartbeat stopped before stale window")
+				default:
+				}
+				time.Sleep(2 * lockHeartbeatInterval)
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					require.FailNow("heartbeat did not stop")
+				}
+			})
+		})
+	}
 }
 
 // TestSharedLockPostCreateRecheckDetectsExclusive pins the create-then-verify

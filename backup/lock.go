@@ -44,9 +44,16 @@ var sharedLockPostPlantHook = func() {}
 // no-clobber copy fallback must take over.
 var osLink = os.Link
 
+// Tests swap these to simulate heartbeat I/O failures.
+var (
+	readHeartbeatLock  = io.ReadAll
+	touchHeartbeatLock = touchLockFile
+)
+
 // LockInfo is the JSON body of a repo lock file. Freshness is carried by the
 // file's mtime (heartbeat), not by fields, so observers need no clock sync.
 type LockInfo struct {
+	ID         string `json:"id"`
 	Hostname   string `json:"hostname"`
 	PID        int    `json:"pid"`
 	Operation  string `json:"operation"`
@@ -446,6 +453,7 @@ func reapLock(path string, force bool) (removed bool, err error) {
 func plantLock(path, operation string) (*RepoLock, error) {
 	hostname, _ := os.Hostname()
 	info := LockInfo{
+		ID:         pack.NewPackID(),
 		Hostname:   hostname,
 		PID:        os.Getpid(),
 		Operation:  operation,
@@ -502,27 +510,48 @@ func (l *RepoLock) heartbeat() {
 	defer l.wg.Done()
 	ticker := time.NewTicker(lockHeartbeatInterval)
 	defer ticker.Stop()
+	lastRefresh := time.Now()
 	for {
 		select {
 		case <-l.stop:
 			return
 		case <-ticker.C:
-			// A holder can be reaped as stale (clearConflicting or
-			// freshSharedLocks removing it) and replanted by a successor
-			// while this goroutine is still running, e.g. a slow or
-			// briefly-descheduled process. Refreshing the file's mtime in
-			// that case would keep the successor's lock artificially fresh
-			// forever. Re-read and compare identity every tick, matching
-			// Release's ownership check, and stop for good on any mismatch
-			// or read error (including the file having vanished).
-			current, ok, err := currentLockInfo(l.path)
-			if err != nil || !ok || current != l.info {
+			// Stop once the last refresh is stale. A passing I/O error skips
+			// this tick, without refreshing a file we could not verify.
+			if time.Since(lastRefresh) >= lockStaleAfter {
 				return
 			}
-			now := time.Now()
-			_ = os.Chtimes(l.path, now, now)
+			f, err := os.OpenFile(l.path, os.O_RDWR, 0)
+			if errors.Is(err, os.ErrNotExist) {
+				return
+			}
+			if err != nil {
+				continue
+			}
+			data, err := readHeartbeatLock(f)
+			if err != nil {
+				_ = f.Close()
+				continue
+			}
+			var current LockInfo
+			if json.Unmarshal(data, &current) != nil || current != l.info {
+				_ = f.Close()
+				return
+			}
+			err = touchHeartbeatLock(f, data[:1])
+			_ = f.Close()
+			if err == nil {
+				lastRefresh = time.Now()
+			}
 		}
 	}
+}
+
+// touchLockFile refreshes mtime through the verified handle. A path-based
+// update could refresh a replacement planted after the ownership check.
+func touchLockFile(f *os.File, b []byte) error {
+	_, err := f.WriteAt(b, 0)
+	return err
 }
 
 func (l *RepoLock) stopHeartbeat() {
