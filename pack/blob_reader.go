@@ -35,6 +35,8 @@ type BlobReader struct {
 // constructor limits. Zero fields retain the Reader limit.
 type BlobReaderOptions struct {
 	WindowBytes uint64
+	// VerifyOnWindowLimit checks stored bytes before returning a window limit error.
+	VerifyOnWindowLimit bool
 }
 
 type storedStream struct {
@@ -43,6 +45,12 @@ type storedStream struct {
 	crc   hash.Hash32
 	count uint64
 }
+
+// PayloadReadError wraps an error reached after reading entry bytes during stream setup.
+type PayloadReadError struct{ Err error }
+
+func (e *PayloadReadError) Error() string { return e.Err.Error() }
+func (e *PayloadReadError) Unwrap() error { return e.Err }
 
 func (s *storedStream) Read(p []byte) (int, error) {
 	if err := s.ctx.Err(); err != nil {
@@ -54,6 +62,16 @@ func (s *storedStream) Read(p []byte) (int, error) {
 		s.count += uint64(n)
 	}
 	return n, err
+}
+
+func (s *storedStream) verify(entry Entry) error {
+	if s.count != entry.StoredLen {
+		return fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d", ErrCorrupt, entry.ID, s.count, entry.StoredLen)
+	}
+	if s.crc.Sum32() != entry.CRC32C {
+		return fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, entry.ID)
+	}
+	return nil
 }
 
 // OpenBlob opens a verified-on-EOF stream for one plain entry. Entry must
@@ -113,7 +131,17 @@ func (r *Reader) OpenBlobWithOptions(
 			windowLimit = opts.WindowBytes
 		}
 		if window > windowLimit {
-			return nil, &StreamLimitError{Dimension: StreamLimitWindowBytes, Actual: window, Limit: windowLimit}
+			limitErr := &StreamLimitError{Dimension: StreamLimitWindowBytes, Actual: window, Limit: windowLimit}
+			if !opts.VerifyOnWindowLimit {
+				return nil, limitErr
+			}
+			if _, err := io.Copy(io.Discard, stored); err != nil {
+				return nil, err
+			}
+			if err := stored.verify(entry); err != nil {
+				return nil, &PayloadReadError{err}
+			}
+			return nil, &PayloadReadError{limitErr}
 		}
 		decoderMemory := max(entry.RawLen, window, uint64(zstd.MinWindowSize))
 		decoder, err := zstd.NewReader(stored,
@@ -139,11 +167,11 @@ func (r *Reader) streamingWindow(entry Entry) (uint64, error) {
 	}
 	var header zstd.Header
 	if err := header.Decode(headerBytes); err != nil {
-		return 0, fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)
+		return 0, &PayloadReadError{fmt.Errorf("%w: decoding zstd header for blob %s: %w", ErrCorrupt, entry.ID, err)}
 	}
 	if header.HasFCS && header.FrameContentSize != entry.RawLen {
-		return 0, fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
-			ErrCorrupt, header.FrameContentSize, entry.RawLen, entry.ID)
+		return 0, &PayloadReadError{fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
+			ErrCorrupt, header.FrameContentSize, entry.RawLen, entry.ID)}
 	}
 	if header.SingleSegment {
 		return max(header.FrameContentSize, uint64(zstd.MinWindowSize)), nil
@@ -248,12 +276,8 @@ func (r *BlobReader) finish() error {
 		}
 		return r.fail(fmt.Errorf("%w: finishing blob %s decode: %w", ErrCorrupt, r.entry.ID, err))
 	}
-	if r.stored.count != r.entry.StoredLen {
-		return r.fail(fmt.Errorf("%w: blob %s consumed %d stored bytes, expected %d",
-			ErrCorrupt, r.entry.ID, r.stored.count, r.entry.StoredLen))
-	}
-	if r.stored.crc.Sum32() != r.entry.CRC32C {
-		return r.fail(fmt.Errorf("%w: crc mismatch for blob %s", ErrCorrupt, r.entry.ID))
+	if err := r.stored.verify(r.entry); err != nil {
+		return r.fail(err)
 	}
 	var got BlobID
 	copy(got[:], r.hash.Sum(nil))

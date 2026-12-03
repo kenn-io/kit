@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: "human:rodboev", at: "2026-12-02T11:10:03Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-02T16:52:11Z" }
 ---
 
 # Adopting packed content storage
@@ -269,6 +269,8 @@ A pass that fails or reaches its deadline keeps the verification progress it
 made, so a bounded sweep with `MaxVerifyBytes` moves forward across passes even
 when later steps time out. The progress is held by the `Maintainer`, so a new
 `Maintainer` starts a fresh sweep.
+Use a positive `MaxVerifyBytes` to find damaged packed entries without loose copies.
+`BlobsCorrupt` includes damage found during verification, even when the pass repairs it.
 
 Maintenance preserves authority ordering:
 

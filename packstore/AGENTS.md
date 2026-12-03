@@ -45,11 +45,13 @@
 
 ## Background verification
 
-- Existing-entry checks read packed content only for live entries with a canonical loose candidate; the preflight must stay at least as permissive as `findAnyValidCanonicalLoose`.
+- The canonical loose preflight must stay at least as permissive as `findAnyValidCanonicalLoose`. `BlobsChecked` counts payload reads.
 - A positive `PackOptions.MaxVerifyBytes` bounds existing packed-entry checks,
   continues in physical order across successful calls on the same maintainer,
-  and leaves packing and required deletion checks active. Zero examines every
-  indexed entry, reading packed bytes only as described above.
+  and reads live entries while leaving packing and required deletion checks active.
+  Count entries blocked by a size limit in `BlobsDeferredOversized` and advance
+  the cursor past them.
+  Zero examines every indexed entry, reading only those with a canonical loose candidate.
   Capture the last indexed entry at the start of each sweep
   so continued ingestion cannot postpone revisiting older entries. A failed or
   canceled pass keeps the entries it examined, so a deadline that keeps

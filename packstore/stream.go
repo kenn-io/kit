@@ -130,46 +130,49 @@ func (s *Store) CopyVerified(ctx context.Context, contentHash Hash, dst io.Write
 func (s *Store) openPackedStream(
 	ctx context.Context, contentHash Hash, indexed *IndexEntry,
 ) (VerifiedReadCloser, int64, error) {
-	return s.openPackedStreamWithPolicy(ctx, contentHash, indexed, true)
+	stream, size, _, err := s.openPackedStreamWithPolicy(ctx, contentHash, indexed, true, false)
+	return stream, size, err
 }
 
 func (s *Store) openPackedCompatibilityStream(
 	ctx context.Context, contentHash Hash, indexed *IndexEntry,
 ) (VerifiedReadCloser, int64, error) {
-	return s.openPackedStreamWithPolicy(ctx, contentHash, indexed, false)
+	stream, size, _, err := s.openPackedStreamWithPolicy(ctx, contentHash, indexed, false, false)
+	return stream, size, err
 }
 
 func (s *Store) openPackedStreamWithPolicy(
 	ctx context.Context,
 	contentHash Hash,
 	indexed *IndexEntry,
-	enforcePolicy bool,
-) (VerifiedReadCloser, int64, error) {
+	enforcePolicy, verifyOnWindowLimit bool,
+) (VerifiedReadCloser, int64, bool, error) {
 	slot, footer, release, err := s.acquirePackedEntry(contentHash, indexed, enforcePolicy)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if enforcePolicy {
 		if err := s.validatePackPolicy(slot); err != nil {
-			return nil, 0, errors.Join(err, release())
+			return nil, 0, false, errors.Join(err, release())
 		}
 		limit := uint64(s.limits.BlobBytes)
 		if footer.RawLen > limit {
-			return nil, 0, errors.Join(newLimitError(LimitBlobRawBytes, footer.RawLen, limit), release())
+			return nil, 0, false, errors.Join(newLimitError(LimitBlobRawBytes, footer.RawLen, limit), release())
 		}
 		if footer.StoredLen > limit {
-			return nil, 0, errors.Join(newLimitError(LimitBlobStoredBytes, footer.StoredLen, limit), release())
+			return nil, 0, false, errors.Join(newLimitError(LimitBlobStoredBytes, footer.StoredLen, limit), release())
 		}
 	}
-	var streamOptions pack.BlobReaderOptions
+	streamOptions := pack.BlobReaderOptions{VerifyOnWindowLimit: verifyOnWindowLimit}
 	if enforcePolicy {
 		streamOptions.WindowBytes = uint64(max(s.limits.BlobBytes, int64(1<<10)))
 	}
 	stream, err := slot.reader.OpenBlobWithOptions(ctx, footer, streamOptions)
 	if err != nil {
-		return nil, 0, errors.Join(mapPackStreamLimit(err), release())
+		_, payloadRead := errors.AsType[*pack.PayloadReadError](err)
+		return nil, 0, payloadRead, errors.Join(mapPackStreamLimit(err), release())
 	}
-	return &packedVerifiedStream{reader: stream, release: release}, int64(footer.RawLen), nil
+	return &packedVerifiedStream{reader: stream, release: release}, int64(footer.RawLen), true, nil
 }
 
 type packedVerifiedStream struct {

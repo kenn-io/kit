@@ -146,5 +146,9 @@ func mapPackStreamLimit(err error) error {
 	default:
 		return err
 	}
-	return newLimitError(dimension, limit.Actual, limit.Limit)
+	mapped := newLimitError(dimension, limit.Actual, limit.Limit)
+	if _, ok := errors.AsType[*pack.PayloadReadError](err); ok {
+		return &pack.PayloadReadError{Err: mapped}
+	}
+	return mapped
 }
