@@ -54,7 +54,10 @@ func TestRestoreTrustedCheckoutRunsRepositoryHooksAgain(t *testing.T) {
 }
 
 func TestRestoreTrustedCheckoutLeavesSharedConfigWithoutWorktreeConfig(t *testing.T) {
+	isolateLifecycleGitConfig(t)
 	repo := initLifecycleRepo(t)
+	// Git ignores the extension outside repository config.
+	lifecycleGit(t, repo, "config", "--global", "extensions.worktreeConfig", "true")
 	path := filepath.Join(t.TempDir(), "plain")
 	lifecycleGit(t, repo, "worktree", "add", "-q", "-b", "plain", path)
 	lifecycleGit(t, repo, "config", "core.fsmonitor", "false")
@@ -120,4 +123,24 @@ func TestRestoreTrustedCheckoutAfterSymlinkedProjectRoot(t *testing.T) {
 	}))
 
 	assert.Equal(t, "true", worktreeConfig(t, path, "merge.owned.driver"))
+}
+
+func TestIsSafeMergeDriverCommand(t *testing.T) {
+	dir := "/repo/.git/kit-managed/empty-hooks"
+	for _, test := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "generated", value: safeMergeDriverCommand("/usr/bin/git", dir), want: true},
+		{name: "other pinned git", value: safeMergeDriverCommand("/opt/Git's/git", dir), want: true},
+		{name: "other classifier", value: safeMergeDriverCommand("/usr/bin/git", "/elsewhere")},
+		{name: "shell expression for git", value: strings.ReplaceAll(
+			safeMergeDriverCommand("/usr/bin/git", dir), "'/usr/bin/git'", `"${TRUSTED_GIT}"`)},
+		{name: "relative git", value: safeMergeDriverCommand("git", dir)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, isSafeMergeDriverCommand(test.value, []string{dir}))
+		})
+	}
 }

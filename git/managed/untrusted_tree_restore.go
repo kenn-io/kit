@@ -2,10 +2,13 @@ package managedworktree
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -32,14 +35,15 @@ type RestoreTrustedCheckoutOptions struct {
 // too. Worktrees without worktree configuration are left unchanged.
 func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOptions) error {
 	ctx = withLifecycleExecution(ctx, opts.Runner, opts.RunGit, nil)
-	path, err := absRequired(opts.Path, "worktree path")
+	worktree, err := absRequired(opts.Path, "worktree path")
 	if err != nil {
 		return err
 	}
-	enabled, err := runLifecycleGit(ctx, path,
-		"config", "--type=bool", "--get", "extensions.worktreeConfig")
+	enabled, err := runLifecycleGit(ctx, worktree,
+		"config", "--local", "--type=bool", "--get", "extensions.worktreeConfig")
 	if gitcmd.IsExitCode(err, 1) || err == nil && strings.TrimSpace(string(enabled)) != "true" {
-		// Without the extension --worktree would address shared config.
+		// Git honors the extension only in repository config. Without it,
+		// --worktree would address shared config.
 		return nil
 	}
 	if err != nil {
@@ -48,11 +52,11 @@ func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOpti
 			err, strings.TrimSpace(string(enabled)),
 		)
 	}
-	hooksPath, err := isolationHooksPath(ctx, path)
+	hooksPath, err := isolationHooksPath(ctx, worktree)
 	if err != nil {
 		return err
 	}
-	out, err := runLifecycleGit(ctx, path, "config", "--worktree", "--null", "--list")
+	out, err := runLifecycleGit(ctx, worktree, "config", "--worktree", "--null", "--list")
 	if err != nil {
 		return fmt.Errorf(
 			"inspect worktree configuration: %w: %s",
@@ -68,7 +72,7 @@ func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOpti
 		key, value, _ := strings.Cut(string(field), "\n")
 		entries = append(entries, entry{key, value})
 	}
-	// The merge-driver classifier directory is the hooks path as spelled at
+	// The merge-driver classifier directory is the hooks worktree as spelled at
 	// creation, which can be a symlink alias of the one resolved here.
 	classifierDirs := []string{hooksPath}
 	for _, e := range entries {
@@ -89,11 +93,16 @@ func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOpti
 		}
 		isolated[key] = previous && matches
 	}
+	// Remove core.hooksPath last: a retry after a partial failure still needs
+	// its spelling to recognize merge drivers written through a symlink.
+	slices.SortStableFunc(keys, func(a, b string) int {
+		return cmp.Compare(boolInt(a == "core.hookspath"), boolInt(b == "core.hookspath"))
+	})
 	for _, key := range keys {
 		if !isolated[key] {
 			continue
 		}
-		if out, err := runLifecycleGit(ctx, path,
+		if out, err := runLifecycleGit(ctx, worktree,
 			"config", "--worktree", "--unset-all", key); err != nil {
 			return fmt.Errorf(
 				"remove untrusted-tree isolation for %s: %w: %s",
@@ -179,7 +188,7 @@ func isSafeMergeDriverCommand(value string, classifierDirs []string) bool {
 		return false
 	}
 	quotedGit, _, ok := strings.Cut(rest, end)
-	if !ok {
+	if !ok || !canonicalQuotedPath(quotedGit) {
 		return false
 	}
 	const placeholder = "/kit-git-placeholder"
@@ -191,4 +200,22 @@ func isSafeMergeDriverCommand(value string, classifierDirs []string) bool {
 		}
 	}
 	return false
+}
+
+// canonicalQuotedPath reports whether quoted is exactly shellquote.Single of
+// an absolute path, so a shell expression in its place counts as an edit.
+func canonicalQuotedPath(quoted string) bool {
+	if len(quoted) < 2 || quoted[0] != '\'' || quoted[len(quoted)-1] != '\'' {
+		return false
+	}
+	unquoted := strings.ReplaceAll(quoted[1:len(quoted)-1], `'\''`, "'")
+	return shellquote.Single(unquoted) == quoted &&
+		(path.IsAbs(unquoted) || filepath.IsAbs(filepath.FromSlash(unquoted)))
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
