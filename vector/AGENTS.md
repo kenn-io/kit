@@ -236,8 +236,8 @@ pipeline. Preserve these invariants when changing it.
   or `bigint` keys, non-null `integer` or `bigint` positions, and `halfvec(N)`.
   Use a trusted `search_path` and N-dimensional vectors. Keep other queries out
   of the transaction during search, serialize replacements for the same
-  document, and end the transaction. Triggers on the table must not skip deletes
-  or change, move, or delete chunk rows. Pass keys spelled as stored.
+  document, and end the transaction. Triggers on the table must not skip inserts
+  or deletes, or change, move, or delete chunk rows. Pass keys spelled as stored.
   ScanCap is the maximum scan size;
   compare it with the raw hit count before rolling up documents.
 - Shared storage uses a caller-installed chunk table with `generation_id bigint`,
