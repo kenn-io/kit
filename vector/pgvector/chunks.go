@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"iter"
 	"math"
-	"reflect"
 	"strings"
 	"time"
 
@@ -21,7 +20,7 @@ import (
 
 // Chunks accesses an application-owned table of halfvec chunks.
 type Chunks[K comparable] struct {
-	table, ext, keyBaseType, keyCollation string
+	table, ext, keyBaseType string
 }
 
 const chunkKeyEqual = " OPERATOR(pg_catalog.=) "
@@ -45,11 +44,10 @@ type ChunkPage[K comparable] struct {
 // bigint chunk_index columns, and a fixed-dimension halfvec embedding column.
 // Keys must be supported by database/sql for both binding and scanning.
 func AttachChunks[K comparable](ctx context.Context, q sqlquery.Queryer, table string) (*Chunks[K], error) {
-	query := sqlquery.Query{SQL: `SELECT n.nspname, c.relname, en.nspname, pg_catalog.format('%I.%I', kn.nspname, kt.typname), COALESCE(cn.nspname, ''), COALESCE(co.collname, '')
+	query := sqlquery.Query{SQL: `SELECT n.nspname, c.relname, en.nspname, pg_catalog.format('%I.%I', kn.nspname, kt.typname)
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 JOIN pg_catalog.pg_attribute k ON k.attrelid=c.oid AND k.attname='doc_key' AND NOT k.attisdropped
 JOIN pg_catalog.pg_type kt ON kt.oid=k.atttypid JOIN pg_catalog.pg_namespace kn ON kn.oid=kt.typnamespace
-LEFT JOIN pg_catalog.pg_collation co ON co.oid=k.attcollation LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid=co.collnamespace
 JOIN pg_catalog.pg_attribute p ON p.attrelid=c.oid AND p.attname='chunk_index' AND NOT p.attisdropped
 JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attname='embedding' AND NOT a.attisdropped
 JOIN pg_catalog.pg_type t ON t.oid=a.atttypid JOIN pg_catalog.pg_namespace en ON en.oid=t.typnamespace
@@ -59,11 +57,11 @@ WHERE c.oid=pg_catalog.to_regclass($1) AND t.typname='halfvec' AND a.atttypmod >
 AND k.attnotnull AND k.atttypid IN ('pg_catalog.text'::pg_catalog.regtype, 'pg_catalog.int8'::pg_catalog.regtype)
 AND p.attnotnull AND p.atttypid IN ('pg_catalog.int4'::pg_catalog.regtype, 'pg_catalog.int8'::pg_catalog.regtype)`, Args: []any{postgres.QuoteIdentifier(table)}}
 	type tableNames struct {
-		schema, name, ext, keyBaseType, colSchema, collation string
+		schema, name, ext, keyBaseType string
 	}
 	names, err := query.All(ctx, q, func(rows *sql.Rows) (tableNames, error) {
 		var name tableNames
-		err := rows.Scan(&name.schema, &name.name, &name.ext, &name.keyBaseType, &name.colSchema, &name.collation)
+		err := rows.Scan(&name.schema, &name.name, &name.ext, &name.keyBaseType)
 		return name, err
 	})
 	if err != nil {
@@ -73,15 +71,13 @@ AND p.attnotnull AND p.atttypid IN ('pg_catalog.int4'::pg_catalog.regtype, 'pg_c
 		return nil, fmt.Errorf("pgvector: table %q requires non-null text or bigint doc_key, non-null integer or bigint chunk_index, and fixed-dimension halfvec embedding", table)
 	}
 	name := names[0]
-	var collation string
-	if name.collation != "" {
-		collation = " COLLATE " + postgres.QuoteIdentifier(name.colSchema) + "." + postgres.QuoteIdentifier(name.collation)
-	}
-	return &Chunks[K]{table: postgres.QuoteIdentifier(name.schema) + "." + postgres.QuoteIdentifier(name.name), ext: postgres.QuoteIdentifier(name.ext), keyBaseType: name.keyBaseType, keyCollation: collation}, nil
+	return &Chunks[K]{table: postgres.QuoteIdentifier(name.schema) + "." + postgres.QuoteIdentifier(name.name), ext: postgres.QuoteIdentifier(name.ext), keyBaseType: name.keyBaseType}, nil
 }
 
 // ReplaceTx deletes the selected documents' chunks and streams replacements.
 // Keys must bind to non-NULL values.
+// Triggers on the table must not skip deletes or change, move, or delete chunk rows.
+// Pass keys spelled as stored.
 // Each vector must have the table's fixed dimension.
 // Roll back tx on error. A nil sequence clears the selected documents.
 // Callers must serialize replacements for each document through commit.
@@ -92,15 +88,8 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	if err != nil {
 		return 0, err
 	}
-	var changed bool
-	if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+c.keyCollation+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", selected); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", selected); err != nil {
 		return 0, fmt.Errorf("delete chunks: %w", err)
-	}
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+c.table+" WHERE doc_key"+c.keyCollation+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[]))", selected).Scan(&changed); err != nil {
-		return 0, fmt.Errorf("check deleted chunks: %w", err)
-	}
-	if changed {
-		return 0, errors.New("pgvector: selected chunks remain after deletion")
 	}
 	if chunks == nil {
 		return 0, nil
@@ -109,21 +98,16 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	for _, key := range selected {
 		selectedSet[comparableChunkKey(key)] = struct{}{}
 	}
-	var selectedHashes map[int64][]any
 	var args []any
-	var batchKey any
 	var values []string
-	var batches []insertedBatch
 	count := 0
 	flush := func() error {
 		if len(values) == 0 {
 			return nil
 		}
-		ids, err := c.insertBatch(ctx, tx, batchKey, values, args)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+c.table+" (doc_key,chunk_index,embedding) VALUES "+strings.Join(values, ","), args...); err != nil {
 			return err
 		}
-		batches = append(batches, insertedBatch{ids: ids, count: len(values)})
 		args, values = nil, nil
 		return nil
 	}
@@ -140,29 +124,10 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 			return 0, fmt.Errorf("document key: %w", err)
 		}
 		if _, ok := selectedSet[comparableChunkKey(key)]; !ok {
-			if selectedHashes == nil {
-				selectedHashes, err = c.hashSelectedKeys(ctx, tx, selected)
-				if err != nil {
-					return 0, err
-				}
-			}
-			found, err := c.hasSelectedKey(ctx, tx, key, selectedHashes)
-			if err != nil {
-				return 0, err
-			}
-			if !found {
-				return 0, errors.New("pgvector: chunk document is outside the selected keys")
-			}
-			selectedSet[comparableChunkKey(key)] = struct{}{}
+			return 0, errors.New("pgvector: chunk document is outside the selected keys")
 		}
-		if len(values) > 0 && !reflect.DeepEqual(batchKey, key) {
-			if err := flush(); err != nil {
-				return 0, fmt.Errorf("insert chunks: %w", err)
-			}
-		}
-		batchKey = key
 		n := len(args) + 1
-		values = append(values, fmt.Sprintf("($%d::%s,$%d::bigint,$%d::%s.halfvec)", n+1, c.keyBaseType, n+2, n+3, c.ext))
+		values = append(values, fmt.Sprintf("($%d::%s,$%d::bigint,$%d::%s.halfvec)", n, c.keyBaseType, n+1, n+2, c.ext))
 		args = append(args, key, chunk.ChunkIndex, literal)
 		count++
 		if len(values) == 200 {
@@ -174,42 +139,7 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	if err := flush(); err != nil {
 		return 0, fmt.Errorf("insert chunks: %w", err)
 	}
-	if err := c.checkInsertedBatches(ctx, tx, batches); err != nil {
-		return 0, fmt.Errorf("check inserted chunks: %w", err)
-	}
 	return count, nil
-}
-
-type insertedBatch struct {
-	ids   string
-	count int
-}
-
-// insertBatch checks returned keys and records row locations.
-func (c *Chunks[K]) insertBatch(ctx context.Context, tx *sql.Tx, key any, values []string, args []any) (string, error) {
-	query := "WITH inserted AS (INSERT INTO " + c.table + " (doc_key,chunk_index,embedding) SELECT v.doc_key,v.chunk_index,v.embedding FROM (VALUES " + strings.Join(values, ",") + ") AS v(doc_key,chunk_index,embedding) RETURNING doc_key, tableoid, ctid) SELECT count(*), count(*) FILTER (WHERE doc_key" + c.keyCollation + chunkKeyEqual + "$1::" + c.keyBaseType + "), array_agg(tableoid::text || ':' || ctid::text)::text FROM inserted"
-	var inserted, matched int
-	var ids string
-	if err := tx.QueryRowContext(ctx, query, append([]any{key}, args...)...).Scan(&inserted, &matched, &ids); err != nil {
-		return "", err
-	}
-	if matched != len(values) || inserted != len(values) {
-		return "", errors.New("pgvector: chunk document is outside the selected keys")
-	}
-	return ids, nil
-}
-
-func (c *Chunks[K]) checkInsertedBatches(ctx context.Context, tx *sql.Tx, batches []insertedBatch) error {
-	for _, batch := range batches {
-		var present int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+c.table+" WHERE ctid = ANY(ARRAY(SELECT pg_catalog.split_part(id, ':', 2)::tid FROM pg_catalog.unnest($1::text[]) AS id)) AND tableoid::text || ':' || ctid::text = ANY($1::text[])", batch.ids).Scan(&present); err != nil {
-			return fmt.Errorf("check inserted chunks: %w", err)
-		}
-		if present != batch.count {
-			return errors.New("pgvector: inserted chunks changed during insertion")
-		}
-	}
-	return nil
 }
 
 func comparableChunkKey(key any) any {
@@ -217,51 +147,6 @@ func comparableChunkKey(key any) any {
 		return string(b)
 	}
 	return key
-}
-
-func (c *Chunks[K]) hashKey(expression string) string {
-	if c.keyBaseType == "pg_catalog.text" {
-		return "pg_catalog.hashtextextended(" + expression + c.keyCollation + ", 0)"
-	}
-	return "pg_catalog.hashint8extended(" + expression + ", 0)"
-}
-
-func (c *Chunks[K]) hashSelectedKeys(ctx context.Context, tx *sql.Tx, selected []any) (map[int64][]any, error) {
-	query := "SELECT key, " + c.hashKey("key") + " FROM (SELECT DISTINCT key" + c.keyCollation + " AS key FROM pg_catalog.unnest($1::" + c.keyBaseType + "[]) AS key) AS selected"
-	rows, err := tx.QueryContext(ctx, query, selected)
-	if err != nil {
-		return nil, fmt.Errorf("hash selected documents: %w", err)
-	}
-	defer rows.Close()
-	hashes := make(map[int64][]any, len(selected))
-	for rows.Next() {
-		var key any
-		var hash int64
-		if err := rows.Scan(&key, &hash); err != nil {
-			return nil, fmt.Errorf("hash selected documents: %w", err)
-		}
-		hashes[hash] = append(hashes[hash], key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("hash selected documents: %w", err)
-	}
-	return hashes, nil
-}
-
-func (c *Chunks[K]) hasSelectedKey(ctx context.Context, tx *sql.Tx, key any, hashes map[int64][]any) (bool, error) {
-	var hash int64
-	if err := tx.QueryRowContext(ctx, "SELECT "+c.hashKey("$1::"+c.keyBaseType), key).Scan(&hash); err != nil {
-		return false, fmt.Errorf("hash chunk document: %w", err)
-	}
-	if len(hashes[hash]) == 0 {
-		return false, nil
-	}
-	var found bool
-	query := "SELECT $1::" + c.keyBaseType + c.keyCollation + chunkKeyEqual + "ANY($2::" + c.keyBaseType + "[])"
-	if err := tx.QueryRowContext(ctx, query, key, hashes[hash]).Scan(&found); err != nil {
-		return false, fmt.Errorf("check chunk document: %w", err)
-	}
-	return found, nil
 }
 
 func selectedChunkKeys[K comparable](ctx context.Context, tx *sql.Tx, keys []K) ([]any, error) {
