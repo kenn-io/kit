@@ -93,6 +93,8 @@ func TestRestoreTrustedCheckoutKeepsValuesTheUserChanged(t *testing.T) {
 	lifecycleGit(t, path, "config", "--worktree", "merge.owned.driver", edited)
 	lifecycleGit(t, path, "config", "--worktree", "core.fsmonitor", "user-monitor")
 	lifecycleGit(t, path, "config", "--worktree", "core.hooksPath", ".git/kit-managed/empty-hooks")
+	// From the main checkout the relative value names the real isolation directory.
+	t.Chdir(repo)
 	lifecycleGit(t, path, "config", "--worktree", "--add", "filter.owned.clean", "user-clean")
 
 	require.NoError(t, RestoreTrustedCheckout(t.Context(), RestoreTrustedCheckoutOptions{
