@@ -156,8 +156,13 @@ pipeline. Preserve these invariants when changing it.
   sqlitevec adds the column in `New`; pgvector adds it in `Install` and refuses
   non-cosine generations until it exists.
 - sqlite-vec has no inner-product distance or vec0 metric. Inner-product
-  generations score every row with `-(a.b) = (|a-b|^2 - |a+b|^2) / 4`, binding
-  the query and its negation, and never use vec0 `MATCH`.
+  generations score every row with `-(a.b) = |a| |q| (cosine distance - 1)`
+  and never use vec0 `MATCH`. `|a|` is the row's Euclidean distance from a
+  zero vector, and a zero row or query scores 0. sqlite-vec's cosine distance
+  divides a direct dot product by both lengths, so the error scales with
+  `|a| |q|`. Do not subtract squared Euclidean distances instead:
+  `(|a-q|^2 - |a+q|^2) / 4` cancels two float32 values near `|a|^2` and loses
+  whole units once a vector is 10,000 long.
 - pgvector stores halfvec. Cosine generations scale each vector so its largest
   component is one; L2 and inner product depend on magnitude, so their vectors
   are stored unscaled and must fit half precision.
