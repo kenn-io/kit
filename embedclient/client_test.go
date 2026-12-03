@@ -9,7 +9,10 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	jsonv2 "encoding/json/v2"
@@ -545,6 +548,115 @@ func writeJSON(t *testing.T, w http.ResponseWriter, body any) {
 }
 
 const geminiDailyQuotaResponse = `{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/embed_content_free_tier_requests","quotaId":"EmbedContentRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`
+
+func TestEmbedSplitsRequestLimit(t *testing.T) {
+	t.Run("face boundary", testRequestLimitErrorBoundary)
+	t.Run("cancellation", testRequestLimitErrorCancellation)
+	t.Run("incomplete read", testRequestLimitIncompleteRead)
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		split  bool
+		reason embedclient.Reason
+	}{
+		{"input count", 400, `{"error":{"message":"maximum number of inputs is 1"}}`, true, embedclient.ReasonUnknown},
+		{"input count per request", 400, `{"error":{"message":"maximum number of inputs per request is 1"}}`, true, embedclient.ReasonUnknown},
+		{"inputs per request", 400, `{"error":"maximum inputs per request is 1"}`, true, embedclient.ReasonUnknown},
+		{"tei", 422, `{"message":"batch size 64 > maximum allowed batch size 32"}`, true, embedclient.ReasonUnknown},
+		{"batch limit", 400, "batch size limit is 1", true, embedclient.ReasonUnknown},
+		{"truncated limit", 400, "batch size limit is 1" + strings.Repeat(" ", 4096) + " at minimum", false, embedclient.ReasonUnknown},
+		{"suffix qualifier", 400, "batch size limit is 10 at minimum", false, embedclient.ReasonUnknown},
+		{"prefix qualifier", 422, "at minimum, batch size limit is 10", false, embedclient.ReasonUnknown},
+		{"batch token limit", 400, "batch size exceeds maximum 100 tokens", true, embedclient.ReasonUnknown},
+		{"less or equal", 400, "batch size must be <= 1", true, embedclient.ReasonUnknown},
+		{"at most", 400, "at most 1 input per request", true, embedclient.ReasonUnknown},
+		{"not greater than", 400, "batch size must not be greater than 1", true, embedclient.ReasonUnknown},
+		{"greater than maximum", 400, "batch size is greater than the maximum allowed batch size 1", true, embedclient.ReasonUnknown},
+		{"alibaba documented", 400, `{"error":"Value error, batch size is invalid, it should not be larger than 1."}`, true, embedclient.ReasonUnknown},
+		{"alibaba", 400, `{"error":"batch size is invalid, it should not be larger than 10"}`, true, embedclient.ReasonUnknown},
+		{"alibaba response", 400, `{"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}`, true, embedclient.ReasonUnknown},
+		{"other status", 409, `{"error":"maximum number of inputs is 1"}`, false, embedclient.ReasonUnknown},
+		{"invalid request", 400, `{"error":{"code":"invalid_request","message":"maximum number of inputs is 1"}}`, false, embedclient.ReasonInvalidRequest},
+		{"unknown model", 400, `{"error":{"message":"model not found"}}`, false, embedclient.ReasonInvalidRequest},
+		{"invalid dimensions", 400, `{"error":{"message":"invalid dimensions"}}`, false, embedclient.ReasonInvalidRequest},
+		{"rejected key", 401, `{"error":{"message":"invalid api key"}}`, false, embedclient.ReasonCredentials},
+		{"unrecognized refusal", 400, `{"error":{"message":"invalid request"}}`, false, embedclient.ReasonUnknown},
+		{"too many inputs", 400, `{"error":{"message":"Too many inputs. The max number of inputs is 2048."}}`, true, embedclient.ReasonUnknown},
+		{"tokens per request", 400, `{"error":{"message":"Requested 400000 tokens, max 300000 tokens per request","code":null}}`, true, embedclient.ReasonUnknown},
+		{"voyage batch tokens", 400, "max allowed tokens per submitted batch", true, embedclient.ReasonUnknown},
+		{"voyage response", 400, `{"detail":"Request to model 'voyage-3-large' failed. The max allowed tokens per submitted batch is 120000. Your batch has 128810 tokens after truncation. Please lower the number of tokens in the batch."}`, true, embedclient.ReasonUnknown},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var sizes []int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body := readBody(t, r)
+				sizes = append(sizes, len(body["input"].([]any)))
+				w.WriteHeader(test.status)
+				_, err := w.Write([]byte(test.body))
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+			client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: server.URL}, Batch: embedconfig.Batch{Items: 8}})
+			require.NoError(t, err)
+			_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
+			apiErr, ok := errors.AsType[*embedclient.APIError](err)
+			require.True(t, ok)
+			assert.Equal(t, reflect.TypeOf(apiErr), reflect.TypeOf(err))
+			assert.Equal(t, &embedclient.APIError{StatusCode: test.status, Reason: test.reason}, apiErr)
+			if test.split {
+				assert.Equal(t, []int{2, 1}, sizes)
+			} else {
+				assert.Equal(t, []int{2}, sizes)
+			}
+		})
+	}
+}
+
+func testRequestLimitIncompleteRead(t *testing.T) {
+	calls := 0
+	owned := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		body := io.MultiReader(strings.NewReader("batch size limit is 1"), iotest.ErrReader(io.ErrUnexpectedEOF))
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(body)}, nil
+	})}
+	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: "https://example.com"}, Batch: embedconfig.Batch{Items: 8}, HTTP: owned})
+	require.NoError(t, err)
+	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"one", "two"})
+	require.Error(t, err)
+	assert.Equal(t, 1, calls)
+}
+
+func testRequestLimitErrorBoundary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, err := w.Write([]byte("maximum number of inputs per request is 1"))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	client, err := embedclient.New(embedclient.Options{Model: embedconfig.Model{Name: embedclient.FaceModel, Dimensions: 512, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/v1"}})
+	require.NoError(t, err)
+	_, err = client.EmbedFaces(t.Context(), []byte("preview"), []embedclient.FaceBox{{Width: 1, Height: 1}})
+	require.Equal(t, reflect.TypeFor[*embedclient.APIError](), reflect.TypeOf(err))
+	assert.Equal(t, &embedclient.APIError{StatusCode: http.StatusBadRequest, Reason: embedclient.ReasonUnknown}, err)
+}
+
+func testRequestLimitErrorCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	owned := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		cancel()
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("maximum number of inputs is 1"))}, nil
+	})}
+	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: "https://example.com"}, Batch: embedconfig.Batch{Items: 8}, HTTP: owned, Retry: embedclient.Retry{MaxAttempts: 2}})
+	require.NoError(t, err)
+	_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, []string{"one", "two"})
+	require.ErrorIs(t, err, context.Canceled)
+	apiErr, ok := errors.AsType[*embedclient.APIError](err)
+	require.True(t, ok)
+	assert.Equal(t, &embedclient.APIError{StatusCode: http.StatusBadRequest, Reason: embedclient.ReasonUnknown}, apiErr)
+}
 
 // TestEmbedClassifiesFailedResponses pins how a failed response becomes a
 // Reason: the status decides most classes, and for 400, 413, and 422 the

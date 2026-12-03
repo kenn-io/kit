@@ -107,7 +107,7 @@ func (c *Client) embedFaceBatch(ctx context.Context, preview []byte, boxes []Fac
 	endpoint := strings.TrimSuffix(c.serviceURL, "/embeddings") + "/faces"
 	payload, err := retryCall(ctx, c.retry, false, func() ([]byte, error) { return c.postJSON(ctx, endpoint, body) })
 	if err != nil {
-		return result, err
+		return result, publicError(err)
 	}
 	// Raw values distinguish an unmatched face from a missing embedding.
 	var wire struct {

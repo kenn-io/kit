@@ -1,6 +1,9 @@
 package packstore
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // MaintainerOptions configures reusable physical maintenance.
 type MaintainerOptions struct {
@@ -27,6 +30,8 @@ type Maintainer struct {
 	openVerificationPin  identityPinOpener
 	openIdentityPin      identityPinOpener
 	beforeCandidatePath  func(int)
+	// verificationClock times MaxVerifyDuration; tests replace it per Maintainer.
+	verificationClock func() time.Time
 }
 
 // NewMaintainer constructs a lifecycle engine over an application catalog.
@@ -54,6 +59,7 @@ func NewMaintainer(catalog Catalog, layout Layout, opts MaintainerOptions) (*Mai
 		packedSourcePinLimit: defaultPackedSourcePinLimit(opts.Limits.PackEntries),
 		openVerificationPin:  openLooseMaintenanceVerificationPin,
 		openIdentityPin:      openLooseIdentityPin,
+		verificationClock:    time.Now,
 	}, nil
 }
 

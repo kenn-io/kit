@@ -86,7 +86,7 @@ func retryCall[T any](ctx context.Context, r Retry, splitTimeout bool, call func
 	// with the context error when the context ended the retries.
 	if retryErr := backoff.AsRetryError(err); retryErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return zero, errors.Join(retryErr.LastErr, ctxErr)
+			return zero, errors.Join(publicError(retryErr.LastErr), ctxErr)
 		}
 		return zero, retryErr.LastErr
 	}

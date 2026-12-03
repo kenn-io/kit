@@ -43,6 +43,10 @@ lint-config:
 lint-config-check:
 	go run ./cmd/kennlint config -check
 
+.PHONY: test-packstore-verification
+test-packstore-verification:
+	go test ./packstore -run '^TestPackVerification'
+
 .PHONY: test-embedclient-vertex
 test-embedclient-vertex:
 	go test ./embedclient -run '^(TestVertex.*|TestGoogleHTTPClientOverridesAPIKey|TestEmbedClassifiesFailedResponses)$$'

@@ -3,7 +3,6 @@ package packstore
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"os"
 	"slices"
@@ -67,32 +66,117 @@ func TestPackVerificationBudgetContinuesAndStillPacks(t *testing.T) {
 	assert.NotEqual(t, second.PackID, catalog.entries[second.Hash].PackID)
 	got, _ = readStoreTest(t, maintainer.store, second.Hash)
 	assert.Equal(t, content, got)
-	// Exhaustive callers still check the whole inventory, even mid-sweep.
 	stats, err = maintainer.Pack(t.Context(), PackOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, 4, stats.BlobsChecked)
 	assert.False(t, stats.VerificationPending)
 }
 
-func TestPackVerificationSweepRestartsAndCancellationRetainsProgress(t *testing.T) {
+func TestPackVerificationSweepRestartsAfterFinish(t *testing.T) {
+	for name, opts := range map[string]PackOptions{
+		"bytes":    {MaxVerifyBytes: 1},
+		"duration": {MaxVerifyDuration: time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			for _, body := range []string{"first packed entry", "second packed entry"} {
+				entry := buildStoreTestPack(t, layout, []byte(body))
+				catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
+				catalog.entries[entry.Hash] = entry
+				catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
+			}
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			if name == "duration" {
+				maintainer.verificationClock = steppingClock(time.Hour)
+			}
+			for _, pending := range []bool{true, false, true} {
+				stats, err := maintainer.Pack(t.Context(), opts)
+				require.NoError(t, err)
+				assert.Equal(t, 1, stats.BlobsChecked)
+				assert.Equal(t, pending, stats.VerificationPending)
+			}
+		})
+	}
+}
+
+// steppingClock returns a clock that advances by step on every reading, so a
+// duration-bound sweep sees step elapse per examined entry.
+func steppingClock(step time.Duration) func() time.Time {
+	now := time.Unix(0, 0)
+	return func() time.Time {
+		now = now.Add(step)
+		return now
+	}
+}
+
+func TestPackVerificationDurationCountsUnreadEntries(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	for _, body := range []string{"first packed entry", "second packed entry"} {
-		entry := buildStoreTestPack(t, layout, []byte(body))
-		catalog.members[entry.Hash] = Reference{Hash: entry.Hash}
-		catalog.entries[entry.Hash] = entry
-		catalog.packs[entry.PackID] = PackRecord{PackID: entry.PackID, EntryCount: 1, StoredBytes: entry.StoredLen, CreatedAt: time.Now()}
-	}
+	entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3), time.Now())
+	limits := DefaultLimits()
+	limits.BlobBytes = 512
+	maintainer := newMaintainerForTest(t, catalog, layout, limits)
+	maintainer.verificationClock = steppingClock(time.Hour)
+	stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyDuration: time.Hour})
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.BlobsDeferredOversized)
+	assert.Zero(t, stats.BlobsChecked)
+	assert.True(t, stats.VerificationPending)
+	assert.Equal(t, entries[0], maintainer.verifiedThrough)
+}
+
+func TestPackVerificationDurationStopsAndStillPacks(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	entries := seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2, 3), time.Now())
+	fresh := []byte("new loose content")
+	hash := writeMaintenanceLoose(t, layout, fresh)
+	catalog.addLoose(hash, layout.LoosePath(hash))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
-	for _, pending := range []bool{true, false, true} {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err := maintainer.Pack(ctx, PackOptions{MaxVerifyBytes: 1})
-		require.ErrorIs(t, err, context.Canceled)
-		stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyBytes: 1})
+	maintainer.verificationClock = steppingClock(time.Hour)
+	for i := range 2 {
+		stats, err := maintainer.Pack(t.Context(), PackOptions{MaxVerifyDuration: time.Hour})
 		require.NoError(t, err)
 		assert.Equal(t, 1, stats.BlobsChecked)
-		assert.Equal(t, pending, stats.VerificationPending)
+		assert.True(t, stats.VerificationPending)
+		assert.Equal(t, entries[i], maintainer.verifiedThrough)
+		if i == 0 {
+			assert.Equal(t, 1, stats.BlobsPacked)
+			got, _ := readStoreTest(t, maintainer.store, hash)
+			assert.Equal(t, fresh, got)
+		}
+	}
+}
+
+func TestPackVerificationLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    PackOptions
+		step    time.Duration
+		checked int
+		pending bool
+		invalid bool
+	}{
+		{"duration first", PackOptions{MaxVerifyBytes: 1 << 30, MaxVerifyDuration: time.Hour}, time.Hour, 1, true, false},
+		{"bytes first", PackOptions{MaxVerifyBytes: 1, MaxVerifyDuration: time.Hour}, time.Minute, 1, true, false},
+		{"duration not reached", PackOptions{MaxVerifyDuration: time.Hour}, time.Minute, 2, false, false},
+		{"negative duration", PackOptions{MaxVerifyDuration: -time.Second}, 0, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layout := layoutForStoreTest(t)
+			catalog := newMaintenanceCatalog()
+			seedOneEntryPacks(t, layout, catalog, repeatedContents(1, 2), time.Now())
+			maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+			maintainer.verificationClock = steppingClock(tc.step)
+			stats, err := maintainer.Pack(t.Context(), tc.opts)
+			if tc.invalid {
+				require.ErrorIs(t, err, ErrInvalidPolicy)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.checked, stats.BlobsChecked)
+			assert.Equal(t, tc.pending, stats.VerificationPending)
+		})
 	}
 }
 

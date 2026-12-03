@@ -242,14 +242,17 @@ func TestDownloadRetryAfter(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		limit   string
+		status  int
+		exhaust bool
 		header  func(time.Time) string
 		wait    time.Duration
 		maxWait time.Duration
 	}{
-		{name: "large delay", header: func(time.Time) string { return "5000000000" }, wait: 5000000000 * time.Second},
+		{name: "large delay", header: func(time.Time) string { return "86400" }, exhaust: true},
+		{name: "service unavailable", status: http.StatusServiceUnavailable, header: func(time.Time) string { return "1" }, wait: time.Second, maxWait: 2 * time.Second},
 		{name: "date", header: func(now time.Time) string { return now.Add(5 * time.Second).UTC().Format(http.TimeFormat) }, wait: 5 * time.Second},
 		{name: "past date", header: func(now time.Time) string { return now.Add(-time.Minute).UTC().Format(http.TimeFormat) }},
-		{name: "121 second reset", limit: `"resolvers";r=0;t=121`, wait: 121 * time.Second},
+		{name: "121 second reset", limit: `"resolvers";r=0;t=121`, wait: time.Minute, maxWait: time.Minute + time.Second},
 		{name: "remaining", limit: `"resolvers";r=1;t=30`, maxWait: 2 * time.Second},
 		{name: "longer retry after", limit: `"resolvers";r=0;t=5`, header: func(time.Time) string { return "30" }, wait: 30 * time.Second},
 		{name: "longer reset", limit: `"api";r=1;t=60, "resolvers";t=30;r=0`, header: func(time.Time) string { return "5" }, wait: 30 * time.Second},
@@ -260,20 +263,30 @@ func TestDownloadRetryAfter(t *testing.T) {
 				calls := 0
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					calls++
-					if calls == 1 {
+					if calls == 1 || tt.exhaust {
 						if tt.limit != "" {
 							w.Header().Set("RateLimit", tt.limit)
 						}
 						if tt.header != nil {
 							w.Header().Set("Retry-After", tt.header(start))
 						}
-						w.WriteHeader(http.StatusTooManyRequests)
+						status := tt.status
+						if status == 0 {
+							status = http.StatusTooManyRequests
+						}
+						w.WriteHeader(status)
 						return
 					}
 					_, _ = w.Write([]byte("model"))
 				}))
 				sum := sha256.Sum256([]byte("model"))
 				err := DownloadAsset(t.Context(), server.Client(), t.TempDir(), Asset{Name: "model", URL: server.URL, Size: 5, Digest: hex.EncodeToString(sum[:])}, nil)
+				if tt.exhaust {
+					require.ErrorContains(t, err, "model: gave up after 4 tries: HTTP 429 Too Many Requests; server asked to wait 24h0m0s")
+					assert.Equal(t, 4, calls)
+					assert.Equal(t, 3*time.Minute, time.Since(start))
+					return
+				}
 				require.NoError(t, err)
 				assert.Equal(t, 2, calls)
 				assert.Positive(t, time.Since(start))

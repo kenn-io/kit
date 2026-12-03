@@ -45,11 +45,17 @@
 
 ## Background verification
 
-- Existing-entry checks read packed content only for live entries with a canonical loose candidate; the preflight must stay at least as permissive as `findAnyValidCanonicalLoose`.
-- A positive `PackOptions.MaxVerifyBytes` bounds existing packed-entry checks,
-  continues in physical order across successful calls on the same maintainer,
-  and leaves packing and required deletion checks active. Zero examines every
-  indexed entry, reading packed bytes only as described above.
+- The canonical loose preflight must stay at least as permissive as `findAnyValidCanonicalLoose`. `BlobsChecked` counts payload reads.
+- A positive `PackOptions.MaxVerifyBytes` or `MaxVerifyDuration` bounds
+  existing packed-entry checks, continues in physical order across successful
+  calls on the same maintainer, and reads live entries while leaving packing
+  and required deletion checks active. Both limits share one cursor and the
+  progress and repair rules below. Each is charged after an examined entry and
+  checked before the next, so every pass examines at least one entry. The
+  duration starts after listing and sorting and counts entries read or not.
+  Count entries blocked by a size limit in `BlobsDeferredOversized` and advance
+  the cursor past them. When both limits are zero, examine every indexed
+  entry, reading only those with a canonical loose candidate.
   Capture the last indexed entry at the start of each sweep
   so continued ingestion cannot postpone revisiting older entries. A failed or
   canceled pass keeps the entries it examined, so a deadline that keeps
@@ -58,10 +64,10 @@
   such as a full disk, moves the resume point back to just before that repair
   so it is found again; never advance past such a repair. Only a repair whose
   loose source is proven bad (content mismatch or a size limit) lets the sweep
-  advance, so an unrepairable entry cannot pin it. An exhaustive pass (zero)
-  starts from the beginning and records its own position, so a retryable
-  repair it finds is not hidden behind an earlier bounded cursor. A new
-  maintainer starts a fresh sweep.
+  advance, so an unrepairable entry cannot pin it. An exhaustive pass (both
+  limits zero) starts from the beginning and records its own position, so a
+  retryable repair it finds is not hidden behind an earlier bounded cursor. A
+  new maintainer starts a fresh sweep.
 
 ## Pack growth
 

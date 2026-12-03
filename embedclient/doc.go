@@ -26,8 +26,11 @@
 // token. A multi-input request that times out is split into halves, recursively,
 // while the caller's context remains active. Single-input timeouts and other
 // eligible failures are retried only when the caller sets Options.Retry.
-// A multi-input request refused with a 413 is split in halves; a single-input
-// refusal keeps its classification.
+// A multi-input request refused with a 413 is split in halves. An unclassified
+// 400/422 with a recognized wording of an upper input-count, batch, or request
+// limit also splits it, as does a Vertex input-too-long error. Other 400/422
+// responses are returned unchanged. A
+// single-input refusal keeps its classification.
 // A non-2xx response, a short body, or a vector that fails validation fails
 // the whole call.
 // Response indexes are applied inside each request. A missing index on every item means the
