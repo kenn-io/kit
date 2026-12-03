@@ -56,7 +56,7 @@ var (
 	generateSeriesRE = regexp.MustCompile(`(?i)\bgenerate_series\s*\(\s*([0-9_]+)\s*,\s*([0-9_]+)(?:\s*,\s*([0-9_]+))?\s*\)`)
 	withRecursiveRE  = regexp.MustCompile(`(?i)\bwith\s+recursive\b`)
 	unionSplitRE     = regexp.MustCompile(`(?i)\bunion(?:\s+all)?\b`)
-	recursiveSeedRE  = regexp.MustCompile(`(?i)(?:values\s*\(\s*|select\s+)([0-9_]+)(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?\s*(?:,|\)|$)`)
+	recursiveSeedRE  = regexp.MustCompile(`(?i)(?:values\s*\(\s*|select\s+)([0-9_]+)(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?\s*(,|\)|$)`)
 	// recursiveStepColPlusRE and recursiveStepPlusColRE match a linear positive
 	// additive step (`col + N` or `N + col`) as the first projected column in
 	// the recursive member, excluding multiplicative or compound expressions.
@@ -95,6 +95,7 @@ type deferredClosure struct {
 	lits        []*ast.FuncLit
 	stack       []ast.Node
 	conditional bool
+	chain       []*ast.FuncLit
 }
 
 type uncalledClosure struct {
@@ -146,6 +147,8 @@ type funcChecker struct {
 	hasTimedMeasure   bool
 	reporting         bool
 	inUncalled        bool
+	draining          bool
+	drainChain        []*ast.FuncLit
 	simScopeFloor     int
 	branchDepth       int
 	pollingDepth      int
@@ -197,10 +200,12 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 		exitState.mergeFrom(scope.returnState)
 	}
 	// Run deferred closures and then t.Cleanup callbacks in LIFO order.
-	// Track literals already drained in this pass so self-re-registering or
-	// mutually registering callbacks terminate cleanly.
+	// Finite repeated registrations all run; recursive re-registrations made
+	// while draining are bounded by the active drain chain.
 	runQueued := func(queue *[]deferredClosure, st *wallState) {
-		drained := map[*ast.FuncLit]bool{}
+		savedDraining := fc.draining
+		savedChain := fc.drainChain
+		fc.draining = true
 		for len(*queue) > 0 {
 			last := len(*queue) - 1
 			d := (*queue)[last]
@@ -212,24 +217,28 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 					pending = append(pending, nil)
 					continue
 				}
-				if drained[lit] {
+				if slices.Contains(d.chain, lit) {
 					continue
 				}
-				drained[lit] = true
 				hasReal = true
 				pending = append(pending, lit)
 			}
 			if !hasReal {
 				continue
 			}
+			fc.drainChain = d.chain
 			if d.conditional {
 				defState := st.clone()
+				fc.branchDepth++
 				fc.invokeClosureSet(pending, d.stack, defState, false, false, nil)
+				fc.branchDepth--
 				st.mergeFrom(defState)
 			} else {
 				fc.invokeClosureSet(pending, d.stack, st, false, false, nil)
 			}
 		}
+		fc.drainChain = savedChain
+		fc.draining = savedDraining
 	}
 	runQueued(&scope.deferred, exitState)
 	runQueued(&scope.cleanups, exitState)
@@ -768,10 +777,15 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 }
 
 func (fc *funcChecker) enqueue(queue *[]deferredClosure, lits []*ast.FuncLit, conditional bool) {
+	var chain []*ast.FuncLit
+	if fc.draining && len(fc.drainChain) > 0 {
+		chain = slices.Clone(fc.drainChain)
+	}
 	*queue = append(*queue, deferredClosure{
 		lits:        lits,
 		stack:       slices.Clone(fc.stack),
 		conditional: conditional,
+		chain:       chain,
 	})
 	if fc.reporting {
 		for _, lit := range lits {
@@ -983,11 +997,22 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 	scope := newInvScope(testObj, isSubtest, callerCond)
 	fc.scopes = append(fc.scopes, scope)
 	litState := state.clone()
+	if ownTestScope && testObj != nil {
+		delete(litState.testAliases, testObj)
+	}
 	if !ownTestScope && len(callArgs) > 0 {
 		fc.bindTestParams(lit.Type.Params, callArgs, litState)
 	}
+	pushedDrain := false
+	if fc.draining {
+		fc.drainChain = append(fc.drainChain, lit)
+		pushedDrain = true
+	}
 	fallsThrough := fc.walkBlock(lit.Body, litState)
 	exitState := fc.finishScope(scope, litState, fallsThrough)
+	if pushedDrain {
+		fc.drainChain = fc.drainChain[:len(fc.drainChain)-1]
+	}
 	fc.scopes = fc.scopes[:len(fc.scopes)-1]
 
 	fc.branchDepth = savedBranchDepth
@@ -1109,11 +1134,9 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 			fc.walkExpr(e.Fun, state)
 			calledLits := fc.resolveClosures(e.Fun, state)
 			var cleanupRecv ast.Expr
-			cleanupArgIdx := -1
+			var cleanupArgIdx int
 			if isCleanupCall {
-				var offset int
-				cleanupRecv, offset = testingCallReceiver(fc.pass, e)
-				cleanupArgIdx = offset
+				cleanupRecv, cleanupArgIdx = testingCallReceiver(fc.pass, e)
 			}
 			for argIdx, arg := range e.Args {
 				if isBubbleCall || isSubtestCall || (isCleanupCall && argIdx == cleanupArgIdx) || isPollingCallbackCall {
@@ -1321,13 +1344,12 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 
 func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state *wallState) {
 	type update struct {
-		obj         types.Object
-		wt          bool
-		wd          bool
-		ev          bool
-		lits        []*ast.FuncLit
-		isTestAlias bool
-		testTarget  types.Object
+		obj        types.Object
+		wt         bool
+		wd         bool
+		ev         bool
+		lits       []*ast.FuncLit
+		testTarget types.Object
 	}
 	updates := make([]update, 0, len(objs))
 	for i, obj := range objs {
@@ -1340,20 +1362,17 @@ func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state 
 		} else {
 			lits = slices.Clone(lits)
 		}
-		var isTestAlias bool
 		var testTarget types.Object
 		if isTestingType(obj.Type(), "T", "TB") {
-			isTestAlias = true
 			testTarget = fc.resolveTestObj(rhs[i], state)
 		}
 		updates = append(updates, update{
-			obj:         obj,
-			wt:          fc.isWallTime(rhs[i], state),
-			wd:          fc.isWallDur(rhs[i], state),
-			ev:          fc.exprUsesEnv(rhs[i], state),
-			lits:        lits,
-			isTestAlias: isTestAlias,
-			testTarget:  testTarget,
+			obj:        obj,
+			wt:         fc.isWallTime(rhs[i], state),
+			wd:         fc.isWallDur(rhs[i], state),
+			ev:         fc.exprUsesEnv(rhs[i], state),
+			lits:       lits,
+			testTarget: testTarget,
 		})
 	}
 	for _, u := range updates {
@@ -1364,7 +1383,7 @@ func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state 
 		} else {
 			state.closures[u.obj] = u.lits
 		}
-		if u.isTestAlias {
+		if isTestingType(u.obj.Type(), "T", "TB") {
 			state.testAliases[u.obj] = u.testTarget
 		}
 		setWallOrigin(state, u.obj, u.wt, u.wd, u.ev)
@@ -1416,29 +1435,28 @@ func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
 type intWrite struct {
 	node        ast.Node
 	isConstInit bool
+	isDecl      bool
 	val         int64
 	inControl   bool
 }
 
 // funcOrigins tracks intraprocedural integer write history inside a single func Test*:
-//   - singleInts: local variables assigned a single constant int and never mutated
-//   - writes / zeroInit / addrTaken: per-variable write history for proving
-//     entry values and body mutations of C-style for loops
+//   - writes / zeroInit / addrTaken / hasGoto: per-variable write history for
+//     proving loop bounds and entry values of C-style for loops
 type funcOrigins struct {
-	pass       *analysis.Pass
-	singleInts map[types.Object]int64
-	writes     map[types.Object][]intWrite
-	zeroInit   map[types.Object]bool
-	addrTaken  map[types.Object]bool
+	pass      *analysis.Pass
+	writes    map[types.Object][]intWrite
+	zeroInit  map[types.Object]bool
+	addrTaken map[types.Object]bool
+	hasGoto   bool
 }
 
 func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt) *funcOrigins {
 	o := &funcOrigins{
-		pass:       pass,
-		singleInts: map[types.Object]int64{},
-		writes:     map[types.Object][]intWrite{},
-		zeroInit:   map[types.Object]bool{},
-		addrTaken:  map[types.Object]bool{},
+		pass:      pass,
+		writes:    map[types.Object][]intWrite{},
+		zeroInit:  map[types.Object]bool{},
+		addrTaken: map[types.Object]bool{},
 	}
 
 	var controlStack []bool
@@ -1473,6 +1491,10 @@ func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt) *funcOrigins {
 		controlStack = append(controlStack, isCtrl)
 
 		switch node := n.(type) {
+		case *ast.BranchStmt:
+			if node.Tok == token.GOTO {
+				o.hasGoto = true
+			}
 		case *ast.RangeStmt:
 			recordTargetWrite(node.Key, node)
 			recordTargetWrite(node.Value, node)
@@ -1497,9 +1519,11 @@ func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt) *funcOrigins {
 					}
 					if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
 						v, isConst := constantInt64(pass, node.Rhs[i])
+						isDecl := node.Tok == token.DEFINE && pass.TypesInfo.Defs[id] != nil
 						o.writes[obj] = append(o.writes[obj], intWrite{
 							node:        node,
 							isConstInit: isConst,
+							isDecl:      isDecl,
 							val:         v,
 							inControl:   controlDepth > 0,
 						})
@@ -1528,6 +1552,7 @@ func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt) *funcOrigins {
 						o.writes[obj] = append(o.writes[obj], intWrite{
 							node:        node,
 							isConstInit: isConst,
+							isDecl:      true,
 							val:         v,
 							inControl:   controlDepth > 0,
 						})
@@ -1548,11 +1573,6 @@ func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt) *funcOrigins {
 		return true
 	})
 
-	for obj, ws := range o.writes {
-		if len(ws) == 1 && ws[0].isConstInit && !o.addrTaken[obj] {
-			o.singleInts[obj] = ws[0].val
-		}
-	}
 	return o
 }
 
@@ -1580,7 +1600,7 @@ func (o *funcOrigins) omittedInitStart(loopObj types.Object, loopStmt *ast.ForSt
 	}
 	if len(otherWrites) == 1 {
 		w := otherWrites[0]
-		if w.isConstInit && !w.inControl && w.node.Pos() < loopStmt.Pos() {
+		if w.isConstInit && (w.isDecl || (!w.inControl && !o.hasGoto && w.node.Pos() < loopStmt.Pos())) {
 			return w.val, true
 		}
 	}
@@ -1592,9 +1612,14 @@ func (o *funcOrigins) resolveInt64(expr ast.Expr) (int64, bool) {
 		return v, true
 	}
 	if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
-		if obj := o.pass.TypesInfo.ObjectOf(id); obj != nil {
-			v, ok := o.singleInts[obj]
-			return v, ok
+		if obj := o.pass.TypesInfo.ObjectOf(id); obj != nil && !o.addrTaken[obj] {
+			ws := o.writes[obj]
+			if len(ws) == 1 && ws[0].isConstInit {
+				w := ws[0]
+				if w.isDecl || (!w.inControl && !o.hasGoto && w.node.Pos() < expr.Pos()) {
+					return w.val, true
+				}
+			}
 		}
 	}
 	return 0, false
@@ -2337,6 +2362,8 @@ func checkSQLGenerator(pass *analysis.Pass, fnBody *ast.BlockStmt, expr ast.Expr
 type namedCTE struct {
 	name       string
 	nameQuoted bool
+	firstCol   string
+	hasColList bool
 	body       string
 	identBody  string
 }
@@ -2412,6 +2439,19 @@ func parseRecursiveCTEBodies(maskedSeg, identSeg string) (ctes []namedCTE, tail 
 			nameQuoted = quoted
 			pos = nextPos
 		}
+		var firstCol string
+		var hasColList bool
+		pos = skipSpaces(maskedSeg, pos)
+		if pos < len(maskedSeg) && maskedSeg[pos] == '(' {
+			if colClose := sqlmask.MatchParen(maskedSeg, pos); colClose > pos {
+				hasColList = true
+				colPos := skipSpaces(identSeg, pos+1)
+				if col, _, _, ok := readSQLIdent(identSeg, colPos); ok {
+					firstCol = col
+				}
+				pos = colClose + 1
+			}
+		}
 		asIdx := findASOpenParen(maskedSeg, pos)
 		if asIdx < 0 {
 			break
@@ -2423,6 +2463,8 @@ func parseRecursiveCTEBodies(maskedSeg, identSeg string) (ctes []namedCTE, tail 
 		ctes = append(ctes, namedCTE{
 			name:       name,
 			nameQuoted: nameQuoted,
+			firstCol:   firstCol,
+			hasColList: hasColList,
 			body:       maskedSeg[asIdx+1 : closeIdx],
 			identBody:  identSeg[asIdx+1 : closeIdx],
 		})
@@ -2455,17 +2497,33 @@ func recursiveCTERows(cte namedCTE, outerStmt string) int64 {
 		return 0
 	}
 
-	seedMatch := recursiveSeedRE.FindStringSubmatch(seedPart)
-	if len(seedMatch) != 2 {
+	seedMatch := recursiveSeedRE.FindStringSubmatch(strings.TrimSpace(seedPart))
+	if len(seedMatch) != 4 {
 		return 0
 	}
 	start, err := parseSQLInt(seedMatch[1])
 	if err != nil {
 		return 0
 	}
+	seedAlias := seedMatch[2]
+	seedDelim := seedMatch[3]
 
 	counterCol, step, ok := parseRecursiveStep(recPart)
 	if !ok || step <= 0 {
+		return 0
+	}
+	// Ensure the recursive counter corresponds to the first projected column
+	// seeded by start (avoiding mispaired multi-column recurrences).
+	switch {
+	case cte.hasColList:
+		if cte.firstCol == "" || !strings.EqualFold(cte.firstCol, counterCol) {
+			return 0
+		}
+	case seedAlias != "":
+		if !strings.EqualFold(seedAlias, counterCol) {
+			return 0
+		}
+	case seedDelim == ",":
 		return 0
 	}
 
@@ -2767,7 +2825,9 @@ func parseWhereAnd(s, counterCol string, start, step int64) (rows int64, bounded
 func parseWhereAtom(s, counterCol string, start, step int64) (rows int64, bounded, uncertain bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return 0, false, false
+		// An empty atom after masking (such as a quoted boolean column `"keep"`)
+		// can still stop recursion early, so treat it as uncertain.
+		return 0, false, true
 	}
 	if len(s) >= 2 && s[0] == '(' && sqlmask.MatchParen(s, 0) == len(s)-1 {
 		return parseWhereOr(strings.TrimSpace(s[1:len(s)-1]), counterCol, start, step)
@@ -2791,19 +2851,17 @@ func parseWhereAtom(s, counterCol string, start, step int64) (rows int64, bounde
 	// A literal lower bound already satisfied by the seed value (`x > 0` or
 	// `x >= 1` for start = 1 with step > 0) holds for every row and does not
 	// stop recursion early.
+	var lowLit string
+	var strict bool
 	if m := standaloneWhereLowerRE.FindStringSubmatch(s); len(m) == 4 && strings.EqualFold(m[1], counterCol) {
-		low, err := parseSQLInt(m[3])
-		if err == nil && ((m[2] == ">" && start > low) || (m[2] == ">=" && start >= low)) {
-			return 0, false, false
-		}
-		return 0, false, true
+		lowLit, strict = m[3], m[2] == ">"
+	} else if m := standaloneWhereRevLowerRE.FindStringSubmatch(s); len(m) == 4 && strings.EqualFold(m[3], counterCol) {
+		lowLit, strict = m[1], m[2] == "<"
 	}
-	if m := standaloneWhereRevLowerRE.FindStringSubmatch(s); len(m) == 4 && strings.EqualFold(m[3], counterCol) {
-		low, err := parseSQLInt(m[1])
-		if err == nil && ((m[2] == "<" && low < start) || (m[2] == "<=" && low <= start)) {
+	if lowLit != "" {
+		if low, err := parseSQLInt(lowLit); err == nil && (start > low || (!strict && start == low)) {
 			return 0, false, false
 		}
-		return 0, false, true
 	}
 	// Any other predicate (another counter column such as `y < 5`, a quoted
 	// counter predicate, equality, inequality, IN, BETWEEN, arithmetic) can

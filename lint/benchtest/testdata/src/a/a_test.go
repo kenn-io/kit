@@ -223,15 +223,38 @@ func TestWallClockDurationComparisons(t *testing.T) {
 		regCondReset()
 	}
 
-	// Cleanup registered through a parent testing.T alias attaches to the parent test scope.
-	aliasParentDur := time.Second
-	parentT := t
-	t.Run("alias-parent", func(t *testing.T) {
-		parentT.Cleanup(func() {
-			assert.Less(parentT, aliasParentDur, time.Second) // want "assert.Less compares wall-clock duration"
+	// Cleanup registered through an aliased non-root subtest attaches to that subtest's scope.
+	aliasSubDur := time.Second
+	t.Run("alias-outer", func(t *testing.T) {
+		outerT := t
+		t.Run("alias-inner", func(t *testing.T) {
+			outerT.Cleanup(func() {
+				assert.Less(outerT, aliasSubDur, time.Second) // want "assert.Less compares wall-clock duration"
+			})
 		})
+		aliasSubDur = time.Since(start)
 	})
-	aliasParentDur = time.Since(start)
+	aliasSubDur = time.Second
+
+	// Nested cleanup registered inside a conditionally registered cleanup stays conditional.
+	nestedCondDur := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, nestedCondDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	if ready() {
+		t.Cleanup(func() {
+			t.Cleanup(func() { nestedCondDur = time.Second })
+		})
+	}
+
+	// Finite repeated defer registrations all run in LIFO order (two swaps keep a measured).
+	swapA, swapB := time.Since(start), time.Second
+	swap := func() { swapA, swapB = swapB, swapA }
+	func() {
+		defer swap()
+		defer swap()
+	}()
+	assert.Less(t, swapA, time.Second) // want "assert.Less compares wall-clock duration"
 
 	// Self-re-registering cleanup terminates without hanging analysis.
 	var retryCleanup func()
@@ -391,6 +414,27 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 		assert.Less(t, cleanupReset, 2*time.Second)
 	})
 	cleanupReset = time.Second
+
+	// Repeated cleanup registrations (one conditional, one unconditional) both run.
+	repCleanDur := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, repCleanDur, 2*time.Second)
+	})
+	resetRep := func() { repCleanDur = time.Second }
+	t.Cleanup(resetRep)
+	if ready() {
+		t.Cleanup(resetRep)
+	}
+
+	// Reusing a helper callback as a t.Run subtest clears stale parameter aliases from prior direct calls.
+	reusedSubDur := time.Since(start)
+	subCB := func(inner *testing.T) {
+		inner.Cleanup(func() { reusedSubDur = time.Second })
+	}
+	subCB(t)
+	reusedSubDur = time.Since(start)
+	t.Run("reused-subtest-cb", subCB)
+	assert.Less(t, reusedSubDur, 2*time.Second)
 
 	// Guaranteed-nonempty loop overwriting elapsed duration clears it for subsequent code.
 	nonEmptyDur := time.Since(start)
@@ -710,6 +754,13 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	for range rn {
 		doWork()
 	}
+	// Assigned after loop: zero-valued loop runs 0 iterations.
+	var lateN int
+	for range lateN {
+		doWork()
+	}
+	lateN = 5000
+	_ = lateN
 	// Compound init in for header is not a direct assignment to 1.
 	c := 4990
 	for c += 1; c < 5000; c++ {
@@ -801,6 +852,8 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND 10 < x) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND "x" > 10) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 1 UNION ALL SELECT x+1, y+1 FROM n WHERE x < 5000 AND y < 5) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x, enabled) AS (SELECT 1, false UNION ALL SELECT x+1, enabled FROM n WHERE x < 5000 AND "enabled") SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 5000 UNION ALL SELECT y+1, y+1 FROM n WHERE y < 5000) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 5000e-3`)
 	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), copy(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed WHERE x < 5000) SELECT x FROM copy`)
 	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed AS n WHERE x < 5000) SELECT x FROM n`)
