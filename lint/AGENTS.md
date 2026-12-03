@@ -15,9 +15,11 @@
   rules do not live in the schema.
 - `lint/gclplugin` registers the analyzers as the `kennlint` golangci-lint
   module plugin.
-- `cmd/kennlint` runs analyzers, renders or checks configuration, and scans
-  workflow downloads, and uses of third-party actions that download without
-  retrying, with `kennlint workflow-retries`. Its `frontmatter`
+- `cmd/kennlint` runs analyzers, renders or checks configuration, and checks
+  GitHub Actions workflow YAML with `kennlint workflows` (and its
+  `workflow-retries` alias), forbidding `pull_request_target` triggers via
+  `lint/workflow` and reporting downloads or third-party actions missing retries
+  via `lint/workflowretry`. Its `frontmatter`
   command checks git-tracked Markdown metadata against the Kenn OKF profile.
   Fixes fill only absent fields, preserve bodies, and never bump
   timestamps. Meaningful edits require a changed
@@ -78,3 +80,8 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   names. Requiring local helpers is opt-in through `require-helpers`, off
   by default for both libraries. Parent scopes retain package calls when local helpers would shadow
   package access in nested functions. Suggested fixes preserve object identity.
+- `lint/workflow` forbids `pull_request_target` triggers across scalar,
+  sequence, and mapping `on:` forms (including quoted keys, case and whitespace
+  variants, YAML anchors and aliases, merge keys, and multi-document YAML)
+  without an opt-out. It skips YAML documents without a top-level `jobs`
+  mapping (including action metadata files).

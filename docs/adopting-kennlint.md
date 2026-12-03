@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-01T01:52:05Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T13:10:15Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -244,12 +244,39 @@ The canonical configuration is `lint/config/golangci.yml`. Analyzers live in
 land in every repository on its next kit upgrade and `kennlint config` run, so
 prefer additive changes and describe the rationale in the pull request.
 
-## Retrying workflow downloads
+## Checking GitHub Actions workflows
 
-`kennlint workflow-retries [path ...]` scans workflow and composite-action YAML,
-defaulting to `.github`. It checks Bash and sh `run:` steps. Steps without an
-explicit shell are checked as Bash on every runner, even though Windows runs
-them in PowerShell. Steps that don't parse as Bash are skipped.
+```sh
+go run go.kenn.io/kit/cmd/kennlint@<kit version> workflows
+```
+
+`kennlint workflows [path ...]` scans workflow and composite-action YAML,
+defaulting to `.github`. It runs both the forbidden-trigger check and the
+download retry check. `kennlint workflow-retries [path ...]` is an alias that
+runs the same checks, so repositories already calling `workflow-retries` pick
+up the trigger ban on upgrade; switch targets and hooks to `workflows` when
+convenient. Wire it into the repository's `lint` target and a pre-commit hook
+filtered to `^\.github/.*\.ya?ml$`.
+
+### Forbidden triggers
+
+Every workflow `on:` definition is checked for `pull_request_target`, which runs
+in the base repository context with elevated permissions and secret access
+against untrusted pull request inputs. All valid `on:` forms are checked: scalar
+(`on: pull_request_target`), sequence (`on: [push, pull_request_target]`),
+mapping (`on: { pull_request_target: ... }`), quoted keys (`"on"` and `'on'`),
+and YAML anchors and aliases. Case and whitespace variants, merge keys (`<<`),
+and multi-document YAML are checked as well. The ban is unconditional; use
+`pull_request` instead. Non-workflow YAML documents (including action metadata
+and any YAML without a top-level `jobs` mapping) are ignored, as are mentions
+in comments, job names, or `run:` scripts.
+
+### Retrying workflow downloads
+
+Both `kennlint workflows` and `kennlint workflow-retries` check Bash and sh
+`run:` steps. Steps without an explicit shell are checked as Bash on every
+runner, even though Windows runs them in PowerShell. Steps that don't parse as
+Bash are skipped.
 `kit-retry` and `kit-download` only run under Bash, so Windows steps that call
 them need `shell: bash`. Set `shell: pwsh` on PowerShell-only steps to skip them.
 Every `curl` or `wget` call must use `kit-download`.
