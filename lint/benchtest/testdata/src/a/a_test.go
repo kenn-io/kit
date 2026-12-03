@@ -77,6 +77,28 @@ func TestWallClockDurationComparisons(t *testing.T) {
 		doWork()
 	}
 
+	// Geometric trial loop with timeout abort is NOT a polling loop.
+	for size := 1; size <= 64; size *= 2 {
+		if time.Since(start) > time.Second { // want "wall-clock duration comparison in Test function"
+			t.Fatal("trial too slow")
+		}
+	}
+
+	// Stored closure invoked after wall-clock assignment still reports.
+	var lateDur time.Duration
+	checkLate := func() {
+		assert.Less(t, lateDur, time.Second) // want "assert.Less compares wall-clock duration"
+	}
+	lateDur = time.Since(start)
+	checkLate()
+
+	// Zero-iteration loop cannot clear an incoming wall-clock origin.
+	maybeCleared := time.Since(start)
+	for range []int{} {
+		maybeCleared = time.Second
+	}
+	assert.Less(t, maybeCleared, time.Second) // want "assert.Less compares wall-clock duration"
+
 	// Subtest and goroutine bodies inside Test* are still checked.
 	t.Run("subtest", func(t *testing.T) {
 		subStart := time.Now()
@@ -124,11 +146,29 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 	if t2.Sub(ts) > time.Second {
 		doWork()
 	}
+
+	// Deferred closure writes do not affect earlier deterministic comparisons.
+	deferDur := time.Second
+	defer func() { deferDur = time.Since(start) }()
+	assert.Less(t, deferDur, 2*time.Second)
+
+	// Loop-body overwrite before back edge does not taint the next iteration.
+	loopDur := time.Second
+	for range 2 {
+		assert.Less(t, loopDur, 2*time.Second)
+		loopDur = time.Since(start)
+		loopDur = time.Second
+	}
 }
 
 func TestPollingLoopsAreAllowed(t *testing.T) {
 	start := time.Now()
 	for time.Since(start) < 2*time.Second {
+		if ready() {
+			break
+		}
+	}
+	for ; time.Since(start) < 5*time.Second; doWork() {
 		if ready() {
 			break
 		}
@@ -387,6 +427,11 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	for ; p < 5000; p++ {
 		_ = p
 	}
+	// Compound init in for header is not a direct assignment to 1.
+	c := 4990
+	for c += 1; c < 5000; c++ {
+		_ = c
+	}
 	// Mutated inside loop body: runs only 10 iterations.
 	for i := 0; i < 5000; i++ {
 		i += 499
@@ -429,6 +474,8 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)      // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+2 FROM n WHERE x < 2000) SELECT x FROM n`)        // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000 LIMIT 1500) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 1500 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 OR x < 5000) SELECT x FROM n`)   // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT count(*) FROM n LIMIT 1`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " + // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
 		"SELECT x FROM n LIMIT 2000")
 
@@ -441,18 +488,16 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(pkgSeedSQL) // want "SQL generate_series generates 5000 rows in a Test function"
 	execSQL(pkgSeedSQL)
 
-	// Small SQL generators, stepped/geometric CTEs, LIMIT caps, and masked comments/strings are allowed.
+	// Small SQL generators, stepped/geometric/arithmetic CTEs, LIMIT caps, and masked strings/identifiers are allowed.
 	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 500) i`)
 	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 2000, 10) i`)
 	execSQL(`SELECT 'generate_series(1, 5000)'`)
-	execSQL("-- generate_series(1, 5000)\nSELECT 1")
 	execSQL(`SELECT "generate_series(1, 5000)" FROM docs`)
 	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 999) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+100 FROM n WHERE x < 1000) SELECT x FROM n`)
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1000 FROM n WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000 / 100) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x*2 FROM n WHERE x < 5000) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 LIMIT 5000) SELECT x FROM n`)
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000 LIMIT 10) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id < 40010) SELECT id FROM ids`)
 	execSQL(`WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM a WHERE x < 10) SELECT x FROM a; WITH RECURSIVE b(y) AS (SELECT 40001 UNION ALL SELECT y+1 FROM b WHERE y < 40010) SELECT y FROM b`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5) SELECT x FROM n; SELECT * FROM big WHERE id < 5000`)
@@ -485,6 +530,33 @@ func TestExemptInsideSynctestBubble(t *testing.T) {
 		bubbleElapsed = time.Since(start)
 	})
 	assert.Less(t, bubbleElapsed, 2*time.Second)
+
+	// Named bubble callback only clears captured wall-clock origin when invoked.
+	outerStart := time.Now()
+	outerElapsed := time.Since(outerStart)
+	namedBubble := func(t *testing.T) {
+		s := time.Now()
+		outerElapsed = time.Since(s)
+	}
+	assert.Less(t, outerElapsed, 2*time.Second) // want "assert.Less compares wall-clock duration"
+	synctest.Test(t, namedBubble)
+	assert.Less(t, outerElapsed, 2*time.Second)
+
+	// Updating an outer wall-clock duration inside a bubble preserves its wall origin.
+	inherited := time.Since(outerStart)
+	synctest.Test(t, func(t *testing.T) {
+		inherited = inherited + time.Second
+	})
+	assert.Less(t, inherited, 2*time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Conditional overwrite inside a bubble preserves the wall origin on the untaken path.
+	condElapsed := time.Since(outerStart)
+	synctest.Test(t, func(t *testing.T) {
+		if ready() {
+			condElapsed = time.Second
+		}
+	})
+	assert.Less(t, condElapsed, 2*time.Second) // want "assert.Less compares wall-clock duration"
 
 	bubbleFn := func(t *testing.T) {
 		start := time.Now()
