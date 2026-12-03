@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: claude-code/claude-opus-5.5, at: "2026-12-03T21:35:26Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T21:50:30Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -35,12 +35,15 @@ exception; golangci-lint still suppresses every `kennlint` analyzer on that
 line, whichever rule the label names.
 
 `deadlinetest` stays enabled through `kennlint`, including on routine plugin
-upgrades. `kennnolint` has a custom definition in the canonical configuration
-but remains disabled there. Kit enables it in its overlay. Consumers enable
-it after adding rule labels and reasons to their suppressions.
+upgrades. `benchtest` defaults to off in the canonical plugin settings
+(`benchtest.enabled: false`) so repositories can audit existing tests and opt
+in through their overlay (`benchtest.enabled: true`). `kennnolint` has a custom
+definition in the canonical configuration but remains disabled there. Kit
+enables both `benchtest` and `kennnolint` in its overlay.
 
 | Analyzer | Reports |
 | --- | --- |
+| `benchtest` | Benchmarks, memory probes, env-gated scale drills, and large-N seeding loops inside `func Test*(t *testing.T)` in `*_test.go` files outside `synctest.Test` bubbles: wall-clock duration comparisons (`time.Since` or `t1.Sub(t2)` with at least one `time.Now()` origin compared via `<`, `<=`, `>`, `>=` or testify `Less`/`LessOrEqual`/`Greater`/`GreaterOrEqual`, skipping fixed-timestamp math and polling loops), process-global allocation and memory probes (`testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, `debug.SetMemoryLimit`), env-gated or timed `Test*` functions named `Bench`, `Scale`, `Stress`, `Perf`, `Soak`, or `Drill`, and constant loop bounds or SQL `WITH RECURSIVE` / `generate_series` generators with 1000+ rows (skipping byte/size constants and unlabeled power-of-two byte loops). `Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, and standalone helpers are never reported. Set `benchtest.enabled: true` in plugin settings to enable it. |
 | `sqlclosecheck`, `rowserrcheck` | SQL resource closure and iteration errors, including returned ownership and shared scanners across packages. The kit versions extend the upstream checks; do not enable the duplicate built-in checks. |
 | `interfacecheck` | Mark a base interface declaration with `//kit:interfacecheck`. Types implementing that base must assert each exported, non-generic interface in its package whose explicitly declared method IDs overlap the type's declared methods. Requires package-level `var _ I = (*T)(nil)` assertions in production and test files; the compiler checks signatures. Generics and aliases are intentionally unsupported: generic interfaces, interface aliases, constraint interfaces, and generic types are skipped. Markers propagate to dependents through analysis facts. |
 | `testifyhelper` | Imports and assertion objects must be named `assert` or `require`. Set `testifyhelper.require-helpers: true` in plugin settings to also require local helpers for repeated package calls; the default is false for both libraries. Parent scopes retain package calls when nested functions need package access. Run with `--fix` to apply object-aware renames and, when enabled, local-helper conversions. |

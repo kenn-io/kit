@@ -545,7 +545,7 @@ func TestStoreSharesBoundedAndOrdinaryCacheSlotsAndEvicts(t *testing.T) {
 	// Rotating one pack beyond the default capacity should still keep cache hits.
 	const reads = 65 * 20
 	misses := 0
-	for i := range reads {
+	for i := range reads { //nolint:kennlint // benchtest: rotates 65 packs past the 64-entry reader cache to verify eviction behavior
 		entry := entries[i%len(entries)]
 		store.mu.Lock()
 		_, hit := store.packReaders[entry.PackID]

@@ -161,7 +161,7 @@ func TestEncodeBatchedDoesNotLaunchBatchAfterBlockedDispatchSeesError(t *testing
 	}()
 
 	<-firstStarted
-	for range 1000 {
+	for range 1000 { //nolint:kennlint // benchtest: yields scheduler to confirm no second batch launches while the first holds the gate
 		runtime.Gosched()
 	}
 	close(releaseFirst)

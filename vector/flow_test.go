@@ -1260,7 +1260,7 @@ func TestSearchErrorsWhenNoEncoderForGeneration(t *testing.T) {
 
 func TestFillCursorBoundsRowsWalked(t *testing.T) {
 	store := newMemStore()
-	for id := int64(1); id <= 1000; id++ {
+	for id := int64(1); id <= 1000; id++ { //nolint:kennlint // benchtest: seeds 1000 in-memory map entries to verify cursor scan bounds across 128-row batches
 		store.content[id] = "doc"
 	}
 	stats, err := vector.Fill(t.Context(), store, 1, lenEncoder(), vector.WithFillScanBatch[int64](128))

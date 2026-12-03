@@ -1,0 +1,328 @@
+package a
+
+import (
+	"bytes"
+	"os"
+	"runtime"
+	rdebug "runtime/debug"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func doWork() {}
+func execSQL(string) {}
+func ready() bool { return false }
+
+// --- Rule 1: Wall-clock duration comparisons ---
+
+func TestWallClockDurationComparisons(t *testing.T) {
+	start := time.Now()
+	doWork()
+	if time.Since(start) > 100*time.Millisecond { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	elapsed := time.Since(start)
+	if elapsed < time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	if elapsed.Milliseconds() >= 50 { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	perItem := elapsed / 10
+	if perItem <= 5*time.Millisecond { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+
+	end := time.Now()
+	diff := end.Sub(start)
+	if diff > 200*time.Millisecond { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	if time.Time.Sub(end, start) > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+
+	assert.Less(t, time.Since(start), time.Second)          // want "assert.Less compares wall-clock duration"
+	assert.Lessf(t, elapsed, time.Second, "too slow")       // want "assert.Lessf compares wall-clock duration"
+	assert.LessOrEqual(t, diff, 500*time.Millisecond)       // want "assert.LessOrEqual compares wall-clock duration"
+	assert.Greater(t, time.Second, elapsed)                 // want "assert.Greater compares wall-clock duration"
+	assert.GreaterOrEqual(t, time.Since(start), time.Second) // want "assert.GreaterOrEqual compares wall-clock duration"
+
+	req := require.New(t)
+	req.Less(time.Since(start), time.Second)                     // want "require.Less compares wall-clock duration"
+	req.GreaterOrEqualf(elapsed, time.Millisecond, "too fast")   // want "require.GreaterOrEqualf compares wall-clock duration"
+	(*assert.Assertions).Less(assert.New(t), elapsed, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Table-driven range loop with duration assertion is NOT a polling loop.
+	for _, limit := range []time.Duration{time.Second} {
+		if time.Since(start) > limit { // want "wall-clock duration comparison in Test function"
+			t.Fail()
+		}
+	}
+}
+
+func TestFixedTimestampMathIsAllowed(t *testing.T) {
+	t1 := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	t2 := time.Date(2025, 1, 1, 0, 1, 0, 0, time.UTC)
+	d := t2.Sub(t1)
+	if d > time.Second {
+		_ = d
+	}
+	assert.Less(t, t2.Sub(t1), 2*time.Minute)
+
+	parsed1, _ := time.Parse(time.RFC3339, "2025-01-01T00:00:00Z")
+	parsed2, _ := time.Parse(time.RFC3339, "2025-01-01T00:05:00Z")
+	assert.Greater(t, parsed2.Sub(parsed1), time.Minute)
+	// Exact equality check is not an ordering comparison.
+	start := time.Now()
+	assert.Equal(t, time.Duration(0), time.Since(start))
+}
+
+func TestPollingLoopsAreAllowed(t *testing.T) {
+	start := time.Now()
+	for time.Since(start) < 2*time.Second {
+		if ready() {
+			break
+		}
+	}
+	for {
+		if ready() {
+			break
+		}
+		if time.Since(start) > 2*time.Second {
+			break
+		}
+	}
+	for !ready() {
+		if time.Since(start) >= 2*time.Second {
+			return
+		}
+	}
+	require.Eventually(t, func() bool {
+		return time.Since(start) >= 300*time.Millisecond
+	}, 5*time.Second, 50*time.Millisecond)
+}
+
+// --- Rule 2: Process-global allocation and memory probes ---
+
+func TestMemoryAndAllocProbes(t *testing.T) {
+	_ = testing.AllocsPerRun(10, doWork) // want "testing.AllocsPerRun probes process-global allocations or memory"
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	var gc rdebug.GCStats
+	rdebug.ReadGCStats(&gc)    // want "debug.ReadGCStats probes process-global allocations or memory"
+	rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit probes process-global allocations or memory"
+}
+
+// --- Rule 3: Env-gated scale drills disguised as Test* ---
+
+func TestScaleInsert(t *testing.T) { // want "TestScaleInsert looks like an env-gated scale or performance drill"
+	if os.Getenv("RUN_SCALE") == "" {
+		t.Skip("set RUN_SCALE=1")
+	}
+	doWork()
+}
+
+func TestPerfLookupEnv(t *testing.T) { // want "TestPerfLookupEnv looks like an env-gated scale or performance drill"
+	if _, ok := os.LookupEnv("RUN_PERF"); !ok {
+		t.Skipf("skipping %s", "perf")
+	}
+	doWork()
+}
+
+func TestStressTimed(t *testing.T) { // want "TestStressTimed measures wall-clock duration in a scale or performance Test function"
+	start := time.Now()
+	doWork()
+	t.Log(time.Since(start))
+}
+
+func TestBenchQuery(t *testing.T) { // want "TestBenchQuery looks like an env-gated scale or performance drill"
+	if os.Getenv("BENCH") == "" {
+		t.SkipNow()
+	}
+	doWork()
+}
+
+func TestSoakConnections(t *testing.T) { // want "TestSoakConnections measures wall-clock duration"
+	start := time.Now()
+	t.Log(time.Since(start))
+}
+
+func TestLoadDrill(t *testing.T) { // want "TestLoadDrill looks like an env-gated scale or performance drill"
+	if os.Getenv("DRILL") == "" {
+		t.Skip("drill disabled")
+	}
+}
+
+// Negative cases for Rule 3: false-friend names or missing env+skip/time.Since.
+func TestPerformUpdate(t *testing.T) {
+	if os.Getenv("RUN_UPDATE") == "" {
+		t.Skip("env not set")
+	}
+	start := time.Now()
+	t.Log(time.Since(start))
+}
+
+func TestWorkbenchEnv(t *testing.T) {
+	if os.Getenv("WORKBENCH") == "" {
+		t.Skip("not set")
+	}
+}
+
+func TestDrillDownNavigation(t *testing.T) {
+	doWork()
+}
+
+func TestScaleUnitLogic(t *testing.T) {
+	if os.Getenv("SOME_FLAG") == "" {
+		doWork()
+	}
+}
+
+// --- Rule 4: Large-N seeding loops and SQL generators ---
+
+func TestLargeSeedingLoops(t *testing.T) {
+	for range 1000 { // want "large constant loop bound 1000 in Test function"
+		doWork()
+	}
+	const seedCount = 5000
+	for i := range seedCount { // want "large constant loop bound 5000 in Test function"
+		_ = i
+	}
+	for i := 0; i < 2500; i++ { // want "large constant loop bound 2500 in Test function"
+		_ = i
+	}
+	for i := 1; i <= 1000; i++ { // want "large constant loop bound 1000 in Test function"
+		_ = i
+	}
+	for i := 2000; i > 0; i-- { // want "large constant loop bound 2000 in Test function"
+		_ = i
+	}
+	const rowCount = 4096
+	for range rowCount { // want "large constant loop bound 4096 in Test function"
+		doWork()
+	}
+}
+
+func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
+	for range 999 {
+		doWork()
+	}
+	for i := 0; i < 500; i++ {
+		_ = i
+	}
+	// Starts near the bound: only 10 iterations.
+	for i := 990; i < 1000; i++ {
+		_ = i
+	}
+	// Geometric loop: only 17 iterations.
+	for size := 1; size <= 65536; size *= 2 {
+		_ = size
+	}
+	// Strided loop: 4096 / 512 = 8 iterations.
+	for off := 0; off < 4096; off += 512 {
+		_ = off
+	}
+	// Byte/size allocations and power-of-two byte loops.
+	_ = bytes.Repeat([]byte("a"), 4096)
+	buf := make([]byte, 4096)
+	for i := range 4096 {
+		buf[i] = byte(i)
+	}
+	for i := 0; i < 1<<12; i++ {
+		_ = i
+	}
+	for i := 0; i < 4*1024; i++ {
+		_ = i
+	}
+	const bufSize = 5000
+	for range bufSize {
+		doWork()
+	}
+}
+
+func TestSQLGenerators(t *testing.T) {
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)            // want "SQL generate_series generates 1000 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)             // want "SQL generate_series generates 10000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 4095 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
+	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " + // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
+		"SELECT x FROM n LIMIT 2000")
+
+	// Small SQL generators and non-generator recursive CTEs are allowed.
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 500) i`)
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 2000, 10) i`)
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 51) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id < 40010) SELECT id FROM ids`)
+	execSQL(`WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM a WHERE x < 10) SELECT x FROM a; WITH RECURSIVE b(y) AS (SELECT 40001 UNION ALL SELECT y+1 FROM b WHERE y < 40010) SELECT y FROM b`)
+	execSQL(`WITH RECURSIVE tree AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN tree t ON n.parent_id = t.id) SELECT * FROM tree`)
+}
+
+// --- Exemptions: synctest.Test bubbles, Benchmark*, Fuzz*, TestMain, helpers ---
+
+func TestExemptInsideSynctestBubble(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		doWork()
+		if time.Since(start) > time.Second {
+			t.Fail()
+		}
+		assert.Less(t, time.Since(start), time.Second)
+		_ = testing.AllocsPerRun(10, doWork)
+		for range 5000 {
+			doWork()
+		}
+		execSQL(`SELECT i FROM generate_series(1, 5000) i`)
+	})
+
+	bubbleFn := func(t *testing.T) {
+		start := time.Now()
+		assert.Less(t, time.Since(start), time.Second)
+	}
+	synctest.Test(t, bubbleFn)
+}
+
+func BenchmarkAllowed(b *testing.B) {
+	start := time.Now()
+	if time.Since(start) > time.Second {
+		b.Fail()
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	_ = testing.AllocsPerRun(10, doWork)
+	for range 5000 {
+		doWork()
+	}
+	execSQL(`SELECT i FROM generate_series(1, 5000) i`)
+}
+
+func FuzzAllowed(f *testing.F) {
+	f.Fuzz(func(t *testing.T, _ []byte) {
+		start := time.Now()
+		if time.Since(start) > time.Second {
+			t.Fail()
+		}
+		for range 5000 {
+			doWork()
+		}
+	})
+}
+
+func TestMain(m *testing.M) {
+	for range 5000 {
+		doWork()
+	}
+	os.Exit(m.Run())
+}
+
+func seedHelper() {
+	for range 5000 {
+		doWork()
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+}

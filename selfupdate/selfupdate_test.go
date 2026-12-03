@@ -1776,7 +1776,7 @@ func TestInstallBinary(t *testing.T) {
 			}
 		}()
 
-		for i := range 1000 {
+		for i := range 1000 { //nolint:kennlint // benchtest: repeats atomic rename to detect transient missing-binary windows under concurrent stat
 			if err := InstallBinary(srcPath, dstPath); err != nil {
 				close(stop)
 				<-done

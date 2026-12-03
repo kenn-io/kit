@@ -307,7 +307,7 @@ func TestReadSafeDirectoriesBoundsProbeRuntime(t *testing.T) {
 	assert.Empty(t, got)
 	// Windows process teardown can take more than a second on a busy CI runner.
 	// This remains well below the sleeping fixture's ten-second runtime.
-	assert.Less(t, time.Since(start), 5*time.Second, "safe.directory probes are best-effort and must not stall git commands")
+	assert.Less(t, time.Since(start), 5*time.Second, "safe.directory probes are best-effort and must not stall git commands") //nolint:kennlint // benchtest: verifies timed-out git probe finishes well before the 10s sleeping fixture
 }
 
 func TestReadSafeDirectoriesConditionalInclude(t *testing.T) {

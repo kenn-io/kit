@@ -1485,7 +1485,7 @@ func TestPiExtensionReportsResumableSessions(t *testing.T) {
 	// the helpers' sleeps end proves the kill and that a background process
 	// holding stderr does not keep Pi waiting; a loaded runner can spend tens of
 	// seconds on re-execs.
-	assert.Less(
+	assert.Less( //nolint:kennlint // benchtest: verifies real subprocess teardown finishes well before the helper's sleep
 		time.Since(started), 3*time.Minute,
 		"a hook process or its stderr kept the extension waiting",
 	)

@@ -164,7 +164,7 @@ func TestReporterCloseGivesUpAfterShutdownTimeout(t *testing.T) {
 	err = reporter.Close()
 
 	require.Error(t, err)
-	assert.Less(t, time.Since(start), ShutdownTimeout+time.Second)
+	assert.Less(t, time.Since(start), ShutdownTimeout+time.Second) //nolint:kennlint // benchtest: verifies Close returns within ShutdownTimeout against a blocked HTTP server
 	assert.False(t, reporter.Enabled())
 }
 

@@ -565,7 +565,7 @@ func TestPackTargetDerivedSourcePinLimitKeepsThousandTinySourcesTogether(t *test
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
 	var order []Hash
-	for index := range 1_000 {
+	for index := range 1_000 { //nolint:kennlint // benchtest: tests default source pin limit with 1000 loose files (skipped under -short)
 		content := fmt.Appendf(nil, "default pin budget tiny source %04d", index)
 		hash := writeMaintenanceLoose(t, layout, content)
 		catalog.addLoose(hash, layout.LoosePath(hash))

@@ -43,13 +43,14 @@ package sleeptest
 
 import (
 	"go/ast"
-	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"go.kenn.io/kit/lint/internal/bubble"
 )
 
 // Analyzer reports time.Sleep calls in _test.go files outside synctest bubbles.
@@ -87,7 +88,7 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	inBubble := bubbleChecker(pass, inspect)
+	inBubble := bubble.Checker(pass, inspect)
 	if Tickers {
 		checkTickerWaits(pass, inspect, func(n ast.Node) bool {
 			return (helperPackage || isTestFile(pass, n)) && !inBubble(n)
@@ -111,89 +112,6 @@ func run(pass *analysis.Pass) (any, error) {
 	})
 
 	return nil, nil
-}
-
-// bubbleChecker reports whether a node lies inside a synctest bubble: a
-// literal passed inline to synctest.Test, or the declaration or literal behind
-// an identifier passed by name when every use of it is through synctest.Test.
-func bubbleChecker(pass *analysis.Pass, inspect *inspector.Inspector) func(ast.Node) bool {
-	bodies := functionBodies(pass)
-	var bubbles []ast.Node
-	uses := make(map[types.Object]int, len(bodies))
-	for _, obj := range pass.TypesInfo.Uses {
-		if _, ok := bodies[obj]; ok {
-			uses[obj]++
-		}
-	}
-	callbackUses := make(map[types.Object]int, len(bodies))
-	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
-		call := n.(*ast.CallExpr)
-		if !isPackageFunc(pass, call, "testing/synctest", "Test", "Run") {
-			return
-		}
-		for _, arg := range call.Args {
-			switch arg := ast.Unparen(arg).(type) {
-			case *ast.FuncLit:
-				bubbles = append(bubbles, arg)
-			case *ast.Ident:
-				if obj := pass.TypesInfo.Uses[arg]; bodies[obj] != nil {
-					callbackUses[obj]++
-				}
-			}
-		}
-	})
-	for obj, count := range callbackUses {
-		if count == uses[obj] {
-			bubbles = append(bubbles, bodies[obj])
-		}
-	}
-	return func(n ast.Node) bool {
-		for _, bubble := range bubbles {
-			if n.Pos() >= bubble.Pos() && n.End() <= bubble.End() {
-				return true
-			}
-		}
-		return false
-	}
-}
-
-// functionBodies maps each function declared in the package, and each
-// variable initialized with a function literal, to the node holding its body.
-func functionBodies(pass *analysis.Pass) map[types.Object]ast.Node {
-	bodies := map[types.Object]ast.Node{}
-	bind := func(name *ast.Ident, value ast.Expr) {
-		if lit, ok := ast.Unparen(value).(*ast.FuncLit); ok {
-			if obj := pass.TypesInfo.Defs[name]; obj != nil {
-				bodies[obj] = lit
-			}
-		}
-	}
-	for _, file := range pass.Files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.FuncDecl:
-				if obj := pass.TypesInfo.Defs[n.Name]; obj != nil && n.Body != nil {
-					bodies[obj] = n.Body
-				}
-			case *ast.AssignStmt:
-				if len(n.Lhs) == len(n.Rhs) {
-					for i, lhs := range n.Lhs {
-						if name, ok := lhs.(*ast.Ident); ok {
-							bind(name, n.Rhs[i])
-						}
-					}
-				}
-			case *ast.ValueSpec:
-				if len(n.Names) == len(n.Values) {
-					for i, name := range n.Names {
-						bind(name, n.Values[i])
-					}
-				}
-			}
-			return true
-		})
-	}
-	return bodies
 }
 
 func isHelperPackage(name string) bool {

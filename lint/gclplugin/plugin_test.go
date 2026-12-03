@@ -49,18 +49,27 @@ func TestPluginSettings(t *testing.T) {
 		sleeptest.AllBudgets = false
 	})
 	p, err := New(map[string]any{
+		"benchtest":    map[string]any{"enabled": true},
 		"deadlinetest": map[string]any{"all-budgets": true},
 		"disable":      []any{"sleeptest", "nohttpmux", "deadlinetest"},
 		"errtext":      map[string]any{"include-tests": true},
 		"sleeptest":    map[string]any{"helper-packages": false, "eventually": true, "tickers": true},
 	})
 	require.NoError(t, err)
-	assert.Equal([]string{"errtext", "interfacecheck", "sqlcheck", "sqlclosecheck", "rowserrcheck", "testifyhelper"}, analyzerNames(t, p))
+	assert.Equal([]string{"benchtest", "errtext", "interfacecheck", "sqlcheck", "sqlclosecheck", "rowserrcheck", "testifyhelper"}, analyzerNames(t, p))
 	assert.True(errtext.IncludeTests)
 	assert.False(sleeptest.HelperPackages)
 	assert.True(sleeptest.Eventually)
 	assert.True(sleeptest.Tickers)
 	assert.True(sleeptest.AllBudgets)
+
+	// disable overrides benchtest.enabled.
+	p, err = New(map[string]any{
+		"disable":   []any{"benchtest"},
+		"benchtest": map[string]any{"enabled": true},
+	})
+	require.NoError(t, err)
+	assert.NotContains(analyzerNames(t, p), "benchtest")
 }
 
 func TestPluginRejectsUnknownSettings(t *testing.T) {

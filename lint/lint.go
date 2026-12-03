@@ -10,6 +10,7 @@ package lint
 import (
 	"golang.org/x/tools/go/analysis"
 
+	"go.kenn.io/kit/lint/benchtest"
 	"go.kenn.io/kit/lint/compatmarker"
 	"go.kenn.io/kit/lint/detachedctx"
 	"go.kenn.io/kit/lint/errcollapse"
@@ -27,6 +28,7 @@ import (
 // Analyzers returns the default kit analyzers in a stable order.
 func Analyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
+		benchtest.Analyzer,
 		errtext.Analyzer,
 		interfacecheck.Analyzer,
 		nohttpmux.Analyzer,

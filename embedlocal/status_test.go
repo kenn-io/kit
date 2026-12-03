@@ -161,7 +161,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 		wantBytes += asset.Size
 	}
 	assert.Equal(t, Status{Installing: true, DownloadBytes: wantBytes}, got)
-	assert.Less(t, time.Since(start), time.Second)
+	assert.Less(t, time.Since(start), time.Second) //nolint:kennlint // benchtest: verifies Inspect returns without waiting for the live lock-holder subprocess
 	require.NoError(t, stdin.Close())
 	require.NoError(t, cmd.Wait())
 	waited = true

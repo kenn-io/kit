@@ -75,7 +75,7 @@ func TestScanPagesMultiChunkMatchesBruteForce(t *testing.T) {
 	require.NoError(err)
 	require.Len(base.Hashes, pageCount*pageHashSize)
 	require.Equal([]PageRange{{Start: 0, Count: pageCount}}, base.Dirty)
-	for p := range pageCount {
+	for p := range pageCount { //nolint:kennlint // benchtest: verifies hashes across 5 scan chunks (4*scanChunkPages+37) to cover chunk seams
 		h := PageHash(db[p*pageSize : (p+1)*pageSize])
 		assert.Equal(h[:], base.Hashes[p*pageHashSize:(p+1)*pageHashSize], "page %d hash", p)
 	}

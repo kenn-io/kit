@@ -548,7 +548,7 @@ func TestIncompatibleCatalog(t *testing.T) {
 func TestStampDeleteUsesDocumentIndex(t *testing.T) {
 	db, _ := setup(t)
 	ctx := t.Context()
-	_, err := db.ExecContext(ctx, `INSERT INTO docs SELECT i, 'doc', 1 FROM generate_series(1,10000) i; INSERT INTO vectors_stamps SELECT 1, i, 1 FROM generate_series(1,10000) i; ANALYZE vectors_stamps`)
+	_, err := db.ExecContext(ctx, `INSERT INTO docs SELECT i, 'doc', 1 FROM generate_series(1,10000) i; INSERT INTO vectors_stamps SELECT 1, i, 1 FROM generate_series(1,10000) i; ANALYZE vectors_stamps`) //nolint:kennlint // benchtest: PostgreSQL planner requires enough rows to choose the document index in EXPLAIN
 	require.NoError(t, err)
 	plan := explain(t, db, `DELETE FROM vectors_stamps WHERE doc_key=5000`)
 	assert.Contains(t, plan, "vectors_stamps_by_doc")

@@ -14,6 +14,8 @@
 //
 //	settings:
 //	  disable: [deadlinetest]     # analyzer names to leave out
+//	  benchtest:
+//	    enabled: true             # report benchmarks smuggled into Test* (default false)
 //	  errtext:
 //	    include-tests: true       # also report err.Error() matching in tests
 //	  sleeptest:
@@ -34,6 +36,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"go.kenn.io/kit/lint"
+	"go.kenn.io/kit/lint/benchtest"
 	"go.kenn.io/kit/lint/compatmarker"
 	"go.kenn.io/kit/lint/errtext"
 	"go.kenn.io/kit/lint/literaltimeout"
@@ -51,6 +54,8 @@ type Settings struct {
 	Enable []string `json:"enable"`
 	// Disable lists analyzer names that should not run.
 	Disable []string `json:"disable"`
+	// Benchtest configures the benchtest analyzer.
+	Benchtest BenchtestSettings `json:"benchtest"`
 	// Literaltimeout configures the optional timeout policy check.
 	Literaltimeout struct {
 		Allow []string `json:"allow"`
@@ -67,6 +72,13 @@ type Settings struct {
 	Deadlinetest DeadlinetestSettings `json:"deadlinetest"`
 	// Testifyhelper configures the testifyhelper analyzer.
 	Testifyhelper TestifyhelperSettings `json:"testifyhelper"`
+}
+
+// BenchtestSettings configures the benchtest analyzer.
+type BenchtestSettings struct {
+	// Enabled runs benchtest inside the kennlint golangci-lint plugin.
+	// Defaults to false so consumers can opt in via their overlay.
+	Enabled bool `json:"enabled"`
 }
 
 // TestifyhelperSettings configures the testifyhelper analyzer.
@@ -146,6 +158,9 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	}
 	for _, a := range enabled {
 		if slices.Contains(p.settings.Disable, a.Name) {
+			continue
+		}
+		if a.Name == benchtest.Analyzer.Name && !p.settings.Benchtest.Enabled {
 			continue
 		}
 		switch a.Name {

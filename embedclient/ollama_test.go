@@ -248,7 +248,7 @@ func TestOllamaRecoveryWaitHonorsTheCallerContext(t *testing.T) {
 	start := time.Now()
 	_, err = client.Embed(ctx, oneText())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Less(t, time.Since(start), 5*time.Second, "the waiter returns when its context ends")
+	assert.Less(t, time.Since(start), 5*time.Second, "the waiter returns when its context ends") //nolint:kennlint // benchtest: verifies canceled waiter exits without waiting for the blocked recovery
 
 	close(release)
 	require.NoError(t, <-first)

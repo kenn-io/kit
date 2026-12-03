@@ -15,6 +15,7 @@ func TestFilteredQueryFiltersAndGroupsBeforeLimit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db, store := setupWithRevision(t)
+	//nolint:kennlint // benchtest: exceeds sqlite-vec 4096 KNN window to verify filtering and grouping happen before limit
 	_, err := db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE messages ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0;
         WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n < 4096)

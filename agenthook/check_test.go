@@ -326,7 +326,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				result, err = Check(ctx, AgentCodex, opts)
 			}
 			if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
-				assert.Less(t, time.Since(started), 3*time.Second, "the caller deadline must bound the native check")
+				assert.Less(t, time.Since(started), 3*time.Second, "the caller deadline must bound the native check") //nolint:kennlint // benchtest: verifies caller deadline bounds real subprocess execution
 			}
 			require.NoError(t, err)
 			if tc.launches > 0 {

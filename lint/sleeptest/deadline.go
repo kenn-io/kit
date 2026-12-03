@@ -13,6 +13,8 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"go.kenn.io/kit/lint/internal/bubble"
 )
 
 // DeadlineAnalyzer reports sub-second wall-clock budgets in _test.go files
@@ -40,7 +42,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	inBubble := bubbleChecker(pass, inspect)
+	inBubble := bubble.Checker(pass, inspect)
 	report := func(node ast.Node, arg ast.Expr, name string, kind budgetKind) {
 		if budget, ok := constantDuration(pass, arg); ok && (kind.reports(budget) || (AllBudgets && budget > 0)) {
 			pass.Reportf(node.Pos(), deadlineMessage, name, budget)

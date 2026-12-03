@@ -397,7 +397,7 @@ func TestManagerEnsureAppliesTimeoutToStartLock(t *testing.T) {
 	startedAt := time.Now()
 	_, _, err = manager.Ensure(t.Context(), 50*time.Millisecond) //nolint:kennlint // deadlinetest: the held start lock forces the timeout being asserted
 	require.Error(err)
-	assert.Less(t, time.Since(startedAt), 500*time.Millisecond)
+	assert.Less(t, time.Since(startedAt), 500*time.Millisecond) //nolint:kennlint // benchtest: verifies Ensure stops promptly after the 50ms timeout fires
 }
 
 func discoverWithHeader(store daemon.RuntimeStore, name, value string) func(context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
