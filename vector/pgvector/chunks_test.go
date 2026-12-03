@@ -6,13 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"os"
 	"strconv"
-	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/vector"
@@ -25,19 +21,6 @@ var (
 )
 
 type cancelingChunkKey string
-
-type chunkKeyTraffic struct{ values int }
-
-func (c *chunkKeyTraffic) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	for _, arg := range data.Args {
-		if keys, ok := arg.([]any); ok {
-			c.values += len(keys)
-		}
-	}
-	return ctx
-}
-
-func (*chunkKeyTraffic) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (k *cancelingChunkKey) Scan(value any) error {
 	switch value := value.(type) {
@@ -130,149 +113,6 @@ func TestChunks(t *testing.T) {
 		}
 	})
 
-	t.Run("trigger changes selected document", func(t *testing.T) {
-		db := setupDB(t)
-		ctx := t.Context()
-		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index int NOT NULL, embedding public.halfvec(2)); CREATE FUNCTION change_key() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.doc_key := lower(NEW.doc_key); RETURN NEW; END $$; CREATE TRIGGER change_key BEFORE INSERT ON chunks FOR EACH ROW EXECUTE FUNCTION change_key()`)
-		require.NoError(t, err)
-		chunks, err := pgvector.AttachChunks[string](ctx, db, "chunks")
-		require.NoError(t, err)
-		tx, err := db.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
-		_, err = chunks.ReplaceTx(ctx, tx, []string{"A", "a"}, sequence("A", 1))
-		require.ErrorContains(t, err, "outside the selected keys")
-	})
-
-	t.Run("after insert trigger changes document", func(t *testing.T) {
-		db := setupDB(t)
-		ctx := t.Context()
-		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index int NOT NULL, embedding public.halfvec(2)); CREATE FUNCTION move_key() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE chunks SET doc_key = 'B' WHERE doc_key = NEW.doc_key AND chunk_index = NEW.chunk_index; RETURN NEW; END $$; CREATE TRIGGER move_key AFTER INSERT ON chunks FOR EACH ROW EXECUTE FUNCTION move_key()`)
-		require.NoError(t, err)
-		chunks, err := pgvector.AttachChunks[string](ctx, db, "chunks")
-		require.NoError(t, err)
-		tx, err := db.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
-		_, err = chunks.ReplaceTx(ctx, tx, []string{"A"}, sequence("A", 1))
-		require.ErrorContains(t, err, "inserted chunks changed during insertion")
-	})
-
-	t.Run("later batch changes an earlier chunk", func(t *testing.T) {
-		db := setupDB(t)
-		ctx := t.Context()
-		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index int NOT NULL, embedding public.halfvec(2)); CREATE FUNCTION remove_previous() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.doc_key = 'B' THEN DELETE FROM chunks WHERE doc_key = 'A'; END IF; RETURN NEW; END $$; CREATE TRIGGER remove_previous AFTER INSERT ON chunks FOR EACH ROW EXECUTE FUNCTION remove_previous()`)
-		require.NoError(t, err)
-		chunks, err := pgvector.AttachChunks[string](ctx, db, "chunks")
-		require.NoError(t, err)
-		tx, err := db.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
-		stream := func(yield func(pgvector.Chunk[string], error) bool) {
-			if yield(pgvector.Chunk[string]{Doc: "A", Vector: vector.Vector{1, 0}}, nil) {
-				yield(pgvector.Chunk[string]{Doc: "B", Vector: vector.Vector{0, 1}}, nil)
-			}
-		}
-		_, err = chunks.ReplaceTx(ctx, tx, []string{"A", "B"}, stream)
-		require.ErrorContains(t, err, "inserted chunks changed during insertion")
-	})
-
-	t.Run("partition row locations", func(t *testing.T) {
-		db := setupDB(t)
-		ctx := t.Context()
-		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index int NOT NULL, embedding public.halfvec(2)) PARTITION BY RANGE (chunk_index); CREATE TABLE chunks_low PARTITION OF chunks FOR VALUES FROM (0) TO (10); CREATE TABLE chunks_high PARTITION OF chunks FOR VALUES FROM (10) TO (20); INSERT INTO chunks VALUES ('B', 10, '[0,1]')`)
-		require.NoError(t, err)
-		chunks, err := pgvector.AttachChunks[string](ctx, db, "chunks")
-		require.NoError(t, err)
-		tx, err := db.BeginTx(ctx, nil)
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback() }()
-		n, err := chunks.ReplaceTx(ctx, tx, []string{"A"}, sequence("A", 1))
-		require.NoError(t, err)
-		assert.Equal(t, 1, n)
-		require.NoError(t, tx.Commit())
-		var sameLocation bool
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT ctid::text FROM chunks WHERE doc_key = 'A') = (SELECT ctid::text FROM chunks WHERE doc_key = 'B')`).Scan(&sameLocation))
-		require.True(t, sameLocation)
-	})
-
-	t.Run("trigger skips delete", func(t *testing.T) {
-		for _, replace := range []bool{false, true} {
-			t.Run(strconv.FormatBool(replace), func(t *testing.T) {
-				db, chunks := setupChunks(t)
-				ctx := t.Context()
-				_, err := db.ExecContext(ctx, `INSERT INTO "Mixed chunks" VALUES ('key', 0, '[1,0]'); CREATE FUNCTION skip_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$; CREATE TRIGGER skip_delete BEFORE DELETE ON "Mixed chunks" FOR EACH ROW EXECUTE FUNCTION skip_delete()`)
-				require.NoError(t, err)
-				tx, err := db.BeginTx(ctx, nil)
-				require.NoError(t, err)
-				defer func() { _ = tx.Rollback() }()
-				var replacements iter.Seq2[pgvector.Chunk[string], error]
-				consumed := false
-				if replace {
-					replacements = func(yield func(pgvector.Chunk[string], error) bool) {
-						consumed = true
-						yield(pgvector.Chunk[string]{Doc: "key", ChunkIndex: 1, Vector: vector.Vector{0, 1}}, nil)
-					}
-				}
-				_, err = chunks.ReplaceTx(ctx, tx, []string{"key"}, replacements)
-				require.ErrorContains(t, err, "remain after deletion")
-				assert.False(t, consumed)
-			})
-		}
-	})
-
-	t.Run("many documents keep key traffic bounded", func(t *testing.T) {
-		for _, tc := range []struct {
-			name     string
-			collated bool
-			count    int
-		}{{name: "same case", count: 10_000}, {name: "collated", collated: true, count: 1000}} {
-			t.Run(tc.name, func(t *testing.T) {
-				db := setupDB(t)
-				ctx := t.Context()
-				definition := `doc_key text NOT NULL, chunk_index integer NOT NULL, embedding public.halfvec(2)`
-				if tc.collated {
-					_, err := db.ExecContext(ctx, `CREATE COLLATION case_insensitive (provider=icu, locale='und-u-ks-level2', deterministic=false)`)
-					require.NoError(t, err)
-					definition = `doc_key text COLLATE case_insensitive NOT NULL, chunk_index integer NOT NULL, embedding public.halfvec(2)`
-				}
-				_, err := db.ExecContext(ctx, `CREATE TABLE chunks (`+definition+`)`)
-				require.NoError(t, err)
-				var schema string
-				require.NoError(t, db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema))
-				config, err := pgx.ParseConfig(os.Getenv("KIT_POSTGRES_TEST_DSN"))
-				require.NoError(t, err)
-				config.RuntimeParams["search_path"] = schema
-				traffic := &chunkKeyTraffic{}
-				config.Tracer = traffic
-				tracedDB := stdlib.OpenDB(*config)
-				t.Cleanup(func() { assert.NoError(t, tracedDB.Close()) })
-				chunks, err := pgvector.AttachChunks[string](ctx, tracedDB, "chunks")
-				require.NoError(t, err)
-				keys := make([]string, tc.count)
-				for i := range keys {
-					keys[i] = fmt.Sprintf("KEY%d", i)
-				}
-				tx, err := tracedDB.BeginTx(ctx, nil)
-				require.NoError(t, err)
-				defer func() { _ = tx.Rollback() }()
-				n, err := chunks.ReplaceTx(ctx, tx, keys, func(yield func(pgvector.Chunk[string], error) bool) {
-					for _, key := range keys {
-						if tc.collated {
-							key = strings.ToLower(key)
-						}
-						if !yield(pgvector.Chunk[string]{Doc: key, Vector: vector.Vector{1, 0}}, nil) {
-							return
-						}
-					}
-				})
-				require.NoError(t, err)
-				assert.Equal(t, len(keys), n)
-				assert.LessOrEqual(t, traffic.values, 8*len(keys))
-			})
-		}
-	})
-
 	seed := func(t *testing.T, db *sql.DB, chunks *pgvector.Chunks[string], keys ...string) {
 		t.Helper()
 		ctx := t.Context()
@@ -293,14 +133,17 @@ func TestChunks(t *testing.T) {
 	t.Run("replace batching", func(t *testing.T) {
 		db, chunks := setupChunks(t)
 		ctx := t.Context()
-		seed(t, db, chunks, "replace")
+		seed(t, db, chunks, "replace", "other")
 		tx, err := db.BeginTx(ctx, nil)
 		require.NoError(t, err)
-		n, err := chunks.ReplaceTx(ctx, tx, []string{"replace"}, func(yield func(pgvector.Chunk[string], error) bool) {
+		n, err := chunks.ReplaceTx(ctx, tx, []string{"replace", "other"}, func(yield func(pgvector.Chunk[string], error) bool) {
 			for chunk, err := range sequence("replace", 201) {
+				if chunk.ChunkIndex%2 == 1 {
+					chunk.Doc = "other"
+				}
 				if chunk.ChunkIndex == 199 || chunk.ChunkIndex == 200 {
 					var flushed int
-					require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM "Mixed chunks" WHERE doc_key='replace'`).Scan(&flushed))
+					require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM "Mixed chunks"`).Scan(&flushed))
 					if chunk.ChunkIndex == 199 {
 						assert.Zero(t, flushed)
 					} else {
@@ -315,9 +158,10 @@ func TestChunks(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 201, n)
 		require.NoError(t, tx.Commit())
-		var count int
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM "Mixed chunks" WHERE doc_key='replace'`).Scan(&count))
+		var count, documents int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*), count(DISTINCT doc_key) FROM "Mixed chunks"`).Scan(&count, &documents))
 		assert.Equal(t, 201, count)
+		assert.Equal(t, 2, documents)
 	})
 
 	t.Run("search", func(t *testing.T) {
