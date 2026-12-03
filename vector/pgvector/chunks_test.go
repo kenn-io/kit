@@ -130,31 +130,20 @@ func TestChunks(t *testing.T) {
 		require.NoError(t, tx.Commit())
 	}
 
-	t.Run("replace batches across documents", func(t *testing.T) {
-		db, chunks := setupChunks(t)
-		ctx := t.Context()
-		_, err := db.ExecContext(ctx, `CREATE TABLE insert_counts (n integer); CREATE FUNCTION count_inserts() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO insert_counts VALUES (1); RETURN NULL; END $$; CREATE TRIGGER count_inserts AFTER INSERT ON "Mixed chunks" FOR EACH STATEMENT EXECUTE FUNCTION count_inserts()`)
-		require.NoError(t, err)
-		seed(t, db, chunks, "a", "b")
-		var inserts int
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM insert_counts`).Scan(&inserts))
-		assert.Equal(t, 1, inserts)
-		var keys string
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT string_agg(doc_key, ',' ORDER BY doc_key) FROM "Mixed chunks"`).Scan(&keys))
-		assert.Equal(t, "a,b", keys)
-	})
-
 	t.Run("replace batching", func(t *testing.T) {
 		db, chunks := setupChunks(t)
 		ctx := t.Context()
-		seed(t, db, chunks, "replace")
+		seed(t, db, chunks, "replace", "other")
 		tx, err := db.BeginTx(ctx, nil)
 		require.NoError(t, err)
-		n, err := chunks.ReplaceTx(ctx, tx, []string{"replace"}, func(yield func(pgvector.Chunk[string], error) bool) {
+		n, err := chunks.ReplaceTx(ctx, tx, []string{"replace", "other"}, func(yield func(pgvector.Chunk[string], error) bool) {
 			for chunk, err := range sequence("replace", 201) {
+				if chunk.ChunkIndex%2 == 1 {
+					chunk.Doc = "other"
+				}
 				if chunk.ChunkIndex == 199 || chunk.ChunkIndex == 200 {
 					var flushed int
-					require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM "Mixed chunks" WHERE doc_key='replace'`).Scan(&flushed))
+					require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM "Mixed chunks"`).Scan(&flushed))
 					if chunk.ChunkIndex == 199 {
 						assert.Zero(t, flushed)
 					} else {
@@ -169,9 +158,10 @@ func TestChunks(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 201, n)
 		require.NoError(t, tx.Commit())
-		var count int
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM "Mixed chunks" WHERE doc_key='replace'`).Scan(&count))
+		var count, documents int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*), count(DISTINCT doc_key) FROM "Mixed chunks"`).Scan(&count, &documents))
 		assert.Equal(t, 201, count)
+		assert.Equal(t, 2, documents)
 	})
 
 	t.Run("search", func(t *testing.T) {
