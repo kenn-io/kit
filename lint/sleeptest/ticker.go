@@ -34,7 +34,7 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 				mutated[v] = true
 			}
 		case *ast.SelectorExpr:
-			if e.Sel.Name == "C" && isTimeTicker(pass.TypesInfo.TypeOf(e.X)) {
+			if isTickerField(pass, e) {
 				tickerFieldWritten = true
 			}
 		}
@@ -159,6 +159,19 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 			pass.Reportf(n.Pos(), "wait on %s in a test outside a synctest bubble; wait on the event or run inside synctest.Test", name)
 		}
 	})
+}
+
+// isTickerField reports whether sel selects the C field that package time
+// declares, however it is reached: through a pointer or value, an explicit
+// dereference, or an embedding struct. Ticker and Timer both declare C, and
+// treating a Timer write the same way only drops reports.
+func isTickerField(pass *analysis.Pass, sel *ast.SelectorExpr) bool {
+	selection, ok := pass.TypesInfo.Selections[sel]
+	if !ok || selection.Kind() != types.FieldVal {
+		return false
+	}
+	field, ok := selection.Obj().(*types.Var)
+	return ok && field.IsField() && field.Name() == "C" && field.Pkg() != nil && field.Pkg().Path() == "time"
 }
 
 func isTickerOrChan(typ types.Type) bool {

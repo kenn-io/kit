@@ -56,7 +56,7 @@ func TestDeadlineAnalyzer(t *testing.T) {
 func TestTickerWaits(t *testing.T) {
 	Tickers = true
 	t.Cleanup(func() { Tickers = false })
-	analysistest.Run(t, analysistest.TestData(), Analyzer, "tickers", "tickerfield")
+	analysistest.Run(t, analysistest.TestData(), Analyzer, "tickers", "tickerfield", "tickeraddr", "tickerderef", "tickerpromoted")
 }
 
 func TestAllBudgets(t *testing.T) {
