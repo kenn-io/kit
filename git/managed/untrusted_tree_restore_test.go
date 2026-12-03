@@ -114,6 +114,15 @@ func TestRestoreTrustedCheckoutAfterSymlinkedProjectRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory symlinks need extra privileges on Windows")
 	}
+	for _, removeHooksPath := range []bool{false, true} {
+		t.Run(map[bool]string{false: "hooks path kept", true: "hooks path removed"}[removeHooksPath], func(t *testing.T) {
+			restoreAfterSymlinkedProjectRoot(t, removeHooksPath)
+		})
+	}
+}
+
+func restoreAfterSymlinkedProjectRoot(t *testing.T, removeHooksPath bool) {
+	t.Helper()
 	repo := initLifecycleRepo(t)
 	lifecycleGit(t, repo, "branch", "topic")
 	lifecycleGit(t, repo, "config", "merge.owned.driver", "true")
@@ -121,6 +130,9 @@ func TestRestoreTrustedCheckoutAfterSymlinkedProjectRoot(t *testing.T) {
 	require.NoError(t, os.Symlink(repo, alias))
 	path := createIsolatedTopic(t, alias)
 	require.NotEqual(t, "true", worktreeConfig(t, path, "merge.owned.driver"))
+	if removeHooksPath {
+		lifecycleGit(t, path, "config", "--worktree", "--unset", "core.hooksPath")
+	}
 
 	require.NoError(t, RestoreTrustedCheckout(t.Context(), RestoreTrustedCheckoutOptions{
 		Path: path, Runner: lifecycleTestRunner(t),

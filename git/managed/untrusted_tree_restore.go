@@ -2,13 +2,11 @@ package managedworktree
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -72,12 +70,14 @@ func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOpti
 		key, value, _ := strings.Cut(string(field), "\n")
 		entries = append(entries, entry{key, value})
 	}
-	// The merge-driver classifier directory is the hooks worktree as spelled at
+	// The merge-driver classifier directory is the hooks path as spelled at
 	// creation, which can be a symlink alias of the one resolved here.
 	classifierDirs := []string{hooksPath}
 	for _, e := range entries {
-		if e.key == "core.hookspath" && sameHooksPath(e.value, hooksPath) {
-			classifierDirs = append(classifierDirs, e.value)
+		if strings.HasPrefix(e.key, "merge.") && strings.HasSuffix(e.key, ".driver") {
+			if dir, ok := mergeDriverClassifierDir(e.value); ok && sameHooksPath(dir, hooksPath) {
+				classifierDirs = append(classifierDirs, dir)
+			}
 		}
 	}
 	// Unset a key only when every worktree-scoped value is one isolation wrote.
@@ -93,11 +93,6 @@ func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOpti
 		}
 		isolated[key] = previous && matches
 	}
-	// Remove core.hooksPath last: a retry after a partial failure still needs
-	// its spelling to recognize merge drivers written through a symlink.
-	slices.SortStableFunc(keys, func(a, b string) int {
-		return cmp.Compare(boolInt(a == "core.hookspath"), boolInt(b == "core.hookspath"))
-	})
 	for _, key := range keys {
 		if !isolated[key] {
 			continue
@@ -207,6 +202,22 @@ func isSafeMergeDriverCommand(value string, classifierDirs []string) bool {
 	return false
 }
 
+// mergeDriverClassifierDir returns the classifier directory embedded in a
+// safeMergeDriverCommand-shaped value. isSafeMergeDriverCommand still checks
+// the whole command.
+func mergeDriverClassifierDir(value string) (string, bool) {
+	_, rest, ok := strings.Cut(value, " -C ")
+	if !ok {
+		return "", false
+	}
+	quoted, _, ok := strings.Cut(rest, " diff --no-index ")
+	if !ok || !canonicalQuotedPath(quoted) {
+		return "", false
+	}
+	dir := strings.ReplaceAll(quoted[1:len(quoted)-1], `'\''`, "'")
+	return strings.ReplaceAll(dir, "%%", "%"), true
+}
+
 // canonicalQuotedPath reports whether quoted is exactly shellquote.Single of
 // an absolute path, so a shell expression in its place counts as an edit.
 func canonicalQuotedPath(quoted string) bool {
@@ -216,11 +227,4 @@ func canonicalQuotedPath(quoted string) bool {
 	unquoted := strings.ReplaceAll(quoted[1:len(quoted)-1], `'\''`, "'")
 	return shellquote.Single(unquoted) == quoted &&
 		(path.IsAbs(unquoted) || filepath.IsAbs(filepath.FromSlash(unquoted)))
-}
-
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
