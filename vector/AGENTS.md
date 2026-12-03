@@ -161,8 +161,8 @@ pipeline. Preserve these invariants when changing it.
   again, and reads again with the column if it has appeared. That is correct
   only while two rules hold: nothing drops the metric column, and a
   non-cosine generation is written only after the column exists.
-  `vector/spec/MetricColumn.tla` models this protocol and fails if either
-  the second check or the first rule is removed.
+  `vector/spec/MetricColumn.tla` models this protocol and fails if the
+  second check or either rule is removed.
 - sqlite-vec has no inner-product distance or vec0 metric. Inner-product
   generations score every row with `-(a.b) = |a| |q| (cosine distance - 1)`
   and never use vec0 `MATCH`. `|a|` is the row's Euclidean distance from a
@@ -181,8 +181,14 @@ A protocol that spans several SQL statements, which other processes can
 interleave with, gets a TLA+ model in `vector/spec` and an interleaving test
 that drives the real code.
 
-- Model one SQL statement per action. Each statement sees the committed
-  state when it runs: PostgreSQL READ COMMITTED and SQLite autocommit.
+- Model one SQL statement per action, and let each statement see the
+  committed state when it runs, as PostgreSQL READ COMMITTED and SQLite
+  autocommit statements do. Inside an explicit SQLite transaction, or under
+  PostgreSQL REPEATABLE READ, a statement sees an older snapshot, so this
+  rule allows more orders than the database does. That is safe for a
+  property that must hold in every order. When the property depends on a
+  snapshot or a lock, model the transaction's snapshot and locks
+  explicitly.
 - Keep the shipped protocol's configuration passing, and keep a mutation
   configuration for each guard and assumption that must fail on the named
   invariant. `vector/spec`'s test model-checks each with everystate, which

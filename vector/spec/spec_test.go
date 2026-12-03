@@ -29,6 +29,9 @@ func TestModels(t *testing.T) {
 		{"MetricColumn.tla", "MetricColumnNoRecheck.cfg", "NoMisread"},
 		// The second check relies on the column never being dropped.
 		{"MetricColumn.tla", "MetricColumnDrop.cfg", "NoMisread"},
+		// It also relies on writers adding the column before they create
+		// a non-cosine generation.
+		{"MetricColumn.tla", "MetricColumnEarlyWrite.cfg", "NoMisread"},
 	} {
 		t.Run(strings.TrimSuffix(tc.config, ".cfg"), func(t *testing.T) {
 			t.Parallel()

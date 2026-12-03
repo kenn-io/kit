@@ -27,7 +27,8 @@ CONSTANTS
     Gens,            \* generation keys
     Metrics,         \* metric names; must contain "cosine"
     ReaderRechecks,  \* TRUE: a lookup that read without the column checks again
-    ColumnCanDrop    \* TRUE: allow dropping the column, which no Kit code does
+    ColumnCanDrop,   \* TRUE: allow dropping the column, which no Kit code does
+    WritersWaitForColumn \* TRUE: a non-cosine generation needs the column first
 
 ASSUME "cosine" \in Metrics
 
@@ -107,11 +108,13 @@ WriterCheck(g, m) ==
 
 \* EnsureGeneration's INSERT. Without the column only cosine may be created,
 \* and the row's metric is NULL, which reads as cosine. ON CONFLICT keeps an
-\* existing row's metric.
+\* existing row's metric. With WritersWaitForColumn FALSE, a writer records a
+\* non-cosine generation before the column is visible, as a writer that
+\* inserts the row and adds the column in separate commits would.
 WriterInsert ==
     /\ wpc = "insert"
     /\ wpc' = "idle"
-    /\ IF ~wsaw /\ wmetric # "cosine"
+    /\ IF WritersWaitForColumn /\ ~wsaw /\ wmetric # "cosine"
        THEN UNCHANGED gens                      \* refused: needs the column
        ELSE IF wsaw /\ ~column
        THEN UNCHANGED gens                      \* the named column is gone: SQL error
