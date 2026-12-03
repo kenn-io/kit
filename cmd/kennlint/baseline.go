@@ -34,10 +34,12 @@ func runBaseline(args []string, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	path := flags.String("file", ".lint-baseline.yml", "repository baseline")
 	var rule, previous string
+	var refresh bool
 	if generate {
-		flags.StringVar(&rule, "rule", "", "new rule to baseline")
+		flags.StringVar(&rule, "rule", "", "rule to baseline")
+		flags.BoolVar(&refresh, "refresh", false, "rewrite selectors for an existing rule without increasing its count")
 	} else {
-		flags.StringVar(&previous, "previous", "", "previous baseline to enforce removals only")
+		flags.StringVar(&previous, "previous", "", "previous baseline to enforce non-growing counts")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -74,8 +76,14 @@ func runBaseline(args []string, stderr io.Writer) error {
 		}
 	}
 	if generate {
-		if err := f.Add(rule, current[rule]); err != nil {
-			return err
+		var updateErr error
+		if refresh {
+			updateErr = f.Refresh(rule, current[rule])
+		} else {
+			updateErr = f.Add(rule, current[rule])
+		}
+		if updateErr != nil {
+			return updateErr
 		}
 		data, err := yaml.Marshal(f)
 		if err != nil {

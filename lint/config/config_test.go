@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -146,4 +147,36 @@ func countOf(items []string, want string) int {
 		}
 	}
 	return n
+}
+
+func TestRenderFSBaseline(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	files := fstest.MapFS{
+		".lint-baseline.yml": {Data: []byte("kennlint/deadlinetest:\n  - path: pkg/a_test.go\n    source: '\t<-time.After(time.Minute)'\nexternal/style:\n  - path: web/a.css\n")},
+	}
+	overlay := []byte("baseline: .lint-baseline.yml\n")
+
+	out, err := RenderFS(overlay, files)
+	require.NoError(err)
+	assert.NotContains(string(out), "baseline:")
+	assert.NotContains(string(out), "external/style")
+	got := decode(t, out)
+	last := got.Linters.Exclusions.Rules[len(got.Linters.Exclusions.Rules)-1]
+	assert.Equal(map[string]any{
+		"linters": []any{"kennlint"},
+		"path":    `^pkg/a_test\.go$`,
+		"source":  "^\t<-time\\.After\\(time\\.Minute\\)$",
+		"text":    `^deadlinetest: `,
+	}, last)
+
+	raw, err := RenderFS(overlay, nil)
+	require.NoError(err)
+	assert.NotContains(string(raw), "pkg/a_test")
+
+	for _, bad := range []string{"baseline: ../debt.yml\n", "baseline: /abs.yml\n", "baseline: .\n", "baseline: 123\n"} {
+		_, err := RenderFS([]byte(bad), files)
+		require.ErrorContains(err, "baseline must be a relative file path")
+	}
 }

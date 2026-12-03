@@ -127,12 +127,35 @@ func (f File) Add(rule string, findings []Entry) error {
 		return fmt.Errorf("invalid rule ID %q", rule)
 	}
 	if _, ok := f[rule]; ok {
-		return fmt.Errorf("%s already has a baseline; remove cleaned entries by hand", rule)
+		return fmt.Errorf("%s already has a baseline; remove cleaned entries by hand or use -refresh", rule)
 	}
 	slices.SortFunc(findings, compare)
 	f[rule] = findings
 	if err := f.validate(); err != nil {
 		delete(f, rule)
+		return err
+	}
+	return nil
+}
+
+// Refresh rewrites selectors for an already-adopted rule (for example after
+// re-indentation, file renames, or reworded diagnostics) without allowing the
+// entry count to grow.
+func (f File) Refresh(rule string, findings []Entry) error {
+	if !validRule(rule) {
+		return fmt.Errorf("invalid rule ID %q", rule)
+	}
+	old, ok := f[rule]
+	if !ok {
+		return fmt.Errorf("%s has no baseline to refresh; omit -refresh to adopt it", rule)
+	}
+	if len(findings) > len(old) {
+		return fmt.Errorf("baseline grew for %s (%d -> %d)", rule, len(old), len(findings))
+	}
+	slices.SortFunc(findings, compare)
+	f[rule] = findings
+	if err := f.validate(); err != nil {
+		f[rule] = old
 		return err
 	}
 	return nil
@@ -169,22 +192,17 @@ func (f File) Check(current File) error {
 	return errors.Join(problems...)
 }
 
-// CheckPrevious permits new rules but only removals from existing rules.
+// CheckPrevious permits new rules and selector refreshes (such as re-indented
+// source lines, file renames, or reworded diagnostics) while rejecting any
+// increase in an existing rule's entry count or deletion of an adopted rule.
 func (f File) CheckPrevious(previous File) error {
 	for _, rule := range slices.Sorted(maps.Keys(previous)) {
 		entries, ok := f[rule]
 		if !ok {
 			return fmt.Errorf("keep the empty baseline list for %s", rule)
 		}
-		counts := make(map[Entry]int)
-		for _, e := range previous[rule] {
-			counts[e]++
-		}
-		for _, e := range entries {
-			if counts[e] == 0 {
-				return fmt.Errorf("baseline grew for %s in %s", rule, e.Path)
-			}
-			counts[e]--
+		if len(entries) > len(previous[rule]) {
+			return fmt.Errorf("baseline grew for %s (%d -> %d)", rule, len(previous[rule]), len(entries))
 		}
 	}
 	return nil

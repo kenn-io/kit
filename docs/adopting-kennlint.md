@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: codex/gpt-6.2-astra, at: "2026-12-03T19:00:40Z" }
+generated: { by: codex/gemini-4-neon-xhigh, at: "2026-12-03T20:38:30Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -184,17 +184,19 @@ linters:
             all-budgets: true
 ```
 
-`tickers` checks channel receives and ranges on `time.Tick` and
-`time.NewTicker`, including local channel aliases. Constructing or stopping a
-ticker alone is fine, as is checking one in a nonblocking select. The analyzer
-follows local bindings. A channel passed through another function can lose
-its association with the ticker.
+`tickers` checks blocking channel receives and ranges on `time.Tick` and
+`time.NewTicker`, including variables initialized once and never reassigned or
+address-taken. Constructing or stopping a ticker alone is fine, as is checking
+one in a nonblocking select. A reassigned variable or channel passed through
+another function is not reported.
 
 `all-budgets` checks the context deadline and timeout constructors (including
 their Cause forms), `time.After`, `time.NewTimer`, `time.AfterFunc` and the
 testify Eventually, EventuallyWithT and Never families, including methods and
-formatted variants. Variables and absolute deadlines count too. The existing
-checks of constant named budgets and `time.Now().Add` also cover long waits.
+formatted variants. Variables and absolute deadlines count too, while
+already-expired timers (`<= 0` constant durations, `time.Time{}`, and past
+`time.Now().Add` offsets) are exempt. The existing checks of positive constant
+named budgets and `time.Now().Add` also cover long waits.
 In this mode `deadlinetest` includes source files in test helper packages named
 `testutil` or ending in `test`. Both options default to false, and
 `sleeptest.eventually` remains independent. A test can wait for a signal, use
@@ -253,14 +255,28 @@ entry fails with its rule, path and selectors. Delete that occurrence, render
 the config again, and commit both changes with the cleanup. Keep the rule
 with an empty list (`[]`) after removing its last entry.
 
+Running `baseline check` requires a second golangci-lint pass using the
+`-no-baseline` config so existing violations appear in `findings.json`.
+
 On pull requests, also compare against the baseline at the merge base.
-This rejects hand-added entries for an existing guard while allowing the
-first list for a new guard. Use an empty mapping (`{}`) as the previous file
+This rejects any increase in an existing guard's entry count (and rejects
+deleting an adopted rule's empty list) while allowing the first list for a
+new guard and allowing selector updates after re-indentation, file renames,
+or reworded diagnostics. Use an empty mapping (`{}`) as the previous file
 for the first adoption.
 
 ```sh
 git show "$(git merge-base HEAD origin/main):.lint-baseline.yml" > previous.yml
 kennlint baseline check -previous previous.yml findings.json
+```
+
+When re-indentation, a rename, or an upgraded linter changes existing
+selectors without adding violations, refresh that rule's entries and
+regenerate `.golangci.yml`:
+
+```sh
+kennlint baseline generate -refresh -rule kennlint/deadlinetest findings.json
+kennlint config
 ```
 
 A grep or frontend check can emit a second report in the same JSON shape.

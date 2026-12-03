@@ -77,4 +77,13 @@ func TestBaselineLifecycle(t *testing.T) {
 	require.NoError(os.WriteFile(file, saved, 0o600))
 	writeIssues(issue, external)
 	require.ErrorContains(runBaseline([]string{"check", "-file", file, "-previous", old, report}, io.Discard), "baseline grew")
+
+	// Refreshing selectors after re-indentation keeps count unchanged and passes -previous.
+	require.NoError(os.WriteFile(old, saved, 0o600))
+	const indented = `{"FromLinter":"kennlint","Text":"deadlinetest: wait (5s)","Pos":{"Filename":"a+b/test.go","Line":2},"SourceLines":["before","    wait()"],"LineRange":{"From":1}}`
+	writeIssues(indented, external)
+	require.NoError(runBaseline([]string{"generate", "-refresh", "-file", file, "-rule", "kennlint/deadlinetest", report}, io.Discard))
+	require.NoError(runBaseline([]string{"check", "-file", file, "-previous", old, report}, io.Discard))
+	writeIssues(indented, indented, external)
+	require.ErrorContains(runBaseline([]string{"generate", "-refresh", "-file", file, "-rule", "kennlint/deadlinetest", report}, io.Discard), "baseline grew")
 }
