@@ -85,6 +85,21 @@ func reboundInside(ctx c.Context, db *dbAlias) {
 	defer func() { _ = db.PingContext(cleanup) }()
 }
 
+// The only assignment reads the variable itself; the check must still end.
+func selfReferential(db *dbAlias, key string) {
+	var chained c.Context
+	grow := func() { chained = c.WithValue(chained, key, key) }
+	grow()
+	if chained != nil {
+		_ = db.PingContext(chained)
+	}
+	defer func() {
+		if chained != nil {
+			_ = db.PingContext(chained)
+		}
+	}()
+}
+
 func capturedCaller(ctx c.Context, db *dbAlias) {
 	defer func() { _ = db.PingContext(ctx) }()
 }

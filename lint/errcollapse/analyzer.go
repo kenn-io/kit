@@ -21,7 +21,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
-	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
 
 	"go.kenn.io/kit/lint/internal/errbranch"
@@ -52,7 +51,7 @@ func run(pass *analysis.Pass) (any, error) {
 			case nil:
 				domain = true
 			case *ast.Ident:
-				if v, ok := info.Uses[checked].(*types.Var); ok {
+				if v, ok := info.Uses[checked].(*types.Var); ok && !slices.Contains(guarded, v) {
 					guarded = append(guarded, v)
 				}
 			}
@@ -61,8 +60,7 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		for use := range branch.Child(stmt.Body).Preorder((*ast.Ident)(nil)) {
-			// Overwriting the error does not read it.
-			if use.ParentEdgeKind() == edge.AssignStmt_Lhs {
+			if !errbranch.Reads(use) {
 				continue
 			}
 			if i := slices.Index(guarded, varOf(info, use)); i >= 0 {

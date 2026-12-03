@@ -91,6 +91,9 @@ func blocking(fn *types.Func) bool {
 }
 
 func unbounded(value ssa.Value) bool {
+	// A captured variable whose one assignment reads the variable itself
+	// forms a cycle, so each load is followed once.
+	var loads []*ssa.UnOp
 	for {
 		switch v := value.(type) {
 		case *ssa.Call:
@@ -121,9 +124,10 @@ func unbounded(value ssa.Value) bool {
 		case *ssa.UnOp:
 			// A variable that a closure captures lives in a cell, and
 			// every read of it is a load.
-			if v.Op != token.MUL {
+			if v.Op != token.MUL || slices.Contains(loads, v) {
 				return false
 			}
+			loads = append(loads, v)
 			stored := soleStore(v.X)
 			if stored == nil {
 				return false

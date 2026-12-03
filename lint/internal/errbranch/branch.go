@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 
+	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
 )
 
@@ -39,6 +40,12 @@ func NonNilError(info *types.Info, expr ast.Expr) ast.Expr {
 	return ast.Unparen(value)
 }
 
+// Reads reports whether a use of a variable reads it. An assignment target
+// only overwrites the variable.
+func Reads(use inspector.Cursor) bool {
+	return use.UnparenEnclosing().ParentEdgeKind() != edge.AssignStmt_Lhs
+}
+
 // Exit says what the last statement of an error branch does to the error.
 type Exit int
 
@@ -63,7 +70,8 @@ const (
 // fallible reports whether the enclosing function has an error result, so
 // it could have returned the error instead.
 func ExitOf(info *types.Info, branch inspector.Cursor, checked *types.Var) (exit Exit, fallible bool) {
-	body := branch.Node().(*ast.IfStmt).Body.List
+	block := branch.Node().(*ast.IfStmt).Body
+	body := block.List
 	if len(body) == 0 {
 		return Kept, false
 	}
@@ -94,13 +102,20 @@ func ExitOf(info *types.Info, branch inspector.Cursor, checked *types.Var) (exit
 	case *ast.BranchStmt:
 		// A labeled branch leaves at least the innermost statement, so the
 		// innermost one decides for both forms.
-		if left := leftBlock(branch, last.Tok); left != nil && declaredIn(checked, left) {
+		if left := leftScope(branch, last.Tok); left != nil && declaredIn(checked, left) {
 			return Skip, fallible
 		}
 	case *ast.ReturnStmt:
 		if len(last.Results) == 0 {
 			if checked.Kind() == types.ResultVar {
 				return Kept, fallible
+			}
+			// A branch that sets a named error result returns that one.
+			for use := range branch.Child(block).Preorder((*ast.Ident)(nil)) {
+				v, ok := info.Uses[use.Node().(*ast.Ident)].(*types.Var)
+				if ok && v.Kind() == types.ResultVar && !Reads(use) && types.Implements(v.Type(), errorType) {
+					return OtherResult, fallible
+				}
 			}
 			return BareReturn, fallible
 		}
@@ -132,7 +147,7 @@ func ExitOf(info *types.Info, branch inspector.Cursor, checked *types.Var) (exit
 func ReadByClosure(info *types.Info, branch inspector.Cursor, v *types.Var) bool {
 	for fn := range branch.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
 		for use := range fn.Preorder((*ast.Ident)(nil)) {
-			if info.Uses[use.Node().(*ast.Ident)] != v {
+			if info.Uses[use.Node().(*ast.Ident)] != v || !Reads(use) {
 				continue
 			}
 			for lit := range use.Enclosing((*ast.FuncLit)(nil)) {
@@ -151,9 +166,12 @@ func declaredIn(v *types.Var, scope ast.Node) bool {
 	return scope.Pos() <= v.Pos() && v.Pos() < scope.End()
 }
 
-// leftBlock returns the body of the innermost statement that a continue or
-// break leaves, or nil for goto and fallthrough.
-func leftBlock(c inspector.Cursor, tok token.Token) *ast.BlockStmt {
+// leftScope returns the part of the innermost statement whose variables a
+// continue or break ends, or nil for goto and fallthrough. A break ends the
+// whole statement, and so does the next iteration of a range loop, whose
+// variables are new each time. Variables in the header of a for loop are
+// still read by its condition after a continue, so only the body counts.
+func leftScope(c inspector.Cursor, tok token.Token) ast.Node {
 	kinds := []ast.Node{(*ast.ForStmt)(nil), (*ast.RangeStmt)(nil)}
 	if tok == token.BREAK {
 		kinds = append(kinds, (*ast.SwitchStmt)(nil), (*ast.TypeSwitchStmt)(nil), (*ast.SelectStmt)(nil))
@@ -161,18 +179,10 @@ func leftBlock(c inspector.Cursor, tok token.Token) *ast.BlockStmt {
 		return nil
 	}
 	for stmt := range c.Enclosing(kinds...) {
-		switch n := stmt.Node().(type) {
-		case *ast.ForStmt:
-			return n.Body
-		case *ast.RangeStmt:
-			return n.Body
-		case *ast.SwitchStmt:
-			return n.Body
-		case *ast.TypeSwitchStmt:
-			return n.Body
-		case *ast.SelectStmt:
-			return n.Body
+		if loop, ok := stmt.Node().(*ast.ForStmt); ok && tok == token.CONTINUE {
+			return loop.Body
 		}
+		return stmt.Node()
 	}
 	return nil
 }

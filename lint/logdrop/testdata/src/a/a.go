@@ -61,6 +61,26 @@ func bare(run func() error) (n int, err error) {
 	return 1, nil
 }
 
+func ranged(failures []error) error {
+	for _, err := range failures {
+		if err != nil { // want "return or wrap err"
+			log.Print(err)
+			continue
+		}
+	}
+	return nil
+}
+
+// The branch sets the named result, so the caller gets an error.
+func replaced(run func() error) (err error) {
+	if failure := run(); failure != nil {
+		log.Print(failure)
+		err = errPublic
+		return
+	}
+	return nil
+}
+
 // A function with no error result has nowhere else to send the error.
 func handler(w io.Writer, read func() error) {
 	if err := read(); err != nil {

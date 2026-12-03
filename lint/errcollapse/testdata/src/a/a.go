@@ -31,6 +31,30 @@ func stop(readers []func() (int, error)) {
 	}
 }
 
+// A range loop makes a new error for each iteration.
+func ranged(failures []error, empty bool) {
+	for _, err := range failures {
+		if err != nil || empty { // want "handle err in its own branch first"
+			continue
+		}
+	}
+}
+
+// A break ends the loop and its header variables with it. After a continue
+// the loop's own statements read them again.
+func header(read func() (int, error)) {
+	for n, err := read(); ; n, err = read() {
+		if err != nil || n == 0 { // want "handle err in its own branch first"
+			break
+		}
+	}
+	for n, err := read(); err == nil; n, err = read() {
+		if err != nil || n == 0 {
+			continue
+		}
+	}
+}
+
 // The error outlives the loop, so code after the loop can still return it.
 func outlives(flags []bool, work func() error) error {
 	var err error
@@ -117,6 +141,24 @@ func observed(empty bool, read func() error, record func(error)) bool {
 	return true
 }
 
+// A closure that only assigns the error does not handle it.
+func assignedByClosure(empty bool, work func() error) bool {
+	var err error
+	attempt := func() { err = work() }
+	attempt()
+	if err != nil || empty { // want "handle err in its own branch first"
+		return false
+	}
+	return true
+}
+
+func repeated(err error, empty bool) error {
+	if err != nil || empty || err != nil {
+		return err
+	}
+	return nil
+}
+
 func twoErrors(first, second, third error, flush func() error) {
 	if first != nil || second != nil {
 		return
@@ -174,6 +216,10 @@ func overwritten(parse func() (int, error)) bool {
 	n, err := parse()
 	if err != nil || n < 0 { // want "handle err in its own branch first"
 		err = nil
+		return false
+	}
+	if err != nil || n > 10 { // want "handle err in its own branch first"
+		(err) = nil
 		return false
 	}
 	return err == nil

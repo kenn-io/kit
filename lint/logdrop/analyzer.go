@@ -50,8 +50,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		logged := false
 		for use := range branch.Child(stmt.Body).Preorder((*ast.Ident)(nil)) {
-			// Overwriting the error does not read it.
-			if info.Uses[use.Node().(*ast.Ident)] != v || use.ParentEdgeKind() == edge.AssignStmt_Lhs {
+			if info.Uses[use.Node().(*ast.Ident)] != v || !errbranch.Reads(use) {
 				continue
 			}
 			logged = isLogged(info, targets, use)
