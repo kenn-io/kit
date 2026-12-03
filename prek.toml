@@ -80,6 +80,15 @@ require_serial = true
 priority = 5
 
 [[repos.hooks]]
+id = "kennlint-workflows"
+name = "kennlint GitHub workflows"
+language = "system"
+entry = "go run ./cmd/kennlint workflows"
+files = "^\\.github/.*\\.ya?ml$"
+require_serial = true
+priority = 5
+
+[[repos.hooks]]
 id = "nilaway"
 name = "nilaway"
 language = "system"

@@ -2,6 +2,7 @@
 // golangci-lint configuration.
 //
 //	kennlint run [analysis flags] ./...
+//	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
 //	kennlint sql [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
@@ -33,7 +34,8 @@ import (
 
 const usage = `usage:
   kennlint run [analysis flags] [packages]   run the kit analyzers (go vet style)
-  kennlint workflow-retries [path ...]       report downloads missing retries in workflow YAML (default: .github)
+  kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
+  kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
@@ -46,58 +48,69 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	switch os.Args[1] {
-	case "run":
+	if os.Args[1] == "run" {
 		// multichecker parses os.Args itself; drop the subcommand.
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 		multichecker.Main(lint.Analyzers()...)
+		return
+	}
+	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func runCLI(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
 	case "sql":
-		n, err := runSQL(os.Args[2:], os.Stdout)
+		n, err := runSQL(args[1:], stdout)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint sql: %v\n", err)
-			os.Exit(2)
+			fmt.Fprintf(stderr, "kennlint sql: %v\n", err)
+			return 2
 		}
 		if n > 0 {
-			os.Exit(1)
+			return 1
 		}
-	case "workflow-retries":
-		n, err := runWorkflowRetries(os.Args[2:], os.Stdout)
+	case "workflows", "workflow-retries":
+		n, err := runWorkflows(args[1:], stdout)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint workflow-retries: %v\n", err)
-			os.Exit(2)
+			fmt.Fprintf(stderr, "kennlint %s: %v\n", args[0], err)
+			return 2
 		}
 		if n > 0 {
-			os.Exit(1)
+			return 1
 		}
 	case "frontmatter":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		n, err := runFrontmatter(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		n, err := runFrontmatter(ctx, args[1:], stdout, stderr)
 		stop()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint frontmatter: %v\n", err)
-			os.Exit(2)
+			fmt.Fprintf(stderr, "kennlint frontmatter: %v\n", err)
+			return 2
 		}
 		if n > 0 {
-			os.Exit(1)
+			return 1
 		}
 	case "config":
-		if err := runConfig(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint config: %v\n", err)
-			os.Exit(1)
+		if err := runConfig(args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "kennlint config: %v\n", err)
+			return 1
 		}
 	case "profile":
-		if err := runProfile(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint profile: %v\n", err)
-			os.Exit(1)
+		if err := runProfile(args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "kennlint profile: %v\n", err)
+			return 1
 		}
 	case "analyzers":
 		for _, a := range lint.Analyzers() {
-			fmt.Printf("%-14s %s\n", a.Name, a.Doc)
+			fmt.Fprintf(stdout, "%-14s %s\n", a.Name, a.Doc)
 		}
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
+	return 0
 }
 
 // errDrift reports that the committed configuration differs from the render.

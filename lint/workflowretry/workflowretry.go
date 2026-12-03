@@ -38,8 +38,9 @@ func Scan(src []byte) ([]Finding, error) {
 			return
 		}
 		for i, step := range steps.Content {
-			for step.Kind == yaml.AliasNode {
-				step = step.Alias
+			step = yamlnode.ResolveAlias(step)
+			if step == nil {
+				continue
 			}
 			if message := unretriedAction(step); message != "" {
 				key := keyNode(step, "uses")
@@ -129,14 +130,7 @@ func keyNode(node *yaml.Node, key string) *yaml.Node {
 }
 
 func value(node *yaml.Node, key string) *yaml.Node {
-	for node != nil && node.Kind == yaml.AliasNode {
-		node = node.Alias
-	}
-	result := yamlnode.MappingValue(node, key)
-	for result != nil && result.Kind == yaml.AliasNode {
-		result = result.Alias
-	}
-	return result
+	return yamlnode.ResolveAlias(yamlnode.MappingValue(yamlnode.ResolveAlias(node), key))
 }
 
 func text(node *yaml.Node, key string) string {
