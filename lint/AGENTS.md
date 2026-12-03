@@ -69,6 +69,12 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   defined row type can add any method.
 - Diagnostic strings are asserted in fixture `// want` comments; change both
   together.
+- `errcollapse` and `logdrop` report only an error the function really
+  drops. `errcollapse` leaves nil error results to `nilerr`. `logdrop` covers
+  the logged errors `nilerr` skips, and only in a function that has an error
+  result. Do not widen either to an exit after which the error can still be
+  read: a variable that outlives its loop, a named result, or a variable a
+  closure reads.
 - The canonical configuration must stay valid for the golangci-lint version in
   the kit `Makefile`, and `kennlint config` must render it without warnings.
   Adding a linter to the canonical config affects every consuming repository;

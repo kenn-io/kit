@@ -1,7 +1,9 @@
 package a
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	structured "log/slog"
 )
@@ -11,6 +13,8 @@ type sink[T any] struct{}
 
 func (sink[T]) Error(string, ...any) {}
 
+var errPublic = errors.New("request failed")
+
 func dropped[T any](s *logger, err error, value T) error {
 	if err != nil { // want "return or wrap err"
 		s.Error("read", "error", err, "value", value)
@@ -19,22 +23,111 @@ func dropped[T any](s *logger, err error, value T) error {
 	return nil
 }
 
-func methodValue(s *logger, err error) {
+func methodValue(s *logger, jobs []func() error) error {
 	write := s.Error
-	for {
+	for _, job := range jobs {
+		err := job()
 		if err != nil { // want "return or wrap err"
 			write("read", "error", err)
 			continue
 		}
-		break
+	}
+	return nil
+}
+
+func stopped(jobs []func() error) error {
+	for _, job := range jobs {
+		if err := job(); err != nil { // want "return or wrap err"
+			log.Print(err)
+			break
+		}
+	}
+	return nil
+}
+
+func printed(err error) error {
+	if err != nil { // want "return or wrap err"
+		log.Printf("read: %s", err.Error())
+		return nil
+	}
+	return nil
+}
+
+func bare(run func() error) (n int, err error) {
+	if failure := run(); failure != nil { // want "return or wrap failure"
+		log.Print(failure)
+		return
+	}
+	return 1, nil
+}
+
+// A function with no error result has nowhere else to send the error.
+func handler(w io.Writer, read func() error) {
+	if err := read(); err != nil {
+		structured.Error("read", "error", err)
+		fmt.Fprint(w, "internal error")
+		return
 	}
 }
 
-func printed(err error) {
-	if err != nil { // want "return or wrap err"
-		log.Printf("read: %s", err.Error())
-		return
+func worker(jobs <-chan func() error) {
+	for job := range jobs {
+		if err := job(); err != nil {
+			log.Printf("job: %v", err)
+			continue
+		}
 	}
+}
+
+// The literal decides, not the function around it.
+func closures(run func() error, group func(func() error)) error {
+	go func() {
+		if err := run(); err != nil {
+			log.Print(err)
+			return
+		}
+	}()
+	group(func() error {
+		if err := run(); err != nil { // want "return or wrap err"
+			log.Print(err)
+			return nil
+		}
+		return nil
+	})
+	return nil
+}
+
+// The caller still learns of the failure.
+func sanitized(err error) error {
+	if err != nil {
+		log.Print(err)
+		return errPublic
+	}
+	return nil
+}
+
+// The last error outlives the loop and is returned after it.
+func retry(attempt func() error) error {
+	var lastErr error
+	for range 3 {
+		if lastErr = attempt(); lastErr != nil {
+			structured.Warn("attempt failed", "error", lastErr)
+			continue
+		}
+		return nil
+	}
+	return lastErr
+}
+
+// A deferred handler still sees the error after the early return.
+func observed(run func() error, record func(error)) error {
+	var err error
+	defer func() { record(err) }()
+	if err = run(); err != nil {
+		log.Print(err)
+		return nil
+	}
+	return nil
 }
 
 func forwarded(err error, ch chan error, save func(error), saved *error) error {
@@ -64,13 +157,14 @@ func forwarded(err error, ch chan error, save func(error), saved *error) error {
 	return nil
 }
 
-func changed(err error, other func(...any)) {
+func changed(err error, other func(...any)) error {
 	write := log.Print
 	write = other
 	if err != nil {
 		write(err)
-		return
+		return nil
 	}
+	return nil
 }
 
 func named() (err error) {
@@ -81,9 +175,54 @@ func named() (err error) {
 	return nil
 }
 
-func attribute(err error) {
+func cleared(err error) error {
+	if err != nil { // want "return or wrap err"
+		log.Print(err)
+		err = nil
+		return nil
+	}
+	return err
+}
+
+func attributes(err error) error {
 	if err != nil { // want "return or wrap err"
 		structured.Error("read", structured.Any("cause", err))
-		return
+		return nil
 	}
+	if err != nil { // want "return or wrap err"
+		structured.Error("read", structured.String("cause", err.Error()))
+		return nil
+	}
+	if err != nil { // want "return or wrap err"
+		structured.Error("read", structured.Group("details", structured.Any("cause", err)))
+		return nil
+	}
+	return nil
+}
+
+func messages(err error) error {
+	if err != nil { // want "return or wrap err"
+		log.Print("read: " + err.Error())
+		return nil
+	}
+	if err != nil { // want "return or wrap err"
+		log.Print(fmt.Sprintf("read: %v", err))
+		return nil
+	}
+	return nil
+}
+
+// A message or attribute that goes elsewhere carries the error with it.
+func kept(err error, save func(string), keep func(structured.Attr)) error {
+	if err != nil {
+		log.Print("read failed")
+		save("read: " + err.Error())
+		return nil
+	}
+	if err != nil {
+		log.Print("read failed")
+		keep(structured.Any("cause", err))
+		return nil
+	}
+	return nil
 }

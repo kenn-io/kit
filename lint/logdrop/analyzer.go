@@ -1,78 +1,128 @@
-// Package logdrop reports error branches that log a failure and then discard it.
+// Package logdrop reports error branches that log a failure and then hide it
+// from the caller.
+//
+// nilerr does not cover this: it skips any branch that passes the error to a
+// call, and a log call is one. The check applies only where the function
+// could have returned the error. A function with no error result, such as an
+// HTTP handler or a worker loop, has nowhere else to send it, so logging is
+// its handling. A return of a different, non-nil error still tells the
+// caller about the failure and is not reported.
+//
+// Only the standard log and log/slog packages count as loggers. An error
+// copied to another variable before the branch is not followed.
 package logdrop
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
 
 	"go.kenn.io/kit/lint/internal/calltarget"
 	"go.kenn.io/kit/lint/internal/errbranch"
 )
 
-// Analyzer reports errors used only for logging before a return or continue.
+// Analyzer reports errors used only for logging before the function reports success.
 var Analyzer = &analysis.Analyzer{
 	Name:     "logdrop",
-	Doc:      "reports error branches that only log the error before returning or continuing",
+	Doc:      "reports error branches that only log the error and then return nil, continue, or break",
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
 	root := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector).Root()
-	targets := calltarget.New(root, pass.TypesInfo)
+	info := pass.TypesInfo
+	targets := calltarget.New(root, info)
 	for branch := range root.Preorder((*ast.IfStmt)(nil)) {
 		stmt := branch.Node().(*ast.IfStmt)
-		v := errbranch.CheckedError(pass.TypesInfo, stmt.Cond)
-		if v == nil || !errbranch.DropsOnExit(branch, v) {
+		v := errbranch.CheckedError(info, stmt.Cond)
+		if v == nil {
+			continue
+		}
+		exit, fallible := errbranch.ExitOf(info, branch, v)
+		if !fallible || exit == errbranch.Kept || exit == errbranch.OtherResult {
 			continue
 		}
 		logged := false
 		for use := range branch.Child(stmt.Body).Preorder((*ast.Ident)(nil)) {
-			if pass.TypesInfo.Uses[use.Node().(*ast.Ident)] != v {
+			// Overwriting the error does not read it.
+			if info.Uses[use.Node().(*ast.Ident)] != v || use.ParentEdgeKind() == edge.AssignStmt_Lhs {
 				continue
 			}
-			logged = isLogged(pass.TypesInfo, targets, use)
+			logged = isLogged(info, targets, use)
 			if !logged {
 				break
 			}
 		}
-		if logged {
+		if logged && !errbranch.ReadByClosure(info, branch, v) {
 			pass.Reportf(stmt.Pos(), "logging discards %s on exit; return or wrap %s with context", v.Name(), v.Name())
 		}
 	}
 	return nil, nil
 }
 
+// isLogged follows a use of the error outward through err.Error(), string
+// concatenation, fmt formatting, and slog attributes. The use is logged only
+// when that chain ends as an argument of a standard logger.
 func isLogged(info *types.Info, targets calltarget.Resolver, use inspector.Cursor) bool {
-	// Accept err.Error() as well as err when passed directly to a logger.
-	parent := use.UnparenEnclosing().Parent()
-	if sel, ok := parent.Node().(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" {
-		call := parent.UnparenEnclosing().Parent()
-		if invoke, ok := call.Node().(*ast.CallExpr); !ok || ast.Unparen(invoke.Fun) != sel {
+	value := use.UnparenEnclosing()
+	if value.ParentEdgeKind() == edge.SelectorExpr_X {
+		method := value.Parent()
+		invoked := method.UnparenEnclosing()
+		if method.Node().(*ast.SelectorExpr).Sel.Name != "Error" || invoked.ParentEdgeKind() != edge.CallExpr_Fun {
 			return false
 		}
-		parent = call.UnparenEnclosing().Parent()
+		value = invoked.Parent().UnparenEnclosing()
 	}
-	call, ok := parent.Node().(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	fn := targets.Func(info, call)
-	// An inline attribute belongs to the logger only when passed to it.
-	if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "log/slog" && fn.Name() == "Any" {
-		outer, ok := parent.UnparenEnclosing().Parent().Node().(*ast.CallExpr)
-		if !ok {
+	for {
+		parent := value.Parent()
+		switch value.ParentEdgeKind() {
+		case edge.BinaryExpr_X, edge.BinaryExpr_Y:
+			if parent.Node().(*ast.BinaryExpr).Op != token.ADD {
+				return false
+			}
+		case edge.CallExpr_Args:
+			fn := targets.Func(info, parent.Node().(*ast.CallExpr))
+			if fn == nil || fn.Pkg() == nil {
+				return false
+			}
+			if !formats(fn) {
+				return logs(fn)
+			}
+		default:
 			return false
 		}
-		fn = targets.Func(info, outer)
+		value = parent.UnparenEnclosing()
 	}
-	if fn == nil || fn.Pkg() == nil {
+}
+
+// formats reports whether fn only builds a message or attribute from its
+// arguments, so its result decides where the error goes.
+func formats(fn *types.Func) bool {
+	if fn.Signature().Recv() != nil {
 		return false
 	}
+	switch fn.Pkg().Path() {
+	case "fmt":
+		switch fn.Name() {
+		case "Sprint", "Sprintf", "Sprintln", "Errorf":
+			return true
+		}
+	case "log/slog":
+		switch fn.Name() {
+		case "Any", "String", "Group":
+			return true
+		}
+	}
+	return false
+}
+
+func logs(fn *types.Func) bool {
 	switch fn.Pkg().Path() {
 	case "log":
 		switch fn.Name() {
