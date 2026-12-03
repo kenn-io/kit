@@ -70,8 +70,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 		for _, v := range guarded {
-			switch exit, _ := errbranch.ExitOf(info, branch, v); exit {
-			case errbranch.Kept, errbranch.NilError:
+			if exit, _ := errbranch.ExitOf(info, branch, v); exit == errbranch.Kept || exit == errbranch.NilError {
 				continue
 			}
 			if !errbranch.ReadByClosure(info, branch, v) {

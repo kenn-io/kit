@@ -94,15 +94,7 @@ func ExitOf(info *types.Info, branch inspector.Cursor, checked *types.Var) (exit
 	case *ast.BranchStmt:
 		// A labeled branch leaves at least the innermost statement, so the
 		// innermost one decides for both forms.
-		var left *ast.BlockStmt
-		switch last.Tok {
-		case token.CONTINUE:
-			left = innermostBody(branch, (*ast.ForStmt)(nil), (*ast.RangeStmt)(nil))
-		case token.BREAK:
-			left = innermostBody(branch, (*ast.ForStmt)(nil), (*ast.RangeStmt)(nil),
-				(*ast.SwitchStmt)(nil), (*ast.TypeSwitchStmt)(nil), (*ast.SelectStmt)(nil))
-		}
-		if left != nil && declaredIn(checked, left) {
+		if left := leftBlock(branch, last.Tok); left != nil && declaredIn(checked, left) {
 			return Skip, fallible
 		}
 	case *ast.ReturnStmt:
@@ -159,7 +151,15 @@ func declaredIn(v *types.Var, scope ast.Node) bool {
 	return scope.Pos() <= v.Pos() && v.Pos() < scope.End()
 }
 
-func innermostBody(c inspector.Cursor, kinds ...ast.Node) *ast.BlockStmt {
+// leftBlock returns the body of the innermost statement that a continue or
+// break leaves, or nil for goto and fallthrough.
+func leftBlock(c inspector.Cursor, tok token.Token) *ast.BlockStmt {
+	kinds := []ast.Node{(*ast.ForStmt)(nil), (*ast.RangeStmt)(nil)}
+	if tok == token.BREAK {
+		kinds = append(kinds, (*ast.SwitchStmt)(nil), (*ast.TypeSwitchStmt)(nil), (*ast.SelectStmt)(nil))
+	} else if tok != token.CONTINUE {
+		return nil
+	}
 	for stmt := range c.Enclosing(kinds...) {
 		switch n := stmt.Node().(type) {
 		case *ast.ForStmt:
