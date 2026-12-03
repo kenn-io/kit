@@ -10,6 +10,7 @@ package lint
 import (
 	"golang.org/x/tools/go/analysis"
 
+	"go.kenn.io/kit/lint/detachedctx"
 	"go.kenn.io/kit/lint/errcollapse"
 	"go.kenn.io/kit/lint/errtext"
 	"go.kenn.io/kit/lint/interfacecheck"
@@ -41,6 +42,7 @@ func Analyzers() []*analysis.Analyzer {
 func OptionalAnalyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
 		errcollapse.Analyzer,
+		detachedctx.Analyzer,
 		literaltimeout.Analyzer,
 		logdrop.Analyzer,
 	}
