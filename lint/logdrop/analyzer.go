@@ -8,6 +8,11 @@
 // its handling. A return of a different, non-nil error still tells the
 // caller about the failure and is not reported.
 //
+// A continue or break is reported only when the statement right after the
+// loop or switch it leaves returns a nil error, so a retry loop that gives up
+// with an error is not. A bare return is reported only when the function
+// never mentions its named error result, which could already hold a failure.
+//
 // Only the standard log and log/slog packages count as loggers. An error
 // copied to another variable before the branch is not followed.
 package logdrop
@@ -29,7 +34,7 @@ import (
 // Analyzer reports errors used only for logging before the function reports success.
 var Analyzer = &analysis.Analyzer{
 	Name:     "logdrop",
-	Doc:      "reports error branches that only log the error and then return nil, continue, or break",
+	Doc:      "reports error branches that only log the error before the function reports success",
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 	Run:      run,
 }
@@ -45,7 +50,20 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		exit, fallible := errbranch.ExitOf(info, branch, v)
-		if !fallible || exit == errbranch.Kept || exit == errbranch.OtherResult {
+		if !fallible {
+			continue
+		}
+		switch exit {
+		case errbranch.NilError:
+		case errbranch.Skip:
+			if !errbranch.SucceedsAfterSkip(info, branch, v) {
+				continue
+			}
+		case errbranch.BareReturn:
+			if errbranch.UsesErrorResult(info, branch) {
+				continue
+			}
+		default:
 			continue
 		}
 		logged := false

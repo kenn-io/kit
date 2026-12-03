@@ -75,22 +75,7 @@ func ExitOf(info *types.Info, branch inspector.Cursor, checked *types.Var) (exit
 	if len(body) == 0 {
 		return Kept, false
 	}
-	// A function without results has a nil tuple, so track the signature.
-	var sig *types.Signature
-	for fn := range branch.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
-		if !declaredIn(checked, fn.Node()) {
-			return Kept, false
-		}
-		switch n := fn.Node().(type) {
-		case *ast.FuncDecl:
-			if obj, ok := info.Defs[n.Name].(*types.Func); ok {
-				sig = obj.Signature()
-			}
-		case *ast.FuncLit:
-			sig, _ = info.TypeOf(n).(*types.Signature)
-		}
-		break
-	}
+	sig := signature(info, branch, checked)
 	if sig == nil {
 		return Kept, false
 	}
@@ -119,25 +104,118 @@ func ExitOf(info *types.Info, branch inspector.Cursor, checked *types.Var) (exit
 			}
 			return BareReturn, fallible
 		}
-		if len(last.Results) != results.Len() {
-			return OtherResult, fallible // return f() spreads a call's results
-		}
-		nilErrors := 0
-		for i, value := range last.Results {
-			if !types.Implements(results.At(i).Type(), errorType) {
-				continue
-			}
-			if !info.Types[value].IsNil() {
-				return OtherResult, fallible
-			}
-			nilErrors++
-		}
-		if nilErrors > 0 {
+		if nilErrorReturn(info, last, results) {
 			return NilError, fallible
 		}
 		return OtherResult, fallible
 	}
 	return Kept, fallible
+}
+
+// signature returns the signature of the function that encloses branch, or
+// nil when checked is declared outside it. A function without results has a
+// nil tuple, so callers need the signature rather than its results.
+func signature(info *types.Info, branch inspector.Cursor, checked *types.Var) *types.Signature {
+	for fn := range branch.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
+		if !declaredIn(checked, fn.Node()) {
+			return nil
+		}
+		switch n := fn.Node().(type) {
+		case *ast.FuncDecl:
+			if obj, ok := info.Defs[n.Name].(*types.Func); ok {
+				return obj.Signature()
+			}
+		case *ast.FuncLit:
+			sig, _ := info.TypeOf(n).(*types.Signature)
+			return sig
+		}
+		break
+	}
+	return nil
+}
+
+// nilErrorReturn reports whether ret lists every result and all of its error
+// results are nil. A return f() spreads a call's results and is not one.
+func nilErrorReturn(info *types.Info, ret *ast.ReturnStmt, results *types.Tuple) bool {
+	if len(ret.Results) != results.Len() {
+		return false
+	}
+	nilErrors := 0
+	for i, value := range ret.Results {
+		if !types.Implements(results.At(i).Type(), errorType) {
+			continue
+		}
+		if !info.Types[value].IsNil() {
+			return false
+		}
+		nilErrors++
+	}
+	return nilErrors > 0
+}
+
+// SucceedsAfterSkip reports whether, for a branch that ends in continue or
+// break, the statement right after the loop or switch it leaves returns with
+// every error result nil. A retry loop that logs each failed attempt and
+// returns an error once it gives up reports the failure, and code between
+// the loop and the return could too, so anything else counts as unknown.
+func SucceedsAfterSkip(info *types.Info, branch inspector.Cursor, checked *types.Var) bool {
+	body := branch.Node().(*ast.IfStmt).Body.List
+	if len(body) == 0 {
+		return false
+	}
+	last, ok := body[len(body)-1].(*ast.BranchStmt)
+	if !ok {
+		return false
+	}
+	sig := signature(info, branch, checked)
+	left, ok := leftStmt(branch, last.Tok)
+	if sig == nil || !ok || left.ParentEdgeKind() != edge.BlockStmt_List {
+		return false
+	}
+	list := left.Parent().Node().(*ast.BlockStmt).List
+	for i, stmt := range list[:len(list)-1] {
+		if stmt == left.Node() {
+			ret, ok := list[i+1].(*ast.ReturnStmt)
+			return ok && nilErrorReturn(info, ret, sig.Results())
+		}
+	}
+	return false
+}
+
+// UsesErrorResult reports whether the function enclosing branch mentions one
+// of its own named error results anywhere. A bare return then yields
+// whatever the function left there, which this syntactic check cannot know.
+func UsesErrorResult(info *types.Info, branch inspector.Cursor) bool {
+	for fn := range branch.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
+		var ft *ast.FuncType
+		switch n := fn.Node().(type) {
+		case *ast.FuncDecl:
+			ft = n.Type
+		case *ast.FuncLit:
+			ft = n.Type
+		}
+		if ft.Results == nil {
+			return false
+		}
+		named := map[types.Object]bool{}
+		for _, field := range ft.Results.List {
+			for _, name := range field.Names {
+				if obj := info.Defs[name]; obj != nil && types.Implements(obj.Type(), errorType) {
+					named[obj] = true
+				}
+			}
+		}
+		if len(named) == 0 {
+			return false
+		}
+		for use := range fn.Preorder((*ast.Ident)(nil)) {
+			if named[info.Uses[use.Node().(*ast.Ident)]] {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // ReadByClosure reports whether a function literal nested in the function
@@ -172,17 +250,27 @@ func declaredIn(v *types.Var, scope ast.Node) bool {
 // variables are new each time. Variables in the header of a for loop are
 // still read by its condition after a continue, so only the body counts.
 func leftScope(c inspector.Cursor, tok token.Token) ast.Node {
+	stmt, ok := leftStmt(c, tok)
+	if !ok {
+		return nil
+	}
+	if loop, ok := stmt.Node().(*ast.ForStmt); ok && tok == token.CONTINUE {
+		return loop.Body
+	}
+	return stmt.Node()
+}
+
+// leftStmt returns the innermost loop, switch, or select that a continue or
+// break leaves, and false for goto and fallthrough.
+func leftStmt(c inspector.Cursor, tok token.Token) (inspector.Cursor, bool) {
 	kinds := []ast.Node{(*ast.ForStmt)(nil), (*ast.RangeStmt)(nil)}
 	if tok == token.BREAK {
 		kinds = append(kinds, (*ast.SwitchStmt)(nil), (*ast.TypeSwitchStmt)(nil), (*ast.SelectStmt)(nil))
 	} else if tok != token.CONTINUE {
-		return nil
+		return inspector.Cursor{}, false
 	}
 	for stmt := range c.Enclosing(kinds...) {
-		if loop, ok := stmt.Node().(*ast.ForStmt); ok && tok == token.CONTINUE {
-			return loop.Body
-		}
-		return stmt.Node()
+		return stmt, true
 	}
-	return nil
+	return inspector.Cursor{}, false
 }

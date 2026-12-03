@@ -126,6 +126,52 @@ func sanitized(err error) error {
 	return nil
 }
 
+// A retry loop that gives up with an error still reports the failure.
+func retried(attempt func() error) error {
+	for range 3 {
+		if err := attempt(); err != nil {
+			log.Print(err)
+			continue
+		}
+		return nil
+	}
+	return errPublic
+}
+
+func abandoned(attempt func() error) error {
+	for range 3 {
+		if err := attempt(); err != nil {
+			log.Print(err)
+			break
+		}
+	}
+	return fmt.Errorf("gave up")
+}
+
+// Code between the loop and the return could still report the failure.
+func tallied(jobs []func() error, failed *int) error {
+	for _, job := range jobs {
+		if err := job(); err != nil {
+			log.Print(err)
+			continue
+		}
+	}
+	if *failed > 0 {
+		return errPublic
+	}
+	return nil
+}
+
+// A bare return yields whatever the named result already holds.
+func earlier(prepare, run func() error) (err error) {
+	err = prepare()
+	if failure := run(); failure != nil {
+		log.Print(failure)
+		return
+	}
+	return
+}
+
 // The last error outlives the loop and is returned after it.
 func retry(attempt func() error) error {
 	var lastErr error
