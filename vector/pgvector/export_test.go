@@ -2,18 +2,17 @@ package pgvector
 
 import (
 	"context"
+	"database/sql"
 
 	"go.kenn.io/kit/vector"
 )
 
-// LockedGenerationMetricForTest looks gen up the way SaveVectors does, in a
-// transaction with the row locked, and returns the metric it would save by.
-func (s *Store[K, G]) LockedGenerationMetricForTest(ctx context.Context, gen G) (vector.Metric, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = tx.Rollback() }()
-	row, err := s.lookup(ctx, tx, gen, true)
+// LookupMetricOnForTest looks gen up through q the way SaveVectors does, with
+// the row locked, and returns the metric it would save by.
+func (s *Store[K, G]) LookupMetricOnForTest(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, gen G,
+) (vector.Metric, error) {
+	row, err := s.lookup(ctx, q, gen, true)
 	return row.metric, err
 }

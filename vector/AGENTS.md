@@ -193,12 +193,10 @@ that drives the real code.
   configuration for each guard and assumption that must fail on the named
   invariant. `vector/spec`'s test model-checks each with everystate, which
   `mise.toml` pins.
-- `vector/internal/stmtsched` runs the real stores as actors, stops each at
-  every gated statement, and repeats the scenario once per order of their
-  statements. Record each run with `specrun.Trace` and check it with
-  `everystate conform`, so the model cannot drift from the code.
-- A gate filter may leave out only statements that neither change nor read
-  what another actor's statements touch. Say why in the test.
+- Interleaving tests drive the real stores against SQLite and PostgreSQL through
+  a small query wrapper that triggers the concurrent writer between statements,
+  record each run with `specrun.Trace`, and verify it with `everystate conform`
+  so the model cannot drift from the code.
 - Confirm the interleaving test fails with the fix removed before relying on
   it.
 - CI's search-backends job sets `KIT_REQUIRE_EVERYSTATE`, so a missing

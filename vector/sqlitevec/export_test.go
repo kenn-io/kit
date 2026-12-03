@@ -3,6 +3,7 @@ package sqlitevec
 import (
 	"context"
 
+	"go.kenn.io/kit/search/sqlquery"
 	"go.kenn.io/kit/vector"
 )
 
@@ -24,9 +25,9 @@ func (s *Store[K, G]) QueryGenerationSQLForTest(
 	return s.queryGenerationSQL(layout), append(layout.distanceArgs(query), limit, ordinal), nil
 }
 
-// GenerationMetricForTest looks gen up the way searches do and returns the
-// metric they would rank it by.
-func (s *Store[K, G]) GenerationMetricForTest(ctx context.Context, gen G) (vector.Metric, error) {
-	layout, err := s.lookupGeneration(ctx, gen)
+// LookupGenerationMetricOnForTest looks gen up through q and returns the metric
+// searches would rank it by.
+func (s *Store[K, G]) LookupGenerationMetricOnForTest(ctx context.Context, q sqlquery.Queryer, gen G) (vector.Metric, error) {
+	layout, err := s.lookupGenerationOn(ctx, q, gen)
 	return layout.metric, err
 }
