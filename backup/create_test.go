@@ -348,13 +348,15 @@ func TestCreateManifestReaderVersionTracksStoragePaths(t *testing.T) {
 func TestStorePageBlobsJobsSerialMatchesParallel(t *testing.T) {
 	require := require.New(t)
 	pageSize := uint32(4096)
-	pageCount := uint64(3000)
+	const runMinPages = 8
+	const maxBlobPages = 32
+	pageCount := uint64(120)
 
 	path := filepath.Join(t.TempDir(), "pages")
 	content := make([]byte, pageCount*uint64(pageSize))
-	for p := range pageCount { //nolint:kennlint // benchtest: fills a 3000-page fixture with distinct and duplicate regions to test serial/parallel blob packing parity
+	for p := range pageCount {
 		fill := byte(p % 251)
-		if p < 256 || (p >= 500 && p < 756) {
+		if p < runMinPages || (p >= 20 && p < 20+runMinPages) {
 			fill = 0 // two identical zero regions: same blob content twice
 		}
 		start := p * uint64(pageSize)
@@ -370,16 +372,20 @@ func TestStorePageBlobsJobsSerialMatchesParallel(t *testing.T) {
 	// Hand-crafted dirty set: two dedicated-blob regions with identical
 	// content, plus enough scattered small ranges to split into multiple
 	// grouped plans.
-	scan := &ScanResult{PageSize: pageSize, PageCount: pageCount}
-	scan.Dirty = append(scan.Dirty, PageRange{Start: 0, Count: 256}, PageRange{Start: 500, Count: 256})
-	for i := range uint64(800) {
-		scan.Dirty = append(scan.Dirty, PageRange{Start: 1000 + i*2, Count: 2})
+	dirty := []PageRange{
+		{Start: 0, Count: runMinPages},
+		{Start: 20, Count: runMinPages},
 	}
+	for i := range uint64(40) {
+		dirty = append(dirty, PageRange{Start: 40 + i*2, Count: 2})
+	}
+	plans := planBlobs(dirty, runMinPages, maxBlobPages)
+	require.Greater(len(plans), 3, "fixture must span dedicated and multiple grouped plans")
 
 	run := func(jobs int) (*PageMap, *Repo, []IndexEntry) {
 		r := initTestRepo(t)
 		appender := NewPackAppender(r, map[pack.BlobID]IndexEntry{}, pack.DefaultZstdLevel, nil, testPackExt)
-		delta, err := storePageBlobs(t.Context(), f, scan, appender, jobs, newProgressEmitter(nil))
+		delta, err := storePlannedPageBlobs(t.Context(), f, pageSize, pageCount, plans, appender, jobs, newProgressEmitter(nil))
 		require.NoError(err)
 		_, entries, err := appender.Finish()
 		require.NoError(err)

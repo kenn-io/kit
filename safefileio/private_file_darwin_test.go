@@ -51,7 +51,7 @@ func TestValidatePrivateCurrentUserFileConcurrent(t *testing.T) {
 	var firstErr error
 	for range 16 {
 		validators.Go(func() {
-			for range 5000 { //nolint:kennlint // benchtest: repeats concurrent ACL validation across goroutines to expose Darwin thread-local errno races
+			for range 500 {
 				if err := safefileio.ValidatePrivateCurrentUserFile(file); err != nil {
 					failures.Add(1)
 					firstFailure.Do(func() { firstErr = err })

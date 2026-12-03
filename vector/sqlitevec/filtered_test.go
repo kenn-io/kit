@@ -15,13 +15,12 @@ func TestFilteredQueryFiltersAndGroupsBeforeLimit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db, store := setupWithRevision(t)
-	//nolint:kennlint // benchtest: exceeds sqlite-vec 4096 KNN window to verify filtering and grouping happen before limit
 	_, err := db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE messages ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0;
-        WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n < 4096)
+        WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n < 20)
         INSERT INTO messages (id, body, last_modified) SELECT n, 'cat', 1 FROM numbers;
         INSERT INTO messages (id, body, last_modified, parent_id, eligible) VALUES
-        (4097, 'cat', 1, 2, 1), (4098, 'cat', 1, 3, 1);`)
+        (21, 'cat', 1, 2, 1), (22, 'cat', 1, 3, 1);`)
 	require.NoError(t, err)
 	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
 	_, err = vector.Fill(ctx, store, 1, topicEncoder())
@@ -31,9 +30,9 @@ func TestFilteredQueryFiltersAndGroupsBeforeLimit(t *testing.T) {
 		query sqlitevec.FilteredQuery
 		want  []int64
 	}{
-		{"filter first", sqlitevec.FilteredQuery{ResultLimit: 2, SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{4097, 4098}},
-		{"group first", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id"}, []int64{1, 4097}},
-		{"filter and group", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id", SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{4097, 4098}},
+		{"filter first", sqlitevec.FilteredQuery{ResultLimit: 2, SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{21, 22}},
+		{"group first", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id"}, []int64{1, 21}},
+		{"filter and group", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id", SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{21, 22}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -80,6 +80,13 @@ func ScanPages(
 	ctx context.Context,
 	r io.ReaderAt, pageSize uint32, pageCount uint64, parent *PageHashMap, progress func(done, total uint64),
 ) (*ScanResult, error) {
+	return scanPages(ctx, r, pageSize, pageCount, parent, progress, scanChunkPages)
+}
+
+func scanPages(
+	ctx context.Context,
+	r io.ReaderAt, pageSize uint32, pageCount uint64, parent *PageHashMap, progress func(done, total uint64), chunkPages uint64,
+) (*ScanResult, error) {
 	if parent != nil && parent.PageSize != pageSize {
 		return nil, fmt.Errorf("backup: parent snapshot page size %d does not match live DB %d", parent.PageSize, pageSize)
 	}
@@ -89,7 +96,7 @@ func ScanPages(
 		Hashes:    make([]byte, pageCount*pageHashSize),
 	}
 
-	chunkCount := (pageCount + scanChunkPages - 1) / scanChunkPages
+	chunkCount := (pageCount + chunkPages - 1) / chunkPages
 	workers := runtime.GOMAXPROCS(0)
 	if uint64(workers) > chunkCount {
 		workers = int(chunkCount)
@@ -98,7 +105,7 @@ func ScanPages(
 
 	// Every buffer lives in the free channel, whose capacity covers them all,
 	// so returning a buffer never blocks even if the reader stopped early.
-	chunkBytes := uint64(pageSize) * scanChunkPages
+	chunkBytes := uint64(pageSize) * chunkPages
 	free := make(chan []byte, workers+2)
 	for range workers + 2 {
 		free <- make([]byte, chunkBytes)
@@ -118,7 +125,7 @@ func ScanPages(
 				readErr = err
 				return
 			}
-			n := min(uint64(scanChunkPages), pageCount-page)
+			n := min(chunkPages, pageCount-page)
 			buf := (<-free)[:n*uint64(pageSize)]
 			if _, err := r.ReadAt(buf, int64(page)*int64(pageSize)); err != nil {
 				readErr = fmt.Errorf("backup: reading DB pages %d..%d: %w", page, page+n-1, err)
@@ -207,6 +214,10 @@ func ScanPages(
 
 // PlanBlobs groups dirty ranges into storage blobs.
 func PlanBlobs(dirty []PageRange) []BlobPlan {
+	return planBlobs(dirty, runBlobMinPages, blobMaxPages)
+}
+
+func planBlobs(dirty []PageRange, runMinPages, maxBlobPages uint64) []BlobPlan {
 	var plans []BlobPlan
 	var group BlobPlan
 	flushGroup := func() {
@@ -216,17 +227,17 @@ func PlanBlobs(dirty []PageRange) []BlobPlan {
 		}
 	}
 	for _, r := range dirty {
-		if r.Count >= runBlobMinPages {
+		if r.Count >= runMinPages {
 			flushGroup()
 			for r.Count > 0 {
-				n := min(r.Count, uint64(blobMaxPages))
+				n := min(r.Count, maxBlobPages)
 				plans = append(plans, BlobPlan{Ranges: []PageRange{{Start: r.Start, Count: n}}})
 				r.Start += n
 				r.Count -= n
 			}
 			continue
 		}
-		if group.Pages()+r.Count > blobMaxPages {
+		if group.Pages()+r.Count > maxBlobPages {
 			flushGroup()
 		}
 		group.Ranges = append(group.Ranges, r)
