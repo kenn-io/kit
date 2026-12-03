@@ -3,6 +3,8 @@ package managedworktree
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -62,4 +64,60 @@ func TestRestoreTrustedCheckoutLeavesSharedConfigWithoutWorktreeConfig(t *testin
 	}))
 
 	assert.Equal(t, "false", worktreeConfig(t, repo, "core.fsmonitor"))
+}
+
+func createIsolatedTopic(t *testing.T, root string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "topic")
+	_, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: root, Branch: "topic", Path: path,
+		Mode: CheckoutExistingBranch, Checkout: CheckoutIsolated,
+		Runner: lifecycleTestRunner(t),
+	})
+	require.NoError(t, err)
+	return path
+}
+
+func TestRestoreTrustedCheckoutKeepsValuesTheUserChanged(t *testing.T) {
+	assert := assert.New(t)
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "branch", "topic")
+	lifecycleGit(t, repo, "config", "filter.owned.clean", "cat")
+	lifecycleGit(t, repo, "config", "merge.owned.driver", "true")
+	path := createIsolatedTopic(t, repo)
+
+	edited := strings.Replace(worktreeOnlyConfig(t, path, "merge.owned.driver"), "--diff3", "--zdiff3", 1)
+	lifecycleGit(t, path, "config", "--worktree", "merge.owned.driver", edited)
+	lifecycleGit(t, path, "config", "--worktree", "core.fsmonitor", "user-monitor")
+	lifecycleGit(t, path, "config", "--worktree", "--add", "filter.owned.clean", "user-clean")
+
+	require.NoError(t, RestoreTrustedCheckout(t.Context(), RestoreTrustedCheckoutOptions{
+		Path: path, Runner: lifecycleTestRunner(t),
+	}))
+
+	assert.Equal(edited, worktreeOnlyConfig(t, path, "merge.owned.driver"))
+	assert.Equal("user-monitor", worktreeOnlyConfig(t, path, "core.fsmonitor"))
+	assert.Equal("\x00user-clean\x00", lifecycleGit(t, path, "config", "--worktree", "--null", "--get-all", "filter.owned.clean"),
+		"a key with any user value keeps every value")
+	assert.Empty(worktreeOnlyConfig(t, path, "core.hooksPath"))
+	assert.Empty(worktreeOnlyConfig(t, path, "filter.owned.required"))
+}
+
+func TestRestoreTrustedCheckoutAfterSymlinkedProjectRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory symlinks need extra privileges on Windows")
+	}
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "branch", "topic")
+	lifecycleGit(t, repo, "config", "merge.owned.driver", "true")
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(repo, alias))
+	path := createIsolatedTopic(t, alias)
+	require.NotEqual(t, "true", worktreeConfig(t, path, "merge.owned.driver"))
+
+	require.NoError(t, RestoreTrustedCheckout(t.Context(), RestoreTrustedCheckoutOptions{
+		Path: path, Runner: lifecycleTestRunner(t),
+	}))
+
+	assert.Equal(t, "true", worktreeConfig(t, path, "merge.owned.driver"))
 }

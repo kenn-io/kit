@@ -59,15 +59,29 @@ func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOpti
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	// Unset a key only when every worktree-scoped value is one isolation wrote.
-	isolated := map[string]bool{}
-	var keys []string
+	type entry struct{ key, value string }
+	var entries []entry
 	for field := range bytes.SplitSeq(out, []byte{0}) {
 		if len(field) == 0 {
 			continue
 		}
 		key, value, _ := strings.Cut(string(field), "\n")
-		matches := isolationConfigEntry(key, value, hooksPath)
+		entries = append(entries, entry{key, value})
+	}
+	// The merge-driver classifier directory is the hooks path as spelled at
+	// creation, which can be a symlink alias of the one resolved here.
+	classifierDirs := []string{hooksPath}
+	for _, e := range entries {
+		if e.key == "core.hookspath" && sameHooksPath(e.value, hooksPath) {
+			classifierDirs = append(classifierDirs, e.value)
+		}
+	}
+	// Unset a key only when every worktree-scoped value is one isolation wrote.
+	isolated := map[string]bool{}
+	var keys []string
+	for _, e := range entries {
+		key := e.key
+		matches := isolationConfigEntry(key, e.value, hooksPath, classifierDirs)
 		previous, seen := isolated[key]
 		if !seen {
 			keys = append(keys, key)
@@ -113,7 +127,7 @@ func isolationHooksPath(ctx context.Context, path string) (string, error) {
 // isolationConfigEntry reports whether key=value is one of the entries
 // prepareUntrustedTreeIsolation and completeUntrustedTreeIsolation persist.
 // Git lists keys with lowercase section and variable names.
-func isolationConfigEntry(key, value, hooksPath string) bool {
+func isolationConfigEntry(key, value, hooksPath string, classifierDirs []string) bool {
 	switch key {
 	case "core.hookspath":
 		return sameHooksPath(value, hooksPath)
@@ -138,7 +152,7 @@ func isolationConfigEntry(key, value, hooksPath string) bool {
 	case "diff.textconv":
 		return value == safeTextconvCommand
 	case "merge.driver":
-		return isSafeMergeDriverCommand(value, hooksPath)
+		return isSafeMergeDriverCommand(value, classifierDirs)
 	}
 	return false
 }
@@ -155,15 +169,26 @@ func sameHooksPath(value, hooksPath string) bool {
 	return err == nil && os.SameFile(valueInfo, hooksInfo)
 }
 
-// isSafeMergeDriverCommand matches safeMergeDriverCommand output for this
-// repository's classifier directory, whatever Git path it pinned.
-func isSafeMergeDriverCommand(value, hooksPath string) bool {
-	classifier := hooksPath
-	if filepath.Separator == '\\' {
-		classifier = filepath.ToSlash(classifier)
+// isSafeMergeDriverCommand reports whether value is exactly the
+// safeMergeDriverCommand output for one of the classifier directories. Only
+// the pinned Git path may differ, because Git may have moved since creation.
+func isSafeMergeDriverCommand(value string, classifierDirs []string) bool {
+	const prefix, end = "f() { [ -x ", " ] || return 129; "
+	rest, ok := strings.CutPrefix(value, prefix)
+	if !ok {
+		return false
 	}
-	classifier = shellquote.Single(strings.ReplaceAll(classifier, "%", "%%"))
-	return strings.HasPrefix(value, "f() { [ -x ") &&
-		strings.Contains(value, " -C "+classifier+" ") &&
-		strings.HasSuffix(value, `f %L "%A" "%O" "%B"`)
+	quotedGit, _, ok := strings.Cut(rest, end)
+	if !ok {
+		return false
+	}
+	const placeholder = "/kit-git-placeholder"
+	quotedPlaceholder := shellquote.Single(placeholder)
+	for _, dir := range classifierDirs {
+		expected := safeMergeDriverCommand(placeholder, dir)
+		if strings.ReplaceAll(expected, quotedPlaceholder, quotedGit) == value {
+			return true
+		}
+	}
+	return false
 }
