@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 
 	"go.kenn.io/kit/vector"
 )
@@ -484,35 +485,41 @@ func (layout generationLayout) score(distance float64) (float32, error) {
 	return score, nil
 }
 
-// distanceArgs binds query for distanceSQL and the KNN window. Inner
-// product binds the query and its negation.
+// distanceArgs binds query for distanceSelect. Inner product binds the
+// query's length twice, then the query and a zero vector of its dimension.
 func (layout generationLayout) distanceArgs(query vector.Vector) []any {
 	_, value, _ := vectorValue(query)
 	if layout.metric != vector.MetricInnerProduct {
 		return []any{value}
 	}
-	negated := make([]float32, len(query))
-	for i, component := range query {
-		negated[i] = -component
+	var squared float64
+	for _, component := range query {
+		squared += float64(component) * float64(component)
 	}
-	_, negatedValue, _ := vectorValue(negated)
-	return []any{value, negatedValue}
+	length := math.Sqrt(squared)
+	_, zero, _ := vectorValue(make([]float32, len(query)))
+	return []any{length, length, value, zero}
 }
 
 // distanceSelect selects columns plus distance, the ranking distance between
 // column and the query bound by distanceArgs: the cosine or Euclidean
 // distance, or the negated inner product. from is the statement's FROM
-// clause. sqlite-vec has no inner-product function, so inner product uses
-// -(a.b) = (|a-b|^2 - |a+b|^2) / 4, binding the query and its negation; its
-// rows also carry the dq and dn columns that formula reads. sqlite-vec
-// computes those distances in float32, so the result is accurate to about
-// 1e-7 of |a|^2 + |q|^2. Scores closer than that can tie; in practice only
-// rows nearly orthogonal to the query score that close.
+// clause.
+//
+// sqlite-vec has no inner-product function, but its cosine distance divides
+// a direct float32 dot product by both lengths. Inner product multiplies the
+// lengths back: a.q = |a| |q| (1 - cosine distance), where |a| is a's
+// Euclidean distance from the zero vector. sqlite-vec returns the cosine
+// distance as a float32, so the result is accurate to about 1e-7 of |a| |q|,
+// the precision a cosine generation ranks with. A zero vector has no cosine
+// distance and scores 0. Do not derive the inner product from Euclidean
+// distances instead: (|a-q|^2 - |a+q|^2) / 4 subtracts two rounded values of
+// about |a|^2, which loses whole units once a vector is 10,000 long.
 func (layout generationLayout) distanceSelect(columns, column, from string) string {
 	switch layout.metric {
 	case vector.MetricInnerProduct:
-		return fmt.Sprintf(`SELECT m.*, (m.dq * m.dq - m.dn * m.dn) / 4.0 AS distance FROM (
-        SELECT %s, vec_distance_l2(%s, vec_f32(?)) AS dq, vec_distance_l2(%s, vec_f32(?)) AS dn %s) m`,
+		return fmt.Sprintf(`SELECT m.*, CASE WHEN m.length = 0 OR ? = 0 THEN 0.0 ELSE m.length * ? * (m.cosine - 1.0) END AS distance FROM (
+        SELECT %s, vec_distance_cosine(%s, vec_f32(?)) AS cosine, vec_distance_l2(%s, vec_f32(?)) AS length %s) m`,
 			columns, column, column, from)
 	case vector.MetricL2:
 		return fmt.Sprintf("SELECT %s, vec_distance_l2(%s, vec_f32(?)) AS distance %s", columns, column, from)

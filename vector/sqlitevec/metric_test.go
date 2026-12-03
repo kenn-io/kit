@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,44 +72,117 @@ func TestGenerationMetricsRankAndScore(t *testing.T) {
 	} {
 		t.Run(string(tc.metric), func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
 			db, store := setupMetricStore(t, tc.metric)
-			checkHits := func(t *testing.T, hits []vector.Hit[int64]) {
-				t.Helper()
+			for search, hits := range searchEveryWay(t, db, store, tc.metric, metricQuery, len(tc.order)) {
 				docs := make([]int64, len(hits))
 				for i, hit := range hits {
 					docs[i] = hit.Doc
-					assert.InDelta(t, expectedMetricScore(tc.metric, metricCorpus[hit.Doc]), hit.Score, 1e-4, "document %d", hit.Doc)
+					assert.InDelta(t, expectedMetricScore(tc.metric, metricCorpus[hit.Doc]), hit.Score, 1e-4, "%s search, document %d", search, hit.Doc)
 				}
-				assert.Equal(t, tc.order, docs)
+				assert.Equal(t, tc.order, docs, "%s search", search)
 			}
-
-			hits, err := store.QueryGeneration(ctx, 1, metricQuery, 4)
-			require.NoError(t, err)
-			slicesStableByScore(hits)
-			checkHits(t, hits)
-
-			window, err := store.QueryGenerationWindow(ctx, 1, metricQuery, 3)
-			require.NoError(t, err)
-			require.True(t, window.HasProbe)
-			slicesStableByScore(window.Hits)
-			checkHits(t, append(window.Hits, vector.Hit[int64]{Doc: tc.order[3], Score: window.ProbeScore}))
-
-			q, err := store.BuildFilteredQuery(ctx, db, 1, metricQuery, sqlitevec.FilteredQuery{ResultLimit: 4})
-			require.NoError(t, err)
-			filtered, err := q.All(ctx, db, func(rows *sql.Rows) (vector.Hit[int64], error) {
-				var hit vector.Hit[int64]
-				var distance float64
-				if err := rows.Scan(&hit.Doc, &hit.ChunkIndex, &hit.Revision, &distance); err != nil {
-					return hit, err
-				}
-				score, err := tc.metric.ScoreFromDistance(distance)
-				hit.Score = score
-				return hit, err
-			})
-			require.NoError(t, err)
-			checkHits(t, filtered)
 		})
+	}
+}
+
+// TestInnerProductRanksVectorsWithLargePerpendicularComponents keeps inner
+// products exact enough to rank vectors whose length lies mostly
+// perpendicular to the query. Documents 1 and 2 are 10,000 long, yet their
+// inner products with the query are only 3 and 2.
+func TestInnerProductRanksVectorsWithLargePerpendicularComponents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, store := setup(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricInnerProduct}, sqlitevec.StateActive))
+	corpus := map[int64]vector.Vector{
+		1: {3, 10000, 0},
+		2: {2, 0, 10000},
+		3: {1, 0, 0},
+		4: {0, 1, 0},
+	}
+	for doc, v := range corpus {
+		require.NoError(t, store.SaveVectors(ctx, 1, doc, nil, []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
+	}
+	want := []float32{3, 2, 1, 0}
+	for search, hits := range searchEveryWay(t, db, store, vector.MetricInnerProduct, vector.Vector{1, 0, 0}, len(want)) {
+		require.Len(t, hits, len(want), "%s search", search)
+		for i, hit := range hits {
+			assert.Equal(t, int64(i+1), hit.Doc, "%s search, rank %d", search, i)
+			assert.InDelta(t, want[i], hit.Score, 0.01, "%s search, document %d", search, hit.Doc)
+		}
+	}
+}
+
+// TestInnerProductScoresZeroVectorsAsZero covers vectors with no cosine
+// distance: a stored zero vector, and a zero query.
+func TestInnerProductScoresZeroVectorsAsZero(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, store := setup(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (1, 'a'), (2, 'b')`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricInnerProduct}, sqlitevec.StateActive))
+	require.NoError(t, store.SaveVectors(ctx, 1, 1, nil, []vector.ChunkVector{{Vector: vector.Vector{0, 0, 0}}}))
+	require.NoError(t, store.SaveVectors(ctx, 1, 2, nil, []vector.ChunkVector{{Vector: vector.Vector{2, 0, 0}}}))
+	for _, tc := range []struct {
+		query vector.Vector
+		docs  []int64
+		want  []float32
+	}{
+		{vector.Vector{1, 0, 0}, []int64{2, 1}, []float32{2, 0}},
+		{vector.Vector{0, 0, 0}, []int64{1, 2}, []float32{0, 0}},
+	} {
+		for search, hits := range searchEveryWay(t, db, store, vector.MetricInnerProduct, tc.query, 2) {
+			require.Len(t, hits, 2, "%s search for %v", search, tc.query)
+			for i, hit := range hits {
+				assert.Equal(t, tc.docs[i], hit.Doc, "%s search for %v, rank %d", search, tc.query, i)
+				assert.InDelta(t, tc.want[i], hit.Score, 1e-6, "%s search for %v, document %d", search, tc.query, hit.Doc)
+			}
+		}
+	}
+}
+
+// searchEveryWay ranks a generation's documents through the ordinary,
+// windowed and filtered searches, which build their statements separately.
+// The windowed search returns limit-1 hits plus its probe as the last hit.
+func searchEveryWay(t *testing.T, db *sql.DB, store *sqlitevec.Store[int64, int64], metric vector.Metric, query vector.Vector, limit int) map[string][]vector.Hit[int64] {
+	t.Helper()
+	ctx := t.Context()
+	hits, err := store.QueryGeneration(ctx, 1, query, limit)
+	require.NoError(t, err)
+	slicesStableByScore(hits)
+
+	window, err := store.QueryGenerationWindow(ctx, 1, query, limit-1)
+	require.NoError(t, err)
+	require.True(t, window.HasProbe)
+	slicesStableByScore(window.Hits)
+	// The probe carries no document; it can only be the one the window left out.
+	probe := vector.Hit[int64]{Score: window.ProbeScore}
+	for doc := int64(1); doc <= int64(limit); doc++ {
+		if !slices.ContainsFunc(window.Hits, func(hit vector.Hit[int64]) bool { return hit.Doc == doc }) {
+			probe.Doc = doc
+		}
+	}
+
+	q, err := store.BuildFilteredQuery(ctx, db, 1, query, sqlitevec.FilteredQuery{ResultLimit: limit})
+	require.NoError(t, err)
+	filtered, err := q.All(ctx, db, func(rows *sql.Rows) (vector.Hit[int64], error) {
+		var hit vector.Hit[int64]
+		var distance float64
+		if err := rows.Scan(&hit.Doc, &hit.ChunkIndex, &hit.Revision, &distance); err != nil {
+			return hit, err
+		}
+		score, err := metric.ScoreFromDistance(distance)
+		hit.Score = score
+		return hit, err
+	})
+	require.NoError(t, err)
+	return map[string][]vector.Hit[int64]{
+		"ordinary": hits,
+		"window":   append(window.Hits, probe),
+		"filtered": filtered,
 	}
 }
 
