@@ -47,3 +47,23 @@ func shadow(err error, empty bool) {
 		return
 	}
 }
+
+func captured(empty bool, read func() error) error {
+	var err error
+	func() {
+		err = read()
+		if err != nil || empty {
+			return
+		}
+	}()
+	return err
+}
+
+func twoErrors(first, second error, flush func() error) {
+	if first != nil || second != nil {
+		return
+	}
+	if first != nil || flush() != nil {
+		return
+	}
+}

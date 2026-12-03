@@ -27,7 +27,7 @@ func run(pass *analysis.Pass) (any, error) {
 	for branch := range root.Preorder((*ast.IfStmt)(nil)) {
 		stmt := branch.Node().(*ast.IfStmt)
 		v := errbranch.CheckedError(pass.TypesInfo, stmt.Cond)
-		if v == nil || !errbranch.DropsOnExit(pass.TypesInfo, branch, v) {
+		if v == nil || !errbranch.DropsOnExit(branch, v) {
 			continue
 		}
 		logged := false

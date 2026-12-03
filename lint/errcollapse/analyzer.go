@@ -28,11 +28,13 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok || or.Op != token.LOR {
 			continue
 		}
+		other := or.Y
 		errVar := errbranch.CheckedError(pass.TypesInfo, or.X)
 		if errVar == nil {
+			other = or.X
 			errVar = errbranch.CheckedError(pass.TypesInfo, or.Y)
 		}
-		if errVar == nil || !errbranch.DropsOnExit(pass.TypesInfo, branch, errVar) {
+		if errVar == nil || errbranch.NonNilError(pass.TypesInfo, other) != nil || !errbranch.DropsOnExit(branch, errVar) {
 			continue
 		}
 		used := false

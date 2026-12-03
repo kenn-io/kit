@@ -11,6 +11,16 @@ import (
 
 // CheckedError returns the variable in a comparison of an error against nil.
 func CheckedError(info *types.Info, expr ast.Expr) *types.Var {
+	id, ok := NonNilError(info, expr).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	v, _ := info.Uses[id].(*types.Var)
+	return v
+}
+
+// NonNilError returns the error operand of a comparison against nil.
+func NonNilError(info *types.Info, expr ast.Expr) ast.Expr {
 	cmp, ok := ast.Unparen(expr).(*ast.BinaryExpr)
 	if !ok || cmp.Op != token.NEQ {
 		return nil
@@ -21,50 +31,30 @@ func CheckedError(info *types.Info, expr ast.Expr) *types.Var {
 	} else if !info.Types[cmp.Y].IsNil() {
 		return nil
 	}
-	id, ok := ast.Unparen(value).(*ast.Ident)
-	if !ok {
+	if !types.Implements(info.TypeOf(value), types.Universe.Lookup("error").Type().Underlying().(*types.Interface)) {
 		return nil
 	}
-	v, ok := info.Uses[id].(*types.Var)
-	if !ok || !types.Implements(v.Type(), types.Universe.Lookup("error").Type().Underlying().(*types.Interface)) {
-		return nil
-	}
-	return v
+	return ast.Unparen(value)
 }
 
-// DropsOnExit checks for a final return or continue. A bare return uses its
-// enclosing function's named results implicitly.
-func DropsOnExit(info *types.Info, branch inspector.Cursor, checked *types.Var) bool {
+// DropsOnExit checks for a final return or continue. An enclosing caller can
+// still read a captured error, and a bare return preserves named results.
+func DropsOnExit(branch inspector.Cursor, checked *types.Var) bool {
 	body := branch.Node().(*ast.IfStmt).Body.List
 	if len(body) == 0 {
 		return false
+	}
+	for fn := range branch.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
+		if checked.Pos() < fn.Node().Pos() || checked.Pos() >= fn.Node().End() {
+			return false
+		}
+		break
 	}
 	switch exit := body[len(body)-1].(type) {
 	case *ast.BranchStmt:
 		return exit.Tok == token.CONTINUE
 	case *ast.ReturnStmt:
-		if len(exit.Results) == 0 {
-			for fn := range branch.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
-				var typ *ast.FuncType
-				switch n := fn.Node().(type) {
-				case *ast.FuncDecl:
-					typ = n.Type
-				case *ast.FuncLit:
-					typ = n.Type
-				}
-				if typ.Results != nil {
-					for _, field := range typ.Results.List {
-						for _, name := range field.Names {
-							if info.Defs[name] == checked {
-								return false
-							}
-						}
-					}
-				}
-				break
-			}
-		}
-		return true
+		return len(exit.Results) > 0 || checked.Kind() != types.ResultVar
 	}
 	return false
 }
