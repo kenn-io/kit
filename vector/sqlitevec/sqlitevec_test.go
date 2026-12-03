@@ -1016,3 +1016,61 @@ func TestStorePendingCursorTextKeys(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []vector.Pending[string]{{Doc: "d", Content: "d"}}, pending)
 }
+
+func TestStoreTxMethodsAndReadChunks(t *testing.T) {
+	ctx := t.Context()
+	db, store := setup(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (1, 'one'), (2, 'two')`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+
+	// SaveDocumentsTx rolls back cleanly with caller's transaction.
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveDocumentsTx(ctx, tx, 1, []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}}}},
+	}))
+	require.NoError(t, tx.Rollback())
+	chunks, err := store.ReadChunks(ctx, db, 1, 1)
+	require.NoError(t, err)
+	assert.Empty(t, chunks)
+
+	// Committed SaveDocumentsTx is visible to ReadChunks on a read tx.
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveDocumentsTx(ctx, tx, 1, []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{
+			{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}},
+			{ChunkIndex: 1, Vector: vector.Vector{0, 1, 0}},
+		}},
+		{Doc: 2, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{0, 0, 1}}}},
+	}))
+	require.NoError(t, tx.Commit())
+
+	readTx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = readTx.Rollback() }()
+	chunks, err = store.ReadChunks(ctx, readTx, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, chunks, 2)
+	assert.Equal(t, vector.Vector{1, 0, 0}, chunks[0].Vector)
+	assert.Equal(t, vector.Vector{0, 1, 0}, chunks[1].Vector)
+	require.NoError(t, readTx.Rollback())
+
+	// DeleteVectorsTx rolls back and commits with caller's transaction.
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.DeleteVectorsTx(ctx, tx, 1))
+	require.NoError(t, tx.Rollback())
+	chunks, err = store.ReadChunks(ctx, db, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, chunks, 2)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.DeleteVectorsTx(ctx, tx, 1))
+	require.NoError(t, tx.Commit())
+	chunks, err = store.ReadChunks(ctx, db, 1, 1)
+	require.NoError(t, err)
+	assert.Empty(t, chunks)
+}

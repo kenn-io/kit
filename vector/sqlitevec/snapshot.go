@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/search/sqlquery"
 	"go.kenn.io/kit/vector"
 )
 
@@ -188,12 +189,27 @@ SELECT COUNT(*)
 // pair it with CoveredDocs from the same Snapshot so only current
 // documents are exported.
 func (sn *Snapshot[K, G]) Chunks(ctx context.Context, doc K) ([]vector.ChunkVector, error) {
-	rows, err := sn.tx.QueryContext(ctx, fmt.Sprintf(`
+	return sn.store.readChunksOn(ctx, sn.tx, sn.ordinal, sn.gen.Dimension, doc)
+}
+
+// ReadChunks returns doc's stored vectors for gen in chunk order using q,
+// which may be a caller-owned read transaction so chunk reads share one
+// snapshot with catalog lookups.
+func (s *Store[K, G]) ReadChunks(ctx context.Context, q sqlquery.Queryer, gen G, doc K) ([]vector.ChunkVector, error) {
+	layout, err := s.lookupGenerationOn(ctx, q, gen)
+	if err != nil {
+		return nil, err
+	}
+	return s.readChunksOn(ctx, q, layout.ordinal, layout.dimension, doc)
+}
+
+func (s *Store[K, G]) readChunksOn(ctx context.Context, q sqlquery.Queryer, ordinal int64, dimension int, doc K) ([]vector.ChunkVector, error) {
+	rows, err := q.QueryContext(ctx, fmt.Sprintf(`
 SELECT c.chunk_index, v.embedding
   FROM %s c
   JOIN %s v ON v.rowid = c.vec_rowid
  WHERE c.ordinal = ? AND c.doc_key = ?
- ORDER BY c.chunk_index`, sn.store.chunksTable(), sn.store.vecTable(sn.ordinal)), sn.ordinal, doc)
+ ORDER BY c.chunk_index`, s.chunksTable(), s.vecTable(ordinal)), ordinal, doc)
 	if err != nil {
 		return nil, fmt.Errorf("read chunks for %v: %w", doc, err)
 	}
@@ -206,7 +222,7 @@ SELECT c.chunk_index, v.embedding
 		if err := rows.Scan(&cv.ChunkIndex, &blob); err != nil {
 			return nil, fmt.Errorf("scan chunk for %v: %w", doc, err)
 		}
-		cv.Vector, err = decodeVector(blob, sn.gen.Dimension)
+		cv.Vector, err = decodeVector(blob, dimension)
 		if err != nil {
 			return nil, fmt.Errorf("chunk %d of %v: %w", cv.ChunkIndex, doc, err)
 		}

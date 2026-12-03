@@ -922,3 +922,45 @@ func TestSaveDocumentsReclaimWithCallerDocumentLock(t *testing.T) {
 	assert.NoError(t, rollbackErr)
 	assert.NoError(t, reclaimErr)
 }
+
+func TestQueryGenerationWithPredicateTxAndReadChunks(t *testing.T) {
+	db, store := setupActiveStore(t)
+	ctx := t.Context()
+	require.NoError(t, store.SaveVectors(ctx, "a", 1, 1, []vector.ChunkVector{
+		{ChunkIndex: 0, Vector: vector.Vector{1, 0}},
+		{ChunkIndex: 1, Vector: vector.Vector{0, 1}},
+	}))
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	hits, err := store.QueryGenerationWithPredicateTx(ctx, tx, "a", vector.Vector{1, 0}, 5, sqlquery.Predicate{})
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.Equal(t, int64(1), hits[0].Doc)
+	assert.Equal(t, 0, hits[0].ChunkIndex)
+
+	chunks, err := store.ReadChunks(ctx, tx, "a", []int64{1, 999})
+	require.NoError(t, err)
+	require.Len(t, chunks[1], 2)
+	assert.Empty(t, chunks[999])
+	assert.InDelta(t, float32(1), chunks[1][0].Vector[0], 1e-3)
+	assert.InDelta(t, float32(1), chunks[1][1].Vector[1], 1e-3)
+	require.NoError(t, tx.Commit())
+
+	// Reclaimed generation returns empty hits/chunks cleanly without aborting caller tx.
+	require.NoError(t, store.SetGenerationState(ctx, "a", vector.StateRetired))
+	require.NoError(t, store.Reclaim(ctx, "a"))
+	tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	hits, err = store.QueryGenerationWithPredicateTx(ctx, tx, "a", vector.Vector{1, 0}, 5, sqlquery.Predicate{})
+	require.NoError(t, err)
+	assert.Empty(t, hits)
+	chunks, err = store.ReadChunks(ctx, tx, "a", []int64{1})
+	require.NoError(t, err)
+	assert.Empty(t, chunks)
+	var one int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT 1`).Scan(&one), "caller tx remains healthy after reclaimed generation lookup")
+	require.NoError(t, tx.Commit())
+}

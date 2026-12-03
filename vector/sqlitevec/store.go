@@ -126,7 +126,28 @@ func (s *Store[K, G]) SaveDocuments(ctx context.Context, gen G, docs []Document[
 	if len(docs) == 0 {
 		return nil
 	}
-	layout, err := s.lookupGeneration(ctx, gen)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin save vectors: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.SaveDocumentsTx(ctx, tx, gen, docs); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit save vectors: %w", err)
+	}
+	return nil
+}
+
+// SaveDocumentsTx saves several documents for gen inside the caller's
+// transaction, so callers can combine catalog fencing with vector writes
+// atomically. Roll back tx on any error.
+func (s *Store[K, G]) SaveDocumentsTx(ctx context.Context, tx *sql.Tx, gen G, docs []Document[K]) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	layout, err := s.lookupGenerationTx(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
@@ -140,19 +161,10 @@ func (s *Store[K, G]) SaveDocuments(ctx context.Context, gen G, docs []Document[
 			}
 		}
 	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin save vectors: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	for _, doc := range docs {
 		if err := s.saveDocumentTx(ctx, tx, gen, layout.ordinal, doc.Doc, doc.Revision, doc.Vectors); err != nil {
 			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit save vectors: %w", err)
 	}
 	return nil
 }
@@ -260,13 +272,20 @@ func (s *Store[K, G]) DeleteVectors(ctx context.Context, doc K) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := s.deleteDocumentVectors(ctx, tx, doc); err != nil {
+	if err := s.DeleteVectorsTx(ctx, tx, doc); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit delete vectors: %w", err)
 	}
 	return nil
+}
+
+// DeleteVectorsTx removes doc's vectors and chunk mappings from every
+// generation inside the caller's transaction, so callers can combine catalog
+// fencing and source-row deletion with vector cleanup atomically.
+func (s *Store[K, G]) DeleteVectorsTx(ctx context.Context, tx *sql.Tx, doc K) error {
+	return s.deleteDocumentVectors(ctx, tx, doc)
 }
 
 func (s *Store[K, G]) docInvalidated(ctx context.Context, tx *sql.Tx, doc K) (bool, error) {

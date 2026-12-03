@@ -148,7 +148,12 @@ func (r *Run) Wait(timeout time.Duration) (map[string]error, error) {
 			}
 		}
 		r.trace = append(r.trace, decision{options: parked, chosen: chosen})
-		a := r.actors[parked[chosen]]
+		a, ok := r.actors[parked[chosen]]
+		if !ok || a == nil || a.parked == nil {
+			err := r.abort(fmt.Errorf("stmtsched: parked actor %q is unavailable", parked[chosen]), timeout)
+			r.mu.Unlock()
+			return nil, err
+		}
 		step := *a.parked
 		a.parked = nil
 		r.steps = append(r.steps, step)
@@ -261,7 +266,11 @@ func (r *Run) park(name, kind, query string) {
 		r.mu.Unlock()
 		return
 	}
-	a := r.actors[name]
+	a, ok := r.actors[name]
+	if !ok || a == nil {
+		r.mu.Unlock()
+		return
+	}
 	a.parked = &step
 	release := a.release
 	r.changed.Broadcast()
