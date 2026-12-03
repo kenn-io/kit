@@ -484,8 +484,15 @@ type gatedTx struct {
 	ctx   context.Context //nolint:containedctx // Commit has no context; the transaction's names its actor.
 }
 
+// Commit commits unless the run was aborted while it was parked. By then
+// database/sql has marked the transaction done, so its own rollback on
+// cancellation does nothing, and a driver that commits without a context,
+// such as mattn's, would commit the aborted actor's writes.
 func (t gatedTx) Commit() error {
 	park(t.ctx, "commit", "COMMIT")
+	if err := t.ctx.Err(); err != nil {
+		return errors.Join(err, t.inner.Rollback())
+	}
 	return t.inner.Commit()
 }
 
