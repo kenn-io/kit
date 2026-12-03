@@ -155,6 +155,14 @@ pipeline. Preserve these invariants when changing it.
   metric is cosine, so catalogs created before metrics existed keep working.
   sqlitevec adds the column in `New`; pgvector adds it in `Install` and refuses
   non-cosine generations until it exists.
+- A store reads the column's presence and a generation's row in separate
+  statements, and another store can add the column and create an L2
+  generation between them. A read made without the column therefore checks
+  again, and reads again with the column if it has appeared. That is correct
+  only while two rules hold: nothing drops the metric column, and a
+  non-cosine generation is written only after the column exists.
+  `vector/spec/MetricColumn.tla` models this protocol and fails if either
+  the second check or the first rule is removed.
 - sqlite-vec has no inner-product distance or vec0 metric. Inner-product
   generations score every row with `-(a.b) = |a| |q| (cosine distance - 1)`
   and never use vec0 `MATCH`. `|a|` is the row's Euclidean distance from a
@@ -166,6 +174,30 @@ pipeline. Preserve these invariants when changing it.
 - pgvector stores halfvec. Cosine generations scale each vector so its largest
   component is one; L2 and inner product depend on magnitude, so their vectors
   are stored unscaled and must fit half precision.
+
+## Concurrency protocols are modeled and checked
+
+A protocol that spans several SQL statements, which other processes can
+interleave with, gets a TLA+ model in `vector/spec` and an interleaving test
+that drives the real code.
+
+- Model one SQL statement per action. Each statement sees the committed
+  state when it runs: PostgreSQL READ COMMITTED and SQLite autocommit.
+- Keep the shipped protocol's configuration passing, and keep a mutation
+  configuration for each guard and assumption that must fail on the named
+  invariant. `vector/spec`'s test model-checks each with everystate, which
+  `mise.toml` pins.
+- `vector/internal/stmtsched` runs the real stores as actors, stops each at
+  every gated statement, and repeats the scenario once per order of their
+  statements. Record each run with `specrun.Trace` and check it with
+  `everystate conform`, so the model cannot drift from the code.
+- A gate filter may leave out only statements that neither change nor read
+  what another actor's statements touch. Say why in the test.
+- Confirm the interleaving test fails with the fix removed before relying on
+  it.
+- CI's search-backends job sets `KIT_REQUIRE_EVERYSTATE`, so a missing
+  checker fails there. Elsewhere, model checks are skipped and conformance
+  is left out without everystate.
 
 ## Merge semantics
 

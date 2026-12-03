@@ -222,21 +222,22 @@ func (s *Store[K, G]) lookupGenerationOn(ctx context.Context, db sqlquery.Querye
 	if db == nil {
 		return generationLayout{}, errors.New("sqlitevec: query handle is required")
 	}
-	metric, err := s.metricSelect(ctx, db)
-	if err != nil {
-		return generationLayout{}, err
-	}
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT ordinal, dimension, %s FROM %s WHERE gen_key = ?`, metric, s.generationsTable()), gen)
-	if err != nil {
-		return generationLayout{}, fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
-	}
-	defer func() { _ = rows.Close() }()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return generationLayout{}, fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
+	var layout generationLayout
+	err := s.readWithMetric(ctx, db, func(metric string) error {
+		rows, err := db.QueryContext(ctx, fmt.Sprintf(
+			`SELECT ordinal, dimension, %s FROM %s WHERE gen_key = ?`, metric, s.generationsTable()), gen)
+		if err != nil {
+			return fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
 		}
-		return generationLayout{}, fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
-	}
-	return s.scanGeneration(rows, gen)
+		defer func() { _ = rows.Close() }()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
+			}
+			return fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
+		}
+		layout, err = s.scanGeneration(rows, gen)
+		return err
+	})
+	return layout, err
 }

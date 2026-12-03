@@ -42,11 +42,25 @@ func (s *Store[K, G]) lookup(ctx context.Context, q interface {
 	if err != nil {
 		return r, err
 	}
-	metric := "'cosine'"
-	if hasMetric {
-		metric = "COALESCE(metric,'cosine')"
+	read := func(hasMetric bool) error {
+		metric := "'cosine'"
+		if hasMetric {
+			metric = "COALESCE(metric,'cosine')"
+		}
+		return q.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,fingerprint,dimension,state,%s FROM %s WHERE gen_key=$1%s`, metric, s.generations(), suffix), gen).Scan(&r.id, &r.fingerprint, &r.dim, &r.state, &r.metric)
 	}
-	err = q.QueryRowContext(ctx, fmt.Sprintf(`SELECT id,fingerprint,dimension,state,%s FROM %s WHERE gen_key=$1%s`, metric, s.generations(), suffix), gen).Scan(&r.id, &r.fingerprint, &r.dim, &r.state, &r.metric)
+	err = read(hasMetric)
+	if err == nil && !hasMetric {
+		// The column check and the read are separate statements, and under
+		// READ COMMITTED each sees what was committed when it ran. Install can
+		// add the column, and another store create an L2 generation, between
+		// them. Check again: if the column was still absent, it was absent
+		// during the read, and every generation then was cosine. Otherwise
+		// read again with it. vector/spec/MetricColumn.tla models this.
+		if hasMetric, err = s.hasMetricColumn(ctx, q); err == nil && hasMetric {
+			err = read(true)
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("generation %v: %w", gen, vector.ErrGenerationNotFound)
 	}

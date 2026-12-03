@@ -25,27 +25,29 @@ type GenerationInfo[G comparable] struct {
 // Generations lists every registered generation in creation order,
 // whatever its state. LiveGenerations remains the search-time view.
 func (s *Store[K, G]) Generations(ctx context.Context) ([]GenerationInfo[G], error) {
-	metric, err := s.metricSelect(ctx, s.db)
+	var gens []GenerationInfo[G]
+	err := s.readWithMetric(ctx, s.db, func(metric string) error {
+		gens = nil
+		rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
+			`SELECT gen_key, fingerprint, dimension, state, %s FROM %s ORDER BY ordinal`,
+			metric, s.generationsTable()))
+		if err != nil {
+			return fmt.Errorf("list generations: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var g GenerationInfo[G]
+			if err := rows.Scan(&g.Key, &g.Fingerprint, &g.Dimension, &g.State, &g.Metric); err != nil {
+				return fmt.Errorf("scan generation: %w", err)
+			}
+			gens = append(gens, g)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT gen_key, fingerprint, dimension, state, %s FROM %s ORDER BY ordinal`,
-		metric, s.generationsTable()))
-	if err != nil {
-		return nil, fmt.Errorf("list generations: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var gens []GenerationInfo[G]
-	for rows.Next() {
-		var g GenerationInfo[G]
-		if err := rows.Scan(&g.Key, &g.Fingerprint, &g.Dimension, &g.State, &g.Metric); err != nil {
-			return nil, fmt.Errorf("scan generation: %w", err)
-		}
-		gens = append(gens, g)
-	}
-	return gens, rows.Err()
+	return gens, nil
 }
 
 // Snapshot is one read transaction pinned to a generation. It lets a
@@ -68,14 +70,11 @@ func (s *Store[K, G]) Snapshot(ctx context.Context, gen G) (*Snapshot[K, G], err
 	}
 	var info GenerationInfo[G]
 	var ordinal int64
-	metric, err := s.metricSelect(ctx, tx)
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, err
-	}
-	err = tx.QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT ordinal, gen_key, fingerprint, dimension, state, %s FROM %s WHERE gen_key = ?`,
-		metric, s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State, &info.Metric)
+	err = s.readWithMetric(ctx, tx, func(metric string) error {
+		return tx.QueryRowContext(ctx, fmt.Sprintf(
+			`SELECT ordinal, gen_key, fingerprint, dimension, state, %s FROM %s WHERE gen_key = ?`,
+			metric, s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State, &info.Metric)
+	})
 	if err != nil {
 		_ = tx.Rollback()
 		if errors.Is(err, sql.ErrNoRows) {

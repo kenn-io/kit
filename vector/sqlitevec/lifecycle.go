@@ -170,22 +170,26 @@ func (s *Store[K, G]) vecTableExists(ctx context.Context, q rowQueryer, ordinal 
 func (s *Store[K, G]) ActiveGeneration(ctx context.Context) (GenerationInfo[G], bool, error) {
 	var info GenerationInfo[G]
 	var state string
-	metric, err := s.metricSelect(ctx, s.db)
-	if err != nil {
-		return GenerationInfo[G]{}, false, err
-	}
-	err = s.db.QueryRowContext(ctx, fmt.Sprintf(`
+	found := false
+	err := s.readWithMetric(ctx, s.db, func(metric string) error {
+		err := s.db.QueryRowContext(ctx, fmt.Sprintf(`
 SELECT gen_key, fingerprint, dimension, state, %s
   FROM %s
  WHERE state = ?
  ORDER BY ordinal DESC
  LIMIT 1`, metric, s.generationsTable()), string(StateActive)).Scan(
-		&info.Key, &info.Fingerprint, &info.Dimension, &state, &info.Metric)
-	if errors.Is(err, sql.ErrNoRows) {
-		return GenerationInfo[G]{}, false, nil
-	}
+			&info.Key, &info.Fingerprint, &info.Dimension, &state, &info.Metric)
+		found = err == nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
 	if err != nil {
 		return GenerationInfo[G]{}, false, fmt.Errorf("read active generation: %w", err)
+	}
+	if !found {
+		return GenerationInfo[G]{}, false, nil
 	}
 	info.State = State(state)
 	return info, true, nil

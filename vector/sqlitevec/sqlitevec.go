@@ -214,16 +214,33 @@ func (s *Store[K, G]) hasMetricColumn(ctx context.Context, q sqlquery.Queryer) (
 	return present, nil
 }
 
-// metricSelect is the select expression for a generation's metric.
-func (s *Store[K, G]) metricSelect(ctx context.Context, q sqlquery.Queryer) (string, error) {
+// readWithMetric calls read with the select expression for a generation's
+// metric: the metric column, or 'cosine' while the column does not exist.
+//
+// The column check and read are separate statements. Another store can add
+// the column and create an L2 generation between them, and a read without
+// the column would report that generation as cosine. So a read without the
+// column checks again, and reads again with the column if it has appeared.
+// Without it at the second check, it was absent during the read too, and
+// every generation then was cosine: Kit never drops the column, and creates
+// other metrics only once it exists. vector/spec/MetricColumn.tla models
+// this protocol; it fails without the second check.
+func (s *Store[K, G]) readWithMetric(ctx context.Context, q sqlquery.Queryer, read func(metric string) error) error {
+	const withColumn = "COALESCE(metric, 'cosine')"
 	present, err := s.hasMetricColumn(ctx, q)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if !present {
-		return "'cosine'", nil
+	if present {
+		return read(withColumn)
 	}
-	return "COALESCE(metric, 'cosine')", nil
+	if err := read("'cosine'"); err != nil {
+		return err
+	}
+	if present, err = s.hasMetricColumn(ctx, q); err != nil || !present {
+		return err
+	}
+	return read(withColumn)
 }
 
 func (s *Store[K, G]) generationsTable() string { return s.schema.VectorsPrefix + "_generations" }
