@@ -43,7 +43,7 @@ enables both `benchtest` and `kennnolint` in its overlay.
 
 | Analyzer | Reports |
 | --- | --- |
-| `benchtest` | Benchmarks, memory probes, env-gated scale drills, and large-N seeding loops inside `func Test*(t *testing.T)` in `*_test.go` files: wall-clock duration comparisons outside `synctest.Test` bubbles (`time.Since` or `t1.Sub(t2)` with at least one `time.Now()` origin compared via `<`, `<=`, `>`, `>=` or testify `Less`/`LessOrEqual`/`Greater`/`GreaterOrEqual`, skipping fixed-timestamp math and polling loops), process-global allocation and memory probes (`testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, `debug.SetMemoryLimit`), env-gated or outside-bubble timed `Test*` functions named `Bench`, `Scale`, `Stress`, `Perf`, `Soak`, or `Drill`, and constant or single-assigned loop bounds or SQL `WITH RECURSIVE` / `generate_series` generators with 1000+ rows (skipping explicit byte/buffer names, powers of two up to 64 KiB, and larger byte-writing loops). `synctest.Test` bubbles exempt only wall-clock duration checks, not memory probes, env-gated drills, or large-N loops and SQL generators. `Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, and standalone helpers are never reported. Set `benchtest.enabled: true` in plugin settings to enable it. |
+| `benchtest` | Wall-clock duration comparisons, process-global memory or allocation probes, env-gated or timed scale drills, and 1000+ iteration loops or SQL row generators inside `func Test*(t *testing.T)`. `synctest.Test` bubbles exempt only the wall-clock timing checks. Off by default; set `benchtest.enabled: true` in plugin settings to enable it. |
 | `sqlclosecheck`, `rowserrcheck` | SQL resource closure and iteration errors, including returned ownership and shared scanners across packages. The kit versions extend the upstream checks; do not enable the duplicate built-in checks. |
 | `interfacecheck` | Mark a base interface declaration with `//kit:interfacecheck`. Types implementing that base must assert each exported, non-generic interface in its package whose explicitly declared method IDs overlap the type's declared methods. Requires package-level `var _ I = (*T)(nil)` assertions in production and test files; the compiler checks signatures. Generics and aliases are intentionally unsupported: generic interfaces, interface aliases, constraint interfaces, and generic types are skipped. Markers propagate to dependents through analysis facts. |
 | `testifyhelper` | Imports and assertion objects must be named `assert` or `require`. Set `testifyhelper.require-helpers: true` in plugin settings to also require local helpers for repeated package calls; the default is false for both libraries. Parent scopes retain package calls when nested functions need package access. Run with `--fix` to apply object-aware renames and, when enabled, local-helper conversions. |
@@ -61,6 +61,14 @@ enables both `benchtest` and `kennnolint` in its overlay.
 `kennlint analyzers` prints this list from the binary.
 
 `interfacecheck` discovers marked bases in the analyzed package and its transitive imports through analysis facts.
+
+`benchtest` checks only `func Test*(t *testing.T)` bodies in `*_test.go` files (`Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, receiver methods, and standalone helpers are skipped):
+
+- **Wall-clock comparisons:** `time.Since` or `t1.Sub(t2)` with a `time.Now()` origin compared via `<`, `<=`, `>`, `>=`, or testify `Less`/`Greater` variants, outside `synctest.Test` bubbles. Fixed-timestamp math, uncounted `for` polling conditions, timeout guards inside polling loops, and testify `Eventually`/`Never` callbacks are skipped.
+- **Memory probes:** `testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, and `debug.SetMemoryLimit` (even inside `synctest.Test` bubbles).
+- **Scale drills:** `Test*` names containing `Bench`, `Scale`, `Stress`, `Perf`, `Soak`, or `Drill` with an `os.Getenv`/`os.LookupEnv`-controlled `t.Skip*` or an outside-bubble non-polling wall-clock duration measurement.
+- **Large loops and SQL generators:** `for` and `range` loops of 1000+ iterations and SQL `generate_series` or `WITH RECURSIVE` generators of 1000+ rows. Explicit byte/buffer names, powers of two or shifts up to 65536 (unless named as a row/item count), and larger shifts/powers of two whose body writes bytes are skipped.
+- **Rare exceptions:** When an external engine ceiling forces a large fixture (for example, an integration test crossing a hardcoded index parameter limit), suppress the line with `//nolint:kennlint // benchtest: <reason>`. Repositories with an existing backlog can leave `benchtest.enabled: false` until ready to opt in.
 
 ## Adopting a repository
 
@@ -374,7 +382,8 @@ while the backlog is burned down.
 prerequisites such as `buildssa` included, spent on your packages and on the
 dependencies it ran on because some analyzer in the run declares facts. Pass
 `-tags` to match the build tags in `.golangci.yml`, `-disable` to match the
-plugin settings, and `-cpuprofile` to dig into one analyzer. Times are
+plugin settings (for example, `-disable benchtest` when `benchtest.enabled` is
+false), and `-cpuprofile` to dig into one analyzer. Times are
 sequential by default so they add up; `-parallel` shows real wall time instead.
 golangci-lint's `-v` output prints a coarser per-analyzer total for the whole
 run.

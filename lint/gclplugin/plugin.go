@@ -15,7 +15,7 @@
 //	settings:
 //	  disable: [deadlinetest]     # analyzer names to leave out
 //	  benchtest:
-//	    enabled: true             # report benchmarks smuggled into Test* (default false)
+//	    enabled: true             # report timing, memory, and large-data checks in Test* functions (default false)
 //	  errtext:
 //	    include-tests: true       # also report err.Error() matching in tests
 //	  sleeptest:

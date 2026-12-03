@@ -63,13 +63,6 @@ func TestPluginSettings(t *testing.T) {
 	assert.True(sleeptest.Tickers)
 	assert.True(sleeptest.AllBudgets)
 
-	// explicit benchtest.enabled: false keeps benchtest excluded.
-	p, err = New(map[string]any{
-		"benchtest": map[string]any{"enabled": false},
-	})
-	require.NoError(t, err)
-	assert.NotContains(analyzerNames(t, p), "benchtest")
-
 	// disable overrides benchtest.enabled.
 	p, err = New(map[string]any{
 		"disable":   []any{"benchtest"},

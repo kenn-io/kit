@@ -7,6 +7,8 @@ type TestingT interface{ Errorf(string, ...any) }
 
 type CollectT struct{}
 
+func (*CollectT) Errorf(string, ...any) {}
+
 type Assertions struct{}
 
 func New(t TestingT) *Assertions { return &Assertions{} }

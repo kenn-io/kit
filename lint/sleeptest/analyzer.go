@@ -48,8 +48,8 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
 
+	"go.kenn.io/kit/lint/internal/astutil"
 	"go.kenn.io/kit/lint/internal/bubble"
 )
 
@@ -91,22 +91,22 @@ func run(pass *analysis.Pass) (any, error) {
 	inBubble := bubble.Checker(pass, inspect)
 	if Tickers {
 		checkTickerWaits(pass, inspect, func(n ast.Node) bool {
-			return (helperPackage || isTestFile(pass, n)) && !inBubble(n)
+			return (helperPackage || astutil.IsTestFile(pass, n)) && !inBubble(n)
 		})
 	}
 	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		if !helperPackage && !isTestFile(pass, call) {
+		if !helperPackage && !astutil.IsTestFile(pass, call) {
 			return
 		}
 		switch {
-		case isPackageFunc(pass, call, "time", "Sleep"):
+		case astutil.IsPackageFunc(pass, call, "time", "Sleep"):
 			if !inBubble(call) {
 				pass.Reportf(call.Pos(), "%s", diagnosticMessage)
 			}
-		case Eventually && isTestifyFunc(pass, call, pollingAssertions...):
+		case Eventually && astutil.IsTestifyFunc(pass, call, astutil.TestifyPollingFuncs...):
 			if !inBubble(call) {
-				pass.Reportf(call.Pos(), eventuallyMessage, calleeName(pass, call))
+				pass.Reportf(call.Pos(), eventuallyMessage, astutil.CalleeName(pass, call))
 			}
 		}
 	})
@@ -119,43 +119,9 @@ func isHelperPackage(name string) bool {
 	return name == "testutil" || strings.HasSuffix(name, "test")
 }
 
-var pollingAssertions = []string{"Eventually", "Eventuallyf", "EventuallyWithT", "EventuallyWithTf", "Never", "Neverf"}
-
-func isTestifyFunc(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {
-	for _, path := range []string{"github.com/stretchr/testify/assert", "github.com/stretchr/testify/require"} {
-		if isPackageFunc(pass, call, path, names...) {
-			return true
-		}
-	}
-	return false
-}
-
-func calleeName(pass *analysis.Pass, call *ast.CallExpr) string {
-	fn := typeutil.StaticCallee(pass.TypesInfo, call)
-	return fn.Pkg().Name() + "." + fn.Name()
-}
-
 func hasTestFiles(pass *analysis.Pass) bool {
 	for _, f := range pass.Files {
-		if isTestFile(pass, f) {
-			return true
-		}
-	}
-	return false
-}
-
-func isTestFile(pass *analysis.Pass, n ast.Node) bool {
-	return strings.HasSuffix(pass.Fset.Position(n.Pos()).Filename, "_test.go")
-}
-
-func isPackageFunc(pass *analysis.Pass, call *ast.CallExpr, pkgPath string, names ...string) bool {
-	// StaticCallee also resolves parenthesized callees, dot imports, and method expressions.
-	fn := typeutil.StaticCallee(pass.TypesInfo, call)
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != pkgPath {
-		return false
-	}
-	for _, name := range names {
-		if fn.Name() == name {
+		if astutil.IsTestFile(pass, f) {
 			return true
 		}
 	}

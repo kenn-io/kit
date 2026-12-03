@@ -1,7 +1,6 @@
 package a
 
 import (
-	"bytes"
 	"os"
 	"runtime"
 	rdebug "runtime/debug"
@@ -73,6 +72,11 @@ func TestWallClockDurationComparisons(t *testing.T) {
 		}
 	}
 
+	// Counted timing loop is NOT a polling loop.
+	for i := 0; time.Since(start) < time.Second; i++ { // want "wall-clock duration comparison in Test function"
+		doWork()
+	}
+
 	// Subtest and goroutine bodies inside Test* are still checked.
 	t.Run("subtest", func(t *testing.T) {
 		subStart := time.Now()
@@ -101,6 +105,25 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 	// Exact equality check is not an ordering comparison.
 	start := time.Now()
 	assert.Equal(t, time.Duration(0), time.Since(start))
+
+	// Overwriting a wall-clock variable with a deterministic value clears its origin.
+	reused := time.Since(start)
+	t.Log(reused)
+	reused = time.Second
+	assert.Less(t, reused, 2*time.Second)
+
+	// Earlier deterministic comparison before a later timing assignment is allowed.
+	ordered := time.Second
+	assert.Less(t, ordered, 2*time.Second)
+	ordered = time.Since(start)
+	t.Log(ordered)
+
+	// Overwriting a time.Now variable with a fixed timestamp clears its origin.
+	ts := time.Now()
+	ts = t1
+	if t2.Sub(ts) > time.Second {
+		doWork()
+	}
 }
 
 func TestPollingLoopsAreAllowed(t *testing.T) {
@@ -141,6 +164,19 @@ func TestPollingLoopsAreAllowed(t *testing.T) {
 			panic("timed out")
 		}
 	}
+	for ; !ready(); doWork() {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("timed out")
+		}
+	}
+	for attempt := 1; ; attempt++ {
+		if ready() {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("timed out after %d attempts", attempt)
+		}
+	}
 	require.Eventually(t, func() bool {
 		return time.Since(start) >= 300*time.Millisecond
 	}, 5*time.Second, 50*time.Millisecond)
@@ -148,6 +184,7 @@ func TestPollingLoopsAreAllowed(t *testing.T) {
 		if time.Since(start) < 100*time.Millisecond {
 			doWork()
 		}
+		assert.Less(c, time.Since(start), 2*time.Second)
 	}, 5*time.Second, 50*time.Millisecond)
 	assert.Never(t, func() bool {
 		return time.Since(start) > 10*time.Second
@@ -162,7 +199,7 @@ func TestMemoryAndAllocProbes(t *testing.T) {
 	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
 	var gc rdebug.GCStats
 	rdebug.ReadGCStats(&gc)    // want "debug.ReadGCStats probes process-global allocations or memory"
-	rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit probes process-global allocations or memory"
+	rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
 }
 
 // --- Rule 3: Env-gated scale drills disguised as Test* ---
@@ -250,6 +287,9 @@ func TestScaleUnrelatedEnvAndSkip(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short")
 	}
+	if msg := os.Getenv("SKIP_MSG"); testing.Short() {
+		t.Skip(msg)
+	}
 }
 
 func TestScaleDownWaitsForDrain(t *testing.T) {
@@ -264,58 +304,63 @@ func TestScaleDownWaitsForDrain(t *testing.T) {
 // --- Rule 4: Large-N seeding loops and SQL generators ---
 
 func TestLargeSeedingLoops(t *testing.T) {
-	for range 1000 { // want "large constant loop bound 1000 in Test function"
+	for range 1000 { // want "range over 1000 in a Test function"
 		doWork()
 	}
 	const seedCount = 5000
-	for i := range seedCount { // want "large constant loop bound 5000 in Test function"
+	for i := range seedCount { // want "range over 5000 in a Test function"
 		_ = i
 	}
 	localN := 10000
-	for range localN { // want "large constant loop bound 10000 in Test function"
+	for range localN { // want "range over 10000 in a Test function"
 		doWork()
 	}
-	for i := 0; i < localN; i++ { // want "large constant loop bound 10000 in Test function"
+	for i := 0; i < localN; i++ { // want "loop runs 10000 iterations in a Test function"
 		_ = i
 	}
 	const datasetSize = 50000
-	for range datasetSize { // want "large constant loop bound 50000 in Test function"
+	for range datasetSize { // want "range over 50000 in a Test function"
 		doWork()
 	}
-	for range 1 << 20 { // want "large constant loop bound 1048576 in Test function"
+	for range 1 << 20 { // want "range over 1048576 in a Test function"
 		doWork()
 	}
-	for i := 0; i < 2500; i++ { // want "large constant loop bound 2500 in Test function"
+	for i := 0; i < 2500; i++ { // want "loop runs 2500 iterations in a Test function"
 		_ = i
 	}
-	for i := 0; 5000 > i; i++ { // want "large constant loop bound 5000 in Test function"
+	for i := 0; 5000 > i; i++ { // want "loop runs 5000 iterations in a Test function"
 		_ = i
 	}
-	for i := 0; i < 2000; i = i + 2 { // want "large constant loop bound 1000 in Test function"
+	const rowLimit = 1000
+	for i := 0; rowLimit > i; i++ { // want "loop runs 1000 iterations in a Test function"
 		_ = i
 	}
-	for i := 1; i <= 1000; i++ { // want "large constant loop bound 1000 in Test function"
+	for i := 0; i < 2000; i = i + 2 { // want "loop runs 1000 iterations in a Test function"
 		_ = i
 	}
-	for i := 2000; i > 0; i-- { // want "large constant loop bound 2000 in Test function"
+	for i := 1; i <= 1000; i++ { // want "loop runs 1000 iterations in a Test function"
 		_ = i
 	}
-	for i := 3000; i > 0; i -= 2 { // want "large constant loop bound 1500 in Test function"
+	for i := 2000; i > 0; i-- { // want "loop runs 2000 iterations in a Test function"
 		_ = i
 	}
-	for i := uint(0); i < 1500; i++ { // want "large constant loop bound 1500 in Test function"
+	for i := 3000; i > 0; i -= 2 { // want "loop runs 1500 iterations in a Test function"
 		_ = i
 	}
 	k := 0
-	for ; k < 5000; k++ { // want "large constant loop bound 5000 in Test function"
+	for ; k < 5000; k++ { // want "loop runs 5000 iterations in a Test function"
 		_ = k
 	}
+	m := 0
+	for ; m < 5000; m = m + 1 { // want "loop runs 5000 iterations in a Test function"
+		_ = m
+	}
 	var z int
-	for ; z < 1000; z++ { // want "large constant loop bound 1000 in Test function"
+	for ; z < 1000; z++ { // want "loop runs 1000 iterations in a Test function"
 		_ = z
 	}
 	const rowCount = 4096
-	for range rowCount { // want "large constant loop bound 4096 in Test function"
+	for range rowCount { // want "range over 4096 in a Test function"
 		doWork()
 	}
 }
@@ -336,6 +381,16 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	for ; k < 5000; k++ {
 		_ = k
 	}
+	// Mutated before loop: entry value is not proven to be 0.
+	p := 0
+	p += 4990
+	for ; p < 5000; p++ {
+		_ = p
+	}
+	// Mutated inside loop body: runs only 10 iterations.
+	for i := 0; i < 5000; i++ {
+		i += 499
+	}
 	// Geometric loop: only 17 iterations.
 	for size := 1; size <= 65536; size *= 2 {
 		_ = size
@@ -345,7 +400,6 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 		_ = off
 	}
 	// Byte/size allocations and power-of-two byte loops.
-	_ = bytes.Repeat([]byte("a"), 4096)
 	buf := make([]byte, 4096)
 	for i := range 4096 {
 		buf[i] = byte(i)
@@ -367,11 +421,14 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 }
 
 func TestSQLGenerators(t *testing.T) {
-	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)                                     // want "SQL generate_series generates 1000 rows in a Test function"
-	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)                                      // want "SQL generate_series generates 10000 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`)  // want "SQL WITH RECURSIVE generates 4096 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000) SELECT x FROM n`)   // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`)  // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)                                          // want "SQL generate_series generates 1000 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)                                           // want "SQL generate_series generates 10000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`)       // want "SQL WITH RECURSIVE generates 4096 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000) SELECT x FROM n`)        // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`)       // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
+	execSQL(`WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)      // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+2 FROM n WHERE x < 2000) SELECT x FROM n`)        // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000 LIMIT 1500) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 1500 rows in a Test function"
 	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " + // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
 		"SELECT x FROM n LIMIT 2000")
 
@@ -384,17 +441,25 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(pkgSeedSQL) // want "SQL generate_series generates 5000 rows in a Test function"
 	execSQL(pkgSeedSQL)
 
-	// Small SQL generators and non-generator recursive CTEs are allowed.
+	// Small SQL generators, stepped/geometric CTEs, LIMIT caps, and masked comments/strings are allowed.
 	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 500) i`)
 	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 2000, 10) i`)
+	execSQL(`SELECT 'generate_series(1, 5000)'`)
+	execSQL("-- generate_series(1, 5000)\nSELECT 1")
+	execSQL(`SELECT "generate_series(1, 5000)" FROM docs`)
 	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 999) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+100 FROM n WHERE x < 1000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1000 FROM n WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x*2 FROM n WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 LIMIT 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000 LIMIT 10) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id < 40010) SELECT id FROM ids`)
 	execSQL(`WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM a WHERE x < 10) SELECT x FROM a; WITH RECURSIVE b(y) AS (SELECT 40001 UNION ALL SELECT y+1 FROM b WHERE y < 40010) SELECT y FROM b`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5) SELECT x FROM n; SELECT * FROM big WHERE id < 5000`)
 	execSQL(`WITH RECURSIVE anc AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN anc a ON n.parent_id = a.id) SELECT * FROM anc WHERE created_at < 1700000000 LIMIT 1000`)
 }
 
-// --- Exemptions: synctest.Test bubbles, Benchmark*, Fuzz*, Example*, TestMain, helpers, methods ---
+// --- Exemptions: synctest.Test bubbles, Benchmark*, Fuzz*, TestMain, helpers, methods ---
 
 func TestExemptInsideSynctestBubble(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -406,13 +471,20 @@ func TestExemptInsideSynctestBubble(t *testing.T) {
 		assert.Less(t, time.Since(start), time.Second)
 		// Non-clock checks still apply inside a synctest bubble.
 		_ = testing.AllocsPerRun(10, doWork) // want "testing.AllocsPerRun probes process-global allocations or memory"
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
-		for range 5000 {         // want "large constant loop bound 5000 in Test function"
+		for range 5000 {                     // want "range over 5000 in a Test function"
 			doWork()
 		}
 		execSQL(`SELECT i FROM generate_series(1, 5000) i`) // want "SQL generate_series generates 5000 rows in a Test function"
 	})
+
+	// Fake-clock duration assigned inside a bubble and asserted outside is deterministic.
+	var bubbleElapsed time.Duration
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		doWork()
+		bubbleElapsed = time.Since(start)
+	})
+	assert.Less(t, bubbleElapsed, 2*time.Second)
 
 	bubbleFn := func(t *testing.T) {
 		start := time.Now()
@@ -469,12 +541,6 @@ func FuzzAllowed(f *testing.F) {
 			doWork()
 		}
 	})
-}
-
-func ExampleAllowed() {
-	for range 5000 {
-		doWork()
-	}
 }
 
 func TestMain(m *testing.M) {

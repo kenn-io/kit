@@ -620,9 +620,8 @@ func captureGitEnv(t *testing.T, runner Runner) string {
 }
 
 const testGitSource = `package main
-import ("net/http"; "os"; "os/exec"; "time")
+import ("net/http"; "os"; "os/exec")
 func main() {
- if os.Getenv("TRUST_TEST_SLEEP") == "1" { time.Sleep(10 * time.Second); return }
  if trace := os.Getenv("TRUST_TEST_TRACE"); trace != "" {
   file, err := os.OpenFile(trace, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
   if err != nil { os.Exit(2) }; file.WriteString("start\n"); file.Close()

@@ -4,11 +4,11 @@ package bubble
 import (
 	"go/ast"
 	"go/types"
-	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ast/inspector"
-	"golang.org/x/tools/go/types/typeutil"
+
+	"go.kenn.io/kit/lint/internal/astutil"
 )
 
 // Checker reports whether a node lies inside a synctest bubble: a literal
@@ -27,7 +27,7 @@ func Checker(pass *analysis.Pass, inspect *inspector.Inspector) func(ast.Node) b
 	callbackUses := make(map[types.Object]int, len(bodies))
 	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		if !isPackageFunc(pass, call, "testing/synctest", "Test", "Run") {
+		if !astutil.IsPackageFunc(pass, call, "testing/synctest", "Test", "Run") {
 			return
 		}
 		for _, arg := range call.Args {
@@ -93,12 +93,4 @@ func functionBodies(pass *analysis.Pass) map[types.Object]ast.Node {
 		})
 	}
 	return bodies
-}
-
-func isPackageFunc(pass *analysis.Pass, call *ast.CallExpr, pkgPath string, names ...string) bool {
-	fn := typeutil.StaticCallee(pass.TypesInfo, call)
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != pkgPath {
-		return false
-	}
-	return slices.Contains(names, fn.Name())
 }
