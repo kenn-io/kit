@@ -76,8 +76,8 @@ AND p.attnotnull AND p.atttypid IN ('pg_catalog.int4'::pg_catalog.regtype, 'pg_c
 
 // ReplaceTx deletes the selected documents' chunks and streams replacements.
 // Keys must bind to non-NULL values.
-// Triggers on the table must not skip inserts or deletes, or change, move, or delete chunk rows.
-// Pass keys spelled as stored.
+// Triggers on the table must not skip inserts or deletes or change, move, or delete chunk rows.
+// Pass keys as stored.
 // Each vector must have the table's fixed dimension.
 // Roll back tx on error. A nil sequence clears the selected documents.
 // Callers must serialize replacements for each document through commit.
