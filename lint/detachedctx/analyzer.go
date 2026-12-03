@@ -1,8 +1,20 @@
 // Package detachedctx reports detached contexts passed unbounded to blocking operations.
+//
+// The check follows one context value inside a function, and through a
+// variable that closures capture when the variable is assigned once, which
+// is how deferred cleanup usually holds its context. It stops at a control
+// flow merge, a variable assigned more than once, a struct field, and a
+// call into another function: deciding those needs whole-program data flow,
+// and a guess there would report bounded contexts.
+//
+// contextcheck reports a context that does not inherit from the caller's.
+// It has no deadline logic, so the two checks do not overlap.
 package detachedctx
 
 import (
+	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -106,8 +118,83 @@ func unbounded(value ssa.Value) bool {
 			value = call.Common().Args[0]
 		case *ssa.ChangeInterface:
 			value = v.X
+		case *ssa.UnOp:
+			// A variable that a closure captures lives in a cell, and
+			// every read of it is a load.
+			if v.Op != token.MUL {
+				return false
+			}
+			stored := soleStore(v.X)
+			if stored == nil {
+				return false
+			}
+			value = stored
 		default:
 			return false
 		}
 	}
+}
+
+// soleStore returns the one value ever written to the local variable cell
+// behind addr, or nil when the cell is written more than once or escapes.
+// With a single write, every read sees that value or the zero value.
+func soleStore(addr ssa.Value) ssa.Value {
+	for {
+		free, ok := addr.(*ssa.FreeVar)
+		if !ok {
+			break
+		}
+		// Step out to the cell the enclosing function bound to the closure.
+		fn := free.Parent()
+		makers := fn.Referrers()
+		if makers == nil || len(*makers) != 1 {
+			return nil
+		}
+		closure, ok := (*makers)[0].(*ssa.MakeClosure)
+		if !ok {
+			return nil
+		}
+		addr = closure.Bindings[slices.Index(fn.FreeVars, free)]
+	}
+	cell, ok := addr.(*ssa.Alloc)
+	if !ok {
+		return nil
+	}
+	stored, ok := appendStores(cell, nil)
+	if !ok || len(stored) != 1 {
+		return nil
+	}
+	return stored[0]
+}
+
+// appendStores collects the values written through addr, in the function
+// that owns it and in every closure that captures it. It fails when addr is
+// used for anything other than a load, a store, or a capture.
+func appendStores(addr ssa.Value, stored []ssa.Value) ([]ssa.Value, bool) {
+	for _, ref := range *addr.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.UnOp, *ssa.DebugRef:
+		case *ssa.Store:
+			if ref.Addr != addr {
+				return nil, false
+			}
+			stored = append(stored, ref.Val)
+		case *ssa.MakeClosure:
+			fn, ok := ref.Fn.(*ssa.Function)
+			if !ok {
+				return nil, false
+			}
+			for i, binding := range ref.Bindings {
+				if binding != addr {
+					continue
+				}
+				if stored, ok = appendStores(fn.FreeVars[i], stored); !ok {
+					return nil, false
+				}
+			}
+		default:
+			return nil, false
+		}
+	}
+	return stored, true
 }
