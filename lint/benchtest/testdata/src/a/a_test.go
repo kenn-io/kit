@@ -300,6 +300,21 @@ checkGoto:
 	maybeNonLit()
 	assert.Less(t, nonLitDur, time.Second) // want "assert.Less compares wall-clock duration"
 
+	// Passing elapsed duration into an anonymous function preserves its wall-clock origin.
+	func(d time.Duration) {
+		assert.Less(t, d, time.Second) // want "assert.Less compares wall-clock duration"
+	}(time.Since(start))
+
+	// Post-t.Parallel() wall-clock writes are visible to parent t.Cleanup (which runs after subtests).
+	parCleanupDur := time.Second
+	t.Cleanup(func() {
+		assert.Less(t, parCleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	t.Run("par-cleanup-write", func(t *testing.T) {
+		t.Parallel()
+		parCleanupDur = time.Since(start)
+	})
+
 	// Parallel subtest calling t.Parallel() through an immediately invoked closure still suspends.
 	iifeParDur := time.Since(start)
 	t.Run("iife-parallel", func(t *testing.T) {
@@ -398,6 +413,25 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 		t.Parallel()
 	})
 	assert.Less(t, preParReset, 2*time.Second)
+
+	// Wall-clock assignment after t.Parallel() does not run until after the parent body returns.
+	postParWrite := time.Second
+	t.Run("post-parallel-write", func(t *testing.T) {
+		t.Parallel()
+		postParWrite = time.Since(start)
+	})
+	assert.Less(t, postParWrite, 2*time.Second)
+
+	// Subtest-local straight-line single-iteration bound does not trigger back-edge taint.
+	t.Run("subtest-single-iter", func(t *testing.T) {
+		var subOne int
+		subOne = 1
+		d := time.Second
+		for range subOne {
+			assert.Less(t, d, 2*time.Second)
+			d = time.Since(start)
+		}
+	})
 
 	// Never-invoked closure containing t.Parallel() does not mark a synchronous subtest suspended.
 	uncalledParReset := time.Since(start)
@@ -722,6 +756,13 @@ func TestLargeSeedingLoops(t *testing.T) {
 	for range rowCount { // want "range over 4096 in a Test function"
 		doWork()
 	}
+	t.Run("subtest-var-bound", func(t *testing.T) {
+		var subN int
+		subN = 5000
+		for range subN { // want "range over 5000 in a Test function"
+			doWork()
+		}
+	})
 }
 
 func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
@@ -761,6 +802,15 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	}
 	lateN = 5000
 	_ = lateN
+	// Guaranteed first-iteration exits run once despite large nominal bound.
+	for range 5000 {
+		doWork()
+		break
+	}
+	for i := 0; i < 5000; i++ {
+		_ = i
+		break
+	}
 	// Compound init in for header is not a direct assignment to 1.
 	c := 4990
 	for c += 1; c < 5000; c++ {
@@ -817,6 +867,7 @@ func TestSQLGenerators(t *testing.T) {
 		"SELECT x FROM n LIMIT 2000")
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) INSERT INTO docs SELECT x FROM n LIMIT 5000 RETURNING id`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE "n"(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM "n" WHERE x < 5000) SELECT x FROM "n"`)                     // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n AS (SELECT 1 AS "x" UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)                       // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x > 0 AND x < 5000) SELECT x FROM n`)                 // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x >= 1 AND x < 5000) SELECT x FROM n`)                // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 
@@ -854,6 +905,8 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 1 UNION ALL SELECT x+1, y+1 FROM n WHERE x < 5000 AND y < 5) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x, enabled) AS (SELECT 1, false UNION ALL SELECT x+1, enabled FROM n WHERE x < 5000 AND "enabled") SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 5000 UNION ALL SELECT y+1, y+1 FROM n WHERE y < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n("X", x) AS (SELECT 1, 5000 UNION ALL SELECT x+1, x+1 FROM n WHERE x < 5000) SELECT * FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n JOIN cap ON n.x = cap.x WHERE x < 5000) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 5000e-3`)
 	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), copy(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed WHERE x < 5000) SELECT x FROM copy`)
 	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed AS n WHERE x < 5000) SELECT x FROM n`)
