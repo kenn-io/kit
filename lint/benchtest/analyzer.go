@@ -65,8 +65,13 @@ var (
 	// standaloneWhereBoundRE matches one standalone literal upper bound atom,
 	// rejecting compound arithmetic bounds such as `x < 1000 / 100`.
 	standaloneWhereBoundRE = regexp.MustCompile(`(?i)^(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s*(<=|<)\s*([0-9_]+)$`)
-	anyLimitRE             = regexp.MustCompile(`(?i)\blimit\b`)
-	recursiveLimitNumRE    = regexp.MustCompile(`(?i)^limit\s+([0-9_]+)`)
+	// standaloneWhereLowerRE and standaloneWhereRevLowerRE match literal lower
+	// bounds (`x > K`, `x >= K`, `K < x`, `K <= x`) so bounds already satisfied
+	// by the seed value do not suppress reporting.
+	standaloneWhereLowerRE    = regexp.MustCompile(`(?i)^(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s*(>=|>)\s*([0-9_]+)$`)
+	standaloneWhereRevLowerRE = regexp.MustCompile(`(?i)^([0-9_]+)\s*(<=|<)\s*(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)$`)
+	anyLimitRE                = regexp.MustCompile(`(?i)\blimit\b`)
+	recursiveLimitNumRE       = regexp.MustCompile(`(?i)^limit\s+([0-9_]+)`)
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -110,6 +115,7 @@ type controlTarget struct {
 type invScope struct {
 	testObj           types.Object
 	isSubtest         bool
+	conditional       bool
 	parallelSyncState *wallState
 	deferred          []deferredClosure
 	cleanups          []deferredClosure
@@ -119,10 +125,11 @@ type invScope struct {
 	uncalledClosures  []uncalledClosure
 }
 
-func newInvScope(testObj types.Object, isSubtest bool) *invScope {
+func newInvScope(testObj types.Object, isSubtest, conditional bool) *invScope {
 	return &invScope{
 		testObj:     testObj,
 		isSubtest:   isSubtest,
+		conditional: conditional,
 		returnState: newWallState(),
 		gotoStates:  map[string]*wallState{},
 	}
@@ -138,6 +145,7 @@ type funcChecker struct {
 	hasEnvSkip        bool
 	hasTimedMeasure   bool
 	reporting         bool
+	inUncalled        bool
 	simScopeFloor     int
 	branchDepth       int
 	pollingDepth      int
@@ -163,7 +171,7 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 		uncalledQueued:    map[*ast.FuncLit]bool{},
 	}
 	state := newWallState()
-	scope := newInvScope(testingParamObj(pass, fn.Type.Params), false)
+	scope := newInvScope(testingParamObj(pass, fn.Type.Params), false, false)
 	fc.scopes = append(fc.scopes, scope)
 	fallsThrough := fc.walkBlock(fn.Body, state)
 	fc.finishScope(scope, state, fallsThrough)
@@ -188,20 +196,38 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 	if scope.hasReturn {
 		exitState.mergeFrom(scope.returnState)
 	}
-	// Run deferred closures and then t.Cleanup callbacks in LIFO order,
-	// draining any newly registered callbacks. Conditional callbacks union
-	// their effects without clearing incoming origins on untaken paths.
+	// Run deferred closures and then t.Cleanup callbacks in LIFO order.
+	// Track literals already drained in this pass so self-re-registering or
+	// mutually registering callbacks terminate cleanly.
 	runQueued := func(queue *[]deferredClosure, st *wallState) {
+		drained := map[*ast.FuncLit]bool{}
 		for len(*queue) > 0 {
 			last := len(*queue) - 1
 			d := (*queue)[last]
 			*queue = (*queue)[:last]
+			pending := make([]*ast.FuncLit, 0, len(d.lits))
+			hasReal := false
+			for _, lit := range d.lits {
+				if lit == nil {
+					pending = append(pending, nil)
+					continue
+				}
+				if drained[lit] {
+					continue
+				}
+				drained[lit] = true
+				hasReal = true
+				pending = append(pending, lit)
+			}
+			if !hasReal {
+				continue
+			}
 			if d.conditional {
 				defState := st.clone()
-				fc.invokeClosureSet(d.lits, d.stack, defState, false)
+				fc.invokeClosureSet(pending, d.stack, defState, false, false, nil)
 				st.mergeFrom(defState)
 			} else {
-				fc.invokeClosureSet(d.lits, d.stack, st, false)
+				fc.invokeClosureSet(pending, d.stack, st, false, false, nil)
 			}
 		}
 	}
@@ -209,9 +235,11 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 	runQueued(&scope.cleanups, exitState)
 
 	// Drain uncalled closures defined inside this invocation against its own
-	// exitState. If an uncalled closure registers t.Cleanup callbacks on this
-	// scope, run those callbacks against that closure's resulting state.
+	// exitState. Mark inUncalled so diagnostic-only traversal does not mutate
+	// enclosing subtest suspension state.
 	origExit := exitState.clone()
+	savedUncalled := fc.inUncalled
+	fc.inUncalled = true
 	for len(scope.uncalledClosures) > 0 {
 		u := scope.uncalledClosures[0]
 		scope.uncalledClosures = scope.uncalledClosures[1:]
@@ -220,9 +248,10 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 		}
 		merged := u.defState.clone()
 		merged.mergeFrom(origExit)
-		fc.invokeClosure(u.lit, u.stack, merged, true, false)
+		fc.invokeClosure(u.lit, u.stack, merged, false, false, nil)
 		runQueued(&scope.cleanups, merged)
 	}
+	fc.inUncalled = savedUncalled
 	if scope.parallelSyncState != nil {
 		return mergeBranches(scope.parallelSyncState, exitState)
 	}
@@ -245,14 +274,18 @@ type wallState struct {
 	// it can hold at this program point (a nil entry denotes an unknown or
 	// non-literal function value).
 	closures map[types.Object][]*ast.FuncLit
+	// testAliases maps a local *testing.T / testing.TB alias variable to the
+	// canonical test parameter object it holds (nil denotes an unknown/conflicting alias).
+	testAliases map[types.Object]types.Object
 }
 
 func newWallState() *wallState {
 	return &wallState{
-		wallTime: map[types.Object]bool{},
-		wallDur:  map[types.Object]bool{},
-		envVars:  map[types.Object]bool{},
-		closures: map[types.Object][]*ast.FuncLit{},
+		wallTime:    map[types.Object]bool{},
+		wallDur:     map[types.Object]bool{},
+		envVars:     map[types.Object]bool{},
+		closures:    map[types.Object][]*ast.FuncLit{},
+		testAliases: map[types.Object]types.Object{},
 	}
 }
 
@@ -262,10 +295,11 @@ func (w *wallState) clone() *wallState {
 		cl[k] = slices.Clone(v)
 	}
 	return &wallState{
-		wallTime: maps.Clone(w.wallTime),
-		wallDur:  maps.Clone(w.wallDur),
-		envVars:  maps.Clone(w.envVars),
-		closures: cl,
+		wallTime:    maps.Clone(w.wallTime),
+		wallDur:     maps.Clone(w.wallDur),
+		envVars:     maps.Clone(w.envVars),
+		closures:    cl,
+		testAliases: maps.Clone(w.testAliases),
 	}
 }
 
@@ -297,6 +331,16 @@ func (w *wallState) mergeFrom(other *wallState) bool {
 			}
 		}
 	}
+	for obj, target := range other.testAliases {
+		cur, exists := w.testAliases[obj]
+		if !exists {
+			w.testAliases[obj] = target
+			changed = true
+		} else if cur != target && cur != nil {
+			w.testAliases[obj] = nil
+			changed = true
+		}
+	}
 	return changed
 }
 
@@ -315,6 +359,14 @@ func (w *wallState) mergeBranchFrom(other *wallState) bool {
 		if len(other.closures[obj]) == 0 && !slices.Contains(w.closures[obj], nil) {
 			w.closures[obj] = append(w.closures[obj], nil)
 			changed = true
+		}
+	}
+	for obj, target := range w.testAliases {
+		if target != nil {
+			if otherTarget, exists := other.testAliases[obj]; !exists || otherTarget != target {
+				w.testAliases[obj] = nil
+				changed = true
+			}
 		}
 	}
 	if w.mergeFrom(other) {
@@ -344,6 +396,7 @@ func (w *wallState) setFrom(other *wallState) {
 	w.wallDur = other.wallDur
 	w.envVars = other.envVars
 	w.closures = other.closures
+	w.testAliases = other.testAliases
 }
 
 func (fc *funcChecker) push(n ast.Node) {
@@ -714,6 +767,21 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 	return true
 }
 
+func (fc *funcChecker) enqueue(queue *[]deferredClosure, lits []*ast.FuncLit, conditional bool) {
+	*queue = append(*queue, deferredClosure{
+		lits:        lits,
+		stack:       slices.Clone(fc.stack),
+		conditional: conditional,
+	})
+	if fc.reporting {
+		for _, lit := range lits {
+			if lit != nil {
+				fc.invokedClosures[lit] = true
+			}
+		}
+	}
+}
+
 func (fc *funcChecker) walkDeferredOrGoCall(call *ast.CallExpr, state *wallState, isDefer bool) {
 	if call == nil {
 		return
@@ -735,25 +803,14 @@ func (fc *funcChecker) walkDeferredOrGoCall(call *ast.CallExpr, state *wallState
 		// an outer invocation's committed defer stack.
 		if len(fc.scopes) > 0 && (fc.reporting || len(fc.scopes) > fc.simScopeFloor) {
 			sc := fc.scopes[len(fc.scopes)-1]
-			sc.deferred = append(sc.deferred, deferredClosure{
-				lits:        lits,
-				stack:       slices.Clone(fc.stack),
-				conditional: fc.branchDepth > 0,
-			})
-			if fc.reporting {
-				for _, lit := range lits {
-					if lit != nil {
-						fc.invokedClosures[lit] = true
-					}
-				}
-			}
+			fc.enqueue(&sc.deferred, lits, fc.branchDepth > 0)
 		}
 	} else {
 		// A goroutine runs asynchronously: union any wall-clock origins it can
 		// write to captured variables without letting async overwrites clear
 		// existing origins in the caller.
 		asyncState := state.clone()
-		fc.invokeClosureSet(lits, fc.stack, asyncState, false)
+		fc.invokeClosureSet(lits, fc.stack, asyncState, false, false, call.Args)
 		state.mergeFrom(asyncState)
 	}
 	fc.pop()
@@ -888,25 +945,22 @@ func (fc *funcChecker) resolveClosures(e ast.Expr, state *wallState) []*ast.Func
 	return nil
 }
 
-func (fc *funcChecker) invokeClosureSet(lits []*ast.FuncLit, callStack []ast.Node, state *wallState, isSubtest bool) {
+func (fc *funcChecker) invokeClosureSet(lits []*ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []ast.Expr) {
 	if len(lits) == 0 {
 		return
 	}
+	// Initialize merged directly from lits[0] so nilaway proves merged is non-nil.
 	merged := state.clone()
-	if lits[0] != nil {
-		fc.invokeClosure(lits[0], callStack, merged, true, isSubtest)
-	}
+	fc.invokeClosure(lits[0], callStack, merged, ownTestScope, isSubtest, callArgs)
 	for _, lit := range lits[1:] {
 		branch := state.clone()
-		if lit != nil {
-			fc.invokeClosure(lit, callStack, branch, true, isSubtest)
-		}
+		fc.invokeClosure(lit, callStack, branch, ownTestScope, isSubtest, callArgs)
 		merged = mergeBranches(merged, branch)
 	}
 	state.setFrom(merged)
 }
 
-func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, state *wallState, applyResult, isSubtest bool) {
+func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []ast.Expr) {
 	if lit == nil || fc.activeClosures[lit] {
 		return
 	}
@@ -914,6 +968,7 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 	if fc.reporting {
 		fc.invokedClosures[lit] = true
 	}
+	callerCond := fc.branchDepth > 0 || (len(fc.scopes) > 0 && fc.scopes[len(fc.scopes)-1].conditional)
 	savedStack := fc.stack
 	savedTargets := fc.targets
 	savedBranchDepth := fc.branchDepth
@@ -922,12 +977,15 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 	fc.branchDepth = 0
 
 	var testObj types.Object
-	if isSubtest {
+	if ownTestScope {
 		testObj = testingParamObj(fc.pass, lit.Type.Params)
 	}
-	scope := newInvScope(testObj, isSubtest)
+	scope := newInvScope(testObj, isSubtest, callerCond)
 	fc.scopes = append(fc.scopes, scope)
 	litState := state.clone()
+	if !ownTestScope && len(callArgs) > 0 {
+		fc.bindTestParams(lit.Type.Params, callArgs, litState)
+	}
 	fallsThrough := fc.walkBlock(lit.Body, litState)
 	exitState := fc.finishScope(scope, litState, fallsThrough)
 	fc.scopes = fc.scopes[:len(fc.scopes)-1]
@@ -936,35 +994,79 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 	fc.targets = savedTargets
 	fc.stack = savedStack
 	delete(fc.activeClosures, lit)
-	if applyResult {
-		state.setFrom(exitState)
+	state.setFrom(exitState)
+}
+
+func (fc *funcChecker) bindTestParams(params *ast.FieldList, args []ast.Expr, state *wallState) {
+	if params == nil {
+		return
+	}
+	argIdx := 0
+	for _, field := range params.List {
+		n := max(len(field.Names), 1)
+		for i := range n {
+			if argIdx >= len(args) {
+				return
+			}
+			if i < len(field.Names) && field.Names[i].Name != "_" {
+				if obj := fc.pass.TypesInfo.Defs[field.Names[i]]; obj != nil && isTestingType(obj.Type(), "T", "TB") {
+					state.testAliases[obj] = fc.resolveTestObj(args[argIdx], state)
+				}
+			}
+			argIdx++
+		}
 	}
 }
 
-func (fc *funcChecker) findTestScope(recv ast.Expr, subtestOnly bool) (*invScope, int) {
-	if recvObj := identObj(fc.pass, recv); recvObj != nil {
+func (fc *funcChecker) resolveTestObj(expr ast.Expr, state *wallState) types.Object {
+	obj := fc.identObj(expr)
+	if obj == nil {
+		return nil
+	}
+	if target, ok := state.testAliases[obj]; ok {
+		return target
+	}
+	return obj
+}
+
+func (fc *funcChecker) isConditionalTo(targetIdx int) bool {
+	if fc.branchDepth > 0 || fc.inUncalled {
+		return true
+	}
+	for i := targetIdx + 1; i < len(fc.scopes); i++ {
+		if fc.scopes[i].conditional {
+			return true
+		}
+	}
+	return false
+}
+
+func (fc *funcChecker) findTestScope(recv ast.Expr, state *wallState, subtestOnly bool) (sc *invScope, idx int, resolved bool) {
+	if recvObj := fc.resolveTestObj(recv, state); recvObj != nil {
 		for i, sc := range slices.Backward(fc.scopes) {
 			if sc.testObj == recvObj {
 				if subtestOnly && !sc.isSubtest {
-					return nil, -1
+					return nil, -1, true
 				}
-				return sc, i
+				return sc, i, true
 			}
 		}
 	}
-	for i, sc := range slices.Backward(fc.scopes) {
-		if subtestOnly {
+	if subtestOnly {
+		for i, sc := range slices.Backward(fc.scopes) {
 			if sc.isSubtest {
-				return sc, i
+				return sc, i, false
 			}
-		} else if sc.testObj != nil {
-			return sc, i
 		}
+		return nil, -1, false
 	}
-	if !subtestOnly && len(fc.scopes) > 0 {
-		return fc.scopes[0], 0
+	// When cleanup receiver ownership cannot be resolved (for example, an
+	// unknown helper return or conflicting alias), attach to the outermost
+	// test scope rather than silently shortening its lifetime to a subtest.
+	if len(fc.scopes) > 0 {
+		return fc.scopes[0], 0, false
 	}
-	return nil, -1
+	return nil, -1, false
 }
 
 func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
@@ -990,9 +1092,9 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 		isCleanupCall := isTestingMethod(fc.pass, e, "Cleanup")
 		isPollingCallbackCall := astutil.IsTestifyFunc(fc.pass, e, astutil.TestifyPollingFuncs...)
 
-		if isTestingMethod(fc.pass, e, "Parallel") {
-			if recv := methodReceiver(fc.pass, e); recv != nil {
-				if sc, _ := fc.findTestScope(recv, true); sc != nil {
+		if !fc.inUncalled && isTestingMethod(fc.pass, e, "Parallel") {
+			if recv, _ := testingCallReceiver(fc.pass, e); recv != nil {
+				if sc, _, _ := fc.findTestScope(recv, state, true); sc != nil {
 					sc.parallelSyncState = joinState(sc.parallelSyncState, state)
 				}
 			}
@@ -1002,39 +1104,42 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 			for _, arg := range e.Args {
 				fc.walkExpr(arg, state)
 			}
-			fc.invokeClosure(funLit, fc.stack, state, true, false)
+			fc.invokeClosure(funLit, fc.stack, state, false, false, e.Args)
 		} else {
 			fc.walkExpr(e.Fun, state)
 			calledLits := fc.resolveClosures(e.Fun, state)
-			for _, arg := range e.Args {
-				if isBubbleCall || isSubtestCall || isCleanupCall || isPollingCallbackCall {
+			var cleanupRecv ast.Expr
+			cleanupArgIdx := -1
+			if isCleanupCall {
+				var offset int
+				cleanupRecv, offset = testingCallReceiver(fc.pass, e)
+				cleanupArgIdx = offset
+			}
+			for argIdx, arg := range e.Args {
+				if isBubbleCall || isSubtestCall || (isCleanupCall && argIdx == cleanupArgIdx) || isPollingCallbackCall {
 					if argLits := fc.resolveClosures(arg, state); len(argLits) > 0 {
 						switch {
 						case isPollingCallbackCall:
 							fc.pollingDepth++
 							pollState := state.clone()
-							fc.invokeClosureSet(argLits, fc.stack, pollState, false)
+							fc.invokeClosureSet(argLits, fc.stack, pollState, false, false, nil)
 							fc.pollingDepth--
 							state.mergeFrom(pollState)
 						case isCleanupCall:
-							if recv := methodReceiver(fc.pass, e); recv != nil {
-								if targetScope, targetIdx := fc.findTestScope(recv, false); targetScope != nil && (fc.reporting || targetIdx >= fc.simScopeFloor) {
-									targetScope.cleanups = append(targetScope.cleanups, deferredClosure{
-										lits:        argLits,
-										stack:       slices.Clone(fc.stack),
-										conditional: fc.branchDepth > 0,
-									})
-									if fc.reporting {
-										for _, lit := range argLits {
-											if lit != nil {
-												fc.invokedClosures[lit] = true
-											}
-										}
+							if cleanupRecv != nil {
+								targetScope, targetIdx, resolved := fc.findTestScope(cleanupRecv, state, false)
+								if targetScope != nil {
+									if fc.reporting || targetIdx >= fc.simScopeFloor {
+										fc.enqueue(&targetScope.cleanups, argLits, fc.isConditionalTo(targetIdx) || !resolved)
 									}
+									continue
 								}
 							}
+							// Unresolved cleanup receiver: still walk the callback so
+							// diagnostics inside it are reported.
+							fc.walkExpr(arg, state)
 						default:
-							fc.invokeClosureSet(argLits, fc.stack, state, isSubtestCall)
+							fc.invokeClosureSet(argLits, fc.stack, state, isSubtestCall || isBubbleCall, isSubtestCall, nil)
 						}
 						continue
 					}
@@ -1042,7 +1147,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 				fc.walkExpr(arg, state)
 			}
 			if len(calledLits) > 0 {
-				fc.invokeClosureSet(calledLits, fc.stack, state, false)
+				fc.invokeClosureSet(calledLits, fc.stack, state, false, false, e.Args)
 			}
 		}
 
@@ -1196,6 +1301,9 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 				if _, had := state.closures[obj]; had {
 					state.closures[obj] = []*ast.FuncLit{nil}
 				}
+				if isTestingType(obj.Type(), "T", "TB") {
+					state.testAliases[obj] = nil
+				}
 				setWallOrigin(state, obj, wt, wd, ev)
 			}
 		}
@@ -1213,11 +1321,13 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 
 func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state *wallState) {
 	type update struct {
-		obj  types.Object
-		wt   bool
-		wd   bool
-		ev   bool
-		lits []*ast.FuncLit
+		obj         types.Object
+		wt          bool
+		wd          bool
+		ev          bool
+		lits        []*ast.FuncLit
+		isTestAlias bool
+		testTarget  types.Object
 	}
 	updates := make([]update, 0, len(objs))
 	for i, obj := range objs {
@@ -1230,12 +1340,20 @@ func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state 
 		} else {
 			lits = slices.Clone(lits)
 		}
+		var isTestAlias bool
+		var testTarget types.Object
+		if isTestingType(obj.Type(), "T", "TB") {
+			isTestAlias = true
+			testTarget = fc.resolveTestObj(rhs[i], state)
+		}
 		updates = append(updates, update{
-			obj:  obj,
-			wt:   fc.isWallTime(rhs[i], state),
-			wd:   fc.isWallDur(rhs[i], state),
-			ev:   fc.exprUsesEnv(rhs[i], state),
-			lits: lits,
+			obj:         obj,
+			wt:          fc.isWallTime(rhs[i], state),
+			wd:          fc.isWallDur(rhs[i], state),
+			ev:          fc.exprUsesEnv(rhs[i], state),
+			lits:        lits,
+			isTestAlias: isTestAlias,
+			testTarget:  testTarget,
 		})
 	}
 	for _, u := range updates {
@@ -1245,6 +1363,9 @@ func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state 
 			}
 		} else {
 			state.closures[u.obj] = u.lits
+		}
+		if u.isTestAlias {
+			state.testAliases[u.obj] = u.testTarget
 		}
 		setWallOrigin(state, u.obj, u.wt, u.wd, u.ev)
 	}
@@ -1285,6 +1406,9 @@ func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
 		delete(state.envVars, obj)
 		if _, had := state.closures[obj]; had {
 			state.closures[obj] = []*ast.FuncLit{nil}
+		}
+		if isTestingType(obj.Type(), "T", "TB") {
+			state.testAliases[obj] = nil
 		}
 	}
 }
@@ -2211,9 +2335,10 @@ func checkSQLGenerator(pass *analysis.Pass, fnBody *ast.BlockStmt, expr ast.Expr
 }
 
 type namedCTE struct {
-	name      string
-	body      string
-	identBody string
+	name       string
+	nameQuoted bool
+	body       string
+	identBody  string
 }
 
 func largeSQLGeneratorBound(sql string) (string, int64, bool) {
@@ -2281,8 +2406,10 @@ func parseRecursiveCTEBodies(maskedSeg, identSeg string) (ctes []namedCTE, tail 
 	for pos < len(maskedSeg) {
 		pos = skipSpaces(identSeg, pos)
 		var name string
-		if ident, nextPos, _, ok := readSQLIdent(identSeg, pos); ok {
+		var nameQuoted bool
+		if ident, nextPos, quoted, ok := readSQLIdent(identSeg, pos); ok {
 			name = ident
+			nameQuoted = quoted
 			pos = nextPos
 		}
 		asIdx := findASOpenParen(maskedSeg, pos)
@@ -2294,9 +2421,10 @@ func parseRecursiveCTEBodies(maskedSeg, identSeg string) (ctes []namedCTE, tail 
 			break
 		}
 		ctes = append(ctes, namedCTE{
-			name:      name,
-			body:      maskedSeg[asIdx+1 : closeIdx],
-			identBody: identSeg[asIdx+1 : closeIdx],
+			name:       name,
+			nameQuoted: nameQuoted,
+			body:       maskedSeg[asIdx+1 : closeIdx],
+			identBody:  identSeg[asIdx+1 : closeIdx],
 		})
 		pos = skipSpaces(maskedSeg, closeIdx+1)
 		if pos < len(maskedSeg) && maskedSeg[pos] == ',' {
@@ -2323,7 +2451,7 @@ func recursiveCTERows(cte namedCTE, outerStmt string) int64 {
 	recPart := cte.body[unionLoc[1]:]
 	recIdentPart := cte.identBody[unionLoc[1]:]
 
-	if cte.name == "" || !recPartReferencesSelf(recPart, recIdentPart, cte.name) {
+	if cte.name == "" || !recPartReferencesSelf(recPart, recIdentPart, cte.name, cte.nameQuoted) {
 		return 0
 	}
 
@@ -2410,10 +2538,17 @@ func readSQLIdent(s string, pos int) (ident string, next int, quoted, ok bool) {
 	return s[pos:end], end, false, true
 }
 
+func sqlCTENameMatches(name string, nameQuoted bool, ref string, refQuoted bool) bool {
+	if nameQuoted || refQuoted {
+		return name == ref
+	}
+	return strings.EqualFold(name, ref)
+}
+
 // recPartReferencesSelf reports whether recPart's top-level FROM / JOIN
 // relation list references cteName (excluding aliases, column names,
 // schema-qualified tables, and non-recursive sibling CTEs).
-func recPartReferencesSelf(recMasked, recIdent, cteName string) bool {
+func recPartReferencesSelf(recMasked, recIdent, cteName string, cteQuoted bool) bool {
 	depth := 0
 	inFrom := false
 	expectRel := false
@@ -2447,8 +2582,8 @@ func recPartReferencesSelf(recMasked, recIdent, cteName string) bool {
 			continue
 		}
 		if inFrom && expectRel {
-			if ic := recIdent[i]; ic == ' ' || ic == '\t' || ic == '\n' || ic == '\r' {
-				i++
+			if j := skipSpaces(recIdent, i); j != i {
+				i = j
 				continue
 			}
 			ident, next, quoted, ok := readSQLIdent(recIdent, i)
@@ -2478,7 +2613,7 @@ func recPartReferencesSelf(recMasked, recIdent, cteName string) bool {
 				i = next
 				continue
 			}
-			if strings.EqualFold(ident, cteName) {
+			if sqlCTENameMatches(cteName, cteQuoted, ident, quoted) {
 				return true
 			}
 			expectRel = false
@@ -2486,12 +2621,8 @@ func recPartReferencesSelf(recMasked, recIdent, cteName string) bool {
 			continue
 		}
 		if isSQLIdentStart(ch) {
-			j := i + 1
-			for j < len(recMasked) && isSQLIdentPart(recMasked[j]) {
-				j++
-			}
-			word := recMasked[i:j]
-			i = j
+			word, next, _, _ := readSQLIdent(recMasked, i)
+			i = next
 			if !inFrom {
 				if strings.EqualFold(word, "from") {
 					inFrom = true
@@ -2635,13 +2766,13 @@ func parseWhereAnd(s, counterCol string, start, step int64) (rows int64, bounded
 
 func parseWhereAtom(s, counterCol string, start, step int64) (rows int64, bounded, uncertain bool) {
 	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false, false
+	}
 	if len(s) >= 2 && s[0] == '(' && sqlmask.MatchParen(s, 0) == len(s)-1 {
 		return parseWhereOr(strings.TrimSpace(s[1:len(s)-1]), counterCol, start, step)
 	}
-	if m := standaloneWhereBoundRE.FindStringSubmatch(s); len(m) == 4 {
-		if !strings.EqualFold(m[1], counterCol) {
-			return 0, false, false
-		}
+	if m := standaloneWhereBoundRE.FindStringSubmatch(s); len(m) == 4 && strings.EqualFold(m[1], counterCol) {
 		stop, err := parseSQLInt(m[3])
 		if err != nil {
 			return 0, false, true
@@ -2657,31 +2788,27 @@ func parseWhereAtom(s, counterCol string, start, step int64) (rows int64, bounde
 		}
 		return (stop-start)/step + 2, true, false
 	}
-	// If the atom mentions counterCol in any other predicate (lower bound,
-	// reversed comparison, equality, inequality, IN, BETWEEN, arithmetic, etc.),
-	// mark the bound uncertain so we do not over-report.
-	if containsSQLIdent(s, counterCol) {
+	// A literal lower bound already satisfied by the seed value (`x > 0` or
+	// `x >= 1` for start = 1 with step > 0) holds for every row and does not
+	// stop recursion early.
+	if m := standaloneWhereLowerRE.FindStringSubmatch(s); len(m) == 4 && strings.EqualFold(m[1], counterCol) {
+		low, err := parseSQLInt(m[3])
+		if err == nil && ((m[2] == ">" && start > low) || (m[2] == ">=" && start >= low)) {
+			return 0, false, false
+		}
 		return 0, false, true
 	}
-	return 0, false, false
-}
-
-func containsSQLIdent(s, target string) bool {
-	for i := 0; i < len(s); {
-		if isSQLIdentStart(s[i]) {
-			j := i + 1
-			for j < len(s) && isSQLIdentPart(s[j]) {
-				j++
-			}
-			if strings.EqualFold(s[i:j], target) {
-				return true
-			}
-			i = j
-			continue
+	if m := standaloneWhereRevLowerRE.FindStringSubmatch(s); len(m) == 4 && strings.EqualFold(m[3], counterCol) {
+		low, err := parseSQLInt(m[1])
+		if err == nil && ((m[2] == "<" && low < start) || (m[2] == "<=" && low <= start)) {
+			return 0, false, false
 		}
-		i++
+		return 0, false, true
 	}
-	return false
+	// Any other predicate (another counter column such as `y < 5`, a quoted
+	// counter predicate, equality, inequality, IN, BETWEEN, arithmetic) can
+	// stop recursion early, so mark the row count uncertain.
+	return 0, false, true
 }
 
 func parseRecursiveStep(recPart string) (col string, step int64, ok bool) {
@@ -2918,12 +3045,27 @@ func isTestFunc(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 	if !ok || sig.Params().Len() != 1 || sig.Results().Len() != 0 {
 		return false
 	}
-	ptr, ok := types.Unalias(sig.Params().At(0).Type()).(*types.Pointer)
-	if !ok {
+	return isTestingType(sig.Params().At(0).Type(), "T")
+}
+
+func isTestingType(typ types.Type, names ...string) bool {
+	if typ == nil {
 		return false
 	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && named.Obj().Name() == "T"
+	typ = types.Unalias(typ)
+	isPtr := false
+	if ptr, ok := typ.(*types.Pointer); ok {
+		isPtr = true
+		typ = types.Unalias(ptr.Elem())
+	}
+	named, ok := typ.(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "testing" || !slices.Contains(names, named.Obj().Name()) {
+		return false
+	}
+	if named.Obj().Name() == "T" {
+		return isPtr
+	}
+	return !isPtr
 }
 
 func isTestingSkip(pass *analysis.Pass, call *ast.CallExpr) bool {
@@ -2939,15 +3081,7 @@ func testingParamObj(pass *analysis.Pass, params *ast.FieldList) types.Object {
 			if name.Name == "_" {
 				continue
 			}
-			obj := pass.TypesInfo.Defs[name]
-			if obj == nil {
-				continue
-			}
-			typ := types.Unalias(obj.Type())
-			if ptr, ok := typ.(*types.Pointer); ok {
-				typ = types.Unalias(ptr.Elem())
-			}
-			if named, ok := typ.(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && (named.Obj().Name() == "T" || named.Obj().Name() == "TB") {
+			if obj := pass.TypesInfo.Defs[name]; obj != nil && isTestingType(obj.Type(), "T", "TB") {
 				return obj
 			}
 		}
@@ -2955,11 +3089,14 @@ func testingParamObj(pass *analysis.Pass, params *ast.FieldList) types.Object {
 	return nil
 }
 
-func identObj(pass *analysis.Pass, expr ast.Expr) types.Object {
-	if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
-		return pass.TypesInfo.ObjectOf(id)
+func testingCallReceiver(pass *analysis.Pass, call *ast.CallExpr) (recv ast.Expr, argOffset int) {
+	if recv := methodReceiver(pass, call); recv != nil {
+		return recv, 0
 	}
-	return nil
+	if len(call.Args) > 0 {
+		return call.Args[0], 1
+	}
+	return nil, 0
 }
 
 func isTestingMethod(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {

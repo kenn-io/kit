@@ -206,6 +206,42 @@ func TestWallClockDurationComparisons(t *testing.T) {
 	}()
 	iifeCleanupDur = time.Since(start)
 
+	// Method-expression (*testing.T).Cleanup still inspects its callback.
+	(*testing.T).Cleanup(t, func() {
+		rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	})
+
+	// Cleanup registered inside a conditionally invoked closure does not unconditionally clear incoming origins.
+	condCleanDur := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, condCleanDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	regCondReset := func() {
+		t.Cleanup(func() { condCleanDur = time.Second })
+	}
+	if ready() {
+		regCondReset()
+	}
+
+	// Cleanup registered through a parent testing.T alias attaches to the parent test scope.
+	aliasParentDur := time.Second
+	parentT := t
+	t.Run("alias-parent", func(t *testing.T) {
+		parentT.Cleanup(func() {
+			assert.Less(parentT, aliasParentDur, time.Second) // want "assert.Less compares wall-clock duration"
+		})
+	})
+	aliasParentDur = time.Since(start)
+
+	// Self-re-registering cleanup terminates without hanging analysis.
+	var retryCleanup func()
+	retryCleanup = func() {
+		if ready() {
+			t.Cleanup(retryCleanup)
+		}
+	}
+	t.Cleanup(retryCleanup)
+
 	// Goto transfers wall-clock state to the target label.
 	gotoDur := time.Since(start)
 	goto checkGoto
@@ -339,6 +375,15 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 		t.Parallel()
 	})
 	assert.Less(t, preParReset, 2*time.Second)
+
+	// Never-invoked closure containing t.Parallel() does not mark a synchronous subtest suspended.
+	uncalledParReset := time.Since(start)
+	t.Run("uncalled-parallel", func(t *testing.T) {
+		f := func() { t.Parallel() }
+		_ = f
+		uncalledParReset = time.Second
+	})
+	assert.Less(t, uncalledParReset, 2*time.Second)
 
 	// Cleanup runs at test exit after unconditional overwrite to a constant duration.
 	cleanupReset := time.Since(start)
@@ -721,6 +766,8 @@ func TestSQLGenerators(t *testing.T) {
 		"SELECT x FROM n LIMIT 2000")
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) INSERT INTO docs SELECT x FROM n LIMIT 5000 RETURNING id`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE "n"(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM "n" WHERE x < 5000) SELECT x FROM "n"`)                     // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x > 0 AND x < 5000) SELECT x FROM n`)                 // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x >= 1 AND x < 5000) SELECT x FROM n`)                // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 
 	// Local const reported once at declaration, not at call sites.
 	const localSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i` // want "SQL generate_series generates 5000 rows in a Test function"
@@ -752,9 +799,12 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x = 1) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x > 10) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND 10 < x) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND "x" > 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 1 UNION ALL SELECT x+1, y+1 FROM n WHERE x < 5000 AND y < 5) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 5000e-3`)
 	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), copy(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed WHERE x < 5000) SELECT x FROM copy`)
 	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed AS n WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1), "N"(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM "N"`)
 	execSQL(`WITH RECURSIVE anc AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN anc a ON n.parent_id = a.id) SELECT * FROM anc WHERE created_at < 1700000000 LIMIT 1000`)
 }
 
@@ -811,6 +861,15 @@ func TestExemptInsideSynctestBubble(t *testing.T) {
 		}
 	})
 	assert.Less(t, condElapsed, 2*time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Cleanup registered on synctest.Test's inner testing.T runs before synctest.Test returns.
+	bubbleCleanupReset := time.Since(outerStart)
+	synctest.Test(t, func(t *testing.T) {
+		t.Cleanup(func() {
+			bubbleCleanupReset = time.Second
+		})
+	})
+	assert.Less(t, bubbleCleanupReset, 2*time.Second)
 
 	bubbleFn := func(t *testing.T) {
 		start := time.Now()
