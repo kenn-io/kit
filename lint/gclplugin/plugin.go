@@ -32,6 +32,7 @@ import (
 
 	"go.kenn.io/kit/lint"
 	"go.kenn.io/kit/lint/errtext"
+	"go.kenn.io/kit/lint/literaltimeout"
 	"go.kenn.io/kit/lint/nolintdirective"
 	"go.kenn.io/kit/lint/sleeptest"
 	"go.kenn.io/kit/lint/testifyhelper"
@@ -46,6 +47,10 @@ type Settings struct {
 	Enable []string `json:"enable"`
 	// Disable lists analyzer names that should not run.
 	Disable []string `json:"disable"`
+	// Literaltimeout configures the optional timeout policy check.
+	Literaltimeout struct {
+		Allow []string `json:"allow"`
+	} `json:"literaltimeout"`
 	// Errtext configures the errtext analyzer.
 	Errtext ErrtextSettings `json:"errtext"`
 	// Sleeptest configures the sleeptest analyzer.
@@ -121,7 +126,10 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 		if slices.Contains(p.settings.Disable, a.Name) {
 			continue
 		}
-		if a.Name == testifyhelper.Analyzer.Name {
+		switch a.Name {
+		case literaltimeout.Analyzer.Name:
+			a = literaltimeout.New(p.settings.Literaltimeout.Allow)
+		case testifyhelper.Analyzer.Name:
 			a = testifyhelper.New(p.settings.Testifyhelper.RequireHelpers)
 		}
 

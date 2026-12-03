@@ -100,7 +100,7 @@ func TestDirectivePluginIsRegistered(t *testing.T) {
 }
 
 func TestOptionalAnalyzers(t *testing.T) {
-	names := []string{"errcollapse", "logdrop"}
+	names := []string{"errcollapse", "literaltimeout", "logdrop"}
 	p, err := New(map[string]any{"enable": names})
 	require.NoError(t, err)
 	assert.Subset(t, analyzerNames(t, p), names)
