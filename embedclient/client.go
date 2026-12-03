@@ -209,10 +209,11 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.post(ctx, inputs)
 	})
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
+	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
-	splitInputTooLong := !isRecoveryError && isAPIError && (apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
-	if (!splittableTimeout(err) && !splitInputTooLong) || len(inputs) < 2 || ctx.Err() != nil {
-		return vectors, err
+	splitRefusal := !isRecoveryError && isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
+	if (!splittableTimeout(err) && !splitRefusal) || len(inputs) < 2 || ctx.Err() != nil {
+		return vectors, publicError(err)
 	}
 	middle := len(inputs) / 2
 	left, err := c.postBatch(ctx, inputs[:middle])
