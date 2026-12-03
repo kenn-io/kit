@@ -98,3 +98,12 @@ func TestDirectivePluginIsRegistered(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"kennnolint"}, analyzerNames(t, p))
 }
+
+func TestOptionalAnalyzers(t *testing.T) {
+	names := []string{"errcollapse"}
+	p, err := New(map[string]any{"enable": names})
+	require.NoError(t, err)
+	assert.Subset(t, analyzerNames(t, p), names)
+	_, err = New(map[string]any{"enable": []string{"unknown"}})
+	require.ErrorContains(t, err, "unknown optional analyzer")
+}

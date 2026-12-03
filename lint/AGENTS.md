@@ -7,7 +7,7 @@
 - `lint/config/golangci.yml` is the canonical golangci-lint configuration and
   `lint/config` merges a repository overlay into it.
 - `lint/<name>/` packages are `go/analysis` analyzers; `lint.Analyzers()` is
-  the complete list.
+  the default list. New opt-in checks belong in `lint.OptionalAnalyzers()`.
 - `lint/sqlcheck` also exposes `Scan` for raw SQL; `kennlint sql` uses it on
   `.sql` files because golangci-lint only analyzes Go. It reports every
   `CHECK` constraint and `CREATE TYPE ... AS ENUM` outside comments and string

@@ -1,7 +1,7 @@
 // Command kennlint runs the kit Go analyzers and renders the shared
 // golangci-lint configuration.
 //
-//	kennlint run [analysis flags] ./...
+//	kennlint run [-optional] [analysis flags] ./...
 //	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
 //	kennlint sql [path ...]
@@ -33,7 +33,7 @@ import (
 )
 
 const usage = `usage:
-  kennlint run [analysis flags] [packages]   run the kit analyzers (go vet style)
+  kennlint run [-optional] [analysis flags] [packages]   run the kit analyzers (go vet style)
   kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
@@ -51,7 +51,12 @@ func main() {
 	if os.Args[1] == "run" {
 		// multichecker parses os.Args itself; drop the subcommand.
 		os.Args = append(os.Args[:1], os.Args[2:]...)
-		multichecker.Main(lint.Analyzers()...)
+		analyzers := lint.Analyzers()
+		if len(os.Args) > 1 && os.Args[1] == "-optional" {
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+			analyzers = append(analyzers, lint.OptionalAnalyzers()...)
+		}
+		multichecker.Main(analyzers...)
 		return
 	}
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
@@ -103,7 +108,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	case "analyzers":
-		for _, a := range lint.Analyzers() {
+		for _, a := range append(lint.Analyzers(), lint.OptionalAnalyzers()...) {
 			fmt.Fprintf(stdout, "%-14s %s\n", a.Name, a.Doc)
 		}
 	default:

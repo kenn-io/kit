@@ -42,6 +42,8 @@ const Name = "kennlint"
 
 // Settings is the plugin configuration accepted under linters.settings.custom.kennlint.settings.
 type Settings struct {
+	// Enable lists optional analyzers to run.
+	Enable []string `json:"enable"`
 	// Disable lists analyzer names that should not run.
 	Disable []string `json:"disable"`
 	// Errtext configures the errtext analyzer.
@@ -85,7 +87,13 @@ func New(conf any) (register.LinterPlugin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kennlint settings: %w", err)
 	}
-	known := lint.Analyzers()
+	optional := lint.OptionalAnalyzers()
+	for _, name := range settings.Enable {
+		if !slices.ContainsFunc(optional, func(a *analysis.Analyzer) bool { return a.Name == name }) {
+			return nil, fmt.Errorf("kennlint settings: unknown optional analyzer %q", name)
+		}
+	}
+	known := append(lint.Analyzers(), optional...)
 	for _, name := range settings.Disable {
 		if !slices.ContainsFunc(known, func(a *analysis.Analyzer) bool { return a.Name == name }) {
 			return nil, fmt.Errorf("kennlint settings: unknown analyzer %q in disable", name)
@@ -103,7 +111,13 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	sleeptest.HelperPackages = p.settings.Sleeptest.HelperPackages == nil || *p.settings.Sleeptest.HelperPackages
 	sleeptest.Eventually = p.settings.Sleeptest.Eventually
 	var analyzers []*analysis.Analyzer
-	for _, a := range lint.Analyzers() {
+	enabled := lint.Analyzers()
+	for _, a := range lint.OptionalAnalyzers() {
+		if slices.Contains(p.settings.Enable, a.Name) {
+			enabled = append(enabled, a)
+		}
+	}
+	for _, a := range enabled {
 		if slices.Contains(p.settings.Disable, a.Name) {
 			continue
 		}
@@ -124,7 +138,7 @@ type directivePlugin struct{}
 
 func (*directivePlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	var names []string
-	for _, a := range lint.Analyzers() {
+	for _, a := range append(lint.Analyzers(), lint.OptionalAnalyzers()...) {
 		names = append(names, a.Name)
 	}
 	return []*analysis.Analyzer{nolintdirective.New(names)}, nil
