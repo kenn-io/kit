@@ -4,41 +4,77 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ast/inspector"
 )
 
-// Follow local ticker and channel bindings back to the time package. A
-// ticker that a test only constructs, stops, or hands off is not a wait.
+// Follow direct time.Tick / time.NewTicker expressions and variables
+// initialized once (never reassigned or address-taken). A ticker that a test
+// only constructs, stops, or hands off is not a wait.
 func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check func(ast.Node) bool) {
-	type binding struct {
-		value ast.Expr
-		block ast.Node
+	initExpr := map[*types.Var]ast.Expr{}
+	mutated := map[*types.Var]bool{}
+	recordInit := func(id *ast.Ident, rhs ast.Expr) {
+		v, ok := pass.TypesInfo.Defs[id].(*types.Var)
+		if !ok || !isTickerOrChan(v.Type()) {
+			return
+		}
+		initExpr[v] = rhs
 	}
-	values := map[types.Object][]binding{}
-	bind := func(lhs ast.Expr, rhs ast.Expr, block ast.Node) {
-		if id, ok := lhs.(*ast.Ident); ok {
-			obj := pass.TypesInfo.ObjectOf(id)
-			values[obj] = append(values[obj], binding{rhs, block})
+	markMutated := func(expr ast.Expr) {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		if !ok {
+			return
+		}
+		v, ok := pass.TypesInfo.Uses[id].(*types.Var)
+		if ok && isTickerOrChan(v.Type()) {
+			mutated[v] = true
 		}
 	}
+
 	// A select with a default polls without waiting. Its case bodies may
 	// still contain blocking receives of their own.
 	nonblocking := map[*ast.UnaryExpr]bool{}
-	for c := range inspect.Root().Preorder((*ast.AssignStmt)(nil), (*ast.ValueSpec)(nil), (*ast.SelectStmt)(nil)) {
+	for c := range inspect.Root().Preorder(
+		(*ast.AssignStmt)(nil),
+		(*ast.ValueSpec)(nil),
+		(*ast.UnaryExpr)(nil),
+		(*ast.RangeStmt)(nil),
+		(*ast.SelectStmt)(nil),
+	) {
 		switch n := c.Node().(type) {
 		case *ast.AssignStmt:
-			if len(n.Lhs) == len(n.Rhs) {
-				for i, lhs := range n.Lhs {
-					bind(lhs, n.Rhs[i], c.Parent().Node())
+			for i, lhs := range n.Lhs {
+				id, ok := ast.Unparen(lhs).(*ast.Ident)
+				if !ok {
+					continue
 				}
+				if _, isDef := pass.TypesInfo.Defs[id]; isDef {
+					if len(n.Lhs) == len(n.Rhs) {
+						recordInit(id, n.Rhs[i])
+					}
+					continue
+				}
+				markMutated(id)
 			}
 		case *ast.ValueSpec:
 			if len(n.Names) == len(n.Values) {
 				for i, name := range n.Names {
-					bind(name, n.Values[i], c.Parent().Parent().Node())
+					recordInit(name, n.Values[i])
+				}
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				markMutated(n.X)
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.ASSIGN {
+				if n.Key != nil {
+					markMutated(n.Key)
+				}
+				if n.Value != nil {
+					markMutated(n.Value)
 				}
 			}
 		case *ast.SelectStmt:
@@ -49,23 +85,24 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 				for _, stmt := range n.Body.List {
 					switch comm := stmt.(*ast.CommClause).Comm.(type) {
 					case *ast.ExprStmt:
-						recv, _ := ast.Unparen(comm.X).(*ast.UnaryExpr)
-						nonblocking[recv] = true
+						if recv, ok := ast.Unparen(comm.X).(*ast.UnaryExpr); ok && recv.Op == token.ARROW {
+							nonblocking[recv] = true
+						}
 					case *ast.AssignStmt:
-						recv, _ := ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr)
-						nonblocking[recv] = true
+						if len(comm.Rhs) == 1 {
+							if recv, ok := ast.Unparen(comm.Rhs[0]).(*ast.UnaryExpr); ok && recv.Op == token.ARROW {
+								nonblocking[recv] = true
+							}
+						}
 					}
 				}
 				break
 			}
 		}
 	}
-	var origin func(ast.Expr, bool, map[ast.Expr]bool) string
-	origin = func(expr ast.Expr, ticker bool, seen map[ast.Expr]bool) string {
-		if seen[expr] {
-			return ""
-		}
-		seen[expr] = true
+
+	var origin func(ast.Expr, bool, map[*types.Var]bool) string
+	origin = func(expr ast.Expr, ticker bool, seen map[*types.Var]bool) string {
 		switch e := ast.Unparen(expr).(type) {
 		case *ast.CallExpr:
 			if ticker && isPackageFunc(pass, e, "time", "NewTicker") {
@@ -79,26 +116,24 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 				return origin(e.X, true, seen)
 			}
 		case *ast.Ident:
-			for _, b := range slices.Backward(values[pass.TypesInfo.ObjectOf(e)]) {
-				if b.value.Pos() >= e.Pos() {
-					continue
-				}
-				if name := origin(b.value, ticker, seen); name != "" {
-					return name
-				}
-				// An assignment in the same enclosing block replaced any
-				// older value by the time control reached this use.
-				if b.block.Pos() <= e.Pos() && e.End() <= b.block.End() {
-					break
-				}
+			v, ok := pass.TypesInfo.Uses[e].(*types.Var)
+			if !ok || mutated[v] || seen[v] {
+				return ""
 			}
+			rhs := initExpr[v]
+			if rhs == nil {
+				return ""
+			}
+			if seen == nil {
+				seen = map[*types.Var]bool{}
+			}
+			seen[v] = true
+			return origin(rhs, ticker, seen)
 		}
 		return ""
 	}
+
 	inspect.Preorder([]ast.Node{(*ast.UnaryExpr)(nil), (*ast.RangeStmt)(nil)}, func(n ast.Node) {
-		if !check(n) {
-			return
-		}
 		var x ast.Expr
 		switch n := n.(type) {
 		case *ast.UnaryExpr:
@@ -109,8 +144,39 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 		case *ast.RangeStmt:
 			x = n.X
 		}
-		if name := origin(x, false, map[ast.Expr]bool{}); name != "" {
+		if !isTimeChan(pass.TypesInfo.TypeOf(x)) || !check(n) {
+			return
+		}
+		if name := origin(x, false, nil); name != "" {
 			pass.Reportf(n.Pos(), "wait on %s in a test outside a synctest bubble; wait on the event or run inside synctest.Test", name)
 		}
 	})
+}
+
+func isTickerOrChan(typ types.Type) bool {
+	return isTimeTicker(typ) || isTimeChan(typ)
+}
+
+func isTimeTicker(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	ptr, ok := types.Unalias(typ).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Ticker"
+}
+
+func isTimeChan(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	ch, ok := typ.Underlying().(*types.Chan)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ch.Elem()).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Time"
 }

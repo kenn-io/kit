@@ -52,9 +52,7 @@ type Settings struct {
 	// Sleeptest configures the sleeptest analyzer.
 	Sleeptest SleeptestSettings `json:"sleeptest"`
 	// Deadlinetest configures the deadlinetest analyzer.
-	Deadlinetest struct {
-		AllBudgets bool `json:"all-budgets"`
-	} `json:"deadlinetest"`
+	Deadlinetest DeadlinetestSettings `json:"deadlinetest"`
 	// Testifyhelper configures the testifyhelper analyzer.
 	Testifyhelper TestifyhelperSettings `json:"testifyhelper"`
 }
@@ -79,7 +77,16 @@ type SleeptestSettings struct {
 	// Eventually also reports testify Eventually, EventuallyWithT, and Never
 	// outside a bubble.
 	Eventually bool `json:"eventually"`
-	Tickers    bool `json:"tickers"`
+	// Tickers also reports blocking receives and ranges on time.Tick and
+	// time.NewTicker outside a bubble.
+	Tickers bool `json:"tickers"`
+}
+
+// DeadlinetestSettings configures the deadlinetest analyzer.
+type DeadlinetestSettings struct {
+	// AllBudgets reports positive wall-clock budgets of any duration,
+	// including variable budgets and test helper packages.
+	AllBudgets bool `json:"all-budgets"`
 }
 
 func init() {

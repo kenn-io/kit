@@ -82,9 +82,12 @@ func init() {
 const eventuallyMessage = "%s in a test outside a synctest bubble polls the wall clock; wait on a channel or signal, or run the test under testing/synctest"
 
 func run(pass *analysis.Pass) (any, error) {
+	helperPackage := HelperPackages && isHelperPackage(pass.Pkg.Name())
+	if !helperPackage && !hasTestFiles(pass) {
+		return nil, nil
+	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	inBubble := bubbleChecker(pass, inspect)
-	helperPackage := HelperPackages && isHelperPackage(pass.Pkg.Name())
 	if Tickers {
 		checkTickerWaits(pass, inspect, func(n ast.Node) bool {
 			return (helperPackage || isTestFile(pass, n)) && !inBubble(n)
@@ -212,6 +215,15 @@ func isTestifyFunc(pass *analysis.Pass, call *ast.CallExpr, names ...string) boo
 func calleeName(pass *analysis.Pass, call *ast.CallExpr) string {
 	fn := typeutil.StaticCallee(pass.TypesInfo, call)
 	return fn.Pkg().Name() + "." + fn.Name()
+}
+
+func hasTestFiles(pass *analysis.Pass) bool {
+	for _, f := range pass.Files {
+		if isTestFile(pass, f) {
+			return true
+		}
+	}
+	return false
 }
 
 func isTestFile(pass *analysis.Pass, n ast.Node) bool {

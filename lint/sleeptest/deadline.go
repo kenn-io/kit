@@ -35,11 +35,14 @@ func init() {
 const deadlineMessage = "%s with budget %s in a test outside a synctest bubble races the wall clock; wait on a real event, or run the test under testing/synctest"
 
 func runDeadline(pass *analysis.Pass) (any, error) {
+	helperPackage := AllBudgets && isHelperPackage(pass.Pkg.Name())
+	if !helperPackage && !hasTestFiles(pass) {
+		return nil, nil
+	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	inBubble := bubbleChecker(pass, inspect)
-	helperPackage := AllBudgets && isHelperPackage(pass.Pkg.Name())
 	report := func(node ast.Node, arg ast.Expr, name string, kind budgetKind) {
-		if budget, ok := constantDuration(pass, arg); ok && (AllBudgets || kind.reports(budget)) {
+		if budget, ok := constantDuration(pass, arg); ok && (kind.reports(budget) || (AllBudgets && budget > 0)) {
 			pass.Reportf(node.Pos(), deadlineMessage, name, budget)
 		}
 	}
@@ -59,6 +62,9 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 		case *ast.CallExpr:
 			if arg, kind := budgetArg(pass, n); arg != nil {
 				if AllBudgets {
+					if kind == timerBudget && immediateTimer(pass, n, arg) {
+						return
+					}
 					pass.Reportf(n.Pos(), "%s uses a wall-clock budget; wait on the event (a channel, a returned error, or a process exit), or run inside synctest.Test", calleeName(pass, n))
 				} else {
 					report(n, arg, calleeName(pass, n), kind)
@@ -278,6 +284,33 @@ func wordBoundary(runes []rune, i int) bool {
 func isDuration(typ types.Type) bool {
 	named, ok := types.Unalias(typ).(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Duration"
+}
+
+// immediateTimer reports whether a timer or deadline call expires immediately
+// (zero or negative constant duration, or the zero time.Time{} literal), so it
+// cannot race the wall clock.
+func immediateTimer(pass *analysis.Pass, call *ast.CallExpr, arg ast.Expr) bool {
+	if isPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause") {
+		if isZeroTimeLit(pass, arg) {
+			return true
+		}
+		arg = nowPlus(pass, arg)
+	}
+	budget, ok := constantDuration(pass, arg)
+	return ok && budget <= 0
+}
+
+func isZeroTimeLit(pass *analysis.Pass, expr ast.Expr) bool {
+	lit, ok := ast.Unparen(expr).(*ast.CompositeLit)
+	if !ok || len(lit.Elts) != 0 {
+		return false
+	}
+	typ := pass.TypesInfo.TypeOf(lit)
+	if typ == nil {
+		return false
+	}
+	named, ok := types.Unalias(typ).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Time"
 }
 
 func constantDuration(pass *analysis.Pass, expr ast.Expr) (time.Duration, bool) {
