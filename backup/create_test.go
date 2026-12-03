@@ -352,7 +352,7 @@ func TestStorePageBlobsJobsSerialMatchesParallel(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "pages")
 	content := make([]byte, pageCount*uint64(pageSize))
-	for p := range pageCount {
+	for p := range pageCount { //nolint:kennlint // benchtest: fills a 3000-page fixture with distinct and duplicate regions to test serial/parallel blob packing parity
 		fill := byte(p % 251)
 		if p < 256 || (p >= 500 && p < 756) {
 			fill = 0 // two identical zero regions: same blob content twice

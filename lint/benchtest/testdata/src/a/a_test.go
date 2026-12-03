@@ -17,6 +17,8 @@ func doWork() {}
 func execSQL(string) {}
 func ready() bool { return false }
 
+const pkgSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i`
+
 // --- Rule 1: Wall-clock duration comparisons ---
 
 func TestWallClockDurationComparisons(t *testing.T) {
@@ -46,15 +48,15 @@ func TestWallClockDurationComparisons(t *testing.T) {
 		t.Fail()
 	}
 
-	assert.Less(t, time.Since(start), time.Second)          // want "assert.Less compares wall-clock duration"
-	assert.Lessf(t, elapsed, time.Second, "too slow")       // want "assert.Lessf compares wall-clock duration"
-	assert.LessOrEqual(t, diff, 500*time.Millisecond)       // want "assert.LessOrEqual compares wall-clock duration"
-	assert.Greater(t, time.Second, elapsed)                 // want "assert.Greater compares wall-clock duration"
+	assert.Less(t, time.Since(start), time.Second)           // want "assert.Less compares wall-clock duration"
+	assert.Lessf(t, elapsed, time.Second, "too slow")        // want "assert.Lessf compares wall-clock duration"
+	assert.LessOrEqual(t, diff, 500*time.Millisecond)        // want "assert.LessOrEqual compares wall-clock duration"
+	assert.Greater(t, time.Second, elapsed)                  // want "assert.Greater compares wall-clock duration"
 	assert.GreaterOrEqual(t, time.Since(start), time.Second) // want "assert.GreaterOrEqual compares wall-clock duration"
 
 	req := require.New(t)
-	req.Less(time.Since(start), time.Second)                     // want "require.Less compares wall-clock duration"
-	req.GreaterOrEqualf(elapsed, time.Millisecond, "too fast")   // want "require.GreaterOrEqualf compares wall-clock duration"
+	req.Less(time.Since(start), time.Second)                       // want "require.Less compares wall-clock duration"
+	req.GreaterOrEqualf(elapsed, time.Millisecond, "too fast")     // want "require.GreaterOrEqualf compares wall-clock duration"
 	(*assert.Assertions).Less(assert.New(t), elapsed, time.Second) // want "assert.Less compares wall-clock duration"
 
 	// Table-driven range loop with duration assertion is NOT a polling loop.
@@ -63,6 +65,25 @@ func TestWallClockDurationComparisons(t *testing.T) {
 			t.Fail()
 		}
 	}
+
+	// Counted trial loop that aborts with t.Fatal is NOT a polling loop.
+	for i := 0; i < 5; i++ {
+		if time.Since(start) > 50*time.Millisecond { // want "wall-clock duration comparison in Test function"
+			t.Fatal("trial too slow")
+		}
+	}
+
+	// Subtest and goroutine bodies inside Test* are still checked.
+	t.Run("subtest", func(t *testing.T) {
+		subStart := time.Now()
+		assert.Less(t, time.Since(subStart), time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	go func() {
+		gStart := time.Now()
+		if time.Since(gStart) > time.Second { // want "wall-clock duration comparison in Test function"
+			doWork()
+		}
+	}()
 }
 
 func TestFixedTimestampMathIsAllowed(t *testing.T) {
@@ -102,9 +123,35 @@ func TestPollingLoopsAreAllowed(t *testing.T) {
 			return
 		}
 	}
+	for !ready() {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("timed out")
+		}
+	}
+	for !ready() {
+		if time.Since(start) > 5*time.Second {
+			require.FailNow(t, "timed out")
+		}
+	}
+	for {
+		if ready() {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			panic("timed out")
+		}
+	}
 	require.Eventually(t, func() bool {
 		return time.Since(start) >= 300*time.Millisecond
 	}, 5*time.Second, 50*time.Millisecond)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		if time.Since(start) < 100*time.Millisecond {
+			doWork()
+		}
+	}, 5*time.Second, 50*time.Millisecond)
+	assert.Never(t, func() bool {
+		return time.Since(start) > 10*time.Second
+	}, 2*time.Second, 50*time.Millisecond)
 }
 
 // --- Rule 2: Process-global allocation and memory probes ---
@@ -134,10 +181,25 @@ func TestPerfLookupEnv(t *testing.T) { // want "TestPerfLookupEnv looks like an 
 	doWork()
 }
 
+func TestScaleTBSkip(t *testing.T) { // want "TestScaleTBSkip looks like an env-gated scale or performance drill"
+	var tb testing.TB = t
+	flag := os.Getenv("RUN_SCALE")
+	if flag == "" {
+		tb.Skip("skip via testing.TB")
+	}
+	doWork()
+}
+
 func TestStressTimed(t *testing.T) { // want "TestStressTimed measures wall-clock duration in a scale or performance Test function"
 	start := time.Now()
 	doWork()
 	t.Log(time.Since(start))
+}
+
+func TestPerfSubTimed(t *testing.T) { // want "TestPerfSubTimed measures wall-clock duration in a scale or performance Test function"
+	start := time.Now()
+	doWork()
+	t.Log(time.Now().Sub(start))
 }
 
 func TestBenchQuery(t *testing.T) { // want "TestBenchQuery looks like an env-gated scale or performance drill"
@@ -158,7 +220,7 @@ func TestLoadDrill(t *testing.T) { // want "TestLoadDrill looks like an env-gate
 	}
 }
 
-// Negative cases for Rule 3: false-friend names or missing env+skip/time.Since.
+// Negative cases for Rule 3: false-friend names, unlinked env/skip, or polling-only time.Since.
 func TestPerformUpdate(t *testing.T) {
 	if os.Getenv("RUN_UPDATE") == "" {
 		t.Skip("env not set")
@@ -183,6 +245,22 @@ func TestScaleUnitLogic(t *testing.T) {
 	}
 }
 
+func TestScaleUnrelatedEnvAndSkip(t *testing.T) {
+	_ = os.Getenv("HOME")
+	if testing.Short() {
+		t.Skip("short")
+	}
+}
+
+func TestScaleDownWaitsForDrain(t *testing.T) {
+	start := time.Now()
+	for time.Since(start) < time.Second {
+		if ready() {
+			break
+		}
+	}
+}
+
 // --- Rule 4: Large-N seeding loops and SQL generators ---
 
 func TestLargeSeedingLoops(t *testing.T) {
@@ -193,7 +271,27 @@ func TestLargeSeedingLoops(t *testing.T) {
 	for i := range seedCount { // want "large constant loop bound 5000 in Test function"
 		_ = i
 	}
+	localN := 10000
+	for range localN { // want "large constant loop bound 10000 in Test function"
+		doWork()
+	}
+	for i := 0; i < localN; i++ { // want "large constant loop bound 10000 in Test function"
+		_ = i
+	}
+	const datasetSize = 50000
+	for range datasetSize { // want "large constant loop bound 50000 in Test function"
+		doWork()
+	}
+	for range 1 << 20 { // want "large constant loop bound 1048576 in Test function"
+		doWork()
+	}
 	for i := 0; i < 2500; i++ { // want "large constant loop bound 2500 in Test function"
+		_ = i
+	}
+	for i := 0; 5000 > i; i++ { // want "large constant loop bound 5000 in Test function"
+		_ = i
+	}
+	for i := 0; i < 2000; i = i + 2 { // want "large constant loop bound 1000 in Test function"
 		_ = i
 	}
 	for i := 1; i <= 1000; i++ { // want "large constant loop bound 1000 in Test function"
@@ -201,6 +299,20 @@ func TestLargeSeedingLoops(t *testing.T) {
 	}
 	for i := 2000; i > 0; i-- { // want "large constant loop bound 2000 in Test function"
 		_ = i
+	}
+	for i := 3000; i > 0; i -= 2 { // want "large constant loop bound 1500 in Test function"
+		_ = i
+	}
+	for i := uint(0); i < 1500; i++ { // want "large constant loop bound 1500 in Test function"
+		_ = i
+	}
+	k := 0
+	for ; k < 5000; k++ { // want "large constant loop bound 5000 in Test function"
+		_ = k
+	}
+	var z int
+	for ; z < 1000; z++ { // want "large constant loop bound 1000 in Test function"
+		_ = z
 	}
 	const rowCount = 4096
 	for range rowCount { // want "large constant loop bound 4096 in Test function"
@@ -219,6 +331,11 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	for i := 990; i < 1000; i++ {
 		_ = i
 	}
+	// Init outside loop near bound: only 10 iterations.
+	k := 4990
+	for ; k < 5000; k++ {
+		_ = k
+	}
 	// Geometric loop: only 17 iterations.
 	for size := 1; size <= 65536; size *= 2 {
 		_ = size
@@ -233,6 +350,10 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	for i := range 4096 {
 		buf[i] = byte(i)
 	}
+	bigBuf := make([]byte, 1<<20)
+	for i := range 1 << 20 {
+		bigBuf[i] = byte(i)
+	}
 	for i := 0; i < 1<<12; i++ {
 		_ = i
 	}
@@ -246,23 +367,34 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 }
 
 func TestSQLGenerators(t *testing.T) {
-	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)            // want "SQL generate_series generates 1000 rows in a Test function"
-	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)             // want "SQL generate_series generates 10000 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 4095 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)                                     // want "SQL generate_series generates 1000 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)                                      // want "SQL generate_series generates 10000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`)  // want "SQL WITH RECURSIVE generates 4096 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000) SELECT x FROM n`)   // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`)  // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
 	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " + // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
 		"SELECT x FROM n LIMIT 2000")
+
+	// Local const reported once at declaration, not at call sites.
+	const localSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i` // want "SQL generate_series generates 5000 rows in a Test function"
+	execSQL(localSeedSQL)
+	execSQL(localSeedSQL)
+
+	// Package-level const reported once per test even when used twice.
+	execSQL(pkgSeedSQL) // want "SQL generate_series generates 5000 rows in a Test function"
+	execSQL(pkgSeedSQL)
 
 	// Small SQL generators and non-generator recursive CTEs are allowed.
 	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 500) i`)
 	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 2000, 10) i`)
-	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 51) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 999) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id < 40010) SELECT id FROM ids`)
 	execSQL(`WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM a WHERE x < 10) SELECT x FROM a; WITH RECURSIVE b(y) AS (SELECT 40001 UNION ALL SELECT y+1 FROM b WHERE y < 40010) SELECT y FROM b`)
-	execSQL(`WITH RECURSIVE tree AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN tree t ON n.parent_id = t.id) SELECT * FROM tree`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5) SELECT x FROM n; SELECT * FROM big WHERE id < 5000`)
+	execSQL(`WITH RECURSIVE anc AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN anc a ON n.parent_id = a.id) SELECT * FROM anc WHERE created_at < 1700000000 LIMIT 1000`)
 }
 
-// --- Exemptions: synctest.Test bubbles, Benchmark*, Fuzz*, TestMain, helpers ---
+// --- Exemptions: synctest.Test bubbles, Benchmark*, Fuzz*, Example*, TestMain, helpers, methods ---
 
 func TestExemptInsideSynctestBubble(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -284,6 +416,14 @@ func TestExemptInsideSynctestBubble(t *testing.T) {
 		assert.Less(t, time.Since(start), time.Second)
 	}
 	synctest.Test(t, bubbleFn)
+
+	// A by-name callback also called directly outside synctest.Test is NOT exempt.
+	mixedFn := func(t *testing.T) {
+		start := time.Now()
+		assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+	}
+	synctest.Test(t, mixedFn)
+	mixedFn(t)
 }
 
 func BenchmarkAllowed(b *testing.B) {
@@ -312,11 +452,31 @@ func FuzzAllowed(f *testing.F) {
 	})
 }
 
+func ExampleAllowed() {
+	for range 5000 {
+		doWork()
+	}
+}
+
 func TestMain(m *testing.M) {
 	for range 5000 {
 		doWork()
 	}
 	os.Exit(m.Run())
+}
+
+type fakeSuite struct{}
+
+func (fakeSuite) TestMethodIgnored(t *testing.T) {
+	for range 5000 {
+		doWork()
+	}
+}
+
+func Testlower(t *testing.T) {
+	for range 5000 {
+		doWork()
+	}
 }
 
 func seedHelper() {

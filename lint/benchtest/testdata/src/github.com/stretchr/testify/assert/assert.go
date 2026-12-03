@@ -1,11 +1,19 @@
 // Package assert is a stub of testify/assert for the benchtest fixtures.
 package assert
 
+import "time"
+
 type TestingT interface{ Errorf(string, ...any) }
+
+type CollectT struct{}
 
 type Assertions struct{}
 
 func New(t TestingT) *Assertions { return &Assertions{} }
+
+func Never(t TestingT, cond func() bool, waitFor, tick time.Duration, msgAndArgs ...any) bool {
+	return true
+}
 
 func Less(t TestingT, e1 any, e2 any, msgAndArgs ...any) bool           { return true }
 func Lessf(t TestingT, e1 any, e2 any, msg string, args ...any) bool    { return true }

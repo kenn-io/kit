@@ -39,17 +39,26 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-const largeLoopBound int64 = 1000
+const (
+	largeLoopBound int64 = 1000
+	// maxUncheckedPowerOfTwo caps bare power-of-two / bit-shift bounds exempted
+	// as buffer/page sizes when the loop body does not visibly write bytes.
+	maxUncheckedPowerOfTwo int64 = 65536
+)
 
 var (
 	generateSeriesRE = regexp.MustCompile(`(?i)\bgenerate_series\s*\(\s*([0-9_]+)\s*,\s*([0-9_]+)(?:\s*,\s*([0-9_]+))?\s*\)`)
 	withRecursiveRE  = regexp.MustCompile(`(?i)\bwith\s+recursive\b`)
-	recursiveSeedRE  = regexp.MustCompile(`(?i)(?:values\s*\(\s*|select\s+)(\d+)\s*(?:\)|\bunion\b)`)
+	unionSplitRE     = regexp.MustCompile(`(?i)\bunion(?:\s+all)?\b`)
+	recursiveSeedRE  = regexp.MustCompile(`(?i)(?:values\s*\(\s*|select\s+)(\d+)\s*(?:,|\)|$)`)
 	recursiveWhereRE = regexp.MustCompile(`(?i)\bwhere\b[^;)]*?(<=|<)\s*(\d+)`)
 	recursiveLimitRE = regexp.MustCompile(`(?i)\blimit\s+(\d+)`)
 )
 
 func run(pass *analysis.Pass) (any, error) {
+	if !slices.ContainsFunc(pass.Files, func(f *ast.File) bool { return isTestFile(pass, f) }) {
+		return nil, nil
+	}
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	inBubble := bubble.Checker(pass, insp)
 
@@ -64,10 +73,11 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool) {
-	origins := collectWallOrigins(pass, fn.Body, inBubble)
+	origins := collectFuncOrigins(pass, fn.Body, inBubble)
+	reportedSQLConsts := map[*types.Const]bool{}
 
-	// Track signals for Rule 3 (env-gated scale/perf drills disguised as Test*).
-	var hasEnv, hasSkip, hasSince bool
+	// Signals for Rule 3 (env-gated or timed scale/perf drills disguised as Test*).
+	var hasEnvSkip, hasTimedMeasure bool
 
 	// Track parent nodes while walking so we can detect polling loops and avoid
 	// duplicate checks on sub-expressions of constant string concatenations.
@@ -84,15 +94,14 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 		stack = append(stack, n)
 
 		switch node := n.(type) {
+		case *ast.IfStmt:
+			if origins.isEnvGatedSkip(node) {
+				hasEnvSkip = true
+			}
+
 		case *ast.CallExpr:
-			if isPackageFunc(pass, node, "os", "Getenv", "LookupEnv") {
-				hasEnv = true
-			}
-			if isTestingSkip(pass, node) {
-				hasSkip = true
-			}
-			if isPackageFunc(pass, node, "time", "Since") {
-				hasSince = true
+			if (isPackageFunc(pass, node, "time", "Since") || origins.isWallSubCall(node)) && !inPollingLoopExpr(pass, stack) {
+				hasTimedMeasure = true
 			}
 			checkMemProbe(pass, node)
 			checkTestifyDurationCompare(pass, node, origins)
@@ -105,15 +114,15 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 			}
 
 		case *ast.RangeStmt:
-			if bound, ok := constantInt64(pass, node.X); ok && bound >= largeLoopBound {
-				if !isByteOrSizeLoop(pass, node.X, bound) {
+			if bound, ok := origins.resolveInt64(node.X); ok && bound >= largeLoopBound {
+				if !isByteOrSizeLoop(pass, node.X, bound, node.Body) {
 					pass.Reportf(node.Pos(), "large constant loop bound %d in Test function suggests seeding or benchmarking; use injectable small page/batch sizes in Test* or move to func Benchmark*", bound)
 				}
 			}
 
 		case *ast.ForStmt:
-			if boundExpr, iters, ok := constantForLoopIterations(pass, node); ok && iters >= largeLoopBound {
-				if !isByteOrSizeLoop(pass, boundExpr, iters) {
+			if boundExpr, iters, ok := constantForLoopIterations(pass, node, origins); ok && iters >= largeLoopBound {
+				if !isByteOrSizeLoop(pass, boundExpr, iters, node.Body) {
 					pass.Reportf(node.Pos(), "large constant loop bound %d in Test function suggests seeding or benchmarking; use injectable small page/batch sizes in Test* or move to func Benchmark*", iters)
 				}
 			}
@@ -121,7 +130,7 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 
 		// Rule 4b: SQL string literals / maximal constant string expressions.
 		if expr, ok := n.(ast.Expr); ok {
-			checkSQLGenerator(pass, expr, parent)
+			checkSQLGenerator(pass, fn.Body, expr, parent, reportedSQLConsts)
 		}
 
 		return true
@@ -130,27 +139,38 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 	// Rule 3: env-gated or timed scale/perf/stress/soak/drill Test* functions.
 	if isScaleDrillName(fn.Name.Name) {
 		switch {
-		case hasEnv && hasSkip:
+		case hasEnvSkip:
 			pass.Reportf(fn.Name.Pos(), "%s looks like an env-gated scale or performance drill in a Test function; move it to func Benchmark*", fn.Name.Name)
-		case hasSince:
+		case hasTimedMeasure:
 			pass.Reportf(fn.Name.Pos(), "%s measures wall-clock duration in a scale or performance Test function; move it to func Benchmark*", fn.Name.Name)
 		}
 	}
 }
 
-// wallOrigins tracks local variables derived from time.Now() or wall-clock
-// durations (time.Since or time.Time.Sub involving a wall-clock time).
-type wallOrigins struct {
-	pass     *analysis.Pass
-	wallTime map[types.Object]bool
-	wallDur  map[types.Object]bool
+// funcOrigins tracks intraprocedural origins inside a single func Test*:
+//   - wallTime: variables derived from time.Now()
+//   - wallDur: variables derived from time.Since or wall-clock time.Time.Sub
+//   - envVars: variables derived from os.Getenv or os.LookupEnv
+//   - singleInts: local variables assigned a single constant int and never mutated
+//   - initInts: initial constant int for local variables that are only assigned
+//     once at declaration (before any loop increments)
+type funcOrigins struct {
+	pass       *analysis.Pass
+	wallTime   map[types.Object]bool
+	wallDur    map[types.Object]bool
+	envVars    map[types.Object]bool
+	singleInts map[types.Object]int64
+	initInts   map[types.Object]int64
 }
 
-func collectWallOrigins(pass *analysis.Pass, body *ast.BlockStmt, inBubble func(ast.Node) bool) *wallOrigins {
-	o := &wallOrigins{
-		pass:     pass,
-		wallTime: map[types.Object]bool{},
-		wallDur:  map[types.Object]bool{},
+func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt, inBubble func(ast.Node) bool) *funcOrigins {
+	o := &funcOrigins{
+		pass:       pass,
+		wallTime:   map[types.Object]bool{},
+		wallDur:    map[types.Object]bool{},
+		envVars:    map[types.Object]bool{},
+		singleInts: map[types.Object]int64{},
+		initInts:   map[types.Object]int64{},
 	}
 
 	type binding struct {
@@ -158,40 +178,132 @@ func collectWallOrigins(pass *analysis.Pass, body *ast.BlockStmt, inBubble func(
 		rhs ast.Expr
 	}
 	var bindings []binding
+	assignCount := map[types.Object]int{}
+	mutated := map[types.Object]bool{}
+	zeroInit := map[types.Object]bool{}
+	firstConstInt := map[types.Object]int64{}
+	hasFirstConst := map[types.Object]bool{}
+	nonConstInit := map[types.Object]bool{}
+
+	recordAssign := func(obj types.Object, rhs ast.Expr) {
+		assignCount[obj]++
+		if assignCount[obj] == 1 {
+			if v, ok := constantInt64(pass, rhs); ok {
+				firstConstInt[obj] = v
+				hasFirstConst[obj] = true
+			} else {
+				nonConstInit[obj] = true
+			}
+		} else {
+			nonConstInit[obj] = true
+		}
+	}
 
 	ast.Inspect(body, func(n ast.Node) bool {
 		if n == nil || inBubble(n) {
 			return false
 		}
-		switch stmt := n.(type) {
+		switch node := n.(type) {
 		case *ast.AssignStmt:
-			if len(stmt.Lhs) != len(stmt.Rhs) {
+			if node.Tok != token.ASSIGN && node.Tok != token.DEFINE {
+				for _, lhs := range node.Lhs {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+						if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
+							mutated[obj] = true
+						}
+					}
+				}
 				return true
 			}
-			for i, lhs := range stmt.Lhs {
-				id, ok := ast.Unparen(lhs).(*ast.Ident)
-				if !ok || id.Name == "_" {
-					continue
+			// Handle two-return `v, ok := os.LookupEnv(...)` as well as 1:1 assignments.
+			if len(node.Rhs) == 1 && len(node.Lhs) >= 1 {
+				rhs := node.Rhs[0]
+				if len(node.Lhs) == 1 {
+					if id, ok := ast.Unparen(node.Lhs[0]).(*ast.Ident); ok && id.Name != "_" {
+						if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
+							bindings = append(bindings, binding{obj: obj, rhs: rhs})
+							recordAssign(obj, rhs)
+						}
+					}
+				} else {
+					for _, lhs := range node.Lhs {
+						if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && id.Name != "_" {
+							if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
+								bindings = append(bindings, binding{obj: obj, rhs: rhs})
+								nonConstInit[obj] = true
+								assignCount[obj]++
+							}
+						}
+					}
 				}
-				if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
-					bindings = append(bindings, binding{obj: obj, rhs: stmt.Rhs[i]})
+				return true
+			}
+			if len(node.Lhs) == len(node.Rhs) {
+				for i, lhs := range node.Lhs {
+					id, ok := ast.Unparen(lhs).(*ast.Ident)
+					if !ok || id.Name == "_" {
+						continue
+					}
+					if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
+						bindings = append(bindings, binding{obj: obj, rhs: node.Rhs[i]})
+						recordAssign(obj, node.Rhs[i])
+					}
 				}
 			}
 		case *ast.ValueSpec:
-			if len(stmt.Names) != len(stmt.Values) {
+			if len(node.Values) == 0 {
+				for _, id := range node.Names {
+					if id.Name == "_" {
+						continue
+					}
+					if obj := pass.TypesInfo.Defs[id]; obj != nil && isIntType(obj.Type()) {
+						zeroInit[obj] = true
+					}
+				}
 				return true
 			}
-			for i, id := range stmt.Names {
-				if id.Name == "_" {
-					continue
+			if len(node.Names) == len(node.Values) {
+				for i, id := range node.Names {
+					if id.Name == "_" {
+						continue
+					}
+					if obj := pass.TypesInfo.Defs[id]; obj != nil {
+						bindings = append(bindings, binding{obj: obj, rhs: node.Values[i]})
+						recordAssign(obj, node.Values[i])
+					}
 				}
-				if obj := pass.TypesInfo.Defs[id]; obj != nil {
-					bindings = append(bindings, binding{obj: obj, rhs: stmt.Values[i]})
+			}
+		case *ast.IncDecStmt:
+			if id, ok := ast.Unparen(node.X).(*ast.Ident); ok {
+				if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
+					mutated[obj] = true
+				}
+			}
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				if id, ok := ast.Unparen(node.X).(*ast.Ident); ok {
+					if obj := pass.TypesInfo.ObjectOf(id); obj != nil {
+						mutated[obj] = true
+					}
 				}
 			}
 		}
 		return true
 	})
+
+	for obj, val := range firstConstInt {
+		if hasFirstConst[obj] && !nonConstInit[obj] {
+			o.initInts[obj] = val
+			if !mutated[obj] {
+				o.singleInts[obj] = val
+			}
+		}
+	}
+	for obj := range zeroInit {
+		if assignCount[obj] == 0 {
+			o.initInts[obj] = 0
+		}
+	}
 
 	// Fixed-point propagation for chains like start := time.Now(); elapsed := time.Since(start); avg := elapsed / 10.
 	for {
@@ -205,6 +317,10 @@ func collectWallOrigins(pass *analysis.Pass, body *ast.BlockStmt, inBubble func(
 				o.wallDur[b.obj] = true
 				changed = true
 			}
+			if !o.envVars[b.obj] && o.exprUsesEnv(b.rhs) {
+				o.envVars[b.obj] = true
+				changed = true
+			}
 		}
 		if !changed {
 			break
@@ -213,7 +329,97 @@ func collectWallOrigins(pass *analysis.Pass, body *ast.BlockStmt, inBubble func(
 	return o
 }
 
-func (o *wallOrigins) isWallTime(expr ast.Expr) bool {
+func (o *funcOrigins) resolveInt64(expr ast.Expr) (int64, bool) {
+	if v, ok := constantInt64(o.pass, expr); ok {
+		return v, true
+	}
+	if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if obj := o.pass.TypesInfo.ObjectOf(id); obj != nil {
+			v, ok := o.singleInts[obj]
+			return v, ok
+		}
+	}
+	return 0, false
+}
+
+func (o *funcOrigins) exprUsesEnv(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if isPackageFunc(o.pass, node, "os", "Getenv", "LookupEnv") {
+				found = true
+				return false
+			}
+		case *ast.Ident:
+			if obj := o.pass.TypesInfo.ObjectOf(node); obj != nil && o.envVars[obj] {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func (o *funcOrigins) isEnvGatedSkip(stmt *ast.IfStmt) bool {
+	envCond := o.exprUsesEnv(stmt.Cond)
+	if !envCond && stmt.Init != nil {
+		ast.Inspect(stmt.Init, func(n ast.Node) bool {
+			if envCond {
+				return false
+			}
+			if call, ok := n.(*ast.CallExpr); ok && isPackageFunc(o.pass, call, "os", "Getenv", "LookupEnv") {
+				envCond = true
+				return false
+			}
+			return true
+		})
+	}
+	if !envCond {
+		return false
+	}
+	return blockHasSkip(o.pass, stmt.Body) || stmtHasSkip(o.pass, stmt.Else)
+}
+
+func blockHasSkip(pass *analysis.Pass, body *ast.BlockStmt) bool {
+	if body == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok && isTestingSkip(pass, call) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func stmtHasSkip(pass *analysis.Pass, stmt ast.Stmt) bool {
+	if stmt == nil {
+		return false
+	}
+	if blk, ok := stmt.(*ast.BlockStmt); ok {
+		return blockHasSkip(pass, blk)
+	}
+	return false
+}
+
+func (o *funcOrigins) isWallTime(expr ast.Expr) bool {
 	if expr == nil {
 		return false
 	}
@@ -236,7 +442,18 @@ func (o *wallOrigins) isWallTime(expr ast.Expr) bool {
 	return false
 }
 
-func (o *wallOrigins) isWallDur(expr ast.Expr) bool {
+func (o *funcOrigins) isWallSubCall(call *ast.CallExpr) bool {
+	if !isTimeMethod(o.pass, call, "Sub") {
+		return false
+	}
+	recv := methodReceiver(o.pass, call)
+	if recv == nil && len(call.Args) == 2 {
+		return o.isWallTime(call.Args[0]) || o.isWallTime(call.Args[1])
+	}
+	return o.isWallTime(recv) || o.isWallTime(argAt(call, 0))
+}
+
+func (o *funcOrigins) isWallDur(expr ast.Expr) bool {
 	if expr == nil {
 		return false
 	}
@@ -257,12 +474,8 @@ func (o *wallOrigins) isWallDur(expr ast.Expr) bool {
 		if isPackageFunc(o.pass, e, "time", "Since") {
 			return true
 		}
-		if isTimeMethod(o.pass, e, "Sub") {
-			recv := methodReceiver(o.pass, e)
-			if recv == nil && len(e.Args) == 2 {
-				return o.isWallTime(e.Args[0]) || o.isWallTime(e.Args[1])
-			}
-			return o.isWallTime(recv) || o.isWallTime(argAt(e, 0))
+		if o.isWallSubCall(e) {
+			return true
 		}
 		if isDurationMethod(o.pass, e, "Abs", "Round", "Truncate", "Seconds", "Milliseconds", "Microseconds", "Nanoseconds", "Minutes", "Hours") {
 			if recv := methodReceiver(o.pass, e); recv != nil {
@@ -273,7 +486,7 @@ func (o *wallOrigins) isWallDur(expr ast.Expr) bool {
 			}
 		}
 		// Numeric/duration conversion such as float64(elapsed) or time.Duration(x).
-		if _, ok := o.pass.TypesInfo.Types[e.Fun]; ok && o.pass.TypesInfo.Types[e.Fun].IsType() && len(e.Args) == 1 {
+		if tv, ok := o.pass.TypesInfo.Types[e.Fun]; ok && tv.IsType() && len(e.Args) == 1 {
 			return o.isWallDur(e.Args[0])
 		}
 	}
@@ -288,8 +501,9 @@ var testifyPollingFuncs = []string{
 
 // isPollingLoopCompare reports whether the binary comparison at stack[len-1]
 // is a polling loop condition: inside a ForStmt.Cond (`for time.Since(start) <
-// timeout`), inside an `if` that breaks/returns from an enclosing ForStmt (not
-// a RangeStmt table loop), or inside a testify Eventually/Never polling callback.
+// timeout`), inside an `if` that exits an enclosing poll loop (not a counted
+// for-loop or table-driven range loop), or inside a testify Eventually/Never
+// polling callback.
 func isPollingLoopCompare(pass *analysis.Pass, stack []ast.Node) bool {
 	if len(stack) < 2 {
 		return false
@@ -313,11 +527,34 @@ func isPollingLoopCompare(pass *analysis.Pass, stack []ast.Node) bool {
 			if p.Cond != cur {
 				return false
 			}
-			if !bodyExitsLoop(p.Body) {
+			if !bodyExitsLoop(pass, p.Body) {
 				return false
 			}
 			return hasEnclosingPollLoop(stack[:idx])
 		default:
+			return false
+		}
+	}
+	return false
+}
+
+// inPollingLoopExpr reports whether the expression at stack[len-1] sits inside
+// a polling loop condition (ForStmt.Cond, a polling-loop timeout `if`, or a
+// testify Eventually/Never callback).
+func inPollingLoopExpr(pass *analysis.Pass, stack []ast.Node) bool {
+	if inTestifyPollingCallback(pass, stack) {
+		return true
+	}
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch p := stack[i].(type) {
+		case *ast.ForStmt:
+			return i+1 < len(stack) && p.Cond == stack[i+1]
+		case *ast.IfStmt:
+			if i+1 < len(stack) && p.Cond == stack[i+1] && bodyExitsLoop(pass, p.Body) && hasEnclosingPollLoop(stack[:i]) {
+				return true
+			}
+			return false
+		case *ast.BlockStmt, *ast.FuncLit:
 			return false
 		}
 	}
@@ -348,7 +585,7 @@ func inTestifyPollingCallback(pass *analysis.Pass, stack []ast.Node) bool {
 	return false
 }
 
-func bodyExitsLoop(body *ast.BlockStmt) bool {
+func bodyExitsLoop(pass *analysis.Pass, body *ast.BlockStmt) bool {
 	if body == nil {
 		return false
 	}
@@ -360,19 +597,39 @@ func bodyExitsLoop(body *ast.BlockStmt) bool {
 			}
 		case *ast.ReturnStmt:
 			return true
+		case *ast.ExprStmt:
+			if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok && isTerminatingCall(pass, call) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// hasEnclosingPollLoop reports whether stack contains an enclosing *ast.ForStmt
-// (crossing no FuncLit or RangeStmt boundary), i.e. a plain loop rather than a
-// table-driven range loop or subtest closure.
+// isTerminatingCall reports calls that immediately abort the current test or
+// goroutine: panic, t.Fatal/Fatalf/FailNow/Skip/Skipf/SkipNow, and
+// require.Fail/Failf/FailNow/FailNowf.
+func isTerminatingCall(pass *analysis.Pass, call *ast.CallExpr) bool {
+	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+		if b, ok := pass.TypesInfo.Uses[id].(*types.Builtin); ok && b.Name() == "panic" {
+			return true
+		}
+	}
+	if isTestingMethod(pass, call, "Fatal", "Fatalf", "FailNow", "Skip", "Skipf", "SkipNow") {
+		return true
+	}
+	return isPackageFunc(pass, call, "github.com/stretchr/testify/require", "Fail", "Failf", "FailNow", "FailNowf")
+}
+
+// hasEnclosingPollLoop reports whether ancestors contains an enclosing
+// uncounted *ast.ForStmt (`for { ... }` or `for cond { ... }`, with no Init or
+// Post), crossing no FuncLit or RangeStmt boundary. Counted loops (`for i := 0;
+// i < N; i++`) and table-driven range loops return false.
 func hasEnclosingPollLoop(ancestors []ast.Node) bool {
 	for _, ancestor := range slices.Backward(ancestors) {
-		switch ancestor.(type) {
+		switch loop := ancestor.(type) {
 		case *ast.ForStmt:
-			return true
+			return loop.Init == nil && loop.Post == nil
 		case *ast.RangeStmt, *ast.FuncLit:
 			return false
 		}
@@ -387,7 +644,7 @@ var testifyOrderFuncs = []string{
 	"GreaterOrEqual", "GreaterOrEqualf",
 }
 
-func checkTestifyDurationCompare(pass *analysis.Pass, call *ast.CallExpr, origins *wallOrigins) {
+func checkTestifyDurationCompare(pass *analysis.Pass, call *ast.CallExpr, origins *funcOrigins) {
 	if !isTestifyFunc(pass, call, testifyOrderFuncs...) {
 		return
 	}
@@ -448,7 +705,7 @@ func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr) {
 // constantForLoopIterations extracts the constant iteration count of a linear
 // C-style for loop (`for i := start; i < N; i++` or downward `i--`) along with
 // the AST expression carrying the bound.
-func constantForLoopIterations(pass *analysis.Pass, stmt *ast.ForStmt) (ast.Expr, int64, bool) {
+func constantForLoopIterations(pass *analysis.Pass, stmt *ast.ForStmt, origins *funcOrigins) (ast.Expr, int64, bool) {
 	cond, ok := ast.Unparen(stmt.Cond).(*ast.BinaryExpr)
 	if !ok || !isOrderOp(cond.Op) {
 		return nil, 0, false
@@ -461,27 +718,39 @@ func constantForLoopIterations(pass *analysis.Pass, stmt *ast.ForStmt) (ast.Expr
 	if loopObj == nil {
 		return nil, 0, false
 	}
-	step, ok := linearLoopStep(pass, stmt.Post, loopObj)
+	step, ok := linearLoopStep(pass, stmt.Post, loopObj, origins)
 	if !ok || step == 0 {
 		return nil, 0, false
 	}
 
-	initVal, hasInit, initConst := loopInitValue(pass, stmt.Init, loopObj)
-	if hasInit && !initConst {
+	var start int64
+	var initExpr ast.Expr
+	if expr := loopInitExpr(stmt.Init, loopObj, pass); expr != nil {
+		v, ok := origins.resolveInt64(expr)
+		if !ok {
+			return nil, 0, false
+		}
+		start = v
+		initExpr = expr
+	} else if stmt.Init == nil {
+		// When Init is omitted (`k := 4990; for ; k < 5000; k++`), only count
+		// iterations when we know loopObj's single constant initialization.
+		v, ok := origins.initInts[loopObj]
+		if !ok {
+			return nil, 0, false
+		}
+		start = v
+	} else {
 		return nil, 0, false
 	}
 
-	boundVal, ok := constantInt64(pass, boundExpr)
+	boundVal, ok := origins.resolveInt64(boundExpr)
 	if !ok {
 		return nil, 0, false
 	}
 
 	switch {
 	case step > 0 && (op == token.LSS || op == token.LEQ):
-		start := int64(0)
-		if hasInit {
-			start = initVal
-		}
 		if op == token.LSS {
 			if boundVal <= start {
 				return nil, 0, false
@@ -494,21 +763,20 @@ func constantForLoopIterations(pass *analysis.Pass, stmt *ast.ForStmt) (ast.Expr
 		return boundExpr, (boundVal-start)/step + 1, true
 
 	case step < 0 && (op == token.GTR || op == token.GEQ):
-		if !hasInit {
-			return nil, 0, false
-		}
 		negStep := -step
+		if initExpr == nil {
+			initExpr = loopVar
+		}
 		if op == token.GTR {
-			if initVal <= boundVal {
+			if start <= boundVal {
 				return nil, 0, false
 			}
-			// For downward loops, the large bound lives in Init.
-			return loopInitExpr(stmt.Init, loopObj, pass), (initVal - boundVal + negStep - 1) / negStep, true
+			return initExpr, (start - boundVal + negStep - 1) / negStep, true
 		}
-		if initVal < boundVal {
+		if start < boundVal {
 			return nil, 0, false
 		}
-		return loopInitExpr(stmt.Init, loopObj, pass), (initVal-boundVal)/negStep + 1, true
+		return initExpr, (start-boundVal)/negStep + 1, true
 	}
 	return nil, 0, false
 }
@@ -542,7 +810,7 @@ func flipOrderOp(op token.Token) token.Token {
 // linearLoopStep returns the constant additive step of a for-loop post
 // statement on loopObj (positive for increment, negative for decrement).
 // Geometric loops (`i *= 2`, `i <<= 1`) return ok=false.
-func linearLoopStep(pass *analysis.Pass, post ast.Stmt, loopObj types.Object) (int64, bool) {
+func linearLoopStep(pass *analysis.Pass, post ast.Stmt, loopObj types.Object, origins *funcOrigins) (int64, bool) {
 	switch s := post.(type) {
 	case *ast.IncDecStmt:
 		id, ok := ast.Unparen(s.X).(*ast.Ident)
@@ -565,10 +833,10 @@ func linearLoopStep(pass *analysis.Pass, post ast.Stmt, loopObj types.Object) (i
 		}
 		switch s.Tok {
 		case token.ADD_ASSIGN:
-			v, ok := constantInt64(pass, s.Rhs[0])
+			v, ok := origins.resolveInt64(s.Rhs[0])
 			return v, ok
 		case token.SUB_ASSIGN:
-			v, ok := constantInt64(pass, s.Rhs[0])
+			v, ok := origins.resolveInt64(s.Rhs[0])
 			return -v, ok
 		case token.ASSIGN:
 			bin, ok := ast.Unparen(s.Rhs[0]).(*ast.BinaryExpr)
@@ -578,14 +846,14 @@ func linearLoopStep(pass *analysis.Pass, post ast.Stmt, loopObj types.Object) (i
 			switch bin.Op {
 			case token.ADD:
 				if lhs, ok := ast.Unparen(bin.X).(*ast.Ident); ok && pass.TypesInfo.ObjectOf(lhs) == loopObj {
-					return constantInt64(pass, bin.Y)
+					return origins.resolveInt64(bin.Y)
 				}
 				if rhs, ok := ast.Unparen(bin.Y).(*ast.Ident); ok && pass.TypesInfo.ObjectOf(rhs) == loopObj {
-					return constantInt64(pass, bin.X)
+					return origins.resolveInt64(bin.X)
 				}
 			case token.SUB:
 				if lhs, ok := ast.Unparen(bin.X).(*ast.Ident); ok && pass.TypesInfo.ObjectOf(lhs) == loopObj {
-					v, ok := constantInt64(pass, bin.Y)
+					v, ok := origins.resolveInt64(bin.Y)
 					return -v, ok
 				}
 			default:
@@ -594,15 +862,6 @@ func linearLoopStep(pass *analysis.Pass, post ast.Stmt, loopObj types.Object) (i
 		}
 	}
 	return 0, false
-}
-
-func loopInitValue(pass *analysis.Pass, init ast.Stmt, loopObj types.Object) (val int64, hasInit, isConst bool) {
-	expr := loopInitExpr(init, loopObj, pass)
-	if expr == nil {
-		return 0, false, false
-	}
-	v, ok := constantInt64(pass, expr)
-	return v, true, ok
 }
 
 func loopInitExpr(init ast.Stmt, loopObj types.Object, pass *analysis.Pass) ast.Expr {
@@ -618,21 +877,28 @@ func loopInitExpr(init ast.Stmt, loopObj types.Object, pass *analysis.Pass) ast.
 	return nil
 }
 
-// isByteOrSizeLoop reports whether a loop bound expression represents a byte or
-// buffer size rather than a large row/iteration count. Power-of-two bounds
-// (1024, 4096, 65536, ...) are treated as byte/size constants unless the bound
-// expression names a row/record/item count.
-func isByteOrSizeLoop(pass *analysis.Pass, boundExpr ast.Expr, bound int64) bool {
+// isByteOrSizeLoop reports whether a loop bound represents a byte or buffer
+// size rather than a large row/iteration count. Power-of-two bounds up to
+// 64 KiB and bit-shift / `* 1024` expressions are treated as byte/size
+// constants unless the bound names a row/record/item count; larger powers of
+// two (such as 1 << 20) are exempted only when the loop body writes bytes.
+func isByteOrSizeLoop(pass *analysis.Pass, boundExpr ast.Expr, bound int64, body *ast.BlockStmt) bool {
 	if boundExpr == nil {
 		return false
 	}
 	if hasRowCountName(boundExpr) {
 		return false
 	}
-	if hasByteSizeShape(pass, boundExpr) {
+	if hasExplicitByteName(boundExpr) {
 		return true
 	}
-	return isPowerOfTwo(bound)
+	if hasShiftOr1024(pass, boundExpr) || isPowerOfTwo(bound) {
+		if bound <= maxUncheckedPowerOfTwo {
+			return true
+		}
+		return bodyWritesBytes(pass, body)
+	}
+	return false
 }
 
 func isPowerOfTwo(n int64) bool {
@@ -665,39 +931,97 @@ func hasRowCountName(expr ast.Expr) bool {
 	return found
 }
 
-func hasByteSizeShape(pass *analysis.Pass, expr ast.Expr) bool {
+func hasExplicitByteName(expr ast.Expr) bool {
 	found := false
 	ast.Inspect(expr, func(n ast.Node) bool {
 		if found {
 			return false
 		}
-		switch node := n.(type) {
-		case *ast.BinaryExpr:
-			if node.Op == token.SHL {
+		id, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		for _, w := range splitWords(id.Name) {
+			switch w {
+			case "byte", "bytes", "buf", "buffer",
+				"kb", "mb", "gb", "kib", "mib", "gib",
+				"char", "chars", "rune", "runes", "bit", "bits",
+				"pixel", "pixels", "octet", "octets":
 				found = true
 				return false
 			}
-			if node.Op == token.MUL {
-				if v, ok := constantInt64(pass, node.X); ok && v == 1024 {
-					found = true
-					return false
+		}
+		return true
+	})
+	return found
+}
+
+func hasShiftOr1024(pass *analysis.Pass, expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		bin, ok := n.(*ast.BinaryExpr)
+		if !ok {
+			return true
+		}
+		if bin.Op == token.SHL {
+			found = true
+			return false
+		}
+		if bin.Op == token.MUL {
+			if v, ok := constantInt64(pass, bin.X); ok && v == 1024 {
+				found = true
+				return false
+			}
+			if v, ok := constantInt64(pass, bin.Y); ok && v == 1024 {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func bodyWritesBytes(pass *analysis.Pass, body *ast.BlockStmt) bool {
+	if body == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				idx, ok := ast.Unparen(lhs).(*ast.IndexExpr)
+				if !ok {
+					continue
 				}
-				if v, ok := constantInt64(pass, node.Y); ok && v == 1024 {
+				if isByteSliceOrArray(pass.TypesInfo.TypeOf(idx.X)) {
 					found = true
 					return false
 				}
 			}
-		case *ast.Ident:
-			for _, w := range splitWords(node.Name) {
-				switch w {
-				case "byte", "bytes", "size", "sizes", "buf", "buffer",
-					"chunk", "chunks", "block", "blocks",
-					"kb", "mb", "gb", "kib", "mib", "gib",
-					"len", "length", "cap", "capacity",
-					"char", "chars", "rune", "runes", "bit", "bits",
-					"width", "height", "pixel", "pixels":
-					found = true
-					return false
+		case *ast.CallExpr:
+			if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok {
+				switch sel.Sel.Name {
+				case "Write", "WriteByte", "WriteRune", "WriteString":
+					if isByteWriterType(pass.TypesInfo.TypeOf(sel.X)) {
+						found = true
+						return false
+					}
+				}
+			}
+			if id, ok := ast.Unparen(node.Fun).(*ast.Ident); ok {
+				if b, ok := pass.TypesInfo.Uses[id].(*types.Builtin); ok && b.Name() == "append" && len(node.Args) > 0 {
+					if isByteSliceOrArray(pass.TypesInfo.TypeOf(node.Args[0])) {
+						found = true
+						return false
+					}
 				}
 			}
 		}
@@ -706,12 +1030,61 @@ func hasByteSizeShape(pass *analysis.Pass, expr ast.Expr) bool {
 	return found
 }
 
-func checkSQLGenerator(pass *analysis.Pass, expr ast.Expr, parent ast.Node) {
+func isByteWriterType(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	if ptr, ok := types.Unalias(typ).(*types.Pointer); ok {
+		typ = ptr.Elem()
+	}
+	named, ok := types.Unalias(typ).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return false
+	}
+	switch named.Obj().Pkg().Path() + "." + named.Obj().Name() {
+	case "bytes.Buffer", "strings.Builder", "bufio.Writer":
+		return true
+	default:
+		return false
+	}
+}
+
+func isByteSliceOrArray(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	var elem types.Type
+	switch t := typ.Underlying().(type) {
+	case *types.Slice:
+		elem = t.Elem()
+	case *types.Array:
+		elem = t.Elem()
+	default:
+		return false
+	}
+	basic, ok := elem.Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.Uint8
+}
+
+func checkSQLGenerator(pass *analysis.Pass, fnBody *ast.BlockStmt, expr ast.Expr, parent ast.Node, reportedConsts map[*types.Const]bool) {
 	// Check only maximal constant string expressions so `"a" + "b"` is examined
 	// once as a single string and not again on each child literal.
 	if pExpr, ok := parent.(ast.Expr); ok {
 		if tv, ok := pass.TypesInfo.Types[pExpr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
 			return
+		}
+	}
+	var pkgConst *types.Const
+	if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+		if c, ok := pass.TypesInfo.Uses[id].(*types.Const); ok {
+			// A const declared inside this Test* body is already checked at its RHS.
+			if c.Pos() >= fnBody.Pos() && c.Pos() <= fnBody.End() {
+				return
+			}
+			if reportedConsts[c] {
+				return
+			}
+			pkgConst = c
 		}
 	}
 	tv, ok := pass.TypesInfo.Types[expr]
@@ -720,6 +1093,9 @@ func checkSQLGenerator(pass *analysis.Pass, expr ast.Expr, parent ast.Node) {
 	}
 	sql := constant.StringVal(tv.Value)
 	if kind, bound, ok := largeSQLGeneratorBound(sql); ok {
+		if pkgConst != nil {
+			reportedConsts[pkgConst] = true
+		}
 		pass.Reportf(expr.Pos(), "SQL %s generates %d rows in a Test function; use injectable small page/batch sizes in Test* or move to func Benchmark*", kind, bound)
 	}
 }
@@ -762,40 +1138,12 @@ func largeSQLGeneratorBound(sql string) (string, int64, bool) {
 		if i+1 < len(locs) {
 			end = locs[i+1][0]
 		}
-		segment := sql[loc[0]:end]
-		start := int64(1)
-		hasStart := false
-		if m := recursiveSeedRE.FindStringSubmatch(segment); len(m) == 2 {
-			if v, err := parseSQLInt(m[1]); err == nil {
-				start = v
-				hasStart = true
-			}
-		}
-		for _, m := range recursiveWhereRE.FindAllStringSubmatch(segment, -1) {
-			stop, err := parseSQLInt(m[2])
-			if err != nil {
-				continue
-			}
-			var rows int64
-			if hasStart && stop >= start {
-				rows = stop - start
-				if m[1] == "<=" {
-					rows++
-				}
-			} else if !hasStart {
-				rows = stop
-			}
+		segment := sql[loc[1]:end]
+		ctes, rest := parseRecursiveCTEBodies(segment)
+		for _, body := range ctes {
+			rows := recursiveCTERows(body, rest)
 			if rows > maxRec {
 				maxRec = rows
-			}
-		}
-		for _, m := range recursiveLimitRE.FindAllStringSubmatch(segment, -1) {
-			limit, err := parseSQLInt(m[1])
-			if err != nil {
-				continue
-			}
-			if limit > maxRec {
-				maxRec = limit
 			}
 		}
 	}
@@ -803,6 +1151,284 @@ func largeSQLGeneratorBound(sql string) (string, int64, bool) {
 		return "WITH RECURSIVE", maxRec, true
 	}
 	return "", 0, false
+}
+
+// parseRecursiveCTEBodies extracts the balanced `AS (...)` body of each CTE
+// following `WITH RECURSIVE`, and returns the remainder of the current SQL
+// statement (up to the first top-level semicolon).
+func parseRecursiveCTEBodies(s string) (bodies []string, tail string) {
+	pos := 0
+	for pos < len(s) {
+		pos = skipSQLSpacesAndComments(s, pos)
+		// Find `AS` keyword followed by `(`.
+		asIdx := findASOpenParen(s, pos)
+		if asIdx < 0 {
+			break
+		}
+		closeIdx := findMatchingParen(s, asIdx)
+		if closeIdx < 0 {
+			break
+		}
+		bodies = append(bodies, s[asIdx+1:closeIdx])
+		pos = skipSQLSpacesAndComments(s, closeIdx+1)
+		if pos < len(s) && s[pos] == ',' {
+			pos++
+			continue
+		}
+		break
+	}
+	stmtEnd := findTopLevelSemicolon(s, pos)
+	return bodies, s[pos:stmtEnd]
+}
+
+// recursiveCTERows returns the generated row count for a single recursive CTE
+// body when it is a numeric counter generator (`SELECT/VALUES <start> UNION
+// [ALL] ...`). Hierarchy/graph CTEs without a numeric seed return 0.
+func recursiveCTERows(body, outerStmt string) int64 {
+	unionLoc := unionSplitRE.FindStringIndex(body)
+	if unionLoc == nil {
+		return 0
+	}
+	seedPart := body[:unionLoc[0]]
+	recPart := body[unionLoc[1]:]
+
+	seedMatch := recursiveSeedRE.FindStringSubmatch(seedPart)
+	if len(seedMatch) != 2 {
+		return 0
+	}
+	start, err := parseSQLInt(seedMatch[1])
+	if err != nil {
+		return 0
+	}
+
+	var maxRows int64
+	hasWhereBound := false
+	for _, m := range recursiveWhereRE.FindAllStringSubmatch(recPart, -1) {
+		stop, err := parseSQLInt(m[2])
+		if err != nil || stop < start {
+			continue
+		}
+		hasWhereBound = true
+		// `SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 4096` emits 1..4096
+		// (stop - start + 1 rows); `<=` emits 1..4097 (stop - start + 2 rows).
+		rows := stop - start + 1
+		if m[1] == "<=" {
+			rows++
+		}
+		if rows > maxRows {
+			maxRows = rows
+		}
+	}
+	for _, m := range recursiveLimitRE.FindAllStringSubmatch(recPart, -1) {
+		if limit, err := parseSQLInt(m[1]); err == nil && limit > maxRows {
+			maxRows = limit
+		}
+	}
+	// If the numeric generator has no WHERE bound inside the CTE, check LIMIT
+	// on the outer SELECT statement (e.g. `WITH RECURSIVE n(x) AS (SELECT 1
+	// UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 2000`).
+	if !hasWhereBound {
+		for _, m := range recursiveLimitRE.FindAllStringSubmatch(outerStmt, -1) {
+			if limit, err := parseSQLInt(m[1]); err == nil && limit > maxRows {
+				maxRows = limit
+			}
+		}
+	}
+	return maxRows
+}
+
+// findASOpenParen scans from start to find the `(` immediately following the
+// CTE's `AS` keyword (skipping optional column list `(col1, col2)` and
+// optional `MATERIALIZED` / `NOT MATERIALIZED`).
+func findASOpenParen(s string, start int) int {
+	depth := 0
+	for i := start; i < len(s); {
+		i = skipSQLSpacesAndComments(s, i)
+		if i >= len(s) {
+			return -1
+		}
+		ch := s[i]
+		if ch == '\'' {
+			i = skipSQLString(s, i)
+			continue
+		}
+		if ch == ';' && depth == 0 {
+			return -1
+		}
+		if ch == '(' {
+			depth++
+			i++
+			continue
+		}
+		if ch == ')' {
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if depth == 0 && isSQLIdentStart(ch) {
+			j := i + 1
+			for j < len(s) && isSQLIdentPart(s[j]) {
+				j++
+			}
+			word := strings.ToLower(s[i:j])
+			i = j
+			if word == "as" {
+				k := skipSQLSpacesAndComments(s, i)
+				// Skip optional `NOT MATERIALIZED` or `MATERIALIZED`.
+				for {
+					k = skipSQLSpacesAndComments(s, k)
+					if k >= len(s) || !isSQLIdentStart(s[k]) {
+						break
+					}
+					wEnd := k + 1
+					for wEnd < len(s) && isSQLIdentPart(s[wEnd]) {
+						wEnd++
+					}
+					kw := strings.ToLower(s[k:wEnd])
+					if kw == "not" || kw == "materialized" {
+						k = wEnd
+						continue
+					}
+					break
+				}
+				k = skipSQLSpacesAndComments(s, k)
+				if k < len(s) && s[k] == '(' {
+					return k
+				}
+				return -1
+			}
+			continue
+		}
+		i++
+	}
+	return -1
+}
+
+func findMatchingParen(s string, openIdx int) int {
+	depth := 0
+	for i := openIdx; i < len(s); {
+		switch s[i] {
+		case '\'':
+			i = skipSQLString(s, i)
+		case '-':
+			if i+1 < len(s) && s[i+1] == '-' {
+				i = skipSQLLineComment(s, i)
+				continue
+			}
+			i++
+		case '/':
+			if i+1 < len(s) && s[i+1] == '*' {
+				i = skipSQLBlockComment(s, i)
+				continue
+			}
+			i++
+		case '(':
+			depth++
+			i++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return -1
+}
+
+func findTopLevelSemicolon(s string, start int) int {
+	depth := 0
+	for i := start; i < len(s); {
+		switch s[i] {
+		case '\'':
+			i = skipSQLString(s, i)
+		case '-':
+			if i+1 < len(s) && s[i+1] == '-' {
+				i = skipSQLLineComment(s, i)
+				continue
+			}
+			i++
+		case '/':
+			if i+1 < len(s) && s[i+1] == '*' {
+				i = skipSQLBlockComment(s, i)
+				continue
+			}
+			i++
+		case '(':
+			depth++
+			i++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+			i++
+		case ';':
+			if depth == 0 {
+				return i
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return len(s)
+}
+
+func skipSQLSpacesAndComments(s string, i int) int {
+	for i < len(s) {
+		switch {
+		case s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r':
+			i++
+		case s[i] == '-' && i+1 < len(s) && s[i+1] == '-':
+			i = skipSQLLineComment(s, i)
+		case s[i] == '/' && i+1 < len(s) && s[i+1] == '*':
+			i = skipSQLBlockComment(s, i)
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipSQLString(s string, i int) int {
+	i++ // opening quote
+	for i < len(s) {
+		if s[i] == '\'' {
+			if i+1 < len(s) && s[i+1] == '\'' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+func skipSQLLineComment(s string, i int) int {
+	if nl := strings.IndexByte(s[i:], '\n'); nl >= 0 {
+		return i + nl + 1
+	}
+	return len(s)
+}
+
+func skipSQLBlockComment(s string, i int) int {
+	if end := strings.Index(s[i+2:], "*/"); end >= 0 {
+		return i + 2 + end + 2
+	}
+	return len(s)
+}
+
+func isSQLIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+func isSQLIdentPart(b byte) bool {
+	return isSQLIdentStart(b) || (b >= '0' && b <= '9')
 }
 
 func parseSQLInt(s string) (int64, error) {
@@ -894,9 +1520,13 @@ func isTestFunc(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 }
 
 func isTestingSkip(pass *analysis.Pass, call *ast.CallExpr) bool {
+	return isTestingMethod(pass, call, "Skip", "Skipf", "SkipNow")
+}
+
+func isTestingMethod(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {
 	fn := typeutil.StaticCallee(pass.TypesInfo, call)
 	if fn != nil {
-		return fn.Pkg() != nil && fn.Pkg().Path() == "testing" && slices.Contains([]string{"Skip", "Skipf", "SkipNow"}, fn.Name())
+		return fn.Pkg() != nil && fn.Pkg().Path() == "testing" && slices.Contains(names, fn.Name())
 	}
 	// Handle testing.TB interface method calls.
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
@@ -908,7 +1538,7 @@ func isTestingSkip(pass *analysis.Pass, call *ast.CallExpr) bool {
 		return false
 	}
 	m, ok := selection.Obj().(*types.Func)
-	return ok && m.Pkg() != nil && m.Pkg().Path() == "testing" && slices.Contains([]string{"Skip", "Skipf", "SkipNow"}, m.Name())
+	return ok && m.Pkg() != nil && m.Pkg().Path() == "testing" && slices.Contains(names, m.Name())
 }
 
 func isOrderOp(op token.Token) bool {
@@ -1001,6 +1631,14 @@ func constantInt64(pass *analysis.Pass, expr ast.Expr) (int64, bool) {
 		return 0, false
 	}
 	return constant.Int64Val(iv)
+}
+
+func isIntType(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	basic, ok := typ.Underlying().(*types.Basic)
+	return ok && (basic.Info()&types.IsInteger) != 0
 }
 
 func parentNode(stack []ast.Node) ast.Node {

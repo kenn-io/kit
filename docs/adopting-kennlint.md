@@ -358,7 +358,8 @@ build a custom binary for nilaway pay nothing extra for the plugin.
 Put `-optional` immediately after `run` to include opt-in analyzers. For example, `kennlint run -optional -errcollapse ./...` selects only that check. Without a selection every opt-in analyzer runs, and `compatmarker` then fails each package until it gets `-compatmarker.current-version`; pass the version or `-compatmarker=false`.
 
 Without a custom binary, `kennlint run ./...` runs the default analyzers directly
-through the standard `go/analysis` multichecker, with the usual `-json`,
+through the standard `go/analysis` multichecker (including `benchtest`; pass
+`-benchtest=false` to skip it), with the usual `-json`,
 `-fix`, and per-analyzer flags such as `-errtext.include-tests` or
 `-sleeptest.eventually` or `-testifyhelper.require-helpers`; `go vet -vettool=$(command -v kennlint) ./...` works
 too. Both are useful for editors and for repositories that cannot build a

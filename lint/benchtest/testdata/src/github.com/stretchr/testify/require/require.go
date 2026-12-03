@@ -1,7 +1,11 @@
 // Package require is a stub of testify/require for the benchtest fixtures.
 package require
 
-import "time"
+import (
+	"time"
+
+	"github.com/stretchr/testify/assert"
+)
 
 type TestingT interface{ Errorf(string, ...any) }
 
@@ -10,6 +14,9 @@ type Assertions struct{}
 func New(t TestingT) *Assertions { return &Assertions{} }
 
 func Eventually(t TestingT, cond func() bool, waitFor, tick time.Duration, msgAndArgs ...any) {}
+func EventuallyWithT(t TestingT, cond func(*assert.CollectT), waitFor, tick time.Duration, msgAndArgs ...any) {
+}
+func FailNow(t TestingT, failureMessage string, msgAndArgs ...any) {}
 
 func Less(t TestingT, e1 any, e2 any, msgAndArgs ...any)                  {}
 func Lessf(t TestingT, e1 any, e2 any, msg string, args ...any)           {}
