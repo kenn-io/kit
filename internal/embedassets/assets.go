@@ -163,6 +163,10 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 		if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 && res.StatusCode <= 599 {
 			wait, ok := retryWait(res)
 			if ok && wait > 0 {
+				if wait > time.Minute {
+					err = fmt.Errorf("%w; server asked to wait %s", err, wait.Round(time.Second))
+					wait = time.Minute
+				}
 				return backoff.RetryAfter(wait, err)
 			}
 			return err
