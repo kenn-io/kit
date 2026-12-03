@@ -26,6 +26,8 @@
 // driver at execution time, so the allowance applies to both. Only allow drivers
 // safe to execute on contributor-controlled files. Other driver names, filters,
 // diff helpers, and hooks remain isolated. Existing worktrees are not changed.
+// After the user reviews an isolated worktree, RestoreTrustedCheckout removes
+// that persisted isolation so the repository's hooks and drivers run again.
 //
 // Removal distinguishes checkout, registration, and branch outcomes, including
 // effects completed before a Git error. Branch cleanup starts only after the
