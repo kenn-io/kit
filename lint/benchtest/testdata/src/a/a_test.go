@@ -12,9 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func doWork() {}
+func doWork()        {}
 func execSQL(string) {}
-func ready() bool { return false }
+func ready() bool    { return false }
 
 const pkgSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i`
 
@@ -135,7 +135,7 @@ func TestWallClockDurationComparisons(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupDur := time.Second
 		t.Cleanup(func() {
-			rdebug.SetMemoryLimit(100)            // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+			rdebug.SetMemoryLimit(100)              // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
 			assert.Less(t, cleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
 		})
 		cleanupDur = time.Since(start)
@@ -166,6 +166,46 @@ func TestWallClockDurationComparisons(t *testing.T) {
 	}
 	assert.Less(t, postContDur, time.Second) // want "assert.Less compares wall-clock duration"
 
+	// ForStmt.Post assertion reachable on continue reports even when fall-through clears the variable.
+	postAssertDur := time.Second
+	for ; ready(); assert.Less(t, postAssertDur, time.Second) { // want "assert.Less compares wall-clock duration"
+		postAssertDur = time.Since(start)
+		if ready() {
+			continue
+		}
+		postAssertDur = time.Second
+	}
+
+	// Composite array and keyed slice literals with 1 initializer element still iterate multiple times.
+	arrRangeDur := time.Second
+	for range [2]int{0} {
+		assert.Less(t, arrRangeDur, time.Second) // want "assert.Less compares wall-clock duration"
+		arrRangeDur = time.Since(start)
+	}
+	keyedRangeDur := time.Second
+	for range []int{9: 0} {
+		assert.Less(t, keyedRangeDur, time.Second) // want "assert.Less compares wall-clock duration"
+		keyedRangeDur = time.Since(start)
+	}
+
+	// Loop-entry non-literal callee stays possible on the first iteration even after a later literal assignment.
+	loopCalleeDur := time.Since(start)
+	loopFn := doWork
+	for range 2 {
+		loopFn()
+		assert.Less(t, loopCalleeDur, time.Second) // want "assert.Less compares wall-clock duration"
+		loopFn = func() { loopCalleeDur = time.Second }
+	}
+
+	// Cleanup registered inside an immediately invoked closure observes later parent wall-clock writes.
+	iifeCleanupDur := time.Second
+	func() {
+		t.Cleanup(func() {
+			assert.Less(t, iifeCleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
+		})
+	}()
+	iifeCleanupDur = time.Since(start)
+
 	// Goto transfers wall-clock state to the target label.
 	gotoDur := time.Since(start)
 	goto checkGoto
@@ -181,7 +221,7 @@ checkGoto:
 	}()
 	assert.Less(t, condDeferDur, time.Second) // want "assert.Less compares wall-clock duration"
 
-	// Deferred check inside a multi-exit closure reports once (not duplicated by simulation pass).
+	// Ordering assertion inside a deferred closure reached on both return and fall-through exits still reports.
 	singleDeferDiag := time.Since(start)
 	func() {
 		defer func() {
@@ -291,6 +331,21 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 		defer func() { subReset = time.Second }()
 	})
 	assert.Less(t, subReset, 2*time.Second)
+
+	// Resetting a measured duration before t.Parallel() completes synchronously before parent resumes.
+	preParReset := time.Since(start)
+	t.Run("pre-parallel-reset", func(t *testing.T) {
+		preParReset = time.Second
+		t.Parallel()
+	})
+	assert.Less(t, preParReset, 2*time.Second)
+
+	// Cleanup runs at test exit after unconditional overwrite to a constant duration.
+	cleanupReset := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, cleanupReset, 2*time.Second)
+	})
+	cleanupReset = time.Second
 
 	// Guaranteed-nonempty loop overwriting elapsed duration clears it for subsequent code.
 	nonEmptyDur := time.Since(start)
@@ -652,19 +707,20 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 }
 
 func TestSQLGenerators(t *testing.T) {
-	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)                                          // want "SQL generate_series generates 1000 rows in a Test function"
-	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)                                           // want "SQL generate_series generates 10000 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`)       // want "SQL WITH RECURSIVE generates 4096 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000) SELECT x FROM n`)        // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`)       // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
-	execSQL(`WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)      // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+2 FROM n WHERE x < 2000) SELECT x FROM n`)        // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000 LIMIT 1500) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 1500 rows in a Test function"
-	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 OR x < 5000) SELECT x FROM n`)   // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)                                                   // want "SQL generate_series generates 1000 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)                                                   // want "SQL generate_series generates 10000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`)               // want "SQL WITH RECURSIVE generates 4096 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000) SELECT x FROM n`)                // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`)               // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
+	execSQL(`WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)              // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+2 FROM n WHERE x < 2000) SELECT x FROM n`)                // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000 LIMIT 1500) SELECT x FROM n`)     // want "SQL WITH RECURSIVE generates 1500 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 OR x < 5000) SELECT x FROM n`)      // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT count(*) FROM n LIMIT 1`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
-	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " + // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
+	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " +                                             // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
 		"SELECT x FROM n LIMIT 2000")
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) INSERT INTO docs SELECT x FROM n LIMIT 5000 RETURNING id`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE "n"(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM "n" WHERE x < 5000) SELECT x FROM "n"`)                     // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 
 	// Local const reported once at declaration, not at call sites.
 	const localSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i` // want "SQL generate_series generates 5000 rows in a Test function"
@@ -694,7 +750,11 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x != 10) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x <> 17) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x = 1) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x > 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND 10 < x) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 5000e-3`)
 	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), copy(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed WHERE x < 5000) SELECT x FROM copy`)
+	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed AS n WHERE x < 5000) SELECT x FROM n`)
 	execSQL(`WITH RECURSIVE anc AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN anc a ON n.parent_id = a.id) SELECT * FROM anc WHERE created_at < 1700000000 LIMIT 1000`)
 }
 
