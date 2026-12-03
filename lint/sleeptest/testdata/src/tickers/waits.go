@@ -10,6 +10,8 @@ type fakeTicker struct {
 	C <-chan clock.Time
 }
 
+type tickerPtr *clock.Ticker
+
 var pkgTicks = clock.Tick(clock.Minute)
 
 func subscribe() (<-chan clock.Time, error) { return nil, nil }
@@ -37,6 +39,8 @@ func waits(events chan clock.Time, enabled bool, byKey map[string]<-chan clock.T
 		break
 	}
 	<-clock.NewTicker(clock.Second).C // want "wait on time.NewTicker"
+	var tp tickerPtr = clock.NewTicker(clock.Second)
+	<-tp.C // want "wait on time.NewTicker"
 	select {
 	case events <- <-ticks: // want "wait on time.Tick"
 	default:

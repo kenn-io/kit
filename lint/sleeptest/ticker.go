@@ -161,7 +161,7 @@ func isTimeTicker(typ types.Type) bool {
 	if typ == nil {
 		return false
 	}
-	ptr, ok := types.Unalias(typ).(*types.Pointer)
+	ptr, ok := typ.Underlying().(*types.Pointer)
 	if !ok {
 		return false
 	}
