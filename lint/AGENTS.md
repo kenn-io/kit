@@ -44,8 +44,10 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   `synctest.Test`, resolved by position for inline literals and by type object
   for functions passed by name. Helpers called from a bubble are reported on
   purpose; the fixture documents that limitation. `benchtest` checks only
-  `func Test*(t *testing.T)` bodies in `*_test.go` files outside bubbles (never
-  `Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, or standalone helpers).
+  `func Test*(t *testing.T)` bodies in `*_test.go` files (never `Benchmark*`,
+  `Fuzz*`, `Example*`, `TestMain`, or standalone helpers); `synctest.Test`
+  bubbles exempt only wall-clock duration checks, not memory probes, env-gated
+  drills, or large-N loops and SQL generators.
   `sleeptest`'s testify `Eventually` check stays off by default; consumers opt
   in per repository. `deadlinetest` checks testify `waitFor` budgets by default,
   but reports `Never` and `Neverf` only for zero or negative budgets by default.

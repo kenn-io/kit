@@ -6,9 +6,12 @@
 // warmup, and reporting. Putting them in func Test* slows down `go test ./...`
 // and flakes on loaded CI runners.
 //
-// Only func Test*(t *testing.T) functions in *_test.go files are checked,
-// excluding nodes inside testing/synctest bubbles. Benchmark*, Fuzz*, Example*,
-// TestMain, and standalone helper functions are not reported.
+// Only func Test*(t *testing.T) functions in *_test.go files are checked.
+// testing/synctest bubbles exempt only wall-clock duration checks (fake clock
+// makes elapsed-time assertions deterministic, while memory probes, env-gated
+// drills, and large-N loops or SQL generators still use real process-global
+// memory and CPU). Benchmark*, Fuzz*, Example*, TestMain, and standalone
+// helper functions are not reported.
 package benchtest
 
 import (
@@ -64,7 +67,7 @@ func run(pass *analysis.Pass) (any, error) {
 
 	insp.Preorder([]ast.Node{(*ast.FuncDecl)(nil)}, func(n ast.Node) {
 		fn := n.(*ast.FuncDecl)
-		if !isTestFile(pass, fn) || !isTestFunc(pass, fn) || fn.Body == nil || inBubble(fn.Body) {
+		if !isTestFile(pass, fn) || !isTestFunc(pass, fn) || fn.Body == nil {
 			return
 		}
 		checkTestFunc(pass, fn, inBubble)
@@ -73,7 +76,7 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool) {
-	origins := collectFuncOrigins(pass, fn.Body, inBubble)
+	origins := collectFuncOrigins(pass, fn.Body)
 	reportedSQLConsts := map[*types.Const]bool{}
 
 	// Signals for Rule 3 (env-gated or timed scale/perf drills disguised as Test*).
@@ -87,9 +90,6 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 			stack = stack[:len(stack)-1]
 			return false
 		}
-		if inBubble(n) {
-			return false
-		}
 		parent := parentNode(stack)
 		stack = append(stack, n)
 
@@ -100,14 +100,16 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 			}
 
 		case *ast.CallExpr:
-			if (isPackageFunc(pass, node, "time", "Since") || origins.isWallSubCall(node)) && !inPollingLoopExpr(pass, stack) {
+			if !inBubble(node) && (isPackageFunc(pass, node, "time", "Since") || origins.isWallSubCall(node)) && !inPollingLoopExpr(pass, stack) {
 				hasTimedMeasure = true
 			}
 			checkMemProbe(pass, node)
-			checkTestifyDurationCompare(pass, node, origins)
+			if !inBubble(node) {
+				checkTestifyDurationCompare(pass, node, origins)
+			}
 
 		case *ast.BinaryExpr:
-			if isOrderOp(node.Op) && (origins.isWallDur(node.X) || origins.isWallDur(node.Y)) {
+			if !inBubble(node) && isOrderOp(node.Op) && (origins.isWallDur(node.X) || origins.isWallDur(node.Y)) {
 				if !isPollingLoopCompare(pass, stack) {
 					pass.Reportf(node.Pos(), "wall-clock duration comparison in Test function makes the test timing-dependent; move timing measurements to func Benchmark* or run under testing/synctest")
 				}
@@ -163,7 +165,7 @@ type funcOrigins struct {
 	initInts   map[types.Object]int64
 }
 
-func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt, inBubble func(ast.Node) bool) *funcOrigins {
+func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt) *funcOrigins {
 	o := &funcOrigins{
 		pass:       pass,
 		wallTime:   map[types.Object]bool{},
@@ -200,7 +202,7 @@ func collectFuncOrigins(pass *analysis.Pass, body *ast.BlockStmt, inBubble func(
 	}
 
 	ast.Inspect(body, func(n ast.Node) bool {
-		if n == nil || inBubble(n) {
+		if n == nil {
 			return false
 		}
 		switch node := n.(type) {

@@ -404,11 +404,14 @@ func TestExemptInsideSynctestBubble(t *testing.T) {
 			t.Fail()
 		}
 		assert.Less(t, time.Since(start), time.Second)
-		_ = testing.AllocsPerRun(10, doWork)
-		for range 5000 {
+		// Non-clock checks still apply inside a synctest bubble.
+		_ = testing.AllocsPerRun(10, doWork) // want "testing.AllocsPerRun probes process-global allocations or memory"
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+		for range 5000 {         // want "large constant loop bound 5000 in Test function"
 			doWork()
 		}
-		execSQL(`SELECT i FROM generate_series(1, 5000) i`)
+		execSQL(`SELECT i FROM generate_series(1, 5000) i`) // want "SQL generate_series generates 5000 rows in a Test function"
 	})
 
 	bubbleFn := func(t *testing.T) {
@@ -424,6 +427,22 @@ func TestExemptInsideSynctestBubble(t *testing.T) {
 	}
 	synctest.Test(t, mixedFn)
 	mixedFn(t)
+}
+
+func TestScaleBubbleTimedIsAllowed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		doWork()
+		t.Log(time.Since(start))
+	})
+}
+
+func TestScaleBubbleEnvSkipStillFlagged(t *testing.T) { // want "TestScaleBubbleEnvSkipStillFlagged looks like an env-gated scale or performance drill"
+	synctest.Test(t, func(t *testing.T) {
+		if os.Getenv("RUN_SCALE") == "" {
+			t.Skip("set RUN_SCALE=1")
+		}
+	})
 }
 
 func BenchmarkAllowed(b *testing.B) {
