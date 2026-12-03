@@ -130,12 +130,84 @@ func TestWallClockDurationComparisons(t *testing.T) {
 	})
 	assert.Less(t, parDur, time.Second) // want "assert.Less compares wall-clock duration"
 
-	// Nested uncalled closures (such as nested t.Cleanup) are still checked.
+	// Nested uncalled closures (such as nested t.Cleanup) are still checked,
+	// including wall-clock durations assigned after registering the inner cleanup.
 	t.Cleanup(func() {
+		cleanupDur := time.Second
 		t.Cleanup(func() {
-			rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+			rdebug.SetMemoryLimit(100)            // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+			assert.Less(t, cleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
 		})
+		cleanupDur = time.Since(start)
 	})
+
+	// Continue-only and partial-continue loops preserve wall-clock writes to post-loop code.
+	contDur := time.Second
+	for range 1 {
+		contDur = time.Since(start)
+		continue
+	}
+	assert.Less(t, contDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	partialCont := time.Second
+	for range 3 {
+		partialCont = time.Since(start)
+		if ready() {
+			continue
+		}
+		partialCont = time.Second
+	}
+	assert.Less(t, partialCont, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// ForStmt.Post runs on continue, so wall-clock writes in Post taint subsequent code.
+	postContDur := time.Second
+	for ; ready(); postContDur = time.Since(start) {
+		continue
+	}
+	assert.Less(t, postContDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Goto transfers wall-clock state to the target label.
+	gotoDur := time.Since(start)
+	goto checkGoto
+checkGoto:
+	assert.Less(t, gotoDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Conditional defer does not clear an incoming wall-clock origin on the untaken branch.
+	condDeferDur := time.Since(start)
+	func() {
+		if ready() {
+			defer func() { condDeferDur = time.Second }()
+		}
+	}()
+	assert.Less(t, condDeferDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Deferred check inside a multi-exit closure reports once (not duplicated by simulation pass).
+	singleDeferDiag := time.Since(start)
+	func() {
+		defer func() {
+			assert.Less(t, singleDeferDiag, time.Second) // want "assert.Less compares wall-clock duration"
+		}()
+		if ready() {
+			return
+		}
+	}()
+
+	// Non-literal initial callee preserves incoming wall-clock origin when conditionally overwritten.
+	nonLitDur := time.Since(start)
+	maybeNonLit := doWork
+	if ready() {
+		maybeNonLit = func() { nonLitDur = time.Second }
+	}
+	maybeNonLit()
+	assert.Less(t, nonLitDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Parallel subtest calling t.Parallel() through an immediately invoked closure still suspends.
+	iifeParDur := time.Since(start)
+	t.Run("iife-parallel", func(t *testing.T) {
+		func() { t.Parallel() }()
+		iifeParDur = time.Second
+	})
+	assert.Less(t, iifeParDur, time.Second) // want "assert.Less compares wall-clock duration"
 
 	// Zero-iteration loop cannot clear an incoming wall-clock origin.
 	maybeCleared := time.Since(start)
@@ -226,6 +298,18 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 		nonEmptyDur = time.Second
 	}
 	assert.Less(t, nonEmptyDur, 2*time.Second)
+
+	// Single-iteration loops have no back edge, so a post-assertion write does not taint them.
+	singleIterDur := time.Second
+	for range 1 {
+		assert.Less(t, singleIterDur, 2*time.Second)
+		singleIterDur = time.Since(start)
+	}
+	singleForDur := time.Second
+	for i := 0; i < 1; i++ {
+		assert.Less(t, singleForDur, 2*time.Second)
+		singleForDur = time.Since(start)
+	}
 
 	// Switch break inside a loop exits the switch, not the loop.
 	switchLoopDur := time.Since(start)
@@ -415,6 +499,14 @@ func TestScaleUnrelatedEnvAndSkip(t *testing.T) {
 	}
 }
 
+func TestScaleOverwrittenEnvFlag(t *testing.T) {
+	flag := os.Getenv("RUN_SCALE") == ""
+	flag = testing.Short()
+	if flag {
+		t.Skip("short")
+	}
+}
+
 func TestScaleDownWaitsForDrain(t *testing.T) {
 	start := time.Now()
 	for time.Since(start) < time.Second {
@@ -510,6 +602,14 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	for ; p < 5000; p++ {
 		_ = p
 	}
+	// Overwritten by a range variable before loop: not proven to still be 5000.
+	rn := 5000
+	for rn = range 10 {
+		_ = rn
+	}
+	for range rn {
+		doWork()
+	}
 	// Compound init in for header is not a direct assignment to 1.
 	c := 4990
 	for c += 1; c < 5000; c++ {
@@ -564,6 +664,7 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT count(*) FROM n LIMIT 1`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " + // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
 		"SELECT x FROM n LIMIT 2000")
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) INSERT INTO docs SELECT x FROM n LIMIT 5000 RETURNING id`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 
 	// Local const reported once at declaration, not at call sites.
 	const localSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i` // want "SQL generate_series generates 5000 rows in a Test function"
@@ -590,6 +691,10 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id < 40010) SELECT id FROM ids`)
 	execSQL(`WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM a WHERE x < 10) SELECT x FROM a; WITH RECURSIVE b(y) AS (SELECT 40001 UNION ALL SELECT y+1 FROM b WHERE y < 40010) SELECT y FROM b`)
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5) SELECT x FROM n; SELECT * FROM big WHERE id < 5000`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x != 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x <> 17) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x = 1) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), copy(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed WHERE x < 5000) SELECT x FROM copy`)
 	execSQL(`WITH RECURSIVE anc AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN anc a ON n.parent_id = a.id) SELECT * FROM anc WHERE created_at < 1700000000 LIMIT 1000`)
 }
 

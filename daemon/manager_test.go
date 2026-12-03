@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -389,15 +390,29 @@ func TestManagerEnsureAppliesTimeoutToStartLock(t *testing.T) {
 	manager := daemon.Manager{
 		Store: store,
 		Start: func(context.Context) error {
-			require.FailNow("start should not run while lock is held")
-			return nil
+			return errors.New("start should not run while lock is held")
 		},
 	}
 
-	// Returning a deadline error while lock is still held proves Ensure bounded
-	// lock acquisition by its timeout.
-	_, _, err = manager.Ensure(t.Context(), 50*time.Millisecond) //nolint:kennlint // deadlinetest: the held start lock forces the timeout being asserted
-	require.ErrorIs(err, context.DeadlineExceeded)
+	// Bound Ensure below the 5s default timeout while giving the 50ms timeout
+	// comfortable CI headroom. Cancel and join Ensure before lock.Unlock runs.
+	ensureCtx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+	var ensureErr error
+	go func() {
+		defer close(finished)
+		_, _, ensureErr = manager.Ensure(ensureCtx, 50*time.Millisecond) //nolint:kennlint // deadlinetest: the held start lock forces the timeout being asserted
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		require.FailNow("Ensure must apply the caller timeout to start lock acquisition")
+	}
+	require.ErrorIs(ensureErr, context.DeadlineExceeded)
 }
 
 func discoverWithHeader(store daemon.RuntimeStore, name, value string) func(context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
