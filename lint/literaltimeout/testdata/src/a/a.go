@@ -27,6 +27,9 @@ const limit seconds = 5
 // requestBudget is the budget for one request.
 const requestBudget = budget(5 * time.Second)
 
+// waitSeconds is the wait for a slow peer, in seconds.
+const waitSeconds = 2.5
+
 func check[T any](ctx c.Context, budget time.Duration, deadline time.Time, _ T) {
 	_, _ = c.WithTimeout(ctx, 2*time.Second) // want "take the timeout from configuration"
 	timeout := c.WithTimeoutCause
@@ -50,11 +53,15 @@ func composed(ctx c.Context) {
 	_, _ = c.WithTimeout(ctx, (policy))
 	_, _ = c.WithTimeout(ctx, time.Duration(limit)*time.Second)
 	_, _ = c.WithTimeout(ctx, time.Second*attempts)
-	_, _ = c.WithTimeout(ctx, 2*policy)                // want "take the timeout from configuration"
-	_, _ = c.WithTimeout(ctx, policy+time.Second)      // want "take the timeout from configuration"
-	_, _ = c.WithTimeout(ctx, time.Duration(5))        // want "take the timeout from configuration"
-	_, _ = c.WithTimeout(ctx, -time.Second)            // want "take the timeout from configuration"
-	_, _ = c.WithTimeout(ctx, time.Second*time.Second) // want "take the timeout from configuration"
+	_, _ = c.WithTimeout(ctx, time.Duration(int64(limit)*int64(time.Second)))
+	_, _ = c.WithTimeout(ctx, time.Duration(float64(time.Second)*waitSeconds))
+	_, _ = c.WithTimeout(ctx, time.Duration(2.5*float64(time.Second))) // want "take the timeout from configuration"
+	_, _ = c.WithTimeout(ctx, time.Duration(int64(time.Second)))       // want "take the timeout from configuration"
+	_, _ = c.WithTimeout(ctx, 2*policy)                                // want "take the timeout from configuration"
+	_, _ = c.WithTimeout(ctx, policy+time.Second)                      // want "take the timeout from configuration"
+	_, _ = c.WithTimeout(ctx, time.Duration(5))                        // want "take the timeout from configuration"
+	_, _ = c.WithTimeout(ctx, -time.Second)                            // want "take the timeout from configuration"
+	_, _ = c.WithTimeout(ctx, time.Second*time.Second)                 // want "take the timeout from configuration"
 }
 
 // Zero disables the client timeout; it is not a budget.

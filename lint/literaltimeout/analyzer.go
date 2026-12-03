@@ -201,12 +201,16 @@ func spellsValue(info *types.Info, expr ast.Expr) bool {
 	return true
 }
 
+// isUnit reports whether expr is a standard time unit, possibly converted
+// to another numeric type as in float64(time.Second).
 func isUnit(info *types.Info, expr ast.Expr) bool {
 	switch e := ast.Unparen(expr).(type) {
 	case *ast.Ident:
 		return fromTime(info.Uses[e])
 	case *ast.SelectorExpr:
 		return fromTime(info.Uses[e.Sel])
+	case *ast.CallExpr:
+		return len(e.Args) == 1 && info.Types[e.Fun].IsType() && isUnit(info, e.Args[0])
 	}
 	return false
 }
