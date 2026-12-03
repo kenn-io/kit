@@ -43,6 +43,10 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	// Already-expired, zero, and negative budgets do not race the wall clock.
 	_, cancel = ctx.WithDeadline(t.Context(), Time{})
 	cancel()
+	_, cancel = ctx.WithDeadline(t.Context(), Now())
+	cancel()
+	_, cancel = ctx.WithDeadlineCause(t.Context(), (Now()), nil)
+	cancel()
 	_, cancel = ctx.WithDeadline(t.Context(), Now().Add(-Second))
 	cancel()
 	_, cancel = ctx.WithTimeout(t.Context(), 0)

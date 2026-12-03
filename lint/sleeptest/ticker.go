@@ -15,6 +15,10 @@ import (
 func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check func(ast.Node) bool) {
 	initExpr := map[*types.Var]ast.Expr{}
 	mutated := map[*types.Var]bool{}
+	// Writing a Ticker's C field, or taking its address, retargets every
+	// alias of that ticker. Tracking which aliases share it needs pointer
+	// analysis, so any such write stops ticker fields from being followed.
+	tickerFieldWritten := false
 	recordInit := func(id *ast.Ident, rhs ast.Expr) {
 		v, ok := pass.TypesInfo.Defs[id].(*types.Var)
 		if !ok || !isTickerOrChan(v.Type()) {
@@ -23,13 +27,16 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 		initExpr[v] = rhs
 	}
 	markMutated := func(expr ast.Expr) {
-		id, ok := ast.Unparen(expr).(*ast.Ident)
-		if !ok {
-			return
-		}
-		v, ok := pass.TypesInfo.Uses[id].(*types.Var)
-		if ok && isTickerOrChan(v.Type()) {
-			mutated[v] = true
+		switch e := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			v, ok := pass.TypesInfo.Uses[e].(*types.Var)
+			if ok && isTickerOrChan(v.Type()) {
+				mutated[v] = true
+			}
+		case *ast.SelectorExpr:
+			if e.Sel.Name == "C" && isTimeTicker(pass.TypesInfo.TypeOf(e.X)) {
+				tickerFieldWritten = true
+			}
 		}
 	}
 
@@ -48,6 +55,7 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 			for i, lhs := range n.Lhs {
 				id, ok := ast.Unparen(lhs).(*ast.Ident)
 				if !ok {
+					markMutated(lhs)
 					continue
 				}
 				if _, isDef := pass.TypesInfo.Defs[id]; isDef {
@@ -112,7 +120,7 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 				return "time.Tick"
 			}
 		case *ast.SelectorExpr:
-			if !ticker && e.Sel.Name == "C" {
+			if !ticker && e.Sel.Name == "C" && !tickerFieldWritten {
 				return origin(e.X, true, seen)
 			}
 		case *ast.Ident:

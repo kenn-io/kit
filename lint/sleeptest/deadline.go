@@ -287,11 +287,14 @@ func isDuration(typ types.Type) bool {
 }
 
 // immediateTimer reports whether a timer or deadline call expires immediately
-// (zero or negative constant duration, or the zero time.Time{} literal), so it
-// cannot race the wall clock.
+// (zero or negative constant duration, a deadline of time.Now(), or the zero
+// time.Time{} literal), so it cannot race the wall clock.
 func immediateTimer(pass *analysis.Pass, call *ast.CallExpr, arg ast.Expr) bool {
 	if isPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause") {
 		if isZeroTimeLit(pass, arg) {
+			return true
+		}
+		if now, ok := ast.Unparen(arg).(*ast.CallExpr); ok && isPackageFunc(pass, now, "time", "Now") {
 			return true
 		}
 		arg = nowPlus(pass, arg)
