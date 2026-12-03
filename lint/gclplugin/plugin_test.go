@@ -114,3 +114,24 @@ func TestCompatmarkerRejectsInvalidVersion(t *testing.T) {
 	_, err = p.BuildAnalyzers()
 	require.ErrorContains(t, err, "compatmarker current-version")
 }
+
+// The fixtures expect a.deliberate and package allowed to stay unreported,
+// which holds only when the plugin hands the allow list to the analyzer.
+func TestLiteralTimeoutAllowSetting(t *testing.T) {
+	testdata, err := filepath.Abs(filepath.Join("..", "literaltimeout", "testdata"))
+	require.NoError(t, err)
+	p, err := New(map[string]any{
+		"enable":         []string{"literaltimeout"},
+		"literaltimeout": map[string]any{"allow": []string{"a.deliberate", "allowed"}},
+	})
+	require.NoError(t, err)
+	analyzers, err := p.BuildAnalyzers()
+	require.NoError(t, err)
+	for _, a := range analyzers {
+		if a.Name == "literaltimeout" {
+			analysistest.Run(t, testdata, a, "a", "allowed")
+			return
+		}
+	}
+	require.Fail(t, "the plugin did not build literaltimeout")
+}
