@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kit/lint/errcollapse"
 	"go.kenn.io/kit/lint/errtext"
 	"go.kenn.io/kit/lint/interfacecheck"
+	"go.kenn.io/kit/lint/logdrop"
 	"go.kenn.io/kit/lint/nohttpmux"
 	"go.kenn.io/kit/lint/sleeptest"
 	"go.kenn.io/kit/lint/sqlcheck"
@@ -39,5 +40,6 @@ func Analyzers() []*analysis.Analyzer {
 func OptionalAnalyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
 		errcollapse.Analyzer,
+		logdrop.Analyzer,
 	}
 }
