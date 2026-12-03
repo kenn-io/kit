@@ -195,7 +195,7 @@ func UsesErrorResult(info *types.Info, branch inspector.Cursor) bool {
 		case *ast.FuncLit:
 			ft = n.Type
 		}
-		if ft.Results == nil {
+		if ft == nil || ft.Results == nil {
 			return false
 		}
 		named := map[types.Object]bool{}
