@@ -70,7 +70,6 @@ var (
 	// by the seed value do not suppress reporting.
 	standaloneWhereLowerRE    = regexp.MustCompile(`(?i)^(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s*(>=|>)\s*([0-9_]+)$`)
 	standaloneWhereRevLowerRE = regexp.MustCompile(`(?i)^([0-9_]+)\s*(<=|<)\s*(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)$`)
-	anyLimitRE                = regexp.MustCompile(`(?i)\blimit\b`)
 	recursiveLimitNumRE       = regexp.MustCompile(`(?i)^limit\s+([0-9_]+)`)
 )
 
@@ -91,11 +90,20 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
+type argOrigin struct {
+	wt         bool
+	wd         bool
+	ev         bool
+	lits       []*ast.FuncLit
+	testTarget types.Object
+}
+
 type deferredClosure struct {
 	lits        []*ast.FuncLit
 	stack       []ast.Node
 	conditional bool
 	chain       []*ast.FuncLit
+	args        []argOrigin
 }
 
 type uncalledClosure struct {
@@ -120,6 +128,7 @@ type invScope struct {
 	parallelUncond    bool
 	parallelSyncState *wallState
 	parallelPostState *wallState
+	postWritten       map[types.Object]bool
 	deferred          []deferredClosure
 	cleanups          []deferredClosure
 	returnState       *wallState
@@ -232,11 +241,11 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 			if d.conditional {
 				defState := st.clone()
 				fc.branchDepth++
-				fc.invokeClosureSet(pending, d.stack, defState, false, false, nil)
+				fc.invokeClosureSet(pending, d.stack, defState, false, false, d.args)
 				fc.branchDepth--
 				st.mergeFrom(defState)
 			} else {
-				fc.invokeClosureSet(pending, d.stack, st, false, false, nil)
+				fc.invokeClosureSet(pending, d.stack, st, false, false, d.args)
 			}
 		}
 		fc.drainChain = savedChain
@@ -270,16 +279,18 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 		if scope.parallelUncond {
 			// An unconditional t.Parallel() suspends the subtest until the
 			// parent returns: return only the synchronous pre-suspension state
-			// to the parent body and propagate post-suspension writes to the
-			// parent test scope's cleanup phase.
-			for i := len(fc.scopes) - 2; i >= 0; i-- {
-				if fc.scopes[i].testObj != nil || i == 0 {
-					parent := fc.scopes[i]
-					if parent.parallelPostState == nil {
-						parent.parallelPostState = newWallState()
+			// to the parent body and propagate only variables written after
+			// suspension to the parent test scope's cleanup phase.
+			if len(scope.postWritten) > 0 {
+				for i := len(fc.scopes) - 2; i >= 0; i-- {
+					if fc.scopes[i].testObj != nil || i == 0 {
+						parent := fc.scopes[i]
+						if parent.parallelPostState == nil {
+							parent.parallelPostState = newWallState()
+						}
+						parent.parallelPostState.mergeFilteredFrom(exitState, scope.postWritten)
+						break
 					}
-					parent.parallelPostState.mergeFrom(exitState)
-					break
 				}
 			}
 			return scope.parallelSyncState
@@ -373,6 +384,35 @@ func (w *wallState) mergeFrom(other *wallState) bool {
 		}
 	}
 	return changed
+}
+
+func (w *wallState) mergeFilteredFrom(other *wallState, objs map[types.Object]bool) {
+	for obj := range objs {
+		if other.wallTime[obj] {
+			w.wallTime[obj] = true
+		}
+		if other.wallDur[obj] {
+			w.wallDur[obj] = true
+		}
+		if other.envVars[obj] {
+			w.envVars[obj] = true
+		}
+		if lits, ok := other.closures[obj]; ok {
+			for _, lit := range lits {
+				if !slices.Contains(w.closures[obj], lit) {
+					w.closures[obj] = append(w.closures[obj], lit)
+				}
+			}
+		}
+		if target, ok := other.testAliases[obj]; ok {
+			cur, exists := w.testAliases[obj]
+			if !exists {
+				w.testAliases[obj] = target
+			} else if cur != target && cur != nil {
+				w.testAliases[obj] = nil
+			}
+		}
+	}
 }
 
 // mergeBranchFrom joins other into w in place as a sibling branch. Any variable
@@ -805,12 +845,13 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 	return true
 }
 
-func (fc *funcChecker) enqueue(queue *[]deferredClosure, lits []*ast.FuncLit, conditional bool) {
+func (fc *funcChecker) enqueue(queue *[]deferredClosure, lits []*ast.FuncLit, conditional bool, args []argOrigin) {
 	*queue = append(*queue, deferredClosure{
 		lits:        lits,
 		stack:       slices.Clone(fc.stack),
 		conditional: conditional,
 		chain:       slices.Clone(fc.drainChain),
+		args:        args,
 	})
 	if fc.reporting {
 		for _, lit := range lits {
@@ -842,14 +883,14 @@ func (fc *funcChecker) walkDeferredOrGoCall(call *ast.CallExpr, state *wallState
 		// an outer invocation's committed defer stack.
 		if len(fc.scopes) > 0 && (fc.reporting || len(fc.scopes) > fc.simScopeFloor) {
 			sc := fc.scopes[len(fc.scopes)-1]
-			fc.enqueue(&sc.deferred, lits, fc.branchDepth > 0)
+			fc.enqueue(&sc.deferred, lits, fc.branchDepth > 0, fc.captureArgOrigins(call.Args, state))
 		}
 	} else {
 		// A goroutine runs asynchronously: union any wall-clock origins it can
 		// write to captured variables without letting async overwrites clear
 		// existing origins in the caller.
 		asyncState := state.clone()
-		fc.invokeClosureSet(lits, fc.stack, asyncState, false, false, call.Args)
+		fc.invokeClosureSet(lits, fc.stack, asyncState, false, false, fc.captureArgOrigins(call.Args, state))
 		state.mergeFrom(asyncState)
 	}
 	fc.pop()
@@ -984,7 +1025,7 @@ func (fc *funcChecker) resolveClosures(e ast.Expr, state *wallState) []*ast.Func
 	return nil
 }
 
-func (fc *funcChecker) invokeClosureSet(lits []*ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []ast.Expr) {
+func (fc *funcChecker) invokeClosureSet(lits []*ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []argOrigin) {
 	if len(lits) == 0 {
 		return
 	}
@@ -999,7 +1040,7 @@ func (fc *funcChecker) invokeClosureSet(lits []*ast.FuncLit, callStack []ast.Nod
 	state.setFrom(merged)
 }
 
-func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []ast.Expr) {
+func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []argOrigin) {
 	if lit == nil || fc.activeClosures[lit] {
 		return
 	}
@@ -1026,7 +1067,7 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 		delete(litState.testAliases, testObj)
 	}
 	if !ownTestScope && len(callArgs) > 0 {
-		fc.bindCallParams(lit.Type.Params, callArgs, state, litState)
+		fc.bindCallParams(lit.Type.Params, callArgs, litState)
 	}
 	if fc.draining {
 		fc.drainChain = append(fc.drainChain, lit)
@@ -1045,38 +1086,26 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 	state.setFrom(exitState)
 }
 
-func (fc *funcChecker) bindCallParams(params *ast.FieldList, args []ast.Expr, callerState, calleeState *wallState) {
-	if params == nil {
+func (fc *funcChecker) bindCallParams(params *ast.FieldList, args []argOrigin, calleeState *wallState) {
+	if params == nil || len(args) == 0 {
 		return
 	}
-	argIdx := 0
+	objs := make([]types.Object, 0, len(args))
 	for _, field := range params.List {
 		n := max(len(field.Names), 1)
 		for i := range n {
-			if argIdx >= len(args) {
+			if len(objs) >= len(args) {
+				fc.applyArgOrigins(objs, args, calleeState)
 				return
 			}
+			var obj types.Object
 			if i < len(field.Names) && field.Names[i].Name != "_" {
-				if obj := fc.pass.TypesInfo.Defs[field.Names[i]]; obj != nil {
-					arg := args[argIdx]
-					setWallOrigin(calleeState, obj,
-						fc.isWallTime(arg, callerState),
-						fc.isWallDur(arg, callerState),
-						fc.exprUsesEnv(arg, callerState),
-					)
-					if lits := fc.resolveClosures(arg, callerState); len(lits) > 0 {
-						calleeState.closures[obj] = slices.Clone(lits)
-					} else if _, had := calleeState.closures[obj]; had {
-						calleeState.closures[obj] = []*ast.FuncLit{nil}
-					}
-					if isTestingType(obj.Type(), "T", "TB") {
-						calleeState.testAliases[obj] = fc.resolveTestObj(arg, callerState)
-					}
-				}
+				obj = fc.pass.TypesInfo.Defs[field.Names[i]]
 			}
-			argIdx++
+			objs = append(objs, obj)
 		}
 	}
+	fc.applyArgOrigins(objs, args, calleeState)
 }
 
 func (fc *funcChecker) currentFuncLit() *ast.FuncLit {
@@ -1105,6 +1134,15 @@ func (fc *funcChecker) isConditionalTo(targetIdx int) bool {
 	}
 	for i := targetIdx + 1; i < len(fc.scopes); i++ {
 		if fc.scopes[i].conditional {
+			return true
+		}
+	}
+	return false
+}
+
+func (fc *funcChecker) hasReturnFrom(targetIdx int) bool {
+	for i := targetIdx; i < len(fc.scopes); i++ {
+		if fc.scopes[i].hasReturn {
 			return true
 		}
 	}
@@ -1166,7 +1204,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 			if recv, _ := testingCallReceiver(fc.pass, e); recv != nil {
 				if sc, scIdx, _ := fc.findTestScope(recv, state, true); sc != nil {
 					sc.parallelSyncState = joinState(sc.parallelSyncState, state)
-					if !fc.isConditionalTo(scIdx) && !sc.hasReturn {
+					if !fc.isConditionalTo(scIdx) && !fc.hasReturnFrom(scIdx) {
 						sc.parallelUncond = true
 					}
 				}
@@ -1177,7 +1215,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 			for _, arg := range e.Args {
 				fc.walkExpr(arg, state)
 			}
-			fc.invokeClosure(funLit, fc.stack, state, false, false, e.Args)
+			fc.invokeClosure(funLit, fc.stack, state, false, false, fc.captureArgOrigins(e.Args, state))
 		} else {
 			fc.walkExpr(e.Fun, state)
 			calledLits := fc.resolveClosures(e.Fun, state)
@@ -1201,7 +1239,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 								targetScope, targetIdx, resolved := fc.findTestScope(cleanupRecv, state, false)
 								if targetScope != nil {
 									if fc.reporting || targetIdx >= fc.simScopeFloor {
-										fc.enqueue(&targetScope.cleanups, argLits, fc.isConditionalTo(targetIdx) || !resolved)
+										fc.enqueue(&targetScope.cleanups, argLits, fc.isConditionalTo(targetIdx) || !resolved, nil)
 									}
 									continue
 								}
@@ -1218,7 +1256,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 				fc.walkExpr(arg, state)
 			}
 			if len(calledLits) > 0 {
-				fc.invokeClosureSet(calledLits, fc.stack, state, false, false, e.Args)
+				fc.invokeClosureSet(calledLits, fc.stack, state, false, false, fc.captureArgOrigins(e.Args, state))
 			}
 		}
 
@@ -1229,7 +1267,15 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 			}
 		}
 		fc.walkExpr(e.X, state)
-		fc.walkExpr(e.Y, state)
+		if e.Op == token.LAND || e.Op == token.LOR {
+			rhsState := state.clone()
+			fc.branchDepth++
+			fc.walkExpr(e.Y, rhsState)
+			fc.branchDepth--
+			state.setFrom(mergeBranches(state, rhsState))
+		} else {
+			fc.walkExpr(e.Y, state)
+		}
 
 	case *ast.FuncLit:
 		// Non-immediately-invoked closure literal (assigned to a variable or
@@ -1359,6 +1405,7 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 				if fc.exprUsesEnv(s.Rhs[0], state) {
 					state.envVars[obj] = true
 				}
+				fc.markPostWritten(obj)
 			}
 		}
 		return
@@ -1376,6 +1423,7 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 					state.testAliases[obj] = nil
 				}
 				setWallOrigin(state, obj, wt, wd, ev)
+				fc.markPostWritten(obj)
 			}
 		}
 		return
@@ -1390,51 +1438,67 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 	fc.applyParallel(objs, s.Rhs, state)
 }
 
-func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state *wallState) {
-	type update struct {
-		obj        types.Object
-		wt         bool
-		wd         bool
-		ev         bool
-		lits       []*ast.FuncLit
-		testTarget types.Object
+func (fc *funcChecker) markPostWritten(obj types.Object) {
+	if obj == nil || fc.inUncalled {
+		return
 	}
-	updates := make([]update, 0, len(objs))
-	for i, obj := range objs {
-		if obj == nil {
-			continue
+	for _, sc := range slices.Backward(fc.scopes) {
+		if sc.parallelSyncState != nil {
+			if sc.postWritten == nil {
+				sc.postWritten = map[types.Object]bool{}
+			}
+			sc.postWritten[obj] = true
 		}
-		lits := fc.resolveClosures(rhs[i], state)
-		if len(lits) == 0 {
-			lits = []*ast.FuncLit{nil}
-		} else {
+	}
+}
+
+func (fc *funcChecker) captureArgOrigins(args []ast.Expr, state *wallState) []argOrigin {
+	if len(args) == 0 {
+		return nil
+	}
+	origins := make([]argOrigin, len(args))
+	for i, arg := range args {
+		lits := fc.resolveClosures(arg, state)
+		if len(lits) > 0 {
 			lits = slices.Clone(lits)
 		}
-		var testTarget types.Object
-		if isTestingType(obj.Type(), "T", "TB") {
-			testTarget = fc.resolveTestObj(rhs[i], state)
-		}
-		updates = append(updates, update{
-			obj:        obj,
-			wt:         fc.isWallTime(rhs[i], state),
-			wd:         fc.isWallDur(rhs[i], state),
-			ev:         fc.exprUsesEnv(rhs[i], state),
+		origins[i] = argOrigin{
+			wt:         fc.isWallTime(arg, state),
+			wd:         fc.isWallDur(arg, state),
+			ev:         fc.exprUsesEnv(arg, state),
 			lits:       lits,
-			testTarget: testTarget,
-		})
+			testTarget: fc.resolveTestObj(arg, state),
+		}
 	}
-	for _, u := range updates {
-		if len(u.lits) == 1 && u.lits[0] == nil {
-			if _, had := state.closures[u.obj]; had {
-				state.closures[u.obj] = u.lits
+	return origins
+}
+
+func (fc *funcChecker) applyArgOrigins(objs []types.Object, origins []argOrigin, state *wallState) {
+	for i, obj := range objs {
+		if obj == nil || i >= len(origins) {
+			continue
+		}
+		orig := origins[i]
+		if len(orig.lits) == 0 {
+			if _, had := state.closures[obj]; had {
+				state.closures[obj] = []*ast.FuncLit{nil}
 			}
 		} else {
-			state.closures[u.obj] = u.lits
+			state.closures[obj] = slices.Clone(orig.lits)
 		}
-		if isTestingType(u.obj.Type(), "T", "TB") {
-			state.testAliases[u.obj] = u.testTarget
+		if isTestingType(obj.Type(), "T", "TB") {
+			state.testAliases[obj] = orig.testTarget
 		}
-		setWallOrigin(state, u.obj, u.wt, u.wd, u.ev)
+		setWallOrigin(state, obj, orig.wt, orig.wd, orig.ev)
+	}
+}
+
+func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state *wallState) {
+	fc.applyArgOrigins(objs, fc.captureArgOrigins(rhs, state), state)
+	for _, obj := range objs {
+		if obj != nil {
+			fc.markPostWritten(obj)
+		}
 	}
 }
 
@@ -1477,6 +1541,7 @@ func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
 		if isTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = nil
 		}
+		fc.markPostWritten(obj)
 	}
 }
 
@@ -2048,14 +2113,14 @@ func bodyAlwaysExitsFirstIter(pass *analysis.Pass, body *ast.BlockStmt, loopLabe
 	if body == nil {
 		return false
 	}
-	return stmtsAlwaysExitLoop(pass, body.List, loopLabel, 0)
+	return stmtsAlwaysExitLoop(pass, body.List, loopLabel)
 }
 
-func stmtsAlwaysExitLoop(pass *analysis.Pass, stmts []ast.Stmt, loopLabel string, nestedBreakDepth int) bool {
+func stmtsAlwaysExitLoop(pass *analysis.Pass, stmts []ast.Stmt, loopLabel string) bool {
 	for _, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.LabeledStmt:
-			if stmtsAlwaysExitLoop(pass, []ast.Stmt{s.Stmt}, loopLabel, nestedBreakDepth) {
+			if stmtsAlwaysExitLoop(pass, []ast.Stmt{s.Stmt}, loopLabel) {
 				return true
 			}
 			if stmtHasLoopContinueOrGoto(s.Stmt, loopLabel) {
@@ -2068,10 +2133,7 @@ func stmtsAlwaysExitLoop(pass *analysis.Pass, stmts []ast.Stmt, loopLabel string
 					return false
 				}
 			case token.BREAK:
-				if (s.Label == nil && nestedBreakDepth == 0) || (s.Label != nil && s.Label.Name == loopLabel) {
-					return true
-				}
-				return false
+				return s.Label == nil || s.Label.Name == loopLabel
 			case token.GOTO:
 				return false
 			default:
@@ -2083,24 +2145,15 @@ func stmtsAlwaysExitLoop(pass *analysis.Pass, stmts []ast.Stmt, loopLabel string
 				return true
 			}
 		case *ast.BlockStmt:
-			if stmtsAlwaysExitLoop(pass, s.List, loopLabel, nestedBreakDepth) {
+			if stmtsAlwaysExitLoop(pass, s.List, loopLabel) {
 				return true
 			}
 			if stmtHasLoopContinueOrGoto(s, loopLabel) {
 				return false
 			}
 		case *ast.IfStmt:
-			if s.Else != nil {
-				thenExits := stmtsAlwaysExitLoop(pass, s.Body.List, loopLabel, nestedBreakDepth)
-				var elseExits bool
-				if el, ok := s.Else.(*ast.BlockStmt); ok {
-					elseExits = stmtsAlwaysExitLoop(pass, el.List, loopLabel, nestedBreakDepth)
-				} else {
-					elseExits = stmtsAlwaysExitLoop(pass, []ast.Stmt{s.Else}, loopLabel, nestedBreakDepth)
-				}
-				if thenExits && elseExits {
-					return true
-				}
+			if s.Else != nil && stmtsAlwaysExitLoop(pass, s.Body.List, loopLabel) && stmtsAlwaysExitLoop(pass, []ast.Stmt{s.Else}, loopLabel) {
+				return true
 			}
 			if stmtHasLoopContinueOrGoto(s, loopLabel) {
 				return false
@@ -2820,6 +2873,9 @@ func parseRecursiveSeed(maskedSeed, identSeed string) (start int64, alias string
 	if len(m) != 4 {
 		return 0, "", false, false, false
 	}
+	if m[1] < len(maskedSeed) && (maskedSeed[m[1]] == '.' || isSQLIdentPart(maskedSeed[m[1]])) {
+		return 0, "", false, false, false
+	}
 	v, err := parseSQLInt(maskedSeed[m[2]:m[3]])
 	if err != nil {
 		return 0, "", false, false, false
@@ -3151,35 +3207,48 @@ func parseRecursiveStep(recPart string) (col string, step int64, ok bool) {
 	return "", 0, false
 }
 
-// minSQLLimit returns the smallest standalone literal LIMIT across parts.
-// When any LIMIT uses a non-literal expression (such as `LIMIT 5000 / 1000`
-// or `LIMIT 5000::int`), uncertain is true so callers skip counting instead of
+// minSQLLimit returns the smallest standalone top-level literal LIMIT across
+// parts. Nested subquery LIMITs (depth > 0) are ignored so a scalar subquery's
+// `LIMIT 1` does not mask an outer recursive query. When any top-level LIMIT
+// uses a non-literal expression (such as `LIMIT 5000 / 1000` or
+// `LIMIT 5000::int`), uncertain is true so callers skip counting instead of
 // misreading the prefix.
 func minSQLLimit(parts ...string) (minLim int64, found, uncertain bool) {
 	for _, p := range parts {
-		for _, loc := range anyLimitRE.FindAllStringIndex(p, -1) {
-			tail := p[loc[0]:]
+		scanTopLevelWords(p, func(word string, start, _ int) bool {
+			if !strings.EqualFold(word, "limit") {
+				return true
+			}
+			tail := p[start:]
 			m := recursiveLimitNumRE.FindStringSubmatchIndex(tail)
 			if len(m) != 4 {
-				return 0, false, true
+				uncertain = true
+				return false
 			}
 			after := tail[m[1]:]
 			// Reject numeric prefixes of floats or scientific notation (`5000.5`, `5000e-3`).
 			if len(after) > 0 && (after[0] == '.' || isSQLIdentPart(after[0])) {
-				return 0, false, true
+				uncertain = true
+				return false
 			}
 			rest := strings.TrimLeft(after, " \t\n\r")
 			if len(rest) > 0 && isSQLExprContinuation(rest[0]) {
-				return 0, false, true
+				uncertain = true
+				return false
 			}
 			lim, err := parseSQLInt(tail[m[2]:m[3]])
 			if err != nil || lim < 0 {
-				return 0, false, true
+				uncertain = true
+				return false
 			}
 			if !found || lim < minLim {
 				minLim = lim
 				found = true
 			}
+			return true
+		})
+		if uncertain {
+			return 0, false, true
 		}
 	}
 	return minLim, found, false

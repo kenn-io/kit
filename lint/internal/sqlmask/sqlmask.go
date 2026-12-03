@@ -19,9 +19,15 @@ func Mask(src string, maskIdentifiers bool) string {
 	for i := 0; i < len(src); {
 		switch {
 		case src[i] == '\'':
-			end := quotedEnd(src, i, '\'')
-			blank(i, end)
-			i = end
+			if isEscapeString(src, i) {
+				end := quotedEndEscape(src, i)
+				blank(i-1, end)
+				i = end
+			} else {
+				end := quotedEnd(src, i, '\'')
+				blank(i, end)
+				i = end
+			}
 		case src[i] == '$':
 			delim, ok := dollarQuoteDelimiter(src, i)
 			if !ok {
@@ -94,6 +100,37 @@ func MatchParen(src string, open int) int {
 		}
 	}
 	return -1
+}
+
+func isEscapeString(src string, quoteIdx int) bool {
+	if quoteIdx == 0 {
+		return false
+	}
+	prefix := src[quoteIdx-1]
+	if prefix != 'E' && prefix != 'e' {
+		return false
+	}
+	if quoteIdx == 1 {
+		return true
+	}
+	prev := src[quoteIdx-2]
+	return !isASCIIAlpha(prev) && prev != '_' && prev != '$' && (prev < '0' || prev > '9')
+}
+
+func quotedEndEscape(src string, start int) int {
+	for i := start + 1; i < len(src); i++ {
+		switch src[i] {
+		case '\\':
+			i++
+		case '\'':
+			if i+1 < len(src) && src[i+1] == '\'' {
+				i++
+				continue
+			}
+			return i + 1
+		}
+	}
+	return len(src)
 }
 
 func quotedEnd(src string, start int, closing byte) int {
