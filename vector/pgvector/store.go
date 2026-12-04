@@ -277,30 +277,67 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 }
 
 // ReadChunks reads stored vectors for docs in gen using q, which may be a
-// caller-owned read transaction. Missing documents or reclaimed storage are
-// absent from the returned map. Values reflect the half-precision vectors
-// pgvector stores.
+// caller-owned read transaction. Duplicate keys are deduplicated before reading.
+// Missing documents or reclaimed storage are absent from the returned map.
+// Values reflect the half-precision vectors pgvector stores.
 func (s *Store[K, G]) ReadChunks(ctx context.Context, q Queryer, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
 	result := make(map[K][]vector.ChunkVector, len(docs))
 	if len(docs) == 0 {
 		return result, nil
 	}
-	row, err := s.lookup(ctx, q, gen, false)
+	unique := make([]K, 0, len(docs))
+	seen := make(map[K]struct{}, len(docs))
+	for _, doc := range docs {
+		if _, dup := seen[doc]; dup {
+			continue
+		}
+		seen[doc] = struct{}{}
+		unique = append(unique, doc)
+	}
+	if s.schema.SharedChunks {
+		row, err := s.lookup(ctx, q, gen, false)
+		if err != nil {
+			return nil, err
+		}
+		return s.readChunkBatches(ctx, q, row.id, unique)
+	}
+	tx, callerTx := q.(*sql.Tx)
+	if !callerTx {
+		var err error
+		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback() }()
+	}
+	row, err := s.lookup(ctx, tx, gen, false)
 	if err != nil {
 		return nil, err
 	}
-	if !s.schema.SharedChunks {
-		var exists bool
-		if err := q.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.chunks(row.id)).Scan(&exists); err != nil {
-			return nil, fmt.Errorf("check generation storage: %w", err)
-		}
-		if !exists {
-			return result, nil
+	reclaimed, err := s.lockChunks(ctx, tx, gen, row, callerTx)
+	if err != nil {
+		return nil, fmt.Errorf("lock generation storage: %w", err)
+	}
+	if reclaimed {
+		return result, nil
+	}
+	result, err = s.readChunkBatches(ctx, tx, row.id, unique)
+	if err != nil {
+		return nil, err
+	}
+	if !callerTx {
+		if err = tx.Commit(); err != nil {
+			return nil, err
 		}
 	}
+	return result, nil
+}
+
+func (s *Store[K, G]) readChunkBatches(ctx context.Context, q Queryer, generationID int64, docs []K) (map[K][]vector.ChunkVector, error) {
+	result := make(map[K][]vector.ChunkVector, len(docs))
 	const batchSize = 512
 	for batch := range slices.Chunk(docs, batchSize) {
-		if err := s.readChunksBatch(ctx, q, row.id, batch, result); err != nil {
+		if err := s.readChunksBatch(ctx, q, generationID, batch, result); err != nil {
 			return nil, err
 		}
 	}
@@ -378,7 +415,11 @@ func (s *Store[K, G]) lockChunks(ctx context.Context, tx *sql.Tx, gen G, row gen
 			return false, errors.Join(err, fmt.Errorf("rollback failed query transaction: %w", rollbackErr))
 		}
 	}
-	current, lookupErr := s.lookup(ctx, s.db, gen, false)
+	var lookupQ Queryer = s.db
+	if callerTx {
+		lookupQ = tx
+	}
+	current, lookupErr := s.lookup(ctx, lookupQ, gen, false)
 	if lookupErr != nil {
 		return false, errors.Join(err, lookupErr)
 	}
@@ -386,7 +427,7 @@ func (s *Store[K, G]) lockChunks(ctx context.Context, tx *sql.Tx, gen G, row gen
 		return false, err
 	}
 	var exists bool
-	if checkErr := s.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.chunks(current.id)).Scan(&exists); checkErr != nil {
+	if checkErr := lookupQ.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.chunks(current.id)).Scan(&exists); checkErr != nil {
 		return false, errors.Join(err, fmt.Errorf("check retired generation storage: %w", checkErr))
 	}
 	if !exists {

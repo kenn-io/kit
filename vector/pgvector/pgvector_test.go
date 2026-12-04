@@ -945,17 +945,24 @@ func TestQueryGenerationWithPredicateTxAndReadChunks(t *testing.T) {
 	assert.Equal(t, int64(1), hits[0].Doc)
 	assert.Equal(t, 0, hits[0].ChunkIndex)
 
-	chunks, err := store.ReadChunks(ctx, tx, "a", []int64{1, 999})
+	repeated := make([]int64, 514)
+	for i := range 513 {
+		repeated[i] = 1
+	}
+	repeated[513] = 999
+	chunks, err := store.ReadChunks(ctx, tx, "a", repeated)
 	require.NoError(t, err)
-	require.Len(t, chunks[1], 2)
+	require.Len(t, chunks[1], 2, "repeated keys across batches must not duplicate chunks")
 	assert.Empty(t, chunks[999])
 	assert.InDelta(t, float32(1), chunks[1][0].Vector[0], 1e-3)
 	assert.InDelta(t, float32(1), chunks[1][1].Vector[1], 1e-3)
 	require.NoError(t, tx.Commit())
 
-	// Reclaimed generation returns empty hits/chunks cleanly without aborting caller tx.
+	// Reclaimed generation returns empty hits/chunks cleanly on a single-connection
+	// pool without deadlocking or aborting the caller's transaction.
 	require.NoError(t, store.SetGenerationState(ctx, "a", vector.StateRetired))
 	require.NoError(t, store.Reclaim(ctx, "a"))
+	db.SetMaxOpenConns(1)
 	tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
