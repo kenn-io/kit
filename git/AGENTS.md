@@ -102,6 +102,11 @@ specific application or forge workflow.
   Re-read configuration after attachment to cover branch-conditional hooks.
   Merge-request fetches and temporary-ref cleanup use the same hook policy.
   Keep the original checkout's hook configuration unchanged.
+- `RestoreTrustedCheckout` lifts persisted isolation after the caller's user
+  has reviewed the tree. It unsets only worktree-scoped keys whose every value
+  matches what isolation writes, and does nothing without
+  `extensions.worktreeConfig`, because `--worktree` would then edit shared
+  config. Never call it from creation or import paths.
 - Moving a linked checkout returns acquisition evidence for the new destination.
   Explicit rollback removes that checkout and preserves its preexisting branch;
   it never silently moves it back. A requested new branch is acquired during the
