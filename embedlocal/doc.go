@@ -25,4 +25,8 @@
 // `yes\n` under `~/.kenn/embeddings` count, regardless of `Options.DataDir`.
 // On a read error, leave the shared choice off. Apps retain their own provider
 // and enabled settings.
+// RecordServer stores a separate server choice only after explicit consent for
+// the named apps to send text there. ServerFor returns it only to a named app.
+// An app uses its own provider first, then its named server, then the built-in
+// choice. On a server choice read error, leave that server off.
 package embedlocal

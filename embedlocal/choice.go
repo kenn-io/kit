@@ -1,13 +1,96 @@
 package embedlocal
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/embedconfig"
 )
+
+const serverChoiceFile = "search-by-meaning-server.json"
+
+// Server describes an embedding server and the apps allowed to use it.
+type Server struct {
+	URL        string   `json:"url"`
+	Model      string   `json:"model"`
+	Dimensions int      `json:"dimensions"`
+	Apps       []string `json:"apps"`
+}
+
+func (s *Server) validate() error {
+	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, true)
+	if err != nil {
+		return fmt.Errorf("invalid server URL: %w", err)
+	}
+	if strings.TrimSpace(s.Model) == "" || s.Dimensions <= 0 || len(s.Apps) == 0 {
+		return errors.New("server requires a model, positive dimensions, and apps")
+	}
+	seen := make(map[string]bool, len(s.Apps))
+	for _, app := range s.Apps {
+		if strings.TrimSpace(app) == "" || seen[app] {
+			return errors.New("server apps must be non-blank and unique")
+		}
+		seen[app] = true
+	}
+	s.URL = endpoint
+	return nil
+}
+
+// RecordServer records a server and the apps the user has allowed to use it.
+// Errors wrapping atomicfile.ErrPublished or atomicfile.ErrNotDurable have
+// the same publication meaning as for RecordChoice.
+func RecordServer(s Server) error {
+	if err := s.validate(); err != nil {
+		return fmt.Errorf("validate embedding server: %w", err)
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("encode embedding server: %w", err)
+	}
+	dir, err := DefaultDir()
+	if err != nil {
+		return fmt.Errorf("resolve embeddings directory: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("prepare embeddings directory: %w", err)
+	}
+	if err := atomicfile.WriteFile(filepath.Join(dir, serverChoiceFile), data); err != nil {
+		return fmt.Errorf("record embedding server: %w", err)
+	}
+	return nil
+}
+
+// ServerFor returns the recorded server if app is allowed to use it.
+func ServerFor(app string) (Server, bool, error) {
+	dir, err := DefaultDir()
+	if err != nil {
+		return Server{}, false, fmt.Errorf("resolve embeddings directory: %w", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, serverChoiceFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return Server{}, false, nil
+	}
+	if err != nil {
+		return Server{}, false, fmt.Errorf("read embedding server: %w", err)
+	}
+	var s Server
+	if err := json.Unmarshal(data, &s); err != nil {
+		return Server{}, false, fmt.Errorf("decode embedding server: %w", err)
+	}
+	if err := s.validate(); err != nil {
+		return Server{}, false, fmt.Errorf("validate embedding server: %w", err)
+	}
+	if !slices.Contains(s.Apps, app) {
+		return Server{}, false, nil
+	}
+	return s, true, nil
+}
 
 // RecordChoice records an explicit turn-on of the built-in server. An error
 // wrapping atomicfile.ErrPublished means the marker is visible; one wrapping
