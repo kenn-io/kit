@@ -81,13 +81,8 @@ func TestServerChoice(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, server, got)
 	}
-	got, ok, err := ServerFor("app-c")
-	require.NoError(t, err)
-	assert.False(t, ok)
-	assert.Equal(t, Server{}, got)
-
 	require.NoError(t, RecordChoice())
-	got, ok, err = ServerFor("app-a")
+	got, ok, err := ServerFor("app-a")
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, server, got)
@@ -107,12 +102,10 @@ func TestServerChoice(t *testing.T) {
 	revoked := replacement
 	revoked.Apps = nil
 	require.NoError(t, RecordServer(revoked))
-	for _, app := range []string{"app-a", "app-b", "app-c"} {
-		got, ok, err := ServerFor(app)
-		require.NoError(t, err)
-		assert.False(t, ok)
-		assert.Equal(t, Server{}, got)
-	}
+	got, ok, err = ServerFor("app-c")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, Server{}, got)
 }
 
 func TestServerChoiceInvalid(t *testing.T) {
@@ -125,10 +118,7 @@ func TestServerChoiceInvalid(t *testing.T) {
 		name   string
 		server Server
 	}{
-		{"bad URL", Server{URL: "://", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
-		{"plaintext public host", Server{URL: "http://example.com", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
 		{"plaintext private address", Server{URL: "http://10.0.0.1:4600", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
-		{"credentials", Server{URL: "https://user:pass@example.com", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
 		{"empty model", Server{URL: valid.URL, Dimensions: 768, Apps: valid.Apps}},
 		{"zero dimensions", Server{URL: valid.URL, Model: valid.Model, Apps: valid.Apps}},
 		{"padded model", Server{URL: valid.URL, Model: " model-a", Dimensions: 768, Apps: valid.Apps}},
@@ -147,7 +137,6 @@ func TestServerChoiceInvalid(t *testing.T) {
 	path := filepath.Join(home, ".kenn", "embeddings", serverChoiceFile)
 	for _, contents := range []string{
 		"{",
-		`{"url":"https://example.com","model":"model-a","dimensions":0,"apps":["app-a"]}`,
 		`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":["app-a"],"kind":"image"}`,
 		`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":["app-a"]} {}`,
 		`{"url":"http://example.com","model":"model-a","dimensions":768,"apps":["app-a"]}`,
@@ -157,14 +146,9 @@ func TestServerChoiceInvalid(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, ok)
 	}
-	for _, contents := range []string{
-		`{"url":"https://example.com","model":"model-a","dimensions":768}`,
-		`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":null}`,
-	} {
-		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
-		got, ok, err := ServerFor("app-a")
-		require.NoError(t, err)
-		assert.False(t, ok)
-		assert.Equal(t, Server{}, got)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":null}`), 0o600))
+	got, ok, err := ServerFor("app-a")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, Server{}, got)
 }

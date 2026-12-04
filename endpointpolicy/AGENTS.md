@@ -9,6 +9,8 @@
   encode each percent sign in canonical output.
 - Subjects affect diagnostics only. Subject `embed` must retain embedconfig's
   existing error text, validation order and wrapped parse errors.
+- Reject ports outside 1-65535 for every subject, since no client can connect
+  to them.
 - Reject userinfo, nonempty query/fragment and decoded parent segments. Empty
   query/fragment delimiters remain accepted and removed during canonicalization.
 - Origin intentionally checks only scheme/hostname presence. Keep its behavior
