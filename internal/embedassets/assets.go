@@ -147,6 +147,18 @@ func (b downloadBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// statusExpiredRedirect is returned by GitHub's release CDN when a signed
+// redirect token is expired; retrying from the original release URL obtains a
+// fresh redirect.
+const statusExpiredRedirect = 618
+
+func isRetryableStatus(code int) bool {
+	return code == http.StatusRequestTimeout ||
+		code == http.StatusTooManyRequests ||
+		code >= 500 && code <= 599 ||
+		code == statusExpiredRedirect
+}
+
 func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset, progress io.Writer, opts ...atomicfile.Option) (err error) {
 	path := filepath.Join(dir, a.Name)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
@@ -160,7 +172,7 @@ func downloadOnce(ctx context.Context, client *http.Client, dir string, a Asset,
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		err := fmt.Errorf("HTTP %s", res.Status)
-		if res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 && res.StatusCode <= 599 {
+		if isRetryableStatus(res.StatusCode) {
 			wait, ok := retryWait(res)
 			if ok && wait > 0 {
 				if wait > time.Minute {

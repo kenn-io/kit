@@ -185,7 +185,7 @@ func TestInspectLockProcess(t *testing.T) {
 }
 
 func TestInspectInstallApproval(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "", nil)
+	client, bundle, assets, _, _ := installFixture(t, "", nil)
 	dir := t.TempDir()
 	var confirmed, progressed bool
 	_, err := install(t.Context(), InstallOptions{
@@ -206,7 +206,7 @@ func TestInspectInstallApproval(t *testing.T) {
 			assert.True(t, got.Installing, "approved work owns the lock and staging directory")
 			progressed = true
 		},
-	}, client, assets)
+	}, client, bundle, assets)
 	require.NoError(t, err)
 	assert.True(t, confirmed)
 	assert.True(t, progressed)
