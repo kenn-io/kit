@@ -77,8 +77,8 @@
 // explain any action needed. Executable lookup uses the checking process's
 // environment and PATH, with relative executable paths resolved in the workspace
 // during both installation and Check.
-// Plain command strings use POSIX syntax on every platform. Codex's active
-// commandWindows override uses PowerShell syntax on Windows.
+// Plain commands use POSIX syntax. On Windows, Antigravity CLI uses cmd.exe
+// syntax and Codex's commandWindows override uses PowerShell.
 // Missing registrations return missing before inspecting disablement or starting
 // Codex.
 // Codex checks the selected workspace's effective feature, discovery, enablement,

@@ -85,7 +85,7 @@ func checkAgy(ctx context.Context, path string, opts InstallOptions, hooks []nat
 	}
 	executable := strings.TrimSpace(opts.Executable)
 	if executable == "" {
-		words, err := posixHookWords(opts.Command)
+		words, err := agyHookWords(opts.Command)
 		if err != nil {
 			return set(CheckUnknown, err.Error(), "Use a literal executable for the hook")
 		}

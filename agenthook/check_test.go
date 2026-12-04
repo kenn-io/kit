@@ -395,8 +395,7 @@ func TestCheckAgyWorkspaceHooks(t *testing.T) {
 			result, err := Check(t.Context(), AgentAgy, InstallOptions{
 				WorkspaceDir: workspace,
 				ConfigPath:   path,
-				Executable:   executable,
-				Arguments:    []string{marker},
+				Command:      commands.Native,
 				Marker:       marker,
 				Hooks:        []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
 			})
