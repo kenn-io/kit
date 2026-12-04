@@ -279,16 +279,24 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 		if scope.parallelUncond {
 			// An unconditional t.Parallel() suspends the subtest until the
 			// parent returns: return only the synchronous pre-suspension state
-			// to the parent body and propagate only variables written after
-			// suspension to the parent test scope's cleanup phase.
-			if len(scope.postWritten) > 0 {
+			// to the parent body and propagate only post-suspension writes
+			// (and any descendant parallel writes) to the parent test scope's
+			// cleanup phase.
+			if len(scope.postWritten) > 0 || scope.parallelPostState != nil {
 				for i := len(fc.scopes) - 2; i >= 0; i-- {
 					if fc.scopes[i].testObj != nil || i == 0 {
 						parent := fc.scopes[i]
 						if parent.parallelPostState == nil {
 							parent.parallelPostState = newWallState()
 						}
-						parent.parallelPostState.mergeFilteredFrom(exitState, scope.postWritten)
+						if scope.parallelPostState != nil {
+							parent.parallelPostState.mergeFrom(scope.parallelPostState)
+						}
+						if len(scope.postWritten) > 0 {
+							filtered := exitState.clone()
+							filtered.retain(scope.postWritten)
+							parent.parallelPostState.mergeFrom(filtered)
+						}
 						break
 					}
 				}
@@ -386,33 +394,13 @@ func (w *wallState) mergeFrom(other *wallState) bool {
 	return changed
 }
 
-func (w *wallState) mergeFilteredFrom(other *wallState, objs map[types.Object]bool) {
-	for obj := range objs {
-		if other.wallTime[obj] {
-			w.wallTime[obj] = true
-		}
-		if other.wallDur[obj] {
-			w.wallDur[obj] = true
-		}
-		if other.envVars[obj] {
-			w.envVars[obj] = true
-		}
-		if lits, ok := other.closures[obj]; ok {
-			for _, lit := range lits {
-				if !slices.Contains(w.closures[obj], lit) {
-					w.closures[obj] = append(w.closures[obj], lit)
-				}
-			}
-		}
-		if target, ok := other.testAliases[obj]; ok {
-			cur, exists := w.testAliases[obj]
-			if !exists {
-				w.testAliases[obj] = target
-			} else if cur != target && cur != nil {
-				w.testAliases[obj] = nil
-			}
-		}
-	}
+func (w *wallState) retain(objs map[types.Object]bool) {
+	dropBool := func(obj types.Object, _ bool) bool { return !objs[obj] }
+	maps.DeleteFunc(w.wallTime, dropBool)
+	maps.DeleteFunc(w.wallDur, dropBool)
+	maps.DeleteFunc(w.envVars, dropBool)
+	maps.DeleteFunc(w.closures, func(obj types.Object, _ []*ast.FuncLit) bool { return !objs[obj] })
+	maps.DeleteFunc(w.testAliases, func(obj types.Object, _ types.Object) bool { return !objs[obj] })
 }
 
 // mergeBranchFrom joins other into w in place as a sibling branch. Any variable
@@ -871,27 +859,29 @@ func (fc *funcChecker) walkDeferredOrGoCall(call *ast.CallExpr, state *wallState
 	if !fc.inBubble(call) && !fc.inTestifyPollingCallback() {
 		fc.checkTestifyDurationCompare(call, state)
 	}
-	// Call arguments are evaluated immediately at the defer/go statement.
-	for _, arg := range call.Args {
-		fc.walkExpr(arg, state)
-	}
+	// Evaluate call arguments left-to-right at the defer/go statement,
+	// snapshotting each argument's origin before later arguments mutate state.
 	lits := fc.resolveClosures(call.Fun, state)
 	if len(lits) == 0 {
 		fc.walkExpr(call.Fun, state)
-	} else if isDefer {
-		// Do not register defers from fixed-point loop simulation passes onto
-		// an outer invocation's committed defer stack.
-		if len(fc.scopes) > 0 && (fc.reporting || len(fc.scopes) > fc.simScopeFloor) {
-			sc := fc.scopes[len(fc.scopes)-1]
-			fc.enqueue(&sc.deferred, lits, fc.branchDepth > 0, fc.captureArgOrigins(call.Args, state))
+	}
+	argOrigins := fc.walkAndCaptureArgs(call.Args, state)
+	if len(lits) > 0 {
+		if isDefer {
+			// Do not register defers from fixed-point loop simulation passes onto
+			// an outer invocation's committed defer stack.
+			if len(fc.scopes) > 0 && (fc.reporting || len(fc.scopes) > fc.simScopeFloor) {
+				sc := fc.scopes[len(fc.scopes)-1]
+				fc.enqueue(&sc.deferred, lits, fc.branchDepth > 0, argOrigins)
+			}
+		} else {
+			// A goroutine runs asynchronously: union any wall-clock origins it can
+			// write to captured variables without letting async overwrites clear
+			// existing origins in the caller.
+			asyncState := state.clone()
+			fc.invokeClosureSet(lits, fc.stack, asyncState, false, false, argOrigins)
+			state.mergeFrom(asyncState)
 		}
-	} else {
-		// A goroutine runs asynchronously: union any wall-clock origins it can
-		// write to captured variables without letting async overwrites clear
-		// existing origins in the caller.
-		asyncState := state.clone()
-		fc.invokeClosureSet(lits, fc.stack, asyncState, false, false, fc.captureArgOrigins(call.Args, state))
-		state.mergeFrom(asyncState)
 	}
 	fc.pop()
 }
@@ -1087,17 +1077,13 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 }
 
 func (fc *funcChecker) bindCallParams(params *ast.FieldList, args []argOrigin, calleeState *wallState) {
-	if params == nil || len(args) == 0 {
+	if params == nil {
 		return
 	}
 	objs := make([]types.Object, 0, len(args))
 	for _, field := range params.List {
 		n := max(len(field.Names), 1)
 		for i := range n {
-			if len(objs) >= len(args) {
-				fc.applyArgOrigins(objs, args, calleeState)
-				return
-			}
 			var obj types.Object
 			if i < len(field.Names) && field.Names[i].Name != "_" {
 				obj = fc.pass.TypesInfo.Defs[field.Names[i]]
@@ -1212,10 +1198,8 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 		}
 
 		if funLit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); ok {
-			for _, arg := range e.Args {
-				fc.walkExpr(arg, state)
-			}
-			fc.invokeClosure(funLit, fc.stack, state, false, false, fc.captureArgOrigins(e.Args, state))
+			argOrigins := fc.walkAndCaptureArgs(e.Args, state)
+			fc.invokeClosure(funLit, fc.stack, state, false, false, argOrigins)
 		} else {
 			fc.walkExpr(e.Fun, state)
 			calledLits := fc.resolveClosures(e.Fun, state)
@@ -1223,6 +1207,10 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 			var cleanupArgIdx int
 			if isCleanupCall {
 				cleanupRecv, cleanupArgIdx = testingCallReceiver(fc.pass, e)
+			}
+			var argOrigins []argOrigin
+			if len(calledLits) > 0 && len(e.Args) > 0 {
+				argOrigins = make([]argOrigin, len(e.Args))
 			}
 			for argIdx, arg := range e.Args {
 				if isBubbleCall || isSubtestCall || (isCleanupCall && argIdx == cleanupArgIdx) || isPollingCallbackCall {
@@ -1254,9 +1242,12 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 					}
 				}
 				fc.walkExpr(arg, state)
+				if argOrigins != nil {
+					argOrigins[argIdx] = fc.captureArgOrigin(arg, state)
+				}
 			}
 			if len(calledLits) > 0 {
-				fc.invokeClosureSet(calledLits, fc.stack, state, false, false, fc.captureArgOrigins(e.Args, state))
+				fc.invokeClosureSet(calledLits, fc.stack, state, false, false, argOrigins)
 			}
 		}
 
@@ -1452,23 +1443,39 @@ func (fc *funcChecker) markPostWritten(obj types.Object) {
 	}
 }
 
+func (fc *funcChecker) captureArgOrigin(arg ast.Expr, state *wallState) argOrigin {
+	lits := fc.resolveClosures(arg, state)
+	if len(lits) > 0 {
+		lits = slices.Clone(lits)
+	}
+	return argOrigin{
+		wt:         fc.isWallTime(arg, state),
+		wd:         fc.isWallDur(arg, state),
+		ev:         fc.exprUsesEnv(arg, state),
+		lits:       lits,
+		testTarget: fc.resolveTestObj(arg, state),
+	}
+}
+
+func (fc *funcChecker) walkAndCaptureArgs(args []ast.Expr, state *wallState) []argOrigin {
+	if len(args) == 0 {
+		return nil
+	}
+	origins := make([]argOrigin, len(args))
+	for i, arg := range args {
+		fc.walkExpr(arg, state)
+		origins[i] = fc.captureArgOrigin(arg, state)
+	}
+	return origins
+}
+
 func (fc *funcChecker) captureArgOrigins(args []ast.Expr, state *wallState) []argOrigin {
 	if len(args) == 0 {
 		return nil
 	}
 	origins := make([]argOrigin, len(args))
 	for i, arg := range args {
-		lits := fc.resolveClosures(arg, state)
-		if len(lits) > 0 {
-			lits = slices.Clone(lits)
-		}
-		origins[i] = argOrigin{
-			wt:         fc.isWallTime(arg, state),
-			wd:         fc.isWallDur(arg, state),
-			ev:         fc.exprUsesEnv(arg, state),
-			lits:       lits,
-			testTarget: fc.resolveTestObj(arg, state),
-		}
+		origins[i] = fc.captureArgOrigin(arg, state)
 	}
 	return origins
 }

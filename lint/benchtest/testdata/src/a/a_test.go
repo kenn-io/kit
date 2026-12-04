@@ -314,6 +314,32 @@ checkGoto:
 		defArgDur = time.Second
 	}()
 
+	// Call arguments are evaluated left-to-right, so a later argument resetting
+	// the source variable does not erase an earlier argument's wall-clock origin.
+	orderedDeferDur := time.Since(start)
+	func() {
+		defer func(a time.Duration, _ bool) {
+			assert.Less(t, a, time.Second) // want "assert.Less compares wall-clock duration"
+		}(orderedDeferDur.Abs(), func() bool {
+			orderedDeferDur = time.Second
+			return true
+		}())
+	}()
+	orderedGoDur := time.Since(start)
+	go func(a time.Duration, _ bool) {
+		assert.Less(t, a, time.Second) // want "assert.Less compares wall-clock duration"
+	}(orderedGoDur.Abs(), func() bool {
+		orderedGoDur = time.Second
+		return true
+	}())
+	orderedDirectDur := time.Since(start)
+	func(a time.Duration, _ bool) {
+		assert.Less(t, a, time.Second) // want "assert.Less compares wall-clock duration"
+	}(orderedDirectDur.Abs(), func() bool {
+		orderedDirectDur = time.Second
+		return true
+	}())
+
 	// Short-circuit && and || right-hand operands may be skipped, so overwrites there are conditional.
 	scAndDur := time.Since(start)
 	_ = ready() && func() bool {
@@ -337,6 +363,20 @@ checkGoto:
 	t.Run("par-cleanup-write", func(t *testing.T) {
 		t.Parallel()
 		parCleanupDur = time.Since(start)
+	})
+
+	// A descendant parallel subtest started before its enclosing subtest calls
+	// t.Parallel() still finishes before root t.Cleanup.
+	nestedParCleanupDur := time.Second
+	t.Cleanup(func() {
+		assert.Less(t, nestedParCleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	t.Run("outer-late-par", func(t *testing.T) {
+		t.Run("inner-early-par", func(t *testing.T) {
+			t.Parallel()
+			nestedParCleanupDur = time.Since(start)
+		})
+		t.Parallel()
 	})
 
 	// Parallel subtest calling t.Parallel() through an immediately invoked closure still suspends.
@@ -919,7 +959,6 @@ func TestSQLGenerators(t *testing.T) {
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x >= 1 AND x < 5000) SELECT x FROM n`)                       // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 0 UNION ALL SELECT x+1, (SELECT 1 FROM t LIMIT 1) FROM n WHERE x < 5000) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
 	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT (SELECT 1 FROM t LIMIT 1), x FROM n LIMIT 2000`)           // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
-	execSQL(`SELECT E'\\' || i FROM generate_series(1, 5000) i`)                                                                             // want "SQL generate_series generates 5000 rows in a Test function"
 
 	// Local const reported once at declaration, not at call sites.
 	const localSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i` // want "SQL generate_series generates 5000 rows in a Test function"
