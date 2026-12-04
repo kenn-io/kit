@@ -23,23 +23,24 @@ type Server struct {
 	Apps       []string `json:"apps"`
 }
 
-func (s *Server) validate() error {
+// validated returns s with its canonical URL, or an error for invalid fields.
+func (s Server) validated() (Server, error) {
 	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, true)
 	if err != nil {
-		return fmt.Errorf("invalid server URL: %w", err)
+		return Server{}, fmt.Errorf("invalid server URL: %w", err)
 	}
 	if !trimmedNonBlank(s.Model) || s.Dimensions <= 0 {
-		return errors.New("server requires a trimmed model and positive dimensions")
+		return Server{}, errors.New("server requires a trimmed model and positive dimensions")
 	}
 	seen := make(map[string]bool, len(s.Apps))
 	for _, app := range s.Apps {
 		if !trimmedNonBlank(app) || seen[app] {
-			return errors.New("server apps must be trimmed, non-blank, and unique")
+			return Server{}, errors.New("server apps must be trimmed, non-blank, and unique")
 		}
 		seen[app] = true
 	}
 	s.URL = endpoint
-	return nil
+	return s, nil
 }
 
 func trimmedNonBlank(s string) bool {
@@ -52,7 +53,8 @@ func trimmedNonBlank(s string) bool {
 // Errors wrapping atomicfile.ErrPublished or atomicfile.ErrNotDurable have
 // the same publication meaning as for RecordChoice.
 func RecordServer(s Server) error {
-	if err := s.validate(); err != nil {
+	s, err := s.validated()
+	if err != nil {
 		return fmt.Errorf("validate embedding server: %w", err)
 	}
 	data, err := json.Marshal(s)
@@ -85,11 +87,13 @@ func ServerFor(app string) (Server, bool, error) {
 	if err != nil {
 		return Server{}, false, fmt.Errorf("read embedding server: %w", err)
 	}
+	// A newer writer's extra fields may narrow who can use the server.
 	var s Server
-	if err := json.Unmarshal(data, &s); err != nil {
+	if err := json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
 		return Server{}, false, fmt.Errorf("decode embedding server: %w", err)
 	}
-	if err := s.validate(); err != nil {
+	s, err = s.validated()
+	if err != nil {
 		return Server{}, false, fmt.Errorf("validate embedding server: %w", err)
 	}
 	if !slices.Contains(s.Apps, app) {

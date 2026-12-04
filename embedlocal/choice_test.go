@@ -143,7 +143,11 @@ func TestServerChoiceInvalid(t *testing.T) {
 		})
 	}
 	path := filepath.Join(home, ".kenn", "embeddings", serverChoiceFile)
-	for _, contents := range []string{"{", `{"url":"https://example.com","model":"model-a","dimensions":0,"apps":["app-a"]}`} {
+	for _, contents := range []string{
+		"{",
+		`{"url":"https://example.com","model":"model-a","dimensions":0,"apps":["app-a"]}`,
+		`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":["app-a"],"kind":"image"}`,
+	} {
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 		_, ok, err := ServerFor("app-a")
 		require.Error(t, err)
