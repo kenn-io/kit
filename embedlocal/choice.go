@@ -30,18 +30,9 @@ type Server struct {
 // the recorded server without each opting in to trust a private network.
 // A port outside 1-65535 is refused, since no app could connect to it.
 func (s Server) validated() (Server, error) {
-	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, false)
+	endpoint, err := serverEndpoint(s.URL)
 	if err != nil {
 		return Server{}, fmt.Errorf("invalid server URL: %w", err)
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return Server{}, fmt.Errorf("invalid server URL: %w", err)
-	}
-	if port := u.Port(); port != "" {
-		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-			return Server{}, errors.New("invalid server URL: port must be between 1 and 65535")
-		}
 	}
 	if !trimmedNonBlank(s.Model) || s.Dimensions <= 0 {
 		return Server{}, errors.New("server requires a trimmed model and positive dimensions")
@@ -55,6 +46,24 @@ func (s Server) validated() (Server, error) {
 	}
 	s.URL = endpoint
 	return s, nil
+}
+
+// serverEndpoint canonicalizes raw and refuses a port outside 1-65535.
+func serverEndpoint(raw string) (string, error) {
+	endpoint, err := embedconfig.CanonicalEndpoint(raw, false)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return "", err
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("port must be between 1 and 65535")
+		}
+	}
+	return endpoint, nil
 }
 
 func trimmedNonBlank(s string) bool {
