@@ -16,7 +16,7 @@ import (
 )
 
 func TestInstallWaitsForBusyBundle(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "", nil)
+	client, bundle, assets, _, _ := installFixture(t, "", nil)
 	// Keep the server outside the bubble, and close idle client connections
 	// so synctest.Wait can observe the installer blocked on a rename retry.
 	client.Transport.(*http.Transport).DisableKeepAlives = true
@@ -47,7 +47,7 @@ func TestInstallWaitsForBusyBundle(t *testing.T) {
 				closed <- windows.CloseHandle(handle)
 			}()
 		}
-		result, err := install(t.Context(), opts, client, assets)
+		result, err := install(t.Context(), opts, client, bundle, assets)
 		if held {
 			require.NoError(t, <-closed)
 		}

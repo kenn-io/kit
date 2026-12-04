@@ -1,11 +1,13 @@
 // Command kennlint runs the kit Go analyzers and renders the shared
 // golangci-lint configuration.
 //
-//	kennlint run [analysis flags] ./...
+//	kennlint run [-optional] [analysis flags] ./...
+//	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
 //	kennlint sql [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
 //	kennlint config [-overlay FILE] [-out FILE] [-check]
+//	kennlint baseline {generate|check} [flags] REPORT...
 //	kennlint profile [-tags LIST] [-disable LIST] [-parallel] [-cpuprofile FILE] [packages]
 //	kennlint analyzers
 package main
@@ -24,6 +26,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/multichecker"
 
 	"go.kenn.io/kit/lint"
@@ -32,11 +35,13 @@ import (
 )
 
 const usage = `usage:
-  kennlint run [analysis flags] [packages]   run the kit analyzers (go vet style)
-  kennlint workflow-retries [path ...]       report downloads missing retries in workflow YAML (default: .github)
+  kennlint run [-optional] [analysis flags] [packages]   run the kit analyzers (go vet style)
+  kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
+  kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
+  kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings
   kennlint profile [flags] [packages]        time each analyzer, split between packages and dependencies
   kennlint analyzers                         list the analyzers and their documentation
 `
@@ -46,58 +51,86 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	switch os.Args[1] {
-	case "run":
+	if os.Args[1] == "run" {
 		// multichecker parses os.Args itself; drop the subcommand.
-		os.Args = append(os.Args[:1], os.Args[2:]...)
-		multichecker.Main(lint.Analyzers()...)
+		analyzers, rest := runAnalyzers(os.Args[2:])
+		os.Args = append(os.Args[:1], rest...)
+		multichecker.Main(analyzers...)
+		return
+	}
+	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runAnalyzers selects the analyzers for `kennlint run` and returns the
+// arguments left for multichecker. The optional flag must come first:
+// multichecker owns every later flag and rejects ones it does not define.
+func runAnalyzers(args []string) ([]*analysis.Analyzer, []string) {
+	analyzers := lint.Analyzers()
+	if len(args) > 0 && (args[0] == "-optional" || args[0] == "--optional") {
+		return append(analyzers, lint.OptionalAnalyzers()...), args[1:]
+	}
+	return analyzers, args
+}
+
+func runCLI(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
 	case "sql":
-		n, err := runSQL(os.Args[2:], os.Stdout)
+		n, err := runSQL(args[1:], stdout)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint sql: %v\n", err)
-			os.Exit(2)
+			fmt.Fprintf(stderr, "kennlint sql: %v\n", err)
+			return 2
 		}
 		if n > 0 {
-			os.Exit(1)
+			return 1
 		}
-	case "workflow-retries":
-		n, err := runWorkflowRetries(os.Args[2:], os.Stdout)
+	case "workflows", "workflow-retries":
+		n, err := runWorkflows(args[1:], stdout)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint workflow-retries: %v\n", err)
-			os.Exit(2)
+			fmt.Fprintf(stderr, "kennlint %s: %v\n", args[0], err)
+			return 2
 		}
 		if n > 0 {
-			os.Exit(1)
+			return 1
 		}
 	case "frontmatter":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		n, err := runFrontmatter(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		n, err := runFrontmatter(ctx, args[1:], stdout, stderr)
 		stop()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint frontmatter: %v\n", err)
-			os.Exit(2)
+			fmt.Fprintf(stderr, "kennlint frontmatter: %v\n", err)
+			return 2
 		}
 		if n > 0 {
-			os.Exit(1)
+			return 1
+		}
+	case "baseline":
+		if err := runBaseline(args[1:], stderr); err != nil {
+			fmt.Fprintf(stderr, "kennlint baseline: %v\n", err)
+			return 1
 		}
 	case "config":
-		if err := runConfig(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint config: %v\n", err)
-			os.Exit(1)
+		if err := runConfig(args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "kennlint config: %v\n", err)
+			return 1
 		}
 	case "profile":
-		if err := runProfile(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "kennlint profile: %v\n", err)
-			os.Exit(1)
+		if err := runProfile(args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "kennlint profile: %v\n", err)
+			return 1
 		}
 	case "analyzers":
-		for _, a := range lint.Analyzers() {
-			fmt.Printf("%-14s %s\n", a.Name, a.Doc)
+		for _, a := range append(lint.Analyzers(), lint.OptionalAnalyzers()...) {
+			fmt.Fprintf(stdout, "%-14s %s\n", a.Name, a.Doc)
 		}
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
+	return 0
 }
 
 // errDrift reports that the committed configuration differs from the render.
@@ -108,6 +141,7 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	overlayPath := flags.String("overlay", ".golangci.overlay.yml", "repository overlay merged into the canonical config; skipped when absent")
 	outPath := flags.String("out", ".golangci.yml", "file to write; - writes to stdout")
+	raw := flags.Bool("no-baseline", false, "omit baseline exclusions to collect findings")
 	check := flags.Bool("check", false, "exit non-zero when -out differs from the rendered config instead of writing it")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -120,7 +154,11 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("reading overlay %s: %w", *overlayPath, err)
 	}
-	rendered, err := config.Render(overlay)
+	files := os.DirFS(filepath.Dir(*overlayPath))
+	if *raw {
+		files = nil
+	}
+	rendered, err := config.RenderFS(overlay, files)
 	if err != nil {
 		return err
 	}

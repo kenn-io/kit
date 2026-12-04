@@ -35,6 +35,8 @@ func TestPluginIsRegistered(t *testing.T) {
 	assert.False(errtext.IncludeTests)
 	assert.True(sleeptest.HelperPackages)
 	assert.False(sleeptest.Eventually)
+	assert.False(sleeptest.Tickers)
+	assert.False(sleeptest.AllBudgets)
 }
 
 func TestPluginSettings(t *testing.T) {
@@ -43,17 +45,31 @@ func TestPluginSettings(t *testing.T) {
 		errtext.IncludeTests = false
 		sleeptest.HelperPackages = true
 		sleeptest.Eventually = false
+		sleeptest.Tickers = false
+		sleeptest.AllBudgets = false
 	})
 	p, err := New(map[string]any{
-		"disable":   []any{"sleeptest", "nohttpmux", "deadlinetest"},
-		"errtext":   map[string]any{"include-tests": true},
-		"sleeptest": map[string]any{"helper-packages": false, "eventually": true},
+		"benchtest":    map[string]any{"enabled": true},
+		"deadlinetest": map[string]any{"all-budgets": true},
+		"disable":      []any{"sleeptest", "nohttpmux", "deadlinetest"},
+		"errtext":      map[string]any{"include-tests": true},
+		"sleeptest":    map[string]any{"helper-packages": false, "eventually": true, "tickers": true},
 	})
 	require.NoError(t, err)
-	assert.Equal([]string{"errtext", "interfacecheck", "sqlcheck", "sqlclosecheck", "rowserrcheck", "testifyhelper"}, analyzerNames(t, p))
+	assert.Equal([]string{"benchtest", "errtext", "interfacecheck", "sqlcheck", "sqlclosecheck", "rowserrcheck", "testifyhelper"}, analyzerNames(t, p))
 	assert.True(errtext.IncludeTests)
 	assert.False(sleeptest.HelperPackages)
 	assert.True(sleeptest.Eventually)
+	assert.True(sleeptest.Tickers)
+	assert.True(sleeptest.AllBudgets)
+
+	// disable overrides benchtest.enabled.
+	p, err = New(map[string]any{
+		"disable":   []any{"benchtest"},
+		"benchtest": map[string]any{"enabled": true},
+	})
+	require.NoError(t, err)
+	assert.NotContains(analyzerNames(t, p), "benchtest")
 }
 
 func TestPluginRejectsUnknownSettings(t *testing.T) {
@@ -97,4 +113,41 @@ func TestDirectivePluginIsRegistered(t *testing.T) {
 	p, err := newPlugin(nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"kennnolint"}, analyzerNames(t, p))
+}
+
+func TestOptionalAnalyzers(t *testing.T) {
+	names := []string{"errcollapse", "compatmarker", "detachedctx", "literaltimeout", "logdrop"}
+	p, err := New(map[string]any{"enable": names, "compatmarker": map[string]any{"current-version": "v1.2.0"}})
+	require.NoError(t, err)
+	assert.Subset(t, analyzerNames(t, p), names)
+	_, err = New(map[string]any{"enable": []string{"unknown"}})
+	require.ErrorContains(t, err, "unknown optional analyzer")
+}
+
+func TestCompatmarkerRejectsInvalidVersion(t *testing.T) {
+	p, err := New(map[string]any{"enable": []string{"compatmarker"}, "compatmarker": map[string]any{"current-version": "next"}})
+	require.NoError(t, err)
+	_, err = p.BuildAnalyzers()
+	require.ErrorContains(t, err, "compatmarker current-version")
+}
+
+// The fixtures expect a.deliberate and package allowed to stay unreported,
+// which holds only when the plugin hands the allow list to the analyzer.
+func TestLiteralTimeoutAllowSetting(t *testing.T) {
+	testdata, err := filepath.Abs(filepath.Join("..", "literaltimeout", "testdata"))
+	require.NoError(t, err)
+	p, err := New(map[string]any{
+		"enable":         []string{"literaltimeout"},
+		"literaltimeout": map[string]any{"allow": []string{"a.deliberate", "allowed"}},
+	})
+	require.NoError(t, err)
+	analyzers, err := p.BuildAnalyzers()
+	require.NoError(t, err)
+	for _, a := range analyzers {
+		if a.Name == "literaltimeout" {
+			analysistest.Run(t, testdata, a, "a", "allowed")
+			return
+		}
+	}
+	require.Fail(t, "the plugin did not build literaltimeout")
 }

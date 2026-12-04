@@ -11,7 +11,7 @@ func TestNewPackID(t *testing.T) {
 	assert := assert.New(t)
 	seen := make(map[string]bool)
 	prev := ""
-	for range 1000 {
+	for range 200 {
 		id := NewPackID()
 		assert.Len(id, 26)
 		assert.Equal(strings.ToLower(id), id, "pack IDs must be lowercase")

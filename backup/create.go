@@ -544,8 +544,14 @@ func storePageBlobs(
 	ctx context.Context,
 	dbFile *os.File, scan *ScanResult, appender *PackAppender, jobs int, pr *progressEmitter,
 ) (*PageMap, error) {
-	delta := &PageMap{PageSize: scan.PageSize, PageCount: scan.PageCount}
-	plans := PlanBlobs(scan.Dirty)
+	return storePlannedPageBlobs(ctx, dbFile, scan.PageSize, scan.PageCount, PlanBlobs(scan.Dirty), appender, jobs, pr)
+}
+
+func storePlannedPageBlobs(
+	ctx context.Context,
+	dbFile *os.File, pageSize uint32, pageCount uint64, plans []BlobPlan, appender *PackAppender, jobs int, pr *progressEmitter,
+) (*PageMap, error) {
+	delta := &PageMap{PageSize: pageSize, PageCount: pageCount}
 	if len(plans) == 0 {
 		return delta, nil
 	}
@@ -553,7 +559,7 @@ func storePageBlobs(
 	for i := range plans {
 		totalPages += int64(plans[i].Pages())
 	}
-	pageBytes := int64(scan.PageSize)
+	pageBytes := int64(pageSize)
 	pr.emit(ProgressEvent{Stage: ProgressStagePack, Total: totalPages, BytesTotal: totalPages * pageBytes})
 
 	workers := jobs
@@ -595,7 +601,7 @@ func storePageBlobs(
 	for range workers {
 		wg.Go(func() {
 			for i := range work {
-				results <- buildPageBlob(dbFile, scan.PageSize, plans[i], i, preKnown, level)
+				results <- buildPageBlob(dbFile, pageSize, plans[i], i, preKnown, level)
 			}
 		})
 	}
@@ -630,7 +636,7 @@ func storePageBlobs(
 			if c.err != nil {
 				firstErr = c.err
 			} else {
-				firstErr = recordPageBlob(c, plans[c.index], scan.PageSize, appender, delta, blobIdx)
+				firstErr = recordPageBlob(c, plans[c.index], pageSize, appender, delta, blobIdx)
 			}
 			if firstErr != nil {
 				close(stop)

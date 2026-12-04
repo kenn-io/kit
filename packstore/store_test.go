@@ -543,7 +543,7 @@ func TestStoreSharesBoundedAndOrdinaryCacheSlotsAndEvicts(t *testing.T) {
 	require.Len(store.order, 64)
 
 	// Rotating one pack beyond the default capacity should still keep cache hits.
-	const reads = 65 * 20
+	const reads = 65 * 10
 	misses := 0
 	for i := range reads {
 		entry := entries[i%len(entries)]

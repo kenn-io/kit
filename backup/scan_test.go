@@ -68,10 +68,11 @@ func TestScanPagesMultiChunkMatchesBruteForce(t *testing.T) {
 	assert := assert.New(t)
 
 	const pageSize = 512
-	const pageCount = 4*scanChunkPages + 37 // 5 chunks, last one partial
+	const chunkPages = 16
+	const pageCount = 4*chunkPages + 5 // 5 chunks, last one partial
 	db := fakeDB(t, pageSize, pageCount)
 
-	base, err := ScanPages(t.Context(), bytes.NewReader(db), pageSize, pageCount, nil, nil)
+	base, err := scanPages(t.Context(), bytes.NewReader(db), pageSize, pageCount, nil, nil, chunkPages)
 	require.NoError(err)
 	require.Len(base.Hashes, pageCount*pageHashSize)
 	require.Equal([]PageRange{{Start: 0, Count: pageCount}}, base.Dirty)
@@ -81,31 +82,31 @@ func TestScanPagesMultiChunkMatchesBruteForce(t *testing.T) {
 	}
 
 	// Mutate a scattered set of pages, including chunk-boundary straddles
-	// (1023..1025) so range merging across chunk seams is covered.
+	// (15..17) so range merging across chunk seams is covered.
 	parent := &PageHashMap{PageSize: pageSize, PageCount: pageCount, Hashes: base.Hashes}
-	mutated := []int{0, 511, 1023, 1024, 1025, 2048, 3000, 3001, pageCount - 1}
+	mutated := []int{0, 7, 15, 16, 17, 32, 50, 51, pageCount - 1}
 	db2 := append([]byte{}, db...)
 	for _, p := range mutated {
 		db2[p*pageSize] ^= 0xff
 	}
 	var progressCalls []uint64
-	res, err := ScanPages(t.Context(), bytes.NewReader(db2), pageSize, pageCount, parent, func(done, total uint64) {
+	res, err := scanPages(t.Context(), bytes.NewReader(db2), pageSize, pageCount, parent, func(done, total uint64) {
 		require.Equal(uint64(pageCount), total)
 		progressCalls = append(progressCalls, done)
-	})
+	}, chunkPages)
 	require.NoError(err)
 	assert.Equal([]PageRange{
 		{Start: 0, Count: 1},
-		{Start: 511, Count: 1},
-		{Start: 1023, Count: 3},
-		{Start: 2048, Count: 1},
-		{Start: 3000, Count: 2},
+		{Start: 7, Count: 1},
+		{Start: 15, Count: 3},
+		{Start: 32, Count: 1},
+		{Start: 50, Count: 2},
 		{Start: pageCount - 1, Count: 1},
 	}, res.Dirty)
 
 	// Progress arrives strictly in chunk order despite out-of-order hashing.
 	require.Len(progressCalls, 5)
-	assert.Equal([]uint64{scanChunkPages, 2 * scanChunkPages, 3 * scanChunkPages, 4 * scanChunkPages, pageCount}, progressCalls)
+	assert.Equal([]uint64{chunkPages, 2 * chunkPages, 3 * chunkPages, 4 * chunkPages, pageCount}, progressCalls)
 }
 
 // failAfterReader fails any ReadAt touching offsets at or beyond failAt.

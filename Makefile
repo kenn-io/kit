@@ -16,11 +16,11 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: lint lint-golangci lint-config lint-config-check custom-gcl nilaway lint-workflow-retries lint-frontmatter lint-frontmatter-changed fix-frontmatter
+.PHONY: lint lint-golangci lint-config lint-config-check custom-gcl nilaway lint-workflows lint-frontmatter lint-frontmatter-changed fix-frontmatter
 
 # lint is the repository lint gate: shared config drift, golangci-lint with the
-# kit analyzers, nilaway, workflow downloads, and Markdown metadata.
-lint: lint-config-check lint-golangci nilaway lint-workflow-retries lint-frontmatter
+# kit analyzers, nilaway, workflow checks, and Markdown metadata.
+lint: lint-config-check lint-golangci nilaway lint-workflows lint-frontmatter
 
 # custom-gcl builds golangci-lint with the plugins in .custom-gcl.yml
 # (the kit analyzers from ./lint/gclplugin and nilaway). golangci-lint keeps
@@ -70,8 +70,8 @@ test-vector-postgres:
 test-vector-sqlite:
 	go tool gotestsum --format pkgname-and-test-fails --format-icons text --packages "./vector/sqlitevec" -- -count=1
 
-lint-workflow-retries:
-	go run ./cmd/kennlint workflow-retries
+lint-workflows:
+	go run ./cmd/kennlint workflows
 
 FRONTMATTER_FIX_FLAGS = -type-rule 'docs/architecture/**=Explanation' -type-rule 'docs/research/**=Explanation'
 

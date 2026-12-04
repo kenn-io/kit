@@ -8,10 +8,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	json "encoding/json/v2"
 	"errors"
-	"fmt"
-	"net"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,13 +24,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/selfupdate"
 )
 
 // modelFixture spans several network reads so progress arrives within a file.
 var modelFixture = bytes.Repeat([]byte("model fixture "), 5000)
 
-func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http.Client, []embedassets.Asset, *sync.Map, func()) {
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http.Client, func() (embedassets.Asset, error), []embedassets.Asset, *sync.Map, func()) {
 	t.Helper()
 	var archive bytes.Buffer
 	names := append(embedassets.NativeFiles(), embedassets.ExecutableName())
@@ -62,17 +63,10 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 	digest := sha256.Sum256(archive.Bytes())
 	calls := new(sync.Map)
 	var interrupted atomic.Bool
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		count, _ := calls.LoadOrStore(req.URL.Path, new(atomic.Int64))
 		count.(*atomic.Int64).Add(1)
 		switch req.URL.Path {
-		case "/repos/kenn-io/kit/releases/tags/" + embedassets.BundleTag:
-			_ = json.MarshalWrite(w, selfupdate.Release{TagName: embedassets.BundleTag, Assets: []selfupdate.Asset{{Name: name, Size: int64(archive.Len()), BrowserDownloadURL: server.URL + "/archive"}, {Name: "SHA256SUMS", BrowserDownloadURL: server.URL + "/checksums"}}})
-		case "/repos/kenn-io/kit/releases/latest":
-			_ = json.MarshalWrite(w, selfupdate.Release{TagName: "v99.0.0"})
-		case "/checksums":
-			_, _ = fmt.Fprintf(w, "%x  %s\n", digest, name)
 		case "/archive":
 			if mode == "no archive" && requestCount(calls, "/archive") > 1 {
 				http.NotFound(w, req)
@@ -80,6 +74,12 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 			}
 			if mode == "partial archive" && requestCount(calls, "/archive") > 1 {
 				_, _ = w.Write(archive.Bytes()[:archive.Len()/2])
+				return
+			}
+			if mode == "corrupt archive" {
+				corrupt := bytes.Clone(archive.Bytes())
+				corrupt[len(corrupt)-1] ^= 0xff
+				_, _ = w.Write(corrupt)
 				return
 			}
 			_, _ = w.Write(archive.Bytes())
@@ -97,11 +97,15 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 	}))
 	t.Cleanup(server.Close)
 	transport := server.Client().Transport.(*http.Transport).Clone()
-	transport.TLSClientConfig.ServerName = "example.com"
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-	}
 	t.Cleanup(transport.CloseIdleConnections)
+	bundle := func() (embedassets.Asset, error) {
+		return embedassets.Asset{
+			Name:   name,
+			URL:    server.URL + "/archive",
+			Digest: hex.EncodeToString(digest[:]),
+			Size:   int64(archive.Len()),
+		}, nil
+	}
 	sum := sha256.Sum256(modelFixture)
 	var assets []embedassets.Asset
 	modelNames := []string{"model.onnx", "tokenizer.json"}
@@ -111,7 +115,7 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 	for _, name := range modelNames {
 		assets = append(assets, embedassets.Asset{Name: name, URL: server.URL + "/" + name, Digest: hex.EncodeToString(sum[:]), Size: int64(len(modelFixture))})
 	}
-	return &http.Client{Transport: transport}, assets, calls, server.Close
+	return &http.Client{Transport: transport}, bundle, assets, calls, server.Close
 }
 
 func requestCount(calls *sync.Map, path string) int64 {
@@ -123,13 +127,13 @@ func requestCount(calls *sync.Map, path string) int64 {
 }
 
 func TestInstallConcurrentCallers(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "", nil)
+	client, bundle, assets, _, _ := installFixture(t, "", nil)
 	var confirmations atomic.Int64
 	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { confirmations.Add(1); return true, nil }}
 	var wg sync.WaitGroup
 	results, errs := make([]Installation, 2), make([]error, 2)
 	for i := range results {
-		wg.Go(func() { results[i], errs[i] = install(t.Context(), opts, client, assets) })
+		wg.Go(func() { results[i], errs[i] = install(t.Context(), opts, client, bundle, assets) })
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -165,10 +169,10 @@ func TestCheckBundle(t *testing.T) {
 func TestInstallRepairsSharedCopy(t *testing.T) {
 	for _, repair := range []string{"missing runtime", "model only", "offline"} {
 		t.Run(repair, func(t *testing.T) {
-			client, assets, calls, closeServer := installFixture(t, "", nil)
+			client, bundle, assets, calls, closeServer := installFixture(t, "", nil)
 			var confirmations atomic.Int64
 			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { confirmations.Add(1); return true, nil }}
-			result, err := install(t.Context(), opts, client, assets)
+			result, err := install(t.Context(), opts, client, bundle, assets)
 			require.NoError(t, err)
 			before := requestCount(calls, "/archive")
 			switch repair {
@@ -192,7 +196,7 @@ func TestInstallRepairsSharedCopy(t *testing.T) {
 				}
 				return true, nil
 			}
-			again, err := install(t.Context(), opts, client, assets)
+			again, err := install(t.Context(), opts, client, bundle, assets)
 			require.NoError(t, err)
 			assert.Equal(t, result, again)
 			require.NoError(t, checkBundle(filepath.Dir(again.Executable)))
@@ -216,7 +220,7 @@ func TestInstallRepairsSharedCopy(t *testing.T) {
 func TestInstallConsentAndFailures(t *testing.T) {
 	for _, mode := range []string{"missing confirmation", "declined"} {
 		t.Run(mode, func(t *testing.T) {
-			client, assets, calls, _ := installFixture(t, mode, nil)
+			client, bundle, assets, calls, _ := installFixture(t, mode, nil)
 			opts := InstallOptions{DataDir: t.TempDir()}
 			if mode == "declined" {
 				opts.Confirm = func(_ context.Context, size int64) (bool, error) {
@@ -224,7 +228,7 @@ func TestInstallConsentAndFailures(t *testing.T) {
 					return false, nil
 				}
 			}
-			_, err := install(t.Context(), opts, client, assets)
+			_, err := install(t.Context(), opts, client, bundle, assets)
 			require.Error(t, err)
 			assert.NoDirExists(t, filepath.Join(opts.DataDir, "bin", embedassets.BundleTag))
 			calls.Range(func(_, value any) bool { assert.Zero(t, value.(*atomic.Int64).Load()); return true })
@@ -235,18 +239,18 @@ func TestInstallConsentAndFailures(t *testing.T) {
 func TestInstallCanceledDownloads(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client, assets, calls, _ := installFixture(t, "canceled", cancel)
+	client, bundle, assets, calls, _ := installFixture(t, "canceled", cancel)
 	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
 	stale := filepath.Join(opts.DataDir, ".install-interrupted")
 	require.NoError(t, os.Mkdir(stale, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(stale, "partial"), []byte("partial"), 0o600))
-	_, err := install(ctx, opts, client, assets)
+	_, err := install(ctx, opts, client, bundle, assets)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NoError(t, checkBundle(filepath.Join(opts.DataDir, "bin", embedassets.BundleTag)))
 	leftovers, err := filepath.Glob(filepath.Join(opts.DataDir, ".install-*"))
 	require.NoError(t, err)
 	assert.Empty(t, leftovers)
-	_, err = install(t.Context(), opts, client, assets)
+	_, err = install(t.Context(), opts, client, bundle, assets)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))
 }
@@ -254,17 +258,17 @@ func TestInstallCanceledDownloads(t *testing.T) {
 func TestInstallReportsProgress(t *testing.T) {
 	for _, kind := range []string{"fresh", "model only"} {
 		t.Run(kind, func(t *testing.T) {
-			client, assets, _, _ := installFixture(t, "", nil)
+			client, bundle, assets, _, _ := installFixture(t, "", nil)
 			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
 			if kind == "model only" {
-				_, err := install(t.Context(), opts, client, assets)
+				_, err := install(t.Context(), opts, client, bundle, assets)
 				require.NoError(t, err)
 				require.NoError(t, os.Remove(filepath.Join(embedassets.ModelDir(opts.DataDir), "tokenizer.json")))
 			}
 			type update struct{ downloaded, total int64 }
 			var updates []update
 			opts.Progress = func(downloaded, total int64) { updates = append(updates, update{downloaded, total}) }
-			_, err := install(t.Context(), opts, client, assets)
+			_, err := install(t.Context(), opts, client, bundle, assets)
 			require.NoError(t, err)
 
 			require.NotEmpty(t, updates)
@@ -287,9 +291,9 @@ func TestInstallReportsProgress(t *testing.T) {
 }
 
 func TestInstallFaceSelection(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "faces", nil)
+	client, bundle, assets, _, _ := installFixture(t, "faces", nil)
 	opts := InstallOptions{DataDir: t.TempDir(), Model: FaceModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-	_, err := install(t.Context(), opts, client, assets)
+	_, err := install(t.Context(), opts, client, bundle, assets)
 	require.NoError(t, err)
 	faceDir, _, err := embedassets.SelectedModel(opts.DataDir, FaceModel)
 	require.NoError(t, err)
@@ -330,31 +334,31 @@ func TestInstallReusesNewestTextBundle(t *testing.T) {
 		{name: "faces require current", mode: "faces", versions: []string{"v0.46.0", "v0.47.0"}, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, assets, calls, closeServer := installFixture(t, tc.mode, nil)
+			client, bundle, assets, calls, closeServer := installFixture(t, tc.mode, nil)
 			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
 			if tc.mode == "faces" {
 				opts.Model = FaceModel
 			}
-			current, err := install(t.Context(), opts, client, assets)
+			current, err := install(t.Context(), opts, client, bundle, assets)
 			require.NoError(t, err)
 			require.NoError(t, os.Rename(filepath.Dir(current.Executable), filepath.Join(opts.DataDir, "bin", tc.versions[0])))
-			bundle := filepath.Join(opts.DataDir, "bin", tc.versions[1])
-			require.NoError(t, os.MkdirAll(bundle, 0o700))
+			bundleDir := filepath.Join(opts.DataDir, "bin", tc.versions[1])
+			require.NoError(t, os.MkdirAll(bundleDir, 0o700))
 			for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
 				if tc.broken && name == embedassets.LibraryName() {
 					continue
 				}
-				require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("fixture"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(bundleDir, name), []byte("fixture"), 0o755))
 			}
 			closeServer()
 			opts.Confirm = nil
-			reused, err := install(t.Context(), opts, client, assets)
+			reused, err := install(t.Context(), opts, client, bundle, assets)
 			if tc.wantError {
 				require.ErrorContains(t, err, "provide Confirm")
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, filepath.Join(bundle, embedassets.ExecutableName()), reused.Executable)
+			assert.Equal(t, filepath.Join(bundleDir, embedassets.ExecutableName()), reused.Executable)
 			assert.Equal(t, int64(1), requestCount(calls, "/archive"))
 		})
 	}
@@ -375,9 +379,9 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 		{name: "older and newer bundles"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, assets, calls, closeServer := installFixture(t, tc.mode, nil)
+			client, bundle, assets, calls, closeServer := installFixture(t, tc.mode, nil)
 			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-			current, err := install(t.Context(), opts, client, assets)
+			current, err := install(t.Context(), opts, client, bundle, assets)
 			require.NoError(t, err)
 			version := "v0.47.0"
 			if tc.name == "newer bundle" {
@@ -431,7 +435,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 					assert.Positive(t, total)
 				}
 			}
-			got, err := install(t.Context(), opts, client, assets)
+			got, err := install(t.Context(), opts, client, bundle, assets)
 			require.NoError(t, err)
 			if tc.name == "archive fails" {
 				assert.Positive(t, progressCalls)
@@ -452,7 +456,6 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 			assert.Equal(t, int64(1), requestCount(calls, "/tokenizer.json"))
 			if tc.name == "nil confirm" || tc.name == "declined" || tc.name == "confirm error" || tc.name == "newer bundle" {
 				assert.Equal(t, int64(1), requestCount(calls, "/archive"))
-				assert.Equal(t, int64(1), requestCount(calls, "/repos/kenn-io/kit/releases/tags/"+embedassets.BundleTag))
 			}
 			stages, err := filepath.Glob(filepath.Join(opts.DataDir, ".install-*"))
 			require.NoError(t, err)
@@ -462,9 +465,9 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 }
 
 func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
-	client, assets, _, _ := installFixture(t, "partial archive", nil)
+	client, bundle, assets, _, _ := installFixture(t, "partial archive", nil)
 	opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-	current, err := install(t.Context(), opts, client, assets)
+	current, err := install(t.Context(), opts, client, bundle, assets)
 	require.NoError(t, err)
 	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
 	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
@@ -474,7 +477,7 @@ func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
 	type update struct{ downloaded, total int64 }
 	var updates []update
 	opts.Progress = func(downloaded, total int64) { updates = append(updates, update{downloaded, total}) }
-	got, err := install(t.Context(), opts, client, assets)
+	got, err := install(t.Context(), opts, client, bundle, assets)
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
 	require.NotEmpty(t, updates)
@@ -489,4 +492,60 @@ func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
 	assert.Equal(t, updates[revised-1].downloaded, updates[revised].downloaded)
 	assert.Equal(t, updates[revised].total, updates[len(updates)-1].downloaded)
 	assert.Equal(t, updates[revised].total, updates[len(updates)-1].total)
+}
+
+func TestInstallUsesPinnedBundleDirectly(t *testing.T) {
+	want, err := embedassets.CurrentBundleAsset()
+	require.NoError(t, err)
+	var requested []string
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requested = append(requested, req.URL.String())
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Status:     "404 Not Found",
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    req,
+			}, nil
+		}),
+	}
+	opts := InstallOptions{
+		DataDir: t.TempDir(),
+		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+	}
+	_, err = install(t.Context(), opts, client, nil, nil)
+	require.ErrorContains(t, err, want.Name)
+	assert.Equal(t, []string{want.URL}, requested)
+}
+
+func TestInstallRejectsBundleDigestMismatch(t *testing.T) {
+	client, bundle, assets, _, _ := installFixture(t, "corrupt archive", nil)
+	opts := InstallOptions{
+		DataDir: t.TempDir(),
+		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+	}
+	_, err := install(t.Context(), opts, client, bundle, assets)
+	require.ErrorContains(t, err, "SHA-256 mismatch")
+	assert.NoDirExists(t, filepath.Join(opts.DataDir, "bin", embedassets.BundleTag))
+}
+
+func TestInstallRejectsUnsupportedPlatform(t *testing.T) {
+	client := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			require.FailNow(t, "unsupported platform must not make HTTP requests")
+			return nil, nil
+		}),
+	}
+	opts := InstallOptions{
+		DataDir: t.TempDir(),
+		Confirm: func(context.Context, int64) (bool, error) {
+			require.FailNow(t, "unsupported platform must not ask for confirmation")
+			return false, nil
+		},
+	}
+	_, err := install(t.Context(), opts, client, func() (embedassets.Asset, error) {
+		return embedassets.BundleAsset("plan9", "amd64")
+	}, nil)
+	require.ErrorContains(t, err, "plan9/amd64")
 }

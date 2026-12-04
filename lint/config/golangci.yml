@@ -126,6 +126,8 @@ linters:
         description: kit analyzers for test discipline, error identity, and route registration.
         original-url: go.kenn.io/kit/lint
         settings:
+          benchtest:
+            enabled: false
           errtext:
             include-tests: false
   exclusions:

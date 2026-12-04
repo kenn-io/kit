@@ -10,8 +10,14 @@ package lint
 import (
 	"golang.org/x/tools/go/analysis"
 
+	"go.kenn.io/kit/lint/benchtest"
+	"go.kenn.io/kit/lint/compatmarker"
+	"go.kenn.io/kit/lint/detachedctx"
+	"go.kenn.io/kit/lint/errcollapse"
 	"go.kenn.io/kit/lint/errtext"
 	"go.kenn.io/kit/lint/interfacecheck"
+	"go.kenn.io/kit/lint/literaltimeout"
+	"go.kenn.io/kit/lint/logdrop"
 	"go.kenn.io/kit/lint/nohttpmux"
 	"go.kenn.io/kit/lint/sleeptest"
 	"go.kenn.io/kit/lint/sqlcheck"
@@ -19,9 +25,10 @@ import (
 	"go.kenn.io/kit/lint/testifyhelper"
 )
 
-// Analyzers returns every kit analyzer in a stable order.
+// Analyzers returns the default kit analyzers in a stable order.
 func Analyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
+		benchtest.Analyzer,
 		errtext.Analyzer,
 		interfacecheck.Analyzer,
 		nohttpmux.Analyzer,
@@ -31,5 +38,16 @@ func Analyzers() []*analysis.Analyzer {
 		sqlownership.CloseAnalyzer,
 		sqlownership.ErrAnalyzer,
 		testifyhelper.Analyzer,
+	}
+}
+
+// OptionalAnalyzers returns the checks that require explicit adoption.
+func OptionalAnalyzers() []*analysis.Analyzer {
+	return []*analysis.Analyzer{
+		compatmarker.Analyzer,
+		detachedctx.Analyzer,
+		errcollapse.Analyzer,
+		literaltimeout.Analyzer,
+		logdrop.Analyzer,
 	}
 }

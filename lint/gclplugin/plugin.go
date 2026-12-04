@@ -14,11 +14,16 @@
 //
 //	settings:
 //	  disable: [deadlinetest]     # analyzer names to leave out
+//	  benchtest:
+//	    enabled: true             # report timing, memory, and large-data checks in Test* functions (default false)
 //	  errtext:
 //	    include-tests: true       # also report err.Error() matching in tests
 //	  sleeptest:
 //	    helper-packages: false    # only check _test.go files (default true)
 //	    eventually: true          # also report testify Eventually outside bubbles
+//	    tickers: true             # also report waits on real tickers
+//	  deadlinetest:
+//	    all-budgets: true         # report wall-clock budgets of any duration
 //	  testifyhelper:
 //	    require-helpers: true     # require assert.New/require.New (default false)
 package gclplugin
@@ -31,7 +36,10 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"go.kenn.io/kit/lint"
+	"go.kenn.io/kit/lint/benchtest"
+	"go.kenn.io/kit/lint/compatmarker"
 	"go.kenn.io/kit/lint/errtext"
+	"go.kenn.io/kit/lint/literaltimeout"
 	"go.kenn.io/kit/lint/nolintdirective"
 	"go.kenn.io/kit/lint/sleeptest"
 	"go.kenn.io/kit/lint/testifyhelper"
@@ -42,14 +50,35 @@ const Name = "kennlint"
 
 // Settings is the plugin configuration accepted under linters.settings.custom.kennlint.settings.
 type Settings struct {
+	// Enable lists optional analyzers to run.
+	Enable []string `json:"enable"`
 	// Disable lists analyzer names that should not run.
 	Disable []string `json:"disable"`
+	// Benchtest configures the benchtest analyzer.
+	Benchtest BenchtestSettings `json:"benchtest"`
+	// Literaltimeout configures the optional timeout policy check.
+	Literaltimeout struct {
+		Allow []string `json:"allow"`
+	} `json:"literaltimeout"`
+	// Compatmarker compares shim markers against the current released version.
+	Compatmarker struct {
+		CurrentVersion string `json:"current-version"`
+	} `json:"compatmarker"`
 	// Errtext configures the errtext analyzer.
 	Errtext ErrtextSettings `json:"errtext"`
 	// Sleeptest configures the sleeptest analyzer.
 	Sleeptest SleeptestSettings `json:"sleeptest"`
+	// Deadlinetest configures the deadlinetest analyzer.
+	Deadlinetest DeadlinetestSettings `json:"deadlinetest"`
 	// Testifyhelper configures the testifyhelper analyzer.
 	Testifyhelper TestifyhelperSettings `json:"testifyhelper"`
+}
+
+// BenchtestSettings configures the benchtest analyzer.
+type BenchtestSettings struct {
+	// Enabled runs benchtest inside the kennlint golangci-lint plugin.
+	// Defaults to false so consumers can opt in via their overlay.
+	Enabled bool `json:"enabled"`
 }
 
 // TestifyhelperSettings configures the testifyhelper analyzer.
@@ -72,6 +101,16 @@ type SleeptestSettings struct {
 	// Eventually also reports testify Eventually, EventuallyWithT, and Never
 	// outside a bubble.
 	Eventually bool `json:"eventually"`
+	// Tickers also reports blocking receives and ranges on time.Tick and
+	// time.NewTicker outside a bubble.
+	Tickers bool `json:"tickers"`
+}
+
+// DeadlinetestSettings configures the deadlinetest analyzer.
+type DeadlinetestSettings struct {
+	// AllBudgets reports positive wall-clock budgets of any duration,
+	// including variable budgets and test helper packages.
+	AllBudgets bool `json:"all-budgets"`
 }
 
 func init() {
@@ -85,7 +124,13 @@ func New(conf any) (register.LinterPlugin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kennlint settings: %w", err)
 	}
-	known := lint.Analyzers()
+	optional := lint.OptionalAnalyzers()
+	for _, name := range settings.Enable {
+		if !slices.ContainsFunc(optional, func(a *analysis.Analyzer) bool { return a.Name == name }) {
+			return nil, fmt.Errorf("kennlint settings: unknown optional analyzer %q", name)
+		}
+	}
+	known := append(lint.Analyzers(), optional...)
 	for _, name := range settings.Disable {
 		if !slices.ContainsFunc(known, func(a *analysis.Analyzer) bool { return a.Name == name }) {
 			return nil, fmt.Errorf("kennlint settings: unknown analyzer %q in disable", name)
@@ -102,12 +147,31 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	errtext.IncludeTests = p.settings.Errtext.IncludeTests
 	sleeptest.HelperPackages = p.settings.Sleeptest.HelperPackages == nil || *p.settings.Sleeptest.HelperPackages
 	sleeptest.Eventually = p.settings.Sleeptest.Eventually
+	sleeptest.Tickers = p.settings.Sleeptest.Tickers
+	sleeptest.AllBudgets = p.settings.Deadlinetest.AllBudgets
 	var analyzers []*analysis.Analyzer
-	for _, a := range lint.Analyzers() {
+	enabled := lint.Analyzers()
+	for _, a := range lint.OptionalAnalyzers() {
+		if slices.Contains(p.settings.Enable, a.Name) {
+			enabled = append(enabled, a)
+		}
+	}
+	for _, a := range enabled {
 		if slices.Contains(p.settings.Disable, a.Name) {
 			continue
 		}
-		if a.Name == testifyhelper.Analyzer.Name {
+		if a.Name == benchtest.Analyzer.Name && !p.settings.Benchtest.Enabled {
+			continue
+		}
+		switch a.Name {
+		case compatmarker.Analyzer.Name:
+			a = compatmarker.New()
+			if err := a.Flags.Set("current-version", p.settings.Compatmarker.CurrentVersion); err != nil {
+				return nil, fmt.Errorf("compatmarker current-version: %w", err)
+			}
+		case literaltimeout.Analyzer.Name:
+			a = literaltimeout.New(p.settings.Literaltimeout.Allow)
+		case testifyhelper.Analyzer.Name:
 			a = testifyhelper.New(p.settings.Testifyhelper.RequireHelpers)
 		}
 
@@ -124,7 +188,7 @@ type directivePlugin struct{}
 
 func (*directivePlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	var names []string
-	for _, a := range lint.Analyzers() {
+	for _, a := range append(lint.Analyzers(), lint.OptionalAnalyzers()...) {
 		names = append(names, a.Name)
 	}
 	return []*analysis.Analyzer{nolintdirective.New(names)}, nil

@@ -296,18 +296,22 @@ func TestReadSafeDirectoriesBoundsProbeRuntime(t *testing.T) {
 	safeDirectoryProbeTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { safeDirectoryProbeTimeout = origTimeout })
 
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
 	binDir := buildTestGit(t)
 	pathEnv := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	t.Setenv("PATH", pathEnv)
-	env := append(os.Environ(), "PATH="+pathEnv, "GIT_CONFIG_NOSYSTEM=0", "TRUST_TEST_SLEEP=1")
+	env := append(os.Environ(), "PATH="+pathEnv, "GIT_CONFIG_NOSYSTEM=0", "TRUST_TEST_URL="+server.URL)
 
-	start := time.Now()
+	// Returning empty while the probe's HTTP handler is still blocked on release
+	// proves safe.directory probes time out instead of stalling git commands.
 	got := readSafeDirectories(t.Context(), env, "")
-
 	assert.Empty(t, got)
-	// Windows process teardown can take more than a second on a busy CI runner.
-	// This remains well below the sleeping fixture's ten-second runtime.
-	assert.Less(t, time.Since(start), 5*time.Second, "safe.directory probes are best-effort and must not stall git commands")
 }
 
 func TestReadSafeDirectoriesConditionalInclude(t *testing.T) {
@@ -616,9 +620,8 @@ func captureGitEnv(t *testing.T, runner Runner) string {
 }
 
 const testGitSource = `package main
-import ("net/http"; "os"; "os/exec"; "time")
+import ("net/http"; "os"; "os/exec")
 func main() {
- if os.Getenv("TRUST_TEST_SLEEP") == "1" { time.Sleep(10 * time.Second); return }
  if trace := os.Getenv("TRUST_TEST_TRACE"); trace != "" {
   file, err := os.OpenFile(trace, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
   if err != nil { os.Exit(2) }; file.WriteString("start\n"); file.Close()

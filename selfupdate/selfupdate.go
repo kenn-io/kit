@@ -1249,7 +1249,7 @@ func (c Client) fetchChecksumFromFile(ctx context.Context, url, assetName string
 				return nil, backoff.Permanent(fmt.Errorf("%w: %s", errChecksumAssetNotFound, resp.Status))
 			}
 			err := fmt.Errorf("failed to fetch checksums: %s", resp.Status)
-			if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+			if isRetryableChecksumStatus(resp.StatusCode) {
 				if delay := checksumRetryAfter(resp.Header.Get("Retry-After")); delay > 0 {
 					return nil, backoff.RetryAfter(delay, err)
 				}

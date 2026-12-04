@@ -2,6 +2,7 @@ package sqlitevec_test
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,10 +19,10 @@ func TestFilteredQueryFiltersAndGroupsBeforeLimit(t *testing.T) {
 	db, store := setupWithRevision(t)
 	_, err := db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 1;
         ALTER TABLE messages ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0;
-        WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n < 4096)
+        WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n < 20)
         INSERT INTO messages (id, body, last_modified) SELECT n, 'cat', 1 FROM numbers;
         INSERT INTO messages (id, body, last_modified, parent_id, eligible) VALUES
-        (4097, 'cat', 1, 2, 1), (4098, 'cat', 1, 3, 1);`)
+        (21, 'cat', 1, 2, 1), (22, 'cat', 1, 3, 1);`)
 	require.NoError(t, err)
 	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
 	_, err = vector.Fill(ctx, store, 1, topicEncoder())
@@ -31,14 +32,35 @@ func TestFilteredQueryFiltersAndGroupsBeforeLimit(t *testing.T) {
 		query sqlitevec.FilteredQuery
 		want  []int64
 	}{
-		{"filter first", sqlitevec.FilteredQuery{ResultLimit: 2, SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{4097, 4098}},
-		{"group first", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id"}, []int64{1, 4097}},
-		{"filter and group", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id", SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{4097, 4098}},
+		{"filter first", sqlitevec.FilteredQuery{ResultLimit: 2, SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{21, 22}},
+		{"group first", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id"}, []int64{1, 21}},
+		{"filter and group", sqlitevec.FilteredQuery{ResultLimit: 2, GroupColumn: "parent_id", SourcePredicate: sqlquery.Predicate{SQL: "d.eligible = ?", Args: []any{1}}}, []int64{21, 22}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			q, err := store.BuildFilteredQuery(ctx, db, 1, vector.Vector{1, 0, 0}, tc.query)
 			require.NoError(t, err)
+			// Verify the query plan scores all eligible rows by rowid lookup on vec0
+			// rather than scanning a bounded vec0 KNN (MATCH) candidate window.
+			planRows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q.SQL, q.Args...)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, planRows.Close()) }()
+			var plan []string
+			for planRows.Next() {
+				var id, parent, unused int
+				var detail string
+				require.NoError(t, planRows.Scan(&id, &parent, &unused, &detail))
+				plan = append(plan, detail)
+			}
+			require.NoError(t, planRows.Err())
+			planText := strings.Join(plan, "\n")
+			eligibleScan := slices.IndexFunc(plan, func(d string) bool { return strings.Contains(d, "SCAN e") })
+			vecLookup := slices.IndexFunc(plan, func(d string) bool { return strings.Contains(d, "SCAN v VIRTUAL TABLE") })
+			assert.Contains(t, planText, "MATERIALIZE eligible", "expected eligible CTE to be materialized before scoring:\n%s", planText)
+			require.GreaterOrEqual(t, eligibleScan, 0, "expected SCAN e driving exact scoring:\n%s", planText)
+			require.GreaterOrEqual(t, vecLookup, 0, "expected vec0 rowid lookup:\n%s", planText)
+			assert.Less(t, eligibleScan, vecLookup, "eligible rows must drive vec0 point lookup instead of a global KNN scan:\n%s", planText)
+			assert.NotContains(t, strings.ToUpper(q.SQL), " MATCH ", "filtered query must not use a bounded vec0 KNN MATCH window")
 			q.SQL = "SELECT doc_key FROM (" + q.SQL + ") ORDER BY distance, doc_key"
 			ids, err := q.All(ctx, db, func(rows *sql.Rows) (int64, error) {
 				var id int64

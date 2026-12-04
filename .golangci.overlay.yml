@@ -6,6 +6,11 @@ linters:
     # iterations.
     - fatcontext
   settings:
+    custom:
+      kennlint:
+        settings:
+          benchtest:
+            enabled: true
     importas:
       alias:
         - pkg: go.kenn.io/kit/git/cmd

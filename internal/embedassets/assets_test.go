@@ -65,9 +65,11 @@ func TestDownloadAssetRetries(t *testing.T) {
 		wantError string
 	}{
 		{name: "interrupted then unavailable", statuses: []int{0, 503, 200}, wantCalls: 3},
+		{name: "expired redirect", statuses: []int{618, 200}, wantCalls: 2},
 		{name: "short response", statuses: []int{-1, 200}, wantCalls: 2},
 		{name: "digest mismatch", statuses: []int{-2}, wantCalls: 1, wantError: "asset size or SHA-256 mismatch"},
 		{name: "missing", statuses: []int{404}, wantCalls: 1, wantError: "model: HTTP 404 Not Found"},
+		{name: "non-retryable 600", statuses: []int{600}, wantCalls: 1, wantError: "model: HTTP 600"},
 		{name: "exhausted", statuses: []int{503, 503, 503, 503}, wantCalls: 4, wantError: "gave up after 4 tries"},
 		{name: "refused", failure: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, wantCalls: 1},
 		{name: "reset", failure: &net.OpError{Op: "write", Err: os.NewSyscallError("write", syscall.ECONNRESET)}, wantCalls: 4},
@@ -303,6 +305,88 @@ func TestRetryAfterOverflow(t *testing.T) {
 	wait, ok := retryAfter("18446744073709551616")
 	assert.True(t, ok)
 	assert.Equal(t, time.Duration(math.MaxInt64), wait)
+}
+
+func TestDownloadAssetRetriesExpiredRedirectFromOriginalURL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		data := []byte("verified release archive")
+		digest := sha256.Sum256(data)
+		var releaseCalls, expiredCalls, freshCalls int
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/release/bundle.tar.gz":
+				releaseCalls++
+				if releaseCalls == 1 {
+					http.Redirect(w, r, "/cdn/expired", http.StatusFound)
+					return
+				}
+				http.Redirect(w, r, "/cdn/fresh", http.StatusFound)
+			case "/cdn/expired":
+				expiredCalls++
+				w.WriteHeader(statusExpiredRedirect)
+			case "/cdn/fresh":
+				freshCalls++
+				_, _ = w.Write(data)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		client := server.Client()
+		dir := t.TempDir()
+		asset := Asset{
+			Name:   "bundle.tar.gz",
+			URL:    server.URL + "/release/bundle.tar.gz",
+			Digest: hex.EncodeToString(digest[:]),
+			Size:   int64(len(data)),
+		}
+		require.NoError(t, DownloadAsset(t.Context(), client, dir, asset, nil))
+		got, err := os.ReadFile(filepath.Join(dir, asset.Name))
+		require.NoError(t, err)
+		assert.Equal(t, data, got)
+		assert.Equal(t, 2, releaseCalls)
+		assert.Equal(t, 1, expiredCalls)
+		assert.Equal(t, 1, freshCalls)
+	})
+}
+
+func TestBundleAsset(t *testing.T) {
+	version := strings.TrimPrefix(BundleTag, "v")
+	seenDigests := make(map[string]struct{}, 6)
+	for _, tc := range []struct {
+		goos, goarch, suffix string
+	}{
+		{"darwin", "amd64", ".tar.gz"},
+		{"darwin", "arm64", ".tar.gz"},
+		{"linux", "amd64", ".tar.gz"},
+		{"linux", "arm64", ".tar.gz"},
+		{"windows", "amd64", ".zip"},
+		{"windows", "arm64", ".zip"},
+	} {
+		t.Run(tc.goos+"/"+tc.goarch, func(t *testing.T) {
+			asset, err := BundleAsset(tc.goos, tc.goarch)
+			require.NoError(t, err)
+			wantName := "kennembed_" + version + "_" + tc.goos + "_" + tc.goarch + tc.suffix
+			assert.Equal(t, wantName, asset.Name)
+			assert.Equal(t, "https://github.com/kenn-io/kit/releases/download/"+BundleTag+"/"+wantName, asset.URL)
+			assert.Positive(t, asset.Size)
+			decoded, err := hex.DecodeString(asset.Digest)
+			require.NoError(t, err)
+			assert.Len(t, decoded, sha256.Size)
+			assert.Equal(t, strings.ToLower(asset.Digest), asset.Digest)
+			assert.NotContains(t, seenDigests, asset.Digest)
+			seenDigests[asset.Digest] = struct{}{}
+		})
+	}
+	for _, tc := range []struct{ goos, goarch string }{
+		{"freebsd", "amd64"},
+		{"linux", "386"},
+	} {
+		t.Run("unsupported/"+tc.goos+"/"+tc.goarch, func(t *testing.T) {
+			asset, err := BundleAsset(tc.goos, tc.goarch)
+			require.ErrorContains(t, err, tc.goos+"/"+tc.goarch)
+			assert.Zero(t, asset)
+		})
+	}
 }
 
 type errorTransport struct {

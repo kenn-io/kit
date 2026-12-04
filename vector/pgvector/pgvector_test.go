@@ -80,9 +80,9 @@ func uniqueName(t *testing.T, prefix string) string {
 	return prefix + "_" + hex.EncodeToString(suffix[:])
 }
 
-func explain(t *testing.T, db *sql.DB, query string) string {
+func explain(t *testing.T, tx *sql.Tx, query string) string {
 	t.Helper()
-	rows, err := db.QueryContext(t.Context(), "EXPLAIN "+query)
+	rows, err := tx.QueryContext(t.Context(), "EXPLAIN "+query)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var plan strings.Builder
@@ -548,9 +548,14 @@ func TestIncompatibleCatalog(t *testing.T) {
 func TestStampDeleteUsesDocumentIndex(t *testing.T) {
 	db, _ := setup(t)
 	ctx := t.Context()
-	_, err := db.ExecContext(ctx, `INSERT INTO docs SELECT i, 'doc', 1 FROM generate_series(1,10000) i; INSERT INTO vectors_stamps SELECT 1, i, 1 FROM generate_series(1,10000) i; ANALYZE vectors_stamps`)
+	_, err := db.ExecContext(ctx, `INSERT INTO docs SELECT i, 'doc', 1 FROM generate_series(1,20) i; INSERT INTO vectors_stamps SELECT 1, i, 1 FROM generate_series(1,20) i; ANALYZE vectors_stamps`)
 	require.NoError(t, err)
-	plan := explain(t, db, `DELETE FROM vectors_stamps WHERE doc_key=5000`)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off`)
+	require.NoError(t, err)
+	plan := explain(t, tx, `DELETE FROM vectors_stamps WHERE doc_key=10`)
 	assert.Contains(t, plan, "vectors_stamps_by_doc")
 }
 

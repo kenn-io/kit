@@ -46,9 +46,9 @@ type InstallOptions struct {
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
-	// reports zero once the bundle's release size is known, and later calls
-	// follow each chunk read from the network. If an optional bundle upgrade fails,
-	// the total changes to bytes already downloaded plus remaining model bytes.
+	// reports zero with the total download size, and later calls follow each
+	// chunk read from the network. If an optional bundle upgrade fails, the
+	// total changes to bytes already downloaded plus remaining model bytes.
 	// Progress runs on the installing goroutine and should return quickly.
 	Progress func(downloaded, total int64)
 }
@@ -88,10 +88,10 @@ func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 	if err != nil {
 		return Installation{}, err
 	}
-	return install(ctx, opts, nil, assets)
+	return install(ctx, opts, nil, embedassets.CurrentBundleAsset, assets)
 }
 
-func install(ctx context.Context, opts InstallOptions, client *http.Client, assets []embedassets.Asset) (Installation, error) {
+func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Asset, error), assets []embedassets.Asset) (Installation, error) {
 	if opts.DataDir == "" {
 		return Installation{}, errors.New("install embeddings: DataDir is required")
 	}
@@ -137,6 +137,17 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	if ready && !older && len(missing) == 0 {
 		return result, nil
 	}
+	var bundleAsset embedassets.Asset
+	var bundleErr error
+	if !ready || older {
+		if resolveBundle == nil {
+			resolveBundle = embedassets.CurrentBundleAsset
+		}
+		bundleAsset, bundleErr = resolveBundle()
+		if bundleErr != nil && !older {
+			return Installation{}, bundleErr
+		}
+	}
 	size := modelBytes
 	if !ready || older {
 		size += bundleDownloadBytes
@@ -174,28 +185,20 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, asse
 	defer httpClient.CloseIdleConnections()
 	var progress io.Writer
 	downloadBundle := func() error {
-		releaseClient := selfupdate.Client{
-			Owner: "kenn-io", Repo: "kit", BinaryName: "kennembed", HTTPClient: client, AllowUnsignedChecksums: true,
-			ReleaseManifestURL: "https://api.github.com/repos/kenn-io/kit/releases/tags/" + embedassets.BundleTag,
-		}
-		info, err := releaseClient.Check(ctx, selfupdate.CheckOptions{Force: true})
-		if err != nil {
-			return fmt.Errorf("resolve kennembed bundle: %w", err)
-		}
-		if info == nil {
-			return errors.New("no kennembed bundle is available")
+		if bundleErr != nil {
+			return bundleErr
 		}
 		if opts.Progress != nil {
-			counter := &downloadProgress{report: opts.Progress, total: modelBytes + info.Size}
+			counter := &downloadProgress{report: opts.Progress, total: modelBytes + bundleAsset.Size}
 			opts.Progress(0, counter.total)
 			progress = counter
 		}
-		if err := embedassets.DownloadAsset(ctx, httpClient, stage, embedassets.Asset{Name: "archive", URL: info.DownloadURL, Digest: info.Checksum, Size: info.Size}, progress); err != nil {
+		if err := embedassets.DownloadAsset(ctx, httpClient, stage, bundleAsset, progress); err != nil {
 			return fmt.Errorf("download kennembed: %w", err)
 		}
-		archive := filepath.Join(stage, "archive")
+		archive := filepath.Join(stage, bundleAsset.Name)
 		stagedBundle := filepath.Join(stage, "bin")
-		if strings.HasSuffix(info.AssetName, ".zip") {
+		if strings.HasSuffix(bundleAsset.Name, ".zip") {
 			err = selfupdate.ExtractZip(archive, stagedBundle)
 		} else {
 			err = selfupdate.ExtractTarGz(archive, stagedBundle)
