@@ -143,13 +143,16 @@ ORDER BY is_probe, distance, vec_rowid`
 		var doc sql.Null[K]
 		var chunk sql.Null[int]
 		var candidate vector.Hit[K]
-		var distance float64
+		var distance sql.NullFloat64
 		var isProbe bool
 		var rowid int64
 		if err := rows.Scan(&doc, &chunk, &candidate.Revision, &distance, &isProbe, &rowid); err != nil {
 			return Window[K]{}, fmt.Errorf("scan generation window: %w", err)
 		}
-		score, err := layout.score(distance)
+		if !distance.Valid {
+			return Window[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+		}
+		score, err := layout.score(distance.Float64)
 		if err != nil {
 			return Window[K]{}, err
 		}

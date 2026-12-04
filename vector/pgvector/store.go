@@ -268,10 +268,7 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 			return nil, true, nil
 		}
 		if callerTx {
-			queryLiteral, err := halfvecFor(row.metric, query)
-			if err != nil {
-				return nil, false, err
-			}
+			queryLiteral, _ := args[0].(string)
 			previousEF, previousIterative, err := readHNSWSettings(ctx, tx, postgres.QuoteIdentifier(s.ext), queryLiteral)
 			if err != nil {
 				return nil, false, err
@@ -305,15 +302,19 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 // absent from the returned map. Values reflect the half-precision vectors
 // pgvector stores.
 func (s *Store[K, G]) ReadChunks(ctx context.Context, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
+	unique := deduplicateKeys(docs)
+	if len(unique) == 0 {
+		return map[K][]vector.ChunkVector{}, nil
+	}
 	if s.schema.SharedChunks {
-		return s.readChunks(ctx, s.db, false, gen, docs)
+		return s.readSharedChunks(ctx, s.db, gen, unique)
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	result, err := s.readChunks(ctx, tx, false, gen, docs)
+	result, err := s.readPerGenChunks(ctx, tx, false, gen, unique)
 	if err != nil {
 		return nil, err
 	}
@@ -336,13 +337,19 @@ func (s *Store[K, G]) ReadChunksTx(ctx context.Context, tx *sql.Tx, gen G, docs 
 	if tx == nil {
 		return nil, errors.New("pgvector: nil transaction")
 	}
-	return s.readChunks(ctx, tx, true, gen, docs)
+	unique := deduplicateKeys(docs)
+	if len(unique) == 0 {
+		return map[K][]vector.ChunkVector{}, nil
+	}
+	if s.schema.SharedChunks {
+		return s.readSharedChunks(ctx, tx, gen, unique)
+	}
+	return s.readPerGenChunks(ctx, tx, true, gen, unique)
 }
 
-func (s *Store[K, G]) readChunks(ctx context.Context, q queryer, callerTx bool, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
-	result := make(map[K][]vector.ChunkVector, len(docs))
+func deduplicateKeys[K comparable](docs []K) []K {
 	if len(docs) == 0 {
-		return result, nil
+		return nil
 	}
 	unique := make([]K, 0, len(docs))
 	seen := make(map[K]struct{}, len(docs))
@@ -353,14 +360,18 @@ func (s *Store[K, G]) readChunks(ctx context.Context, q queryer, callerTx bool, 
 		seen[doc] = struct{}{}
 		unique = append(unique, doc)
 	}
-	if s.schema.SharedChunks {
-		row, err := s.lookup(ctx, q, gen, false)
-		if err != nil {
-			return nil, err
-		}
-		return s.readChunkBatches(ctx, q, row.id, unique)
+	return unique
+}
+
+func (s *Store[K, G]) readSharedChunks(ctx context.Context, q queryer, gen G, unique []K) (map[K][]vector.ChunkVector, error) {
+	row, err := s.lookup(ctx, q, gen, false)
+	if err != nil {
+		return nil, err
 	}
-	tx := q.(*sql.Tx)
+	return s.readChunkBatches(ctx, q, row.id, unique)
+}
+
+func (s *Store[K, G]) readPerGenChunks(ctx context.Context, tx *sql.Tx, callerTx bool, gen G, unique []K) (map[K][]vector.ChunkVector, error) {
 	row, err := s.lookup(ctx, tx, gen, false)
 	if err != nil {
 		return nil, err
@@ -370,7 +381,7 @@ func (s *Store[K, G]) readChunks(ctx context.Context, q queryer, callerTx bool, 
 		return nil, fmt.Errorf("lock generation storage: %w", err)
 	}
 	if reclaimed {
-		return result, nil
+		return map[K][]vector.ChunkVector{}, nil
 	}
 	return s.readChunkBatches(ctx, tx, row.id, unique)
 }

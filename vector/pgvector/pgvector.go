@@ -44,7 +44,11 @@ type Schema struct {
 	// per-generation chunk tables and HNSW indexes (default mode only). When
 	// empty, chunk tables live in the connection's current schema. Placing
 	// runtime-created chunk tables in a dedicated schema keeps the metadata
-	// schema free of runtime CREATE privileges.
+	// schema free of runtime CREATE privileges. The caller must create the
+	// schema beforehand (Install does not create it) and grant the runtime
+	// role USAGE and CREATE on it. Treat this setting as fixed once a store
+	// has generations: changing it redirects lookups to the new schema, so
+	// move existing chunk tables before switching ChunksSchema.
 	ChunksSchema string
 	// Begin opens write transactions; the store commits or rolls them back.
 	// If nil, the store opens transactions on the database pool.

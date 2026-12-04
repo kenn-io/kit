@@ -363,3 +363,42 @@ INSERT INTO messages (id, body) VALUES (1, 'a');`)
 	require.ErrorContains(t, writer.SaveDocumentsTx(ctx, nil, 1, nil), "nil transaction")
 	require.ErrorContains(t, writer.DeleteVectorsTx(ctx, nil, 1), "nil transaction")
 }
+
+func TestRolledBackMetricUpgradeDoesNotPoisonCache(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, err := openSQLiteTestDB(t, ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER);
+INSERT INTO messages (id, body) VALUES (1, 'a');`)
+	require.NoError(t, err)
+	schema := sqlitevec.Schema{
+		DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors",
+	}
+	writer, err := sqlitevec.New[int64, int64](ctx, db, schema)
+	require.NoError(t, err)
+	require.NoError(t, writer.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	_, err = db.ExecContext(ctx, `ALTER TABLE message_vectors_generations DROP COLUMN metric`)
+	require.NoError(t, err)
+
+	// Open a store while query_only prevents New from adding the metric column,
+	// then make the connection writable again.
+	_, err = db.ExecContext(ctx, `PRAGMA query_only = ON`)
+	require.NoError(t, err)
+	store, err := sqlitevec.New[int64, int64](ctx, db, schema)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `PRAGMA query_only = OFF`)
+	require.NoError(t, err)
+
+	// EnsureGeneration runs ALTER TABLE inside its transaction, then rolls back
+	// on the fingerprint conflict with generation 1. The metric column is rolled
+	// back too, so subsequent autocommit reads on store must not assume it exists.
+	err = store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricL2}, sqlitevec.StateActive)
+	require.ErrorContains(t, err, "different model fingerprint")
+
+	gens, err := store.Generations(ctx)
+	require.NoError(t, err)
+	require.Len(t, gens, 1)
+	assert.Equal(t, vector.MetricCosine, gens[0].Metric)
+}

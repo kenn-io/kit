@@ -306,13 +306,16 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 		return err
 	}
 	if !hasMetric && metric != vector.MetricCosine {
-		// Retry adding the column once in case New opened during a transient SQLITE_BUSY.
+		// Retry adding the column once when New could not add it (for example
+		// because the handle was temporarily busy or query_only). Under WAL,
+		// a concurrent commit before this write may still return
+		// SQLITE_BUSY_SNAPSHOT and surface a clear error. Do not cache
+		// s.metricColumn until tx.Commit() succeeds because SQLite rolls back
+		// DDL on transaction abort.
 		if _, alterErr := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN metric TEXT`, s.generationsTable())); alterErr == nil {
 			hasMetric = true
-			s.metricColumn.Store(true)
 		} else if present, checkErr := s.hasMetricColumn(ctx, tx); checkErr == nil && present {
 			hasMetric = true
-			s.metricColumn.Store(true)
 		} else {
 			return fmt.Errorf("generation %v: %s needs a metric column on %s; open the store with a writable handle: %w", gen, metric, s.generationsTable(), alterErr)
 		}
@@ -350,6 +353,9 @@ WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit ensure generation: %w", err)
+	}
+	if hasMetric {
+		s.metricColumn.Store(true)
 	}
 	return nil
 }

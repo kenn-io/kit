@@ -191,4 +191,19 @@ func TestBuildFilteredQueryFloat32DocumentKey(t *testing.T) {
 	assert.InDelta(t, key, got, 1e-7)
 	assert.False(t, rows.Next())
 	require.NoError(t, rows.Err())
+
+	type namedFloat32 float32
+	qNamed, err := store.BuildFilteredQuery(ctx, db, 1, vector.Vector{1, 0, 0}, sqlitevec.FilteredQuery{
+		ResultLimit: 5,
+		Documents:   []any{namedFloat32(key)},
+	})
+	require.NoError(t, err)
+	namedRows, err := db.QueryContext(ctx, qNamed.SQL, qNamed.Args...)
+	require.NoError(t, err)
+	defer func() { _ = namedRows.Close() }()
+	require.True(t, namedRows.Next(), "named float32 document key must match its SQLite float64 binding")
+	require.NoError(t, namedRows.Scan(&got, &chunk, &rev, &dist))
+	assert.InDelta(t, key, got, 1e-7)
+	assert.False(t, namedRows.Next())
+	require.NoError(t, namedRows.Err())
 }

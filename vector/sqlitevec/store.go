@@ -482,7 +482,7 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 			return nil, fmt.Errorf("scan hit: %w", err)
 		}
 		if !distance.Valid {
-			return nil, errors.New("sqlitevec: non-finite distance")
+			return nil, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
 		}
 		score, err := layout.score(distance.Float64)
 		if err != nil {

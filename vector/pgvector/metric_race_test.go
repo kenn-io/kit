@@ -59,7 +59,7 @@ func TestMetricLookupDuringInstall(t *testing.T) {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			name := uniqueName(t, "metric_race_"+when)
+			name := uniqueName(t, "mr_"+when)
 			_, err := admin.ExecContext(ctx, `CREATE SCHEMA `+name)
 			require.NoError(t, err)
 			t.Cleanup(func() {

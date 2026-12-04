@@ -106,4 +106,9 @@ CREATE TABLE vectors_stamps (generation_id BIGINT NOT NULL, doc_key BIGINT NOT N
 	require.NoError(t, pgvector.Install(ctx, db, schema))
 	require.NoError(t, store.EnsureGeneration(ctx, "l2", vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricL2}, vector.StateActive))
 	require.Error(t, store.EnsureGeneration(ctx, "l2", vector.Generation{Model: "m", Dimensions: 3}, vector.StateActive), "metric is part of the model")
+
+	_, err = db.ExecContext(ctx, `INSERT INTO docs (id, body, revision) VALUES (1, 'huge', 1)`)
+	require.NoError(t, err)
+	err = store.SaveVectors(ctx, "l2", 1, 1, []vector.ChunkVector{{Vector: vector.Vector{70000, 0, 0}}})
+	require.ErrorIs(t, err, pgvector.ErrVectorRange)
 }

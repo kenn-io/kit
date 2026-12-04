@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"go.kenn.io/kit/search/sqlquery"
@@ -70,11 +71,12 @@ func (s *Store[K, G]) BuildFilteredQuery(ctx context.Context, db sqlquery.Querye
 	source := s.chunksTable() + " c"
 	var args []any
 	if len(q.Documents) > 0 {
-		// Normalize float32 keys to float64 so JSON matches SQLite's bound float64 value.
+		// Normalize float32 keys (including named types) to float64 so JSON
+		// matches SQLite's bound float64 value.
 		normalized := make([]any, len(q.Documents))
 		for i, doc := range q.Documents {
-			if f, ok := doc.(float32); ok {
-				normalized[i] = float64(f)
+			if rv := reflect.ValueOf(doc); rv.IsValid() && rv.Kind() == reflect.Float32 {
+				normalized[i] = rv.Float()
 			} else {
 				normalized[i] = doc
 			}
