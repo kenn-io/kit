@@ -14,6 +14,18 @@ import (
 	"github.com/cenkalti/backoff/v7"
 )
 
+// statusExpiredRedirect is returned by GitHub's release CDN when a signed
+// redirect token is expired; retrying from the original release URL obtains a
+// fresh redirect.
+const statusExpiredRedirect = 618
+
+func isRetryableChecksumStatus(statusCode int) bool {
+	return statusCode == http.StatusRequestTimeout ||
+		statusCode == http.StatusTooManyRequests ||
+		statusCode >= 500 && statusCode <= 599 ||
+		statusCode == statusExpiredRedirect
+}
+
 func checksumRetry(ctx context.Context, operation func() ([]byte, error)) ([]byte, error) {
 	policy := backoff.NewExponentialBackOff()
 	policy.InitialInterval = 500 * time.Millisecond

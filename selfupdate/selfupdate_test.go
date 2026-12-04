@@ -2027,7 +2027,7 @@ func TestCheckRetriesChecksum(t *testing.T) {
 }
 
 func TestChecksumRetryStatuses(t *testing.T) {
-	for _, status := range []int{408, 429, 500, 599} {
+	for _, status := range []int{408, 429, 500, 599, 618} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var requests atomic.Int32
@@ -2046,6 +2046,37 @@ func TestChecksumRetryStatuses(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestChecksumRetryExpiredRedirectFromOriginalURL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var releaseCalls, expiredCalls, freshCalls atomic.Int32
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/releases/download/v1.0.0/SHA256SUMS":
+				if releaseCalls.Add(1) == 1 {
+					http.Redirect(w, r, "/cdn/expired", http.StatusFound)
+					return
+				}
+				http.Redirect(w, r, "/cdn/fresh", http.StatusFound)
+			case "/cdn/expired":
+				expiredCalls.Add(1)
+				w.WriteHeader(statusExpiredRedirect)
+			case "/cdn/fresh":
+				freshCalls.Add(1)
+				_, _ = fmt.Fprintf(w, "%s  tool.tar.gz\n", testHash64)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		client := server.Client()
+		checksum, err := (Client{HTTPClient: client}).fetchChecksumFromFile(t.Context(), server.URL+"/releases/download/v1.0.0/SHA256SUMS", "tool.tar.gz")
+		require.NoError(t, err)
+		assert.Equal(t, testHash64, checksum)
+		assert.EqualValues(t, 2, releaseCalls.Load())
+		assert.EqualValues(t, 1, expiredCalls.Load())
+		assert.EqualValues(t, 1, freshCalls.Load())
+	})
 }
 
 func TestChecksumRetryExhaustionAndPermanent(t *testing.T) {

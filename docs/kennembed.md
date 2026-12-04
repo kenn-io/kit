@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-01T19:31:15Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-04T11:37:33Z" }
 ---
 
 # Installing the local embedding server
@@ -31,6 +31,6 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 ## Publishing bundles
 
-`internal/embedassets.BundleTag` pins the server independently of ordinary kit updates. The current pin is [v0.48.2-face.7](https://github.com/kenn-io/kit/releases/tag/v0.48.2-face.7), which sizes inference threads for CPU limits and includes face inference and all six platform archives with `SHA256SUMS`. For future updates, dispatch `kennembed.yml` with the reviewed release tag and update `BundleTag` after all archives and checksums are attached. The following ordinary kit release carries that pin for consumers.
+`internal/embedassets.BundleTag` pins the server independently of ordinary kit updates, alongside the six platform archive names, sizes, and SHA-256 digests in `internal/embedassets/bundle.go`. `embedlocal.Install` downloads the pinned release archive directly from the release download URL without calling `api.github.com`. The current pin is [v0.48.2-face.7](https://github.com/kenn-io/kit/releases/tag/v0.48.2-face.7), which sizes inference threads for CPU limits and includes face inference and all six platform archives with `SHA256SUMS`. For future updates, dispatch `kennembed.yml` with the reviewed release tag, then update `BundleTag` and all six archive sizes and SHA-256 digests in `internal/embedassets/bundle.go` from the release assets and `SHA256SUMS` after all archives and checksums are attached. The following ordinary kit release carries that pin for consumers.
 
 The workflow builds the selected tag's exact source, checks its embedded source revision, and exercises its native executable. It packages Linux, macOS, and Windows for amd64 and arm64 with runtime libraries and distribution notices. Pull requests build and exercise their checked-out candidate as workflow artifacts. No bundle workflow is required for unrelated kit releases.
