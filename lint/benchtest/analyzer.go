@@ -279,9 +279,9 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 		if scope.parallelUncond {
 			// An unconditional t.Parallel() suspends the subtest until the
 			// parent returns: return only the synchronous pre-suspension state
-			// to the parent body and propagate only post-suspension writes
-			// (and any descendant parallel writes) to the parent test scope's
-			// cleanup phase.
+			// to the parent body and propagate post-suspension and descendant
+			// parallel writes (with their final post-cleanup values) to the
+			// parent test scope's cleanup phase.
 			if len(scope.postWritten) > 0 || scope.parallelPostState != nil {
 				for i := len(fc.scopes) - 2; i >= 0; i-- {
 					if fc.scopes[i].testObj != nil || i == 0 {
@@ -289,14 +289,11 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 						if parent.parallelPostState == nil {
 							parent.parallelPostState = newWallState()
 						}
-						if scope.parallelPostState != nil {
-							parent.parallelPostState.mergeFrom(scope.parallelPostState)
-						}
-						if len(scope.postWritten) > 0 {
-							filtered := exitState.clone()
-							filtered.retain(scope.postWritten)
-							parent.parallelPostState.mergeFrom(filtered)
-						}
+						filtered := exitState.clone()
+						filtered.retain(func(obj types.Object) bool {
+							return scope.postWritten[obj] || scope.parallelPostState.hasObj(obj)
+						})
+						parent.parallelPostState.mergeFrom(filtered)
 						break
 					}
 				}
@@ -394,13 +391,27 @@ func (w *wallState) mergeFrom(other *wallState) bool {
 	return changed
 }
 
-func (w *wallState) retain(objs map[types.Object]bool) {
-	dropBool := func(obj types.Object, _ bool) bool { return !objs[obj] }
+func (w *wallState) hasObj(obj types.Object) bool {
+	if w == nil {
+		return false
+	}
+	if w.wallTime[obj] || w.wallDur[obj] || w.envVars[obj] {
+		return true
+	}
+	if _, ok := w.closures[obj]; ok {
+		return true
+	}
+	_, ok := w.testAliases[obj]
+	return ok
+}
+
+func (w *wallState) retain(keep func(types.Object) bool) {
+	dropBool := func(obj types.Object, _ bool) bool { return !keep(obj) }
 	maps.DeleteFunc(w.wallTime, dropBool)
 	maps.DeleteFunc(w.wallDur, dropBool)
 	maps.DeleteFunc(w.envVars, dropBool)
-	maps.DeleteFunc(w.closures, func(obj types.Object, _ []*ast.FuncLit) bool { return !objs[obj] })
-	maps.DeleteFunc(w.testAliases, func(obj types.Object, _ types.Object) bool { return !objs[obj] })
+	maps.DeleteFunc(w.closures, func(obj types.Object, _ []*ast.FuncLit) bool { return !keep(obj) })
+	maps.DeleteFunc(w.testAliases, func(obj types.Object, _ types.Object) bool { return !keep(obj) })
 }
 
 // mergeBranchFrom joins other into w in place as a sibling branch. Any variable
@@ -1077,9 +1088,6 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 }
 
 func (fc *funcChecker) bindCallParams(params *ast.FieldList, args []argOrigin, calleeState *wallState) {
-	if params == nil {
-		return
-	}
 	objs := make([]types.Object, 0, len(args))
 	for _, field := range params.List {
 		n := max(len(field.Names), 1)
@@ -1209,7 +1217,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 				cleanupRecv, cleanupArgIdx = testingCallReceiver(fc.pass, e)
 			}
 			var argOrigins []argOrigin
-			if len(calledLits) > 0 && len(e.Args) > 0 {
+			if len(calledLits) > 0 {
 				argOrigins = make([]argOrigin, len(e.Args))
 			}
 			for argIdx, arg := range e.Args {
@@ -1444,23 +1452,16 @@ func (fc *funcChecker) markPostWritten(obj types.Object) {
 }
 
 func (fc *funcChecker) captureArgOrigin(arg ast.Expr, state *wallState) argOrigin {
-	lits := fc.resolveClosures(arg, state)
-	if len(lits) > 0 {
-		lits = slices.Clone(lits)
-	}
 	return argOrigin{
 		wt:         fc.isWallTime(arg, state),
 		wd:         fc.isWallDur(arg, state),
 		ev:         fc.exprUsesEnv(arg, state),
-		lits:       lits,
+		lits:       slices.Clone(fc.resolveClosures(arg, state)),
 		testTarget: fc.resolveTestObj(arg, state),
 	}
 }
 
 func (fc *funcChecker) walkAndCaptureArgs(args []ast.Expr, state *wallState) []argOrigin {
-	if len(args) == 0 {
-		return nil
-	}
 	origins := make([]argOrigin, len(args))
 	for i, arg := range args {
 		fc.walkExpr(arg, state)
@@ -1470,9 +1471,6 @@ func (fc *funcChecker) walkAndCaptureArgs(args []ast.Expr, state *wallState) []a
 }
 
 func (fc *funcChecker) captureArgOrigins(args []ast.Expr, state *wallState) []argOrigin {
-	if len(args) == 0 {
-		return nil
-	}
 	origins := make([]argOrigin, len(args))
 	for i, arg := range args {
 		origins[i] = fc.captureArgOrigin(arg, state)

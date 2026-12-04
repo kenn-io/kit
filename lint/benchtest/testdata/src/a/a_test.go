@@ -509,6 +509,23 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 	})
 	emptyParDur = time.Second
 
+	// An outer parallel subtest's t.Cleanup resetting a variable written by an
+	// inner parallel subtest clears the wall-clock origin before root t.Cleanup.
+	nestedCleanupResetDur := time.Second
+	t.Cleanup(func() {
+		assert.Less(t, nestedCleanupResetDur, 2*time.Second)
+	})
+	t.Run("outer-par-cleanup-reset", func(t *testing.T) {
+		t.Run("inner-par-write", func(t *testing.T) {
+			t.Parallel()
+			nestedCleanupResetDur = time.Since(start)
+		})
+		t.Parallel()
+		t.Cleanup(func() {
+			nestedCleanupResetDur = time.Second
+		})
+	})
+
 	// Subtest-local straight-line single-iteration bound does not trigger back-edge taint.
 	t.Run("subtest-single-iter", func(t *testing.T) {
 		var subOne int
