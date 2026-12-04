@@ -57,6 +57,9 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if err != nil {
 		return CheckResult{}, err
 	}
+	if agent == AgentAgy {
+		return checkAgy(ctx, path, opts, hooks), nil
+	}
 	result := CheckResult{Agent: agent, ConfigPath: path}
 	set := func(state CheckState, reason, step string) (CheckResult, error) {
 		result.State, result.Reason, result.NextStep = state, reason, step

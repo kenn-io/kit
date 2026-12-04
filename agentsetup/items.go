@@ -70,7 +70,7 @@ func MCP(agent, name string, server agentmcp.Server) Item {
 // Print writes manual MCP commands without installing or checking items.
 func Print(w io.Writer, opts Options) error {
 	if len(opts.Agents) == 0 {
-		opts.Agents = detectedAgents()
+		opts.Agents = detectedAgents("claude", "codex")
 		if len(opts.Agents) == 0 {
 			opts.Agents = []string{"claude", "codex"}
 		}

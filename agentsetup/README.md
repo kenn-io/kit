@@ -26,10 +26,14 @@ or printing its config. Serialize mutations of the same config path.
 
 `status` (alias `check`) checks **readiness**, not just presence. As with
 aggregate setup, a non-ready result, including unknown, returns
-`agentsetup.ErrNotReady`. Kit currently inspects Claude Code and Codex active
-user configurations. A different config path or an unsupported inspection
-reports unknown. Checking Codex may start its app-server, which can create its
-own state and install bundled skills; it does not grant trust.
+`agentsetup.ErrNotReady`. Kit inspects the active user configuration for Claude
+Code and Codex. For Antigravity CLI, it checks the selected user or workspace
+hook file and resolves the hook executable. Use `/hooks` in Antigravity to see
+which hooks it loaded. Checking Codex may start its app-server, which can
+create its own state and install bundled skills.
+
+Aggregate setup detects `claude`, `codex`, and `agy` on `PATH` when `--agent`
+is omitted.
 
 To preserve an existing `example agent hook` spelling, change the returned
 command's `Use` to `"hook"` and attach it to the application's `agent` group.

@@ -92,6 +92,9 @@
   their commands and gets an explicit yes. Check never writes trust.
 - Codex Check reports its validated workspace through setup's internal hook
   callback before returning Missing, even when no hooks are installed.
+- Antigravity CLI Check inspects the selected user or workspace hooks file
+  without launching the CLI. Match and count only commands owned by the
+  marker, and respect the enabled setting of each group containing them.
 - JSON and YAML writes must preserve symlinked config paths and existing file
   mode bits. `writeConfig` resolves a symlinked path only to create the
   target's directory, then writes through the original path with
