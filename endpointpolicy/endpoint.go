@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -14,7 +13,6 @@ import (
 // The result uses a lowercase scheme and host, drops the default port, and
 // drops a trailing slash. An IPv6 zone is preserved as written, not
 // lowercased, and each percent sign in it is encoded as %25.
-// A port outside 1-65535 is rejected, since no client can connect to it.
 // Userinfo and nonempty query or fragment are rejected so a credential or a
 // cache-buster cannot hide inside the endpoint.
 // Plaintext HTTP is limited to loopback unless trustPrivateNetwork is set.
@@ -37,11 +35,6 @@ func CanonicalEndpoint(raw string, trustPrivateNetwork bool, subject string) (st
 	addr, _, ok := endpointHost(parsed)
 	if !ok {
 		return "", fmt.Errorf("%sendpoint must include a host", prefix)
-	}
-	if port := parsed.Port(); port != "" {
-		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-			return "", fmt.Errorf("%sendpoint port must be between 1 and 65535", prefix)
-		}
 	}
 	if parsed.User != nil {
 		return "", fmt.Errorf("%sendpoint must not include userinfo", prefix)

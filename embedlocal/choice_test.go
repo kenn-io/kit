@@ -118,6 +118,7 @@ func TestServerChoiceInvalid(t *testing.T) {
 		name   string
 		server Server
 	}{
+		{"invalid port", Server{URL: "http://127.0.0.1:99999", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
 		{"plaintext private address", Server{URL: "http://10.0.0.1:4600", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
 		{"empty model", Server{URL: valid.URL, Dimensions: 768, Apps: valid.Apps}},
 		{"zero dimensions", Server{URL: valid.URL, Model: valid.Model, Apps: valid.Apps}},
