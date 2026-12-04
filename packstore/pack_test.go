@@ -558,14 +558,12 @@ func TestNormalizePackedSourceSoftLimitRecognizesPortableSentinels(t *testing.T)
 	assert.False(invalid)
 }
 
-func TestPackTargetDerivedSourcePinLimitKeepsThousandTinySourcesTogether(t *testing.T) {
-	if testing.Short() {
-		t.Skip("creates enough source files to protect the normal packing resource tradeoff")
-	}
+func TestPackTargetDerivedSourcePinLimitKeepsTinySourcesTogether(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
+	const sourceCount = 129
 	var order []Hash
-	for index := range 1_000 {
+	for index := range sourceCount {
 		content := fmt.Appendf(nil, "default pin budget tiny source %04d", index)
 		hash := writeMaintenanceLoose(t, layout, content)
 		catalog.addLoose(hash, layout.LoosePath(hash))
@@ -578,7 +576,7 @@ func TestPackTargetDerivedSourcePinLimitKeepsThousandTinySourcesTogether(t *test
 	stats, err := maintainer.Pack(t.Context(), PackOptions{})
 
 	require.NoError(t, err)
-	assert.Equal(t, 1_000, stats.BlobsPacked)
+	assert.Equal(t, sourceCount, stats.BlobsPacked)
 	assert.Equal(t, 1, stats.PacksSealed, "the normal resource cap must not fragment ordinary tiny-object packs")
 }
 

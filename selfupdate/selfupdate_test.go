@@ -1776,7 +1776,7 @@ func TestInstallBinary(t *testing.T) {
 			}
 		}()
 
-		for i := range 1000 {
+		for i := range 200 {
 			if err := InstallBinary(srcPath, dstPath); err != nil {
 				close(stop)
 				<-done
@@ -1786,7 +1786,7 @@ func TestInstallBinary(t *testing.T) {
 		close(stop)
 		<-done
 
-		if observations.Load() < 1000 {
+		if observations.Load() < 200 {
 			t.Skipf("observer ran only %d times", observations.Load())
 		}
 		if missing.Load() > 0 {

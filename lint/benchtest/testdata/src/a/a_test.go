@@ -1,0 +1,1210 @@
+package a
+
+import (
+	"image"
+	"image/color"
+	"os"
+	"runtime"
+	rdebug "runtime/debug"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func doWork()        {}
+func execSQL(string) {}
+func ready() bool    { return false }
+
+const pkgSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i`
+
+// --- Rule 1: Wall-clock duration comparisons ---
+
+func TestWallClockDurationComparisons(t *testing.T) {
+	start := time.Now()
+	doWork()
+	if time.Since(start) > 100*time.Millisecond { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	elapsed := time.Since(start)
+	if elapsed < time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	if elapsed.Milliseconds() >= 50 { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	perItem := elapsed / 10
+	if perItem <= 5*time.Millisecond { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+
+	end := time.Now()
+	diff := end.Sub(start)
+	if diff > 200*time.Millisecond { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	if time.Time.Sub(end, start) > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	utcStart := time.Now().UTC()
+	if end.Sub(utcStart) > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	assert.Less(t, time.Now().Sub(time.Now().Add(-time.Hour)), time.Second) // want "assert.Less compares wall-clock duration"
+
+	assert.Less(t, time.Since(start), time.Second)           // want "assert.Less compares wall-clock duration"
+	assert.Lessf(t, elapsed, time.Second, "too slow")        // want "assert.Lessf compares wall-clock duration"
+	assert.LessOrEqual(t, diff, 500*time.Millisecond)        // want "assert.LessOrEqual compares wall-clock duration"
+	assert.Greater(t, time.Second, elapsed)                  // want "assert.Greater compares wall-clock duration"
+	assert.GreaterOrEqual(t, time.Since(start), time.Second) // want "assert.GreaterOrEqual compares wall-clock duration"
+
+	req := require.New(t)
+	req.Less(time.Since(start), time.Second)                       // want "require.Less compares wall-clock duration"
+	req.GreaterOrEqualf(elapsed, time.Millisecond, "too fast")     // want "require.GreaterOrEqualf compares wall-clock duration"
+	(*assert.Assertions).Less(assert.New(t), elapsed, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Table-driven range loop with duration assertion is NOT a polling loop.
+	for _, limit := range []time.Duration{time.Second} {
+		if time.Since(start) > limit { // want "wall-clock duration comparison in Test function"
+			t.Fail()
+		}
+	}
+
+	// Counted trial loop that aborts with t.Fatal is NOT a polling loop.
+	for i := 0; i < 5; i++ {
+		if time.Since(start) > 50*time.Millisecond { // want "wall-clock duration comparison in Test function"
+			t.Fatal("trial too slow")
+		}
+	}
+
+	// Counted timing loop is NOT a polling loop.
+	for i := 0; time.Since(start) < time.Second; i++ { // want "wall-clock duration comparison in Test function"
+		doWork()
+	}
+
+	// Geometric trial loop with timeout abort is NOT a polling loop.
+	for size := 1; size <= 64; size *= 2 {
+		if time.Since(start) > time.Second { // want "wall-clock duration comparison in Test function"
+			t.Fatal("trial too slow")
+		}
+	}
+
+	// Stored closure invoked after wall-clock assignment still reports.
+	var lateDur time.Duration
+	checkLate := func() {
+		assert.Less(t, lateDur, time.Second) // want "assert.Less compares wall-clock duration"
+	}
+	lateDur = time.Since(start)
+	checkLate()
+	lateDur = time.Second
+
+	// Direct deferred testify duration comparison is reported.
+	defer assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Nested closure defer runs before the closure returns to its caller.
+	innerDeferDur := time.Second
+	func() {
+		defer func() { innerDeferDur = time.Since(start) }()
+	}()
+	assert.Less(t, innerDeferDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Conditional closure overwrite does not erase incoming wall-clock origin on untaken branch.
+	condClosureDur := time.Since(start)
+	maybeReset := func() {}
+	if ready() {
+		maybeReset = func() { condClosureDur = time.Second }
+	}
+	maybeReset()
+	assert.Less(t, condClosureDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Goroutine writing a wall-clock duration propagates to later observations.
+	asyncDur := time.Second
+	done := make(chan struct{})
+	go func() {
+		asyncDur = time.Since(start)
+		close(done)
+	}()
+	<-done
+	assert.Less(t, asyncDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Parallel subtest suspends until parent returns, so it cannot clear parent wall-clock origins.
+	parDur := time.Since(start)
+	t.Run("parallel", func(t *testing.T) {
+		t.Parallel()
+		parDur = time.Second
+	})
+	assert.Less(t, parDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Nested uncalled closures (such as nested t.Cleanup) are still checked,
+	// including wall-clock durations assigned after registering the inner cleanup.
+	t.Cleanup(func() {
+		cleanupDur := time.Second
+		t.Cleanup(func() {
+			rdebug.SetMemoryLimit(100)              // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+			assert.Less(t, cleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
+		})
+		cleanupDur = time.Since(start)
+	})
+
+	// Continue-only and partial-continue loops preserve wall-clock writes to post-loop code.
+	contDur := time.Second
+	for range 1 {
+		contDur = time.Since(start)
+		continue
+	}
+	assert.Less(t, contDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	partialCont := time.Second
+	for range 3 {
+		partialCont = time.Since(start)
+		if ready() {
+			continue
+		}
+		partialCont = time.Second
+	}
+	assert.Less(t, partialCont, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// ForStmt.Post runs on continue, so wall-clock writes in Post taint subsequent code.
+	postContDur := time.Second
+	for ; ready(); postContDur = time.Since(start) {
+		continue
+	}
+	assert.Less(t, postContDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// ForStmt.Post assertion reachable on continue reports even when fall-through clears the variable.
+	postAssertDur := time.Second
+	for ; ready(); assert.Less(t, postAssertDur, time.Second) { // want "assert.Less compares wall-clock duration"
+		postAssertDur = time.Since(start)
+		if ready() {
+			continue
+		}
+		postAssertDur = time.Second
+	}
+
+	// Composite array and keyed slice literals with 1 initializer element still iterate multiple times.
+	arrRangeDur := time.Second
+	for range [2]int{0} {
+		assert.Less(t, arrRangeDur, time.Second) // want "assert.Less compares wall-clock duration"
+		arrRangeDur = time.Since(start)
+	}
+	keyedRangeDur := time.Second
+	for range []int{9: 0} {
+		assert.Less(t, keyedRangeDur, time.Second) // want "assert.Less compares wall-clock duration"
+		keyedRangeDur = time.Since(start)
+	}
+
+	// Loop-entry non-literal callee stays possible on the first iteration even after a later literal assignment.
+	loopCalleeDur := time.Since(start)
+	loopFn := doWork
+	for range 2 {
+		loopFn()
+		assert.Less(t, loopCalleeDur, time.Second) // want "assert.Less compares wall-clock duration"
+		loopFn = func() { loopCalleeDur = time.Second }
+	}
+
+	// Cleanup registered inside an immediately invoked closure observes later parent wall-clock writes.
+	iifeCleanupDur := time.Second
+	func() {
+		t.Cleanup(func() {
+			assert.Less(t, iifeCleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
+		})
+	}()
+	iifeCleanupDur = time.Since(start)
+
+	// Method-expression (*testing.T).Cleanup still inspects its callback.
+	(*testing.T).Cleanup(t, func() {
+		rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	})
+
+	// Cleanup registered inside a conditionally invoked closure does not unconditionally clear incoming origins.
+	condCleanDur := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, condCleanDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	regCondReset := func() {
+		t.Cleanup(func() { condCleanDur = time.Second })
+	}
+	if ready() {
+		regCondReset()
+	}
+
+	// Cleanup registered through an aliased non-root subtest attaches to that subtest's scope.
+	aliasSubDur := time.Second
+	t.Run("alias-outer", func(t *testing.T) {
+		outerT := t
+		t.Run("alias-inner", func(t *testing.T) {
+			outerT.Cleanup(func() {
+				assert.Less(outerT, aliasSubDur, time.Second) // want "assert.Less compares wall-clock duration"
+			})
+		})
+		aliasSubDur = time.Since(start)
+	})
+	aliasSubDur = time.Second
+
+	// Nested cleanup registered inside a conditionally registered cleanup stays conditional.
+	nestedCondDur := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, nestedCondDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	if ready() {
+		t.Cleanup(func() {
+			t.Cleanup(func() { nestedCondDur = time.Second })
+		})
+	}
+
+	// Finite repeated defer registrations all run in LIFO order (two swaps keep a measured).
+	swapA, swapB := time.Since(start), time.Second
+	swap := func() { swapA, swapB = swapB, swapA }
+	func() {
+		defer swap()
+		defer swap()
+	}()
+	assert.Less(t, swapA, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Self-re-registering cleanup terminates without hanging analysis.
+	var retryCleanup func()
+	retryCleanup = func() {
+		if ready() {
+			t.Cleanup(retryCleanup)
+		}
+	}
+	t.Cleanup(retryCleanup)
+
+	// Goto transfers wall-clock state to the target label.
+	gotoDur := time.Since(start)
+	goto checkGoto
+checkGoto:
+	assert.Less(t, gotoDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Conditional defer does not clear an incoming wall-clock origin on the untaken branch.
+	condDeferDur := time.Since(start)
+	func() {
+		if ready() {
+			defer func() { condDeferDur = time.Second }()
+		}
+	}()
+	assert.Less(t, condDeferDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Ordering assertion inside a deferred closure reached on both return and fall-through exits still reports.
+	singleDeferDiag := time.Since(start)
+	func() {
+		defer func() {
+			assert.Less(t, singleDeferDiag, time.Second) // want "assert.Less compares wall-clock duration"
+		}()
+		if ready() {
+			return
+		}
+	}()
+
+	// Non-literal initial callee preserves incoming wall-clock origin when conditionally overwritten.
+	nonLitDur := time.Since(start)
+	maybeNonLit := doWork
+	if ready() {
+		maybeNonLit = func() { nonLitDur = time.Second }
+	}
+	maybeNonLit()
+	assert.Less(t, nonLitDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Passing elapsed duration into an anonymous function preserves its wall-clock origin.
+	func(d time.Duration) {
+		assert.Less(t, d, time.Second) // want "assert.Less compares wall-clock duration"
+	}(time.Since(start))
+
+	// Deferred anonymous function arguments are evaluated at defer registration time.
+	defArgDur := time.Since(start)
+	func() {
+		defer func(d time.Duration) {
+			assert.Less(t, d, time.Second) // want "assert.Less compares wall-clock duration"
+		}(defArgDur)
+		defArgDur = time.Second
+	}()
+
+	// Call arguments are evaluated left-to-right, so a later argument resetting
+	// the source variable does not erase an earlier argument's wall-clock origin.
+	orderedDeferDur := time.Since(start)
+	func() {
+		defer func(a time.Duration, _ bool) {
+			assert.Less(t, a, time.Second) // want "assert.Less compares wall-clock duration"
+		}(orderedDeferDur.Abs(), func() bool {
+			orderedDeferDur = time.Second
+			return true
+		}())
+	}()
+	orderedGoDur := time.Since(start)
+	go func(a time.Duration, _ bool) {
+		assert.Less(t, a, time.Second) // want "assert.Less compares wall-clock duration"
+	}(orderedGoDur.Abs(), func() bool {
+		orderedGoDur = time.Second
+		return true
+	}())
+	orderedDirectDur := time.Since(start)
+	func(a time.Duration, _ bool) {
+		assert.Less(t, a, time.Second) // want "assert.Less compares wall-clock duration"
+	}(orderedDirectDur.Abs(), func() bool {
+		orderedDirectDur = time.Second
+		return true
+	}())
+
+	// Short-circuit && and || right-hand operands may be skipped, so overwrites there are conditional.
+	scAndDur := time.Since(start)
+	_ = ready() && func() bool {
+		scAndDur = time.Second
+		return true
+	}()
+	assert.Less(t, scAndDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	scOrDur := time.Since(start)
+	_ = ready() || func() bool {
+		scOrDur = time.Second
+		return true
+	}()
+	assert.Less(t, scOrDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Post-t.Parallel() wall-clock writes are visible to parent t.Cleanup (which runs after subtests).
+	parCleanupDur := time.Second
+	t.Cleanup(func() {
+		assert.Less(t, parCleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	t.Run("par-cleanup-write", func(t *testing.T) {
+		t.Parallel()
+		parCleanupDur = time.Since(start)
+	})
+
+	// A descendant parallel subtest started before its enclosing subtest calls
+	// t.Parallel() still finishes before root t.Cleanup.
+	nestedParCleanupDur := time.Second
+	t.Cleanup(func() {
+		assert.Less(t, nestedParCleanupDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	t.Run("outer-late-par", func(t *testing.T) {
+		t.Run("inner-early-par", func(t *testing.T) {
+			t.Parallel()
+			nestedParCleanupDur = time.Since(start)
+		})
+		t.Parallel()
+	})
+
+	// Parallel subtest calling t.Parallel() through an immediately invoked closure still suspends.
+	iifeParDur := time.Since(start)
+	t.Run("iife-parallel", func(t *testing.T) {
+		func() { t.Parallel() }()
+		iifeParDur = time.Second
+	})
+	assert.Less(t, iifeParDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// An early return in a helper before t.Parallel() leaves the subtest synchronous on that path.
+	helperRetParDur := time.Second
+	t.Run("helper-ret-parallel", func(t *testing.T) {
+		func() {
+			if ready() {
+				return
+			}
+			t.Parallel()
+		}()
+		helperRetParDur = time.Since(start)
+	})
+	assert.Less(t, helperRetParDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Zero-iteration loop cannot clear an incoming wall-clock origin.
+	maybeCleared := time.Since(start)
+	for range []int{} {
+		maybeCleared = time.Second
+	}
+	assert.Less(t, maybeCleared, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Subtest and goroutine bodies inside Test* are still checked.
+	t.Run("subtest", func(t *testing.T) {
+		subStart := time.Now()
+		assert.Less(t, time.Since(subStart), time.Second) // want "assert.Less compares wall-clock duration"
+	})
+	go func() {
+		gStart := time.Now()
+		if time.Since(gStart) > time.Second { // want "wall-clock duration comparison in Test function"
+			doWork()
+		}
+	}()
+}
+
+func TestFixedTimestampMathIsAllowed(t *testing.T) {
+	t1 := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	t2 := time.Date(2025, 1, 1, 0, 1, 0, 0, time.UTC)
+	d := t2.Sub(t1)
+	if d > time.Second {
+		_ = d
+	}
+	assert.Less(t, t2.Sub(t1), 2*time.Minute)
+
+	parsed1, _ := time.Parse(time.RFC3339, "2025-01-01T00:00:00Z")
+	parsed2, _ := time.Parse(time.RFC3339, "2025-01-01T00:05:00Z")
+	assert.Greater(t, parsed2.Sub(parsed1), time.Minute)
+	// Exact equality check is not an ordering comparison.
+	start := time.Now()
+	assert.Equal(t, time.Duration(0), time.Since(start))
+
+	// Overwriting a wall-clock variable with a deterministic value clears its origin.
+	reused := time.Since(start)
+	t.Log(reused)
+	reused = time.Second
+	assert.Less(t, reused, 2*time.Second)
+
+	// Earlier deterministic comparison before a later timing assignment is allowed.
+	ordered := time.Second
+	assert.Less(t, ordered, 2*time.Second)
+	ordered = time.Since(start)
+	t.Log(ordered)
+
+	// Overwriting a time.Now variable with a fixed timestamp clears its origin.
+	ts := time.Now()
+	ts = t1
+	if t2.Sub(ts) > time.Second {
+		doWork()
+	}
+
+	// Offset and truncated timestamps produce fixture or calendar anchors.
+	future := time.Now().Add(time.Hour)
+	if t2.Sub(future) > time.Second || future.Sub(t2) > time.Second {
+		doWork()
+	}
+	midnight := time.Now().Truncate(24 * time.Hour)
+	assert.LessOrEqual(t, t2.Sub(midnight), 30*24*time.Hour)
+	quantized := time.Now().UTC().Truncate(time.Microsecond)
+	assert.Less(t, t2.Sub(quantized), time.Hour)
+
+	// Deferred closure writes do not affect earlier deterministic comparisons.
+	deferDur := time.Second
+	defer func() { deferDur = time.Since(start) }()
+	assert.Less(t, deferDur, 2*time.Second)
+
+	// Loop-body overwrite before back edge does not taint the next iteration.
+	loopDur := time.Second
+	for range 2 {
+		assert.Less(t, loopDur, 2*time.Second)
+		loopDur = time.Since(start)
+		loopDur = time.Second
+	}
+
+	// Returning branch assigning wall-clock duration does not taint later deterministic code.
+	retDur := time.Second
+	if ready() {
+		retDur = time.Since(start)
+		return
+	}
+	assert.Less(t, retDur, 2*time.Second)
+
+	// Synchronous subtest defer resetting elapsed duration runs before parent continues.
+	subReset := time.Since(start)
+	t.Run("sync-defer-reset", func(t *testing.T) {
+		defer func() { subReset = time.Second }()
+	})
+	assert.Less(t, subReset, 2*time.Second)
+
+	// Resetting a measured duration before t.Parallel() completes synchronously before parent resumes.
+	preParReset := time.Since(start)
+	t.Run("pre-parallel-reset", func(t *testing.T) {
+		preParReset = time.Second
+		t.Parallel()
+	})
+	assert.Less(t, preParReset, 2*time.Second)
+
+	// Wall-clock assignment after t.Parallel() does not run until after the parent body returns.
+	postParWrite := time.Second
+	t.Run("post-parallel-write", func(t *testing.T) {
+		t.Parallel()
+		postParWrite = time.Since(start)
+	})
+	assert.Less(t, postParWrite, 2*time.Second)
+
+	// A parallel subtest that does not write a captured variable does not resurrect its pre-reset origin in parent cleanup.
+	emptyParDur := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, emptyParDur, 2*time.Second)
+	})
+	t.Run("empty-parallel", func(t *testing.T) {
+		t.Parallel()
+	})
+	emptyParDur = time.Second
+
+	// An outer parallel subtest's t.Cleanup resetting a variable written by an
+	// inner parallel subtest clears the wall-clock origin before root t.Cleanup.
+	nestedCleanupResetDur := time.Second
+	t.Cleanup(func() {
+		assert.Less(t, nestedCleanupResetDur, 2*time.Second)
+	})
+	t.Run("outer-par-cleanup-reset", func(t *testing.T) {
+		t.Run("inner-par-write", func(t *testing.T) {
+			t.Parallel()
+			nestedCleanupResetDur = time.Since(start)
+		})
+		t.Parallel()
+		t.Cleanup(func() {
+			nestedCleanupResetDur = time.Second
+		})
+	})
+
+	// Subtest-local straight-line single-iteration bound does not trigger back-edge taint.
+	t.Run("subtest-single-iter", func(t *testing.T) {
+		var subOne int
+		subOne = 1
+		d := time.Second
+		for range subOne {
+			assert.Less(t, d, 2*time.Second)
+			d = time.Since(start)
+		}
+	})
+
+	// Never-invoked closure containing t.Parallel() does not mark a synchronous subtest suspended.
+	uncalledParReset := time.Since(start)
+	t.Run("uncalled-parallel", func(t *testing.T) {
+		f := func() { t.Parallel() }
+		_ = f
+		uncalledParReset = time.Second
+	})
+	assert.Less(t, uncalledParReset, 2*time.Second)
+
+	// Cleanup runs at test exit after unconditional overwrite to a constant duration.
+	cleanupReset := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, cleanupReset, 2*time.Second)
+	})
+	cleanupReset = time.Second
+
+	// Repeated cleanup registrations (one conditional, one unconditional) both run.
+	repCleanDur := time.Since(start)
+	t.Cleanup(func() {
+		assert.Less(t, repCleanDur, 2*time.Second)
+	})
+	resetRep := func() { repCleanDur = time.Second }
+	t.Cleanup(resetRep)
+	if ready() {
+		t.Cleanup(resetRep)
+	}
+
+	// Reusing a helper callback as a t.Run subtest clears stale parameter aliases from prior direct calls.
+	reusedSubDur := time.Since(start)
+	subCB := func(inner *testing.T) {
+		inner.Cleanup(func() { reusedSubDur = time.Second })
+	}
+	subCB(t)
+	reusedSubDur = time.Since(start)
+	t.Run("reused-subtest-cb", subCB)
+	assert.Less(t, reusedSubDur, 2*time.Second)
+
+	// Guaranteed-nonempty loop overwriting elapsed duration clears it for subsequent code.
+	nonEmptyDur := time.Since(start)
+	for range 1 {
+		nonEmptyDur = time.Second
+	}
+	assert.Less(t, nonEmptyDur, 2*time.Second)
+
+	// Single-iteration loops have no back edge, so a post-assertion write does not taint them.
+	singleIterDur := time.Second
+	for range 1 {
+		assert.Less(t, singleIterDur, 2*time.Second)
+		singleIterDur = time.Since(start)
+	}
+	singleForDur := time.Second
+	for i := 0; i < 1; i++ {
+		assert.Less(t, singleForDur, 2*time.Second)
+		singleForDur = time.Since(start)
+	}
+
+	// Switch break inside a loop exits the switch, not the loop.
+	switchLoopDur := time.Since(start)
+	for {
+		switch {
+		default:
+			break
+		}
+		switchLoopDur = time.Second
+		break
+	}
+	assert.Less(t, switchLoopDur, 2*time.Second)
+}
+
+func TestPollingLoopsAreAllowed(t *testing.T) {
+	start := time.Now()
+	for time.Since(start) < 2*time.Second {
+		if ready() {
+			break
+		}
+	}
+	for ; time.Since(start) < 5*time.Second; doWork() {
+		if ready() {
+			break
+		}
+	}
+	for pollStart := time.Now(); time.Since(pollStart) < 5*time.Second; doWork() {
+		if ready() {
+			break
+		}
+	}
+	for {
+		if ready() {
+			break
+		}
+		if time.Since(start) > 2*time.Second {
+			break
+		}
+	}
+	for !ready() {
+		if time.Since(start) >= 2*time.Second {
+			return
+		}
+	}
+	for !ready() {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("timed out")
+		}
+	}
+	for !ready() {
+		if time.Since(start) > 5*time.Second {
+			require.FailNow(t, "timed out")
+		}
+	}
+	for {
+		if ready() {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			panic("timed out")
+		}
+	}
+	for ; !ready(); doWork() {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("timed out")
+		}
+	}
+	for attempt := 1; ; attempt++ {
+		if ready() {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("timed out after %d attempts", attempt)
+		}
+	}
+	require.Eventually(t, func() bool {
+		return time.Since(start) >= 300*time.Millisecond
+	}, 5*time.Second, 50*time.Millisecond)
+	namedPoll := func() bool {
+		return time.Since(start) >= 300*time.Millisecond
+	}
+	require.Eventually(t, namedPoll, 5*time.Second, 50*time.Millisecond)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		if time.Since(start) < 100*time.Millisecond {
+			doWork()
+		}
+		assert.Less(c, time.Since(start), 2*time.Second)
+	}, 5*time.Second, 50*time.Millisecond)
+	assert.Never(t, func() bool {
+		return time.Since(start) > 10*time.Second
+	}, 2*time.Second, 50*time.Millisecond)
+}
+
+// --- Rule 2: Process-global allocation and memory probes ---
+
+func TestMemoryAndAllocProbes(t *testing.T) {
+	_ = testing.AllocsPerRun(10, doWork) // want "testing.AllocsPerRun probes process-global allocations or memory"
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	var gc rdebug.GCStats
+	rdebug.ReadGCStats(&gc) // want "debug.ReadGCStats probes process-global allocations or memory"
+	prev := rdebug.SetMemoryLimit(-1)
+	rdebug.SetMemoryLimit(prev) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	rdebug.SetMemoryLimit(0)    // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	rdebug.SetMemoryLimit(100)  // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+}
+
+// --- Rule 3: Env-gated scale drills disguised as Test* ---
+
+func TestScaleInsert(t *testing.T) { // want "TestScaleInsert looks like an env-gated scale or performance drill"
+	if os.Getenv("RUN_SCALE") == "" {
+		t.Skip("set RUN_SCALE=1")
+	}
+	doWork()
+}
+
+func TestPerfLookupEnv(t *testing.T) { // want "TestPerfLookupEnv looks like an env-gated scale or performance drill"
+	if _, ok := os.LookupEnv("RUN_PERF"); !ok {
+		t.Skipf("skipping %s", "perf")
+	}
+	doWork()
+}
+
+func TestScaleTBSkip(t *testing.T) { // want "TestScaleTBSkip looks like an env-gated scale or performance drill"
+	var tb testing.TB = t
+	flag := os.Getenv("RUN_SCALE")
+	if flag == "" {
+		tb.Skip("skip via testing.TB")
+	}
+	doWork()
+}
+
+func TestStressTimed(t *testing.T) { // want "TestStressTimed measures wall-clock duration in a scale or performance Test function"
+	start := time.Now()
+	doWork()
+	t.Log(time.Since(start))
+}
+
+func TestPerfSubTimed(t *testing.T) { // want "TestPerfSubTimed measures wall-clock duration in a scale or performance Test function"
+	start := time.Now()
+	doWork()
+	t.Log(time.Now().Sub(start))
+}
+
+func TestBenchQuery(t *testing.T) { // want "TestBenchQuery looks like an env-gated scale or performance drill"
+	if os.Getenv("BENCH") == "" {
+		t.SkipNow()
+	}
+	doWork()
+}
+
+func TestSoakConnections(t *testing.T) { // want "TestSoakConnections measures wall-clock duration"
+	start := time.Now()
+	t.Log(time.Since(start))
+}
+
+func TestLoadDrill(t *testing.T) { // want "TestLoadDrill looks like an env-gated scale or performance drill"
+	if os.Getenv("DRILL") == "" {
+		t.Skip("drill disabled")
+	}
+}
+
+// Negative cases for Rule 3: false-friend names, unlinked env/skip, or polling-only time.Since.
+func TestPerformUpdate(t *testing.T) {
+	if os.Getenv("RUN_UPDATE") == "" {
+		t.Skip("env not set")
+	}
+	start := time.Now()
+	t.Log(time.Since(start))
+}
+
+func TestWorkbenchEnv(t *testing.T) {
+	if os.Getenv("WORKBENCH") == "" {
+		t.Skip("not set")
+	}
+}
+
+func TestDrillDownNavigation(t *testing.T) {
+	doWork()
+}
+
+func TestScaleUnitLogic(t *testing.T) {
+	if os.Getenv("SOME_FLAG") == "" {
+		doWork()
+	}
+}
+
+func TestScaleUnrelatedEnvAndSkip(t *testing.T) {
+	_ = os.Getenv("HOME")
+	if testing.Short() {
+		t.Skip("short")
+	}
+	if msg := os.Getenv("SKIP_MSG"); testing.Short() {
+		t.Skip(msg)
+	}
+}
+
+func TestScaleOverwrittenEnvFlag(t *testing.T) {
+	flag := os.Getenv("RUN_SCALE") == ""
+	flag = testing.Short()
+	if flag {
+		t.Skip("short")
+	}
+}
+
+func TestScaleDownWaitsForDrain(t *testing.T) {
+	start := time.Now()
+	for time.Since(start) < time.Second {
+		if ready() {
+			break
+		}
+	}
+}
+
+// --- Rule 4: Large-N seeding loops and SQL generators ---
+
+func TestLargeSeedingLoops(t *testing.T) {
+	for range 1000 { // want "range over 1000 in a Test function"
+		doWork()
+	}
+	const seedCount = 5000
+	for i := range seedCount { // want "range over 5000 in a Test function"
+		_ = i
+	}
+	localN := 10000
+	for range localN { // want "range over 10000 in a Test function"
+		doWork()
+	}
+	for i := 0; i < localN; i++ { // want "loop runs 10000 iterations in a Test function"
+		_ = i
+	}
+	const datasetSize = 50000
+	for range datasetSize { // want "range over 50000 in a Test function"
+		doWork()
+	}
+	for range 1 << 20 { // want "range over 1048576 in a Test function"
+		doWork()
+	}
+	for i := 0; i < 2500; i++ { // want "loop runs 2500 iterations in a Test function"
+		_ = i
+	}
+	for i := 0; 5000 > i; i++ { // want "loop runs 5000 iterations in a Test function"
+		_ = i
+	}
+	const rowLimit = 1000
+	for i := 0; rowLimit > i; i++ { // want "loop runs 1000 iterations in a Test function"
+		_ = i
+	}
+	for i := 0; i < 2000; i = i + 2 { // want "loop runs 1000 iterations in a Test function"
+		_ = i
+	}
+	for i := 1; i <= 1000; i++ { // want "loop runs 1000 iterations in a Test function"
+		_ = i
+	}
+	for i := 2000; i > 0; i-- { // want "loop runs 2000 iterations in a Test function"
+		_ = i
+	}
+	for i := 3000; i > 0; i -= 2 { // want "loop runs 1500 iterations in a Test function"
+		_ = i
+	}
+	k := 0
+	for ; k < 5000; k++ { // want "loop runs 5000 iterations in a Test function"
+		_ = k
+	}
+	m := 0
+	for ; m < 5000; m = m + 1 { // want "loop runs 5000 iterations in a Test function"
+		_ = m
+	}
+	var z int
+	for ; z < 1000; z++ { // want "loop runs 1000 iterations in a Test function"
+		_ = z
+	}
+	const rowCount = 4096
+	for range rowCount { // want "range over 4096 in a Test function"
+		doWork()
+	}
+	t.Run("subtest-var-bound", func(t *testing.T) {
+		var subN int
+		subN = 5000
+		for range subN { // want "range over 5000 in a Test function"
+			doWork()
+		}
+	})
+	frame := image.NewNRGBA(image.Rect(0, 0, 5000, 2))
+	for x := range 5000 { // want "range over 5000 in a Test function"
+		frame.Set(x, 0, color.NRGBA{A: 255})
+		doWork()
+	}
+	for x := range 70000 { // want "range over 70000 in a Test function"
+		frame.Set(x, 0, color.NRGBA{A: 255})
+	}
+}
+
+func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
+	for range 999 {
+		doWork()
+	}
+	for i := 0; i < 500; i++ {
+		_ = i
+	}
+	// Starts near the bound: only 10 iterations.
+	for i := 990; i < 1000; i++ {
+		_ = i
+	}
+	// Init outside loop near bound: only 10 iterations.
+	k := 4990
+	for ; k < 5000; k++ {
+		_ = k
+	}
+	// Mutated before loop: entry value is not proven to be 0.
+	p := 0
+	p += 4990
+	for ; p < 5000; p++ {
+		_ = p
+	}
+	// Overwritten by a range variable before loop: not proven to still be 5000.
+	rn := 5000
+	for rn = range 10 {
+		_ = rn
+	}
+	for range rn {
+		doWork()
+	}
+	// Assigned after loop: zero-valued loop runs 0 iterations.
+	var lateN int
+	for range lateN {
+		doWork()
+	}
+	lateN = 5000
+	_ = lateN
+	// Guaranteed first-iteration exits run once despite large nominal bound.
+	for range 5000 {
+		doWork()
+		break
+	}
+	for i := 0; i < 5000; i++ {
+		_ = i
+		break
+	}
+	// Compound init in for header is not a direct assignment to 1.
+	c := 4990
+	for c += 1; c < 5000; c++ {
+		_ = c
+	}
+	// Mutated inside loop body: runs only 10 iterations.
+	for i := 0; i < 5000; i++ {
+		i += 499
+	}
+	// Geometric loop: only 17 iterations.
+	for size := 1; size <= 65536; size *= 2 {
+		_ = size
+	}
+	// Strided loop: ceil(4000 / 512) = 8 iterations (non-power-of-two bound).
+	for off := 0; off < 4000; off += 512 {
+		_ = off
+	}
+	// Byte/size allocations and power-of-two byte loops.
+	buf := make([]byte, 4096)
+	for i := range 4096 {
+		buf[i] = byte(i)
+	}
+	for i := 1; i < 4096; i++ {
+		buf[i] = byte(i)
+	}
+	bigBuf := make([]byte, 1<<20)
+	for i := range 1 << 20 {
+		bigBuf[i] = byte(i)
+	}
+	for i := 0; i < 1<<12; i++ {
+		_ = i
+	}
+	for i := 0; i < 4*1024; i++ {
+		_ = i
+	}
+	const bufSize = 5000
+	for range bufSize {
+		doWork()
+	}
+	// Pure stdlib pixel-buffer initialization loops up to maxUncheckedPowerOfTwo.
+	frame := image.NewNRGBA(image.Rect(0, 0, 5000, 2))
+	for x := range 5000 {
+		frame.Set(x, 0, color.NRGBA{R: uint8(x % 255), A: 255})
+	}
+}
+
+func TestSQLGenerators(t *testing.T) {
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 1000) i`)                                                   // want "SQL generate_series generates 1000 rows in a Test function"
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1,10000) i`)                                                   // want "SQL generate_series generates 10000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 4096) SELECT x FROM n`)               // want "SQL WITH RECURSIVE generates 4096 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000) SELECT x FROM n`)                // want "SQL WITH RECURSIVE generates 1000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 1000) SELECT x FROM n`)               // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
+	execSQL(`WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)              // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+2 FROM n WHERE x < 2000) SELECT x FROM n`)                // want "SQL WITH RECURSIVE generates 1001 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 2000 LIMIT 1500) SELECT x FROM n`)     // want "SQL WITH RECURSIVE generates 1500 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 OR x < 5000) SELECT x FROM n`)      // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT count(*) FROM n LIMIT 1`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) " +                                             // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
+		"SELECT x FROM n LIMIT 2000")
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) INSERT INTO docs SELECT x FROM n LIMIT 5000 RETURNING id`)        // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE "n"(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM "n" WHERE x < 5000) SELECT x FROM "n"`)                            // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n AS (SELECT 1 AS "x" UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)                              // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x > 0 AND x < 5000) SELECT x FROM n`)                        // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x >= 1 AND x < 5000) SELECT x FROM n`)                       // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 0 UNION ALL SELECT x+1, (SELECT 1 FROM t LIMIT 1) FROM n WHERE x < 5000) SELECT x FROM n`) // want "SQL WITH RECURSIVE generates 5000 rows in a Test function"
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT (SELECT 1 FROM t LIMIT 1), x FROM n LIMIT 2000`)           // want "SQL WITH RECURSIVE generates 2000 rows in a Test function"
+
+	// Local const reported once at declaration, not at call sites.
+	const localSeedSQL = `INSERT INTO docs SELECT i FROM generate_series(1, 5000) i` // want "SQL generate_series generates 5000 rows in a Test function"
+	execSQL(localSeedSQL)
+	execSQL(localSeedSQL)
+
+	// Package-level const reported once per test even when used twice.
+	execSQL(pkgSeedSQL) // want "SQL generate_series generates 5000 rows in a Test function"
+	execSQL(pkgSeedSQL)
+
+	// Small SQL generators, stepped/geometric/arithmetic CTEs, LIMIT caps, and masked strings/identifiers are allowed.
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 500) i`)
+	execSQL(`INSERT INTO docs SELECT i FROM generate_series(1, 2000, 10) i`)
+	execSQL(`SELECT 'generate_series(1, 5000)'`)
+	execSQL(`SELECT E'it\'s generate_series(1, 5000)'`)
+	execSQL(`SELECT "generate_series(1, 5000)" FROM docs`)
+	execSQL(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 999) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+100 FROM n WHERE x < 1000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 1000 / 100) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE (x < 5000) AND x < 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 AND (x < 20 OR x < 5000)) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 5000 / 1000`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x*2 FROM n WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 10 LIMIT 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE ids(id) AS (SELECT 40001 UNION ALL SELECT id+1 FROM ids WHERE id < 40010) SELECT id FROM ids`)
+	execSQL(`WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM a WHERE x < 10) SELECT x FROM a; WITH RECURSIVE b(y) AS (SELECT 40001 UNION ALL SELECT y+1 FROM b WHERE y < 40010) SELECT y FROM b`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5) SELECT x FROM n; SELECT * FROM big WHERE id < 5000`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x != 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x <> 17) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x = 1) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND x > 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND 10 < x) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000 AND "x" > 10) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 1 UNION ALL SELECT x+1, y+1 FROM n WHERE x < 5000 AND y < 5) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x, enabled) AS (SELECT 1, false UNION ALL SELECT x+1, enabled FROM n WHERE x < 5000 AND "enabled") SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x, y) AS (SELECT 1, 5000 UNION ALL SELECT y+1, y+1 FROM n WHERE y < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n("X", x) AS (SELECT 1, 5000 UNION ALL SELECT x+1, x+1 FROM n WHERE x < 5000) SELECT * FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n JOIN cap ON n.x = cap.x WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT x FROM n LIMIT 5000e-3`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1e4 UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), copy(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed WHERE x < 5000) SELECT x FROM copy`)
+	execSQL(`WITH RECURSIVE seed(x) AS (SELECT 1), n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seed AS n WHERE x < 5000) SELECT x FROM n`)
+	execSQL(`WITH RECURSIVE n(x) AS (SELECT 1), "N"(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000) SELECT x FROM "N"`)
+	execSQL(`WITH RECURSIVE anc AS (SELECT id, parent_id FROM nodes WHERE parent_id IS NULL UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN anc a ON n.parent_id = a.id) SELECT * FROM anc WHERE created_at < 1700000000 LIMIT 1000`)
+}
+
+// --- Exemptions: synctest.Test bubbles, Benchmark*, Fuzz*, TestMain, helpers, methods ---
+
+func TestExemptInsideSynctestBubble(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		doWork()
+		if time.Since(start) > time.Second {
+			t.Fail()
+		}
+		assert.Less(t, time.Since(start), time.Second)
+		// Non-clock checks still apply inside a synctest bubble.
+		_ = testing.AllocsPerRun(10, doWork) // want "testing.AllocsPerRun probes process-global allocations or memory"
+		for range 5000 {                     // want "range over 5000 in a Test function"
+			doWork()
+		}
+		execSQL(`SELECT i FROM generate_series(1, 5000) i`) // want "SQL generate_series generates 5000 rows in a Test function"
+	})
+
+	// Fake-clock duration assigned inside a bubble and asserted outside is deterministic.
+	var bubbleElapsed time.Duration
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		doWork()
+		bubbleElapsed = time.Since(start)
+	})
+	assert.Less(t, bubbleElapsed, 2*time.Second)
+
+	// Named bubble callback only clears captured wall-clock origin when invoked.
+	outerStart := time.Now()
+	outerElapsed := time.Since(outerStart)
+	namedBubble := func(t *testing.T) {
+		s := time.Now()
+		outerElapsed = time.Since(s)
+	}
+	assert.Less(t, outerElapsed, 2*time.Second) // want "assert.Less compares wall-clock duration"
+	synctest.Test(t, namedBubble)
+	assert.Less(t, outerElapsed, 2*time.Second)
+
+	// Updating an outer wall-clock duration inside a bubble preserves its wall origin.
+	inherited := time.Since(outerStart)
+	synctest.Test(t, func(t *testing.T) {
+		inherited = inherited + time.Second
+	})
+	assert.Less(t, inherited, 2*time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Conditional overwrite inside a bubble preserves the wall origin on the untaken path.
+	condElapsed := time.Since(outerStart)
+	synctest.Test(t, func(t *testing.T) {
+		if ready() {
+			condElapsed = time.Second
+		}
+	})
+	assert.Less(t, condElapsed, 2*time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Cleanup registered on synctest.Test's inner testing.T runs before synctest.Test returns.
+	bubbleCleanupReset := time.Since(outerStart)
+	synctest.Test(t, func(t *testing.T) {
+		t.Cleanup(func() {
+			bubbleCleanupReset = time.Second
+		})
+	})
+	assert.Less(t, bubbleCleanupReset, 2*time.Second)
+
+	bubbleFn := func(t *testing.T) {
+		start := time.Now()
+		assert.Less(t, time.Since(start), time.Second)
+	}
+	synctest.Test(t, bubbleFn)
+
+	// A by-name callback also called directly outside synctest.Test is NOT exempt.
+	mixedFn := func(t *testing.T) {
+		start := time.Now()
+		assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+	}
+	synctest.Test(t, mixedFn)
+	mixedFn(t)
+}
+
+func TestScaleBubbleTimedIsAllowed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		doWork()
+		t.Log(time.Since(start))
+	})
+}
+
+func TestScaleBubbleEnvSkipStillFlagged(t *testing.T) { // want "TestScaleBubbleEnvSkipStillFlagged looks like an env-gated scale or performance drill"
+	synctest.Test(t, func(t *testing.T) {
+		if os.Getenv("RUN_SCALE") == "" {
+			t.Skip("set RUN_SCALE=1")
+		}
+	})
+}
+
+func BenchmarkAllowed(b *testing.B) {
+	start := time.Now()
+	if time.Since(start) > time.Second {
+		b.Fail()
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	_ = testing.AllocsPerRun(10, doWork)
+	for range 5000 {
+		doWork()
+	}
+	execSQL(`SELECT i FROM generate_series(1, 5000) i`)
+}
+
+func FuzzAllowed(f *testing.F) {
+	f.Fuzz(func(t *testing.T, _ []byte) {
+		start := time.Now()
+		if time.Since(start) > time.Second {
+			t.Fail()
+		}
+		for range 5000 {
+			doWork()
+		}
+	})
+}
+
+func TestMain(m *testing.M) {
+	for range 5000 {
+		doWork()
+	}
+	os.Exit(m.Run())
+}
+
+type fakeSuite struct{}
+
+func (fakeSuite) TestMethodIgnored(t *testing.T) {
+	for range 5000 {
+		doWork()
+	}
+}
+
+func Testlower(t *testing.T) {
+	for range 5000 {
+		doWork()
+	}
+}
+
+func seedHelper() {
+	for range 5000 {
+		doWork()
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+}

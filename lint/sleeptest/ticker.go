@@ -7,6 +7,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ast/inspector"
+
+	"go.kenn.io/kit/lint/internal/astutil"
 )
 
 // Follow direct time.Tick / time.NewTicker expressions and variables
@@ -113,10 +115,10 @@ func checkTickerWaits(pass *analysis.Pass, inspect *inspector.Inspector, check f
 	origin = func(expr ast.Expr, ticker bool, seen map[*types.Var]bool) string {
 		switch e := ast.Unparen(expr).(type) {
 		case *ast.CallExpr:
-			if ticker && isPackageFunc(pass, e, "time", "NewTicker") {
+			if ticker && astutil.IsPackageFunc(pass, e, "time", "NewTicker") {
 				return "time.NewTicker"
 			}
-			if !ticker && isPackageFunc(pass, e, "time", "Tick") {
+			if !ticker && astutil.IsPackageFunc(pass, e, "time", "Tick") {
 				return "time.Tick"
 			}
 		case *ast.SelectorExpr:

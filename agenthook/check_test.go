@@ -299,7 +299,6 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, time.Second)
 				defer cancel()
 			}
-			started := time.Now()
 			var result CheckResult
 			if tc.cancelDuringCleanup {
 				var cancel context.CancelCauseFunc
@@ -322,11 +321,26 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					require.FailNow(t, "cancellation must finish the check")
 				}
+			} else if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
+				// Bound completion below codexapp.Start's 10s internal ceiling so a
+				// regression that ignores the 1s caller deadline fails instead of
+				// passing after the 10s timeout fires.
+				finished := make(chan struct{})
+				var checkResult CheckResult
+				var checkErr error
+				go func() {
+					checkResult, checkErr = Check(ctx, AgentCodex, opts)
+					close(finished)
+				}()
+				select {
+				case <-finished:
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "the caller deadline must bound the native check")
+				}
+				result, err = checkResult, checkErr
+				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
 			} else {
 				result, err = Check(ctx, AgentCodex, opts)
-			}
-			if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
-				assert.Less(t, time.Since(started), 3*time.Second, "the caller deadline must bound the native check")
 			}
 			require.NoError(t, err)
 			if tc.launches > 0 {

@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: claude-code/claude-opus-5.5, at: "2026-12-03T21:35:26Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T21:50:30Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -35,12 +35,15 @@ exception; golangci-lint still suppresses every `kennlint` analyzer on that
 line, whichever rule the label names.
 
 `deadlinetest` stays enabled through `kennlint`, including on routine plugin
-upgrades. `kennnolint` has a custom definition in the canonical configuration
-but remains disabled there. Kit enables it in its overlay. Consumers enable
-it after adding rule labels and reasons to their suppressions.
+upgrades. `benchtest` defaults to off in the canonical plugin settings
+(`benchtest.enabled: false`) so repositories can audit existing tests and opt
+in through their overlay (`benchtest.enabled: true`). `kennnolint` has a custom
+definition in the canonical configuration but remains disabled there. Kit
+enables both `benchtest` and `kennnolint` in its overlay.
 
 | Analyzer | Reports |
 | --- | --- |
+| `benchtest` | Wall-clock duration comparisons, process-global memory or allocation probes, env-gated or timed scale drills, and 1000+ iteration loops or SQL row generators inside `func Test*(t *testing.T)`. `synctest.Test` bubbles exempt only the wall-clock timing checks. Off by default; set `benchtest.enabled: true` in plugin settings to enable it. |
 | `sqlclosecheck`, `rowserrcheck` | SQL resource closure and iteration errors, including returned ownership and shared scanners across packages. The kit versions extend the upstream checks; do not enable the duplicate built-in checks. |
 | `interfacecheck` | Mark a base interface declaration with `//kit:interfacecheck`. Types implementing that base must assert each exported, non-generic interface in its package whose explicitly declared method IDs overlap the type's declared methods. Requires package-level `var _ I = (*T)(nil)` assertions in production and test files; the compiler checks signatures. Generics and aliases are intentionally unsupported: generic interfaces, interface aliases, constraint interfaces, and generic types are skipped. Markers propagate to dependents through analysis facts. |
 | `testifyhelper` | Imports and assertion objects must be named `assert` or `require`. Set `testifyhelper.require-helpers: true` in plugin settings to also require local helpers for repeated package calls; the default is false for both libraries. Parent scopes retain package calls when nested functions need package access. Run with `--fix` to apply object-aware renames and, when enabled, local-helper conversions. |
@@ -58,6 +61,15 @@ it after adding rule labels and reasons to their suppressions.
 `kennlint analyzers` prints this list from the binary.
 
 `interfacecheck` discovers marked bases in the analyzed package and its transitive imports through analysis facts.
+
+`benchtest` checks only `func Test*(t *testing.T)` bodies in `*_test.go` files (`Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, receiver methods, and standalone helpers are skipped):
+
+- **Wall-clock comparisons:** `time.Since` or `t1.Sub(t2)` with a `time.Now()` origin compared via `<`, `<=`, `>`, `>=`, or testify `Less`/`Greater` variants, outside `synctest.Test` bubbles. Fixed-timestamp math, conditions of `for` loops with no init statement or counter post-statement, timeout guards inside polling loops, and testify `Eventually`/`Never` callbacks are skipped.
+- **Memory probes:** `testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, and `debug.SetMemoryLimit` (even inside `synctest.Test` bubbles).
+- **Scale drills:** `Test*` names with the word `Bench`, `Scale`, `Stress`, `Perf`, `Soak`, or `Drill` (or a variant such as `Scaling`), split on camelCase and underscores, with an `os.Getenv`/`os.LookupEnv`-controlled `t.Skip*` or an outside-bubble non-polling wall-clock duration measurement.
+- **Large loops and SQL generators:** `for` and `range` loops of 1000+ iterations and SQL `generate_series` or `WITH RECURSIVE` generators of 1000+ rows. Explicit byte/buffer names, powers of two or shifts up to 65536 (unless named as a row/item count), and larger shifts/powers of two whose body writes bytes are skipped.
+
+When an external engine ceiling forces a large fixture (for example, an integration test crossing a hardcoded index parameter limit), suppress the line with `//nolint:kennlint // benchtest: <reason>`. Repositories with an existing backlog can leave `benchtest.enabled: false` until ready to opt in.
 
 ## Adopting a repository
 
@@ -355,7 +367,8 @@ build a custom binary for nilaway pay nothing extra for the plugin.
 Put `-optional` immediately after `run` to include opt-in analyzers. For example, `kennlint run -optional -errcollapse ./...` selects only that check. Without a selection every opt-in analyzer runs, and `compatmarker` then fails each package until it gets `-compatmarker.current-version`; pass the version or `-compatmarker=false`.
 
 Without a custom binary, `kennlint run ./...` runs the default analyzers directly
-through the standard `go/analysis` multichecker, with the usual `-json`,
+through the standard `go/analysis` multichecker (including `benchtest`; pass
+`-benchtest=false` to skip it), with the usual `-json`,
 `-fix`, and per-analyzer flags such as `-errtext.include-tests` or
 `-sleeptest.eventually` or `-testifyhelper.require-helpers`; `go vet -vettool=$(command -v kennlint) ./...` works
 too. Both are useful for editors and for repositories that cannot build a
@@ -370,7 +383,8 @@ while the backlog is burned down.
 prerequisites such as `buildssa` included, spent on your packages and on the
 dependencies it ran on because some analyzer in the run declares facts. Pass
 `-tags` to match the build tags in `.golangci.yml`, `-disable` to match the
-plugin settings, and `-cpuprofile` to dig into one analyzer. Times are
+plugin settings (for example, `-disable benchtest` when `benchtest.enabled` is
+false), and `-cpuprofile` to dig into one analyzer. Times are
 sequential by default so they add up; `-parallel` shows real wall time instead.
 golangci-lint's `-v` output prints a coarser per-analyzer total for the whole
 run.

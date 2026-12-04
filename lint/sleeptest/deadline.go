@@ -13,6 +13,9 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"go.kenn.io/kit/lint/internal/astutil"
+	"go.kenn.io/kit/lint/internal/bubble"
 )
 
 // DeadlineAnalyzer reports sub-second wall-clock budgets in _test.go files
@@ -40,7 +43,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	inBubble := bubbleChecker(pass, inspect)
+	inBubble := bubble.Checker(pass, inspect)
 	report := func(node ast.Node, arg ast.Expr, name string, kind budgetKind) {
 		if budget, ok := constantDuration(pass, arg); ok && (kind.reports(budget) || (AllBudgets && budget > 0)) {
 			pass.Reportf(node.Pos(), deadlineMessage, name, budget)
@@ -50,12 +53,12 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 	deadlines := map[ast.Node]bool{}
 	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		if isPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause") && nowPlus(pass, argAt(call, 1)) != nil {
-			deadlines[ast.Unparen(argAt(call, 1))] = true
+		if astutil.IsPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause") && nowPlus(pass, astutil.ArgAt(call, 1)) != nil {
+			deadlines[ast.Unparen(astutil.ArgAt(call, 1))] = true
 		}
 	})
 	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil), (*ast.CompositeLit)(nil), (*ast.AssignStmt)(nil)}, func(n ast.Node) {
-		if (!helperPackage && !isTestFile(pass, n)) || inBubble(n) {
+		if (!helperPackage && !astutil.IsTestFile(pass, n)) || inBubble(n) {
 			return
 		}
 		switch n := n.(type) {
@@ -65,9 +68,9 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 					if kind == timerBudget && immediateTimer(pass, n, arg) {
 						return
 					}
-					pass.Reportf(n.Pos(), "%s uses a wall-clock budget; wait on the event (a channel, a returned error, or a process exit), or run inside synctest.Test", calleeName(pass, n))
+					pass.Reportf(n.Pos(), "%s uses a wall-clock budget; wait on the event (a channel, a returned error, or a process exit), or run inside synctest.Test", astutil.CalleeName(pass, n))
 				} else {
-					report(n, arg, calleeName(pass, n), kind)
+					report(n, arg, astutil.CalleeName(pass, n), kind)
 				}
 				return
 			}
@@ -183,19 +186,19 @@ func (k budgetKind) reports(budget time.Duration) bool {
 // are reported.
 func budgetArg(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, budgetKind) {
 	switch {
-	case isPackageFunc(pass, call, "context", "WithTimeout", "WithTimeoutCause"):
-		return argAt(call, 1), timerBudget
-	case isPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause"):
+	case astutil.IsPackageFunc(pass, call, "context", "WithTimeout", "WithTimeoutCause"):
+		return astutil.ArgAt(call, 1), timerBudget
+	case astutil.IsPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause"):
 		if AllBudgets {
-			return argAt(call, 1), timerBudget
+			return astutil.ArgAt(call, 1), timerBudget
 		}
-		return nowPlus(pass, argAt(call, 1)), timerBudget
-	case isPackageFunc(pass, call, "time", "After", "NewTimer", "AfterFunc"):
-		return argAt(call, 0), timerBudget
-	case isTestifyFunc(pass, call, "Never", "Neverf"):
-		return argAt(call, waitForIndex(pass, call)), absenceBudget
-	case isTestifyFunc(pass, call, pollingAssertions...):
-		return argAt(call, waitForIndex(pass, call)), pollingBudget
+		return nowPlus(pass, astutil.ArgAt(call, 1)), timerBudget
+	case astutil.IsPackageFunc(pass, call, "time", "After", "NewTimer", "AfterFunc"):
+		return astutil.ArgAt(call, 0), timerBudget
+	case astutil.IsTestifyFunc(pass, call, "Never", "Neverf"):
+		return astutil.ArgAt(call, waitForIndex(pass, call)), absenceBudget
+	case astutil.IsTestifyFunc(pass, call, astutil.TestifyPollingFuncs...):
+		return astutil.ArgAt(call, waitForIndex(pass, call)), pollingBudget
 	}
 	return nil, timerBudget
 }
@@ -206,7 +209,7 @@ func nowPlus(pass *analysis.Pass, expr ast.Expr) ast.Expr {
 	if !ok {
 		return nil
 	}
-	if !isPackageFunc(pass, add, "time", "Add") {
+	if !astutil.IsPackageFunc(pass, add, "time", "Add") {
 		return nil
 	}
 	sel, ok := ast.Unparen(add.Fun).(*ast.SelectorExpr)
@@ -214,10 +217,10 @@ func nowPlus(pass *analysis.Pass, expr ast.Expr) ast.Expr {
 		return nil
 	}
 	now, ok := ast.Unparen(sel.X).(*ast.CallExpr)
-	if !ok || !isPackageFunc(pass, now, "time", "Now") {
+	if !ok || !astutil.IsPackageFunc(pass, now, "time", "Now") {
 		return nil
 	}
-	return argAt(add, 0)
+	return astutil.ArgAt(add, 0)
 }
 
 // waitForIndex finds the waitFor parameter by name in the call's own
@@ -235,13 +238,6 @@ func waitForIndex(pass *analysis.Pass, call *ast.CallExpr) int {
 		}
 	}
 	return -1
-}
-
-func argAt(call *ast.CallExpr, i int) ast.Expr {
-	if i < 0 || i >= len(call.Args) {
-		return nil
-	}
-	return call.Args[i]
 }
 
 // budgetName limits handoffs to names with a camelCase or snake_case word,
@@ -290,11 +286,11 @@ func isDuration(typ types.Type) bool {
 // (zero or negative constant duration, a deadline of time.Now(), or the zero
 // time.Time{} literal), so it cannot race the wall clock.
 func immediateTimer(pass *analysis.Pass, call *ast.CallExpr, arg ast.Expr) bool {
-	if isPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause") {
+	if astutil.IsPackageFunc(pass, call, "context", "WithDeadline", "WithDeadlineCause") {
 		if isZeroTimeLit(pass, arg) {
 			return true
 		}
-		if now, ok := ast.Unparen(arg).(*ast.CallExpr); ok && isPackageFunc(pass, now, "time", "Now") {
+		if now, ok := ast.Unparen(arg).(*ast.CallExpr); ok && astutil.IsPackageFunc(pass, now, "time", "Now") {
 			return true
 		}
 		arg = nowPlus(pass, arg)

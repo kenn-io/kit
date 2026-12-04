@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,8 +210,10 @@ func TestNewRejectsOllamaRecoveryWithoutAV1Path(t *testing.T) {
 }
 
 func TestOllamaRecoveryWaitHonorsTheCallerContext(t *testing.T) {
-	entered := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/embeddings":
@@ -229,6 +232,7 @@ func TestOllamaRecoveryWaitHonorsTheCallerContext(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
+	t.Cleanup(unlock)
 	client, err := embedclient.New(embedclient.Options{
 		Model:               unitModel(),
 		Deployment:          embedconfig.Deployment{BaseURL: srv.URL + "/v1"},
@@ -245,12 +249,11 @@ func TestOllamaRecoveryWaitHonorsTheCallerContext(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the waiter queues behind a recovery gate the test holds
 	defer cancel()
-	start := time.Now()
 	_, err = client.Embed(ctx, oneText())
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Less(t, time.Since(start), 5*time.Second, "the waiter returns when its context ends")
 
-	close(release)
+	// Returning before release is closed proves the waiter exited when its context ended.
+	unlock()
 	require.NoError(t, <-first)
 }
 

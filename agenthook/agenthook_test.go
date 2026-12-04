@@ -1308,12 +1308,15 @@ func TestPlanInstallPiRequiresExecutableWithoutMatchers(t *testing.T) {
 }
 
 func TestScriptHookHelper(t *testing.T) {
+	out := os.Getenv("KIT_AGENTHOOK_HELPER_OUT")
 	if os.Getenv("KIT_AGENTHOOK_PI_HELPER_LINGER") != "" {
 		// A background process the hook started, holding the hook's stderr open.
 		<-time.After(4 * time.Minute)
+		if out != "" {
+			_ = os.WriteFile(filepath.Join(filepath.Dir(out), "sleep-expired"), []byte("linger"), 0o600)
+		}
 		return
 	}
-	out := os.Getenv("KIT_AGENTHOOK_HELPER_OUT")
 	if out == "" {
 		return
 	}
@@ -1352,6 +1355,7 @@ func TestScriptHookHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "helper still settling")
 		signal.Ignore(syscall.SIGTERM)
 		<-time.After(4 * time.Minute)
+		_ = os.WriteFile(filepath.Join(filepath.Dir(out), "sleep-expired"), []byte("settled"), 0o600)
 	}
 }
 
@@ -1477,18 +1481,16 @@ func TestPiExtensionReportsResumableSessions(t *testing.T) {
 		}
 	})
 
-	started := time.Now()
 	output, err := cmd.CombinedOutput()
 
 	require.NoError(err, string(output))
-	// Node waits for a live child or a referenced pipe, so finishing well before
-	// the helpers' sleeps end proves the kill and that a background process
-	// holding stderr does not keep Pi waiting; a loaded runner can spend tens of
-	// seconds on re-execs.
-	assert.Less(
-		time.Since(started), 3*time.Minute,
-		"a hook process or its stderr kept the extension waiting",
-	)
+	// Returning before either 4-minute helper sleep writes sleep-expired proves
+	// the extension killed the stuck hook and did not wait on the lingering
+	// process's inherited stderr.
+	_, err = os.Stat(filepath.Join(dir, "linger.pid"))
+	require.NoError(err, "lingering background process should have started")
+	_, err = os.Stat(filepath.Join(dir, "sleep-expired"))
+	require.ErrorIs(err, os.ErrNotExist, "a hook process or its stderr kept the extension waiting")
 	payloads, err := os.ReadFile(out)
 	require.NoError(err)
 	type report struct {

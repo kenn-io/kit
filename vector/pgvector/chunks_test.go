@@ -242,7 +242,10 @@ func TestChunks(t *testing.T) {
 		ctx := t.Context()
 		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index integer NOT NULL, embedding public.halfvec(3))`)
 		require.NoError(t, err)
-		_, err = db.ExecContext(ctx, `INSERT INTO chunks SELECT i::text, 0, format('[%s,%s,%s]', sin(i*0.91), cos(i*1.17), sin(i*0.23))::public.halfvec FROM generate_series(1,1600) i`)
+		// Rare benchtest exception: pgvector caps hnsw.ef_search at 1000, so
+		// crossing it with iterative_scan requires >1200 indexed rows. Do not
+		// cargo-cult large generate_series fixtures into ordinary tests.
+		_, err = db.ExecContext(ctx, `INSERT INTO chunks SELECT i::text, 0, format('[%s,%s,%s]', sin(i*0.91), cos(i*1.17), sin(i*0.23))::public.halfvec FROM generate_series(1,1600) i`) //nolint:kennlint // benchtest: pgvector ef_search ceiling exception
 		require.NoError(t, err)
 		_, err = db.ExecContext(ctx, `CREATE INDEX chunks_hnsw_idx ON chunks USING hnsw (embedding public.halfvec_cosine_ops)`)
 		require.NoError(t, err)

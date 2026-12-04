@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"math"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -136,39 +136,39 @@ func TestEncodeBatchedSurfacesEncodeError(t *testing.T) {
 }
 
 func TestEncodeBatchedDoesNotLaunchBatchAfterBlockedDispatchSeesError(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
 
-	sentinel := errors.New("boom")
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	var calls atomic.Int64
-	enc := func(_ context.Context, texts []string) ([][]float32, error) {
-		call := calls.Add(1)
-		if call == 1 {
-			close(firstStarted)
-			<-releaseFirst
-			return nil, sentinel
+		sentinel := errors.New("boom")
+		firstStarted := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		var calls atomic.Int64
+		enc := func(_ context.Context, texts []string) ([][]float32, error) {
+			call := calls.Add(1)
+			if call == 1 {
+				close(firstStarted)
+				<-releaseFirst
+				return nil, sentinel
+			}
+			return make([][]float32, len(texts)), nil
 		}
-		return make([][]float32, len(texts)), nil
-	}
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := vector.EncodeBatched(t.Context(), enc, chunks("a", "b", "c"),
-			vector.WithBatchSize(1), vector.WithBatchConcurrency(1))
-		done <- err
-	}()
+		done := make(chan error, 1)
+		go func() {
+			_, err := vector.EncodeBatched(t.Context(), enc, chunks("a", "b", "c"),
+				vector.WithBatchSize(1), vector.WithBatchConcurrency(1))
+			done <- err
+		}()
 
-	<-firstStarted
-	for range 1000 {
-		runtime.Gosched()
-	}
-	close(releaseFirst)
+		<-firstStarted
+		synctest.Wait()
+		close(releaseFirst)
 
-	err := <-done
-	require.ErrorIs(err, sentinel)
-	assert.Equal(int64(1), calls.Load(), "no later batch is launched after the blocked dispatch observes the first error")
+		err := <-done
+		require.ErrorIs(err, sentinel)
+		assert.Equal(int64(1), calls.Load(), "no later batch is launched after the blocked dispatch observes the first error")
+	})
 }
 
 func TestEncodeBatchedRejectsCountMismatch(t *testing.T) {

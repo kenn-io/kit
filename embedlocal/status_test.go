@@ -153,7 +153,6 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	require.NoError(t, err)
 	require.Equal(t, "locked\n", line)
-	start := time.Now()
 	got, err := Inspect(t.Context(), Options{DataDir: dir, SkipOllama: true})
 	require.NoError(t, err)
 	wantBytes := int64(bundleDownloadBytes)
@@ -161,7 +160,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 		wantBytes += asset.Size
 	}
 	assert.Equal(t, Status{Installing: true, DownloadBytes: wantBytes}, got)
-	assert.Less(t, time.Since(start), time.Second)
+	// Returning before stdin closes proves Inspect did not wait on the child's lock.
 	require.NoError(t, stdin.Close())
 	require.NoError(t, cmd.Wait())
 	waited = true

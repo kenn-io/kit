@@ -1260,13 +1260,13 @@ func TestSearchErrorsWhenNoEncoderForGeneration(t *testing.T) {
 
 func TestFillCursorBoundsRowsWalked(t *testing.T) {
 	store := newMemStore()
-	for id := int64(1); id <= 1000; id++ {
+	for id := int64(1); id <= 40; id++ {
 		store.content[id] = "doc"
 	}
-	stats, err := vector.Fill(t.Context(), store, 1, lenEncoder(), vector.WithFillScanBatch[int64](128))
+	stats, err := vector.Fill(t.Context(), store, 1, lenEncoder(), vector.WithFillScanBatch[int64](4))
 	require.NoError(t, err)
-	assert.Equal(t, 1000, stats.Documents)
-	assert.LessOrEqual(t, store.walked, 2000)
+	assert.Equal(t, 40, stats.Documents)
+	assert.LessOrEqual(t, store.walked, 80)
 }
 
 func TestFillCursorContinuesPastAllStalePage(t *testing.T) {
