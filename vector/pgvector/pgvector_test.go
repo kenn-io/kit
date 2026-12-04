@@ -935,22 +935,43 @@ func TestQueryGenerationWithPredicateTxAndReadChunks(t *testing.T) {
 		{ChunkIndex: 0, Vector: vector.Vector{1, 0}},
 		{ChunkIndex: 1, Vector: vector.Vector{0, 1}},
 	}))
+	// Verify nil-transaction guards.
+	_, err := store.QueryGenerationWithPredicateTx(ctx, nil, "a", vector.Vector{1, 0}, 5, sqlquery.Predicate{})
+	require.ErrorContains(t, err, "nil transaction")
+	_, err = store.ReadChunksTx(ctx, nil, "a", []int64{1})
+	require.ErrorContains(t, err, "nil transaction")
+
+	// Non-transaction ReadChunks works directly.
+	direct, err := store.ReadChunks(ctx, "a", []int64{1, 1, 999})
+	require.NoError(t, err)
+	require.Len(t, direct[1], 2)
+	assert.Empty(t, direct[999])
+
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
+	// Set custom HNSW settings on tx and verify QueryGenerationWithPredicateTx restores them.
+	_, err = tx.ExecContext(ctx, `SET LOCAL hnsw.ef_search = 77`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `SET LOCAL hnsw.iterative_scan = off`)
+	require.NoError(t, err)
 
 	hits, err := store.QueryGenerationWithPredicateTx(ctx, tx, "a", vector.Vector{1, 0}, 5, sqlquery.Predicate{})
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
 	assert.Equal(t, int64(1), hits[0].Doc)
 	assert.Equal(t, 0, hits[0].ChunkIndex)
+	var efAfter, iterAfter string
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).Scan(&efAfter, &iterAfter))
+	assert.Equal(t, "77", efAfter, "QueryGenerationWithPredicateTx must restore caller hnsw.ef_search")
+	assert.Equal(t, "off", iterAfter, "QueryGenerationWithPredicateTx must restore caller hnsw.iterative_scan")
 
 	repeated := make([]int64, 514)
 	for i := range 513 {
 		repeated[i] = 1
 	}
 	repeated[513] = 999
-	chunks, err := store.ReadChunks(ctx, tx, "a", repeated)
+	chunks, err := store.ReadChunksTx(ctx, tx, "a", repeated)
 	require.NoError(t, err)
 	require.Len(t, chunks[1], 2, "repeated keys across batches must not duplicate chunks")
 	assert.Empty(t, chunks[999])
@@ -958,10 +979,26 @@ func TestQueryGenerationWithPredicateTxAndReadChunks(t *testing.T) {
 	assert.InDelta(t, float32(1), chunks[1][1].Vector[1], 1e-3)
 	require.NoError(t, tx.Commit())
 
-	// Reclaimed generation returns empty hits/chunks cleanly on a single-connection
-	// pool without deadlocking or aborting the caller's transaction.
+	// Pin the documented REPEATABLE READ caveat: if a generation is retired and
+	// reclaimed after a REPEATABLE READ snapshot starts, locking its dropped table
+	// returns an error rather than silently contradicting the snapshot with empty rows.
+	rrTx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = rrTx.Rollback() }()
+	var snapOne int
+	require.NoError(t, rrTx.QueryRowContext(ctx, `SELECT COUNT(*) FROM vectors_generations`).Scan(&snapOne))
+
 	require.NoError(t, store.SetGenerationState(ctx, "a", vector.StateRetired))
 	require.NoError(t, store.Reclaim(ctx, "a"))
+
+	_, err = store.ReadChunksTx(ctx, rrTx, "a", []int64{1})
+	require.Error(t, err, "REPEATABLE READ snapshot predating reclaim must fail rather than fabricate empty rows")
+	var stillUsable int
+	require.NoError(t, rrTx.QueryRowContext(ctx, `SELECT 1`).Scan(&stillUsable), "savepoint recovery keeps caller tx usable")
+	require.NoError(t, rrTx.Rollback())
+
+	// Reclaimed generation returns empty hits/chunks cleanly on a single-connection
+	// pool without deadlocking or aborting the caller's transaction.
 	db.SetMaxOpenConns(1)
 	tx, err = db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
@@ -969,10 +1006,74 @@ func TestQueryGenerationWithPredicateTxAndReadChunks(t *testing.T) {
 	hits, err = store.QueryGenerationWithPredicateTx(ctx, tx, "a", vector.Vector{1, 0}, 5, sqlquery.Predicate{})
 	require.NoError(t, err)
 	assert.Empty(t, hits)
-	chunks, err = store.ReadChunks(ctx, tx, "a", []int64{1})
+	chunks, err = store.ReadChunksTx(ctx, tx, "a", []int64{1})
 	require.NoError(t, err)
 	assert.Empty(t, chunks)
 	var one int
 	require.NoError(t, tx.QueryRowContext(ctx, `SELECT 1`).Scan(&one), "caller tx remains healthy after reclaimed generation lookup")
 	require.NoError(t, tx.Commit())
+}
+
+func TestChunksSchemaIsolatesPerGenerationTables(t *testing.T) {
+	t.Parallel()
+	dsn := os.Getenv("KIT_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("KIT_POSTGRES_TEST_DSN is not set")
+	}
+	ctx := t.Context()
+	admin, err := sql.Open("pgx", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, admin.Close()) })
+	_, err = admin.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector`)
+	require.NoError(t, err)
+
+	mainSchema := uniqueName(t, "chunks_main")
+	vecSchema := mainSchema + "_vectors"
+	_, err = admin.ExecContext(ctx, `CREATE SCHEMA `+mainSchema+`; CREATE SCHEMA `+vecSchema)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, derr := admin.ExecContext(context.WithoutCancel(ctx), `DROP SCHEMA `+vecSchema+`, `+mainSchema+` CASCADE`)
+		assert.NoError(t, derr)
+	})
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	qs := u.Query()
+	qs.Set("search_path", mainSchema)
+	u.RawQuery = qs.Encode()
+	db, err := sql.Open("pgx", u.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, `CREATE TABLE docs (id BIGINT PRIMARY KEY, body TEXT, revision INTEGER); INSERT INTO docs VALUES (1, 'a', 1)`)
+	require.NoError(t, err)
+
+	schema := pgvector.Schema{
+		DocsTable: "docs", IDColumn: "id", ContentColumn: "body", RevisionColumn: "revision",
+		Prefix: "vectors", ChunksSchema: vecSchema,
+	}
+	require.NoError(t, pgvector.Install(ctx, db, schema))
+	store, err := pgvector.New[int64, string](ctx, db, schema)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, "g1", vector.Generation{Model: "m", Dimensions: 2}, vector.StateActive))
+	require.NoError(t, store.SaveVectors(ctx, "g1", 1, 1, []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0}}}))
+
+	// Chunk table must live in vecSchema, NOT mainSchema.
+	var inMain, inVec int
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_tables WHERE schemaname=$1 AND tablename LIKE 'vectors_chunks_g%'`, mainSchema).Scan(&inMain))
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_tables WHERE schemaname=$1 AND tablename LIKE 'vectors_chunks_g%'`, vecSchema).Scan(&inVec))
+	assert.Zero(t, inMain, "per-generation chunk tables must not be created in the metadata schema")
+	assert.Equal(t, 1, inVec, "per-generation chunk table must live in ChunksSchema")
+
+	hits, err := store.QueryGeneration(ctx, "g1", vector.Vector{1, 0}, 5)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, int64(1), hits[0].Doc)
+
+	chunks, err := store.ReadChunks(ctx, "g1", []int64{1})
+	require.NoError(t, err)
+	require.Len(t, chunks[1], 1)
+
+	require.NoError(t, store.SetGenerationState(ctx, "g1", vector.StateRetired))
+	require.NoError(t, store.Reclaim(ctx, "g1"))
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_tables WHERE schemaname=$1 AND tablename LIKE 'vectors_chunks_g%'`, vecSchema).Scan(&inVec))
+	assert.Zero(t, inVec, "Reclaim must drop chunk table from ChunksSchema")
 }

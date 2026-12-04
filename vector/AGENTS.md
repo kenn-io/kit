@@ -323,8 +323,9 @@ that drives the real code.
   generations only as building; `SetGenerationState` cannot restore them.
   `Reclaim` deletes their rows.
 - `PendingForGeneration` and `SaveVectors` return `ErrRetired` for retired
-  generations. `SaveVectors` and `QueryGeneration` reject non-finite or
-  zero-norm vectors before PostgreSQL converts them to halfvec.
+  generations. `SaveVectors` and `QueryGeneration` reject non-finite vectors
+  before PostgreSQL converts them to halfvec, and cosine generations also
+  reject zero-norm vectors.
 - The default candidate query orders by distance alone so the HNSW index is used.
   Freshness is checked during the index scan; do not add a tie-break to that
   inner `ORDER BY`.

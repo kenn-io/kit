@@ -40,6 +40,12 @@ type Schema struct {
 	// remain in storage but are never returned. The default uses a chunk table
 	// and HNSW index per generation.
 	SharedChunks bool
+	// ChunksSchema optionally names a separate PostgreSQL schema that holds
+	// per-generation chunk tables and HNSW indexes (default mode only). When
+	// empty, chunk tables live in the connection's current schema. Placing
+	// runtime-created chunk tables in a dedicated schema keeps the metadata
+	// schema free of runtime CREATE privileges.
+	ChunksSchema string
 	// Begin opens write transactions; the store commits or rolls them back.
 	// If nil, the store opens transactions on the database pool.
 	Begin func(context.Context, *sql.TxOptions) (*sql.Tx, error)
@@ -49,6 +55,14 @@ func (s *Schema) validate() error {
 	for name, value := range map[string]string{"docs table": s.DocsTable, "id column": s.IDColumn, "content column": s.ContentColumn, "revision column": s.RevisionColumn, "prefix": s.Prefix} {
 		if !postgres.ValidIdentifier(value) || len(value) > 63 {
 			return fmt.Errorf("invalid %s %q", name, value)
+		}
+	}
+	if s.ChunksSchema != "" {
+		if s.SharedChunks {
+			return errors.New("chunks schema cannot be used with shared chunks")
+		}
+		if !postgres.ValidIdentifier(s.ChunksSchema) || len(s.ChunksSchema) > 63 {
+			return fmt.Errorf("invalid chunks schema %q", s.ChunksSchema)
 		}
 	}
 	// Leave room for a 19-digit generation ID and the HNSW index suffix.
@@ -135,7 +149,11 @@ func (s *Store[K, G]) generations() string {
 func (s *Store[K, G]) stamps() string { return postgres.QuoteIdentifier(s.schema.Prefix + "_stamps") }
 
 func (s *Store[K, G]) chunks(id int64) string {
-	return postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d", s.schema.Prefix, id))
+	table := postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d", s.schema.Prefix, id))
+	if s.schema.ChunksSchema != "" {
+		return postgres.QuoteIdentifier(s.schema.ChunksSchema) + "." + table
+	}
+	return table
 }
 
 func (s *Store[K, G]) chunkTable(id int64) string {

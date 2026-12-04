@@ -70,7 +70,16 @@ func (s *Store[K, G]) BuildFilteredQuery(ctx context.Context, db sqlquery.Querye
 	source := s.chunksTable() + " c"
 	var args []any
 	if len(q.Documents) > 0 {
-		keys, err := json.Marshal(q.Documents)
+		// Normalize float32 keys to float64 so JSON matches SQLite's bound float64 value.
+		normalized := make([]any, len(q.Documents))
+		for i, doc := range q.Documents {
+			if f, ok := doc.(float32); ok {
+				normalized[i] = float64(f)
+			} else {
+				normalized[i] = doc
+			}
+		}
+		keys, err := json.Marshal(normalized)
 		if err != nil {
 			return sqlquery.Query{}, fmt.Errorf("sqlitevec: encode documents: %w", err)
 		}

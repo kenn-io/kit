@@ -191,6 +191,11 @@ SELECT gen_key, fingerprint, dimension, state, %s
 	if !found {
 		return GenerationInfo[G]{}, false, nil
 	}
+	canonical, err := info.Metric.Canonical()
+	if err != nil {
+		return GenerationInfo[G]{}, false, fmt.Errorf("read active generation: %w", err)
+	}
+	info.Metric = canonical
 	info.State = State(state)
 	return info, true, nil
 }

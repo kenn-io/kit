@@ -18,7 +18,9 @@ import (
 )
 
 type interceptRowQueryer struct {
-	inner  *sql.Tx
+	inner interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}
 	before func(query string)
 	after  func(query string)
 }
@@ -53,7 +55,7 @@ func TestMetricLookupDuringInstall(t *testing.T) {
 	schema := pgvector.Schema{DocsTable: "docs", IDColumn: "id", ContentColumn: "body", RevisionColumn: "revision", Prefix: "vectors"}
 	const generations = "vectors_generations"
 
-	for _, when := range []string{"before_check", "between_check_and_read", "after_read"} {
+	for _, when := range []string{"before_check", "between_check_and_read", "between_read_and_recheck", "after_read"} {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -75,6 +77,11 @@ func TestMetricLookupDuringInstall(t *testing.T) {
 			_, err = db.ExecContext(ctx, `CREATE TABLE docs (id BIGINT PRIMARY KEY, body TEXT, revision INTEGER)`)
 			require.NoError(t, err)
 			require.NoError(t, pgvector.Install(ctx, db, schema))
+			if when == "between_read_and_recheck" {
+				seed, serr := pgvector.New[int64, string](ctx, db, schema)
+				require.NoError(t, serr)
+				require.NoError(t, seed.EnsureGeneration(ctx, "g1", vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricCosine}, vector.StateActive))
+			}
 			_, err = db.ExecContext(ctx, `ALTER TABLE `+generations+` DROP COLUMN metric`)
 			require.NoError(t, err)
 
@@ -91,24 +98,41 @@ func TestMetricLookupDuringInstall(t *testing.T) {
 				upgraded = true
 				require.NoError(t, pgvector.Install(ctx, db, schema))
 				trace.Observe("AddColumn", observe())
-				writer, werr := pgvector.New[int64, string](ctx, db, schema)
-				require.NoError(t, werr)
-				require.NoError(t, writer.EnsureGeneration(ctx, "g1", vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricL2}, vector.StateActive))
-				trace.Observe("WriterInsert", observe())
+				if when != "between_read_and_recheck" {
+					writer, werr := pgvector.New[int64, string](ctx, db, schema)
+					require.NoError(t, werr)
+					require.NoError(t, writer.EnsureGeneration(ctx, "g1", vector.Generation{Model: "m", Dimensions: 3, Metric: vector.MetricL2}, vector.StateActive))
+					trace.Observe("WriterInsert", observe())
+				}
 			}
 
 			if when == "before_check" {
 				runUpgrade()
 			}
-			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-			require.NoError(t, err)
-			defer func() { _ = tx.Rollback() }()
+			var inner interface {
+				QueryRowContext(context.Context, string, ...any) *sql.Row
+			} = db
+			lock := false
+			if when != "between_read_and_recheck" {
+				// Inside a transaction, PostgreSQL's AccessShareLock on the
+				// first SELECT blocks concurrent ALTER TABLE until commit, so
+				// between_read_and_recheck exercises autocommit lookups (like
+				// PendingForGeneration) while the other schedules exercise tx lookups.
+				tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				inner = tx
+				lock = true
+			}
 
-			checks, lastRead := 0, -1
+			checks, reads, lastRead := 0, 0, -1
 			q := &interceptRowQueryer{
-				inner: tx,
+				inner: inner,
 				before: func(query string) {
 					if when == "between_check_and_read" && checks == 1 && !strings.Contains(query, "pg_attribute") {
+						runUpgrade()
+					}
+					if when == "between_read_and_recheck" && reads == 1 && strings.Contains(query, "pg_attribute") {
 						runUpgrade()
 					}
 				},
@@ -122,26 +146,39 @@ func TestMetricLookupDuringInstall(t *testing.T) {
 						lastRead = trace.Observe(action, observe())
 						return
 					}
+					reads++
 					lastRead = trace.Observe("ReaderRead", observe())
 				},
 			}
 
-			metric, err := reader.LookupMetricOnForTest(ctx, q, "g1")
-			_ = tx.Rollback()
+			metric, err := reader.LookupMetricOnForTest(ctx, q, "g1", lock)
+			if tx, ok := inner.(*sql.Tx); ok {
+				_ = tx.Rollback()
+			}
 			if when == "after_read" {
 				runUpgrade()
 			}
-			result := string(metric)
-			if errors.Is(err, vector.ErrGenerationNotFound) {
+			var result string
+			switch when {
+			case "after_read":
+				require.ErrorIs(t, err, vector.ErrGenerationNotFound)
 				result = "notfound"
-			} else {
+			case "between_read_and_recheck":
+				require.NoError(t, err)
+				assert.Equal(t, vector.MetricCosine, metric)
+				assert.Equal(t, 2, checks, "recheck must observe the new column")
+				assert.Equal(t, 2, reads, "recheck must re-read with the metric column")
+				result = string(metric)
+			default:
 				require.NoError(t, err)
 				assert.Equal(t, vector.MetricL2, metric, "the only generation is L2")
+				result = string(metric)
 			}
 			require.GreaterOrEqual(t, lastRead, 0)
+			trace.Amend(lastRead, "rgen", "g1")
 			trace.Amend(lastRead, "rpc", "done")
 			trace.Amend(lastRead, "rresult", result)
-			trace.Conform(t, "../spec", "MetricColumn.tla", "MetricColumn.cfg", 3)
+			trace.Conform(t, "../spec", "MetricColumn.tla", "MetricColumn.cfg", 2)
 		})
 	}
 }

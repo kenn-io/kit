@@ -188,10 +188,13 @@ func (s *Store[K, G]) ensureMetricColumn(ctx context.Context) error {
 	return nil
 }
 
-// hasMetricColumn reports whether the generations table has a metric column,
-// checking through q until the column appears.
+// hasMetricColumn reports whether the generations table has a metric column in
+// q's schema view. Only autocommit reads on s.db consult or populate the
+// store-wide cache: an explicit WAL read transaction pinned before a concurrent
+// ALTER TABLE still observes the pre-alter schema and must check q directly.
 func (s *Store[K, G]) hasMetricColumn(ctx context.Context, q sqlquery.Queryer) (bool, error) {
-	if s.metricColumn.Load() {
+	useCache := q == s.db
+	if useCache && s.metricColumn.Load() {
 		return true, nil
 	}
 	rows, err := q.QueryContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = 'metric')`, s.generationsTable())
@@ -208,7 +211,7 @@ func (s *Store[K, G]) hasMetricColumn(ctx context.Context, q sqlquery.Queryer) (
 	if err := rows.Err(); err != nil {
 		return false, fmt.Errorf("check generation metric column: %w", err)
 	}
-	if present {
+	if useCache && present {
 		s.metricColumn.Store(true)
 	}
 	return present, nil
@@ -302,12 +305,21 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	if err != nil {
 		return err
 	}
+	if !hasMetric && metric != vector.MetricCosine {
+		// Retry adding the column once in case New opened during a transient SQLITE_BUSY.
+		if _, alterErr := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN metric TEXT`, s.generationsTable())); alterErr == nil {
+			hasMetric = true
+			s.metricColumn.Store(true)
+		} else if present, checkErr := s.hasMetricColumn(ctx, tx); checkErr == nil && present {
+			hasMetric = true
+			s.metricColumn.Store(true)
+		} else {
+			return fmt.Errorf("generation %v: %s needs a metric column on %s; open the store with a writable handle: %w", gen, metric, s.generationsTable(), alterErr)
+		}
+	}
 	insert := "INSERT INTO %s (gen_key, fingerprint, dimension, state, metric) VALUES (?, ?, ?, ?, ?)"
 	args := []any{gen, fingerprint, model.Dimensions, string(state), string(metric)}
 	if !hasMetric {
-		if metric != vector.MetricCosine {
-			return fmt.Errorf("generation %v: %s needs a metric column on %s; open the store with a writable handle", gen, metric, s.generationsTable())
-		}
 		insert = "INSERT INTO %s (gen_key, fingerprint, dimension, state) VALUES (?, ?, ?, ?)"
 		args = args[:4]
 	}

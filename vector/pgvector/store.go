@@ -16,8 +16,11 @@ import (
 	"go.kenn.io/kit/vector/internal/vectorliteral"
 )
 
-// Queryer is the read surface shared by *sql.DB and *sql.Tx.
-type Queryer interface {
+// ErrVectorRange reports an L2 or inner-product vector component whose
+// magnitude exceeds half-precision float16 range (65504).
+var ErrVectorRange = errors.New("pgvector: vector component exceeds half precision")
+
+type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
@@ -82,7 +85,7 @@ func halfvecFor(metric vector.Metric, v vector.Vector) (string, error) {
 			return "", fmt.Errorf("pgvector: vector component %d is non-finite", i)
 		}
 		if math.Abs(value) > maxHalfvec {
-			return "", fmt.Errorf("pgvector: vector component %d exceeds half precision", i)
+			return "", fmt.Errorf("%w: component %d", ErrVectorRange, i)
 		}
 	}
 	return vectorliteral.Format(v), nil
@@ -229,12 +232,22 @@ func (s *Store[K, G]) QueryGenerationWithPredicate(ctx context.Context, gen G, q
 // QueryGenerationWithPredicateTx runs QueryGenerationWithPredicate inside the
 // caller's read transaction so catalog lookups and vector search share one
 // snapshot. The caller owns committing or rolling back tx.
+//
+// In default per-generation storage, this acquires ACCESS SHARE on the
+// generation's chunk table (held until tx ends, which blocks concurrent Reclaim
+// until tx completes) and temporarily adjusts and restores tx's HNSW settings.
+// Under REPEATABLE READ, if another session retires and reclaims gen after tx's
+// snapshot started, the storage lock fails because the chunk table is gone;
+// retry in a fresh transaction.
 func (s *Store[K, G]) QueryGenerationWithPredicateTx(ctx context.Context, tx *sql.Tx, gen G, query vector.Vector, limit int, predicate sqlquery.Predicate) ([]vector.Hit[K], error) {
+	if tx == nil {
+		return nil, errors.New("pgvector: nil transaction")
+	}
 	hits, _, err := s.queryGenerationWithPredicateTx(ctx, tx, gen, query, limit, predicate, true)
 	return hits, err
 }
 
-func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sql.Tx, gen G, query vector.Vector, limit int, predicate sqlquery.Predicate, callerTx bool) ([]vector.Hit[K], bool, error) {
+func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sql.Tx, gen G, query vector.Vector, limit int, predicate sqlquery.Predicate, callerTx bool) (_ []vector.Hit[K], _ bool, resultErr error) {
 	row, err := s.lookup(ctx, tx, gen, false)
 	if err != nil {
 		return nil, false, err
@@ -253,6 +266,17 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 		}
 		if reclaimed {
 			return nil, true, nil
+		}
+		if callerTx {
+			queryLiteral, err := halfvecFor(row.metric, query)
+			if err != nil {
+				return nil, false, err
+			}
+			previousEF, previousIterative, err := readHNSWSettings(ctx, tx, postgres.QuoteIdentifier(s.ext), queryLiteral)
+			if err != nil {
+				return nil, false, err
+			}
+			defer func() { resultErr = restoreHNSW(ctx, tx, resultErr, previousEF, previousIterative) }()
 		}
 		if _, err = tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL hnsw.ef_search = %d`, min(max(limit, 40), 1000))); err != nil {
 			return nil, false, err
@@ -276,11 +300,46 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 	return hits, false, nil
 }
 
-// ReadChunks reads stored vectors for docs in gen using q, which may be a
-// caller-owned read transaction. Duplicate keys are deduplicated before reading.
-// Missing documents or reclaimed storage are absent from the returned map.
-// Values reflect the half-precision vectors pgvector stores.
-func (s *Store[K, G]) ReadChunks(ctx context.Context, q Queryer, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
+// ReadChunks reads stored vectors for docs in gen. Duplicate keys are
+// deduplicated before reading. Missing documents or reclaimed storage are
+// absent from the returned map. Values reflect the half-precision vectors
+// pgvector stores.
+func (s *Store[K, G]) ReadChunks(ctx context.Context, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
+	if s.schema.SharedChunks {
+		return s.readChunks(ctx, s.db, false, gen, docs)
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := s.readChunks(ctx, tx, false, gen, docs)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ReadChunksTx reads stored vectors for docs in gen inside the caller's read
+// transaction so catalog lookups and chunk reads share one snapshot. Duplicate
+// keys are deduplicated before reading. Missing documents or reclaimed storage
+// (visible to tx's snapshot) are absent from the returned map.
+//
+// In default per-generation storage, this acquires ACCESS SHARE on the
+// generation's chunk table until tx ends. Under REPEATABLE READ, if another
+// session retires and reclaims gen after tx's snapshot started, the storage
+// lock fails; retry in a fresh transaction.
+func (s *Store[K, G]) ReadChunksTx(ctx context.Context, tx *sql.Tx, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
+	if tx == nil {
+		return nil, errors.New("pgvector: nil transaction")
+	}
+	return s.readChunks(ctx, tx, true, gen, docs)
+}
+
+func (s *Store[K, G]) readChunks(ctx context.Context, q queryer, callerTx bool, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
 	result := make(map[K][]vector.ChunkVector, len(docs))
 	if len(docs) == 0 {
 		return result, nil
@@ -301,15 +360,7 @@ func (s *Store[K, G]) ReadChunks(ctx context.Context, q Queryer, gen G, docs []K
 		}
 		return s.readChunkBatches(ctx, q, row.id, unique)
 	}
-	tx, callerTx := q.(*sql.Tx)
-	if !callerTx {
-		var err error
-		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback() }()
-	}
+	tx := q.(*sql.Tx)
 	row, err := s.lookup(ctx, tx, gen, false)
 	if err != nil {
 		return nil, err
@@ -321,19 +372,10 @@ func (s *Store[K, G]) ReadChunks(ctx context.Context, q Queryer, gen G, docs []K
 	if reclaimed {
 		return result, nil
 	}
-	result, err = s.readChunkBatches(ctx, tx, row.id, unique)
-	if err != nil {
-		return nil, err
-	}
-	if !callerTx {
-		if err = tx.Commit(); err != nil {
-			return nil, err
-		}
-	}
-	return result, nil
+	return s.readChunkBatches(ctx, tx, row.id, unique)
 }
 
-func (s *Store[K, G]) readChunkBatches(ctx context.Context, q Queryer, generationID int64, docs []K) (map[K][]vector.ChunkVector, error) {
+func (s *Store[K, G]) readChunkBatches(ctx context.Context, q queryer, generationID int64, docs []K) (map[K][]vector.ChunkVector, error) {
 	result := make(map[K][]vector.ChunkVector, len(docs))
 	const batchSize = 512
 	for batch := range slices.Chunk(docs, batchSize) {
@@ -344,7 +386,7 @@ func (s *Store[K, G]) readChunkBatches(ctx context.Context, q Queryer, generatio
 	return result, nil
 }
 
-func (s *Store[K, G]) readChunksBatch(ctx context.Context, q Queryer, generationID int64, batch []K, result map[K][]vector.ChunkVector) error {
+func (s *Store[K, G]) readChunksBatch(ctx context.Context, q queryer, generationID int64, batch []K, result map[K][]vector.ChunkVector) error {
 	var args []any
 	var query strings.Builder
 	query.WriteString("SELECT c.doc_key, c.chunk_index, c.embedding::text FROM ")
@@ -415,7 +457,7 @@ func (s *Store[K, G]) lockChunks(ctx context.Context, tx *sql.Tx, gen G, row gen
 			return false, errors.Join(err, fmt.Errorf("rollback failed query transaction: %w", rollbackErr))
 		}
 	}
-	var lookupQ Queryer = s.db
+	var lookupQ queryer = s.db
 	if callerTx {
 		lookupQ = tx
 	}

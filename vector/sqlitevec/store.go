@@ -3,6 +3,7 @@ package sqlitevec
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 
@@ -144,6 +145,9 @@ func (s *Store[K, G]) SaveDocuments(ctx context.Context, gen G, docs []Document[
 // transaction, so callers can combine catalog fencing with vector writes
 // atomically. Roll back tx on any error.
 func (s *Store[K, G]) SaveDocumentsTx(ctx context.Context, tx *sql.Tx, gen G, docs []Document[K]) error {
+	if tx == nil {
+		return errors.New("sqlitevec: nil transaction")
+	}
 	if len(docs) == 0 {
 		return nil
 	}
@@ -285,6 +289,9 @@ func (s *Store[K, G]) DeleteVectors(ctx context.Context, doc K) error {
 // generation inside the caller's transaction, so callers can combine catalog
 // fencing and source-row deletion with vector cleanup atomically.
 func (s *Store[K, G]) DeleteVectorsTx(ctx context.Context, tx *sql.Tx, doc K) error {
+	if tx == nil {
+		return errors.New("sqlitevec: nil transaction")
+	}
 	return s.deleteDocumentVectors(ctx, tx, doc)
 }
 
@@ -421,9 +428,9 @@ SELECT gen_key FROM %s
 	return gens, rows.Err()
 }
 
-// QueryGeneration runs a cosine KNN search within gen's vec0 table and
-// maps each neighbor back to its document and chunk. Score is the cosine
-// similarity (1 - cosine distance), so higher is more similar.
+// QueryGeneration runs a nearest-neighbor search within gen's vec0 table
+// under gen's metric and maps each neighbor back to its document and chunk.
+// Score follows vector.Metric.ScoreFromDistance so higher is more similar.
 //
 // A hit is returned only when its source row still exists and gen's
 // coverage of that row is current — the same coveredPredicate that drives
@@ -468,13 +475,16 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 		var (
 			doc        K
 			chunkIndex int
-			distance   float64
+			distance   sql.NullFloat64
 			revision   any
 		)
 		if err := rows.Scan(&doc, &chunkIndex, &distance, &revision); err != nil {
 			return nil, fmt.Errorf("scan hit: %w", err)
 		}
-		score, err := layout.score(distance)
+		if !distance.Valid {
+			return nil, errors.New("sqlitevec: non-finite distance")
+		}
+		score, err := layout.score(distance.Float64)
 		if err != nil {
 			return nil, err
 		}

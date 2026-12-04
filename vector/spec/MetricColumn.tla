@@ -18,8 +18,8 @@
 (* statements, including two inside one transaction, which allows more     *)
 (* orders than either database does.                                       *)
 (*                                                                         *)
-(* The same protocol runs in sqlitevec (metricSelect and its callers) and  *)
-(* pgvector (lookup).                                                      *)
+(* The same protocol runs in sqlitevec (readWithMetric and its callers)    *)
+(* and pgvector (lookup).                                                  *)
 (***************************************************************************)
 EXTENDS Naturals
 

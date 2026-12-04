@@ -39,9 +39,10 @@ type CandidateQuery struct {
 
 // BuildCandidateQuery returns a composable SELECT with columns doc_key,
 // chunk_index, revision, distance, then the requested source columns. Distance
-// is the raw neighbor distance. Callers convert it with ScoreFromDistance
-// before storing a score. Equal distances use vector rowid order within the
-// retrieved window. Outer queries must specify their own ordering.
+// is the raw neighbor distance for the generation's metric; callers convert it
+// with vector.Metric.ScoreFromDistance before storing a score. Equal distances
+// use vector rowid order within the retrieved window. Outer queries must
+// specify their own ordering.
 //
 // BuildCandidateQuery reads gen's layout on db, the caller's handle, so the
 // lookup and the returned query can share one transaction. It does not use
@@ -183,8 +184,8 @@ func (s *Store[K, G]) prepareQuery(ctx context.Context, gen G, query vector.Vect
 // KNN materialized and on the outer side of the chunk-map join (see the plan
 // regression test). A probe ranks the raw window before any source joins.
 // Cosine and L2 generations use vec0 MATCH. vec0 cannot rank by inner
-// product, so an inner-product generation scores every row exactly, which
-// costs about what vec0's own brute-force scan does.
+// product, so an inner-product generation scores every row via sqlite-vec's
+// float32 cosine and L2 distances (see distanceSelect).
 func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predicate string, probe bool) string {
 	ordinal := layout.ordinal
 	knn := fmt.Sprintf(`SELECT rowid, distance FROM %s WHERE embedding MATCH vec_f32(?) ORDER BY distance LIMIT ?`, s.vecTable(ordinal))

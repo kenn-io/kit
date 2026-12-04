@@ -41,6 +41,11 @@ func (s *Store[K, G]) Generations(ctx context.Context) ([]GenerationInfo[G], err
 			if err := rows.Scan(&g.Key, &g.Fingerprint, &g.Dimension, &g.State, &g.Metric); err != nil {
 				return fmt.Errorf("scan generation: %w", err)
 			}
+			canonical, err := g.Metric.Canonical()
+			if err != nil {
+				return fmt.Errorf("generation %v: %w", g.Key, err)
+			}
+			g.Metric = canonical
 			gens = append(gens, g)
 		}
 		return rows.Err()
@@ -72,9 +77,17 @@ func (s *Store[K, G]) Snapshot(ctx context.Context, gen G) (*Snapshot[K, G], err
 	var info GenerationInfo[G]
 	var ordinal int64
 	err = s.readWithMetric(ctx, tx, func(metric string) error {
-		return tx.QueryRowContext(ctx, fmt.Sprintf(
+		if err := tx.QueryRowContext(ctx, fmt.Sprintf(
 			`SELECT ordinal, gen_key, fingerprint, dimension, state, %s FROM %s WHERE gen_key = ?`,
-			metric, s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State, &info.Metric)
+			metric, s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State, &info.Metric); err != nil {
+			return err
+		}
+		canonical, err := info.Metric.Canonical()
+		if err != nil {
+			return err
+		}
+		info.Metric = canonical
+		return nil
 	})
 	if err != nil {
 		_ = tx.Rollback()

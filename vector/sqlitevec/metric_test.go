@@ -302,3 +302,64 @@ INSERT INTO messages (id, body) VALUES (1, 'a'), (2, 'b');`)
 	assert.Equal(t, int64(2), hits[0].Doc, "L2 ranks the nearer vector first, unlike cosine")
 	assert.InDelta(t, -math.Sqrt(2), hits[0].Score, 1e-6)
 }
+
+func TestWALSnapshotReaderSurvivesConcurrentMetricColumnUpgrade(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "wal.db")
+	walDSN := path + "?_journal_mode=WAL&_pragma=journal_mode(WAL)"
+	writeDB, err := openSQLiteTestDB(t, walDSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, writeDB.Close()) })
+	var mode string
+	require.NoError(t, writeDB.QueryRowContext(ctx, `PRAGMA journal_mode=WAL`).Scan(&mode))
+	require.Equal(t, "wal", strings.ToLower(mode))
+	_, err = writeDB.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER);
+INSERT INTO messages (id, body) VALUES (1, 'a');`)
+	require.NoError(t, err)
+	schema := sqlitevec.Schema{
+		DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors",
+	}
+	writer, err := sqlitevec.New[int64, int64](ctx, writeDB, schema)
+	require.NoError(t, err)
+	require.NoError(t, writer.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	require.NoError(t, writer.SaveVectors(ctx, 1, 1, nil, []vector.ChunkVector{{Vector: vector.Vector{1, 0, 0}}}))
+	_, err = writeDB.ExecContext(ctx, `ALTER TABLE message_vectors_generations DROP COLUMN metric`)
+	require.NoError(t, err)
+
+	readDB, err := openSQLiteTestDB(t, walDSN+"&_query_only=1&_pragma=query_only(ON)")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, readDB.Close()) })
+	readStore, err := sqlitevec.New[int64, int64](ctx, readDB, schema)
+	require.NoError(t, err)
+
+	// Reader A pins a WAL snapshot before the metric column exists.
+	txA, err := readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = txA.Rollback() }()
+	var count int
+	require.NoError(t, txA.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&count))
+
+	// A writer adds the metric column and another query on readStore warms s.metricColumn.
+	_, err = sqlitevec.New[int64, int64](ctx, writeDB, schema)
+	require.NoError(t, err)
+	_, err = readStore.Generations(ctx)
+	require.NoError(t, err)
+
+	// Reader A's older WAL snapshot must still build filtered queries and read chunks without "no such column: metric".
+	q, err := readStore.BuildFilteredQuery(ctx, txA, 1, vector.Vector{1, 0, 0}, sqlitevec.FilteredQuery{ResultLimit: 1})
+	require.NoError(t, err)
+	rows, err := txA.QueryContext(ctx, q.SQL, q.Args...)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	chunks, err := readStore.ReadChunks(ctx, txA, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, chunks, 1)
+
+	// Nil transactions fail cleanly without panicking.
+	require.ErrorContains(t, writer.SaveDocumentsTx(ctx, nil, 1, nil), "nil transaction")
+	require.ErrorContains(t, writer.DeleteVectorsTx(ctx, nil, 1), "nil transaction")
+}

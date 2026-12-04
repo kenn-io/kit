@@ -154,3 +154,41 @@ func TestFilteredQueryUsesCurrentSnapshotAndRetainsEvidence(t *testing.T) {
 	require.Len(t, hits, 1)
 	assert.Equal(t, evidence{doc: 2, chunk: 1, revision: 1}, hits[0])
 }
+
+func TestBuildFilteredQueryFloat32DocumentKey(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db, err := openSQLiteTestDB(t, ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, `CREATE TABLE items (id REAL PRIMARY KEY, body TEXT, embed_gen INTEGER)`)
+	require.NoError(t, err)
+	key := float32(0.1)
+	_, err = db.ExecContext(ctx, `INSERT INTO items (id, body) VALUES (?, 'tenth')`, key)
+	require.NoError(t, err)
+
+	store, err := sqlitevec.New[float32, int64](ctx, db, sqlitevec.Schema{
+		DocsTable: "items", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "item_vectors",
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	require.NoError(t, store.SaveVectors(ctx, 1, key, nil, []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}}}))
+
+	q, err := store.BuildFilteredQuery(ctx, db, 1, vector.Vector{1, 0, 0}, sqlitevec.FilteredQuery{
+		ResultLimit: 5,
+		Documents:   []any{key},
+	})
+	require.NoError(t, err)
+	rows, err := db.QueryContext(ctx, q.SQL, q.Args...)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	require.True(t, rows.Next(), "float32 document key must match its SQLite float64 binding")
+	var got float32
+	var chunk int
+	var rev any
+	var dist float64
+	require.NoError(t, rows.Scan(&got, &chunk, &rev, &dist))
+	assert.InDelta(t, key, got, 1e-7)
+	assert.False(t, rows.Next())
+	require.NoError(t, rows.Err())
+}
