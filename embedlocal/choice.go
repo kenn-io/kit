@@ -28,13 +28,13 @@ func (s *Server) validate() error {
 	if err != nil {
 		return fmt.Errorf("invalid server URL: %w", err)
 	}
-	if strings.TrimSpace(s.Model) == "" || s.Dimensions <= 0 || len(s.Apps) == 0 {
-		return errors.New("server requires a model, positive dimensions, and apps")
+	if !trimmedNonBlank(s.Model) || s.Dimensions <= 0 {
+		return errors.New("server requires a trimmed model and positive dimensions")
 	}
 	seen := make(map[string]bool, len(s.Apps))
 	for _, app := range s.Apps {
-		if strings.TrimSpace(app) == "" || seen[app] {
-			return errors.New("server apps must be non-blank and unique")
+		if !trimmedNonBlank(app) || seen[app] {
+			return errors.New("server apps must be trimmed, non-blank, and unique")
 		}
 		seen[app] = true
 	}
@@ -42,7 +42,13 @@ func (s *Server) validate() error {
 	return nil
 }
 
+func trimmedNonBlank(s string) bool {
+	return s != "" && strings.TrimSpace(s) == s
+}
+
 // RecordServer records a server and the apps the user has allowed to use it.
+// Each call replaces the saved server and its whole app list, so an app left
+// out loses access; an empty list leaves every app without a server.
 // Errors wrapping atomicfile.ErrPublished or atomicfile.ErrNotDurable have
 // the same publication meaning as for RecordChoice.
 func RecordServer(s Server) error {

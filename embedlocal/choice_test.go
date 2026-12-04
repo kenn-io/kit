@@ -103,6 +103,16 @@ func TestServerChoice(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, replacement, got)
+
+	revoked := replacement
+	revoked.Apps = nil
+	require.NoError(t, RecordServer(revoked))
+	for _, app := range []string{"app-a", "app-b", "app-c"} {
+		got, ok, err := ServerFor(app)
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Equal(t, Server{}, got)
+	}
 }
 
 func TestServerChoiceInvalid(t *testing.T) {
@@ -119,8 +129,9 @@ func TestServerChoiceInvalid(t *testing.T) {
 		{"credentials", Server{URL: "https://user:pass@example.com", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
 		{"empty model", Server{URL: valid.URL, Dimensions: 768, Apps: valid.Apps}},
 		{"zero dimensions", Server{URL: valid.URL, Model: valid.Model, Apps: valid.Apps}},
-		{"no apps", Server{URL: valid.URL, Model: valid.Model, Dimensions: 768}},
+		{"padded model", Server{URL: valid.URL, Model: " model-a", Dimensions: 768, Apps: valid.Apps}},
 		{"blank app", Server{URL: valid.URL, Model: valid.Model, Dimensions: 768, Apps: []string{" "}}},
+		{"padded app", Server{URL: valid.URL, Model: valid.Model, Dimensions: 768, Apps: []string{"app-a "}}},
 		{"duplicate app", Server{URL: valid.URL, Model: valid.Model, Dimensions: 768, Apps: []string{"app-a", "app-a"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
