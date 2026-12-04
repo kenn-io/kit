@@ -1854,7 +1854,9 @@ func (fc *funcChecker) isWallTime(expr ast.Expr, state *wallState) bool {
 		if astutil.IsPackageFunc(fc.pass, e, "time", "Now") {
 			return !fc.inBubble(e)
 		}
-		if isTimeMethod(fc.pass, e, "UTC", "Local", "In", "Add", "AddDate", "Round", "Truncate") {
+		// Timezone conversions preserve a live wall-clock reading; Add,
+		// AddDate, Round, and Truncate produce offset or quantized anchors.
+		if isTimeMethod(fc.pass, e, "UTC", "Local", "In") {
 			if recv := methodReceiver(fc.pass, e); recv != nil {
 				return fc.isWallTime(recv, state)
 			}
@@ -1918,8 +1920,9 @@ func (fc *funcChecker) isWallDur(expr ast.Expr, state *wallState) bool {
 }
 
 // inPollingLoopExpr reports whether the expression at fc.stack[len-1] sits
-// inside a polling loop condition: a ForStmt.Cond with no init statement or
-// counter post-statement (`for time.Since(start) < timeout` or `for ;
+// inside a polling loop condition: a ForStmt.Cond without a counter
+// post-statement (`for time.Since(start) < timeout`, `for ;
+// time.Since(start) < timeout; sleep()`, or `for start := time.Now();
 // time.Since(start) < timeout; sleep()`), an `if` that exits an enclosing
 // polling loop (not a counted for-loop or range loop), or a testify
 // Eventually/Never callback.
@@ -1930,7 +1933,7 @@ func (fc *funcChecker) inPollingLoopExpr() bool {
 	for i := len(fc.stack) - 2; i >= 0; i-- {
 		switch p := fc.stack[i].(type) {
 		case *ast.ForStmt:
-			return i+1 < len(fc.stack) && p.Cond == fc.stack[i+1] && p.Init == nil && postUpdatedObj(fc.pass, p.Post) == nil
+			return i+1 < len(fc.stack) && p.Cond == fc.stack[i+1] && postUpdatedObj(fc.pass, p.Post) == nil
 		case *ast.IfStmt:
 			if i+1 < len(fc.stack) && p.Cond == fc.stack[i+1] && bodyExitsLoop(fc.pass, p.Body) && hasEnclosingPollLoop(fc.pass, fc.stack[:i]) {
 				return true
@@ -2107,6 +2110,9 @@ func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, reportf func(token.P
 		astutil.IsPackageFunc(pass, call, "runtime/debug", "ReadGCStats"):
 		reportf(call.Pos(), "%s probes process-global allocations or memory in a Test function; move memory/allocation checks to func Benchmark* with b.ReportAllocs() and -benchmem", astutil.CalleeName(pass, call))
 	case astutil.IsPackageFunc(pass, call, "runtime/debug", "SetMemoryLimit"):
+		if v, ok := constantInt64(pass, astutil.ArgAt(call, 0)); ok && v < 0 {
+			return
+		}
 		reportf(call.Pos(), "debug.SetMemoryLimit changes the process-wide memory limit in a Test function; move it to func Benchmark*")
 	}
 }
@@ -2419,6 +2425,9 @@ func isByteOrSizeLoop(pass *analysis.Pass, boundExpr ast.Expr, bound int64, body
 	if hasExplicitByteName(boundExpr) {
 		return true
 	}
+	if bound <= maxUncheckedPowerOfTwo && bodyOnlyWritesImagePixels(pass, body) {
+		return true
+	}
 	if hasShiftOr1024(pass, boundExpr) || isPowerOfTwo(bound) {
 		if bound <= maxUncheckedPowerOfTwo {
 			return true
@@ -2510,6 +2519,55 @@ func hasShiftOr1024(pass *analysis.Pass, expr ast.Expr) bool {
 		return true
 	})
 	return found
+}
+
+func bodyOnlyWritesImagePixels(pass *analysis.Pass, body *ast.BlockStmt) bool {
+	if body == nil {
+		return false
+	}
+	wrotePixel := false
+	hasOtherCall := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if hasOtherCall {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if isImagePixelSetCall(pass, call) {
+			wrotePixel = true
+			return true
+		}
+		if tv, ok := pass.TypesInfo.Types[call.Fun]; ok && tv.IsType() {
+			return true
+		}
+		hasOtherCall = true
+		return false
+	})
+	return wrotePixel && !hasOtherCall
+}
+
+func isImagePixelSetCall(pass *analysis.Pass, call *ast.CallExpr) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	switch sel.Sel.Name {
+	case "Set", "SetRGBA", "SetNRGBA", "SetRGBA64", "SetNRGBA64",
+		"SetGray", "SetGray16", "SetAlpha", "SetAlpha16", "SetColorIndex", "SetCMYK":
+	default:
+		return false
+	}
+	selection := pass.TypesInfo.Selections[sel]
+	if selection == nil {
+		return false
+	}
+	m, ok := selection.Obj().(*types.Func)
+	if !ok || m.Pkg() == nil {
+		return false
+	}
+	return m.Pkg().Path() == "image" || m.Pkg().Path() == "image/draw"
 }
 
 func bodyWritesBytes(pass *analysis.Pass, body *ast.BlockStmt) bool {

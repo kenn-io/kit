@@ -1,6 +1,8 @@
 package a
 
 import (
+	"image"
+	"image/color"
 	"os"
 	"runtime"
 	rdebug "runtime/debug"
@@ -46,6 +48,11 @@ func TestWallClockDurationComparisons(t *testing.T) {
 	if time.Time.Sub(end, start) > time.Second { // want "wall-clock duration comparison in Test function"
 		t.Fail()
 	}
+	utcStart := time.Now().UTC()
+	if end.Sub(utcStart) > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fail()
+	}
+	assert.Less(t, time.Now().Sub(time.Now().Add(-time.Hour)), time.Second) // want "assert.Less compares wall-clock duration"
 
 	assert.Less(t, time.Since(start), time.Second)           // want "assert.Less compares wall-clock duration"
 	assert.Lessf(t, elapsed, time.Second, "too slow")        // want "assert.Lessf compares wall-clock duration"
@@ -455,6 +462,16 @@ func TestFixedTimestampMathIsAllowed(t *testing.T) {
 		doWork()
 	}
 
+	// Offset and truncated timestamps produce fixture or calendar anchors.
+	future := time.Now().Add(time.Hour)
+	if t2.Sub(future) > time.Second || future.Sub(t2) > time.Second {
+		doWork()
+	}
+	midnight := time.Now().Truncate(24 * time.Hour)
+	assert.LessOrEqual(t, t2.Sub(midnight), 30*24*time.Hour)
+	quantized := time.Now().UTC().Truncate(time.Microsecond)
+	assert.Less(t, t2.Sub(quantized), time.Hour)
+
 	// Deferred closure writes do not affect earlier deterministic comparisons.
 	deferDur := time.Second
 	defer func() { deferDur = time.Since(start) }()
@@ -618,6 +635,11 @@ func TestPollingLoopsAreAllowed(t *testing.T) {
 			break
 		}
 	}
+	for pollStart := time.Now(); time.Since(pollStart) < 5*time.Second; doWork() {
+		if ready() {
+			break
+		}
+	}
 	for {
 		if ready() {
 			break
@@ -687,8 +709,11 @@ func TestMemoryAndAllocProbes(t *testing.T) {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
 	var gc rdebug.GCStats
-	rdebug.ReadGCStats(&gc)    // want "debug.ReadGCStats probes process-global allocations or memory"
-	rdebug.SetMemoryLimit(100) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	rdebug.ReadGCStats(&gc) // want "debug.ReadGCStats probes process-global allocations or memory"
+	prev := rdebug.SetMemoryLimit(-1)
+	rdebug.SetMemoryLimit(prev) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	rdebug.SetMemoryLimit(0)    // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	rdebug.SetMemoryLimit(100)  // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
 }
 
 // --- Rule 3: Env-gated scale drills disguised as Test* ---
@@ -867,6 +892,14 @@ func TestLargeSeedingLoops(t *testing.T) {
 			doWork()
 		}
 	})
+	frame := image.NewNRGBA(image.Rect(0, 0, 5000, 2))
+	for x := range 5000 { // want "range over 5000 in a Test function"
+		frame.Set(x, 0, color.NRGBA{A: 255})
+		doWork()
+	}
+	for x := range 70000 { // want "range over 70000 in a Test function"
+		frame.Set(x, 0, color.NRGBA{A: 255})
+	}
 }
 
 func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
@@ -953,6 +986,11 @@ func TestSmallAndByteSizeLoopsAllowed(t *testing.T) {
 	const bufSize = 5000
 	for range bufSize {
 		doWork()
+	}
+	// Pure stdlib pixel-buffer initialization loops up to maxUncheckedPowerOfTwo.
+	frame := image.NewNRGBA(image.Rect(0, 0, 5000, 2))
+	for x := range 5000 {
+		frame.Set(x, 0, color.NRGBA{R: uint8(x % 255), A: 255})
 	}
 }
 
