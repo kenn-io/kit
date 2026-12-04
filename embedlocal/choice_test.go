@@ -126,6 +126,8 @@ func TestServerChoiceInvalid(t *testing.T) {
 		server Server
 	}{
 		{"bad URL", Server{URL: "://", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
+		{"plaintext public host", Server{URL: "http://example.com", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
+		{"plaintext private address", Server{URL: "http://10.0.0.1:4600", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
 		{"credentials", Server{URL: "https://user:pass@example.com", Model: "model-a", Dimensions: 768, Apps: []string{"app-a"}}},
 		{"empty model", Server{URL: valid.URL, Dimensions: 768, Apps: valid.Apps}},
 		{"zero dimensions", Server{URL: valid.URL, Model: valid.Model, Apps: valid.Apps}},
@@ -147,10 +149,22 @@ func TestServerChoiceInvalid(t *testing.T) {
 		"{",
 		`{"url":"https://example.com","model":"model-a","dimensions":0,"apps":["app-a"]}`,
 		`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":["app-a"],"kind":"image"}`,
+		`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":["app-a"]} {}`,
+		`{"url":"http://example.com","model":"model-a","dimensions":768,"apps":["app-a"]}`,
 	} {
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 		_, ok, err := ServerFor("app-a")
 		require.Error(t, err)
 		assert.False(t, ok)
+	}
+	for _, contents := range []string{
+		`{"url":"https://example.com","model":"model-a","dimensions":768}`,
+		`{"url":"https://example.com","model":"model-a","dimensions":768,"apps":null}`,
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+		got, ok, err := ServerFor("app-a")
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Equal(t, Server{}, got)
 	}
 }

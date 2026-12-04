@@ -24,8 +24,10 @@ type Server struct {
 }
 
 // validated returns s with its canonical URL, or an error for invalid fields.
+// Plaintext HTTP is allowed only to loopback, since several apps send text to
+// the recorded server without each opting in to trust a private network.
 func (s Server) validated() (Server, error) {
-	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, true)
+	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, false)
 	if err != nil {
 		return Server{}, fmt.Errorf("invalid server URL: %w", err)
 	}
