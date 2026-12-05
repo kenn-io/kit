@@ -5,10 +5,11 @@ For an application with its own hook handler, attach
 `agenthook.InstallOptions` for one harness: the executable and arguments to
 run, the events to register, and a stable application-specific marker. Reject
 agents your handler does not support. For `HookUninstall`, return just the
-marker and config path so removal works after the executable is gone;
-uninstall also asks for the `HookInstall` options and, when they resolve,
-removes unrecorded hooks kit would adopt, such as ones written before kit kept
-records. Use the same options with
+marker and config path. Removal then works after the executable is gone only
+for hooks kit recorded writing, which any install by this version does.
+Uninstall also asks for the `HookInstall` options and, when they resolve,
+removes unrecorded hooks identical to that registration, such as ones written
+before kit kept records; anything else needs a reinstall or `--replace`. Use the same options with
 `agentsetup.Hooks` if your application also has an aggregate setup command.
 See the [compiling example](hook_command_test.go).
 

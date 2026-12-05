@@ -114,11 +114,7 @@ func newOwnership(spec profileSpec, path string, opts InstallOptions) (*ownershi
 	if spec.format == formatScript {
 		return &ownership{marker: opts.Marker, replace: true}, nil
 	}
-	owner, err := loadOwnership(path, opts.Marker, opts.ReplaceForeign)
-	if err == nil {
-		owner.adoptExecutable(opts.Executable)
-	}
-	return owner, err
+	return loadOwnership(path, opts.Marker, opts.ReplaceForeign)
 }
 
 func prepareRegistration(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, InstallOptions, []string, error) {
@@ -272,7 +268,10 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 
 // Uninstall removes the application's commands containing marker from the
 // selected agent config while preserving hooks owned by other applications.
-// It is UninstallWith with only ConfigPath and Marker set.
+// It is UninstallWith with only ConfigPath and Marker set, so it removes only
+// commands the application recorded writing; without a record it removes
+// none. Pass the install options to UninstallWith to also remove unrecorded
+// commands identical to the registration.
 func Uninstall(agent Agent, configPath, marker string) (Result, error) {
 	return UninstallWith(agent, InstallOptions{ConfigPath: configPath, Marker: marker})
 }

@@ -188,17 +188,6 @@ func TestFormatsLeaveHooksTheyDidNotWrite(t *testing.T) {
 	}
 }
 
-func TestInstallRepairsUnrecordedHooksOfTheSameExecutable(t *testing.T) {
-	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/example agent-hook old-run `+testMarker+`"}`)
-
-	result, err := Install(AgentClaude, claudeOptions(path))
-
-	require.NoError(t, err)
-	assert.True(t, result.Changed)
-	assert.NotContains(t, string(result.Data), "old-run")
-	assert.FileExists(t, ownershipPath(path))
-}
-
 func TestInstallNeverAdoptsHooksAnotherManagerDeclares(t *testing.T) {
 	opts := claudeOptions("")
 	planned, err := PlanInstall(AgentClaude, claudeOptions(filepath.Join(t.TempDir(), "settings.json")))

@@ -43,20 +43,16 @@ type ownershipFile struct {
 // ownership decides which marker entries an install or uninstall may replace
 // or remove: those recorded in the sidecar; when the sidecar has no record for
 // the marker, those that declare no other manager and are identical to the
-// current registration or run its absolute executable; or any of them when
-// replace is set. Other marker entries are collected in foreign.
+// current registration; or any of them when replace is set. Other marker entries are collected in foreign.
 type ownership struct {
 	marker    string
 	path      string              // sidecar path; empty when none is kept
 	owned     map[string][]string // every marker's record, as loaded
 	recorded  map[string]bool     // nil when the marker has no record
 	adoptable map[string]bool
-	// executable holds the written forms of the requested absolute
-	// executable, which an unrecorded entry may start with to be adopted.
-	executable []string
-	kept       map[string]bool
-	replace    bool
-	foreign    []ForeignHook
+	kept      map[string]bool
+	replace   bool
+	foreign   []ForeignHook
 }
 
 func ownershipPath(configPath string) string {
@@ -99,20 +95,6 @@ func entryHash(event, command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// adoptExecutable lets an unrecorded entry that runs the requested absolute
-// executable, in any of the forms kit writes it, be adopted whatever its
-// arguments. A relative or moved executable stays foreign.
-func (o *ownership) adoptExecutable(executable string) {
-	executable = strings.TrimSpace(executable)
-	if !filepath.IsAbs(executable) {
-		return
-	}
-	o.executable = []string{
-		executable, quotePOSIXArgument(executable), quoteWindowsArgument(executable),
-		"& " + quotePowerShellArgument(executable),
-	}
-}
-
 // adopt notes an entry the current registration writes, which may adopt an
 // identical unrecorded entry.
 func (o *ownership) adopt(event, command string) {
@@ -146,12 +128,7 @@ func (o *ownership) claims(event, command, manager string) bool {
 	if o.recorded != nil {
 		return o.recorded[hash]
 	}
-	if manager != "" {
-		return false
-	}
-	return o.adoptable[hash] || slices.ContainsFunc(o.executable, func(executable string) bool {
-		return command == executable || strings.HasPrefix(command, executable+" ")
-	})
+	return manager == "" && o.adoptable[hash]
 }
 
 // owns reports whether a registration belongs to the application, noting a

@@ -82,8 +82,7 @@
   event name and command text) is recorded for the marker in the
   `.<config name>.agenthook` sidecar beside the config; when the sidecar has
   no record for the marker, when the command declares no other manager and is
-  identical to the current registration or starts with its absolute
-  executable; or when `ReplaceForeign` is set. Any other marker command is
+  identical to the current registration; or when `ReplaceForeign` is set. Any other marker command is
   foreign: install writes nothing and returns `ErrForeignHook`, uninstall
   removes only owned commands and returns it, and Check reports `foreign` for
   every agent. Before writing the config, install records the old and new

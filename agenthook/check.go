@@ -59,8 +59,6 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if err != nil {
 		return CheckResult{}, err
 	}
-	// Check reports hooks as they are; taking them over is install's choice.
-	opts.ReplaceForeign = false
 	if agent == AgentAgy {
 		return checkAgy(ctx, path, opts, hooks), nil
 	}

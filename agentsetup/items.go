@@ -37,8 +37,9 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 			}
 		}
 		item.Install = install(opts)
-		opts.ReplaceForeign = true
-		item.installReplacing = install(opts)
+		replacing := opts
+		replacing.ReplaceForeign = true
+		item.installReplacing = install(replacing)
 	}
 	return item
 }
