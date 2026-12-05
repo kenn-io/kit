@@ -16,16 +16,13 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// ErrForeignHook reports that a config holds hooks containing the
-// application's marker that the application did not write. The returned
-// Result lists them in Foreign.
+// ErrForeignHook reports marker hooks the application did not write; the
+// returned Result lists them in Foreign.
 var ErrForeignHook = errors.New("agent hook config holds hooks this application did not write")
 
-// ForeignHook is a registration containing the application's marker that
-// the application did not write, such as one another hook manager owns.
-// Event is the agent's native event name. ManagedBy names the manager when
-// the entry declares one with a trailing " # <manager>:<entry>" comment on
-// its command or a "_managedBy": "<manager>:<entry>" field.
+// ForeignHook is a marker registration the application did not write. Event
+// is the agent's native event name. ManagedBy names the manager a trailing
+// " # <manager>:<entry>" command comment or "_managedBy" field declares.
 type ForeignHook struct {
 	Event     string
 	Matcher   string
@@ -42,11 +39,8 @@ type ownershipFile struct {
 	Owned   map[string][]string `json:"owned"`
 }
 
-// ownership decides which marker entries an install or uninstall may replace
-// or remove: those recorded for the marker; with no record, those identical
-// to the current registration; or any of them when replace is set. An entry
-// declaring another manager is the application's only when replace is set.
-// Other marker entries are collected in foreign.
+// ownership decides which marker entries install and uninstall may replace or
+// remove, and collects the others in foreign.
 type ownership struct {
 	marker    string
 	path      string              // sidecar path; empty when none is kept
@@ -94,24 +88,25 @@ func entryHash(event, matcher, command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func addHash(set map[string]bool, event, matcher, command string) map[string]bool {
+	if set == nil {
+		set = map[string]bool{}
+	}
+	set[entryHash(event, matcher, command)] = true
+	return set
+}
+
 // adopt notes an entry the current registration writes, so an identical
-// unrecorded entry is the application's.
+// unrecorded entry is the application's; keep notes one the written config
+// holds; want does both.
 func (o *ownership) adopt(event, matcher, command string) {
-	if o.adoptable == nil {
-		o.adoptable = map[string]bool{}
-	}
-	o.adoptable[entryHash(event, matcher, command)] = true
+	o.adoptable = addHash(o.adoptable, event, matcher, command)
 }
 
-// keep records an entry the written config holds.
 func (o *ownership) keep(event, matcher, command string) {
-	if o.kept == nil {
-		o.kept = map[string]bool{}
-	}
-	o.kept[entryHash(event, matcher, command)] = true
+	o.kept = addHash(o.kept, event, matcher, command)
 }
 
-// want notes an entry install appends: adoptable and kept.
 func (o *ownership) want(event, matcher, command string) {
 	o.adopt(event, matcher, command)
 	o.keep(event, matcher, command)
@@ -216,34 +211,30 @@ type ownershipState struct {
 	before, interim, after []byte
 }
 
-// state computes the sidecar contents. Install records the entries the
-// written config holds, and while it writes the config also keeps the old
-// record, so a failed write leaves those entries owned. Uninstall drops the
-// marker after the config is written.
+// state computes the sidecar contents. While install writes the config, the
+// record holds the old and new entries, so a failed write leaves both owned.
+// Uninstall drops the marker after the config is written.
 func (o *ownership) state(uninstall bool) ownershipState {
 	if o.path == "" {
 		return ownershipState{}
 	}
-	record := func(hashes map[string]bool) []byte {
-		owned := maps.Clone(o.owned)
-		delete(owned, o.marker)
-		if len(hashes) > 0 {
-			owned[o.marker] = slices.Sorted(maps.Keys(hashes))
-		}
-		return encodeOwnership(owned)
-	}
-	state := ownershipState{path: o.path, before: encodeOwnership(o.owned)}
+	before := encodeOwnership(o.owned)
 	if uninstall {
-		state.interim, state.after = state.before, record(nil)
-		return state
+		return ownershipState{o.path, before, before, o.record(nil)}
 	}
-	union := map[string]bool{}
-	maps.Copy(union, o.kept)
-	for _, hash := range o.owned[o.marker] {
-		union[hash] = true
+	kept := slices.Sorted(maps.Keys(o.kept))
+	union := slices.Compact(slices.Sorted(slices.Values(slices.Concat(o.owned[o.marker], kept))))
+	return ownershipState{o.path, before, o.record(union), o.record(kept)}
+}
+
+// record encodes the sidecar with hashes as the marker's record.
+func (o *ownership) record(hashes []string) []byte {
+	owned := maps.Clone(o.owned)
+	delete(owned, o.marker)
+	if len(hashes) > 0 {
+		owned[o.marker] = hashes
 	}
-	state.interim, state.after = record(union), record(o.kept)
-	return state
+	return encodeOwnership(owned)
 }
 
 func encodeOwnership(owned map[string][]string) []byte {

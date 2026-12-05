@@ -56,18 +56,16 @@ type InstallOptions struct {
 	// Codex ask the person to trust its hooks again.
 	ReplaceMoved bool
 	// ReplaceForeign lets install and uninstall replace or remove marker
-	// hooks the application did not write, such as ones another hook manager
-	// owns. By default those hooks are left in place: install refuses with
-	// ErrForeignHook and uninstall removes only the application's own hooks.
+	// hooks the application did not write. By default install refuses them
+	// with ErrForeignHook and uninstall leaves them.
 	ReplaceForeign bool
 }
 
 // Result reports the planned or completed config mutation. Data contains the
 // complete resulting config and can be used by command-line dump operations.
 // Data is nil when an uninstall removes a kit-owned config file, such as Pi's
-// extension module once no application's hooks remain. Foreign lists marker
-// hooks the application did not write, which install and uninstall left in
-// place.
+// extension module once no application's hooks remain. Foreign lists the
+// marker hooks the application did not write and left in place.
 type Result struct {
 	Agent      Agent
 	ConfigPath string
@@ -78,10 +76,9 @@ type Result struct {
 	state ownershipState
 }
 
-// PlanInstall computes an install without writing the config file. When the
-// config holds marker hooks the application did not write and
-// ReplaceForeign is unset, it returns ErrForeignHook with Result.Foreign
-// listing them and nothing to change.
+// PlanInstall computes an install without writing the config file. Marker
+// hooks the application did not write return ErrForeignHook, listed in
+// Result.Foreign, unless ReplaceForeign is set.
 func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts)
 	if err != nil {
@@ -169,9 +166,8 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	// Record both the old and new entries before the config, so a failed
-	// config write can't leave either unrecorded. A record that became
-	// visible without being durable still lets the config write proceed.
+	// Record the old and new entries before the config. A record published
+	// without being durable still lets the config write proceed.
 	state := result.state
 	var published error
 	if err := state.write(state.before, state.interim); err != nil {
@@ -196,20 +192,17 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 
 // PlanUninstall computes removal of the application's commands containing
 // marker without writing the config file. A missing config is a successful
-// no-op. It is PlanUninstallWith with only ConfigPath and Marker set, so it
-// selects only commands the application recorded writing; with no record it
-// removes nothing.
+// no-op. It is PlanUninstallWith with only ConfigPath and Marker set, so with
+// no record it removes nothing.
 func PlanUninstall(agent Agent, configPath, marker string) (Result, error) {
 	return PlanUninstallWith(agent, InstallOptions{ConfigPath: configPath, Marker: marker})
 }
 
-// PlanUninstallWith computes removal of the application's commands containing
-// opts.Marker without writing the config file. A missing config is a
-// successful no-op. Commands the application recorded writing are removed.
-// When the config has no record, setting Executable or Command also removes
-// commands identical to that registration. ReplaceForeign removes every
-// command containing the marker. Any other marker command stays, and the
-// populated Result is returned with ErrForeignHook.
+// PlanUninstallWith computes removal of the marker commands the application
+// recorded writing without writing the config file; with no record, of those
+// identical to the registration Executable or Command describes; with
+// ReplaceForeign, of all of them. Other marker commands stay and are returned
+// in Result.Foreign with ErrForeignHook. A missing config is a no-op.
 func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 	spec, ok := profiles[agent]
 	if !ok {
@@ -225,7 +218,6 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 		hooks []nativeHook
 		err   error
 	)
-	// Without hooks, the planners never read the command.
 	if strings.TrimSpace(opts.Executable) != "" || strings.TrimSpace(opts.Command) != "" {
 		spec, path, hooks, opts, argv, err = prepareRegistration(agent, opts)
 	} else {
@@ -250,19 +242,15 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 }
 
 // Uninstall removes the application's commands containing marker from the
-// selected agent config while preserving hooks owned by other applications.
-// It is UninstallWith with only ConfigPath and Marker set, so it removes only
-// commands the application recorded writing; without a record it removes
-// none. Pass the install options to UninstallWith to also remove unrecorded
-// commands identical to the registration.
+// selected agent config. It is UninstallWith with only ConfigPath and Marker
+// set, so with no record it removes nothing.
 func Uninstall(agent Agent, configPath, marker string) (Result, error) {
 	return UninstallWith(agent, InstallOptions{ConfigPath: configPath, Marker: marker})
 }
 
-// UninstallWith removes the commands PlanUninstallWith selects, then drops
-// the application's ownership record. It deletes a kit-owned config file,
-// such as Pi's extension module, once no hooks remain. Marker commands it
-// leaves are returned in Result.Foreign with ErrForeignHook.
+// UninstallWith removes the commands PlanUninstallWith selects, preserving
+// other hooks, then drops the application's record. It deletes a kit-owned
+// config file, such as Pi's extension module, once no hooks remain.
 // Callers must serialize concurrent mutations of the same config path.
 func UninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 	result, err := PlanUninstallWith(agent, opts)
@@ -282,8 +270,7 @@ func UninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 			return Result{}, err
 		}
 	}
-	// Drop the record after the config, so a failed config write can't leave
-	// the application's hooks unrecorded.
+	// Drop the record after the config, so a failed write leaves it.
 	if err := result.state.write(result.state.before, result.state.after); err != nil {
 		if result.Changed {
 			return result, err

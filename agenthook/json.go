@@ -305,43 +305,23 @@ func keepJSONHook(owner *ownership, event string, entry map[string]any, handler 
 	owner.keep(event, matcher, nestedText(handler).print())
 }
 
-// nestedText reads a nested handler. Exec-form arguments are never a shell
-// comment.
+// nestedText reads a nested handler: an exec-form one as its command and
+// arguments joined by single spaces, which are never a shell comment.
 func nestedText(raw any) hookText {
 	handler, _ := raw.(map[string]any)
-	text := shellText(handlerCommand(raw))
-	text.windows, _ = handler["commandWindows"].(string)
-	if _, exec := handler["args"]; exec {
-		text.shell = nil
-	} else if text.windows != "" {
-		text.shell = append(text.shell, text.windows)
+	command, _ := handler["command"].(string)
+	windows, _ := handler["commandWindows"].(string)
+	if args, exec := handler["args"]; exec {
+		words, _ := execWords(command, args)
+		joined := strings.Join(words, " ")
+		return hookText{command: joined, windows: windows, markers: []string{joined}}
+	}
+	text := shellText(command)
+	text.windows = windows
+	if windows != "" {
+		text.shell = append(text.shell, windows)
 	}
 	return text
-}
-
-// handlerCommand returns a nested handler's command text: its command, and
-// for an exec-form handler its arguments, joined by single spaces.
-func handlerCommand(raw any) string {
-	handler, ok := raw.(map[string]any)
-	if !ok {
-		return ""
-	}
-	command, _ := handler["command"].(string)
-	// Exec-form arguments are []any when decoded and []string when built.
-	var joined strings.Builder
-	joined.WriteString(command)
-	switch args := handler["args"].(type) {
-	case []any:
-		for _, arg := range args {
-			text, _ := arg.(string)
-			joined.WriteString(" " + text)
-		}
-	case []string:
-		for _, arg := range args {
-			joined.WriteString(" " + arg)
-		}
-	}
-	return joined.String()
 }
 
 // lookupHookExecutable resolves a relative executable path from dir, or from
@@ -440,20 +420,28 @@ func hookWords(handler map[string]any) ([]string, error) {
 		windows, _ := handler["commandWindows"].(string)
 		return rawHookWords(command, windows)
 	}
+	return execWords(command, args)
+}
+
+// execWords returns an exec-form command followed by its arguments, which are
+// []any when decoded and []string when built. An argument that is not a
+// string is an empty word and an error.
+func execWords(command string, args any) ([]string, error) {
 	words := []string{command}
 	switch values := args.(type) {
 	case []string:
-		words = append(words, values...)
+		return append(words, values...), nil
 	case []any:
+		var err error
 		for _, value := range values {
 			arg, ok := value.(string)
 			if !ok {
-				return nil, errors.New("hook arguments must be strings")
+				err = errors.New("hook arguments must be strings")
 			}
 			words = append(words, arg)
 		}
+		return words, err
 	default:
-		return nil, errors.New("hook arguments must be an array")
+		return words, errors.New("hook arguments must be an array")
 	}
-	return words, nil
 }

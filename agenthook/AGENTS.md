@@ -81,15 +81,14 @@
   and top-level config. A marker command that declares no other manager is
   owned when its fingerprint (native event, matcher and command text) is
   recorded for the marker in the `.<config name>.agenthook` sidecar beside the
-  config or, with no record, when it is identical to the current registration;
-  `ReplaceForeign` owns every marker command. Any other marker command is
-  foreign: install writes nothing and returns `ErrForeignHook`, uninstall
-  removes only owned commands and returns it, and Check reports `foreign`.
-  Install records the old and new commands before writing the config and
-  exactly what it wrote after; uninstall drops the record after the config.
-  Check never writes the sidecar, and script profiles keep none. A workspace
-  config's sidecar sits in the workspace, so applications should have version
-  control ignore it.
+  config or, with no record, is identical to the current registration;
+  `ReplaceForeign` owns every marker command. Any other is foreign: install
+  writes nothing and returns `ErrForeignHook`, uninstall removes only owned
+  commands and returns it, and Check reports `foreign`. Install records the
+  old and new commands before the config write and what it wrote after;
+  uninstall drops the record after it. Check never writes the sidecar, script
+  profiles keep none, and applications should have version control ignore a
+  workspace config's sidecar.
 - Claude exec-form hooks store the executable in `command` and its arguments
   in `args`. Install validation and removal must both match the marker against
   `command` and `args` joined by single spaces, and ownership fingerprints use

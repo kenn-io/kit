@@ -26,10 +26,10 @@ Installation and removal affect only registrations identified by your marker
 that kit wrote; other hooks and harness trust decisions remain the user's. A
 marker registration kit did not write, such as one another hook manager owns,
 stays in place: install, uninstall and setup name it and fail, and `--replace`
-takes it over. Hooks installed before this version have no record, so one that
-differs from the current registration may need `--replace` once. Kit records the hooks it wrote in a `.<config name>.agenthook`
-file beside the config; a project should ignore the one beside a workspace
-config such as Antigravity's `.agents/hooks.json`. Dry runs report the
+takes it over. A hook installed before this version that differs from the
+current registration may need `--replace` once. Kit records the hooks it wrote
+in a `.<config name>.agenthook` file beside the config; a project should ignore
+the one beside a workspace config such as Antigravity's `.agents/hooks.json`. Dry runs report the
 target and whether it would change, without writing files, running the harness,
 or printing its config. Serialize mutations of the same config path.
 
