@@ -352,3 +352,15 @@ func TestDirectEntriesMatchTheMarkerInOneField(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(result.Data), "echo --source")
 }
+
+func TestQuotedHashIsNotAManagerComment(t *testing.T) {
+	opts := claudeOptions(filepath.Join(t.TempDir(), "settings.json"))
+	opts.Arguments = append(opts.Arguments, "--label", "x # team:alpha")
+	_, err := Install(AgentClaude, opts)
+	require.NoError(t, err)
+
+	result, err := Install(AgentClaude, opts)
+
+	require.NoError(t, err)
+	assert.False(t, result.Changed)
+}

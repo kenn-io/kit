@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // ErrForeignHook reports that a config holds hooks containing the
@@ -178,10 +180,8 @@ func (o *ownership) owns(event, matcher string, text hookText, fields ...map[str
 // has one.
 func managedBy(text hookText, fields ...map[string]any) string {
 	for _, command := range text.shell {
-		if _, comment, ok := strings.CutLast(command, " # "); ok {
-			if manager, _, ok := strings.Cut(comment, ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
-				return manager
-			}
+		if manager, _, ok := strings.Cut(trailingComment(command), ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
+			return manager
 		}
 	}
 	for _, field := range fields {
@@ -193,6 +193,25 @@ func managedBy(text hookText, fields ...map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// trailingComment returns the text of a shell comment that ends command, so a
+// quoted "#" is never one. A PowerShell command's leading call operator is
+// dropped; its quoting and comments otherwise parse as POSIX ones.
+func trailingComment(command string) string {
+	command = strings.TrimSpace(strings.TrimPrefix(command, "& "))
+	parsed, err := syntax.NewParser(syntax.KeepComments(true)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return ""
+	}
+	comment := ""
+	syntax.Walk(parsed, func(node syntax.Node) bool {
+		if c, ok := node.(*syntax.Comment); ok && int(c.End().Offset()) == len(command) {
+			comment = strings.TrimSpace(c.Text)
+		}
+		return true
+	})
+	return comment
 }
 
 // ownershipState holds the sidecar contents before a mutation, while the

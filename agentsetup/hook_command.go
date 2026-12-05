@@ -114,7 +114,7 @@ func (h *hookCommand) mutation(op HookOperation, short string) *cobra.Command {
 			}
 		}
 		for _, hook := range result.Foreign {
-			line := fmt.Sprintf("%s: %s hook %q was not written by %s", agent, hook.Event, hook.Command, cmd.Root().Name())
+			line := fmt.Sprintf("%s: %s hook %q is not recorded as written by %s", agent, hook.Event, hook.Command, cmd.Root().Name())
 			if hook.ManagedBy != "" {
 				line += " (managed by " + hook.ManagedBy + ")"
 			}

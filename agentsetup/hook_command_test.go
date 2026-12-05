@@ -191,7 +191,7 @@ func TestHookCommandLeavesForeignHooks(t *testing.T) {
 
 	out, err := executeHook(t, options, "--harness", "claude", "install")
 	require.ErrorIs(t, err, agenthook.ErrForeignHook)
-	require.Equal(t, `claude: Stop hook "example --example-hook # skillshare:example" was not written by agent-hook (managed by skillshare); pass --replace to take it over`+"\n", out)
+	require.Equal(t, `claude: Stop hook "example --example-hook # skillshare:example" is not recorded as written by agent-hook (managed by skillshare); pass --replace to take it over`+"\n", out)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, foreign, string(data))

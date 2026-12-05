@@ -211,6 +211,6 @@ func foreignReason(foreign []ForeignHook) string {
 			hooks[i] += " (managed by " + hook.ManagedBy + ")"
 		}
 	}
-	return fmt.Sprintf("%d hook(s) containing this application's marker were not written by it: %s",
+	return fmt.Sprintf("%d hook(s) containing this application's marker are not recorded as written by it: %s",
 		len(foreign), strings.Join(hooks, ", "))
 }
