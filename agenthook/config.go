@@ -211,7 +211,9 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 
 // PlanUninstall computes removal of the application's commands containing
 // marker without writing the config file. A missing config is a successful
-// no-op. It is PlanUninstallWith with only ConfigPath and Marker set.
+// no-op. It is PlanUninstallWith with only ConfigPath and Marker set, so it
+// selects only commands the application recorded writing; with no record it
+// removes nothing.
 func PlanUninstall(agent Agent, configPath, marker string) (Result, error) {
 	return PlanUninstallWith(agent, InstallOptions{ConfigPath: configPath, Marker: marker})
 }

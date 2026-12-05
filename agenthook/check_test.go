@@ -406,6 +406,11 @@ func TestCheckAgyWorkspaceHooks(t *testing.T) {
 				require.NoError(t, os.Mkdir(filepath.Dir(path), 0o700))
 				require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
 			}
+			if tc.want == CheckOutdated {
+				// Record the old registration, which an earlier install wrote.
+				_, err := Install(AgentAgy, InstallOptions{ConfigPath: path, Command: commands.Native, Marker: marker, Hooks: []Hook{{Event: EventPreToolUse}}})
+				require.NoError(t, err)
+			}
 			result, err := Check(t.Context(), AgentAgy, InstallOptions{
 				WorkspaceDir: workspace,
 				ConfigPath:   path,

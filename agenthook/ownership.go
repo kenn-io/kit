@@ -90,59 +90,66 @@ func loadOwnership(configPath, marker string, replace bool) (*ownership, error) 
 	return o, nil
 }
 
-func entryHash(event, command string) string {
-	sum := sha256.Sum256([]byte(event + "\x00" + command))
+func entryHash(event, matcher, command string) string {
+	sum := sha256.Sum256([]byte(event + "\x00" + matcher + "\x00" + command))
 	return hex.EncodeToString(sum[:])
 }
 
 // adopt notes an entry the current registration writes, which may adopt an
 // identical unrecorded entry.
-func (o *ownership) adopt(event, command string) {
+func (o *ownership) adopt(event, matcher, command string) {
 	if o.adoptable == nil {
 		o.adoptable = map[string]bool{}
 	}
-	o.adoptable[entryHash(event, command)] = true
+	o.adoptable[entryHash(event, matcher, command)] = true
 }
 
 // want notes an entry install appends: adoptable and recorded.
-func (o *ownership) want(event, command string) {
-	o.adopt(event, command)
-	o.keep(event, command)
+func (o *ownership) want(event, matcher, command string) {
+	o.adopt(event, matcher, command)
+	o.keep(event, matcher, command)
 }
 
 // keep records an entry the written config holds.
-func (o *ownership) keep(event, command string) {
+func (o *ownership) keep(event, matcher, command string) {
 	if o.kept == nil {
 		o.kept = map[string]bool{}
 	}
-	o.kept[entryHash(event, command)] = true
+	o.kept[entryHash(event, matcher, command)] = true
 }
 
-// claims reports whether a command containing the marker belongs to the
-// application. An entry declaring another manager is never adopted.
-func (o *ownership) claims(event, command, manager string) bool {
-	if o.replace {
-		return true
-	}
-	hash := entryHash(event, command)
-	if o.recorded != nil {
-		return o.recorded[hash]
-	}
-	return manager == "" && o.adoptable[hash]
-}
-
-// owns reports whether a registration belongs to the application, noting a
-// marker entry that does not as foreign. fields holds the entry's maps, most
-// specific first, for the managed-by key.
-func (o *ownership) owns(event, matcher, command string, fields ...map[string]any) bool {
+// claims reports whether a registration containing the marker belongs to the
+// application. kit never writes a managed-by marker, so an entry declaring
+// another manager is never the application's unless replace is set. fields
+// holds the entry's maps, most specific first, for the managed-by key.
+func (o *ownership) claims(event, matcher, command string, fields ...map[string]any) bool {
 	if !strings.Contains(command, o.marker) {
 		return false
 	}
-	manager := managedBy(command, fields...)
-	if o.claims(event, command, manager) {
+	if o.replace {
 		return true
 	}
-	o.foreign = append(o.foreign, ForeignHook{Event: event, Matcher: matcher, Command: command, ManagedBy: manager})
+	if managedBy(command, fields...) != "" {
+		return false
+	}
+	hash := entryHash(event, matcher, command)
+	if o.recorded != nil {
+		return o.recorded[hash]
+	}
+	return o.adoptable[hash]
+}
+
+// owns reports whether a registration belongs to the application, noting a
+// marker entry that does not as foreign.
+func (o *ownership) owns(event, matcher, command string, fields ...map[string]any) bool {
+	if o.claims(event, matcher, command, fields...) {
+		return true
+	}
+	if strings.Contains(command, o.marker) {
+		o.foreign = append(o.foreign, ForeignHook{
+			Event: event, Matcher: matcher, Command: command, ManagedBy: managedBy(command, fields...),
+		})
+	}
 	return false
 }
 

@@ -37,8 +37,9 @@ func planAgyJSONConfig(path string, owner *ownership, command string, hooks []na
 			handler["timeout"] = hook.timeout
 		}
 		entries[i] = handler
+		matcher := ""
 		if agyToolEvent(hook.name) {
-			matcher := hook.matcher
+			matcher = hook.matcher
 			if matcher == "" {
 				matcher = "*"
 			}
@@ -46,7 +47,7 @@ func planAgyJSONConfig(path string, owner *ownership, command string, hooks []na
 		} else if hook.matcher != "" {
 			return agyHookPlan{}, errors.New("agy only supports matchers on PreToolUse and PostToolUse hooks")
 		}
-		owner.want(hook.name, command)
+		owner.want(hook.name, matcher, command)
 	}
 	var plan agyHookPlan
 	for name, raw := range root {

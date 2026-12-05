@@ -192,7 +192,8 @@ func ownedRegistrations(root map[string]any, path string, owner *ownership) ([]o
 				if !ok {
 					return nil, fmt.Errorf("invalid hook handler for %s", event)
 				}
-				if command := handlerCommand(handler); strings.Contains(command, owner.marker) && owner.claims(event, command, managedBy(command, handler, group)) {
+				matcher, _ := group["matcher"].(string)
+				if owner.claims(event, matcher, handlerCommand(handler), handler, group) {
 					records = append(records, ownedRegistration{event, i, j, handler})
 				}
 			}
