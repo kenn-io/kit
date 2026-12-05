@@ -2,6 +2,7 @@ package embedlocal
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -25,14 +26,14 @@ const (
 var ErrServerChanged = errors.New("embedding server choice changed since it was read")
 
 // Server describes an embedding server and the apps allowed to use it.
-// Revision is set by ServerFor, including for an app not on the list, and
-// checked by RecordServer. Leave it zero for the first record.
+// Revision is an opaque token set by ServerFor, including for an app not on
+// the list, and checked by RecordServer. Leave it empty for the first record.
 type Server struct {
 	URL        string   `json:"url"`
 	Model      string   `json:"model"`
 	Dimensions int      `json:"dimensions"`
 	Apps       []string `json:"apps"`
-	Revision   uint64   `json:"revision"`
+	Revision   string   `json:"revision"`
 }
 
 // validate checks and normalizes the stored fields. RecordServer and
@@ -59,6 +60,14 @@ func (s *Server) validate() error {
 	return nil
 }
 
+// validateStored also requires the Revision that RecordServer always writes.
+func (s *Server) validateStored() error {
+	if s.Revision == "" {
+		return errors.New("validate embedding server: revision is required")
+	}
+	return s.validate()
+}
+
 // readServer returns the recorded server, or ok false when none exists.
 func readServer(dir string) (s Server, ok bool, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, serverChoiceFile))
@@ -71,7 +80,7 @@ func readServer(dir string) (s Server, ok bool, err error) {
 	if err := json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
 		return Server{}, false, fmt.Errorf("decode embedding server: %w", err)
 	}
-	if err := s.validate(); err != nil {
+	if err := s.validateStored(); err != nil {
 		return Server{}, false, err
 	}
 	return s, true, nil
@@ -80,17 +89,18 @@ func readServer(dir string) (s Server, ok bool, err error) {
 // RecordServer records a server and the apps the user has allowed to use it.
 // Each call replaces the saved server and its whole app list, so an app left
 // out loses access; an empty list leaves every app without a server.
-// The save succeeds only if s.Revision matches the saved record (zero when
+// The save succeeds only if s.Revision matches the saved record (empty when
 // none exists); otherwise it returns ErrServerChanged and saves nothing. The
 // check and write hold one lock shared by every process, so a list read before
 // another process's change cannot overwrite it. Start each update from a fresh
 // ServerFor result and confirm the final list with the user.
+// Canceling ctx stops the wait for that lock.
 // App identifiers are exact and case-sensitive, and none may be empty.
 // Plaintext HTTP is accepted only for a loopback address; use HTTPS for any
 // other server.
 // Errors wrapping atomicfile.ErrPublished or atomicfile.ErrNotDurable have
 // the same publication meaning as for RecordChoice.
-func RecordServer(s Server) error {
+func RecordServer(ctx context.Context, s Server) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
@@ -101,7 +111,7 @@ func RecordServer(s Server) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("prepare embeddings directory: %w", err)
 	}
-	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: serverChoiceLockPrefix}).AcquireStartLock(context.Background())
+	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: serverChoiceLockPrefix}).AcquireStartLock(ctx)
 	if err != nil {
 		return fmt.Errorf("lock embedding server choice: %w", err)
 	}
@@ -113,7 +123,7 @@ func RecordServer(s Server) error {
 	if s.Revision != current.Revision {
 		return ErrServerChanged
 	}
-	s.Revision++
+	s.Revision = rand.Text()
 	data, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("encode embedding server: %w", err)
