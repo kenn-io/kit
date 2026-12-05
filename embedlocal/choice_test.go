@@ -136,7 +136,7 @@ func TestServerChoice(t *testing.T) {
 	first, ok, err := ServerFor("agentsview")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.NotZero(t, first.Revision)
+	require.NotEmpty(t, first.Revision)
 	server.Revision = first.Revision
 	for _, app := range server.Apps {
 		got, ok, err := ServerFor(app)
