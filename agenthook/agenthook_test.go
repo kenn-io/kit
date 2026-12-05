@@ -202,7 +202,7 @@ func TestUninstallMatchesMarkerAcrossExecFormArguments(t *testing.T) {
   {"type": "command", "command": "keep-me"}
 ]}]}}`), 0o600))
 
-	result, err := Uninstall(AgentClaude, path, testMarker)
+	result, err := UninstallWith(AgentClaude, InstallOptions{ConfigPath: path, Marker: testMarker, ReplaceForeign: true})
 
 	require.NoError(err)
 	assert.NotContains(string(result.Data), "agent-hook")
@@ -266,7 +266,10 @@ func TestInstallJSONPreservesOtherHooksAndReplacesOwnedHooks(t *testing.T) {
 		},
 	}
 
-	result, err := Install(AgentCodex, opts)
+	// The old hook was written before kit kept records, so take it over.
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	result, err := Install(AgentCodex, takeOver)
 	require.NoError(err)
 	assert.True(result.Changed)
 	info, err := os.Stat(path)
@@ -363,7 +366,9 @@ func TestInstallJSONUpdatesKeepOtherHooks(t *testing.T) {
 				Marker:     "--source a-hook",
 				Hooks:      tt.hooks,
 			}
-			_, err := Install(AgentCodex, opts)
+			takeOver := opts
+			takeOver.ReplaceForeign = true
+			_, err := Install(AgentCodex, takeOver)
 			require.NoError(t, err)
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -560,7 +565,9 @@ func TestInstallCopilotUsesDirectEntriesAndPreservesOtherHooks(t *testing.T) {
 		},
 	}
 
-	result, err := Install(AgentCopilot, opts)
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	result, err := Install(AgentCopilot, takeOver)
 	require.NoError(err)
 	assert.True(result.Changed)
 	var root map[string]any
@@ -779,7 +786,9 @@ hooks:
 		},
 	}
 
-	result, err := Install(AgentHermes, opts)
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	result, err := Install(AgentHermes, takeOver)
 	require.NoError(err)
 	assert.True(result.Changed)
 	data, err := os.ReadFile(path)
@@ -854,7 +863,7 @@ hooks:
     - *owned
 `), 0o600))
 
-	result, err := PlanUninstall(AgentHermes, path, testMarker)
+	result, err := PlanUninstallWith(AgentHermes, InstallOptions{ConfigPath: path, Marker: testMarker, ReplaceForeign: true})
 
 	require.NoError(err)
 	assert.True(result.Changed)
@@ -878,10 +887,11 @@ func TestPlanInstallHermesRetainsOwnedEventNodeMetadata(t *testing.T) {
 `), 0o600))
 
 	result, err := PlanInstall(AgentHermes, InstallOptions{
-		ConfigPath: path,
-		Command:    "/new/hook " + testMarker,
-		Marker:     testMarker,
-		Hooks:      []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+		ConfigPath:     path,
+		Command:        "/new/hook " + testMarker,
+		Marker:         testMarker,
+		Hooks:          []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+		ReplaceForeign: true,
 	})
 
 	require.NoError(err)

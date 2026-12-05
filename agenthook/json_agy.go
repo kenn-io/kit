@@ -18,9 +18,9 @@ type agyHookPlan struct {
 // groups. Tool events hold matcher groups and the other events hold handlers
 // directly: https://antigravity.google/docs/hooks/
 // Install keeps its hooks in one group named by the marker itself, so each
-// application keeps its own enabled setting; uninstall removes marker
-// commands from every group.
-func planAgyJSONConfig(path, marker, command string, hooks []nativeHook, uninstall bool) (agyHookPlan, error) {
+// application keeps its own enabled setting; uninstall removes the commands
+// owner claims from every group.
+func planAgyJSONConfig(path string, owner *ownership, command string, hooks []nativeHook, uninstall bool) (agyHookPlan, error) {
 	root, exists, err := readJSONConfig(path)
 	if err != nil {
 		return agyHookPlan{}, err
@@ -29,13 +29,33 @@ func planAgyJSONConfig(path, marker, command string, hooks []nativeHook, uninsta
 	if err != nil {
 		return agyHookPlan{}, fmt.Errorf("encode existing agent hook config %s: %w", path, err)
 	}
+	marker := owner.marker
+	entries := make([]any, len(hooks))
+	for i, hook := range hooks {
+		handler := map[string]any{"type": "command", "command": command}
+		if hook.timeout > 0 {
+			handler["timeout"] = hook.timeout
+		}
+		entries[i] = handler
+		matcher := ""
+		if agyToolEvent(hook.name) {
+			matcher = hook.matcher
+			if matcher == "" {
+				matcher = "*"
+			}
+			entries[i] = map[string]any{"matcher": matcher, "hooks": []any{handler}}
+		} else if hook.matcher != "" {
+			return agyHookPlan{}, errors.New("agy only supports matchers on PreToolUse and PostToolUse hooks")
+		}
+		owner.want(hook.name, matcher, command)
+	}
 	var plan agyHookPlan
 	for name, raw := range root {
 		group, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		removed, err := removeOwnedAgyHooks(group, marker, path, name)
+		removed, err := removeOwnedAgyHooks(group, owner, path, name)
 		if err != nil {
 			return agyHookPlan{}, err
 		}
@@ -64,23 +84,9 @@ func planAgyJSONConfig(path, marker, command string, hooks []nativeHook, uninsta
 			}
 		}
 		root[name] = group
-		for _, hook := range hooks {
-			handler := map[string]any{"type": "command", "command": command}
-			if hook.timeout > 0 {
-				handler["timeout"] = hook.timeout
-			}
-			entry := handler
-			if agyToolEvent(hook.name) {
-				matcher := hook.matcher
-				if matcher == "" {
-					matcher = "*"
-				}
-				entry = map[string]any{"matcher": matcher, "hooks": []any{handler}}
-			} else if hook.matcher != "" {
-				return agyHookPlan{}, errors.New("agy only supports matchers on PreToolUse and PostToolUse hooks")
-			}
-			entries, _ := group[hook.name].([]any)
-			group[hook.name] = append(entries, entry)
+		for i, hook := range hooks {
+			existing, _ := group[hook.name].([]any)
+			group[hook.name] = append(existing, entries[i])
 		}
 	}
 	after, err := marshalJSONConfig(root)
@@ -96,9 +102,10 @@ func agyToolEvent(name string) bool {
 	return name == "PreToolUse" || name == "PostToolUse"
 }
 
-// removeOwnedAgyHooks drops marker commands from one group, both direct
-// handlers and handlers inside matcher groups, and counts the commands removed.
-func removeOwnedAgyHooks(group map[string]any, marker, path, name string) (int, error) {
+// removeOwnedAgyHooks drops the commands owner claims from one group, both
+// direct handlers and handlers inside matcher groups, and counts the commands
+// removed.
+func removeOwnedAgyHooks(group map[string]any, owner *ownership, path, name string) (int, error) {
 	removed := 0
 	for event, raw := range group {
 		if event == "enabled" {
@@ -114,7 +121,7 @@ func removeOwnedAgyHooks(group map[string]any, marker, path, name string) (int, 
 			entry, _ := rawEntry.(map[string]any)
 			handlers, nested := entry["hooks"].([]any)
 			if !nested {
-				if ownsJSONHandler(rawEntry, marker) {
+				if owner.owns(event, "", nestedText(rawEntry), entry) {
 					removed++
 					continue
 				}
@@ -122,8 +129,10 @@ func removeOwnedAgyHooks(group map[string]any, marker, path, name string) (int, 
 				continue
 			}
 			keptHandlers := make([]any, 0, len(handlers))
+			matcher, _ := entry["matcher"].(string)
 			for _, handler := range handlers {
-				if ownsJSONHandler(handler, marker) {
+				fields, _ := handler.(map[string]any)
+				if owner.owns(event, matcher, nestedText(handler), fields) {
 					removed++
 					continue
 				}

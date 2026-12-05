@@ -20,6 +20,7 @@ const (
 	StateUntrusted State = "untrusted"
 	StateModified  State = "modified"
 	StateDisabled  State = "disabled"
+	StateForeign   State = "foreign"
 	StateFailed    State = "failed"
 	StateUnknown   State = "unknown"
 )
@@ -61,7 +62,7 @@ func (r Report) WriteText(w io.Writer, checkCommand string) error {
 	failures := 0
 	for _, row := range r.Rows {
 		state, detail := string(row.State), row.Reason
-		if row.State == StateUntrusted || row.State == StateModified {
+		if row.State == StateUntrusted || row.State == StateModified || row.State == StateForeign {
 			state = "needs you"
 		}
 		switch {

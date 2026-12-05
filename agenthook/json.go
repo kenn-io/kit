@@ -17,7 +17,9 @@ import (
 
 func planNestedJSONConfig(
 	spec profileSpec,
-	path, marker, command, commandWindows string,
+	path string,
+	owner *ownership,
+	command, commandWindows string,
 	argv []string,
 	hooks []nativeHook,
 	uninstall bool, dir string, replaceMoved bool,
@@ -34,7 +36,7 @@ func planNestedJSONConfig(
 		maps.Copy(root, spec.newConfigFields)
 	}
 	if err := applyNestedJSONHooks(
-		root, path, marker, command, commandWindows, argv, hooks, uninstall, dir, !replaceMoved && (spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex),
+		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, !replaceMoved && (spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex),
 	); err != nil {
 		return nil, false, err
 	}
@@ -49,11 +51,14 @@ func planNestedJSONConfig(
 	return after, changed, nil
 }
 
-// applyNestedJSONHooks replaces the commands owned by marker in root's
-// Claude-style hooks object, or removes them on uninstall.
+// applyNestedJSONHooks replaces the commands owner claims in root's
+// Claude-style hooks object, or removes them on uninstall, where hooks only
+// name the entries to adopt.
 func applyNestedJSONHooks(
 	root map[string]any,
-	path, marker, command, commandWindows string,
+	path string,
+	owner *ownership,
+	command, commandWindows string,
 	argv []string,
 	hooks []nativeHook,
 	uninstall bool, dir string, preserve bool,
@@ -66,9 +71,6 @@ func applyNestedJSONHooks(
 		return nil
 	}
 	desired := map[string][]map[string]any{}
-	if uninstall {
-		return reconcileOwnedJSONHooks(hooksObject, desired, marker, path, dir, preserve)
-	}
 	for _, hook := range hooks {
 		entry := map[string]any{}
 		if hook.matcher != "" {
@@ -88,9 +90,13 @@ func applyNestedJSONHooks(
 			handler["timeout"] = hook.timeout
 		}
 		entry["hooks"] = []any{handler}
+		owner.adopt(hook.name, hook.matcher, nestedText(handler).print())
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
-	return reconcileOwnedJSONHooks(hooksObject, desired, marker, path, dir, preserve)
+	if uninstall {
+		clear(desired)
+	}
+	return reconcileOwnedJSONHooks(hooksObject, desired, owner, path, dir, preserve)
 }
 
 func readJSONConfig(path string) (map[string]any, bool, error) {
@@ -171,7 +177,7 @@ func jsonEventEntries(hooks map[string]any, event, path string) ([]any, error) {
 // reconcileOwnedJSONHooks matches event/matcher registrations first, then uses
 // owned single-handler groups for changed matchers before appending registrations.
 // A slot keeps its handler when only a resolving executable path differs.
-func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[string]any, marker, path, dir string, preserve bool) error {
+func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[string]any, owner *ownership, path, dir string, preserve bool) error {
 	for event, raw := range hooks {
 		entries, ok := raw.([]any)
 		if !ok {
@@ -195,8 +201,10 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			if !ok {
 				return fmt.Errorf("agent hook config %s event %q entry hooks must be an array", path, event)
 			}
-			for i, handler := range handlers {
-				if !ownsJSONHandler(handler, marker) {
+			matcher, _ := entry["matcher"].(string)
+			for i, raw := range handlers {
+				handler, _ := raw.(map[string]any)
+				if !owner.owns(event, matcher, nestedText(raw), handler) {
 					continue
 				}
 				slots = append(slots, slot{entry: entry, handlers: handlers, index: i})
@@ -240,11 +248,14 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			owned.handlers[owned.index] = removed
 			if owned.desired != nil {
 				desiredHandler := owned.desired["hooks"].([]any)[0].(map[string]any)
-				if preserve && sameMovedHook(existing, desiredHandler, dir) {
+				// A takeover rewrites an entry naming a manager, which would
+				// otherwise stay foreign.
+				if preserve && managedBy(nestedText(existing), existing) == "" && sameMovedHook(existing, desiredHandler, dir) {
 					owned.handlers[owned.index] = existing
 				} else {
 					owned.handlers[owned.index] = desiredHandler
 				}
+				keepJSONHook(owner, event, owned.desired, owned.handlers[owned.index])
 			}
 		}
 		keptEntries := make([]any, 0, len(entries))
@@ -268,6 +279,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for i, hook := range desired[event] {
 			if !used[i] {
 				keptEntries = append(keptEntries, hook)
+				keepJSONHook(owner, event, hook, hook["hooks"].([]any)[0])
 			}
 		}
 		if len(keptEntries) == 0 {
@@ -281,28 +293,35 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for _, entry := range entries {
 			current, _ := hooks[event].([]any)
 			hooks[event] = append(current, entry)
+			keepJSONHook(owner, event, entry, entry["hooks"].([]any)[0])
 		}
 	}
 	return nil
 }
 
-func ownsJSONHandler(raw any, marker string) bool {
-	handler, ok := raw.(map[string]any)
-	if !ok {
-		return false
-	}
+// keepJSONHook records a handler the written config holds in entry.
+func keepJSONHook(owner *ownership, event string, entry map[string]any, handler any) {
+	matcher, _ := entry["matcher"].(string)
+	owner.keep(event, matcher, nestedText(handler).print())
+}
+
+// nestedText reads a nested handler: an exec-form one as its command and
+// arguments joined by single spaces, which are never a shell comment.
+func nestedText(raw any) hookText {
+	handler, _ := raw.(map[string]any)
 	command, _ := handler["command"].(string)
-	// Exec-form hooks keep their arguments in a separate array.
-	if args, ok := handler["args"].([]any); ok {
-		var joined strings.Builder
-		joined.WriteString(command)
-		for _, arg := range args {
-			text, _ := arg.(string)
-			joined.WriteString(" " + text)
-		}
-		command = joined.String()
+	windows, _ := handler["commandWindows"].(string)
+	if args, exec := handler["args"]; exec {
+		words, _ := execWords(command, args)
+		joined := strings.Join(words, " ")
+		return hookText{command: joined, windows: windows, markers: []string{joined}}
 	}
-	return strings.Contains(command, marker)
+	text := shellText(command)
+	text.windows = windows
+	if windows != "" {
+		text.shell = append(text.shell, windows)
+	}
+	return text
 }
 
 // lookupHookExecutable resolves a relative executable path from dir, or from
@@ -401,20 +420,28 @@ func hookWords(handler map[string]any) ([]string, error) {
 		windows, _ := handler["commandWindows"].(string)
 		return rawHookWords(command, windows)
 	}
+	return execWords(command, args)
+}
+
+// execWords returns an exec-form command followed by its arguments, which are
+// []any when decoded and []string when built. An argument that is not a
+// string is an empty word and an error.
+func execWords(command string, args any) ([]string, error) {
 	words := []string{command}
 	switch values := args.(type) {
 	case []string:
-		words = append(words, values...)
+		return append(words, values...), nil
 	case []any:
+		var err error
 		for _, value := range values {
 			arg, ok := value.(string)
 			if !ok {
-				return nil, errors.New("hook arguments must be strings")
+				err = errors.New("hook arguments must be strings")
 			}
 			words = append(words, arg)
 		}
+		return words, err
 	default:
-		return nil, errors.New("hook arguments must be an array")
+		return words, errors.New("hook arguments must be an array")
 	}
-	return words, nil
 }

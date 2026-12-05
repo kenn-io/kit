@@ -5,7 +5,10 @@ For an application with its own hook handler, attach
 `agenthook.InstallOptions` for one harness: the executable and arguments to
 run, the events to register, and a stable application-specific marker. Reject
 agents your handler does not support. For `HookUninstall`, return just the
-marker and config path so removal works after the executable is gone. Use the same options with
+marker and config path; removal then works after the executable is gone for
+hooks kit recorded writing. Uninstall also asks for the `HookInstall` options
+and, when they resolve, removes unrecorded hooks identical to them; anything
+else needs a reinstall or `--replace`. Use the same options with
 `agentsetup.Hooks` if your application also has an aggregate setup command.
 See the [compiling example](hook_command_test.go).
 
@@ -19,8 +22,14 @@ example agent-hook uninstall --harness claude
 
 The hook command selects a runtime with `--harness`, leaving any inherited
 `--agent` output flag untouched. No command runs at application startup. A bare `agent-hook` shows help.
-Installation and removal affect only registrations identified by your marker;
-other hooks and harness trust decisions remain the user's. Dry runs report the
+Installation and removal affect only registrations identified by your marker
+that kit wrote; other hooks and harness trust decisions remain the user's. A
+marker registration kit did not write, such as one another hook manager owns,
+stays in place: install, uninstall and setup name it and fail, and `--replace`
+takes it over. A hook installed before this version that differs from the
+current registration may need `--replace` once. Kit records the hooks it wrote
+in a `.<config name>.agenthook` file beside the config; a project should ignore
+the one beside a workspace config such as Antigravity's `.agents/hooks.json`. Dry runs report the
 target and whether it would change, without writing files, running the harness,
 or printing its config. Serialize mutations of the same config path.
 

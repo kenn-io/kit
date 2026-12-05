@@ -26,8 +26,14 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 		return Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath, HookCount: r.HookCount}, nil
 	}}
 	if known {
-		item.Install = func(context.Context) error {
+		item.Install = func(ctx context.Context) error {
+			opts := opts
+			opts.ReplaceForeign = opts.ReplaceForeign || ctx.Value(replaceForeignKey{}) != nil
 			_, err := agenthook.Install(a, opts)
+			// Check reports the foreign hooks install left in place.
+			if errors.Is(err, agenthook.ErrForeignHook) {
+				return nil
+			}
 			return err
 		}
 	}
