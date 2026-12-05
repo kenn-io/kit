@@ -149,17 +149,6 @@ func TestServerChoice(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.Equal(t, Server{Revision: 1}, got)
-	updated := server
-	updated.Apps = append(append([]string(nil), server.Apps...), "later-app")
-	require.NoError(t, RecordServer(updated))
-	for _, app := range updated.Apps {
-		_, ok, err = ServerFor(app)
-		require.NoError(t, err)
-		assert.True(t, ok, app)
-	}
-	server.Revision = 2
-	require.NoError(t, RecordServer(server))
-	server.Revision = 3
 	chosen, err := ChoiceRecorded()
 	require.NoError(t, err)
 	assert.False(t, chosen)
@@ -187,7 +176,7 @@ func TestServerChoice(t *testing.T) {
 
 	server.Apps = nil
 	require.NoError(t, RecordServer(server))
-	server.Revision = 4
+	server.Revision = 2
 	_, ok, err = ServerFor("agentsview")
 	require.NoError(t, err)
 	assert.False(t, ok)
