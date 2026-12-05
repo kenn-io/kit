@@ -1,6 +1,7 @@
 package embedlocal
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -9,30 +10,34 @@ import (
 	"slices"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedconfig"
 )
 
-const serverChoiceFile = "search-by-meaning-server.json"
+const (
+	serverChoiceFile       = "search-by-meaning-server.json"
+	serverChoiceLockPrefix = "kit-embed-server-choice"
+)
+
+// ErrServerChanged reports that RecordServer was given a server read before
+// another change was saved. Read it again with ServerFor, apply the edit to
+// that copy, and show the user the result before saving.
+var ErrServerChanged = errors.New("embedding server choice changed since it was read")
 
 // Server describes an embedding server and the apps allowed to use it.
+// Revision is set by ServerFor and checked by RecordServer. Leave it zero for
+// the first record.
 type Server struct {
 	URL        string   `json:"url"`
 	Model      string   `json:"model"`
 	Dimensions int      `json:"dimensions"`
 	Apps       []string `json:"apps"`
+	Revision   uint64   `json:"revision"`
 }
 
-// RecordServer records a server and the apps the user has allowed to use it.
-// Each call replaces the saved server and its whole app list, so an app left
-// out loses access; an empty list leaves every app without a server.
-// Updates based on an earlier list are not atomic and can overwrite another
-// change. Re-read the list immediately before saving and confirm it with the user.
-// App identifiers are exact and case-sensitive, and none may be empty.
-// Plaintext HTTP is accepted only for a loopback address; use HTTPS for any
-// other server.
-// Errors wrapping atomicfile.ErrPublished or atomicfile.ErrNotDurable have
-// the same publication meaning as for RecordChoice.
-func RecordServer(s Server) error {
+// validate checks and normalizes the stored fields. RecordServer and
+// ServerFor share it so a file that could not be written is not trusted on read.
+func (s *Server) validate() error {
 	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, false)
 	if err != nil {
 		return fmt.Errorf("validate embedding server: %w", err)
@@ -51,9 +56,43 @@ func RecordServer(s Server) error {
 	if slices.Contains(s.Apps, "") {
 		return errors.New("validate embedding server: app identifier is required")
 	}
-	data, err := json.Marshal(s)
+	return nil
+}
+
+// readServer returns the recorded server, or ok false when none exists.
+func readServer(dir string) (s Server, ok bool, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, serverChoiceFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return Server{}, false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("encode embedding server: %w", err)
+		return Server{}, false, fmt.Errorf("read embedding server: %w", err)
+	}
+	if err := json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
+		return Server{}, false, fmt.Errorf("decode embedding server: %w", err)
+	}
+	if err := s.validate(); err != nil {
+		return Server{}, false, err
+	}
+	return s, true, nil
+}
+
+// RecordServer records a server and the apps the user has allowed to use it.
+// Each call replaces the saved server and its whole app list, so an app left
+// out loses access; an empty list leaves every app without a server.
+// The save succeeds only if s.Revision matches the saved record (zero when
+// none exists); otherwise it returns ErrServerChanged and saves nothing. The
+// check and write hold one lock shared by every process, so a list read before
+// another process's change cannot overwrite it. Start each update from a fresh
+// ServerFor result and confirm the final list with the user.
+// App identifiers are exact and case-sensitive, and none may be empty.
+// Plaintext HTTP is accepted only for a loopback address; use HTTPS for any
+// other server.
+// Errors wrapping atomicfile.ErrPublished or atomicfile.ErrNotDurable have
+// the same publication meaning as for RecordChoice.
+func RecordServer(s Server) error {
+	if err := s.validate(); err != nil {
+		return err
 	}
 	dir, err := DefaultDir()
 	if err != nil {
@@ -61,6 +100,23 @@ func RecordServer(s Server) error {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("prepare embeddings directory: %w", err)
+	}
+	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: serverChoiceLockPrefix}).AcquireStartLock(context.Background())
+	if err != nil {
+		return fmt.Errorf("lock embedding server choice: %w", err)
+	}
+	defer release()
+	current, _, err := readServer(dir)
+	if err != nil {
+		return err
+	}
+	if s.Revision != current.Revision {
+		return ErrServerChanged
+	}
+	s.Revision++
+	data, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("encode embedding server: %w", err)
 	}
 	if err := atomicfile.WriteFile(filepath.Join(dir, serverChoiceFile), data); err != nil {
 		return fmt.Errorf("record embedding server: %w", err)
@@ -70,28 +126,16 @@ func RecordServer(s Server) error {
 
 // ServerFor returns the recorded server and whether app is allowed to use it.
 // An app off the list gets an empty server and ok false. A record with unknown
-// fields returns an error.
-// Reading a list and writing it back with RecordServer is not atomic and can
-// overwrite concurrent changes. Re-read just before saving and show the final
-// list to the user for confirmation.
+// fields or values RecordServer would reject returns an error.
+// The returned Revision lets RecordServer detect a change made after this read.
 func ServerFor(app string) (Server, bool, error) {
 	dir, err := DefaultDir()
 	if err != nil {
 		return Server{}, false, fmt.Errorf("resolve embeddings directory: %w", err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, serverChoiceFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return Server{}, false, nil
-	}
-	if err != nil {
-		return Server{}, false, fmt.Errorf("read embedding server: %w", err)
-	}
-	var s Server
-	if err := json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
-		return Server{}, false, fmt.Errorf("decode embedding server: %w", err)
-	}
-	if !slices.Contains(s.Apps, app) {
-		return Server{}, false, nil
+	s, ok, err := readServer(dir)
+	if err != nil || !ok || !slices.Contains(s.Apps, app) {
+		return Server{}, false, err
 	}
 	return s, true, nil
 }

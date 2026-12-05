@@ -58,6 +58,44 @@ func TestRecordChoice(t *testing.T) {
 	}
 }
 
+func TestServerForRejectsNonLoopbackHTTP(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".kenn", "embeddings")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	record := `{"url":"http://192.0.2.1:4600","model":"m","dimensions":768,"apps":["app"]}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, serverChoiceFile), []byte(record), 0o600))
+
+	server, ok, err := ServerFor("app")
+	require.Error(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, Server{}, server)
+}
+
+func TestServerChoiceRejectsStaleUpdate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	server := Server{URL: "http://127.0.0.1:4600", Model: "gemini-embedding-2", Dimensions: 768, Apps: []string{"agentsview", "kata"}}
+	require.NoError(t, RecordServer(server))
+
+	revoking, ok, err := ServerFor("kata")
+	require.NoError(t, err)
+	require.True(t, ok)
+	stale, ok, err := ServerFor("kata")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	revoking.Apps = []string{"kata"}
+	require.NoError(t, RecordServer(revoking))
+	stale.Apps = append(stale.Apps, "forge")
+	require.ErrorIs(t, RecordServer(stale), ErrServerChanged)
+	_, ok, err = ServerFor("agentsview")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
 func TestServerChoice(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -69,6 +107,7 @@ func TestServerChoice(t *testing.T) {
 
 	server := Server{URL: "http://127.0.0.1:4600", Model: "gemini-embedding-2", Dimensions: 768, Apps: []string{"agentsview", "kata"}}
 	require.NoError(t, RecordServer(server))
+	server.Revision = 1
 	for _, app := range server.Apps {
 		got, ok, err := ServerFor(app)
 		require.NoError(t, err)
@@ -87,7 +126,9 @@ func TestServerChoice(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, ok, app)
 	}
+	server.Revision = 2
 	require.NoError(t, RecordServer(server))
+	server.Revision = 3
 	chosen, err := ChoiceRecorded()
 	require.NoError(t, err)
 	assert.False(t, chosen)
@@ -115,6 +156,7 @@ func TestServerChoice(t *testing.T) {
 
 	server.Apps = nil
 	require.NoError(t, RecordServer(server))
+	server.Revision = 4
 	_, ok, err = ServerFor("agentsview")
 	require.NoError(t, err)
 	assert.False(t, ok)
