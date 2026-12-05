@@ -3,6 +3,8 @@ package agentsetup
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -113,4 +115,33 @@ func TestCommandCheckFooter(t *testing.T) {
 	out, err = execute(t.Context(), opts, "--agent", "codex")
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "app setup --agent codex --check")
+}
+
+func TestSetupReplacesForeignHooks(t *testing.T) {
+	config, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", workspace)
+	t.Setenv("USERPROFILE", workspace)
+	t.Chdir(workspace)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	path := filepath.Join(config, "settings.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}]}]}}`), 0o600))
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		return []Item{Hooks(agent, agenthook.InstallOptions{
+			Executable: executable,
+			Arguments:  []string{"example-hook"},
+			Marker:     "example-hook",
+			Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+		})}, nil
+	}}
+
+	out, err := execute(t.Context(), opts, "--agent", "claude")
+	require.ErrorIs(t, err, ErrNotReady)
+	require.Contains(t, out, "needs you")
+	require.Contains(t, out, `Stop "example example-hook" (managed by skillshare): app setup --agent claude --replace`)
+
+	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "1 hook in")
 }

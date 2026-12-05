@@ -11,7 +11,9 @@ import (
 
 func planDirectJSONConfig(
 	spec profileSpec,
-	path, marker, command, commandWindows string,
+	path string,
+	owner *ownership,
+	command, commandWindows string,
 	hooks []nativeHook,
 	uninstall bool,
 ) ([]byte, bool, error) {
@@ -33,12 +35,33 @@ func planDirectJSONConfig(
 		return nil, false, fmt.Errorf("encode existing agent hook config %s: %w", path, err)
 	}
 
+	entries := make([]map[string]any, len(hooks))
+	for i, hook := range hooks {
+		entry := map[string]any{"type": "command"}
+		if slices.Contains(spec.failClosedEvents, hook.event) {
+			entry["failClosed"] = true
+		}
+		if hook.matcher != "" {
+			entry["matcher"] = hook.matcher
+		}
+		if hook.timeout > 0 {
+			entry[spec.timeoutField] = hook.timeout
+		}
+		if spec.windowsCommandStyle == windowsCommandPowerShell && commandWindows != "" {
+			entry["bash"] = command
+			entry["powershell"] = commandWindows
+		} else {
+			entry["command"] = command
+		}
+		owner.want(hook.name, directJSONCommand(entry))
+		entries[i] = entry
+	}
 	hooksObject, err := jsonHooksObject(root, path, !uninstall)
 	if err != nil {
 		return nil, false, err
 	}
 	if hooksObject != nil {
-		if err := removeOwnedDirectJSONHooks(hooksObject, marker, path); err != nil {
+		if err := removeOwnedDirectJSONHooks(hooksObject, owner, path); err != nil {
 			return nil, false, err
 		}
 	}
@@ -51,28 +74,12 @@ func planDirectJSONConfig(
 				root["version"] = 1
 			}
 		}
-		for _, hook := range hooks {
-			entry := map[string]any{"type": "command"}
-			if slices.Contains(spec.failClosedEvents, hook.event) {
-				entry["failClosed"] = true
-			}
-			if hook.matcher != "" {
-				entry["matcher"] = hook.matcher
-			}
-			if hook.timeout > 0 {
-				entry[spec.timeoutField] = hook.timeout
-			}
-			if spec.windowsCommandStyle == windowsCommandPowerShell && commandWindows != "" {
-				entry["bash"] = command
-				entry["powershell"] = commandWindows
-			} else {
-				entry["command"] = command
-			}
-			entries, err := jsonEventEntries(hooksObject, hook.name, path)
+		for i, hook := range hooks {
+			existing, err := jsonEventEntries(hooksObject, hook.name, path)
 			if err != nil {
 				return nil, false, err
 			}
-			hooksObject[hook.name] = append(entries, entry)
+			hooksObject[hook.name] = append(existing, entries[i])
 		}
 	}
 	after, err := marshalJSONConfig(root)
@@ -95,7 +102,7 @@ func directJSONVersionOne(value any) bool {
 	return ok && parsed.Cmp(big.NewRat(1, 1)) == 0
 }
 
-func removeOwnedDirectJSONHooks(hooks map[string]any, marker, path string) error {
+func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path string) error {
 	for event, raw := range hooks {
 		entries, ok := raw.([]any)
 		if !ok {
@@ -108,7 +115,8 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, marker, path string) error
 				kept = append(kept, rawEntry)
 				continue
 			}
-			if directJSONEntryContains(entry, marker) {
+			matcher, _ := entry["matcher"].(string)
+			if owner.owns(event, matcher, directJSONCommand(entry), entry) {
 				continue
 			}
 			kept = append(kept, rawEntry)
@@ -122,12 +130,14 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, marker, path string) error
 	return nil
 }
 
-func directJSONEntryContains(entry map[string]any, marker string) bool {
+// directJSONCommand returns a direct entry's command text: its command,
+// bash, and powershell fields that are set, joined by single spaces.
+func directJSONCommand(entry map[string]any) string {
+	var fields []string
 	for _, field := range []string{"command", "bash", "powershell"} {
-		command, _ := entry[field].(string)
-		if strings.Contains(command, marker) {
-			return true
+		if command, _ := entry[field].(string); command != "" {
+			fields = append(fields, command)
 		}
 	}
-	return false
+	return strings.Join(fields, " ")
 }

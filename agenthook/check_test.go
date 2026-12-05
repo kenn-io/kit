@@ -441,6 +441,7 @@ func TestCheckClaudeRegistrations(t *testing.T) {
 		{"mixed handlers", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"foreign"},HANDLER]}]}}`, CheckOK, 1},
 		{"missing before disabled", `{"disableAllHooks":true}`, CheckMissing, 0},
 		{"duplicate", `{"hooks":{"Stop":[{"hooks":[HANDLER]},{"hooks":[HANDLER]}]}}`, CheckOutdated, 2},
+		{"foreign marker hook", `{"hooks":{"Stop":[{"hooks":[HANDLER,{"type":"command","command":"example example-marker # manager:entry"}]}]}}`, CheckForeign, 1},
 		{"invalid JSON", `invalid`, CheckUnknown, 0},
 		{"invalid structure", `{"hooks":{"Stop":true}}`, CheckUnknown, 0},
 	} {
@@ -972,7 +973,7 @@ func TestMovedCodexHooksKeepMatchingPositions(t *testing.T) {
 		{"matcher": "same", "hooks": []any{map[string]any{"type": "command", "command": moved.POSIX, "commandWindows": moved.PowerShell, "timeout": 1}}},
 		{"matcher": "same", "hooks": []any{map[string]any{"type": "command", "command": moved.POSIX, "commandWindows": moved.PowerShell, "timeout": 2}}},
 	}}
-	require.NoError(t, reconcileOwnedJSONHooks(hooks, desired, "example-marker", "hooks.json", "", true))
+	require.NoError(t, reconcileOwnedJSONHooks(hooks, desired, &ownership{marker: "example-marker", replace: true}, "hooks.json", "", true))
 	entries := hooks["event"].([]any)
 	assert.Equal(t, first, entries[0].(map[string]any)["hooks"].([]any)[0])
 	assert.Equal(t, second, entries[1].(map[string]any)["hooks"].([]any)[0])

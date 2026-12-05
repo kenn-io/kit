@@ -28,7 +28,8 @@ const (
 // harness would otherwise keep loading.
 func planScriptConfig(
 	spec profileSpec,
-	path, marker string,
+	path string,
+	owner *ownership,
 	argv []string,
 	hooks []nativeHook,
 	uninstall bool,
@@ -51,7 +52,7 @@ func planScriptConfig(
 			return nil, false, err
 		}
 	}
-	if err := applyNestedJSONHooks(root, path, marker, "", "", argv, hooks, uninstall, "", false); err != nil {
+	if err := applyNestedJSONHooks(root, path, owner, "", "", argv, hooks, uninstall, "", false); err != nil {
 		return nil, false, err
 	}
 	if remaining, _ := root["hooks"].(map[string]any); uninstall && len(remaining) == 0 {

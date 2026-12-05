@@ -59,7 +59,9 @@ func TestAgyReinstallAndUninstallKeepOtherHooks(t *testing.T) {
 		Hooks:      []Hook{{Event: EventStop}},
 	}
 
-	_, err := Install(AgentAgy, opts)
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	_, err := Install(AgentAgy, takeOver)
 	require.NoError(t, err)
 	again, err := PlanInstall(AgentAgy, opts)
 	require.NoError(t, err)

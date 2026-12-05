@@ -22,19 +22,24 @@ type Options struct {
 	SetupCommand string
 	// RepairCommand is shown as written for repairable missing or outdated items.
 	RepairCommand string
-	Items         func(agent string) ([]Item, error)
+	// ReplaceForeign lets hook items take over hooks containing the
+	// application's marker that it did not write.
+	ReplaceForeign bool
+	Items          func(agent string) ([]Item, error)
 }
 
 // Item describes one independently installed and checked piece of setup.
 // Install must be idempotent and complete its item before returning nil. Check is required by Run.
 type Item struct {
-	Name         string
-	Install      func(context.Context) error
-	Check        func(context.Context) (Status, error)
-	Commands     func() (agenthook.Commands, error)
-	retrySetup   bool
-	noHooks      bool
-	workspaceDir string
+	Name     string
+	Install  func(context.Context) error
+	Check    func(context.Context) (Status, error)
+	Commands func() (agenthook.Commands, error)
+	// installReplacing installs with ReplaceForeign set.
+	installReplacing func(context.Context) error
+	retrySetup       bool
+	noHooks          bool
+	workspaceDir     string
 }
 
 type entry struct {
@@ -143,8 +148,12 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		if e.item.Install != nil && !opts.CheckOnly {
-			if err := e.item.Install(ctx); err != nil {
+		install := e.item.Install
+		if opts.ReplaceForeign && e.item.installReplacing != nil {
+			install = e.item.installReplacing
+		}
+		if install != nil && !opts.CheckOnly {
+			if err := install(ctx); err != nil {
 				installFailed[i] = true
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
 			}
@@ -158,7 +167,9 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
 		}
-		if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
+		if status.State == StateForeign && e.item.installReplacing != nil {
+			status.NextStep = opts.setupCommand() + " --replace"
+		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
 			status.NextStep += "; " + opts.repairCommand()

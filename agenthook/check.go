@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.kenn.io/kit/internal/codexapp"
 	"go.kenn.io/kit/pathresolve"
@@ -20,6 +21,7 @@ const (
 	CheckUntrusted CheckState = "untrusted"
 	CheckModified  CheckState = "modified"
 	CheckDisabled  CheckState = "disabled"
+	CheckForeign   CheckState = "foreign"
 	CheckUnknown   CheckState = "unknown"
 )
 
@@ -79,14 +81,27 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
-	records, err := ownedRegistrations(root, path, opts.Marker)
+	owner, err := loadOwnership(path, opts.Marker, false)
+	if err != nil {
+		return set(CheckUnknown, err.Error(), "Correct the agent hook ownership record")
+	}
+	cwd, ok := checkWorkspace(ctx, agent, opts.WorkspaceDir)
+	if !ok {
+		return set(CheckUnknown, fmt.Sprintf("Can't access workspace %q", opts.WorkspaceDir), "Choose a working directory for the hook check")
+	}
+	// Planning finds the entries the registration may adopt and any foreign
+	// ones; it writes nothing.
+	_, changed, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, cwd, opts.ReplaceMoved)
+	if err != nil {
+		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
+	}
+	records, err := ownedRegistrations(root, path, owner)
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
 	result.HookCount = len(records)
-	cwd, ok := checkWorkspace(ctx, agent, opts.WorkspaceDir)
-	if !ok {
-		return set(CheckUnknown, fmt.Sprintf("Can't access workspace %q", opts.WorkspaceDir), "Choose a working directory for the hook check")
+	if len(owner.foreign) > 0 {
+		return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
 	}
 	if len(records) == 0 {
 		return set(CheckMissing, "This application's hooks are not installed", "Install the application's hooks")
@@ -106,10 +121,6 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		if state != CheckOK && state != CheckUntrusted {
 			return set(state, reason, step)
 		}
-	}
-	_, changed, err := planConfig(spec, path, opts.Marker, opts.Command, opts.CommandWindows, argv, hooks, false, cwd, opts.ReplaceMoved)
-	if err != nil {
-		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
 	if changed {
 		return set(CheckOutdated, "The installed hooks don't match this application's setup", "Reinstall the application's hooks")
@@ -149,7 +160,7 @@ type ownedRegistration struct {
 	handler             map[string]any
 }
 
-func ownedRegistrations(root map[string]any, path, marker string) ([]ownedRegistration, error) {
+func ownedRegistrations(root map[string]any, path string, owner *ownership) ([]ownedRegistration, error) {
 	hooks, err := jsonHooksObject(root, path, false)
 	if err != nil {
 		return nil, err
@@ -174,11 +185,37 @@ func ownedRegistrations(root map[string]any, path, marker string) ([]ownedRegist
 				if !ok {
 					return nil, fmt.Errorf("invalid hook handler for %s", event)
 				}
-				if ownsJSONHandler(handler, marker) {
+				if command := handlerCommand(handler); strings.Contains(command, owner.marker) && owner.claims(event, command) {
 					records = append(records, ownedRegistration{event, i, j, handler})
 				}
 			}
 		}
 	}
 	return records, nil
+}
+
+const foreignNextStep = "Remove them, or reinstall with --replace to take them over"
+
+// foreignReason names the marker hooks the application did not write.
+func foreignReason(foreign []ForeignHook) string {
+	hooks := make([]string, len(foreign))
+	for i, hook := range foreign {
+		hooks[i] = fmt.Sprintf("%s %q", hook.Event, hook.Command)
+		if hook.ManagedBy != "" {
+			hooks[i] += " (managed by " + hook.ManagedBy + ")"
+		}
+	}
+	verb := "were"
+	if len(foreign) == 1 {
+		verb = "was"
+	}
+	return fmt.Sprintf("%s containing this application's marker %s not written by it: %s",
+		countHooks(len(foreign)), verb, strings.Join(hooks, ", "))
+}
+
+func countHooks(n int) string {
+	if n == 1 {
+		return "1 hook"
+	}
+	return fmt.Sprintf("%d hooks", n)
 }

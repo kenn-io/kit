@@ -4,8 +4,10 @@ For an application with its own hook handler, attach
 `agentsetup.NewHookCommand(options)` to its Cobra root. The callback returns
 `agenthook.InstallOptions` for one harness: the executable and arguments to
 run, the events to register, and a stable application-specific marker. Reject
-agents your handler does not support. For `HookUninstall`, return just the
-marker and config path so removal works after the executable is gone. Use the same options with
+agents your handler does not support. For `HookUninstall`, the marker and
+config path are enough to remove the hooks kit recorded writing, so removal
+works after the executable is gone; return the command too when you can, so
+uninstall also removes identical hooks written before kit kept records. Use the same options with
 `agentsetup.Hooks` if your application also has an aggregate setup command.
 See the [compiling example](hook_command_test.go).
 
@@ -19,8 +21,11 @@ example agent-hook uninstall --harness claude
 
 The hook command selects a runtime with `--harness`, leaving any inherited
 `--agent` output flag untouched. No command runs at application startup. A bare `agent-hook` shows help.
-Installation and removal affect only registrations identified by your marker;
-other hooks and harness trust decisions remain the user's. Dry runs report the
+Installation and removal affect only registrations identified by your marker
+that kit wrote; other hooks and harness trust decisions remain the user's. A
+marker registration kit did not write, such as one another hook manager owns,
+stays in place: install and uninstall name it and fail, and `--replace` takes
+it over. Aggregate setup reports it as needing you and accepts `--replace` too. Dry runs report the
 target and whether it would change, without writing files, running the harness,
 or printing its config. Serialize mutations of the same config path.
 

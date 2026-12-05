@@ -177,3 +177,28 @@ func ExampleNewHookCommand() {
 	// example agent-hook status
 	// example agent-hook uninstall
 }
+
+func TestHookCommandLeavesForeignHooks(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	path := filepath.Join(config, "settings.json")
+	const foreign = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example --example-hook # skillshare:example"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(foreign), 0o600))
+	options := func(agenthook.Agent, agentsetup.HookOperation) (agenthook.InstallOptions, error) {
+		return agenthook.InstallOptions{ConfigPath: path, Executable: "/opt/example", Arguments: []string{"--example-hook"}, Marker: "--example-hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}, nil
+	}
+
+	out, err := executeHook(t, options, "--harness", "claude", "install")
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+	require.Equal(t, `claude: Stop hook "example --example-hook # skillshare:example" was not written by agent-hook (managed by skillshare); pass --replace to take it over`+"\n", out)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, foreign, string(data))
+
+	out, err = executeHook(t, options, "--harness", "claude", "install", "--replace")
+	require.NoError(t, err)
+	require.Contains(t, out, "updated")
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "skillshare")
+}

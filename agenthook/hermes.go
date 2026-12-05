@@ -76,7 +76,9 @@ func hermesEventName(event Event) string {
 }
 
 func planHermesConfig(
-	path, marker, command string,
+	path string,
+	owner *ownership,
+	command string,
 	hooks []nativeHook,
 	uninstall bool,
 ) ([]byte, bool, error) {
@@ -87,6 +89,9 @@ func planHermesConfig(
 	before, err := yaml.Marshal(document)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode existing Hermes config %s: %w", path, err)
+	}
+	for _, hook := range hooks {
+		owner.want(hook.name, command)
 	}
 	root := document.Content[0]
 	hooksNode, err := yamlMappingField(root, "hooks", path, !uninstall)
@@ -100,7 +105,7 @@ func planHermesConfig(
 				retainedEvents[hook.name] = struct{}{}
 			}
 		}
-		if err := removeOwnedHermesHookNodes(hooksNode, marker, path, retainedEvents); err != nil {
+		if err := removeOwnedHermesHookNodes(hooksNode, owner, path, retainedEvents); err != nil {
 			return nil, false, err
 		}
 		if !uninstall {
@@ -128,7 +133,8 @@ func planHermesConfig(
 
 func removeOwnedHermesHookNodes(
 	hooks *yaml.Node,
-	marker, path string,
+	owner *ownership,
+	path string,
 	retainedEvents map[string]struct{},
 ) error {
 	for i := 0; i+1 < len(hooks.Content); {
@@ -144,14 +150,11 @@ func removeOwnedHermesHookNodes(
 			i += 2
 			continue
 		}
+		owned := make([]bool, len(resolvedEntries.Content))
 		removed := false
-		for _, entry := range resolvedEntries.Content {
-			command := yamlResolvedField(entry, "command")
-			if command != nil && command.Kind == yaml.ScalarNode &&
-				strings.Contains(command.Value, marker) {
-				removed = true
-				break
-			}
+		for j, entry := range resolvedEntries.Content {
+			owned[j] = ownsHermesHook(owner, event.Value, entry)
+			removed = removed || owned[j]
 		}
 		if !removed {
 			i += 2
@@ -165,13 +168,10 @@ func removeOwnedHermesHookNodes(
 			*entries = *materialized
 		}
 		kept := make([]*yaml.Node, 0, len(entries.Content))
-		for _, entry := range entries.Content {
-			command := yamlResolvedField(entry, "command")
-			if command != nil && command.Kind == yaml.ScalarNode &&
-				strings.Contains(command.Value, marker) {
-				continue
+		for j, entry := range entries.Content {
+			if !owned[j] {
+				kept = append(kept, entry)
 			}
-			kept = append(kept, entry)
 		}
 		entries.Content = kept
 		_, retainEmpty := retainedEvents[event.Value]
@@ -183,6 +183,23 @@ func removeOwnedHermesHookNodes(
 		i += 2
 	}
 	return nil
+}
+
+// ownsHermesHook reports whether owner claims a Hermes hook entry.
+func ownsHermesHook(owner *ownership, event string, entry *yaml.Node) bool {
+	command := yamlResolvedField(entry, "command")
+	if command == nil || command.Kind != yaml.ScalarNode {
+		return false
+	}
+	fields := map[string]any{}
+	if managed := yamlResolvedField(entry, "_managedBy"); managed != nil && managed.Kind == yaml.ScalarNode {
+		fields["_managedBy"] = managed.Value
+	}
+	matcher := ""
+	if node := yamlResolvedField(entry, "matcher"); node != nil && node.Kind == yaml.ScalarNode {
+		matcher = node.Value
+	}
+	return owner.owns(event, matcher, command.Value, fields)
 }
 
 func appendHermesHookNode(hooks *yaml.Node, event string, hook hermesHook, path string) error {
