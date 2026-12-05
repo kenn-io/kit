@@ -78,9 +78,11 @@ func TestServerChoice(t *testing.T) {
 	got, ok, err := ServerFor("later-app")
 	require.NoError(t, err)
 	assert.False(t, ok)
-	got.Apps = append(got.Apps, "later-app")
-	require.NoError(t, RecordServer(got))
-	for _, app := range got.Apps {
+	assert.Equal(t, Server{}, got)
+	updated := server
+	updated.Apps = append(append([]string(nil), server.Apps...), "later-app")
+	require.NoError(t, RecordServer(updated))
+	for _, app := range updated.Apps {
 		_, ok, err = ServerFor(app)
 		require.NoError(t, err)
 		assert.True(t, ok, app)

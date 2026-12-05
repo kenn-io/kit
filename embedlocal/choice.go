@@ -25,6 +25,8 @@ type Server struct {
 // RecordServer records a server and the apps the user has allowed to use it.
 // Each call replaces the saved server and its whole app list, so an app left
 // out loses access; an empty list leaves every app without a server.
+// Updates based on an earlier list are not atomic and can overwrite another
+// change. Re-read the list immediately before saving and confirm it with the user.
 // App identifiers are exact and case-sensitive, and none may be empty.
 // Plaintext HTTP is accepted only for a loopback address; use HTTPS for any
 // other server.
@@ -67,9 +69,8 @@ func RecordServer(s Server) error {
 }
 
 // ServerFor returns the recorded server and whether app is allowed to use it.
-// An app off the list gets the server with ok false, so it can ask the user
-// and record the list with itself added; it must not send text there until
-// ok is true. A record with unknown fields returns an error.
+// An app off the list gets an empty server and ok false. A record with unknown
+// fields returns an error.
 func ServerFor(app string) (Server, bool, error) {
 	dir, err := DefaultDir()
 	if err != nil {
@@ -86,7 +87,10 @@ func ServerFor(app string) (Server, bool, error) {
 	if err := json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
 		return Server{}, false, fmt.Errorf("decode embedding server: %w", err)
 	}
-	return s, slices.Contains(s.Apps, app), nil
+	if !slices.Contains(s.Apps, app) {
+		return Server{}, false, nil
+	}
+	return s, true, nil
 }
 
 // RecordChoice records an explicit turn-on of the built-in server. An error
