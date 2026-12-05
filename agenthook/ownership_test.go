@@ -232,10 +232,15 @@ func TestCheckReportsForeignHooksForUninspectedAgents(t *testing.T) {
 	assert.Equal(t, foreignNextStep, result.NextStep)
 }
 
-func TestRecordDoesNotClaimAnotherMatchersEntry(t *testing.T) {
-	for name, fields := range map[string]map[string]any{
-		"same command":       {},
-		"declares a manager": {"_managedBy": "skillshare:example"},
+// A recorded command is not claimed under another matcher, nor where it
+// declares another manager.
+func TestRecordDoesNotClaimEntriesItDidNotWrite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		matcher string
+		fields  map[string]any
+	}{
+		"other matcher":      {"Edit", nil},
+		"declares a manager": {"Bash", map[string]any{"_managedBy": "skillshare:example"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "settings.json")
@@ -248,8 +253,8 @@ func TestRecordDoesNotClaimAnotherMatchersEntry(t *testing.T) {
 			hooks := root["hooks"].(map[string]any)
 			entries := hooks["PreToolUse"].([]any)
 			handler := maps.Clone(entries[0].(map[string]any)["hooks"].([]any)[0].(map[string]any))
-			maps.Copy(handler, fields)
-			hooks["PreToolUse"] = append(entries, map[string]any{"matcher": "Edit", "hooks": []any{handler}})
+			maps.Copy(handler, tc.fields)
+			hooks["PreToolUse"] = append(entries, map[string]any{"matcher": tc.matcher, "hooks": []any{handler}})
 			data, err := marshalJSONConfig(root)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(path, data, 0o600))
@@ -258,7 +263,7 @@ func TestRecordDoesNotClaimAnotherMatchersEntry(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrForeignHook)
 			require.Len(t, result.Foreign, 1)
-			assert.Equal(t, "Edit", result.Foreign[0].Matcher)
+			assert.Equal(t, tc.matcher, result.Foreign[0].Matcher)
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, data, after)

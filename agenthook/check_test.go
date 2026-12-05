@@ -396,7 +396,8 @@ func TestCheckAgyWorkspaceHooks(t *testing.T) {
 	}{
 		{"ready", `{"foreign":{"Stop":[]},` + fmt.Sprintf(group, "", "run_command", command) + `}`, CheckOK, 1},
 		{"disabled", `{` + fmt.Sprintf(group, `"enabled":false,`, "run_command", command) + `}`, CheckDisabled, 1},
-		{"outdated matcher", `{` + fmt.Sprintf(group, "", "*", command) + `}`, CheckOutdated, 1},
+		// An earlier install wrote and recorded the old "*" matcher.
+		{"outdated matcher", ``, CheckOutdated, 1},
 		{"missing", ``, CheckMissing, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -407,7 +408,6 @@ func TestCheckAgyWorkspaceHooks(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
 			}
 			if tc.want == CheckOutdated {
-				// Record the old registration, which an earlier install wrote.
 				_, err := Install(AgentAgy, InstallOptions{ConfigPath: path, Command: commands.Native, Marker: marker, Hooks: []Hook{{Event: EventPreToolUse}}})
 				require.NoError(t, err)
 			}
