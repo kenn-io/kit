@@ -148,7 +148,7 @@ func TestServerChoice(t *testing.T) {
 	got, ok, err := ServerFor("later-app")
 	require.NoError(t, err)
 	assert.False(t, ok)
-	assert.Equal(t, Server{}, got)
+	assert.Equal(t, Server{Revision: 1}, got)
 	updated := server
 	updated.Apps = append(append([]string(nil), server.Apps...), "later-app")
 	require.NoError(t, RecordServer(updated))

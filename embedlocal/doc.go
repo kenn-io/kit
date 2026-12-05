@@ -27,9 +27,11 @@
 // and enabled settings.
 // RecordServer stores a separate server choice only after explicit consent for
 // the named apps to send text there. App identifiers are exact and
-// case-sensitive. ServerFor returns the server only for a named app, with a
-// Revision that RecordServer checks, under a cross-process lock, so an update
-// based on an older read fails with ErrServerChanged instead of overwriting.
+// case-sensitive. ServerFor returns the server only for a named app. An
+// unlisted app gets ok false and just the current Revision, so it can submit a
+// complete Server after the user confirms. RecordServer checks the Revision
+// under a cross-process lock, so an update based on an older read fails with
+// ErrServerChanged instead of overwriting.
 // Plaintext HTTP is accepted only for loopback; other servers need HTTPS.
 // An app uses its own provider first, then its named server, then the built-in
 // choice. On a server choice read error, leave that server off.

@@ -25,8 +25,8 @@ const (
 var ErrServerChanged = errors.New("embedding server choice changed since it was read")
 
 // Server describes an embedding server and the apps allowed to use it.
-// Revision is set by ServerFor and checked by RecordServer. Leave it zero for
-// the first record.
+// Revision is set by ServerFor, including for an app not on the list, and
+// checked by RecordServer. Leave it zero for the first record.
 type Server struct {
 	URL        string   `json:"url"`
 	Model      string   `json:"model"`
@@ -125,8 +125,12 @@ func RecordServer(s Server) error {
 }
 
 // ServerFor returns the recorded server and whether app is allowed to use it.
-// An app off the list gets an empty server and ok false. A record with unknown
-// fields or values RecordServer would reject returns an error.
+// An app off the list gets ok false and only the current Revision: the URL,
+// model, dimensions, and app names stay empty. Such an app may fill in a
+// complete Server after the user confirms it, and RecordServer accepts that
+// Revision. With no record, or on error, the result is the zero Server. A
+// record with unknown fields or values RecordServer would reject returns an
+// error.
 // The returned Revision lets RecordServer detect a change made after this read.
 func ServerFor(app string) (Server, bool, error) {
 	dir, err := DefaultDir()
@@ -134,8 +138,11 @@ func ServerFor(app string) (Server, bool, error) {
 		return Server{}, false, fmt.Errorf("resolve embeddings directory: %w", err)
 	}
 	s, ok, err := readServer(dir)
-	if err != nil || !ok || !slices.Contains(s.Apps, app) {
+	if err != nil || !ok {
 		return Server{}, false, err
+	}
+	if !slices.Contains(s.Apps, app) {
+		return Server{Revision: s.Revision}, false, nil
 	}
 	return s, true, nil
 }
