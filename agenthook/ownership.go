@@ -235,7 +235,10 @@ func (s ownershipState) write(from, to []byte) error {
 		return nil
 	}
 	if to != nil {
-		return writeConfig(s.path, to)
+		if err := writeConfig(s.path, to); err != nil {
+			return fmt.Errorf("write agent hook ownership %s: %w", s.path, err)
+		}
+		return nil
 	}
 	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove agent hook ownership %s: %w", s.path, err)

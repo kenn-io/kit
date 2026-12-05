@@ -277,3 +277,19 @@ func TestRecordDoesNotClaimAnotherMatchersEntry(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedOwnershipWriteNamesTheOwnershipFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	original := writeAtomicFile
+	writeAtomicFile = func(target string, data []byte, options ...atomicfile.Option) error {
+		if target == ownershipPath(path) {
+			return errors.New("injected ownership write failure")
+		}
+		return original(target, data, options...)
+	}
+	t.Cleanup(func() { writeAtomicFile = original })
+
+	_, err := Install(AgentClaude, claudeOptions(path))
+
+	require.ErrorContains(t, err, "agent hook ownership "+ownershipPath(path))
+}
