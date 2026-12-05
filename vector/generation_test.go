@@ -3,11 +3,13 @@ package vector_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"reflect"
 	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/kit/vector"
 )
@@ -81,7 +83,7 @@ func TestGenerationFingerprintPinsCanonicalEncoding(t *testing.T) {
 // the field json:"-". Then update this expectation and the pinned
 // encoding above.
 func TestGenerationFieldsAreTracked(t *testing.T) {
-	want := []string{"Dimensions", "Model", "Params"}
+	want := []string{"Dimensions", "Metric", "Model", "Params"}
 
 	fields := reflect.VisibleFields(reflect.TypeFor[vector.Generation]())
 	got := make([]string, 0, len(fields))
@@ -91,4 +93,40 @@ func TestGenerationFieldsAreTracked(t *testing.T) {
 	sort.Strings(got)
 
 	assert.Equal(t, want, got, "Generation fields changed: review fingerprint impact before updating this tripwire")
+}
+
+func TestGenerationMetricFingerprint(t *testing.T) {
+	base := vector.Generation{Model: "m", Dimensions: 3}
+	cosine := base
+	cosine.Metric = vector.MetricCosine
+	l2 := base
+	l2.Metric = vector.MetricL2
+	inner := base
+	inner.Metric = vector.MetricInnerProduct
+
+	assert.Equal(t, base.Fingerprint(), cosine.Fingerprint(), "explicit cosine keeps existing fingerprints")
+	assert.NotEqual(t, base.Fingerprint(), l2.Fingerprint())
+	assert.NotEqual(t, base.Fingerprint(), inner.Fingerprint())
+	assert.NotEqual(t, l2.Fingerprint(), inner.Fingerprint())
+}
+
+func TestMetricScoreFromDistance(t *testing.T) {
+	for _, tc := range []struct {
+		metric   vector.Metric
+		distance float64
+		score    float32
+	}{
+		{"", 0.25, 0.75},
+		{vector.MetricCosine, 0.25, 0.75},
+		{vector.MetricL2, 0.25, -0.25},
+		{vector.MetricInnerProduct, -3, 3},
+	} {
+		score, err := tc.metric.ScoreFromDistance(tc.distance)
+		require.NoError(t, err)
+		assert.InDelta(t, tc.score, score, 1e-6, "metric %q", tc.metric)
+	}
+	_, err := vector.MetricL2.ScoreFromDistance(math.Inf(1))
+	require.ErrorIs(t, err, vector.ErrNonFinite)
+	_, err = vector.Metric("manhattan").ScoreFromDistance(0)
+	require.ErrorIs(t, err, vector.ErrUnsupportedMetric)
 }

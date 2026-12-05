@@ -375,6 +375,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # everystate checks the TLA+ specs in vector/spec and the runs the
+      # vector stores' interleaving tests record against them.
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.2.6
+        with:
+          cache: true
+          install: true
+
       - name: Start PostgreSQL and ClickHouse
         run: |
           docker run --detach --rm \
@@ -405,7 +413,8 @@ jobs:
         env:
           KIT_POSTGRES_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/kit?sslmode=disable
           KIT_CLICKHOUSE_TEST_ADDR: 127.0.0.1:9000
-        run: go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/search-backends.json --rerun-fails=2 --rerun-fails-report gotestsum/search-backends-reruns.txt --packages "./search/postgres ./search/clickhouse ./vector/pgvector" -- -count=1 -p 1
+          KIT_REQUIRE_EVERYSTATE: "1"
+        run: go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/search-backends.json --rerun-fails=2 --rerun-fails-report gotestsum/search-backends-reruns.txt --packages "./search/postgres ./search/clickhouse ./vector/pgvector ./vector/spec ./vector/sqlitevec" -- -count=1 -p 1
 
       - name: Upload gotestsum results
         if: failure() || github.run_attempt > 1 || hashFiles('gotestsum/search-backends-reruns.txt') != ''

@@ -39,9 +39,10 @@ type CandidateQuery struct {
 
 // BuildCandidateQuery returns a composable SELECT with columns doc_key,
 // chunk_index, revision, distance, then the requested source columns. Distance
-// is the raw neighbor distance. Callers convert it with ScoreFromDistance
-// before storing a score. Equal distances use vector rowid order within the
-// retrieved window. Outer queries must specify their own ordering.
+// is the raw neighbor distance for the generation's metric; callers convert it
+// with vector.Metric.ScoreFromDistance before storing a score. Equal distances
+// use vector rowid order within the retrieved window. Outer queries must
+// specify their own ordering.
 //
 // BuildCandidateQuery reads gen's layout on db, the caller's handle, so the
 // lookup and the returned query can share one transaction. It does not use
@@ -70,20 +71,18 @@ func (s *Store[K, G]) BuildCandidateQuery(ctx context.Context, db sqlquery.Query
 		fmt.Fprintf(&projection, ", d.\"%s\" AS \"%s\"", col.Name, col.As)
 		fmt.Fprintf(&columns, ", \"%s\"", col.As)
 	}
-	ordinal, dimension, err := s.lookupGenerationOn(ctx, db, gen)
+	layout, err := s.lookupGenerationOn(ctx, db, gen)
 	if err != nil {
 		return sqlquery.Query{}, err
 	}
-	if len(query) != dimension {
-		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), dimension)
+	if len(query) != layout.dimension {
+		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
 	}
-	expr, value, err := vectorValue(query)
-	if err != nil {
-		return sqlquery.Query{}, fmt.Errorf("serialize query: %w", err)
-	}
-	text := s.candidateCTEs(ordinal, expr, projection.String(), predicate, false)
+	ordinal := layout.ordinal
+	text := s.candidateCTEs(layout, projection.String(), predicate, false)
 	text += " SELECT doc_key, chunk_index, revision, distance" + columns.String() + " FROM candidates ORDER BY distance, vec_rowid"
-	args := append([]any{value, q.CandidateLimit, ordinal}, q.SourcePredicate.Args...)
+	args := append(layout.distanceArgs(query), q.CandidateLimit, ordinal)
+	args = append(args, q.SourcePredicate.Args...)
 	if q.ResultLimit > 0 {
 		text += " LIMIT ?"
 		args = append(args, q.ResultLimit)
@@ -125,16 +124,16 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 	if limit == math.MaxInt {
 		return Window[K]{}, errors.New("sqlitevec: window limit too large")
 	}
-	ordinal, expr, value, err := s.prepareQuery(ctx, gen, query)
+	layout, queryArgs, err := s.prepareQuery(ctx, gen, query)
 	if err != nil {
 		return Window[K]{}, err
 	}
-	text := s.candidateCTEs(ordinal, expr, "", "", true) + `
+	text := s.candidateCTEs(layout, "", "", true) + `
 SELECT doc_key, chunk_index, revision, distance, 0 AS is_probe, vec_rowid FROM candidates
 UNION ALL
 SELECT NULL, NULL, NULL, distance, 1, rowid FROM ranked WHERE raw_rank = ?
 ORDER BY is_probe, distance, vec_rowid`
-	rows, err := s.db.QueryContext(ctx, text, value, limit+1, ordinal, limit, limit)
+	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit, limit)...)
 	if err != nil {
 		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
@@ -144,13 +143,16 @@ ORDER BY is_probe, distance, vec_rowid`
 		var doc sql.Null[K]
 		var chunk sql.Null[int]
 		var candidate vector.Hit[K]
-		var distance float64
+		var distance sql.NullFloat64
 		var isProbe bool
 		var rowid int64
 		if err := rows.Scan(&doc, &chunk, &candidate.Revision, &distance, &isProbe, &rowid); err != nil {
 			return Window[K]{}, fmt.Errorf("scan generation window: %w", err)
 		}
-		score, err := scoreFromDistance(distance)
+		if !distance.Valid {
+			return Window[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+		}
+		score, err := layout.score(distance.Float64)
 		if err != nil {
 			return Window[K]{}, err
 		}
@@ -168,28 +170,34 @@ ORDER BY is_probe, distance, vec_rowid`
 	return out, nil
 }
 
-func (s *Store[K, G]) prepareQuery(ctx context.Context, gen G, query vector.Vector) (int64, string, any, error) {
-	ordinal, dimension, err := s.lookupGeneration(ctx, gen)
+// prepareQuery looks up gen and returns the query-vector arguments its
+// candidate statements bind first.
+func (s *Store[K, G]) prepareQuery(ctx context.Context, gen G, query vector.Vector) (generationLayout, []any, error) {
+	layout, err := s.lookupGeneration(ctx, gen)
 	if err != nil {
-		return 0, "", nil, err
+		return generationLayout{}, nil, err
 	}
-	if len(query) != dimension {
-		return 0, "", nil, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), dimension)
+	if len(query) != layout.dimension {
+		return generationLayout{}, nil, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
 	}
-	expr, value, err := vectorValue(query)
-	if err != nil {
-		return 0, "", nil, fmt.Errorf("serialize query: %w", err)
-	}
-	return ordinal, expr, value, nil
+	return layout, layout.distanceArgs(query), nil
 }
 
 // candidateCTEs is shared by ordinary, composable and probed searches. Keep
 // KNN materialized and on the outer side of the chunk-map join (see the plan
 // regression test). A probe ranks the raw window before any source joins.
-func (s *Store[K, G]) candidateCTEs(ordinal int64, expr, projection, predicate string, probe bool) string {
+// Cosine and L2 generations use vec0 MATCH. vec0 cannot rank by inner
+// product, so an inner-product generation scores every row via sqlite-vec's
+// float32 cosine and L2 distances (see distanceSelect).
+func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predicate string, probe bool) string {
+	ordinal := layout.ordinal
+	knn := fmt.Sprintf(`SELECT rowid, distance FROM %s WHERE embedding MATCH vec_f32(?) ORDER BY distance LIMIT ?`, s.vecTable(ordinal))
+	if layout.metric == vector.MetricInnerProduct {
+		knn = layout.distanceSelect("rowid", "embedding", "FROM "+s.vecTable(ordinal)) + " ORDER BY distance, rowid LIMIT ?"
+	}
 	text := fmt.Sprintf(`WITH knn AS MATERIALIZED (
-    SELECT rowid, distance FROM %s WHERE embedding MATCH %s ORDER BY distance LIMIT ?
-)`, s.vecTable(ordinal), expr)
+    %s
+)`, knn)
 	from := "knn"
 	if probe {
 		text += `, ranked AS MATERIALIZED (
@@ -214,25 +222,26 @@ func (s *Store[K, G]) candidateCTEs(ordinal int64, expr, projection, predicate s
 
 // lookupGenerationOn reads gen's layout through a caller's handle, which may
 // be a transaction the store does not own.
-func (s *Store[K, G]) lookupGenerationOn(ctx context.Context, db sqlquery.Queryer, gen G) (int64, int, error) {
+func (s *Store[K, G]) lookupGenerationOn(ctx context.Context, db sqlquery.Queryer, gen G) (generationLayout, error) {
 	if db == nil {
-		return 0, 0, errors.New("sqlitevec: query handle is required")
+		return generationLayout{}, errors.New("sqlitevec: query handle is required")
 	}
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT ordinal, dimension FROM %s WHERE gen_key = ?`, s.generationsTable()), gen)
-	if err != nil {
-		return 0, 0, fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
-	}
-	defer func() { _ = rows.Close() }()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return 0, 0, fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
+	var layout generationLayout
+	err := s.readWithMetric(ctx, db, func(metric string) error {
+		rows, err := db.QueryContext(ctx, fmt.Sprintf(
+			`SELECT ordinal, dimension, %s FROM %s WHERE gen_key = ?`, metric, s.generationsTable()), gen)
+		if err != nil {
+			return fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
 		}
-		return 0, 0, fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
-	}
-	var ordinal int64
-	var dimension int
-	if err := rows.Scan(&ordinal, &dimension); err != nil {
-		return 0, 0, fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
-	}
-	return ordinal, dimension, nil
+		defer func() { _ = rows.Close() }()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("sqlitevec: lookup generation %v: %w", gen, err)
+			}
+			return fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
+		}
+		layout, err = s.scanGeneration(rows, gen)
+		return err
+	})
+	return layout, err
 }

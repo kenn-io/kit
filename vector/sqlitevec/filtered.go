@@ -2,8 +2,10 @@ package sqlitevec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"go.kenn.io/kit/search/sqlquery"
@@ -23,10 +25,16 @@ type FilteredQuery struct {
 	// a group. The closest chunk represents each group, retaining its document
 	// and chunk identity. NULL values form one group, as in SQL GROUP BY.
 	GroupColumn string
+	// Documents, when non-empty, limits the search to these document keys.
+	// The query looks their chunks up by key instead of reading every chunk
+	// of the generation, so its cost follows the listed documents. Keys must
+	// encode as JSON strings or numbers. SourcePredicate still applies.
+	Documents []any
 }
 
 // BuildFilteredQuery returns doc_key, chunk_index, revision, and distance in
-// ascending cosine distance order, breaking ties by document key and chunk
+// ascending distance order for the generation's metric (see
+// vector.Metric.ScoreFromDistance), breaking ties by document key and chunk
 // index. Filtering and optional grouping precede ResultLimit, so ineligible
 // documents and long groups cannot consume the result window.
 //
@@ -48,39 +56,59 @@ func (s *Store[K, G]) BuildFilteredQuery(ctx context.Context, db sqlquery.Querye
 	if predicate == "" && len(q.SourcePredicate.Args) != 0 {
 		return sqlquery.Query{}, errors.New("sqlitevec: source predicate arguments require SQL")
 	}
-	ordinal, dimension, err := s.lookupGenerationOn(ctx, db, gen)
+	layout, err := s.lookupGenerationOn(ctx, db, gen)
 	if err != nil {
 		return sqlquery.Query{}, err
 	}
-	if len(query) != dimension {
-		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), dimension)
+	if len(query) != layout.dimension {
+		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
 	}
-	expr, value, err := vectorValue(query)
-	if err != nil {
-		return sqlquery.Query{}, fmt.Errorf("serialize query: %w", err)
-	}
+	ordinal := layout.ordinal
 	group := ""
 	if q.GroupColumn != "" {
 		group = fmt.Sprintf(`, d."%s" AS group_key`, q.GroupColumn)
 	}
+	source := s.chunksTable() + " c"
+	var args []any
+	if len(q.Documents) > 0 {
+		// Normalize float32 keys (including named types) to float64 so JSON
+		// matches SQLite's bound float64 value.
+		normalized := make([]any, len(q.Documents))
+		for i, doc := range q.Documents {
+			if rv := reflect.ValueOf(doc); rv.IsValid() && rv.Kind() == reflect.Float32 {
+				normalized[i] = rv.Float()
+			} else {
+				normalized[i] = doc
+			}
+		}
+		keys, err := json.Marshal(normalized)
+		if err != nil {
+			return sqlquery.Query{}, fmt.Errorf("sqlitevec: encode documents: %w", err)
+		}
+		// Driving the join from the listed keys lets SQLite probe the
+		// numeric doc-key index instead of scanning the generation's chunks.
+		source = fmt.Sprintf(`(SELECT DISTINCT value FROM json_each(?)) k
+      CROSS JOIN %s c ON c.ordinal = ? AND %s = %s AND c.doc_key = k.value`,
+			s.chunksTable(), numericDocKey("c.doc_key"), numericDocKey("k.value"))
+		args = append(args, string(keys), ordinal)
+	}
 	text := fmt.Sprintf(`WITH eligible AS MATERIALIZED (
     SELECT c.doc_key, c.chunk_index, stamp.revision, c.vec_rowid%s
-      FROM %s c
+      FROM %s
       JOIN %s d ON d.%s = c.doc_key
       LEFT JOIN %s stamp ON stamp.ordinal = c.ordinal AND stamp.doc_key = c.doc_key
-     WHERE c.ordinal = ? AND %s`, group, s.chunksTable(), s.schema.DocsTable,
+     WHERE c.ordinal = ? AND %s`, group, source, s.schema.DocsTable,
 		s.schema.IDColumn, s.stampsTable(), s.coveredPredicate("d", "stamp"))
-	args := []any{ordinal}
+	args = append(args, ordinal)
 	if predicate != "" {
 		text += " AND (" + predicate + ")"
 		args = append(args, q.SourcePredicate.Args...)
 	}
-	text += fmt.Sprintf(`
+	text += `
 ), scored AS MATERIALIZED (
-    SELECT e.*, vec_distance_cosine(v.embedding, %s) AS distance
-      FROM eligible e CROSS JOIN %s v ON v.rowid = e.vec_rowid
-)`, expr, s.vecTable(ordinal))
-	args = append(args, value)
+    ` + layout.distanceSelect("e.*", "v.embedding", "FROM eligible e CROSS JOIN "+s.vecTable(ordinal)+" v ON v.rowid = e.vec_rowid") + `
+)`
+	args = append(args, layout.distanceArgs(query)...)
 	from := "scored"
 	if q.GroupColumn != "" {
 		text += `, ranked AS (

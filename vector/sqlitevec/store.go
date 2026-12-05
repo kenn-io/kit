@@ -3,6 +3,7 @@ package sqlitevec
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 
@@ -14,10 +15,11 @@ import (
 // When the schema names a revision column, each row's revision is returned
 // so SaveVectors can stamp optimistically.
 func (s *Store[K, G]) PendingForGeneration(ctx context.Context, gen G, after *K, limit int) ([]vector.Pending[K], error) {
-	ordinal, _, err := s.lookupGeneration(ctx, gen)
+	layout, err := s.lookupGeneration(ctx, gen)
 	if err != nil {
 		return nil, err
 	}
+	ordinal := layout.ordinal
 	columns := fmt.Sprintf("d.%s, d.%s", s.schema.IDColumn, s.schema.ContentColumn)
 	args := []any{ordinal}
 	if after != nil {
@@ -107,25 +109,71 @@ SELECT %s
 // document's current value; on a mismatch nothing is persisted and the
 // returned error wraps vector.ErrStale.
 func (s *Store[K, G]) SaveVectors(ctx context.Context, gen G, doc K, revision any, vectors []vector.ChunkVector) error {
-	if revision != nil && s.schema.RevisionColumn == "" {
-		return fmt.Errorf("revision given for document %v but schema names no revision column", doc)
-	}
-	ordinal, dimension, err := s.lookupGeneration(ctx, gen)
-	if err != nil {
-		return err
-	}
-	for _, cv := range vectors {
-		if len(cv.Vector) != dimension {
-			return fmt.Errorf("chunk %d has %d dimensions, generation expects %d", cv.ChunkIndex, len(cv.Vector), dimension)
-		}
-	}
+	return s.SaveDocuments(ctx, gen, []Document[K]{{Doc: doc, Revision: revision, Vectors: vectors}})
+}
 
+// Document is one document's chunk vectors for SaveDocuments.
+type Document[K comparable] struct {
+	Doc      K
+	Revision any
+	Vectors  []vector.ChunkVector
+}
+
+// SaveDocuments saves several documents for gen in one transaction, each
+// under the same rules as SaveVectors. One commit for many documents avoids a
+// durable sync per document when a caller indexes a large corpus. A stale or
+// missing document fails the batch and nothing is persisted.
+func (s *Store[K, G]) SaveDocuments(ctx context.Context, gen G, docs []Document[K]) error {
+	if len(docs) == 0 {
+		return nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin save vectors: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.SaveDocumentsTx(ctx, tx, gen, docs); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit save vectors: %w", err)
+	}
+	return nil
+}
 
+// SaveDocumentsTx saves several documents for gen inside the caller's
+// transaction, so callers can combine catalog fencing with vector writes
+// atomically. Roll back tx on any error.
+func (s *Store[K, G]) SaveDocumentsTx(ctx context.Context, tx *sql.Tx, gen G, docs []Document[K]) error {
+	if tx == nil {
+		return errors.New("sqlitevec: nil transaction")
+	}
+	if len(docs) == 0 {
+		return nil
+	}
+	layout, err := s.lookupGenerationTx(ctx, tx, gen)
+	if err != nil {
+		return err
+	}
+	for _, doc := range docs {
+		if doc.Revision != nil && s.schema.RevisionColumn == "" {
+			return fmt.Errorf("revision given for document %v but schema names no revision column", doc.Doc)
+		}
+		for _, cv := range doc.Vectors {
+			if len(cv.Vector) != layout.dimension {
+				return fmt.Errorf("chunk %d has %d dimensions, generation expects %d", cv.ChunkIndex, len(cv.Vector), layout.dimension)
+			}
+		}
+	}
+	for _, doc := range docs {
+		if err := s.saveDocumentTx(ctx, tx, gen, layout.ordinal, doc.Doc, doc.Revision, doc.Vectors); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store[K, G]) saveDocumentTx(ctx context.Context, tx *sql.Tx, gen G, ordinal int64, doc K, revision any, vectors []vector.ChunkVector) error {
 	invalidated, err := s.docInvalidated(ctx, tx, doc)
 	if err != nil {
 		return err
@@ -214,9 +262,6 @@ ON CONFLICT(ordinal, doc_key) DO UPDATE SET revision = excluded.revision`, s.sta
 		ordinal, doc, stampRevision); err != nil {
 		return fmt.Errorf("stamp revision: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit save vectors: %w", err)
-	}
 	return nil
 }
 
@@ -231,13 +276,23 @@ func (s *Store[K, G]) DeleteVectors(ctx context.Context, doc K) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := s.deleteDocumentVectors(ctx, tx, doc); err != nil {
+	if err := s.DeleteVectorsTx(ctx, tx, doc); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit delete vectors: %w", err)
 	}
 	return nil
+}
+
+// DeleteVectorsTx removes doc's vectors and chunk mappings from every
+// generation inside the caller's transaction, so callers can combine catalog
+// fencing and source-row deletion with vector cleanup atomically.
+func (s *Store[K, G]) DeleteVectorsTx(ctx context.Context, tx *sql.Tx, doc K) error {
+	if tx == nil {
+		return errors.New("sqlitevec: nil transaction")
+	}
+	return s.deleteDocumentVectors(ctx, tx, doc)
 }
 
 func (s *Store[K, G]) docInvalidated(ctx context.Context, tx *sql.Tx, doc K) (bool, error) {
@@ -373,9 +428,9 @@ SELECT gen_key FROM %s
 	return gens, rows.Err()
 }
 
-// QueryGeneration runs a cosine KNN search within gen's vec0 table and
-// maps each neighbor back to its document and chunk. Score is the cosine
-// similarity (1 - cosine distance), so higher is more similar.
+// QueryGeneration runs a nearest-neighbor search within gen's vec0 table
+// under gen's metric and maps each neighbor back to its document and chunk.
+// Score follows vector.Metric.ScoreFromDistance so higher is more similar.
 //
 // A hit is returned only when its source row still exists and gen's
 // coverage of that row is current — the same coveredPredicate that drives
@@ -389,8 +444,8 @@ SELECT gen_key FROM %s
 // queryGenerationSQL builds QueryGeneration's statement: the KNN runs
 // against the vec0 table alone (its required form), then joins to the chunk
 // map to recover document keys and to the source and stamps tables to keep
-// only covered documents. expr is the placeholder expression for the query
-// vector; the statement binds (query vector, limit, ordinal) in that order.
+// only covered documents. The statement binds the generation's query-vector
+// arguments, then limit and ordinal.
 //
 // MATERIALIZED and CROSS JOIN are load-bearing, not style. Without them
 // SQLite is free to plan the CTE as a co-routine on the inner side of the
@@ -399,17 +454,17 @@ SELECT gen_key FROM %s
 // single scan takes ~300ms. MATERIALIZED forces one evaluation of the KNN,
 // and CROSS JOIN pins knn as the outermost loop so the chunk map is probed
 // by its (ordinal, vec_rowid) index limit times, never the reverse.
-func (s *Store[K, G]) queryGenerationSQL(ordinal int64, expr string) string {
-	return s.candidateCTEs(ordinal, expr, "", "", false) +
+func (s *Store[K, G]) queryGenerationSQL(layout generationLayout) string {
+	return s.candidateCTEs(layout, "", "", false) +
 		" SELECT doc_key, chunk_index, distance, revision FROM candidates ORDER BY distance, vec_rowid"
 }
 
 func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.Vector, limit int) ([]vector.Hit[K], error) {
-	ordinal, expr, value, err := s.prepareQuery(ctx, gen, query)
+	layout, queryArgs, err := s.prepareQuery(ctx, gen, query)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, s.queryGenerationSQL(ordinal, expr), value, limit, ordinal)
+	rows, err := s.db.QueryContext(ctx, s.queryGenerationSQL(layout), append(queryArgs, limit, layout.ordinal)...)
 	if err != nil {
 		return nil, fmt.Errorf("query generation: %w", err)
 	}
@@ -420,13 +475,16 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 		var (
 			doc        K
 			chunkIndex int
-			distance   float64
+			distance   sql.NullFloat64
 			revision   any
 		)
 		if err := rows.Scan(&doc, &chunkIndex, &distance, &revision); err != nil {
 			return nil, fmt.Errorf("scan hit: %w", err)
 		}
-		score, err := scoreFromDistance(distance)
+		if !distance.Valid {
+			return nil, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+		}
+		score, err := layout.score(distance.Float64)
 		if err != nil {
 			return nil, err
 		}
@@ -435,19 +493,68 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 	return hits, rows.Err()
 }
 
-// ScoreFromDistance turns a raw neighbor distance into the similarity stored
-// on a hit. A NaN or infinite distance makes the score non-finite, which is
+// ScoreFromDistance turns a raw cosine distance into the similarity stored
+// on a hit. Generations with another metric convert with
+// vector.Metric.ScoreFromDistance. A NaN or infinite distance makes the score non-finite, which is
 // an error and is not stored.
 func ScoreFromDistance(distance float64) (float32, error) {
 	return scoreFromDistance(distance)
 }
 
 func scoreFromDistance(distance float64) (float32, error) {
-	score := float32(1 - distance)
-	if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
-		return 0, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+	return generationLayout{metric: vector.MetricCosine}.score(distance)
+}
+
+// score converts a distance column to Hit.Score for the generation's metric.
+func (layout generationLayout) score(distance float64) (float32, error) {
+	score, err := layout.metric.ScoreFromDistance(distance)
+	if err != nil {
+		return 0, fmt.Errorf("sqlitevec: %w", err)
 	}
 	return score, nil
+}
+
+// distanceArgs binds query for distanceSelect. Inner product binds the
+// query's length twice, then the query and a zero vector of its dimension.
+func (layout generationLayout) distanceArgs(query vector.Vector) []any {
+	_, value, _ := vectorValue(query)
+	if layout.metric != vector.MetricInnerProduct {
+		return []any{value}
+	}
+	var squared float64
+	for _, component := range query {
+		squared += float64(component) * float64(component)
+	}
+	length := math.Sqrt(squared)
+	_, zero, _ := vectorValue(make([]float32, len(query)))
+	return []any{length, length, value, zero}
+}
+
+// distanceSelect selects columns plus distance, the ranking distance between
+// column and the query bound by distanceArgs: the cosine or Euclidean
+// distance, or the negated inner product. from is the statement's FROM
+// clause.
+//
+// sqlite-vec has no inner-product function, but its cosine distance divides
+// a direct float32 dot product by both lengths. Inner product multiplies the
+// lengths back: a.q = |a| |q| (1 - cosine distance), where |a| is a's
+// Euclidean distance from the zero vector. sqlite-vec returns the cosine
+// distance as a float32, so the result is accurate to about 1e-7 of |a| |q|,
+// the precision a cosine generation ranks with. A zero vector has no cosine
+// distance and scores 0. Do not derive the inner product from Euclidean
+// distances instead: (|a-q|^2 - |a+q|^2) / 4 subtracts two rounded values of
+// about |a|^2, which loses whole units once a vector is 10,000 long.
+func (layout generationLayout) distanceSelect(columns, column, from string) string {
+	switch layout.metric {
+	case vector.MetricInnerProduct:
+		return fmt.Sprintf(`SELECT m.*, CASE WHEN m.length = 0 OR ? = 0 THEN 0.0 ELSE m.length * ? * (m.cosine - 1.0) END AS distance FROM (
+        SELECT %s, vec_distance_cosine(%s, vec_f32(?)) AS cosine, vec_distance_l2(%s, vec_f32(?)) AS length %s) m`,
+			columns, column, column, from)
+	case vector.MetricL2:
+		return fmt.Sprintf("SELECT %s, vec_distance_l2(%s, vec_f32(?)) AS distance %s", columns, column, from)
+	default:
+		return fmt.Sprintf("SELECT %s, vec_distance_cosine(%s, vec_f32(?)) AS distance %s", columns, column, from)
+	}
 }
 
 // txQuerier is the read surface shared by *sql.DB and *sql.Tx.

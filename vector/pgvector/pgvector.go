@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"go.kenn.io/kit/search/postgres"
 )
@@ -39,6 +40,16 @@ type Schema struct {
 	// remain in storage but are never returned. The default uses a chunk table
 	// and HNSW index per generation.
 	SharedChunks bool
+	// ChunksSchema optionally names a separate PostgreSQL schema that holds
+	// per-generation chunk tables and HNSW indexes (default mode only). When
+	// empty, chunk tables live in the connection's current schema. Placing
+	// runtime-created chunk tables in a dedicated schema keeps the metadata
+	// schema free of runtime CREATE privileges. The caller must create the
+	// schema beforehand (Install does not create it) and grant the runtime
+	// role USAGE and CREATE on it. Treat this setting as fixed once a store
+	// has generations: changing it redirects lookups to the new schema, so
+	// move existing chunk tables before switching ChunksSchema.
+	ChunksSchema string
 	// Begin opens write transactions; the store commits or rolls them back.
 	// If nil, the store opens transactions on the database pool.
 	Begin func(context.Context, *sql.TxOptions) (*sql.Tx, error)
@@ -48,6 +59,14 @@ func (s *Schema) validate() error {
 	for name, value := range map[string]string{"docs table": s.DocsTable, "id column": s.IDColumn, "content column": s.ContentColumn, "revision column": s.RevisionColumn, "prefix": s.Prefix} {
 		if !postgres.ValidIdentifier(value) || len(value) > 63 {
 			return fmt.Errorf("invalid %s %q", name, value)
+		}
+	}
+	if s.ChunksSchema != "" {
+		if s.SharedChunks {
+			return errors.New("chunks schema cannot be used with shared chunks")
+		}
+		if !postgres.ValidIdentifier(s.ChunksSchema) || len(s.ChunksSchema) > 63 {
+			return fmt.Errorf("invalid chunks schema %q", s.ChunksSchema)
 		}
 	}
 	// Leave room for a 19-digit generation ID and the HNSW index suffix.
@@ -92,6 +111,11 @@ type Store[K comparable, G ~string] struct {
 	db     *sql.DB
 	schema Schema
 	ext    string
+	// metricColumn is set once the generations table records a metric.
+	// Catalogs installed before metrics existed hold only cosine generations.
+	// A store keeps checking until Install adds the column, so a store opened
+	// before the upgrade reads metrics that other stores record after it.
+	metricColumn atomic.Bool
 }
 
 // New attaches to installed tables without running DDL.
@@ -110,6 +134,9 @@ func New[K comparable, G ~string](ctx context.Context, db *sql.DB, schema Schema
 	if err := checkCatalog(ctx, db, schema); err != nil {
 		return nil, err
 	}
+	if _, err := s.hasMetricColumn(ctx, db); err != nil {
+		return nil, err
+	}
 	if schema.SharedChunks {
 		name := schema.Prefix + "_chunks"
 		if err := checkTable(ctx, db, name, "generation_id,doc_key,chunk_index,embedding"); err != nil {
@@ -126,7 +153,11 @@ func (s *Store[K, G]) generations() string {
 func (s *Store[K, G]) stamps() string { return postgres.QuoteIdentifier(s.schema.Prefix + "_stamps") }
 
 func (s *Store[K, G]) chunks(id int64) string {
-	return postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d", s.schema.Prefix, id))
+	table := postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d", s.schema.Prefix, id))
+	if s.schema.ChunksSchema != "" {
+		return postgres.QuoteIdentifier(s.schema.ChunksSchema) + "." + table
+	}
+	return table
 }
 
 func (s *Store[K, G]) chunkTable(id int64) string {
@@ -168,4 +199,24 @@ func checkTable(ctx context.Context, db *sql.DB, name, columns string) error {
 	}
 	defer func() { _ = rows.Close() }()
 	return rows.Err()
+}
+
+// hasMetricColumn reports whether the generations table has a metric column,
+// checking the catalog through q until the column appears.
+func (s *Store[K, G]) hasMetricColumn(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+},
+) (bool, error) {
+	if s.metricColumn.Load() {
+		return true, nil
+	}
+	var present bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=pg_catalog.to_regclass($1) AND attname='metric' AND attnum>0 AND NOT attisdropped)`,
+		s.generations()).Scan(&present); err != nil {
+		return false, fmt.Errorf("check generation metric column: %w", err)
+	}
+	if present {
+		s.metricColumn.Store(true)
+	}
+	return present, nil
 }

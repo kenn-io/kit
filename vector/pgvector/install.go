@@ -32,8 +32,9 @@ func Install(ctx context.Context, db *sql.DB, schema Schema) error {
 	if err := columnType(schema.RevisionColumn, &revType); err != nil {
 		return fmt.Errorf("revision type: %w", err)
 	}
-	_, err = db.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id BIGSERIAL PRIMARY KEY, gen_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, dimension INTEGER NOT NULL, state TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS %s (generation_id BIGINT NOT NULL, doc_key %s NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, revision %s, PRIMARY KEY(generation_id,doc_key))`, postgres.QuoteIdentifier(schema.Prefix+"_generations"), postgres.QuoteIdentifier(schema.Prefix+"_stamps"), keyType, postgres.QuoteIdentifier(schema.DocsTable), postgres.QuoteIdentifier(schema.IDColumn), revType))
+	_, err = db.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (id BIGSERIAL PRIMARY KEY, gen_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, dimension INTEGER NOT NULL, state TEXT NOT NULL, metric TEXT);
+ALTER TABLE %[1]s ADD COLUMN IF NOT EXISTS metric TEXT;
+CREATE TABLE IF NOT EXISTS %[2]s (generation_id BIGINT NOT NULL, doc_key %s NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, revision %s, PRIMARY KEY(generation_id,doc_key))`, postgres.QuoteIdentifier(schema.Prefix+"_generations"), postgres.QuoteIdentifier(schema.Prefix+"_stamps"), keyType, postgres.QuoteIdentifier(schema.DocsTable), postgres.QuoteIdentifier(schema.IDColumn), revType))
 	if err != nil {
 		return fmt.Errorf("install vector catalog: %w", err)
 	}

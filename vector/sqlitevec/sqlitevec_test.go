@@ -60,7 +60,7 @@ func (rowsErrConn) ExecContext(_ context.Context, query string, _ []driver.Named
 }
 
 func (rowsErrConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
-	return &rowsErrRows{indexCheck: strings.Contains(query, "sqlite_master")}, nil
+	return &rowsErrRows{indexCheck: strings.Contains(query, "sqlite_master") || strings.Contains(query, "pragma_table_info")}, nil
 }
 
 type rowsErrTx struct{}
@@ -440,6 +440,38 @@ func TestStoreSaveVectorsRejectsMissingDocument(t *testing.T) {
 	hits, err := store.QueryGeneration(ctx, 1, vector.Vector{1, 0, 0}, 10)
 	require.NoError(err)
 	assert.Empty(hits, "no orphan vectors are committed when the source row is missing")
+}
+
+func TestStoreSaveDocumentsSavesBatchOrNothing(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	db, store := setup(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (1, 'a'), (2, 'b')`)
+	require.NoError(err)
+	require.NoError(store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+
+	missing := []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}}}},
+		{Doc: 999, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{0, 1, 0}}}},
+	}
+	require.Error(store.SaveDocuments(ctx, 1, missing), "a document absent from the source table fails the batch")
+	hits, err := store.QueryGeneration(ctx, 1, vector.Vector{1, 0, 0}, 10)
+	require.NoError(err)
+	assert.Empty(hits, "a failed batch persists none of its documents")
+
+	require.NoError(store.SaveDocuments(ctx, 1, []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}}}},
+		{Doc: 2, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{0, 1, 0}}, {ChunkIndex: 1, Vector: vector.Vector{0, 0, 1}}}},
+	}))
+	hits, err = store.QueryGeneration(ctx, 1, vector.Vector{0, 0, 1}, 10)
+	require.NoError(err)
+	require.Len(hits, 3, "every chunk of every document in the batch is searchable")
+	assert.Equal(int64(2), hits[0].Doc)
+	assert.Equal(1, hits[0].ChunkIndex)
+	pending, err := store.PendingForGeneration(ctx, 1, nil, 10)
+	require.NoError(err)
+	assert.Empty(pending, "the batch stamps every document")
 }
 
 // setupWithRevision mirrors setup but adds a last_modified revision column
@@ -876,6 +908,61 @@ func TestStoreDeleteVectorsStopsBeforeMutationWhenChunkScanFails(t *testing.T) {
 	assert.Equal(int64(0), rowsErrDeleteCount.Load(), "no vector or chunk rows are deleted after a partial chunk-map scan")
 }
 
+func TestStoreVectorChunkSizeKeepsResults(t *testing.T) {
+	ctx := t.Context()
+	for _, size := range []int{-8, 12} {
+		_, err := sqlitevec.New[int64, int64](ctx, nil, sqlitevec.Schema{
+			DocsTable: "messages", IDColumn: "id",
+			ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors", VectorChunkSize: size,
+		})
+		require.ErrorContains(t, err, "invalid vector chunk size", "chunk size %d", size)
+	}
+
+	search := func(size int) []int64 {
+		db, err := openSQLiteTestDB(t, filepath.Join(t.TempDir(), "vec.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER)`)
+		require.NoError(t, err)
+		store, err := sqlitevec.New[int64, int64](ctx, db, sqlitevec.Schema{
+			DocsTable: "messages", IDColumn: "id",
+			ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors", VectorChunkSize: size,
+		})
+		require.NoError(t, err)
+		require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+		var docs []sqlitevec.Document[int64]
+		for id := int64(1); id <= 200; id++ {
+			_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (?, 'x')`, id)
+			require.NoError(t, err)
+			docs = append(docs, sqlitevec.Document[int64]{Doc: id, Vectors: []vector.ChunkVector{{Vector: vector.Vector{1, float32(id), 0}}}})
+		}
+		require.NoError(t, store.SaveDocuments(ctx, 1, docs))
+		var ddl string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE name='message_vectors_v1'`).Scan(&ddl))
+		if size > 0 {
+			assert.Contains(t, ddl, fmt.Sprintf("chunk_size=%d", size), "the generation table uses the configured chunk size")
+		}
+		q, err := store.BuildFilteredQuery(ctx, db, 1, vector.Vector{1, 150, 0}, sqlitevec.FilteredQuery{
+			ResultLimit: 5,
+			Documents:   []any{int64(3), int64(70), int64(140), int64(150), int64(199)},
+		})
+		require.NoError(t, err)
+		ids, err := q.All(ctx, db, func(rows *sql.Rows) (int64, error) {
+			var id int64
+			var chunk int
+			var revision any
+			var distance float64
+			err := rows.Scan(&id, &chunk, &revision, &distance)
+			return id, err
+		})
+		require.NoError(t, err)
+		return ids
+	}
+	want := search(0)
+	assert.Equal(t, []int64{150, 140, 199, 70, 3}, want)
+	assert.Equal(t, want, search(64), "vectors spread over several chunks rank the same")
+}
+
 func TestNewRejectsUnsafeIdentifiers(t *testing.T) {
 	_, err := sqlitevec.New[int64, int64](t.Context(), nil, sqlitevec.Schema{
 		DocsTable: "messages; DROP TABLE messages",
@@ -928,4 +1015,62 @@ func TestStorePendingCursorTextKeys(t *testing.T) {
 	pending, err = store.PendingForGeneration(ctx, 1, new("c"), 2)
 	require.NoError(t, err)
 	assert.Equal(t, []vector.Pending[string]{{Doc: "d", Content: "d"}}, pending)
+}
+
+func TestStoreTxMethodsAndReadChunks(t *testing.T) {
+	ctx := t.Context()
+	db, store := setup(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (1, 'one'), (2, 'two')`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+
+	// SaveDocumentsTx rolls back cleanly with caller's transaction.
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveDocumentsTx(ctx, tx, 1, []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}}}},
+	}))
+	require.NoError(t, tx.Rollback())
+	chunks, err := store.ReadChunks(ctx, db, 1, 1)
+	require.NoError(t, err)
+	assert.Empty(t, chunks)
+
+	// Committed SaveDocumentsTx is visible to ReadChunks on a read tx.
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveDocumentsTx(ctx, tx, 1, []sqlitevec.Document[int64]{
+		{Doc: 1, Vectors: []vector.ChunkVector{
+			{ChunkIndex: 0, Vector: vector.Vector{1, 0, 0}},
+			{ChunkIndex: 1, Vector: vector.Vector{0, 1, 0}},
+		}},
+		{Doc: 2, Vectors: []vector.ChunkVector{{ChunkIndex: 0, Vector: vector.Vector{0, 0, 1}}}},
+	}))
+	require.NoError(t, tx.Commit())
+
+	readTx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = readTx.Rollback() }()
+	chunks, err = store.ReadChunks(ctx, readTx, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, chunks, 2)
+	assert.Equal(t, vector.Vector{1, 0, 0}, chunks[0].Vector)
+	assert.Equal(t, vector.Vector{0, 1, 0}, chunks[1].Vector)
+	require.NoError(t, readTx.Rollback())
+
+	// DeleteVectorsTx rolls back and commits with caller's transaction.
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.DeleteVectorsTx(ctx, tx, 1))
+	require.NoError(t, tx.Rollback())
+	chunks, err = store.ReadChunks(ctx, db, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, chunks, 2)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, store.DeleteVectorsTx(ctx, tx, 1))
+	require.NoError(t, tx.Commit())
+	chunks, err = store.ReadChunks(ctx, db, 1, 1)
+	require.NoError(t, err)
+	assert.Empty(t, chunks)
 }

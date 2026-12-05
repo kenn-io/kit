@@ -29,7 +29,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync/atomic"
 
+	"go.kenn.io/kit/search/sqlquery"
 	"go.kenn.io/kit/vector"
 )
 
@@ -64,6 +66,14 @@ type Schema struct {
 	// concurrent edit is never overwritten by a stale stamp. Leave it
 	// empty only when documents are immutable while a fill runs.
 	RevisionColumn string
+
+	// VectorChunkSize optionally sets how many vectors sqlite-vec packs into
+	// one stored chunk for generations created from now on; zero keeps the
+	// sqlite-vec default of 1024. Reading one vector by row walks its
+	// chunk's page chain, so large high-dimension chunks make exact filtered
+	// queries slow. 64 keeps a 1024-dimension chunk to 64 4 KiB pages
+	// without slowing KNN scans. Positive values must be multiples of 8.
+	VectorChunkSize int
 }
 
 func (s Schema) validate() error {
@@ -81,6 +91,9 @@ func (s Schema) validate() error {
 	if s.RevisionColumn != "" && !identifierPattern.MatchString(s.RevisionColumn) {
 		return fmt.Errorf("invalid revision column %q", s.RevisionColumn)
 	}
+	if s.VectorChunkSize < 0 || s.VectorChunkSize%8 != 0 {
+		return fmt.Errorf("invalid vector chunk size %d: use zero or a positive multiple of 8", s.VectorChunkSize)
+	}
 	return nil
 }
 
@@ -90,6 +103,10 @@ func (s Schema) validate() error {
 type Store[K, G comparable] struct {
 	db     *sql.DB
 	schema Schema
+	// metricColumn is set once the generations table records a metric. A
+	// handle that cannot add the column, such as a read-only one, reads every
+	// generation as cosine and keeps checking until a writer adds it.
+	metricColumn atomic.Bool
 }
 
 // New returns a Store bound to db. The caller retains ownership of db. New
@@ -110,7 +127,8 @@ CREATE TABLE IF NOT EXISTS %s (
     gen_key     UNIQUE,
     fingerprint TEXT NOT NULL,
     dimension   INTEGER NOT NULL,
-    state       TEXT NOT NULL
+    state       TEXT NOT NULL,
+    metric      TEXT
 );
 CREATE TABLE IF NOT EXISTS %s (
     ordinal     INTEGER NOT NULL,
@@ -134,6 +152,9 @@ CREATE INDEX IF NOT EXISTS %s ON %s (doc_key, revision);`,
 		s.stampsByDocRevisionIndex(), s.stampsTable())); err != nil {
 		return nil, fmt.Errorf("create bookkeeping tables: %w", err)
 	}
+	if err := s.ensureMetricColumn(ctx); err != nil {
+		return nil, err
+	}
 	var indexesExist bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?) AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?)`,
 		s.stampsByDocNumericIndex(), s.chunksByDocNumericIndex()).Scan(&indexesExist); err != nil {
@@ -149,6 +170,80 @@ CREATE INDEX IF NOT EXISTS %s ON %s (ordinal, %s, doc_key);`,
 			s.chunksByDocNumericIndex(), s.chunksTable(), numericDocKey("doc_key")))
 	}
 	return s, nil
+}
+
+// ensureMetricColumn adds the metric column to a generations table created
+// before generations recorded a metric. A NULL metric is cosine. When the
+// column cannot be added, the store treats every generation as cosine and
+// rejects other metrics until the column appears.
+func (s *Store[K, G]) ensureMetricColumn(ctx context.Context) error {
+	if present, err := s.hasMetricColumn(ctx, s.db); err != nil || present {
+		return err
+	}
+	_, alterErr := s.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN metric TEXT`, s.generationsTable()))
+	// A concurrent New may have added the column first.
+	if _, err := s.hasMetricColumn(ctx, s.db); err != nil {
+		return errors.Join(alterErr, err)
+	}
+	return nil
+}
+
+// hasMetricColumn reports whether the generations table has a metric column in
+// q's schema view. Only autocommit reads on s.db consult or populate the
+// store-wide cache: an explicit WAL read transaction pinned before a concurrent
+// ALTER TABLE still observes the pre-alter schema and must check q directly.
+func (s *Store[K, G]) hasMetricColumn(ctx context.Context, q sqlquery.Queryer) (bool, error) {
+	useCache := q == s.db
+	if useCache && s.metricColumn.Load() {
+		return true, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = 'metric')`, s.generationsTable())
+	if err != nil {
+		return false, fmt.Errorf("check generation metric column: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var present bool
+	if rows.Next() {
+		if err := rows.Scan(&present); err != nil {
+			return false, fmt.Errorf("check generation metric column: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("check generation metric column: %w", err)
+	}
+	if useCache && present {
+		s.metricColumn.Store(true)
+	}
+	return present, nil
+}
+
+// readWithMetric calls read with the select expression for a generation's
+// metric: the metric column, or 'cosine' while the column does not exist.
+//
+// The column check and read are separate statements. Another store can add
+// the column and create an L2 generation between them, and a read without
+// the column would report that generation as cosine. So a read without the
+// column checks again, and reads again with the column if it has appeared.
+// Without it at the second check, it was absent during the read too, and
+// every generation then was cosine: Kit never drops the column, and creates
+// other metrics only once it exists. vector/spec/MetricColumn.tla models
+// this protocol; it fails without the second check.
+func (s *Store[K, G]) readWithMetric(ctx context.Context, q sqlquery.Queryer, read func(metric string) error) error {
+	const withColumn = "COALESCE(metric, 'cosine')"
+	present, err := s.hasMetricColumn(ctx, q)
+	if err != nil {
+		return err
+	}
+	if present {
+		return read(withColumn)
+	}
+	if err := read("'cosine'"); err != nil {
+		return err
+	}
+	if present, err = s.hasMetricColumn(ctx, q); err != nil || !present {
+		return err
+	}
+	return read(withColumn)
 }
 
 func (s *Store[K, G]) generationsTable() string { return s.schema.VectorsPrefix + "_generations" }
@@ -184,6 +279,10 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	if model.Dimensions <= 0 {
 		return fmt.Errorf("generation dimension must be positive, got %d", model.Dimensions)
 	}
+	metric, err := model.Metric.Canonical()
+	if err != nil {
+		return err
+	}
 	fingerprint := model.Fingerprint()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -202,11 +301,34 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 		return fmt.Errorf("generation %v: %w and cannot become %s", gen, ErrRetired, state)
 	}
 
-	res, err := tx.ExecContext(ctx, fmt.Sprintf(`
-INSERT INTO %s (gen_key, fingerprint, dimension, state) VALUES (?, ?, ?, ?)
+	hasMetric, err := s.hasMetricColumn(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !hasMetric && metric != vector.MetricCosine {
+		// Retry adding the column once when New could not add it (for example
+		// because the handle was temporarily busy or query_only). Under WAL,
+		// a concurrent commit before this write may still return
+		// SQLITE_BUSY_SNAPSHOT and surface a clear error. Do not cache
+		// s.metricColumn until tx.Commit() succeeds because SQLite rolls back
+		// DDL on transaction abort.
+		if _, alterErr := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN metric TEXT`, s.generationsTable())); alterErr == nil {
+			hasMetric = true
+		} else if present, checkErr := s.hasMetricColumn(ctx, tx); checkErr == nil && present {
+			hasMetric = true
+		} else {
+			return fmt.Errorf("generation %v: %s needs a metric column on %s; open the store with a writable handle: %w", gen, metric, s.generationsTable(), alterErr)
+		}
+	}
+	insert := "INSERT INTO %s (gen_key, fingerprint, dimension, state, metric) VALUES (?, ?, ?, ?, ?)"
+	args := []any{gen, fingerprint, model.Dimensions, string(state), string(metric)}
+	if !hasMetric {
+		insert = "INSERT INTO %s (gen_key, fingerprint, dimension, state) VALUES (?, ?, ?, ?)"
+		args = args[:4]
+	}
+	res, err := tx.ExecContext(ctx, fmt.Sprintf(insert+`
 ON CONFLICT(gen_key) DO UPDATE SET state = excluded.state
-WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.generationsTable()),
-		gen, fingerprint, model.Dimensions, string(state))
+WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.generationsTable()), args...)
 	if err != nil {
 		return fmt.Errorf("upsert generation: %w", err)
 	}
@@ -216,17 +338,24 @@ WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.
 		return fmt.Errorf("generation %v already exists with different model fingerprint or dimension", gen)
 	}
 
-	ordinal, dimension, err := s.lookupGenerationTx(ctx, tx, gen)
+	layout, err := s.lookupGenerationTx(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
+	chunkSize := ""
+	if s.schema.VectorChunkSize > 0 {
+		chunkSize = fmt.Sprintf(", chunk_size=%d", s.schema.VectorChunkSize)
+	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-		`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%d] distance_metric=cosine)`,
-		s.vecTable(ordinal), dimension)); err != nil {
+		`CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%d] distance_metric=%s%s)`,
+		s.vecTable(layout.ordinal), layout.dimension, vec0DistanceMetric(layout.metric), chunkSize)); err != nil {
 		return fmt.Errorf("create vec0 table: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit ensure generation: %w", err)
+	}
+	if hasMetric {
+		s.metricColumn.Store(true)
 	}
 	return nil
 }
@@ -277,24 +406,46 @@ func (s *Store[K, G]) generationStateTx(ctx context.Context, tx *sql.Tx, gen G) 
 	return State(state), true, nil
 }
 
-func (s *Store[K, G]) lookupGeneration(ctx context.Context, gen G) (ordinal int64, dimension int, err error) {
-	return s.scanGeneration(s.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT ordinal, dimension FROM %s WHERE gen_key = ?`, s.generationsTable()), gen), gen)
+// generationLayout is what queries need to know about a generation.
+type generationLayout struct {
+	ordinal   int64
+	dimension int
+	metric    vector.Metric
 }
 
-func (s *Store[K, G]) lookupGenerationTx(ctx context.Context, tx *sql.Tx, gen G) (int64, int, error) {
-	return s.scanGeneration(tx.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT ordinal, dimension FROM %s WHERE gen_key = ?`, s.generationsTable()), gen), gen)
-}
-
-func (s *Store[K, G]) scanGeneration(row *sql.Row, gen G) (int64, int, error) {
-	var ordinal int64
-	var dimension int
-	if err := row.Scan(&ordinal, &dimension); err != nil {
-		if err == sql.ErrNoRows {
-			return 0, 0, fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
-		}
-		return 0, 0, fmt.Errorf("lookup generation %v: %w", gen, err)
+// vec0DistanceMetric names the vec0 KNN metric. vec0 has no inner-product
+// metric; inner-product generations never use vec0 MATCH and rank with
+// innerProductDistanceSQL instead, so their table keeps the l2 default.
+func vec0DistanceMetric(metric vector.Metric) string {
+	if metric == vector.MetricCosine {
+		return "cosine"
 	}
-	return ordinal, dimension, nil
+	return "l2"
+}
+
+func (s *Store[K, G]) lookupGeneration(ctx context.Context, gen G) (generationLayout, error) {
+	return s.lookupGenerationOn(ctx, s.db, gen)
+}
+
+func (s *Store[K, G]) lookupGenerationTx(ctx context.Context, tx *sql.Tx, gen G) (generationLayout, error) {
+	return s.lookupGenerationOn(ctx, tx, gen)
+}
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func (s *Store[K, G]) scanGeneration(row rowScanner, gen G) (generationLayout, error) {
+	var layout generationLayout
+	var metric string
+	if err := row.Scan(&layout.ordinal, &layout.dimension, &metric); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return generationLayout{}, fmt.Errorf("generation %v: %w", gen, ErrGenerationNotFound)
+		}
+		return generationLayout{}, fmt.Errorf("lookup generation %v: %w", gen, err)
+	}
+	canonical, err := vector.Metric(metric).Canonical()
+	if err != nil {
+		return generationLayout{}, fmt.Errorf("generation %v: %w", gen, err)
+	}
+	layout.metric = canonical
+	return layout, nil
 }

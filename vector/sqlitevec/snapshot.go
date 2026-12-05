@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/kit/search/sqlquery"
 	"go.kenn.io/kit/vector"
 )
 
@@ -19,28 +20,40 @@ type GenerationInfo[G comparable] struct {
 	Fingerprint string
 	Dimension   int
 	State       State
+	Metric      vector.Metric
 }
 
 // Generations lists every registered generation in creation order,
 // whatever its state. LiveGenerations remains the search-time view.
 func (s *Store[K, G]) Generations(ctx context.Context) ([]GenerationInfo[G], error) {
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT gen_key, fingerprint, dimension, state FROM %s ORDER BY ordinal`,
-		s.generationsTable()))
-	if err != nil {
-		return nil, fmt.Errorf("list generations: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
 	var gens []GenerationInfo[G]
-	for rows.Next() {
-		var g GenerationInfo[G]
-		if err := rows.Scan(&g.Key, &g.Fingerprint, &g.Dimension, &g.State); err != nil {
-			return nil, fmt.Errorf("scan generation: %w", err)
+	err := s.readWithMetric(ctx, s.db, func(metric string) error {
+		gens = nil
+		rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
+			`SELECT gen_key, fingerprint, dimension, state, %s FROM %s ORDER BY ordinal`,
+			metric, s.generationsTable()))
+		if err != nil {
+			return fmt.Errorf("list generations: %w", err)
 		}
-		gens = append(gens, g)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var g GenerationInfo[G]
+			if err := rows.Scan(&g.Key, &g.Fingerprint, &g.Dimension, &g.State, &g.Metric); err != nil {
+				return fmt.Errorf("scan generation: %w", err)
+			}
+			canonical, err := g.Metric.Canonical()
+			if err != nil {
+				return fmt.Errorf("generation %v: %w", g.Key, err)
+			}
+			g.Metric = canonical
+			gens = append(gens, g)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
-	return gens, rows.Err()
+	return gens, nil
 }
 
 // Snapshot is one read transaction pinned to a generation. It lets a
@@ -63,9 +76,19 @@ func (s *Store[K, G]) Snapshot(ctx context.Context, gen G) (*Snapshot[K, G], err
 	}
 	var info GenerationInfo[G]
 	var ordinal int64
-	err = tx.QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT ordinal, gen_key, fingerprint, dimension, state FROM %s WHERE gen_key = ?`,
-		s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State)
+	err = s.readWithMetric(ctx, tx, func(metric string) error {
+		if err := tx.QueryRowContext(ctx, fmt.Sprintf(
+			`SELECT ordinal, gen_key, fingerprint, dimension, state, %s FROM %s WHERE gen_key = ?`,
+			metric, s.generationsTable()), gen).Scan(&ordinal, &info.Key, &info.Fingerprint, &info.Dimension, &info.State, &info.Metric); err != nil {
+			return err
+		}
+		canonical, err := info.Metric.Canonical()
+		if err != nil {
+			return err
+		}
+		info.Metric = canonical
+		return nil
+	})
 	if err != nil {
 		_ = tx.Rollback()
 		if errors.Is(err, sql.ErrNoRows) {
@@ -179,12 +202,27 @@ SELECT COUNT(*)
 // pair it with CoveredDocs from the same Snapshot so only current
 // documents are exported.
 func (sn *Snapshot[K, G]) Chunks(ctx context.Context, doc K) ([]vector.ChunkVector, error) {
-	rows, err := sn.tx.QueryContext(ctx, fmt.Sprintf(`
+	return sn.store.readChunksOn(ctx, sn.tx, sn.ordinal, sn.gen.Dimension, doc)
+}
+
+// ReadChunks returns doc's stored vectors for gen in chunk order using q,
+// which may be a caller-owned read transaction so chunk reads share one
+// snapshot with catalog lookups.
+func (s *Store[K, G]) ReadChunks(ctx context.Context, q sqlquery.Queryer, gen G, doc K) ([]vector.ChunkVector, error) {
+	layout, err := s.lookupGenerationOn(ctx, q, gen)
+	if err != nil {
+		return nil, err
+	}
+	return s.readChunksOn(ctx, q, layout.ordinal, layout.dimension, doc)
+}
+
+func (s *Store[K, G]) readChunksOn(ctx context.Context, q sqlquery.Queryer, ordinal int64, dimension int, doc K) ([]vector.ChunkVector, error) {
+	rows, err := q.QueryContext(ctx, fmt.Sprintf(`
 SELECT c.chunk_index, v.embedding
   FROM %s c
   JOIN %s v ON v.rowid = c.vec_rowid
  WHERE c.ordinal = ? AND c.doc_key = ?
- ORDER BY c.chunk_index`, sn.store.chunksTable(), sn.store.vecTable(sn.ordinal)), sn.ordinal, doc)
+ ORDER BY c.chunk_index`, s.chunksTable(), s.vecTable(ordinal)), ordinal, doc)
 	if err != nil {
 		return nil, fmt.Errorf("read chunks for %v: %w", doc, err)
 	}
@@ -197,7 +235,7 @@ SELECT c.chunk_index, v.embedding
 		if err := rows.Scan(&cv.ChunkIndex, &blob); err != nil {
 			return nil, fmt.Errorf("scan chunk for %v: %w", doc, err)
 		}
-		cv.Vector, err = decodeVector(blob, sn.gen.Dimension)
+		cv.Vector, err = decodeVector(blob, dimension)
 		if err != nil {
 			return nil, fmt.Errorf("chunk %d of %v: %w", cv.ChunkIndex, doc, err)
 		}

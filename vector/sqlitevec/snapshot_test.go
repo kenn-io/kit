@@ -71,7 +71,7 @@ func TestGenerationsListsEveryState(t *testing.T) {
 	require.Len(gens, 2)
 	assert.Equal(t, sqlitevec.GenerationInfo[int64]{
 		Key: 1, Fingerprint: vector.Generation{Model: "m", Dimensions: 3}.Fingerprint(),
-		Dimension: 3, State: sqlitevec.StateActive,
+		Dimension: 3, State: sqlitevec.StateActive, Metric: vector.MetricCosine,
 	}, gens[0])
 	assert.Equal(t, int64(2), gens[1].Key)
 	assert.Equal(t, sqlitevec.StateRetired, gens[1].State)

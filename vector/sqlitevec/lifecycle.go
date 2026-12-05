@@ -48,11 +48,11 @@ type rowQueryer interface {
 
 // Coverage reports gen's embedded, stamp-only, and uncovered documents.
 func (s *Store[K, G]) Coverage(ctx context.Context, gen G, where string, args ...any) (Coverage, error) {
-	ordinal, _, err := s.lookupGeneration(ctx, gen)
+	layout, err := s.lookupGeneration(ctx, gen)
 	if err != nil {
 		return Coverage{}, err
 	}
-	return s.coverageOn(ctx, s.db, ordinal, where, args)
+	return s.coverageOn(ctx, s.db, layout.ordinal, where, args)
 }
 
 func (s *Store[K, G]) coverageOn(ctx context.Context, q rowQueryer, ordinal int64, where string, args []any) (Coverage, error) {
@@ -107,10 +107,11 @@ func (s *Store[K, G]) Activate(ctx context.Context, gen G) error {
 		fmt.Sprintf(`UPDATE %s SET state = state WHERE gen_key = ?`, s.generationsTable()), gen); err != nil {
 		return fmt.Errorf("lock generation %v: %w", gen, err)
 	}
-	ordinal, _, err := s.lookupGenerationTx(ctx, tx, gen)
+	layout, err := s.lookupGenerationTx(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
+	ordinal := layout.ordinal
 	var state string
 	if err := tx.QueryRowContext(ctx, fmt.Sprintf(
 		`SELECT state FROM %s WHERE gen_key = ?`, s.generationsTable()), gen).Scan(&state); err != nil {
@@ -169,19 +170,32 @@ func (s *Store[K, G]) vecTableExists(ctx context.Context, q rowQueryer, ordinal 
 func (s *Store[K, G]) ActiveGeneration(ctx context.Context) (GenerationInfo[G], bool, error) {
 	var info GenerationInfo[G]
 	var state string
-	err := s.db.QueryRowContext(ctx, fmt.Sprintf(`
-SELECT gen_key, fingerprint, dimension, state
+	found := false
+	err := s.readWithMetric(ctx, s.db, func(metric string) error {
+		err := s.db.QueryRowContext(ctx, fmt.Sprintf(`
+SELECT gen_key, fingerprint, dimension, state, %s
   FROM %s
  WHERE state = ?
  ORDER BY ordinal DESC
- LIMIT 1`, s.generationsTable()), string(StateActive)).Scan(
-		&info.Key, &info.Fingerprint, &info.Dimension, &state)
-	if errors.Is(err, sql.ErrNoRows) {
-		return GenerationInfo[G]{}, false, nil
-	}
+ LIMIT 1`, metric, s.generationsTable()), string(StateActive)).Scan(
+			&info.Key, &info.Fingerprint, &info.Dimension, &state, &info.Metric)
+		found = err == nil
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
 	if err != nil {
 		return GenerationInfo[G]{}, false, fmt.Errorf("read active generation: %w", err)
 	}
+	if !found {
+		return GenerationInfo[G]{}, false, nil
+	}
+	canonical, err := info.Metric.Canonical()
+	if err != nil {
+		return GenerationInfo[G]{}, false, fmt.Errorf("read active generation: %w", err)
+	}
+	info.Metric = canonical
 	info.State = State(state)
 	return info, true, nil
 }

@@ -128,6 +128,80 @@ pipeline. Preserve these invariants when changing it.
   both for empty content and for documents `OnEncodeError` elects to
   skip after a permanent encode failure — without it, one poison document
   would wedge every future fill.
+- `FilteredQuery.Documents` drives the exact filtered search from the
+  listed keys through the numeric doc-key chunk index. A `SourcePredicate`
+  on `d` alone cannot do that: SQLite scans the generation's chunk map and
+  tests each chunk's document, so a search over a few documents costs as
+  much as one over all of them.
+- `Schema.VectorChunkSize` applies to generations created afterwards.
+  Reading one vector walks its chunk's overflow-page chain, so with
+  1024-dimension vectors the sqlite-vec default of 1024 per chunk costs
+  about 0.3 ms per row read; 64 per chunk costs microseconds and leaves KNN
+  scan time unchanged.
+- `sqlitevec.SaveDocuments` applies these rules to each document in one
+  transaction, and a failure persists none of the batch. `SaveVectors` is
+  the one-document case; keep both on the same per-document save path.
+
+## Metrics are part of a generation
+
+- `Generation.Metric` selects cosine (the zero value), L2, or inner product.
+  It is part of the fingerprint, except that `MetricCosine` encodes as the
+  zero value so existing cosine fingerprints never change.
+- Every backend ranks by a distance where lower is closer: cosine distance,
+  Euclidean distance, or the negated inner product. `Metric.ScoreFromDistance`
+  is the one conversion to `Hit.Score`, so higher scores are closer under
+  every metric.
+- Both backends store the metric on the generation row. A NULL or missing
+  metric is cosine, so catalogs created before metrics existed keep working.
+  sqlitevec adds the column in `New`; pgvector adds it in `Install` and refuses
+  non-cosine generations until it exists.
+- A store reads the column's presence and a generation's row in separate
+  statements, and another store can add the column and create an L2
+  generation between them. A read made without the column therefore checks
+  again, and reads again with the column if it has appeared. That is correct
+  only while two rules hold: nothing drops the metric column, and a
+  non-cosine generation is written only after the column exists.
+  `vector/spec/MetricColumn.tla` models this protocol and fails if the
+  second check or either rule is removed.
+- sqlite-vec has no inner-product distance or vec0 metric. Inner-product
+  generations score every row with `-(a.b) = |a| |q| (cosine distance - 1)`
+  and never use vec0 `MATCH`. `|a|` is the row's Euclidean distance from a
+  zero vector, and a zero row or query scores 0. sqlite-vec's cosine distance
+  divides a direct dot product by both lengths, so the error scales with
+  `|a| |q|`. Do not subtract squared Euclidean distances instead:
+  `(|a-q|^2 - |a+q|^2) / 4` cancels two float32 values near `|a|^2` and loses
+  whole units once a vector is 10,000 long.
+- pgvector stores halfvec. Cosine generations scale each vector so its largest
+  component is one; L2 and inner product depend on magnitude, so their vectors
+  are stored unscaled and must fit half precision.
+
+## Concurrency protocols are modeled and checked
+
+A protocol that spans several SQL statements, which other processes can
+interleave with, gets a TLA+ model in `vector/spec` and an interleaving test
+that drives the real code.
+
+- Model one SQL statement per action, and let each statement see the
+  committed state when it runs, as PostgreSQL READ COMMITTED and SQLite
+  autocommit statements do. Inside an explicit SQLite transaction, or under
+  PostgreSQL REPEATABLE READ, a statement sees an older snapshot, so this
+  rule allows more orders than the database does. That is safe for a
+  property that must hold in every order. When the property depends on a
+  snapshot or a lock, model the transaction's snapshot and locks
+  explicitly.
+- Keep the shipped protocol's configuration passing, and keep a mutation
+  configuration for each guard and assumption that must fail on the named
+  invariant. `vector/spec`'s test model-checks each with everystate, which
+  `mise.toml` pins.
+- Interleaving tests drive the real stores against SQLite and PostgreSQL through
+  a small query wrapper that triggers the concurrent writer between statements,
+  record each run with `specrun.Trace`, and verify it with `everystate conform`
+  so the model cannot drift from the code.
+- Confirm the interleaving test fails with the fix removed before relying on
+  it.
+- CI's search-backends job sets `KIT_REQUIRE_EVERYSTATE`, so a missing
+  checker fails there. Elsewhere, model checks are skipped and conformance
+  is left out without everystate.
 
 ## Merge semantics
 
@@ -249,8 +323,9 @@ pipeline. Preserve these invariants when changing it.
   generations only as building; `SetGenerationState` cannot restore them.
   `Reclaim` deletes their rows.
 - `PendingForGeneration` and `SaveVectors` return `ErrRetired` for retired
-  generations. `SaveVectors` and `QueryGeneration` reject non-finite or
-  zero-norm vectors before PostgreSQL converts them to halfvec.
+  generations. `SaveVectors` and `QueryGeneration` reject non-finite vectors
+  before PostgreSQL converts them to halfvec, and cosine generations also
+  reject zero-norm vectors.
 - The default candidate query orders by distance alone so the HNSW index is used.
   Freshness is checked during the index scan; do not add a tie-break to that
   inner `ORDER BY`.
