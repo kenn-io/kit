@@ -96,6 +96,37 @@ func TestServerChoiceRejectsStaleUpdate(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestServerChoiceCanBeRestoredAfterLastAppRevoked(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	server := Server{URL: "http://127.0.0.1:4600", Model: "gemini-embedding-2", Dimensions: 768, Apps: []string{"kata"}}
+	require.NoError(t, RecordServer(server))
+
+	current, ok, err := ServerFor("kata")
+	require.NoError(t, err)
+	require.True(t, ok)
+	current.Apps = nil
+	require.NoError(t, RecordServer(current))
+
+	choice, ok, err := ServerFor("forge")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, Server{Revision: 2}, choice)
+
+	// The user confirms a new server and the whole list of allowed apps.
+	choice.URL = server.URL
+	choice.Model = server.Model
+	choice.Dimensions = server.Dimensions
+	choice.Apps = []string{"forge"}
+	require.NoError(t, RecordServer(choice))
+	got, ok, err := ServerFor("forge")
+	require.NoError(t, err)
+	require.True(t, ok)
+	choice.Revision++
+	assert.Equal(t, choice, got)
+}
+
 func TestServerChoice(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
