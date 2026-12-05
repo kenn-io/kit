@@ -71,6 +71,9 @@ func RecordServer(s Server) error {
 // ServerFor returns the recorded server and whether app is allowed to use it.
 // An app off the list gets an empty server and ok false. A record with unknown
 // fields returns an error.
+// Reading a list and writing it back with RecordServer is not atomic and can
+// overwrite concurrent changes. Re-read just before saving and show the final
+// list to the user for confirmation.
 func ServerFor(app string) (Server, bool, error) {
 	dir, err := DefaultDir()
 	if err != nil {
