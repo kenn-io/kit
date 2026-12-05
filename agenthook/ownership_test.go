@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -287,31 +288,45 @@ func TestFailedOwnershipWriteNamesTheOwnershipFile(t *testing.T) {
 	require.ErrorContains(t, err, "agent hook ownership "+ownershipPath(path))
 }
 
-func TestReplaceDropsTheGroupManagerFromTakenHooks(t *testing.T) {
-	for name, others := range map[string]string{
-		"alone": "",
-		"mixed": `,{"type":"command","command":"other-hook"}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "settings.json")
-			config := `{"hooks":{"SessionStart":[{"_managedBy":"skillshare:example","hooks":[{"type":"command","command":"` + foreignCommand + `"}` + others + `]}]}}`
-			require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
-			opts := claudeOptions(path)
-			takeOver := opts
-			takeOver.ReplaceForeign = true
-			_, err := Install(AgentClaude, takeOver)
-			require.NoError(t, err)
+func TestGroupTagNamesNoManager(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	config := `{"hooks":{"SessionStart":[{"_managedBy":"skillshare:example","hooks":[{"type":"command","command":"` + foreignCommand + `"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	opts := claudeOptions(path)
 
-			result, err := Install(AgentClaude, opts)
+	result, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, result.Foreign, 1)
+	assert.Empty(t, result.Foreign[0].ManagedBy)
 
-			require.NoError(t, err)
-			assert.False(t, result.Changed)
-			if others != "" {
-				assert.Contains(t, string(result.Data), `"_managedBy": "skillshare:example"`)
-				assert.Contains(t, string(result.Data), "other-hook")
-			}
-		})
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	_, err = Install(AgentClaude, takeOver)
+	require.NoError(t, err)
+	result, err = Install(AgentClaude, opts)
+	require.NoError(t, err)
+	assert.False(t, result.Changed)
+}
+
+func TestReplaceRewritesAManagedMovedHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable stub")
 	}
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "example"), []byte("#!/bin/sh\n"), 0o700))
+	t.Setenv("PATH", bin)
+	// The same arguments from an executable PATH finds, tagged by a manager.
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"example agent-hook run `+testMarker+` # skillshare:kata"}`)
+	opts := claudeOptions(path)
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	_, err := Install(AgentClaude, takeOver)
+	require.NoError(t, err)
+
+	result, err := Install(AgentClaude, opts)
+
+	require.NoError(t, err)
+	assert.False(t, result.Changed)
 }
 
 func TestExecFormArgumentsNeverNameAManager(t *testing.T) {

@@ -204,7 +204,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			matcher, _ := entry["matcher"].(string)
 			for i, raw := range handlers {
 				handler, _ := raw.(map[string]any)
-				if !owner.owns(event, matcher, nestedText(raw), handler, entry) {
+				if !owner.owns(event, matcher, nestedText(raw), handler) {
 					continue
 				}
 				slots = append(slots, slot{entry: entry, handlers: handlers, index: i})
@@ -248,15 +248,14 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			owned.handlers[owned.index] = removed
 			if owned.desired != nil {
 				desiredHandler := owned.desired["hooks"].([]any)[0].(map[string]any)
-				if preserve && sameMovedHook(existing, desiredHandler, dir) {
+				// A takeover rewrites an entry naming a manager, which would
+				// otherwise stay foreign.
+				if preserve && managedBy(nestedText(existing), existing) == "" && sameMovedHook(existing, desiredHandler, dir) {
 					owned.handlers[owned.index] = existing
 				} else {
 					owned.handlers[owned.index] = desiredHandler
 				}
 				keepJSONHook(owner, event, owned.desired, owned.handlers[owned.index])
-				if _, tagged := owned.entry["_managedBy"]; tagged {
-					owned.handlers[owned.index] = takenHook{owned.handlers[owned.index]}
-				}
 			}
 		}
 		keptEntries := make([]any, 0, len(entries))
@@ -265,26 +264,10 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			if ok && entry["hooks"] != nil {
 				handlers := entry["hooks"].([]any)
 				kept := make([]any, 0, len(handlers))
-				var taken []any
 				for _, handler := range handlers {
-					if hook, ok := handler.(takenHook); ok {
-						taken = append(taken, hook.handler)
-					} else if handler != removed {
+					if handler != removed {
 						kept = append(kept, handler)
 					}
-				}
-				// A hook taken from a group another manager tags leaves the
-				// tag behind, in a group of its own when others keep it.
-				if len(taken) > 0 && len(kept) > 0 {
-					split := maps.Clone(entry)
-					delete(split, "_managedBy")
-					split["hooks"] = taken
-					entry["hooks"] = kept
-					keptEntries = append(keptEntries, entry, split)
-					continue
-				} else if len(taken) > 0 {
-					delete(entry, "_managedBy")
-					kept = taken
 				}
 				if len(kept) == 0 && len(handlers) > 0 {
 					continue
@@ -321,9 +304,6 @@ func keepJSONHook(owner *ownership, event string, entry map[string]any, handler 
 	matcher, _ := entry["matcher"].(string)
 	owner.keep(event, matcher, nestedText(handler).print())
 }
-
-// takenHook marks a handler install placed in a group another manager tags.
-type takenHook struct{ handler any }
 
 // nestedText reads a nested handler. Exec-form arguments are never a shell
 // comment.

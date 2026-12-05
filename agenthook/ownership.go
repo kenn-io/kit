@@ -141,16 +141,16 @@ func (t hookText) contains(marker string) bool {
 	return slices.ContainsFunc(t.markers, func(text string) bool { return strings.Contains(text, marker) })
 }
 
-// claims reports whether a marker entry belongs to the application. fields
-// holds the entry's maps, most specific first, for the _managedBy key.
-func (o *ownership) claims(event, matcher string, text hookText, fields ...map[string]any) bool {
+// claims reports whether a marker entry belongs to the application. hook is
+// the entry itself, read for its _managedBy key.
+func (o *ownership) claims(event, matcher string, text hookText, hook map[string]any) bool {
 	if !text.contains(o.marker) {
 		return false
 	}
 	if o.replace {
 		return true
 	}
-	if managedBy(text, fields...) != "" {
+	if managedBy(text, hook) != "" {
 		return false
 	}
 	hash := entryHash(event, matcher, text.print())
@@ -162,13 +162,13 @@ func (o *ownership) claims(event, matcher string, text hookText, fields ...map[s
 
 // owns is claims, noting a marker entry that is not the application's as
 // foreign.
-func (o *ownership) owns(event, matcher string, text hookText, fields ...map[string]any) bool {
-	if o.claims(event, matcher, text, fields...) {
+func (o *ownership) owns(event, matcher string, text hookText, hook map[string]any) bool {
+	if o.claims(event, matcher, text, hook) {
 		return true
 	}
 	if text.contains(o.marker) {
 		o.foreign = append(o.foreign, ForeignHook{
-			Event: event, Matcher: matcher, Command: text.command, ManagedBy: managedBy(text, fields...),
+			Event: event, Matcher: matcher, Command: text.command, ManagedBy: managedBy(text, hook),
 		})
 	}
 	return false
@@ -176,21 +176,16 @@ func (o *ownership) owns(event, matcher string, text hookText, fields ...map[str
 
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"
 // comment on one of text's shell commands, never an exec-form argument, or
-// else by a "<manager>:<entry>" _managedBy key in the first of fields that
-// has one.
-func managedBy(text hookText, fields ...map[string]any) string {
+// else by a "<manager>:<entry>" _managedBy key on the hook entry itself.
+func managedBy(text hookText, hook map[string]any) string {
 	for _, command := range text.shell {
 		if manager, _, ok := strings.Cut(trailingComment(command), ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
 			return manager
 		}
 	}
-	for _, field := range fields {
-		if key, ok := field["_managedBy"].(string); ok {
-			if manager, _, ok := strings.Cut(key, ":"); ok {
-				return strings.TrimSpace(manager)
-			}
-			return ""
-		}
+	key, _ := hook["_managedBy"].(string)
+	if manager, _, ok := strings.Cut(key, ":"); ok {
+		return strings.TrimSpace(manager)
 	}
 	return ""
 }
