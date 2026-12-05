@@ -69,15 +69,8 @@ func TestUninstallLeavesHooksItDidNotWrite(t *testing.T) {
 	require.FileExists(t, ownershipPath(path))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	root, err := decodeJSONConfig(path, data)
-	require.NoError(t, err)
-	hooks := root["hooks"].(map[string]any)
-	hooks["SessionStart"] = append(hooks["SessionStart"].([]any), map[string]any{
-		"hooks": []any{map[string]any{"type": "command", "command": foreignCommand}},
-	})
-	data, err = marshalJSONConfig(root)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, data, 0o600))
+	foreign := `"SessionStart": [{"hooks":[{"type":"command","command":"` + foreignCommand + `"}]},`
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), `"SessionStart": [`, foreign, 1)), 0o600))
 
 	result, err := Uninstall(AgentClaude, path, testMarker)
 
@@ -115,33 +108,36 @@ func TestReplaceForeignTakesHooksOver(t *testing.T) {
 	assert.NotContains(t, string(result.Data), "/opt/example")
 }
 
-func TestInstallAdoptsIdenticalUnrecordedHooks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	opts := claudeOptions(path)
+// writeUnrecordedClaudeConfig writes what Install would, with no record, and
+// passes the config through edit first.
+func writeUnrecordedClaudeConfig(t *testing.T, edit func(string) string) InstallOptions {
+	t.Helper()
+	opts := claudeOptions(filepath.Join(t.TempDir(), "settings.json"))
 	planned, err := PlanInstall(AgentClaude, opts)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, planned.Data, 0o600))
+	require.NoError(t, os.WriteFile(opts.ConfigPath, []byte(edit(string(planned.Data))), 0o600))
+	return opts
+}
+
+func TestInstallAdoptsIdenticalUnrecordedHooks(t *testing.T) {
+	opts := writeUnrecordedClaudeConfig(t, func(s string) string { return s })
 
 	result, err := Install(AgentClaude, opts)
 	require.NoError(t, err)
 	assert.False(t, result.Changed)
-	require.FileExists(t, ownershipPath(path))
+	require.FileExists(t, ownershipPath(opts.ConfigPath))
 
-	result, err = Uninstall(AgentClaude, path, testMarker)
+	result, err = Uninstall(AgentClaude, opts.ConfigPath, testMarker)
 	require.NoError(t, err)
 	assert.True(t, result.Changed)
 	assert.NotContains(t, string(result.Data), testMarker)
-	assert.NoFileExists(t, ownershipPath(path))
+	assert.NoFileExists(t, ownershipPath(opts.ConfigPath))
 }
 
 func TestUninstallWithCommandAdoptsIdenticalUnrecordedHooks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	opts := claudeOptions(path)
-	planned, err := PlanInstall(AgentClaude, opts)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, planned.Data, 0o600))
+	opts := writeUnrecordedClaudeConfig(t, func(s string) string { return s })
 
-	_, err = Uninstall(AgentClaude, path, testMarker)
+	_, err := Uninstall(AgentClaude, opts.ConfigPath, testMarker)
 	require.ErrorIs(t, err, ErrForeignHook)
 	result, err := UninstallWith(AgentClaude, opts)
 	require.NoError(t, err)
@@ -190,17 +186,9 @@ func TestFormatsLeaveHooksTheyDidNotWrite(t *testing.T) {
 }
 
 func TestInstallNeverAdoptsHooksAnotherManagerDeclares(t *testing.T) {
-	opts := claudeOptions("")
-	planned, err := PlanInstall(AgentClaude, claudeOptions(filepath.Join(t.TempDir(), "settings.json")))
-	require.NoError(t, err)
-	root, err := decodeJSONConfig("", planned.Data)
-	require.NoError(t, err)
-	handler := root["hooks"].(map[string]any)["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
-	handler["_managedBy"] = "skillshare:example"
-	data, err := marshalJSONConfig(root)
-	require.NoError(t, err)
-	opts.ConfigPath = filepath.Join(t.TempDir(), "settings.json")
-	require.NoError(t, os.WriteFile(opts.ConfigPath, data, 0o600))
+	opts := writeUnrecordedClaudeConfig(t, func(s string) string {
+		return strings.Replace(s, `"type": "command"`, `"_managedBy": "skillshare:example", "type": "command"`, 1)
+	})
 
 	result, err := Install(AgentClaude, opts)
 

@@ -68,8 +68,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		return result, nil
 	}
 	if agent != AgentClaude && agent != AgentCodex {
-		// Install refuses foreign hooks for every agent, so report them even
-		// where the rest of readiness can't be inspected.
+		// Install refuses foreign hooks for every agent, so report them here too.
 		if owner, err := newOwnership(spec, path, opts); err == nil {
 			if _, _, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, opts.WorkspaceDir, opts.ReplaceMoved); err == nil && len(owner.foreign) > 0 {
 				return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
@@ -96,8 +95,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if !ok {
 		return set(CheckUnknown, fmt.Sprintf("Can't access workspace %q", opts.WorkspaceDir), "Choose a working directory for the hook check")
 	}
-	// Planning finds the entries the registration may adopt and any foreign
-	// ones; it writes nothing.
+	// Planning finds the adoptable and foreign entries; it writes nothing.
 	_, changed, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, cwd, opts.ReplaceMoved)
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
@@ -213,17 +211,6 @@ func foreignReason(foreign []ForeignHook) string {
 			hooks[i] += " (managed by " + hook.ManagedBy + ")"
 		}
 	}
-	verb := "were"
-	if len(foreign) == 1 {
-		verb = "was"
-	}
-	return fmt.Sprintf("%s containing this application's marker %s not written by it: %s",
-		countHooks(len(foreign)), verb, strings.Join(hooks, ", "))
-}
-
-func countHooks(n int) string {
-	if n == 1 {
-		return "1 hook"
-	}
-	return fmt.Sprintf("%d hooks", n)
+	return fmt.Sprintf("%d hook(s) containing this application's marker were not written by it: %s",
+		len(foreign), strings.Join(hooks, ", "))
 }

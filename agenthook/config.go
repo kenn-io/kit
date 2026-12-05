@@ -100,21 +100,7 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	if len(owner.foreign) > 0 {
 		return Result{Agent: agent, ConfigPath: path, Foreign: owner.foreign}, ErrForeignHook
 	}
-	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data}
-	result.state, err = owner.state(false)
-	if err != nil {
-		return Result{}, err
-	}
-	return result, nil
-}
-
-// newOwnership loads the ownership record for a config. Script profiles own
-// their whole module, so they keep no record.
-func newOwnership(spec profileSpec, path string, opts InstallOptions) (*ownership, error) {
-	if spec.format == formatScript {
-		return &ownership{marker: opts.Marker, replace: true}, nil
-	}
-	return loadOwnership(path, opts.Marker, opts.ReplaceForeign)
+	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, state: owner.state(false)}, nil
 }
 
 func prepareRegistration(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, InstallOptions, []string, error) {
@@ -183,13 +169,10 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	state := result.state
-	if !result.Changed {
-		return result, state.write(state.before, state.after)
-	}
 	// Record both the old and new entries before the config, so a failed
 	// config write can't leave either unrecorded. A record that became
 	// visible without being durable still lets the config write proceed.
+	state := result.state
 	var published error
 	if err := state.write(state.before, state.interim); err != nil {
 		if !errors.Is(err, atomicfile.ErrPublished) {
@@ -197,11 +180,13 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 		}
 		published = err
 	}
-	if err := writeConfig(result.ConfigPath, result.Data); err != nil {
-		if errors.Is(err, atomicfile.ErrPublished) {
-			return result, err
+	if result.Changed {
+		if err := writeConfig(result.ConfigPath, result.Data); err != nil {
+			if errors.Is(err, atomicfile.ErrPublished) {
+				return result, err
+			}
+			return Result{}, err
 		}
-		return Result{}, err
 	}
 	if err := state.write(state.interim, state.after); err != nil {
 		return result, err
@@ -235,14 +220,14 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 		return Result{}, errors.New("agent hook marker is required")
 	}
 	var (
-		path, command, commandWindows string
-		argv                          []string
-		hooks                         []nativeHook
-		err                           error
+		path  string
+		argv  []string
+		hooks []nativeHook
+		err   error
 	)
+	// Without hooks, the planners never read the command.
 	if strings.TrimSpace(opts.Executable) != "" || strings.TrimSpace(opts.Command) != "" {
 		spec, path, hooks, opts, argv, err = prepareRegistration(agent, opts)
-		command, commandWindows = opts.Command, opts.CommandWindows
 	} else {
 		path, err = resolveConfigPath(agent, opts.ConfigPath)
 	}
@@ -253,15 +238,11 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	data, changed, err := planConfig(spec, path, owner, command, commandWindows, argv, hooks, true, "", false)
+	data, changed, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, true, "", false)
 	if err != nil {
 		return Result{}, err
 	}
-	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, Foreign: owner.foreign}
-	result.state, err = owner.state(true)
-	if err != nil {
-		return Result{}, err
-	}
+	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, Foreign: owner.foreign, state: owner.state(true)}
 	if len(result.Foreign) > 0 {
 		return result, ErrForeignHook
 	}

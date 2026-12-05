@@ -187,19 +187,15 @@ func removeOwnedHermesHookNodes(
 
 // ownsHermesHook reports whether owner claims a Hermes hook entry.
 func ownsHermesHook(owner *ownership, event string, entry *yaml.Node) bool {
-	command := yamlResolvedField(entry, "command")
-	if command == nil || command.Kind != yaml.ScalarNode {
-		return false
-	}
 	fields := map[string]any{}
-	if managed := yamlResolvedField(entry, "_managedBy"); managed != nil && managed.Kind == yaml.ScalarNode {
-		fields["_managedBy"] = managed.Value
+	for _, name := range []string{"command", "matcher", "_managedBy"} {
+		if node := yamlResolvedField(entry, name); node != nil && node.Kind == yaml.ScalarNode {
+			fields[name] = node.Value
+		}
 	}
-	matcher := ""
-	if node := yamlResolvedField(entry, "matcher"); node != nil && node.Kind == yaml.ScalarNode {
-		matcher = node.Value
-	}
-	return owner.owns(event, matcher, command.Value, fields)
+	command, ok := fields["command"].(string)
+	matcher, _ := fields["matcher"].(string)
+	return ok && owner.owns(event, matcher, command, fields)
 }
 
 func appendHermesHookNode(hooks *yaml.Node, event string, hook hermesHook, path string) error {

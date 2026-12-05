@@ -52,8 +52,8 @@ func planNestedJSONConfig(
 }
 
 // applyNestedJSONHooks replaces the commands owner claims in root's
-// Claude-style hooks object, or removes them on uninstall. On uninstall,
-// hooks only describe the registration whose identical entries may be adopted.
+// Claude-style hooks object, or removes them on uninstall, where hooks only
+// name the entries to adopt.
 func applyNestedJSONHooks(
 	root map[string]any,
 	path string,
@@ -248,14 +248,12 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			owned.handlers[owned.index] = removed
 			if owned.desired != nil {
 				desiredHandler := owned.desired["hooks"].([]any)[0].(map[string]any)
-				matcher, _ := owned.desired["matcher"].(string)
 				if preserve && sameMovedHook(existing, desiredHandler, dir) {
 					owned.handlers[owned.index] = existing
-					owner.keep(event, matcher, handlerCommand(existing))
 				} else {
 					owned.handlers[owned.index] = desiredHandler
-					owner.keep(event, matcher, handlerCommand(desiredHandler))
 				}
+				keepJSONHook(owner, event, owned.desired, owned.handlers[owned.index])
 			}
 		}
 		keptEntries := make([]any, 0, len(entries))
@@ -279,8 +277,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for i, hook := range desired[event] {
 			if !used[i] {
 				keptEntries = append(keptEntries, hook)
-				matcher, _ := hook["matcher"].(string)
-				owner.keep(event, matcher, handlerCommand(hook["hooks"].([]any)[0]))
+				keepJSONHook(owner, event, hook, hook["hooks"].([]any)[0])
 			}
 		}
 		if len(keptEntries) == 0 {
@@ -294,11 +291,16 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for _, entry := range entries {
 			current, _ := hooks[event].([]any)
 			hooks[event] = append(current, entry)
-			matcher, _ := entry["matcher"].(string)
-			owner.keep(event, matcher, handlerCommand(entry["hooks"].([]any)[0]))
+			keepJSONHook(owner, event, entry, entry["hooks"].([]any)[0])
 		}
 	}
 	return nil
+}
+
+// keepJSONHook records a handler the written config holds in entry.
+func keepJSONHook(owner *ownership, event string, entry map[string]any, handler any) {
+	matcher, _ := entry["matcher"].(string)
+	owner.keep(event, matcher, handlerCommand(handler))
 }
 
 // handlerCommand returns a nested handler's command text: its command, and
@@ -309,8 +311,7 @@ func handlerCommand(raw any) string {
 		return ""
 	}
 	command, _ := handler["command"].(string)
-	// Exec-form hooks keep their arguments in a separate array, decoded as
-	// []any and built as []string.
+	// Exec-form arguments are []any when decoded and []string when built.
 	var joined strings.Builder
 	joined.WriteString(command)
 	switch args := handler["args"].(type) {

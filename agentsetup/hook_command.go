@@ -25,10 +25,8 @@ const (
 // options supplies the application's registration for the selected agent and
 // may reject agents the application does not support. It must not install or
 // run anything: previews and checks call it too. For uninstall only ConfigPath
-// and Marker are needed, so removal works after the executable is gone.
-// Uninstall also asks for the install registration and, when that succeeds,
-// removes unrecorded hooks it would adopt, such as ones written before kit
-// kept records.
+// and Marker are needed; uninstall also asks for the install registration and,
+// when that succeeds, removes unrecorded hooks identical to it.
 //
 // Install and uninstall leave marker hooks the application did not write,
 // print one line naming each, and fail; --replace takes them over.
@@ -103,20 +101,17 @@ func (h *hookCommand) mutation(op HookOperation, short string) *cobra.Command {
 			}
 			return err
 		}
+		message := "unchanged"
+		if result.Changed && dryRun {
+			message = "would update"
+		} else if result.Changed {
+			message = "updated"
+		}
 		out := cmd.OutOrStdout()
 		if !foreign || result.Changed {
-			message := "unchanged"
-			if result.Changed && dryRun {
-				message = "would update"
-			} else if result.Changed {
-				message = "updated"
-			}
 			if _, err := fmt.Fprintf(out, "%s: %s %s\n", agent, message, textCell(result.ConfigPath)); err != nil {
 				return err
 			}
-		}
-		if !foreign {
-			return nil
 		}
 		for _, hook := range result.Foreign {
 			line := fmt.Sprintf("%s: %s hook %q was not written by %s", agent, hook.Event, hook.Command, cmd.Root().Name())
@@ -127,7 +122,9 @@ func (h *hookCommand) mutation(op HookOperation, short string) *cobra.Command {
 				return err
 			}
 		}
-		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		if foreign {
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		}
 		return err
 	}}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show whether the config would change without writing it")

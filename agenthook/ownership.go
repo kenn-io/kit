@@ -41,14 +41,14 @@ type ownershipFile struct {
 }
 
 // ownership decides which marker entries an install or uninstall may replace
-// or remove: those recorded in the sidecar; when the sidecar has no record for
-// the marker, those that declare no other manager and are identical to the
-// current registration; or any of them when replace is set. Other marker entries are collected in foreign.
+// or remove: those recorded for the marker; with no record, those identical
+// to the current registration; or any of them when replace is set. An entry
+// declaring another manager is the application's only when replace is set.
+// Other marker entries are collected in foreign.
 type ownership struct {
 	marker    string
 	path      string              // sidecar path; empty when none is kept
 	owned     map[string][]string // every marker's record, as loaded
-	recorded  map[string]bool     // nil when the marker has no record
 	adoptable map[string]bool
 	kept      map[string]bool
 	replace   bool
@@ -60,10 +60,13 @@ func ownershipPath(configPath string) string {
 	return filepath.Join(dir, "."+base+".agenthook")
 }
 
-// loadOwnership reads the sidecar beside configPath. A missing sidecar means
-// no application has a record there.
-func loadOwnership(configPath, marker string, replace bool) (*ownership, error) {
-	o := &ownership{marker: marker, path: ownershipPath(configPath), owned: map[string][]string{}, replace: replace}
+// newOwnership reads the sidecar beside configPath; a missing one is empty.
+// Script profiles own their whole module, so they keep no sidecar.
+func newOwnership(spec profileSpec, configPath string, opts InstallOptions) (*ownership, error) {
+	if spec.format == formatScript {
+		return &ownership{marker: opts.Marker, replace: true}, nil
+	}
+	o := &ownership{marker: opts.Marker, path: ownershipPath(configPath), owned: map[string][]string{}, replace: opts.ReplaceForeign}
 	data, err := os.ReadFile(o.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return o, nil
@@ -81,12 +84,6 @@ func loadOwnership(configPath, marker string, replace bool) (*ownership, error) 
 	if file.Owned != nil {
 		o.owned = file.Owned
 	}
-	if hashes, ok := o.owned[marker]; ok {
-		o.recorded = make(map[string]bool, len(hashes))
-		for _, hash := range hashes {
-			o.recorded[hash] = true
-		}
-	}
 	return o, nil
 }
 
@@ -95,19 +92,13 @@ func entryHash(event, matcher, command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// adopt notes an entry the current registration writes, which may adopt an
-// identical unrecorded entry.
+// adopt notes an entry the current registration writes, so an identical
+// unrecorded entry is the application's.
 func (o *ownership) adopt(event, matcher, command string) {
 	if o.adoptable == nil {
 		o.adoptable = map[string]bool{}
 	}
 	o.adoptable[entryHash(event, matcher, command)] = true
-}
-
-// want notes an entry install appends: adoptable and recorded.
-func (o *ownership) want(event, matcher, command string) {
-	o.adopt(event, matcher, command)
-	o.keep(event, matcher, command)
 }
 
 // keep records an entry the written config holds.
@@ -118,10 +109,14 @@ func (o *ownership) keep(event, matcher, command string) {
 	o.kept[entryHash(event, matcher, command)] = true
 }
 
-// claims reports whether a registration containing the marker belongs to the
-// application. kit never writes a managed-by marker, so an entry declaring
-// another manager is never the application's unless replace is set. fields
-// holds the entry's maps, most specific first, for the managed-by key.
+// want notes an entry install appends: adoptable and kept.
+func (o *ownership) want(event, matcher, command string) {
+	o.adopt(event, matcher, command)
+	o.keep(event, matcher, command)
+}
+
+// claims reports whether a marker entry belongs to the application. fields
+// holds the entry's maps, most specific first, for the _managedBy key.
 func (o *ownership) claims(event, matcher, command string, fields ...map[string]any) bool {
 	if !strings.Contains(command, o.marker) {
 		return false
@@ -133,14 +128,14 @@ func (o *ownership) claims(event, matcher, command string, fields ...map[string]
 		return false
 	}
 	hash := entryHash(event, matcher, command)
-	if o.recorded != nil {
-		return o.recorded[hash]
+	if hashes, recorded := o.owned[o.marker]; recorded {
+		return slices.Contains(hashes, hash)
 	}
 	return o.adoptable[hash]
 }
 
-// owns reports whether a registration belongs to the application, noting a
-// marker entry that does not as foreign.
+// owns is claims, noting a marker entry that is not the application's as
+// foreign.
 func (o *ownership) owns(event, matcher, command string, fields ...map[string]any) bool {
 	if o.claims(event, matcher, command, fields...) {
 		return true
@@ -157,20 +152,18 @@ func (o *ownership) owns(event, matcher, command string, fields ...map[string]an
 // comment on command, or else by a "<manager>:<entry>" _managedBy key in the
 // first of fields that has one.
 func managedBy(command string, fields ...map[string]any) string {
-	key := ""
-	for _, field := range fields {
-		if value, ok := field["_managedBy"].(string); ok {
-			key = value
-			break
-		}
-	}
 	if _, comment, ok := strings.CutLast(command, " # "); ok {
 		if manager, _, ok := strings.Cut(comment, ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
 			return manager
 		}
 	}
-	if manager, _, ok := strings.Cut(key, ":"); ok {
-		return strings.TrimSpace(manager)
+	for _, field := range fields {
+		if key, ok := field["_managedBy"].(string); ok {
+			if manager, _, ok := strings.Cut(key, ":"); ok {
+				return strings.TrimSpace(manager)
+			}
+			return ""
+		}
 	}
 	return ""
 }
@@ -186,47 +179,38 @@ type ownershipState struct {
 // written config holds, and while it writes the config also keeps the old
 // record, so a failed write leaves those entries owned. Uninstall drops the
 // marker after the config is written.
-func (o *ownership) state(uninstall bool) (ownershipState, error) {
+func (o *ownership) state(uninstall bool) ownershipState {
 	if o.path == "" {
-		return ownershipState{}, nil
+		return ownershipState{}
 	}
-	state := ownershipState{path: o.path}
-	var err error
-	if state.before, err = encodeOwnership(o.owned); err != nil {
-		return ownershipState{}, err
-	}
-	owned := maps.Clone(o.owned)
-	delete(owned, o.marker)
-	if !uninstall && len(o.kept) > 0 {
-		owned[o.marker] = slices.Sorted(maps.Keys(o.kept))
-	}
-	if state.after, err = encodeOwnership(owned); err != nil {
-		return ownershipState{}, err
-	}
-	state.interim = state.before
-	if !uninstall {
-		hashes := map[string]bool{}
-		maps.Copy(hashes, o.kept)
-		for _, hash := range o.owned[o.marker] {
-			hashes[hash] = true
+	record := func(hashes map[string]bool) []byte {
+		owned := maps.Clone(o.owned)
+		delete(owned, o.marker)
+		if len(hashes) > 0 {
+			owned[o.marker] = slices.Sorted(maps.Keys(hashes))
 		}
-		owned[o.marker] = slices.Sorted(maps.Keys(hashes))
-		if state.interim, err = encodeOwnership(owned); err != nil {
-			return ownershipState{}, err
-		}
+		return encodeOwnership(owned)
 	}
-	return state, nil
+	state := ownershipState{path: o.path, before: encodeOwnership(o.owned)}
+	if uninstall {
+		state.interim, state.after = state.before, record(nil)
+		return state
+	}
+	union := map[string]bool{}
+	maps.Copy(union, o.kept)
+	for _, hash := range o.owned[o.marker] {
+		union[hash] = true
+	}
+	state.interim, state.after = record(union), record(o.kept)
+	return state
 }
 
-func encodeOwnership(owned map[string][]string) ([]byte, error) {
+func encodeOwnership(owned map[string][]string) []byte {
 	if len(owned) == 0 {
-		return nil, nil
+		return nil
 	}
-	data, err := json.MarshalIndent(ownershipFile{Version: ownershipVersion, Owned: owned}, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("encode agent hook ownership: %w", err)
-	}
-	return append(data, '\n'), nil
+	data, _ := json.MarshalIndent(ownershipFile{Version: ownershipVersion, Owned: owned}, "", "  ") //nolint:errchkjson // strings always encode as JSON
+	return append(data, '\n')
 }
 
 // write replaces the sidecar contents from with to, deleting it for nil.

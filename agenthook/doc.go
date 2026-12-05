@@ -54,9 +54,9 @@
 // wrote. A marked command it did not write, such as one another hook manager
 // owns, is left in place: Install returns ErrForeignHook without writing,
 // Uninstall removes the rest and returns it, and Result.Foreign names each
-// one. Without a record, a command that declares no other manager is adopted
-// when it is identical to the current registration. ReplaceForeign takes every marked command over. The sidecar of a
-// workspace config sits in that workspace; have version control ignore it.
+// one. Without a record, a command identical to the current registration
+// that declares no other manager is adopted. ReplaceForeign takes every
+// marked command over.
 // Nested JSON reinstalls retain the group and handler positions of existing
 // event/matcher registrations. Changed matchers reuse single-handler groups
 // in the same event, and new registrations append after existing groups.

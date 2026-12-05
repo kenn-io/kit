@@ -22,24 +22,24 @@ type Options struct {
 	SetupCommand string
 	// RepairCommand is shown as written for repairable missing or outdated items.
 	RepairCommand string
+	Items         func(agent string) ([]Item, error)
 	// ReplaceForeign lets hook items take over hooks containing the
 	// application's marker that it did not write.
 	ReplaceForeign bool
-	Items          func(agent string) ([]Item, error)
 }
 
 // Item describes one independently installed and checked piece of setup.
 // Install must be idempotent and complete its item before returning nil. Check is required by Run.
 type Item struct {
-	Name     string
-	Install  func(context.Context) error
-	Check    func(context.Context) (Status, error)
-	Commands func() (agenthook.Commands, error)
+	Name         string
+	Install      func(context.Context) error
+	Check        func(context.Context) (Status, error)
+	Commands     func() (agenthook.Commands, error)
+	retrySetup   bool
+	noHooks      bool
+	workspaceDir string
 	// installReplacing installs with ReplaceForeign set.
 	installReplacing func(context.Context) error
-	retrySetup       bool
-	noHooks          bool
-	workspaceDir     string
 }
 
 type entry struct {
