@@ -237,13 +237,18 @@ type ownershipState struct {
 
 // state computes the sidecar contents. While install writes the config, the
 // record holds the old and new entries, so a failed write leaves both owned.
-// Uninstall drops the marker after the config is written.
+// Uninstall drops the marker after the config is written unless foreign hooks
+// remain, in which case an explicit empty record prevents a retry from
+// adopting them without ReplaceForeign.
 func (o *ownership) state(uninstall bool) ownershipState {
 	if o.path == "" {
 		return ownershipState{}
 	}
 	before := encodeOwnership(o.owned)
 	if uninstall {
+		if len(o.foreign) > 0 && o.hasRecord() {
+			return ownershipState{o.path, before, before, o.record([]string{})}
+		}
 		return ownershipState{o.path, before, before, o.record(nil)}
 	}
 	kept := slices.Sorted(maps.Keys(o.kept))
@@ -251,11 +256,12 @@ func (o *ownership) state(uninstall bool) ownershipState {
 	return ownershipState{o.path, before, o.record(union), o.record(kept)}
 }
 
-// record encodes the sidecar with hashes as the marker's record.
+// record encodes the sidecar with hashes as the marker's record. A nil slice
+// deletes the marker's entry; a non-nil empty slice records zero owned hooks.
 func (o *ownership) record(hashes []string) []byte {
 	owned := maps.Clone(o.owned)
 	delete(owned, o.marker)
-	if len(hashes) > 0 {
+	if hashes != nil {
 		owned[o.marker] = hashes
 	}
 	return encodeOwnership(owned)

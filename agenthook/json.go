@@ -35,8 +35,9 @@ func planNestedJSONConfig(
 	if !uninstall && len(root) == 0 {
 		maps.Copy(root, spec.newConfigFields)
 	}
+	supportsMoved := spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex
 	if err := applyNestedJSONHooks(
-		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, !replaceMoved && (spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex),
+		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, supportsMoved, !replaceMoved && supportsMoved,
 	); err != nil {
 		return nil, false, err
 	}
@@ -61,7 +62,7 @@ func applyNestedJSONHooks(
 	command, commandWindows string,
 	argv []string,
 	hooks []nativeHook,
-	uninstall bool, dir string, preserve bool,
+	uninstall bool, dir string, adoptMoved, preserve bool,
 ) error {
 	hooksObject, err := jsonHooksObject(root, path, !uninstall)
 	if err != nil {
@@ -93,7 +94,7 @@ func applyNestedJSONHooks(
 		owner.adopt(hook.name, hook.matcher, nestedText(handler).print())
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
-	if preserve && !owner.hasRecord() {
+	if adoptMoved && !owner.hasRecord() {
 		adoptMovedJSONHooks(hooksObject, desired, owner, dir)
 	}
 	if uninstall {

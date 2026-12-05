@@ -161,3 +161,34 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	require.Len(t, wrappedErrs, 2)
 	require.NoError(t, wrappedErrs[1])
 }
+
+func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
+	config, alternate, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", workspace)
+	t.Setenv("USERPROFILE", workspace)
+	t.Chdir(workspace)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	altPath := filepath.Join(alternate, "settings.json")
+	require.NoError(t, os.WriteFile(altPath, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}]}]}}`), 0o600))
+	opts := Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			return []Item{Hooks(agent, agenthook.InstallOptions{
+				ConfigPath: altPath,
+				Executable: executable,
+				Arguments:  []string{"example-hook"},
+				Marker:     "example-hook",
+				Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+			})}, nil
+		},
+	}
+
+	report, err := Run(t.Context(), opts)
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	require.Equal(t, StateForeign, report.Rows[0].State)
+	require.Contains(t, report.Rows[0].NextStep, "--replace")
+}

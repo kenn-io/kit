@@ -86,7 +86,22 @@ func TestUninstallLeavesHooksItDidNotWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), foreignCommand)
 	assert.NotContains(t, string(data), "/opt/example")
-	assert.NoFileExists(t, ownershipPath(path))
+	// An explicit empty record stays while foreign hooks remain so retrying
+	// uninstall with a matching registration cannot adopt and delete them.
+	require.FileExists(t, ownershipPath(path))
+
+	retryOpts := InstallOptions{
+		ConfigPath: path,
+		Command:    foreignCommand,
+		Marker:     testMarker,
+		Hooks:      []Hook{{Event: EventSessionStart}},
+	}
+	retry, err := Uninstall(AgentClaude, retryOpts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.False(t, retry.Changed)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), foreignCommand)
 }
 
 func TestReplaceForeignTakesHooksOver(t *testing.T) {
@@ -508,4 +523,22 @@ func TestInstallAdoptsUnrecordedMovedExecutableWithoutSidecar(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, result.Changed)
 	require.FileExists(t, ownershipPath(path))
+
+	// With ReplaceMoved: true on a pre-sidecar config, the moved hook is still
+	// adopted and rewritten to the new executable without requiring ReplaceForeign.
+	path2 := filepath.Join(t.TempDir(), "settings.json")
+	oldOpts2 := claudeOptions(path2)
+	oldOpts2.Executable = oldExe
+	planned2, err := PlanInstall(AgentClaude, oldOpts2)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path2, planned2.Data, 0o600))
+
+	replaceOpts := claudeOptions(path2)
+	replaceOpts.Executable = newExe
+	replaceOpts.ReplaceMoved = true
+	res2, err := Install(AgentClaude, replaceOpts)
+	require.NoError(t, err)
+	assert.True(t, res2.Changed)
+	assert.Contains(t, string(res2.Data), newExe)
+	assert.NotContains(t, string(res2.Data), oldExe)
 }

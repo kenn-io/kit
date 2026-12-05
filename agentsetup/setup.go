@@ -145,6 +145,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	}
 	before := hookSnapshots(ctx, entries, opts.CheckOnly || !terminal(in) || !terminal(errOut), errOut)
 	installFailed := make([]bool, len(entries))
+	installForeign := make([]bool, len(entries))
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
@@ -154,9 +155,13 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			if opts.ReplaceForeign {
 				installCtx = context.WithValue(ctx, replaceForeignKey{}, true)
 			}
-			if err := e.item.Install(installCtx); err != nil && !errors.Is(err, agenthook.ErrForeignHook) {
-				installFailed[i] = true
-				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
+			if err := e.item.Install(installCtx); err != nil {
+				if errors.Is(err, agenthook.ErrForeignHook) {
+					installForeign[i] = true
+				} else {
+					installFailed[i] = true
+					report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
+				}
 			}
 		}
 	}
@@ -167,6 +172,13 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		}
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
+		}
+		if installForeign[i] && status.State != StateForeign {
+			status.State = StateForeign
+			if status.Reason == "" {
+				status.Reason = agenthook.ErrForeignHook.Error()
+			}
+			status.NextStep = opts.setupCommand() + " --replace"
 		}
 		if status.State == StateForeign && e.item.Install != nil {
 			status.NextStep = opts.setupCommand() + " --replace"
