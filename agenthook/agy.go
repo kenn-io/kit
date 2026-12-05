@@ -69,6 +69,9 @@ func checkAgy(ctx context.Context, path string, opts InstallOptions, hooks []nat
 		}
 	}
 	owner, err := loadOwnership(path, opts.Marker, false)
+	if err == nil {
+		owner.adoptExecutable(opts.Executable)
+	}
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook ownership record")
 	}

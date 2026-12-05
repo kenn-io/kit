@@ -90,7 +90,7 @@ func applyNestedJSONHooks(
 			handler["timeout"] = hook.timeout
 		}
 		entry["hooks"] = []any{handler}
-		owner.want(hook.name, handlerCommand(handler))
+		owner.adopt(hook.name, handlerCommand(handler))
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
 	if uninstall {
@@ -253,6 +253,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 					owner.keep(event, handlerCommand(existing))
 				} else {
 					owned.handlers[owned.index] = desiredHandler
+					owner.keep(event, handlerCommand(desiredHandler))
 				}
 			}
 		}
@@ -277,6 +278,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for i, hook := range desired[event] {
 			if !used[i] {
 				keptEntries = append(keptEntries, hook)
+				owner.keep(event, handlerCommand(hook["hooks"].([]any)[0]))
 			}
 		}
 		if len(keptEntries) == 0 {
@@ -290,6 +292,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for _, entry := range entries {
 			current, _ := hooks[event].([]any)
 			hooks[event] = append(current, entry)
+			owner.keep(event, handlerCommand(entry["hooks"].([]any)[0]))
 		}
 	}
 	return nil

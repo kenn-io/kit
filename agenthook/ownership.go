@@ -41,18 +41,22 @@ type ownershipFile struct {
 }
 
 // ownership decides which marker entries an install or uninstall may replace
-// or remove: those recorded in the sidecar, those identical to the current
-// registration when the sidecar has no record for the marker, or any of them
-// when replace is set. Other marker entries are collected in foreign.
+// or remove: those recorded in the sidecar; when the sidecar has no record for
+// the marker, those that declare no other manager and are identical to the
+// current registration or run its absolute executable; or any of them when
+// replace is set. Other marker entries are collected in foreign.
 type ownership struct {
 	marker    string
 	path      string              // sidecar path; empty when none is kept
 	owned     map[string][]string // every marker's record, as loaded
 	recorded  map[string]bool     // nil when the marker has no record
 	adoptable map[string]bool
-	kept      map[string]bool
-	replace   bool
-	foreign   []ForeignHook
+	// executable holds the written forms of the requested absolute
+	// executable, which an unrecorded entry may start with to be adopted.
+	executable []string
+	kept       map[string]bool
+	replace    bool
+	foreign    []ForeignHook
 }
 
 func ownershipPath(configPath string) string {
@@ -95,17 +99,36 @@ func entryHash(event, command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// want notes an entry the current registration writes, which may adopt an
-// identical unrecorded entry and is recorded after install.
-func (o *ownership) want(event, command string) {
+// adoptExecutable lets an unrecorded entry that runs the requested absolute
+// executable, in any of the forms kit writes it, be adopted whatever its
+// arguments. A relative or moved executable stays foreign.
+func (o *ownership) adoptExecutable(executable string) {
+	executable = strings.TrimSpace(executable)
+	if !filepath.IsAbs(executable) {
+		return
+	}
+	o.executable = []string{
+		executable, quotePOSIXArgument(executable), quoteWindowsArgument(executable),
+		"& " + quotePowerShellArgument(executable),
+	}
+}
+
+// adopt notes an entry the current registration writes, which may adopt an
+// identical unrecorded entry.
+func (o *ownership) adopt(event, command string) {
 	if o.adoptable == nil {
 		o.adoptable = map[string]bool{}
 	}
 	o.adoptable[entryHash(event, command)] = true
+}
+
+// want notes an entry install appends: adoptable and recorded.
+func (o *ownership) want(event, command string) {
+	o.adopt(event, command)
 	o.keep(event, command)
 }
 
-// keep records an existing entry that install leaves in place.
+// keep records an entry the written config holds.
 func (o *ownership) keep(event, command string) {
 	if o.kept == nil {
 		o.kept = map[string]bool{}
@@ -114,8 +137,8 @@ func (o *ownership) keep(event, command string) {
 }
 
 // claims reports whether a command containing the marker belongs to the
-// application.
-func (o *ownership) claims(event, command string) bool {
+// application. An entry declaring another manager is never adopted.
+func (o *ownership) claims(event, command, manager string) bool {
 	if o.replace {
 		return true
 	}
@@ -123,7 +146,12 @@ func (o *ownership) claims(event, command string) bool {
 	if o.recorded != nil {
 		return o.recorded[hash]
 	}
-	return o.adoptable[hash]
+	if manager != "" {
+		return false
+	}
+	return o.adoptable[hash] || slices.ContainsFunc(o.executable, func(executable string) bool {
+		return command == executable || strings.HasPrefix(command, executable+" ")
+	})
 }
 
 // owns reports whether a registration belongs to the application, noting a
@@ -133,9 +161,18 @@ func (o *ownership) owns(event, matcher, command string, fields ...map[string]an
 	if !strings.Contains(command, o.marker) {
 		return false
 	}
-	if o.claims(event, command) {
+	manager := managedBy(command, fields...)
+	if o.claims(event, command, manager) {
 		return true
 	}
+	o.foreign = append(o.foreign, ForeignHook{Event: event, Matcher: matcher, Command: command, ManagedBy: manager})
+	return false
+}
+
+// managedBy returns the manager named by a trailing " # <manager>:<entry>"
+// comment on command, or else by a "<manager>:<entry>" _managedBy key in the
+// first of fields that has one.
+func managedBy(command string, fields ...map[string]any) string {
 	key := ""
 	for _, field := range fields {
 		if value, ok := field["_managedBy"].(string); ok {
@@ -143,15 +180,6 @@ func (o *ownership) owns(event, matcher, command string, fields ...map[string]an
 			break
 		}
 	}
-	o.foreign = append(o.foreign, ForeignHook{
-		Event: event, Matcher: matcher, Command: command, ManagedBy: managedBy(command, key),
-	})
-	return false
-}
-
-// managedBy returns the manager named by a trailing " # <manager>:<entry>"
-// comment on command, or else by a "<manager>:<entry>" key.
-func managedBy(command, key string) string {
 	if _, comment, ok := strings.CutLast(command, " # "); ok {
 		if manager, _, ok := strings.Cut(comment, ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
 			return manager
@@ -163,28 +191,47 @@ func managedBy(command, key string) string {
 	return ""
 }
 
-// state returns the sidecar path, its new contents, and whether they differ
-// from what was loaded. Install records the entries it wrote or kept;
-// uninstall drops the marker. Nil contents mean the sidecar should be deleted.
-func (o *ownership) state(uninstall bool) (string, []byte, bool, error) {
+// ownershipState holds the sidecar contents before a mutation, while the
+// config is written, and after it. Nil contents mean no sidecar.
+type ownershipState struct {
+	path                   string
+	before, interim, after []byte
+}
+
+// state computes the sidecar contents. Install records the entries the
+// written config holds, and while it writes the config also keeps the old
+// record, so a failed write leaves those entries owned. Uninstall drops the
+// marker after the config is written.
+func (o *ownership) state(uninstall bool) (ownershipState, error) {
 	if o.path == "" {
-		return "", nil, false, nil
+		return ownershipState{}, nil
 	}
-	before, err := encodeOwnership(o.owned)
-	if err != nil {
-		return "", nil, false, err
+	state := ownershipState{path: o.path}
+	var err error
+	if state.before, err = encodeOwnership(o.owned); err != nil {
+		return ownershipState{}, err
 	}
 	owned := maps.Clone(o.owned)
-	if uninstall || len(o.kept) == 0 {
-		delete(owned, o.marker)
-	} else {
+	delete(owned, o.marker)
+	if !uninstall && len(o.kept) > 0 {
 		owned[o.marker] = slices.Sorted(maps.Keys(o.kept))
 	}
-	after, err := encodeOwnership(owned)
-	if err != nil {
-		return "", nil, false, err
+	if state.after, err = encodeOwnership(owned); err != nil {
+		return ownershipState{}, err
 	}
-	return o.path, after, !bytes.Equal(before, after), nil
+	state.interim = state.before
+	if !uninstall {
+		hashes := map[string]bool{}
+		maps.Copy(hashes, o.kept)
+		for _, hash := range o.owned[o.marker] {
+			hashes[hash] = true
+		}
+		owned[o.marker] = slices.Sorted(maps.Keys(hashes))
+		if state.interim, err = encodeOwnership(owned); err != nil {
+			return ownershipState{}, err
+		}
+	}
+	return state, nil
 }
 
 func encodeOwnership(owned map[string][]string) ([]byte, error) {
@@ -198,13 +245,16 @@ func encodeOwnership(owned map[string][]string) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// writeOwnership writes or deletes the sidecar.
-func writeOwnership(path string, data []byte) error {
-	if data != nil {
-		return writeConfig(path, data)
+// write replaces the sidecar contents from with to, deleting it for nil.
+func (s ownershipState) write(from, to []byte) error {
+	if s.path == "" || bytes.Equal(from, to) {
+		return nil
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove agent hook ownership %s: %w", path, err)
+	if to != nil {
+		return writeConfig(s.path, to)
+	}
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove agent hook ownership %s: %w", s.path, err)
 	}
 	return nil
 }

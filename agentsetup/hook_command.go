@@ -24,10 +24,11 @@ const (
 //
 // options supplies the application's registration for the selected agent and
 // may reject agents the application does not support. It must not install or
-// run anything: previews and checks call it too. Uninstall needs only
-// ConfigPath and Marker to remove the hooks the application recorded writing;
-// when it also gets the command, it removes unrecorded hooks identical to it,
-// such as ones written before kit kept records.
+// run anything: previews and checks call it too. For uninstall only ConfigPath
+// and Marker are needed, so removal works after the executable is gone.
+// Uninstall also asks for the install registration and, when that succeeds,
+// removes unrecorded hooks it would adopt, such as ones written before kit
+// kept records.
 //
 // Install and uninstall leave marker hooks the application did not write,
 // print one line naming each, and fail; --replace takes them over.
@@ -77,6 +78,13 @@ func (h *hookCommand) mutation(op HookOperation, short string) *cobra.Command {
 			return err
 		}
 		opts.ReplaceForeign = opts.ReplaceForeign || replace
+		if op == HookUninstall && opts.Executable == "" && opts.Command == "" {
+			if registration, err := h.options(agent, HookInstall); err == nil {
+				registration.ConfigPath, registration.Marker = opts.ConfigPath, opts.Marker
+				registration.ReplaceForeign = opts.ReplaceForeign
+				opts = registration
+			}
+		}
 		var result agenthook.Result
 		switch {
 		case op == HookUninstall && dryRun:

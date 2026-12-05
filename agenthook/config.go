@@ -75,9 +75,7 @@ type Result struct {
 	Data       []byte
 	Foreign    []ForeignHook
 
-	statePath    string
-	state        []byte
-	stateChanged bool
+	state ownershipState
 }
 
 // PlanInstall computes an install without writing the config file. When the
@@ -103,7 +101,7 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 		return Result{Agent: agent, ConfigPath: path, Foreign: owner.foreign}, ErrForeignHook
 	}
 	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data}
-	result.statePath, result.state, result.stateChanged, err = owner.state(false)
+	result.state, err = owner.state(false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -116,7 +114,11 @@ func newOwnership(spec profileSpec, path string, opts InstallOptions) (*ownershi
 	if spec.format == formatScript {
 		return &ownership{marker: opts.Marker, replace: true}, nil
 	}
-	return loadOwnership(path, opts.Marker, opts.ReplaceForeign)
+	owner, err := loadOwnership(path, opts.Marker, opts.ReplaceForeign)
+	if err == nil {
+		owner.adoptExecutable(opts.Executable)
+	}
+	return owner, err
 }
 
 func prepareRegistration(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, InstallOptions, []string, error) {
@@ -185,26 +187,28 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	// Record ownership before the config, so a failed config write can't
-	// leave the application's hooks unrecorded. A record that became visible
-	// without being durable still lets the config write proceed.
-	var published error
-	if result.stateChanged {
-		if err := writeOwnership(result.statePath, result.state); err != nil {
-			if !errors.Is(err, atomicfile.ErrPublished) {
-				return Result{}, err
-			}
-			published = err
-		}
-	}
+	state := result.state
 	if !result.Changed {
-		return result, published
+		return result, state.write(state.before, state.after)
+	}
+	// Record both the old and new entries before the config, so a failed
+	// config write can't leave either unrecorded. A record that became
+	// visible without being durable still lets the config write proceed.
+	var published error
+	if err := state.write(state.before, state.interim); err != nil {
+		if !errors.Is(err, atomicfile.ErrPublished) {
+			return Result{}, err
+		}
+		published = err
 	}
 	if err := writeConfig(result.ConfigPath, result.Data); err != nil {
 		if errors.Is(err, atomicfile.ErrPublished) {
 			return result, err
 		}
 		return Result{}, err
+	}
+	if err := state.write(state.interim, state.after); err != nil {
+		return result, err
 	}
 	return result, published
 }
@@ -256,7 +260,7 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 		return Result{}, err
 	}
 	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, Foreign: owner.foreign}
-	result.statePath, result.state, result.stateChanged, err = owner.state(true)
+	result.state, err = owner.state(true)
 	if err != nil {
 		return Result{}, err
 	}
@@ -298,13 +302,11 @@ func UninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 	}
 	// Drop the record after the config, so a failed config write can't leave
 	// the application's hooks unrecorded.
-	if result.stateChanged {
-		if err := writeOwnership(result.statePath, result.state); err != nil {
-			if result.Changed {
-				return result, err
-			}
-			return Result{}, err
+	if err := result.state.write(result.state.before, result.state.after); err != nil {
+		if result.Changed {
+			return result, err
 		}
+		return Result{}, err
 	}
 	return result, foreignErr
 }

@@ -59,6 +59,8 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if err != nil {
 		return CheckResult{}, err
 	}
+	// Check reports hooks as they are; taking them over is install's choice.
+	opts.ReplaceForeign = false
 	if agent == AgentAgy {
 		return checkAgy(ctx, path, opts, hooks), nil
 	}
@@ -68,6 +70,13 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		return result, nil
 	}
 	if agent != AgentClaude && agent != AgentCodex {
+		// Install refuses foreign hooks for every agent, so report them even
+		// where the rest of readiness can't be inspected.
+		if owner, err := newOwnership(spec, path, opts); err == nil {
+			if _, _, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, opts.WorkspaceDir, opts.ReplaceMoved); err == nil && len(owner.foreign) > 0 {
+				return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
+			}
+		}
 		return set(CheckUnknown, "Hook inspection is unavailable for this agent", "Inspect hooks in the agent")
 	}
 	active, err := ConfigPath(agent)
@@ -81,7 +90,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
-	owner, err := loadOwnership(path, opts.Marker, false)
+	owner, err := newOwnership(spec, path, opts)
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook ownership record")
 	}
@@ -185,7 +194,7 @@ func ownedRegistrations(root map[string]any, path string, owner *ownership) ([]o
 				if !ok {
 					return nil, fmt.Errorf("invalid hook handler for %s", event)
 				}
-				if command := handlerCommand(handler); strings.Contains(command, owner.marker) && owner.claims(event, command) {
+				if command := handlerCommand(handler); strings.Contains(command, owner.marker) && owner.claims(event, command, managedBy(command, handler, group)) {
 					records = append(records, ownedRegistration{event, i, j, handler})
 				}
 			}

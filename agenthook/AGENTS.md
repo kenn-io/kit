@@ -80,15 +80,19 @@
   only marker commands the application owns, and must preserve unrelated hooks
   and top-level config. A marker command is owned when its fingerprint (native
   event name and command text) is recorded for the marker in the
-  `.<config name>.agenthook` sidecar beside the config, when the sidecar has no
-  record for the marker and the command is identical to the current
-  registration, or when `ReplaceForeign` is set. Any other marker command is
+  `.<config name>.agenthook` sidecar beside the config; when the sidecar has
+  no record for the marker, when the command declares no other manager and is
+  identical to the current registration or starts with its absolute
+  executable; or when `ReplaceForeign` is set. Any other marker command is
   foreign: install writes nothing and returns `ErrForeignHook`, uninstall
-  removes only owned commands and returns it, and Check reports `foreign`.
-  Install writes the sidecar before the config and uninstall after it, so a
-  failed config write never leaves owned commands unrecorded. Check reads the
-  sidecar but never writes it. Script profiles own their whole module and keep
-  no sidecar.
+  removes only owned commands and returns it, and Check reports `foreign` for
+  every agent. Before writing the config, install records the old and new
+  commands together, then records exactly what it wrote; uninstall drops the
+  record after the config. A failed config write never leaves owned commands
+  unrecorded. Check reads the sidecar but never writes it. Script profiles own
+  their whole module and keep no sidecar. The sidecar of a workspace config,
+  such as agy's `.agents/hooks.json`, sits in that workspace, so applications
+  should have it ignored by version control.
 - Claude exec-form hooks store the executable in `command` and its arguments
   in `args`. Install validation and removal must both match the marker against
   `command` and `args` joined by single spaces, and ownership fingerprints use

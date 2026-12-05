@@ -145,3 +145,20 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	require.NoError(t, err, out)
 	require.Contains(t, out, "1 hook in")
 }
+
+func TestSetupReportsForeignHooksForUninspectedAgents(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_CLI_HOME", home)
+	path := filepath.Join(home, ".gemini", "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"example example-hook"}]}]}}`), 0o600))
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		return []Item{Hooks(agent, agenthook.InstallOptions{Executable: "/opt/example", Arguments: []string{"example-hook"}, Marker: "example-hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}})}, nil
+	}}
+
+	out, err := execute(t.Context(), opts, "--agent", "gemini")
+
+	require.ErrorIs(t, err, ErrNotReady)
+	require.Contains(t, out, "needs you")
+	require.Contains(t, out, "app setup --agent gemini --replace")
+}

@@ -1,6 +1,7 @@
 package agenthook
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/atomicfile"
 )
 
 const foreignCommand = "example agent-hook attention-native claude start " + testMarker
@@ -184,4 +186,70 @@ func TestFormatsLeaveHooksTheyDidNotWrite(t *testing.T) {
 			assert.NotContains(t, string(result.Data), testMarker)
 		})
 	}
+}
+
+func TestInstallRepairsUnrecordedHooksOfTheSameExecutable(t *testing.T) {
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/example agent-hook old-run `+testMarker+`"}`)
+
+	result, err := Install(AgentClaude, claudeOptions(path))
+
+	require.NoError(t, err)
+	assert.True(t, result.Changed)
+	assert.NotContains(t, string(result.Data), "old-run")
+	assert.FileExists(t, ownershipPath(path))
+}
+
+func TestInstallNeverAdoptsHooksAnotherManagerDeclares(t *testing.T) {
+	opts := claudeOptions("")
+	planned, err := PlanInstall(AgentClaude, claudeOptions(filepath.Join(t.TempDir(), "settings.json")))
+	require.NoError(t, err)
+	root, err := decodeJSONConfig("", planned.Data)
+	require.NoError(t, err)
+	handler := root["hooks"].(map[string]any)["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	handler["_managedBy"] = "skillshare:example"
+	data, err := marshalJSONConfig(root)
+	require.NoError(t, err)
+	opts.ConfigPath = filepath.Join(t.TempDir(), "settings.json")
+	require.NoError(t, os.WriteFile(opts.ConfigPath, data, 0o600))
+
+	result, err := Install(AgentClaude, opts)
+
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, result.Foreign, 1)
+	assert.Equal(t, "skillshare", result.Foreign[0].ManagedBy)
+}
+
+func TestFailedConfigWriteKeepsTheOldRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	opts := claudeOptions(path)
+	opts.Executable = "/opt/one"
+	_, err := Install(AgentClaude, opts)
+	require.NoError(t, err)
+
+	original := writeAtomicFile
+	writeAtomicFile = func(target string, data []byte, options ...atomicfile.Option) error {
+		if target == path {
+			return errors.New("injected config write failure")
+		}
+		return original(target, data, options...)
+	}
+	opts.Executable = "/opt/two"
+	_, err = Install(AgentClaude, opts)
+	writeAtomicFile = original
+	require.ErrorContains(t, err, "injected config write failure")
+
+	// The entry still in the config stays the application's.
+	_, err = Uninstall(AgentClaude, path, testMarker)
+	require.NoError(t, err)
+}
+
+func TestCheckReportsForeignHooksForUninspectedAgents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"`+foreignCommand+`"}]}]}}`), 0o600))
+
+	result, err := Check(t.Context(), AgentGemini, InstallOptions{ConfigPath: path, Command: "/opt/hook " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventStop}}})
+
+	require.NoError(t, err)
+	assert.Equal(t, CheckForeign, result.State, result.Reason)
+	assert.Equal(t, foreignNextStep, result.NextStep)
 }
