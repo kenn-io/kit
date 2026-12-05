@@ -75,21 +75,41 @@ func TestServerChoice(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, server, got)
 	}
-	_, ok, err = ServerFor("later-app")
+	got, ok, err := ServerFor("later-app")
 	require.NoError(t, err)
 	assert.False(t, ok)
+	got.Apps = append(got.Apps, "later-app")
+	require.NoError(t, RecordServer(got))
+	for _, app := range got.Apps {
+		_, ok, err = ServerFor(app)
+		require.NoError(t, err)
+		assert.True(t, ok, app)
+	}
+	require.NoError(t, RecordServer(server))
 	chosen, err := ChoiceRecorded()
 	require.NoError(t, err)
 	assert.False(t, chosen)
 
 	require.NoError(t, RecordChoice())
-	got, ok, err := ServerFor("agentsview")
+	got, ok, err = ServerFor("agentsview")
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, server, got)
 	marker, err := os.ReadFile(filepath.Join(dir, "search-by-meaning"))
 	require.NoError(t, err)
 	assert.Equal(t, "yes\n", string(marker))
+
+	for _, bad := range []Server{
+		{URL: server.URL, Model: " ", Dimensions: 768, Apps: server.Apps},
+		{URL: server.URL, Model: server.Model, Dimensions: 0, Apps: server.Apps},
+		{URL: server.URL, Model: server.Model, Dimensions: 768, Apps: []string{"kata", ""}},
+	} {
+		require.Error(t, RecordServer(bad))
+	}
+	got, ok, err = ServerFor("kata")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, server, got)
 
 	server.Apps = nil
 	require.NoError(t, RecordServer(server))
@@ -99,8 +119,13 @@ func TestServerChoice(t *testing.T) {
 
 	server.URL = "http://10.0.0.1:4600"
 	require.Error(t, RecordServer(server))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, serverChoiceFile), []byte("{"), 0o600))
-	_, ok, err = ServerFor("agentsview")
-	require.Error(t, err)
-	assert.False(t, ok)
+	for _, record := range []string{
+		"{",
+		`{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["agentsview"],"version":2}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, serverChoiceFile), []byte(record), 0o600))
+		_, ok, err = ServerFor("agentsview")
+		require.Error(t, err, record)
+		assert.False(t, ok)
+	}
 }

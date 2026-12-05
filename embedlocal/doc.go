@@ -26,7 +26,10 @@
 // On a read error, leave the shared choice off. Apps retain their own provider
 // and enabled settings.
 // RecordServer stores a separate server choice only after explicit consent for
-// the named apps to send text there. ServerFor returns it only to a named app.
+// the named apps to send text there. App identifiers are exact and
+// case-sensitive. ServerFor reports ok only for a named app; an unnamed app
+// sees the record so it can ask for consent and add itself to the list.
+// Plaintext HTTP is accepted only for loopback; other servers need HTTPS.
 // An app uses its own provider first, then its named server, then the built-in
 // choice. On a server choice read error, leave that server off.
 package embedlocal
