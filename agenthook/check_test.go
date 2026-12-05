@@ -391,14 +391,15 @@ func TestCheckAgyWorkspaceHooks(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	for _, tc := range []struct {
 		name, config string
-		want         CheckState
-		count        int
+		// preinstall records the old "*" matcher through an earlier install.
+		preinstall bool
+		want       CheckState
+		count      int
 	}{
-		{"ready", `{"foreign":{"Stop":[]},` + fmt.Sprintf(group, "", "run_command", command) + `}`, CheckOK, 1},
-		{"disabled", `{` + fmt.Sprintf(group, `"enabled":false,`, "run_command", command) + `}`, CheckDisabled, 1},
-		// An earlier install wrote and recorded the old "*" matcher.
-		{"outdated matcher", ``, CheckOutdated, 1},
-		{"missing", ``, CheckMissing, 0},
+		{"ready", `{"foreign":{"Stop":[]},` + fmt.Sprintf(group, "", "run_command", command) + `}`, false, CheckOK, 1},
+		{"disabled", `{` + fmt.Sprintf(group, `"enabled":false,`, "run_command", command) + `}`, false, CheckDisabled, 1},
+		{"outdated matcher", ``, true, CheckOutdated, 1},
+		{"missing", ``, false, CheckMissing, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -407,7 +408,7 @@ func TestCheckAgyWorkspaceHooks(t *testing.T) {
 				require.NoError(t, os.Mkdir(filepath.Dir(path), 0o700))
 				require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
 			}
-			if tc.want == CheckOutdated {
+			if tc.preinstall {
 				_, err := Install(AgentAgy, InstallOptions{ConfigPath: path, Command: commands.Native, Marker: marker, Hooks: []Hook{{Event: EventPreToolUse}}})
 				require.NoError(t, err)
 			}

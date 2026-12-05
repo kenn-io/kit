@@ -50,15 +50,19 @@ func TestInstallLeavesHooksItDidNotWrite(t *testing.T) {
 }
 
 func TestForeignHooksNameTheirManager(t *testing.T) {
-	for name, handler := range map[string]string{
-		"command comment": `{"type":"command","command":"` + foreignCommand + ` # skillshare:kata"}`,
-		"managed key":     `{"type":"command","command":"` + foreignCommand + `","_managedBy":"skillshare:kata"}`,
+	for name, tc := range map[string]struct{ group, manager string }{
+		"command comment": {`{"hooks":[{"type":"command","command":"` + foreignCommand + ` # skillshare:kata"}]}`, "skillshare"},
+		"managed key":     {`{"hooks":[{"type":"command","command":"` + foreignCommand + `","_managedBy":"skillshare:kata"}]}`, "skillshare"},
+		"group key":       {`{"_managedBy":"skillshare:kata","hooks":[{"type":"command","command":"` + foreignCommand + `"}]}`, ""},
+		"exec arguments":  {`{"hooks":[{"type":"command","command":"/opt/other","args":["` + testMarker + `","note # team:entry"]}]}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			result, err := PlanInstall(AgentClaude, claudeOptions(writeForeignClaudeConfig(t, handler)))
+			path := filepath.Join(t.TempDir(), "settings.json")
+			require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"SessionStart":[`+tc.group+`]}}`), 0o600))
+			result, err := PlanInstall(AgentClaude, claudeOptions(path))
 			require.ErrorIs(t, err, ErrForeignHook)
 			require.Len(t, result.Foreign, 1)
-			assert.Equal(t, "skillshare", result.Foreign[0].ManagedBy)
+			assert.Equal(t, tc.manager, result.Foreign[0].ManagedBy)
 		})
 	}
 }
@@ -186,18 +190,6 @@ func TestFormatsLeaveHooksTheyDidNotWrite(t *testing.T) {
 	}
 }
 
-func TestInstallNeverAdoptsHooksAnotherManagerDeclares(t *testing.T) {
-	opts := writeUnrecordedClaudeConfig(t, func(s string) string {
-		return strings.Replace(s, `"type": "command"`, `"_managedBy": "skillshare:example", "type": "command"`, 1)
-	})
-
-	result, err := Install(AgentClaude, opts)
-
-	require.ErrorIs(t, err, ErrForeignHook)
-	require.Len(t, result.Foreign, 1)
-	assert.Equal(t, "skillshare", result.Foreign[0].ManagedBy)
-}
-
 func TestFailedConfigWriteKeepsTheOldRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	opts := claudeOptions(path)
@@ -233,21 +225,27 @@ func TestCheckReportsForeignHooksForUninspectedAgents(t *testing.T) {
 	assert.Equal(t, foreignNextStep, result.NextStep)
 }
 
-// A recorded command is not claimed under another matcher, nor where it
-// declares another manager.
-func TestRecordDoesNotClaimEntriesItDidNotWrite(t *testing.T) {
+// A copy of the application's command is not claimed under another matcher,
+// nor, recorded or not, where it declares another manager.
+func TestInstallDoesNotClaimEntriesItDidNotWrite(t *testing.T) {
 	for name, tc := range map[string]struct {
-		matcher string
-		fields  map[string]any
+		recorded bool
+		matcher  string
+		fields   map[string]any
 	}{
-		"other matcher":      {"Edit", nil},
-		"declares a manager": {"Bash", map[string]any{"_managedBy": "skillshare:example"}},
+		"other matcher":                 {true, "Edit", nil},
+		"declares a manager":            {true, "Bash", map[string]any{"_managedBy": "skillshare:example"}},
+		"declares a manager, no record": {false, "Bash", map[string]any{"_managedBy": "skillshare:example"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "settings.json")
 			opts := claudeOptions(path)
 			opts.Hooks = []Hook{{Event: EventPreToolUse, Matcher: ToolBash}}
-			result, err := Install(AgentClaude, opts)
+			install := Install
+			if !tc.recorded {
+				install = PlanInstall
+			}
+			result, err := install(AgentClaude, opts)
 			require.NoError(t, err)
 			root, err := decodeJSONConfig(path, result.Data)
 			require.NoError(t, err)
@@ -288,22 +286,19 @@ func TestFailedOwnershipWriteNamesTheOwnershipFile(t *testing.T) {
 	require.ErrorContains(t, err, "agent hook ownership "+ownershipPath(path))
 }
 
-func TestGroupTagNamesNoManager(t *testing.T) {
+// A group-level tag names no manager, so a takeover from that group sticks.
+func TestReplaceSticksUnderAGroupTag(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	config := `{"hooks":{"SessionStart":[{"_managedBy":"skillshare:example","hooks":[{"type":"command","command":"` + foreignCommand + `"}]}]}}`
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	opts := claudeOptions(path)
-
-	result, err := Install(AgentClaude, opts)
-	require.ErrorIs(t, err, ErrForeignHook)
-	require.Len(t, result.Foreign, 1)
-	assert.Empty(t, result.Foreign[0].ManagedBy)
-
 	takeOver := opts
 	takeOver.ReplaceForeign = true
-	_, err = Install(AgentClaude, takeOver)
+	_, err := Install(AgentClaude, takeOver)
 	require.NoError(t, err)
-	result, err = Install(AgentClaude, opts)
+
+	result, err := Install(AgentClaude, opts)
+
 	require.NoError(t, err)
 	assert.False(t, result.Changed)
 }
@@ -317,26 +312,13 @@ func TestReplaceRewritesAManagedMovedHook(t *testing.T) {
 	t.Setenv("PATH", bin)
 	// The same arguments from an executable PATH finds, tagged by a manager.
 	path := writeForeignClaudeConfig(t, `{"type":"command","command":"example agent-hook run `+testMarker+` # skillshare:kata"}`)
-	opts := claudeOptions(path)
-	takeOver := opts
+	takeOver := claudeOptions(path)
 	takeOver.ReplaceForeign = true
-	_, err := Install(AgentClaude, takeOver)
-	require.NoError(t, err)
 
-	result, err := Install(AgentClaude, opts)
+	result, err := Install(AgentClaude, takeOver)
 
 	require.NoError(t, err)
-	assert.False(t, result.Changed)
-}
-
-func TestExecFormArgumentsNeverNameAManager(t *testing.T) {
-	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","args":["`+testMarker+`","note # team:entry"]}`)
-
-	result, err := Install(AgentClaude, claudeOptions(path))
-
-	require.ErrorIs(t, err, ErrForeignHook)
-	require.Len(t, result.Foreign, 1)
-	assert.Empty(t, result.Foreign[0].ManagedBy)
+	assert.NotContains(t, string(result.Data), "skillshare")
 }
 
 func TestCodexOwnershipReadsTheWindowsCommand(t *testing.T) {
@@ -345,10 +327,13 @@ func TestCodexOwnershipReadsTheWindowsCommand(t *testing.T) {
 	planned, err := PlanInstall(AgentCodex, opts)
 	require.NoError(t, err)
 	// Another manager owns the Windows command of an otherwise identical hook.
-	config := strings.Replace(string(planned.Data), testMarker+`"`, testMarker+` # skillshare:example"`, 2)
-	config = strings.Replace(config, testMarker+` # skillshare:example"`, testMarker+`"`, 1)
-	require.Contains(t, config, `hook-test # skillshare:example"`)
-	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	root, err := decodeJSONConfig(path, planned.Data)
+	require.NoError(t, err)
+	handler := root["hooks"].(map[string]any)["Stop"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	handler["commandWindows"] = handler["commandWindows"].(string) + " # skillshare:example"
+	config, err := marshalJSONConfig(root)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, config, 0o600))
 
 	result, err := Install(AgentCodex, opts)
 

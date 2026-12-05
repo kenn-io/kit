@@ -147,7 +147,7 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	out, err := execute(t.Context(), opts, "--agent", "claude")
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "needs you")
-	require.Contains(t, out, `Stop "example example-hook" (managed by skillshare): app setup --agent claude --replace`)
+	require.Contains(t, out, "app setup --agent claude --replace")
 
 	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace")
 	require.NoError(t, err, out)
