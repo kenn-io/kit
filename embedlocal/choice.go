@@ -4,12 +4,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedconfig"
@@ -25,61 +22,17 @@ type Server struct {
 	Apps       []string `json:"apps"`
 }
 
-// validated returns s with its canonical URL, or an error for invalid fields.
-// Plaintext HTTP is allowed only to loopback, since several apps send text to
-// the recorded server without each opting in to trust a private network.
-// A port outside 1-65535 is refused, since no app could connect to it.
-func (s Server) validated() (Server, error) {
-	endpoint, err := serverEndpoint(s.URL)
-	if err != nil {
-		return Server{}, fmt.Errorf("invalid server URL: %w", err)
-	}
-	if !trimmedNonBlank(s.Model) || s.Dimensions <= 0 {
-		return Server{}, errors.New("server requires a trimmed model and positive dimensions")
-	}
-	seen := make(map[string]bool, len(s.Apps))
-	for _, app := range s.Apps {
-		if !trimmedNonBlank(app) || seen[app] {
-			return Server{}, errors.New("server apps must be trimmed, non-blank, and unique")
-		}
-		seen[app] = true
-	}
-	s.URL = endpoint
-	return s, nil
-}
-
-// serverEndpoint canonicalizes raw and refuses a port outside 1-65535.
-func serverEndpoint(raw string) (string, error) {
-	endpoint, err := embedconfig.CanonicalEndpoint(raw, false)
-	if err != nil {
-		return "", err
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return "", err
-	}
-	if port := u.Port(); port != "" {
-		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-			return "", errors.New("port must be between 1 and 65535")
-		}
-	}
-	return endpoint, nil
-}
-
-func trimmedNonBlank(s string) bool {
-	return s != "" && strings.TrimSpace(s) == s
-}
-
 // RecordServer records a server and the apps the user has allowed to use it.
 // Each call replaces the saved server and its whole app list, so an app left
 // out loses access; an empty list leaves every app without a server.
 // Errors wrapping atomicfile.ErrPublished or atomicfile.ErrNotDurable have
 // the same publication meaning as for RecordChoice.
 func RecordServer(s Server) error {
-	s, err := s.validated()
+	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, false)
 	if err != nil {
 		return fmt.Errorf("validate embedding server: %w", err)
 	}
+	s.URL = endpoint
 	data, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("encode embedding server: %w", err)
@@ -110,14 +63,9 @@ func ServerFor(app string) (Server, bool, error) {
 	if err != nil {
 		return Server{}, false, fmt.Errorf("read embedding server: %w", err)
 	}
-	// A newer writer's extra fields may narrow who can use the server.
 	var s Server
-	if err := json.Unmarshal(data, &s, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(data, &s); err != nil {
 		return Server{}, false, fmt.Errorf("decode embedding server: %w", err)
-	}
-	s, err = s.validated()
-	if err != nil {
-		return Server{}, false, fmt.Errorf("validate embedding server: %w", err)
 	}
 	if !slices.Contains(s.Apps, app) {
 		return Server{}, false, nil
