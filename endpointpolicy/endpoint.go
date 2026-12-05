@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -36,19 +37,33 @@ func CanonicalEndpoint(raw string, trustPrivateNetwork bool, subject string) (st
 	if !ok {
 		return "", fmt.Errorf("%sendpoint must include a host", prefix)
 	}
-	if parsed.User != nil {
-		return "", fmt.Errorf("%sendpoint must not include userinfo", prefix)
-	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("%sendpoint must not include a query or fragment", prefix)
-	}
-	if pathHasParentSegment(parsed.Path) {
-		return "", fmt.Errorf("%sendpoint path must not contain a parent segment", prefix)
+	if msg := structureError(parsed); msg != "" {
+		return "", fmt.Errorf("%sendpoint %s", prefix, msg)
 	}
 	if parsed.Scheme == "http" && !plaintextAllowed(addr, trustPrivateNetwork) {
 		return "", fmt.Errorf("%splaintext http requires loopback or an explicitly trusted private address", prefix)
 	}
 	return schemeHost(parsed) + strings.TrimRight(parsed.EscapedPath(), "/"), nil
+}
+
+// structureError describes the first structural problem in parsed, or returns
+// an empty string. A nonempty port must be between 1 and 65535.
+func structureError(parsed *url.URL) string {
+	if parsed.User != nil {
+		return "must not include userinfo"
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "must not include a query or fragment"
+	}
+	if pathHasParentSegment(parsed.Path) {
+		return "path must not contain a parent segment"
+	}
+	if port := parsed.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "port must be between 1 and 65535"
+		}
+	}
+	return ""
 }
 
 // pathHasParentSegment reports a decoded path piece that is exactly "..".

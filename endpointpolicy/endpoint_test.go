@@ -99,6 +99,24 @@ func TestCanonicalEndpointSubjects(t *testing.T) {
 	}
 }
 
+func TestCanonicalEndpointPortRange(t *testing.T) {
+	for _, tc := range []struct {
+		port string
+		ok   bool
+	}{{"0", false}, {"1", true}, {"65535", true}, {"65536", false}, {"99999", false}} {
+		t.Run(tc.port, func(t *testing.T) {
+			got, err := endpointpolicy.CanonicalEndpoint("https://example.test:"+tc.port, false, "catalog")
+			if !tc.ok {
+				require.EqualError(t, err, "catalog endpoint port must be between 1 and 65535")
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "https://example.test:"+tc.port, got)
+		})
+	}
+}
+
 func TestCanonicalEndpointCanonicalization(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{
 		{" HTTPS://Example.TEST:443/a%2Fb/// ", "https://example.test/a%2Fb"},
