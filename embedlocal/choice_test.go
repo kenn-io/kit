@@ -177,7 +177,7 @@ func TestServerChoice(t *testing.T) {
 	marker, err := os.ReadFile(filepath.Join(dir, "search-by-meaning"))
 	require.NoError(t, err)
 	assert.Equal(t, "yes\n", string(marker))
-	choice, ok, err := ServerFor("forge")
+	choice, ok, err := ServerFor("agentsview")
 	require.NoError(t, err)
 	assert.False(t, ok)
 	assert.NotEqual(t, server.Revision, choice.Revision)
@@ -197,7 +197,7 @@ func TestServerChoice(t *testing.T) {
 
 	for _, record := range []string{
 		"{",
-		`{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["agentsview"],"version":2}`,
+		`{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["agentsview"],"revision":"r","version":2}`,
 		`{"url":"http://192.0.2.1:4600","model":"m","dimensions":768,"apps":["app"],"revision":"r"}`,
 		`{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["agentsview"]}`,
 	} {
