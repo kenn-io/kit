@@ -115,19 +115,43 @@ func (o *ownership) want(event, matcher, command string) {
 	o.keep(event, matcher, command)
 }
 
+// hookText is an entry's command text in the forms ownership reads.
+type hookText struct {
+	command string   // shown, and with windows fingerprinted
+	windows string   // a nested handler's commandWindows
+	markers []string // each tested for the marker on its own
+	shell   []string // shell commands, whose trailing comment may name a manager
+}
+
+func shellText(command string) hookText {
+	return hookText{command: command, markers: []string{command}, shell: []string{command}}
+}
+
+// print returns the text an entry's fingerprint covers.
+func (t hookText) print() string {
+	if t.windows == "" {
+		return t.command
+	}
+	return t.command + "\x00" + t.windows
+}
+
+func (t hookText) contains(marker string) bool {
+	return slices.ContainsFunc(t.markers, func(text string) bool { return strings.Contains(text, marker) })
+}
+
 // claims reports whether a marker entry belongs to the application. fields
 // holds the entry's maps, most specific first, for the _managedBy key.
-func (o *ownership) claims(event, matcher, command string, fields ...map[string]any) bool {
-	if !strings.Contains(command, o.marker) {
+func (o *ownership) claims(event, matcher string, text hookText, fields ...map[string]any) bool {
+	if !text.contains(o.marker) {
 		return false
 	}
 	if o.replace {
 		return true
 	}
-	if managedBy(command, fields...) != "" {
+	if managedBy(text, fields...) != "" {
 		return false
 	}
-	hash := entryHash(event, matcher, command)
+	hash := entryHash(event, matcher, text.print())
 	if hashes, recorded := o.owned[o.marker]; recorded {
 		return slices.Contains(hashes, hash)
 	}
@@ -136,25 +160,28 @@ func (o *ownership) claims(event, matcher, command string, fields ...map[string]
 
 // owns is claims, noting a marker entry that is not the application's as
 // foreign.
-func (o *ownership) owns(event, matcher, command string, fields ...map[string]any) bool {
-	if o.claims(event, matcher, command, fields...) {
+func (o *ownership) owns(event, matcher string, text hookText, fields ...map[string]any) bool {
+	if o.claims(event, matcher, text, fields...) {
 		return true
 	}
-	if strings.Contains(command, o.marker) {
+	if text.contains(o.marker) {
 		o.foreign = append(o.foreign, ForeignHook{
-			Event: event, Matcher: matcher, Command: command, ManagedBy: managedBy(command, fields...),
+			Event: event, Matcher: matcher, Command: text.command, ManagedBy: managedBy(text, fields...),
 		})
 	}
 	return false
 }
 
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"
-// comment on command, or else by a "<manager>:<entry>" _managedBy key in the
-// first of fields that has one.
-func managedBy(command string, fields ...map[string]any) string {
-	if _, comment, ok := strings.CutLast(command, " # "); ok {
-		if manager, _, ok := strings.Cut(comment, ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
-			return manager
+// comment on one of text's shell commands, never an exec-form argument, or
+// else by a "<manager>:<entry>" _managedBy key in the first of fields that
+// has one.
+func managedBy(text hookText, fields ...map[string]any) string {
+	for _, command := range text.shell {
+		if _, comment, ok := strings.CutLast(command, " # "); ok {
+			if manager, _, ok := strings.Cut(comment, ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
+				return manager
+			}
 		}
 	}
 	for _, field := range fields {

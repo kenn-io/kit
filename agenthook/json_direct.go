@@ -53,7 +53,7 @@ func planDirectJSONConfig(
 		} else {
 			entry["command"] = command
 		}
-		owner.want(hook.name, hook.matcher, directJSONCommand(entry))
+		owner.want(hook.name, hook.matcher, directText(entry).print())
 		entries[i] = entry
 	}
 	hooksObject, err := jsonHooksObject(root, path, !uninstall)
@@ -116,7 +116,7 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 				continue
 			}
 			matcher, _ := entry["matcher"].(string)
-			if owner.owns(event, matcher, directJSONCommand(entry), entry) {
+			if owner.owns(event, matcher, directText(entry), entry) {
 				continue
 			}
 			kept = append(kept, rawEntry)
@@ -130,14 +130,15 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 	return nil
 }
 
-// directJSONCommand returns a direct entry's command text: its command,
-// bash, and powershell fields that are set, joined by single spaces.
-func directJSONCommand(entry map[string]any) string {
+// directText reads a direct entry: each of its command, bash and powershell
+// fields on its own for the marker, and all of them joined for the
+// fingerprint.
+func directText(entry map[string]any) hookText {
 	var fields []string
 	for _, field := range []string{"command", "bash", "powershell"} {
 		if command, _ := entry[field].(string); command != "" {
 			fields = append(fields, command)
 		}
 	}
-	return strings.Join(fields, " ")
+	return hookText{command: strings.Join(fields, " "), markers: fields, shell: fields}
 }

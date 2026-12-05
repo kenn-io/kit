@@ -121,7 +121,7 @@ func removeOwnedAgyHooks(group map[string]any, owner *ownership, path, name stri
 			entry, _ := rawEntry.(map[string]any)
 			handlers, nested := entry["hooks"].([]any)
 			if !nested {
-				if owner.owns(event, "", handlerCommand(rawEntry), entry) {
+				if owner.owns(event, "", nestedText(rawEntry), entry) {
 					removed++
 					continue
 				}
@@ -132,7 +132,7 @@ func removeOwnedAgyHooks(group map[string]any, owner *ownership, path, name stri
 			matcher, _ := entry["matcher"].(string)
 			for _, handler := range handlers {
 				fields, _ := handler.(map[string]any)
-				if owner.owns(event, matcher, handlerCommand(handler), fields, entry) {
+				if owner.owns(event, matcher, nestedText(handler), fields, entry) {
 					removed++
 					continue
 				}

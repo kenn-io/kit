@@ -24,7 +24,8 @@ type Options struct {
 	RepairCommand string
 	Items         func(agent string) ([]Item, error)
 	// ReplaceForeign lets hook items take over hooks containing the
-	// application's marker that it did not write.
+	// application's marker that it did not write. Run passes it to each
+	// Install through its context, so a caller's wrapper still applies.
 	ReplaceForeign bool
 }
 
@@ -38,9 +39,9 @@ type Item struct {
 	retrySetup   bool
 	noHooks      bool
 	workspaceDir string
-	// installReplacing installs with ReplaceForeign set.
-	installReplacing func(context.Context) error
 }
+
+type replaceForeignKey struct{}
 
 type entry struct {
 	agent agenthook.Agent
@@ -148,12 +149,12 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		install := e.item.Install
-		if opts.ReplaceForeign && e.item.installReplacing != nil {
-			install = e.item.installReplacing
-		}
-		if install != nil && !opts.CheckOnly {
-			if err := install(ctx); err != nil {
+		if e.item.Install != nil && !opts.CheckOnly {
+			installCtx := ctx
+			if opts.ReplaceForeign {
+				installCtx = context.WithValue(ctx, replaceForeignKey{}, true)
+			}
+			if err := e.item.Install(installCtx); err != nil {
 				installFailed[i] = true
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
 			}
@@ -167,7 +168,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
 		}
-		if status.State == StateForeign && e.item.installReplacing != nil {
+		if status.State == StateForeign && e.item.Install != nil {
 			status.NextStep = opts.setupCommand() + " --replace"
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()

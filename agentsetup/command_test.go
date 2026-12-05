@@ -127,13 +127,21 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	require.NoError(t, err)
 	path := filepath.Join(config, "settings.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}]}]}}`), 0o600))
+	wrapped := 0
 	opts := Options{Items: func(agent string) ([]Item, error) {
-		return []Item{Hooks(agent, agenthook.InstallOptions{
+		item := Hooks(agent, agenthook.InstallOptions{
 			Executable: executable,
 			Arguments:  []string{"example-hook"},
 			Marker:     "example-hook",
 			Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
-		})}, nil
+		})
+		// A caller's wrapper runs, with or without --replace.
+		install := item.Install
+		item.Install = func(ctx context.Context) error {
+			wrapped++
+			return install(ctx)
+		}
+		return []Item{item}, nil
 	}}
 
 	out, err := execute(t.Context(), opts, "--agent", "claude")
@@ -144,4 +152,5 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace")
 	require.NoError(t, err, out)
 	require.Contains(t, out, "1 hook in")
+	require.Equal(t, 2, wrapped)
 }

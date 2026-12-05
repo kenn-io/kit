@@ -286,3 +286,69 @@ func TestFailedOwnershipWriteNamesTheOwnershipFile(t *testing.T) {
 
 	require.ErrorContains(t, err, "agent hook ownership "+ownershipPath(path))
 }
+
+func TestReplaceDropsTheGroupManagerFromTakenHooks(t *testing.T) {
+	for name, others := range map[string]string{
+		"alone": "",
+		"mixed": `,{"type":"command","command":"other-hook"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			config := `{"hooks":{"SessionStart":[{"_managedBy":"skillshare:example","hooks":[{"type":"command","command":"` + foreignCommand + `"}` + others + `]}]}}`
+			require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+			opts := claudeOptions(path)
+			takeOver := opts
+			takeOver.ReplaceForeign = true
+			_, err := Install(AgentClaude, takeOver)
+			require.NoError(t, err)
+
+			result, err := Install(AgentClaude, opts)
+
+			require.NoError(t, err)
+			assert.False(t, result.Changed)
+			if others != "" {
+				assert.Contains(t, string(result.Data), `"_managedBy": "skillshare:example"`)
+				assert.Contains(t, string(result.Data), "other-hook")
+			}
+		})
+	}
+}
+
+func TestExecFormArgumentsNeverNameAManager(t *testing.T) {
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","args":["`+testMarker+`","note # team:entry"]}`)
+
+	result, err := Install(AgentClaude, claudeOptions(path))
+
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, result.Foreign, 1)
+	assert.Empty(t, result.Foreign[0].ManagedBy)
+}
+
+func TestCodexOwnershipReadsTheWindowsCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := InstallOptions{ConfigPath: path, Command: "/opt/hook " + testMarker, CommandPowerShell: "& 'C:\\hook.exe' " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventStop}}}
+	planned, err := PlanInstall(AgentCodex, opts)
+	require.NoError(t, err)
+	// Another manager owns the Windows command of an otherwise identical hook.
+	config := strings.Replace(string(planned.Data), testMarker+`"`, testMarker+` # skillshare:example"`, 2)
+	config = strings.Replace(config, testMarker+` # skillshare:example"`, testMarker+`"`, 1)
+	require.Contains(t, config, `hook-test # skillshare:example"`)
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+
+	result, err := Install(AgentCodex, opts)
+
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, result.Foreign, 1)
+	assert.Equal(t, "skillshare", result.Foreign[0].ManagedBy)
+}
+
+func TestDirectEntriesMatchTheMarkerInOneField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agenthook.json")
+	const other = `{"type":"command","bash":"echo --source","powershell":"shared-agent-hook-test status"}`
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"hooks":{"sessionStart":[`+other+`]}}`), 0o600))
+
+	result, err := Install(AgentCopilot, InstallOptions{ConfigPath: path, Command: "/opt/hook " + testMarker, CommandPowerShell: "& 'C:\\hook.exe' " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventStop}}})
+
+	require.NoError(t, err)
+	assert.Contains(t, string(result.Data), "echo --source")
+}

@@ -90,7 +90,7 @@ func applyNestedJSONHooks(
 			handler["timeout"] = hook.timeout
 		}
 		entry["hooks"] = []any{handler}
-		owner.adopt(hook.name, hook.matcher, handlerCommand(handler))
+		owner.adopt(hook.name, hook.matcher, nestedText(handler).print())
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
 	if uninstall {
@@ -204,7 +204,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			matcher, _ := entry["matcher"].(string)
 			for i, raw := range handlers {
 				handler, _ := raw.(map[string]any)
-				if !owner.owns(event, matcher, handlerCommand(raw), handler, entry) {
+				if !owner.owns(event, matcher, nestedText(raw), handler, entry) {
 					continue
 				}
 				slots = append(slots, slot{entry: entry, handlers: handlers, index: i})
@@ -254,6 +254,9 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 					owned.handlers[owned.index] = desiredHandler
 				}
 				keepJSONHook(owner, event, owned.desired, owned.handlers[owned.index])
+				if _, tagged := owned.entry["_managedBy"]; tagged {
+					owned.handlers[owned.index] = takenHook{owned.handlers[owned.index]}
+				}
 			}
 		}
 		keptEntries := make([]any, 0, len(entries))
@@ -262,10 +265,26 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			if ok && entry["hooks"] != nil {
 				handlers := entry["hooks"].([]any)
 				kept := make([]any, 0, len(handlers))
+				var taken []any
 				for _, handler := range handlers {
-					if handler != removed {
+					if hook, ok := handler.(takenHook); ok {
+						taken = append(taken, hook.handler)
+					} else if handler != removed {
 						kept = append(kept, handler)
 					}
+				}
+				// A hook taken from a group another manager tags leaves the
+				// tag behind, in a group of its own when others keep it.
+				if len(taken) > 0 && len(kept) > 0 {
+					split := maps.Clone(entry)
+					delete(split, "_managedBy")
+					split["hooks"] = taken
+					entry["hooks"] = kept
+					keptEntries = append(keptEntries, entry, split)
+					continue
+				} else if len(taken) > 0 {
+					delete(entry, "_managedBy")
+					kept = taken
 				}
 				if len(kept) == 0 && len(handlers) > 0 {
 					continue
@@ -300,7 +319,24 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 // keepJSONHook records a handler the written config holds in entry.
 func keepJSONHook(owner *ownership, event string, entry map[string]any, handler any) {
 	matcher, _ := entry["matcher"].(string)
-	owner.keep(event, matcher, handlerCommand(handler))
+	owner.keep(event, matcher, nestedText(handler).print())
+}
+
+// takenHook marks a handler install placed in a group another manager tags.
+type takenHook struct{ handler any }
+
+// nestedText reads a nested handler. Exec-form arguments are never a shell
+// comment.
+func nestedText(raw any) hookText {
+	handler, _ := raw.(map[string]any)
+	text := shellText(handlerCommand(raw))
+	text.windows, _ = handler["commandWindows"].(string)
+	if _, exec := handler["args"]; exec {
+		text.shell = nil
+	} else if text.windows != "" {
+		text.shell = append(text.shell, text.windows)
+	}
+	return text
 }
 
 // handlerCommand returns a nested handler's command text: its command, and
