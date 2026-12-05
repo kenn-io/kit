@@ -53,7 +53,7 @@ func TestForeignHooksNameTheirManager(t *testing.T) {
 	for name, tc := range map[string]struct{ group, manager string }{
 		"command comment": {`{"hooks":[{"type":"command","command":"` + foreignCommand + ` # skillshare:kata"}]}`, "skillshare"},
 		"managed key":     {`{"hooks":[{"type":"command","command":"` + foreignCommand + `","_managedBy":"skillshare:kata"}]}`, "skillshare"},
-		"group key":       {`{"_managedBy":"skillshare:kata","hooks":[{"type":"command","command":"` + foreignCommand + `"}]}`, ""},
+		"group key":       {`{"_managedBy":"skillshare:kata","hooks":[{"type":"command","command":"` + foreignCommand + `"}]}`, "skillshare"},
 		"exec arguments":  {`{"hooks":[{"type":"command","command":"/opt/other","args":["` + testMarker + `","note # team:entry"]}]}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestUninstallLeavesHooksItDidNotWrite(t *testing.T) {
 	foreign := `"SessionStart": [{"hooks":[{"type":"command","command":"` + foreignCommand + `"}]},`
 	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), `"SessionStart": [`, foreign, 1)), 0o600))
 
-	result, err := Uninstall(AgentClaude, path, testMarker)
+	result, err := Uninstall(AgentClaude, InstallOptions{ConfigPath: path, Marker: testMarker})
 
 	require.ErrorIs(t, err, ErrForeignHook)
 	assert.True(t, result.Changed)
@@ -132,7 +132,7 @@ func TestInstallAdoptsIdenticalUnrecordedHooks(t *testing.T) {
 	assert.False(t, result.Changed)
 	require.FileExists(t, ownershipPath(opts.ConfigPath))
 
-	result, err = Uninstall(AgentClaude, opts.ConfigPath, testMarker)
+	result, err = Uninstall(AgentClaude, InstallOptions{ConfigPath: opts.ConfigPath, Marker: testMarker})
 	require.NoError(t, err)
 	assert.True(t, result.Changed)
 	assert.NotContains(t, string(result.Data), testMarker)
@@ -142,9 +142,9 @@ func TestInstallAdoptsIdenticalUnrecordedHooks(t *testing.T) {
 func TestUninstallWithCommandAdoptsIdenticalUnrecordedHooks(t *testing.T) {
 	opts := writeUnrecordedClaudeConfig(t, func(s string) string { return s })
 
-	_, err := Uninstall(AgentClaude, opts.ConfigPath, testMarker)
+	_, err := Uninstall(AgentClaude, InstallOptions{ConfigPath: opts.ConfigPath, Marker: testMarker})
 	require.ErrorIs(t, err, ErrForeignHook)
-	result, err := UninstallWith(AgentClaude, opts)
+	result, err := Uninstall(AgentClaude, opts)
 	require.NoError(t, err)
 	assert.NotContains(t, string(result.Data), testMarker)
 }
@@ -173,7 +173,7 @@ func TestFormatsLeaveHooksTheyDidNotWrite(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, config, data)
 
-			result, err = Uninstall(tc.agent, path, testMarker)
+			result, err = Uninstall(tc.agent, InstallOptions{ConfigPath: path, Marker: testMarker})
 			require.ErrorIs(t, err, ErrForeignHook)
 			assert.False(t, result.Changed)
 			assert.Len(t, result.Foreign, 1)
@@ -183,7 +183,7 @@ func TestFormatsLeaveHooksTheyDidNotWrite(t *testing.T) {
 			result, err = Install(tc.agent, takeOver)
 			require.NoError(t, err)
 			assert.NotContains(t, string(result.Data), foreignCommand)
-			result, err = Uninstall(tc.agent, path, testMarker)
+			result, err = Uninstall(tc.agent, InstallOptions{ConfigPath: path, Marker: testMarker})
 			require.NoError(t, err)
 			assert.NotContains(t, string(result.Data), testMarker)
 		})
@@ -195,6 +195,8 @@ func TestFailedConfigWriteKeepsTheOldRecord(t *testing.T) {
 	opts := claudeOptions(path)
 	opts.Executable = "/opt/one"
 	_, err := Install(AgentClaude, opts)
+	require.NoError(t, err)
+	beforeConfig, err := os.ReadFile(path)
 	require.NoError(t, err)
 
 	original := writeAtomicFile
@@ -209,8 +211,20 @@ func TestFailedConfigWriteKeepsTheOldRecord(t *testing.T) {
 	writeAtomicFile = original
 	require.ErrorContains(t, err, "injected config write failure")
 
-	// The entry still in the config stays the application's.
-	_, err = Uninstall(AgentClaude, path, testMarker)
+	// Pre-publication failure must roll the sidecar back so the unwritten
+	// /opt/two entry is not recorded as owned.
+	optsTwo := claudeOptions(path)
+	optsTwo.Executable = "/opt/two"
+	plannedTwo, err := PlanInstall(AgentClaude, optsTwo)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, plannedTwo.Data, 0o600))
+	_, err = PlanUninstall(AgentClaude, InstallOptions{ConfigPath: path, Marker: testMarker})
+	require.ErrorIs(t, err, ErrForeignHook)
+
+	// Restore /opt/one config and confirm the originally installed entry is
+	// still owned and removable.
+	require.NoError(t, os.WriteFile(path, beforeConfig, 0o600))
+	_, err = Uninstall(AgentClaude, InstallOptions{ConfigPath: path, Marker: testMarker})
 	require.NoError(t, err)
 }
 
@@ -286,19 +300,43 @@ func TestFailedOwnershipWriteNamesTheOwnershipFile(t *testing.T) {
 	require.ErrorContains(t, err, "agent hook ownership "+ownershipPath(path))
 }
 
-// A group-level tag names no manager, so a takeover from that group sticks.
-func TestReplaceSticksUnderAGroupTag(t *testing.T) {
+// A group-level _managedBy tag marks its handlers foreign; takeover moves the
+// replaced handler into an untagged group while preserving remaining siblings
+// and the original group's tag.
+func TestReplaceMovesHandlerOutOfManagedGroupAndPreservesSiblings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	config := `{"hooks":{"SessionStart":[{"_managedBy":"skillshare:example","hooks":[{"type":"command","command":"` + foreignCommand + `"}]}]}}`
+	config := `{"hooks":{"SessionStart":[{"_managedBy":"skillshare:example","hooks":[{"type":"command","command":"` + foreignCommand + `"},{"type":"command","command":"other-tool sibling"}]}]}}`
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	opts := claudeOptions(path)
+
+	// Without --replace, an identical command inside a foreign-tagged group is still foreign.
+	planned, err := PlanInstall(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, planned.Foreign, 1)
+	assert.Equal(t, "skillshare", planned.Foreign[0].ManagedBy)
+
 	takeOver := opts
 	takeOver.ReplaceForeign = true
-	_, err := Install(AgentClaude, takeOver)
+	res, err := Install(AgentClaude, takeOver)
 	require.NoError(t, err)
+	assert.True(t, res.Changed)
+
+	// Remaining sibling stays inside the original _managedBy group; kit's new
+	// handler lives in a separate untagged group, so a normal reinstall succeeds.
+	root, err := decodeJSONConfig(path, res.Data)
+	require.NoError(t, err)
+	entries := root["hooks"].(map[string]any)["SessionStart"].([]any)
+	require.Len(t, entries, 2)
+	foreignGroup := entries[0].(map[string]any)
+	assert.Equal(t, "skillshare:example", foreignGroup["_managedBy"])
+	require.Len(t, foreignGroup["hooks"].([]any), 1)
+	assert.Equal(t, "other-tool sibling", foreignGroup["hooks"].([]any)[0].(map[string]any)["command"])
+
+	ownedGroup := entries[1].(map[string]any)
+	assert.Nil(t, ownedGroup["_managedBy"])
+	require.Len(t, ownedGroup["hooks"].([]any), 1)
 
 	result, err := Install(AgentClaude, opts)
-
 	require.NoError(t, err)
 	assert.False(t, result.Changed)
 }
@@ -363,4 +401,111 @@ func TestQuotedHashIsNotAManagerComment(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.False(t, result.Changed)
+}
+
+func TestPlanOperationsLeaveSidecarUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	opts := claudeOptions(path)
+	_, err := Install(AgentClaude, opts)
+	require.NoError(t, err)
+	sidecar := ownershipPath(path)
+	before, err := os.ReadFile(sidecar)
+	require.NoError(t, err)
+
+	_, err = PlanInstall(AgentClaude, opts)
+	require.NoError(t, err)
+	after, err := os.ReadFile(sidecar)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+
+	_, err = PlanUninstall(AgentClaude, opts)
+	require.NoError(t, err)
+	after, err = os.ReadFile(sidecar)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestCorruptOrUnsupportedSidecarFailsEvenWithReplace(t *testing.T) {
+	for name, body := range map[string]string{
+		"corrupt json":        "{not json",
+		"unsupported version": `{"version":99,"owned":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			require.NoError(t, os.WriteFile(ownershipPath(path), []byte(body), 0o600))
+			opts := claudeOptions(path)
+			opts.ReplaceForeign = true
+
+			_, err := Install(AgentClaude, opts)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), ownershipPath(path))
+		})
+	}
+}
+
+func TestFingerprintsPreserveArgvAndFieldBoundaries(t *testing.T) {
+	// Exec-form argv boundaries: ["a b","c"] vs ["a","b c"] must not collide.
+	h1 := map[string]any{"type": "command", "command": "/opt/ex", "args": []any{"a b", "c", testMarker}}
+	h2 := map[string]any{"type": "command", "command": "/opt/ex", "args": []any{"a", "b c", testMarker}}
+	assert.NotEqual(t, nestedText(h1).print(), nestedText(h2).print())
+
+	// Nested commandWindows-only marker is still detected.
+	winOnly := map[string]any{"type": "command", "command": "/opt/other", "commandWindows": "& 'C:\\ex.exe' " + testMarker}
+	assert.True(t, nestedText(winOnly).contains(testMarker))
+
+	// Direct JSON field names distinguish bash from powershell.
+	d1 := map[string]any{"bash": "echo " + testMarker}
+	d2 := map[string]any{"powershell": "echo " + testMarker}
+	assert.NotEqual(t, directText(d1).print(), directText(d2).print())
+
+	// Antigravity entries in another group name do not adopt as the app's own.
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := InstallOptions{ConfigPath: path, Command: "/opt/hook " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventStop}}}
+	require.NoError(t, os.WriteFile(path, []byte(`{"foreign-group":{"Stop":[{"type":"command","command":"/opt/hook `+testMarker+`"}]}}`), 0o600))
+	result, err := PlanInstall(AgentAgy, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, result.Foreign, 1)
+}
+
+func TestCheckIgnoresReplaceForeign(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"AfterAgent":[{"hooks":[{"type":"command","command":"`+foreignCommand+`"}]}]}}`), 0o600))
+	opts := InstallOptions{
+		ConfigPath:     path,
+		Command:        "/opt/hook " + testMarker,
+		Marker:         testMarker,
+		Hooks:          []Hook{{Event: EventStop}},
+		ReplaceForeign: true,
+	}
+
+	result, err := Check(t.Context(), AgentGemini, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckForeign, result.State, result.Reason)
+}
+
+func TestInstallAdoptsUnrecordedMovedExecutableWithoutSidecar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable stub")
+	}
+	oldBin, newBin := t.TempDir(), t.TempDir()
+	oldExe := filepath.Join(oldBin, "example")
+	newExe := filepath.Join(newBin, "example")
+	require.NoError(t, os.WriteFile(oldExe, []byte("#!/bin/sh\n"), 0o700))
+	require.NoError(t, os.WriteFile(newExe, []byte("#!/bin/sh\n"), 0o700))
+
+	path := filepath.Join(t.TempDir(), "settings.json")
+	oldOpts := claudeOptions(path)
+	oldOpts.Executable = oldExe
+	planned, err := PlanInstall(AgentClaude, oldOpts)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, planned.Data, 0o600))
+
+	// Upgrading from pre-sidecar config after the executable moved must adopt
+	// the existing untagged hook instead of failing with ErrForeignHook.
+	newOpts := claudeOptions(path)
+	newOpts.Executable = newExe
+	result, err := Install(AgentClaude, newOpts)
+	require.NoError(t, err)
+	assert.False(t, result.Changed)
+	require.FileExists(t, ownershipPath(path))
 }

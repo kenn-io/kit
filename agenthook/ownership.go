@@ -96,6 +96,11 @@ func addHash(set map[string]bool, event, matcher, command string) map[string]boo
 	return set
 }
 
+func (o *ownership) hasRecord() bool {
+	_, recorded := o.owned[o.marker]
+	return recorded
+}
+
 // adopt notes an entry the current registration writes, so an identical
 // unrecorded entry is the application's; keep notes one the written config
 // holds; want does both.
@@ -114,10 +119,11 @@ func (o *ownership) want(event, matcher, command string) {
 
 // hookText is an entry's command text in the forms ownership reads.
 type hookText struct {
-	command string   // shown, and with windows fingerprinted
-	windows string   // a nested handler's commandWindows
-	markers []string // each tested for the marker on its own
-	shell   []string // shell commands, whose trailing comment may name a manager
+	command  string   // shown to callers in ForeignHook.Command
+	printKey string   // typed fingerprint text; falls back to command + windows
+	windows  string   // a nested handler's commandWindows
+	markers  []string // each tested for the marker on its own
+	shell    []string // POSIX/PowerShell commands, whose trailing comment may name a manager
 }
 
 func shellText(command string) hookText {
@@ -126,6 +132,9 @@ func shellText(command string) hookText {
 
 // print returns the text an entry's fingerprint covers.
 func (t hookText) print() string {
+	if t.printKey != "" {
+		return t.printKey
+	}
 	if t.windows == "" {
 		return t.command
 	}
@@ -136,19 +145,20 @@ func (t hookText) contains(marker string) bool {
 	return slices.ContainsFunc(t.markers, func(text string) bool { return strings.Contains(text, marker) })
 }
 
-// claims reports whether a marker entry belongs to the application. hook is
-// the entry itself, read for its _managedBy key.
-func (o *ownership) claims(event, matcher string, text hookText, hook map[string]any) bool {
+// claims reports whether a marker entry belongs to the application. hook and
+// group are read for _managedBy keys. scope distinguishes namespaces such as
+// Antigravity group names without altering ForeignHook.Matcher.
+func (o *ownership) claims(event, scope string, text hookText, hook, group map[string]any) bool {
 	if !text.contains(o.marker) {
 		return false
 	}
 	if o.replace {
 		return true
 	}
-	if managedBy(text, hook) != "" {
+	if managedBy(text, hook, group) != "" {
 		return false
 	}
-	hash := entryHash(event, matcher, text.print())
+	hash := entryHash(event, scope, text.print())
 	if hashes, recorded := o.owned[o.marker]; recorded {
 		return slices.Contains(hashes, hash)
 	}
@@ -157,32 +167,46 @@ func (o *ownership) claims(event, matcher string, text hookText, hook map[string
 
 // owns is claims, noting a marker entry that is not the application's as
 // foreign.
-func (o *ownership) owns(event, matcher string, text hookText, hook map[string]any) bool {
-	if o.claims(event, matcher, text, hook) {
+func (o *ownership) owns(event, matcher string, text hookText, hook, group map[string]any) bool {
+	return o.ownsIn(event, matcher, matcher, text, hook, group)
+}
+
+func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, group map[string]any) bool {
+	if o.claims(event, scope, text, hook, group) {
 		return true
 	}
 	if text.contains(o.marker) {
 		o.foreign = append(o.foreign, ForeignHook{
-			Event: event, Matcher: matcher, Command: text.command, ManagedBy: managedBy(text, hook),
+			Event: event, Matcher: matcher, Command: text.command, ManagedBy: managedBy(text, hook, group),
 		})
 	}
 	return false
 }
 
+// mapManagedBy returns the manager named by a "<manager>:<entry>" _managedBy
+// key on m, or empty string when absent.
+func mapManagedBy(m map[string]any) string {
+	key, _ := m["_managedBy"].(string)
+	if manager, _, ok := strings.Cut(key, ":"); ok {
+		return strings.TrimSpace(manager)
+	}
+	return ""
+}
+
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"
 // comment on one of text's shell commands, never an exec-form argument, or
-// else by a "<manager>:<entry>" _managedBy key on the hook entry itself.
-func managedBy(text hookText, hook map[string]any) string {
+// else by a "<manager>:<entry>" _managedBy key on the hook entry or its
+// enclosing group.
+func managedBy(text hookText, hook, group map[string]any) string {
 	for _, command := range text.shell {
 		if manager, _, ok := strings.Cut(trailingComment(command), ":"); ok && manager != "" && !strings.ContainsAny(manager, " \t") {
 			return manager
 		}
 	}
-	key, _ := hook["_managedBy"].(string)
-	if manager, _, ok := strings.Cut(key, ":"); ok {
-		return strings.TrimSpace(manager)
+	if manager := mapManagedBy(hook); manager != "" {
+		return manager
 	}
-	return ""
+	return mapManagedBy(group)
 }
 
 // trailingComment returns the text of a shell comment that ends command, so a

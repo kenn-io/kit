@@ -154,7 +154,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			if opts.ReplaceForeign {
 				installCtx = context.WithValue(ctx, replaceForeignKey{}, true)
 			}
-			if err := e.item.Install(installCtx); err != nil {
+			if err := e.item.Install(installCtx); err != nil && !errors.Is(err, agenthook.ErrForeignHook) {
 				installFailed[i] = true
 				report.Rows[i].State, report.Rows[i].Reason = StateFailed, err.Error()
 			}

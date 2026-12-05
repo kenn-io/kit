@@ -86,9 +86,9 @@ func (h *hookCommand) mutation(op HookOperation, short string) *cobra.Command {
 		var result agenthook.Result
 		switch {
 		case op == HookUninstall && dryRun:
-			result, err = agenthook.PlanUninstallWith(agent, opts)
+			result, err = agenthook.PlanUninstall(agent, opts)
 		case op == HookUninstall:
-			result, err = agenthook.UninstallWith(agent, opts)
+			result, err = agenthook.Uninstall(agent, opts)
 		case dryRun:
 			result, err = agenthook.PlanInstall(agent, opts)
 		default:

@@ -162,7 +162,7 @@ func TestTrustCodexConformance(t *testing.T) {
 			t.Cleanup(func() { isTerminal = previous })
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example agent setup", Items: func(string) ([]Item, error) {
 				return []Item{{Name: "custom hook", Install: func(context.Context) error {
-					if _, err := agenthook.Uninstall(agenthook.AgentCodex, "", first.Marker); err != nil {
+					if _, err := agenthook.Uninstall(agenthook.AgentCodex, agenthook.InstallOptions{Marker: first.Marker}); err != nil {
 						return err
 					}
 					if _, err := agenthook.Install(agenthook.AgentCodex, outside); err != nil {

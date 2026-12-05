@@ -116,7 +116,7 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 				continue
 			}
 			matcher, _ := entry["matcher"].(string)
-			if owner.owns(event, matcher, directText(entry), entry) {
+			if owner.owns(event, matcher, directText(entry), entry, nil) {
 				continue
 			}
 			kept = append(kept, rawEntry)
@@ -131,14 +131,22 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 }
 
 // directText reads a direct entry: each of its command, bash and powershell
-// fields on its own for the marker, and all of them joined for the
-// fingerprint.
+// fields on its own for the marker, and all of them keyed by field name for
+// the fingerprint.
 func directText(entry map[string]any) hookText {
+	command, _ := entry["command"].(string)
+	bash, _ := entry["bash"].(string)
+	powershell, _ := entry["powershell"].(string)
 	var fields []string
-	for _, field := range []string{"command", "bash", "powershell"} {
-		if command, _ := entry[field].(string); command != "" {
-			fields = append(fields, command)
+	for _, value := range []string{command, bash, powershell} {
+		if value != "" {
+			fields = append(fields, value)
 		}
 	}
-	return hookText{command: strings.Join(fields, " "), markers: fields, shell: fields}
+	return hookText{
+		command:  strings.Join(fields, " "),
+		printKey: "command\x00" + command + "\x00bash\x00" + bash + "\x00powershell\x00" + powershell,
+		markers:  fields,
+		shell:    fields,
+	}
 }

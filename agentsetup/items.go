@@ -30,10 +30,6 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 			opts := opts
 			opts.ReplaceForeign = opts.ReplaceForeign || ctx.Value(replaceForeignKey{}) != nil
 			_, err := agenthook.Install(a, opts)
-			// Check reports the foreign hooks install left in place.
-			if errors.Is(err, agenthook.ErrForeignHook) {
-				return nil
-			}
 			return err
 		}
 	}

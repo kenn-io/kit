@@ -91,9 +91,8 @@
   workspace config's sidecar.
 - Claude exec-form hooks store the executable in `command` and its arguments
   in `args`. Install validation and removal must both match the marker against
-  `command` and `args` joined by single spaces, and ownership fingerprints use
-  the same text; changing one join without the other leaves installed hooks
-  that uninstall cannot find.
+  `command` and `args` joined by single spaces, while ownership fingerprints
+  preserve argv boundaries so distinct argument splits do not collide.
 - A profile whose harness refuses to start without certain top-level config
   fields declares them in `newConfigFields`; install seeds them only when it
   creates the config or finds it empty. Muse Code needs `schema_version`, and

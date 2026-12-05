@@ -195,7 +195,7 @@ func ownsHermesHook(owner *ownership, event string, entry *yaml.Node) bool {
 	}
 	command, ok := fields["command"].(string)
 	matcher, _ := fields["matcher"].(string)
-	return ok && owner.owns(event, matcher, shellText(command), fields)
+	return ok && owner.owns(event, matcher, shellText(command), fields, nil)
 }
 
 func appendHermesHookNode(hooks *yaml.Node, event string, hook hermesHook, path string) error {

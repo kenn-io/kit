@@ -66,7 +66,7 @@ func TestAgyReinstallAndUninstallKeepOtherHooks(t *testing.T) {
 	again, err := PlanInstall(AgentAgy, opts)
 	require.NoError(t, err)
 	assert.False(t, again.Changed)
-	removed, err := Uninstall(AgentAgy, path, testMarker)
+	removed, err := Uninstall(AgentAgy, InstallOptions{ConfigPath: path, Marker: testMarker})
 	require.NoError(t, err)
 
 	assert.True(t, removed.Changed)

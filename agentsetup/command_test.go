@@ -128,6 +128,7 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	path := filepath.Join(config, "settings.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}]}]}}`), 0o600))
 	wrapped := 0
+	var wrappedErrs []error
 	opts := Options{Items: func(agent string) ([]Item, error) {
 		item := Hooks(agent, agenthook.InstallOptions{
 			Executable: executable,
@@ -135,11 +136,13 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 			Marker:     "example-hook",
 			Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
 		})
-		// A caller's wrapper runs, with or without --replace.
+		// A caller's wrapper runs, with or without --replace, and sees ErrForeignHook on refusal.
 		install := item.Install
 		item.Install = func(ctx context.Context) error {
 			wrapped++
-			return install(ctx)
+			err := install(ctx)
+			wrappedErrs = append(wrappedErrs, err)
+			return err
 		}
 		return []Item{item}, nil
 	}}
@@ -148,9 +151,13 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "needs you")
 	require.Contains(t, out, "app setup --agent claude --replace")
+	require.Len(t, wrappedErrs, 1)
+	require.ErrorIs(t, wrappedErrs[0], agenthook.ErrForeignHook)
 
 	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace")
 	require.NoError(t, err, out)
 	require.Contains(t, out, "1 hook in")
 	require.Equal(t, 2, wrapped)
+	require.Len(t, wrappedErrs, 2)
+	require.NoError(t, wrappedErrs[1])
 }

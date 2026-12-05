@@ -55,6 +55,8 @@ func checkWorkspace(ctx context.Context, agent Agent, dir string) (string, bool)
 // A transient failure can cause Check to start Codex a second time.
 // Invalid install options return an error. Inspection failures return unknown.
 func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, error) {
+	// Check always diagnoses current ownership rather than simulating takeover.
+	opts.ReplaceForeign = false
 	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts)
 	if err != nil {
 		return CheckResult{}, err
@@ -191,7 +193,7 @@ func ownedRegistrations(root map[string]any, path string, owner *ownership) ([]o
 					return nil, fmt.Errorf("invalid hook handler for %s", event)
 				}
 				matcher, _ := group["matcher"].(string)
-				if owner.claims(event, matcher, nestedText(handler), handler) {
+				if owner.claims(event, matcher, nestedText(handler), handler, group) {
 					records = append(records, ownedRegistration{event, i, j, handler})
 				}
 			}

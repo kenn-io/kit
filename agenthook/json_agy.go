@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"runtime"
 )
 
 type agyHookPlan struct {
@@ -47,7 +48,7 @@ func planAgyJSONConfig(path string, owner *ownership, command string, hooks []na
 		} else if hook.matcher != "" {
 			return agyHookPlan{}, errors.New("agy only supports matchers on PreToolUse and PostToolUse hooks")
 		}
-		owner.want(hook.name, matcher, command)
+		owner.want(hook.name, agyScope(marker, matcher), agyText(handler).print())
 	}
 	var plan agyHookPlan
 	for name, raw := range root {
@@ -121,7 +122,7 @@ func removeOwnedAgyHooks(group map[string]any, owner *ownership, path, name stri
 			entry, _ := rawEntry.(map[string]any)
 			handlers, nested := entry["hooks"].([]any)
 			if !nested {
-				if owner.owns(event, "", nestedText(rawEntry), entry) {
+				if owner.ownsIn(event, "", agyScope(name, ""), agyText(rawEntry), entry, nil) {
 					removed++
 					continue
 				}
@@ -132,7 +133,7 @@ func removeOwnedAgyHooks(group map[string]any, owner *ownership, path, name stri
 			matcher, _ := entry["matcher"].(string)
 			for _, handler := range handlers {
 				fields, _ := handler.(map[string]any)
-				if owner.owns(event, matcher, nestedText(handler), fields) {
+				if owner.ownsIn(event, matcher, agyScope(name, matcher), agyText(handler), fields, entry) {
 					removed++
 					continue
 				}
@@ -165,4 +166,19 @@ func agyGroupEmpty(group map[string]any) bool {
 		}
 	}
 	return true
+}
+
+func agyScope(groupName, matcher string) string {
+	return groupName + "\x00" + matcher
+}
+
+// agyText reads an Antigravity handler. On Windows, Antigravity executes hooks
+// through cmd.exe where "#" is not a comment delimiter, so shell comment
+// parsing is skipped there.
+func agyText(raw any) hookText {
+	text := nestedText(raw)
+	if runtime.GOOS == "windows" {
+		text.shell = nil
+	}
+	return text
 }

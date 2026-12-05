@@ -181,6 +181,9 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				return result, err
 			}
+			// Config was not published; roll back the interim sidecar so
+			// unwritten new entries are not left marked as owned.
+			_ = state.write(state.interim, state.before)
 			return Result{}, err
 		}
 	}
@@ -190,20 +193,12 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	return result, published
 }
 
-// PlanUninstall computes removal of the application's commands containing
-// marker without writing the config file. A missing config is a successful
-// no-op. It is PlanUninstallWith with only ConfigPath and Marker set, so with
-// no record it removes nothing.
-func PlanUninstall(agent Agent, configPath, marker string) (Result, error) {
-	return PlanUninstallWith(agent, InstallOptions{ConfigPath: configPath, Marker: marker})
-}
-
-// PlanUninstallWith computes removal of the marker commands the application
+// PlanUninstall computes removal of the marker commands the application
 // recorded writing without writing the config file; with no record, of those
 // identical to the registration Executable or Command describes; with
 // ReplaceForeign, of all of them. Other marker commands stay and are returned
 // in Result.Foreign with ErrForeignHook. A missing config is a no-op.
-func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
+func PlanUninstall(agent Agent, opts InstallOptions) (Result, error) {
 	spec, ok := profiles[agent]
 	if !ok {
 		return Result{}, fmt.Errorf("unsupported agent hook integration %q", agent)
@@ -230,7 +225,7 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	data, changed, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, true, "", false)
+	data, changed, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, true, opts.WorkspaceDir, opts.ReplaceMoved)
 	if err != nil {
 		return Result{}, err
 	}
@@ -241,19 +236,12 @@ func PlanUninstallWith(agent Agent, opts InstallOptions) (Result, error) {
 	return result, nil
 }
 
-// Uninstall removes the application's commands containing marker from the
-// selected agent config. It is UninstallWith with only ConfigPath and Marker
-// set, so with no record it removes nothing.
-func Uninstall(agent Agent, configPath, marker string) (Result, error) {
-	return UninstallWith(agent, InstallOptions{ConfigPath: configPath, Marker: marker})
-}
-
-// UninstallWith removes the commands PlanUninstallWith selects, preserving
-// other hooks, then drops the application's record. It deletes a kit-owned
-// config file, such as Pi's extension module, once no hooks remain.
+// Uninstall removes the commands PlanUninstall selects, preserving other
+// hooks, then drops the application's record. It deletes a kit-owned config
+// file, such as Pi's extension module, once no hooks remain.
 // Callers must serialize concurrent mutations of the same config path.
-func UninstallWith(agent Agent, opts InstallOptions) (Result, error) {
-	result, err := PlanUninstallWith(agent, opts)
+func Uninstall(agent Agent, opts InstallOptions) (Result, error) {
+	result, err := PlanUninstall(agent, opts)
 	if err != nil && !errors.Is(err, ErrForeignHook) {
 		return result, err
 	}

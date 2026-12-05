@@ -93,10 +93,57 @@ func applyNestedJSONHooks(
 		owner.adopt(hook.name, hook.matcher, nestedText(handler).print())
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
+	if preserve && !owner.hasRecord() {
+		adoptMovedJSONHooks(hooksObject, desired, owner, dir)
+	}
 	if uninstall {
 		clear(desired)
 	}
 	return reconcileOwnedJSONHooks(hooksObject, desired, owner, path, dir, preserve)
+}
+
+// adoptMovedJSONHooks adopts unrecorded, untagged handlers whose only
+// difference from desired is a resolving executable path, so upgrading to
+// ownership tracking does not reject existing installations after a move.
+func adoptMovedJSONHooks(hooks map[string]any, desired map[string][]map[string]any, owner *ownership, dir string) {
+	for event, wanted := range desired {
+		entries, ok := hooks[event].([]any)
+		if !ok {
+			continue
+		}
+		for _, rawEntry := range entries {
+			entry, ok := rawEntry.(map[string]any)
+			if !ok {
+				continue
+			}
+			handlers, ok := entry["hooks"].([]any)
+			if !ok {
+				continue
+			}
+			matcher, _ := entry["matcher"].(string)
+			for _, raw := range handlers {
+				handler, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				text := nestedText(raw)
+				if !text.contains(owner.marker) || managedBy(text, handler, entry) != "" {
+					continue
+				}
+				for _, hook := range wanted {
+					wantMatcher, _ := hook["matcher"].(string)
+					if wantMatcher != matcher {
+						continue
+					}
+					desiredHandler := hook["hooks"].([]any)[0].(map[string]any)
+					if sameMovedHook(handler, desiredHandler, dir) {
+						owner.adopt(event, matcher, text.print())
+						break
+					}
+				}
+			}
+		}
+	}
 }
 
 func readJSONConfig(path string) (map[string]any, bool, error) {
@@ -204,17 +251,20 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			matcher, _ := entry["matcher"].(string)
 			for i, raw := range handlers {
 				handler, _ := raw.(map[string]any)
-				if !owner.owns(event, matcher, nestedText(raw), handler) {
+				if !owner.owns(event, matcher, nestedText(raw), handler, entry) {
 					continue
 				}
 				slots = append(slots, slot{entry: entry, handlers: handlers, index: i})
 			}
 		}
-		// Reserve matching moved handlers before assigning free slots.
+		// Reserve matching moved handlers before assigning free slots. Never
+		// reuse a group that carries another manager's _managedBy tag; leaving
+		// its slot unassigned removes the taken-over handler from the foreign
+		// group while the append pass writes the replacement in an untagged group.
 		for _, strict := range []bool{preserve, false} {
 			for i := range slots {
 				owned := &slots[i]
-				if owned.desired != nil {
+				if owned.desired != nil || mapManagedBy(owned.entry) != "" {
 					continue
 				}
 				existing, _ := owned.handlers[owned.index].(map[string]any)
@@ -230,7 +280,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		for _, owned := range slots {
-			if owned.desired == nil && len(owned.handlers) == 1 {
+			if owned.desired == nil && len(owned.handlers) == 1 && mapManagedBy(owned.entry) == "" {
 				for j, hook := range desired[event] {
 					if !used[j] {
 						owned.desired = hook
@@ -250,7 +300,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 				desiredHandler := owned.desired["hooks"].([]any)[0].(map[string]any)
 				// A takeover rewrites an entry naming a manager, which would
 				// otherwise stay foreign.
-				if preserve && managedBy(nestedText(existing), existing) == "" && sameMovedHook(existing, desiredHandler, dir) {
+				if preserve && managedBy(nestedText(existing), existing, owned.entry) == "" && sameMovedHook(existing, desiredHandler, dir) {
 					owned.handlers[owned.index] = existing
 				} else {
 					owned.handlers[owned.index] = desiredHandler
@@ -305,8 +355,10 @@ func keepJSONHook(owner *ownership, event string, entry map[string]any, handler 
 	owner.keep(event, matcher, nestedText(handler).print())
 }
 
-// nestedText reads a nested handler: an exec-form one as its command and
-// arguments joined by single spaces, which are never a shell comment.
+// nestedText reads a nested handler: an exec-form one preserves argv
+// boundaries in printKey while showing single-space joined words, and never
+// treats exec arguments as shell comments. Both command and commandWindows are
+// checked independently for the ownership marker.
 func nestedText(raw any) hookText {
 	handler, _ := raw.(map[string]any)
 	command, _ := handler["command"].(string)
@@ -314,11 +366,25 @@ func nestedText(raw any) hookText {
 	if args, exec := handler["args"]; exec {
 		words, _ := execWords(command, args)
 		joined := strings.Join(words, " ")
-		return hookText{command: joined, windows: windows, markers: []string{joined}}
+		markers := []string{joined}
+		var shell []string
+		if windows != "" {
+			markers = append(markers, windows)
+			shell = []string{windows}
+		}
+		return hookText{
+			command:  joined,
+			printKey: "exec\x00" + strings.Join(words, "\x00") + "\x00win\x00" + windows,
+			windows:  windows,
+			markers:  markers,
+			shell:    shell,
+		}
 	}
 	text := shellText(command)
+	text.printKey = "shell\x00" + command + "\x00win\x00" + windows
 	text.windows = windows
 	if windows != "" {
+		text.markers = append(text.markers, windows)
 		text.shell = append(text.shell, windows)
 	}
 	return text

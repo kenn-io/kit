@@ -694,10 +694,12 @@ func TestCheckCodexConformance(t *testing.T) {
 			client.Close()
 			require.NoError(t, err)
 		case CheckOK:
-			path := filepath.Join(dir, "hooks.json")
-			data, err := os.ReadFile(path)
+			// Modify the owned hook via Install (different timeout) so the
+			// sidecar records ownership while Codex's native hook hash changes.
+			modified := opts
+			modified.Hooks = []Hook{{Event: EventStop, Timeout: 15 * time.Second}}
+			_, err := Install(AgentCodex, modified)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "example-marker", "example-marker changed")), 0o600))
 		case CheckModified:
 		default:
 			require.FailNow(t, "unexpected conformance transition", string(want))
