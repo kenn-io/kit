@@ -2,7 +2,7 @@
 type: Guide
 title: Adopting the Kenn documentation profile
 description: Use the Kenn OKF metadata profile and check meaningful documentation edits.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-11-26T16:11:19Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T01:55:10Z" }
 ---
 
 # Adopting the Kenn documentation profile
@@ -111,9 +111,10 @@ A managed skill's timestamp covers its entire tracked bundle. Adding,
 deleting, or meaningfully changing a resource requires a later
 `metadata.generated.at` and the actual editor in `metadata.generated.by`.
 Mode-only changes and Markdown formatting changes that render the same do
-not count. An unmanaged nested `SKILL.md` and its resources belong to the
-enclosing managed skill. Do not add Kenn frontmatter to bundle resources.
+not count. A nested `SKILL.md` and its resources belong to the enclosing
+managed skill. Do not add Kenn frontmatter to bundle resources.
 
-When a live tracked `SKILL.md` is at the repository root, unscoped checks
-require explicitly opting in the root skill. Select ordinary document paths
-for read-only checks; `-fix` does not rewrite root-bundle descendants.
+When a live tracked `SKILL.md` is at the repository root, it owns every
+descendant as a bundle resource across check, `-changed`, and `-fix` modes.
+Opt it in with `-managed-skill SKILL.md`, or pass `-exclude SKILL.md` to
+lift the root boundary and check ordinary documents.

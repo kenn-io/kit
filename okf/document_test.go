@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"go.kenn.io/kit/okf"
 )
@@ -44,4 +45,42 @@ func TestEditMetadata(t *testing.T) {
 	assert.Equal(t, "editor", updated.Field("x-info", "by").Value)
 	assert.Nil(t, updated.Field("missing", "key"))
 	assert.Equal(t, body, string(updated.Body))
+}
+
+func TestFieldMergeAndAliasResolution(t *testing.T) {
+	src := "---\na: &a {by: first, at: first}\nb: &b {by: second, at: second}\nmerged: {<<: [*a, *b], by: null}\nquoted: {'<<': *a}\nalias: *a\n---\n"
+	doc, err := okf.Parse([]byte(src))
+	require.NoError(t, err)
+	at := doc.Field("merged", "at")
+	require.NotNil(t, at)
+	assert.Equal(t, "first", at.Value)
+	by := doc.Field("merged", "by")
+	require.NotNil(t, by)
+	assert.Equal(t, "!!null", by.ShortTag())
+	assert.Nil(t, doc.Field("quoted", "by"))
+	aliasAt := doc.Field("alias", "at")
+	require.NotNil(t, aliasAt)
+	assert.Equal(t, "first", aliasAt.Value)
+
+	// Guard against hand-constructed cyclic alias or merge graphs.
+	cycleAlias := &yaml.Node{Kind: yaml.AliasNode}
+	cycleAlias.Alias = cycleAlias
+	cyclic := &okf.Document{
+		Metadata: yaml.Node{
+			Kind: yaml.MappingNode,
+			Tag:  "!!map",
+			Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "loop"},
+				cycleAlias,
+			},
+		},
+	}
+	assert.Nil(t, cyclic.Field("loop", "x"))
+
+	mergeLoop := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	mergeLoop.Content = []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"},
+		mergeLoop,
+	}
+	assert.Nil(t, (&okf.Document{Metadata: *mergeLoop}).Field("missing"))
 }

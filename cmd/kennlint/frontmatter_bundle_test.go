@@ -150,19 +150,6 @@ func TestRootSkillChangedUnmanagedNestedSkill(t *testing.T) {
 	assert.Zero(t, n, errs.String())
 }
 
-// The command never lists a nested skill as managed, so ownership by a managed
-// nested skill is checked on the helper that applies it.
-func TestBundleChangeManagedNestedSkillOwnsItsFiles(t *testing.T) {
-	changes := map[string]string{"a/nested/references/n.md": "A"}
-	managed := map[string]struct{}{"a": {}, "a/nested": {}}
-	resource, err := frontmatterBundleChange(t.Context(), t.TempDir(), "", "a", changes, managed)
-	require.NoError(t, err)
-	assert.Empty(t, resource, "the parent must not see files a managed nested skill owns")
-	resource, err = frontmatterBundleChange(t.Context(), t.TempDir(), "", "a/nested", changes, managed)
-	require.NoError(t, err)
-	assert.Equal(t, "a/nested/references/n.md", resource)
-}
-
 func TestScopedSkillBundleChanges(t *testing.T) {
 	isolateFrontmatterGit(t)
 	for _, tc := range []struct {

@@ -90,9 +90,9 @@ func TestFrontmatterSkipsSkillBundles(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	_, err := runFrontmatter(t.Context(), nil, &stdout, &stderr)
 	require.ErrorContains(t, err, "root SKILL.md")
-	n, err := runFrontmatter(t.Context(), []string{"docs", "page.md", "skills"}, &stdout, &stderr)
+	n, err := runFrontmatter(t.Context(), []string{"-exclude", "SKILL.md"}, &stdout, &stderr)
 	require.NoError(t, err)
-	assert.Equal(t, 3, n, "explicit read-only selections still check ordinary documents, not nested bundles")
+	assert.Equal(t, 3, n, "excluding root SKILL.md checks ordinary documents while still skipping nested bundles")
 	assert.Equal(t, "docs/skill.md: missing opening --- frontmatter delimiter\n"+
 		"page.md: missing opening --- frontmatter delimiter\n"+
 		"skills/unrelated/page.md: missing opening --- frontmatter delimiter\n", stderr.String())

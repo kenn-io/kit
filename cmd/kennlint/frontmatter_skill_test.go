@@ -375,7 +375,7 @@ func TestManagedSkillPatternOutsideSelection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, errs.String())
 	_, err = runFrontmatter(t.Context(), []string{"-managed-skill", "missing/**/SKILL.md", "docs"}, &out, &errs)
-	require.ErrorContains(t, err, "matches no tracked SKILL.md")
+	require.ErrorContains(t, err, "matches no eligible tracked SKILL.md")
 }
 
 func TestFrontmatterDocumentSymlinkSkillExclusions(t *testing.T) {
@@ -448,7 +448,7 @@ func TestSkillV03TimestampsAndExtensions(t *testing.T) {
 	assert.Empty(t, skillProblems(after))
 }
 
-func TestSkillReviewLiveRoot(t *testing.T) {
+func TestSkillLiveRootBoundary(t *testing.T) {
 	isolateFrontmatterGit(t)
 	repo := gittest.NewRepoWithCommit(t)
 	t.Chdir(repo.Root)
@@ -464,7 +464,7 @@ func TestSkillReviewLiveRoot(t *testing.T) {
 	assert.Contains(t, errs.String(), "docs/page.md")
 }
 
-func TestSkillReviewNativeTimestamps(t *testing.T) {
+func TestSkillNativeTimestamps(t *testing.T) {
 	for _, timestamp := range []string{"2026-11-17", "2026-11-17T12:00:00Z", "2026-11-17T13:00:00+01:00"} {
 		b, err := okf.Parse([]byte(strings.ReplaceAll(strings.ReplaceAll(skillHeader, "2026-11-17T12:00:00Z", timestamp), "\"", "")))
 		require.NoError(t, err)
@@ -472,22 +472,63 @@ func TestSkillReviewNativeTimestamps(t *testing.T) {
 	}
 }
 
-func TestSkillReviewAliasFixIsolation(t *testing.T) {
-	src := "---\nname: example\ndescription: Example\nx-defaults: &defaults\n  x-sync: [one, two]\nmetadata: *defaults\n---\n# Skill\n"
+func TestSkillAliasFixIsolation(t *testing.T) {
+	src := "---\nname: example\ndescription: Example\nx-defaults: &defaults\n  x-sync: [one, two]\nx-unrelated: &unrelated\n  keep: true\nx-unrelated-copy: *unrelated\nmetadata: *defaults\n---\n# Skill\n"
 	b, err := okf.Parse([]byte(src))
 	require.NoError(t, err)
 	changed, _ := fixSkill(b, "human:test")
 	require.True(t, changed)
 	data, err := b.Marshal()
 	require.NoError(t, err)
+	assert.Contains(t, string(data), "*unrelated", "unrelated aliases stay intact")
 	after, err := okf.Parse(data)
 	require.NoError(t, err)
-	assert.Nil(t, mappingField(after.Field("x-defaults"), "type"))
-	assert.Nil(t, mappingField(after.Field("x-defaults"), "generated"))
+	assert.Nil(t, after.Field("x-defaults", "type"))
+	assert.Nil(t, after.Field("x-defaults", "generated"))
+	assert.Empty(t, skillProblems(after))
+
+	// Metadata inherited through a merge key is copied onto root instead of mutating the anchor.
+	merged := "---\nname: example\ndescription: Example\nx-base: &base\n  metadata:\n    x-sync: [one]\n<<: *base\n---\n# Skill\n"
+	b, err = okf.Parse([]byte(merged))
+	require.NoError(t, err)
+	changed, _ = fixSkill(b, "human:test")
+	require.True(t, changed)
+	data, err = b.Marshal()
+	require.NoError(t, err)
+	after, err = okf.Parse(data)
+	require.NoError(t, err)
+	assert.Nil(t, after.Field("x-base", "metadata", "type"))
+	assert.Nil(t, after.Field("x-base", "metadata", "generated"))
 	assert.Empty(t, skillProblems(after))
 }
 
-func TestSkillReviewExternalResourceSymlink(t *testing.T) {
+func TestSkillIncompleteFixReportsOnDiskProblems(t *testing.T) {
+	root := t.TempDir()
+	const src = "---\nname: example\ndescription: Example\nmetadata:\n  status: bogus\n---\nBody\n"
+	full := filepath.Join(root, "SKILL.md")
+	require.NoError(t, os.WriteFile(full, []byte(src), 0o600))
+	plainProblems, _, err := checkManagedSkill(full, []byte(src), false, "")
+	require.NoError(t, err)
+	require.Len(t, plainProblems, 4)
+
+	fixProblems, changed, err := checkManagedSkill(full, []byte(src), true, "human:test")
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, plainProblems, fixProblems, "an unwritten -fix must report the problems still on disk")
+	got, err := os.ReadFile(full)
+	require.NoError(t, err)
+	assert.Equal(t, src, string(got))
+
+	// Missing metadata without -by still surfaces both what is missing and how to supply -by.
+	const bare = "---\nname: example\ndescription: Example\n---\nBody\n"
+	require.NoError(t, os.WriteFile(full, []byte(bare), 0o600))
+	fixProblems, changed, err = checkManagedSkill(full, []byte(bare), true, "")
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, []string{"metadata must be a mapping", "metadata.generated.by: supply -by ACTOR"}, fixProblems)
+}
+
+func TestSkillExternalResourceSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks require privileges on Windows")
 	}
@@ -516,7 +557,7 @@ func TestSkillReviewExternalResourceSymlink(t *testing.T) {
 	assert.Equal(t, src, string(got))
 }
 
-func TestSkillReviewUnlistedRootScope(t *testing.T) {
+func TestSkillUnlistedRootScope(t *testing.T) {
 	isolateFrontmatterGit(t)
 	repo := gittest.NewRepoWithCommit(t)
 	t.Chdir(repo.Root)
@@ -525,21 +566,28 @@ func TestSkillReviewUnlistedRootScope(t *testing.T) {
 	const resource = "# Portable resource\n"
 	repo.WriteFile("references/page.md", resource)
 	repo.Run("add", ".")
+	for _, args := range [][]string{
+		nil,
+		{"docs/page.md"},
+		{"-fix", "-by", "human:test", "-type-rule", "**=Guide", "references/page.md"},
+	} {
+		var out, errs bytes.Buffer
+		_, err := runFrontmatter(t.Context(), args, &out, &errs)
+		require.ErrorContains(t, err, "root SKILL.md")
+		require.ErrorContains(t, err, "-exclude SKILL.md")
+	}
+	// Excluding the root SKILL.md lifts the root boundary across modes.
 	var out, errs bytes.Buffer
-	_, err := runFrontmatter(t.Context(), nil, &out, &errs)
-	require.ErrorContains(t, err, "root SKILL.md")
-	n, err := runFrontmatter(t.Context(), []string{"docs/page.md"}, &out, &errs)
+	n, err := runFrontmatter(t.Context(), []string{"-exclude", "SKILL.md", "docs/page.md"}, &out, &errs)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, errs.String())
 	assert.Contains(t, errs.String(), "docs/page.md")
-	_, err = runFrontmatter(t.Context(), []string{"-fix", "-by", "human:test", "-type-rule", "**=Guide", "references/page.md"}, &out, &errs)
-	require.ErrorContains(t, err, "read-only")
 	got, err := os.ReadFile("references/page.md")
 	require.NoError(t, err)
 	assert.Equal(t, resource, string(got))
 }
 
-func TestSkillReviewAnchoredSnapshots(t *testing.T) {
+func TestSkillAnchoredSnapshots(t *testing.T) {
 	for _, header := range []string{
 		"metadata: &original {x-sync: [one, true]}\nx-snapshot: *original\n",
 		"metadata:\n  type: Skill\n  generated: &original {x-audit: [one, true]}\n  x-snapshot: *original\n",
@@ -564,7 +612,7 @@ func TestSkillReviewAnchoredSnapshots(t *testing.T) {
 	}
 }
 
-func TestSkillReviewWholeRootSelections(t *testing.T) {
+func TestSkillRootSelections(t *testing.T) {
 	isolateFrontmatterGit(t)
 	repo := gittest.NewRepoWithCommit(t)
 	t.Chdir(repo.Root)
@@ -599,11 +647,12 @@ func TestSkillReviewWholeRootSelections(t *testing.T) {
 			}
 		})
 	}
+	// Under an opted-in root SKILL.md, selecting a descendant treats it as a
+	// resource in plain checks as well as -changed and -fix.
 	var out, errs bytes.Buffer
-	n, err := runFrontmatter(t.Context(), []string{"docs/page.md"}, &out, &errs)
+	n, err := runFrontmatter(t.Context(), []string{"-managed-skill", "SKILL.md", "docs/page.md"}, &out, &errs)
 	require.NoError(t, err)
-	assert.Equal(t, 1, n, "explicit ordinary document paths remain readable")
-	assert.Contains(t, errs.String(), "docs/page.md")
+	assert.Zero(t, n, errs.String())
 	for _, file := range []string{"references/x.md", "assets/t.md", "docs/page.md"} {
 		got, err := os.ReadFile(file)
 		require.NoError(t, err)
@@ -611,7 +660,7 @@ func TestSkillReviewWholeRootSelections(t *testing.T) {
 	}
 }
 
-func TestFrontmatterReviewAncestorSymlinks(t *testing.T) {
+func TestFrontmatterAncestorSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks require privileges on Windows")
 	}
@@ -657,7 +706,7 @@ func TestFrontmatterReviewAncestorSymlinks(t *testing.T) {
 	}
 }
 
-func TestSkillReviewAncestorSymlinks(t *testing.T) {
+func TestSkillAncestorSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks require privileges on Windows")
 	}

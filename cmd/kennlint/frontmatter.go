@@ -80,12 +80,12 @@ func frontmatterInSkillDirectory(file string, skillDirs map[string]struct{}) boo
 	return false
 }
 
-// frontmatterTracked lists tracked Markdown files and the directories that
-// hold a SKILL.md.
 func isSkillFile(file string) bool {
 	return path.Base(file) == "SKILL.md"
 }
 
+// frontmatterTracked lists tracked Markdown files and the directories that
+// hold a live SKILL.md.
 func frontmatterTracked(ctx context.Context, root string) ([]string, map[string]struct{}, error) {
 	data, err := frontmatterGit(ctx, root, "ls-files", "-z", "--cached", "--deduplicate", "--", "*.md")
 	if err != nil {
@@ -138,6 +138,10 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 		return 0, err
 	}
 	root := strings.TrimSpace(string(rootBytes))
+	resolvedRoot, err := pathresolve.EvalSymlinks(root)
+	if err != nil {
+		return 0, fmt.Errorf("resolve repository root: %w", err)
+	}
 	selected, err := frontmatterPaths(root, flags.Args())
 	if err != nil {
 		return 0, err
@@ -149,12 +153,11 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 	var targets []string
 	var eligibleSkills, owners []string
 	docCount := 0
-	_, rootSkill := skillDirs["."]
-	// With an opted-in root skill, a scoped change check treats descendants as
-	// resources, including when the selected resource has already been removed.
-	rootResources := rootSkill && *changed != "" && len(selected) != 0 && !slices.Contains(selected, ".") &&
-		frontmatterSelected("SKILL.md", nil, excludes) &&
-		slices.ContainsFunc(managedSkills, func(pattern string) bool { return frontmatterGlob(pattern, "SKILL.md") })
+	_, hasRootSkill := skillDirs["."]
+	rootSkill := hasRootSkill && frontmatterSelected("SKILL.md", nil, excludes)
+	if hasRootSkill && !rootSkill {
+		delete(skillDirs, ".")
+	}
 
 	for _, file := range files {
 		if !frontmatterSelected(file, nil, excludes) {
@@ -165,8 +168,8 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 		if !skill && !inScope {
 			continue
 		}
-		if rootSkill && file != "SKILL.md" && (*fix || rootResources || len(selected) == 0 || slices.Contains(selected, ".") || skill) {
-			continue // Root-bundle descendants are writable only as the listed root skill.
+		if rootSkill && file != "SKILL.md" {
+			continue // A live root SKILL.md owns every descendant as a bundle resource.
 		}
 		container := file
 		if skill {
@@ -190,10 +193,10 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 			eligibleSkills = append(eligibleSkills, file)
 		}
 		optedIn := skill && slices.ContainsFunc(managedSkills, func(pattern string) bool { return frontmatterGlob(pattern, file) })
-		if (skill && !optedIn) || (!inScope && *changed == "") {
+		if (skill && !optedIn) || (!inScope && *changed == "" && (!rootSkill || file != "SKILL.md")) {
 			continue
 		}
-		beyond, resolveErr := frontmatterResolvesBeyondBoundary(root, file, skillDirs, excludes)
+		beyond, resolveErr := frontmatterResolvesBeyondBoundary(root, resolvedRoot, file, skillDirs, excludes)
 		if resolveErr != nil {
 			return 0, resolveErr
 		}
@@ -212,11 +215,11 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	for _, pattern := range managedSkills {
 		if !slices.ContainsFunc(eligibleSkills, func(file string) bool { return frontmatterGlob(pattern, file) }) {
-			return 0, fmt.Errorf("-managed-skill pattern %q matches no tracked SKILL.md", pattern)
+			return 0, fmt.Errorf("-managed-skill pattern %q matches no eligible tracked SKILL.md", pattern)
 		}
 	}
-	if rootSkill && len(targets) == 0 && !rootResources {
-		return 0, errors.New("root SKILL.md makes document scope ambiguous: select ordinary document paths for read-only checks; -fix protects all root-bundle descendants")
+	if rootSkill && !slices.Contains(owners, "SKILL.md") {
+		return 0, errors.New("root SKILL.md owns the repository tree: opt it in with -managed-skill SKILL.md, or pass -exclude SKILL.md to check ordinary documents")
 	}
 	if *description != "" && docCount != 1 {
 		return 0, errors.New("-description requires exactly one selected file")
@@ -275,17 +278,13 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 // bundle, or on an excluded path. Such a document, and any SKILL.md reached
 // through an alias, is never read or rewritten through its alias; an eligible
 // in-repository document alias stays supported.
-func frontmatterResolvesBeyondBoundary(root, file string, skillDirs map[string]struct{}, excludes []string) (bool, error) {
+func frontmatterResolvesBeyondBoundary(root, resolvedRoot, file string, skillDirs map[string]struct{}, excludes []string) (bool, error) {
 	resolved, err := pathresolve.EvalSymlinks(filepath.Join(root, filepath.FromSlash(file)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("%s: resolve symlink: %w", file, err)
-	}
-	resolvedRoot, err := pathresolve.EvalSymlinks(root)
-	if err != nil {
-		return false, fmt.Errorf("resolve repository root: %w", err)
 	}
 	rel, relErr := filepath.Rel(resolvedRoot, resolved)
 	inside := relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
@@ -472,7 +471,7 @@ func frontmatterStaleDates(ctx context.Context, root, ref string, files, owners,
 			}
 		}
 		if skill {
-			resource, err := frontmatterBundleChange(ctx, root, base, path.Dir(file), changes, managed)
+			resource, err := frontmatterBundleChange(ctx, root, base, path.Dir(file), changes)
 			if err != nil {
 				return nil, err
 			}
@@ -485,7 +484,7 @@ func frontmatterStaleDates(ctx context.Context, root, ref string, files, owners,
 		if !inferred[owner] || direct[owner] || changes[owner] == "A" {
 			continue
 		}
-		finding, err := frontmatterIndirectSkill(ctx, root, base, owner, selectedChanges, managed)
+		finding, err := frontmatterIndirectSkill(ctx, root, base, owner, selectedChanges)
 		if err != nil {
 			return nil, err
 		}
@@ -498,8 +497,8 @@ func frontmatterStaleDates(ctx context.Context, root, ref string, files, owners,
 
 // Check only the provenance of an indirectly selected skill. The owner is
 // never fixed, and first-time provenance adoption has no timestamp to advance.
-func frontmatterIndirectSkill(ctx context.Context, root, base, owner string, changes map[string]string, managed map[string]struct{}) (*frontmatterStale, error) {
-	resource, err := frontmatterBundleChange(ctx, root, base, path.Dir(owner), changes, managed)
+func frontmatterIndirectSkill(ctx context.Context, root, base, owner string, changes map[string]string) (*frontmatterStale, error) {
+	resource, err := frontmatterBundleChange(ctx, root, base, path.Dir(owner), changes)
 	if err != nil || resource == "" {
 		return nil, err
 	}
@@ -525,7 +524,7 @@ func frontmatterIndirectSkill(ctx context.Context, root, base, owner string, cha
 		finding.problems = []string{fmt.Sprintf("bundle file %s changed, but skill metadata cannot be read: %v", resource, err)}
 		return finding, nil
 	}
-	if problems := generatedProblems(after.Field("metadata", "generated"), "metadata.generated"); len(problems) != 0 {
+	if problems := generatedProblems(after, "", "metadata"); len(problems) != 0 {
 		finding.problems = problems
 		return finding, nil
 	}
@@ -566,14 +565,11 @@ func frontmatterChanges(ctx context.Context, root, base string) (map[string]stri
 // skill in dir, other than its SKILL.md, whose change is
 // meaningful: any addition, deletion, type change or byte change, except that
 // Markdown edits must change the rendered content.
-func frontmatterBundleChange(ctx context.Context, root, base, dir string, changes map[string]string, managed map[string]struct{}) (string, error) {
+func frontmatterBundleChange(ctx context.Context, root, base, dir string, changes map[string]string) (string, error) {
 	var names []string
 	for name := range changes {
 		if dir != "." && !strings.HasPrefix(name, dir+"/") || name == path.Join(dir, "SKILL.md") {
 			continue
-		}
-		if frontmatterNestedSkill(name, dir, managed) {
-			continue // A managed nested skill owns its subtree and its own provenance.
 		}
 		names = append(names, name)
 	}
@@ -599,15 +595,4 @@ func frontmatterBundleChange(ctx context.Context, root, base, dir string, change
 		}
 	}
 	return "", nil
-}
-
-// frontmatterNestedSkill reports whether name lies in a managed skill
-// directory strictly below dir.
-func frontmatterNestedSkill(name, dir string, managed map[string]struct{}) bool {
-	for d := path.Dir(name); d != dir && d != "."; d = path.Dir(d) {
-		if _, ok := managed[d]; ok {
-			return true
-		}
-	}
-	return false
 }

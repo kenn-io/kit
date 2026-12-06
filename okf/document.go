@@ -76,29 +76,51 @@ func Parse(src []byte) (*Document, error) {
 	return d, nil
 }
 
-// Field looks up a path of mapping keys. It returns nil if the path is absent.
+// Field looks up a path of mapping keys, resolving YAML aliases (*alias) and
+// merge keys (<<) with explicit keys taking precedence over merged sources and
+// earlier merge-sequence entries taking precedence over later ones. It returns
+// nil if the path is absent.
+//
+// The returned node is live in the document tree and may be shared through an
+// anchor; callers that mutate it must detach or copy aliased nodes first.
 func (d *Document) Field(keys ...string) *yaml.Node {
 	n := &d.Metadata
 	for _, key := range keys {
-		n = mappingField(n, key)
+		n = mappingField(n, key, nil)
 	}
 	return n
 }
 
 func resolveYAML(n *yaml.Node) *yaml.Node {
+	var seen map[*yaml.Node]struct{}
 	for n != nil && n.Kind == yaml.AliasNode {
+		if n.Alias == nil {
+			return nil
+		}
+		if seen == nil {
+			seen = make(map[*yaml.Node]struct{})
+		}
+		if _, ok := seen[n]; ok {
+			return nil
+		}
+		seen[n] = struct{}{}
 		n = n.Alias
 	}
 	return n
 }
 
-func mappingField(n *yaml.Node, key string) *yaml.Node {
+func mappingField(n *yaml.Node, key string, seen map[*yaml.Node]struct{}) *yaml.Node {
 	n = resolveYAML(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
+	if seen != nil {
+		if _, ok := seen[n]; ok {
+			return nil
+		}
+	}
 	var merge *yaml.Node
-	for i := 0; i < len(n.Content); i += 2 {
+	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		if k.ShortTag() == "!!merge" {
 			merge = resolveYAML(v)
@@ -106,18 +128,25 @@ func mappingField(n *yaml.Node, key string) *yaml.Node {
 			return resolveYAML(v)
 		}
 	}
+	if merge == nil {
+		return nil
+	}
+	if seen == nil {
+		seen = make(map[*yaml.Node]struct{})
+	}
+	seen[n] = struct{}{}
+	defer delete(seen, n)
 	// Explicit fields (even nulls) win regardless of order. In a merge
 	// sequence, the first mapping that supplies the field wins.
-	if merge != nil && merge.Kind == yaml.SequenceNode {
+	if merge.Kind == yaml.SequenceNode {
 		for _, source := range merge.Content {
-			if v := mappingField(source, key); v != nil {
+			if v := mappingField(source, key, seen); v != nil {
 				return v
 			}
 		}
-	} else if merge != nil {
-		return mappingField(merge, key)
+		return nil
 	}
-	return nil
+	return mappingField(merge, key, seen)
 }
 
 // Marshal writes the metadata with the original delimiter line ending and

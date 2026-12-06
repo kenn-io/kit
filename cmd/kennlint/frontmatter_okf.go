@@ -67,15 +67,7 @@ func profileProblems(d *okf.Document) []string {
 	if s := d.Field("status"); s != nil && s.Tag != "!!null" && s.Tag != "!!str" {
 		p = append(p, "status must be a string")
 	}
-	if g := d.Field("generated"); g != nil && g.Kind != yaml.MappingNode {
-		return append(p, "generated must be a mapping")
-	}
-	if !nonEmptyString(d.Field("generated", "by")) {
-		p = append(p, "generated.by must be a non-empty string; use -fix -by ACTOR when generated is absent")
-	}
-	if _, ok := okf.Timestamp(d.Field("generated", "at")); !ok {
-		p = append(p, "generated.at must be an RFC 3339 timestamp with an offset or a YYYY-MM-DD date")
-	}
+	p = append(p, generatedProblems(d, "use -fix -by ACTOR when generated is absent")...)
 	return p
 }
 
@@ -125,7 +117,7 @@ func fixOKF(d *okf.Document, file string, rules frontmatterRules, by, descriptio
 		g := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Style: yaml.FlowStyle}
 		g.Content = []*yaml.Node{
 			stringNode("by"), stringNode(by),
-			stringNode("at"), stringNode(time.Now().UTC().Format(time.RFC3339)),
+			stringNode("at"), stringNode(frontmatterNow().UTC().Format(time.RFC3339)),
 		}
 		d.Metadata.Content = append(d.Metadata.Content, stringNode("generated"), g)
 		changed = true

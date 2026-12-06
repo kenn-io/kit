@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gittest "go.kenn.io/kit/git/test"
-	"go.kenn.io/kit/okf"
 )
 
 func TestFrontmatterMergedProvenance(t *testing.T) {
@@ -71,17 +70,4 @@ func TestMergedProvenanceChangedContent(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.contents, string(got))
 	}
-}
-
-func TestMappingFieldMergePrecedence(t *testing.T) {
-	src := "---\na: &a {by: first, at: first}\nb: &b {by: second, at: second}\nmerged: {<<: [*a, *b], by: null}\nquoted: {'<<': *a}\n---\n"
-	b, err := okf.Parse([]byte(src))
-	require.NoError(t, err)
-	at := mappingField(b.Field("merged"), "at")
-	require.NotNil(t, at)
-	assert.Equal(t, "first", at.Value)
-	by := mappingField(b.Field("merged"), "by")
-	require.NotNil(t, by)
-	assert.Equal(t, "!!null", by.ShortTag())
-	assert.Nil(t, mappingField(b.Field("quoted"), "by"))
 }
