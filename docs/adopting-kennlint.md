@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T21:50:30Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T01:51:23Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -151,7 +151,9 @@ When an external engine ceiling forces a large fixture (for example, an integrat
    Actions, `github.event.pull_request.base.sha`) and use a checkout with full
    history. A meaningful edit to an existing file must set `generated.at` to a
    later time, including edits within the same day; `-fix` never bumps it. New files only need valid metadata.
-   Deletions are skipped. Findings print as `path: problem` on stderr and return a
+   To opt in compatible skills, pass the same repeatable `-managed-skill GLOB`
+   to checks and fixes. Deleting a tracked resource from a managed skill is
+   an edit to that skill's bundle. Other file deletions are skipped. Findings print as `path: problem` on stderr and return a
    nonzero exit status; success prints a short summary.
 
 ## Overlay semantics
