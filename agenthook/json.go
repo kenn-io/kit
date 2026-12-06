@@ -35,9 +35,8 @@ func planNestedJSONConfig(
 	if !uninstall && len(root) == 0 {
 		maps.Copy(root, spec.newConfigFields)
 	}
-	supportsMoved := spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex
 	if err := applyNestedJSONHooks(
-		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, supportsMoved, !replaceMoved && supportsMoved,
+		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, !replaceMoved && (spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex),
 	); err != nil {
 		return nil, false, err
 	}
@@ -62,7 +61,7 @@ func applyNestedJSONHooks(
 	command, commandWindows string,
 	argv []string,
 	hooks []nativeHook,
-	uninstall bool, dir string, adoptMoved, preserve bool,
+	uninstall bool, dir string, preserve bool,
 ) error {
 	hooksObject, err := jsonHooksObject(root, path, !uninstall)
 	if err != nil {
@@ -94,57 +93,10 @@ func applyNestedJSONHooks(
 		owner.adopt(hook.name, hook.matcher, nestedText(handler).print())
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
-	if adoptMoved && !owner.hasRecord() {
-		adoptMovedJSONHooks(hooksObject, desired, owner, dir)
-	}
 	if uninstall {
 		clear(desired)
 	}
 	return reconcileOwnedJSONHooks(hooksObject, desired, owner, path, dir, preserve)
-}
-
-// adoptMovedJSONHooks adopts unrecorded, untagged handlers whose only
-// difference from desired is a resolving executable path, so upgrading to
-// ownership tracking does not reject existing installations after a move.
-func adoptMovedJSONHooks(hooks map[string]any, desired map[string][]map[string]any, owner *ownership, dir string) {
-	for event, wanted := range desired {
-		entries, ok := hooks[event].([]any)
-		if !ok {
-			continue
-		}
-		for _, rawEntry := range entries {
-			entry, ok := rawEntry.(map[string]any)
-			if !ok {
-				continue
-			}
-			handlers, ok := entry["hooks"].([]any)
-			if !ok {
-				continue
-			}
-			matcher, _ := entry["matcher"].(string)
-			for _, raw := range handlers {
-				handler, ok := raw.(map[string]any)
-				if !ok {
-					continue
-				}
-				text := nestedText(raw)
-				if !text.contains(owner.marker) || managedBy(text, handler, entry) != "" {
-					continue
-				}
-				for _, hook := range wanted {
-					wantMatcher, _ := hook["matcher"].(string)
-					if wantMatcher != matcher {
-						continue
-					}
-					desiredHandler := hook["hooks"].([]any)[0].(map[string]any)
-					if sameMovedHook(handler, desiredHandler, dir) {
-						owner.adopt(event, matcher, text.print())
-						break
-					}
-				}
-			}
-		}
-	}
 }
 
 func readJSONConfig(path string) (map[string]any, bool, error) {

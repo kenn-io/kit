@@ -427,14 +427,19 @@ func TestPlanOperationsLeaveSidecarUnchanged(t *testing.T) {
 	before, err := os.ReadFile(sidecar)
 	require.NoError(t, err)
 
-	_, err = PlanInstall(AgentClaude, opts)
+	// Plan a changed registration so an accidental sidecar write would differ.
+	updated := opts
+	updated.Executable = "/opt/other-example"
+	planned, err := PlanInstall(AgentClaude, updated)
 	require.NoError(t, err)
+	assert.True(t, planned.Changed)
 	after, err := os.ReadFile(sidecar)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
 
-	_, err = PlanUninstall(AgentClaude, opts)
+	uninstalled, err := PlanUninstall(AgentClaude, opts)
 	require.NoError(t, err)
+	assert.True(t, uninstalled.Changed)
 	after, err = os.ReadFile(sidecar)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
@@ -498,7 +503,39 @@ func TestCheckIgnoresReplaceForeign(t *testing.T) {
 	assert.Equal(t, CheckForeign, result.State, result.Reason)
 }
 
-func TestInstallAdoptsUnrecordedMovedExecutableWithoutSidecar(t *testing.T) {
+func TestPartialUninstallWithoutInitialSidecarProtectsRemainingForeignHooks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	opts := claudeOptions(path)
+	planned, err := PlanInstall(AgentClaude, opts)
+	require.NoError(t, err)
+	foreign := `"SessionStart": [{"hooks":[{"type":"command","command":"` + foreignCommand + `"}]},`
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(planned.Data), `"SessionStart": [`, foreign, 1)), 0o600))
+	require.NoFileExists(t, ownershipPath(path))
+
+	// First uninstall adopts and removes only the exact-match hook, leaving the
+	// unlabeled foreign hook and writing an explicit empty record.
+	result, err := Uninstall(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.True(t, result.Changed)
+	require.FileExists(t, ownershipPath(path))
+
+	// Retrying uninstall with options matching the foreign hook must still refuse
+	// without ReplaceForeign.
+	retryOpts := InstallOptions{
+		ConfigPath: path,
+		Command:    foreignCommand,
+		Marker:     testMarker,
+		Hooks:      []Hook{{Event: EventSessionStart}},
+	}
+	retry, err := Uninstall(AgentClaude, retryOpts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.False(t, retry.Changed)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), foreignCommand)
+}
+
+func TestUnrecordedMovedExecutableRequiresReplaceForeign(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX executable stub")
 	}
@@ -515,30 +552,20 @@ func TestInstallAdoptsUnrecordedMovedExecutableWithoutSidecar(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, planned.Data, 0o600))
 
-	// Upgrading from pre-sidecar config after the executable moved must adopt
-	// the existing untagged hook instead of failing with ErrForeignHook.
+	// Without a sidecar record, a differing executable path (such as a
+	// PATH-resolved entry written by another hook manager) must not be adopted
+	// automatically, even with ReplaceMoved.
 	newOpts := claudeOptions(path)
 	newOpts.Executable = newExe
-	result, err := Install(AgentClaude, newOpts)
-	require.NoError(t, err)
-	assert.False(t, result.Changed)
-	require.FileExists(t, ownershipPath(path))
+	newOpts.ReplaceMoved = true
+	_, err = Install(AgentClaude, newOpts)
+	require.ErrorIs(t, err, ErrForeignHook)
 
-	// With ReplaceMoved: true on a pre-sidecar config, the moved hook is still
-	// adopted and rewritten to the new executable without requiring ReplaceForeign.
-	path2 := filepath.Join(t.TempDir(), "settings.json")
-	oldOpts2 := claudeOptions(path2)
-	oldOpts2.Executable = oldExe
-	planned2, err := PlanInstall(AgentClaude, oldOpts2)
+	// Once recorded, moving the executable still follows the application.
+	_, err = Install(AgentClaude, oldOpts)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path2, planned2.Data, 0o600))
-
-	replaceOpts := claudeOptions(path2)
-	replaceOpts.Executable = newExe
-	replaceOpts.ReplaceMoved = true
-	res2, err := Install(AgentClaude, replaceOpts)
+	res, err := Install(AgentClaude, newOpts)
 	require.NoError(t, err)
-	assert.True(t, res2.Changed)
-	assert.Contains(t, string(res2.Data), newExe)
-	assert.NotContains(t, string(res2.Data), oldExe)
+	assert.True(t, res.Changed)
+	assert.Contains(t, string(res.Data), newExe)
 }

@@ -240,13 +240,13 @@ type ownershipState struct {
 // Uninstall drops the marker after the config is written unless foreign hooks
 // remain, in which case an explicit empty record prevents a retry from
 // adopting them without ReplaceForeign.
-func (o *ownership) state(uninstall bool) ownershipState {
+func (o *ownership) state(uninstall, changed bool) ownershipState {
 	if o.path == "" {
 		return ownershipState{}
 	}
 	before := encodeOwnership(o.owned)
 	if uninstall {
-		if len(o.foreign) > 0 && o.hasRecord() {
+		if len(o.foreign) > 0 && (o.hasRecord() || changed) {
 			return ownershipState{o.path, before, before, o.record([]string{})}
 		}
 		return ownershipState{o.path, before, before, o.record(nil)}

@@ -97,7 +97,7 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	if len(owner.foreign) > 0 {
 		return Result{Agent: agent, ConfigPath: path, Foreign: owner.foreign}, ErrForeignHook
 	}
-	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, state: owner.state(false)}, nil
+	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, state: owner.state(false, changed)}, nil
 }
 
 func prepareRegistration(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, InstallOptions, []string, error) {
@@ -229,7 +229,7 @@ func PlanUninstall(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, Foreign: owner.foreign, state: owner.state(true)}
+	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, Foreign: owner.foreign, state: owner.state(true, changed)}
 	if len(result.Foreign) > 0 {
 		return result, ErrForeignHook
 	}

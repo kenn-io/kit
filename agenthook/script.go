@@ -52,7 +52,7 @@ func planScriptConfig(
 			return nil, false, err
 		}
 	}
-	if err := applyNestedJSONHooks(root, path, owner, "", "", argv, hooks, uninstall, "", false, false); err != nil {
+	if err := applyNestedJSONHooks(root, path, owner, "", "", argv, hooks, uninstall, "", false); err != nil {
 		return nil, false, err
 	}
 	if remaining, _ := root["hooks"].(map[string]any); uninstall && len(remaining) == 0 {
