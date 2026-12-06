@@ -71,13 +71,46 @@ func frontmatterGit(ctx context.Context, dir string, args ...string) ([]byte, er
 	return out, nil
 }
 
-func frontmatterInSkillDirectory(file string, skillDirs map[string]struct{}) bool {
+// frontmatterSkillBoundaries lazily checks whether tracked SKILL.md files exist
+// on disk, caching each directory so unrelated or excluded unsearchable
+// directories are never stat'd.
+type frontmatterSkillBoundaries struct {
+	root    string
+	tracked map[string]struct{}
+	live    map[string]bool
+}
+
+func (b *frontmatterSkillBoundaries) isLive(dir string) (bool, error) {
+	if _, ok := b.tracked[dir]; !ok {
+		return false, nil
+	}
+	if live, ok := b.live[dir]; ok {
+		return live, nil
+	}
+	name := path.Join(dir, "SKILL.md")
+	_, err := os.Lstat(filepath.Join(b.root, filepath.FromSlash(name)))
+	if errors.Is(err, fs.ErrNotExist) {
+		b.live[dir] = false
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("%s: inspect skill boundary: %w", name, err)
+	}
+	b.live[dir] = true
+	return true, nil
+}
+
+func (b *frontmatterSkillBoundaries) contains(file string) (bool, error) {
 	for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
-		if _, ok := skillDirs[dir]; ok {
-			return true
+		live, err := b.isLive(dir)
+		if err != nil {
+			return false, err
+		}
+		if live {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func isSkillFile(file string) bool {
@@ -85,7 +118,7 @@ func isSkillFile(file string) bool {
 }
 
 // frontmatterTracked lists tracked Markdown files and the directories that
-// hold a live SKILL.md.
+// hold a tracked SKILL.md.
 func frontmatterTracked(ctx context.Context, root string) ([]string, map[string]struct{}, error) {
 	data, err := frontmatterGit(ctx, root, "ls-files", "-z", "--cached", "--deduplicate", "--", "*.md")
 	if err != nil {
@@ -98,11 +131,6 @@ func frontmatterTracked(ctx context.Context, root string) ([]string, map[string]
 	skillDirs := make(map[string]struct{})
 	for _, name := range files {
 		if isSkillFile(name) {
-			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name))); errors.Is(err, fs.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return nil, nil, fmt.Errorf("%s: inspect skill boundary: %w", name, err)
-			}
 			skillDirs[path.Dir(name)] = struct{}{}
 		}
 	}
@@ -146,17 +174,26 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 	if err != nil {
 		return 0, err
 	}
-	files, skillDirs, err := frontmatterTracked(ctx, root)
+	files, trackedSkillDirs, err := frontmatterTracked(ctx, root)
 	if err != nil {
 		return 0, err
+	}
+	boundaries := &frontmatterSkillBoundaries{
+		root:    root,
+		tracked: trackedSkillDirs,
+		live:    make(map[string]bool),
 	}
 	var targets []string
 	var eligibleSkills, owners []string
 	docCount := 0
-	_, hasRootSkill := skillDirs["."]
-	rootSkill := hasRootSkill && frontmatterSelected("SKILL.md", nil, excludes)
-	if hasRootSkill && !rootSkill {
-		delete(skillDirs, ".")
+	var rootSkill bool
+	if frontmatterSelected("SKILL.md", nil, excludes) {
+		rootSkill, err = boundaries.isLive(".")
+		if err != nil {
+			return 0, err
+		}
+	} else {
+		delete(boundaries.tracked, ".")
 	}
 
 	for _, file := range files {
@@ -171,11 +208,19 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 		if rootSkill && file != "SKILL.md" {
 			continue // A live root SKILL.md owns every descendant as a bundle resource.
 		}
+		optedIn := skill && slices.ContainsFunc(managedSkills, func(pattern string) bool { return frontmatterGlob(pattern, file) })
+		if skill && !optedIn {
+			continue
+		}
 		container := file
 		if skill {
 			container = path.Dir(file)
 		}
-		if frontmatterInSkillDirectory(container, skillDirs) {
+		inSkillDir, err := boundaries.contains(container)
+		if err != nil {
+			return 0, err
+		}
+		if inSkillDir {
 			continue
 		}
 		// A symlinked SKILL.md is an import and is never checked or rewritten.
@@ -192,11 +237,10 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 		if skill {
 			eligibleSkills = append(eligibleSkills, file)
 		}
-		optedIn := skill && slices.ContainsFunc(managedSkills, func(pattern string) bool { return frontmatterGlob(pattern, file) })
-		if (skill && !optedIn) || (!inScope && *changed == "" && (!rootSkill || file != "SKILL.md")) {
+		if !inScope && *changed == "" && (!rootSkill || file != "SKILL.md") {
 			continue
 		}
-		beyond, resolveErr := frontmatterResolvesBeyondBoundary(root, resolvedRoot, file, skillDirs, excludes)
+		beyond, resolveErr := frontmatterResolvesBeyondBoundary(root, resolvedRoot, file, boundaries, excludes)
 		if resolveErr != nil {
 			return 0, resolveErr
 		}
@@ -278,7 +322,7 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 // bundle, or on an excluded path. Such a document, and any SKILL.md reached
 // through an alias, is never read or rewritten through its alias; an eligible
 // in-repository document alias stays supported.
-func frontmatterResolvesBeyondBoundary(root, resolvedRoot, file string, skillDirs map[string]struct{}, excludes []string) (bool, error) {
+func frontmatterResolvesBeyondBoundary(root, resolvedRoot, file string, boundaries *frontmatterSkillBoundaries, excludes []string) (bool, error) {
 	resolved, err := pathresolve.EvalSymlinks(filepath.Join(root, filepath.FromSlash(file)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -289,6 +333,9 @@ func frontmatterResolvesBeyondBoundary(root, resolvedRoot, file string, skillDir
 	rel, relErr := filepath.Rel(resolvedRoot, resolved)
 	inside := relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	target := filepath.ToSlash(rel)
+	if !inside || (isSkillFile(target) && target != file) || !frontmatterSelected(target, nil, excludes) {
+		return true, nil
+	}
 	if target != file && (path.Base(target) == "log.md" || path.Base(target) == "index.md") {
 		return true, nil // Reserved documents are only handled under their own names.
 	}
@@ -296,7 +343,7 @@ func frontmatterResolvesBeyondBoundary(root, resolvedRoot, file string, skillDir
 	if isSkillFile(target) {
 		container = path.Dir(target) // A directly owned SKILL.md sits in its own bundle.
 	}
-	return !inside || (isSkillFile(target) && target != file) || frontmatterInSkillDirectory(container, skillDirs) || !frontmatterSelected(target, nil, excludes), nil
+	return boundaries.contains(container)
 }
 
 func frontmatterPaths(root string, args []string) ([]string, error) {

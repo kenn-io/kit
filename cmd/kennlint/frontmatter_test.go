@@ -225,6 +225,7 @@ func TestFrontmatterSelectionSkipsUnsearchableOrdinaryDirectory(t *testing.T) {
 	t.Chdir(repo.Root)
 	repo.WriteFile("chosen.md", goodOKF)
 	repo.WriteFile("protected/other.md", goodOKF)
+	repo.WriteFile("protected/SKILL.md", skillHeader)
 	repo.WriteFile("skills/a/SKILL.md", skillHeader)
 	repo.Run("add", ".")
 	require.NoError(t, os.Chmod("protected", 0o600))
@@ -232,9 +233,23 @@ func TestFrontmatterSelectionSkipsUnsearchableOrdinaryDirectory(t *testing.T) {
 	if _, err := os.Lstat("protected/other.md"); !os.IsPermission(err) {
 		t.Skip("this process can search protected directories")
 	}
-	var out, errs bytes.Buffer
-	n, err := runFrontmatter(t.Context(), []string{"-managed-skill", "skills/a/SKILL.md", "chosen.md"}, &out, &errs)
-	require.NoError(t, err)
-	assert.Zero(t, n, errs.String())
-	assert.Contains(t, out.String(), "checked 1 Markdown file")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"scoped", []string{"-managed-skill", "skills/a/SKILL.md", "chosen.md"}},
+		{"excluded", []string{"-exclude", "protected/**", "-managed-skill", "skills/a/SKILL.md"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errs bytes.Buffer
+			n, err := runFrontmatter(t.Context(), tc.args, &out, &errs)
+			require.NoError(t, err)
+			assert.Zero(t, n, errs.String())
+			if tc.name == "scoped" {
+				assert.Contains(t, out.String(), "checked 1 Markdown file")
+			} else {
+				assert.Contains(t, out.String(), "checked 2 Markdown files")
+			}
+		})
+	}
 }
