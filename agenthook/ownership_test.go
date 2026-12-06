@@ -639,4 +639,45 @@ func TestHermesUninstallPreservesAliasedForeignEvent(t *testing.T) {
 	assert.Contains(t, string(data2), cmd)
 	_, _, err = readHermesConfig(path2)
 	require.NoError(t, err)
+
+	// Document-level aliases outside hooks: referencing a removed hook item or
+	// mutated hook list from another top-level section must materialize the
+	// aliased content so the config reloads without dangling anchors.
+	path3 := filepath.Join(t.TempDir(), "config.yaml")
+	opts3 := opts
+	opts3.ConfigPath = path3
+	_, err = Install(AgentHermes, opts3)
+	require.NoError(t, err)
+	outsideAliasYAML := "" +
+		"hooks:\n" +
+		"  on_session_start: &shared\n" +
+		"    - &hook\n" +
+		"      command: \"" + cmd + "\"\n" +
+		"backup_list: *shared\n" +
+		"backup_item: *hook\n" +
+		"merged_item:\n" +
+		"  <<: *hook\n" +
+		"  extra: keep\n"
+	require.NoError(t, os.WriteFile(path3, []byte(outsideAliasYAML), 0o600))
+
+	res3, err := Uninstall(AgentHermes, InstallOptions{ConfigPath: path3, Marker: testMarker})
+	require.NoError(t, err)
+	assert.True(t, res3.Changed)
+	data3, err := os.ReadFile(path3)
+	require.NoError(t, err)
+	assert.Contains(t, string(data3), "on_session_start: &shared []")
+	assert.Contains(t, string(data3), "backup_list:")
+	assert.Contains(t, string(data3), "backup_item:")
+	assert.Contains(t, string(data3), "extra: keep")
+	assert.NotContains(t, string(data3), "*hook")
+	assert.NotContains(t, string(data3), "*shared")
+	doc3, _, err := readHermesConfig(path3)
+	require.NoError(t, err)
+	require.NotNil(t, yamlResolvedField(yamlField(doc3.Content[0], "backup_item"), "command"))
+	assert.Equal(t, cmd, yamlResolvedField(yamlField(doc3.Content[0], "backup_item"), "command").Value)
+	require.NotNil(t, yamlResolvedField(yamlField(doc3.Content[0], "merged_item"), "command"))
+	assert.Equal(t, cmd, yamlResolvedField(yamlField(doc3.Content[0], "merged_item"), "command").Value)
+	backupList := yamlField(doc3.Content[0], "backup_list")
+	require.NotNil(t, backupList)
+	require.Len(t, backupList.Content, 1)
 }

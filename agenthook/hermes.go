@@ -105,7 +105,7 @@ func planHermesConfig(
 				retainedEvents[hook.name] = struct{}{}
 			}
 		}
-		if err := removeOwnedHermesHookNodes(hooksNode, owner, path, retainedEvents); err != nil {
+		if err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents); err != nil {
 			return nil, false, err
 		}
 		if !uninstall {
@@ -132,6 +132,7 @@ func planHermesConfig(
 }
 
 func removeOwnedHermesHookNodes(
+	root *yaml.Node,
 	hooks *yaml.Node,
 	owner *ownership,
 	path string,
@@ -179,16 +180,22 @@ func removeOwnedHermesHookNodes(
 		})
 	}
 	// Pass 2: materialize aliases that lose entries, point at a mutated list
-	// anchor, or reference any anchor inside a removed hook entry before any
-	// node is removed so surviving events never keep dangling YAML aliases.
+	// anchor, or reference any anchor inside a removed hook entry anywhere in
+	// the document before any node is removed so surviving values never keep
+	// dangling YAML aliases or silently lose shared list items.
 	removedNodes := map[*yaml.Node]bool{}
+	affectedNodes := map[*yaml.Node]bool{}
+	for target := range mutatedTargets {
+		affectedNodes[target] = true
+	}
 	for _, p := range plans {
-		if !p.removed {
+		if !p.removed || p.entries.Kind == yaml.AliasNode {
 			continue
 		}
 		for j, entry := range p.target.Content {
 			if p.owned[j] {
 				collectYAMLNodes(entry, removedNodes)
+				collectYAMLNodes(entry, affectedNodes)
 			}
 		}
 	}
@@ -196,14 +203,9 @@ func removeOwnedHermesHookNodes(
 		if p.entries.Kind == yaml.AliasNode && (p.removed || mutatedTargets[p.target]) {
 			materializeYAMLAlias(p.entries)
 		}
-		if p.entries.Kind == yaml.SequenceNode {
-			for j, entry := range p.entries.Content {
-				if p.removed && j < len(p.owned) && p.owned[j] {
-					continue
-				}
-				materializeAliasesTo(entry, removedNodes)
-			}
-		}
+	}
+	if len(affectedNodes) > 0 {
+		materializeAliasesTo(root, affectedNodes, removedNodes)
 	}
 	// Pass 3: apply removals and drop empty unannotated event entries.
 	keptPairs := make([]*yaml.Node, 0, len(hooks.Content))
@@ -350,8 +352,12 @@ func materializeYAMLAlias(node *yaml.Node) {
 	*node = *materialized
 }
 
-func materializeAliasesTo(node *yaml.Node, targets map[*yaml.Node]bool) {
-	if node == nil {
+func materializeAliasesTo(
+	node *yaml.Node,
+	targets map[*yaml.Node]bool,
+	skip map[*yaml.Node]bool,
+) {
+	if node == nil || skip[node] {
 		return
 	}
 	if node.Kind == yaml.AliasNode {
@@ -361,7 +367,7 @@ func materializeAliasesTo(node *yaml.Node, targets map[*yaml.Node]bool) {
 		return
 	}
 	for _, child := range node.Content {
-		materializeAliasesTo(child, targets)
+		materializeAliasesTo(child, targets, skip)
 	}
 }
 
