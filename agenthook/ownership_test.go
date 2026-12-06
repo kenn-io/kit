@@ -315,14 +315,30 @@ func TestFailedOwnershipWriteNamesTheOwnershipFile(t *testing.T) {
 	require.ErrorContains(t, err, "agent hook ownership "+ownershipPath(path))
 }
 
-// A group-level _managedBy tag marks its handlers foreign; takeover moves the
+// A group-level _managedBy tag marks its handlers foreign even when a handler's
+// command matches the requested registration exactly; takeover moves the
 // replaced handler into an untagged group while preserving remaining siblings
 // and the original group's tag.
 func TestReplaceMovesHandlerOutOfManagedGroupAndPreservesSiblings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	config := `{"hooks":{"SessionStart":[{"_managedBy":"skillshare:example","hooks":[{"type":"command","command":"` + foreignCommand + `"},{"type":"command","command":"other-tool sibling"}]}]}}`
-	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	opts := claudeOptions(path)
+	seed, err := PlanInstall(AgentClaude, opts)
+	require.NoError(t, err)
+	seedRoot, err := decodeJSONConfig(path, seed.Data)
+	require.NoError(t, err)
+	exactHandler := seedRoot["hooks"].(map[string]any)["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	seedRoot["hooks"].(map[string]any)["SessionStart"] = []any{
+		map[string]any{
+			"_managedBy": "skillshare:example",
+			"hooks": []any{
+				exactHandler,
+				map[string]any{"type": "command", "command": "other-tool sibling"},
+			},
+		},
+	}
+	config, err := marshalJSONConfig(seedRoot)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, config, 0o600))
 
 	// Without --replace, an identical command inside a foreign-tagged group is still foreign.
 	planned, err := PlanInstall(AgentClaude, opts)
@@ -568,4 +584,33 @@ func TestUnrecordedMovedExecutableRequiresReplaceForeign(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, res.Changed)
 	assert.Contains(t, string(res.Data), newExe)
+}
+
+func TestHermesUninstallPreservesAliasedForeignEvent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cmd := "/opt/hook " + testMarker
+	opts := InstallOptions{
+		ConfigPath: path,
+		Command:    cmd,
+		Marker:     testMarker,
+		Hooks:      []Hook{{Event: EventSessionStart}},
+	}
+	// Install and record only on_session_start.
+	_, err := Install(AgentHermes, opts)
+	require.NoError(t, err)
+
+	// Rewrite the YAML so an unrecorded pre_verify event aliases on_session_start's list.
+	yamlConfig := "hooks:\n  on_session_start: &shared\n    - command: \"" + cmd + "\"\n  pre_verify: *shared\n"
+	require.NoError(t, os.WriteFile(path, []byte(yamlConfig), 0o600))
+
+	result, err := Uninstall(AgentHermes, InstallOptions{ConfigPath: path, Marker: testMarker})
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.True(t, result.Changed)
+	require.Len(t, result.Foreign, 1)
+	assert.Equal(t, "pre_verify", result.Foreign[0].Event)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "on_session_start: &shared []")
+	assert.Contains(t, string(data), "pre_verify")
+	assert.Contains(t, string(data), cmd)
 }

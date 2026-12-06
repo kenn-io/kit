@@ -137,7 +137,18 @@ func removeOwnedHermesHookNodes(
 	path string,
 	retainedEvents map[string]struct{},
 ) error {
-	for i := 0; i+1 < len(hooks.Content); {
+	type eventPlan struct {
+		event   *yaml.Node
+		entries *yaml.Node
+		target  *yaml.Node
+		owned   []bool
+		removed bool
+	}
+	plans := make([]eventPlan, 0, len(hooks.Content)/2)
+	mutatedTargets := map[*yaml.Node]bool{}
+	// Pass 1: evaluate ownership against the unmutated document so an earlier
+	// event cannot empty an anchored list before a later alias is checked.
+	for i := 0; i+1 < len(hooks.Content); i += 2 {
 		event := hooks.Content[i]
 		entries := hooks.Content[i+1]
 		resolvedEntries := resolveYAMLAlias(entries)
@@ -147,7 +158,7 @@ func removeOwnedHermesHookNodes(
 					"Hermes config %s event %q must be an array", path, event.Value,
 				)
 			}
-			i += 2
+			plans = append(plans, eventPlan{event: event, entries: entries})
 			continue
 		}
 		owned := make([]bool, len(resolvedEntries.Content))
@@ -156,32 +167,48 @@ func removeOwnedHermesHookNodes(
 			owned[j] = ownsHermesHook(owner, event.Value, entry)
 			removed = removed || owned[j]
 		}
-		if !removed {
-			i += 2
-			continue
+		if removed && entries.Kind != yaml.AliasNode {
+			mutatedTargets[resolvedEntries] = true
 		}
-		if entries.Kind == yaml.AliasNode {
-			materialized := cloneResolvedYAMLNode(entries)
-			materialized.HeadComment = entries.HeadComment
-			materialized.LineComment = entries.LineComment
-			materialized.FootComment = entries.FootComment
-			*entries = *materialized
+		plans = append(plans, eventPlan{
+			event:   event,
+			entries: entries,
+			target:  resolvedEntries,
+			owned:   owned,
+			removed: removed,
+		})
+	}
+	// Pass 2: materialize aliases that either lose entries or point at an
+	// anchor another event will mutate, before modifying any shared sequence.
+	for _, p := range plans {
+		if p.entries.Kind == yaml.AliasNode && (p.removed || mutatedTargets[p.target]) {
+			materialized := cloneResolvedYAMLNode(p.entries)
+			materialized.HeadComment = p.entries.HeadComment
+			materialized.LineComment = p.entries.LineComment
+			materialized.FootComment = p.entries.FootComment
+			*p.entries = *materialized
 		}
-		kept := make([]*yaml.Node, 0, len(entries.Content))
-		for j, entry := range entries.Content {
-			if !owned[j] {
-				kept = append(kept, entry)
+	}
+	// Pass 3: apply removals and drop empty unannotated event entries.
+	keptPairs := make([]*yaml.Node, 0, len(hooks.Content))
+	for _, p := range plans {
+		if p.removed {
+			kept := make([]*yaml.Node, 0, len(p.entries.Content))
+			for j, entry := range p.entries.Content {
+				if !p.owned[j] {
+					kept = append(kept, entry)
+				}
+			}
+			p.entries.Content = kept
+			_, retainEmpty := retainedEvents[p.event.Value]
+			if len(kept) == 0 && !retainEmpty &&
+				!yamlNodeHasMetadata(p.event) && !yamlNodeHasMetadata(p.entries) {
+				continue
 			}
 		}
-		entries.Content = kept
-		_, retainEmpty := retainedEvents[event.Value]
-		if len(kept) == 0 && !retainEmpty &&
-			!yamlNodeHasMetadata(event) && !yamlNodeHasMetadata(entries) {
-			hooks.Content = append(hooks.Content[:i], hooks.Content[i+2:]...)
-			continue
-		}
-		i += 2
+		keptPairs = append(keptPairs, p.event, p.entries)
 	}
+	hooks.Content = keptPairs
 	return nil
 }
 
