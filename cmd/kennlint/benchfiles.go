@@ -1,0 +1,28 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"path/filepath"
+
+	"go.kenn.io/kit/lint/benchfiles"
+)
+
+var benchfileExts = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".swift"}
+
+func runBenchfiles(paths []string, stdout io.Writer) (int, error) {
+	if len(paths) == 0 {
+		paths = []string{"."}
+	}
+	return scanFiles(paths, benchfileExts, func(path string, src []byte) (int, error) {
+		if benchfiles.Classify(path) == benchfiles.LangNone {
+			return 0, nil
+		}
+		findings := benchfiles.Scan(path, src)
+		slashPath := filepath.ToSlash(path)
+		for _, f := range findings {
+			fmt.Fprintf(stdout, "%s:%d: %s: %s\n", slashPath, f.Line, f.Rule, f.Message)
+		}
+		return len(findings), nil
+	})
+}

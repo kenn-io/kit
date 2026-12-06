@@ -30,7 +30,7 @@ func TestPluginIsRegistered(t *testing.T) {
 	require.NoError(t, err)
 	p, err := newPlugin(nil)
 	require.NoError(t, err)
-	assert.Equal([]string{"errtext", "interfacecheck", "nohttpmux", "sleeptest", "deadlinetest", "sqlcheck", "sqlclosecheck", "rowserrcheck", "testifyhelper"}, analyzerNames(t, p))
+	assert.Equal([]string{"benchtest", "errtext", "interfacecheck", "nohttpmux", "sleeptest", "deadlinetest", "sqlcheck", "sqlclosecheck", "rowserrcheck", "testifyhelper"}, analyzerNames(t, p))
 	assert.Equal(register.LoadModeTypesInfo, p.GetLoadMode())
 	assert.False(errtext.IncludeTests)
 	assert.True(sleeptest.HelperPackages)
@@ -62,6 +62,13 @@ func TestPluginSettings(t *testing.T) {
 	assert.True(sleeptest.Eventually)
 	assert.True(sleeptest.Tickers)
 	assert.True(sleeptest.AllBudgets)
+
+	// benchtest.enabled: false disables benchtest explicitly.
+	p, err = New(map[string]any{
+		"benchtest": map[string]any{"enabled": false},
+	})
+	require.NoError(t, err)
+	assert.NotContains(analyzerNames(t, p), "benchtest")
 
 	// disable overrides benchtest.enabled.
 	p, err = New(map[string]any{

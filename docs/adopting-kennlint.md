@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T21:50:30Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T13:58:00Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -34,16 +34,14 @@ to name known rules and give a reason:
 exception; golangci-lint still suppresses every `kennlint` analyzer on that
 line, whichever rule the label names.
 
-`deadlinetest` stays enabled through `kennlint`, including on routine plugin
-upgrades. `benchtest` defaults to off in the canonical plugin settings
-(`benchtest.enabled: false`) so repositories can audit existing tests and opt
-in through their overlay (`benchtest.enabled: true`). `kennnolint` has a custom
-definition in the canonical configuration but remains disabled there. Kit
-enables both `benchtest` and `kennnolint` in its overlay.
+`deadlinetest` and `benchtest` stay enabled by default through `kennlint`,
+including on routine plugin upgrades. `kennnolint` has a custom definition in
+the canonical configuration but remains disabled there; kit enables `kennnolint`
+in its overlay.
 
 | Analyzer | Reports |
 | --- | --- |
-| `benchtest` | Wall-clock duration comparisons, process-global memory or allocation probes, env-gated or timed scale drills, and 1000+ iteration loops or SQL row generators inside `func Test*(t *testing.T)`. `synctest.Test` bubbles exempt only the wall-clock timing checks. Off by default; set `benchtest.enabled: true` in plugin settings to enable it. |
+| `benchtest` | Wall-clock duration comparisons, process-global memory or allocation probes (`testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, `debug.SetMemoryLimit`, `growthtest.Allocs`, `growthtest.Fastest`), env-gated or timed scale drills, 1000+ iteration loops or SQL row generators, and 16 MiB+ `os.File.Truncate` fixtures inside `func Test*(t *testing.T)` and package-local `*_test.go` helpers reachable from them. `synctest.Test` bubbles exempt only the wall-clock timing checks. Enabled by default; set `benchtest.enabled: false` in plugin settings only while burning down a documented backlog. |
 | `sqlclosecheck`, `rowserrcheck` | SQL resource closure and iteration errors, including returned ownership and shared scanners across packages. The kit versions extend the upstream checks; do not enable the duplicate built-in checks. |
 | `interfacecheck` | Mark a base interface declaration with `//kit:interfacecheck`. Types implementing that base must assert each exported, non-generic interface in its package whose explicitly declared method IDs overlap the type's declared methods. Requires package-level `var _ I = (*T)(nil)` assertions in production and test files; the compiler checks signatures. Generics and aliases are intentionally unsupported: generic interfaces, interface aliases, constraint interfaces, and generic types are skipped. Markers propagate to dependents through analysis facts. |
 | `testifyhelper` | Imports and assertion objects must be named `assert` or `require`. Set `testifyhelper.require-helpers: true` in plugin settings to also require local helpers for repeated package calls; the default is false for both libraries. Parent scopes retain package calls when nested functions need package access. Run with `--fix` to apply object-aware renames and, when enabled, local-helper conversions. |
@@ -62,14 +60,16 @@ enables both `benchtest` and `kennnolint` in its overlay.
 
 `interfacecheck` discovers marked bases in the analyzed package and its transitive imports through analysis facts.
 
-`benchtest` checks only `func Test*(t *testing.T)` bodies in `*_test.go` files (`Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, receiver methods, and standalone helpers are skipped):
+`benchtest` checks `func Test*(t *testing.T)` bodies and package-local `*_test.go` helper functions reachable from them (`Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, and benchmark-only helpers are skipped):
 
 - **Wall-clock comparisons:** `time.Since` or `t1.Sub(t2)` with a `time.Now()` origin compared via `<`, `<=`, `>`, `>=`, or testify `Less`/`Greater` variants, outside `synctest.Test` bubbles. Fixed-timestamp math, conditions of `for` loops with no init statement or counter post-statement, timeout guards inside polling loops, and testify `Eventually`/`Never` callbacks are skipped.
 - **Memory probes:** `testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, `debug.SetMemoryLimit`, and `growthtest.Allocs` (even inside `synctest.Test` bubbles), plus wall-clock `growthtest.Fastest`.
-- **Scale drills:** `Test*` names with the word `Bench`, `Scale`, `Stress`, `Perf`, `Soak`, or `Drill` (or a variant such as `Scaling`), split on camelCase and underscores, with an `os.Getenv`/`os.LookupEnv`-controlled `t.Skip*` or an outside-bubble non-polling wall-clock duration measurement.
-- **Large loops and SQL generators:** `for` and `range` loops of 1000+ iterations and SQL `generate_series` or `WITH RECURSIVE` generators of 1000+ rows. Explicit byte/buffer names, powers of two or shifts up to 65536 (unless named as a row/item count), and larger shifts/powers of two whose body writes bytes are skipped.
+- **Scale drills:** `Test*` names with scale/volume words (`Bench`, `Scale`, `Stress`, `Perf`, `Soak`, `Drill`, `Volume`, `Gigabyte`, or variants such as `Scaling`) with an `os.Getenv`/`os.LookupEnv`-controlled `t.Skip*` or an outside-bubble non-polling wall-clock duration measurement, plus any `os.Getenv`/`os.LookupEnv`-controlled `t.Skip*` whose variable name contains a scale/volume keyword (`VOLUME`, `GIGABYTE`, `SCALE`, `STRESS`, `PERF`, `SOAK`, `DRILL`, `HEAVY`, `MILLION`).
+- **Large loops, SQL generators, and sparse files:** `for` and `range` loops of 1000+ iterations, SQL `generate_series` or `WITH RECURSIVE` generators of 1000+ rows, and `(*os.File).Truncate` calls of 16 MiB or larger. Explicit byte/buffer names, powers of two or shifts up to 65536 (unless named as a row/item count), and larger shifts/powers of two whose body writes bytes are skipped.
 
-When an external engine ceiling forces a large fixture (for example, an integration test crossing a hardcoded index parameter limit), suppress the line with `//nolint:kennlint // benchtest: <reason>`. Repositories with an existing backlog can leave `benchtest.enabled: false` until ready to opt in.
+For non-Go test files (TypeScript/JavaScript, Python, Rust, and Swift), run `kennlint benchfiles [path ...]` in CI and pre-commit hooks. Suppress a verified exception with `// kennlint:ignore benchtest: <reason>` (or `# kennlint:ignore benchtest: <reason>` in Python).
+
+When an external engine ceiling forces a large Go fixture (for example, an integration test crossing a hardcoded index parameter limit), suppress the line with `//nolint:kennlint // benchtest: <reason>`. Repositories with an existing backlog can set `benchtest.enabled: false` temporarily while burning it down.
 
 ## Adopting a repository
 

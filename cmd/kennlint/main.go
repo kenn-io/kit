@@ -5,6 +5,7 @@
 //	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
 //	kennlint sql [path ...]
+//	kennlint benchfiles [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
 //	kennlint config [-overlay FILE] [-out FILE] [-check]
 //	kennlint baseline {generate|check} [flags] REPORT...
@@ -39,6 +40,7 @@ const usage = `usage:
   kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
+  kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift test files (default: .)
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
   kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings
@@ -82,6 +84,15 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		n, err := runSQL(args[1:], stdout)
 		if err != nil {
 			fmt.Fprintf(stderr, "kennlint sql: %v\n", err)
+			return 2
+		}
+		if n > 0 {
+			return 1
+		}
+	case "benchfiles":
+		n, err := runBenchfiles(args[1:], stdout)
+		if err != nil {
+			fmt.Fprintf(stderr, "kennlint benchfiles: %v\n", err)
 			return 2
 		}
 		if n > 0 {

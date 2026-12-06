@@ -50,6 +50,8 @@ const (
 	// maxUncheckedPowerOfTwo caps bare power-of-two / bit-shift bounds exempted
 	// as buffer/page sizes when the loop body does not visibly write bytes.
 	maxUncheckedPowerOfTwo int64 = 65536
+	// largeTruncateBytes caps sparse file Truncate fixtures in Test* functions.
+	largeTruncateBytes int64 = 16 << 20
 )
 
 var (
@@ -80,14 +82,115 @@ func run(pass *analysis.Pass) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	inBubble := bubble.Checker(pass, insp)
 
+	var testFuncs []*ast.FuncDecl
+	helperDecls := map[types.Object]*ast.FuncDecl{}
+	var helperOrder []types.Object
+
 	insp.Preorder([]ast.Node{(*ast.FuncDecl)(nil)}, func(n ast.Node) {
 		fn := n.(*ast.FuncDecl)
-		if !astutil.IsTestFile(pass, fn) || !isTestFunc(pass, fn) || fn.Body == nil {
+		if !astutil.IsTestFile(pass, fn) || fn.Body == nil {
 			return
 		}
-		checkTestFunc(pass, fn, inBubble)
+		if isTestFunc(pass, fn) {
+			testFuncs = append(testFuncs, fn)
+			return
+		}
+		if isNonHelperTestDecl(fn) {
+			return
+		}
+		if obj := pass.TypesInfo.Defs[fn.Name]; obj != nil {
+			helperDecls[obj] = fn
+			helperOrder = append(helperOrder, obj)
+		}
 	})
+
+	for _, fn := range testFuncs {
+		checkTestFunc(pass, fn, inBubble)
+	}
+
+	if len(testFuncs) > 0 && len(helperDecls) > 0 {
+		reachable, outsideBubble := reachableTestHelpers(pass, testFuncs, helperDecls, inBubble)
+		for _, obj := range helperOrder {
+			if !reachable[obj] {
+				continue
+			}
+			fn := helperDecls[obj]
+			if fn == nil || fn.Body == nil {
+				continue
+			}
+			helperBubble := inBubble
+			if !outsideBubble[obj] {
+				helperBubble = func(ast.Node) bool { return true }
+			}
+			checkHelperFunc(pass, fn, helperBubble)
+		}
+	}
 	return nil, nil
+}
+
+// isNonHelperTestDecl reports top-level Benchmark*, Fuzz*, Example*, TestMain,
+// and lowercase-Test* declarations that should not be treated as Test* helpers.
+func isNonHelperTestDecl(fn *ast.FuncDecl) bool {
+	if fn.Recv != nil {
+		return false
+	}
+	name := fn.Name.Name
+	return name == "TestMain" ||
+		strings.HasPrefix(name, "Benchmark") ||
+		strings.HasPrefix(name, "Fuzz") ||
+		strings.HasPrefix(name, "Example") ||
+		strings.HasPrefix(name, "Test")
+}
+
+// reachableTestHelpers finds all package-local *_test.go helpers reachable from
+// any func Test*(t *testing.T), and reports which ones can be reached outside a
+// testing/synctest bubble.
+func reachableTestHelpers(
+	pass *analysis.Pass,
+	testFuncs []*ast.FuncDecl,
+	helpers map[types.Object]*ast.FuncDecl,
+	inBubble func(ast.Node) bool,
+) (reachable, outsideBubble map[types.Object]bool) {
+	reachable = map[types.Object]bool{}
+	outsideBubble = map[types.Object]bool{}
+	type visitEntry struct {
+		body    *ast.BlockStmt
+		outside bool
+	}
+	queue := make([]visitEntry, 0, len(testFuncs))
+	for _, fn := range testFuncs {
+		queue = append(queue, visitEntry{body: fn.Body, outside: true})
+	}
+	for len(queue) > 0 {
+		item := queue[0]
+		queue = queue[1:]
+		ast.Inspect(item.body, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			obj := pass.TypesInfo.Uses[id]
+			if obj == nil {
+				return true
+			}
+			target, ok := helpers[obj]
+			if !ok {
+				return true
+			}
+			edgeOutside := item.outside && !inBubble(id)
+			wasReachable := reachable[obj]
+			wasOutside := outsideBubble[obj]
+			reachable[obj] = true
+			if edgeOutside {
+				outsideBubble[obj] = true
+			}
+			if !wasReachable || (edgeOutside && !wasOutside) {
+				queue = append(queue, visitEntry{body: target.Body, outside: outsideBubble[obj]})
+			}
+			return true
+		})
+	}
+	return reachable, outsideBubble
 }
 
 type argOrigin struct {
@@ -155,6 +258,8 @@ type funcChecker struct {
 	reportedSQLConsts map[*types.Const]bool
 	reportedPos       map[token.Pos]bool
 	hasEnvSkip        bool
+	hasScaleEnvSkip   bool
+	scaleEnvSkipPos   token.Pos
 	hasTimedMeasure   bool
 	reporting         bool
 	inUncalled        bool
@@ -192,13 +297,38 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 	fc.scopes = fc.scopes[:len(fc.scopes)-1]
 
 	// Rule 3: env-gated or timed scale/perf/stress/soak/drill Test* functions.
-	if isScaleDrillName(fn.Name.Name) {
-		switch {
-		case fc.hasEnvSkip:
-			pass.Reportf(fn.Name.Pos(), "%s looks like an env-gated scale or performance drill in a Test function; move it to func Benchmark*", fn.Name.Name)
-		case fc.hasTimedMeasure:
-			pass.Reportf(fn.Name.Pos(), "%s measures wall-clock duration in a scale or performance Test function; move it to func Benchmark*", fn.Name.Name)
-		}
+	switch {
+	case isScaleDrillName(fn.Name.Name) && fc.hasEnvSkip:
+		pass.Reportf(fn.Name.Pos(), "%s looks like an env-gated scale or performance drill in a Test function; move it to func Benchmark*", fn.Name.Name)
+	case fc.hasScaleEnvSkip:
+		pass.Reportf(fc.scaleEnvSkipPos, "%s skips on a scale/volume environment variable in a Test function; move it to func Benchmark*", fn.Name.Name)
+	case isScaleDrillName(fn.Name.Name) && fc.hasTimedMeasure:
+		pass.Reportf(fn.Name.Pos(), "%s measures wall-clock duration in a scale or performance Test function; move it to func Benchmark*", fn.Name.Name)
+	}
+}
+
+func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool) {
+	fc := &funcChecker{
+		pass:              pass,
+		fnBody:            fn.Body,
+		inBubble:          inBubble,
+		origins:           collectFuncOrigins(pass, fn.Body),
+		reportedSQLConsts: map[*types.Const]bool{},
+		reportedPos:       map[token.Pos]bool{},
+		reporting:         true,
+		invokedClosures:   map[*ast.FuncLit]bool{},
+		activeClosures:    map[*ast.FuncLit]bool{},
+		uncalledQueued:    map[*ast.FuncLit]bool{},
+	}
+	state := newWallState()
+	scope := newInvScope(testingParamObj(pass, fn.Type.Params), false, false)
+	fc.scopes = append(fc.scopes, scope)
+	fallsThrough := fc.walkBlock(fn.Body, state)
+	fc.finishScope(scope, state, fallsThrough)
+	fc.scopes = fc.scopes[:len(fc.scopes)-1]
+
+	if fc.hasScaleEnvSkip {
+		pass.Reportf(fc.scaleEnvSkipPos, "%s skips on a scale/volume environment variable in a Test helper; move it to func Benchmark*", fn.Name.Name)
 	}
 }
 
@@ -557,6 +687,10 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 		fc.walkStmt(s.Init, state, "")
 		if fc.reporting && fc.isEnvGatedSkip(s, state) {
 			fc.hasEnvSkip = true
+			if !fc.hasScaleEnvSkip && fc.ifUsesScaleEnvVar(s) {
+				fc.hasScaleEnvSkip = true
+				fc.scaleEnvSkipPos = s.Pos()
+			}
 		}
 		fc.walkExpr(s.Cond, state)
 		fc.branchDepth++
@@ -1822,6 +1956,58 @@ func (fc *funcChecker) isEnvGatedSkip(stmt *ast.IfStmt, state *wallState) bool {
 	return blockHasSkip(fc.pass, stmt.Body) || blockHasSkip(fc.pass, elseBlk)
 }
 
+func (fc *funcChecker) ifUsesScaleEnvVar(stmt *ast.IfStmt) bool {
+	found := false
+	check := func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !astutil.IsPackageFunc(fc.pass, call, "os", "Getenv", "LookupEnv") {
+			return true
+		}
+		if name, ok := constantString(fc.pass, astutil.ArgAt(call, 0)); ok && isScaleEnvVarName(name) {
+			found = true
+			return false
+		}
+		return true
+	}
+	if stmt.Init != nil {
+		ast.Inspect(stmt.Init, check)
+	}
+	if !found && stmt.Cond != nil {
+		ast.Inspect(stmt.Cond, check)
+	}
+	return found
+}
+
+func constantString(pass *analysis.Pass, expr ast.Expr) (string, bool) {
+	if expr == nil {
+		return "", false
+	}
+	tv, ok := pass.TypesInfo.Types[expr]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(tv.Value), true
+}
+
+func isScaleEnvVarName(name string) bool {
+	trimmed := strings.TrimPrefix(strings.ToUpper(name), "KENN_BENCH_")
+	for _, w := range splitWords(trimmed) {
+		switch w {
+		case "volume", "gigabyte", "scale", "scales", "scaling",
+			"stress", "stresses", "stressing",
+			"perf", "performance",
+			"soak", "soaks", "soaking",
+			"drill", "drills",
+			"heavy", "million":
+			return true
+		}
+	}
+	return false
+}
+
 func blockHasSkip(pass *analysis.Pass, body *ast.BlockStmt) bool {
 	if body == nil {
 		return false
@@ -2118,6 +2304,10 @@ func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, reportf func(token.P
 		reportf(call.Pos(), "growthtest.Allocs probes process-global allocations in a Test function; move allocation checks to func Benchmark* with b.ReportAllocs() and -benchmem")
 	case astutil.IsPackageFunc(pass, call, "go.kenn.io/kit/growthtest", "Fastest"):
 		reportf(call.Pos(), "growthtest.Fastest measures wall-clock duration in a Test function; move timing measurements to func Benchmark* or use a deterministic counter")
+	case isNamedTypeMethod(pass, call, "os", "File", "Truncate"):
+		if size, ok := constantInt64(pass, astutil.ArgAt(call, 0)); ok && size >= largeTruncateBytes {
+			reportf(call.Pos(), "os.File.Truncate(%d) creates a multi-megabyte fixture in a Test function; use a smaller fixture in Test* or move to func Benchmark*", size)
+		}
 	}
 }
 
@@ -3442,7 +3632,8 @@ func isScaleDrillName(name string) bool {
 			"stress", "stresses", "stressing",
 			"perf", "performance",
 			"soak", "soaks", "soaking",
-			"drill", "drills":
+			"drill", "drills",
+			"volume", "gigabyte":
 			return true
 		}
 	}

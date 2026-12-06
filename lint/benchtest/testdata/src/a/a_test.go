@@ -1211,3 +1211,55 @@ func seedHelper() {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 }
+
+func TestCallsHelperWithLargeLoop(t *testing.T) {
+	reachableLargeHelper()
+}
+
+func reachableLargeHelper() {
+	for range 2000 { // want "range over 2000 in a Test function"
+		doWork()
+	}
+}
+
+func TestCallsHelperInsideSynctestBubble(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bubbleOnlyClockHelper(t)
+	})
+}
+
+func bubbleOnlyClockHelper(t *testing.T) {
+	start := time.Now()
+	doWork()
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+func BenchmarkCallsHelperAllowed(b *testing.B) {
+	benchmarkOnlyHelper()
+}
+
+func benchmarkOnlyHelper() {
+	for range 2000 {
+		doWork()
+	}
+}
+
+func TestEnvVarWithoutKeywordName(t *testing.T) {
+	if os.Getenv("STORAGE_VOLUME_TEST") != "1" { // want "TestEnvVarWithoutKeywordName skips on a scale/volume environment variable"
+		t.Skip("volume disabled")
+	}
+	doWork()
+}
+
+func TestRepoPrefixEnvAllowed(t *testing.T) {
+	if os.Getenv("KENN_BENCH_POSTGRES") == "" {
+		t.Skip("postgres disabled")
+	}
+	doWork()
+}
+
+func TestLargeTruncateFixture(t *testing.T) {
+	var f *os.File
+	_ = f.Truncate(40 << 20)  // want "os.File.Truncate\\(41943040\\) creates a multi-megabyte fixture"
+	_ = f.Truncate(256 << 10) // small fixture is fine
+}

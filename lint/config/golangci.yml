@@ -127,7 +127,7 @@ linters:
         original-url: go.kenn.io/kit/lint
         settings:
           benchtest:
-            enabled: false
+            enabled: true
           errtext:
             include-tests: false
   exclusions:
