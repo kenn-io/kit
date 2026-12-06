@@ -271,9 +271,6 @@ type helperBind struct {
 }
 
 func (b *helperBind) clone() *helperBind {
-	if b == nil {
-		return &helperBind{helpers: map[types.Object]bool{}}
-	}
 	return &helperBind{
 		helpers: maps.Clone(b.helpers),
 		lits:    slices.Clone(b.lits),
@@ -282,9 +279,6 @@ func (b *helperBind) clone() *helperBind {
 }
 
 func (b *helperBind) mergeFrom(other *helperBind) bool {
-	if other == nil {
-		return false
-	}
 	changed := false
 	for h := range other.helpers {
 		if !b.helpers[h] {
@@ -332,6 +326,22 @@ func mergeBindMaps(dst, src map[types.Object]*helperBind) bool {
 	return changed
 }
 
+func clauseEndsInFallthrough(body []ast.Stmt) bool {
+	if len(body) == 0 {
+		return false
+	}
+	last := body[len(body)-1]
+	for {
+		lbl, ok := last.(*ast.LabeledStmt)
+		if !ok {
+			break
+		}
+		last = lbl.Stmt
+	}
+	br, ok := last.(*ast.BranchStmt)
+	return ok && br.Tok == token.FALLTHROUGH
+}
+
 // bodyHelperEdges extracts references from body to package-local helpers along
 // with each reference's bubble and testify-polling context. Local variable
 // assignments are tracked flow-sensitively so unconditional reassignments
@@ -343,38 +353,73 @@ func bodyHelperEdges(
 	inBubble func(ast.Node) bool,
 ) []helperEdge {
 	localVars := map[types.Object]bool{}
+	litOwnedVars := map[*ast.FuncLit]map[types.Object]bool{}
+	var litStack []*ast.FuncLit
 	addDef := func(id *ast.Ident) {
 		if id != nil && id.Name != "_" {
 			if obj := pass.TypesInfo.Defs[id]; obj != nil {
 				localVars[obj] = true
+				for _, lit := range litStack {
+					if litOwnedVars[lit] == nil {
+						litOwnedVars[lit] = map[types.Object]bool{}
+					}
+					litOwnedVars[lit][obj] = true
+				}
 			}
 		}
 	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.AssignStmt:
-			if node.Tok == token.DEFINE {
-				for _, lhs := range node.Lhs {
-					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
-						addDef(id)
+	var collectDefs func(ast.Node)
+	collectDefs = func(root ast.Node) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			if n == nil {
+				return false
+			}
+			if lit, ok := n.(*ast.FuncLit); ok && n != root {
+				litStack = append(litStack, lit)
+				if lit.Type != nil {
+					for _, list := range []*ast.FieldList{lit.Type.Params, lit.Type.Results} {
+						if list == nil {
+							continue
+						}
+						for _, field := range list.List {
+							for _, id := range field.Names {
+								addDef(id)
+							}
+						}
+					}
+				}
+				if lit.Body != nil {
+					collectDefs(lit.Body)
+				}
+				litStack = litStack[:len(litStack)-1]
+				return false
+			}
+			switch node := n.(type) {
+			case *ast.AssignStmt:
+				if node.Tok == token.DEFINE {
+					for _, lhs := range node.Lhs {
+						if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+							addDef(id)
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				for _, id := range node.Names {
+					addDef(id)
+				}
+			case *ast.RangeStmt:
+				if node.Tok == token.DEFINE {
+					for _, expr := range []ast.Expr{node.Key, node.Value} {
+						if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+							addDef(id)
+						}
 					}
 				}
 			}
-		case *ast.ValueSpec:
-			for _, id := range node.Names {
-				addDef(id)
-			}
-		case *ast.FuncLit:
-			if node.Type != nil && node.Type.Params != nil {
-				for _, field := range node.Type.Params.List {
-					for _, id := range field.Names {
-						addDef(id)
-					}
-				}
-			}
-		}
-		return true
-	})
+			return true
+		})
+	}
+	collectDefs(body)
 
 	extractDirectRef := func(rhs ast.Expr) (types.Object, *ast.FuncLit) {
 		switch u := ast.Unparen(rhs).(type) {
@@ -434,23 +479,72 @@ func bodyHelperEdges(
 	var walkStmt func(stmt ast.Stmt, state map[types.Object]*helperBind, ctxInBubble, ctxInPolling bool)
 	var walkExpr func(expr ast.Expr, state map[types.Object]*helperBind, ctxInBubble, ctxInPolling bool)
 
-	emitBinding := func(b *helperBind, useInBubble, useInPolling bool, state map[types.Object]*helperBind) {
+	// walkLit runs a closure literal with the caller's live bindings (falling
+	// back to declaration-time captures only for names absent from callerState)
+	// and propagates captured-variable writes back to callerState.
+	walkLit := func(
+		lit *ast.FuncLit,
+		callerState map[types.Object]*helperBind,
+		params map[int]*helperBind,
+		useInBubble, useInPolling, replaceCaller bool,
+	) {
+		key := litWalkKey{lit: lit, inBubble: useInBubble, inPolling: useInPolling}
+		if activeLits[key] {
+			return
+		}
+		activeLits[key] = true
+		litState := cloneBindMap(callerState)
+		for k, v := range litEnvs[lit] {
+			if _, exists := litState[k]; !exists {
+				litState[k] = v.clone()
+			}
+		}
+		for argIdx, b := range params {
+			if p := funcLitParamAt(lit, argIdx); p != nil {
+				litState[p] = b.clone()
+			}
+		}
+		walkBlock(lit.Body, litState, useInBubble, useInPolling)
+		delete(activeLits, key)
+
+		owned := litOwnedVars[lit]
+		for k, v := range litState {
+			if owned[k] {
+				continue
+			}
+			if replaceCaller {
+				callerState[k] = v.clone()
+			} else {
+				cur, ok := callerState[k]
+				if !ok {
+					callerState[k] = v.clone()
+				} else {
+					cur.mergeFrom(v)
+				}
+			}
+		}
+	}
+
+	emitBinding := func(b *helperBind, useInBubble, useInPolling bool, state map[types.Object]*helperBind, sync bool) {
 		if b == nil {
 			return
 		}
 		for h := range b.helpers {
 			edgeSet[helperEdge{target: h, inBubble: useInBubble, inPolling: useInPolling}] = true
 		}
+		singleSync := sync && len(b.lits) == 1 && len(b.helpers) == 0 && !b.unknown
+		if singleSync {
+			walkLit(b.lits[0], state, nil, useInBubble, useInPolling, true)
+			return
+		}
+		if len(b.lits) == 0 {
+			return
+		}
+		orig := cloneBindMap(state)
 		for _, lit := range b.lits {
-			key := litWalkKey{lit: lit, inBubble: useInBubble, inPolling: useInPolling}
-			if activeLits[key] {
-				continue
-			}
-			activeLits[key] = true
-			litState := cloneBindMap(litEnvs[lit])
-			mergeBindMaps(litState, state)
-			walkBlock(lit.Body, litState, useInBubble, useInPolling)
-			delete(activeLits, key)
+			branch := cloneBindMap(orig)
+			walkLit(lit, branch, nil, useInBubble, useInPolling, true)
+			mergeBindMaps(state, branch)
 		}
 	}
 
@@ -504,6 +598,47 @@ func bodyHelperEdges(
 		}
 	}
 
+	walkCaseClauses := func(clauses []ast.Stmt, state map[types.Object]*helperBind, ctxInBubble, ctxInPolling, walkList bool) {
+		merged := map[types.Object]*helperBind{}
+		hasDefault := false
+		var fallState map[types.Object]*helperBind
+		for _, cc := range clauses {
+			clause, ok := cc.(*ast.CaseClause)
+			if !ok {
+				continue
+			}
+			if walkList {
+				for _, expr := range clause.List {
+					walkExpr(expr, state, ctxInBubble, ctxInPolling)
+				}
+			}
+			if len(clause.List) == 0 {
+				hasDefault = true
+			}
+			branch := cloneBindMap(state)
+			if fallState != nil {
+				mergeBindMaps(branch, fallState)
+				fallState = nil
+			}
+			for _, st := range clause.Body {
+				walkStmt(st, branch, ctxInBubble, ctxInPolling)
+			}
+			if clauseEndsInFallthrough(clause.Body) {
+				fallState = branch
+				continue
+			}
+			mergeBindMaps(merged, branch)
+		}
+		if fallState != nil {
+			mergeBindMaps(merged, fallState)
+		}
+		if !hasDefault {
+			mergeBindMaps(merged, state)
+		}
+		clear(state)
+		mergeBindMaps(state, merged)
+	}
+
 	walkBlock = func(blk *ast.BlockStmt, state map[types.Object]*helperBind, ctxInBubble, ctxInPolling bool) {
 		if blk == nil {
 			return
@@ -525,9 +660,13 @@ func bodyHelperEdges(
 		case *ast.ExprStmt:
 			walkExpr(s.X, state, ctxInBubble, ctxInPolling)
 		case *ast.GoStmt:
-			walkExpr(s.Call, state, ctxInBubble, ctxInPolling)
+			asyncState := cloneBindMap(state)
+			walkExpr(s.Call, asyncState, ctxInBubble, ctxInPolling)
+			mergeBindMaps(state, asyncState)
 		case *ast.DeferStmt:
-			walkExpr(s.Call, state, ctxInBubble, ctxInPolling)
+			deferState := cloneBindMap(state)
+			walkExpr(s.Call, deferState, ctxInBubble, ctxInPolling)
+			mergeBindMaps(state, deferState)
 		case *ast.SendStmt:
 			walkExpr(s.Chan, state, ctxInBubble, ctxInPolling)
 			walkExpr(s.Value, state, ctxInBubble, ctxInPolling)
@@ -595,54 +734,11 @@ func bodyHelperEdges(
 		case *ast.SwitchStmt:
 			walkStmt(s.Init, state, ctxInBubble, ctxInPolling)
 			walkExpr(s.Tag, state, ctxInBubble, ctxInPolling)
-			merged := map[types.Object]*helperBind{}
-			hasDefault := false
-			for _, cc := range s.Body.List {
-				clause, ok := cc.(*ast.CaseClause)
-				if !ok {
-					continue
-				}
-				for _, expr := range clause.List {
-					walkExpr(expr, state, ctxInBubble, ctxInPolling)
-				}
-				if len(clause.List) == 0 {
-					hasDefault = true
-				}
-				branch := cloneBindMap(state)
-				for _, st := range clause.Body {
-					walkStmt(st, branch, ctxInBubble, ctxInPolling)
-				}
-				mergeBindMaps(merged, branch)
-			}
-			if !hasDefault {
-				mergeBindMaps(merged, state)
-			}
-			clear(state)
-			mergeBindMaps(state, merged)
+			walkCaseClauses(s.Body.List, state, ctxInBubble, ctxInPolling, true)
 		case *ast.TypeSwitchStmt:
 			walkStmt(s.Init, state, ctxInBubble, ctxInPolling)
 			walkStmt(s.Assign, state, ctxInBubble, ctxInPolling)
-			merged := map[types.Object]*helperBind{}
-			hasDefault := false
-			for _, cc := range s.Body.List {
-				clause, ok := cc.(*ast.CaseClause)
-				if !ok {
-					continue
-				}
-				if len(clause.List) == 0 {
-					hasDefault = true
-				}
-				branch := cloneBindMap(state)
-				for _, st := range clause.Body {
-					walkStmt(st, branch, ctxInBubble, ctxInPolling)
-				}
-				mergeBindMaps(merged, branch)
-			}
-			if !hasDefault {
-				mergeBindMaps(merged, state)
-			}
-			clear(state)
-			mergeBindMaps(state, merged)
+			walkCaseClauses(s.Body.List, state, ctxInBubble, ctxInPolling, false)
 		case *ast.SelectStmt:
 			merged := map[types.Object]*helperBind{}
 			for _, cc := range s.Body.List {
@@ -663,7 +759,7 @@ func bodyHelperEdges(
 			}
 		case *ast.ForStmt:
 			walkStmt(s.Init, state, ctxInBubble, ctxInPolling)
-			for range 2 {
+			for {
 				iterState := cloneBindMap(state)
 				walkExpr(s.Cond, iterState, ctxInBubble, ctxInPolling)
 				walkBlock(s.Body, iterState, ctxInBubble, ctxInPolling)
@@ -674,7 +770,7 @@ func bodyHelperEdges(
 			}
 		case *ast.RangeStmt:
 			walkExpr(s.X, state, ctxInBubble, ctxInPolling)
-			for range 2 {
+			for {
 				iterState := cloneBindMap(state)
 				for _, expr := range []ast.Expr{s.Key, s.Value} {
 					if expr == nil {
@@ -714,7 +810,7 @@ func bodyHelperEdges(
 				return
 			}
 			if localVars[obj] {
-				emitBinding(state[obj], useInBubble, ctxInPolling, state)
+				emitBinding(state[obj], useInBubble, ctxInPolling, state, false)
 			}
 		case *ast.SelectorExpr:
 			if obj := pass.TypesInfo.Uses[e.Sel]; obj != nil && helpers[obj] != nil {
@@ -723,7 +819,7 @@ func bodyHelperEdges(
 			}
 			walkExpr(e.X, state, ctxInBubble, ctxInPolling)
 		case *ast.FuncLit:
-			walkBlock(e.Body, cloneBindMap(state), ctxInBubble || inBubble(e), ctxInPolling)
+			walkLit(e, state, nil, ctxInBubble || inBubble(e), ctxInPolling, false)
 		case *ast.CallExpr:
 			isBubbleCall := astutil.IsPackageFunc(pass, e, "testing/synctest", "Test", "Run")
 			isPollingCall := astutil.IsTestifyFunc(pass, e, astutil.TestifyPollingFuncs...)
@@ -763,22 +859,19 @@ func bodyHelperEdges(
 					argBinds[argIdx] = bindFromExpr(arg, state, ctxInBubble, ctxInPolling)
 				}
 				callInBubble := ctxInBubble || inBubble(e)
-				for _, lit := range calledLits {
-					key := litWalkKey{lit: lit, inBubble: callInBubble, inPolling: ctxInPolling}
-					if activeLits[key] {
-						continue
-					}
-					activeLits[key] = true
-					litState := cloneBindMap(litEnvs[lit])
-					mergeBindMaps(litState, state)
-					for argIdx, b := range argBinds {
-						if p := funcLitParamAt(lit, argIdx); p != nil {
-							litState[p] = b.clone()
-						}
-					}
-					walkBlock(lit.Body, litState, callInBubble, ctxInPolling)
-					delete(activeLits, key)
+				if len(calledLits) == 1 {
+					walkLit(calledLits[0], state, argBinds, callInBubble, ctxInPolling, true)
+					return
 				}
+				orig := cloneBindMap(state)
+				merged := map[types.Object]*helperBind{}
+				for _, lit := range calledLits {
+					branch := cloneBindMap(orig)
+					walkLit(lit, branch, argBinds, callInBubble, ctxInPolling, true)
+					mergeBindMaps(merged, branch)
+				}
+				clear(state)
+				mergeBindMaps(state, merged)
 				return
 			}
 
@@ -790,13 +883,13 @@ func bodyHelperEdges(
 					argInPolling := ctxInPolling || isPollingCall
 					switch {
 					case argLit != nil:
-						walkBlock(argLit.Body, cloneBindMap(state), argInBubble, argInPolling)
+						walkLit(argLit, state, nil, argInBubble, argInPolling, isBubbleCall)
 						continue
 					case argObj != nil && helpers[argObj] != nil:
 						edgeSet[helperEdge{target: argObj, inBubble: argInBubble, inPolling: argInPolling}] = true
 						continue
 					case argObj != nil && localVars[argObj]:
-						emitBinding(state[argObj], argInBubble, argInPolling, state)
+						emitBinding(state[argObj], argInBubble, argInPolling, state, isBubbleCall)
 						continue
 					}
 				}

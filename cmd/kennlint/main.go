@@ -40,7 +40,9 @@ const usage = `usage:
   kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
-  kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift test files (default: .; walks skip .git, node_modules, .venv, venv, target, .build, vendor, dist, build, __pycache__ — pass an explicit path to scan them)
+  kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift tests (default: .)
+                                             Skips .git, node_modules, .venv, venv, target, .build, vendor,
+                                             dist, build, and __pycache__. Name one as a path to scan it.
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
   kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings

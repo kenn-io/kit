@@ -373,3 +373,120 @@ func TestScanSwift(t *testing.T) {
 	assert.Equal(t, 4, findings[1].Line)
 	assert.Equal(t, 6, findings[2].Line)
 }
+
+func TestScanPythonMultilineDefAndCompoundAssertions(t *testing.T) {
+	src := `
+import time as global_clock
+
+def test_multiline_param(
+    global_clock,
+):
+    import time as local_clock
+    start = global_clock.monotonic()
+    assert global_clock.monotonic() - start < 1.0
+    t0 = local_clock.monotonic()
+    assert local_clock.monotonic() - t0 < 1.0
+
+def test_after_multiline_def():
+    start = local_clock.monotonic()
+    assert local_clock.monotonic() - start < 1.0
+
+def test_compound_and_arithmetic(self):
+    start = global_clock.monotonic()
+    elapsed = global_clock.monotonic() - start
+    minimum = 0.0
+    count = 3
+    assert minimum < elapsed and count > 0
+    self.assertLess(elapsed * 1000, 100)
+    assert elapsed is not None and count > 0
+`
+	findings := Scan("tests/test_multiline_compound.py", []byte(src))
+	require.Len(t, findings, 3)
+	assert.Equal(t, 11, findings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[0].Rule)
+	assert.Equal(t, 22, findings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[1].Rule)
+	assert.Equal(t, 23, findings[2].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[2].Rule)
+}
+
+func TestScanTypeScriptRegexBlockDollarAndParamShadow(t *testing.T) {
+	src := "it(\"regex after block brace and dollar clock vars\", () => {\n" +
+		"  if (ready) {}\n" +
+		"  /[/*]/.test(value)\n" +
+		"  const $start = performance.now()\n" +
+		"  const $end = performance.now()\n" +
+		"  const d = $end - $start\n" +
+		"  expect(d).toBeLessThan(50)\n" +
+		"})\n" +
+		"it(\"parameter shadowing suppresses false positives\", () => {\n" +
+		"  const start = performance.now()\n" +
+		"  const elapsed = performance.now() - start\n" +
+		"  const checkArrow = (elapsed) => {\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"  }\n" +
+		"  function checkFn(elapsed) {\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"  }\n" +
+		"  const checkOuter = (other) => {\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"    return other\n" +
+		"  }\n" +
+		"  return [checkArrow, checkFn, checkOuter]\n" +
+		"})\n"
+
+	findings := Scan("web/regex_param.test.ts", []byte(src))
+	require.Len(t, findings, 2)
+	assert.Equal(t, 7, findings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[0].Rule)
+	assert.Equal(t, 19, findings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[1].Rule)
+}
+
+func TestScanRustAndSwiftParamShadow(t *testing.T) {
+	rustSrc := `
+#[test]
+fn param_shadow(started: Instant) {
+    let elapsed = started.elapsed();
+    fn helper(elapsed: u64) {
+        assert!(elapsed < 10);
+    }
+    let check = |elapsed: u64| {
+        assert!(elapsed < 10);
+    };
+    let check_outer = |other: u64| {
+        assert!(elapsed < Duration::from_secs(1));
+        other
+    };
+    helper(1);
+    check(1);
+    let _ = check_outer(1);
+}
+`
+	rustFindings := Scan("rust/src/param_shadow.rs", []byte(rustSrc))
+	require.Len(t, rustFindings, 1)
+	assert.Equal(t, 12, rustFindings[0].Line)
+
+	swiftSrc := `
+@Test func paramShadow() {
+    let startedAt = ContinuousClock.now
+    let elapsed = ContinuousClock.now - startedAt
+    func check(elapsed: Int) {
+        #expect(elapsed < 10)
+    }
+    let closure = { elapsed in
+        #expect(elapsed < 10)
+    }
+    let outerClosure = { other in
+        #expect(elapsed < .seconds(1))
+        return other
+    }
+    check(elapsed: 1)
+    closure(1)
+    _ = outerClosure(1)
+}
+`
+	swiftFindings := Scan("Tests/App/ParamShadowTests.swift", []byte(swiftSrc))
+	require.Len(t, swiftFindings, 1)
+	assert.Equal(t, 12, swiftFindings[0].Line)
+}

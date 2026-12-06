@@ -1467,3 +1467,65 @@ func branchedPollingHelper() bool {
 func plainBoolHelper() bool {
 	return true
 }
+
+func TestClosureCaptureLoopFixedPointAndSwitchFallthrough(t *testing.T) {
+	// Closure reads reassigned variable rather than stale declaration-time binding.
+	fn := closureReassignedPollingOnlyHelper
+	run := func() {
+		_ = fn()
+	}
+	require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+	fn = plainBoolHelper
+	run()
+
+	// Synchronous closure writes a captured helper variable visible to caller.
+	target := plainBoolHelper
+	setTarget := func() {
+		target = closureCapturedTimedHelper
+	}
+	setTarget()
+	_ = target()
+
+	// 3-step loop propagation reaches fixed point across iterations.
+	a, b, c := plainBoolHelper, plainBoolHelper, plainBoolHelper
+	for range 3 {
+		a = b
+		b = c
+		c = loopFixedPointTimedHelper
+	}
+	_ = a()
+
+	// Switch fallthrough propagates bindings from the falling-through case.
+	sw := plainBoolHelper
+	switch {
+	case os.Getenv("FALL") != "":
+		sw = switchFallthroughTimedHelper
+		fallthrough
+	default:
+		_ = sw()
+	}
+}
+
+func closureReassignedPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func closureCapturedTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func loopFixedPointTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func switchFallthroughTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
