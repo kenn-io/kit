@@ -109,7 +109,7 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 
 	if len(testFuncs) > 0 && len(helperDecls) > 0 {
-		reachable, outsideBubble := reachableTestHelpers(pass, testFuncs, helperDecls, inBubble)
+		reachable, outsideBubble, outsidePolling := reachableTestHelpers(pass, testFuncs, helperDecls, inBubble)
 		for _, obj := range helperOrder {
 			if !reachable[obj] {
 				continue
@@ -122,7 +122,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if !outsideBubble[obj] {
 				helperBubble = func(ast.Node) bool { return true }
 			}
-			checkHelperFunc(pass, fn, helperBubble)
+			checkHelperFunc(pass, fn, helperBubble, !outsidePolling[obj])
 		}
 	}
 	return nil, nil
@@ -144,27 +144,35 @@ func isNonHelperTestDecl(fn *ast.FuncDecl) bool {
 
 // reachableTestHelpers finds all package-local *_test.go helpers reachable from
 // any func Test*(t *testing.T), and reports which ones can be reached outside a
-// testing/synctest bubble.
+// testing/synctest bubble or outside a testify polling callback.
 func reachableTestHelpers(
 	pass *analysis.Pass,
 	testFuncs []*ast.FuncDecl,
 	helpers map[types.Object]*ast.FuncDecl,
 	inBubble func(ast.Node) bool,
-) (reachable, outsideBubble map[types.Object]bool) {
+) (reachable, outsideBubble, outsidePolling map[types.Object]bool) {
 	reachable = map[types.Object]bool{}
 	outsideBubble = map[types.Object]bool{}
+	outsidePolling = map[types.Object]bool{}
 	type visitEntry struct {
-		body    *ast.BlockStmt
-		outside bool
+		body           *ast.BlockStmt
+		outsideBubble  bool
+		outsidePolling bool
 	}
 	queue := make([]visitEntry, 0, len(testFuncs))
 	for _, fn := range testFuncs {
-		queue = append(queue, visitEntry{body: fn.Body, outside: true})
+		queue = append(queue, visitEntry{body: fn.Body, outsideBubble: true, outsidePolling: true})
 	}
 	for len(queue) > 0 {
 		item := queue[0]
 		queue = queue[1:]
+		var stack []ast.Node
 		ast.Inspect(item.body, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return false
+			}
+			stack = append(stack, n)
 			id, ok := n.(*ast.Ident)
 			if !ok {
 				return true
@@ -177,26 +185,60 @@ func reachableTestHelpers(
 			if !ok {
 				return true
 			}
-			edgeOutside := item.outside && !inBubble(id)
+			edgeOutsideBubble := item.outsideBubble && !inBubble(id)
+			edgeOutsidePolling := item.outsidePolling && !inTestifyPollingArg(pass, stack)
 			wasReachable := reachable[obj]
-			wasOutside := outsideBubble[obj]
+			wasOutsideBubble := outsideBubble[obj]
+			wasOutsidePolling := outsidePolling[obj]
 			reachable[obj] = true
-			if edgeOutside {
+			if edgeOutsideBubble {
 				outsideBubble[obj] = true
 			}
-			if !wasReachable || (edgeOutside && !wasOutside) {
-				queue = append(queue, visitEntry{body: target.Body, outside: outsideBubble[obj]})
+			if edgeOutsidePolling {
+				outsidePolling[obj] = true
+			}
+			if !wasReachable || (edgeOutsideBubble && !wasOutsideBubble) || (edgeOutsidePolling && !wasOutsidePolling) {
+				queue = append(queue, visitEntry{
+					body:           target.Body,
+					outsideBubble:  outsideBubble[obj],
+					outsidePolling: outsidePolling[obj],
+				})
 			}
 			return true
 		})
 	}
-	return reachable, outsideBubble
+	return reachable, outsideBubble, outsidePolling
+}
+
+// inTestifyPollingArg reports whether the node at the top of stack sits inside
+// a function-typed callback argument to a testify polling assertion (such as
+// Eventually, EventuallyWithT, or Never).
+func inTestifyPollingArg(pass *analysis.Pass, stack []ast.Node) bool {
+	for i := len(stack) - 2; i >= 0; i-- {
+		call, ok := stack[i].(*ast.CallExpr)
+		if !ok || !astutil.IsTestifyFunc(pass, call, astutil.TestifyPollingFuncs...) {
+			continue
+		}
+		child := stack[i+1]
+		for _, arg := range call.Args {
+			if arg != child {
+				continue
+			}
+			if tv, ok := pass.TypesInfo.Types[arg]; ok && tv.Type != nil {
+				if _, isSig := tv.Type.Underlying().(*types.Signature); isSig {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 type argOrigin struct {
 	wt         bool
 	wd         bool
 	ev         bool
+	sev        bool
 	lits       []*ast.FuncLit
 	testTarget types.Object
 }
@@ -307,7 +349,7 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 	}
 }
 
-func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool) {
+func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool, pollingOnly bool) {
 	fc := &funcChecker{
 		pass:              pass,
 		fnBody:            fn.Body,
@@ -319,6 +361,9 @@ func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.No
 		invokedClosures:   map[*ast.FuncLit]bool{},
 		activeClosures:    map[*ast.FuncLit]bool{},
 		uncalledQueued:    map[*ast.FuncLit]bool{},
+	}
+	if pollingOnly {
+		fc.pollingDepth = 1
 	}
 	state := newWallState()
 	scope := newInvScope(testingParamObj(pass, fn.Type.Params), false, false)
@@ -444,9 +489,10 @@ func (fc *funcChecker) reportf(pos token.Pos, format string, args ...any) {
 }
 
 type wallState struct {
-	wallTime map[types.Object]bool
-	wallDur  map[types.Object]bool
-	envVars  map[types.Object]bool
+	wallTime     map[types.Object]bool
+	wallDur      map[types.Object]bool
+	envVars      map[types.Object]bool
+	scaleEnvVars map[types.Object]bool
 	// closures maps a local variable to the set of possible *ast.FuncLit values
 	// it can hold at this program point (a nil entry denotes an unknown or
 	// non-literal function value).
@@ -458,11 +504,12 @@ type wallState struct {
 
 func newWallState() *wallState {
 	return &wallState{
-		wallTime:    map[types.Object]bool{},
-		wallDur:     map[types.Object]bool{},
-		envVars:     map[types.Object]bool{},
-		closures:    map[types.Object][]*ast.FuncLit{},
-		testAliases: map[types.Object]types.Object{},
+		wallTime:     map[types.Object]bool{},
+		wallDur:      map[types.Object]bool{},
+		envVars:      map[types.Object]bool{},
+		scaleEnvVars: map[types.Object]bool{},
+		closures:     map[types.Object][]*ast.FuncLit{},
+		testAliases:  map[types.Object]types.Object{},
 	}
 }
 
@@ -472,11 +519,12 @@ func (w *wallState) clone() *wallState {
 		cl[k] = slices.Clone(v)
 	}
 	return &wallState{
-		wallTime:    maps.Clone(w.wallTime),
-		wallDur:     maps.Clone(w.wallDur),
-		envVars:     maps.Clone(w.envVars),
-		closures:    cl,
-		testAliases: maps.Clone(w.testAliases),
+		wallTime:     maps.Clone(w.wallTime),
+		wallDur:      maps.Clone(w.wallDur),
+		envVars:      maps.Clone(w.envVars),
+		scaleEnvVars: maps.Clone(w.scaleEnvVars),
+		closures:     cl,
+		testAliases:  maps.Clone(w.testAliases),
 	}
 }
 
@@ -497,6 +545,12 @@ func (w *wallState) mergeFrom(other *wallState) bool {
 	for obj := range other.envVars {
 		if !w.envVars[obj] {
 			w.envVars[obj] = true
+			changed = true
+		}
+	}
+	for obj := range other.scaleEnvVars {
+		if !w.scaleEnvVars[obj] {
+			w.scaleEnvVars[obj] = true
 			changed = true
 		}
 	}
@@ -525,7 +579,7 @@ func (w *wallState) hasObj(obj types.Object) bool {
 	if w == nil {
 		return false
 	}
-	if w.wallTime[obj] || w.wallDur[obj] || w.envVars[obj] {
+	if w.wallTime[obj] || w.wallDur[obj] || w.envVars[obj] || w.scaleEnvVars[obj] {
 		return true
 	}
 	if _, ok := w.closures[obj]; ok {
@@ -540,6 +594,7 @@ func (w *wallState) retain(keep func(types.Object) bool) {
 	maps.DeleteFunc(w.wallTime, dropBool)
 	maps.DeleteFunc(w.wallDur, dropBool)
 	maps.DeleteFunc(w.envVars, dropBool)
+	maps.DeleteFunc(w.scaleEnvVars, dropBool)
 	maps.DeleteFunc(w.closures, func(obj types.Object, _ []*ast.FuncLit) bool { return !keep(obj) })
 	maps.DeleteFunc(w.testAliases, func(obj types.Object, _ types.Object) bool { return !keep(obj) })
 }
@@ -595,6 +650,7 @@ func (w *wallState) setFrom(other *wallState) {
 	w.wallTime = other.wallTime
 	w.wallDur = other.wallDur
 	w.envVars = other.envVars
+	w.scaleEnvVars = other.scaleEnvVars
 	w.closures = other.closures
 	w.testAliases = other.testAliases
 }
@@ -687,7 +743,7 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 		fc.walkStmt(s.Init, state, "")
 		if fc.reporting && fc.isEnvGatedSkip(s, state) {
 			fc.hasEnvSkip = true
-			if !fc.hasScaleEnvSkip && fc.ifUsesScaleEnvVar(s) {
+			if !fc.hasScaleEnvSkip && fc.exprUsesScaleEnv(s.Cond, state) {
 				fc.hasScaleEnvSkip = true
 				fc.scaleEnvSkipPos = s.Pos()
 			}
@@ -1000,7 +1056,7 @@ func (fc *funcChecker) walkDeferredOrGoCall(call *ast.CallExpr, state *wallState
 		return
 	}
 	fc.push(call)
-	checkMemProbe(fc.pass, call, fc.reportf)
+	checkMemProbe(fc.pass, call, fc.inBubble(call), fc.reportf)
 	if !fc.inBubble(call) && !fc.inTestifyPollingCallback() {
 		fc.checkTestifyDurationCompare(call, state)
 	}
@@ -1314,7 +1370,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 
 	switch e := expr.(type) {
 	case *ast.CallExpr:
-		checkMemProbe(fc.pass, e, fc.reportf)
+		checkMemProbe(fc.pass, e, fc.inBubble(e), fc.reportf)
 		if !fc.inBubble(e) {
 			if fc.reporting && (astutil.IsPackageFunc(fc.pass, e, "time", "Since") || fc.isWallSubCall(e, state)) && !fc.inPollingLoopExpr() {
 				fc.hasTimedMeasure = true
@@ -1538,6 +1594,9 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 				if fc.exprUsesEnv(s.Rhs[0], state) {
 					state.envVars[obj] = true
 				}
+				if fc.exprUsesScaleEnv(s.Rhs[0], state) {
+					state.scaleEnvVars[obj] = true
+				}
 				fc.markPostWritten(obj)
 			}
 		}
@@ -1547,6 +1606,7 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 		wt := fc.isWallTime(s.Rhs[0], state)
 		wd := fc.isWallDur(s.Rhs[0], state)
 		ev := fc.exprUsesEnv(s.Rhs[0], state)
+		sev := fc.exprUsesScaleEnv(s.Rhs[0], state)
 		for _, lhs := range s.Lhs {
 			if obj := fc.identObj(lhs); obj != nil {
 				if _, had := state.closures[obj]; had {
@@ -1555,7 +1615,7 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 				if isTestingType(obj.Type(), "T", "TB") {
 					state.testAliases[obj] = nil
 				}
-				setWallOrigin(state, obj, wt, wd, ev)
+				setWallOrigin(state, obj, wt, wd, ev, sev)
 				fc.markPostWritten(obj)
 			}
 		}
@@ -1590,6 +1650,7 @@ func (fc *funcChecker) captureArgOrigin(arg ast.Expr, state *wallState) argOrigi
 		wt:         fc.isWallTime(arg, state),
 		wd:         fc.isWallDur(arg, state),
 		ev:         fc.exprUsesEnv(arg, state),
+		sev:        fc.exprUsesScaleEnv(arg, state),
 		lits:       slices.Clone(fc.resolveClosures(arg, state)),
 		testTarget: fc.resolveTestObj(arg, state),
 	}
@@ -1628,7 +1689,7 @@ func (fc *funcChecker) applyArgOrigins(objs []types.Object, origins []argOrigin,
 		if isTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = orig.testTarget
 		}
-		setWallOrigin(state, obj, orig.wt, orig.wd, orig.ev)
+		setWallOrigin(state, obj, orig.wt, orig.wd, orig.ev, orig.sev)
 	}
 }
 
@@ -1641,11 +1702,16 @@ func (fc *funcChecker) applyParallel(objs []types.Object, rhs []ast.Expr, state 
 	}
 }
 
-func setWallOrigin(state *wallState, obj types.Object, wt, wd, ev bool) {
+func setWallOrigin(state *wallState, obj types.Object, wt, wd, ev, sev bool) {
 	if ev {
 		state.envVars[obj] = true
 	} else {
 		delete(state.envVars, obj)
+	}
+	if sev {
+		state.scaleEnvVars[obj] = true
+	} else {
+		delete(state.scaleEnvVars, obj)
 	}
 	if wt {
 		state.wallTime[obj] = true
@@ -1674,6 +1740,7 @@ func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
 		delete(state.wallTime, obj)
 		delete(state.wallDur, obj)
 		delete(state.envVars, obj)
+		delete(state.scaleEnvVars, obj)
 		if _, had := state.closures[obj]; had {
 			state.closures[obj] = []*ast.FuncLit{nil}
 		}
@@ -1956,28 +2023,31 @@ func (fc *funcChecker) isEnvGatedSkip(stmt *ast.IfStmt, state *wallState) bool {
 	return blockHasSkip(fc.pass, stmt.Body) || blockHasSkip(fc.pass, elseBlk)
 }
 
-func (fc *funcChecker) ifUsesScaleEnvVar(stmt *ast.IfStmt) bool {
+func (fc *funcChecker) exprUsesScaleEnv(expr ast.Expr, state *wallState) bool {
+	if expr == nil {
+		return false
+	}
 	found := false
-	check := func(n ast.Node) bool {
+	ast.Inspect(expr, func(n ast.Node) bool {
 		if found {
 			return false
 		}
-		call, ok := n.(*ast.CallExpr)
-		if !ok || !astutil.IsPackageFunc(fc.pass, call, "os", "Getenv", "LookupEnv") {
-			return true
-		}
-		if name, ok := constantString(fc.pass, astutil.ArgAt(call, 0)); ok && isScaleEnvVarName(name) {
-			found = true
-			return false
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			if astutil.IsPackageFunc(fc.pass, node, "os", "Getenv", "LookupEnv") {
+				if name, ok := constantString(fc.pass, astutil.ArgAt(node, 0)); ok && isScaleEnvVarName(name) {
+					found = true
+					return false
+				}
+			}
+		case *ast.Ident:
+			if obj := fc.pass.TypesInfo.ObjectOf(node); obj != nil && state.scaleEnvVars[obj] {
+				found = true
+				return false
+			}
 		}
 		return true
-	}
-	if stmt.Init != nil {
-		ast.Inspect(stmt.Init, check)
-	}
-	if !found && stmt.Cond != nil {
-		ast.Inspect(stmt.Cond, check)
-	}
+	})
 	return found
 }
 
@@ -2289,7 +2359,7 @@ func testifyCompareArgs(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, ast.
 	return nil, nil
 }
 
-func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, reportf func(token.Pos, string, ...any)) {
+func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, inBubble bool, reportf func(token.Pos, string, ...any)) {
 	switch {
 	case astutil.IsPackageFunc(pass, call, "testing", "AllocsPerRun"),
 		astutil.IsPackageFunc(pass, call, "runtime", "ReadMemStats"),
@@ -2303,7 +2373,9 @@ func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, reportf func(token.P
 	case astutil.IsPackageFunc(pass, call, "go.kenn.io/kit/growthtest", "Allocs"):
 		reportf(call.Pos(), "growthtest.Allocs probes process-global allocations in a Test function; move allocation checks to func Benchmark* with b.ReportAllocs() and -benchmem")
 	case astutil.IsPackageFunc(pass, call, "go.kenn.io/kit/growthtest", "Fastest"):
-		reportf(call.Pos(), "growthtest.Fastest measures wall-clock duration in a Test function; move timing measurements to func Benchmark* or use a deterministic counter")
+		if !inBubble {
+			reportf(call.Pos(), "growthtest.Fastest measures wall-clock duration in a Test function; move timing measurements to func Benchmark* or use a deterministic counter")
+		}
 	case isNamedTypeMethod(pass, call, "os", "File", "Truncate"):
 		if size, ok := constantInt64(pass, astutil.ArgAt(call, 0)); ok && size >= largeTruncateBytes {
 			reportf(call.Pos(), "os.File.Truncate(%d) creates a multi-megabyte fixture in a Test function; use a smaller fixture in Test* or move to func Benchmark*", size)

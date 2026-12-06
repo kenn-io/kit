@@ -1263,3 +1263,58 @@ func TestLargeTruncateFixture(t *testing.T) {
 	_ = f.Truncate(40 << 20)  // want "os.File.Truncate\\(41943040\\) creates a multi-megabyte fixture"
 	_ = f.Truncate(256 << 10) // small fixture is fine
 }
+
+func TestEnvVarStoredBeforeSkip(t *testing.T) {
+	v, ok := os.LookupEnv("STORAGE_VOLUME_TEST")
+	flag := ok && v != ""
+	if !flag { // want "TestEnvVarStoredBeforeSkip skips on a scale/volume environment variable"
+		t.Skip("volume disabled")
+	}
+	doWork()
+}
+
+func TestEnvVarOverwrittenBeforeSkipAllowed(t *testing.T) {
+	v := os.Getenv("STORAGE_VOLUME_TEST")
+	v = os.Getenv("INTEGRATION_ENABLED")
+	if v == "" {
+		t.Skip("integration disabled")
+	}
+	doWork()
+}
+
+func TestPollingOnlyPackageHelperAllowed(t *testing.T) {
+	require.Eventually(t, pollingOnlyClockHelper, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, pollingOnlyMemHelper, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, pollingAndDirectClockHelper, 5*time.Second, 50*time.Millisecond)
+	_ = pollingAndDirectClockHelper()
+}
+
+func pollingOnlyClockHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func pollingOnlyMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func pollingAndDirectClockHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func TestGrowthHelpersInsideSynctestBubble(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_ = growthtest.Fastest(3)
+		bubbleOnlyFastestHelper()
+		_ = growthtest.Allocs(3) // want "growthtest.Allocs probes process-global allocations"
+	})
+}
+
+func bubbleOnlyFastestHelper() {
+	_ = growthtest.Fastest(3)
+}
