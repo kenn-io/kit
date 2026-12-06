@@ -2114,6 +2114,10 @@ func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, reportf func(token.P
 			return
 		}
 		reportf(call.Pos(), "debug.SetMemoryLimit changes the process-wide memory limit in a Test function; move it to func Benchmark*")
+	case astutil.IsPackageFunc(pass, call, "go.kenn.io/kit/growthtest", "Allocs"):
+		reportf(call.Pos(), "growthtest.Allocs probes process-global allocations in a Test function; move allocation checks to func Benchmark* with b.ReportAllocs() and -benchmem")
+	case astutil.IsPackageFunc(pass, call, "go.kenn.io/kit/growthtest", "Fastest"):
+		reportf(call.Pos(), "growthtest.Fastest measures wall-clock duration in a Test function; move timing measurements to func Benchmark* or use a deterministic counter")
 	}
 }
 

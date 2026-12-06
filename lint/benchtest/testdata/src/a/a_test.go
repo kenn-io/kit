@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/growthtest"
 )
 
 func doWork()        {}
@@ -714,6 +715,8 @@ func TestMemoryAndAllocProbes(t *testing.T) {
 	rdebug.SetMemoryLimit(prev) // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
 	rdebug.SetMemoryLimit(0)    // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
 	rdebug.SetMemoryLimit(100)  // want "debug.SetMemoryLimit changes the process-wide memory limit in a Test function"
+	_ = growthtest.Allocs(3)    // want "growthtest.Allocs probes process-global allocations in a Test function"
+	_ = growthtest.Fastest(3)   // want "growthtest.Fastest measures wall-clock duration in a Test function"
 }
 
 // --- Rule 3: Env-gated scale drills disguised as Test* ---

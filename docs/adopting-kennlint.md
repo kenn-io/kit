@@ -65,7 +65,7 @@ enables both `benchtest` and `kennnolint` in its overlay.
 `benchtest` checks only `func Test*(t *testing.T)` bodies in `*_test.go` files (`Benchmark*`, `Fuzz*`, `Example*`, `TestMain`, receiver methods, and standalone helpers are skipped):
 
 - **Wall-clock comparisons:** `time.Since` or `t1.Sub(t2)` with a `time.Now()` origin compared via `<`, `<=`, `>`, `>=`, or testify `Less`/`Greater` variants, outside `synctest.Test` bubbles. Fixed-timestamp math, conditions of `for` loops with no init statement or counter post-statement, timeout guards inside polling loops, and testify `Eventually`/`Never` callbacks are skipped.
-- **Memory probes:** `testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, and `debug.SetMemoryLimit` (even inside `synctest.Test` bubbles).
+- **Memory probes:** `testing.AllocsPerRun`, `runtime.ReadMemStats`, `debug.ReadGCStats`, `debug.SetMemoryLimit`, and `growthtest.Allocs` (even inside `synctest.Test` bubbles), plus wall-clock `growthtest.Fastest`.
 - **Scale drills:** `Test*` names with the word `Bench`, `Scale`, `Stress`, `Perf`, `Soak`, or `Drill` (or a variant such as `Scaling`), split on camelCase and underscores, with an `os.Getenv`/`os.LookupEnv`-controlled `t.Skip*` or an outside-bubble non-polling wall-clock duration measurement.
 - **Large loops and SQL generators:** `for` and `range` loops of 1000+ iterations and SQL `generate_series` or `WITH RECURSIVE` generators of 1000+ rows. Explicit byte/buffer names, powers of two or shifts up to 65536 (unless named as a row/item count), and larger shifts/powers of two whose body writes bytes are skipped.
 
