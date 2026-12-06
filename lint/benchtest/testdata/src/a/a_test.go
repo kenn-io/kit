@@ -1318,3 +1318,123 @@ func TestGrowthHelpersInsideSynctestBubble(t *testing.T) {
 func bubbleOnlyFastestHelper() {
 	_ = growthtest.Fastest(3)
 }
+
+func TestHelperSharedBetweenBubbleAndPollingAllowed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_ = bubbleAndPollingClockHelper()
+		_ = bubbleAndPollingMemHelper()
+	})
+	require.Eventually(t, bubbleAndPollingClockHelper, 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, bubbleAndPollingMemHelper, 5*time.Second, 50*time.Millisecond)
+}
+
+func bubbleAndPollingClockHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func bubbleAndPollingMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func TestEventuallyCallbackFactoryNotExempt(t *testing.T) {
+	require.Eventually(t, makePollingCondition(t), 5*time.Second, 50*time.Millisecond)
+}
+
+func makePollingCondition(t *testing.T) func() bool {
+	start := time.Now()
+	doWork()
+	assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+	return ready
+}
+
+func TestPollingHelperThroughLocalVarAndClosure(t *testing.T) {
+	cond := storedPollingOnlyHelper
+	require.Eventually(t, cond, 5*time.Second, 50*time.Millisecond)
+
+	pollClosure := func() bool {
+		return closurePollingOnlyHelper()
+	}
+	require.Eventually(t, pollClosure, 5*time.Second, 50*time.Millisecond)
+
+	runEventually := func(cb func() bool) {
+		require.Eventually(t, cb, 5*time.Second, 50*time.Millisecond)
+	}
+	runEventually(forwardedPollingOnlyHelper)
+
+	mixed := storedAndDirectHelper
+	require.Eventually(t, mixed, 5*time.Second, 50*time.Millisecond)
+	_ = mixed()
+}
+
+func storedPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func closurePollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func forwardedPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func storedAndDirectHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func TestVarMultiLHSLookupEnvSkip(t *testing.T) {
+	var value, enabled = os.LookupEnv("RUN_STRESS")
+	if !enabled || value == "" { // want "TestVarMultiLHSLookupEnvSkip skips on a scale/volume environment variable"
+		t.Skip("stress disabled")
+	}
+	doWork()
+}
+
+func TestScaleEnvSkipViaHelper(t *testing.T) { // want "TestScaleEnvSkipViaHelper looks like an env-gated scale or performance drill"
+	plainEnvSkipHelper(t)
+}
+
+func plainEnvSkipHelper(t *testing.T) {
+	if os.Getenv("ENABLE_FEATURE") == "" {
+		t.Skip("disabled")
+	}
+}
+
+func TestFloatScalesWithDSNHelperAllowed(t *testing.T) {
+	dsnSetupHelper(t)
+	doWork()
+}
+
+func dsnSetupHelper(t *testing.T) {
+	if os.Getenv("TEST_POSTGRES_DSN") == "" {
+		t.Skip("postgres DSN unset")
+	}
+}
+
+func TestScaleTimedViaHelper(t *testing.T) { // want "TestScaleTimedViaHelper measures wall-clock duration in a scale or performance Test function"
+	timedLogHelper(t)
+}
+
+func TestScaleTimedInBubbleViaHelperAllowed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		timedLogHelper(t)
+	})
+}
+
+func timedLogHelper(t *testing.T) {
+	start := time.Now()
+	doWork()
+	t.Log(time.Since(start))
+}

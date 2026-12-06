@@ -196,13 +196,15 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
+var defaultSkipDirs = []string{".git", "node_modules"}
+
 // runSQL scans .sql files under each path (or the current directory) and
 // prints one line per finding. It returns the number of findings.
 func runSQL(paths []string, stdout io.Writer) (int, error) {
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}
-	return scanFiles(paths, []string{".sql"}, func(path string, src []byte) (int, error) {
+	return scanFiles(paths, []string{".sql"}, defaultSkipDirs, func(path string, src []byte) (int, error) {
 		findings := sqlcheck.Scan(string(src))
 		for _, f := range findings {
 			fmt.Fprintf(stdout, "%s:%d:%d: %s\n", filepath.ToSlash(path), f.Line, f.Column, f.Message())
@@ -212,7 +214,7 @@ func runSQL(paths []string, stdout io.Writer) (int, error) {
 }
 
 // scanFiles shares path selection and error handling for non-Go checks.
-func scanFiles(paths, extensions []string, scan func(string, []byte) (int, error)) (int, error) {
+func scanFiles(paths, extensions, skipDirs []string, scan func(string, []byte) (int, error)) (int, error) {
 	total := 0
 	for _, root := range paths {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -220,7 +222,7 @@ func scanFiles(paths, extensions []string, scan func(string, []byte) (int, error
 				return err
 			}
 			if d.IsDir() {
-				if path != root && (d.Name() == ".git" || d.Name() == "node_modules") {
+				if path != root && slices.Contains(skipDirs, d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil

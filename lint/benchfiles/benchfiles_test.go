@@ -70,8 +70,8 @@ it("ignores strings and block comments", () => {
    * const s = Date.now()
    * expect(Date.now() - s).toBeLessThan(10)
    */
-  const fakeIgnore = "// kennlint:ignore benchtest: not a real comment"
   const s2 = Date.now()
+  const fakeIgnore = "// kennlint:ignore benchtest: not a real comment"
   expect(Date.now() - s2).toBeLessThan(50)
   return fixture + fakeIgnore
 })
@@ -93,6 +93,69 @@ it("ignores strings and block comments", () => {
 	assert.Empty(t, Scan("web/e2e/pages-bench.spec.ts", []byte(bad)))
 }
 
+func TestScanTypeScriptEdgeCases(t *testing.T) {
+	src := "it(\"template interpolation and nested template\", () => {\n" +
+		"  const id = 1\n" +
+		"  const label = `case ${id}`\n" +
+		"  const nested = `outer ${`inner ${id ? { a: 1 }.a : 2}`} tail`\n" +
+		"  const started = Date.now()\n" +
+		"  expect(Date.now() - started).toBeLessThan(100)\n" +
+		"  return label + nested\n" +
+		"})\n" +
+		"it(\"regex literal with slash-star does not start block comment\", () => {\n" +
+		"  const re = /[/*]/g\n" +
+		"  const escaped = /foo\\/bar/\n" +
+		"  const fn = () => { return /[/*]/ }\n" +
+		"  const started = Date.now()\n" +
+		"  expect(Date.now() - started).toBeLessThan(100)\n" +
+		"  return re.test(escaped.source) && fn().test(\"x\")\n" +
+		"})\n" +
+		"it(\"multiline expect chain and single report\", () => {\n" +
+		"  const start = performance.now()\n" +
+		"  expect(\n" +
+		"    performance.now() - start\n" +
+		"  )\n" +
+		"    .toBeLessThan(100)\n" +
+		"  const dur = performance.now() - start\n" +
+		"  expect(dur)\n" +
+		"    .toBeLessThan(100)\n" +
+		"  // kennlint:ignore benchtest: verified exception\n" +
+		"  expect(\n" +
+		"    performance.now() - start\n" +
+		"  ).toBeLessThan(100)\n" +
+		"})\n" +
+		"it(\"var is function-scoped while same-line const stays block-scoped\", () => {\n" +
+		"  const start = Date.now()\n" +
+		"  const shadow = 10\n" +
+		"  { const shadow = Date.now() - start }\n" +
+		"  expect(shadow).toBeLessThan(100)\n" +
+		"  if (start > 0) {\n" +
+		"    var leaked = Date.now() - start\n" +
+		"  }\n" +
+		"  expect(leaked).toBeLessThan(100)\n" +
+		"})\n" +
+		"it(\"var does not leak across functions\", () => {\n" +
+		"  const leaked = 10\n" +
+		"  expect(leaked).toBeLessThan(100)\n" +
+		"})\n"
+
+	findings := Scan("web/edge.test.ts", []byte(src))
+	require.Len(t, findings, 5)
+	assert.Equal(t, Finding{
+		Line:    6,
+		Rule:    "wall-clock-assertion",
+		Message: findings[0].Message,
+	}, findings[0])
+	assert.Equal(t, 14, findings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[1].Rule)
+	assert.Equal(t, 19, findings[2].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[2].Rule)
+	assert.Equal(t, 24, findings[3].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[3].Rule)
+	assert.Equal(t, 39, findings[4].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[4].Rule)
+}
+
 func TestScanPython(t *testing.T) {
 	bad := `
 import time
@@ -100,8 +163,8 @@ import tracemalloc
 from time import monotonic as mono
 
 def test_elapsed():
-    start = time.monotonic()
-    elapsed = time.monotonic() - start
+    start = mono()
+    elapsed = mono() - start
     assert elapsed < 1.0
 
 def test_unittest_elapsed(self):
@@ -110,8 +173,8 @@ def test_unittest_elapsed(self):
     self.assertLess(elapsed, 2.0)
 
 def test_suppressed():
-    start = mono()
-    elapsed = mono() - start
+    start = time.monotonic()
+    elapsed = time.monotonic() - start
     # kennlint:ignore benchtest: asserts fake clock step
     assert elapsed < 1.0
 
@@ -134,6 +197,37 @@ def test_reused_name_and_docstring():
 	assert.Equal(t, "memory-probe", findings[0].Rule)
 	assert.Equal(t, 9, findings[1].Line)
 	assert.Equal(t, 14, findings[2].Line)
+}
+
+func TestScanPythonScopedImportAliases(t *testing.T) {
+	src := `
+import time as global_clock
+
+def test_local_import():
+    import time as clock
+    start = clock.monotonic()
+    assert clock.monotonic() - start < 1.0
+
+def test_fake_clock_after_local_import():
+    clock = FakeClock()
+    start = clock.monotonic()
+    assert clock.monotonic() - start < 1.0
+
+def test_reassigned_global_alias():
+    global_clock = FakeClock()
+    start = global_clock.monotonic()
+    assert global_clock.monotonic() - start < 1.0
+
+def test_global_alias_still_active():
+    start = global_clock.monotonic()
+    assert global_clock.monotonic() - start < 1.0
+`
+	findings := Scan("tests/test_scoped_alias.py", []byte(src))
+	require.Len(t, findings, 2)
+	assert.Equal(t, 7, findings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[0].Rule)
+	assert.Equal(t, 21, findings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[1].Rule)
 }
 
 func TestScanRust(t *testing.T) {
@@ -189,6 +283,30 @@ fn helper(started: Instant) {
 	assert.Equal(t, 3, findings[0].Line)
 }
 
+func TestScanRustSameLineTestAndShadow(t *testing.T) {
+	src := `
+#[test]
+fn timing_on_open_line(started: Instant) { assert!(started.elapsed() < Duration::from_secs(1)); }
+
+#[test] fn attr_and_body_same_line(started: Instant) { assert!(started.elapsed() < Duration::from_secs(1)); }
+
+#[test]
+fn inner_block_same_line(started: Instant) {
+    let elapsed = 10;
+    { let elapsed = started.elapsed(); }
+    assert!(elapsed < 100);
+}
+
+fn prod_after_same_line(started: Instant) {
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+`
+	findings := Scan("rust/src/same_line.rs", []byte(src))
+	require.Len(t, findings, 2)
+	assert.Equal(t, 3, findings[0].Line)
+	assert.Equal(t, 5, findings[1].Line)
+}
+
 func TestScanSwift(t *testing.T) {
 	bad := `
 @Test func fast() {
@@ -202,6 +320,7 @@ func TestScanSwift(t *testing.T) {
 
 @Test func cleanReusedName() {
     let elapsed = 5
+    if flag { let elapsed = ContinuousClock.now - startedAt }
     #expect(elapsed < 10)
 }
 `

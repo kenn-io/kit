@@ -79,6 +79,46 @@ func TestSQLReportsCheckConstraintsInSQLFiles(t *testing.T) {
 	assert.Zero(n)
 }
 
+func TestBenchfilesSkipsGeneratedDirsOnWalkAndScansExplicitPaths(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	dir := t.TempDir()
+
+	badPy := []byte("import time\ndef test_slow():\n    s = time.monotonic()\n    assert time.monotonic() - s < 1.0\n")
+	badRs := []byte("#[test]\nfn slow(s: Instant) {\n    assert!(s.elapsed() < Duration::from_secs(1));\n}\n")
+	badSwift := []byte("@Test func slow() {\n    let s = ContinuousClock.now\n    #expect(ContinuousClock.now - s < .seconds(1))\n}\n")
+
+	for _, rel := range []struct {
+		path string
+		body []byte
+	}{
+		{"src/test_app.py", badPy},
+		{".venv/lib/test_dep.py", badPy},
+		{"target/debug/lib.rs", badRs},
+		{".build/checkouts/AppTests.swift", badSwift},
+	} {
+		full := filepath.Join(dir, rel.path)
+		require.NoError(os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(os.WriteFile(full, rel.body, 0o644))
+	}
+
+	var stdout bytes.Buffer
+	n, err := runBenchfiles([]string{dir}, &stdout)
+	require.NoError(err)
+	assert.Equal(1, n)
+	assert.Contains(stdout.String(), "src/test_app.py:4: wall-clock-assertion")
+	assert.NotContains(stdout.String(), ".venv/")
+	assert.NotContains(stdout.String(), "target/")
+	assert.NotContains(stdout.String(), ".build/")
+
+	// Explicitly naming a skipped directory or file inside it still scans it.
+	stdout.Reset()
+	n, err = runBenchfiles([]string{filepath.Join(dir, ".venv")}, &stdout)
+	require.NoError(err)
+	assert.Equal(1, n)
+	assert.Contains(stdout.String(), ".venv/lib/test_dep.py:4: wall-clock-assertion")
+}
+
 func TestRunAnalyzersAddsOptionalChecksOnlyOnRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

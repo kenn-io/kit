@@ -104,14 +104,16 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	})
 
+	testSigs := make(map[*ast.FuncDecl]testSignals, len(testFuncs))
 	for _, fn := range testFuncs {
-		checkTestFunc(pass, fn, inBubble)
+		testSigs[fn] = checkTestFunc(pass, fn, inBubble)
 	}
 
 	if len(testFuncs) > 0 && len(helperDecls) > 0 {
-		reachable, outsideBubble, outsidePolling := reachableTestHelpers(pass, testFuncs, helperDecls, inBubble)
+		reach := reachableTestHelpers(pass, testFuncs, helperDecls, inBubble)
+		helperSigs := make(map[types.Object]testSignals, len(helperOrder))
 		for _, obj := range helperOrder {
-			if !reachable[obj] {
+			if !reach.reachable[obj] {
 				continue
 			}
 			fn := helperDecls[obj]
@@ -119,11 +121,29 @@ func run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 			helperBubble := inBubble
-			if !outsideBubble[obj] {
+			if !reach.outsideBubble[obj] {
 				helperBubble = func(ast.Node) bool { return true }
 			}
-			checkHelperFunc(pass, fn, helperBubble, !outsidePolling[obj])
+			helperSigs[obj] = checkHelperFunc(pass, fn, helperBubble, !reach.outsideTimingExempt[obj])
 		}
+		for _, fn := range testFuncs {
+			sig := testSigs[fn]
+			for obj := range reach.testHelpers[fn] {
+				if helperSigs[obj].hasEnvSkip {
+					sig.hasEnvSkip = true
+				}
+			}
+			for obj := range reach.testHelpersOutsideTiming[fn] {
+				if helperSigs[obj].hasTimedMeasure {
+					sig.hasTimedMeasure = true
+				}
+			}
+			testSigs[fn] = sig
+		}
+	}
+
+	for _, fn := range testFuncs {
+		reportTestSignals(pass, fn, testSigs[fn])
 	}
 	return nil, nil
 }
@@ -142,81 +162,441 @@ func isNonHelperTestDecl(fn *ast.FuncDecl) bool {
 		strings.HasPrefix(name, "Test")
 }
 
+type helperEdge struct {
+	target    types.Object
+	inBubble  bool
+	inPolling bool
+}
+
+type helperReach struct {
+	reachable                map[types.Object]bool
+	outsideBubble            map[types.Object]bool
+	outsideTimingExempt      map[types.Object]bool
+	testHelpers              map[*ast.FuncDecl]map[types.Object]bool
+	testHelpersOutsideTiming map[*ast.FuncDecl]map[types.Object]bool
+}
+
 // reachableTestHelpers finds all package-local *_test.go helpers reachable from
-// any func Test*(t *testing.T), and reports which ones can be reached outside a
-// testing/synctest bubble or outside a testify polling callback.
+// each func Test*(t *testing.T), tracking whether each helper can be reached
+// outside a testing/synctest bubble and whether it can be reached outside both
+// a bubble and a testify polling callback.
 func reachableTestHelpers(
 	pass *analysis.Pass,
 	testFuncs []*ast.FuncDecl,
 	helpers map[types.Object]*ast.FuncDecl,
 	inBubble func(ast.Node) bool,
-) (reachable, outsideBubble, outsidePolling map[types.Object]bool) {
-	reachable = map[types.Object]bool{}
-	outsideBubble = map[types.Object]bool{}
-	outsidePolling = map[types.Object]bool{}
+) helperReach {
+	reach := helperReach{
+		reachable:                map[types.Object]bool{},
+		outsideBubble:            map[types.Object]bool{},
+		outsideTimingExempt:      map[types.Object]bool{},
+		testHelpers:              make(map[*ast.FuncDecl]map[types.Object]bool, len(testFuncs)),
+		testHelpersOutsideTiming: make(map[*ast.FuncDecl]map[types.Object]bool, len(testFuncs)),
+	}
+	edgeCache := map[*ast.BlockStmt][]helperEdge{}
+	edgesOf := func(body *ast.BlockStmt) []helperEdge {
+		if body == nil {
+			return nil
+		}
+		if edges, ok := edgeCache[body]; ok {
+			return edges
+		}
+		edges := bodyHelperEdges(pass, body, helpers, inBubble)
+		edgeCache[body] = edges
+		return edges
+	}
+
 	type visitEntry struct {
-		body           *ast.BlockStmt
-		outsideBubble  bool
-		outsidePolling bool
+		body                *ast.BlockStmt
+		outsideBubble       bool
+		outsideTimingExempt bool
 	}
 	queue := make([]visitEntry, 0, len(testFuncs))
 	for _, fn := range testFuncs {
-		queue = append(queue, visitEntry{body: fn.Body, outsideBubble: true, outsidePolling: true})
+		queue = append(queue, visitEntry{
+			body:                fn.Body,
+			outsideBubble:       true,
+			outsideTimingExempt: true,
+		})
 	}
 	for len(queue) > 0 {
 		item := queue[0]
 		queue = queue[1:]
+		for _, e := range edgesOf(item.body) {
+			target := helpers[e.target]
+			if target == nil {
+				continue
+			}
+			edgeOutsideBubble := item.outsideBubble && !e.inBubble
+			edgeOutsideTiming := item.outsideTimingExempt && !e.inBubble && !e.inPolling
+			wasReachable := reach.reachable[e.target]
+			wasOutsideBubble := reach.outsideBubble[e.target]
+			wasOutsideTiming := reach.outsideTimingExempt[e.target]
+			reach.reachable[e.target] = true
+			if edgeOutsideBubble {
+				reach.outsideBubble[e.target] = true
+			}
+			if edgeOutsideTiming {
+				reach.outsideTimingExempt[e.target] = true
+			}
+			if !wasReachable || (edgeOutsideBubble && !wasOutsideBubble) || (edgeOutsideTiming && !wasOutsideTiming) {
+				queue = append(queue, visitEntry{
+					body:                target.Body,
+					outsideBubble:       reach.outsideBubble[e.target],
+					outsideTimingExempt: reach.outsideTimingExempt[e.target],
+				})
+			}
+		}
+	}
+
+	// Compute per-test helper reachability over the cached edge graph so helper
+	// env-skip and non-exempt timing signals propagate back to each calling test.
+	type testVisit struct {
+		body          *ast.BlockStmt
+		outsideTiming bool
+	}
+	for _, fn := range testFuncs {
+		allReached := map[types.Object]bool{}
+		outsideReached := map[types.Object]bool{}
+		tQueue := []testVisit{{body: fn.Body, outsideTiming: true}}
+		for len(tQueue) > 0 {
+			cur := tQueue[0]
+			tQueue = tQueue[1:]
+			for _, e := range edgesOf(cur.body) {
+				target := helpers[e.target]
+				if target == nil {
+					continue
+				}
+				edgeOutsideTiming := cur.outsideTiming && !e.inBubble && !e.inPolling
+				wasAll := allReached[e.target]
+				wasOutside := outsideReached[e.target]
+				allReached[e.target] = true
+				if edgeOutsideTiming {
+					outsideReached[e.target] = true
+				}
+				if !wasAll || (edgeOutsideTiming && !wasOutside) {
+					tQueue = append(tQueue, testVisit{
+						body:          target.Body,
+						outsideTiming: outsideReached[e.target],
+					})
+				}
+			}
+		}
+		reach.testHelpers[fn] = allReached
+		reach.testHelpersOutsideTiming[fn] = outsideReached
+	}
+
+	return reach
+}
+
+// bodyHelperEdges extracts direct references from body to package-local helpers
+// along with each reference's bubble and testify-polling context. Local
+// variables and local closures that store a helper or callback are followed to
+// their call and callback sites so storing a helper before passing it to
+// require.Eventually or synctest.Test preserves its exemption.
+func bodyHelperEdges(
+	pass *analysis.Pass,
+	body *ast.BlockStmt,
+	helpers map[types.Object]*ast.FuncDecl,
+	inBubble func(ast.Node) bool,
+) []helperEdge {
+	localVars := map[types.Object]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			if node.Tok == token.DEFINE {
+				for _, lhs := range node.Lhs {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && id.Name != "_" {
+						if obj := pass.TypesInfo.Defs[id]; obj != nil {
+							localVars[obj] = true
+						}
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range node.Names {
+				if id.Name != "_" {
+					if obj := pass.TypesInfo.Defs[id]; obj != nil {
+						localVars[obj] = true
+					}
+				}
+			}
+		case *ast.FuncLit:
+			if node.Type != nil && node.Type.Params != nil {
+				for _, field := range node.Type.Params.List {
+					for _, id := range field.Names {
+						if id.Name != "_" {
+							if obj := pass.TypesInfo.Defs[id]; obj != nil {
+								localVars[obj] = true
+							}
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+
+	assignedLHS := map[*ast.Ident]bool{}
+	storedIdents := map[*ast.Ident]bool{}
+	ownedLits := map[*ast.FuncLit]bool{}
+	varHelpers := map[types.Object][]types.Object{}
+	varAliases := map[types.Object][]types.Object{}
+	varLits := map[types.Object][]*ast.FuncLit{}
+	varUnknown := map[types.Object]bool{}
+
+	extractDirectRef := func(rhs ast.Expr) (*ast.Ident, types.Object, *ast.FuncLit) {
+		switch u := ast.Unparen(rhs).(type) {
+		case *ast.FuncLit:
+			return nil, nil, u
+		case *ast.Ident:
+			return u, pass.TypesInfo.Uses[u], nil
+		case *ast.SelectorExpr:
+			if obj := pass.TypesInfo.Uses[u.Sel]; obj != nil && helpers[obj] != nil {
+				return u.Sel, obj, nil
+			}
+		}
+		return nil, nil, nil
+	}
+
+	bindLocal := func(lhsObj types.Object, rhs ast.Expr) {
+		rhsId, rhsObj, rhsLit := extractDirectRef(rhs)
+		switch {
+		case rhsLit != nil:
+			varLits[lhsObj] = append(varLits[lhsObj], rhsLit)
+			ownedLits[rhsLit] = true
+		case rhsObj != nil && helpers[rhsObj] != nil:
+			varHelpers[lhsObj] = append(varHelpers[lhsObj], rhsObj)
+			storedIdents[rhsId] = true
+		case rhsObj != nil && localVars[rhsObj]:
+			varAliases[lhsObj] = append(varAliases[lhsObj], rhsObj)
+			storedIdents[rhsId] = true
+		default:
+			varUnknown[lhsObj] = true
+		}
+	}
+
+	var calls []*ast.CallExpr
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			if node.Tok != token.DEFINE && node.Tok != token.ASSIGN {
+				return true
+			}
+			for _, lhs := range node.Lhs {
+				if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+					assignedLHS[id] = true
+				}
+			}
+			if len(node.Lhs) == len(node.Rhs) {
+				for i, lhs := range node.Lhs {
+					id, ok := ast.Unparen(lhs).(*ast.Ident)
+					if !ok || id.Name == "_" {
+						continue
+					}
+					if obj := pass.TypesInfo.ObjectOf(id); obj != nil && localVars[obj] {
+						bindLocal(obj, node.Rhs[i])
+					}
+				}
+			} else {
+				for _, lhs := range node.Lhs {
+					if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && id.Name != "_" {
+						if obj := pass.TypesInfo.ObjectOf(id); obj != nil && localVars[obj] {
+							varUnknown[obj] = true
+						}
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range node.Names {
+				assignedLHS[id] = true
+			}
+			if len(node.Names) == len(node.Values) {
+				for i, id := range node.Names {
+					if id.Name == "_" {
+						continue
+					}
+					if obj := pass.TypesInfo.Defs[id]; obj != nil && localVars[obj] {
+						bindLocal(obj, node.Values[i])
+					}
+				}
+			}
+		case *ast.CallExpr:
+			calls = append(calls, node)
+		}
+		return true
+	})
+
+	// Follow arguments passed directly into local closures (inline or stored in a
+	// local variable with only known closure literals) so passing a helper to a
+	// local wrapper that forwards it to require.Eventually preserves its context.
+	funcLitParamAt := func(lit *ast.FuncLit, idx int) types.Object {
+		if lit.Type == nil || lit.Type.Params == nil {
+			return nil
+		}
+		pos := 0
+		for _, field := range lit.Type.Params.List {
+			if _, variadic := field.Type.(*ast.Ellipsis); variadic {
+				return nil
+			}
+			n := max(len(field.Names), 1)
+			for k := range n {
+				if pos == idx {
+					if k < len(field.Names) && field.Names[k].Name != "_" {
+						return pass.TypesInfo.Defs[field.Names[k]]
+					}
+					return nil
+				}
+				pos++
+			}
+		}
+		return nil
+	}
+
+	for _, call := range calls {
+		var calledLits []*ast.FuncLit
+		switch fun := ast.Unparen(call.Fun).(type) {
+		case *ast.FuncLit:
+			calledLits = []*ast.FuncLit{fun}
+		case *ast.Ident:
+			if obj := pass.TypesInfo.Uses[fun]; obj != nil && localVars[obj] &&
+				len(varLits[obj]) > 0 && len(varHelpers[obj]) == 0 && len(varAliases[obj]) == 0 && !varUnknown[obj] {
+				calledLits = varLits[obj]
+			}
+		}
+		if len(calledLits) == 0 {
+			continue
+		}
+		for argIdx, arg := range call.Args {
+			argId, argObj, argLit := extractDirectRef(arg)
+			if argLit == nil && (argObj == nil || (helpers[argObj] == nil && !localVars[argObj])) {
+				continue
+			}
+			paramObjs := make([]types.Object, 0, len(calledLits))
+			allBound := true
+			for _, lit := range calledLits {
+				p := funcLitParamAt(lit, argIdx)
+				if p == nil || !localVars[p] {
+					allBound = false
+					break
+				}
+				paramObjs = append(paramObjs, p)
+			}
+			if !allBound {
+				continue
+			}
+			for _, p := range paramObjs {
+				bindLocal(p, arg)
+			}
+			if argId != nil {
+				storedIdents[argId] = true
+			}
+		}
+	}
+
+	type litWalkKey struct {
+		lit       *ast.FuncLit
+		inBubble  bool
+		inPolling bool
+	}
+	edgeSet := map[helperEdge]bool{}
+	visitedLits := map[litWalkKey]bool{}
+
+	var walkRoot func(root ast.Node, ctxInBubble, ctxInPolling bool)
+	propagateVar := func(start types.Object, useInBubble, useInPolling bool) {
+		seen := map[types.Object]bool{start: true}
+		q := []types.Object{start}
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			for _, h := range varHelpers[cur] {
+				edgeSet[helperEdge{target: h, inBubble: useInBubble, inPolling: useInPolling}] = true
+			}
+			for _, lit := range varLits[cur] {
+				key := litWalkKey{lit: lit, inBubble: useInBubble, inPolling: useInPolling}
+				if !visitedLits[key] {
+					visitedLits[key] = true
+					walkRoot(lit, useInBubble, useInPolling)
+				}
+			}
+			for _, next := range varAliases[cur] {
+				if !seen[next] {
+					seen[next] = true
+					q = append(q, next)
+				}
+			}
+		}
+	}
+
+	walkRoot = func(root ast.Node, ctxInBubble, ctxInPolling bool) {
 		var stack []ast.Node
-		ast.Inspect(item.body, func(n ast.Node) bool {
+		ast.Inspect(root, func(n ast.Node) bool {
 			if n == nil {
 				stack = stack[:len(stack)-1]
 				return false
 			}
+			if lit, ok := n.(*ast.FuncLit); ok && lit != root && ownedLits[lit] {
+				return false
+			}
 			stack = append(stack, n)
 			id, ok := n.(*ast.Ident)
-			if !ok {
+			if !ok || assignedLHS[id] || storedIdents[id] {
 				return true
 			}
 			obj := pass.TypesInfo.Uses[id]
 			if obj == nil {
 				return true
 			}
-			target, ok := helpers[obj]
-			if !ok {
+			if helpers[obj] != nil {
+				edgeInBubble := ctxInBubble || inBubble(id) || inSynctestCallbackArg(pass, stack)
+				edgeInPolling := ctxInPolling || inTestifyPollingArg(pass, stack)
+				edgeSet[helperEdge{target: obj, inBubble: edgeInBubble, inPolling: edgeInPolling}] = true
 				return true
 			}
-			edgeOutsideBubble := item.outsideBubble && !inBubble(id)
-			edgeOutsidePolling := item.outsidePolling && !inTestifyPollingArg(pass, stack)
-			wasReachable := reachable[obj]
-			wasOutsideBubble := outsideBubble[obj]
-			wasOutsidePolling := outsidePolling[obj]
-			reachable[obj] = true
-			if edgeOutsideBubble {
-				outsideBubble[obj] = true
-			}
-			if edgeOutsidePolling {
-				outsidePolling[obj] = true
-			}
-			if !wasReachable || (edgeOutsideBubble && !wasOutsideBubble) || (edgeOutsidePolling && !wasOutsidePolling) {
-				queue = append(queue, visitEntry{
-					body:           target.Body,
-					outsideBubble:  outsideBubble[obj],
-					outsidePolling: outsidePolling[obj],
-				})
+			if localVars[obj] && (len(varHelpers[obj]) > 0 || len(varAliases[obj]) > 0 || len(varLits[obj]) > 0) {
+				useInBubble := ctxInBubble || inBubble(id) || inSynctestCallbackArg(pass, stack)
+				useInPolling := ctxInPolling || inTestifyPollingArg(pass, stack)
+				propagateVar(obj, useInBubble, useInPolling)
 			}
 			return true
 		})
 	}
-	return reachable, outsideBubble, outsidePolling
+
+	walkRoot(body, false, false)
+
+	out := make([]helperEdge, 0, len(edgeSet))
+	for e := range edgeSet {
+		out = append(out, e)
+	}
+	return out
 }
 
-// inTestifyPollingArg reports whether the node at the top of stack sits inside
-// a function-typed callback argument to a testify polling assertion (such as
-// Eventually, EventuallyWithT, or Never).
+// inTestifyPollingArg reports whether the identifier at the top of stack is
+// passed directly as a callback function value (or invoked inside a *ast.FuncLit
+// passed directly) to a testify polling assertion (such as Eventually,
+// EventuallyWithT, or Never). Callback factories such as
+// `require.Eventually(t, makeCondition(t), ...)` evaluate before polling starts
+// and therefore return false.
 func inTestifyPollingArg(pass *analysis.Pass, stack []ast.Node) bool {
+	return inDirectCallbackArg(pass, stack, func(call *ast.CallExpr) bool {
+		return astutil.IsTestifyFunc(pass, call, astutil.TestifyPollingFuncs...)
+	})
+}
+
+func inSynctestCallbackArg(pass *analysis.Pass, stack []ast.Node) bool {
+	return inDirectCallbackArg(pass, stack, func(call *ast.CallExpr) bool {
+		return astutil.IsPackageFunc(pass, call, "testing/synctest", "Test", "Run")
+	})
+}
+
+func inDirectCallbackArg(pass *analysis.Pass, stack []ast.Node, matchCall func(*ast.CallExpr) bool) bool {
+	if len(stack) < 2 {
+		return false
+	}
+	leaf := stack[len(stack)-1]
 	for i := len(stack) - 2; i >= 0; i-- {
 		call, ok := stack[i].(*ast.CallExpr)
-		if !ok || !astutil.IsTestifyFunc(pass, call, astutil.TestifyPollingFuncs...) {
+		if !ok || !matchCall(call) {
 			continue
 		}
 		child := stack[i+1]
@@ -224,10 +604,22 @@ func inTestifyPollingArg(pass *analysis.Pass, stack []ast.Node) bool {
 			if arg != child {
 				continue
 			}
-			if tv, ok := pass.TypesInfo.Types[arg]; ok && tv.Type != nil {
-				if _, isSig := tv.Type.Underlying().(*types.Signature); isSig {
-					return true
-				}
+			tv, ok := pass.TypesInfo.Types[arg]
+			if !ok || tv.Type == nil {
+				continue
+			}
+			if _, isSig := tv.Type.Underlying().(*types.Signature); !isSig {
+				continue
+			}
+			unwrapped := ast.Unparen(arg)
+			if unwrapped == leaf {
+				return true
+			}
+			if sel, ok := unwrapped.(*ast.SelectorExpr); ok && sel.Sel == leaf {
+				return true
+			}
+			if _, isLit := unwrapped.(*ast.FuncLit); isLit {
+				return true
 			}
 		}
 	}
@@ -318,7 +710,14 @@ type funcChecker struct {
 	uncalledQueued    map[*ast.FuncLit]bool
 }
 
-func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool) {
+type testSignals struct {
+	hasEnvSkip      bool
+	hasScaleEnvSkip bool
+	scaleEnvSkipPos token.Pos
+	hasTimedMeasure bool
+}
+
+func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool) testSignals {
 	fc := &funcChecker{
 		pass:              pass,
 		fnBody:            fn.Body,
@@ -338,18 +737,27 @@ func checkTestFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node
 	fc.finishScope(scope, state, fallsThrough)
 	fc.scopes = fc.scopes[:len(fc.scopes)-1]
 
+	return testSignals{
+		hasEnvSkip:      fc.hasEnvSkip,
+		hasScaleEnvSkip: fc.hasScaleEnvSkip,
+		scaleEnvSkipPos: fc.scaleEnvSkipPos,
+		hasTimedMeasure: fc.hasTimedMeasure,
+	}
+}
+
+func reportTestSignals(pass *analysis.Pass, fn *ast.FuncDecl, sig testSignals) {
 	// Rule 3: env-gated or timed scale/perf/stress/soak/drill Test* functions.
 	switch {
-	case isScaleDrillName(fn.Name.Name) && fc.hasEnvSkip:
+	case isScaleDrillName(fn.Name.Name) && sig.hasEnvSkip:
 		pass.Reportf(fn.Name.Pos(), "%s looks like an env-gated scale or performance drill in a Test function; move it to func Benchmark*", fn.Name.Name)
-	case fc.hasScaleEnvSkip:
-		pass.Reportf(fc.scaleEnvSkipPos, "%s skips on a scale/volume environment variable in a Test function; move it to func Benchmark*", fn.Name.Name)
-	case isScaleDrillName(fn.Name.Name) && fc.hasTimedMeasure:
+	case sig.hasScaleEnvSkip:
+		pass.Reportf(sig.scaleEnvSkipPos, "%s skips on a scale/volume environment variable in a Test function; move it to func Benchmark*", fn.Name.Name)
+	case isScaleDrillName(fn.Name.Name) && sig.hasTimedMeasure:
 		pass.Reportf(fn.Name.Pos(), "%s measures wall-clock duration in a scale or performance Test function; move it to func Benchmark*", fn.Name.Name)
 	}
 }
 
-func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool, pollingOnly bool) {
+func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.Node) bool, timingExempt bool) testSignals {
 	fc := &funcChecker{
 		pass:              pass,
 		fnBody:            fn.Body,
@@ -362,7 +770,7 @@ func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.No
 		activeClosures:    map[*ast.FuncLit]bool{},
 		uncalledQueued:    map[*ast.FuncLit]bool{},
 	}
-	if pollingOnly {
+	if timingExempt {
 		fc.pollingDepth = 1
 	}
 	state := newWallState()
@@ -374,6 +782,12 @@ func checkHelperFunc(pass *analysis.Pass, fn *ast.FuncDecl, inBubble func(ast.No
 
 	if fc.hasScaleEnvSkip {
 		pass.Reportf(fc.scaleEnvSkipPos, "%s skips on a scale/volume environment variable in a Test helper; move it to func Benchmark*", fn.Name.Name)
+	}
+	return testSignals{
+		hasEnvSkip:      fc.hasEnvSkip,
+		hasScaleEnvSkip: fc.hasScaleEnvSkip,
+		scaleEnvSkipPos: fc.scaleEnvSkipPos,
+		hasTimedMeasure: fc.hasTimedMeasure,
 	}
 }
 
@@ -1570,16 +1984,40 @@ func (fc *funcChecker) applyValueSpec(vs *ast.ValueSpec, state *wallState) {
 		}
 		return
 	}
-	if len(vs.Names) != len(vs.Values) {
-		return
-	}
 	objs := make([]types.Object, len(vs.Names))
 	for i, id := range vs.Names {
 		if id.Name != "_" {
 			objs[i] = fc.pass.TypesInfo.Defs[id]
 		}
 	}
+	if len(vs.Values) == 1 && len(vs.Names) > 1 {
+		fc.applyMultiReturn(objs, vs.Values[0], state)
+		return
+	}
+	if len(vs.Names) != len(vs.Values) {
+		return
+	}
 	fc.applyParallel(objs, vs.Values, state)
+}
+
+func (fc *funcChecker) applyMultiReturn(objs []types.Object, rhs ast.Expr, state *wallState) {
+	wt := fc.isWallTime(rhs, state)
+	wd := fc.isWallDur(rhs, state)
+	ev := fc.exprUsesEnv(rhs, state)
+	sev := fc.exprUsesScaleEnv(rhs, state)
+	for _, obj := range objs {
+		if obj == nil {
+			continue
+		}
+		if _, had := state.closures[obj]; had {
+			state.closures[obj] = []*ast.FuncLit{nil}
+		}
+		if isTestingType(obj.Type(), "T", "TB") {
+			state.testAliases[obj] = nil
+		}
+		setWallOrigin(state, obj, wt, wd, ev, sev)
+		fc.markPostWritten(obj)
+	}
 }
 
 func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
@@ -1603,22 +2041,11 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 		return
 	}
 	if len(s.Rhs) == 1 && len(s.Lhs) > 1 {
-		wt := fc.isWallTime(s.Rhs[0], state)
-		wd := fc.isWallDur(s.Rhs[0], state)
-		ev := fc.exprUsesEnv(s.Rhs[0], state)
-		sev := fc.exprUsesScaleEnv(s.Rhs[0], state)
-		for _, lhs := range s.Lhs {
-			if obj := fc.identObj(lhs); obj != nil {
-				if _, had := state.closures[obj]; had {
-					state.closures[obj] = []*ast.FuncLit{nil}
-				}
-				if isTestingType(obj.Type(), "T", "TB") {
-					state.testAliases[obj] = nil
-				}
-				setWallOrigin(state, obj, wt, wd, ev, sev)
-				fc.markPostWritten(obj)
-			}
+		objs := make([]types.Object, len(s.Lhs))
+		for i, lhs := range s.Lhs {
+			objs[i] = fc.identObj(lhs)
 		}
+		fc.applyMultiReturn(objs, s.Rhs[0], state)
 		return
 	}
 	if len(s.Lhs) != len(s.Rhs) {
@@ -2001,6 +2428,9 @@ func (fc *funcChecker) exprUsesEnv(expr ast.Expr, state *wallState) bool {
 		switch node := n.(type) {
 		case *ast.CallExpr:
 			if astutil.IsPackageFunc(fc.pass, node, "os", "Getenv", "LookupEnv") {
+				if name, ok := constantString(fc.pass, astutil.ArgAt(node, 0)); ok && isServiceConfigEnvVarName(name) && !isScaleEnvVarName(name) {
+					return false
+				}
 				found = true
 				return false
 			}
@@ -2072,6 +2502,22 @@ func isScaleEnvVarName(name string) bool {
 			"soak", "soaks", "soaking",
 			"drill", "drills",
 			"heavy", "million":
+			return true
+		}
+	}
+	return false
+}
+
+// isServiceConfigEnvVarName reports external-service connection and credential
+// env vars (such as *_DSN, *_URL, *_ADDR, *_TOKEN) that integration-test setup
+// helpers use to skip when a backing service is absent rather than to gate a
+// scale or performance drill.
+func isServiceConfigEnvVarName(name string) bool {
+	for _, w := range splitWords(name) {
+		switch w {
+		case "dsn", "url", "uri", "addr", "address", "host", "port",
+			"endpoint", "socket", "sock", "token", "secret", "password",
+			"credentials":
 			return true
 		}
 	}

@@ -8,13 +8,16 @@ import (
 	"go.kenn.io/kit/lint/benchfiles"
 )
 
-var benchfileExts = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".swift"}
+var (
+	benchfileExts     = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".swift"}
+	benchfileSkipDirs = []string{".git", "node_modules", ".venv", "venv", "target", ".build", "vendor", "dist", "build", "__pycache__"}
+)
 
 func runBenchfiles(paths []string, stdout io.Writer) (int, error) {
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}
-	return scanFiles(paths, benchfileExts, func(path string, src []byte) (int, error) {
+	return scanFiles(paths, benchfileExts, benchfileSkipDirs, func(path string, src []byte) (int, error) {
 		if benchfiles.Classify(path) == benchfiles.LangNone {
 			return 0, nil
 		}

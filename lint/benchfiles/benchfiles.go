@@ -76,7 +76,7 @@ func Scan(path string, src []byte) []Finding {
 	var raw []Finding
 	switch lang {
 	case LangTS:
-		raw = scanTS(codeLines, commentLines)
+		raw = scanTS(codeLines)
 	case LangPython:
 		raw = scanPython(codeLines)
 	case LangRust:
@@ -117,16 +117,39 @@ type varEntry struct {
 	reported bool
 }
 
+type scopeFrame struct {
+	vars   map[string]*varEntry
+	isFunc bool
+}
+
 type scopeStack struct {
-	frames []map[string]*varEntry
+	frames []scopeFrame
 }
 
 func newScopeStack() *scopeStack {
-	return &scopeStack{frames: []map[string]*varEntry{{}}}
+	return &scopeStack{frames: []scopeFrame{{vars: map[string]*varEntry{}, isFunc: true}}}
 }
 
 func (s *scopeStack) push() {
-	s.frames = append(s.frames, map[string]*varEntry{})
+	s.pushFrame(false)
+}
+
+func (s *scopeStack) pushFunc() {
+	s.pushFrame(true)
+}
+
+func (s *scopeStack) pushFrame(isFunc bool) {
+	s.frames = append(s.frames, scopeFrame{vars: map[string]*varEntry{}, isFunc: isFunc})
+}
+
+func unreportedPerf(frame map[string]*varEntry) []*varEntry {
+	var unreported []*varEntry
+	for _, e := range frame {
+		if e.kind == varPerfElapsed && !e.reported {
+			unreported = append(unreported, e)
+		}
+	}
+	return unreported
 }
 
 func (s *scopeStack) pop() []*varEntry {
@@ -135,13 +158,7 @@ func (s *scopeStack) pop() []*varEntry {
 	}
 	top := s.frames[len(s.frames)-1]
 	s.frames = s.frames[:len(s.frames)-1]
-	unreported := make([]*varEntry, 0)
-	for _, e := range top {
-		if e.kind == varPerfElapsed && !e.reported {
-			unreported = append(unreported, e)
-		}
-	}
-	return unreported
+	return unreportedPerf(top.vars)
 }
 
 func (s *scopeStack) drainAll() []*varEntry {
@@ -149,34 +166,37 @@ func (s *scopeStack) drainAll() []*varEntry {
 	for len(s.frames) > 0 {
 		top := s.frames[len(s.frames)-1]
 		s.frames = s.frames[:len(s.frames)-1]
-		for _, e := range top {
-			if e.kind == varPerfElapsed && !e.reported {
-				unreported = append(unreported, e)
-			}
-		}
+		unreported = append(unreported, unreportedPerf(top.vars)...)
 	}
 	return unreported
 }
 
-func (s *scopeStack) declare(name string, kind varKind, line int) *varEntry {
+func declareInFrame(frame map[string]*varEntry, name string, kind varKind, line int) *varEntry {
 	var evicted *varEntry
-	top := s.frames[len(s.frames)-1]
-	if prev, ok := top[name]; ok && prev.kind == varPerfElapsed && !prev.reported {
+	if prev, ok := frame[name]; ok && prev.kind == varPerfElapsed && !prev.reported {
 		evicted = prev
 	}
-	top[name] = &varEntry{kind: kind, line: line}
+	frame[name] = &varEntry{kind: kind, line: line}
 	return evicted
+}
+
+func (s *scopeStack) declare(name string, kind varKind, line int) *varEntry {
+	return declareInFrame(s.frames[len(s.frames)-1].vars, name, kind, line)
+}
+
+func (s *scopeStack) declareFunc(name string, kind varKind, line int) *varEntry {
+	for _, frame := range slices.Backward(s.frames) {
+		if frame.isFunc {
+			return declareInFrame(frame.vars, name, kind, line)
+		}
+	}
+	return declareInFrame(s.frames[0].vars, name, kind, line)
 }
 
 func (s *scopeStack) assign(name string, kind varKind, line int) *varEntry {
 	for _, frame := range slices.Backward(s.frames) {
-		if prev, ok := frame[name]; ok {
-			var evicted *varEntry
-			if prev.kind == varPerfElapsed && !prev.reported {
-				evicted = prev
-			}
-			frame[name] = &varEntry{kind: kind, line: line}
-			return evicted
+		if _, ok := frame.vars[name]; ok {
+			return declareInFrame(frame.vars, name, kind, line)
 		}
 	}
 	return s.declare(name, kind, line)
@@ -184,7 +204,7 @@ func (s *scopeStack) assign(name string, kind varKind, line int) *varEntry {
 
 func (s *scopeStack) lookup(name string) *varEntry {
 	for _, frame := range slices.Backward(s.frames) {
-		if e, ok := frame[name]; ok {
+		if e, ok := frame.vars[name]; ok {
 			return e
 		}
 	}
@@ -212,14 +232,10 @@ func maskSource(src string, lang Language) (codeLines, commentLines []string) {
 		}
 	}
 	writeComment := func(pos int) {
-		if src[pos] == '\n' {
-			code[pos] = '\n'
-			comments = append(comments, strings.Builder{})
-			lineIdx++
-		} else {
-			code[pos] = ' '
+		if src[pos] != '\n' {
 			comments[lineIdx].WriteByte(src[pos])
 		}
+		writeMask(pos)
 	}
 
 	if lang == LangPython {
@@ -310,6 +326,9 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 	// depth when each template expression began.
 	var templateBraceDepths []int
 	braceDepth := 0
+	regexAllowed := true
+	lineHasToken := false
+	prevWasDot := false
 
 	i := 0
 	for i < n {
@@ -343,10 +362,27 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 					i += 2
 					continue
 				}
+				if src[i] == '\n' {
+					lineHasToken = false
+				}
 				writeComment(i)
 				i++
 			}
 			continue
+		}
+
+		// JS/TS regex literal /.../ when '/' appears in an expression-start position.
+		if lang == LangTS && ch == '/' && (regexAllowed || !lineHasToken) {
+			if end := jsRegexLiteralEnd(src, i); end > i {
+				for k := i; k < end; k++ {
+					writeMask(k)
+				}
+				i = end
+				regexAllowed = false
+				lineHasToken = true
+				prevWasDot = false
+				continue
+			}
 		}
 
 		// Rust raw string: r"...", r#"..."#, br#"..."#, cr#"..."#.
@@ -442,6 +478,9 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 				writeMask(i)
 				i++
 			}
+			regexAllowed = false
+			lineHasToken = true
+			prevWasDot = false
 			continue
 		}
 
@@ -460,13 +499,20 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 		if lang == LangTS && ch == '`' {
 			writeMask(i)
 			i++
-			i = maskTSTemplateChunk(src, i, writeMask, &templateBraceDepths, braceDepth)
+			var enteredInterp bool
+			i, enteredInterp = maskTSTemplateChunk(src, i, writeMask, &templateBraceDepths, &braceDepth)
+			regexAllowed = enteredInterp
+			lineHasToken = true
+			prevWasDot = false
 			continue
 		}
 
 		if ch == '{' {
 			braceDepth++
 			code[i] = ch
+			regexAllowed = true
+			lineHasToken = true
+			prevWasDot = false
 			i++
 			continue
 		}
@@ -476,27 +522,59 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 				braceDepth--
 				writeMask(i)
 				i++
-				i = maskTSTemplateChunk(src, i, writeMask, &templateBraceDepths, braceDepth)
+				var enteredInterp bool
+				i, enteredInterp = maskTSTemplateChunk(src, i, writeMask, &templateBraceDepths, &braceDepth)
+				regexAllowed = enteredInterp
+				lineHasToken = true
+				prevWasDot = false
 				continue
 			}
 			if braceDepth > 0 {
 				braceDepth--
 			}
 			code[i] = ch
+			regexAllowed = false
+			lineHasToken = true
+			prevWasDot = false
 			i++
 			continue
 		}
 
 		if ch == '\n' {
 			writeMask(i)
-		} else {
+			lineHasToken = false
+			i++
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' {
 			code[i] = ch
+			i++
+			continue
+		}
+		if lang == LangTS && isJSIdentStart(ch) {
+			end := i + 1
+			for end < n && isJSIdentPart(src[end]) {
+				end++
+			}
+			copy(code[i:end], src[i:end])
+			regexAllowed = !prevWasDot && isJSRegexKeyword(src[i:end])
+			lineHasToken = true
+			prevWasDot = false
+			i = end
+			continue
+		}
+
+		code[i] = ch
+		if lang == LangTS {
+			regexAllowed = isJSRegexPrecedingPunct(ch)
+			lineHasToken = true
+			prevWasDot = ch == '.'
 		}
 		i++
 	}
 }
 
-func maskTSTemplateChunk(src string, i int, writeMask func(int), depths *[]int, braceDepth int) int {
+func maskTSTemplateChunk(src string, i int, writeMask func(int), depths *[]int, braceDepth *int) (int, bool) {
 	n := len(src)
 	for i < n {
 		if src[i] == '\\' && i+1 < n {
@@ -507,18 +585,87 @@ func maskTSTemplateChunk(src string, i int, writeMask func(int), depths *[]int, 
 		}
 		if src[i] == '`' {
 			writeMask(i)
-			return i + 1
+			return i + 1, false
 		}
 		if src[i] == '$' && i+1 < n && src[i+1] == '{' {
 			writeMask(i)
 			writeMask(i + 1)
-			*depths = append(*depths, braceDepth+1)
-			return i + 2
+			*braceDepth++
+			*depths = append(*depths, *braceDepth)
+			return i + 2, true
 		}
 		writeMask(i)
 		i++
 	}
-	return i
+	return i, false
+}
+
+func jsRegexLiteralEnd(src string, start int) int {
+	n := len(src)
+	if start+1 >= n || src[start] != '/' {
+		return start
+	}
+	if src[start+1] == '/' || src[start+1] == '*' || src[start+1] == '\n' || src[start+1] == '\r' {
+		return start
+	}
+	inClass := false
+	for j := start + 1; j < n; j++ {
+		ch := src[j]
+		if ch == '\n' || ch == '\r' {
+			return start
+		}
+		if ch == '\\' {
+			if j+1 >= n || src[j+1] == '\n' || src[j+1] == '\r' {
+				return start
+			}
+			j++
+			continue
+		}
+		if inClass {
+			if ch == ']' {
+				inClass = false
+			}
+			continue
+		}
+		if ch == '[' {
+			inClass = true
+			continue
+		}
+		if ch == '/' {
+			end := j + 1
+			for end < n && ((src[end] >= 'a' && src[end] <= 'z') || (src[end] >= 'A' && src[end] <= 'Z')) {
+				end++
+			}
+			return end
+		}
+	}
+	return start
+}
+
+func isJSIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+func isJSIdentPart(b byte) bool {
+	return isIdentChar(b) || b == '$'
+}
+
+func isJSRegexKeyword(word string) bool {
+	switch word {
+	case "return", "case", "throw", "typeof", "void", "delete", "in", "of", "await", "yield":
+		return true
+	default:
+		return false
+	}
+}
+
+func isJSRegexPrecedingPunct(ch byte) bool {
+	switch ch {
+	case '(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '^', '~', '<', '>', '/':
+		return true
+	default:
+		return false
+	}
 }
 
 func rustCharLiteralEnd(src string, start int) int {
@@ -553,19 +700,24 @@ var (
 	ignoreHashRE  = regexp.MustCompile(`#\s*kennlint:ignore\s+benchtest\s*:\s*\S`)
 
 	// TypeScript / JavaScript patterns.
-	tsDeclRE          = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(.+)$`)
-	tsReassignRE      = regexp.MustCompile(`^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([^=].*)$`)
-	tsClockExprRE     = regexp.MustCompile(`^\s*(?:Date|performance)\.now\s*\(\s*\)`)
-	tsElapsedExprRE   = regexp.MustCompile(`(?:(Date|performance))\.now\s*\(\s*\)\s*-\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
-	tsInlineExpectRE  = regexp.MustCompile(`\bexpect\s*\([^)]*(?:Date|performance)\.now\s*\(\s*\)\s*-.*\)\s*\.\s*toBe(?:Less|Greater)Than(?:OrEqual)?\b`)
-	tsExpectVarRE     = regexp.MustCompile(`\bexpect\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\.\s*toBe(?:Less|Greater)Than(?:OrEqual)?\b`)
-	tsAssertInlineRE  = regexp.MustCompile(`\bassert(?:\.(?:isBelow|isAbove|isAtMost|isAtLeast|ok))?\s*\([^)]*(?:Date|performance)\.now\s*\(\s*\)\s*-`)
-	tsAssertVarOpRE   = regexp.MustCompile(`\bassert(?:\.ok)?\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<=|<|>=|>)`)
-	tsAssertVarMethRE = regexp.MustCompile(`\bassert\.(?:isBelow|isAbove|isAtMost|isAtLeast)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\b`)
+	tsDeclRE           = regexp.MustCompile(`\b(const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(.*)$`)
+	tsReassignRE       = regexp.MustCompile(`^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:([^=].*)|)$`)
+	tsControlBlockRE   = regexp.MustCompile(`^(?:else\s+if|if|else|for|while|do|try|catch|finally|switch|with)\b`)
+	tsFunctionKwRE     = regexp.MustCompile(`\bfunction\b`)
+	tsMethodHeaderRE   = regexp.MustCompile(`^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*.+)?$`)
+	tsNonMethodStartRE = regexp.MustCompile(`^(?:class|interface|enum|namespace|type|const|let|var|return|throw|new|export|import|case)\b`)
+	tsClockExprRE      = regexp.MustCompile(`^\s*(?:Date|performance)\.now\s*\(\s*\)`)
+	tsElapsedExprRE    = regexp.MustCompile(`(?:(Date|performance))\.now\s*\(\s*\)\s*-\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
+	tsInlineExpectRE   = regexp.MustCompile(`\bexpect\s*\([^)]*(?:Date|performance)\.now\s*\(\s*\)\s*-.*\)\s*\.\s*toBe(?:Less|Greater)Than(?:OrEqual)?\b`)
+	tsExpectVarRE      = regexp.MustCompile(`\bexpect\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\.\s*toBe(?:Less|Greater)Than(?:OrEqual)?\b`)
+	tsAssertInlineRE   = regexp.MustCompile(`\bassert(?:\.(?:isBelow|isAbove|isAtMost|isAtLeast|ok))?\s*\([^)]*(?:Date|performance)\.now\s*\(\s*\)\s*-`)
+	tsAssertVarOpRE    = regexp.MustCompile(`\bassert(?:\.ok)?\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<=|<|>=|>)`)
+	tsAssertVarMethRE  = regexp.MustCompile(`\bassert\.(?:isBelow|isAbove|isAtMost|isAtLeast)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\b`)
 
 	// Python patterns.
+	pyClockFuncNames      = []string{"monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns", "time", "time_ns"}
 	pyDefClassRE          = regexp.MustCompile(`^(\s*)(?:async\s+def|def|class)\s+`)
-	pyImportTimeAliasRE   = regexp.MustCompile(`^\s*import\s+time\s+as\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	pyImportTimeRE        = regexp.MustCompile(`^\s*import\s+time(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b`)
 	pyFromTimeImportRE    = regexp.MustCompile(`^\s*from\s+time\s+import\s+(.+)$`)
 	pyTracemallocImportRE = regexp.MustCompile(`^\s*(?:import\s+tracemalloc\b|from\s+tracemalloc\s+import\b)`)
 	pyTracemallocCallRE   = regexp.MustCompile(`\btracemalloc\.(?:start|get_traced_memory|take_snapshot)\s*\(`)
@@ -576,15 +728,15 @@ var (
 	// Rust patterns.
 	rustCfgTestRE      = regexp.MustCompile(`#\[\s*cfg\s*\(\s*test\s*\)\s*\]`)
 	rustTestAttrRE     = regexp.MustCompile(`#\[\s*(?:[A-Za-z0-9_:]+::)?test\b`)
-	rustLetRE          = regexp.MustCompile(`\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)$`)
-	rustAssignRE       = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^=].*)$`)
+	rustLetRE          = regexp.MustCompile(`\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.*)$`)
+	rustAssignRE       = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:([^=].*)|)$`)
 	rustElapsedRHSRE   = regexp.MustCompile(`\.elapsed\s*\(\s*\)(?:\s*\.as_(?:secs|millis|micros|nanos|secs_f64|secs_f32)\s*\(\s*\))?`)
 	rustInlineAssertRE = regexp.MustCompile(`\bassert!\s*\([^)]*\.elapsed\s*\(\s*\)(?:\s*\.as_(?:secs|millis|micros|nanos|secs_f64|secs_f32)\s*\(\s*\))?\s*(?:<=|<|>=|>)`)
 	rustVarAssertRE    = regexp.MustCompile(`\bassert!\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s*\.as_(?:secs|millis|micros|nanos|secs_f64|secs_f32)\s*\(\s*\))?\s*(?:<=|<|>=|>)`)
 
 	// Swift patterns.
-	swiftDeclRE         = regexp.MustCompile(`\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)$`)
-	swiftAssignRE       = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^=].*)$`)
+	swiftDeclRE         = regexp.MustCompile(`\b(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.*)$`)
+	swiftAssignRE       = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:([^=].*)|)$`)
 	swiftClockMeasureRE = regexp.MustCompile(`\b(?:ContinuousClock|SuspendingClock)\s*\(\s*\)\s*\.measure\b`)
 	swiftClockNowRE     = regexp.MustCompile(`^\s*(?:ContinuousClock|SuspendingClock)\.now\b`)
 	swiftElapsedRHSRE   = regexp.MustCompile(`(?:ContinuousClock|SuspendingClock)\.now\s*-`)
@@ -617,11 +769,52 @@ func isStandaloneBenchJS(path string) bool {
 }
 
 // collectBalancedCall gathers lines starting at lines[startIdx] from openIdx
-// until the matching closing parenthesis (plus any same-line method chain on
-// the closing line), returning the joined snippet.
-func collectBalancedCall(lines []string, startIdx, openIdx int) string {
+// until the matching closing parenthesis plus any chained method calls (on the
+// same line or continuation lines starting with '.'), returning the joined
+// snippet along with the inclusive ending line index and exclusive ending byte
+// offset on that line.
+func collectBalancedCall(lines []string, startIdx, openIdx int) (snippet string, endLine, endCol int) {
 	var b strings.Builder
 	depth := 0
+	seenOpen := false
+	endLine = startIdx
+	endCol = openIdx
+
+	appendSlice := func(seg string) {
+		for k := range len(seg) {
+			ch := seg[k]
+			b.WriteByte(ch)
+			switch ch {
+			case '(':
+				depth++
+			case ')':
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+	}
+
+	limitBeforeTopSemi := func(seg string, startDepth int) int {
+		d := startDepth
+		for k := range len(seg) {
+			switch seg[k] {
+			case '(':
+				d++
+			case ')':
+				if d > 0 {
+					d--
+				}
+			case ';':
+				if d == 0 {
+					return k
+				}
+			}
+		}
+		return len(seg)
+	}
+
+	// Phase 1: balance the initial call `(...)`.
 	for i := startIdx; i < len(lines); i++ {
 		seg := lines[i]
 		start := 0
@@ -630,124 +823,302 @@ func collectBalancedCall(lines []string, startIdx, openIdx int) string {
 		} else {
 			b.WriteByte(' ')
 		}
+		closed := false
 		for j := start; j < len(seg); j++ {
 			ch := seg[j]
 			b.WriteByte(ch)
 			switch ch {
 			case '(':
 				depth++
+				seenOpen = true
 			case ')':
 				depth--
-				if depth == 0 {
-					// Append the remainder of this closing line so chained
-					// matchers like `.toBeLessThan(100)` stay attached.
-					b.WriteString(seg[j+1:])
-					return b.String()
+				if seenOpen && depth == 0 {
+					endLine = i
+					rem := seg[j+1:]
+					limit := limitBeforeTopSemi(rem, 0)
+					appendSlice(rem[:limit])
+					endCol = j + 1 + limit
+					closed = true
 				}
 			}
+			if closed {
+				break
+			}
 		}
-		if depth <= 0 {
+		if closed {
+			break
+		}
+		endLine = i
+		endCol = len(seg)
+		if !seenOpen || depth <= 0 {
 			break
 		}
 	}
-	return b.String()
+
+	// Finish balancing if the closing line opened a chained call like `.toBeLessThan(\n 100\n)`.
+	for depth > 0 && endLine+1 < len(lines) {
+		endLine++
+		b.WriteByte(' ')
+		seg := lines[endLine]
+		appendSlice(seg)
+		endCol = len(seg)
+	}
+
+	// Phase 2: attach continuation method chains on following lines starting with '.'.
+	for {
+		curTrim := strings.TrimSpace(lines[endLine][:endCol])
+		if strings.HasSuffix(curTrim, ";") || (endCol < len(lines[endLine]) && lines[endLine][endCol] == ';') {
+			break
+		}
+		nextIdx := endLine + 1
+		for nextIdx < len(lines) && strings.TrimSpace(lines[nextIdx]) == "" {
+			nextIdx++
+		}
+		if nextIdx >= len(lines) || !strings.HasPrefix(strings.TrimSpace(lines[nextIdx]), ".") {
+			break
+		}
+		endLine = nextIdx
+		b.WriteByte(' ')
+		seg := lines[endLine]
+		limit := limitBeforeTopSemi(seg, depth)
+		appendSlice(seg[:limit])
+		endCol = limit
+		for depth > 0 && endLine+1 < len(lines) {
+			endLine++
+			b.WriteByte(' ')
+			nextSeg := lines[endLine]
+			appendSlice(nextSeg)
+			endCol = len(nextSeg)
+		}
+	}
+
+	return b.String(), endLine, endCol
 }
 
-func scanTS(codeLines, _ []string) []Finding {
+type lineEvent struct {
+	kind  byte // 0 = text statement, '{' = open brace, '}' = close brace
+	text  string
+	start int
+	semi  bool
+}
+
+func splitLineEvents(line string, parenStack *[]int, parenDepth *int) []lineEvent {
+	var events []lineEvent
+	segStart := 0
+	flush := func(end int, semi bool) {
+		if end > segStart || semi {
+			events = append(events, lineEvent{
+				text:  line[segStart:end],
+				start: segStart,
+				semi:  semi,
+			})
+		}
+		segStart = end + 1
+	}
+	for j := range len(line) {
+		switch line[j] {
+		case '(':
+			*parenDepth++
+		case ')':
+			if *parenDepth > 0 {
+				*parenDepth--
+			}
+		case '{':
+			flush(j, false)
+			events = append(events, lineEvent{kind: '{', start: j})
+			*parenStack = append(*parenStack, *parenDepth)
+			*parenDepth = 0
+		case '}':
+			flush(j, false)
+			events = append(events, lineEvent{kind: '}', start: j})
+			if n := len(*parenStack); n > 0 {
+				*parenDepth = (*parenStack)[n-1]
+				*parenStack = (*parenStack)[:n-1]
+			} else {
+				*parenDepth = 0
+			}
+		case ';':
+			if *parenDepth == 0 {
+				flush(j, true)
+			}
+		}
+	}
+	if segStart < len(line) {
+		events = append(events, lineEvent{
+			text:  line[segStart:],
+			start: segStart,
+		})
+	}
+	return events
+}
+
+func isJSExplicitFuncHeader(header string) bool {
+	h := strings.TrimSpace(header)
+	if h == "" {
+		return false
+	}
+	if strings.HasSuffix(h, "=>") {
+		return true
+	}
+	if tsControlBlockRE.MatchString(h) {
+		return false
+	}
+	return tsFunctionKwRE.MatchString(h)
+}
+
+func isJSFuncScopeHeader(header string) bool {
+	h := strings.TrimSpace(header)
+	if h == "" {
+		return false
+	}
+	if strings.HasSuffix(h, "=>") {
+		return true
+	}
+	if tsControlBlockRE.MatchString(h) {
+		return false
+	}
+	if tsFunctionKwRE.MatchString(h) {
+		return true
+	}
+	if tsNonMethodStartRE.MatchString(h) {
+		return false
+	}
+	return tsMethodHeaderRE.MatchString(h)
+}
+
+func scanTS(codeLines []string) []Finding {
+	const (
+		tsAssertMsg  = "wall-clock duration assertion in unit/browser test; assert deterministic state, markers, or cancellation instead"
+		tsMeasureMsg = "performance.now() elapsed timing measurement in unit/browser test; move benchmarks out of default CI tests"
+	)
+
 	var findings []Finding
 	scopes := newScopeStack()
-
+	add := func(line int, rule, msg string) {
+		findings = append(findings, Finding{Line: line, Rule: rule, Message: msg})
+	}
 	flushPerf := func(entries []*varEntry) {
 		for _, e := range entries {
 			if e != nil && e.kind == varPerfElapsed && !e.reported {
 				e.reported = true
-				findings = append(findings, Finding{
-					Line:    e.line,
-					Rule:    "wall-clock-measure",
-					Message: "performance.now() elapsed timing measurement in unit/browser test; move benchmarks out of default CI tests",
-				})
+				add(e.line, "wall-clock-measure", tsMeasureMsg)
 			}
 		}
 	}
 
+	var parenStack []int
+	parenDepth := 0
+	pendingHeader := ""
+	prevLineHeader := ""
+	skipEndLine := -1
+	skipEndCol := 0
+
 	for i, line := range codeLines {
 		lineNo := i + 1
-		// Apply closing braces that precede statements on this line before scanning.
-		leadingClose := countLeadingBraces(line, '}')
-		for range leadingClose {
-			flushPerf(scopes.pop())
+		if parenDepth == 0 && strings.TrimSpace(line) != "" {
+			prevLineHeader = pendingHeader
+			pendingHeader = ""
 		}
 
-		// Track declarations and reassignments (clearing shadowed/replaced origins).
-		assignedPerf := false
-		if m := tsDeclRE.FindStringSubmatch(line); m != nil {
-			name, rhs := m[1], m[2]
-			kind := classifyTSRHS(rhs, scopes)
-			if evicted := scopes.declare(name, kind, lineNo); evicted != nil {
-				flushPerf([]*varEntry{evicted})
+		for _, ev := range splitLineEvents(line, &parenStack, &parenDepth) {
+			switch ev.kind {
+			case '{':
+				isFunc := isJSFuncScopeHeader(pendingHeader) ||
+					(strings.TrimSpace(pendingHeader) == "" && isJSExplicitFuncHeader(prevLineHeader))
+				if isFunc {
+					scopes.pushFunc()
+				} else {
+					scopes.push()
+				}
+				pendingHeader = ""
+				prevLineHeader = ""
+				continue
+			case '}':
+				flushPerf(scopes.pop())
+				pendingHeader = ""
+				prevLineHeader = ""
+				continue
 			}
-			assignedPerf = kind == varPerfElapsed
-		} else if m := tsReassignRE.FindStringSubmatch(line); m != nil {
-			name, rhs := m[1], m[2]
-			kind := classifyTSRHS(rhs, scopes)
-			if evicted := scopes.assign(name, kind, lineNo); evicted != nil {
-				flushPerf([]*varEntry{evicted})
-			}
-			assignedPerf = kind == varPerfElapsed
-		}
 
-		// Check assertions (including multi-line expect(...) / assert(...)).
-		callSnippet := line
-		if idx := strings.Index(line, "expect("); idx >= 0 {
-			callSnippet = collectBalancedCall(codeLines, i, idx)
-		} else if idx := strings.Index(line, "assert"); idx >= 0 {
-			if open := strings.IndexByte(line[idx:], '('); open >= 0 {
-				callSnippet = collectBalancedCall(codeLines, i, idx)
-			}
-		}
-
-		reportedAssertion := false
-		if tsInlineExpectRE.MatchString(callSnippet) || tsAssertInlineRE.MatchString(callSnippet) {
-			findings = append(findings, Finding{
-				Line:    lineNo,
-				Rule:    "wall-clock-assertion",
-				Message: "wall-clock duration assertion in unit/browser test; assert deterministic state, markers, or cancellation instead",
-			})
-			reportedAssertion = true
-		} else if name := matchTSAssertedVar(callSnippet); name != "" {
-			if e := scopes.lookup(name); e != nil && (e.kind == varElapsed || e.kind == varPerfElapsed) {
-				e.reported = true
-				findings = append(findings, Finding{
-					Line:    lineNo,
-					Rule:    "wall-clock-assertion",
-					Message: "wall-clock duration assertion in unit/browser test; assert deterministic state, markers, or cancellation instead",
-				})
-				reportedAssertion = true
-			}
-		}
-
-		// Report direct (non-assigned, non-asserted) `performance.now() - start`
-		// expressions such as `return performance.now() - start` or
-		// `console.log(performance.now() - start)`.
-		if !reportedAssertion && !assignedPerf {
-			if m := tsElapsedExprRE.FindStringSubmatch(line); m != nil && m[1] == "performance" {
-				if e := scopes.lookup(m[2]); e != nil && e.kind == varClock {
-					findings = append(findings, Finding{
-						Line:    lineNo,
-						Rule:    "wall-clock-measure",
-						Message: "performance.now() elapsed timing measurement in unit/browser test; move benchmarks out of default CI tests",
-					})
+			stmt := ev.text
+			trimmed := strings.TrimSpace(stmt)
+			if trimmed != "" {
+				if pendingHeader == "" {
+					pendingHeader = trimmed
+				} else {
+					pendingHeader += " " + trimmed
 				}
 			}
-		}
 
-		// Update brace scopes for the remainder of the line.
-		opens, closes := countRemainingBraces(line, leadingClose)
-		for range opens {
-			scopes.push()
-		}
-		for range closes {
-			flushPerf(scopes.pop())
+			// Track declarations and reassignments (clearing shadowed/replaced origins).
+			assignedPerf := false
+			if m := tsDeclRE.FindStringSubmatch(stmt); m != nil {
+				kw, name, rhs := m[1], m[2], m[3]
+				kind := classifyTSRHS(rhs, scopes)
+				var evicted *varEntry
+				if kw == "var" {
+					evicted = scopes.declareFunc(name, kind, lineNo)
+				} else {
+					evicted = scopes.declare(name, kind, lineNo)
+				}
+				if evicted != nil {
+					flushPerf([]*varEntry{evicted})
+				}
+				assignedPerf = kind == varPerfElapsed
+			} else if m := tsReassignRE.FindStringSubmatch(stmt); m != nil {
+				name, rhs := m[1], m[2]
+				kind := classifyTSRHS(rhs, scopes)
+				if evicted := scopes.assign(name, kind, lineNo); evicted != nil {
+					flushPerf([]*varEntry{evicted})
+				}
+				assignedPerf = kind == varPerfElapsed
+			}
+
+			// Check assertions (including multi-line expect(...) / assert(...)).
+			callSnippet := stmt
+			callEndLine, callEndCol := i, ev.start+len(stmt)
+			if idx := strings.Index(stmt, "expect("); idx >= 0 {
+				callSnippet, callEndLine, callEndCol = collectBalancedCall(codeLines, i, ev.start+idx)
+			} else if idx := strings.Index(stmt, "assert"); idx >= 0 {
+				if open := strings.IndexByte(stmt[idx:], '('); open >= 0 {
+					callSnippet, callEndLine, callEndCol = collectBalancedCall(codeLines, i, ev.start+idx)
+				}
+			}
+
+			reportedAssertion := false
+			if tsInlineExpectRE.MatchString(callSnippet) || tsAssertInlineRE.MatchString(callSnippet) {
+				add(lineNo, "wall-clock-assertion", tsAssertMsg)
+				reportedAssertion = true
+			} else if name := matchTSAssertedVar(callSnippet); name != "" {
+				if e := scopes.lookup(name); e != nil && (e.kind == varElapsed || e.kind == varPerfElapsed) {
+					e.reported = true
+					add(lineNo, "wall-clock-assertion", tsAssertMsg)
+					reportedAssertion = true
+				}
+			}
+			if reportedAssertion && (callEndLine > skipEndLine || (callEndLine == skipEndLine && callEndCol > skipEndCol)) {
+				skipEndLine = callEndLine
+				skipEndCol = callEndCol
+			}
+
+			// Report direct (non-assigned, non-asserted) `performance.now() - start`
+			// expressions such as `return performance.now() - start` or
+			// `console.log(performance.now() - start)`, skipping continuation lines
+			// that belong to an already-reported multi-line assertion.
+			inReportedAssertion := i < skipEndLine || (i == skipEndLine && ev.start < skipEndCol)
+			if !reportedAssertion && !assignedPerf && !inReportedAssertion {
+				if m := tsElapsedExprRE.FindStringSubmatch(stmt); m != nil && m[1] == "performance" {
+					if e := scopes.lookup(m[2]); e != nil && e.kind == varClock {
+						add(lineNo, "wall-clock-measure", tsMeasureMsg)
+					}
+				}
+			}
+
+			if ev.semi {
+				pendingHeader = ""
+				prevLineHeader = ""
+			}
 		}
 	}
 	flushPerf(scopes.drainAll())
@@ -782,58 +1153,63 @@ func matchTSAssertedVar(snippet string) string {
 	return ""
 }
 
-func countLeadingBraces(line string, target byte) int {
-	trimmed := strings.TrimLeft(line, " \t")
-	n := 0
-	for n < len(trimmed) && trimmed[n] == target {
-		n++
-	}
-	return n
-}
+type pyBindKind int
 
-func countRemainingBraces(line string, skipLeadingClose int) (opens, closes int) {
-	trimmed := strings.TrimLeft(line, " \t")
-	if skipLeadingClose > len(trimmed) {
-		skipLeadingClose = len(trimmed)
-	}
-	for i := skipLeadingClose; i < len(trimmed); i++ {
-		switch trimmed[i] {
-		case '{':
-			opens++
-		case '}':
-			closes++
-		}
-	}
-	return opens, closes
-}
+const (
+	pyBindNone pyBindKind = iota
+	pyBindClockVal
+	pyBindElapsedVal
+	pyBindTimeMod
+	pyBindClockFunc
+)
 
 type pyScope struct {
-	indent int
-	vars   map[string]varKind
+	indent   int
+	bindings map[string]pyBindKind
 }
 
 func scanPython(codeLines []string) []Finding {
-	var findings []Finding
-	timeModules := map[string]bool{"time": true}
-	clockFuncs := map[string]bool{}
-	scopes := []pyScope{{indent: -1, vars: map[string]varKind{}}}
+	const pyAssertMsg = "wall-clock duration assertion in a unit test; assert deterministic behavior, markers, or retry counts instead"
 
-	lookup := func(name string) varKind {
+	var findings []Finding
+	scopes := []pyScope{{indent: -1, bindings: map[string]pyBindKind{"time": pyBindTimeMod}}}
+
+	lookup := func(name string) pyBindKind {
 		for _, sc := range slices.Backward(scopes) {
-			if k, ok := sc.vars[name]; ok {
+			if k, ok := sc.bindings[name]; ok {
 				return k
 			}
 		}
-		return varNone
+		return pyBindNone
 	}
-	setVar := func(name string, kind varKind) {
-		scopes[len(scopes)-1].vars[name] = kind
+	setBinding := func(name string, kind pyBindKind) {
+		scopes[len(scopes)-1].bindings[name] = kind
+	}
+	activeAliases := func() (mods, funcs []string) {
+		seen := map[string]bool{}
+		for _, sc := range slices.Backward(scopes) {
+			for name, k := range sc.bindings {
+				if seen[name] {
+					continue
+				}
+				seen[name] = true
+				switch k {
+				case pyBindTimeMod:
+					mods = append(mods, name)
+				case pyBindClockFunc:
+					funcs = append(funcs, name)
+				default:
+				}
+			}
+		}
+		return mods, funcs
 	}
 
 	isClockCall := func(expr string) bool {
 		e := strings.TrimSpace(expr)
-		for mod := range timeModules {
-			for _, fn := range []string{"monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns", "time", "time_ns"} {
+		mods, funcs := activeAliases()
+		for _, mod := range mods {
+			for _, fn := range pyClockFuncNames {
 				prefix := mod + "." + fn
 				if strings.HasPrefix(e, prefix) {
 					rest := strings.TrimSpace(e[len(prefix):])
@@ -843,7 +1219,7 @@ func scanPython(codeLines []string) []Finding {
 				}
 			}
 		}
-		for fn := range clockFuncs {
+		for _, fn := range funcs {
 			if strings.HasPrefix(e, fn) {
 				rest := strings.TrimSpace(e[len(fn):])
 				if strings.HasPrefix(rest, "(") {
@@ -856,15 +1232,15 @@ func scanPython(codeLines []string) []Finding {
 
 	containsClockDelta := func(expr string) (bool, string) {
 		// Find `<clock_call>() - <var>` anywhere in expr.
-		for mod := range timeModules {
-			for _, fn := range []string{"monotonic", "monotonic_ns", "perf_counter", "perf_counter_ns", "time", "time_ns"} {
-				token := mod + "." + fn
-				if varName := extractSubtractedVar(expr, token); varName != "" {
+		mods, funcs := activeAliases()
+		for _, mod := range mods {
+			for _, fn := range pyClockFuncNames {
+				if varName := extractSubtractedVar(expr, mod+"."+fn); varName != "" {
 					return true, varName
 				}
 			}
 		}
-		for fn := range clockFuncs {
+		for _, fn := range funcs {
 			if varName := extractSubtractedVar(expr, fn); varName != "" {
 				return true, varName
 			}
@@ -884,12 +1260,16 @@ func scanPython(codeLines []string) []Finding {
 			scopes = scopes[:len(scopes)-1]
 		}
 		if pyDefClassRE.MatchString(line) {
-			scopes = append(scopes, pyScope{indent: indent, vars: map[string]varKind{}})
+			scopes = append(scopes, pyScope{indent: indent, bindings: map[string]pyBindKind{}})
 			continue
 		}
 
-		if m := pyImportTimeAliasRE.FindStringSubmatch(line); m != nil {
-			timeModules[m[1]] = true
+		if m := pyImportTimeRE.FindStringSubmatch(line); m != nil {
+			alias := "time"
+			if m[1] != "" {
+				alias = m[1]
+			}
+			setBinding(alias, pyBindTimeMod)
 			continue
 		}
 		if m := pyFromTimeImportRE.FindStringSubmatch(line); m != nil {
@@ -899,14 +1279,14 @@ func scanPython(codeLines []string) []Finding {
 					continue
 				}
 				orig := fields[0]
-				if orig != "monotonic" && orig != "monotonic_ns" && orig != "perf_counter" && orig != "perf_counter_ns" && orig != "time" && orig != "time_ns" {
+				if !slices.Contains(pyClockFuncNames, orig) {
 					continue
 				}
 				alias := orig
 				if len(fields) == 3 && fields[1] == "as" {
 					alias = fields[2]
 				}
-				clockFuncs[alias] = true
+				setBinding(alias, pyBindClockFunc)
 			}
 			continue
 		}
@@ -922,12 +1302,12 @@ func scanPython(codeLines []string) []Finding {
 
 		if m := pyAssignRE.FindStringSubmatch(line); m != nil {
 			name, rhs := m[1], m[2]
-			if ok, base := containsClockDelta(rhs); ok && lookup(base) == varClock {
-				setVar(name, varElapsed)
+			if ok, base := containsClockDelta(rhs); ok && lookup(base) == pyBindClockVal {
+				setBinding(name, pyBindElapsedVal)
 			} else if isClockCall(rhs) {
-				setVar(name, varClock)
+				setBinding(name, pyBindClockVal)
 			} else {
-				setVar(name, varNone)
+				setBinding(name, pyBindNone)
 			}
 			continue
 		}
@@ -936,32 +1316,24 @@ func scanPython(codeLines []string) []Finding {
 		stmt := line
 		if strings.HasPrefix(trimmed, "assert") || strings.Contains(trimmed, "assertLess") || strings.Contains(trimmed, "assertGreater") {
 			if open := strings.IndexByte(line, '('); open >= 0 && !parensBalanced(line[open:]) {
-				stmt = collectBalancedCall(codeLines, i, 0)
+				stmt, _, _ = collectBalancedCall(codeLines, i, 0)
 			}
 		}
 
 		if strings.HasPrefix(trimmed, "assert") || strings.Contains(stmt, "assertLess") || strings.Contains(stmt, "assertGreater") {
+			reported := false
 			if ok, _ := containsClockDelta(stmt); ok {
-				findings = append(findings, Finding{
-					Line:    lineNo,
-					Rule:    "wall-clock-assertion",
-					Message: "wall-clock duration assertion in a unit test; assert deterministic behavior, markers, or retry counts instead",
-				})
-				continue
+				reported = true
+			} else if m := pyAssertVarOpRE.FindStringSubmatch(stmt); m != nil && lookup(m[1]) == pyBindElapsedVal {
+				reported = true
+			} else if m := pyAssertMethodVarRE.FindStringSubmatch(stmt); m != nil && lookup(m[1]) == pyBindElapsedVal {
+				reported = true
 			}
-			if m := pyAssertVarOpRE.FindStringSubmatch(stmt); m != nil && lookup(m[1]) == varElapsed {
+			if reported {
 				findings = append(findings, Finding{
 					Line:    lineNo,
 					Rule:    "wall-clock-assertion",
-					Message: "wall-clock duration assertion in a unit test; assert deterministic behavior, markers, or retry counts instead",
-				})
-				continue
-			}
-			if m := pyAssertMethodVarRE.FindStringSubmatch(stmt); m != nil && lookup(m[1]) == varElapsed {
-				findings = append(findings, Finding{
-					Line:    lineNo,
-					Rule:    "wall-clock-assertion",
-					Message: "wall-clock duration assertion in a unit test; assert deterministic behavior, markers, or retry counts instead",
+					Message: pyAssertMsg,
 				})
 			}
 		}
@@ -1022,76 +1394,34 @@ func parensBalanced(s string) bool {
 }
 
 func scanRust(codeLines []string, inTestsDir bool) []Finding {
+	const rustAssertMsg = "wall-clock Instant::elapsed() assertion in a Rust test; assert deterministic state, markers, or injected deadlines instead"
+
 	var findings []Finding
 	scopes := newScopeStack()
 	braceDepth := 0
 	pendingTestAttr := false
 	// Stack of brace depths at which a #[cfg(test)] or #[test] block entered.
 	var testBlockDepths []int
+	var parenStack []int
+	parenDepth := 0
 
 	inTestContext := func() bool {
 		return inTestsDir || len(testBlockDepths) > 0
 	}
+	closeBrace := func() {
+		if braceDepth > 0 {
+			braceDepth--
+		}
+		scopes.pop()
+		for len(testBlockDepths) > 0 && braceDepth < testBlockDepths[len(testBlockDepths)-1] {
+			testBlockDepths = testBlockDepths[:len(testBlockDepths)-1]
+		}
+	}
 
 	for i, line := range codeLines {
 		lineNo := i + 1
-		leadingClose := countLeadingBraces(line, '}')
-		for range leadingClose {
-			if braceDepth > 0 {
-				braceDepth--
-			}
-			scopes.pop()
-			for len(testBlockDepths) > 0 && braceDepth < testBlockDepths[len(testBlockDepths)-1] {
-				testBlockDepths = testBlockDepths[:len(testBlockDepths)-1]
-			}
-		}
-
-		if rustCfgTestRE.MatchString(line) || rustTestAttrRE.MatchString(line) {
-			pendingTestAttr = true
-		}
-
-		if inTestContext() {
-			if m := rustLetRE.FindStringSubmatch(line); m != nil {
-				kind := varNone
-				if rustElapsedRHSRE.MatchString(m[2]) {
-					kind = varElapsed
-				}
-				scopes.declare(m[1], kind, lineNo)
-			} else if m := rustAssignRE.FindStringSubmatch(line); m != nil {
-				kind := varNone
-				if rustElapsedRHSRE.MatchString(m[2]) {
-					kind = varElapsed
-				}
-				scopes.assign(m[1], kind, lineNo)
-			}
-
-			if idx := strings.Index(line, "assert!"); idx >= 0 {
-				if open := strings.IndexByte(line[idx:], '('); open >= 0 {
-					callSnippet := collectBalancedCall(codeLines, i, idx)
-					if rustInlineAssertRE.MatchString(callSnippet) {
-						findings = append(findings, Finding{
-							Line:    lineNo,
-							Rule:    "wall-clock-assertion",
-							Message: "wall-clock Instant::elapsed() assertion in a Rust test; assert deterministic state, markers, or injected deadlines instead",
-						})
-					} else if m := rustVarAssertRE.FindStringSubmatch(callSnippet); m != nil {
-						if e := scopes.lookup(m[1]); e != nil && e.kind == varElapsed {
-							findings = append(findings, Finding{
-								Line:    lineNo,
-								Rule:    "wall-clock-assertion",
-								Message: "wall-clock Instant::elapsed() assertion in a Rust test; assert deterministic state, markers, or injected deadlines instead",
-							})
-						}
-					}
-				}
-			}
-		}
-
-		// Advance brace depth and enter/exit test blocks.
-		trimmed := strings.TrimLeft(line, " \t")
-		startIdx := min(leadingClose, len(trimmed))
-		for j := startIdx; j < len(trimmed); j++ {
-			switch trimmed[j] {
+		for _, ev := range splitLineEvents(line, &parenStack, &parenDepth) {
+			switch ev.kind {
 			case '{':
 				braceDepth++
 				scopes.push()
@@ -1099,19 +1429,62 @@ func scanRust(codeLines []string, inTestsDir bool) []Finding {
 					testBlockDepths = append(testBlockDepths, braceDepth)
 					pendingTestAttr = false
 				}
+				continue
 			case '}':
-				if braceDepth > 0 {
-					braceDepth--
+				closeBrace()
+				continue
+			}
+
+			stmt := ev.text
+			if rustCfgTestRE.MatchString(stmt) || rustTestAttrRE.MatchString(stmt) {
+				pendingTestAttr = true
+			}
+
+			if inTestContext() {
+				var name, rhs string
+				isLet := false
+				if m := rustLetRE.FindStringSubmatch(stmt); m != nil {
+					name, rhs, isLet = m[1], m[2], true
+				} else if m := rustAssignRE.FindStringSubmatch(stmt); m != nil {
+					name, rhs = m[1], m[2]
 				}
-				scopes.pop()
-				for len(testBlockDepths) > 0 && braceDepth < testBlockDepths[len(testBlockDepths)-1] {
-					testBlockDepths = testBlockDepths[:len(testBlockDepths)-1]
+				if name != "" {
+					kind := varNone
+					if rustElapsedRHSRE.MatchString(rhs) {
+						kind = varElapsed
+					}
+					if isLet {
+						scopes.declare(name, kind, lineNo)
+					} else {
+						scopes.assign(name, kind, lineNo)
+					}
 				}
-			case ';':
+
+				if idx := strings.Index(stmt, "assert!"); idx >= 0 {
+					if open := strings.IndexByte(stmt[idx:], '('); open >= 0 {
+						callSnippet, _, _ := collectBalancedCall(codeLines, i, ev.start+idx)
+						reported := rustInlineAssertRE.MatchString(callSnippet)
+						if !reported {
+							if m := rustVarAssertRE.FindStringSubmatch(callSnippet); m != nil {
+								if e := scopes.lookup(m[1]); e != nil && e.kind == varElapsed {
+									reported = true
+								}
+							}
+						}
+						if reported {
+							findings = append(findings, Finding{
+								Line:    lineNo,
+								Rule:    "wall-clock-assertion",
+								Message: rustAssertMsg,
+							})
+						}
+					}
+				}
+			}
+
+			if ev.semi {
 				// A `#[cfg(test)] mod tests;` declaration ends without a block.
-				if pendingTestAttr {
-					pendingTestAttr = false
-				}
+				pendingTestAttr = false
 			}
 		}
 	}
@@ -1119,62 +1492,64 @@ func scanRust(codeLines []string, inTestsDir bool) []Finding {
 }
 
 func scanSwift(codeLines []string) []Finding {
+	const swiftAssertMsg = "wall-clock duration assertion in a Swift unit test; assert deterministic state or errors instead"
+
 	var findings []Finding
 	scopes := newScopeStack()
+	var parenStack []int
+	parenDepth := 0
 
 	for i, line := range codeLines {
 		lineNo := i + 1
-		leadingClose := countLeadingBraces(line, '}')
-		for range leadingClose {
-			scopes.pop()
-		}
+		for _, ev := range splitLineEvents(line, &parenStack, &parenDepth) {
+			switch ev.kind {
+			case '{':
+				scopes.push()
+				continue
+			case '}':
+				scopes.pop()
+				continue
+			}
 
-		if m := swiftDeclRE.FindStringSubmatch(line); m != nil {
-			kind := classifySwiftRHS(m[2])
-			scopes.declare(m[1], kind, lineNo)
-		} else if m := swiftAssignRE.FindStringSubmatch(line); m != nil {
-			kind := classifySwiftRHS(m[2])
-			scopes.assign(m[1], kind, lineNo)
-		}
+			stmt := ev.text
+			if m := swiftDeclRE.FindStringSubmatch(stmt); m != nil {
+				scopes.declare(m[1], classifySwiftRHS(m[2]), lineNo)
+			} else if m := swiftAssignRE.FindStringSubmatch(stmt); m != nil {
+				scopes.assign(m[1], classifySwiftRHS(m[2]), lineNo)
+			}
 
-		if swiftClockMeasureRE.MatchString(line) {
-			findings = append(findings, Finding{
-				Line:    lineNo,
-				Rule:    "wall-clock-measure",
-				Message: "ContinuousClock/SuspendingClock measure in a Swift unit test; move timing measurements out of unit tests",
-			})
-		} else {
-			snippet := line
-			if idx := strings.Index(line, "#expect("); idx >= 0 {
-				snippet = collectBalancedCall(codeLines, i, idx)
-			} else if idx := strings.Index(line, "XCTAssert"); idx >= 0 {
-				if open := strings.IndexByte(line[idx:], '('); open >= 0 {
-					snippet = collectBalancedCall(codeLines, i, idx)
+			if swiftClockMeasureRE.MatchString(stmt) {
+				findings = append(findings, Finding{
+					Line:    lineNo,
+					Rule:    "wall-clock-measure",
+					Message: "ContinuousClock/SuspendingClock measure in a Swift unit test; move timing measurements out of unit tests",
+				})
+				continue
+			}
+
+			snippet := stmt
+			if idx := strings.Index(stmt, "#expect("); idx >= 0 {
+				snippet, _, _ = collectBalancedCall(codeLines, i, ev.start+idx)
+			} else if idx := strings.Index(stmt, "XCTAssert"); idx >= 0 {
+				if open := strings.IndexByte(stmt[idx:], '('); open >= 0 {
+					snippet, _, _ = collectBalancedCall(codeLines, i, ev.start+idx)
 				}
 			}
-			if swiftClockExpectRE.MatchString(snippet) {
+			reported := swiftClockExpectRE.MatchString(snippet)
+			if !reported {
+				if m := swiftVarExpectRE.FindStringSubmatch(snippet); m != nil {
+					if e := scopes.lookup(m[1]); e != nil && e.kind == varElapsed {
+						reported = true
+					}
+				}
+			}
+			if reported {
 				findings = append(findings, Finding{
 					Line:    lineNo,
 					Rule:    "wall-clock-assertion",
-					Message: "wall-clock duration assertion in a Swift unit test; assert deterministic state or errors instead",
+					Message: swiftAssertMsg,
 				})
-			} else if m := swiftVarExpectRE.FindStringSubmatch(snippet); m != nil {
-				if e := scopes.lookup(m[1]); e != nil && e.kind == varElapsed {
-					findings = append(findings, Finding{
-						Line:    lineNo,
-						Rule:    "wall-clock-assertion",
-						Message: "wall-clock duration assertion in a Swift unit test; assert deterministic state or errors instead",
-					})
-				}
 			}
-		}
-
-		opens, closes := countRemainingBraces(line, leadingClose)
-		for range opens {
-			scopes.push()
-		}
-		for range closes {
-			scopes.pop()
 		}
 	}
 	return findings
