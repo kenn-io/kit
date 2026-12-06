@@ -46,6 +46,7 @@ type ownership struct {
 	path      string              // sidecar path; empty when none is kept
 	owned     map[string][]string // every marker's record, as loaded
 	adoptable map[string]bool
+	claimed   map[string]bool
 	kept      map[string]bool
 	replace   bool
 	foreign   []ForeignHook
@@ -145,17 +146,10 @@ func (t hookText) contains(marker string) bool {
 	return slices.ContainsFunc(t.markers, func(text string) bool { return strings.Contains(text, marker) })
 }
 
-// claims reports whether a marker entry belongs to the application. hook and
-// group are read for _managedBy keys. scope distinguishes namespaces such as
-// Antigravity group names without altering ForeignHook.Matcher.
-func (o *ownership) claims(event, scope string, text hookText, hook, group map[string]any) bool {
-	if !text.contains(o.marker) {
-		return false
-	}
-	if o.replace {
-		return true
-	}
-	if managedBy(text, hook, group) != "" {
+// previouslyOwned reports whether a marker entry already belonged to the
+// application before ReplaceForeign is applied.
+func (o *ownership) previouslyOwned(event, scope string, text hookText, hook, group map[string]any) bool {
+	if !text.contains(o.marker) || managedBy(text, hook, group) != "" {
 		return false
 	}
 	hash := entryHash(event, scope, text.print())
@@ -163,6 +157,20 @@ func (o *ownership) claims(event, scope string, text hookText, hook, group map[s
 		return slices.Contains(hashes, hash)
 	}
 	return o.adoptable[hash]
+}
+
+// claims reports whether a marker entry belongs to the application. hook and
+// group are read for _managedBy keys. scope distinguishes namespaces such as
+// Antigravity group names without altering ForeignHook.Matcher.
+func (o *ownership) claims(event, scope string, text hookText, hook, group map[string]any) bool {
+	if !text.contains(o.marker) {
+		return false
+	}
+	if !o.replace && !o.previouslyOwned(event, scope, text, hook, group) {
+		return false
+	}
+	o.claimed = addHash(o.claimed, event, scope, text.print())
+	return true
 }
 
 // owns is claims, noting a marker entry that is not the application's as
@@ -183,14 +191,20 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 	return false
 }
 
-// mapManagedBy returns the manager named by a "<manager>:<entry>" _managedBy
-// key on m, or empty string when absent.
+// mapManagedBy returns the manager named by a "_managedBy" key on m (either
+// "<manager>:<entry>" or a bare "<manager>"), or empty string when absent.
 func mapManagedBy(m map[string]any) string {
 	key, _ := m["_managedBy"].(string)
-	if manager, _, ok := strings.Cut(key, ":"); ok {
-		return strings.TrimSpace(manager)
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ""
 	}
-	return ""
+	if manager, _, ok := strings.Cut(key, ":"); ok {
+		if manager = strings.TrimSpace(manager); manager != "" {
+			return manager
+		}
+	}
+	return key
 }
 
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"
@@ -247,7 +261,11 @@ func (o *ownership) state(uninstall, changed bool) ownershipState {
 	before := encodeOwnership(o.owned)
 	if uninstall {
 		if len(o.foreign) > 0 && (o.hasRecord() || changed) {
-			return ownershipState{o.path, before, before, o.record([]string{})}
+			interim := before
+			if !o.hasRecord() && changed {
+				interim = o.record(slices.Sorted(maps.Keys(o.claimed)))
+			}
+			return ownershipState{o.path, before, interim, o.record([]string{})}
 		}
 		return ownershipState{o.path, before, before, o.record(nil)}
 	}

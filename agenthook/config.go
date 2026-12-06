@@ -183,7 +183,9 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 			}
 			// Config was not published; roll back the interim sidecar so
 			// unwritten new entries are not left marked as owned.
-			_ = state.write(state.interim, state.before)
+			if rbErr := state.write(state.interim, state.before); rbErr != nil {
+				return Result{}, errors.Join(err, rbErr)
+			}
 			return Result{}, err
 		}
 	}
@@ -246,26 +248,42 @@ func Uninstall(agent Agent, opts InstallOptions) (Result, error) {
 		return result, err
 	}
 	foreignErr := err
+	state := result.state
+	var published error
+	if err := state.write(state.before, state.interim); err != nil {
+		if !errors.Is(err, atomicfile.ErrPublished) {
+			return Result{}, err
+		}
+		published = err
+	}
 	if result.Changed {
 		if result.Data == nil {
 			if err := os.Remove(result.ConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return Result{}, fmt.Errorf("remove agent hook config %s: %w", result.ConfigPath, err)
+				rmErr := fmt.Errorf("remove agent hook config %s: %w", result.ConfigPath, err)
+				if rbErr := state.write(state.interim, state.before); rbErr != nil {
+					return Result{}, errors.Join(rmErr, rbErr)
+				}
+				return Result{}, rmErr
 			}
 		} else if err := writeConfig(result.ConfigPath, result.Data); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
+				_ = state.write(state.interim, state.after)
 				return result, err
+			}
+			if rbErr := state.write(state.interim, state.before); rbErr != nil {
+				return Result{}, errors.Join(err, rbErr)
 			}
 			return Result{}, err
 		}
 	}
-	// Drop the record after the config, so a failed write leaves it.
-	if err := result.state.write(result.state.before, result.state.after); err != nil {
+	// Drop or finalize the record after the config, so a failed write leaves it.
+	if err := state.write(state.interim, state.after); err != nil {
 		if result.Changed {
 			return result, err
 		}
 		return Result{}, err
 	}
-	return result, foreignErr
+	return result, errors.Join(foreignErr, published)
 }
 
 func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, error) {

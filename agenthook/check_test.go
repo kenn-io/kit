@@ -981,7 +981,13 @@ func TestMovedCodexHooksKeepMatchingPositions(t *testing.T) {
 		{"matcher": "same", "hooks": []any{map[string]any{"type": "command", "command": moved.POSIX, "commandWindows": moved.PowerShell, "timeout": 1}}},
 		{"matcher": "same", "hooks": []any{map[string]any{"type": "command", "command": moved.POSIX, "commandWindows": moved.PowerShell, "timeout": 2}}},
 	}}
-	require.NoError(t, reconcileOwnedJSONHooks(hooks, desired, &ownership{marker: "example-marker", replace: true}, "hooks.json", "", true))
+	owner := &ownership{
+		marker: "example-marker",
+		owned: map[string][]string{
+			"example-marker": {entryHash("event", "same", nestedText(first).print())},
+		},
+	}
+	require.NoError(t, reconcileOwnedJSONHooks(hooks, desired, owner, "hooks.json", "", true))
 	entries := hooks["event"].([]any)
 	assert.Equal(t, first, entries[0].(map[string]any)["hooks"].([]any)[0])
 	assert.Equal(t, second, entries[1].(map[string]any)["hooks"].([]any)[0])

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -680,4 +681,160 @@ func TestHermesUninstallPreservesAliasedForeignEvent(t *testing.T) {
 	backupList := yamlField(doc3.Content[0], "backup_list")
 	require.NotNil(t, backupList)
 	require.Len(t, backupList.Content, 1)
+
+	// Enclosing hooks mapping alias: backup_hooks aliasing hooks must preserve
+	// the pre-uninstall hooks mapping instead of emptying along with hooks.
+	path4 := filepath.Join(t.TempDir(), "config.yaml")
+	opts4 := opts
+	opts4.ConfigPath = path4
+	_, err = Install(AgentHermes, opts4)
+	require.NoError(t, err)
+	mappingAliasYAML := "" +
+		"hooks: &all_hooks\n" +
+		"  on_session_start:\n" +
+		"    - command: \"" + cmd + "\"\n" +
+		"backup_hooks: *all_hooks\n"
+	require.NoError(t, os.WriteFile(path4, []byte(mappingAliasYAML), 0o600))
+
+	res4, err := Uninstall(AgentHermes, InstallOptions{ConfigPath: path4, Marker: testMarker})
+	require.NoError(t, err)
+	assert.True(t, res4.Changed)
+	doc4, _, err := readHermesConfig(path4)
+	require.NoError(t, err)
+	assert.Nil(t, yamlField(yamlField(doc4.Content[0], "hooks"), "on_session_start"))
+	backupHooks := yamlField(doc4.Content[0], "backup_hooks")
+	require.NotNil(t, backupHooks)
+	backupStart := yamlField(backupHooks, "on_session_start")
+	require.NotNil(t, backupStart)
+	require.Len(t, backupStart.Content, 1)
+	assert.Equal(t, cmd, yamlResolvedField(backupStart.Content[0], "command").Value)
+
+	// Install append to an anchored event list aliased by another event must
+	// materialize the alias first so the hook is not registered on the other event.
+	path5 := filepath.Join(t.TempDir(), "config.yaml")
+	appendAliasYAML := "" +
+		"hooks:\n" +
+		"  on_session_start: &shared\n" +
+		"    - command: \"/usr/bin/other\"\n" +
+		"  pre_verify: *shared\n"
+	require.NoError(t, os.WriteFile(path5, []byte(appendAliasYAML), 0o600))
+	opts5 := opts
+	opts5.ConfigPath = path5
+	res5, err := Install(AgentHermes, opts5)
+	require.NoError(t, err)
+	assert.True(t, res5.Changed)
+	doc5, _, err := readHermesConfig(path5)
+	require.NoError(t, err)
+	hooks5 := yamlField(doc5.Content[0], "hooks")
+	require.Len(t, yamlField(hooks5, "on_session_start").Content, 2)
+	require.Len(t, yamlField(hooks5, "pre_verify").Content, 1)
+	assert.Equal(t, "/usr/bin/other", yamlResolvedField(yamlField(hooks5, "pre_verify").Content[0], "command").Value)
+	res5Again, err := Install(AgentHermes, opts5)
+	require.NoError(t, err)
+	assert.False(t, res5Again.Changed)
+}
+
+func TestReplaceForeignRewritesUntaggedMovedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable stub")
+	}
+	oldBin, newBin := t.TempDir(), t.TempDir()
+	oldExe := filepath.Join(oldBin, "example")
+	newExe := filepath.Join(newBin, "example")
+	require.NoError(t, os.WriteFile(oldExe, []byte("#!/bin/sh\n"), 0o700))
+	require.NoError(t, os.WriteFile(newExe, []byte("#!/bin/sh\n"), 0o700))
+
+	path := filepath.Join(t.TempDir(), "settings.json")
+	oldOpts := claudeOptions(path)
+	oldOpts.Executable = oldExe
+	planned, err := PlanInstall(AgentClaude, oldOpts)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, planned.Data, 0o600))
+
+	// Plain install refuses the unrecorded differing executable even with ReplaceMoved=false.
+	newOpts := claudeOptions(path)
+	newOpts.Executable = newExe
+	_, err = Install(AgentClaude, newOpts)
+	require.ErrorIs(t, err, ErrForeignHook)
+
+	// --replace must replace the foreign executable with the requested one rather
+	// than preserving and recording the foreign executable via sameMovedHook.
+	replaceOpts := newOpts
+	replaceOpts.ReplaceForeign = true
+	res, err := Install(AgentClaude, replaceOpts)
+	require.NoError(t, err)
+	assert.True(t, res.Changed)
+	assert.Contains(t, string(res.Data), newExe)
+	assert.NotContains(t, string(res.Data), oldExe)
+
+	// A follow-up plain install sees the new executable as owned and unchanged.
+	again, err := Install(AgentClaude, newOpts)
+	require.NoError(t, err)
+	assert.False(t, again.Changed)
+}
+
+func TestBareManagedByWithoutColonProtectsHook(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	cmd := "/opt/example agent-hook run " + testMarker
+	opts := InstallOptions{
+		ConfigPath: path,
+		Command:    cmd,
+		Marker:     testMarker,
+		Hooks:      []Hook{{Event: EventSessionStart}},
+	}
+	// Both handler-level and group-level bare "_managedBy" values without a
+	// colon must block silent adoption and report the manager name.
+	handlerTagged := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":` + strconv.Quote(cmd) + `,"_managedBy":"dotfiles"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(handlerTagged), 0o600))
+
+	res, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, res.Foreign, 1)
+	assert.Equal(t, "dotfiles", res.Foreign[0].ManagedBy)
+
+	res, err = Uninstall(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, res.Foreign, 1)
+	assert.Equal(t, "dotfiles", res.Foreign[0].ManagedBy)
+
+	groupTagged := `{"hooks":{"SessionStart":[{"_managedBy":"dotfiles","hooks":[{"type":"command","command":` + strconv.Quote(cmd) + `}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(groupTagged), 0o600))
+
+	res, err = Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	require.Len(t, res.Foreign, 1)
+	assert.Equal(t, "dotfiles", res.Foreign[0].ManagedBy)
+}
+
+func TestLiteralPreSidecarClaudeFixtureAdoption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	// Literal pre-sidecar config matching the format released callers wrote
+	// before ownership sidecars existed (not generated by PlanInstall).
+	fixture := `{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "/opt/example agent-hook run --source shared-agent-hook-test",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+`
+	require.NoError(t, os.WriteFile(path, []byte(fixture), 0o600))
+	opts := InstallOptions{
+		ConfigPath: path,
+		Command:    "/opt/example agent-hook run --source shared-agent-hook-test",
+		Marker:     testMarker,
+		Hooks:      []Hook{{Event: EventSessionStart}},
+	}
+	res, err := Install(AgentClaude, opts)
+	require.NoError(t, err)
+	assert.False(t, res.Changed)
+	_, err = os.Stat(ownershipPath(path))
+	require.NoError(t, err)
 }

@@ -147,6 +147,7 @@ func removeOwnedHermesHookNodes(
 	}
 	plans := make([]eventPlan, 0, len(hooks.Content)/2)
 	mutatedTargets := map[*yaml.Node]bool{}
+	anyMutated := len(retainedEvents) > 0
 	// Pass 1: evaluate ownership against the unmutated document so an earlier
 	// event cannot empty an anchored list before a later alias is checked.
 	for i := 0; i+1 < len(hooks.Content); i += 2 {
@@ -168,7 +169,11 @@ func removeOwnedHermesHookNodes(
 			owned[j] = ownsHermesHook(owner, event.Value, entry)
 			removed = removed || owned[j]
 		}
-		if removed && entries.Kind != yaml.AliasNode {
+		_, willAppend := retainedEvents[event.Value]
+		if removed {
+			anyMutated = true
+		}
+		if (removed || willAppend) && entries.Kind != yaml.AliasNode {
 			mutatedTargets[resolvedEntries] = true
 		}
 		plans = append(plans, eventPlan{
@@ -179,12 +184,14 @@ func removeOwnedHermesHookNodes(
 			removed: removed,
 		})
 	}
-	// Pass 2: materialize aliases that lose entries, point at a mutated list
-	// anchor, or reference any anchor inside a removed hook entry anywhere in
-	// the document before any node is removed so surviving values never keep
-	// dangling YAML aliases or silently lose shared list items.
+	// Pass 2: materialize aliases that lose or gain entries, point at a mutated
+	// list or enclosing hooks anchor, or reference any anchor inside a removed
+	// hook entry anywhere in the document before any node is mutated.
 	removedNodes := map[*yaml.Node]bool{}
 	affectedNodes := map[*yaml.Node]bool{}
+	if anyMutated {
+		affectedNodes[hooks] = true
+	}
 	for target := range mutatedTargets {
 		affectedNodes[target] = true
 	}
@@ -200,7 +207,8 @@ func removeOwnedHermesHookNodes(
 		}
 	}
 	for _, p := range plans {
-		if p.entries.Kind == yaml.AliasNode && (p.removed || mutatedTargets[p.target]) {
+		_, willAppend := retainedEvents[p.event.Value]
+		if p.entries.Kind == yaml.AliasNode && (p.removed || willAppend || mutatedTargets[p.target]) {
 			materializeYAMLAlias(p.entries)
 		}
 	}

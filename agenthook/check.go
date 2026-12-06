@@ -71,10 +71,8 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	}
 	if agent != AgentClaude && agent != AgentCodex {
 		// Install refuses foreign hooks for every agent, so report them here too.
-		if owner, err := newOwnership(spec, path, opts); err == nil {
-			if _, _, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, opts.WorkspaceDir, opts.ReplaceMoved); err == nil && len(owner.foreign) > 0 {
-				return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
-			}
+		if reason, ok := checkForeign(spec, path, opts, argv, hooks); ok {
+			return set(CheckForeign, reason, foreignNextStep)
 		}
 		return set(CheckUnknown, "Hook inspection is unavailable for this agent", "Inspect hooks in the agent")
 	}
@@ -83,6 +81,9 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		return set(CheckUnknown, err.Error(), "Check the agent config home")
 	}
 	if !sameConfigPath(path, active) {
+		if reason, ok := checkForeign(spec, path, opts, argv, hooks); ok {
+			return set(CheckForeign, reason, foreignNextStep)
+		}
 		return set(CheckUnknown, "The requested config is outside the active user config", "Set the agent config home to the requested config directory")
 	}
 	root, _, err := readJSONConfig(path)
@@ -203,6 +204,17 @@ func ownedRegistrations(root map[string]any, path string, owner *ownership) ([]o
 }
 
 const foreignNextStep = "Remove them, or reinstall with --replace to take them over"
+
+func checkForeign(spec profileSpec, path string, opts InstallOptions, argv []string, hooks []nativeHook) (string, bool) {
+	owner, err := newOwnership(spec, path, opts)
+	if err != nil {
+		return "", false
+	}
+	if _, _, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, opts.WorkspaceDir, opts.ReplaceMoved); err == nil && len(owner.foreign) > 0 {
+		return foreignReason(owner.foreign), true
+	}
+	return "", false
+}
 
 // foreignReason names the marker hooks the application did not write.
 func foreignReason(foreign []ForeignHook) string {

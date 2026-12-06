@@ -186,9 +186,48 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 		},
 	}
 
+	// CheckOnly and mutating Run both report StateForeign with a foreign-hook
+	// explanation rather than an unrelated "outside the active user config" reason.
+	checkOpts := opts
+	checkOpts.CheckOnly = true
+	checkReport, err := Run(t.Context(), checkOpts)
+	require.NoError(t, err)
+	require.Len(t, checkReport.Rows, 1)
+	require.Equal(t, StateForeign, checkReport.Rows[0].State)
+	require.Contains(t, checkReport.Rows[0].Reason, "skillshare")
+	require.NotContains(t, checkReport.Rows[0].Reason, "outside the active user config")
+
 	report, err := Run(t.Context(), opts)
 	require.NoError(t, err)
 	require.Len(t, report.Rows, 1)
 	require.Equal(t, StateForeign, report.Rows[0].State)
+	require.Contains(t, report.Rows[0].Reason, "skillshare")
+	require.NotContains(t, report.Rows[0].Reason, "outside the active user config")
 	require.Contains(t, report.Rows[0].NextStep, "--replace")
+
+	// Even when a custom item's Check returns StateUnknown with a non-empty
+	// reason, Run overwrites Reason with the foreign-hook error from Install.
+	customOpts := Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			item := Hooks(agent, agenthook.InstallOptions{
+				ConfigPath: altPath,
+				Executable: executable,
+				Arguments:  []string{"example-hook"},
+				Marker:     "example-hook",
+				Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+			})
+			item.Check = func(context.Context) (Status, error) {
+				return Status{State: StateUnknown, Reason: "stale unknown reason"}, nil
+			}
+			return []Item{item}, nil
+		},
+	}
+	customReport, err := Run(t.Context(), customOpts)
+	require.NoError(t, err)
+	require.Len(t, customReport.Rows, 1)
+	require.Equal(t, StateForeign, customReport.Rows[0].State)
+	require.Contains(t, customReport.Rows[0].Reason, "skillshare")
+	require.NotContains(t, customReport.Rows[0].Reason, "stale unknown reason")
 }

@@ -188,6 +188,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			handlers []any
 			index    int
 			desired  map[string]any
+			wasOwned bool
 		}
 		var slots []slot
 		removed := new(struct{})
@@ -204,10 +205,16 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			matcher, _ := entry["matcher"].(string)
 			for i, raw := range handlers {
 				handler, _ := raw.(map[string]any)
-				if !owner.owns(event, matcher, nestedText(raw), handler, entry) {
+				text := nestedText(raw)
+				if !owner.owns(event, matcher, text, handler, entry) {
 					continue
 				}
-				slots = append(slots, slot{entry: entry, handlers: handlers, index: i})
+				slots = append(slots, slot{
+					entry:    entry,
+					handlers: handlers,
+					index:    i,
+					wasOwned: owner.previouslyOwned(event, matcher, text, handler, entry),
+				})
 			}
 		}
 		// Reserve matching moved handlers before assigning free slots. Never
@@ -225,7 +232,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 					matcher, _ := hook["matcher"].(string)
 					existingMatcher, _ := owned.entry["matcher"].(string)
 					desiredHandler := hook["hooks"].([]any)[0].(map[string]any)
-					if !used[j] && matcher == existingMatcher && (!strict || sameMovedHook(existing, desiredHandler, dir)) {
+					if !used[j] && matcher == existingMatcher && (!strict || (owned.wasOwned && sameMovedHook(existing, desiredHandler, dir))) {
 						owned.desired, used[j] = hook, true
 						break
 					}
@@ -251,9 +258,9 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			owned.handlers[owned.index] = removed
 			if owned.desired != nil {
 				desiredHandler := owned.desired["hooks"].([]any)[0].(map[string]any)
-				// A takeover rewrites an entry naming a manager, which would
-				// otherwise stay foreign.
-				if preserve && managedBy(nestedText(existing), existing, owned.entry) == "" && sameMovedHook(existing, desiredHandler, dir) {
+				// Preserve moved executables only for previously owned slots; a
+				// --replace takeover always writes the requested handler.
+				if preserve && owned.wasOwned && sameMovedHook(existing, desiredHandler, dir) {
 					owned.handlers[owned.index] = existing
 				} else {
 					owned.handlers[owned.index] = desiredHandler
