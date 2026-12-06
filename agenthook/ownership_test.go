@@ -613,4 +613,30 @@ func TestHermesUninstallPreservesAliasedForeignEvent(t *testing.T) {
 	assert.Contains(t, string(data), "on_session_start: &shared []")
 	assert.Contains(t, string(data), "pre_verify")
 	assert.Contains(t, string(data), cmd)
+	_, _, err = readHermesConfig(path)
+	require.NoError(t, err)
+
+	// Element-level alias: pre_verify references an anchored hook item inside
+	// on_session_start; removing on_session_start must expand the surviving
+	// alias so the file still parses cleanly.
+	path2 := filepath.Join(t.TempDir(), "config.yaml")
+	opts2 := opts
+	opts2.ConfigPath = path2
+	_, err = Install(AgentHermes, opts2)
+	require.NoError(t, err)
+	itemAliasYAML := "hooks:\n  on_session_start:\n    - &hook\n      command: \"" + cmd + "\"\n  pre_verify:\n    - *hook\n"
+	require.NoError(t, os.WriteFile(path2, []byte(itemAliasYAML), 0o600))
+
+	res2, err := Uninstall(AgentHermes, InstallOptions{ConfigPath: path2, Marker: testMarker})
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.True(t, res2.Changed)
+	require.Len(t, res2.Foreign, 1)
+	assert.Equal(t, "pre_verify", res2.Foreign[0].Event)
+	data2, err := os.ReadFile(path2)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data2), "on_session_start")
+	assert.Contains(t, string(data2), "pre_verify")
+	assert.Contains(t, string(data2), cmd)
+	_, _, err = readHermesConfig(path2)
+	require.NoError(t, err)
 }

@@ -178,15 +178,31 @@ func removeOwnedHermesHookNodes(
 			removed: removed,
 		})
 	}
-	// Pass 2: materialize aliases that either lose entries or point at an
-	// anchor another event will mutate, before modifying any shared sequence.
+	// Pass 2: materialize aliases that lose entries, point at a mutated list
+	// anchor, or reference any anchor inside a removed hook entry before any
+	// node is removed so surviving events never keep dangling YAML aliases.
+	removedNodes := map[*yaml.Node]bool{}
+	for _, p := range plans {
+		if !p.removed {
+			continue
+		}
+		for j, entry := range p.target.Content {
+			if p.owned[j] {
+				collectYAMLNodes(entry, removedNodes)
+			}
+		}
+	}
 	for _, p := range plans {
 		if p.entries.Kind == yaml.AliasNode && (p.removed || mutatedTargets[p.target]) {
-			materialized := cloneResolvedYAMLNode(p.entries)
-			materialized.HeadComment = p.entries.HeadComment
-			materialized.LineComment = p.entries.LineComment
-			materialized.FootComment = p.entries.FootComment
-			*p.entries = *materialized
+			materializeYAMLAlias(p.entries)
+		}
+		if p.entries.Kind == yaml.SequenceNode {
+			for j, entry := range p.entries.Content {
+				if p.removed && j < len(p.owned) && p.owned[j] {
+					continue
+				}
+				materializeAliasesTo(entry, removedNodes)
+			}
 		}
 	}
 	// Pass 3: apply removals and drop empty unannotated event entries.
@@ -314,6 +330,39 @@ func cloneResolvedYAMLNode(node *yaml.Node) *yaml.Node {
 		clone.Content = append(clone.Content, cloneResolvedYAMLNode(child))
 	}
 	return &clone
+}
+
+func collectYAMLNodes(node *yaml.Node, seen map[*yaml.Node]bool) {
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	for _, child := range node.Content {
+		collectYAMLNodes(child, seen)
+	}
+}
+
+func materializeYAMLAlias(node *yaml.Node) {
+	materialized := cloneResolvedYAMLNode(node)
+	materialized.HeadComment = node.HeadComment
+	materialized.LineComment = node.LineComment
+	materialized.FootComment = node.FootComment
+	*node = *materialized
+}
+
+func materializeAliasesTo(node *yaml.Node, targets map[*yaml.Node]bool) {
+	if node == nil {
+		return
+	}
+	if node.Kind == yaml.AliasNode {
+		if targets[node.Alias] || targets[resolveYAMLAlias(node)] {
+			materializeYAMLAlias(node)
+		}
+		return
+	}
+	for _, child := range node.Content {
+		materializeAliasesTo(child, targets)
+	}
 }
 
 func yamlNodeHasMetadata(node *yaml.Node) bool {
