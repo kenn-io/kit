@@ -202,7 +202,7 @@ func TestUninstallMatchesMarkerAcrossExecFormArguments(t *testing.T) {
   {"type": "command", "command": "keep-me"}
 ]}]}}`), 0o600))
 
-	result, err := Uninstall(AgentClaude, path, testMarker)
+	result, err := Uninstall(AgentClaude, InstallOptions{ConfigPath: path, Marker: testMarker, ReplaceForeign: true})
 
 	require.NoError(err)
 	assert.NotContains(string(result.Data), "agent-hook")
@@ -266,7 +266,10 @@ func TestInstallJSONPreservesOtherHooksAndReplacesOwnedHooks(t *testing.T) {
 		},
 	}
 
-	result, err := Install(AgentCodex, opts)
+	// The old hook was written before kit kept records, so take it over.
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	result, err := Install(AgentCodex, takeOver)
 	require.NoError(err)
 	assert.True(result.Changed)
 	info, err := os.Stat(path)
@@ -293,7 +296,7 @@ func TestInstallJSONPreservesOtherHooksAndReplacesOwnedHooks(t *testing.T) {
 	require.NoError(err)
 	assert.False(result.Changed)
 
-	result, err = Uninstall(AgentCodex, path, testMarker)
+	result, err = Uninstall(AgentCodex, InstallOptions{ConfigPath: path, Marker: testMarker})
 	require.NoError(err)
 	assert.True(result.Changed)
 	data, err = os.ReadFile(path)
@@ -363,7 +366,9 @@ func TestInstallJSONUpdatesKeepOtherHooks(t *testing.T) {
 				Marker:     "--source a-hook",
 				Hooks:      tt.hooks,
 			}
-			_, err := Install(AgentCodex, opts)
+			takeOver := opts
+			takeOver.ReplaceForeign = true
+			_, err := Install(AgentCodex, takeOver)
 			require.NoError(t, err)
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -460,7 +465,7 @@ func TestInstallMuseCreatesStartableSettings(t *testing.T) {
   }
 }`, string(data))
 
-	_, err = Uninstall(AgentMuse, path, testMarker)
+	_, err = Uninstall(AgentMuse, InstallOptions{ConfigPath: path, Marker: testMarker})
 	require.NoError(err)
 	data, err = os.ReadFile(path)
 	require.NoError(err)
@@ -560,7 +565,9 @@ func TestInstallCopilotUsesDirectEntriesAndPreservesOtherHooks(t *testing.T) {
 		},
 	}
 
-	result, err := Install(AgentCopilot, opts)
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	result, err := Install(AgentCopilot, takeOver)
 	require.NoError(err)
 	assert.True(result.Changed)
 	var root map[string]any
@@ -581,7 +588,7 @@ func TestInstallCopilotUsesDirectEntriesAndPreservesOtherHooks(t *testing.T) {
 	require.NoError(err)
 	assert.False(result.Changed)
 
-	result, err = Uninstall(AgentCopilot, path, testMarker)
+	result, err = Uninstall(AgentCopilot, InstallOptions{ConfigPath: path, Marker: testMarker})
 	require.NoError(err)
 	assert.True(result.Changed)
 	assert.Contains(string(result.Data), "keep-me")
@@ -779,7 +786,9 @@ hooks:
 		},
 	}
 
-	result, err := Install(AgentHermes, opts)
+	takeOver := opts
+	takeOver.ReplaceForeign = true
+	result, err := Install(AgentHermes, takeOver)
 	require.NoError(err)
 	assert.True(result.Changed)
 	data, err := os.ReadFile(path)
@@ -807,7 +816,7 @@ hooks:
 	require.NoError(err)
 	assert.False(result.Changed)
 
-	result, err = Uninstall(AgentHermes, path, testMarker)
+	result, err = Uninstall(AgentHermes, InstallOptions{ConfigPath: path, Marker: testMarker})
 	require.NoError(err)
 	assert.True(result.Changed)
 	data, err = os.ReadFile(path)
@@ -830,7 +839,7 @@ func TestPlanUninstallHermesPreservesUnrelatedHookNodes(t *testing.T) {
     - command: keep-after
 `), 0o600))
 
-	result, err := PlanUninstall(AgentHermes, path, testMarker)
+	result, err := PlanUninstall(AgentHermes, InstallOptions{ConfigPath: path, Marker: testMarker})
 
 	require.NoError(err)
 	assert.False(result.Changed)
@@ -854,7 +863,7 @@ hooks:
     - *owned
 `), 0o600))
 
-	result, err := PlanUninstall(AgentHermes, path, testMarker)
+	result, err := PlanUninstall(AgentHermes, InstallOptions{ConfigPath: path, Marker: testMarker, ReplaceForeign: true})
 
 	require.NoError(err)
 	assert.True(result.Changed)
@@ -878,10 +887,11 @@ func TestPlanInstallHermesRetainsOwnedEventNodeMetadata(t *testing.T) {
 `), 0o600))
 
 	result, err := PlanInstall(AgentHermes, InstallOptions{
-		ConfigPath: path,
-		Command:    "/new/hook " + testMarker,
-		Marker:     testMarker,
-		Hooks:      []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+		ConfigPath:     path,
+		Command:        "/new/hook " + testMarker,
+		Marker:         testMarker,
+		Hooks:          []Hook{{Event: EventPreToolUse, Matcher: ToolBash}},
+		ReplaceForeign: true,
 	})
 
 	require.NoError(err)
@@ -1246,25 +1256,25 @@ func TestInstallPiKeepsOtherApplicationsCommands(t *testing.T) {
 	)
 	assert.Len(scriptCommands(hooks, "before_agent_start"), 2)
 
-	result, err := Uninstall(AgentPi, path, "--source a-hook")
+	result, err := Uninstall(AgentPi, InstallOptions{ConfigPath: path, Marker: "--source a-hook"})
 	require.NoError(err)
 	assert.True(result.Changed)
 	assert.Equal([]string{bCommand}, scriptCommands(scriptHooks(t, path), "session_start"))
 
 	// Removing the last hook deletes the module so Pi stops loading it; a plan
 	// reports that without touching the file.
-	result, err = PlanUninstall(AgentPi, path, "--source b-hook")
+	result, err = PlanUninstall(AgentPi, InstallOptions{ConfigPath: path, Marker: "--source b-hook"})
 	require.NoError(err)
 	assert.True(result.Changed)
 	assert.Nil(result.Data)
 	assert.FileExists(path)
 
-	result, err = Uninstall(AgentPi, path, "--source b-hook")
+	result, err = Uninstall(AgentPi, InstallOptions{ConfigPath: path, Marker: "--source b-hook"})
 	require.NoError(err)
 	assert.True(result.Changed)
 	assert.NoFileExists(path)
 
-	result, err = Uninstall(AgentPi, filepath.Join(t.TempDir(), "missing.js"), "--source b-hook")
+	result, err = Uninstall(AgentPi, InstallOptions{ConfigPath: filepath.Join(t.TempDir(), "missing.js"), Marker: "--source b-hook"})
 	require.NoError(err)
 	assert.False(result.Changed)
 }

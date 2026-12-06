@@ -50,6 +50,11 @@
 // active command arguments and other settings match and the installed executable
 // resolves, and otherwise writes the requested executable. ReplaceMoved always
 // writes the requested executable. Uninstalling removes only marked commands.
+// A sidecar beside the config records which marked commands the application
+// wrote. Install leaves any other marked command and returns ErrForeignHook
+// without writing; Uninstall removes the rest and returns it. Without a
+// record, a command identical to the current registration that declares no
+// other manager is adopted. ReplaceForeign takes every marked command over.
 // Nested JSON reinstalls retain the group and handler positions of existing
 // event/matcher registrations. Changed matchers reuse single-handler groups
 // in the same event, and new registrations append after existing groups.
@@ -73,14 +78,14 @@
 // Pass the desired InstallOptions
 // directly. Set WorkspaceDir to inspect another workspace; it defaults to the
 // process directory, and a missing workspace is unknown. State is ok, missing,
-// outdated, untrusted, modified, disabled, or unknown; Reason and NextStep
+// outdated, untrusted, modified, disabled, foreign, or unknown; Reason and NextStep
 // explain any action needed. Executable lookup uses the checking process's
 // environment and PATH, with relative executable paths resolved in the workspace
 // during both installation and Check.
 // Plain commands use POSIX syntax. On Windows, Antigravity CLI uses cmd.exe
 // syntax and Codex's commandWindows override uses PowerShell.
-// Missing registrations return missing before inspecting disablement or starting
-// Codex.
+// Marked commands the application did not write return foreign, and missing
+// registrations return missing, before inspecting disablement or starting Codex.
 // Codex checks the selected workspace's effective feature, discovery, enablement,
 // and trust through app-server. For discovered Codex hooks, states take precedence:
 // disabled, modified, outdated, untrusted, ok. Only enabled trusted or managed

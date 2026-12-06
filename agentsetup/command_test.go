@@ -3,6 +3,8 @@ package agentsetup
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -113,4 +115,119 @@ func TestCommandCheckFooter(t *testing.T) {
 	out, err = execute(t.Context(), opts, "--agent", "codex")
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "app setup --agent codex --check")
+}
+
+func TestSetupReplacesForeignHooks(t *testing.T) {
+	config, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", workspace)
+	t.Setenv("USERPROFILE", workspace)
+	t.Chdir(workspace)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	path := filepath.Join(config, "settings.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}]}]}}`), 0o600))
+	wrapped := 0
+	var wrappedErrs []error
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		item := Hooks(agent, agenthook.InstallOptions{
+			Executable: executable,
+			Arguments:  []string{"example-hook"},
+			Marker:     "example-hook",
+			Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+		})
+		// A caller's wrapper runs, with or without --replace, and sees ErrForeignHook on refusal.
+		install := item.Install
+		item.Install = func(ctx context.Context) error {
+			wrapped++
+			err := install(ctx)
+			wrappedErrs = append(wrappedErrs, err)
+			return err
+		}
+		return []Item{item}, nil
+	}}
+
+	out, err := execute(t.Context(), opts, "--agent", "claude")
+	require.ErrorIs(t, err, ErrNotReady)
+	require.Contains(t, out, "needs you")
+	require.Contains(t, out, "app setup --agent claude --replace")
+	require.Len(t, wrappedErrs, 1)
+	require.ErrorIs(t, wrappedErrs[0], agenthook.ErrForeignHook)
+
+	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "1 hook in")
+	require.Equal(t, 2, wrapped)
+	require.Len(t, wrappedErrs, 2)
+	require.NoError(t, wrappedErrs[1])
+}
+
+func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
+	config, alternate, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", workspace)
+	t.Setenv("USERPROFILE", workspace)
+	t.Chdir(workspace)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	altPath := filepath.Join(alternate, "settings.json")
+	require.NoError(t, os.WriteFile(altPath, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}]}]}}`), 0o600))
+	opts := Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			return []Item{Hooks(agent, agenthook.InstallOptions{
+				ConfigPath: altPath,
+				Executable: executable,
+				Arguments:  []string{"example-hook"},
+				Marker:     "example-hook",
+				Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+			})}, nil
+		},
+	}
+
+	// CheckOnly and mutating Run both report StateForeign with a foreign-hook
+	// explanation rather than an unrelated "outside the active user config" reason.
+	checkOpts := opts
+	checkOpts.CheckOnly = true
+	checkReport, err := Run(t.Context(), checkOpts)
+	require.NoError(t, err)
+	require.Len(t, checkReport.Rows, 1)
+	require.Equal(t, StateForeign, checkReport.Rows[0].State)
+	require.Contains(t, checkReport.Rows[0].Reason, "skillshare")
+	require.NotContains(t, checkReport.Rows[0].Reason, "outside the active user config")
+
+	report, err := Run(t.Context(), opts)
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	require.Equal(t, StateForeign, report.Rows[0].State)
+	require.Contains(t, report.Rows[0].Reason, "skillshare")
+	require.NotContains(t, report.Rows[0].Reason, "outside the active user config")
+	require.Contains(t, report.Rows[0].NextStep, "--replace")
+
+	// Even when a custom item's Check returns StateUnknown with a non-empty
+	// reason, Run overwrites Reason with the foreign-hook error from Install.
+	customOpts := Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			item := Hooks(agent, agenthook.InstallOptions{
+				ConfigPath: altPath,
+				Executable: executable,
+				Arguments:  []string{"example-hook"},
+				Marker:     "example-hook",
+				Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+			})
+			item.Check = func(context.Context) (Status, error) {
+				return Status{State: StateUnknown, Reason: "stale unknown reason"}, nil
+			}
+			return []Item{item}, nil
+		},
+	}
+	customReport, err := Run(t.Context(), customOpts)
+	require.NoError(t, err)
+	require.Len(t, customReport.Rows, 1)
+	require.Equal(t, StateForeign, customReport.Rows[0].State)
+	require.Contains(t, customReport.Rows[0].Reason, "skillshare")
+	require.NotContains(t, customReport.Rows[0].Reason, "stale unknown reason")
 }

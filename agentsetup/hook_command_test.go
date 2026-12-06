@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -176,4 +177,47 @@ func ExampleNewHookCommand() {
 	// example agent-hook install
 	// example agent-hook status
 	// example agent-hook uninstall
+}
+
+func TestHookCommandLeavesForeignHooks(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	path := filepath.Join(config, "settings.json")
+	const foreign = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example --example-hook # skillshare:example"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(foreign), 0o600))
+	options := func(agenthook.Agent, agentsetup.HookOperation) (agenthook.InstallOptions, error) {
+		return agenthook.InstallOptions{ConfigPath: path, Executable: "/opt/example", Arguments: []string{"--example-hook"}, Marker: "--example-hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}, nil
+	}
+
+	out, err := executeHook(t, options, "--harness", "claude", "install")
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+	require.Equal(t, `claude: Stop hook "example --example-hook # skillshare:example" is not recorded as written by agent-hook (managed by skillshare); pass --replace to take it over`+"\n", out)
+
+	out, err = executeHook(t, options, "--harness", "claude", "install", "--replace")
+	require.NoError(t, err)
+	require.Contains(t, out, "updated")
+}
+
+func TestHookCommandUninstallRemovesUnrecordedHooks(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	path := filepath.Join(config, "settings.json")
+	opts := agenthook.InstallOptions{ConfigPath: path, Executable: "/opt/example", Arguments: []string{"--example-hook"}, Marker: "--example-hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
+	planned, err := agenthook.PlanInstall(agenthook.AgentClaude, opts)
+	require.NoError(t, err)
+	// Written before kit kept records, beside another manager's entry.
+	const foreign = `{"type":"command","command":"example --example-hook # skillshare:example"}`
+	legacy := strings.Replace(string(planned.Data), `"hooks": [`, `"hooks": [`+foreign+`,`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(legacy), 0o600))
+	options := func(_ agenthook.Agent, op agentsetup.HookOperation) (agenthook.InstallOptions, error) {
+		if op == agentsetup.HookUninstall {
+			return agenthook.InstallOptions{ConfigPath: path, Marker: opts.Marker}, nil
+		}
+		return opts, nil
+	}
+
+	out, err := executeHook(t, options, "--harness", "claude", "uninstall")
+
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+	require.Contains(t, out, "updated")
 }

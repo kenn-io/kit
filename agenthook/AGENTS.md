@@ -76,13 +76,23 @@
   `codex.go`, and so on). `profile.go` owns only the shared vocabulary,
   registry, and lookup behavior.
 - A marker is a caller-provided, application-namespaced unique substring that
-  identifies application-owned commands. Install and uninstall may replace or
-  remove only matching commands and must preserve unrelated hooks and top-level
-  config.
+  identifies application commands. Install and uninstall may replace or remove
+  only marker commands the application owns, and must preserve unrelated hooks
+  and top-level config. A marker command that declares no other manager is
+  owned when its fingerprint (native event, matcher and command text) is
+  recorded for the marker in the `.<config name>.agenthook` sidecar beside the
+  config or, with no record, is identical to the current registration;
+  `ReplaceForeign` owns every marker command. Any other is foreign: install
+  writes nothing and returns `ErrForeignHook`, uninstall removes only owned
+  commands and returns it, and Check reports `foreign`. Install records the
+  old and new commands before the config write and what it wrote after;
+  uninstall drops the record after it. Check never writes the sidecar, script
+  profiles keep none, and applications should have version control ignore a
+  workspace config's sidecar.
 - Claude exec-form hooks store the executable in `command` and its arguments
   in `args`. Install validation and removal must both match the marker against
-  `command` and `args` joined by single spaces; changing one join without the
-  other leaves installed hooks that uninstall cannot find.
+  `command` and `args` joined by single spaces, while ownership fingerprints
+  preserve argv boundaries so distinct argument splits do not collide.
 - A profile whose harness refuses to start without certain top-level config
   fields declares them in `newConfigFields`; install seeds them only when it
   creates the config or finds it empty. Muse Code needs `schema_version`, and

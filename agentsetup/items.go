@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"strings"
 
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
@@ -26,12 +27,28 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 		return Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath, HookCount: r.HookCount}, nil
 	}}
 	if known {
-		item.Install = func(context.Context) error {
-			_, err := agenthook.Install(a, opts)
+		item.Install = func(ctx context.Context) error {
+			opts := opts
+			opts.ReplaceForeign = opts.ReplaceForeign || ctx.Value(replaceForeignKey{}) != nil
+			res, err := agenthook.Install(a, opts)
+			if errors.Is(err, agenthook.ErrForeignHook) && len(res.Foreign) > 0 {
+				return fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign))
+			}
 			return err
 		}
 	}
 	return item
+}
+
+func formatForeignHooks(foreign []agenthook.ForeignHook) string {
+	hooks := make([]string, len(foreign))
+	for i, hook := range foreign {
+		hooks[i] = fmt.Sprintf("%s %q", hook.Event, hook.Command)
+		if hook.ManagedBy != "" {
+			hooks[i] += " (managed by " + hook.ManagedBy + ")"
+		}
+	}
+	return strings.Join(hooks, ", ")
 }
 
 // MCP installs and checks a named MCP server.

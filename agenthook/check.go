@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.kenn.io/kit/internal/codexapp"
 	"go.kenn.io/kit/pathresolve"
@@ -20,6 +21,7 @@ const (
 	CheckUntrusted CheckState = "untrusted"
 	CheckModified  CheckState = "modified"
 	CheckDisabled  CheckState = "disabled"
+	CheckForeign   CheckState = "foreign"
 	CheckUnknown   CheckState = "unknown"
 )
 
@@ -53,6 +55,8 @@ func checkWorkspace(ctx context.Context, agent Agent, dir string) (string, bool)
 // A transient failure can cause Check to start Codex a second time.
 // Invalid install options return an error. Inspection failures return unknown.
 func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, error) {
+	// Check always diagnoses current ownership rather than simulating takeover.
+	opts.ReplaceForeign = false
 	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts)
 	if err != nil {
 		return CheckResult{}, err
@@ -66,6 +70,10 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		return result, nil
 	}
 	if agent != AgentClaude && agent != AgentCodex {
+		// Install refuses foreign hooks for every agent, so report them here too.
+		if reason, ok := checkForeign(spec, path, opts, argv, hooks); ok {
+			return set(CheckForeign, reason, foreignNextStep)
+		}
 		return set(CheckUnknown, "Hook inspection is unavailable for this agent", "Inspect hooks in the agent")
 	}
 	active, err := ConfigPath(agent)
@@ -73,20 +81,35 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		return set(CheckUnknown, err.Error(), "Check the agent config home")
 	}
 	if !sameConfigPath(path, active) {
+		if reason, ok := checkForeign(spec, path, opts, argv, hooks); ok {
+			return set(CheckForeign, reason, foreignNextStep)
+		}
 		return set(CheckUnknown, "The requested config is outside the active user config", "Set the agent config home to the requested config directory")
 	}
 	root, _, err := readJSONConfig(path)
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
-	records, err := ownedRegistrations(root, path, opts.Marker)
+	owner, err := newOwnership(spec, path, opts)
+	if err != nil {
+		return set(CheckUnknown, err.Error(), "Correct the agent hook ownership record")
+	}
+	cwd, ok := checkWorkspace(ctx, agent, opts.WorkspaceDir)
+	if !ok {
+		return set(CheckUnknown, fmt.Sprintf("Can't access workspace %q", opts.WorkspaceDir), "Choose a working directory for the hook check")
+	}
+	// Planning finds the adoptable and foreign entries; it writes nothing.
+	_, changed, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, cwd, opts.ReplaceMoved)
+	if err != nil {
+		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
+	}
+	records, err := ownedRegistrations(root, path, owner)
 	if err != nil {
 		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
 	result.HookCount = len(records)
-	cwd, ok := checkWorkspace(ctx, agent, opts.WorkspaceDir)
-	if !ok {
-		return set(CheckUnknown, fmt.Sprintf("Can't access workspace %q", opts.WorkspaceDir), "Choose a working directory for the hook check")
+	if len(owner.foreign) > 0 {
+		return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
 	}
 	if len(records) == 0 {
 		return set(CheckMissing, "This application's hooks are not installed", "Install the application's hooks")
@@ -106,10 +129,6 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 		if state != CheckOK && state != CheckUntrusted {
 			return set(state, reason, step)
 		}
-	}
-	_, changed, err := planConfig(spec, path, opts.Marker, opts.Command, opts.CommandWindows, argv, hooks, false, cwd, opts.ReplaceMoved)
-	if err != nil {
-		return set(CheckUnknown, err.Error(), "Correct the agent hook config")
 	}
 	if changed {
 		return set(CheckOutdated, "The installed hooks don't match this application's setup", "Reinstall the application's hooks")
@@ -149,7 +168,7 @@ type ownedRegistration struct {
 	handler             map[string]any
 }
 
-func ownedRegistrations(root map[string]any, path, marker string) ([]ownedRegistration, error) {
+func ownedRegistrations(root map[string]any, path string, owner *ownership) ([]ownedRegistration, error) {
 	hooks, err := jsonHooksObject(root, path, false)
 	if err != nil {
 		return nil, err
@@ -174,11 +193,38 @@ func ownedRegistrations(root map[string]any, path, marker string) ([]ownedRegist
 				if !ok {
 					return nil, fmt.Errorf("invalid hook handler for %s", event)
 				}
-				if ownsJSONHandler(handler, marker) {
+				matcher, _ := group["matcher"].(string)
+				if owner.claims(event, matcher, nestedText(handler), handler, group) {
 					records = append(records, ownedRegistration{event, i, j, handler})
 				}
 			}
 		}
 	}
 	return records, nil
+}
+
+const foreignNextStep = "Remove them, or reinstall with --replace to take them over"
+
+func checkForeign(spec profileSpec, path string, opts InstallOptions, argv []string, hooks []nativeHook) (string, bool) {
+	owner, err := newOwnership(spec, path, opts)
+	if err != nil {
+		return "", false
+	}
+	if _, _, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, opts.WorkspaceDir, opts.ReplaceMoved); err == nil && len(owner.foreign) > 0 {
+		return foreignReason(owner.foreign), true
+	}
+	return "", false
+}
+
+// foreignReason names the marker hooks the application did not write.
+func foreignReason(foreign []ForeignHook) string {
+	hooks := make([]string, len(foreign))
+	for i, hook := range foreign {
+		hooks[i] = fmt.Sprintf("%s %q", hook.Event, hook.Command)
+		if hook.ManagedBy != "" {
+			hooks[i] += " (managed by " + hook.ManagedBy + ")"
+		}
+	}
+	return fmt.Sprintf("%d hook(s) containing this application's marker are not recorded as written by it: %s",
+		len(foreign), strings.Join(hooks, ", "))
 }

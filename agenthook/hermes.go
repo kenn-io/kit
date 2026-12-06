@@ -76,7 +76,9 @@ func hermesEventName(event Event) string {
 }
 
 func planHermesConfig(
-	path, marker, command string,
+	path string,
+	owner *ownership,
+	command string,
 	hooks []nativeHook,
 	uninstall bool,
 ) ([]byte, bool, error) {
@@ -87,6 +89,9 @@ func planHermesConfig(
 	before, err := yaml.Marshal(document)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode existing Hermes config %s: %w", path, err)
+	}
+	for _, hook := range hooks {
+		owner.want(hook.name, hook.matcher, command)
 	}
 	root := document.Content[0]
 	hooksNode, err := yamlMappingField(root, "hooks", path, !uninstall)
@@ -100,7 +105,7 @@ func planHermesConfig(
 				retainedEvents[hook.name] = struct{}{}
 			}
 		}
-		if err := removeOwnedHermesHookNodes(hooksNode, marker, path, retainedEvents); err != nil {
+		if err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents); err != nil {
 			return nil, false, err
 		}
 		if !uninstall {
@@ -127,11 +132,25 @@ func planHermesConfig(
 }
 
 func removeOwnedHermesHookNodes(
+	root *yaml.Node,
 	hooks *yaml.Node,
-	marker, path string,
+	owner *ownership,
+	path string,
 	retainedEvents map[string]struct{},
 ) error {
-	for i := 0; i+1 < len(hooks.Content); {
+	type eventPlan struct {
+		event   *yaml.Node
+		entries *yaml.Node
+		target  *yaml.Node
+		owned   []bool
+		removed bool
+	}
+	plans := make([]eventPlan, 0, len(hooks.Content)/2)
+	mutatedTargets := map[*yaml.Node]bool{}
+	anyMutated := len(retainedEvents) > 0
+	// Pass 1: evaluate ownership against the unmutated document so an earlier
+	// event cannot empty an anchored list before a later alias is checked.
+	for i := 0; i+1 < len(hooks.Content); i += 2 {
 		event := hooks.Content[i]
 		entries := hooks.Content[i+1]
 		resolvedEntries := resolveYAMLAlias(entries)
@@ -141,48 +160,95 @@ func removeOwnedHermesHookNodes(
 					"Hermes config %s event %q must be an array", path, event.Value,
 				)
 			}
-			i += 2
+			plans = append(plans, eventPlan{event: event, entries: entries})
 			continue
 		}
+		owned := make([]bool, len(resolvedEntries.Content))
 		removed := false
-		for _, entry := range resolvedEntries.Content {
-			command := yamlResolvedField(entry, "command")
-			if command != nil && command.Kind == yaml.ScalarNode &&
-				strings.Contains(command.Value, marker) {
-				removed = true
-				break
+		for j, entry := range resolvedEntries.Content {
+			owned[j] = ownsHermesHook(owner, event.Value, entry)
+			removed = removed || owned[j]
+		}
+		_, willAppend := retainedEvents[event.Value]
+		if removed {
+			anyMutated = true
+		}
+		if (removed || willAppend) && entries.Kind != yaml.AliasNode {
+			mutatedTargets[resolvedEntries] = true
+		}
+		plans = append(plans, eventPlan{
+			event:   event,
+			entries: entries,
+			target:  resolvedEntries,
+			owned:   owned,
+			removed: removed,
+		})
+	}
+	// Pass 2: materialize aliases that lose or gain entries, point at a mutated
+	// list or enclosing hooks anchor, or reference any anchor inside a removed
+	// hook entry anywhere in the document before any node is mutated.
+	removedNodes := map[*yaml.Node]bool{}
+	affectedNodes := map[*yaml.Node]bool{}
+	if anyMutated {
+		affectedNodes[hooks] = true
+	}
+	for target := range mutatedTargets {
+		affectedNodes[target] = true
+	}
+	for _, p := range plans {
+		if !p.removed || p.entries.Kind == yaml.AliasNode {
+			continue
+		}
+		for j, entry := range p.target.Content {
+			if p.owned[j] {
+				collectYAMLNodes(entry, removedNodes)
+				collectYAMLNodes(entry, affectedNodes)
 			}
 		}
-		if !removed {
-			i += 2
-			continue
+	}
+	for _, p := range plans {
+		_, willAppend := retainedEvents[p.event.Value]
+		if p.entries.Kind == yaml.AliasNode && (p.removed || willAppend || mutatedTargets[p.target]) {
+			materializeYAMLAlias(p.entries)
 		}
-		if entries.Kind == yaml.AliasNode {
-			materialized := cloneResolvedYAMLNode(entries)
-			materialized.HeadComment = entries.HeadComment
-			materialized.LineComment = entries.LineComment
-			materialized.FootComment = entries.FootComment
-			*entries = *materialized
-		}
-		kept := make([]*yaml.Node, 0, len(entries.Content))
-		for _, entry := range entries.Content {
-			command := yamlResolvedField(entry, "command")
-			if command != nil && command.Kind == yaml.ScalarNode &&
-				strings.Contains(command.Value, marker) {
+	}
+	if len(affectedNodes) > 0 {
+		materializeAliasesTo(root, affectedNodes, removedNodes)
+	}
+	// Pass 3: apply removals and drop empty unannotated event entries.
+	keptPairs := make([]*yaml.Node, 0, len(hooks.Content))
+	for _, p := range plans {
+		if p.removed {
+			kept := make([]*yaml.Node, 0, len(p.entries.Content))
+			for j, entry := range p.entries.Content {
+				if !p.owned[j] {
+					kept = append(kept, entry)
+				}
+			}
+			p.entries.Content = kept
+			_, retainEmpty := retainedEvents[p.event.Value]
+			if len(kept) == 0 && !retainEmpty &&
+				!yamlNodeHasMetadata(p.event) && !yamlNodeHasMetadata(p.entries) {
 				continue
 			}
-			kept = append(kept, entry)
 		}
-		entries.Content = kept
-		_, retainEmpty := retainedEvents[event.Value]
-		if len(kept) == 0 && !retainEmpty &&
-			!yamlNodeHasMetadata(event) && !yamlNodeHasMetadata(entries) {
-			hooks.Content = append(hooks.Content[:i], hooks.Content[i+2:]...)
-			continue
-		}
-		i += 2
+		keptPairs = append(keptPairs, p.event, p.entries)
 	}
+	hooks.Content = keptPairs
 	return nil
+}
+
+// ownsHermesHook reports whether owner claims a Hermes hook entry.
+func ownsHermesHook(owner *ownership, event string, entry *yaml.Node) bool {
+	fields := map[string]any{}
+	for _, name := range []string{"command", "matcher", "_managedBy"} {
+		if node := yamlResolvedField(entry, name); node != nil && node.Kind == yaml.ScalarNode {
+			fields[name] = node.Value
+		}
+	}
+	command, ok := fields["command"].(string)
+	matcher, _ := fields["matcher"].(string)
+	return ok && owner.owns(event, matcher, shellText(command), fields, nil)
 }
 
 func appendHermesHookNode(hooks *yaml.Node, event string, hook hermesHook, path string) error {
@@ -274,6 +340,43 @@ func cloneResolvedYAMLNode(node *yaml.Node) *yaml.Node {
 		clone.Content = append(clone.Content, cloneResolvedYAMLNode(child))
 	}
 	return &clone
+}
+
+func collectYAMLNodes(node *yaml.Node, seen map[*yaml.Node]bool) {
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	for _, child := range node.Content {
+		collectYAMLNodes(child, seen)
+	}
+}
+
+func materializeYAMLAlias(node *yaml.Node) {
+	materialized := cloneResolvedYAMLNode(node)
+	materialized.HeadComment = node.HeadComment
+	materialized.LineComment = node.LineComment
+	materialized.FootComment = node.FootComment
+	*node = *materialized
+}
+
+func materializeAliasesTo(
+	node *yaml.Node,
+	targets map[*yaml.Node]bool,
+	skip map[*yaml.Node]bool,
+) {
+	if node == nil || skip[node] {
+		return
+	}
+	if node.Kind == yaml.AliasNode {
+		if targets[node.Alias] || targets[resolveYAMLAlias(node)] {
+			materializeYAMLAlias(node)
+		}
+		return
+	}
+	for _, child := range node.Content {
+		materializeAliasesTo(child, targets, skip)
+	}
 }
 
 func yamlNodeHasMetadata(node *yaml.Node) bool {

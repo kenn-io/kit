@@ -55,32 +55,49 @@ type InstallOptions struct {
 	// hooks are kept, so an update that moves the application does not make
 	// Codex ask the person to trust its hooks again.
 	ReplaceMoved bool
+	// ReplaceForeign lets install and uninstall replace or remove marker
+	// hooks the application did not write. By default install refuses them
+	// with ErrForeignHook and uninstall leaves them.
+	ReplaceForeign bool
 }
 
 // Result reports the planned or completed config mutation. Data contains the
 // complete resulting config and can be used by command-line dump operations.
 // Data is nil when an uninstall removes a kit-owned config file, such as Pi's
-// extension module once no application's hooks remain.
+// extension module once no application's hooks remain. Foreign lists the
+// marker hooks the application did not write and left in place.
 type Result struct {
 	Agent      Agent
 	ConfigPath string
 	Changed    bool
 	Data       []byte
+	Foreign    []ForeignHook
+
+	state ownershipState
 }
 
-// PlanInstall computes an install without writing the config file.
+// PlanInstall computes an install without writing the config file. Marker
+// hooks the application did not write return ErrForeignHook, listed in
+// Result.Foreign, unless ReplaceForeign is set.
 func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts)
 	if err != nil {
 		return Result{}, err
 	}
+	owner, err := newOwnership(spec, path, opts)
+	if err != nil {
+		return Result{}, err
+	}
 	data, changed, err := planConfig(
-		spec, path, opts.Marker, opts.Command, opts.CommandWindows, argv, hooks, false, opts.WorkspaceDir, opts.ReplaceMoved,
+		spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, false, opts.WorkspaceDir, opts.ReplaceMoved,
 	)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data}, nil
+	if len(owner.foreign) > 0 {
+		return Result{Agent: agent, ConfigPath: path, Foreign: owner.foreign}, ErrForeignHook
+	}
+	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, state: owner.state(false, changed)}, nil
 }
 
 func prepareRegistration(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, InstallOptions, []string, error) {
@@ -146,62 +163,127 @@ func execArgv(spec profileSpec, opts InstallOptions) ([]string, error) {
 // Callers must serialize concurrent mutations of the same config path.
 func Install(agent Agent, opts InstallOptions) (Result, error) {
 	result, err := PlanInstall(agent, opts)
-	if err != nil || !result.Changed {
+	if err != nil {
 		return result, err
 	}
-	if err := writeConfig(result.ConfigPath, result.Data); err != nil {
-		if errors.Is(err, atomicfile.ErrPublished) {
-			return result, err
+	// Record the old and new entries before the config. A record published
+	// without being durable still lets the config write proceed.
+	state := result.state
+	var published error
+	if err := state.write(state.before, state.interim); err != nil {
+		if !errors.Is(err, atomicfile.ErrPublished) {
+			return Result{}, err
 		}
-		return Result{}, err
+		published = err
 	}
-	return result, nil
+	if result.Changed {
+		if err := writeConfig(result.ConfigPath, result.Data); err != nil {
+			if errors.Is(err, atomicfile.ErrPublished) {
+				return result, err
+			}
+			// Config was not published; roll back the interim sidecar so
+			// unwritten new entries are not left marked as owned.
+			if rbErr := state.write(state.interim, state.before); rbErr != nil {
+				return Result{}, errors.Join(err, rbErr)
+			}
+			return Result{}, err
+		}
+	}
+	if err := state.write(state.interim, state.after); err != nil {
+		return result, err
+	}
+	return result, published
 }
 
-// PlanUninstall computes removal of every command containing marker without
-// writing the config file. A missing config is a successful no-op.
-func PlanUninstall(agent Agent, configPath, marker string) (Result, error) {
+// PlanUninstall computes removal of the marker commands the application
+// recorded writing without writing the config file; with no record, of those
+// identical to the registration Executable or Command describes; with
+// ReplaceForeign, of all of them. Other marker commands stay and are returned
+// in Result.Foreign with ErrForeignHook. A missing config is a no-op.
+func PlanUninstall(agent Agent, opts InstallOptions) (Result, error) {
 	spec, ok := profiles[agent]
 	if !ok {
 		return Result{}, fmt.Errorf("unsupported agent hook integration %q", agent)
 	}
-	marker = strings.TrimSpace(marker)
-	if marker == "" {
+	opts.Marker = strings.TrimSpace(opts.Marker)
+	if opts.Marker == "" {
 		return Result{}, errors.New("agent hook marker is required")
 	}
-	path, err := resolveConfigPath(agent, configPath)
+	var (
+		path  string
+		argv  []string
+		hooks []nativeHook
+		err   error
+	)
+	if strings.TrimSpace(opts.Executable) != "" || strings.TrimSpace(opts.Command) != "" {
+		spec, path, hooks, opts, argv, err = prepareRegistration(agent, opts)
+	} else {
+		path, err = resolveConfigPath(agent, opts.ConfigPath)
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	data, changed, err := planConfig(spec, path, marker, "", "", nil, nil, true, "", false)
+	owner, err := newOwnership(spec, path, opts)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data}, nil
+	data, changed, err := planConfig(spec, path, owner, opts.Command, opts.CommandWindows, argv, hooks, true, opts.WorkspaceDir, opts.ReplaceMoved)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, Foreign: owner.foreign, state: owner.state(true, changed)}
+	if len(result.Foreign) > 0 {
+		return result, ErrForeignHook
+	}
+	return result, nil
 }
 
-// Uninstall removes every command containing marker from the selected agent
-// config while preserving hooks owned by other applications. It deletes a
-// kit-owned config file, such as Pi's extension module, once no hooks remain.
+// Uninstall removes the commands PlanUninstall selects, preserving other
+// hooks, then drops the application's record. It deletes a kit-owned config
+// file, such as Pi's extension module, once no hooks remain.
 // Callers must serialize concurrent mutations of the same config path.
-func Uninstall(agent Agent, configPath, marker string) (Result, error) {
-	result, err := PlanUninstall(agent, configPath, marker)
-	if err != nil || !result.Changed {
+func Uninstall(agent Agent, opts InstallOptions) (Result, error) {
+	result, err := PlanUninstall(agent, opts)
+	if err != nil && !errors.Is(err, ErrForeignHook) {
 		return result, err
 	}
-	if result.Data == nil {
-		if err := os.Remove(result.ConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return Result{}, fmt.Errorf("remove agent hook config %s: %w", result.ConfigPath, err)
+	foreignErr := err
+	state := result.state
+	var published error
+	if err := state.write(state.before, state.interim); err != nil {
+		if !errors.Is(err, atomicfile.ErrPublished) {
+			return Result{}, err
 		}
-		return result, nil
+		published = err
 	}
-	if err := writeConfig(result.ConfigPath, result.Data); err != nil {
-		if errors.Is(err, atomicfile.ErrPublished) {
+	if result.Changed {
+		if result.Data == nil {
+			if err := os.Remove(result.ConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rmErr := fmt.Errorf("remove agent hook config %s: %w", result.ConfigPath, err)
+				if rbErr := state.write(state.interim, state.before); rbErr != nil {
+					return Result{}, errors.Join(rmErr, rbErr)
+				}
+				return Result{}, rmErr
+			}
+		} else if err := writeConfig(result.ConfigPath, result.Data); err != nil {
+			if errors.Is(err, atomicfile.ErrPublished) {
+				_ = state.write(state.interim, state.after)
+				return result, err
+			}
+			if rbErr := state.write(state.interim, state.before); rbErr != nil {
+				return Result{}, errors.Join(err, rbErr)
+			}
+			return Result{}, err
+		}
+	}
+	// Drop or finalize the record after the config, so a failed write leaves it.
+	if err := state.write(state.interim, state.after); err != nil {
+		if result.Changed {
 			return result, err
 		}
 		return Result{}, err
 	}
-	return result, nil
+	return result, errors.Join(foreignErr, published)
 }
 
 func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, error) {
@@ -290,24 +372,26 @@ func resolveConfigPath(agent Agent, override string) (string, error) {
 
 func planConfig(
 	spec profileSpec,
-	path, marker, command, commandWindows string,
+	path string,
+	owner *ownership,
+	command, commandWindows string,
 	argv []string,
 	hooks []nativeHook,
 	uninstall bool, dir string, replaceMoved bool,
 ) ([]byte, bool, error) {
 	switch spec.format {
 	case formatNestedJSON:
-		return planNestedJSONConfig(spec, path, marker, command, commandWindows, argv, hooks, uninstall, dir, replaceMoved)
+		return planNestedJSONConfig(spec, path, owner, command, commandWindows, argv, hooks, uninstall, dir, replaceMoved)
 	case formatDirectJSON:
 		return planDirectJSONConfig(
-			spec, path, marker, command, commandWindows, hooks, uninstall,
+			spec, path, owner, command, commandWindows, hooks, uninstall,
 		)
 	case formatHermesYAML:
-		return planHermesConfig(path, marker, command, hooks, uninstall)
+		return planHermesConfig(path, owner, command, hooks, uninstall)
 	case formatScript:
-		return planScriptConfig(spec, path, marker, argv, hooks, uninstall)
+		return planScriptConfig(spec, path, owner, argv, hooks, uninstall)
 	case formatAgyJSON:
-		plan, err := planAgyJSONConfig(path, marker, command, hooks, uninstall)
+		plan, err := planAgyJSONConfig(path, owner, command, hooks, uninstall)
 		return plan.data, plan.changed, err
 	default:
 		return nil, false, errors.New("unsupported agent hook config format")
