@@ -135,12 +135,26 @@ func TestScanTypeScriptEdgeCases(t *testing.T) {
 		"  expect(leaked).toBeLessThan(100)\n" +
 		"})\n" +
 		"it(\"var does not leak across functions\", () => {\n" +
-		"  const leaked = 10\n" +
 		"  expect(leaked).toBeLessThan(100)\n" +
+		"})\n" +
+		"it(\"detects saved clock subtraction, line-leading division, and trailing statements\", () => {\n" +
+		"  const t0 = performance.now()\n" +
+		"  const t1 = performance.now()\n" +
+		"  const diff = t1 - t0\n" +
+		"  expect(diff).toBeLessThan(50)\n" +
+		"  const a = 1\n" +
+		"  const b = 5\n" +
+		"  expect(b - a).toBeLessThan(10)\n" +
+		"  const rate = count\n" +
+		"  / (performance.now() - t0) / 1000\n" +
+		"  // kennlint:ignore benchtest: verified exception\n" +
+		"  expect(performance.now() - t0).toBeLessThan(\n" +
+		"    100\n" +
+		"  ); console.log(performance.now() - t0);\n" +
 		"})\n"
 
 	findings := Scan("web/edge.test.ts", []byte(src))
-	require.Len(t, findings, 5)
+	require.Len(t, findings, 8)
 	assert.Equal(t, Finding{
 		Line:    6,
 		Rule:    "wall-clock-assertion",
@@ -154,6 +168,12 @@ func TestScanTypeScriptEdgeCases(t *testing.T) {
 	assert.Equal(t, "wall-clock-assertion", findings[3].Rule)
 	assert.Equal(t, 39, findings[4].Line)
 	assert.Equal(t, "wall-clock-assertion", findings[4].Rule)
+	assert.Equal(t, 48, findings[5].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[5].Rule)
+	assert.Equal(t, 53, findings[6].Line)
+	assert.Equal(t, "wall-clock-measure", findings[6].Rule)
+	assert.Equal(t, 57, findings[7].Line)
+	assert.Equal(t, "wall-clock-measure", findings[7].Rule)
 }
 
 func TestScanPython(t *testing.T) {
@@ -209,9 +229,12 @@ def test_local_import():
     assert clock.monotonic() - start < 1.0
 
 def test_fake_clock_after_local_import():
-    clock = FakeClock()
     start = clock.monotonic()
     assert clock.monotonic() - start < 1.0
+
+def test_fake_clock_param(global_clock):
+    start = global_clock.monotonic()
+    assert global_clock.monotonic() - start < 1.0
 
 def test_reassigned_global_alias():
     global_clock = FakeClock()
@@ -220,13 +243,15 @@ def test_reassigned_global_alias():
 
 def test_global_alias_still_active():
     start = global_clock.monotonic()
-    assert global_clock.monotonic() - start < 1.0
+    elapsed = global_clock.monotonic() - start
+    count = 3
+    assert elapsed < 1.0 and count > 0
 `
 	findings := Scan("tests/test_scoped_alias.py", []byte(src))
 	require.Len(t, findings, 2)
 	assert.Equal(t, 7, findings[0].Line)
 	assert.Equal(t, "wall-clock-assertion", findings[0].Rule)
-	assert.Equal(t, 21, findings[1].Line)
+	assert.Equal(t, 26, findings[1].Line)
 	assert.Equal(t, "wall-clock-assertion", findings[1].Rule)
 }
 
@@ -297,14 +322,32 @@ fn inner_block_same_line(started: Instant) {
     assert!(elapsed < 100);
 }
 
+#[test]
+fn block_initializer_propagates_elapsed(started: Instant) {
+    let elapsed = { started.elapsed() };
+    assert!(elapsed < Duration::from_secs(1));
+    let nested = {
+        let inner = started.elapsed();
+        inner
+    };
+    assert!(nested < Duration::from_secs(1));
+    let safe = {
+        let inner = started.elapsed();
+        42
+    };
+    assert!(safe < 100);
+}
+
 fn prod_after_same_line(started: Instant) {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 `
 	findings := Scan("rust/src/same_line.rs", []byte(src))
-	require.Len(t, findings, 2)
+	require.Len(t, findings, 4)
 	assert.Equal(t, 3, findings[0].Line)
 	assert.Equal(t, 5, findings[1].Line)
+	assert.Equal(t, 17, findings[2].Line)
+	assert.Equal(t, 22, findings[3].Line)
 }
 
 func TestScanSwift(t *testing.T) {

@@ -1438,3 +1438,32 @@ func timedLogHelper(t *testing.T) {
 	doWork()
 	t.Log(time.Since(start))
 }
+
+func TestReassignedHelperVarFlowSensitive(t *testing.T) {
+	fn := overwrittenPollingOnlyHelper
+	require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+	fn = plainBoolHelper
+	_ = fn()
+
+	branched := branchedPollingHelper
+	if os.Getenv("USE_PLAIN") != "" {
+		branched = plainBoolHelper
+	}
+	_ = branched()
+}
+
+func overwrittenPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func branchedPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func plainBoolHelper() bool {
+	return true
+}
