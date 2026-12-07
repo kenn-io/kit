@@ -109,7 +109,7 @@ func runHookCheckHelper(mode string) int {
 		if (mode == "config-eof" && request.Method == "config/read") || (mode == "discovery-eof" && request.Method == "hooks/list") {
 			return 0
 		}
-		if mode == "rpc-timeout" || (mode == "retry-deadline" && request.Method == "config/read") || (mode == "discovery-timeout" && request.Method == "hooks/list") {
+		if mode == "rpc-timeout" || (mode == "discovery-timeout" && request.Method == "hooks/list") {
 			input.Scan()
 			return 0
 		}
@@ -171,7 +171,7 @@ func setCodexTimeout(t *testing.T, attempt, timeout time.Duration) {
 	t.Cleanup(func() { codexCheckTimeout, codexAttemptLimit = previous, previousAttempt })
 }
 
-func TestCodexCheckTimeout(t *testing.T) {
+func TestCodexTimingBudget(t *testing.T) {
 	assert.GreaterOrEqual(t, codexCheckTimeout, 21*time.Second)
 	assert.Less(t, codexCheckTimeout, 30*time.Second)
 	assert.GreaterOrEqual(t, codexAttemptLimit, 22*time.Second)
@@ -180,6 +180,13 @@ func TestCodexCheckTimeout(t *testing.T) {
 
 func TestCheckCodexNativeStates(t *testing.T) {
 	executable := testserver.InstallExecutable(t, "codex")
+	timeouts := map[string]struct{ attempt, total, caller time.Duration }{
+		"delayed initialization": {8 * time.Second, 14 * time.Second, 0},
+		"retry first timeout":    {2200 * time.Millisecond, 3500 * time.Millisecond, 0},
+		"retry deadline":         {2200 * time.Millisecond, 3500 * time.Millisecond, 4500 * time.Millisecond},
+		"config timeout":         {0, 0, time.Second},
+		"discovery timeout":      {0, 0, time.Second},
+	}
 	for _, tc := range []struct {
 		name, mode, trust, extra string
 		want                     CheckState
@@ -198,7 +205,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false},
 		{"retry first timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false},
 		{"delayed initialization", "first-delayed-init", "trusted", "", CheckOK, "", "", 1, false},
-		{"retry deadline", "retry-deadline", "", "", CheckUnknown, "context deadline exceeded", "", 2, false},
+		{"retry deadline", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "", 2, false},
 		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false},
 		{"malformed response is terminal", "malformed", "", "", CheckUnknown, "", "", 1, false},
 		{"new hooks require review", "normal", "untrusted", "", CheckUntrusted, "", "", 1, false},
@@ -226,11 +233,9 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			switch tc.mode {
-			case "first-delayed-init":
-				setCodexTimeout(t, 8*time.Second, 14*time.Second)
-			case "retry-deadline", "first-rpc-timeout":
-				setCodexTimeout(t, 2200*time.Millisecond, 3500*time.Millisecond)
+			timing := timeouts[tc.name]
+			if timing.attempt != 0 {
+				setCodexTimeout(t, timing.attempt, timing.total)
 			}
 			if tc.mode == "windows-command" && runtime.GOOS != "windows" {
 				t.Skip("CommandWindows is selected on Windows")
@@ -324,19 +329,9 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 			}
 			ctx := t.Context()
-			if tc.mode == "first-delayed-init" {
+			if timing.caller != 0 {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 16*time.Second)
-				defer cancel()
-			}
-			if tc.mode == "retry-deadline" {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 4500*time.Millisecond)
-				defer cancel()
-			}
-			if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				ctx, cancel = context.WithTimeout(ctx, timing.caller)
 				defer cancel()
 			}
 			var result CheckResult
@@ -361,7 +356,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					require.FailNow(t, "cancellation must finish the check")
 				}
-			} else if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" || tc.mode == "retry-deadline" {
+			} else if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
 				// Guard against a check that ignores its deadline.
 				ctx, cancel := context.WithCancel(ctx)
 				defer cancel()
@@ -380,14 +375,14 @@ func TestCheckCodexNativeStates(t *testing.T) {
 					require.FailNow(t, "the caller deadline must bound the native check")
 				}
 				result, err = checkResult, checkErr
-				if tc.mode != "retry-deadline" {
+				if tc.name != "retry deadline" {
 					require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
 				}
 			} else {
 				result, err = Check(ctx, AgentCodex, opts)
 			}
 			require.NoError(t, err)
-			if tc.mode == "first-delayed-init" || tc.mode == "retry-deadline" {
+			if tc.name == "retry deadline" {
 				require.NoError(t, ctx.Err())
 			}
 			if tc.launches > 0 {
