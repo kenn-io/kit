@@ -80,11 +80,14 @@ type Worker struct {
 	Transient bool
 	// Finished, when set, is called once for a worker Add accepted, with the
 	// worker's final record, after Snapshot reports that record or, for a
-	// transient worker, no longer reports the worker. It runs on the
-	// worker's goroutine, before a failure is written to the log, and Wait
-	// does not return until it has. For a worker the group dropped without
-	// running, it runs on the goroutine that called Wait. It may add workers.
-	// A panic in it is recovered and logged with its stack.
+	// transient worker, no longer reports the worker. It runs on a goroutine
+	// the group owns: the worker's, or one Wait starts for a worker the group
+	// dropped without running. Wait does not return until it has, and names
+	// the worker when its context ends first. It may add workers. A panic in
+	// it is recovered and logged with its stack.
+	//
+	// A failure is written to the log only after Finished returns, so a
+	// Finished that does not return keeps that failure out of the log.
 	Finished func(WorkerSnapshot)
 }
 
@@ -112,9 +115,10 @@ type Workers struct {
 	// that name is already running. A transient worker's entry is removed
 	// when the worker ends.
 	workers []*entry
-	// live holds the workers that were launched and are not released yet. A
-	// worker is released after its function has returned, its Finished has
-	// been called, and its failure has been logged.
+	// live holds the workers the group has a goroutine for and has not
+	// released yet. A worker is released after its function has returned,
+	// its Finished has been called, and its failure has been logged. A worker
+	// dropped without running is live while its Finished is called.
 	live    map[*entry]struct{}
 	idle    chan struct{} // closed while live is empty
 	logger  *slog.Logger
@@ -234,12 +238,18 @@ func (w *Workers) entryLocked(name string) *entry {
 	return added
 }
 
-// launchLocked starts run and tracks it until it is released.
-func (w *Workers) launchLocked(e *entry, run func() error) {
+// holdLocked makes the worker live, so that Wait does not return before the
+// worker is released.
+func (w *Workers) holdLocked(e *entry) {
 	if len(w.live) == 0 {
 		w.idle = make(chan struct{})
 	}
 	w.live[e] = struct{}{}
+}
+
+// launchLocked starts run and tracks it until it is released.
+func (w *Workers) launchLocked(e *entry, run func() error) {
+	w.holdLocked(e)
 	e.State, e.Reason, e.run = WorkerRunning, "", nil
 	e.StartedAt = time.Now()
 	go func() {
@@ -311,7 +321,29 @@ func (w *Workers) finalLocked(e *entry) WorkerSnapshot {
 	return e.WorkerSnapshot
 }
 
-// releaseLocked ends the group's hold on a launched worker and reports its
+// dropLocked finishes a worker that never ran. Its Finished is called on a
+// goroutine of its own, and the worker is live until that call returns. Every
+// Wait therefore joins the call and names the worker when its context ends
+// first, and a Finished that exits its goroutine skips no other worker's.
+func (w *Workers) dropLocked(e *entry) {
+	final := w.finalLocked(e)
+	if e.finished == nil {
+		return
+	}
+	w.holdLocked(e)
+	go func() {
+		// Deferred so that a Finished that calls runtime.Goexit still
+		// releases the worker.
+		defer func() {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.releaseLocked(e, nil)
+		}()
+		w.notify(e, final)
+	}()
+}
+
+// releaseLocked ends the group's hold on a live worker and reports its
 // failure, if it is the first.
 func (w *Workers) releaseLocked(e *entry, failure error) {
 	if failure != nil && w.failure == nil {
@@ -408,14 +440,16 @@ func (w *Workers) Attach(lc fx.Lifecycle) {
 
 // Wait refuses new workers and blocks until every running worker has
 // returned, its Finished has been called, and its failure is written to the
-// log. Workers that are still pending never run and are recorded as cancelled.
-// When ctx ends first it names the workers that have not ended: the workers
-// Snapshot reports as running, and a worker whose function has returned while
-// its Finished or the write of its failure to the log has not.
+// log. Workers that are still pending never run and are recorded as
+// cancelled, and Wait blocks until their Finished has been called too. When
+// ctx ends first it names the workers that have not ended: the workers
+// Snapshot reports as running, and a worker whose Finished or the write of
+// its failure to the log has not returned.
 func (w *Workers) Wait(ctx context.Context) error {
 	w.mu.Lock()
 	w.stopping = true
 	now := time.Now()
+	// Collected first, because dropping a transient worker changes w.workers.
 	var dropped []*entry
 	for _, e := range w.workers {
 		if e.State == WorkerPending {
@@ -424,16 +458,11 @@ func (w *Workers) Wait(ctx context.Context) error {
 			dropped = append(dropped, e)
 		}
 	}
-	finals := make([]WorkerSnapshot, len(dropped))
-	for i, e := range dropped {
-		finals[i] = w.finalLocked(e)
+	for _, e := range dropped {
+		w.dropLocked(e)
 	}
 	idle := w.idle
 	w.mu.Unlock()
-	// A worker that never ran has no goroutine to call its Finished.
-	for i, e := range dropped {
-		w.notify(e, finals[i])
-	}
 	select {
 	case <-idle:
 		return nil

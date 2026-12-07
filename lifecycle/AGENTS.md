@@ -96,6 +96,7 @@ does belong to the caller.
   without running them, and names the workers in `Workers.live` when its
   context ends. A worker is live from its launch until it is released. Every
   worker `Snapshot` reports as running is live: set both under `Workers.mu`.
+  A pending worker that `Wait` drops is live while its `Finished` is called.
 - A worker ends in this order: its record is set, its `Finished` is called,
   its failure is logged, and it is released. The record comes first so that a
   slow log write or `Finished` never leaves `Snapshot` reporting an ended
@@ -105,8 +106,12 @@ does belong to the caller.
   sets its record. Any other worker can be named by `Wait` after its record is
   final, until it is released.
 - Never call `Finished` while holding `Workers.mu`. It reads `Snapshot` and may
-  add workers. It is called exactly once for each worker `Add` accepted, from
-  `Wait` for a worker that never ran. A panic in it is recovered and logged.
+  add workers. It is called exactly once for each worker `Add` accepted. A
+  panic in it is recovered and logged.
+- Call `Finished` only on a goroutine of a live worker, never on the caller of
+  `Wait`. A worker that never ran gets a goroutine for the call. A `Finished`
+  on the caller's goroutine would escape a second `Wait`, ignore the deadline,
+  and take the other workers' calls with it when it exits that goroutine.
 - `Workers` records a failed worker and imposes no policy. It never stops the
   other workers, the application, or the process. `Failure` and `Err` expose
   the first failure so the application can decide.

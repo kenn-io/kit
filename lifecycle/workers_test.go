@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -474,5 +475,62 @@ func TestPanicInFinishedIsLoggedAndTheWorkerIsStillJoined(t *testing.T) {
 		require.Contains(t, logs.String(), "TestPanicInFinishedIsLoggedAndTheWorkerIsStillJoined",
 			"the log must carry the stack of the panic")
 		require.Equal(t, map[string]lifecycle.WorkerState{"probe": lifecycle.WorkerCompleted}, states(workers.Snapshot()))
+	})
+}
+
+// Finished for a worker that never ran may use what the next stop hook
+// closes, so every Wait must hold until it returns, and a Wait that runs out
+// of time must say which worker it is waiting for.
+func TestEveryWaitJoinsFinishedOfHeldWorkerTheGroupDropped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		workers := lifecycle.NewWorkers()
+		workers.Hold()
+		release := make(chan struct{})
+		require.True(t, workers.Add(lifecycle.Worker{
+			Name:     "request:1",
+			Run:      func() error { return nil },
+			Finished: func(lifecycle.WorkerSnapshot) { <-release },
+		}))
+
+		joined := make(chan error, 2)
+		for range 2 {
+			go func() { joined <- workers.Wait(t.Context()) }()
+		}
+		synctest.Wait()
+		require.Empty(t, joined, "a Wait returned while Finished was still running")
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		err := workers.Wait(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "workers did not stop: request:1:")
+
+		close(release)
+		require.NoError(t, <-joined)
+		require.NoError(t, <-joined)
+	})
+}
+
+// A test's Finished that fails an assertion exits its goroutine. The other
+// workers' hosts must still be told, and Wait must still return.
+func TestFinishedThatExitsItsGoroutineSkipsNoOtherWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		workers := lifecycle.NewWorkers()
+		workers.Hold()
+		told := make(chan string, 2)
+		for _, name := range []string{"request:1", "request:2"} {
+			require.True(t, workers.Add(lifecycle.Worker{
+				Name: name,
+				Run:  func() error { return nil },
+				Finished: func(final lifecycle.WorkerSnapshot) {
+					told <- final.Name
+					runtime.Goexit()
+				},
+			}))
+		}
+
+		require.NoError(t, workers.Wait(t.Context()))
+
+		require.ElementsMatch(t, []string{"request:1", "request:2"}, []string{<-told, <-told})
 	})
 }

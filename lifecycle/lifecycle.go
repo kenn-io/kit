@@ -204,10 +204,11 @@
 //     worker after one request sets it, so the records do not grow with the
 //     number of requests. The worker is still joined and named by Wait, and
 //     its failure is still logged under its name.
-//   - Finished is called with the worker's final record once Snapshot reports
-//     it. A host that wakes its own waiters there knows they read the final
-//     state. Waking them from a defer in the worker's function is too early:
-//     the function has not returned, so the record still says running.
+//   - Finished is called with the worker's final record. Snapshot reports
+//     that record by then, and no longer reports a transient worker at all,
+//     so a host that wakes its own waiters there passes them the record.
+//     Waking them from a defer in the worker's function is too early: the
+//     function has not returned, so the record still says running.
 //
 // The record is set before the failure is logged, so a slow log write delays
 // neither Snapshot nor Finished. Wait still returns only after Finished has
@@ -225,9 +226,8 @@
 //	}
 //
 // When Wait runs out of time it names the workers that have not ended: the
-// workers Snapshot reports as running, and a worker whose function has
-// returned while its Finished call or the write of its failure to the log has
-// not.
+// workers Snapshot reports as running, and a worker whose Finished call or
+// the write of its failure to the log has not returned.
 package lifecycle
 
 import (
@@ -406,9 +406,11 @@ func (a *App) start(ctx context.Context) (*stopBudget, error) {
 // that stop reports nothing, so an UnwindError always has both parts.
 //
 // errors.AsType finds it, and errors.Is and errors.As reach both parts through
-// it. The cause may carry an UnwindError of its own, from an application a
-// constructor built and unwound. errors.AsType then finds that one when the
-// outer unwinding reported nothing, and it too says a release failed.
+// it.
+//
+// Cause may itself contain an UnwindError, when a constructor built and
+// stopped an application of its own. errors.AsType finds that inner one when
+// the outer stop reported nothing. It also means a release failed.
 type UnwindError struct {
 	// Cause is the failure that began the unwinding: what a constructor, an
 	// invoked function, a start hook, or OneShot's function returned, or the
