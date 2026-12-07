@@ -276,6 +276,11 @@ func TestCheckInvalidRootSchemas(t *testing.T) {
 				wantContains: `MCP tool "t": outputSchema must be a JSON object, got boolean false`,
 			},
 			{
+				name:         "explicit JSON null",
+				outputSchema: json.RawMessage(`null`),
+				wantContains: `MCP tool "t": outputSchema must be a JSON object, got null`,
+			},
+			{
 				name:         "missing type",
 				outputSchema: map[string]any{"properties": map[string]any{"a": map[string]any{"type": "string"}}},
 				wantContains: `MCP tool "t": outputSchema must have "type": "object"`,

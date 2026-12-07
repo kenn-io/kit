@@ -2,12 +2,16 @@
 package mcptoolschema
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -16,7 +20,8 @@ import (
 //
 // Specifically, it checks that:
 //   - inputSchema is a JSON object with "type": "object",
-//   - outputSchema, when present, is a JSON object with "type": "object",
+//   - outputSchema, when present (including an explicit JSON null), is a JSON
+//     object with "type": "object",
 //   - properties, when present directly under inputSchema or outputSchema, is a
 //     JSON object, and
 //   - every direct property schema (inputSchema.properties.<name> and
@@ -36,26 +41,144 @@ func Check(ctx context.Context, server *mcp.Server) error {
 		return fmt.Errorf("connect MCP server: %w", err)
 	}
 	defer func() { _ = serverSession.Close() }()
+	recorder := &toolsListRecorder{base: clientTransport}
 	client := mcp.NewClient(&mcp.Implementation{Name: "mcptoolschema", Version: "1"}, nil)
-	session, err := client.Connect(ctx, clientTransport, nil)
+	session, err := client.Connect(ctx, recorder, nil)
 	if err != nil {
 		return fmt.Errorf("connect MCP client: %w", err)
 	}
 	defer func() { _ = session.Close() }()
-	var invalid []error
-	for tool, err := range session.Tools(ctx, nil) {
+	for _, err := range session.Tools(ctx, nil) {
 		if err != nil {
 			return fmt.Errorf("list MCP tools: %w", err)
 		}
-		if tool == nil {
-			continue
+	}
+
+	var invalid []error
+	for _, page := range recorder.rawPages() {
+		var result rawListToolsResult
+		if err := json.Unmarshal(page, &result); err != nil {
+			return fmt.Errorf("decode MCP tools/list result: %w", err)
 		}
-		invalid = append(invalid, checkSchema(tool.Name, "inputSchema", tool.InputSchema)...)
-		if tool.OutputSchema != nil {
-			invalid = append(invalid, checkSchema(tool.Name, "outputSchema", tool.OutputSchema)...)
+		for _, tool := range result.Tools {
+			if tool == nil {
+				continue
+			}
+			errs, err := checkRawSchema(tool.Name, "inputSchema", tool.InputSchema, true)
+			if err != nil {
+				return err
+			}
+			invalid = append(invalid, errs...)
+			errs, err = checkRawSchema(tool.Name, "outputSchema", tool.OutputSchema, false)
+			if err != nil {
+				return err
+			}
+			invalid = append(invalid, errs...)
 		}
 	}
 	return errors.Join(invalid...)
+}
+
+type rawListToolsResult struct {
+	Tools []*rawTool `json:"tools"`
+}
+
+type rawTool struct {
+	Name         string      `json:"name"`
+	InputSchema  optionalRaw `json:"inputSchema"`
+	OutputSchema optionalRaw `json:"outputSchema"`
+}
+
+type optionalRaw struct {
+	present bool
+	raw     json.RawMessage
+}
+
+func (o *optionalRaw) UnmarshalJSON(data []byte) error {
+	o.present = true
+	o.raw = bytes.Clone(data)
+	return nil
+}
+
+// toolsListRecorder wraps an MCP client transport to capture the raw JSON
+// result of every tools/list response, preserving explicit JSON null fields
+// that decoding into Go any values would conflate with omission.
+type toolsListRecorder struct {
+	base       mcp.Transport
+	mu         sync.Mutex
+	listReqIDs map[jsonrpc.ID]struct{}
+	pages      []json.RawMessage
+}
+
+func (r *toolsListRecorder) Connect(ctx context.Context) (mcp.Connection, error) {
+	conn, err := r.base.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &recordingConn{Connection: conn, recorder: r}, nil
+}
+
+func (r *toolsListRecorder) rawPages() []json.RawMessage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.pages)
+}
+
+type recordingConn struct {
+	mcp.Connection
+	recorder *toolsListRecorder
+}
+
+func (c *recordingConn) Write(ctx context.Context, msg jsonrpc.Message) error {
+	req, track := msg.(*jsonrpc.Request)
+	track = track && req != nil && req.Method == "tools/list" && req.ID.IsValid()
+	if track {
+		c.recorder.mu.Lock()
+		if c.recorder.listReqIDs == nil {
+			c.recorder.listReqIDs = make(map[jsonrpc.ID]struct{})
+		}
+		c.recorder.listReqIDs[req.ID] = struct{}{}
+		c.recorder.mu.Unlock()
+	}
+	if err := c.Connection.Write(ctx, msg); err != nil {
+		if track {
+			c.recorder.mu.Lock()
+			delete(c.recorder.listReqIDs, req.ID)
+			c.recorder.mu.Unlock()
+		}
+		return err
+	}
+	return nil
+}
+
+func (c *recordingConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	msg, err := c.Connection.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if resp, ok := msg.(*jsonrpc.Response); ok && resp != nil && resp.Error == nil && resp.ID.IsValid() {
+		c.recorder.mu.Lock()
+		if _, listed := c.recorder.listReqIDs[resp.ID]; listed {
+			delete(c.recorder.listReqIDs, resp.ID)
+			c.recorder.pages = append(c.recorder.pages, bytes.Clone(resp.Result))
+		}
+		c.recorder.mu.Unlock()
+	}
+	return msg, nil
+}
+
+func checkRawSchema(toolName, field string, raw optionalRaw, required bool) ([]error, error) {
+	if !raw.present {
+		if required {
+			return []error{fmt.Errorf("MCP tool %q: %s is missing", toolName, field)}, nil
+		}
+		return nil, nil
+	}
+	var val any
+	if err := json.Unmarshal(raw.raw, &val); err != nil {
+		return nil, fmt.Errorf("decode MCP tool %q %s: %w", toolName, field, err)
+	}
+	return checkSchema(toolName, field, val), nil
 }
 
 func checkSchema(toolName, field string, raw any) []error {
