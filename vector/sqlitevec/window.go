@@ -34,6 +34,9 @@ type windowNeighbor[K comparable] struct {
 // fresh QueryGeneration at that limit. If it returns false, use QueryGeneration
 // instead. Both calls must see the same data. The limit must be valid for
 // QueryGeneration; vec0 searches have a maximum limit of 4096.
+// Prefix uses the window's private snapshot, ignoring edits to exported Window
+// fields. When limit includes every captured raw neighbor, it may return the
+// original probe hit.
 func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
 	if limit < 1 || w.neighbors == nil {
 		return nil, false
