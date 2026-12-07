@@ -16,7 +16,8 @@ import (
 // HasProbe means more raw neighbors exist, not that more eligible results exist.
 // Stale or deleted documents can occupy every slot, leaving Hits empty even
 // when HasProbe is true. The probe is excluded from Hits but included in Raw,
-// with its hit when current.
+// with its hit when current. Use Prefix to check whether raw slots reproduce a
+// narrower search; a raw slice alone cannot establish that across tied scores.
 type Window[K comparable] struct {
 	Hits       []vector.Hit[K]
 	ProbeScore float32
@@ -29,6 +30,29 @@ type Window[K comparable] struct {
 type RawSlot[K comparable] struct {
 	Score float32
 	Hit   *vector.Hit[K]
+}
+
+// Prefix returns the current hits from the first limit raw neighbors when they
+// match a fresh QueryGeneration at that limit. If it returns false, use
+// QueryGeneration instead. Both queries must use the same generation and source
+// snapshot for their results to be comparable.
+func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
+	if limit < 1 || (limit > len(w.Raw) && w.HasProbe) {
+		return nil, false
+	}
+	if limit > len(w.Raw) {
+		limit = len(w.Raw)
+	}
+	if limit < len(w.Raw) && w.Raw[limit-1].Score == w.Raw[limit].Score {
+		return nil, false
+	}
+	var hits []vector.Hit[K]
+	for _, slot := range w.Raw[:limit] {
+		if slot.Hit != nil {
+			hits = append(hits, *slot.Hit)
+		}
+	}
+	return hits, true
 }
 
 // CandidateQuery describes a bounded chunk search in a single generation.
