@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -110,6 +112,11 @@ func runHookCheckHelper(mode string) int {
 			return 0
 		}
 		if mode == "rpc-timeout" || (mode == "discovery-timeout" && request.Method == "hooks/list") {
+			if event := os.Getenv("KIT_HOOK_CHECK_EVENT"); event != "" {
+				if err := os.WriteFile(event, []byte("blocked"), 0o600); err != nil {
+					return 10
+				}
+			}
 			input.Scan()
 			return 0
 		}
@@ -162,6 +169,48 @@ func waitHookCleanup(input *bufio.Scanner) int {
 	return 0
 }
 
+// deadlineContext reports context.DeadlineExceeded when manually expired so
+// timeout tests can wait until a helper blocks in the target RPC before
+// tripping the caller's deadline.
+type deadlineContext struct {
+	parent context.Context
+	done   chan struct{}
+	once   sync.Once
+	err    atomic.Pointer[error]
+}
+
+func withManualDeadline(parent context.Context) (*deadlineContext, func()) {
+	dc := &deadlineContext{
+		parent: parent,
+		done:   make(chan struct{}),
+	}
+	stop := context.AfterFunc(parent, func() {
+		dc.finish(parent.Err())
+	})
+	expire := func() {
+		stop()
+		dc.finish(context.DeadlineExceeded)
+	}
+	return dc, expire
+}
+
+func (c *deadlineContext) finish(err error) {
+	c.once.Do(func() {
+		c.err.Store(&err)
+		close(c.done)
+	})
+}
+
+func (c *deadlineContext) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+func (c *deadlineContext) Done() <-chan struct{}       { return c.done }
+func (c *deadlineContext) Err() error {
+	if p := c.err.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+func (c *deadlineContext) Value(key any) any { return c.parent.Value(key) }
+
 func setCodexTimeout(t *testing.T, attempt, timeout time.Duration) {
 	t.Helper()
 	previous := codexCheckTimeout
@@ -184,8 +233,6 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		"delayed initialization": {8 * time.Second, 14 * time.Second, 0},
 		"retry first timeout":    {2200 * time.Millisecond, 3500 * time.Millisecond, 0},
 		"retry deadline":         {2200 * time.Millisecond, 3500 * time.Millisecond, 4500 * time.Millisecond},
-		"config timeout":         {0, 0, time.Second},
-		"discovery timeout":      {0, 0, time.Second},
 	}
 	for _, tc := range []struct {
 		name, mode, trust, extra string
@@ -193,44 +240,45 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		reason, nextStep         string
 		launches                 int
 		cancelDuringCleanup      bool
+		expireDuringRPC          bool
 	}{
-		{"discovery missing result", "discovery-no-result", "", "", CheckUnknown, "", "hooks in Codex", 1, false},
-		{"custom cause during cleanup", "cancel-eof", "", "", CheckUnknown, "context canceled", "", 1, true},
-		{"native error during cleanup", "error-cleanup", "", "", CheckUnknown, "native failure", "", 1, true},
-		{"success during cleanup", "success-cleanup", "trusted", "", CheckOK, "", "", 1, true},
-		{"retry initialization", "first-initialize-eof", "trusted", "", CheckOK, "", "", 2, false},
-		{"retry config", "first-config-eof", "trusted", "", CheckOK, "", "", 2, false},
-		{"retry truncated reply", "first-truncated", "trusted", "", CheckOK, "", "", 2, false},
-		{"last failure step", "different-failures", "", "", CheckUnknown, "EOF", "Codex config", 2, false},
-		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false},
-		{"retry first timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false},
-		{"delayed initialization", "first-delayed-init", "trusted", "", CheckOK, "", "", 1, false},
-		{"retry deadline", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "", 2, false},
-		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false},
-		{"malformed response is terminal", "malformed", "", "", CheckUnknown, "", "", 1, false},
-		{"new hooks require review", "normal", "untrusted", "", CheckUntrusted, "", "", 1, false},
-		{"default hooks feature", "feature-default", "untrusted", "", CheckUntrusted, "", "", 1, false},
-		{"table-valued feature", "feature-table", "trusted", "", CheckOK, "", "", 1, false},
-		{"reviewed", "normal", "trusted", "", CheckOK, "", "", 1, false},
-		{"native source capitalization", "source-case", "trusted", "", CheckOK, "", "", 1, false},
-		{"managed", "normal", "managed", "", CheckOK, "", "", 1, false},
-		{"other applications and source files", "mixed", "trusted", "", CheckOK, "", "", 1, false},
-		{"symlinked native source", "symlink", "untrusted", "", CheckUntrusted, "", "", 1, false},
-		{"wrong native identity", "wrong-index", "trusted", "", CheckUnknown, "didn't list all", "", 1, false},
-		{"partial discovery", "partial", "trusted", "", CheckUnknown, "didn't list all", "", 1, false},
-		{"modified before outdated", "normal", "modified", ",\"async\":true", CheckModified, "", "", 1, false},
-		{"reviewed but outdated", "normal", "trusted", ",\"async\":true", CheckOutdated, "", "", 1, false},
-		{"outdated before untrusted", "normal", "untrusted", ",\"async\":true", CheckOutdated, "", "", 1, false},
-		{"disabled handler", "disabled", "untrusted", "", CheckDisabled, "", "", 1, false},
-		{"disabled feature before empty discovery", "feature-disabled", "", "", CheckDisabled, "", "", 1, false},
-		{"unknown trust", "normal", "future", "", CheckUnknown, "unknown hook trust state", "", 1, false},
-		{"discovery error", "discovery-error", "trusted", "", CheckUnknown, "invalid hooks", "", 1, false},
-		{"missing discovery data", "missing-data", "", "", CheckUnknown, "didn't report hooks for this folder", "", 1, false},
-		{"initialization EOF", "initialize-eof", "", "", CheckUnknown, "EOF", "", 2, false},
-		{"config timeout", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "", 1, false},
-		{"discovery timeout", "discovery-timeout", "", "", CheckUnknown, "context deadline exceeded", "", 1, false},
-		{"missing CLI on PATH", "missing-cli", "", "", CheckUnknown, "codex", "", 0, false},
-		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false},
+		{"discovery missing result", "discovery-no-result", "", "", CheckUnknown, "", "hooks in Codex", 1, false, false},
+		{"custom cause during cleanup", "cancel-eof", "", "", CheckUnknown, "context canceled", "", 1, true, false},
+		{"native error during cleanup", "error-cleanup", "", "", CheckUnknown, "native failure", "", 1, true, false},
+		{"success during cleanup", "success-cleanup", "trusted", "", CheckOK, "", "", 1, true, false},
+		{"retry initialization", "first-initialize-eof", "trusted", "", CheckOK, "", "", 2, false, false},
+		{"retry config", "first-config-eof", "trusted", "", CheckOK, "", "", 2, false, false},
+		{"retry truncated reply", "first-truncated", "trusted", "", CheckOK, "", "", 2, false, false},
+		{"last failure step", "different-failures", "", "", CheckUnknown, "EOF", "Codex config", 2, false, false},
+		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false, false},
+		{"retry first timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false, false},
+		{"delayed initialization", "first-delayed-init", "trusted", "", CheckOK, "", "", 1, false, false},
+		{"retry deadline", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "", 2, false, false},
+		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false, false},
+		{"malformed response is terminal", "malformed", "", "", CheckUnknown, "", "", 1, false, false},
+		{"new hooks require review", "normal", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
+		{"default hooks feature", "feature-default", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
+		{"table-valued feature", "feature-table", "trusted", "", CheckOK, "", "", 1, false, false},
+		{"reviewed", "normal", "trusted", "", CheckOK, "", "", 1, false, false},
+		{"native source capitalization", "source-case", "trusted", "", CheckOK, "", "", 1, false, false},
+		{"managed", "normal", "managed", "", CheckOK, "", "", 1, false, false},
+		{"other applications and source files", "mixed", "trusted", "", CheckOK, "", "", 1, false, false},
+		{"symlinked native source", "symlink", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
+		{"wrong native identity", "wrong-index", "trusted", "", CheckUnknown, "didn't list all", "", 1, false, false},
+		{"partial discovery", "partial", "trusted", "", CheckUnknown, "didn't list all", "", 1, false, false},
+		{"modified before outdated", "normal", "modified", ",\"async\":true", CheckModified, "", "", 1, false, false},
+		{"reviewed but outdated", "normal", "trusted", ",\"async\":true", CheckOutdated, "", "", 1, false, false},
+		{"outdated before untrusted", "normal", "untrusted", ",\"async\":true", CheckOutdated, "", "", 1, false, false},
+		{"disabled handler", "disabled", "untrusted", "", CheckDisabled, "", "", 1, false, false},
+		{"disabled feature before empty discovery", "feature-disabled", "", "", CheckDisabled, "", "", 1, false, false},
+		{"unknown trust", "normal", "future", "", CheckUnknown, "unknown hook trust state", "", 1, false, false},
+		{"discovery error", "discovery-error", "trusted", "", CheckUnknown, "invalid hooks", "", 1, false, false},
+		{"missing discovery data", "missing-data", "", "", CheckUnknown, "didn't report hooks for this folder", "", 1, false, false},
+		{"initialization EOF", "initialize-eof", "", "", CheckUnknown, "EOF", "", 2, false, false},
+		{"config timeout", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "Codex config", 1, false, true},
+		{"discovery timeout", "discovery-timeout", "", "", CheckUnknown, "context deadline exceeded", "hooks in Codex", 1, false, true},
+		{"missing CLI on PATH", "missing-cli", "", "", CheckUnknown, "codex", "", 0, false, false},
+		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			timing := timeouts[tc.name]
@@ -356,7 +404,35 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					require.FailNow(t, "cancellation must finish the check")
 				}
-			} else if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
+			} else if tc.expireDuringRPC {
+				var expire func()
+				ctx, expire = withManualDeadline(ctx)
+				finished := make(chan struct{})
+				var checkResult CheckResult
+				var checkErr error
+				go func() {
+					checkResult, checkErr = Check(ctx, AgentCodex, opts)
+					close(finished)
+				}()
+				defer func() {
+					expire()
+					<-finished
+				}()
+				require.Eventually(t, func() bool { _, err := os.Stat(event); return err == nil }, 30*time.Second, 10*time.Millisecond)
+				select {
+				case <-finished:
+					require.FailNow(t, "check returned before deadline")
+				default:
+				}
+				expire()
+				select {
+				case <-finished:
+				case <-time.After(15 * time.Second):
+					require.FailNow(t, "the caller deadline must bound the native check")
+				}
+				result, err = checkResult, checkErr
+				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
+			} else if tc.name == "retry deadline" {
 				// Guard against a check that ignores its deadline.
 				ctx, cancel := context.WithCancel(ctx)
 				defer cancel()
@@ -375,9 +451,6 @@ func TestCheckCodexNativeStates(t *testing.T) {
 					require.FailNow(t, "the caller deadline must bound the native check")
 				}
 				result, err = checkResult, checkErr
-				if tc.name != "retry deadline" {
-					require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
-				}
 			} else {
 				result, err = Check(ctx, AgentCodex, opts)
 			}
