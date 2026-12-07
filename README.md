@@ -35,7 +35,9 @@ behavior, or provider workflows live here.
   or new content, never a partial file; `safefileio` hardens file I/O for
   local runtime state.
 - **Run local daemons.** `daemon` provides reusable infrastructure for the
-  background daemons behind CLI tools.
+  background daemons behind CLI tools, and `lifecycle` runs the start and
+  stop hooks of an [fx](https://pkg.go.dev/go.uber.org/fx) application so a
+  process releases its database, locks, and listeners on every exit path.
 - **Add embeddings and vector search.** `embedclient`, `embedconfig`,
   `embedfit`, `embedlocal`, `embedmodel`, and `embedserver` cover endpoints,
   token budgets, and a local embedding server; `vector` searches the
