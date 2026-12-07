@@ -22,6 +22,7 @@ type Window[K comparable] struct {
 	ProbeScore float32
 	HasProbe   bool
 	neighbors  []windowNeighbor[K]
+	hasProbe   bool
 }
 
 type windowNeighbor[K comparable] struct {
@@ -36,12 +37,12 @@ func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
 	if limit < 1 || w.neighbors == nil {
 		return nil, false
 	}
-	if limit >= len(w.neighbors) {
-		if w.HasProbe {
+	if limit > len(w.neighbors) {
+		if w.hasProbe {
 			return nil, false
 		}
 		limit = len(w.neighbors)
-	} else {
+	} else if limit < len(w.neighbors) {
 		before, after := w.neighbors[limit-1].distance, w.neighbors[limit].distance
 		if !w.neighbors[0].distance.Valid || !before.Valid || !after.Valid || !(before.Float64 < after.Float64) {
 			return nil, false
@@ -198,10 +199,13 @@ ORDER BY ranked.raw_rank`
 				return Window[K]{}, err
 			}
 			if rank == limit {
-				out.ProbeScore, out.HasProbe = score, true
-			} else {
+				out.ProbeScore, out.HasProbe, out.hasProbe = score, true, true
+			}
+			if doc.Valid {
 				hit := vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score}
-				out.Hits = append(out.Hits, hit)
+				if rank != limit {
+					out.Hits = append(out.Hits, hit)
+				}
 				cached := cloneWindowHit(hit)
 				neighbor.hit = &cached
 			}
@@ -256,7 +260,7 @@ func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predica
       LEFT JOIN %s stamp ON stamp.ordinal = c.ordinal AND stamp.doc_key = c.doc_key
      WHERE %s`, projection, from, s.chunksTable(), s.schema.DocsTable, s.schema.IDColumn, s.stampsTable(), s.coveredPredicate("d", "stamp"))
 	if probe {
-		text += " AND knn.raw_rank < ?"
+		text += " AND knn.raw_rank <= ?"
 	}
 	if predicate != "" {
 		text += " AND (" + predicate + ")"

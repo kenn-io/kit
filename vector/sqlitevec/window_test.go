@@ -94,7 +94,7 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	w, err := store.QueryGenerationWindow(ctx, 1, query, 4)
 	require.NoError(t, err)
 	require.True(t, w.HasProbe)
-	for k, want := range []bool{false, true, false, true, false} {
+	for k, want := range []bool{false, true, false, true, true} {
 		hits, ok := w.Prefix(k + 1)
 		require.Equal(t, want, ok, "limit %d", k+1)
 		if !ok {
@@ -113,11 +113,42 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	short, err := store.QueryGenerationWindow(ctx, 1, query, 10)
 	require.NoError(t, err)
 	assert.False(t, short.HasProbe)
+	short.HasProbe = true
 	hits, ok := short.Prefix(100)
 	require.True(t, ok)
 	fresh, err := store.QueryGeneration(ctx, 1, query, 100)
 	require.NoError(t, err)
 	assert.Equal(t, fresh, hits)
+}
+
+func TestQueryGenerationWindowPrefixMatchesSameWidthWithTies(t *testing.T) {
+	ctx := t.Context()
+	db, store := setupWithRevision(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1)`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	chunks := make([]vector.ChunkVector, 120)
+	for i := range chunks {
+		chunks[i] = vector.ChunkVector{ChunkIndex: i, Vector: vector.Vector{1, 0, 0}}
+	}
+	require.NoError(t, store.SaveVectors(ctx, 1, 1, int64(1), chunks))
+	query := vector.Vector{1, 0, 0}
+	w, err := store.QueryGenerationWindow(ctx, 1, query, 99)
+	require.NoError(t, err)
+	require.True(t, w.HasProbe)
+	fresh, err := store.QueryGeneration(ctx, 1, query, 100)
+	require.NoError(t, err)
+	hits, ok := w.Prefix(100)
+	require.True(t, ok)
+	assert.Equal(t, fresh, hits)
+	_, ok = w.Prefix(99)
+	assert.False(t, ok)
+	w.HasProbe = false
+	hits, ok = w.Prefix(100)
+	require.True(t, ok)
+	assert.Equal(t, fresh, hits)
+	_, ok = w.Prefix(101)
+	assert.False(t, ok)
 }
 
 func TestQueryGenerationWindowPrefixDeclinesMissingDistance(t *testing.T) {
