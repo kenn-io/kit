@@ -1529,3 +1529,129 @@ func switchFallthroughTimedHelper() bool {
 	doWork()
 	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
 }
+
+func TestDeferCleanupEarlyReturnEscapingAndFactoryPolling(t *testing.T) {
+	// Deferred closure sees captured variable reassigned after defer registration.
+	dfn := plainBoolHelper
+	defer func() {
+		_ = dfn()
+	}()
+	dfn = deferredMemHelper
+
+	// Cleanup closure sees captured variable reassigned after t.Cleanup registration.
+	cfn := plainBoolHelper
+	t.Cleanup(func() {
+		_ = cfn()
+	})
+	cfn = cleanupMemHelper
+
+	// Deferred write to a variable never called at exit does not taint earlier calls.
+	unused := plainBoolHelper
+	defer func() {
+		unused = deferredUnusedTimedHelper
+	}()
+	_ = unused()
+
+	// Early return inside closure preserves incoming helper binding on the returned path.
+	earlyTarget := earlyReturnTimedHelper
+	maybeClear := func() {
+		if ready() {
+			return
+		}
+		earlyTarget = plainBoolHelper
+	}
+	maybeClear()
+	_ = earlyTarget()
+
+	// Escaping inner closure observes later writes to outer-closure local variable.
+	var runEscaped func()
+	func() {
+		target := plainBoolHelper
+		runEscaped = func() {
+			_ = target()
+		}
+		target = escapingClosureTimedHelper
+	}()
+	runEscaped()
+
+	// Factories returning named or wrapped helpers to require.Eventually exempt them.
+	require.Eventually(t, makeNamedPollingCond(), 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, makeWrappedPollingCond(), 5*time.Second, 50*time.Millisecond)
+
+	localFactory := func() func() bool {
+		return localFactoryPollingOnlyHelper
+	}
+	require.Eventually(t, localFactory(), 5*time.Second, 50*time.Millisecond)
+
+	// Calling a factory's returned helper outside polling still flags it.
+	direct := makeDirectTimedCond()
+	_ = direct()
+}
+
+func deferredMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func cleanupMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func deferredUnusedTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func earlyReturnTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func escapingClosureTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func makeNamedPollingCond() func() bool {
+	return factoryNamedPollingOnlyHelper
+}
+
+func factoryNamedPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func makeWrappedPollingCond() func() bool {
+	return func() bool {
+		return factoryWrappedPollingOnlyHelper()
+	}
+}
+
+func factoryWrappedPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func localFactoryPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func makeDirectTimedCond() func() bool {
+	return factoryDirectTimedHelper
+}
+
+func factoryDirectTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}

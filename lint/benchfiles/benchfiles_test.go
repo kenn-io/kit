@@ -490,3 +490,90 @@ fn param_shadow(started: Instant) {
 	require.Len(t, swiftFindings, 1)
 	assert.Equal(t, 12, swiftFindings[0].Line)
 }
+
+func TestScanPythonOneLineDefAndAngleDelimiters(t *testing.T) {
+	src := `
+import time as global_clock
+
+class Marker: pass
+def close(self): pass
+import tracemalloc
+
+def test_after_oneline_stubs():
+    start = global_clock.monotonic()
+    assert global_clock.monotonic() - start < 1.0
+
+def test_inline_param(global_clock): assert global_clock.monotonic() - start < 1.0
+
+def test_inline_real(): start = global_clock.monotonic(); assert global_clock.monotonic() - start < 1.0
+
+def test_cmp_default_and_assert_msg(enabled=1 < 2, global_clock=FakeClock()):
+    start = global_clock.monotonic()
+    assert global_clock.monotonic() - start < 1.0
+
+def test_assert_msg_and_sci_literal():
+    start = global_clock.monotonic()
+    elapsed = global_clock.monotonic() - start
+    e5 = global_clock.monotonic() - start
+    retries = 1
+    errors = 0
+    count = 10
+    assert retries < 3, elapsed
+    assert errors < 1, "took %.2f" % elapsed
+    assert count < 1e5
+    assert elapsed < 1.0, "slow"
+`
+	findings := Scan("tests/test_oneline_angles.py", []byte(src))
+	require.Len(t, findings, 4)
+	assert.Equal(t, 6, findings[0].Line)
+	assert.Equal(t, "memory-probe", findings[0].Rule)
+	assert.Equal(t, 10, findings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[1].Rule)
+	assert.Equal(t, 14, findings[2].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[2].Rule)
+	assert.Equal(t, 30, findings[3].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[3].Rule)
+}
+
+func TestScanTypeScriptControlParenRegexDestructuredAndExprArrows(t *testing.T) {
+	src := "it(\"control paren regex does not start block comment\", () => {\n" +
+		"  if (ready) /[/*]/.test(input)\n" +
+		"  for (const x of xs) /[/*]/.test(x)\n" +
+		"  const start = performance.now()\n" +
+		"  expect(performance.now() - start).toBeLessThan(100)\n" +
+		"  const avg = (a + b) / (performance.now() - start)\n" +
+		"  return avg\n" +
+		"})\n" +
+		"it(\"destructured params and expression-bodied arrows\", () => {\n" +
+		"  const start = performance.now()\n" +
+		"  const elapsed = performance.now() - start\n" +
+		"  const f1 = ({ elapsed }) => {\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"  }\n" +
+		"  const f2 = ({ a: { elapsed } }: { a: { elapsed: number } }) => {\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"  }\n" +
+		"  function f3({ elapsed }) {\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"  }\n" +
+		"  const f4 = elapsed => expect(elapsed).toBeLessThan(10)\n" +
+		"  const f5 = items.map(elapsed => expect(elapsed).toBeLessThan(10))\n" +
+		"  const f6 = items.map(({ elapsed }) => expect(elapsed).toBeLessThan(10))\n" +
+		"  const f7 = (elapsed) =>\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"  const f8 = other => expect(elapsed).toBeLessThan(10)\n" +
+		"  const f9 = expect(elapsed).toBeLessThan(10) && items.map(elapsed => elapsed + 1)\n" +
+		"  return [f1, f2, f3, f4, f5, f6, f7, f8, f9]\n" +
+		"})\n"
+
+	findings := Scan("web/ctrl_destruct_arrow.test.ts", []byte(src))
+	require.Len(t, findings, 4)
+	assert.Equal(t, 5, findings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[0].Rule)
+	assert.Equal(t, 6, findings[1].Line)
+	assert.Equal(t, "wall-clock-measure", findings[1].Rule)
+	assert.Equal(t, 26, findings[2].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[2].Rule)
+	assert.Equal(t, 27, findings[3].Line)
+	assert.Equal(t, "wall-clock-assertion", findings[3].Rule)
+}

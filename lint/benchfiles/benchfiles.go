@@ -331,10 +331,12 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 	// depth when each template expression began.
 	var templateBraceDepths []int
 	var braceIsBlock []bool
+	var parenIsControl []bool
 	braceDepth := 0
 	regexAllowed := true
 	exprObjBrace := false
 	prevWasDot := false
+	lastControlKw := false
 
 	i := 0
 	for i < n {
@@ -383,6 +385,7 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 				i = end
 				regexAllowed = false
 				prevWasDot = false
+				lastControlKw = false
 				continue
 			}
 		}
@@ -482,6 +485,7 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 			}
 			regexAllowed = false
 			prevWasDot = false
+			lastControlKw = false
 			continue
 		}
 
@@ -505,6 +509,7 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 			regexAllowed = enteredInterp
 			exprObjBrace = enteredInterp
 			prevWasDot = false
+			lastControlKw = false
 			continue
 		}
 
@@ -515,6 +520,7 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 			regexAllowed = true
 			exprObjBrace = false
 			prevWasDot = false
+			lastControlKw = false
 			i += 2
 			continue
 		}
@@ -528,6 +534,7 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 			regexAllowed = true
 			exprObjBrace = false
 			prevWasDot = false
+			lastControlKw = false
 			i++
 			continue
 		}
@@ -542,6 +549,7 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 				regexAllowed = enteredInterp
 				exprObjBrace = enteredInterp
 				prevWasDot = false
+				lastControlKw = false
 				continue
 			}
 			if braceDepth > 0 {
@@ -556,6 +564,7 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 			regexAllowed = isBlock
 			exprObjBrace = false
 			prevWasDot = false
+			lastControlKw = false
 			i++
 			continue
 		}
@@ -575,10 +584,12 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 			for end < n && isJSIdentPart(src[end]) {
 				end++
 			}
-			copy(code[i:end], src[i:end])
-			kw := !prevWasDot && isJSRegexKeyword(src[i:end])
+			word := src[i:end]
+			copy(code[i:end], word)
+			kw := !prevWasDot && isJSRegexKeyword(word)
 			regexAllowed = kw
 			exprObjBrace = kw
+			lastControlKw = !prevWasDot && (word == "if" || word == "while" || word == "for" || word == "with" || (word == "await" && lastControlKw))
 			prevWasDot = false
 			i = end
 			continue
@@ -586,9 +597,29 @@ func maskCStyle(src string, lang Language, code []byte, writeMask, writeComment 
 
 		code[i] = ch
 		if lang == LangTS {
-			regexAllowed = isJSRegexPrecedingPunct(ch)
-			exprObjBrace = regexAllowed && ch != ';' && ch != '{'
-			prevWasDot = ch == '.'
+			switch ch {
+			case '(':
+				parenIsControl = append(parenIsControl, lastControlKw)
+				lastControlKw = false
+				regexAllowed = true
+				exprObjBrace = true
+				prevWasDot = false
+			case ')':
+				isControl := false
+				if len(parenIsControl) > 0 {
+					isControl = parenIsControl[len(parenIsControl)-1]
+					parenIsControl = parenIsControl[:len(parenIsControl)-1]
+				}
+				lastControlKw = false
+				regexAllowed = isControl
+				exprObjBrace = false
+				prevWasDot = false
+			default:
+				lastControlKw = false
+				regexAllowed = isJSRegexPrecedingPunct(ch)
+				exprObjBrace = regexAllowed && ch != ';' && ch != '{'
+				prevWasDot = ch == '.'
+			}
 		}
 		i++
 	}
@@ -721,7 +752,7 @@ var (
 
 	// TypeScript / JavaScript patterns.
 	tsDeclRE           = regexp.MustCompile(`\b(const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(.*)$`)
-	tsReassignRE       = regexp.MustCompile(`^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:([^=].*)|)$`)
+	tsReassignRE       = regexp.MustCompile(`^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:([^=>].*)|)$`)
 	tsControlBlockRE   = regexp.MustCompile(`^(?:else\s+if|if|else|for|while|do|try|catch|finally|switch|with)\b`)
 	tsFunctionKwRE     = regexp.MustCompile(`\bfunction\b`)
 	tsMethodHeaderRE   = regexp.MustCompile(`^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*.+)?$`)
@@ -749,6 +780,7 @@ var (
 	pyVarDiffRE           = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*-\s*([A-Za-z_][A-Za-z0-9_]*)\b`)
 	pyBoolSplitRE         = regexp.MustCompile(`\b(?:and|or)\b`)
 	pyCompareOpRE         = regexp.MustCompile(`<=|>=|<|>`)
+	pyBareIdentRE         = regexp.MustCompile(`(?:^|[^.\w])([A-Za-z_]\w*)`)
 	pyAssertMethodRE      = regexp.MustCompile(`\bassert(?:Less|Greater)(?:Equal)?\s*\(([^)]*)\)`)
 
 	// Rust patterns.
@@ -923,10 +955,11 @@ func collectBalancedCall(lines []string, startIdx, openIdx int) (snippet string,
 }
 
 type lineEvent struct {
-	kind  byte // 0 = text statement, '{' = open brace, '}' = close brace
-	text  string
-	start int
-	semi  bool
+	kind       byte // 0 = text statement, '{' = open brace, '}' = close brace
+	text       string
+	start      int
+	semi       bool
+	parenDepth int
 }
 
 func splitLineEvents(line string, parenStack *[]int, parenDepth *int) []lineEvent {
@@ -952,7 +985,7 @@ func splitLineEvents(line string, parenStack *[]int, parenDepth *int) []lineEven
 			}
 		case '{':
 			flush(j, false)
-			events = append(events, lineEvent{kind: '{', start: j})
+			events = append(events, lineEvent{kind: '{', start: j, parenDepth: *parenDepth})
 			*parenStack = append(*parenStack, *parenDepth)
 			*parenDepth = 0
 		case '}':
@@ -979,6 +1012,28 @@ func splitLineEvents(line string, parenStack *[]int, parenDepth *int) []lineEven
 	return events
 }
 
+func hasClosedFuncSignature(h string) bool {
+	idx := tsFunctionKwRE.FindStringIndex(h)
+	if idx == nil {
+		return false
+	}
+	after := h[idx[1]:]
+	depth := 0
+	seenParen := false
+	for i := range len(after) {
+		switch after[i] {
+		case '(':
+			depth++
+			seenParen = true
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return seenParen && depth == 0
+}
+
 func isJSExplicitFuncHeader(header string) bool {
 	h := strings.TrimSpace(header)
 	if h == "" {
@@ -990,7 +1045,7 @@ func isJSExplicitFuncHeader(header string) bool {
 	if tsControlBlockRE.MatchString(h) {
 		return false
 	}
-	return tsFunctionKwRE.MatchString(h)
+	return hasClosedFuncSignature(h)
 }
 
 func isJSFuncScopeHeader(header string) bool {
@@ -1024,16 +1079,68 @@ func scanTS(codeLines []string) []Finding {
 		}
 	}
 
+	type braceHeaderEntry struct {
+		prefix   string
+		preserve bool
+	}
 	var parenStack []int
+	var braceHeaderStack []braceHeaderEntry
 	parenDepth := 0
 	pendingHeader := ""
 	prevLineHeader := ""
 	skipEndLine := -1
 	skipEndCol := 0
 
+	checkTSAssertionsAndMeasure := func(lineIdx, lineNo int, seg string, segStart int, assignedPerf bool) {
+		callSnippet := seg
+		callEndLine, callEndCol := lineIdx, segStart+len(seg)
+		if idx := strings.Index(seg, "expect("); idx >= 0 {
+			callSnippet, callEndLine, callEndCol = collectBalancedCall(codeLines, lineIdx, segStart+idx)
+		} else if idx := strings.Index(seg, "assert"); idx >= 0 {
+			if open := strings.IndexByte(seg[idx:], '('); open >= 0 {
+				callSnippet, callEndLine, callEndCol = collectBalancedCall(codeLines, lineIdx, segStart+idx)
+			}
+		}
+
+		reportedAssertion := false
+		if tsInlineExpectRE.MatchString(callSnippet) || tsAssertInlineRE.MatchString(callSnippet) {
+			add(lineNo, "wall-clock-assertion", tsAssertMsg)
+			reportedAssertion = true
+		} else if isTSClockDiffAssertion(callSnippet, scopes) {
+			add(lineNo, "wall-clock-assertion", tsAssertMsg)
+			reportedAssertion = true
+		} else if name := matchTSAssertedVar(callSnippet); name != "" {
+			if e := scopes.lookup(name); e != nil && (e.kind == varElapsed || e.kind == varPerfElapsed) {
+				e.reported = true
+				add(lineNo, "wall-clock-assertion", tsAssertMsg)
+				reportedAssertion = true
+			}
+		}
+		if reportedAssertion && (callEndLine > skipEndLine || (callEndLine == skipEndLine && callEndCol > skipEndCol)) {
+			skipEndLine = callEndLine
+			skipEndCol = callEndCol
+		}
+
+		// Report direct (non-assigned, non-asserted) `performance.now() - start`
+		// or saved perf-clock difference expressions such as
+		// `return performance.now() - start` or `console.log(end - start)`,
+		// skipping continuation lines inside an already-reported multi-line assertion.
+		inReportedAssertion := lineIdx < skipEndLine || (lineIdx == skipEndLine && segStart < skipEndCol)
+		if !reportedAssertion && !assignedPerf && !inReportedAssertion {
+			if m := tsElapsedExprRE.FindStringSubmatch(seg); m != nil && m[1] == "performance" {
+				if e := scopes.lookup(m[2]); e != nil && isClockKind(e.kind) {
+					add(lineNo, "wall-clock-measure", tsMeasureMsg)
+				}
+			} else if hasTSPerfClockDiff(seg, scopes) {
+				add(lineNo, "wall-clock-measure", tsMeasureMsg)
+			}
+		}
+	}
+
 	for i, line := range codeLines {
 		lineNo := i + 1
-		if parenDepth == 0 && strings.TrimSpace(line) != "" {
+		inPreservedBrace := len(braceHeaderStack) > 0 && braceHeaderStack[len(braceHeaderStack)-1].preserve
+		if parenDepth == 0 && !inPreservedBrace && strings.TrimSpace(line) != "" {
 			prevLineHeader = pendingHeader
 			pendingHeader = ""
 		}
@@ -1047,6 +1154,12 @@ func scanTS(codeLines []string) []Finding {
 				}
 				isFunc := isJSFuncScopeHeader(pendingHeader) ||
 					(strings.TrimSpace(pendingHeader) == "" && isJSExplicitFuncHeader(prevLineHeader))
+				preserve := !isFunc && (ev.parenDepth > 0 || (len(braceHeaderStack) > 0 && braceHeaderStack[len(braceHeaderStack)-1].preserve))
+				if preserve {
+					braceHeaderStack = append(braceHeaderStack, braceHeaderEntry{prefix: pendingHeader, preserve: true})
+				} else {
+					braceHeaderStack = append(braceHeaderStack, braceHeaderEntry{})
+				}
 				if isFunc {
 					scopes.pushFunc()
 					for _, p := range parseJSParams(header) {
@@ -1057,12 +1170,26 @@ func scanTS(codeLines []string) []Finding {
 					for _, p := range parseJSCatchParam(header) {
 						scopes.declare(p, varNone, lineNo)
 					}
+					if arrowIdx := strings.Index(header, "=>"); arrowIdx >= 0 {
+						for _, p := range parseJSParams(header[:arrowIdx+2]) {
+							scopes.declare(p, varNone, lineNo)
+						}
+					}
 				}
 				pendingHeader = ""
 				prevLineHeader = ""
 				continue
 			case '}':
 				flushPerf(scopes.pop())
+				if n := len(braceHeaderStack); n > 0 {
+					entry := braceHeaderStack[n-1]
+					braceHeaderStack = braceHeaderStack[:n-1]
+					if entry.preserve {
+						pendingHeader = entry.prefix + "{" + pendingHeader + "}"
+						prevLineHeader = ""
+						continue
+					}
+				}
 				pendingHeader = ""
 				prevLineHeader = ""
 				continue
@@ -1070,6 +1197,7 @@ func scanTS(codeLines []string) []Finding {
 
 			stmt := ev.text
 			trimmed := strings.TrimSpace(stmt)
+			prevPending := pendingHeader
 			if trimmed != "" {
 				if pendingHeader == "" {
 					pendingHeader = trimmed
@@ -1102,49 +1230,39 @@ func scanTS(codeLines []string) []Finding {
 				assignedPerf = kind == varPerfElapsed
 			}
 
-			// Check assertions (including multi-line expect(...) / assert(...)).
-			callSnippet := stmt
-			callEndLine, callEndCol := i, ev.start+len(stmt)
-			if idx := strings.Index(stmt, "expect("); idx >= 0 {
-				callSnippet, callEndLine, callEndCol = collectBalancedCall(codeLines, i, ev.start+idx)
-			} else if idx := strings.Index(stmt, "assert"); idx >= 0 {
-				if open := strings.IndexByte(stmt[idx:], '('); open >= 0 {
-					callSnippet, callEndLine, callEndCol = collectBalancedCall(codeLines, i, ev.start+idx)
+			// Handle expression-bodied arrows so their parameters shadow outer
+			// bindings while checking the expression body after `=>`.
+			if arrowIdx := strings.Index(stmt, "=>"); arrowIdx >= 0 && strings.TrimSpace(stmt[arrowIdx+2:]) != "" {
+				checkTSAssertionsAndMeasure(i, lineNo, stmt[:arrowIdx], ev.start, assignedPerf)
+				arrowHeader := stmt[:arrowIdx+2]
+				if prevPending != "" {
+					arrowHeader = prevPending + " " + arrowHeader
 				}
-			}
-
-			reportedAssertion := false
-			if tsInlineExpectRE.MatchString(callSnippet) || tsAssertInlineRE.MatchString(callSnippet) {
-				add(lineNo, "wall-clock-assertion", tsAssertMsg)
-				reportedAssertion = true
-			} else if isTSClockDiffAssertion(callSnippet, scopes) {
-				add(lineNo, "wall-clock-assertion", tsAssertMsg)
-				reportedAssertion = true
-			} else if name := matchTSAssertedVar(callSnippet); name != "" {
-				if e := scopes.lookup(name); e != nil && (e.kind == varElapsed || e.kind == varPerfElapsed) {
-					e.reported = true
-					add(lineNo, "wall-clock-assertion", tsAssertMsg)
-					reportedAssertion = true
+				scopes.pushFunc()
+				for _, p := range parseJSParams(arrowHeader) {
+					scopes.declare(p, varNone, lineNo)
 				}
-			}
-			if reportedAssertion && (callEndLine > skipEndLine || (callEndLine == skipEndLine && callEndCol > skipEndCol)) {
-				skipEndLine = callEndLine
-				skipEndCol = callEndCol
-			}
-
-			// Report direct (non-assigned, non-asserted) `performance.now() - start`
-			// or saved perf-clock difference expressions such as
-			// `return performance.now() - start` or `console.log(end - start)`,
-			// skipping continuation lines inside an already-reported multi-line assertion.
-			inReportedAssertion := i < skipEndLine || (i == skipEndLine && ev.start < skipEndCol)
-			if !reportedAssertion && !assignedPerf && !inReportedAssertion {
-				if m := tsElapsedExprRE.FindStringSubmatch(stmt); m != nil && m[1] == "performance" {
-					if e := scopes.lookup(m[2]); e != nil && isClockKind(e.kind) {
-						add(lineNo, "wall-clock-measure", tsMeasureMsg)
+				body := stmt[arrowIdx+2:]
+				bodyStart := ev.start + arrowIdx + 2
+				for nextArrow := strings.Index(body, "=>"); nextArrow >= 0 && strings.TrimSpace(body[nextArrow+2:]) != ""; nextArrow = strings.Index(body, "=>") {
+					for _, p := range parseJSParams(body[:nextArrow+2]) {
+						scopes.declare(p, varNone, lineNo)
 					}
-				} else if hasTSPerfClockDiff(stmt, scopes) {
-					add(lineNo, "wall-clock-measure", tsMeasureMsg)
+					body = body[nextArrow+2:]
+					bodyStart += nextArrow + 2
 				}
+				checkTSAssertionsAndMeasure(i, lineNo, body, bodyStart, false)
+				flushPerf(scopes.pop())
+			} else if strings.TrimSpace(prevPending) == "" && strings.HasSuffix(strings.TrimSpace(prevLineHeader), "=>") && trimmed != "" {
+				scopes.pushFunc()
+				for _, p := range parseJSParams(prevLineHeader) {
+					scopes.declare(p, varNone, lineNo)
+				}
+				checkTSAssertionsAndMeasure(i, lineNo, stmt, ev.start, assignedPerf)
+				flushPerf(scopes.pop())
+				prevLineHeader = ""
+			} else {
+				checkTSAssertionsAndMeasure(i, lineNo, stmt, ev.start, assignedPerf)
 			}
 
 			if ev.semi {
@@ -1261,15 +1379,30 @@ func parseJSParams(header string) []string {
 	if h == "" {
 		return nil
 	}
-	// Single unparenthesized arrow parameter: `[async] ident =>`
+	// Arrow function: `[async] ident =>` or `(...params...) [: RetType] =>`.
 	if before, ok := strings.CutSuffix(h, "=>"); ok {
 		b := strings.TrimSpace(before)
-		// Strip trailing return type annotation if present after `)`.
-		if !strings.Contains(b, ")") {
-			fields := strings.Fields(b)
-			if len(fields) > 0 {
-				cand := fields[len(fields)-1]
-				if isJSIdent(cand) {
+		if b != "" {
+			end := len(b)
+			start := end
+			for start > 0 && isJSIdentPart(b[start-1]) {
+				start--
+			}
+			if start < end && isJSIdentStart(b[start]) {
+				cand := b[start:end]
+				prev := start - 1
+				for prev >= 0 && (b[prev] == ' ' || b[prev] == '\t') {
+					prev--
+				}
+				isUnparenParam := prev < 0 ||
+					b[prev] == '(' || b[prev] == ',' || b[prev] == '=' ||
+					b[prev] == '?' || b[prev] == '[' || b[prev] == ';' ||
+					b[prev] == '{' || b[prev] == '}' ||
+					(b[prev] == ':' && !strings.Contains(b[:prev], ")")) ||
+					strings.HasSuffix(b[:prev+1], "async") ||
+					strings.HasSuffix(b[:prev+1], "return") ||
+					strings.HasSuffix(b[:prev+1], "=>")
+				if isUnparenParam {
 					return []string{cand}
 				}
 			}
@@ -1318,44 +1451,41 @@ func lastBalancedParenGroup(s string) string {
 
 func extractJSParamNames(inner string) []string {
 	var params []string
-	for _, raw := range splitTopLevelComma(inner) {
-		part := strings.TrimSpace(raw)
-		if part == "" {
-			continue
+	var walkPattern func(pat string)
+	walkPattern = func(pat string) {
+		p := strings.TrimSpace(pat)
+		if p == "" {
+			return
 		}
-		part = strings.TrimPrefix(part, "...")
-		// Strip default value at depth 0.
-		part = strings.TrimSpace(stripTopLevelAfter(part, '='))
-		// Strip TS type annotation at depth 0.
-		part = strings.TrimSpace(stripTopLevelAfter(part, ':'))
-		part = strings.TrimSuffix(part, "?")
-		part = strings.TrimSpace(part)
-		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
-			for _, field := range splitTopLevelComma(part[1 : len(part)-1]) {
-				f := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(field), '='))
+		p = strings.TrimPrefix(p, "...")
+		p = strings.TrimSpace(stripTopLevelAfter(p, '=', true))
+		p = strings.TrimSpace(stripTopLevelAfter(p, ':', true))
+		p = strings.TrimSuffix(p, "?")
+		p = strings.TrimSpace(p)
+		if strings.HasPrefix(p, "{") && strings.HasSuffix(p, "}") {
+			for _, field := range splitTopLevel(p[1:len(p)-1], ',', true) {
+				f := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(field), '=', true))
 				f = strings.TrimPrefix(f, "...")
-				if _, after, ok := strings.Cut(f, ":"); ok {
-					f = strings.TrimSpace(after)
-				}
-				if isJSIdent(f) {
+				if idx := nextTopLevelSep(f, ':', true); idx >= 0 {
+					walkPattern(f[idx+1:])
+				} else if isJSIdent(f) {
 					params = append(params, f)
 				}
 			}
-			continue
+			return
 		}
-		if strings.HasPrefix(part, "[") && strings.HasSuffix(part, "]") {
-			for _, elem := range splitTopLevelComma(part[1 : len(part)-1]) {
-				e := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(elem), '='))
-				e = strings.TrimPrefix(e, "...")
-				if isJSIdent(e) {
-					params = append(params, e)
-				}
+		if strings.HasPrefix(p, "[") && strings.HasSuffix(p, "]") {
+			for _, elem := range splitTopLevel(p[1:len(p)-1], ',', true) {
+				walkPattern(elem)
 			}
-			continue
+			return
 		}
-		if isJSIdent(part) {
-			params = append(params, part)
+		if isJSIdent(p) {
+			params = append(params, p)
 		}
+	}
+	for _, raw := range splitTopLevel(inner, ',', true) {
+		walkPattern(raw)
 	}
 	return params
 }
@@ -1372,44 +1502,48 @@ func isJSIdent(s string) bool {
 	return true
 }
 
-func splitTopLevelComma(s string) []string {
-	var parts []string
+func nextTopLevelSep(s string, sep byte, angleBrackets bool) int {
 	depth := 0
-	start := 0
 	for i := range len(s) {
 		switch s[i] {
-		case '(', '[', '{', '<':
+		case '(', '[', '{':
 			depth++
-		case ')', ']', '}', '>':
+		case ')', ']', '}':
 			if depth > 0 {
 				depth--
 			}
-		case ',':
-			if depth == 0 {
-				parts = append(parts, s[start:i])
-				start = i + 1
+		case '<':
+			if angleBrackets {
+				depth++
 			}
-		}
-	}
-	parts = append(parts, s[start:])
-	return parts
-}
-
-func stripTopLevelAfter(s string, sep byte) string {
-	depth := 0
-	for i := range len(s) {
-		switch s[i] {
-		case '(', '[', '{', '<':
-			depth++
-		case ')', ']', '}', '>':
-			if depth > 0 {
+		case '>':
+			if angleBrackets && depth > 0 {
 				depth--
 			}
 		default:
 			if depth == 0 && s[i] == sep {
-				return s[:i]
+				return i
 			}
 		}
+	}
+	return -1
+}
+
+func splitTopLevel(s string, sep byte, angleBrackets bool) []string {
+	var parts []string
+	for {
+		idx := nextTopLevelSep(s, sep, angleBrackets)
+		if idx < 0 {
+			return append(parts, s)
+		}
+		parts = append(parts, s[:idx])
+		s = s[idx+1:]
+	}
+}
+
+func stripTopLevelAfter(s string, sep byte, angleBrackets bool) string {
+	if idx := nextTopLevelSep(s, sep, angleBrackets); idx >= 0 {
+		return s[:idx]
 	}
 	return s
 }
@@ -1522,50 +1656,20 @@ func scanPython(codeLines []string) []Finding {
 		return false, ""
 	}
 
-	skipUntilLine := -1
-	for i, line := range codeLines {
-		if i <= skipUntilLine {
-			continue
-		}
-		lineNo := i + 1
-		trimmed := strings.TrimSpace(line)
+	processPyStmt := func(rawStmt string, lineIdx, lineNo int, allowMultiline bool) {
+		trimmed := strings.TrimSpace(rawStmt)
 		if trimmed == "" {
-			continue
+			return
 		}
-		indent := len(line) - len(strings.TrimLeft(line, " \t"))
-		// Pop scopes we dedented out of.
-		for len(scopes) > 1 && indent <= scopes[len(scopes)-1].indent {
-			scopes = scopes[:len(scopes)-1]
-		}
-		if m := pyDefClassRE.FindStringSubmatch(line); m != nil {
-			bindings := map[string]pyBindKind{}
-			headerEnd := i
-			if open := strings.IndexByte(line, '('); open >= 0 {
-				sig, endLine, _ := collectBalancedCall(codeLines, i, open)
-				headerEnd = endLine
-				if m[2] != "" {
-					for _, param := range parsePythonParams(sig) {
-						bindings[param] = pyBindNone
-					}
-				}
-			}
-			for headerEnd+1 < len(codeLines) && !strings.HasSuffix(strings.TrimSpace(codeLines[headerEnd]), ":") {
-				headerEnd++
-			}
-			skipUntilLine = headerEnd
-			scopes = append(scopes, pyScope{indent: indent, bindings: bindings})
-			continue
-		}
-
-		if m := pyImportTimeRE.FindStringSubmatch(line); m != nil {
+		if m := pyImportTimeRE.FindStringSubmatch(rawStmt); m != nil {
 			alias := "time"
 			if m[1] != "" {
 				alias = m[1]
 			}
 			setBinding(alias, pyBindTimeMod)
-			continue
+			return
 		}
-		if m := pyFromTimeImportRE.FindStringSubmatch(line); m != nil {
+		if m := pyFromTimeImportRE.FindStringSubmatch(rawStmt); m != nil {
 			for part := range strings.SplitSeq(m[1], ",") {
 				fields := strings.Fields(strings.TrimSpace(part))
 				if len(fields) == 0 {
@@ -1581,19 +1685,19 @@ func scanPython(codeLines []string) []Finding {
 				}
 				setBinding(alias, pyBindClockFunc)
 			}
-			continue
+			return
 		}
 
-		if pyTracemallocImportRE.MatchString(line) || pyTracemallocCallRE.MatchString(line) {
+		if pyTracemallocImportRE.MatchString(rawStmt) || pyTracemallocCallRE.MatchString(rawStmt) {
 			findings = append(findings, Finding{
 				Line:    lineNo,
 				Rule:    "memory-probe",
 				Message: "tracemalloc probes process-global memory in a unit test; use weakref/gc or a dedicated benchmark instead",
 			})
-			continue
+			return
 		}
 
-		if m := pyAssignRE.FindStringSubmatch(line); m != nil {
+		if m := pyAssignRE.FindStringSubmatch(rawStmt); m != nil {
 			name, rhs := m[1], m[2]
 			if ok, base := containsClockDelta(rhs); ok && lookup(base) == pyBindClockVal {
 				setBinding(name, pyBindElapsedVal)
@@ -1604,14 +1708,14 @@ func scanPython(codeLines []string) []Finding {
 			} else {
 				setBinding(name, pyBindNone)
 			}
-			continue
+			return
 		}
 
 		// Gather multi-line assert / assertLess / assertGreater calls.
-		stmt := line
-		if strings.HasPrefix(trimmed, "assert") || strings.Contains(trimmed, "assertLess") || strings.Contains(trimmed, "assertGreater") {
-			if open := strings.IndexByte(line, '('); open >= 0 && !parensBalanced(line[open:]) {
-				stmt, _, _ = collectBalancedCall(codeLines, i, 0)
+		stmt := rawStmt
+		if allowMultiline && (strings.HasPrefix(trimmed, "assert") || strings.Contains(trimmed, "assertLess") || strings.Contains(trimmed, "assertGreater")) {
+			if open := strings.IndexByte(rawStmt, '('); open >= 0 && !parensBalanced(rawStmt[open:]) {
+				stmt, _, _ = collectBalancedCall(codeLines, lineIdx, 0)
 			}
 		}
 
@@ -1622,7 +1726,7 @@ func scanPython(codeLines []string) []Finding {
 			} else if strings.HasPrefix(trimmed, "assert") {
 				assertExpr := strings.TrimPrefix(strings.TrimSpace(stmt), "assert")
 				// Drop optional trailing assertion message after a top-level comma.
-				if condParts := splitTopLevelComma(assertExpr); len(condParts) > 0 {
+				if condParts := splitTopLevel(assertExpr, ',', false); len(condParts) > 0 {
 					assertExpr = condParts[0]
 				}
 				if isPyClockVarDiff(assertExpr, lookup) {
@@ -1638,7 +1742,7 @@ func scanPython(codeLines []string) []Finding {
 			}
 			if !reported {
 				if m := pyAssertMethodRE.FindStringSubmatch(stmt); m != nil {
-					args := splitTopLevelComma(m[1])
+					args := splitTopLevel(m[1], ',', false)
 					for _, arg := range args[:min(2, len(args))] {
 						if isPyClockVarDiff(arg, lookup) || pyExprHasElapsed(arg, lookup) {
 							reported = true
@@ -1656,29 +1760,84 @@ func scanPython(codeLines []string) []Finding {
 			}
 		}
 	}
+
+	skipUntilLine := -1
+	for i, line := range codeLines {
+		if i <= skipUntilLine {
+			continue
+		}
+		lineNo := i + 1
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		// Pop scopes we dedented out of.
+		for len(scopes) > 1 && indent <= scopes[len(scopes)-1].indent {
+			scopes = scopes[:len(scopes)-1]
+		}
+		if m := pyDefClassRE.FindStringSubmatch(line); m != nil {
+			bindings := map[string]pyBindKind{}
+			headerEnd, colonCol, foundColon := findPythonHeaderColon(codeLines, i)
+			if open := strings.IndexByte(line, '('); open >= 0 && (!foundColon || headerEnd > i || open < colonCol) {
+				sig, _, _ := collectBalancedCall(codeLines, i, open)
+				if m[2] != "" {
+					for _, param := range parsePythonParams(sig) {
+						bindings[param] = pyBindNone
+					}
+				}
+			}
+			if !foundColon {
+				scopes = append(scopes, pyScope{indent: indent, bindings: bindings})
+				continue
+			}
+			skipUntilLine = headerEnd
+			inlineSuite := strings.TrimSpace(codeLines[headerEnd][colonCol+1:])
+			if inlineSuite == "" {
+				scopes = append(scopes, pyScope{indent: indent, bindings: bindings})
+				continue
+			}
+			// Inline one-line suite (e.g. `class Marker: pass` or `def f(): return x`):
+			// scan its statements in a temporary child scope without leaking onto siblings.
+			scopes = append(scopes, pyScope{indent: indent, bindings: bindings})
+			for _, part := range splitTopLevel(inlineSuite, ';', false) {
+				processPyStmt(part, headerEnd, headerEnd+1, false)
+			}
+			scopes = scopes[:len(scopes)-1]
+			continue
+		}
+
+		processPyStmt(line, i, lineNo, true)
+	}
 	return findings
 }
 
-func pyExprHasElapsed(expr string, lookup func(string) pyBindKind) bool {
-	n := len(expr)
-	for i := 0; i < n; {
-		if !isIdentChar(expr[i]) || (expr[i] >= '0' && expr[i] <= '9') {
-			i++
-			continue
-		}
-		start := i
-		i++
-		for i < n && isIdentChar(expr[i]) {
-			i++
-		}
-		if start > 0 && expr[start-1] == '.' {
-			continue
-		}
-		if lookup(expr[start:i]) == pyBindElapsedVal {
-			return true
+func findPythonHeaderColon(codeLines []string, startIdx int) (lineIdx, col int, found bool) {
+	depth := 0
+	for i := startIdx; i < len(codeLines); i++ {
+		line := codeLines[i]
+		for j := range len(line) {
+			switch line[j] {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				if depth > 0 {
+					depth--
+				}
+			case ':':
+				if depth == 0 {
+					return i, j, true
+				}
+			}
 		}
 	}
-	return false
+	return startIdx, -1, false
+}
+
+func pyExprHasElapsed(expr string, lookup func(string) pyBindKind) bool {
+	return slices.ContainsFunc(pyBareIdentRE.FindAllStringSubmatch(expr, -1), func(m []string) bool {
+		return lookup(m[1]) == pyBindElapsedVal
+	})
 }
 
 func isPyClockVarDiff(expr string, lookup func(string) pyBindKind) bool {
@@ -1716,14 +1875,14 @@ func parsePythonParams(sig string) []string {
 		return nil
 	}
 	var params []string
-	for _, raw := range splitTopLevelComma(sig[1:closeIdx]) {
+	for _, raw := range splitTopLevel(sig[1:closeIdx], ',', false) {
 		part := strings.TrimSpace(raw)
 		if part == "" || part == "/" || part == "*" {
 			continue
 		}
 		part = strings.TrimLeft(part, "*")
-		part = stripTopLevelAfter(part, ':')
-		part = stripTopLevelAfter(part, '=')
+		part = stripTopLevelAfter(part, ':', false)
+		part = stripTopLevelAfter(part, '=', false)
 		part = strings.TrimSpace(part)
 		if pyIdentRE.MatchString(part) {
 			params = append(params, part)
@@ -1972,8 +2131,8 @@ func parseRustParams(header string) []string {
 		return nil
 	}
 	var params []string
-	for _, raw := range splitTopLevelComma(rawParams) {
-		part := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(raw), ':'))
+	for _, raw := range splitTopLevel(rawParams, ',', true) {
+		part := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(raw), ':', true))
 		part = strings.TrimLeft(part, "&")
 		part = strings.TrimSpace(part)
 		for _, kw := range []string{"mut ", "ref "} {
@@ -2096,8 +2255,8 @@ func parseSwiftParams(header string) []string {
 		return nil
 	}
 	var params []string
-	for _, raw := range splitTopLevelComma(inner) {
-		head := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(raw), ':'))
+	for _, raw := range splitTopLevel(inner, ',', true) {
+		head := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(raw), ':', true))
 		fields := strings.Fields(head)
 		if len(fields) == 0 {
 			continue
@@ -2131,8 +2290,8 @@ func splitSwiftClosureParams(stmt string) (params []string, rest string, ok bool
 	if b == "" {
 		return nil, "", false
 	}
-	for _, raw := range splitTopLevelComma(b) {
-		p := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(raw), ':'))
+	for _, raw := range splitTopLevel(b, ',', true) {
+		p := strings.TrimSpace(stripTopLevelAfter(strings.TrimSpace(raw), ':', true))
 		if p == "_" {
 			continue
 		}
