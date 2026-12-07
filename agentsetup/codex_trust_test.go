@@ -319,6 +319,27 @@ func TestSnapshotErrorAndCheckOnly(t *testing.T) {
 	}
 }
 
+func TestHookSnapshotsReportsFailedWorkspaces(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SETUP_HELPER", "1")
+	t.Setenv("CODEX_HOME", dir)
+	testserver.InstallExecutable(t, "codex")
+	first, second := filepath.Join(dir, "missing-one"), filepath.Join(dir, "missing-two")
+	item := func(workspace string) entry {
+		return entry{agent: agenthook.AgentCodex, item: Item{workspaceDir: workspace, Install: func(context.Context) error { return nil }}}
+	}
+	var out bytes.Buffer
+	before := hookSnapshots(t.Context(), []entry{item(first), item(dir), item(second), item(first)}, false, &out)
+	assert.Contains(t, before, dir)
+	assert.NotContains(t, before, first)
+	assert.NotContains(t, before, second)
+	assert.Contains(t, out.String(), fmt.Sprintf("workspace %q:", first))
+	assert.Contains(t, out.String(), fmt.Sprintf("workspace %q:", second))
+	assert.Equal(t, 1, strings.Count(out.String(), fmt.Sprintf("workspace %q:", first)))
+	assert.Equal(t, 1, strings.Count(out.String(), fmt.Sprintf("workspace %q:", second)))
+	assert.Equal(t, 1, strings.Count(out.String(), "Open Codex and run /hooks"))
+}
+
 func TestSnapshotColdStart(t *testing.T) {
 	assert.GreaterOrEqual(t, snapshotLimit, 15*time.Second)
 	assert.Equal(t, codexapp.ColdStartLimit, snapshotLimit)

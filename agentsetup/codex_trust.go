@@ -72,7 +72,7 @@ func snapshotNew(ctx context.Context, cwds []string, attempted map[string]bool, 
 		attempted[cwd] = true
 		hooks, err := snapshot(ctx, cwd)
 		if err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("workspace %q: %w", cwd, err))
 			continue
 		}
 		before[cwd] = hooks
@@ -87,6 +87,7 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 	if skip {
 		return before
 	}
+	failed := false
 	for _, e := range entries {
 		if e.agent != agenthook.AgentCodex || e.item.Install == nil || e.item.noHooks {
 			continue
@@ -95,8 +96,11 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 		err = errors.Join(err, snapshotNew(ctx, cwds, attempted, before))
 		if err != nil {
 			_, _ = fmt.Fprintf(out, "Could not inspect Codex hooks: %v\n", err)
-			_, _ = fmt.Fprintln(out, "Setup won't offer to trust hooks in workspaces it couldn't inspect. Open Codex and run /hooks to review untrusted hooks.")
+			failed = true
 		}
+	}
+	if failed {
+		_, _ = fmt.Fprintln(out, "Setup won't offer to trust hooks in workspaces it couldn't inspect. Open Codex and run /hooks to review untrusted hooks.")
 	}
 	return before
 }
