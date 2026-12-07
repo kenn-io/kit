@@ -13,6 +13,9 @@ import (
 	"go.kenn.io/kit/consolewindow"
 )
 
+// DefaultLimit bounds a standard Codex client session.
+const DefaultLimit = 10 * time.Second
+
 // Client owns one app-server child. Calls must be serialized.
 // https://developers.openai.com/codex/app-server
 type Client struct {
@@ -24,9 +27,9 @@ type Client struct {
 }
 
 // Start launches Codex and completes its initialization handshake.
-// The caller context and a ten-second ceiling bound the whole client lifetime.
-func Start(ctx context.Context, executable, cwd string) (*Client, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+// The caller context and limit bound the whole client lifetime.
+func Start(ctx context.Context, executable, cwd string, limit time.Duration) (*Client, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	cmd := consolewindow.CommandContext(ctx, executable, "app-server", "--stdio")
 	cmd.Dir = cwd
 	input, err := cmd.StdinPipe()

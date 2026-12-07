@@ -24,7 +24,7 @@ func terminal(v any) bool {
 }
 
 func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd)
+	client, err := codexapp.Start(ctx, "codex", cwd, codexapp.DefaultLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func trustHooks(ctx context.Context, hooks []codexapp.Hook) error {
 	if err != nil {
 		return err
 	}
-	client, err := codexapp.Start(ctx, "codex", cwd)
+	client, err := codexapp.Start(ctx, "codex", cwd, codexapp.DefaultLimit)
 	if err != nil {
 		return err
 	}

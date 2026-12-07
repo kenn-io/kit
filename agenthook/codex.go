@@ -40,24 +40,21 @@ func codexProfile() profileSpec {
 	return spec
 }
 
+var (
+	codexCheckTimeout = 28 * time.Second
+	codexAttemptLimit = 22 * time.Second
+)
+
 // checkCodex reads native discovery and consent state. It never writes trust.
 func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string) {
+	ctx, cancel := context.WithTimeout(ctx, codexCheckTimeout)
+	defer cancel()
 	const retryPause = 500 * time.Millisecond
-	const addedWaitBudget = 10 * time.Second
 	var state CheckState
 	var reason, step string
-	attempt := 0
 	_, retryErr := backoff.Retry(ctx, func() (struct{}, error) {
-		attempt++
-		attemptCtx := ctx
-		cancel := func() {}
-		if attempt == 2 {
-			// The pause and second attempt together add at most ten seconds.
-			attemptCtx, cancel = context.WithTimeout(ctx, addedWaitBudget-retryPause)
-		}
-		defer cancel()
 		var err error
-		state, reason, step, err = checkCodexAttempt(attemptCtx, path, cwd, owned)
+		state, reason, step, err = checkCodexAttempt(ctx, path, cwd, owned)
 		if err == nil {
 			return struct{}{}, nil
 		}
@@ -84,7 +81,7 @@ func transientCodexError(err error) bool {
 }
 
 func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd)
+	client, err := codexapp.Start(ctx, "codex", cwd, codexAttemptLimit)
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check Codex app-server startup and retry")
 		return state, reason, step, err

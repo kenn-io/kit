@@ -69,6 +69,9 @@ func runHookCheckHelper(mode string) int {
 		_, _ = testserver.Read(input)
 		return 0
 	}
+	if mode == "delayed-init" {
+		time.Sleep(3 * time.Second) //nolint:kennlint // sleeptest: simulate a slow subprocess startup
+	}
 	if err := testserver.Handshake(input, os.Stdout); err != nil {
 		return 6
 	}
@@ -112,6 +115,9 @@ func runHookCheckHelper(mode string) int {
 		}
 		switch request.Method {
 		case "config/read":
+			if mode == "delayed-init" {
+				time.Sleep(1200 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess response
+			}
 			if request.Params["includeLayers"] != false || request.Params["cwd"] != cwd {
 				return 11
 			}
@@ -156,8 +162,31 @@ func waitHookCleanup(input *bufio.Scanner) int {
 	return 0
 }
 
+func setCodexTimeout(t *testing.T, attempt, timeout time.Duration) {
+	t.Helper()
+	previous := codexCheckTimeout
+	previousAttempt := codexAttemptLimit
+	codexCheckTimeout = timeout
+	codexAttemptLimit = attempt
+	t.Cleanup(func() { codexCheckTimeout, codexAttemptLimit = previous, previousAttempt })
+}
+
+func TestCodexTimingBudget(t *testing.T) {
+	assert.GreaterOrEqual(t, codexCheckTimeout, 21*time.Second)
+	assert.Less(t, codexCheckTimeout, 30*time.Second)
+	assert.GreaterOrEqual(t, codexAttemptLimit, 22*time.Second)
+	assert.Less(t, codexAttemptLimit, codexCheckTimeout)
+}
+
 func TestCheckCodexNativeStates(t *testing.T) {
 	executable := testserver.InstallExecutable(t, "codex")
+	timeouts := map[string]struct{ attempt, total, caller time.Duration }{
+		"delayed initialization": {8 * time.Second, 14 * time.Second, 0},
+		"retry first timeout":    {2200 * time.Millisecond, 3500 * time.Millisecond, 0},
+		"retry deadline":         {2200 * time.Millisecond, 3500 * time.Millisecond, 4500 * time.Millisecond},
+		"config timeout":         {0, 0, time.Second},
+		"discovery timeout":      {0, 0, time.Second},
+	}
 	for _, tc := range []struct {
 		name, mode, trust, extra string
 		want                     CheckState
@@ -174,7 +203,9 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"retry truncated reply", "first-truncated", "trusted", "", CheckOK, "", "", 2, false},
 		{"last failure step", "different-failures", "", "", CheckUnknown, "EOF", "Codex config", 2, false},
 		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false},
-		{"retry timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false},
+		{"retry first timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false},
+		{"delayed initialization", "first-delayed-init", "trusted", "", CheckOK, "", "", 1, false},
+		{"retry deadline", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "", 2, false},
 		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false},
 		{"malformed response is terminal", "malformed", "", "", CheckUnknown, "", "", 1, false},
 		{"new hooks require review", "normal", "untrusted", "", CheckUntrusted, "", "", 1, false},
@@ -202,6 +233,10 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			timing := timeouts[tc.name]
+			if timing.attempt != 0 {
+				setCodexTimeout(t, timing.attempt, timing.total)
+			}
 			if tc.mode == "windows-command" && runtime.GOOS != "windows" {
 				t.Skip("CommandWindows is selected on Windows")
 			}
@@ -294,9 +329,9 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 			}
 			ctx := t.Context()
-			if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
+			if timing.caller != 0 {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				ctx, cancel = context.WithTimeout(ctx, timing.caller)
 				defer cancel()
 			}
 			var result CheckResult
@@ -322,9 +357,9 @@ func TestCheckCodexNativeStates(t *testing.T) {
 					require.FailNow(t, "cancellation must finish the check")
 				}
 			} else if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
-				// Bound completion below codexapp.Start's 10s internal ceiling so a
-				// regression that ignores the 1s caller deadline fails instead of
-				// passing after the 10s timeout fires.
+				// Guard against a check that ignores its deadline.
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
 				finished := make(chan struct{})
 				var checkResult CheckResult
 				var checkErr error
@@ -335,14 +370,21 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				select {
 				case <-finished:
 				case <-time.After(5 * time.Second):
+					cancel()
+					<-finished
 					require.FailNow(t, "the caller deadline must bound the native check")
 				}
 				result, err = checkResult, checkErr
-				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
+				if tc.name != "retry deadline" {
+					require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
+				}
 			} else {
 				result, err = Check(ctx, AgentCodex, opts)
 			}
 			require.NoError(t, err)
+			if tc.name == "retry deadline" {
+				require.NoError(t, ctx.Err())
+			}
 			if tc.launches > 0 {
 				launches, err := os.ReadFile(record)
 				require.NoError(t, err)
@@ -674,7 +716,7 @@ func TestCheckCodexConformance(t *testing.T) {
 			require.NoError(t, err)
 		case CheckUntrusted:
 			// Only this fixture records trust, through Codex's reported native hash.
-			client, err := codexapp.Start(t.Context(), codex, dir)
+			client, err := codexapp.Start(t.Context(), codex, dir, codexapp.DefaultLimit)
 			require.NoError(t, err)
 			defer client.Close()
 			var listed struct {
