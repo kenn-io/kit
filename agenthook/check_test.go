@@ -552,6 +552,52 @@ func TestCheckClaudeSettingsPrecedence(t *testing.T) {
 	}
 }
 
+func TestClaudeMainRootAppleGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts require Unix")
+	}
+	for _, tc := range []struct {
+		name       string
+		appleGit   bool
+		selectExit string
+		cancel     bool
+		wantGit    bool
+		wantSelect bool
+		wantErr    error
+	}{
+		{"no developer tools", true, "2", false, false, true, exec.ErrNotFound},
+		{"developer tools selected", true, "0", false, true, true, nil},
+		{"other git", false, "2", false, true, false, nil},
+		{"cancelled", true, "0", true, false, false, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitMarker := filepath.Join(dir, "git-ran")
+			selectMarker := filepath.Join(dir, "select-ran")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(fmt.Sprintf("#!/bin/sh\n: > %q\nexit 0\n", gitMarker)), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "xcode-select"), []byte("#!/bin/sh\n: > \"$SELECT_MARKER\"\nexit "+tc.selectExit+"\n"), 0o700))
+			t.Setenv("PATH", dir)
+			t.Setenv("SELECT_MARKER", selectMarker)
+			ctx := t.Context()
+			if tc.cancel {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			_, err := claudeMainRoot(ctx, dir, tc.appleGit)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			_, gitErr := os.Stat(gitMarker)
+			_, selectErr := os.Stat(selectMarker)
+			assert.Equal(t, tc.wantGit, gitErr == nil)
+			assert.Equal(t, tc.wantSelect, selectErr == nil)
+		})
+	}
+}
+
 func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Claude keeps local settings in the starting directory on Windows")

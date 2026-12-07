@@ -1,5 +1,6 @@
 # Agent Hook Package Invariants
 
+- Before Claude's check runs Apple's git, check that developer tools are selected.
 - The exported event and tool vocabulary follows Claude Code. Agent-specific
   names belong in profiles; callers should not need native event names to
   describe equivalent hooks.
