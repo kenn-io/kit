@@ -25,6 +25,11 @@ func (s *Store[K, G]) QueryGenerationSQLForTest(
 	return s.queryGenerationSQL(layout), append(layout.distanceArgs(query), limit, ordinal), nil
 }
 
+func (s *Store[K, G]) QueryGenerationWindowSQLForTest(ordinal int64, query []float32, limit int) (string, []any) {
+	layout := generationLayout{ordinal: ordinal, dimension: len(query), metric: vector.MetricCosine}
+	return s.queryGenerationWindowSQL(layout), append(layout.distanceArgs(query), limit+1, ordinal, limit)
+}
+
 // LookupGenerationMetricOnForTest looks gen up through q and returns the metric
 // searches would rank it by.
 func (s *Store[K, G]) LookupGenerationMetricOnForTest(ctx context.Context, q sqlquery.Queryer, gen G) (vector.Metric, error) {

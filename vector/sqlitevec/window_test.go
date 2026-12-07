@@ -70,6 +70,31 @@ func TestQueryGenerationWindowRawSlotsMatchFreshQueries(t *testing.T) {
 	assert.Equal(t, w.Raw, short.Raw)
 }
 
+func TestQueryGenerationWindowFullCapacity(t *testing.T) {
+	ctx := t.Context()
+	db, store := setupWithRevision(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1)`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	chunks := make([]vector.ChunkVector, 4096)
+	for i := range chunks {
+		chunks[i] = vector.ChunkVector{ChunkIndex: i, Vector: vector.Vector{1, 0, 0}}
+	}
+	require.NoError(t, store.SaveVectors(ctx, 1, 1, int64(1), chunks))
+	query := vector.Vector{1, 0, 0}
+	w, err := store.QueryGenerationWindow(ctx, 1, query, 4095)
+	require.NoError(t, err)
+	require.Len(t, w.Raw, 4096)
+	require.Len(t, w.Hits, 4095)
+	require.True(t, w.HasProbe)
+	require.NotNil(t, w.Raw[4095].Hit)
+	hits := append(w.Hits, *w.Raw[4095].Hit)
+	fresh, err := store.QueryGeneration(ctx, 1, query, 4096)
+	require.NoError(t, err)
+	assert.Equal(t, fresh, hits)
+	assert.Equal(t, w.Raw[4095].Score, w.ProbeScore)
+}
+
 func TestBuildCandidateQueryComposesAndAppliesFilterBeforeResultLimit(t *testing.T) {
 	ctx := t.Context()
 	db, store := setupWithRevision(t)

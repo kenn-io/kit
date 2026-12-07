@@ -136,10 +136,7 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 	if err != nil {
 		return Window[K]{}, err
 	}
-	text := s.candidateCTEs(layout, "", "", true) + `
-SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
-FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
-ORDER BY ranked.raw_rank`
+	text := s.queryGenerationWindowSQL(layout)
 	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit)...)
 	if err != nil {
 		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
@@ -177,6 +174,13 @@ ORDER BY ranked.raw_rank`
 		return Window[K]{}, fmt.Errorf("read generation window: %w", err)
 	}
 	return out, nil
+}
+
+func (s *Store[K, G]) queryGenerationWindowSQL(layout generationLayout) string {
+	return s.candidateCTEs(layout, "", "", true) + `
+SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
+FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
+ORDER BY ranked.raw_rank`
 }
 
 // prepareQuery looks up gen and returns the query-vector arguments its

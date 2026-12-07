@@ -114,3 +114,29 @@ func TestQueryGenerationPlanScansKNNOnce(t *testing.T) {
 	assert.Less(knnScan, chunkProbe,
 		"knn must be the outermost loop, probing the chunk map per hit:\n%s", joined)
 }
+
+func TestQueryGenerationWindowPlanScansKNNOnce(t *testing.T) {
+	ctx := t.Context()
+	db, store := setup(t)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	sqlText, args := store.QueryGenerationWindowSQLForTest(1, []float32{1, 0, 0}, 10)
+	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+sqlText, args...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	joined := strings.Join(details, "\n")
+	assert.Contains(t, joined, "MATERIALIZE knn")
+	assert.Equal(t, 1, strings.Count(joined, "VIRTUAL TABLE INDEX"), joined)
+	rankedScan := slices.IndexFunc(details, func(d string) bool { return strings.Contains(d, "SCAN knn") })
+	chunkProbe := slices.IndexFunc(details, func(d string) bool { return strings.Contains(d, " c USING") })
+	require.GreaterOrEqual(t, rankedScan, 0, joined)
+	require.GreaterOrEqual(t, chunkProbe, 0, joined)
+	assert.Less(t, rankedScan, chunkProbe, joined)
+}
