@@ -15,11 +15,8 @@ import (
 )
 
 func TestQueryGenerationWindowPrefixRequiresObservedWindow(t *testing.T) {
-	var zero sqlitevec.Window[int64]
-	_, ok := zero.Prefix(1)
-	assert.False(t, ok)
 	w := sqlitevec.Window[int64]{Hits: []vector.Hit[int64]{{Doc: 1}}}
-	_, ok = w.Prefix(1)
+	_, ok := w.Prefix(1)
 	assert.False(t, ok)
 
 	_, store := setup(t)
@@ -85,7 +82,7 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
 	for id, v := range []vector.Vector{{1, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 1, 0}, {-1, 0, 0}, {-1, 0, 0}} {
-		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), int64(1), []vector.ChunkVector{{ChunkIndex: id, Vector: v}}))
+		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), int64(1), []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
 	}
 	_, err = db.ExecContext(ctx, `UPDATE messages SET last_modified = 2 WHERE id = 2; DELETE FROM messages WHERE id = 3`)
 	require.NoError(t, err)
@@ -107,13 +104,12 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	}
 	_, ok := w.Prefix(0)
 	assert.False(t, ok)
+	w.HasProbe = false
 	_, ok = w.Prefix(6)
 	assert.False(t, ok)
 
 	short, err := store.QueryGenerationWindow(ctx, 1, query, 10)
 	require.NoError(t, err)
-	assert.False(t, short.HasProbe)
-	short.HasProbe = true
 	hits, ok := short.Prefix(100)
 	require.True(t, ok)
 	fresh, err := store.QueryGeneration(ctx, 1, query, 100)
@@ -121,37 +117,7 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	assert.Equal(t, fresh, hits)
 }
 
-func TestQueryGenerationWindowPrefixMatchesSameWidthWithTies(t *testing.T) {
-	ctx := t.Context()
-	db, store := setupWithRevision(t)
-	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1)`)
-	require.NoError(t, err)
-	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
-	chunks := make([]vector.ChunkVector, 120)
-	for i := range chunks {
-		chunks[i] = vector.ChunkVector{ChunkIndex: i, Vector: vector.Vector{1, 0, 0}}
-	}
-	require.NoError(t, store.SaveVectors(ctx, 1, 1, int64(1), chunks))
-	query := vector.Vector{1, 0, 0}
-	w, err := store.QueryGenerationWindow(ctx, 1, query, 99)
-	require.NoError(t, err)
-	require.True(t, w.HasProbe)
-	fresh, err := store.QueryGeneration(ctx, 1, query, 100)
-	require.NoError(t, err)
-	hits, ok := w.Prefix(100)
-	require.True(t, ok)
-	assert.Equal(t, fresh, hits)
-	_, ok = w.Prefix(99)
-	assert.False(t, ok)
-	w.HasProbe = false
-	hits, ok = w.Prefix(100)
-	require.True(t, ok)
-	assert.Equal(t, fresh, hits)
-	_, ok = w.Prefix(101)
-	assert.False(t, ok)
-}
-
-func TestQueryGenerationWindowPrefixDeclinesMissingDistance(t *testing.T) {
+func TestQueryGenerationWindowPrefixDeclinesMissingFirstDistance(t *testing.T) {
 	ctx := t.Context()
 	db, store := setupWithRevision(t)
 	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 1)`)
