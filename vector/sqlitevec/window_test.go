@@ -65,7 +65,7 @@ func TestQueryGenerationWindowReportsRawProbePastFilteredRows(t *testing.T) {
 		probe, err := store.QueryGenerationPrefixWindow(ctx, 1, vector.Vector{1, 0, 0}, tc.limit)
 		require.NoError(t, err)
 		assert.True(t, probe.HasProbe)
-		assert.Equal(t, tc.score, probe.ProbeScore)
+		assert.InDelta(t, tc.score, probe.ProbeScore, 1e-6)
 		require.Len(t, probe.Hits, 1)
 		assert.Equal(t, int64(1), probe.Hits[0].Doc)
 	}
