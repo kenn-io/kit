@@ -1933,3 +1933,269 @@ func genericPollingHelper[T any]() bool {
 	doWork()
 	return time.Since(start) > time.Millisecond
 }
+
+func genericPollingHelper2[T, U any]() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+var opaqueInvoke = func(fn func() bool) bool {
+	return fn()
+}
+
+type fnHolder struct {
+	fn func() bool
+}
+
+func TestIndexingBubbleUntrackedVariadicDiscardCaptureEscapeAndParallelReplace(t *testing.T) {
+	// Runtime slice indexing walks index expressions instead of treating them as generic type arguments.
+	callbacks := []func() bool{plainBoolHelper}
+	_ = callbacks[memIndex()]()
+	require.Eventually(t, genericPollingHelper2[int, string], 5*time.Second, 50*time.Millisecond)
+
+	// Factory-returned synctest.Test callback honors bubble context for defers and Now/Since origins,
+	// while still preserving outer wall-clock origins and reporting memory probes.
+	makeBubbleDefer := func() func(*testing.T) {
+		return func(t *testing.T) {
+			s := time.Now()
+			doWork()
+			defer assert.Less(t, time.Since(s), time.Second)
+		}
+	}
+	synctest.Test(t, makeBubbleDefer())
+
+	var bubbleDur time.Duration
+	makeBubbleAssign := func() func(*testing.T) {
+		return func(t *testing.T) {
+			s := time.Now()
+			doWork()
+			bubbleDur = time.Since(s)
+		}
+	}
+	synctest.Test(t, makeBubbleAssign())
+	assert.Less(t, bubbleDur, time.Second)
+
+	outerStart := time.Now()
+	var inheritedDur time.Duration
+	makeBubbleOuterStart := func() func(*testing.T) {
+		return func(t *testing.T) {
+			inheritedDur = time.Since(outerStart)
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+		}
+	}
+	synctest.Test(t, makeBubbleOuterStart())
+	assert.Less(t, inheritedDur, time.Second) // want "assert.Less compares wall-clock duration"
+
+	// Helpers stored in untracked non-blank destinations remain reachable.
+	var holder fnHolder
+	holder.fn = fieldMemHelper
+	_ = holder.fn()
+
+	var fnArr [1]func() bool
+	fnArr[0] = indexMemHelper
+	_ = fnArr[0]()
+
+	var fnSlot func() bool
+	fnPtr := &fnSlot
+	*fnPtr = derefMemHelper
+	_ = fnSlot()
+
+	// Variadic closure arguments merge all extra callbacks into the variadic parameter.
+	runVariadic := func(callbacks ...func() bool) {
+		for _, cb := range callbacks {
+			_ = cb()
+		}
+	}
+	runVariadic(plainBoolHelper, variadicMemHelper)
+
+	// Explicitly discarded factory results do not emit uncalled returned helpers,
+	// while factory setup bodies and non-discarded opaque-call arguments are still checked.
+	_, err := makeDiscardedMemPair()
+	_ = err
+	makeDiscardedMem()
+	makeDiscardedMemWithBadSetup(t)
+	_ = opaqueInvoke(makeOpaqueArgMem())
+
+	// Escaping closures capture per-call factory parameter bindings independently.
+	makeWrapped := func(cb func() bool) func() bool {
+		return func() bool {
+			return cb()
+		}
+	}
+	firstWrapped := makeWrapped(capturedParamTimedHelper)
+	secondWrapped := makeWrapped(plainBoolHelper)
+	_ = firstWrapped()
+	_ = secondWrapped()
+
+	// Local closure escaping through an ordinary call inside require.Eventually stays exempt,
+	// while one also passed outside polling still reports.
+	escapedCond := func() bool {
+		return escapedPollingOnlyHelper()
+	}
+	require.Eventually(t, func() bool {
+		return opaqueInvoke(escapedCond)
+	}, 5*time.Second, 50*time.Millisecond)
+
+	escapedMixed := func() bool {
+		return escapedMixedTimedHelper()
+	}
+	_ = opaqueInvoke(escapedMixed)
+	require.Eventually(t, func() bool {
+		return opaqueInvoke(escapedMixed)
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// Named helper forwarding a callback exclusively to require.Eventually exempts it;
+	// a direct-calling helper still flags it.
+	waitForPollingHelper(t, namedForwardedPollingOnlyHelper)
+	_ = directCallBoolHelper(namedDirectTimedHelper)
+
+	// Parallel subtest observes parent's final replacement on resume rather than pre-pause bindings,
+	// while preserving subtest-local variables set before t.Parallel().
+	replacedFn := replacedBeforeParallelMemHelper
+	t.Run("replaced-before-parallel", func(t *testing.T) {
+		t.Parallel()
+		_ = replacedFn()
+	})
+	replacedFn = plainBoolHelper
+
+	replacedPollFn := replacedBeforeParallelPollingHelper
+	require.Eventually(t, replacedPollFn, 5*time.Second, 50*time.Millisecond)
+	t.Run("replaced-before-parallel-polling", func(t *testing.T) {
+		t.Parallel()
+		_ = replacedPollFn()
+	})
+	replacedPollFn = plainBoolHelper
+
+	t.Run("subtest-local-preserved", func(t *testing.T) {
+		localDur := time.Since(outerStart)
+		t.Parallel()
+		assert.Less(t, localDur, time.Second) // want "assert.Less compares wall-clock duration"
+	})
+}
+
+func memIndex() int {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return 0
+}
+
+func fieldMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func indexMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func derefMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func variadicMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func makeDiscardedMemPair() (func() bool, error) {
+	return discardedPairMemHelper, nil
+}
+
+func discardedPairMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.Alloc > 0
+}
+
+func makeDiscardedMem() func() bool {
+	return discardedStandaloneMemHelper
+}
+
+func discardedStandaloneMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.Alloc > 0
+}
+
+func makeDiscardedMemWithBadSetup(t *testing.T) func() bool {
+	start := time.Now()
+	assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+	return discardedSetupMemHelper
+}
+
+func discardedSetupMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.Alloc > 0
+}
+
+func makeOpaqueArgMem() func() bool {
+	return opaqueArgMemHelper
+}
+
+func opaqueArgMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func capturedParamTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func escapedPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func escapedMixedTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func waitForPollingHelper(t *testing.T, fn func() bool) {
+	if fn == nil {
+		return
+	}
+	require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+}
+
+func namedForwardedPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func directCallBoolHelper(fn func() bool) bool {
+	return fn()
+}
+
+func namedDirectTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func replacedBeforeParallelMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.Alloc > 0
+}
+
+func replacedBeforeParallelPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}

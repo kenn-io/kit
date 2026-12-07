@@ -21,7 +21,10 @@ func runBenchfiles(paths []string, stdout io.Writer) (int, error) {
 		if benchfiles.Classify(path) == benchfiles.LangNone {
 			return 0, nil
 		}
-		findings := benchfiles.Scan(path, src)
+		findings, err := benchfiles.Scan(path, src)
+		if err != nil {
+			return 0, err
+		}
 		slashPath := filepath.ToSlash(path)
 		for _, f := range findings {
 			fmt.Fprintf(stdout, "%s:%d: %s: %s\n", slashPath, f.Line, f.Rule, f.Message)
