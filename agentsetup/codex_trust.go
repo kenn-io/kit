@@ -93,7 +93,7 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 		err = errors.Join(err, snapshotNew(ctx, cwds, attempted, before))
 		if err != nil {
 			_, _ = fmt.Fprintf(out, "Could not inspect Codex hooks: %v\n", err)
-			_, _ = fmt.Fprintln(out, "Setup won't offer to trust new Codex hooks. To review untrusted ones, open Codex and run /hooks.")
+			_, _ = fmt.Fprintln(out, "Setup won't offer to trust hooks in workspaces it couldn't inspect. Open Codex and run /hooks to review untrusted hooks.")
 		}
 	}
 	return before

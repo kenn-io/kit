@@ -312,7 +312,7 @@ func TestSnapshotErrorAndCheckOnly(t *testing.T) {
 				assert.Empty(t, data)
 			} else {
 				assert.Contains(t, string(data), "Could not inspect Codex hooks")
-				assert.Contains(t, string(data), "Setup won't offer to trust new Codex hooks. To review untrusted ones, open Codex and run /hooks.")
+				assert.Contains(t, string(data), "Setup won't offer to trust hooks in workspaces it couldn't inspect. Open Codex and run /hooks to review untrusted hooks.")
 				assert.NotContains(t, string(data), "Trust these")
 			}
 		})
@@ -328,16 +328,16 @@ func TestSnapshotColdStart(t *testing.T) {
 		deadline bool
 		trusted  bool
 	}{
-		{name: "slow start", limit: 3 * time.Second, trusted: true},
-		{name: "snapshot timeout", limit: time.Second},
-		{name: "caller deadline", limit: 3 * time.Second, deadline: true},
+		{name: "slow start", limit: 2 * time.Second, trusted: true},
+		{name: "snapshot timeout", limit: 25 * time.Millisecond},
+		{name: "caller deadline", limit: 2 * time.Second, deadline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Chdir(dir)
 			t.Setenv("CODEX_HOME", dir)
 			t.Setenv("SETUP_HELPER", "1")
-			t.Setenv("SETUP_START_DELAY", "1500ms")
+			t.Setenv("SETUP_START_DELAY", "100ms")
 			marker, path, log := filepath.Join(dir, "marker"), filepath.Join(dir, "hooks.json"), filepath.Join(dir, "trust.json")
 			t.Setenv("SETUP_CONSENT_MARKER", marker)
 			t.Setenv("SETUP_TRUST_WRITE_LOG", log)
@@ -369,7 +369,7 @@ func TestSnapshotColdStart(t *testing.T) {
 			ctx := t.Context()
 			if tc.deadline {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				ctx, cancel = context.WithTimeout(ctx, 25*time.Millisecond)
 				defer cancel()
 			}
 			_, err = run(ctx, Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, in, out)
@@ -390,7 +390,7 @@ func TestSnapshotColdStart(t *testing.T) {
 				assert.NotContains(t, string(written), ":stop:0:0")
 			} else {
 				assert.Contains(t, string(output), "Could not inspect Codex hooks")
-				assert.Contains(t, string(output), "open Codex and run /hooks")
+				assert.Contains(t, string(output), "Open Codex and run /hooks")
 				assert.NotContains(t, string(output), "Trust these")
 				_, err := os.Stat(log)
 				require.ErrorIs(t, err, os.ErrNotExist)
