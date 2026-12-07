@@ -890,3 +890,64 @@ func TestNestedUnwindingsThatOverlapShareTheOuterStopTimeout(t *testing.T) {
 		})
 	}
 }
+
+// A caller that treats a canceled build as a clean exit must still learn that
+// releasing what was built failed. The cause here is a join, as a constructor
+// may return, so the shape of the error cannot tell the two apart.
+func TestFailedUnwindingIsReportedApartFromItsCause(t *testing.T) {
+	canceled := errors.Join(errors.New("checkpoint store"), context.Canceled)
+	unreleased := errors.New("close store: disk full")
+	release := fx.StopHook(func() error { return unreleased })
+	startHookFails := fx.Invoke(func(lc fx.Lifecycle) {
+		lc.Append(release)
+		lc.Append(fx.StartHook(func() error { return canceled }))
+	})
+	for _, tt := range []struct {
+		name string
+		fail func(ctx context.Context) error
+	}{
+		{name: "new", fail: func(ctx context.Context) error {
+			_, err := lifecycle.New(ctx, nil, fx.Invoke(func(lc fx.Lifecycle) error {
+				lc.Append(release)
+				return canceled
+			}))
+			return err
+		}},
+		{name: "start", fail: func(ctx context.Context) error {
+			app, err := lifecycle.New(ctx, nil, startHookFails)
+			if err != nil {
+				return err
+			}
+			return app.Start(ctx)
+		}},
+		{name: "run", fail: func(ctx context.Context) error {
+			app, err := lifecycle.New(ctx, nil, startHookFails)
+			if err != nil {
+				return err
+			}
+			return app.Run(ctx)
+		}},
+		{name: "one_shot", fail: func(ctx context.Context) error {
+			return lifecycle.OneShot(ctx,
+				func(context.Context, *first) error { return canceled },
+				fx.Provide(func(lc fx.Lifecycle) *first {
+					lc.Append(release)
+					return &first{}
+				}),
+			)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.fail(t.Context())
+
+			unwound, ok := errors.AsType[*lifecycle.UnwindError](err)
+			require.True(t, ok, "the failed release must be readable apart from its cause: %v", err)
+			require.Same(t, canceled, unwound.Cause)
+			require.ErrorIs(t, unwound.Unwind, unreleased)
+			require.NotErrorIs(t, unwound.Unwind, context.Canceled)
+			require.ErrorIs(t, err, context.Canceled)
+			require.ErrorIs(t, err, unreleased)
+			require.EqualError(t, err, "checkpoint store\ncontext canceled\nclose store: disk full")
+		})
+	}
+}

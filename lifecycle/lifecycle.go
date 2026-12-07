@@ -93,6 +93,23 @@
 // Done is closed. A request made while inner start hooks are still to run
 // fails the inner Start, and with it the outer hook.
 //
+// # A failure whose unwinding also failed
+//
+// New, Start, Run and OneShot stop the application after a failure. When that
+// stop reports nothing, they return the failure as its own error value. When
+// a stop hook fails or the stop runs out of time, they return an *UnwindError
+// that holds the two apart:
+//
+//	app, err := lifecycle.New(ctx, logger, opts...)
+//	if unwound, ok := errors.AsType[*lifecycle.UnwindError](err); ok {
+//		// unwound.Cause is the constructor's failure.
+//		// unwound.Unwind is what the stop hooks reported.
+//	}
+//
+// A caller that treats one kind of failure as a clean exit, such as a
+// constructor canceled by a signal, checks that no UnwindError came with it.
+// errors.Is and errors.As on the returned error reach both parts.
+//
 // # What the application must do
 //
 // The guarantees hold for an application built this way:
@@ -179,6 +196,23 @@
 //     keeps the error it returned. A worker that was still pending when the
 //     group began to stop is cancelled too.
 //
+// Go and GoErr keep the record of a worker after it ends, and adding the name
+// again replaces it. That suits a fixed set of names. Add takes a Worker,
+// which has two more settings:
+//
+//   - Transient drops the record when the worker ends. A host that names a
+//     worker after one request sets it, so the records do not grow with the
+//     number of requests. The worker is still joined and named by Wait, and
+//     its failure is still logged under its name.
+//   - Finished is called with the worker's final record once Snapshot reports
+//     it. A host that wakes its own waiters there knows they read the final
+//     state. Waking them from a defer in the worker's function is too early:
+//     the function has not returned, so the record still says running.
+//
+// The record is set before the failure is logged, so a slow log write delays
+// neither Snapshot nor Finished. Wait still returns only after Finished has
+// returned and the failure is written, and Failure is closed after both.
+//
 // Workers records a failure and leaves the other workers running. What the
 // failure means is the application's decision. An application that only
 // reports it reads Snapshot. An application that stops on it waits on Failure
@@ -190,8 +224,10 @@
 //		return workers.Err()
 //	}
 //
-// When Wait runs out of time it names the workers still running, and those
-// are the workers Snapshot reports as running.
+// When Wait runs out of time it names the workers that have not ended: the
+// workers Snapshot reports as running, and a worker whose function has
+// returned while its Finished call or the write of its failure to the log has
+// not.
 package lifecycle
 
 import (
@@ -237,8 +273,9 @@ type App struct {
 // function fails, New runs the stop hooks registered so far, newest first, and
 // returns the failure without fx's dependency-path wrapping. ctx supplies the
 // values for that unwinding; its cancellation does not cut the unwinding
-// short, the fx stop timeout does. An unwinding that ran out of time adds an
-// error that matches ErrStopUnfinished.
+// short, the fx stop timeout does. When the unwinding reports an error too,
+// New returns an *UnwindError, and that error matches ErrStopUnfinished when
+// the unwinding ran out of time.
 //
 // When ctx comes from a start hook of another application, the unwinding also
 // ends within that application's stop timeout, and the time it takes is taken
@@ -281,7 +318,8 @@ func eventLogger(logger *slog.Logger) fxevent.Logger {
 // Start runs the start hooks in registration order. When a hook fails, ctx
 // ends first, or Stop is called before Start returns, Start runs no further
 // start hook and runs every registered stop hook before it returns an error.
-// A Start called after Stop returns that error too.
+// A Start called after Stop returns that error too. When the stop hooks
+// report an error as well, Start returns an *UnwindError.
 //
 // A start hook whose error matches ErrStopUnfinished has left a stop of its
 // own unfinished. Start then runs no stop hook, because the hooks would
@@ -362,13 +400,38 @@ func (a *App) start(ctx context.Context) (*stopBudget, error) {
 	}
 }
 
+// UnwindError is a failure whose unwinding failed too. New, Start, Run and
+// OneShot return one when the stop they run after a failure reports an error
+// or runs out of time. They return the failure as its own error value when
+// that stop reports nothing, so an UnwindError always has both parts.
+//
+// errors.AsType finds it, and errors.Is and errors.As reach both parts through
+// it. The cause may carry an UnwindError of its own, from an application a
+// constructor built and unwound. errors.AsType then finds that one when the
+// outer unwinding reported nothing, and it too says a release failed.
+type UnwindError struct {
+	// Cause is the failure that began the unwinding: what a constructor, an
+	// invoked function, a start hook, or OneShot's function returned, or the
+	// reason a start was canceled.
+	Cause error
+	// Unwind is what the stop reported: the errors of the stop hooks that
+	// failed, and how many did not run when the stop ran out of time.
+	Unwind error
+}
+
+// Error returns both messages, the cause first, on separate lines.
+func (e *UnwindError) Error() string { return e.Cause.Error() + "\n" + e.Unwind.Error() }
+
+// Unwrap returns the cause and the unwinding's error.
+func (e *UnwindError) Unwrap() []error { return []error{e.Cause, e.Unwind} }
+
 // withUnwind adds what the unwinding reported to the failure that caused it.
 // A clean unwinding leaves the failure as its own error value.
 func withUnwind(err, unwindErr error) error {
 	if unwindErr == nil {
 		return err
 	}
-	return errors.Join(err, unwindErr)
+	return &UnwindError{Cause: err, Unwind: unwindErr}
 }
 
 // Stop runs the stop hooks newest first, each at most once, until ctx ends.
@@ -450,6 +513,9 @@ func (a *App) Done() <-chan struct{} { return a.shutdown.done }
 // The exception is a start hook whose error matches ErrStopUnfinished. As in
 // Start, Run then runs no stop hook and returns an error that wraps the
 // hook's, whether or not a stop was asked for.
+//
+// When a start hook fails with no stop asked for, Run returns that failure,
+// or an *UnwindError when the stop hooks report an error too.
 func (a *App) Run(ctx context.Context) error {
 	startCtx, cancelStart := context.WithCancel(ctx)
 	// A start hook may wait for its context, so a stop asked for by a
@@ -651,7 +717,9 @@ func (h *hooks) pendingStops() int {
 // for no daemon connection never dials one.
 //
 // OneShot returns fn's error, or the constructor failure that kept fn from
-// running, as the same error value the function returned.
+// running, as the same error value the function returned. When stopping the
+// graph after that failure reports an error too, OneShot returns an
+// *UnwindError.
 func OneShot[P any](ctx context.Context, fn func(context.Context, P) error, opts ...fx.Option) error {
 	var params P
 	app, err := New(ctx, nil, fx.Options(opts...), fx.Populate(&params))

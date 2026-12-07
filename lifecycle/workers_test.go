@@ -300,3 +300,179 @@ func TestHeldWorkerIsPendingUntilTheApplicationStarts(t *testing.T) {
 		require.Equal(t, map[string]lifecycle.WorkerState{"sync": lifecycle.WorkerRunning}, states(workers.Snapshot()))
 	})
 }
+
+// gatedWriter holds every write until gate is closed, like a log sink that
+// is slow to accept a line.
+type gatedWriter struct {
+	gate <-chan struct{}
+	bytes.Buffer
+}
+
+func (w *gatedWriter) Write(p []byte) (int, error) {
+	<-w.gate
+	return w.Buffer.Write(p)
+}
+
+// A host names a worker after one request. Those records must not pile up,
+// and the worker must still be logged, reported and joined under its name.
+func TestTransientWorkerLeavesNoRecordOnceItEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		workers := lifecycle.NewWorkers()
+		workers.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+		release := make(chan struct{})
+		rejected := errors.New("remote rejected the push")
+		for name, run := range map[string]func() error{
+			"request:1": func() error { return nil },
+			"request:2": func() error { return rejected },
+			"request:3": func() error { panic("assignment to entry in nil map") },
+			"request:4": func() error { <-release; return nil },
+		} {
+			require.True(t, workers.Add(lifecycle.Worker{Name: name, Run: run, Transient: true}))
+		}
+		synctest.Wait()
+
+		require.Equal(t, map[string]lifecycle.WorkerState{"request:4": lifecycle.WorkerRunning},
+			states(workers.Snapshot()), "only the worker still running may have a record")
+		require.Contains(t, logs.String(), `msg="worker failed" worker=request:2 error="remote rejected the push"`)
+		require.Contains(t, logs.String(), `msg="worker panicked" worker=request:3 panic="assignment to entry in nil map"`)
+		// Either failed worker may be the first.
+		require.Regexp(t, `^worker request:[23]: `, workers.Err(), "a transient worker's failure must carry its name")
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		err := workers.Wait(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "workers did not stop: request:4:")
+
+		close(release)
+		require.NoError(t, workers.Wait(t.Context()))
+		require.Empty(t, workers.Snapshot())
+	})
+}
+
+// A host wakes its own waiters from Finished. They must read the final
+// record, also while the failure is still being written to the log, and Wait
+// must still hold until that write is done.
+func TestFinishedRunsOnceTheRecordIsFinalAndBeforeTheFailureIsLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// A synctest bubble starts its clock at this instant.
+		start := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+		written := make(chan struct{})
+		logs := &gatedWriter{gate: written}
+		workers := lifecycle.NewWorkers()
+		workers.SetLogger(slog.New(slog.NewTextHandler(logs, nil)))
+		rejected := errors.New("remote rejected the push")
+		type report struct {
+			final    lifecycle.WorkerSnapshot
+			snapshot []lifecycle.WorkerSnapshot
+		}
+		reports := make(chan report, 1)
+		require.True(t, workers.Add(lifecycle.Worker{
+			Name: "sync",
+			Run: func() error {
+				time.Sleep(3 * time.Second)
+				return rejected
+			},
+			Finished: func(final lifecycle.WorkerSnapshot) {
+				reports <- report{final: final, snapshot: workers.Snapshot()}
+			},
+		}))
+
+		got := <-reports
+		require.Equal(t, lifecycle.WorkerFailed, got.final.State)
+		require.Same(t, rejected, got.final.Err)
+		require.Equal(t, start.Add(3*time.Second), got.final.FinishedAt.UTC())
+		require.Equal(t, []lifecycle.WorkerSnapshot{got.final}, got.snapshot,
+			"Finished ran before Snapshot reported the final record")
+
+		joined := make(chan error, 1)
+		go func() { joined <- workers.Wait(t.Context()) }()
+		synctest.Wait()
+		require.Empty(t, joined, "Wait returned before the failure was written to the log")
+		select {
+		case <-workers.Failure():
+			require.Fail(t, "Failure was closed before the failure was written to the log")
+		default:
+		}
+
+		close(written)
+		require.NoError(t, <-joined)
+		require.Contains(t, logs.String(), `msg="worker failed" worker=sync error="remote rejected the push"`)
+		require.ErrorIs(t, workers.Err(), rejected)
+	})
+}
+
+// Finished runs on a goroutine the group owns, so Wait joins it. A worker
+// whose Finished has not returned is named, although its record is final.
+func TestWaitNamesWorkerWhoseFinishedHasNotReturned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		workers := lifecycle.NewWorkers()
+		release := make(chan struct{})
+		require.True(t, workers.Add(lifecycle.Worker{
+			Name:     "probe",
+			Run:      func() error { return nil },
+			Finished: func(lifecycle.WorkerSnapshot) { <-release },
+		}))
+		// Let the worker return before the group begins to stop.
+		synctest.Wait()
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		err := workers.Wait(ctx)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "workers did not stop: probe:")
+		require.Equal(t, map[string]lifecycle.WorkerState{"probe": lifecycle.WorkerCompleted}, states(workers.Snapshot()))
+		close(release)
+		require.NoError(t, workers.Wait(t.Context()))
+	})
+}
+
+// A host's waiters must be released for a worker that never ran, too.
+func TestFinishedRunsForHeldWorkerTheGroupDropped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		workers := lifecycle.NewWorkers()
+		workers.Hold()
+		ran := false
+		var finals []lifecycle.WorkerSnapshot
+		require.True(t, workers.Add(lifecycle.Worker{
+			Name:      "request:1",
+			Run:       func() error { ran = true; return nil },
+			Transient: true,
+			Finished:  func(final lifecycle.WorkerSnapshot) { finals = append(finals, final) },
+		}))
+		time.Sleep(2 * time.Second)
+
+		require.NoError(t, workers.Wait(t.Context()))
+
+		require.False(t, ran)
+		require.Len(t, finals, 1)
+		require.Equal(t, lifecycle.WorkerCancelled, finals[0].State)
+		require.Zero(t, finals[0].StartedAt)
+		require.Equal(t, time.Date(2000, time.January, 1, 0, 0, 2, 0, time.UTC), finals[0].FinishedAt.UTC())
+		require.Empty(t, workers.Snapshot(), "a transient worker kept its record after the group dropped it")
+	})
+}
+
+func TestPanicInFinishedIsLoggedAndTheWorkerIsStillJoined(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		workers := lifecycle.NewWorkers()
+		workers.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+		require.True(t, workers.Add(lifecycle.Worker{
+			Name:     "probe",
+			Run:      func() error { return nil },
+			Finished: func(lifecycle.WorkerSnapshot) { panic("assignment to entry in nil map") },
+		}))
+		// Let the worker return before the group begins to stop.
+		synctest.Wait()
+
+		require.NoError(t, workers.Wait(t.Context()), "a worker whose Finished panicked was never joined")
+
+		require.Contains(t, logs.String(), `msg="worker's Finished panicked" worker=probe panic="assignment to entry in nil map"`)
+		require.Contains(t, logs.String(), "TestPanicInFinishedIsLoggedAndTheWorkerIsStillJoined",
+			"the log must carry the stack of the panic")
+		require.Equal(t, map[string]lifecycle.WorkerState{"probe": lifecycle.WorkerCompleted}, states(workers.Snapshot()))
+	})
+}
