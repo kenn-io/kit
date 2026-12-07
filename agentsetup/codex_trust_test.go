@@ -312,6 +312,88 @@ func TestSnapshotErrorAndCheckOnly(t *testing.T) {
 				assert.Empty(t, data)
 			} else {
 				assert.Contains(t, string(data), "Could not inspect Codex hooks")
+				assert.Contains(t, string(data), "Setup won't offer to trust new Codex hooks. To review untrusted ones, open Codex and run /hooks.")
+				assert.NotContains(t, string(data), "Trust these")
+			}
+		})
+	}
+}
+
+func TestSnapshotColdStart(t *testing.T) {
+	assert.GreaterOrEqual(t, snapshotLimit, 15*time.Second)
+	assert.Equal(t, codexapp.ColdStartLimit, snapshotLimit)
+	for _, tc := range []struct {
+		name     string
+		limit    time.Duration
+		deadline bool
+		trusted  bool
+	}{
+		{name: "slow start", limit: 3 * time.Second, trusted: true},
+		{name: "snapshot timeout", limit: time.Second},
+		{name: "caller deadline", limit: 3 * time.Second, deadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			t.Setenv("CODEX_HOME", dir)
+			t.Setenv("SETUP_HELPER", "1")
+			t.Setenv("SETUP_START_DELAY", "1500ms")
+			marker, path, log := filepath.Join(dir, "marker"), filepath.Join(dir, "hooks.json"), filepath.Join(dir, "trust.json")
+			t.Setenv("SETUP_CONSENT_MARKER", marker)
+			t.Setenv("SETUP_TRUST_WRITE_LOG", log)
+			t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
+			testserver.InstallExecutable(t, "codex")
+			require.NoError(t, os.WriteFile(marker, []byte("present"), 0o600))
+			prefix := `{"hooks":{"Stop":[{"hooks":[{"command":"existing"}]}`
+			require.NoError(t, os.WriteFile(path, []byte(prefix+`]}}`), 0o600))
+			old := codexapp.Hook{SourcePath: path, Key: path + ":stop:0:0", CurrentHash: "new", EventName: "Stop", Command: "existing", TrustStatus: "untrusted", Enabled: true}
+			fresh := codexapp.Hook{SourcePath: path, Key: path + ":stop:1:0", CurrentHash: "fresh", EventName: "Stop", Command: "fresh", TrustStatus: "untrusted", Enabled: true}
+			previousTerminal, previousLimit := isTerminal, snapshotLimit
+			isTerminal, snapshotLimit = func(int) bool { return true }, tc.limit
+			t.Cleanup(func() { isTerminal, snapshotLimit = previousTerminal, previousLimit })
+			in, writer, err := os.Pipe()
+			require.NoError(t, err)
+			defer in.Close()
+			_, err = writer.WriteString("y\n")
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			out, err := os.CreateTemp(dir, "output")
+			require.NoError(t, err)
+			defer out.Close()
+			item := Item{Name: "custom hook", workspaceDir: dir, Install: func(context.Context) error {
+				return os.WriteFile(path, []byte(prefix+`,{"hooks":[{"command":"fresh"}]}]}}`), 0o600)
+			}, Check: func(ctx context.Context) (Status, error) {
+				codexapp.ReportHooks(ctx, dir, []codexapp.Hook{old, fresh})
+				return Status{State: StateUntrusted}, nil
+			}}
+			ctx := t.Context()
+			if tc.deadline {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				defer cancel()
+			}
+			_, err = run(ctx, Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, in, out)
+			if tc.deadline {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			} else {
+				require.NoError(t, err)
+			}
+			output, err := os.ReadFile(out.Name())
+			require.NoError(t, err)
+			if tc.trusted {
+				assert.Contains(t, string(output), "Trust these 1 example hooks")
+				assert.Contains(t, string(output), `"fresh"`)
+				assert.NotContains(t, string(output), "existing")
+				written, err := os.ReadFile(log)
+				require.NoError(t, err)
+				assert.Contains(t, string(written), "fresh")
+				assert.NotContains(t, string(written), ":stop:0:0")
+			} else {
+				assert.Contains(t, string(output), "Could not inspect Codex hooks")
+				assert.Contains(t, string(output), "open Codex and run /hooks")
+				assert.NotContains(t, string(output), "Trust these")
+				_, err := os.Stat(log)
+				require.ErrorIs(t, err, os.ErrNotExist)
 			}
 		})
 	}

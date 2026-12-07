@@ -17,6 +17,7 @@ import (
 )
 
 var isTerminal = term.IsTerminal
+var snapshotLimit = codexapp.ColdStartLimit
 
 func terminal(v any) bool {
 	f, ok := v.(*os.File)
@@ -24,7 +25,7 @@ func terminal(v any) bool {
 }
 
 func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd, codexapp.DefaultLimit)
+	client, err := codexapp.Start(ctx, "codex", cwd, snapshotLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +93,7 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 		err = errors.Join(err, snapshotNew(ctx, cwds, attempted, before))
 		if err != nil {
 			_, _ = fmt.Fprintf(out, "Could not inspect Codex hooks: %v\n", err)
+			_, _ = fmt.Fprintln(out, "Setup won't offer to trust new Codex hooks. To review untrusted ones, open Codex and run /hooks.")
 		}
 	}
 	return before

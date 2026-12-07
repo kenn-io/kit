@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"go.kenn.io/kit/internal/codexapp/testserver"
 )
@@ -34,6 +35,9 @@ func runHelper() int {
 		return 0
 	}
 	input := bufio.NewScanner(os.Stdin)
+	if delay, err := time.ParseDuration(os.Getenv("SETUP_START_DELAY")); err == nil {
+		time.Sleep(delay) //nolint:kennlint // sleeptest: simulate a slow Codex startup
+	}
 	if testserver.Handshake(input, os.Stdout) != nil {
 		return 2
 	}
