@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/search/sqlquery"
@@ -32,7 +33,7 @@ type windowNeighbor[K comparable] struct {
 // fresh QueryGeneration at that limit. If it returns false, use QueryGeneration
 // instead. Both calls must see the same data.
 func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
-	if limit < 1 {
+	if limit < 1 || w.neighbors == nil {
 		return nil, false
 	}
 	if limit >= len(w.neighbors) {
@@ -49,10 +50,17 @@ func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
 	var hits []vector.Hit[K]
 	for _, neighbor := range w.neighbors[:limit] {
 		if neighbor.hit != nil {
-			hits = append(hits, *neighbor.hit)
+			hits = append(hits, cloneWindowHit(*neighbor.hit))
 		}
 	}
 	return hits, true
+}
+
+func cloneWindowHit[K comparable](hit vector.Hit[K]) vector.Hit[K] {
+	if revision, ok := hit.Revision.([]byte); ok {
+		hit.Revision = slices.Clone(revision)
+	}
+	return hit
 }
 
 // CandidateQuery describes a bounded chunk search in a single generation.
@@ -170,7 +178,7 @@ ORDER BY ranked.raw_rank`
 		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out Window[K]
+	out := Window[K]{neighbors: make([]windowNeighbor[K], 0)}
 	for rows.Next() {
 		var doc sql.Null[K]
 		var chunk sql.Null[int]
@@ -192,8 +200,10 @@ ORDER BY ranked.raw_rank`
 			if rank == limit {
 				out.ProbeScore, out.HasProbe = score, true
 			} else {
-				neighbor.hit = &vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score}
-				out.Hits = append(out.Hits, *neighbor.hit)
+				hit := vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score}
+				out.Hits = append(out.Hits, hit)
+				cached := cloneWindowHit(hit)
+				neighbor.hit = &cached
 			}
 		}
 		out.neighbors = append(out.neighbors, neighbor)

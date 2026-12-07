@@ -2,6 +2,7 @@ package sqlitevec_test
 
 import (
 	"database/sql"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -12,6 +13,53 @@ import (
 	"go.kenn.io/kit/vector"
 	"go.kenn.io/kit/vector/sqlitevec"
 )
+
+func TestQueryGenerationWindowPrefixRequiresObservedWindow(t *testing.T) {
+	var zero sqlitevec.Window[int64]
+	_, ok := zero.Prefix(1)
+	assert.False(t, ok)
+	w := sqlitevec.Window[int64]{Hits: []vector.Hit[int64]{{Doc: 1}}}
+	_, ok = w.Prefix(1)
+	assert.False(t, ok)
+
+	_, store := setup(t)
+	require.NoError(t, store.EnsureGeneration(t.Context(), 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	empty, err := store.QueryGenerationWindow(t.Context(), 1, vector.Vector{1, 0, 0}, 2)
+	require.NoError(t, err)
+	hits, ok := empty.Prefix(1)
+	assert.True(t, ok)
+	assert.Empty(t, hits)
+}
+
+func TestQueryGenerationWindowPrefixCopiesBlobRevisions(t *testing.T) {
+	ctx := t.Context()
+	db, err := openSQLiteTestDB(t, filepath.Join(t.TempDir(), "vec.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER, rev BLOB NOT NULL);
+INSERT INTO messages (id, body, rev) VALUES (1, 'a', x'0102'), (2, 'b', x'0304')`)
+	require.NoError(t, err)
+	store, err := sqlitevec.New[int64, int64](ctx, db, sqlitevec.Schema{DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen", RevisionColumn: "rev", VectorsPrefix: "message_vectors"})
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	for id, v := range []vector.Vector{{1, 0, 0}, {0, 1, 0}} {
+		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), []byte{byte(2*id + 1), byte(2*id + 2)}, []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
+	}
+	query := vector.Vector{1, 0, 0}
+	w, err := store.QueryGenerationWindow(ctx, 1, query, 3)
+	require.NoError(t, err)
+	require.Len(t, w.Hits, 2)
+	w.Hits[0].Revision.([]byte)[0] = 99
+	first, ok := w.Prefix(1)
+	require.True(t, ok)
+	require.Equal(t, []byte{1, 2}, first[0].Revision)
+	first[0].Revision.([]byte)[1] = 99
+	second, ok := w.Prefix(1)
+	require.True(t, ok)
+	fresh, err := store.QueryGeneration(ctx, 1, query, 1)
+	require.NoError(t, err)
+	assert.Equal(t, fresh, second)
+}
 
 func TestQueryGenerationWindowReportsRawProbePastFilteredRows(t *testing.T) {
 	ctx := t.Context()
