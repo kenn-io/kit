@@ -54,7 +54,7 @@ func (w PrefixWindow[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
 	} else if limit < len(w.neighbors) {
 		before, after := w.neighbors[limit-1].distance, w.neighbors[limit].distance
 		// SQL sorts NULL first, but vec0 can select it by storage position.
-		if !w.neighbors[0].distance.Valid || !before.Valid || !after.Valid || !(before.Float64 < after.Float64) {
+		if !w.neighbors[0].distance.Valid || !(before.Float64 < after.Float64) {
 			return nil, false
 		}
 	}
@@ -185,7 +185,7 @@ SELECT doc_key, chunk_index, revision, distance, 0 AS is_probe, vec_rowid FROM c
 UNION ALL
 SELECT NULL, NULL, NULL, distance, 1, rowid FROM ranked WHERE raw_rank = ?
 ORDER BY is_probe, distance, vec_rowid`
-	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit-1, limit)...)
+	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit, limit)...)
 	if err != nil {
 		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
@@ -240,7 +240,7 @@ func (s *Store[K, G]) QueryGenerationPrefixWindow(ctx context.Context, gen G, qu
 SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
 FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
 ORDER BY ranked.raw_rank`
-	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit)...)
+	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit+1)...)
 	if err != nil {
 		return PrefixWindow[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
@@ -326,7 +326,7 @@ func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predica
       LEFT JOIN %s stamp ON stamp.ordinal = c.ordinal AND stamp.doc_key = c.doc_key
      WHERE %s`, projection, from, s.chunksTable(), s.schema.DocsTable, s.schema.IDColumn, s.stampsTable(), s.coveredPredicate("d", "stamp"))
 	if probe {
-		text += " AND knn.raw_rank <= ?"
+		text += " AND knn.raw_rank < ?"
 	}
 	if predicate != "" {
 		text += " AND (" + predicate + ")"

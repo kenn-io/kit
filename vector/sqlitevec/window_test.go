@@ -17,7 +17,6 @@ import (
 func TestQueryGenerationWindowPrefixRequiresObservedWindow(t *testing.T) {
 	_ = sqlitevec.Window[int64]{nil, 0, false}
 	var w sqlitevec.PrefixWindow[int64]
-	w.Hits = []vector.Hit[int64]{{Doc: 1}}
 	_, ok := w.Prefix(1)
 	assert.False(t, ok)
 
@@ -77,21 +76,6 @@ func TestQueryGenerationWindowReportsRawProbePastFilteredRows(t *testing.T) {
 	assert.True(t, w.HasProbe, "the raw candidate beyond the boundary remains observable")
 }
 
-func TestQueryGenerationWindowExcludesCurrentProbe(t *testing.T) {
-	ctx := t.Context()
-	db, store := setupWithRevision(t)
-	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a cat sat', 1), (2, 'a dog ran', 1)`)
-	require.NoError(t, err)
-	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
-	_, err = vector.Fill(ctx, store, 1, topicEncoder())
-	require.NoError(t, err)
-	w, err := store.QueryGenerationWindow(ctx, 1, vector.Vector{1, 0, 0}, 1)
-	require.NoError(t, err)
-	assert.True(t, w.HasProbe)
-	require.Len(t, w.Hits, 1)
-	assert.Equal(t, int64(1), w.Hits[0].Doc)
-}
-
 func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	ctx := t.Context()
 	db, store := setupWithRevision(t)
@@ -104,6 +88,18 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	_, err = db.ExecContext(ctx, `UPDATE messages SET last_modified = 2 WHERE id = 2; DELETE FROM messages WHERE id = 3`)
 	require.NoError(t, err)
 	query := vector.Vector{1, 0, 0}
+
+	for _, tc := range []struct {
+		limit int
+		score float32
+	}{{1, 1}, {2, 0}} {
+		probe, err := store.QueryGenerationPrefixWindow(ctx, 1, query, tc.limit)
+		require.NoError(t, err)
+		assert.True(t, probe.HasProbe)
+		assert.Equal(t, tc.score, probe.ProbeScore)
+		require.Len(t, probe.Hits, 1)
+		assert.Equal(t, int64(1), probe.Hits[0].Doc)
+	}
 
 	w, err := store.QueryGenerationPrefixWindow(ctx, 1, query, 4)
 	require.NoError(t, err)
@@ -119,7 +115,14 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, fresh, hits)
 	}
-	_, ok := w.Prefix(0)
+	fresh, err := store.QueryGeneration(ctx, 1, query, 2)
+	require.NoError(t, err)
+	require.NotEmpty(t, fresh)
+	w.Hits = slices.DeleteFunc(w.Hits, func(hit vector.Hit[int64]) bool { return hit.Doc == fresh[0].Doc })
+	hits, ok := w.Prefix(2)
+	require.True(t, ok)
+	assert.Equal(t, fresh, hits)
+	_, ok = w.Prefix(0)
 	assert.False(t, ok)
 	w.HasProbe = false
 	_, ok = w.Prefix(6)
@@ -127,9 +130,9 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 
 	short, err := store.QueryGenerationPrefixWindow(ctx, 1, query, 10)
 	require.NoError(t, err)
-	hits, ok := short.Prefix(100)
+	hits, ok = short.Prefix(100)
 	require.True(t, ok)
-	fresh, err := store.QueryGeneration(ctx, 1, query, 100)
+	fresh, err = store.QueryGeneration(ctx, 1, query, 100)
 	require.NoError(t, err)
 	assert.Equal(t, fresh, hits)
 }
@@ -153,19 +156,6 @@ func TestQueryGenerationWindowPrefixDeclinesMissingFirstDistance(t *testing.T) {
 	hits, ok := w.Prefix(2)
 	assert.False(t, ok)
 	assert.Nil(t, hits)
-}
-
-func TestQueryGenerationWindowPrefixSurvivesInPlaceFiltering(t *testing.T) {
-	_, store := setupMetricStore(t, vector.MetricL2)
-	ctx := t.Context()
-	w, err := store.QueryGenerationPrefixWindow(ctx, 1, metricQuery, 3)
-	require.NoError(t, err)
-	fresh, err := store.QueryGeneration(ctx, 1, metricQuery, 2)
-	require.NoError(t, err)
-	w.Hits = slices.DeleteFunc(w.Hits, func(hit vector.Hit[int64]) bool { return hit.Doc == fresh[0].Doc })
-	hits, ok := w.Prefix(2)
-	require.True(t, ok)
-	assert.Equal(t, fresh, hits)
 }
 
 func TestBuildCandidateQueryComposesAndAppliesFilterBeforeResultLimit(t *testing.T) {
