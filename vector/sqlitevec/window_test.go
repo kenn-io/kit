@@ -78,6 +78,19 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	assert.Equal(t, fresh, hits)
 }
 
+func TestQueryGenerationWindowPrefixInnerProduct(t *testing.T) {
+	_, store := setupMetricStore(t, vector.MetricInnerProduct)
+	ctx := t.Context()
+	w, err := store.QueryGenerationWindow(ctx, 1, metricQuery, 3)
+	require.NoError(t, err)
+	hits, ok := w.Prefix(2)
+	require.True(t, ok)
+	fresh, err := store.QueryGeneration(ctx, 1, metricQuery, 2)
+	require.NoError(t, err)
+	require.Len(t, fresh, 2)
+	assert.Equal(t, fresh, hits)
+}
+
 func TestBuildCandidateQueryComposesAndAppliesFilterBeforeResultLimit(t *testing.T) {
 	ctx := t.Context()
 	db, store := setupWithRevision(t)
