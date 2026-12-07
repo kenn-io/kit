@@ -2199,3 +2199,68 @@ func replacedBeforeParallelPollingHelper() bool {
 	doWork()
 	return time.Since(start) > time.Millisecond
 }
+
+func makeDiscardedInlineMemPair() (func(), error) {
+	var setup runtime.MemStats
+	runtime.ReadMemStats(&setup) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return func() {
+		var discarded runtime.MemStats
+		runtime.ReadMemStats(&discarded)
+	}, nil
+}
+
+func passthroughCond(fn func() bool) func() bool {
+	return fn
+}
+
+func passthroughPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func passthroughDirectTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+type methodCtorHolder struct{}
+
+func newMemMethodHolder() methodCtorHolder {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return methodCtorHolder{}
+}
+
+func (methodCtorHolder) cleanHelperMethod() {}
+
+func TestDiscardedInlinePassthroughAndMethodCtor(t *testing.T) {
+	// Discarded inline callback from a named factory does not warn; setup still warns.
+	_, err := makeDiscardedInlineMemPair()
+	_ = err
+
+	// Discarded inline callback from a local factory does not warn; setup still warns.
+	makeLocalInline := func() func() {
+		var setup runtime.MemStats
+		runtime.ReadMemStats(&setup) // want "runtime.ReadMemStats probes process-global allocations or memory"
+		return func() {
+			var discarded runtime.MemStats
+			runtime.ReadMemStats(&discarded)
+		}
+	}
+	_ = makeLocalInline()
+	makeLocalInline()
+
+	// Callback returned unchanged through a helper preserves polling exemption and direct reporting.
+	start := time.Now()
+	require.Eventually(t, passthroughCond(passthroughPollingOnlyHelper), 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, passthroughCond(func() bool {
+		return time.Since(start) > time.Millisecond
+	}), 5*time.Second, 50*time.Millisecond)
+	direct := passthroughCond(passthroughDirectTimedHelper)
+	_ = direct()
+
+	// Constructor expression before a helper method is still walked.
+	newMemMethodHolder().cleanHelperMethod()
+}
