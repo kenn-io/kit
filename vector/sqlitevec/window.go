@@ -48,6 +48,7 @@ func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
 		limit = len(w.neighbors)
 	} else if limit < len(w.neighbors) {
 		before, after := w.neighbors[limit-1].distance, w.neighbors[limit].distance
+		// SQL sorts NULL first, but vec0 can select it by storage position.
 		if !w.neighbors[0].distance.Valid || !before.Valid || !after.Valid || !(before.Float64 < after.Float64) {
 			return nil, false
 		}
