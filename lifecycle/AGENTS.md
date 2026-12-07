@@ -52,11 +52,12 @@ does belong to the caller.
   `Stop` is called. `Run` returns once a stop is asked for, and returns what
   the stop hooks reported. Never let `Run` keep waiting after a `Stop`: the
   application holds nothing by then.
-- In `Run`, a stop asked for before startup finishes is a clean exit, whatever
-  the start hook that was running returns. `Run` then returns only what the
-  stop hooks reported. `Run` reads each request itself to decide that. The
-  hook returns its own error, and the goroutine that cancels the start on a
-  shutdown request may not have run yet.
+- In `Run`, a stop asked for before startup finishes cancels the context of
+  the start hook that is running, because that hook may wait for its context
+  while `Stop` waits for the hook. It is a clean exit, whatever the hook
+  returns. `Run` then returns only what the stop hooks reported. `Run` reads
+  each request itself to decide that. The hook returns its own error, and the
+  goroutine that cancels the start may not have run yet.
 - Never install a signal handler. The caller cancels the context it passes.
 - `Workers` never cancels a worker's context. `Attach` registers `Wait` as its
   stop hook, so the application's cancel hook must be registered after

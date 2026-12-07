@@ -333,14 +333,18 @@ func (a *App) Done() <-chan struct{} { return a.shutdown.done }
 // component requests shutdown, or Stop is called. Run returns what the stop
 // hooks reported, also when another caller's Stop ran them.
 //
-// A stop asked for before startup finishes is a clean exit, whatever the
-// start hook that was running returns. Run then returns only what the stop
-// hooks reported.
+// A stop asked for before startup finishes cancels the context of the start
+// hook that is running. It is a clean exit, whatever that hook returns: Run
+// then returns only what the stop hooks reported.
 func (a *App) Run(ctx context.Context) error {
 	startCtx, cancelStart := context.WithCancel(ctx)
+	// A start hook may wait for its context, so a stop asked for by a
+	// component or through Stop has to cancel the start.
 	go func() {
 		select {
 		case <-a.Done():
+			cancelStart()
+		case <-a.stopping.done:
 			cancelStart()
 		case <-startCtx.Done():
 		}

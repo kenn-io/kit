@@ -222,6 +222,30 @@ func TestRunReportsOnlyTheCleanupWhenStopIsCalledDuringStartup(t *testing.T) {
 	})
 }
 
+// A start hook may wait for its context. Run must cancel the start when Stop
+// is called. Otherwise Stop waits for the hook, and the hook waits for a
+// cancellation that never comes.
+func TestRunCancelsTheStartWhenStopIsCalled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var stopped stopLog
+		var app *lifecycle.App
+		stopResult := make(chan error, 1)
+		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
+			lc.Append(stopped.hook("store"))
+			lc.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+				go func() { stopResult <- app.Stop(t.Context()) }()
+				<-ctx.Done()
+				return ctx.Err()
+			}})
+		}))
+		require.NoError(t, err)
+
+		require.NoError(t, app.Run(t.Context()))
+		require.NoError(t, <-stopResult)
+		require.Equal(t, stopLog{"store"}, stopped)
+	})
+}
+
 // A Stop called while Run is serving releases everything the application
 // holds, so Run must return instead of waiting for its context.
 func TestRunReturnsWhenStopIsCalled(t *testing.T) {
