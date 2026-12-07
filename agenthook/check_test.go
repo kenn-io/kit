@@ -75,7 +75,7 @@ func runHookCheckHelper(mode string) int {
 		return 0
 	}
 	if mode == "delayed-init" && firstLaunch {
-		time.Sleep(1500 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess startup
+		time.Sleep(3 * time.Second) //nolint:kennlint // sleeptest: simulate a slow subprocess startup
 	}
 	if err := testserver.Handshake(input, os.Stdout); err != nil {
 		return 6
@@ -121,7 +121,7 @@ func runHookCheckHelper(mode string) int {
 		switch request.Method {
 		case "config/read":
 			if mode == "delayed-init" {
-				time.Sleep(600 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess response
+				time.Sleep(1200 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess response
 			}
 			if request.Params["includeLayers"] != false || request.Params["cwd"] != cwd {
 				return 11
@@ -233,6 +233,10 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" || tc.mode == "first-rpc-timeout" {
 				setCodexTimeout(t, 3500*time.Millisecond)
+				if tc.mode == "delayed-init" {
+					codexCheckTimeout = 7 * time.Second
+					codexAttemptLimit = 4400 * time.Millisecond
+				}
 			}
 			if tc.mode == "windows-command" && runtime.GOOS != "windows" {
 				t.Skip("CommandWindows is selected on Windows")
@@ -326,7 +330,12 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 			}
 			ctx := t.Context()
-			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" {
+			if tc.mode == "delayed-init" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 9*time.Second)
+				defer cancel()
+			}
+			if tc.mode == "retry-deadline" {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, 4500*time.Millisecond)
 				defer cancel()
