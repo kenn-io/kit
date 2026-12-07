@@ -167,14 +167,16 @@ func isNonHelperTestDecl(fn *ast.FuncDecl) bool {
 }
 
 type helperEdge struct {
-	target        types.Object
-	retLit        *ast.FuncLit
-	paramIdxPlus1 int
-	isRecv        bool
-	inBubble      bool
-	inPolling     bool
-	execOnly      bool
-	isMethodExpr  bool
+	target           types.Object
+	retLit           *ast.FuncLit
+	paramIdxPlus1    int
+	litParamOwner    *ast.FuncLit
+	litParamIdxPlus1 int
+	isRecv           bool
+	inBubble         bool
+	inPolling        bool
+	execOnly         bool
+	isMethodExpr     bool
 }
 
 type paramUse struct {
@@ -202,17 +204,21 @@ type helperReach struct {
 	returnedLitOutsideTiming map[*ast.FuncLit]bool
 	helpers                  map[types.Object]*ast.FuncDecl
 	helperReturns            map[types.Object][][]helperEdge
+	helperReturnLits         map[types.Object][]map[*ast.FuncLit]*boundLitEnv
 	litReturns               map[*ast.FuncLit][][]helperEdge
+	litParams                map[*ast.FuncLit]helperParamInfo
 	helperParams             map[types.Object]helperParamInfo
 	testHelpers              map[*ast.FuncDecl]map[types.Object]bool
 	testHelpersOutsideTiming map[*ast.FuncDecl]map[types.Object]bool
 }
 
 type helperSummary struct {
-	edges       []helperEdge
-	returnEdges [][]helperEdge
-	litReturns  map[*ast.FuncLit][][]helperEdge
-	paramInfo   helperParamInfo
+	edges           []helperEdge
+	returnEdges     [][]helperEdge
+	returnBoundLits []map[*ast.FuncLit]*boundLitEnv
+	litReturns      map[*ast.FuncLit][][]helperEdge
+	litParams       map[*ast.FuncLit]helperParamInfo
+	paramInfo       helperParamInfo
 }
 
 func equalReturnEdges(a, b [][]helperEdge) bool {
@@ -243,7 +249,9 @@ func reachableTestHelpers(
 	inBubble func(ast.Node) bool,
 ) helperReach {
 	helperReturns := map[types.Object][][]helperEdge{}
+	helperReturnLits := map[types.Object][]map[*ast.FuncLit]*boundLitEnv{}
 	litReturns := map[*ast.FuncLit][][]helperEdge{}
+	litParams := map[*ast.FuncLit]helperParamInfo{}
 	helperParams := map[types.Object]helperParamInfo{}
 	edgeCache := map[*ast.BlockStmt][]helperEdge{}
 	reach := helperReach{
@@ -255,7 +263,9 @@ func reachableTestHelpers(
 		returnedLitOutsideTiming: map[*ast.FuncLit]bool{},
 		helpers:                  helpers,
 		helperReturns:            helperReturns,
+		helperReturnLits:         helperReturnLits,
 		litReturns:               litReturns,
+		litParams:                litParams,
 		helperParams:             helperParams,
 		testHelpers:              make(map[*ast.FuncDecl]map[types.Object]bool, len(testFuncs)),
 		testHelpersOutsideTiming: make(map[*ast.FuncDecl]map[types.Object]bool, len(testFuncs)),
@@ -268,15 +278,25 @@ func reachableTestHelpers(
 			if fn.Body == nil {
 				continue
 			}
-			s := collectBodyHelperSummary(pass, fn, helpers, helperReturns, litReturns, helperParams, inBubble)
+			s := collectBodyHelperSummary(pass, fn, helpers, helperReturns, helperReturnLits, litReturns, litParams, helperParams, inBubble)
 			edgeCache[fn.Body] = s.edges
 			if !equalReturnEdges(helperReturns[obj], s.returnEdges) {
 				helperReturns[obj] = s.returnEdges
 				changed = true
 			}
+			if !equalBoundLitMaps(helperReturnLits[obj], s.returnBoundLits) {
+				helperReturnLits[obj] = s.returnBoundLits
+				changed = true
+			}
 			for lit, re := range s.litReturns {
 				if !equalReturnEdges(litReturns[lit], re) {
 					litReturns[lit] = re
+					changed = true
+				}
+			}
+			for lit, lp := range s.litParams {
+				if prev, had := litParams[lit]; !had || !equalParamInfo(prev, lp) {
+					litParams[lit] = lp
 					changed = true
 				}
 			}
@@ -296,7 +316,7 @@ func reachableTestHelpers(
 		if edges, ok := edgeCache[fn.Body]; ok {
 			return edges
 		}
-		edges := collectBodyHelperSummary(pass, fn, helpers, helperReturns, litReturns, helperParams, inBubble).edges
+		edges := collectBodyHelperSummary(pass, fn, helpers, helperReturns, helperReturnLits, litReturns, litParams, helperParams, inBubble).edges
 		edgeCache[fn.Body] = edges
 		return edges
 	}
@@ -416,16 +436,16 @@ func (b *boundRecv) mergeFrom(other *boundRecv) bool {
 	return changed
 }
 
-func (b *boundRecv) mergeFromWithCtx(other *boundRecv, inBubble, inPolling bool) bool {
+func (b *boundRecv) mergeFromWithCtx(other *boundRecv, inBubble, inPolling, execOnly bool) bool {
 	if other == nil {
 		return false
 	}
-	if !inBubble && !inPolling {
+	if !inBubble && !inPolling && !execOnly {
 		return b.mergeFrom(other)
 	}
 	changed := false
 	for h := range other.helpers {
-		edge := helperEdge{target: h, inBubble: inBubble, inPolling: inPolling}
+		edge := helperEdge{target: h, inBubble: inBubble, inPolling: inPolling, execOnly: execOnly}
 		if !slices.Contains(b.retEdges, edge) {
 			b.retEdges = append(b.retEdges, edge)
 			changed = true
@@ -434,12 +454,13 @@ func (b *boundRecv) mergeFromWithCtx(other *boundRecv, inBubble, inPolling bool)
 	for _, re := range other.retEdges {
 		re.inBubble = re.inBubble || inBubble
 		re.inPolling = re.inPolling || inPolling
+		re.execOnly = re.execOnly || execOnly
 		if !slices.Contains(b.retEdges, re) {
 			b.retEdges = append(b.retEdges, re)
 			changed = true
 		}
 	}
-	if len(other.lits) > 0 && mergeClosureValsCtx(&b.lits, other.lits, inBubble, inPolling, false) {
+	if len(other.lits) > 0 && mergeClosureValsCtx(&b.lits, other.lits, inBubble, inPolling, execOnly) {
 		changed = true
 	}
 	return changed
@@ -527,7 +548,7 @@ func (e *boundLitEnv) mergeFromWithCtx(other *boundLitEnv, inBubble, inPolling b
 		if e.recv == nil {
 			e.recv = &boundRecv{}
 		}
-		if e.recv.mergeFromWithCtx(other.recv, inBubble, inPolling) {
+		if e.recv.mergeFromWithCtx(other.recv, inBubble, inPolling, false) {
 			changed = true
 		}
 	}
@@ -543,11 +564,144 @@ func (e *boundLitEnv) mergeFromWithCtx(other *boundLitEnv, inBubble, inPolling b
 			cur = &boundRecv{}
 			e.args[k] = cur
 		}
-		if cur.mergeFromWithCtx(v, inBubble, inPolling) {
+		if cur.mergeFromWithCtx(v, inBubble, inPolling, false) {
 			changed = true
 		}
 	}
 	return changed
+}
+
+func equalBoundRecv(a, b *boundRecv) bool {
+	if a.empty() && b.empty() {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if len(a.helpers) != len(b.helpers) || len(a.retEdges) != len(b.retEdges) || len(a.lits) != len(b.lits) {
+		return false
+	}
+	for h := range a.helpers {
+		if !b.helpers[h] {
+			return false
+		}
+	}
+	for _, re := range a.retEdges {
+		if !slices.Contains(b.retEdges, re) {
+			return false
+		}
+	}
+	for _, al := range a.lits {
+		found := false
+		for _, bl := range b.lits {
+			if al.lit == bl.lit && al.inBubble == bl.inBubble && al.inPolling == bl.inPolling && al.execOnly == bl.execOnly {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func equalBoundLitEnv(a, b *boundLitEnv) bool {
+	if a.empty() && b.empty() {
+		return true
+	}
+	if a == nil || b == nil || !equalBoundRecv(a.recv, b.recv) || len(a.args) != len(b.args) {
+		return false
+	}
+	for k, av := range a.args {
+		if !equalBoundRecv(av, b.args[k]) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalBoundLitMaps(a, b []map[*ast.FuncLit]*boundLitEnv) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if len(a[i]) != len(b[i]) {
+			return false
+		}
+		for lit, av := range a[i] {
+			if !equalBoundLitEnv(av, b[i][lit]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func substBoundRecv(br *boundRecv, outer *boundLitEnv) *boundRecv {
+	if br == nil || br.empty() {
+		return nil
+	}
+	out := &boundRecv{
+		helpers: maps.Clone(br.helpers),
+		lits:    cloneClosureVals(br.lits),
+	}
+	for _, re := range br.retEdges {
+		switch {
+		case re.isRecv:
+			if outer != nil && outer.recv != nil && !outer.recv.empty() {
+				out.mergeFromWithCtx(outer.recv, re.inBubble, re.inPolling, re.execOnly)
+			}
+		case re.paramIdxPlus1 > 0:
+			if outer != nil {
+				if argBR := outer.args[re.paramIdxPlus1-1]; argBR != nil && !argBR.empty() {
+					out.mergeFromWithCtx(argBR, re.inBubble, re.inPolling, re.execOnly)
+				}
+			}
+		default:
+			if !slices.Contains(out.retEdges, re) {
+				out.retEdges = append(out.retEdges, re)
+			}
+		}
+	}
+	if out.empty() {
+		return nil
+	}
+	return out
+}
+
+func substBoundLitEnv(tmpl, outer *boundLitEnv) *boundLitEnv {
+	if tmpl == nil || tmpl.empty() {
+		return nil
+	}
+	out := &boundLitEnv{recv: substBoundRecv(tmpl.recv, outer)}
+	for k, v := range tmpl.args {
+		if sv := substBoundRecv(v, outer); sv != nil {
+			if out.args == nil {
+				out.args = map[int]*boundRecv{}
+			}
+			out.args[k] = sv
+		}
+	}
+	if out.empty() {
+		return nil
+	}
+	return out
+}
+
+func (r *helperRef) mergeBoundLit(lit *ast.FuncLit, env *boundLitEnv, inBubble, inPolling bool) bool {
+	if r == nil || lit == nil || env == nil || env.empty() {
+		return false
+	}
+	if r.boundLits == nil {
+		r.boundLits = map[*ast.FuncLit]*boundLitEnv{}
+	}
+	cur := r.boundLits[lit]
+	if cur == nil {
+		cur = &boundLitEnv{}
+		r.boundLits[lit] = cur
+	}
+	return cur.mergeFromWithCtx(env, inBubble, inPolling)
 }
 
 type helperRef struct {
@@ -625,16 +779,7 @@ func (r *helperRef) mergeFrom(other *helperRef) bool {
 		}
 	}
 	for lit, le := range other.boundLits {
-		if le == nil || le.empty() {
-			continue
-		}
-		if r.boundLits == nil {
-			r.boundLits = map[*ast.FuncLit]*boundLitEnv{}
-		}
-		if cur := r.boundLits[lit]; cur == nil {
-			r.boundLits[lit] = le.clone()
-			changed = true
-		} else if cur.mergeFromWithCtx(le, false, false) {
+		if r.mergeBoundLit(lit, le, false, false) {
 			changed = true
 		}
 	}
@@ -930,26 +1075,30 @@ func collectBodyHelperSummary(
 	fn *ast.FuncDecl,
 	helpers map[types.Object]*ast.FuncDecl,
 	helperReturns map[types.Object][][]helperEdge,
+	helperReturnLits map[types.Object][]map[*ast.FuncLit]*boundLitEnv,
 	litReturns map[*ast.FuncLit][][]helperEdge,
+	litParams map[*ast.FuncLit]helperParamInfo,
 	helperParams map[types.Object]helperParamInfo,
 	inBubble func(ast.Node) bool,
 ) helperSummary {
 	edgeSet := map[helperEdge]bool{}
 	fc := &funcChecker{
-		pass:            pass,
-		fnBody:          fn.Body,
-		inBubble:        inBubble,
-		origins:         collectFuncOrigins(pass, fn.Body),
-		invokedClosures: map[*ast.FuncLit]bool{},
-		activeClosures:  map[*ast.FuncLit]bool{},
-		uncalledQueued:  map[*ast.FuncLit]bool{},
-		returnedLitKept: map[*ast.FuncLit]bool{},
-		helpers:         helpers,
-		helperReturns:   helperReturns,
-		litReturns:      litReturns,
-		helperParams:    helperParams,
-		activeEdges:     edgeSet,
-		callReturns:     map[*ast.CallExpr][]retSlot{},
+		pass:             pass,
+		fnBody:           fn.Body,
+		inBubble:         inBubble,
+		origins:          collectFuncOrigins(pass, fn.Body),
+		invokedClosures:  map[*ast.FuncLit]bool{},
+		activeClosures:   map[*ast.FuncLit]bool{},
+		uncalledQueued:   map[*ast.FuncLit]bool{},
+		returnedLitKept:  map[*ast.FuncLit]bool{},
+		helpers:          helpers,
+		helperReturns:    helperReturns,
+		helperReturnLits: helperReturnLits,
+		litReturns:       litReturns,
+		litParams:        litParams,
+		helperParams:     helperParams,
+		activeEdges:      edgeSet,
+		callReturns:      map[*ast.CallExpr][]retSlot{},
 	}
 	paramObjs, variadic := paramFieldObjs(pass, fn.Type.Params)
 	state := newWallState()
@@ -973,18 +1122,34 @@ func collectBodyHelperSummary(
 	paramUses := make([]paramUse, len(paramObjs))
 	var recvUse paramUse
 	var collectedLitReturns map[*ast.FuncLit][][]helperEdge
+	var collectedLitParams map[*ast.FuncLit]helperParamInfo
 	summarizingLits := map[*ast.FuncLit]bool{}
-	var summarizeSlots func(slots []retSlot, st *wallState) [][]helperEdge
-	summarizeSlots = func(slots []retSlot, st *wallState) [][]helperEdge {
+	var summarizeSlots func(slots []retSlot, st *wallState) ([][]helperEdge, []map[*ast.FuncLit]*boundLitEnv)
+	summarizeSlots = func(slots []retSlot, st *wallState) ([][]helperEdge, []map[*ast.FuncLit]*boundLitEnv) {
 		if len(slots) == 0 {
-			return nil
+			return nil, nil
 		}
 		res := make([][]helperEdge, len(slots))
+		var resBoundLits []map[*ast.FuncLit]*boundLitEnv
 		savedActive := fc.activeEdges
 		for i, slot := range slots {
 			retEdgeSet := map[helperEdge]bool{}
 			fc.activeEdges = retEdgeSet
 			fc.emitHelperRef(slot.ref, false, false)
+			if slot.ref != nil && len(slot.ref.boundLits) > 0 {
+				if resBoundLits == nil {
+					resBoundLits = make([]map[*ast.FuncLit]*boundLitEnv, len(slots))
+				}
+				blCopy := make(map[*ast.FuncLit]*boundLitEnv, len(slot.ref.boundLits))
+				for lit, le := range slot.ref.boundLits {
+					if le != nil && !le.empty() {
+						blCopy[lit] = le.clone()
+					}
+				}
+				if len(blCopy) > 0 {
+					resBoundLits[i] = blCopy
+				}
+			}
 			execEdgeSet := map[helperEdge]bool{}
 			fc.activeEdges = execEdgeSet
 			fc.invokeBoundRecv(slot.ref, false, false, st.clone())
@@ -997,13 +1162,54 @@ func collectBodyHelperSummary(
 					continue
 				}
 				summarizingLits[cv.lit] = true
-				innerSlots := fc.invokeClosure(cv, nil, st.clone(), false, false, nil)
-				if !cv.execOnly && len(innerSlots) > 0 {
-					if innerEdges := summarizeSlots(innerSlots, st); len(innerEdges) > 0 {
-						if collectedLitReturns == nil {
-							collectedLitReturns = map[*ast.FuncLit][][]helperEdge{}
+				var litParamOrigins []argOrigin
+				var litParamObjs []types.Object
+				var litVariadic bool
+				if !cv.execOnly && cv.lit.Type != nil {
+					litParamObjs, litVariadic = paramFieldObjs(pass, cv.lit.Type.Params)
+					if len(litParamObjs) > 0 {
+						litParamOrigins = make([]argOrigin, len(litParamObjs))
+						for j, pobj := range litParamObjs {
+							if pobj != nil && isFuncOrFuncSliceType(pobj.Type()) {
+								litParamOrigins[j] = argOrigin{href: &helperRef{retEdges: []helperEdge{{litParamOwner: cv.lit, litParamIdxPlus1: j + 1}}}}
+							}
 						}
-						collectedLitReturns[cv.lit] = innerEdges
+					}
+				}
+				litExecEdges := map[helperEdge]bool{}
+				fc.activeEdges = litExecEdges
+				innerSlots := fc.invokeClosure(cv, nil, st.clone(), false, false, litParamOrigins)
+				fc.activeEdges = execEdgeSet
+				var litParamUses []paramUse
+				if len(litParamObjs) > 0 {
+					litParamUses = make([]paramUse, len(litParamObjs))
+				}
+				for e := range litExecEdges {
+					if e.litParamOwner == cv.lit && e.litParamIdxPlus1 > 0 && e.litParamIdxPlus1 <= len(litParamUses) {
+						u := &litParamUses[e.litParamIdxPlus1-1]
+						u.called = true
+						if !e.inBubble {
+							u.outsideBubble = true
+						}
+						if !e.inBubble && !e.inPolling {
+							u.outsideTiming = true
+						}
+						continue
+					}
+					execEdgeSet[e] = true
+				}
+				if !cv.execOnly {
+					if collectedLitParams == nil {
+						collectedLitParams = map[*ast.FuncLit]helperParamInfo{}
+					}
+					collectedLitParams[cv.lit] = helperParamInfo{params: litParamUses, variadic: litVariadic}
+					if len(innerSlots) > 0 {
+						if innerEdges, _ := summarizeSlots(innerSlots, st); len(innerEdges) > 0 {
+							if collectedLitReturns == nil {
+								collectedLitReturns = map[*ast.FuncLit][][]helperEdge{}
+							}
+							collectedLitReturns[cv.lit] = innerEdges
+						}
 					}
 				}
 				delete(summarizingLits, cv.lit)
@@ -1021,9 +1227,9 @@ func collectBodyHelperSummary(
 			}
 		}
 		fc.activeEdges = savedActive
-		return res
+		return res, resBoundLits
 	}
-	returnEdges := summarizeSlots(scope.returns, exitState)
+	returnEdges, returnBoundLits := summarizeSlots(scope.returns, exitState)
 
 	out := make([]helperEdge, 0, len(edgeSet))
 	for e := range edgeSet {
@@ -1046,10 +1252,12 @@ func collectBodyHelperSummary(
 		}
 	}
 	return helperSummary{
-		edges:       out,
-		returnEdges: returnEdges,
-		litReturns:  collectedLitReturns,
-		paramInfo:   helperParamInfo{params: paramUses, recv: recvUse, variadic: variadic},
+		edges:           out,
+		returnEdges:     returnEdges,
+		returnBoundLits: returnBoundLits,
+		litReturns:      collectedLitReturns,
+		litParams:       collectedLitParams,
+		paramInfo:       helperParamInfo{params: paramUses, recv: recvUse, variadic: variadic},
 	}
 }
 
@@ -1183,7 +1391,9 @@ type funcChecker struct {
 	reach             helperReach
 	helpers           map[types.Object]*ast.FuncDecl
 	helperReturns     map[types.Object][][]helperEdge
+	helperReturnLits  map[types.Object][]map[*ast.FuncLit]*boundLitEnv
 	litReturns        map[*ast.FuncLit][][]helperEdge
+	litParams         map[*ast.FuncLit]helperParamInfo
 	helperParams      map[types.Object]helperParamInfo
 	activeEdges       map[helperEdge]bool
 	callReturns       map[*ast.CallExpr][]retSlot
@@ -1233,7 +1443,9 @@ func checkTestFunc(
 		reach:             reach,
 		helpers:           reach.helpers,
 		helperReturns:     reach.helperReturns,
+		helperReturnLits:  reach.helperReturnLits,
 		litReturns:        reach.litReturns,
+		litParams:         reach.litParams,
 		helperParams:      reach.helperParams,
 		callReturns:       map[*ast.CallExpr][]retSlot{},
 	}
@@ -1285,7 +1497,9 @@ func checkHelperFunc(
 		reach:             reach,
 		helpers:           reach.helpers,
 		helperReturns:     reach.helperReturns,
+		helperReturnLits:  reach.helperReturnLits,
 		litReturns:        reach.litReturns,
+		litParams:         reach.litParams,
 		helperParams:      reach.helperParams,
 		callReturns:       map[*ast.CallExpr][]retSlot{},
 	}
@@ -2026,7 +2240,7 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 			if !forwardedTuple {
 				resSlots = make([]retSlot, len(s.Results))
 				for i, res := range s.Results {
-					if isFuncTypeExpr(fc.pass, res) {
+					if isFuncOrFuncSliceExpr(fc.pass, res) {
 						fc.walkExprValue(res, state)
 						if ref := fc.resolveHelperRef(res, state); !ref.empty() {
 							resSlots[i].ref = ref
@@ -2489,14 +2703,16 @@ func (fc *funcChecker) emitHelperRef(ref *helperRef, inBubble, inPolling bool) {
 	}
 	for _, re := range ref.retEdges {
 		fc.activeEdges[helperEdge{
-			target:        re.target,
-			retLit:        re.retLit,
-			paramIdxPlus1: re.paramIdxPlus1,
-			isRecv:        re.isRecv,
-			inBubble:      re.inBubble || inBubble,
-			inPolling:     re.inPolling || inPolling,
-			execOnly:      re.execOnly,
-			isMethodExpr:  re.isMethodExpr,
+			target:           re.target,
+			retLit:           re.retLit,
+			paramIdxPlus1:    re.paramIdxPlus1,
+			litParamOwner:    re.litParamOwner,
+			litParamIdxPlus1: re.litParamIdxPlus1,
+			isRecv:           re.isRecv,
+			inBubble:         re.inBubble || inBubble,
+			inPolling:        re.inPolling || inPolling,
+			execOnly:         re.execOnly,
+			isMethodExpr:     re.isMethodExpr,
 		}] = true
 	}
 	for h, br := range ref.boundRecvs {
@@ -2666,6 +2882,7 @@ func (fc *funcChecker) resolveClosures(e ast.Expr, state *wallState) []closureVa
 
 type calleeTarget struct {
 	obj       types.Object
+	lit       *ast.FuncLit
 	inBubble  bool
 	inPolling bool
 }
@@ -2682,7 +2899,7 @@ func (fc *funcChecker) flattenBoundRecv(recvRef *helperRef, recvLits []closureVa
 			continue
 		}
 		if pInfo, ok := fc.helperParams[prevMethod]; ok && pInfo.recv.called {
-			br.mergeFromWithCtx(prevBR, !pInfo.recv.outsideBubble, !pInfo.recv.outsideTiming)
+			br.mergeFromWithCtx(prevBR, !pInfo.recv.outsideBubble, !pInfo.recv.outsideTiming, true)
 		}
 	}
 	return br
@@ -2697,8 +2914,17 @@ func (fc *funcChecker) discardCallReturns(e ast.Expr) {
 	}
 }
 
+func (fc *funcChecker) calleeParamInfo(ct calleeTarget) (helperParamInfo, bool) {
+	if ct.lit != nil {
+		info, ok := fc.litParams[ct.lit]
+		return info, ok
+	}
+	info, ok := fc.helperParams[ct.obj]
+	return info, ok
+}
+
 func (fc *funcChecker) calleeHelperObjs(funRef *helperRef) []calleeTarget {
-	if len(fc.helperParams) == 0 || funRef == nil || funRef.empty() {
+	if (len(fc.helperParams) == 0 && len(fc.litParams) == 0) || funRef == nil || funRef.empty() {
 		return nil
 	}
 	var out []calleeTarget
@@ -2712,13 +2938,24 @@ func (fc *funcChecker) calleeHelperObjs(funRef *helperRef) []calleeTarget {
 		if re.execOnly {
 			continue
 		}
-		if re.target == nil || re.retLit != nil || re.paramIdxPlus1 > 0 || re.isRecv {
+		if re.paramIdxPlus1 > 0 || re.litParamIdxPlus1 > 0 || re.isRecv {
 			return nil
 		}
-		if _, ok := fc.helperParams[re.target]; !ok {
-			return nil
+		if re.target != nil {
+			if _, ok := fc.helperParams[re.target]; !ok {
+				return nil
+			}
+			out = append(out, calleeTarget{obj: re.target, inBubble: re.inBubble, inPolling: re.inPolling})
+			continue
 		}
-		out = append(out, calleeTarget{obj: re.target, inBubble: re.inBubble, inPolling: re.inPolling})
+		if re.retLit != nil {
+			if _, ok := fc.litParams[re.retLit]; !ok {
+				return nil
+			}
+			out = append(out, calleeTarget{lit: re.retLit, inBubble: re.inBubble, inPolling: re.inPolling})
+			continue
+		}
+		return nil
 	}
 	return out
 }
@@ -2726,7 +2963,7 @@ func (fc *funcChecker) calleeHelperObjs(funRef *helperRef) []calleeTarget {
 func (fc *funcChecker) calleeRecvUse(callees []calleeTarget) paramUse {
 	var out paramUse
 	for _, ct := range callees {
-		if info, ok := fc.helperParams[ct.obj]; ok && info.recv.called {
+		if info, ok := fc.calleeParamInfo(ct); ok && info.recv.called {
 			out.called = true
 			out.outsideBubble = out.outsideBubble || (info.recv.outsideBubble && !ct.inBubble)
 			out.outsideTiming = out.outsideTiming || (info.recv.outsideTiming && !ct.inBubble && !ct.inPolling)
@@ -2784,7 +3021,7 @@ func (fc *funcChecker) calleeParamUse(callees []calleeTarget, argIdx int) (param
 	var out paramUse
 	found := false
 	for _, ct := range callees {
-		info, ok := fc.helperParams[ct.obj]
+		info, ok := fc.calleeParamInfo(ct)
 		if !ok {
 			return paramUse{}, false
 		}
@@ -3364,39 +3601,21 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 						cur = &boundRecv{}
 						dst.boundRecvs[bh] = cur
 					}
-					cur.mergeFromWithCtx(bbr, edge.inBubble, edge.inPolling)
+					cur.mergeFromWithCtx(bbr, edge.inBubble, edge.inPolling, false)
 				}
 				for bl, ble := range src.boundLits {
-					if ble == nil || ble.empty() {
-						continue
-					}
-					if dst.boundLits == nil {
-						dst.boundLits = map[*ast.FuncLit]*boundLitEnv{}
-					}
-					cur := dst.boundLits[bl]
-					if cur == nil {
-						cur = &boundLitEnv{}
-						dst.boundLits[bl] = cur
-					}
-					cur.mergeFromWithCtx(ble, edge.inBubble, edge.inPolling)
+					dst.mergeBoundLit(bl, ble, edge.inBubble, edge.inPolling)
 				}
 			} else {
 				dst.mergeFrom(src)
 			}
 		}
-		attachBoundLitEnv := func(dst *helperRef, lit *ast.FuncLit, env *boundLitEnv) {
-			if dst == nil || lit == nil || env == nil || env.empty() {
+		mergeEdgeBoundRecv := func(slot *retSlot, br *boundRecv, edge helperEdge) {
+			if br == nil || br.empty() {
 				return
 			}
-			if dst.boundLits == nil {
-				dst.boundLits = map[*ast.FuncLit]*boundLitEnv{}
-			}
-			cur := dst.boundLits[lit]
-			if cur == nil {
-				dst.boundLits[lit] = env.clone()
-			} else {
-				cur.mergeFromWithCtx(env, false, false)
-			}
+			mergeEdgeRef(slot.ref, &helperRef{helpers: br.helpers, retEdges: br.retEdges}, edge)
+			mergeClosureValsCtx(&slot.lits, br.lits, edge.inBubble, edge.inPolling, edge.execOnly)
 		}
 		for _, ct := range retHelperTargets {
 			h := ct.obj
@@ -3439,13 +3658,9 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 					addArg(aIdx, fc.flattenBoundRecv(aRef, nil))
 				}
 				for aIdx, aLits := range calleeArgLits {
-					if len(aLits) > 0 {
-						addArg(aIdx, &boundRecv{lits: cloneClosureVals(aLits)})
-					}
+					addArg(aIdx, &boundRecv{lits: cloneClosureVals(aLits)})
 				}
-				if !env.empty() {
-					builtLitEnv = env
-				}
+				builtLitEnv = env
 				return builtLitEnv
 			}
 			for i, edges := range fc.helperReturns[h] {
@@ -3462,10 +3677,7 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 							mergeEdgeRef(slot[i].ref, explicitRecvRef, edge)
 							mergeClosureValsCtx(&slot[i].lits, explicitRecvLits, edge.inBubble, edge.inPolling, edge.execOnly)
 						} else if funRef != nil {
-							if br := funRef.boundRecvs[h]; br != nil && !br.empty() {
-								mergeEdgeRef(slot[i].ref, &helperRef{helpers: br.helpers, retEdges: br.retEdges}, edge)
-								mergeClosureValsCtx(&slot[i].lits, br.lits, edge.inBubble, edge.inPolling, edge.execOnly)
-							}
+							mergeEdgeBoundRecv(&slot[i], funRef.boundRecvs[h], edge)
 						}
 						continue
 					}
@@ -3483,7 +3695,15 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 					}
 					slot[i].ref.mergeFrom(&helperRef{retEdges: []helperEdge{edge}})
 					if edge.retLit != nil && !edge.execOnly && len(fc.litReturns[edge.retLit]) > 0 {
-						attachBoundLitEnv(slot[i].ref, edge.retLit, getCallLitEnv())
+						var tmpl *boundLitEnv
+						if retLits := fc.helperReturnLits[h]; i < len(retLits) {
+							tmpl = retLits[i][edge.retLit]
+						}
+						if tmpl != nil {
+							slot[i].ref.mergeBoundLit(edge.retLit, substBoundLitEnv(tmpl, getCallLitEnv()), false, false)
+						} else {
+							slot[i].ref.mergeBoundLit(edge.retLit, getCallLitEnv(), false, false)
+						}
 					}
 				}
 				mergeReturnSlots(&retSlots, slot)
@@ -3504,24 +3724,33 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 					edge.inBubble = edge.inBubble || lt.inBubble
 					edge.inPolling = edge.inPolling || lt.inPolling
 					if edge.isRecv {
-						if litEnv != nil && litEnv.recv != nil && !litEnv.recv.empty() {
-							mergeEdgeRef(slot[i].ref, &helperRef{helpers: litEnv.recv.helpers, retEdges: litEnv.recv.retEdges}, edge)
-							mergeClosureValsCtx(&slot[i].lits, litEnv.recv.lits, edge.inBubble, edge.inPolling, edge.execOnly)
+						if litEnv != nil {
+							mergeEdgeBoundRecv(&slot[i], litEnv.recv, edge)
 						}
 						continue
 					}
 					if edge.paramIdxPlus1 > 0 {
 						if litEnv != nil {
-							if bv := litEnv.args[edge.paramIdxPlus1-1]; bv != nil && !bv.empty() {
-								mergeEdgeRef(slot[i].ref, &helperRef{helpers: bv.helpers, retEdges: bv.retEdges}, edge)
-								mergeClosureValsCtx(&slot[i].lits, bv.lits, edge.inBubble, edge.inPolling, edge.execOnly)
-							}
+							mergeEdgeBoundRecv(&slot[i], litEnv.args[edge.paramIdxPlus1-1], edge)
+						}
+						continue
+					}
+					if edge.litParamIdxPlus1 > 0 && edge.litParamOwner == lt.retLit {
+						lpInfo := fc.litParams[lt.retLit]
+						pIdx := edge.litParamIdxPlus1 - 1
+						startIdx, endIdx := pIdx, pIdx+1
+						if lpInfo.variadic && len(lpInfo.params) > 0 && pIdx == len(lpInfo.params)-1 {
+							endIdx = len(e.Args) - argOffset
+						}
+						for aIdx := startIdx; aIdx < endIdx; aIdx++ {
+							mergeEdgeRef(slot[i].ref, calleeArgRefs[aIdx], edge)
+							mergeClosureValsCtx(&slot[i].lits, calleeArgLits[aIdx], edge.inBubble, edge.inPolling, edge.execOnly)
 						}
 						continue
 					}
 					slot[i].ref.mergeFrom(&helperRef{retEdges: []helperEdge{edge}})
 					if edge.retLit != nil && !edge.execOnly && len(fc.litReturns[edge.retLit]) > 0 {
-						attachBoundLitEnv(slot[i].ref, edge.retLit, litEnv)
+						slot[i].ref.mergeBoundLit(edge.retLit, litEnv, false, false)
 					}
 				}
 				mergeReturnSlots(&retSlots, slot)

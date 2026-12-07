@@ -2597,6 +2597,40 @@ func TestBoundMethodMethodExprAndDeferredConditional(t *testing.T) {
 	nestCurriedFactory(curriedInvokedProbe)()()
 	_ = nestCurriedFactory(curriedDiscardedProbe)()
 	testCallback(curriedRecvInvokedProbe).nestRecvFactory()()()
+
+	// Returning a function slice from a helper preserves polling exemptions when
+	// expanded into a polling waiter, while still checking factory setup and direct calls.
+	waitAllPollingHelper(t, makeReturnedPollSlice()...)
+	waitAllPollingHelper(t, makeReturnedPollSliceWithSetupProbe()...)
+	runAllDirectHelper(makeReturnedDirectSlice()...)
+
+	// Calling a factory-returned anonymous function preserves polling exemptions
+	// and parameter forwarding while still flagging direct execution.
+	makeAnonPollingWaiter()(t, func() bool {
+		return time.Since(start) > time.Millisecond
+	})
+	makeAnonPollingWaiter()(t, anonPollingNamedHelper)
+	forwardAnonPollingWaiter()(t, func() bool {
+		return time.Since(start) > time.Millisecond
+	})
+	require.Eventually(t, makeAnonIdentityWaiter()(func() bool {
+		return time.Since(start) > time.Millisecond
+	}), 5*time.Second, 50*time.Millisecond)
+	makeAnonDirectCaller()(func() bool {
+		return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+	})
+	makeAnonCurry()(anonCurriedProbe)()
+	_ = makeAnonCurry()(anonCurriedDiscardedProbe)
+
+	// Currying a bound method whose receiver return is discarded keeps that discarded
+	// return value quiet.
+	holdCurriedMethod(funcFactoryCallback(curriedDiscardedRecvProbe).callAndReturnHarmless)()()()
+
+	// Forwarding a curried factory through a helper with reordered parameters preserves
+	// captured argument bindings and keeps discarded results quiet.
+	forwardReorderedCurried(curriedHarmless, curriedForwardedProbe)()()
+	_ = forwardReorderedCurried(curriedHarmless, curriedForwardedDiscardedProbe)()
+	forwardConcreteCurried()()()
 }
 
 func makePollingWaiter() func(*testing.T, func() bool) {
@@ -2813,6 +2847,123 @@ func (c testCallback) nestRecvFactory() func() func() {
 }
 
 func curriedRecvInvokedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+}
+
+func returnedPollSliceNamedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func makeReturnedPollSlice() []func() bool {
+	return []func() bool{
+		returnedPollSliceNamedHelper,
+		func() bool {
+			start := time.Now()
+			doWork()
+			return time.Since(start) > time.Millisecond
+		},
+	}
+}
+
+func makeReturnedPollSliceWithSetupProbe() []func() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return []func() bool{func() bool { return true }}
+}
+
+func returnedDirectSliceNamedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func makeReturnedDirectSlice() []func() bool {
+	return []func() bool{returnedDirectSliceNamedHelper}
+}
+
+func makeAnonPollingWaiter() func(*testing.T, func() bool) {
+	return func(t *testing.T, fn func() bool) {
+		require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+	}
+}
+
+func forwardAnonPollingWaiter() func(*testing.T, func() bool) {
+	return makeAnonPollingWaiter()
+}
+
+func anonPollingNamedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func makeAnonIdentityWaiter() func(func() bool) func() bool {
+	return func(fn func() bool) func() bool {
+		return fn
+	}
+}
+
+func makeAnonDirectCaller() func(func() bool) {
+	return func(fn func() bool) {
+		fn()
+	}
+}
+
+func makeAnonCurry() func(func()) func() {
+	return func(fn func()) func() {
+		return func() {
+			fn()
+		}
+	}
+}
+
+func anonCurriedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+}
+
+func anonCurriedDiscardedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+}
+
+func holdCurriedMethod(fn func() func()) func() func() func() {
+	return func() func() func() {
+		return fn
+	}
+}
+
+func curriedDiscardedRecvProbe() func() {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+	}
+}
+
+func curriedHarmless() {}
+
+func forwardReorderedCurried(unused, fn func()) func() func() {
+	return nestCurriedFactory(fn)
+}
+
+func curriedForwardedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+}
+
+func curriedForwardedDiscardedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+}
+
+func forwardConcreteCurried() func() func() {
+	return nestCurriedFactory(curriedConcreteProbe)
+}
+
+func curriedConcreteProbe() {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
 }
