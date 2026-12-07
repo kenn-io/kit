@@ -2568,6 +2568,35 @@ func TestBoundMethodMethodExprAndDeferredConditional(t *testing.T) {
 
 	// Mutually-returning closures terminate during summary and preserve reachability.
 	makeMutualStep()()()
+
+	// Inline and stored function-slice literals preserve polling exemptions across
+	// expansion, slice parameters, iteration, defer, and go calls, while still
+	// checking expressions evaluated during slice construction.
+	waitAllPollingHelper(t, []func() bool{
+		sliceLitPollingHelper,
+		func() bool { return time.Since(start) > time.Millisecond },
+	}...)
+	storedPollFns := []func() bool{
+		sliceLitStoredPollingHelper,
+		func() bool { return time.Since(start) < time.Second },
+	}
+	waitAllSlicePollingHelper(t, storedPollFns)
+	defer waitAllPollingHelper(t, storedPollFns...)
+	go waitAllPollingHelper(t, []func() bool{
+		func() bool { return time.Since(start) > time.Millisecond },
+	}...)
+	for _, fn := range storedPollFns {
+		require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+	}
+	waitAllPollingHelper(t, []func() bool{
+		sliceConstructProbeHelper(),
+	}...)
+
+	// Curried factory carries captured parameter and receiver bindings through
+	// nested returned closures, reporting invoked probes and keeping discarded ones quiet.
+	nestCurriedFactory(curriedInvokedProbe)()()
+	_ = nestCurriedFactory(curriedDiscardedProbe)()
+	testCallback(curriedRecvInvokedProbe).nestRecvFactory()()()
 }
 
 func makePollingWaiter() func(*testing.T, func() bool) {
@@ -2734,4 +2763,56 @@ func makeMutualStep() recursiveStep {
 		return a
 	}
 	return a
+}
+
+func sliceLitPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func sliceLitStoredPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func waitAllSlicePollingHelper(t *testing.T, fns []func() bool) {
+	t.Helper()
+	for _, fn := range fns {
+		require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+	}
+}
+
+func sliceConstructProbeHelper() func() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return func() bool { return true }
+}
+
+func nestCurriedFactory(fn func()) func() func() {
+	return func() func() {
+		return fn
+	}
+}
+
+func curriedInvokedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+}
+
+func curriedDiscardedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+}
+
+func (c testCallback) nestRecvFactory() func() func() {
+	return func() func() {
+		return c
+	}
+}
+
+func curriedRecvInvokedProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
 }
