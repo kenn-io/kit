@@ -16,8 +16,10 @@ import (
 	"golang.org/x/term"
 )
 
-var isTerminal = term.IsTerminal
-var snapshotLimit = codexapp.ColdStartLimit
+var (
+	isTerminal    = term.IsTerminal
+	snapshotLimit = codexapp.ColdStartLimit
+)
 
 func terminal(v any) bool {
 	f, ok := v.(*os.File)

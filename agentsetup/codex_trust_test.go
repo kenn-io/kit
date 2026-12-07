@@ -323,14 +323,14 @@ func TestSnapshotColdStart(t *testing.T) {
 	assert.GreaterOrEqual(t, snapshotLimit, 15*time.Second)
 	assert.Equal(t, codexapp.ColdStartLimit, snapshotLimit)
 	for _, tc := range []struct {
-		name     string
-		limit    time.Duration
-		deadline bool
-		trusted  bool
+		name    string
+		limit   time.Duration
+		cancel  bool
+		trusted bool
 	}{
 		{name: "slow start", limit: 2 * time.Second, trusted: true},
 		{name: "snapshot timeout", limit: 25 * time.Millisecond},
-		{name: "caller deadline", limit: 2 * time.Second, deadline: true},
+		{name: "caller cancellation", limit: time.Minute, cancel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -338,6 +338,11 @@ func TestSnapshotColdStart(t *testing.T) {
 			t.Setenv("CODEX_HOME", dir)
 			t.Setenv("SETUP_HELPER", "1")
 			t.Setenv("SETUP_START_DELAY", "100ms")
+			launches := filepath.Join(dir, "launches")
+			if tc.cancel {
+				t.Setenv("SETUP_START_DELAY", "30s")
+				t.Setenv("SETUP_LAUNCHES", launches)
+			}
 			marker, path, log := filepath.Join(dir, "marker"), filepath.Join(dir, "hooks.json"), filepath.Join(dir, "trust.json")
 			t.Setenv("SETUP_CONSENT_MARKER", marker)
 			t.Setenv("SETUP_TRUST_WRITE_LOG", log)
@@ -366,16 +371,20 @@ func TestSnapshotColdStart(t *testing.T) {
 				codexapp.ReportHooks(ctx, dir, []codexapp.Hook{old, fresh})
 				return Status{State: StateUntrusted}, nil
 			}}
-			ctx := t.Context()
-			if tc.deadline {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 25*time.Millisecond)
-				defer cancel()
-			}
-			_, err = run(ctx, Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}, in, out)
-			if tc.deadline {
-				require.ErrorIs(t, err, context.DeadlineExceeded)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			opts := Options{Agents: []string{"codex"}, SetupCommand: "example setup", Items: func(string) ([]Item, error) { return []Item{item}, nil }}
+			if tc.cancel {
+				done := make(chan error, 1)
+				go func() {
+					_, runErr := run(ctx, opts, in, out)
+					done <- runErr
+				}()
+				assert.Eventually(t, func() bool { _, statErr := os.Stat(launches); return statErr == nil }, 10*time.Second, 10*time.Millisecond)
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
 			} else {
+				_, err = run(ctx, opts, in, out)
 				require.NoError(t, err)
 			}
 			output, err := os.ReadFile(out.Name())
