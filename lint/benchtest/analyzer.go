@@ -872,11 +872,7 @@ func (w *wallState) hasObj(obj types.Object) bool {
 }
 
 func isPkgVar(obj types.Object) bool {
-	if obj == nil {
-		return false
-	}
-	pkg := obj.Pkg()
-	return pkg != nil && obj.Parent() != nil && obj.Parent() == pkg.Scope()
+	return obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
 }
 
 func (w *wallState) hasPkgVar() bool {
