@@ -34,7 +34,6 @@ func TestMain(m *testing.M) {
 // Native read replies use literal frames independent of the checker's types.
 func runHookCheckHelper(mode string) int {
 	input := bufio.NewScanner(os.Stdin)
-	firstLaunch := true
 	if record := os.Getenv("KIT_HOOK_CHECK_LAUNCHES"); record != "" {
 		f, err := os.OpenFile(record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -44,7 +43,6 @@ func runHookCheckHelper(mode string) int {
 		if err != nil {
 			return 15
 		}
-		firstLaunch = info.Size() == 0
 		_, _ = f.WriteString("x")
 		_ = f.Close()
 		if mode == "different-failures" {
@@ -67,14 +65,11 @@ func runHookCheckHelper(mode string) int {
 	if want := os.Getenv("KIT_HOOK_CHECK_CWD"); want != "" && cwd != want {
 		return 16
 	}
-	if mode == "initialize-eof" || (mode == "retry-deadline" && firstLaunch) {
-		if mode == "retry-deadline" {
-			time.Sleep(2 * time.Second) //nolint:kennlint // sleeptest: consume the first attempt's budget
-		}
+	if mode == "initialize-eof" {
 		_, _ = testserver.Read(input)
 		return 0
 	}
-	if mode == "delayed-init" && firstLaunch {
+	if mode == "delayed-init" {
 		time.Sleep(3 * time.Second) //nolint:kennlint // sleeptest: simulate a slow subprocess startup
 	}
 	if err := testserver.Handshake(input, os.Stdout); err != nil {
@@ -202,7 +197,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"last failure step", "different-failures", "", "", CheckUnknown, "EOF", "Codex config", 2, false},
 		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false},
 		{"retry first timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false},
-		{"delayed initialization", "delayed-init", "trusted", "", CheckOK, "", "", 1, false},
+		{"delayed initialization", "first-delayed-init", "trusted", "", CheckOK, "", "", 1, false},
 		{"retry deadline", "retry-deadline", "", "", CheckUnknown, "context deadline exceeded", "", 2, false},
 		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false},
 		{"malformed response is terminal", "malformed", "", "", CheckUnknown, "", "", 1, false},
@@ -232,7 +227,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			switch tc.mode {
-			case "delayed-init":
+			case "first-delayed-init":
 				setCodexTimeout(t, 8*time.Second, 14*time.Second)
 			case "retry-deadline", "first-rpc-timeout":
 				setCodexTimeout(t, 2200*time.Millisecond, 3500*time.Millisecond)
@@ -329,7 +324,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 			}
 			ctx := t.Context()
-			if tc.mode == "delayed-init" {
+			if tc.mode == "first-delayed-init" {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, 16*time.Second)
 				defer cancel()
@@ -392,7 +387,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				result, err = Check(ctx, AgentCodex, opts)
 			}
 			require.NoError(t, err)
-			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" {
+			if tc.mode == "first-delayed-init" || tc.mode == "retry-deadline" {
 				require.NoError(t, ctx.Err())
 			}
 			if tc.launches > 0 {
