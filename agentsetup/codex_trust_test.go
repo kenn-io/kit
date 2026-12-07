@@ -317,6 +317,29 @@ func TestSnapshotErrorAndCheckOnly(t *testing.T) {
 	}
 }
 
+func TestHookSnapshotsReportsFailedWorkspaces(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SETUP_HELPER", "1")
+	t.Setenv("CODEX_HOME", dir)
+	testserver.InstallExecutable(t, "codex")
+	first, second := filepath.Join(dir, "missing-one"), filepath.Join(dir, "missing-two")
+	item := func(workspace string) entry {
+		return entry{agent: agenthook.AgentCodex, item: Item{workspaceDir: workspace, Install: func(context.Context) error { return nil }}}
+	}
+	var out bytes.Buffer
+	before := hookSnapshots(t.Context(), []entry{item(first), item(dir), item(second), item(first)}, false, &out)
+	assert.Contains(t, before, dir)
+	assert.NotContains(t, before, first)
+	assert.NotContains(t, before, second)
+	assert.Equal(t, 1, strings.Count(out.String(), fmt.Sprintf("workspace %q:", first)))
+	assert.Equal(t, 1, strings.Count(out.String(), fmt.Sprintf("workspace %q:", second)))
+	assert.Equal(t, 1, strings.Count(out.String(), "Open Codex and run /hooks"))
+}
+
+func TestSnapshotColdStart(t *testing.T) {
+	assert.Equal(t, codexapp.ColdStartLimit, snapshotLimit)
+}
+
 func TestCodexConsentJSONOutput(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SETUP_HELPER", "1")
@@ -380,7 +403,7 @@ func TestHookReports(t *testing.T) {
 }
 
 func TestHookConsentFlow(t *testing.T) {
-	for _, name := range []string{"failed install", "check failure", "check error", "workspace write failure", "baseline", "mcp", "decline", "nonterminal"} {
+	for _, name := range []string{"failed install", "check failure", "check error", "workspace write failure", "baseline", "snapshot timeout", "mcp", "decline", "nonterminal"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			workspace := filepath.Join(dir, "workspace")
@@ -398,6 +421,15 @@ func TestHookConsentFlow(t *testing.T) {
 			t.Setenv("SETUP_LAUNCHES", launches)
 			if name != "workspace write failure" {
 				t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
+			}
+			if name == "snapshot timeout" {
+				t.Setenv("SETUP_START_DELAY", "100ms")
+				previous := snapshotLimit
+				snapshotLimit = 25 * time.Millisecond
+				t.Cleanup(func() { snapshotLimit = previous })
+			}
+			if name == "baseline" {
+				t.Setenv("SETUP_START_DELAY", "100ms")
 			}
 			executable := testserver.InstallExecutable(t, "codex")
 			previous := isTerminal
@@ -458,7 +490,7 @@ func TestHookConsentFlow(t *testing.T) {
 				item.Install = func(context.Context) error { installed = true; return nil }
 				item.Check = func(context.Context) (Status, error) { return Status{State: StateOK}, nil }
 			}
-			if name == "baseline" {
+			if name == "baseline" || name == "snapshot timeout" {
 				existingConfig := `{"hooks":{"Stop":[{"hooks":[{"command":"existing"}]}`
 				require.NoError(t, os.WriteFile(marker, []byte("present"), 0o600))
 				require.NoError(t, os.WriteFile(path, []byte(existingConfig+`]}}`), 0o600))
@@ -489,6 +521,12 @@ func TestHookConsentFlow(t *testing.T) {
 				assert.Contains(t, string(output), "Trust these 1 example hooks")
 				assert.Contains(t, string(output), "write failed")
 				assert.Equal(t, 1, checksAfterInstall)
+			case "snapshot timeout":
+				assert.Contains(t, string(output), "Could not inspect Codex hooks")
+				assert.Contains(t, string(output), "Open Codex and run /hooks")
+				assert.NotContains(t, string(output), "Trust these")
+				_, err := os.Stat(log)
+				require.ErrorIs(t, err, os.ErrNotExist)
 			case "baseline":
 				assert.Contains(t, string(output), "Trust these 1 example hooks")
 				assert.Contains(t, string(output), `"fresh"`)

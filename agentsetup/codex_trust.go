@@ -16,7 +16,10 @@ import (
 	"golang.org/x/term"
 )
 
-var isTerminal = term.IsTerminal
+var (
+	isTerminal    = term.IsTerminal
+	snapshotLimit = codexapp.ColdStartLimit
+)
 
 func terminal(v any) bool {
 	f, ok := v.(*os.File)
@@ -24,7 +27,7 @@ func terminal(v any) bool {
 }
 
 func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd, codexapp.DefaultLimit)
+	client, err := codexapp.Start(ctx, "codex", cwd, snapshotLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +72,7 @@ func snapshotNew(ctx context.Context, cwds []string, attempted map[string]bool, 
 		attempted[cwd] = true
 		hooks, err := snapshot(ctx, cwd)
 		if err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("workspace %q: %w", cwd, err))
 			continue
 		}
 		before[cwd] = hooks
@@ -84,6 +87,7 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 	if skip {
 		return before
 	}
+	failed := false
 	for _, e := range entries {
 		if e.agent != agenthook.AgentCodex || e.item.Install == nil || e.item.noHooks {
 			continue
@@ -92,7 +96,11 @@ func hookSnapshots(ctx context.Context, entries []entry, skip bool, out io.Write
 		err = errors.Join(err, snapshotNew(ctx, cwds, attempted, before))
 		if err != nil {
 			_, _ = fmt.Fprintf(out, "Could not inspect Codex hooks: %v\n", err)
+			failed = true
 		}
+	}
+	if failed {
+		_, _ = fmt.Fprintln(out, "Setup won't offer to trust hooks in workspaces it couldn't inspect. Open Codex and run /hooks to review untrusted hooks.")
 	}
 	return before
 }

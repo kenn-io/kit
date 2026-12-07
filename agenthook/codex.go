@@ -42,7 +42,7 @@ func codexProfile() profileSpec {
 
 var (
 	codexCheckTimeout = 28 * time.Second
-	codexAttemptLimit = 22 * time.Second
+	codexAttemptLimit = codexapp.ColdStartLimit
 )
 
 // checkCodex reads native discovery and consent state. It never writes trust.

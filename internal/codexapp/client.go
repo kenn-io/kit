@@ -16,6 +16,9 @@ import (
 // DefaultLimit bounds a standard Codex client session.
 const DefaultLimit = 10 * time.Second
 
+// ColdStartLimit bounds a session that may include Codex's first start.
+const ColdStartLimit = 22 * time.Second
+
 // Client owns one app-server child. Calls must be serialized.
 // https://developers.openai.com/codex/app-server
 type Client struct {
