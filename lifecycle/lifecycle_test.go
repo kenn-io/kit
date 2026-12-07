@@ -157,12 +157,8 @@ func TestRunTreatsShutdownBeforeStartupFinishesAsCleanExit(t *testing.T) {
 		// itself must keep the next hook from starting.
 		{name: "hook_returns", afterShutdown: func(context.Context) error { return nil }},
 		// A hook that fails after it asked for shutdown is a clean exit too,
-		// whether or not Run has canceled the start by the time it returns.
+		// even when it returns before Run can cancel the start.
 		{name: "hook_fails_at_once", afterShutdown: func(context.Context) error {
-			return errors.New("publish readiness: read-only directory")
-		}},
-		{name: "hook_fails_after_run_canceled_the_start", afterShutdown: func(context.Context) error {
-			synctest.Wait()
 			return errors.New("publish readiness: read-only directory")
 		}},
 	} {
@@ -191,6 +187,31 @@ func TestRunTreatsShutdownBeforeStartupFinishesAsCleanExit(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A Stop called while Run starts the application ends the start, like a
+// shutdown request. Run then reports how the cleanup went, whatever the start
+// hook that was running returns.
+func TestRunTreatsStopDuringStartupAsCleanExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var stopped stopLog
+		var app *lifecycle.App
+		stopResult := make(chan error, 1)
+		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
+			lc.Append(stopped.hook("store"))
+			lc.Append(fx.Hook{OnStart: func(context.Context) error {
+				go func() { stopResult <- app.Stop(t.Context()) }()
+				// Stop has been called and waits for this hook to return.
+				synctest.Wait()
+				return errors.New("listen: address already in use")
+			}})
+		}))
+		require.NoError(t, err)
+
+		require.NoError(t, app.Run(t.Context()))
+		require.NoError(t, <-stopResult)
+		require.Equal(t, stopLog{"store"}, stopped)
+	})
 }
 
 func TestStopSkipsLaterHooksOnceDeadlinePasses(t *testing.T) {

@@ -313,9 +313,10 @@ func (a *App) Stop(ctx context.Context) error {
 func (a *App) Done() <-chan struct{} { return a.shutdown.requested }
 
 // Run starts the application, waits until ctx ends or a component requests
-// shutdown, and stops the application within the fx stop timeout. A stop
-// requested before startup finishes is a clean exit, whatever the start hook
-// that was running returns.
+// shutdown, and stops the application within the fx stop timeout. A stop asked
+// for before startup finishes is a clean exit, whatever the start hook that
+// was running returns: ctx ends, a component requests shutdown, or Stop is
+// called. Run then returns only what the stop hooks report.
 func (a *App) Run(ctx context.Context) error {
 	startCtx, cancelStart := context.WithCancel(ctx)
 	go func() {
@@ -326,10 +327,10 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}()
 	err := a.start(startCtx)
-	// The request is read here as well as through startCtx. The goroutine
-	// above cancels startCtx on a request, but it may not have run yet when a
-	// hook that asked for shutdown returns.
-	stoppedEarly := startCtx.Err() != nil || a.shutdown.isRequested() || errors.Is(err, errStopCalled)
+	// A stop asked for during the start is read from the request itself. The
+	// hook that was running returns its own error, and the goroutine above
+	// may not have canceled startCtx yet when that hook asked for shutdown.
+	stoppedEarly := startCtx.Err() != nil || a.shutdown.isRequested() || a.stopping.Load()
 	cancelStart()
 	if err != nil {
 		unwindErr := a.unwind(ctx)
