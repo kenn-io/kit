@@ -40,7 +40,10 @@ func codexProfile() profileSpec {
 	return spec
 }
 
-var codexCheckTimeout = 28 * time.Second
+var (
+	codexCheckTimeout = 28 * time.Second
+	codexAttemptLimit = 22 * time.Second
+)
 
 // checkCodex reads native discovery and consent state. It never writes trust.
 func checkCodex(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string) {
@@ -78,7 +81,7 @@ func transientCodexError(err error) bool {
 }
 
 func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd, codexCheckTimeout)
+	client, err := codexapp.Start(ctx, "codex", cwd, codexAttemptLimit)
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check Codex app-server startup and retry")
 		return state, reason, step, err

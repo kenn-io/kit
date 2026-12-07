@@ -68,11 +68,14 @@ func runHookCheckHelper(mode string) int {
 		return 16
 	}
 	if mode == "initialize-eof" || (mode == "retry-deadline" && firstLaunch) {
+		if mode == "retry-deadline" {
+			time.Sleep(2 * time.Second) //nolint:kennlint // sleeptest: consume the first attempt's budget
+		}
 		_, _ = testserver.Read(input)
 		return 0
 	}
 	if mode == "delayed-init" && firstLaunch {
-		time.Sleep(500 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess startup
+		time.Sleep(1500 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess startup
 	}
 	if err := testserver.Handshake(input, os.Stdout); err != nil {
 		return 6
@@ -118,7 +121,7 @@ func runHookCheckHelper(mode string) int {
 		switch request.Method {
 		case "config/read":
 			if mode == "delayed-init" {
-				time.Sleep(200 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess response
+				time.Sleep(600 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess response
 			}
 			if request.Params["includeLayers"] != false || request.Params["cwd"] != cwd {
 				return 11
@@ -167,13 +170,17 @@ func waitHookCleanup(input *bufio.Scanner) int {
 func setCodexTimeout(t *testing.T, timeout time.Duration) {
 	t.Helper()
 	previous := codexCheckTimeout
+	previousAttempt := codexAttemptLimit
 	codexCheckTimeout = timeout
-	t.Cleanup(func() { codexCheckTimeout = previous })
+	codexAttemptLimit = 2200 * time.Millisecond
+	t.Cleanup(func() { codexCheckTimeout, codexAttemptLimit = previous, previousAttempt })
 }
 
 func TestCodexCheckTimeout(t *testing.T) {
 	assert.GreaterOrEqual(t, codexCheckTimeout, 21*time.Second)
 	assert.Less(t, codexCheckTimeout, 30*time.Second)
+	assert.GreaterOrEqual(t, codexAttemptLimit, 22*time.Second)
+	assert.Less(t, codexAttemptLimit, codexCheckTimeout)
 }
 
 func TestCheckCodexNativeStates(t *testing.T) {
@@ -194,6 +201,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"retry truncated reply", "first-truncated", "trusted", "", CheckOK, "", "", 2, false},
 		{"last failure step", "different-failures", "", "", CheckUnknown, "EOF", "Codex config", 2, false},
 		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false},
+		{"retry first timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false},
 		{"delayed initialization", "delayed-init", "trusted", "", CheckOK, "", "", 1, false},
 		{"retry deadline", "retry-deadline", "", "", CheckUnknown, "context deadline exceeded", "", 2, false},
 		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false},
@@ -223,8 +231,8 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" {
-				setCodexTimeout(t, 1500*time.Millisecond)
+			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" || tc.mode == "first-rpc-timeout" {
+				setCodexTimeout(t, 3500*time.Millisecond)
 			}
 			if tc.mode == "windows-command" && runtime.GOOS != "windows" {
 				t.Skip("CommandWindows is selected on Windows")
@@ -320,7 +328,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 			ctx := t.Context()
 			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+				ctx, cancel = context.WithTimeout(ctx, 4500*time.Millisecond)
 				defer cancel()
 			}
 			if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
