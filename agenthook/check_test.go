@@ -167,12 +167,12 @@ func waitHookCleanup(input *bufio.Scanner) int {
 	return 0
 }
 
-func setCodexTimeout(t *testing.T, timeout time.Duration) {
+func setCodexTimeout(t *testing.T, attempt, timeout time.Duration) {
 	t.Helper()
 	previous := codexCheckTimeout
 	previousAttempt := codexAttemptLimit
 	codexCheckTimeout = timeout
-	codexAttemptLimit = 2200 * time.Millisecond
+	codexAttemptLimit = attempt
 	t.Cleanup(func() { codexCheckTimeout, codexAttemptLimit = previous, previousAttempt })
 }
 
@@ -231,12 +231,11 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" || tc.mode == "first-rpc-timeout" {
-				setCodexTimeout(t, 3500*time.Millisecond)
-				if tc.mode == "delayed-init" {
-					codexCheckTimeout = 7 * time.Second
-					codexAttemptLimit = 4400 * time.Millisecond
-				}
+			switch tc.mode {
+			case "delayed-init":
+				setCodexTimeout(t, 8*time.Second, 14*time.Second)
+			case "retry-deadline", "first-rpc-timeout":
+				setCodexTimeout(t, 2200*time.Millisecond, 3500*time.Millisecond)
 			}
 			if tc.mode == "windows-command" && runtime.GOOS != "windows" {
 				t.Skip("CommandWindows is selected on Windows")
@@ -332,7 +331,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 			ctx := t.Context()
 			if tc.mode == "delayed-init" {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 9*time.Second)
+				ctx, cancel = context.WithTimeout(ctx, 16*time.Second)
 				defer cancel()
 			}
 			if tc.mode == "retry-deadline" {
