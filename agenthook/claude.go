@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"go.kenn.io/kit/consolewindow"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 )
@@ -91,7 +90,7 @@ func isAppleGit() bool {
 
 func claudeMainRoot(ctx context.Context, cwd string, appleGit bool) (string, error) {
 	if appleGit {
-		err := consolewindow.CommandContext(ctx, "xcode-select", "--print-path").Run()
+		err := exec.CommandContext(ctx, "xcode-select", "--print-path").Run() //nolint:forbidigo // macOS only.
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
