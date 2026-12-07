@@ -242,7 +242,7 @@ func reachableTestHelpers(
 			if fn.Body == nil {
 				continue
 			}
-			s := bodyHelperSummary(pass, fn.Body, testingParamObj(pass, fn.Type.Params), helpers, helperReturns, inBubble)
+			s := collectBodyHelperSummary(pass, fn, helpers, helperReturns, inBubble)
 			edgeCache[fn.Body] = s.edges
 			if !equalReturnEdges(helperReturns[obj], s.returnEdges) {
 				helperReturns[obj] = s.returnEdges
@@ -260,7 +260,7 @@ func reachableTestHelpers(
 		if edges, ok := edgeCache[fn.Body]; ok {
 			return edges
 		}
-		edges := bodyHelperSummary(pass, fn.Body, testingParamObj(pass, fn.Type.Params), helpers, helperReturns, inBubble).edges
+		edges := collectBodyHelperSummary(pass, fn, helpers, helperReturns, inBubble).edges
 		edgeCache[fn.Body] = edges
 		return edges
 	}
@@ -333,1322 +333,134 @@ func reachableTestHelpers(
 	return reach
 }
 
-type helperBind struct {
-	helpers    map[types.Object]bool
-	lits       []*ast.FuncLit
-	retEdges   []helperEdge
-	testTarget types.Object
-	unknown    bool
+type helperRef struct {
+	helpers  map[types.Object]bool
+	retEdges []helperEdge
 }
 
-func (b *helperBind) onlyLits() bool {
-	return len(b.lits) > 0 && len(b.helpers) == 0 && len(b.retEdges) == 0 && !b.unknown
-}
-
-func (b *helperBind) clone() *helperBind {
-	return &helperBind{
-		helpers:    maps.Clone(b.helpers),
-		lits:       slices.Clone(b.lits),
-		retEdges:   slices.Clone(b.retEdges),
-		testTarget: b.testTarget,
-		unknown:    b.unknown,
+func (r *helperRef) clone() *helperRef {
+	if r == nil {
+		return nil
+	}
+	return &helperRef{
+		helpers:  maps.Clone(r.helpers),
+		retEdges: slices.Clone(r.retEdges),
 	}
 }
 
-func (b *helperBind) mergeFrom(other *helperBind) bool {
+func (r *helperRef) mergeFrom(other *helperRef) bool {
+	if other == nil {
+		return false
+	}
 	changed := false
 	for h := range other.helpers {
-		if !b.helpers[h] {
-			if b.helpers == nil {
-				b.helpers = map[types.Object]bool{}
+		if !r.helpers[h] {
+			if r.helpers == nil {
+				r.helpers = map[types.Object]bool{}
 			}
-			b.helpers[h] = true
-			changed = true
-		}
-	}
-	for _, lit := range other.lits {
-		if !slices.Contains(b.lits, lit) {
-			b.lits = append(b.lits, lit)
+			r.helpers[h] = true
 			changed = true
 		}
 	}
 	for _, re := range other.retEdges {
-		if !slices.Contains(b.retEdges, re) {
-			b.retEdges = append(b.retEdges, re)
+		if !slices.Contains(r.retEdges, re) {
+			r.retEdges = append(r.retEdges, re)
 			changed = true
 		}
 	}
-	if other.testTarget != nil {
-		if b.testTarget == nil && !b.unknown {
-			b.testTarget = other.testTarget
-			changed = true
-		} else if b.testTarget != other.testTarget {
-			b.testTarget = nil
-			if !b.unknown {
-				b.unknown = true
-				changed = true
+	return changed
+}
+
+func (r *helperRef) empty() bool {
+	return r == nil || (len(r.helpers) == 0 && len(r.retEdges) == 0)
+}
+
+func isFuncTypeExpr(pass *analysis.Pass, expr ast.Expr) bool {
+	if tv, ok := pass.TypesInfo.Types[expr]; ok && tv.Type != nil {
+		_, isSig := tv.Type.Underlying().(*types.Signature)
+		return isSig
+	}
+	return false
+}
+
+func mergeReturnSlots(dstRefs *[]*helperRef, dstLits *[][]*ast.FuncLit, srcRefs []*helperRef, srcLits [][]*ast.FuncLit) {
+	if len(srcRefs) > 0 {
+		out := make([]*helperRef, max(len(*dstRefs), len(srcRefs)))
+		copy(out, *dstRefs)
+		for i, ref := range srcRefs {
+			if ref == nil || ref.empty() {
+				continue
+			}
+			if out[i] == nil {
+				out[i] = ref.clone()
+			} else {
+				out[i].mergeFrom(ref)
 			}
 		}
+		*dstRefs = out
 	}
-	if other.unknown && !b.unknown {
-		b.unknown = true
-		changed = true
-	}
-	return changed
-}
-
-func cloneBindMap(m map[types.Object]*helperBind) map[types.Object]*helperBind {
-	out := make(map[types.Object]*helperBind, len(m))
-	for k, v := range m {
-		out[k] = v.clone()
-	}
-	return out
-}
-
-func mergeBindMaps(dst, src map[types.Object]*helperBind) bool {
-	changed := false
-	for k, v := range src {
-		cur, ok := dst[k]
-		if !ok {
-			dst[k] = v.clone()
-			changed = true
-			continue
+	if len(srcLits) > 0 {
+		out := make([][]*ast.FuncLit, max(len(*dstLits), len(srcLits)))
+		copy(out, *dstLits)
+		for i, lits := range srcLits {
+			for _, lit := range lits {
+				if lit != nil && !slices.Contains(out[i], lit) {
+					out[i] = append(out[i], lit)
+				}
+			}
 		}
-		if cur.mergeFrom(v) {
-			changed = true
-		}
+		*dstLits = out
 	}
-	return changed
 }
 
-func clauseEndsInFallthrough(body []ast.Stmt) bool {
-	if len(body) == 0 {
-		return false
-	}
-	last := body[len(body)-1]
-	for {
-		lbl, ok := last.(*ast.LabeledStmt)
-		if !ok {
-			break
-		}
-		last = lbl.Stmt
-	}
-	br, ok := last.(*ast.BranchStmt)
-	return ok && br.Tok == token.FALLTHROUGH
-}
-
-// bodyHelperSummary extracts references from body to package-local helpers along
-// with each reference's bubble and testify-polling context, plus per-result
-// helper edges for any function values returned by body. Local variable
-// assignments, closures, defers, cleanups, loops, subtests, and returns are
-// tracked flow-sensitively so unconditional reassignments replace earlier
-// bindings while conditional branches merge all reachable possibilities.
-func bodyHelperSummary(
+func collectBodyHelperSummary(
 	pass *analysis.Pass,
-	body *ast.BlockStmt,
-	rootTestObj types.Object,
+	fn *ast.FuncDecl,
 	helpers map[types.Object]*ast.FuncDecl,
 	helperReturns map[types.Object][][]helperEdge,
 	inBubble func(ast.Node) bool,
 ) helperSummary {
-	localVars := map[types.Object]bool{}
-	litOwnedVars := map[*ast.FuncLit]map[types.Object]bool{}
-	var litStack []*ast.FuncLit
-	addDef := func(id *ast.Ident) {
-		if id != nil && id.Name != "_" {
-			if obj := pass.TypesInfo.Defs[id]; obj != nil {
-				localVars[obj] = true
-				for _, lit := range litStack {
-					if litOwnedVars[lit] == nil {
-						litOwnedVars[lit] = map[types.Object]bool{}
-					}
-					litOwnedVars[lit][obj] = true
-				}
-			}
-		}
-	}
-	var collectDefs func(ast.Node)
-	collectDefs = func(root ast.Node) {
-		ast.Inspect(root, func(n ast.Node) bool {
-			if n == nil {
-				return false
-			}
-			if lit, ok := n.(*ast.FuncLit); ok && n != root {
-				litStack = append(litStack, lit)
-				for _, list := range []*ast.FieldList{lit.Type.Params, lit.Type.Results} {
-					if list == nil {
-						continue
-					}
-					for _, field := range list.List {
-						for _, id := range field.Names {
-							addDef(id)
-						}
-					}
-				}
-				collectDefs(lit.Body)
-				litStack = litStack[:len(litStack)-1]
-				return false
-			}
-			switch node := n.(type) {
-			case *ast.AssignStmt:
-				if node.Tok == token.DEFINE {
-					for _, lhs := range node.Lhs {
-						if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
-							addDef(id)
-						}
-					}
-				}
-			case *ast.ValueSpec:
-				for _, id := range node.Names {
-					addDef(id)
-				}
-			case *ast.RangeStmt:
-				if node.Tok == token.DEFINE {
-					for _, expr := range []ast.Expr{node.Key, node.Value} {
-						if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
-							addDef(id)
-						}
-					}
-				}
-			}
-			return true
-		})
-	}
-	collectDefs(body)
-
-	extractDirectRef := func(rhs ast.Expr) (types.Object, *ast.FuncLit) {
-		switch u := ast.Unparen(rhs).(type) {
-		case *ast.FuncLit:
-			return nil, u
-		case *ast.Ident:
-			return pass.TypesInfo.Uses[u], nil
-		case *ast.SelectorExpr:
-			if obj := pass.TypesInfo.Uses[u.Sel]; obj != nil && helpers[obj] != nil {
-				return obj, nil
-			}
-		}
-		return nil, nil
-	}
-
-	funcLitParamAt := func(lit *ast.FuncLit, idx int) types.Object {
-		if lit.Type.Params == nil {
-			return nil
-		}
-		pos := 0
-		for _, field := range lit.Type.Params.List {
-			if _, variadic := field.Type.(*ast.Ellipsis); variadic {
-				return nil
-			}
-			n := max(len(field.Names), 1)
-			for k := range n {
-				if pos == idx {
-					if k < len(field.Names) && field.Names[k].Name != "_" {
-						return pass.TypesInfo.Defs[field.Names[k]]
-					}
-					return nil
-				}
-				pos++
-			}
-		}
-		return nil
-	}
-
-	isFuncTypeExpr := func(expr ast.Expr) bool {
-		if tv, ok := pass.TypesInfo.Types[expr]; ok && tv.Type != nil {
-			_, isSig := tv.Type.Underlying().(*types.Signature)
-			return isSig
-		}
-		return false
-	}
-
-	type litWalkKey struct {
-		lit       *ast.FuncLit
-		inBubble  bool
-		inPolling bool
-	}
-	type queuedCall struct {
-		callee      *helperBind
-		args        map[int]*helperBind
-		inBubble    bool
-		inPolling   bool
-		conditional bool
-		chain       []*ast.FuncLit
-	}
-	type createdLitEntry struct {
-		lit   *ast.FuncLit
-		fresh bool
-	}
-	type loopCtx struct {
-		label          string
-		isLoop         bool
-		breakStates    []map[types.Object]*helperBind
-		continueStates []map[types.Object]*helperBind
-	}
-	type walkFrame struct {
-		parent            *walkFrame
-		testObj           types.Object
-		ownCleanups       bool
-		isSubtest         bool
-		exitStates        []map[types.Object]*helperBind
-		returnBinds       []*helperBind
-		defers            []queuedCall
-		cleanups          *[]queuedCall
-		createdLits       []createdLitEntry
-		loops             []*loopCtx
-		inBranch          bool
-		calledParallel    bool
-		parallelUncond    bool
-		parallelSyncState map[types.Object]*helperBind
-		parallelPostState map[types.Object]*helperBind
-	}
-
-	mergeReturnBinds := func(dst *[]*helperBind, src []*helperBind) {
-		for i, b := range src {
-			if b == nil {
-				continue
-			}
-			for len(*dst) <= i {
-				*dst = append(*dst, nil)
-			}
-			if (*dst)[i] == nil {
-				(*dst)[i] = b.clone()
-			} else {
-				(*dst)[i].mergeFrom(b)
-			}
-		}
-	}
-
-	isKnownTestObj := func(obj types.Object, frame *walkFrame) bool {
-		if obj == nil {
-			return false
-		}
-		for f := frame; f != nil; f = f.parent {
-			if f.testObj == obj {
-				return true
-			}
-		}
-		return false
-	}
-
-	resolveTestFrame := func(recv ast.Expr, state map[types.Object]*helperBind, frame *walkFrame) *walkFrame {
-		if recv == nil {
-			return nil
-		}
-		id, ok := ast.Unparen(recv).(*ast.Ident)
-		if !ok {
-			return nil
-		}
-		obj := pass.TypesInfo.Uses[id]
-		if obj == nil {
-			return nil
-		}
-		if b := state[obj]; b != nil && b.testTarget != nil {
-			obj = b.testTarget
-		}
-		for f := frame; f != nil; f = f.parent {
-			if f.ownCleanups && f.testObj == obj {
-				return f
-			}
-		}
-		return nil
-	}
-
-	inBranchTo := func(from, target *walkFrame) bool {
-		for f := from; f != nil; f = f.parent {
-			if f.inBranch || len(f.exitStates) > 0 {
-				return true
-			}
-			if f == target {
-				return false
-			}
-		}
-		return false
-	}
-
 	edgeSet := map[helperEdge]bool{}
-	activeEdges := edgeSet
-	litEnvs := map[*ast.FuncLit]map[types.Object]*helperBind{}
-	activeLits := map[litWalkKey]bool{}
-	draining := false
-	var drainChain []*ast.FuncLit
-
-	var walkBlock func(blk *ast.BlockStmt, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) bool
-	var walkStmtWithLabel func(stmt ast.Stmt, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool, label string) bool
-	var walkStmt func(stmt ast.Stmt, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) bool
-	var walkExpr func(expr ast.Expr, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool)
-	var walkLit func(
-		lit *ast.FuncLit,
-		callerState map[types.Object]*helperBind,
-		params map[int]*helperBind,
-		useInBubble, useInPolling, replaceCaller bool,
-		parentFrame *walkFrame,
-		ownCleanups, isSubtest bool,
-	) []*helperBind
-	var emitBinding func(b *helperBind, useInBubble, useInPolling bool, state map[types.Object]*helperBind, frame *walkFrame, sync, ownCleanups, isSubtest bool, params map[int]*helperBind)
-	var evalCall func(e *ast.CallExpr, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling, emitReturn bool) []*helperBind
-
-	emitAll := func(binds []*helperBind, useInBubble, useInPolling bool, state map[types.Object]*helperBind, frame *walkFrame) {
-		for _, rb := range binds {
-			emitBinding(rb, useInBubble, useInPolling, state, frame, false, false, false, nil)
-		}
+	fc := &funcChecker{
+		pass:            pass,
+		fnBody:          fn.Body,
+		inBubble:        inBubble,
+		origins:         collectFuncOrigins(pass, fn.Body),
+		invokedClosures: map[*ast.FuncLit]bool{},
+		activeClosures:  map[*ast.FuncLit]bool{},
+		uncalledQueued:  map[*ast.FuncLit]bool{},
+		helpers:         helpers,
+		helperReturns:   helperReturns,
+		activeEdges:     edgeSet,
+		callReturnRefs:  map[*ast.CallExpr][]*helperRef{},
+		callReturnLits:  map[*ast.CallExpr][][]*ast.FuncLit{},
 	}
-
-	enqueueCall := func(queue *[]queuedCall, qc queuedCall) {
-		if draining {
-			qc.chain = slices.Clone(drainChain)
-		}
-		*queue = append(*queue, qc)
-	}
-
-	drainQueuedCalls := func(queue *[]queuedCall, state map[types.Object]*helperBind, frame *walkFrame) {
-		savedDraining := draining
-		savedChain := drainChain
-		draining = true
-		for len(*queue) > 0 {
-			qc := (*queue)[len(*queue)-1]
-			*queue = (*queue)[:len(*queue)-1]
-			if qc.callee == nil {
-				continue
-			}
-			filtered := qc.callee
-			if len(qc.chain) > 0 && len(qc.callee.lits) > 0 {
-				var pending []*ast.FuncLit
-				for _, lit := range qc.callee.lits {
-					if !slices.Contains(qc.chain, lit) {
-						pending = append(pending, lit)
-					}
-				}
-				if len(pending) != len(qc.callee.lits) {
-					if len(pending) == 0 && len(qc.callee.helpers) == 0 && len(qc.callee.retEdges) == 0 {
-						continue
-					}
-					filtered = &helperBind{
-						helpers:  qc.callee.helpers,
-						lits:     pending,
-						retEdges: qc.callee.retEdges,
-						unknown:  qc.callee.unknown,
-					}
-				}
-			}
-			drainChain = qc.chain
-			emitBinding(filtered, qc.inBubble, qc.inPolling, state, frame, !qc.conditional, false, false, qc.args)
-		}
-		drainChain = savedChain
-		draining = savedDraining
-	}
-
-	refreshCreatedLits := func(created []createdLitEntry, exitState map[types.Object]*helperBind, keep func(types.Object) bool) {
-		for _, ce := range created {
-			env := litEnvs[ce.lit]
-			if env == nil {
-				env = map[types.Object]*helperBind{}
-				litEnvs[ce.lit] = env
-			}
-			for k, v := range exitState {
-				if keep != nil && !keep(k) {
-					continue
-				}
-				if ce.fresh {
-					env[k] = v.clone()
-				} else if cur, ok := env[k]; !ok {
-					env[k] = v.clone()
-				} else {
-					cur.mergeFrom(v)
-				}
-			}
-		}
-	}
-
-	runBody := func(blk *ast.BlockStmt, state map[types.Object]*helperBind, frame *walkFrame, useInBubble, useInPolling, drainCleanups bool) map[types.Object]*helperBind {
-		if !walkBlock(blk, state, frame, useInBubble, useInPolling) {
-			frame.exitStates = append(frame.exitStates, state)
-		}
-		exitState := map[types.Object]*helperBind{}
-		for _, es := range frame.exitStates {
-			mergeBindMaps(exitState, es)
-		}
-		drainQueuedCalls(&frame.defers, exitState, frame)
-		if frame.parallelPostState != nil {
-			mergeBindMaps(exitState, frame.parallelPostState)
-		}
-		if drainCleanups {
-			drainQueuedCalls(frame.cleanups, exitState, frame)
-		}
-		return exitState
-	}
-
-	// walkLit runs a closure literal with the caller's live bindings (falling
-	// back to declaration-time captures only for names absent from callerState),
-	// merges all reachable return and fall-through exit states, runs deferred
-	// calls at exit, refreshes escaping child-closure captures, and propagates
-	// captured-variable writes back to callerState.
-	walkLit = func(
-		lit *ast.FuncLit,
-		callerState map[types.Object]*helperBind,
-		params map[int]*helperBind,
-		useInBubble, useInPolling, replaceCaller bool,
-		parentFrame *walkFrame,
-		ownCleanups, isSubtest bool,
-	) []*helperBind {
-		key := litWalkKey{lit: lit, inBubble: useInBubble, inPolling: useInPolling}
-		if activeLits[key] {
-			return nil
-		}
-		activeLits[key] = true
-		savedDrainChain := drainChain
-		if draining {
-			drainChain = append(slices.Clone(drainChain), lit)
-		}
-		litState := cloneBindMap(callerState)
-		for k, v := range litEnvs[lit] {
-			if _, exists := litState[k]; !exists {
-				litState[k] = v.clone()
-			}
-		}
-		for argIdx, b := range params {
-			if p := funcLitParamAt(lit, argIdx); p != nil {
-				litState[p] = b.clone()
-			}
-		}
-
-		cleanups := parentFrame.cleanups
-		var childTestObj types.Object
-		if ownCleanups {
-			localCleanups := make([]queuedCall, 0)
-			cleanups = &localCleanups
-			childTestObj = testingParamObj(pass, lit.Type.Params)
-		}
-		childFrame := &walkFrame{
-			parent:      parentFrame,
-			testObj:     childTestObj,
-			ownCleanups: ownCleanups,
-			isSubtest:   isSubtest,
-			cleanups:    cleanups,
-		}
-		exitState := runBody(lit.Body, litState, childFrame, useInBubble, useInPolling, ownCleanups)
-		drainChain = savedDrainChain
-		delete(activeLits, key)
-
-		owned := litOwnedVars[lit]
-		refreshCreatedLits(childFrame.createdLits, exitState, func(k types.Object) bool { return owned[k] })
-		parentFrame.createdLits = append(parentFrame.createdLits, childFrame.createdLits...)
-
-		writebackState := exitState
-		writeReplace := replaceCaller
-		if childFrame.calledParallel {
-			// Post-t.Parallel() writes run after the parent body returns and
-			// become visible to the enclosing test scope's cleanup phase.
-			for f := parentFrame; f != nil; f = f.parent {
-				if f.ownCleanups {
-					if f.parallelPostState == nil {
-						f.parallelPostState = map[types.Object]*helperBind{}
-					}
-					for k, v := range exitState {
-						if owned[k] {
-							continue
-						}
-						if cur, ok := f.parallelPostState[k]; !ok {
-							f.parallelPostState[k] = v.clone()
-						} else {
-							cur.mergeFrom(v)
-						}
-					}
-					break
-				}
-			}
-			if childFrame.parallelUncond {
-				writebackState = childFrame.parallelSyncState
-			} else {
-				combined := cloneBindMap(childFrame.parallelSyncState)
-				mergeBindMaps(combined, exitState)
-				writebackState = combined
-				writeReplace = false
-			}
-		}
-
-		for k, v := range writebackState {
-			if owned[k] {
-				continue
-			}
-			if writeReplace {
-				callerState[k] = v.clone()
-			} else {
-				cur, ok := callerState[k]
-				if !ok {
-					callerState[k] = v.clone()
-				} else {
-					cur.mergeFrom(v)
-				}
-			}
-		}
-		return childFrame.returnBinds
-	}
-
-	emitBinding = func(b *helperBind, useInBubble, useInPolling bool, state map[types.Object]*helperBind, frame *walkFrame, sync, ownCleanups, isSubtest bool, params map[int]*helperBind) {
-		if b == nil {
-			return
-		}
-		for h := range b.helpers {
-			activeEdges[helperEdge{target: h, inBubble: useInBubble, inPolling: useInPolling}] = true
-		}
-		for _, re := range b.retEdges {
-			activeEdges[helperEdge{
-				target:    re.target,
-				retLit:    re.retLit,
-				inBubble:  re.inBubble || useInBubble,
-				inPolling: re.inPolling || useInPolling,
-			}] = true
-		}
-		singleSync := sync && len(b.lits) == 1 && b.onlyLits()
-		if singleSync {
-			walkLit(b.lits[0], state, params, useInBubble, useInPolling, true, frame, ownCleanups, isSubtest)
-			return
-		}
-		if len(b.lits) == 0 {
-			return
-		}
-		orig := cloneBindMap(state)
-		for _, lit := range b.lits {
-			branch := cloneBindMap(orig)
-			walkLit(lit, branch, params, useInBubble, useInPolling, true, frame, ownCleanups, isSubtest)
-			mergeBindMaps(state, branch)
-		}
-	}
-
-	bindFromExpr := func(rhs ast.Expr, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) *helperBind {
-		rhsObj, rhsLit := extractDirectRef(rhs)
-		switch {
-		case rhsLit != nil:
-			fresh := litEnvs[rhsLit] == nil
-			if fresh {
-				litEnvs[rhsLit] = cloneBindMap(state)
-			} else {
-				mergeBindMaps(litEnvs[rhsLit], state)
-			}
-			frame.createdLits = append(frame.createdLits, createdLitEntry{lit: rhsLit, fresh: fresh})
-			return &helperBind{lits: []*ast.FuncLit{rhsLit}}
-		case rhsObj != nil && helpers[rhsObj] != nil:
-			return &helperBind{helpers: map[types.Object]bool{rhsObj: true}}
-		case rhsObj != nil && localVars[rhsObj]:
-			if cur := state[rhsObj]; cur != nil {
-				return cur.clone()
-			}
-			if isKnownTestObj(rhsObj, frame) {
-				return &helperBind{testTarget: rhsObj}
-			}
-			return &helperBind{unknown: true}
-		case rhsObj != nil && isKnownTestObj(rhsObj, frame):
-			return &helperBind{testTarget: rhsObj}
-		default:
-			if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok {
-				retBinds := evalCall(call, state, frame, ctxInBubble, ctxInPolling, false)
-				if len(retBinds) > 0 && retBinds[0] != nil {
-					return retBinds[0].clone()
-				}
-				return &helperBind{unknown: true}
-			}
-			walkExpr(rhs, state, frame, ctxInBubble, ctxInPolling)
-			return &helperBind{unknown: true}
-		}
-	}
-
-	bindLitArgs := func(calledLits []*ast.FuncLit, args []ast.Expr, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) map[int]*helperBind {
-		var argBinds map[int]*helperBind
-		for argIdx, arg := range args {
-			if len(calledLits) == 0 || !isFuncTypeExpr(arg) {
-				walkExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-				continue
-			}
-			allBound := true
-			for _, lit := range calledLits {
-				p := funcLitParamAt(lit, argIdx)
-				if p == nil || !localVars[p] {
-					allBound = false
-					break
-				}
-			}
-			if !allBound {
-				walkExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-				continue
-			}
-			if argBinds == nil {
-				argBinds = make(map[int]*helperBind, len(args))
-			}
-			argBinds[argIdx] = bindFromExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-		}
-		return argBinds
-	}
-
-	assignPairs := func(lhsObjs []types.Object, rhsExprs []ast.Expr, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) {
-		if len(lhsObjs) == len(rhsExprs) {
-			nextVals := make([]*helperBind, len(lhsObjs))
-			for i, obj := range lhsObjs {
-				if obj != nil && localVars[obj] {
-					nextVals[i] = bindFromExpr(rhsExprs[i], state, frame, ctxInBubble, ctxInPolling)
-				} else {
-					walkExpr(rhsExprs[i], state, frame, ctxInBubble, ctxInPolling)
-				}
-			}
-			for i, obj := range lhsObjs {
-				if obj != nil && localVars[obj] {
-					state[obj] = nextVals[i]
-				}
-			}
-			return
-		}
-		if len(rhsExprs) == 1 {
-			if call, ok := ast.Unparen(rhsExprs[0]).(*ast.CallExpr); ok {
-				retBinds := evalCall(call, state, frame, ctxInBubble, ctxInPolling, false)
-				for i, obj := range lhsObjs {
-					if obj != nil && localVars[obj] {
-						if i < len(retBinds) && retBinds[i] != nil {
-							state[obj] = retBinds[i].clone()
-						} else {
-							state[obj] = &helperBind{unknown: true}
-						}
-					} else if i < len(retBinds) && retBinds[i] != nil {
-						emitBinding(retBinds[i], ctxInBubble || inBubble(call), ctxInPolling, state, frame, false, false, false, nil)
-					}
-				}
-				return
-			}
-		}
-		for _, rhs := range rhsExprs {
-			walkExpr(rhs, state, frame, ctxInBubble, ctxInPolling)
-		}
-		for _, obj := range lhsObjs {
-			if obj != nil && localVars[obj] {
-				state[obj] = &helperBind{unknown: true}
-			}
-		}
-	}
-
-	walkCaseClauses := func(clauses []ast.Stmt, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling, walkList bool, label string) bool {
-		merged := map[types.Object]*helperBind{}
-		hasDefault := false
-		allTerminated := true
-		lc := &loopCtx{label: label, isLoop: false}
-		frame.loops = append(frame.loops, lc)
-		prevBranch := frame.inBranch
-		frame.inBranch = true
-		var fallState map[types.Object]*helperBind
-		for _, cc := range clauses {
-			clause, ok := cc.(*ast.CaseClause)
-			if !ok {
-				continue
-			}
-			if walkList {
-				for _, expr := range clause.List {
-					walkExpr(expr, state, frame, ctxInBubble, ctxInPolling)
-				}
-			}
-			if len(clause.List) == 0 {
-				hasDefault = true
-			}
-			branch := cloneBindMap(state)
-			if fallState != nil {
-				mergeBindMaps(branch, fallState)
-				fallState = nil
-			}
-			clauseTerm := false
-			for _, st := range clause.Body {
-				if walkStmt(st, branch, frame, ctxInBubble, ctxInPolling) {
-					clauseTerm = true
-					break
-				}
-			}
-			if !clauseTerm && clauseEndsInFallthrough(clause.Body) {
-				fallState = branch
-				continue
-			}
-			if !clauseTerm {
-				allTerminated = false
-				mergeBindMaps(merged, branch)
-			}
-		}
-		frame.inBranch = prevBranch
-		frame.loops = frame.loops[:len(frame.loops)-1]
-		for _, bs := range lc.breakStates {
-			allTerminated = false
-			mergeBindMaps(merged, bs)
-		}
-		if fallState != nil {
-			allTerminated = false
-			mergeBindMaps(merged, fallState)
-		}
-		if !hasDefault {
-			allTerminated = false
-			mergeBindMaps(merged, state)
-		}
-		if allTerminated {
-			return true
-		}
-		clear(state)
-		mergeBindMaps(state, merged)
-		return false
-	}
-
-	walkBlock = func(blk *ast.BlockStmt, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) bool {
-		if blk == nil {
-			return false
-		}
-		for _, stmt := range blk.List {
-			if walkStmt(stmt, state, frame, ctxInBubble, ctxInPolling) {
-				return true
-			}
-		}
-		return false
-	}
-
-	walkStmt = func(stmt ast.Stmt, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) bool {
-		return walkStmtWithLabel(stmt, state, frame, ctxInBubble, ctxInPolling, "")
-	}
-
-	walkStmtWithLabel = func(stmt ast.Stmt, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool, label string) bool {
-		if stmt == nil {
-			return false
-		}
-		switch s := stmt.(type) {
-		case *ast.BlockStmt:
-			return walkBlock(s, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.LabeledStmt:
-			return walkStmtWithLabel(s.Stmt, state, frame, ctxInBubble, ctxInPolling, s.Label.Name)
-		case *ast.ExprStmt:
-			walkExpr(s.X, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.GoStmt:
-			asyncState := cloneBindMap(state)
-			prevBranch := frame.inBranch
-			frame.inBranch = true
-			walkExpr(s.Call, asyncState, frame, ctxInBubble, ctxInPolling)
-			frame.inBranch = prevBranch
-			mergeBindMaps(state, asyncState)
-		case *ast.DeferStmt:
-			call := s.Call
-			callInBubble := ctxInBubble || inBubble(call)
-			isBubbleCall := astutil.IsPackageFunc(pass, call, "testing/synctest", "Test", "Run")
-			isPollingCall := astutil.IsTestifyFunc(pass, call, astutil.TestifyPollingFuncs...)
-			calleeBind := bindFromExpr(call.Fun, state, frame, ctxInBubble, ctxInPolling)
-			var calledLits []*ast.FuncLit
-			if calleeBind.onlyLits() {
-				calledLits = calleeBind.lits
-			}
-			var argBinds map[int]*helperBind
-			if isBubbleCall || isPollingCall {
-				for _, arg := range call.Args {
-					if isFuncTypeExpr(arg) {
-						argBind := bindFromExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-						enqueueCall(&frame.defers, queuedCall{
-							callee:      argBind,
-							inBubble:    ctxInBubble || inBubble(arg) || isBubbleCall,
-							inPolling:   ctxInPolling || isPollingCall,
-							conditional: frame.inBranch || len(frame.exitStates) > 0 || !isBubbleCall,
-						})
-						continue
-					}
-					walkExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-				}
-			} else {
-				argBinds = bindLitArgs(calledLits, call.Args, state, frame, ctxInBubble, ctxInPolling)
-			}
-			enqueueCall(&frame.defers, queuedCall{
-				callee:      calleeBind,
-				args:        argBinds,
-				inBubble:    callInBubble,
-				inPolling:   ctxInPolling,
-				conditional: frame.inBranch || len(frame.exitStates) > 0,
-			})
-		case *ast.BranchStmt:
-			switch s.Tok {
-			case token.BREAK:
-				targetLabel := ""
-				if s.Label != nil {
-					targetLabel = s.Label.Name
-				}
-				for _, lc := range slices.Backward(frame.loops) {
-					if targetLabel == "" || lc.label == targetLabel {
-						lc.breakStates = append(lc.breakStates, cloneBindMap(state))
-						break
-					}
-				}
-				return true
-			case token.CONTINUE:
-				targetLabel := ""
-				if s.Label != nil {
-					targetLabel = s.Label.Name
-				}
-				for _, lc := range slices.Backward(frame.loops) {
-					if lc.isLoop && (targetLabel == "" || lc.label == targetLabel) {
-						lc.continueStates = append(lc.continueStates, cloneBindMap(state))
-						break
-					}
-				}
-				return true
-			default:
-			}
-		case *ast.SendStmt:
-			walkExpr(s.Chan, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(s.Value, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.IncDecStmt:
-			walkExpr(s.X, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.ReturnStmt:
-			var resBinds []*helperBind
-			if len(s.Results) == 1 {
-				if call, ok := ast.Unparen(s.Results[0]).(*ast.CallExpr); ok {
-					if tv, ok := pass.TypesInfo.Types[s.Results[0]]; ok && tv.Type != nil {
-						if tup, isTup := tv.Type.(*types.Tuple); isTup && tup.Len() > 1 {
-							resBinds = evalCall(call, state, frame, ctxInBubble, ctxInPolling, false)
-							mergeReturnBinds(&frame.returnBinds, resBinds)
-							frame.exitStates = append(frame.exitStates, cloneBindMap(state))
-							return true
-						}
-					}
-				}
-			}
-			for resIdx, res := range s.Results {
-				if isFuncTypeExpr(res) {
-					rb := bindFromExpr(res, state, frame, ctxInBubble, ctxInPolling)
-					for len(resBinds) <= resIdx {
-						resBinds = append(resBinds, nil)
-					}
-					resBinds[resIdx] = rb
-				} else {
-					walkExpr(res, state, frame, ctxInBubble, ctxInPolling)
-				}
-			}
-			mergeReturnBinds(&frame.returnBinds, resBinds)
-			frame.exitStates = append(frame.exitStates, cloneBindMap(state))
-			return true
-		case *ast.AssignStmt:
-			if s.Tok != token.DEFINE && s.Tok != token.ASSIGN {
-				for _, lhs := range s.Lhs {
-					walkExpr(lhs, state, frame, ctxInBubble, ctxInPolling)
-				}
-				for _, rhs := range s.Rhs {
-					walkExpr(rhs, state, frame, ctxInBubble, ctxInPolling)
-				}
-				return false
-			}
-			lhsObjs := make([]types.Object, len(s.Lhs))
-			for i, lhs := range s.Lhs {
-				if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && id.Name != "_" {
-					lhsObjs[i] = pass.TypesInfo.ObjectOf(id)
-				} else {
-					walkExpr(lhs, state, frame, ctxInBubble, ctxInPolling)
-				}
-			}
-			assignPairs(lhsObjs, s.Rhs, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.DeclStmt:
-			gen, ok := s.Decl.(*ast.GenDecl)
-			if !ok {
-				return false
-			}
-			for _, spec := range gen.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				lhsObjs := make([]types.Object, len(vs.Names))
-				for i, id := range vs.Names {
-					if id.Name != "_" {
-						lhsObjs[i] = pass.TypesInfo.Defs[id]
-					}
-				}
-				if len(vs.Values) == 0 {
-					for _, obj := range lhsObjs {
-						if obj != nil && localVars[obj] {
-							state[obj] = &helperBind{unknown: true}
-						}
-					}
-					continue
-				}
-				assignPairs(lhsObjs, vs.Values, state, frame, ctxInBubble, ctxInPolling)
-			}
-		case *ast.IfStmt:
-			walkStmt(s.Init, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(s.Cond, state, frame, ctxInBubble, ctxInPolling)
-			prevBranch := frame.inBranch
-			frame.inBranch = true
-			thenState := cloneBindMap(state)
-			thenTerm := walkBlock(s.Body, thenState, frame, ctxInBubble, ctxInPolling)
-			elseState := cloneBindMap(state)
-			elseTerm := walkStmt(s.Else, elseState, frame, ctxInBubble, ctxInPolling)
-			frame.inBranch = prevBranch
-			if thenTerm && elseTerm {
-				return true
-			}
-			clear(state)
-			if !thenTerm {
-				mergeBindMaps(state, thenState)
-			}
-			if !elseTerm {
-				mergeBindMaps(state, elseState)
-			}
-		case *ast.SwitchStmt:
-			walkStmt(s.Init, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(s.Tag, state, frame, ctxInBubble, ctxInPolling)
-			return walkCaseClauses(s.Body.List, state, frame, ctxInBubble, ctxInPolling, true, label)
-		case *ast.TypeSwitchStmt:
-			walkStmt(s.Init, state, frame, ctxInBubble, ctxInPolling)
-			walkStmt(s.Assign, state, frame, ctxInBubble, ctxInPolling)
-			return walkCaseClauses(s.Body.List, state, frame, ctxInBubble, ctxInPolling, false, label)
-		case *ast.SelectStmt:
-			merged := map[types.Object]*helperBind{}
-			allTerm := len(s.Body.List) > 0
-			lc := &loopCtx{label: label, isLoop: false}
-			frame.loops = append(frame.loops, lc)
-			prevBranch := frame.inBranch
-			frame.inBranch = true
-			for _, cc := range s.Body.List {
-				clause, ok := cc.(*ast.CommClause)
-				if !ok {
-					continue
-				}
-				branch := cloneBindMap(state)
-				walkStmt(clause.Comm, branch, frame, ctxInBubble, ctxInPolling)
-				clauseTerm := false
-				for _, st := range clause.Body {
-					if walkStmt(st, branch, frame, ctxInBubble, ctxInPolling) {
-						clauseTerm = true
-						break
-					}
-				}
-				if !clauseTerm {
-					allTerm = false
-					mergeBindMaps(merged, branch)
-				}
-			}
-			frame.inBranch = prevBranch
-			frame.loops = frame.loops[:len(frame.loops)-1]
-			for _, bs := range lc.breakStates {
-				allTerm = false
-				mergeBindMaps(merged, bs)
-			}
-			if allTerm {
-				return true
-			}
-			if len(s.Body.List) > 0 {
-				clear(state)
-				mergeBindMaps(state, merged)
-			}
-		case *ast.ForStmt:
-			walkStmt(s.Init, state, frame, ctxInBubble, ctxInPolling)
-			lc := &loopCtx{label: label, isLoop: true}
-			frame.loops = append(frame.loops, lc)
-			prevBranch := frame.inBranch
-			frame.inBranch = true
-			for {
-				lc.continueStates = nil
-				iterState := cloneBindMap(state)
-				walkExpr(s.Cond, iterState, frame, ctxInBubble, ctxInPolling)
-				bodyTerm := walkBlock(s.Body, iterState, frame, ctxInBubble, ctxInPolling)
-				if bodyTerm && len(lc.continueStates) == 0 {
-					break
-				}
-				postState := map[types.Object]*helperBind{}
-				if !bodyTerm {
-					mergeBindMaps(postState, iterState)
-				}
-				for _, cs := range lc.continueStates {
-					mergeBindMaps(postState, cs)
-				}
-				walkStmt(s.Post, postState, frame, ctxInBubble, ctxInPolling)
-				if !mergeBindMaps(state, postState) {
-					break
-				}
-			}
-			frame.inBranch = prevBranch
-			frame.loops = frame.loops[:len(frame.loops)-1]
-			if s.Cond == nil && len(lc.breakStates) > 0 {
-				clear(state)
-			}
-			for _, bs := range lc.breakStates {
-				mergeBindMaps(state, bs)
-			}
-		case *ast.RangeStmt:
-			walkExpr(s.X, state, frame, ctxInBubble, ctxInPolling)
-			lc := &loopCtx{label: label, isLoop: true}
-			frame.loops = append(frame.loops, lc)
-			prevBranch := frame.inBranch
-			frame.inBranch = true
-			for {
-				lc.continueStates = nil
-				iterState := cloneBindMap(state)
-				for _, expr := range []ast.Expr{s.Key, s.Value} {
-					if expr == nil {
-						continue
-					}
-					if id, ok := ast.Unparen(expr).(*ast.Ident); ok && id.Name != "_" {
-						if obj := pass.TypesInfo.ObjectOf(id); obj != nil && localVars[obj] {
-							iterState[obj] = &helperBind{unknown: true}
-						}
-					} else {
-						walkExpr(expr, iterState, frame, ctxInBubble, ctxInPolling)
-					}
-				}
-				bodyTerm := walkBlock(s.Body, iterState, frame, ctxInBubble, ctxInPolling)
-				if bodyTerm && len(lc.continueStates) == 0 {
-					break
-				}
-				nextState := map[types.Object]*helperBind{}
-				if !bodyTerm {
-					mergeBindMaps(nextState, iterState)
-				}
-				for _, cs := range lc.continueStates {
-					mergeBindMaps(nextState, cs)
-				}
-				if !mergeBindMaps(state, nextState) {
-					break
-				}
-			}
-			frame.inBranch = prevBranch
-			frame.loops = frame.loops[:len(frame.loops)-1]
-			for _, bs := range lc.breakStates {
-				mergeBindMaps(state, bs)
-			}
-		}
-		return false
-	}
-
-	evalCall = func(e *ast.CallExpr, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling, emitReturn bool) []*helperBind {
-		isBubbleCall := astutil.IsPackageFunc(pass, e, "testing/synctest", "Test", "Run")
-		isPollingCall := astutil.IsTestifyFunc(pass, e, astutil.TestifyPollingFuncs...)
-		isCleanupCall := isTestingMethod(pass, e, "Cleanup")
-		isSubtestCall := isTestingMethod(pass, e, "Run")
-		if isTestingMethod(pass, e, "Parallel") {
-			if recv, _ := testingCallReceiver(pass, e); recv != nil {
-				if sf := resolveTestFrame(recv, state, frame); sf != nil && sf.isSubtest {
-					if sf.parallelSyncState == nil {
-						sf.parallelSyncState = map[types.Object]*helperBind{}
-					}
-					mergeBindMaps(sf.parallelSyncState, state)
-					sf.calledParallel = true
-					if !inBranchTo(frame, sf) {
-						sf.parallelUncond = true
-					}
-				}
-			}
-		}
-
-		// Check for direct call to a local closure (inline or local var holding only known closures).
-		var calledLits []*ast.FuncLit
-		var localCalleeBind *helperBind
-		switch fun := ast.Unparen(e.Fun).(type) {
-		case *ast.FuncLit:
-			calledLits = []*ast.FuncLit{fun}
-		case *ast.Ident:
-			if obj := pass.TypesInfo.Uses[fun]; obj != nil && localVars[obj] {
-				if b := state[obj]; b != nil {
-					if b.onlyLits() {
-						calledLits = b.lits
-					} else if len(b.helpers) > 0 || len(b.lits) > 0 || len(b.retEdges) > 0 {
-						localCalleeBind = b
-					}
-				}
-			}
-		}
-		if len(calledLits) > 0 {
-			argBinds := bindLitArgs(calledLits, e.Args, state, frame, ctxInBubble, ctxInPolling)
-			callInBubble := ctxInBubble || inBubble(e)
-			var retBinds []*helperBind
-			if len(calledLits) == 1 {
-				retBinds = walkLit(calledLits[0], state, argBinds, callInBubble, ctxInPolling, true, frame, false, false)
-			} else {
-				orig := cloneBindMap(state)
-				merged := map[types.Object]*helperBind{}
-				for _, lit := range calledLits {
-					branch := cloneBindMap(orig)
-					litRet := walkLit(lit, branch, argBinds, callInBubble, ctxInPolling, true, frame, false, false)
-					mergeReturnBinds(&retBinds, litRet)
-					mergeBindMaps(merged, branch)
-				}
-				clear(state)
-				mergeBindMaps(state, merged)
-			}
-			if emitReturn {
-				emitAll(retBinds, callInBubble, ctxInPolling, state, frame)
-			}
-			return retBinds
-		}
-
-		// Direct or local-alias call to package-local helper(s): record their
-		// execution edges now and merge their returned-function summaries.
-		var helperTargets []types.Object
-		if funObj, _ := extractDirectRef(e.Fun); funObj != nil && helpers[funObj] != nil {
-			helperTargets = []types.Object{funObj}
-		} else if localCalleeBind != nil && len(localCalleeBind.helpers) > 0 {
-			for h := range localCalleeBind.helpers {
-				helperTargets = append(helperTargets, h)
-			}
-		}
-		if len(helperTargets) > 0 {
-			callInBubble := ctxInBubble || inBubble(e)
-			for _, arg := range e.Args {
-				walkExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-			}
-			var retBinds []*helperBind
-			for _, h := range helperTargets {
-				activeEdges[helperEdge{target: h, inBubble: callInBubble, inPolling: ctxInPolling}] = true
-				for i, edges := range helperReturns[h] {
-					if len(edges) > 0 {
-						slot := make([]*helperBind, i+1)
-						slot[i] = &helperBind{retEdges: slices.Clone(edges)}
-						mergeReturnBinds(&retBinds, slot)
-					}
-				}
-			}
-			if localCalleeBind != nil {
-				for _, re := range localCalleeBind.retEdges {
-					activeEdges[helperEdge{
-						target:    re.target,
-						retLit:    re.retLit,
-						inBubble:  re.inBubble || callInBubble,
-						inPolling: re.inPolling || ctxInPolling,
-					}] = true
-				}
-				if len(localCalleeBind.lits) > 0 {
-					orig := cloneBindMap(state)
-					for _, lit := range localCalleeBind.lits {
-						branch := cloneBindMap(orig)
-						litRet := walkLit(lit, branch, nil, callInBubble, ctxInPolling, true, frame, false, false)
-						mergeReturnBinds(&retBinds, litRet)
-						mergeBindMaps(state, branch)
-					}
-				}
-			}
-			if emitReturn {
-				emitAll(retBinds, callInBubble, ctxInPolling, state, frame)
-			}
-			return retBinds
-		}
-
-		var cleanupRecv ast.Expr
-		var cleanupArgIdx int
-		if isCleanupCall {
-			cleanupRecv, cleanupArgIdx = testingCallReceiver(pass, e)
-		}
-		walkExpr(e.Fun, state, frame, ctxInBubble, ctxInPolling)
-		for argIdx, arg := range e.Args {
-			if isCleanupCall && argIdx == cleanupArgIdx && isFuncTypeExpr(arg) {
-				cbBind := bindFromExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-				owner := resolveTestFrame(cleanupRecv, state, frame)
-				targetQueue := frame.cleanups
-				cond := frame.inBranch || len(frame.exitStates) > 0
-				if owner != nil {
-					targetQueue = owner.cleanups
-					cond = inBranchTo(frame, owner)
-				}
-				enqueueCall(targetQueue, queuedCall{
-					callee:      cbBind,
-					inBubble:    ctxInBubble || inBubble(arg),
-					inPolling:   ctxInPolling,
-					conditional: cond,
-				})
-				continue
-			}
-			if (isBubbleCall || isPollingCall || isSubtestCall) && isFuncTypeExpr(arg) {
-				argBind := bindFromExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-				argInBubble := ctxInBubble || inBubble(arg) || isBubbleCall
-				argInPolling := ctxInPolling || isPollingCall
-				emitBinding(argBind, argInBubble, argInPolling, state, frame, isBubbleCall || isSubtestCall, isBubbleCall || isSubtestCall, isSubtestCall, nil)
-				continue
-			}
-			walkExpr(arg, state, frame, ctxInBubble, ctxInPolling)
-		}
-		return nil
-	}
-
-	walkExpr = func(expr ast.Expr, state map[types.Object]*helperBind, frame *walkFrame, ctxInBubble, ctxInPolling bool) {
-		if expr == nil {
-			return
-		}
-		switch e := expr.(type) {
-		case *ast.ParenExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.Ident:
-			obj := pass.TypesInfo.Uses[e]
-			if obj == nil {
-				return
-			}
-			useInBubble := ctxInBubble || inBubble(e)
-			if helpers[obj] != nil {
-				activeEdges[helperEdge{target: obj, inBubble: useInBubble, inPolling: ctxInPolling}] = true
-				return
-			}
-			if localVars[obj] {
-				emitBinding(state[obj], useInBubble, ctxInPolling, state, frame, false, false, false, nil)
-			}
-		case *ast.SelectorExpr:
-			if obj := pass.TypesInfo.Uses[e.Sel]; obj != nil && helpers[obj] != nil {
-				activeEdges[helperEdge{target: obj, inBubble: ctxInBubble || inBubble(e.Sel), inPolling: ctxInPolling}] = true
-				return
-			}
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.FuncLit:
-			useInBubble := ctxInBubble || inBubble(e)
-			retBinds := walkLit(e, state, nil, useInBubble, ctxInPolling, false, frame, false, false)
-			emitAll(retBinds, useInBubble, ctxInPolling, state, frame)
-		case *ast.CallExpr:
-			evalCall(e, state, frame, ctxInBubble, ctxInPolling, true)
-		case *ast.BinaryExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(e.Y, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.UnaryExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.StarExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.IndexExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(e.Index, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.IndexListExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-			for _, idx := range e.Indices {
-				walkExpr(idx, state, frame, ctxInBubble, ctxInPolling)
-			}
-		case *ast.SliceExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(e.Low, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(e.High, state, frame, ctxInBubble, ctxInPolling)
-			walkExpr(e.Max, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.TypeAssertExpr:
-			walkExpr(e.X, state, frame, ctxInBubble, ctxInPolling)
-		case *ast.CompositeLit:
-			for _, elt := range e.Elts {
-				if kv, ok := elt.(*ast.KeyValueExpr); ok {
-					walkExpr(kv.Key, state, frame, ctxInBubble, ctxInPolling)
-					walkExpr(kv.Value, state, frame, ctxInBubble, ctxInPolling)
-				} else {
-					walkExpr(elt, state, frame, ctxInBubble, ctxInPolling)
-				}
-			}
-		}
-	}
-
-	rootCleanups := make([]queuedCall, 0)
-	rootFrame := &walkFrame{
-		testObj:     rootTestObj,
-		ownCleanups: true,
-		cleanups:    &rootCleanups,
-	}
-	exitState := runBody(body, map[types.Object]*helperBind{}, rootFrame, false, false, true)
-	refreshCreatedLits(rootFrame.createdLits, exitState, nil)
+	state := newWallState()
+	scope := newInvScope(testingParamObj(pass, fn.Type.Params), false, false)
+	fc.scopes = append(fc.scopes, scope)
+	fallsThrough := fc.walkBlock(fn.Body, state)
+	exitState := fc.finishScope(scope, state, fallsThrough)
+	fc.scopes = fc.scopes[:len(fc.scopes)-1]
 
 	var returnEdges [][]helperEdge
-	if len(rootFrame.returnBinds) > 0 {
-		returnEdges = make([][]helperEdge, len(rootFrame.returnBinds))
-		for i, rb := range rootFrame.returnBinds {
-			if rb == nil {
-				continue
-			}
+	nSlots := max(len(scope.returnRefs), len(scope.returnLits))
+	if nSlots > 0 {
+		returnEdges = make([][]helperEdge, nSlots)
+		for i := range nSlots {
 			retEdgeSet := map[helperEdge]bool{}
-			activeEdges = retEdgeSet
-			for _, lit := range rb.lits {
-				retEdgeSet[helperEdge{retLit: lit}] = true
+			fc.activeEdges = retEdgeSet
+			if i < len(scope.returnRefs) && scope.returnRefs[i] != nil {
+				fc.emitHelperRef(scope.returnRefs[i], false, false)
 			}
-			retCleanups := make([]queuedCall, 0)
-			retFrame := &walkFrame{ownCleanups: true, cleanups: &retCleanups}
-			emitBinding(rb, false, false, cloneBindMap(exitState), retFrame, false, false, false, nil)
-			drainQueuedCalls(&retFrame.defers, exitState, retFrame)
-			drainQueuedCalls(retFrame.cleanups, exitState, retFrame)
+			if i < len(scope.returnLits) {
+				for _, lit := range scope.returnLits[i] {
+					if lit == nil {
+						continue
+					}
+					retEdgeSet[helperEdge{retLit: lit}] = true
+					fc.invokeClosure(lit, nil, exitState.clone(), false, false, nil)
+				}
+			}
 			if len(retEdgeSet) > 0 {
 				slot := make([]helperEdge, 0, len(retEdgeSet))
 				for e := range retEdgeSet {
@@ -1657,7 +469,7 @@ func bodyHelperSummary(
 				returnEdges[i] = slot
 			}
 		}
-		activeEdges = edgeSet
+		fc.activeEdges = edgeSet
 	}
 
 	out := make([]helperEdge, 0, len(edgeSet))
@@ -1673,11 +485,15 @@ type argOrigin struct {
 	ev         bool
 	sev        bool
 	lits       []*ast.FuncLit
+	href       *helperRef
 	testTarget types.Object
 }
 
 type deferredClosure struct {
 	lits        []*ast.FuncLit
+	href        *helperRef
+	inBubble    bool
+	inPolling   bool
 	stack       []ast.Node
 	conditional bool
 	chain       []*ast.FuncLit
@@ -1711,17 +527,21 @@ type invScope struct {
 	cleanups          []deferredClosure
 	returnState       *wallState
 	hasReturn         bool
+	returnRefs        []*helperRef
+	returnLits        [][]*ast.FuncLit
+	returnedLitSet    map[*ast.FuncLit]bool
 	gotoStates        map[string]*wallState
 	uncalledClosures  []uncalledClosure
 }
 
 func newInvScope(testObj types.Object, isSubtest, conditional bool) *invScope {
 	return &invScope{
-		testObj:     testObj,
-		isSubtest:   isSubtest,
-		conditional: conditional,
-		returnState: newWallState(),
-		gotoStates:  map[string]*wallState{},
+		testObj:        testObj,
+		isSubtest:      isSubtest,
+		conditional:    conditional,
+		returnState:    newWallState(),
+		returnedLitSet: map[*ast.FuncLit]bool{},
+		gotoStates:     map[string]*wallState{},
 	}
 }
 
@@ -1737,11 +557,13 @@ type funcChecker struct {
 	scaleEnvSkipPos    token.Pos
 	hasTimedMeasure    bool
 	reporting          bool
+	simulating         bool
 	inUncalled         bool
 	draining           bool
 	drainChain         []*ast.FuncLit
 	simScopeFloor      int
 	branchDepth        int
+	bubbleDepth        int
 	pollingDepth       int
 	stack              []ast.Node
 	targets            []*controlTarget
@@ -1751,6 +573,11 @@ type funcChecker struct {
 	uncalledQueued     map[*ast.FuncLit]bool
 	exemptReturnedLits map[*ast.FuncLit]bool
 	bubbleReturnedLits map[*ast.FuncLit]bool
+	helpers            map[types.Object]*ast.FuncDecl
+	helperReturns      map[types.Object][][]helperEdge
+	activeEdges        map[helperEdge]bool
+	callReturnRefs     map[*ast.CallExpr][]*helperRef
+	callReturnLits     map[*ast.CallExpr][][]*ast.FuncLit
 }
 
 type testSignals struct {
@@ -1857,6 +684,9 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 			last := len(*queue) - 1
 			d := (*queue)[last]
 			*queue = (*queue)[:last]
+			if d.href != nil {
+				fc.emitHelperRef(d.href, d.inBubble || fc.bubbleDepth > 0, d.inPolling || fc.pollingDepth > 0)
+			}
 			pending := make([]*ast.FuncLit, 0, len(d.lits))
 			hasReal := false
 			for _, lit := range d.lits {
@@ -1874,6 +704,12 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 				continue
 			}
 			fc.drainChain = d.chain
+			if d.inBubble {
+				fc.bubbleDepth++
+			}
+			if d.inPolling {
+				fc.pollingDepth++
+			}
 			if d.conditional {
 				defState := st.clone()
 				fc.branchDepth++
@@ -1882,6 +718,12 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 				st.mergeFrom(defState)
 			} else {
 				fc.invokeClosureSet(pending, d.stack, st, false, false, d.args)
+			}
+			if d.inPolling {
+				fc.pollingDepth--
+			}
+			if d.inBubble {
+				fc.bubbleDepth--
 			}
 		}
 		fc.drainChain = savedChain
@@ -1902,7 +744,7 @@ func (fc *funcChecker) finishScope(scope *invScope, fallthroughState *wallState,
 	for len(scope.uncalledClosures) > 0 {
 		u := scope.uncalledClosures[0]
 		scope.uncalledClosures = scope.uncalledClosures[1:]
-		if fc.invokedClosures[u.lit] {
+		if fc.invokedClosures[u.lit] || (fc.helpers != nil && scope.returnedLitSet[u.lit]) {
 			continue
 		}
 		merged := u.defState.clone()
@@ -1968,6 +810,9 @@ type wallState struct {
 	// it can hold at this program point (a nil entry denotes an unknown or
 	// non-literal function value).
 	closures map[types.Object][]*ast.FuncLit
+	// helperRefs maps a local variable to package-local helper functions or
+	// returned-function edges it can hold during helper-reachability analysis.
+	helperRefs map[types.Object]*helperRef
 	// testAliases maps a local *testing.T / testing.TB alias variable to the
 	// canonical test parameter object it holds (nil denotes an unknown/conflicting alias).
 	testAliases map[types.Object]types.Object
@@ -1980,6 +825,7 @@ func newWallState() *wallState {
 		envVars:      map[types.Object]bool{},
 		scaleEnvVars: map[types.Object]bool{},
 		closures:     map[types.Object][]*ast.FuncLit{},
+		helperRefs:   map[types.Object]*helperRef{},
 		testAliases:  map[types.Object]types.Object{},
 	}
 }
@@ -1989,12 +835,19 @@ func (w *wallState) clone() *wallState {
 	for k, v := range w.closures {
 		cl[k] = slices.Clone(v)
 	}
+	hr := make(map[types.Object]*helperRef, len(w.helperRefs))
+	for k, v := range w.helperRefs {
+		if v != nil {
+			hr[k] = v.clone()
+		}
+	}
 	return &wallState{
 		wallTime:     maps.Clone(w.wallTime),
 		wallDur:      maps.Clone(w.wallDur),
 		envVars:      maps.Clone(w.envVars),
 		scaleEnvVars: maps.Clone(w.scaleEnvVars),
 		closures:     cl,
+		helperRefs:   hr,
 		testAliases:  maps.Clone(w.testAliases),
 	}
 }
@@ -2033,6 +886,17 @@ func (w *wallState) mergeFrom(other *wallState) bool {
 			}
 		}
 	}
+	for obj, ref := range other.helperRefs {
+		if ref == nil {
+			continue
+		}
+		if cur := w.helperRefs[obj]; cur == nil {
+			w.helperRefs[obj] = ref.clone()
+			changed = true
+		} else if cur.mergeFrom(ref) {
+			changed = true
+		}
+	}
 	for obj, target := range other.testAliases {
 		cur, exists := w.testAliases[obj]
 		if !exists {
@@ -2056,6 +920,9 @@ func (w *wallState) hasObj(obj types.Object) bool {
 	if _, ok := w.closures[obj]; ok {
 		return true
 	}
+	if _, ok := w.helperRefs[obj]; ok {
+		return true
+	}
 	_, ok := w.testAliases[obj]
 	return ok
 }
@@ -2067,6 +934,7 @@ func (w *wallState) retain(keep func(types.Object) bool) {
 	maps.DeleteFunc(w.envVars, dropBool)
 	maps.DeleteFunc(w.scaleEnvVars, dropBool)
 	maps.DeleteFunc(w.closures, func(obj types.Object, _ []*ast.FuncLit) bool { return !keep(obj) })
+	maps.DeleteFunc(w.helperRefs, func(obj types.Object, _ *helperRef) bool { return !keep(obj) })
 	maps.DeleteFunc(w.testAliases, func(obj types.Object, _ types.Object) bool { return !keep(obj) })
 }
 
@@ -2123,6 +991,7 @@ func (w *wallState) setFrom(other *wallState) {
 	w.envVars = other.envVars
 	w.scaleEnvVars = other.scaleEnvVars
 	w.closures = other.closures
+	w.helperRefs = other.helperRefs
 	w.testAliases = other.testAliases
 }
 
@@ -2187,7 +1056,11 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 				}
 				fc.push(vs)
 				for _, val := range vs.Values {
-					fc.walkExpr(val, state)
+					if fc.helpers != nil {
+						fc.walkExprValue(val, state)
+					} else {
+						fc.walkExpr(val, state)
+					}
 				}
 				fc.applyValueSpec(vs, state)
 				fc.pop()
@@ -2202,8 +1075,13 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 		for _, lhs := range s.Lhs {
 			fc.walkAssignLHS(lhs, state)
 		}
+		captureRHS := fc.helpers != nil && (s.Tok == token.ASSIGN || s.Tok == token.DEFINE)
 		for _, rhs := range s.Rhs {
-			fc.walkExpr(rhs, state)
+			if captureRHS {
+				fc.walkExprValue(rhs, state)
+			} else {
+				fc.walkExpr(rhs, state)
+			}
 		}
 		fc.applyAssign(s, state)
 		fc.pop()
@@ -2350,8 +1228,62 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 
 	case *ast.ReturnStmt:
 		fc.push(s)
-		for _, res := range s.Results {
-			fc.walkExpr(res, state)
+		if fc.helpers != nil && len(fc.scopes) > 0 {
+			sc := fc.scopes[len(fc.scopes)-1]
+			forwardedTuple := false
+			if len(s.Results) == 1 {
+				if call, ok := ast.Unparen(s.Results[0]).(*ast.CallExpr); ok {
+					if tv, ok := fc.pass.TypesInfo.Types[s.Results[0]]; ok && tv.Type != nil {
+						if tup, isTup := tv.Type.(*types.Tuple); isTup && tup.Len() > 1 {
+							fc.walkCallExpr(call, state, true)
+							retRefs := fc.callReturnRefs[call]
+							retLits := fc.callReturnLits[call]
+							mergeReturnSlots(&sc.returnRefs, &sc.returnLits, retRefs, retLits)
+							for _, lits := range retLits {
+								for _, lit := range lits {
+									if lit != nil {
+										sc.returnedLitSet[lit] = true
+									}
+								}
+							}
+							forwardedTuple = true
+						}
+					}
+				}
+			}
+			if !forwardedTuple {
+				var resRefs []*helperRef
+				var resLits [][]*ast.FuncLit
+				for i, res := range s.Results {
+					if isFuncTypeExpr(fc.pass, res) {
+						fc.walkExprValue(res, state)
+						if ref := fc.resolveHelperRef(res, state); !ref.empty() {
+							for len(resRefs) <= i {
+								resRefs = append(resRefs, nil)
+							}
+							resRefs[i] = ref
+						}
+						if lits := fc.resolveClosures(res, state); len(lits) > 0 {
+							for len(resLits) <= i {
+								resLits = append(resLits, nil)
+							}
+							resLits[i] = slices.Clone(lits)
+							for _, lit := range lits {
+								if lit != nil {
+									sc.returnedLitSet[lit] = true
+								}
+							}
+						}
+					} else {
+						fc.walkExpr(res, state)
+					}
+				}
+				mergeReturnSlots(&sc.returnRefs, &sc.returnLits, resRefs, resLits)
+			}
+		} else {
+			for _, res := range s.Results {
+				fc.walkExpr(res, state)
+			}
 		}
 		fc.recordReturn(state)
 		fc.pop()
@@ -2456,8 +1388,10 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 	loopEntry := state.clone()
 	if !singleIter {
 		savedReporting := fc.reporting
+		savedSimulating := fc.simulating
 		savedFloor := fc.simScopeFloor
 		fc.reporting = false
+		fc.simulating = true
 		fc.simScopeFloor = len(fc.scopes)
 		for {
 			iterState := loopEntry.clone()
@@ -2474,6 +1408,7 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 			}
 		}
 		fc.reporting = savedReporting
+		fc.simulating = savedSimulating
 		fc.simScopeFloor = savedFloor
 	}
 
@@ -2505,15 +1440,18 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 	return true
 }
 
-func (fc *funcChecker) enqueue(queue *[]deferredClosure, lits []*ast.FuncLit, conditional bool, args []argOrigin) {
+func (fc *funcChecker) enqueue(queue *[]deferredClosure, lits []*ast.FuncLit, href *helperRef, inBubble, inPolling, conditional bool, args []argOrigin) {
 	*queue = append(*queue, deferredClosure{
 		lits:        lits,
+		href:        href.clone(),
+		inBubble:    inBubble,
+		inPolling:   inPolling,
 		stack:       slices.Clone(fc.stack),
 		conditional: conditional,
 		chain:       slices.Clone(fc.drainChain),
 		args:        args,
 	})
-	if fc.reporting {
+	if !fc.simulating {
 		for _, lit := range lits {
 			if lit != nil {
 				fc.invokedClosures[lit] = true
@@ -2533,26 +1471,77 @@ func (fc *funcChecker) walkDeferredOrGoCall(call *ast.CallExpr, state *wallState
 	}
 	// Evaluate call arguments left-to-right at the defer/go statement,
 	// snapshotting each argument's origin before later arguments mutate state.
-	lits := fc.resolveClosures(call.Fun, state)
-	if len(lits) == 0 {
-		fc.walkExpr(call.Fun, state)
+	isBubbleCall := astutil.IsPackageFunc(fc.pass, call, "testing/synctest", "Test", "Run")
+	isPollingCall := astutil.IsTestifyFunc(fc.pass, call, astutil.TestifyPollingFuncs...)
+	var lits []*ast.FuncLit
+	var href *helperRef
+	if fc.helpers != nil {
+		fc.walkExprValue(call.Fun, state)
+		lits = fc.resolveClosures(call.Fun, state)
+		href = fc.resolveHelperRef(call.Fun, state)
+	} else {
+		lits = fc.resolveClosures(call.Fun, state)
+		if len(lits) == 0 {
+			fc.walkExpr(call.Fun, state)
+		}
 	}
-	argOrigins := fc.walkAndCaptureArgs(call.Args, state)
-	if len(lits) > 0 {
+	var argOrigins []argOrigin
+	if fc.helpers != nil && (isBubbleCall || isPollingCall) {
+		for _, arg := range call.Args {
+			if isFuncTypeExpr(fc.pass, arg) {
+				fc.walkExprValue(arg, state)
+				argLits := fc.resolveClosures(arg, state)
+				argRef := fc.resolveHelperRef(arg, state)
+				if isDefer {
+					if len(fc.scopes) > 0 && (!fc.simulating || len(fc.scopes) > fc.simScopeFloor) {
+						sc := fc.scopes[len(fc.scopes)-1]
+						fc.enqueue(&sc.deferred, argLits, argRef, fc.inBubbleContext(arg) || isBubbleCall, fc.pollingDepth > 0 || isPollingCall, fc.branchDepth > 0 || !isBubbleCall, nil)
+					}
+				} else {
+					fc.emitHelperRef(argRef, fc.inBubbleContext(arg) || isBubbleCall, fc.pollingDepth > 0 || isPollingCall)
+					if len(argLits) > 0 {
+						asyncState := state.clone()
+						if isBubbleCall {
+							fc.bubbleDepth++
+						}
+						if isPollingCall {
+							fc.pollingDepth++
+						}
+						fc.invokeClosureSet(argLits, fc.stack, asyncState, false, false, nil)
+						if isPollingCall {
+							fc.pollingDepth--
+						}
+						if isBubbleCall {
+							fc.bubbleDepth--
+						}
+						state.mergeFrom(asyncState)
+					}
+				}
+				continue
+			}
+			fc.walkExpr(arg, state)
+		}
+	} else {
+		argOrigins = fc.walkAndCaptureArgs(call.Args, state, len(lits) > 0)
+	}
+	if len(lits) > 0 || !href.empty() {
 		if isDefer {
 			// Do not register defers from fixed-point loop simulation passes onto
 			// an outer invocation's committed defer stack.
-			if len(fc.scopes) > 0 && (fc.reporting || len(fc.scopes) > fc.simScopeFloor) {
+			if len(fc.scopes) > 0 && (!fc.simulating || len(fc.scopes) > fc.simScopeFloor) {
 				sc := fc.scopes[len(fc.scopes)-1]
-				fc.enqueue(&sc.deferred, lits, fc.branchDepth > 0, argOrigins)
+				fc.enqueue(&sc.deferred, lits, href, fc.inBubbleContext(call), fc.pollingDepth > 0, fc.branchDepth > 0, argOrigins)
 			}
 		} else {
 			// A goroutine runs asynchronously: union any wall-clock origins it can
 			// write to captured variables without letting async overwrites clear
 			// existing origins in the caller.
-			asyncState := state.clone()
-			fc.invokeClosureSet(lits, fc.stack, asyncState, false, false, argOrigins)
-			state.mergeFrom(asyncState)
+			fc.emitHelperRef(href, fc.inBubbleContext(call), fc.pollingDepth > 0)
+			if len(lits) > 0 {
+				asyncState := state.clone()
+				fc.invokeClosureSet(lits, fc.stack, asyncState, false, false, argOrigins)
+				state.mergeFrom(asyncState)
+			}
 		}
 	}
 	fc.pop()
@@ -2673,6 +1662,53 @@ func (fc *funcChecker) walkAssignLHS(lhs ast.Expr, state *wallState) {
 	fc.walkExpr(lhs, state)
 }
 
+func (fc *funcChecker) inBubbleContext(n ast.Node) bool {
+	return fc.bubbleDepth > 0 || (n != nil && fc.inBubble(n))
+}
+
+func (fc *funcChecker) emitHelperRef(ref *helperRef, inBubble, inPolling bool) {
+	if ref == nil || ref.empty() || fc.helpers == nil || fc.simulating {
+		return
+	}
+	for h := range ref.helpers {
+		fc.activeEdges[helperEdge{target: h, inBubble: inBubble, inPolling: inPolling}] = true
+	}
+	for _, re := range ref.retEdges {
+		fc.activeEdges[helperEdge{
+			target:    re.target,
+			retLit:    re.retLit,
+			inBubble:  re.inBubble || inBubble,
+			inPolling: re.inPolling || inPolling,
+		}] = true
+	}
+}
+
+func (fc *funcChecker) resolveHelperRef(e ast.Expr, state *wallState) *helperRef {
+	if fc.helpers == nil || e == nil {
+		return nil
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		obj := fc.pass.TypesInfo.Uses[x]
+		if obj == nil {
+			return nil
+		}
+		if fc.helpers[obj] != nil {
+			return &helperRef{helpers: map[types.Object]bool{obj: true}}
+		}
+		return state.helperRefs[obj].clone()
+	case *ast.SelectorExpr:
+		if obj := fc.pass.TypesInfo.Uses[x.Sel]; obj != nil && fc.helpers[obj] != nil {
+			return &helperRef{helpers: map[types.Object]bool{obj: true}}
+		}
+	case *ast.CallExpr:
+		if refs := fc.callReturnRefs[x]; len(refs) > 0 && refs[0] != nil {
+			return refs[0].clone()
+		}
+	}
+	return nil
+}
+
 func (fc *funcChecker) resolveClosures(e ast.Expr, state *wallState) []*ast.FuncLit {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.FuncLit:
@@ -2683,31 +1719,39 @@ func (fc *funcChecker) resolveClosures(e ast.Expr, state *wallState) []*ast.Func
 				return lits
 			}
 		}
+	case *ast.CallExpr:
+		if fc.helpers != nil {
+			if lits := fc.callReturnLits[x]; len(lits) > 0 && len(lits[0]) > 0 {
+				return lits[0]
+			}
+		}
 	}
 	return nil
 }
 
-func (fc *funcChecker) invokeClosureSet(lits []*ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []argOrigin) {
+func (fc *funcChecker) invokeClosureSet(lits []*ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []argOrigin) ([]*helperRef, [][]*ast.FuncLit) {
 	if len(lits) == 0 {
-		return
+		return nil, nil
 	}
 	// Initialize merged directly from lits[0] so nilaway proves merged is non-nil.
 	merged := state.clone()
-	fc.invokeClosure(lits[0], callStack, merged, ownTestScope, isSubtest, callArgs)
+	retRefs, retLits := fc.invokeClosure(lits[0], callStack, merged, ownTestScope, isSubtest, callArgs)
 	for _, lit := range lits[1:] {
 		branch := state.clone()
-		fc.invokeClosure(lit, callStack, branch, ownTestScope, isSubtest, callArgs)
+		brRefs, brLits := fc.invokeClosure(lit, callStack, branch, ownTestScope, isSubtest, callArgs)
+		mergeReturnSlots(&retRefs, &retLits, brRefs, brLits)
 		merged = mergeBranches(merged, branch)
 	}
 	state.setFrom(merged)
+	return retRefs, retLits
 }
 
-func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []argOrigin) {
+func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, state *wallState, ownTestScope, isSubtest bool, callArgs []argOrigin) ([]*helperRef, [][]*ast.FuncLit) {
 	if lit == nil || fc.activeClosures[lit] {
-		return
+		return nil, nil
 	}
 	fc.activeClosures[lit] = true
-	if fc.reporting {
+	if !fc.simulating {
 		fc.invokedClosures[lit] = true
 	}
 	callerCond := fc.branchDepth > 0 || (len(fc.scopes) > 0 && fc.scopes[len(fc.scopes)-1].conditional)
@@ -2746,6 +1790,7 @@ func (fc *funcChecker) invokeClosure(lit *ast.FuncLit, callStack []ast.Node, sta
 	fc.stack = savedStack
 	delete(fc.activeClosures, lit)
 	state.setFrom(exitState)
+	return scope.returnRefs, scope.returnLits
 }
 
 func (fc *funcChecker) bindCallParams(params *ast.FieldList, args []argOrigin, calleeState *wallState) {
@@ -2832,6 +1877,175 @@ func (fc *funcChecker) findTestScope(recv ast.Expr, state *wallState, subtestOnl
 	return nil, -1, false
 }
 
+// walkExprValue evaluates expr without eagerly emitting helper edges for a
+// returned or referenced function value, so assignments, returns, and callback
+// registrations can carry the function value into its actual call context.
+func (fc *funcChecker) walkExprValue(expr ast.Expr, state *wallState) {
+	if expr == nil {
+		return
+	}
+	switch u := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return
+	case *ast.SelectorExpr:
+		if obj := fc.pass.TypesInfo.Uses[u.Sel]; obj != nil && fc.helpers[obj] != nil {
+			return
+		}
+		fc.walkExpr(u.X, state)
+		return
+	case *ast.CallExpr:
+		fc.push(u)
+		fc.walkCallExpr(u, state, true)
+		fc.pop()
+		return
+	}
+	fc.walkExpr(expr, state)
+}
+
+func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureReturn bool) {
+	checkMemProbe(fc.pass, e, fc.inBubble(e), fc.reportf)
+	if !fc.inBubble(e) {
+		if fc.reporting && (astutil.IsPackageFunc(fc.pass, e, "time", "Since") || fc.isWallSubCall(e, state)) && !fc.inPollingLoopExpr() {
+			fc.hasTimedMeasure = true
+		}
+		if !fc.inTestifyPollingCallback() {
+			fc.checkTestifyDurationCompare(e, state)
+		}
+	}
+	isBubbleCall := astutil.IsPackageFunc(fc.pass, e, "testing/synctest", "Test", "Run")
+	isSubtestCall := isTestingMethod(fc.pass, e, "Run")
+	isCleanupCall := isTestingMethod(fc.pass, e, "Cleanup")
+	isPollingCallbackCall := astutil.IsTestifyFunc(fc.pass, e, astutil.TestifyPollingFuncs...)
+
+	if !fc.inUncalled && isTestingMethod(fc.pass, e, "Parallel") {
+		if recv, _ := testingCallReceiver(fc.pass, e); recv != nil {
+			if sc, scIdx, _ := fc.findTestScope(recv, state, true); sc != nil {
+				sc.parallelSyncState = joinState(sc.parallelSyncState, state)
+				if !fc.isConditionalTo(scIdx) && !fc.hasReturnFrom(scIdx) {
+					sc.parallelUncond = true
+				}
+			}
+		}
+	}
+
+	var retRefs []*helperRef
+	var retLits [][]*ast.FuncLit
+	if funLit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); ok {
+		argOrigins := fc.walkAndCaptureArgs(e.Args, state, true)
+		retRefs, retLits = fc.invokeClosure(funLit, fc.stack, state, false, false, argOrigins)
+	} else {
+		var funRef *helperRef
+		if fc.helpers != nil {
+			fc.walkExprValue(e.Fun, state)
+			funRef = fc.resolveHelperRef(e.Fun, state)
+		} else {
+			fc.walkExpr(e.Fun, state)
+		}
+		calledLits := fc.resolveClosures(e.Fun, state)
+		var cleanupRecv ast.Expr
+		var cleanupArgIdx int
+		if isCleanupCall {
+			cleanupRecv, cleanupArgIdx = testingCallReceiver(fc.pass, e)
+		}
+		var argOrigins []argOrigin
+		if len(calledLits) > 0 {
+			argOrigins = make([]argOrigin, len(e.Args))
+		}
+		for argIdx, arg := range e.Args {
+			if isBubbleCall || isSubtestCall || (isCleanupCall && argIdx == cleanupArgIdx) || isPollingCallbackCall {
+				if fc.helpers != nil && isFuncTypeExpr(fc.pass, arg) {
+					fc.walkExprValue(arg, state)
+				}
+				argLits := fc.resolveClosures(arg, state)
+				argRef := fc.resolveHelperRef(arg, state)
+				if len(argLits) > 0 || !argRef.empty() {
+					switch {
+					case isPollingCallbackCall:
+						fc.pollingDepth++
+						fc.emitHelperRef(argRef, fc.inBubbleContext(arg), true)
+						if len(argLits) > 0 {
+							pollState := state.clone()
+							fc.invokeClosureSet(argLits, fc.stack, pollState, false, false, nil)
+							state.mergeFrom(pollState)
+						}
+						fc.pollingDepth--
+					case isCleanupCall:
+						if cleanupRecv != nil {
+							targetScope, targetIdx, resolved := fc.findTestScope(cleanupRecv, state, false)
+							if targetScope != nil {
+								if !fc.simulating || targetIdx >= fc.simScopeFloor {
+									fc.enqueue(&targetScope.cleanups, argLits, argRef, fc.inBubbleContext(arg), fc.pollingDepth > 0, fc.isConditionalTo(targetIdx) || !resolved, nil)
+								}
+								continue
+							}
+						}
+						// Unresolved cleanup receiver: still walk the callback so
+						// diagnostics inside it are reported.
+						fc.emitHelperRef(argRef, fc.inBubbleContext(arg), fc.pollingDepth > 0)
+						fc.walkExpr(arg, state)
+					default:
+						if isBubbleCall {
+							fc.bubbleDepth++
+						}
+						fc.emitHelperRef(argRef, fc.inBubbleContext(arg) || isBubbleCall, fc.pollingDepth > 0)
+						if len(argLits) > 0 {
+							fc.invokeClosureSet(argLits, fc.stack, state, isSubtestCall || isBubbleCall, isSubtestCall, nil)
+						}
+						if isBubbleCall {
+							fc.bubbleDepth--
+						}
+					}
+					continue
+				}
+				if fc.helpers != nil && isFuncTypeExpr(fc.pass, arg) {
+					continue
+				}
+			}
+			if fc.helpers != nil && len(calledLits) > 0 && isFuncTypeExpr(fc.pass, arg) {
+				fc.walkExprValue(arg, state)
+			} else {
+				fc.walkExpr(arg, state)
+			}
+			if argOrigins != nil {
+				argOrigins[argIdx] = fc.captureArgOrigin(arg, state)
+			}
+		}
+		if funRef != nil && !funRef.empty() {
+			callInBubble := fc.inBubbleContext(e)
+			fc.emitHelperRef(funRef, callInBubble, fc.pollingDepth > 0)
+			for h := range funRef.helpers {
+				for i, edges := range fc.helperReturns[h] {
+					if len(edges) > 0 {
+						slot := make([]*helperRef, i+1)
+						slot[i] = &helperRef{retEdges: slices.Clone(edges)}
+						mergeReturnSlots(&retRefs, &retLits, slot, nil)
+					}
+				}
+			}
+		}
+		if len(calledLits) > 0 {
+			litRefs, litLits := fc.invokeClosureSet(calledLits, fc.stack, state, false, false, argOrigins)
+			mergeReturnSlots(&retRefs, &retLits, litRefs, litLits)
+		}
+	}
+	if fc.helpers != nil {
+		if captureReturn {
+			fc.callReturnRefs[e] = retRefs
+			fc.callReturnLits[e] = retLits
+		} else {
+			callInBubble := fc.inBubbleContext(e)
+			for _, ref := range retRefs {
+				fc.emitHelperRef(ref, callInBubble, fc.pollingDepth > 0)
+			}
+			for _, lits := range retLits {
+				if len(lits) > 0 {
+					fc.invokeClosureSet(lits, fc.stack, state, false, false, nil)
+				}
+			}
+		}
+	}
+}
+
 func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 	if expr == nil {
 		return
@@ -2841,83 +2055,11 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 
 	switch e := expr.(type) {
 	case *ast.CallExpr:
-		checkMemProbe(fc.pass, e, fc.inBubble(e), fc.reportf)
-		if !fc.inBubble(e) {
-			if fc.reporting && (astutil.IsPackageFunc(fc.pass, e, "time", "Since") || fc.isWallSubCall(e, state)) && !fc.inPollingLoopExpr() {
-				fc.hasTimedMeasure = true
-			}
-			if !fc.inTestifyPollingCallback() {
-				fc.checkTestifyDurationCompare(e, state)
-			}
-		}
-		isBubbleCall := astutil.IsPackageFunc(fc.pass, e, "testing/synctest", "Test", "Run")
-		isSubtestCall := isTestingMethod(fc.pass, e, "Run")
-		isCleanupCall := isTestingMethod(fc.pass, e, "Cleanup")
-		isPollingCallbackCall := astutil.IsTestifyFunc(fc.pass, e, astutil.TestifyPollingFuncs...)
+		fc.walkCallExpr(e, state, false)
 
-		if !fc.inUncalled && isTestingMethod(fc.pass, e, "Parallel") {
-			if recv, _ := testingCallReceiver(fc.pass, e); recv != nil {
-				if sc, scIdx, _ := fc.findTestScope(recv, state, true); sc != nil {
-					sc.parallelSyncState = joinState(sc.parallelSyncState, state)
-					if !fc.isConditionalTo(scIdx) && !fc.hasReturnFrom(scIdx) {
-						sc.parallelUncond = true
-					}
-				}
-			}
-		}
-
-		if funLit, ok := ast.Unparen(e.Fun).(*ast.FuncLit); ok {
-			argOrigins := fc.walkAndCaptureArgs(e.Args, state)
-			fc.invokeClosure(funLit, fc.stack, state, false, false, argOrigins)
-		} else {
-			fc.walkExpr(e.Fun, state)
-			calledLits := fc.resolveClosures(e.Fun, state)
-			var cleanupRecv ast.Expr
-			var cleanupArgIdx int
-			if isCleanupCall {
-				cleanupRecv, cleanupArgIdx = testingCallReceiver(fc.pass, e)
-			}
-			var argOrigins []argOrigin
-			if len(calledLits) > 0 {
-				argOrigins = make([]argOrigin, len(e.Args))
-			}
-			for argIdx, arg := range e.Args {
-				if isBubbleCall || isSubtestCall || (isCleanupCall && argIdx == cleanupArgIdx) || isPollingCallbackCall {
-					if argLits := fc.resolveClosures(arg, state); len(argLits) > 0 {
-						switch {
-						case isPollingCallbackCall:
-							fc.pollingDepth++
-							pollState := state.clone()
-							fc.invokeClosureSet(argLits, fc.stack, pollState, false, false, nil)
-							fc.pollingDepth--
-							state.mergeFrom(pollState)
-						case isCleanupCall:
-							if cleanupRecv != nil {
-								targetScope, targetIdx, resolved := fc.findTestScope(cleanupRecv, state, false)
-								if targetScope != nil {
-									if fc.reporting || targetIdx >= fc.simScopeFloor {
-										fc.enqueue(&targetScope.cleanups, argLits, fc.isConditionalTo(targetIdx) || !resolved, nil)
-									}
-									continue
-								}
-							}
-							// Unresolved cleanup receiver: still walk the callback so
-							// diagnostics inside it are reported.
-							fc.walkExpr(arg, state)
-						default:
-							fc.invokeClosureSet(argLits, fc.stack, state, isSubtestCall || isBubbleCall, isSubtestCall, nil)
-						}
-						continue
-					}
-				}
-				fc.walkExpr(arg, state)
-				if argOrigins != nil {
-					argOrigins[argIdx] = fc.captureArgOrigin(arg, state)
-				}
-			}
-			if len(calledLits) > 0 {
-				fc.invokeClosureSet(calledLits, fc.stack, state, false, false, argOrigins)
-			}
+	case *ast.Ident:
+		if fc.helpers != nil {
+			fc.emitHelperRef(fc.resolveHelperRef(e, state), fc.inBubbleContext(e), fc.pollingDepth > 0)
 		}
 
 	case *ast.BinaryExpr:
@@ -2941,7 +2083,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 		// Non-immediately-invoked closure literal (assigned to a variable or
 		// passed to a helper). Queue it on the defining invocation scope so it
 		// is checked against that scope's exit state if never directly invoked.
-		if fc.reporting && !fc.uncalledQueued[e] && len(fc.scopes) > 0 {
+		if !fc.simulating && !fc.uncalledQueued[e] && len(fc.scopes) > 0 {
 			fc.uncalledQueued[e] = true
 			sc := fc.scopes[len(fc.scopes)-1]
 			sc.uncalledClosures = append(sc.uncalledClosures, uncalledClosure{
@@ -2958,6 +2100,12 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 	case *ast.StarExpr:
 		fc.walkExpr(e.X, state)
 	case *ast.SelectorExpr:
+		if fc.helpers != nil {
+			if ref := fc.resolveHelperRef(e, state); !ref.empty() {
+				fc.emitHelperRef(ref, fc.inBubbleContext(e), fc.pollingDepth > 0)
+				break
+			}
+		}
 		fc.walkExpr(e.X, state)
 	case *ast.IndexExpr:
 		fc.walkExpr(e.X, state)
@@ -3062,12 +2210,33 @@ func (fc *funcChecker) applyMultiReturn(objs []types.Object, rhs ast.Expr, state
 	wd := fc.isWallDur(rhs, state)
 	ev := fc.exprUsesEnv(rhs, state)
 	sev := fc.exprUsesScaleEnv(rhs, state)
-	for _, obj := range objs {
+	var retRefs []*helperRef
+	var retLits [][]*ast.FuncLit
+	if fc.helpers != nil {
+		if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok {
+			retRefs = fc.callReturnRefs[call]
+			retLits = fc.callReturnLits[call]
+		}
+	}
+	for i, obj := range objs {
 		if obj == nil {
+			if i < len(retRefs) && retRefs[i] != nil {
+				fc.emitHelperRef(retRefs[i], fc.inBubbleContext(rhs), fc.pollingDepth > 0)
+			}
+			if i < len(retLits) && len(retLits[i]) > 0 {
+				fc.invokeClosureSet(retLits[i], fc.stack, state, false, false, nil)
+			}
 			continue
 		}
-		if _, had := state.closures[obj]; had {
+		if i < len(retLits) && len(retLits[i]) > 0 {
+			state.closures[obj] = slices.Clone(retLits[i])
+		} else if _, had := state.closures[obj]; had {
 			state.closures[obj] = []*ast.FuncLit{nil}
+		}
+		if i < len(retRefs) && !retRefs[i].empty() {
+			state.helperRefs[obj] = retRefs[i].clone()
+		} else {
+			delete(state.helperRefs, obj)
 		}
 		if isTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = nil
@@ -3136,14 +2305,19 @@ func (fc *funcChecker) captureArgOrigin(arg ast.Expr, state *wallState) argOrigi
 		ev:         fc.exprUsesEnv(arg, state),
 		sev:        fc.exprUsesScaleEnv(arg, state),
 		lits:       slices.Clone(fc.resolveClosures(arg, state)),
+		href:       fc.resolveHelperRef(arg, state),
 		testTarget: fc.resolveTestObj(arg, state),
 	}
 }
 
-func (fc *funcChecker) walkAndCaptureArgs(args []ast.Expr, state *wallState) []argOrigin {
+func (fc *funcChecker) walkAndCaptureArgs(args []ast.Expr, state *wallState, deferFuncArgs bool) []argOrigin {
 	origins := make([]argOrigin, len(args))
 	for i, arg := range args {
-		fc.walkExpr(arg, state)
+		if fc.helpers != nil && deferFuncArgs && isFuncTypeExpr(fc.pass, arg) {
+			fc.walkExprValue(arg, state)
+		} else {
+			fc.walkExpr(arg, state)
+		}
 		origins[i] = fc.captureArgOrigin(arg, state)
 	}
 	return origins
@@ -3169,6 +2343,11 @@ func (fc *funcChecker) applyArgOrigins(objs []types.Object, origins []argOrigin,
 			}
 		} else {
 			state.closures[obj] = slices.Clone(orig.lits)
+		}
+		if !orig.href.empty() {
+			state.helperRefs[obj] = orig.href.clone()
+		} else {
+			delete(state.helperRefs, obj)
 		}
 		if isTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = orig.testTarget
@@ -3228,6 +2407,7 @@ func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
 		if _, had := state.closures[obj]; had {
 			state.closures[obj] = []*ast.FuncLit{nil}
 		}
+		delete(state.helperRefs, obj)
 		if isTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = nil
 		}
