@@ -232,6 +232,52 @@ func isComparisonOp(op string) bool {
 	return op == "<" || op == "<=" || op == ">" || op == ">="
 }
 
+type numericNodeNames struct {
+	literals []string
+	unary    string
+	binary   string
+	ops      []string
+}
+
+var (
+	tsNumericNodes = numericNodeNames{
+		literals: []string{"number"},
+		unary:    "unary_expression",
+		binary:   "binary_expression",
+		ops:      []string{"+", "-", "*", "/", "%", "**"},
+	}
+	pyNumericNodes = numericNodeNames{
+		literals: []string{"integer", "float"},
+		unary:    "unary_operator",
+		binary:   "binary_operator",
+		ops:      []string{"+", "-", "*", "/", "//", "%", "**"},
+	}
+)
+
+func isNumericConst(n *gotreesitter.Node, lang *gotreesitter.Language, src []byte, names numericNodeNames, isNumericIdent func(string) bool) bool {
+	n = unwrapParen(n, lang)
+	if n == nil {
+		return false
+	}
+	typ := n.Type(lang)
+	switch {
+	case slices.Contains(names.literals, typ):
+		return true
+	case typ == "identifier":
+		return isNumericIdent(n.Text(src))
+	case typ == names.unary:
+		if op := n.ChildByFieldName("operator", lang); op != nil && (op.Text(src) == "+" || op.Text(src) == "-") {
+			return isNumericConst(n.ChildByFieldName("argument", lang), lang, src, names, isNumericIdent)
+		}
+	case typ == names.binary:
+		if op := n.ChildByFieldName("operator", lang); op != nil && slices.Contains(names.ops, op.Text(src)) {
+			return isNumericConst(n.ChildByFieldName("left", lang), lang, src, names, isNumericIdent) &&
+				isNumericConst(n.ChildByFieldName("right", lang), lang, src, names, isNumericIdent)
+		}
+	}
+	return false
+}
+
 var (
 	tsExpectCmpMethods   = []string{"toBeLessThan", "toBeLessThanOrEqual", "toBeGreaterThan", "toBeGreaterThanOrEqual"}
 	tsAssertCmpMethods   = []string{"isBelow", "isAtMost", "isAbove", "isAtLeast"}
@@ -612,33 +658,11 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 		return varNone
 	}
 
-	var isTSNumericConst func(n *gotreesitter.Node) bool
-	isTSNumericConst = func(n *gotreesitter.Node) bool {
-		n = unwrapParen(n, lang)
-		if n == nil {
-			return false
-		}
-		switch n.Type(lang) {
-		case "number":
-			return true
-		case "identifier":
-			e := scopes.lookup(n.Text(src))
+	isTSNumericConst := func(n *gotreesitter.Node) bool {
+		return isNumericConst(n, lang, src, tsNumericNodes, func(name string) bool {
+			e := scopes.lookup(name)
 			return e != nil && e.kind == varNumeric
-		case "unary_expression":
-			if op := n.ChildByFieldName("operator", lang); op != nil && (op.Text(src) == "+" || op.Text(src) == "-") {
-				return isTSNumericConst(n.ChildByFieldName("argument", lang))
-			}
-		case "binary_expression":
-			if op := n.ChildByFieldName("operator", lang); op != nil {
-				switch op.Text(src) {
-				case "+", "-", "*", "/", "%", "**":
-					return isTSNumericConst(n.ChildByFieldName("left", lang)) &&
-						isTSNumericConst(n.ChildByFieldName("right", lang))
-				}
-			}
-		default:
-		}
-		return false
+		})
 	}
 
 	tsInlineClockDelta := func(n *gotreesitter.Node) bool {
@@ -1336,32 +1360,10 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		return false
 	}
 
-	var isPyNumericConst func(n *gotreesitter.Node) bool
-	isPyNumericConst = func(n *gotreesitter.Node) bool {
-		n = unwrapParen(n, lang)
-		if n == nil {
-			return false
-		}
-		switch n.Type(lang) {
-		case "integer", "float":
-			return true
-		case "identifier":
-			return lookup(n.Text(src)) == pyBindNumeric
-		case "unary_operator":
-			if op := n.ChildByFieldName("operator", lang); op != nil && (op.Text(src) == "+" || op.Text(src) == "-") {
-				return isPyNumericConst(n.ChildByFieldName("argument", lang))
-			}
-		case "binary_operator":
-			if op := n.ChildByFieldName("operator", lang); op != nil {
-				switch op.Text(src) {
-				case "+", "-", "*", "/", "//", "%", "**":
-					return isPyNumericConst(n.ChildByFieldName("left", lang)) &&
-						isPyNumericConst(n.ChildByFieldName("right", lang))
-				}
-			}
-		default:
-		}
-		return false
+	isPyNumericConst := func(n *gotreesitter.Node) bool {
+		return isNumericConst(n, lang, src, pyNumericNodes, func(name string) bool {
+			return lookup(name) == pyBindNumeric
+		})
 	}
 
 	isPyClockSub := func(n *gotreesitter.Node, requireTrackedBase bool) bool {

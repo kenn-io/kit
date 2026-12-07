@@ -2468,6 +2468,59 @@ func TestBoundMethodMethodExprAndDeferredConditional(t *testing.T) {
 		}
 	}
 	makeWaiterBool().waiter(t)()
+
+	// Two-iteration loop wrapping a bound method in a returned closure terminates
+	// and preserves diagnostics.
+	var wrapLoopCb testCallback = func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	}
+	wrapBound := func(fn func()) testCallback {
+		return func() { fn() }
+	}
+	for range 2 {
+		wrapLoopCb = wrapBound(wrapLoopCb.invoke)
+	}
+	wrapLoopCb()
+
+	// Ranging over variadic polling callbacks preserves polling exemption while
+	// direct execution in a range loop still flags timing comparisons.
+	waitAllPollingHelper(t,
+		func() bool { return time.Since(start) > time.Millisecond },
+		rangePollingNamedHelper,
+	)
+	runAllDirectHelper(func() bool {
+		return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+	})
+
+	// Local factory returning a bound method preserves captured wall-clock origins
+	// when invoked and stays quiet when discarded.
+	makeBoundTimingChecker := func() func() {
+		elapsed := time.Since(start)
+		var cb testCallback = func() {
+			assert.Less(t, elapsed, time.Second) // want "assert.Less compares wall-clock duration"
+		}
+		return cb.invoke
+	}
+	makeBoundTimingChecker()()
+	makeDiscardedBoundTimingChecker := func() func() {
+		elapsed := time.Since(start)
+		var cb testCallback = func() {
+			assert.Less(t, elapsed, time.Second)
+		}
+		return cb.invoke
+	}
+	_ = makeDiscardedBoundTimingChecker()
+
+	// Chaining cb.inBubble then cb.invoke preserves the bubble exemption.
+	var bubbleCb tCallback = bubbleChainedTimingHelper
+	bubbleCb = bubbleCb.inBubble
+	bubbleCb = bubbleCb.invoke
+	bubbleCb(t)
+
+	// Calling a factory-returned bound method does not treat the discarded
+	// receiver's return value as the method's own return callable.
+	makeDiscardRecvFactory()()()
 }
 
 func makePollingWaiter() func(*testing.T, func() bool) {
@@ -2513,4 +2566,62 @@ func (c boolCallback) waiter(t *testing.T) func() {
 	return func() {
 		require.Eventually(t, c, 5*time.Second, 50*time.Millisecond)
 	}
+}
+
+func waitAllPollingHelper(t *testing.T, fns ...func() bool) {
+	t.Helper()
+	for _, fn := range fns {
+		require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+	}
+}
+
+func rangePollingNamedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func runAllDirectHelper(fns ...func() bool) {
+	for _, fn := range fns {
+		_ = fn()
+	}
+}
+
+type tCallback func(*testing.T)
+
+func (c tCallback) inBubble(t *testing.T) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		c(t)
+	})
+}
+
+func (c tCallback) invoke(t *testing.T) {
+	t.Helper()
+	c(t)
+}
+
+func bubbleChainedTimingHelper(t *testing.T) {
+	t.Helper()
+	start := time.Now()
+	doWork()
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+type funcFactoryCallback func() func()
+
+func (c funcFactoryCallback) callAndReturnHarmless() func() {
+	_ = c()
+	return func() {}
+}
+
+func discardedRecvReturnsMemProbe() func() {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+	}
+}
+
+func makeDiscardRecvFactory() func() func() {
+	return funcFactoryCallback(discardedRecvReturnsMemProbe).callAndReturnHarmless
 }
