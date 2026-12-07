@@ -541,7 +541,7 @@ func TestScanTypeScriptControlParenRegexDestructuredAndExprArrows(t *testing.T) 
 		"  for (const x of xs) /[/*]/.test(x)\n" +
 		"  const start = performance.now()\n" +
 		"  expect(performance.now() - start).toBeLessThan(100)\n" +
-		"  const avg = (a + b) / (performance.now() - start)\n" +
+		"  const avg = (a + b) / (performance.now() - start) / 1000\n" +
 		"  return avg\n" +
 		"})\n" +
 		"it(\"destructured params and expression-bodied arrows\", () => {\n" +
@@ -576,4 +576,45 @@ func TestScanTypeScriptControlParenRegexDestructuredAndExprArrows(t *testing.T) 
 	assert.Equal(t, "wall-clock-assertion", findings[2].Rule)
 	assert.Equal(t, 27, findings[3].Line)
 	assert.Equal(t, "wall-clock-assertion", findings[3].Rule)
+}
+
+func TestScanPythonAssertMessageClockDeltaAndTSNestedMultilineArrows(t *testing.T) {
+	pySrc := `
+import time
+
+def test_clock_delta_only_in_failure_message(self):
+    start = time.monotonic()
+    retries = 1
+    assert retries < 3, time.monotonic() - start
+    self.assertLess(retries, 3, f"took {time.monotonic() - start}")
+    assert time.monotonic() - start < 1.0, "slow"
+    self.assertLess(time.monotonic() - start, 1.0, "slow")
+`
+	pyFindings := Scan("tests/test_assert_msg_delta.py", []byte(pySrc))
+	require.Len(t, pyFindings, 2)
+	assert.Equal(t, 9, pyFindings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", pyFindings[0].Rule)
+	assert.Equal(t, 10, pyFindings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", pyFindings[1].Rule)
+
+	tsSrc := "it(\"nested and multiline expression-bodied arrows\", () => {\n" +
+		"  const start = performance.now()\n" +
+		"  const elapsed = performance.now() - start\n" +
+		"  const f1 = x => (expect(elapsed).toBeLessThan(10), xs.map(y => y))\n" +
+		"  const f2 = x => (xs.map(elapsed => expect(elapsed).toBeLessThan(10)), expect(elapsed).toBeLessThan(10))\n" +
+		"  const f3 = elapsed => (\n" +
+		"    expect(elapsed).toBeLessThan(10)\n" +
+		"  )\n" +
+		"  expect(elapsed).toBeLessThan(10)\n" +
+		"  const f4 = a => b => expect(a).toBeLessThan(10)\n" +
+		"  return [f1, f2, f3, f4]\n" +
+		"})\n"
+	tsFindings := Scan("web/nested_multiline_arrows.test.ts", []byte(tsSrc))
+	require.Len(t, tsFindings, 3)
+	assert.Equal(t, 4, tsFindings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", tsFindings[0].Rule)
+	assert.Equal(t, 5, tsFindings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", tsFindings[1].Rule)
+	assert.Equal(t, 9, tsFindings[2].Line)
+	assert.Equal(t, "wall-clock-assertion", tsFindings[2].Rule)
 }

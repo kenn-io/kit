@@ -1655,3 +1655,160 @@ func factoryDirectTimedHelper() bool {
 	doWork()
 	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
 }
+
+func TestLoopBreakContinueCleanupAliasTupleSubtestAndInlineFactory(t *testing.T) {
+	// Loop break and continue preserve helper selected before jumping.
+	brFn := plainBoolHelper
+	for range 2 {
+		if ready() {
+			brFn = loopBreakMemHelper
+			break
+		}
+		brFn = plainBoolHelper
+	}
+	_ = brFn()
+
+	ctFn := plainBoolHelper
+	for range 2 {
+		if ready() {
+			ctFn = loopContinueMemHelper
+			continue
+		}
+		ctFn = plainBoolHelper
+	}
+	_ = ctFn()
+
+	// Repeated finite t.Cleanup registrations all execute in LIFO order.
+	repTarget := plainBoolHelper
+	step := func() {
+		_ = repTarget()
+		repTarget = repeatedCleanupMemHelper
+	}
+	t.Cleanup(step)
+	t.Cleanup(step)
+
+	// Parent t.Cleanup registered inside a subtest runs at parent exit.
+	parentTarget := plainBoolHelper
+	t.Run("parent-cleanup-child", func(child *testing.T) {
+		_ = child
+		t.Cleanup(func() {
+			_ = parentTarget()
+		})
+	})
+	parentTarget = parentCleanupMemHelper
+
+	// Synchronous subtest replaces captured helper var; parallel subtest does not.
+	syncSubFn := syncSubtestPollingOnlyHelper
+	require.Eventually(t, syncSubFn, 5*time.Second, 50*time.Millisecond)
+	t.Run("sync-replace", func(t *testing.T) {
+		syncSubFn = plainBoolHelper
+	})
+	_ = syncSubFn()
+
+	parSubFn := parallelSubtestTimedHelper
+	t.Run("par-replace", func(t *testing.T) {
+		t.Parallel()
+		parSubFn = plainBoolHelper
+	})
+	_ = parSubFn()
+
+	// Factory called through a local variable alias preserves returned helper.
+	factoryAlias := makeAliasDirectMemCond
+	aliased := factoryAlias()
+	_ = aliased()
+
+	// Tuple-returning factory forwarding preserves polling exemption.
+	pairCond, err := wrapPollingPair()
+	_ = err
+	require.Eventually(t, pairCond, 5*time.Second, 50*time.Millisecond)
+
+	// Helper returning an inline FuncLit used exclusively in require.Eventually
+	// exempts the returned literal while still checking the factory body itself.
+	require.Eventually(t, makeInlinePollingLitCond(), 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, makeInlineFactoryWithBadSetup(t), 5*time.Second, 50*time.Millisecond)
+
+	directInline := makeInlineDirectLitCond()
+	_ = directInline()
+}
+
+func loopBreakMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func loopContinueMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func repeatedCleanupMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func parentCleanupMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func syncSubtestPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func parallelSubtestTimedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+}
+
+func makeAliasDirectMemCond() func() bool {
+	return aliasDirectMemHelper
+}
+
+func aliasDirectMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func makePollingPair() (func() bool, error) {
+	return tuplePollingOnlyHelper, nil
+}
+
+func wrapPollingPair() (func() bool, error) {
+	return makePollingPair()
+}
+
+func tuplePollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func makeInlinePollingLitCond() func() bool {
+	start := time.Now()
+	return func() bool {
+		return time.Since(start) > time.Millisecond
+	}
+}
+
+func makeInlineFactoryWithBadSetup(t *testing.T) func() bool {
+	start := time.Now()
+	assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+	return func() bool {
+		return time.Since(start) > time.Millisecond
+	}
+}
+
+func makeInlineDirectLitCond() func() bool {
+	start := time.Now()
+	return func() bool {
+		return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
+	}
+}
