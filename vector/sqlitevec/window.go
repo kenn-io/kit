@@ -15,7 +15,8 @@ import (
 // Window contains current candidates and the score of the next raw neighbor.
 // HasProbe means more raw neighbors exist, not that more eligible results exist.
 // Stale or deleted documents can occupy every slot, leaving Hits empty even
-// when HasProbe is true. ProbeScore never belongs to a returned hit.
+// when HasProbe is true. The probe is excluded from Hits but included in Raw,
+// with its hit when current.
 type Window[K comparable] struct {
 	Hits       []vector.Hit[K]
 	ProbeScore float32
