@@ -30,15 +30,18 @@ deadlines, and what each hook does belong to the caller.
 - Stop hooks run newest first, each at most once. When the deadline passes,
   the running hook is waited for, the hooks after it do not run, and the error
   says how many were skipped. Those hooks would close what the unfinished hook
-  may still be using. That `Stop` is final: every later `Stop` returns the
-  same error and runs nothing. A `Stop` whose context ended before it ran any
+  may still be using. That `Stop` is final: every later `Stop` runs nothing
+  and returns an error that wraps the first one. A `Stop` whose context ended before it ran any
   hook is not final, and a later `Stop` runs the hooks.
 - A stop run after a failure or at shutdown uses
   `context.WithoutCancel(ctx)` with the fx stop timeout, because the stop must
   outlive the cancellation that began it.
 - No start hook begins once shutdown is requested or `Stop` has been called.
-  `Stop` records the call before it waits for a running start hook. In `Run`,
-  a shutdown requested before startup finishes is a clean exit.
+  `Stop` records the call before it waits for a running start hook. A `Start`
+  that has not returned when `Stop` is called, or is called later, runs the
+  stop hooks and returns an error, even when its last start hook had begun:
+  that `Stop` may have run out of time while it waited. In `Run`, a shutdown
+  requested before startup finishes is a clean exit.
 - Never install a signal handler. The caller cancels the context it passes.
 - `Workers` never cancels a worker's context. `Attach` registers `Wait` as its
   stop hook, so the application's cancel hook must be registered after

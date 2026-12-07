@@ -345,7 +345,7 @@ func TestStopIsFinalOnceDeadlinePassesWithHooksLeft(t *testing.T) {
 		err = app.Stop(t.Context())
 
 		require.ErrorIs(t, err, unjoined)
-		require.ErrorContains(t, err, "1 stop hooks did not run")
+		require.ErrorContains(t, err, "an earlier Stop ran out of time, so this call ran no hook")
 		require.Empty(t, stopped, "a retried stop closed the store under the unfinished hook")
 	})
 }
@@ -370,42 +370,72 @@ func TestStopRunsHooksAfterCallWhoseContextHadEnded(t *testing.T) {
 // Stop waits for the start hook that is running. The start hooks after it
 // must not run, and the stop hooks must still run although the deadline of
 // that Stop passed while it waited.
-func TestStopDuringStartRunsNoLaterStartHook(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var stopped stopLog
-		entered, release := make(chan struct{}), make(chan struct{})
-		laterStarted := false
-		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
-			lc.Append(stopped.hook("store"))
-			lc.Append(fx.Hook{OnStart: func(context.Context) error {
-				close(entered)
-				<-release
-				return nil
-			}})
-			lc.Append(fx.Hook{OnStart: func(context.Context) error {
-				laterStarted = true
-				return nil
-			}})
-		}))
-		require.NoError(t, err)
-		startErr := make(chan error, 1)
-		go func() { startErr <- app.Start(t.Context()) }()
-		<-entered
+func TestStopDuringStartFailsTheStartAndReleasesEverything(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// laterHook registers a start hook after the one Stop interrupts.
+		laterHook bool
+	}{
+		{name: "another_start_hook_follows", laterHook: true},
+		{name: "last_start_hook"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var stopped stopLog
+				entered, release := make(chan struct{}), make(chan struct{})
+				laterStarted := false
+				app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
+					lc.Append(stopped.hook("store"))
+					lc.Append(fx.Hook{OnStart: func(context.Context) error {
+						close(entered)
+						<-release
+						return nil
+					}})
+					if tt.laterHook {
+						lc.Append(fx.Hook{OnStart: func(context.Context) error {
+							laterStarted = true
+							return nil
+						}})
+					}
+				}))
+				require.NoError(t, err)
+				startErr := make(chan error, 1)
+				go func() { startErr <- app.Start(t.Context()) }()
+				<-entered
 
-		stopCtx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		stopDone := make(chan struct{})
-		go func() {
-			defer close(stopDone)
-			_ = app.Stop(stopCtx)
-		}()
-		synctest.Wait()
-		<-stopCtx.Done()
-		close(release)
+				stopCtx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				stopDone := make(chan struct{})
+				go func() {
+					defer close(stopDone)
+					_ = app.Stop(stopCtx)
+				}()
+				synctest.Wait()
+				<-stopCtx.Done()
+				close(release)
 
-		require.ErrorContains(t, <-startErr, "shutdown requested during startup")
-		<-stopDone
-		require.False(t, laterStarted, "a start hook ran after Stop was called")
-		require.Equal(t, stopLog{"store"}, stopped)
-	})
+				require.ErrorContains(t, <-startErr, "shutdown requested during startup")
+				<-stopDone
+				require.False(t, laterStarted, "a start hook ran after Stop was called")
+				require.Equal(t, stopLog{"store"}, stopped)
+			})
+		})
+	}
+}
+
+func TestStartAfterStopRunsNoStartHook(t *testing.T) {
+	started := false
+	app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
+		lc.Append(fx.Hook{OnStart: func(context.Context) error {
+			started = true
+			return nil
+		}})
+	}))
+	require.NoError(t, err)
+	require.NoError(t, app.Stop(t.Context()))
+
+	err = app.Start(t.Context())
+
+	require.ErrorContains(t, err, "shutdown requested during startup")
+	require.False(t, started)
 }
