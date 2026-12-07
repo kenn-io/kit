@@ -246,10 +246,8 @@ func (a *App) start(ctx context.Context) error {
 		}
 		// Only a hook that has yet to start is refused. Once every hook has
 		// started, a stop request is an ordinary shutdown.
-		select {
-		case <-a.shutdown.requested:
+		if a.shutdown.isRequested() {
 			return errShutdownRequested
-		default:
 		}
 		if err := start(ctx); err != nil {
 			return err
@@ -315,7 +313,8 @@ func (a *App) Done() <-chan struct{} { return a.shutdown.requested }
 
 // Run starts the application, waits until ctx ends or a component requests
 // shutdown, and stops the application within the fx stop timeout. A stop
-// requested before startup finishes is a clean exit.
+// requested before startup finishes is a clean exit, whatever the start hook
+// that was running returns.
 func (a *App) Run(ctx context.Context) error {
 	startCtx, cancelStart := context.WithCancel(ctx)
 	go func() {
@@ -326,7 +325,10 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}()
 	err := a.start(startCtx)
-	stoppedEarly := startCtx.Err() != nil || errors.Is(err, errShutdownRequested) || errors.Is(err, errStopCalled)
+	// The request is read here as well as through startCtx. The goroutine
+	// above cancels startCtx on a request, but it may not have run yet when a
+	// hook that asked for shutdown returns.
+	stoppedEarly := startCtx.Err() != nil || a.shutdown.isRequested() || errors.Is(err, errStopCalled)
 	cancelStart()
 	if err != nil {
 		unwindErr := a.unwind(ctx)
@@ -360,6 +362,15 @@ type shutdowner struct {
 func (s *shutdowner) Shutdown(...fx.ShutdownOption) error {
 	s.once.Do(func() { close(s.requested) })
 	return nil
+}
+
+func (s *shutdowner) isRequested() bool {
+	select {
+	case <-s.requested:
+		return true
+	default:
+		return false
+	}
 }
 
 // hooks is the fx.Lifecycle the components see. It only records; App runs

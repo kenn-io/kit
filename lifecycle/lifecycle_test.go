@@ -156,6 +156,15 @@ func TestRunTreatsShutdownBeforeStartupFinishesAsCleanExit(t *testing.T) {
 		// The hook is back before Run can cancel the start, so the request
 		// itself must keep the next hook from starting.
 		{name: "hook_returns", afterShutdown: func(context.Context) error { return nil }},
+		// A hook that fails after it asked for shutdown is a clean exit too,
+		// whether or not Run has canceled the start by the time it returns.
+		{name: "hook_fails_at_once", afterShutdown: func(context.Context) error {
+			return errors.New("publish readiness: read-only directory")
+		}},
+		{name: "hook_fails_after_run_canceled_the_start", afterShutdown: func(context.Context) error {
+			synctest.Wait()
+			return errors.New("publish readiness: read-only directory")
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

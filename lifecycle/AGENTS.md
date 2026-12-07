@@ -44,7 +44,9 @@ does belong to the caller.
   that has not returned when `Stop` is called, or is called later, runs the
   stop hooks and returns an error, even when its last start hook had begun:
   that `Stop` may have run out of time while it waited. In `Run`, a shutdown
-  requested before startup finishes is a clean exit.
+  requested before startup finishes is a clean exit, whatever the start hook
+  that was running returns. `Run` reads the request itself to decide that: the
+  goroutine that cancels the start on a request may not have run yet.
 - Never install a signal handler. The caller cancels the context it passes.
 - `Workers` never cancels a worker's context. `Attach` registers `Wait` as its
   stop hook, so the application's cancel hook must be registered after
