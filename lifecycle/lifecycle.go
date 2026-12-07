@@ -69,19 +69,26 @@
 //		},
 //	})
 //
-// The two applications then stop as one:
+// The outer application then covers the inner one in two ways:
 //
 //   - One stop timeout covers both. The inner application unwinds a failed
 //     build or start within the outer application's stop timeout, and the
 //     time that takes is taken from the outer application's own unwinding
 //     when the hook returns an error. A hook that returns no error gives the
-//     time back.
+//     time back. A hook that builds several inner applications at once gets
+//     the same: time that their unwindings take together counts once.
 //   - The outer application releases nothing under unfinished inner work.
 //     When the hook returns an error that matches ErrStopUnfinished, the
 //     outer application runs none of its stop hooks, then or later, because
 //     they would release what the unfinished inner hook may still be using.
 //     Start and Run return that error, also when a stop was asked for during
 //     the start.
+//
+// A shutdown that a component of the inner application requests stops
+// neither application here, because nothing waits on the inner application's
+// Done. A host that wants such a request to stop both starts a worker that
+// waits on backend.Done() and on its own context, and requests shutdown of
+// the outer application through fx.Shutdowner when Done is closed.
 //
 // # What the application must do
 //
@@ -192,7 +199,6 @@ import (
 	"math"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.uber.org/dig"
@@ -214,9 +220,10 @@ type App struct {
 	// stopping is set as soon as Stop is called, before Stop waits for a
 	// start hook that is running, so that no later start hook runs.
 	stopping *latch
-	// unfinished is the error of a Stop whose deadline passed after it had
-	// run a hook, or of a start hook that left a stop of its own unfinished.
-	// Every later Stop wraps it. running guards it.
+	// unfinished is set once a Stop's deadline passed after it had run a
+	// hook, or a start hook left a stop of its own unfinished. It wraps that
+	// error and says which of the two happened. Every later Stop returns it.
+	// running guards it.
 	unfinished error
 	// result is what the stop hooks reported in the Stop that ran the last
 	// of them in time. A later Stop returns it. running guards it.
@@ -324,6 +331,12 @@ func (a *App) start(ctx context.Context) (*stopBudget, error) {
 		if a.stopping.isSet() {
 			return outer, errStopCalled
 		}
+		// A hook of another Start left a stop unfinished, and this Start got
+		// here before the Stop that follows. The application is final, so
+		// nothing could stop what a hook started now.
+		if a.unfinished != nil {
+			return outer, a.unfinished
+		}
 		start, ok := a.hooks.nextStart()
 		if !ok {
 			return outer, nil
@@ -338,7 +351,7 @@ func (a *App) start(ctx context.Context) (*stopBudget, error) {
 			if errors.Is(err, ErrStopUnfinished) {
 				// What the hook left unfinished may be using what the stop
 				// hooks release, so none of them may run.
-				a.unfinished = err
+				a.unfinished = fmt.Errorf("lifecycle: no stop hook ran, because a start hook left a stop unfinished: %w", err)
 			}
 			return budget, err
 		}
@@ -383,7 +396,7 @@ func (a *App) Stop(ctx context.Context) error {
 	a.running <- struct{}{}
 	defer func() { <-a.running }()
 	if a.unfinished != nil {
-		return fmt.Errorf("lifecycle: no stop hook ran, because an earlier Stop ran out of time: %w", a.unfinished)
+		return a.unfinished
 	}
 	var errs []error
 	for ctx.Err() == nil {
@@ -406,7 +419,7 @@ func (a *App) Stop(ctx context.Context) error {
 	// error may have left that hook unfinished, whether or not hooks were
 	// left after it, so it is final.
 	if skipped > 0 {
-		errs = append(errs, fmt.Errorf("lifecycle: %d stop hooks did not run: %w", skipped, context.Cause(ctx)))
+		errs = append(errs, fmt.Errorf("%d stop hooks did not run: %w", skipped, context.Cause(ctx)))
 	}
 	err := errors.Join(errs...)
 	if err == nil {
@@ -414,7 +427,7 @@ func (a *App) Stop(ctx context.Context) error {
 	}
 	err = fmt.Errorf("%w: %w", ErrStopUnfinished, err)
 	if ranHook {
-		a.unfinished = err
+		a.unfinished = fmt.Errorf("lifecycle: no stop hook ran, because an earlier Stop ran out of time: %w", err)
 	}
 	return err
 }
@@ -474,10 +487,9 @@ func (a *App) Run(ctx context.Context) error {
 // ctx's values without the cancellation that began the shutdown, which the
 // bounded stop must outlive.
 func (a *App) unwind(ctx context.Context, budget *stopBudget) error {
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget.within(a.stopTimeout))
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget.begin(a.stopTimeout))
 	defer cancel()
-	began := time.Now()
-	defer func() { budget.spend(time.Since(began)) }()
+	defer budget.end()
 	return a.Stop(stopCtx)
 }
 
@@ -490,17 +502,22 @@ type stopBudget struct {
 	// parent is the budget of the start hook that the application running
 	// this hook was itself started under.
 	parent *stopBudget
-	// left is a time.Duration. A hook may unwind applications on several
+	// mu guards the fields below. A hook may unwind applications on several
 	// goroutines.
-	left atomic.Int64
+	mu sync.Mutex
+	// left is the time left when no unwinding is running.
+	left time.Duration
+	// running counts the unwindings in progress, and since is when the first
+	// of them began. The time they take is taken from left when the last of
+	// them ends, so time that several take together counts once.
+	running int
+	since   time.Time
 }
 
 type stopBudgetKey struct{}
 
 func newStopBudget(timeout time.Duration, parent *stopBudget) *stopBudget {
-	b := &stopBudget{parent: parent}
-	b.left.Store(int64(timeout))
-	return b
+	return &stopBudget{parent: parent, left: timeout}
 }
 
 // budgetFrom returns the budget of the start hook ctx comes from, or nil.
@@ -509,24 +526,41 @@ func budgetFrom(ctx context.Context) *stopBudget {
 	return b
 }
 
-// within returns timeout, cut to what b and the budgets above it have left.
-func (b *stopBudget) within(timeout time.Duration) time.Duration {
+// begin records that an unwinding begins and returns timeout, cut to what b
+// and the budgets above it have left at this moment. end must follow.
+func (b *stopBudget) begin(timeout time.Duration) time.Duration {
 	for ; b != nil; b = b.parent {
-		timeout = min(timeout, time.Duration(b.left.Load()))
+		b.mu.Lock()
+		now := time.Now()
+		if b.running == 0 {
+			b.since = now
+		}
+		b.running++
+		timeout = min(timeout, b.left-now.Sub(b.since))
+		b.mu.Unlock()
 	}
 	return timeout
 }
 
-// spend takes d from b and from the budgets above it.
-func (b *stopBudget) spend(d time.Duration) {
+// end records that an unwinding ended, in b and in the budgets above it.
+func (b *stopBudget) end() {
 	for ; b != nil; b = b.parent {
-		b.left.Add(-int64(d))
+		b.mu.Lock()
+		b.running--
+		if b.running == 0 {
+			b.left -= time.Since(b.since)
+		}
+		b.mu.Unlock()
 	}
 }
 
 // release ends the limit b sets. The hook returned no error, so no stop
 // follows from it, and a context that outlives the hook may still carry b.
-func (b *stopBudget) release() { b.left.Store(math.MaxInt64) }
+func (b *stopBudget) release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.left = math.MaxInt64
+}
 
 // latch is a signal that is set once and stays set. It can be read and
 // waited for.

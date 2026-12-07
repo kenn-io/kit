@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -646,6 +647,7 @@ func TestStartHookThatLeftAStopUnfinishedKeepsEveryStopHookFromRunning(t *testin
 				err = tt.start(app, t.Context())
 
 				require.ErrorIs(t, err, backendStuck)
+				require.ErrorContains(t, err, "no stop hook ran, because a start hook left a stop unfinished")
 				require.Empty(t, stopped, "the store closed under the work the start hook left unfinished")
 
 				// The state is final, as after a Stop that ran out of time.
@@ -811,4 +813,80 @@ func TestNestedApplicationOutlivingItsStartHookStopsOnItsOwnTimeout(t *testing.T
 		require.NoError(t, <-innerDone)
 		require.Equal(t, stopLog{"store"}, stopped)
 	})
+}
+
+// A start hook may build nested applications on several goroutines. Their
+// unwindings share the hook's stop timeout by the clock: time that two of
+// them take together counts once, and one that begins while another runs
+// gets only what is left. The first nested stop takes 40 seconds of a minute
+// in both cases.
+func TestNestedUnwindingsThatOverlapShareTheOuterStopTimeout(t *testing.T) {
+	boom := errors.New("open index: disk full")
+	innerStuck := errors.New("backend workers did not stop")
+	outerStuck := errors.New("workers did not stop")
+	// failedBuild builds a nested application that holds hook, and fails.
+	failedBuild := func(ctx context.Context, hook fx.Hook) error {
+		_, err := lifecycle.New(ctx, nil,
+			fx.StopTimeout(time.Minute),
+			fx.Invoke(func(lc fx.Lifecycle) error {
+				lc.Append(hook)
+				return boom
+			}),
+		)
+		return err
+	}
+	for _, tt := range []struct {
+		name string
+		// delay is how long after the first build the second one fails.
+		delay time.Duration
+		// secondStuck gives the second nested application a stop hook that
+		// runs until its deadline. Otherwise its stop takes 40 seconds too.
+		secondStuck bool
+		// gaveUp is the hook that must be running when the minute ends.
+		gaveUp error
+	}{
+		// Both nested stops end after 40 seconds, so the outer one has 20.
+		{name: "at_the_same_time", gaveUp: outerStuck},
+		// The second nested stop begins with 30 seconds left.
+		{name: "one_while_the_other_runs", delay: 30 * time.Second, secondStuck: true, gaveUp: innerStuck},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var stopped stopLog
+				slow := fx.StopHook(func() { time.Sleep(40 * time.Second) })
+				second := slow
+				if tt.secondStuck {
+					second = stuckHook(innerStuck)
+				}
+				outer, err := lifecycle.New(t.Context(), nil,
+					fx.StopTimeout(time.Minute),
+					fx.Invoke(func(lc fx.Lifecycle) {
+						lc.Append(stopped.hook("store"))
+						lc.Append(stuckHook(outerStuck))
+						lc.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+							var firstErr, secondErr error
+							var builds sync.WaitGroup
+							builds.Go(func() { firstErr = failedBuild(ctx, slow) })
+							builds.Go(func() {
+								time.Sleep(tt.delay)
+								secondErr = failedBuild(ctx, second)
+							})
+							builds.Wait()
+							return errors.Join(firstErr, secondErr)
+						}})
+					}),
+				)
+				require.NoError(t, err)
+
+				began := time.Now()
+				err = outer.Run(t.Context())
+
+				require.ErrorIs(t, err, boom)
+				require.ErrorIs(t, err, lifecycle.ErrStopUnfinished)
+				require.ErrorIs(t, err, tt.gaveUp)
+				require.Equal(t, time.Minute, time.Since(began))
+				require.Empty(t, stopped)
+			})
+		})
+	}
 }

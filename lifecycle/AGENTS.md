@@ -53,14 +53,19 @@ does belong to the caller.
   within what the budget has left, and the time its unwinding takes is taken
   from the budget. When the hook returns an error, the application that ran
   the hook unwinds within what is left, so a nested build and the application
-  around it share one stop timeout. A hook that returns no error releases its
-  budget. An ordinary deadline on a context never limits an unwinding, and
-  `Stop` is limited only by the context it is given.
+  around it share one stop timeout. Unwindings under one budget that overlap
+  share it by the clock: the time they take together is taken once, and one
+  that begins while another runs gets what is left at that moment. A hook
+  that returns no error releases its budget. An ordinary deadline on a
+  context never limits an unwinding, and `Stop` is limited only by the context
+  it is given.
 - A start hook that returns an error matching `ErrStopUnfinished` makes the
   application final, as a `Stop` that ran out of time does: no stop hook runs,
   then or later, because the hooks would release what the unfinished work may
   still be using. `Start` and `Run` return that error even when a stop was
-  asked for during the start.
+  asked for during the start. No start hook begins after it either, also in
+  another `Start` that takes the hooks before the first one's `Stop`: nothing
+  could stop what that hook started.
 - No start hook begins once shutdown is requested or `Stop` has been called.
   `Stop` records the call before it waits for a running start hook. A `Start`
   that has not returned when `Stop` is called, or is called later, runs the
