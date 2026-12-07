@@ -594,34 +594,6 @@ func TestClaudeMainRootAppleGit(t *testing.T) {
 	}
 }
 
-func TestCheckClaudeAppleGitWithRestrictedPath(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("requires Apple's git")
-	}
-	want := CheckOK
-	workspace := t.TempDir()
-	if err := exec.CommandContext(t.Context(), "/usr/bin/xcode-select", "--print-path").Run(); err == nil {
-		repo := gittest.NewRepoWithCommit(t)
-		repo.WriteFile(".claude/settings.local.json", `{"disableAllHooks":true}`)
-		workspace = filepath.Join(repo.Root, "subdir")
-		require.NoError(t, os.Mkdir(workspace, 0o700))
-		want = CheckDisabled
-	}
-	t.Chdir(workspace)
-	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	opts := InstallOptions{Executable: executable, Arguments: []string{"example-marker"}, Marker: "example-marker", Hooks: []Hook{{Event: EventStop}}}
-	_, err = Install(AgentClaude, opts)
-	require.NoError(t, err)
-	bin := t.TempDir()
-	require.NoError(t, os.Symlink("/usr/bin/git", filepath.Join(bin, "git")))
-	t.Setenv("PATH", bin)
-	result, err := Check(t.Context(), AgentClaude, opts)
-	require.NoError(t, err)
-	assert.Equal(t, want, result.State, result.Reason)
-}
-
 func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Claude keeps local settings in the starting directory on Windows")
@@ -629,11 +601,14 @@ func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name                  string
-		linked, home, foreign bool
-		want                  CheckState
-	}{{"subdirectory", false, false, false, CheckDisabled}, {"linked", true, false, false, CheckDisabled}, {"home", false, true, false, CheckOK}, {"foreign-owned", false, false, true, CheckDisabled}} {
+		name                            string
+		linked, home, foreign, appleGit bool
+		want                            CheckState
+	}{{"subdirectory", false, false, false, false, CheckDisabled}, {"linked", true, false, false, false, CheckDisabled}, {"home", false, true, false, false, CheckOK}, {"foreign-owned", false, false, true, false, CheckDisabled}, {"Apple git with restricted PATH", false, false, false, true, CheckDisabled}} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.appleGit && (runtime.GOOS != "darwin" || exec.CommandContext(t.Context(), "/usr/bin/xcode-select", "--print-path").Run() != nil) {
+				t.Skip("requires Apple's git and selected developer tools")
+			}
 			repo := gittest.NewRepoWithCommit(t)
 			rootValue, localValue := `{"disableAllHooks":true}`, `{"disableAllHooks":false}`
 			if tc.foreign {
@@ -665,6 +640,11 @@ func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 			opts := InstallOptions{Executable: executable, Arguments: []string{"example-marker"}, Marker: "example-marker", Hooks: []Hook{{Event: EventStop}}}
 			_, err := Install(AgentClaude, opts)
 			require.NoError(t, err)
+			if tc.appleGit {
+				bin := t.TempDir()
+				require.NoError(t, os.Symlink("/usr/bin/git", filepath.Join(bin, "git")))
+				t.Setenv("PATH", bin)
+			}
 			result, err := Check(t.Context(), AgentClaude, opts)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, result.State, result.Reason)
