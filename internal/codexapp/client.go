@@ -24,9 +24,9 @@ type Client struct {
 }
 
 // Start launches Codex and completes its initialization handshake.
-// The caller context and a ten-second ceiling bound the whole client lifetime.
-func Start(ctx context.Context, executable, cwd string) (*Client, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+// The caller context and limit bound the whole client lifetime.
+func Start(ctx context.Context, executable, cwd string, limit time.Duration) (*Client, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	cmd := consolewindow.CommandContext(ctx, executable, "app-server", "--stdio")
 	cmd.Dir = cwd
 	input, err := cmd.StdinPipe()

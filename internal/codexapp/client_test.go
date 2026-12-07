@@ -122,7 +122,7 @@ func TestClientCancellationAndEOF(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			client, startErr := Start(ctx, executable, dir)
+			client, startErr := Start(ctx, executable, dir, 10*time.Second)
 			if mode == "initialize-eof" {
 				require.Error(t, startErr)
 			} else {
@@ -156,7 +156,7 @@ func TestClientCancellationAndEOF(t *testing.T) {
 					require.ErrorIs(t, callErr, context.Canceled)
 				}
 				if mode == "block" || mode == "block-close" {
-					// Distinguish caller cancellation from Start's ten-second ceiling.
+					// Distinguish caller cancellation from the client limit.
 					require.ErrorIs(t, client.ctx.Err(), context.Canceled)
 				}
 				if mode == "normal" {

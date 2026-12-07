@@ -34,6 +34,7 @@ func TestMain(m *testing.M) {
 // Native read replies use literal frames independent of the checker's types.
 func runHookCheckHelper(mode string) int {
 	input := bufio.NewScanner(os.Stdin)
+	firstLaunch := true
 	if record := os.Getenv("KIT_HOOK_CHECK_LAUNCHES"); record != "" {
 		f, err := os.OpenFile(record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -43,6 +44,7 @@ func runHookCheckHelper(mode string) int {
 		if err != nil {
 			return 15
 		}
+		firstLaunch = info.Size() == 0
 		_, _ = f.WriteString("x")
 		_ = f.Close()
 		if mode == "different-failures" {
@@ -65,9 +67,12 @@ func runHookCheckHelper(mode string) int {
 	if want := os.Getenv("KIT_HOOK_CHECK_CWD"); want != "" && cwd != want {
 		return 16
 	}
-	if mode == "initialize-eof" {
+	if mode == "initialize-eof" || (mode == "retry-deadline" && firstLaunch) {
 		_, _ = testserver.Read(input)
 		return 0
+	}
+	if mode == "delayed-init" && firstLaunch {
+		time.Sleep(500 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess startup
 	}
 	if err := testserver.Handshake(input, os.Stdout); err != nil {
 		return 6
@@ -106,12 +111,15 @@ func runHookCheckHelper(mode string) int {
 		if (mode == "config-eof" && request.Method == "config/read") || (mode == "discovery-eof" && request.Method == "hooks/list") {
 			return 0
 		}
-		if mode == "rpc-timeout" || (mode == "discovery-timeout" && request.Method == "hooks/list") {
+		if mode == "rpc-timeout" || (mode == "retry-deadline" && request.Method == "config/read") || (mode == "discovery-timeout" && request.Method == "hooks/list") {
 			input.Scan()
 			return 0
 		}
 		switch request.Method {
 		case "config/read":
+			if mode == "delayed-init" {
+				time.Sleep(200 * time.Millisecond) //nolint:kennlint // sleeptest: simulate a slow subprocess response
+			}
 			if request.Params["includeLayers"] != false || request.Params["cwd"] != cwd {
 				return 11
 			}
@@ -156,6 +164,18 @@ func waitHookCleanup(input *bufio.Scanner) int {
 	return 0
 }
 
+func setCodexTimeout(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	previous := codexCheckTimeout
+	codexCheckTimeout = timeout
+	t.Cleanup(func() { codexCheckTimeout = previous })
+}
+
+func TestCodexCheckTimeout(t *testing.T) {
+	assert.GreaterOrEqual(t, codexCheckTimeout, 21*time.Second)
+	assert.Less(t, codexCheckTimeout, 30*time.Second)
+}
+
 func TestCheckCodexNativeStates(t *testing.T) {
 	executable := testserver.InstallExecutable(t, "codex")
 	for _, tc := range []struct {
@@ -174,7 +194,8 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"retry truncated reply", "first-truncated", "trusted", "", CheckOK, "", "", 2, false},
 		{"last failure step", "different-failures", "", "", CheckUnknown, "EOF", "Codex config", 2, false},
 		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false},
-		{"retry timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false},
+		{"delayed initialization", "delayed-init", "trusted", "", CheckOK, "", "", 1, false},
+		{"retry deadline", "retry-deadline", "", "", CheckUnknown, "context deadline exceeded", "", 2, false},
 		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false},
 		{"malformed response is terminal", "malformed", "", "", CheckUnknown, "", "", 1, false},
 		{"new hooks require review", "normal", "untrusted", "", CheckUntrusted, "", "", 1, false},
@@ -202,6 +223,9 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" {
+				setCodexTimeout(t, 1500*time.Millisecond)
+			}
 			if tc.mode == "windows-command" && runtime.GOOS != "windows" {
 				t.Skip("CommandWindows is selected on Windows")
 			}
@@ -294,6 +318,11 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 			}
 			ctx := t.Context()
+			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+			}
 			if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, time.Second)
@@ -321,10 +350,10 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					require.FailNow(t, "cancellation must finish the check")
 				}
-			} else if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" {
-				// Bound completion below codexapp.Start's 10s internal ceiling so a
-				// regression that ignores the 1s caller deadline fails instead of
-				// passing after the 10s timeout fires.
+			} else if tc.mode == "rpc-timeout" || tc.mode == "discovery-timeout" || tc.mode == "retry-deadline" {
+				// Guard against a check that ignores its deadline.
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
 				finished := make(chan struct{})
 				var checkResult CheckResult
 				var checkErr error
@@ -335,14 +364,21 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				select {
 				case <-finished:
 				case <-time.After(5 * time.Second):
+					cancel()
+					<-finished
 					require.FailNow(t, "the caller deadline must bound the native check")
 				}
 				result, err = checkResult, checkErr
-				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
+				if tc.mode != "retry-deadline" {
+					require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
+				}
 			} else {
 				result, err = Check(ctx, AgentCodex, opts)
 			}
 			require.NoError(t, err)
+			if tc.mode == "delayed-init" || tc.mode == "retry-deadline" {
+				require.NoError(t, ctx.Err())
+			}
 			if tc.launches > 0 {
 				launches, err := os.ReadFile(record)
 				require.NoError(t, err)
@@ -674,7 +710,7 @@ func TestCheckCodexConformance(t *testing.T) {
 			require.NoError(t, err)
 		case CheckUntrusted:
 			// Only this fixture records trust, through Codex's reported native hash.
-			client, err := codexapp.Start(t.Context(), codex, dir)
+			client, err := codexapp.Start(t.Context(), codex, dir, 10*time.Second)
 			require.NoError(t, err)
 			defer client.Close()
 			var listed struct {
