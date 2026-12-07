@@ -2967,3 +2967,55 @@ func curriedConcreteProbe() {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
 }
+
+var (
+	pkgCachedCallback func()
+	pkgCachedElapsed  time.Duration
+	pkgCheckedDur     time.Duration
+)
+
+func runPkgCachedCallback() {
+	if pkgCachedCallback != nil {
+		pkgCachedCallback()
+	}
+}
+
+func pkgCachedCallbackProbe() {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+}
+
+func TestPkgCachedCallback(t *testing.T) {
+	runPkgCachedCallback()
+	pkgCachedCallback = pkgCachedCallbackProbe
+	runPkgCachedCallback()
+}
+
+func recordPkgCachedElapsed() {
+	start := time.Now()
+	pkgCachedElapsed = time.Since(start)
+}
+
+func TestPkgCachedElapsedFirst(t *testing.T) {
+	recordPkgCachedElapsed()
+}
+
+func TestPkgCachedElapsedSecond(t *testing.T) {
+	recordPkgCachedElapsed()
+	if pkgCachedElapsed > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fatal("too slow")
+	}
+}
+
+func checkPkgCheckedDur(t *testing.T) {
+	if pkgCheckedDur > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fatal("too slow")
+	}
+}
+
+func TestPkgCheckedDur(t *testing.T) {
+	checkPkgCheckedDur(t)
+	start := time.Now()
+	pkgCheckedDur = time.Since(start)
+	checkPkgCheckedDur(t)
+}

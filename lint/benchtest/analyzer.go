@@ -871,6 +871,36 @@ func (w *wallState) hasObj(obj types.Object) bool {
 	return ok
 }
 
+func isPkgVar(obj types.Object) bool {
+	if obj == nil {
+		return false
+	}
+	pkg := obj.Pkg()
+	return pkg != nil && obj.Parent() != nil && obj.Parent() == pkg.Scope()
+}
+
+func (w *wallState) hasPkgVar() bool {
+	if w == nil {
+		return false
+	}
+	for obj, f := range w.origins {
+		if f != 0 && isPkgVar(obj) {
+			return true
+		}
+	}
+	for obj := range w.callables {
+		if isPkgVar(obj) {
+			return true
+		}
+	}
+	for obj := range w.testAliases {
+		if isPkgVar(obj) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *wallState) retain(keep func(types.Object) bool) {
 	maps.DeleteFunc(w.origins, func(obj types.Object, _ originFlags) bool { return !keep(obj) })
 	maps.DeleteFunc(w.callables, func(obj types.Object, _ []callableVal) bool { return !keep(obj) })
@@ -1622,8 +1652,8 @@ func (fc *funcChecker) resolveCallables(e ast.Expr, state *wallState) []callable
 	return nil
 }
 
-func (fc *funcChecker) canCacheDecl(decl *ast.FuncDecl, cv callableVal, callArgs []argOrigin) bool {
-	if !fc.reporting || fc.simulating || !cv.env.empty() || fc.inSubtestScope() || fc.pctx.hasFuncOrSliceSig(decl) {
+func (fc *funcChecker) canCacheDecl(decl *ast.FuncDecl, cv callableVal, callArgs []argOrigin, state *wallState) bool {
+	if !fc.reporting || fc.simulating || !cv.env.empty() || fc.inSubtestScope() || state.hasPkgVar() || fc.pctx.hasFuncOrSliceSig(decl) {
 		return false
 	}
 	return !slices.ContainsFunc(callArgs, func(a argOrigin) bool { return a.flags != 0 || len(a.callables) > 0 })
@@ -1668,7 +1698,7 @@ func (fc *funcChecker) invokeCallableWithResume(cv callableVal, callStack []ast.
 		return nil
 	}
 
-	cacheable := cv.decl != nil && fc.canCacheDecl(cv.decl, cv, callArgs)
+	cacheable := cv.decl != nil && fc.canCacheDecl(cv.decl, cv, callArgs, state)
 	var cKey declCacheKey
 	var savedEnvSkip, savedTimedMeasure bool
 	var rootCleanupsBefore, rootSubtestsBefore int
@@ -1781,7 +1811,7 @@ func (fc *funcChecker) invokeCallableWithResume(cv callableVal, callStack []ast.
 	delete(fc.activeCallables, key)
 
 	if cacheable {
-		if len(fc.scopes) == 0 || (len(fc.scopes[0].cleanups) == rootCleanupsBefore && len(fc.scopes[0].parallelSubtests) == rootSubtestsBefore) {
+		if !exitState.hasPkgVar() && (len(fc.scopes) == 0 || (len(fc.scopes[0].cleanups) == rootCleanupsBefore && len(fc.scopes[0].parallelSubtests) == rootSubtestsBefore)) {
 			fc.pctx.declCache[cKey] = testSignals{hasEnvSkip: fc.hasEnvSkip, hasTimedMeasure: fc.hasTimedMeasure}
 		}
 		fc.hasEnvSkip = fc.hasEnvSkip || savedEnvSkip
