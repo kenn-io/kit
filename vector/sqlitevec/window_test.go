@@ -2,6 +2,8 @@ package sqlitevec_test
 
 import (
 	"database/sql"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,21 +14,145 @@ import (
 	"go.kenn.io/kit/vector/sqlitevec"
 )
 
+// External callers can construct Window with a positional literal.
+var _ = sqlitevec.Window[int64]{nil, 0, false}
+
+func TestQueryGenerationWindowPrefixCopiesBlobRevisions(t *testing.T) {
+	ctx := t.Context()
+	db, err := openSQLiteTestDB(t, filepath.Join(t.TempDir(), "vec.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER, rev BLOB NOT NULL);
+INSERT INTO messages (id, body, rev) VALUES (1, 'a', x'0102'), (2, 'b', x'0304')`)
+	require.NoError(t, err)
+	store, err := sqlitevec.New[int64, int64](ctx, db, sqlitevec.Schema{DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen", RevisionColumn: "rev", VectorsPrefix: "message_vectors"})
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	for id, v := range []vector.Vector{{1, 0, 0}, {0, 1, 0}} {
+		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), []byte{byte(2*id + 1), byte(2*id + 2)}, []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
+	}
+	query := vector.Vector{1, 0, 0}
+	w, err := store.QueryGenerationPrefixWindow(ctx, 1, query, 3)
+	require.NoError(t, err)
+	require.Len(t, w.Hits, 2)
+	w.Hits[0].Revision.([]byte)[0] = 99
+	first, ok := w.Prefix(1)
+	require.True(t, ok)
+	require.Equal(t, []byte{1, 2}, first[0].Revision)
+	first[0].Revision.([]byte)[1] = 99
+	second, ok := w.Prefix(1)
+	require.True(t, ok)
+	require.Len(t, second, 1)
+	assert.Equal(t, []byte{1, 2}, second[0].Revision)
+}
+
 func TestQueryGenerationWindowReportsRawProbePastFilteredRows(t *testing.T) {
 	ctx := t.Context()
 	db, store := setupWithRevision(t)
-	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a cat sat', 1), (2, 'a cat slept', 1)`)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 1)`)
 	require.NoError(t, err)
 	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
-	_, err = vector.Fill(ctx, store, 1, topicEncoder())
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `UPDATE messages SET last_modified = 2 WHERE id = 1; DELETE FROM messages WHERE id = 2`)
+	for id, v := range []vector.Vector{{1, 0, 0}, {0, 1, 0}, {-1, 0, 0}} {
+		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), int64(1), []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
+	}
+	_, err = db.ExecContext(ctx, `UPDATE messages SET last_modified = 2 WHERE id = 2; DELETE FROM messages WHERE id = 3`)
 	require.NoError(t, err)
 
+	for _, tc := range []struct {
+		limit int
+		score float32
+	}{{1, 0}, {2, -1}} {
+		probe, err := store.QueryGenerationPrefixWindow(ctx, 1, vector.Vector{1, 0, 0}, tc.limit)
+		require.NoError(t, err)
+		assert.True(t, probe.HasProbe)
+		assert.InDelta(t, tc.score, probe.ProbeScore, 1e-6)
+		require.Len(t, probe.Hits, 1)
+		assert.Equal(t, int64(1), probe.Hits[0].Doc)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE messages SET last_modified = 2 WHERE id = 1`)
+	require.NoError(t, err)
 	w, err := store.QueryGenerationWindow(ctx, 1, vector.Vector{1, 0, 0}, 1)
 	require.NoError(t, err)
 	assert.Empty(t, w.Hits, "stale and deleted candidates are filtered")
 	assert.True(t, w.HasProbe, "the raw candidate beyond the boundary remains observable")
+}
+
+func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
+	ctx := t.Context()
+	db, store := setupWithRevision(t)
+	var zero sqlitevec.PrefixWindow[int64]
+	_, ok := zero.Prefix(1)
+	assert.False(t, ok)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	empty, err := store.QueryGenerationPrefixWindow(ctx, 1, vector.Vector{1, 0, 0}, 2)
+	require.NoError(t, err)
+	hits, ok := empty.Prefix(1)
+	assert.True(t, ok)
+	assert.Empty(t, hits)
+	_, err = db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 1), (4, 'd', 1), (5, 'e', 1), (6, 'f', 1)`)
+	require.NoError(t, err)
+	for id, v := range []vector.Vector{{1, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 1, 0}, {-1, 0, 0}, {-1, 0, 0}} {
+		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), int64(1), []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
+	}
+	_, err = db.ExecContext(ctx, `UPDATE messages SET last_modified = 2 WHERE id = 2; DELETE FROM messages WHERE id = 3`)
+	require.NoError(t, err)
+	query := vector.Vector{1, 0, 0}
+
+	w, err := store.QueryGenerationPrefixWindow(ctx, 1, query, 4)
+	require.NoError(t, err)
+	require.True(t, w.HasProbe)
+	for k, want := range []bool{false, true, false, true, true} {
+		hits, ok := w.Prefix(k + 1)
+		require.Equal(t, want, ok, "limit %d", k+1)
+		if !ok {
+			assert.Nil(t, hits)
+			continue
+		}
+		fresh, err := store.QueryGeneration(ctx, 1, query, k+1)
+		require.NoError(t, err)
+		assert.Equal(t, fresh, hits)
+	}
+	fresh, err := store.QueryGeneration(ctx, 1, query, 2)
+	require.NoError(t, err)
+	require.NotEmpty(t, fresh)
+	w.Hits = slices.DeleteFunc(w.Hits, func(hit vector.Hit[int64]) bool { return hit.Doc == fresh[0].Doc })
+	hits, ok = w.Prefix(2)
+	require.True(t, ok)
+	assert.Equal(t, fresh, hits)
+	_, ok = w.Prefix(0)
+	assert.False(t, ok)
+	w.HasProbe = false
+	_, ok = w.Prefix(6)
+	assert.False(t, ok)
+
+	short, err := store.QueryGenerationPrefixWindow(ctx, 1, query, 10)
+	require.NoError(t, err)
+	hits, ok = short.Prefix(100)
+	require.True(t, ok)
+	fresh, err = store.QueryGeneration(ctx, 1, query, 100)
+	require.NoError(t, err)
+	assert.Equal(t, fresh, hits)
+}
+
+func TestQueryGenerationWindowPrefixDeclinesMissingFirstDistance(t *testing.T) {
+	ctx := t.Context()
+	db, store := setupWithRevision(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 1)`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	for id, v := range []vector.Vector{{0, 1, 0}, {0, 0, 0}, {1, 0, 0}} {
+		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), int64(1), []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM messages WHERE id = 2`)
+	require.NoError(t, err)
+	w, err := store.QueryGenerationPrefixWindow(ctx, 1, vector.Vector{1, 0, 0}, 2)
+	require.NoError(t, err)
+	require.True(t, w.HasProbe)
+	require.Len(t, w.Hits, 1)
+	assert.Equal(t, int64(3), w.Hits[0].Doc)
+	hits, ok := w.Prefix(2)
+	assert.False(t, ok)
+	assert.Nil(t, hits)
 }
 
 func TestBuildCandidateQueryComposesAndAppliesFilterBeforeResultLimit(t *testing.T) {
