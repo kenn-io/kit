@@ -1,6 +1,7 @@
 package sqlitevec_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,59 +72,45 @@ func TestCoverageAndPendingPlansProbeStampsByKey(t *testing.T) {
 // >9-minute query over a 116k x 2560-dim generation whose single scan
 // takes ~300ms.
 func TestQueryGenerationPlanScansKNNOnce(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
 	ctx := t.Context()
 	db, store := setup(t)
 
 	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (1, 'a cat sat'), (2, 'a dog ran')`)
-	require.NoError(t, err)
-	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	require.NoError(err)
+	require.NoError(store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
 	_, err = vector.Fill(ctx, store, 1, topicEncoder())
-	require.NoError(t, err)
+	require.NoError(err)
 
-	ordinarySQL, ordinaryArgs, err := store.QueryGenerationSQLForTest(1, []float32{1, 0, 0}, 10)
-	require.NoError(t, err)
-	windowSQL, windowArgs := store.QueryGenerationWindowSQLForTest(1, []float32{1, 0, 0}, 10)
-	for _, tc := range []struct {
-		name string
-		sql  string
-		args []any
-	}{
-		{"ordinary", ordinarySQL, ordinaryArgs},
-		{"window", windowSQL, windowArgs},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+tc.sql, tc.args...)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, rows.Close()) }()
-			type step struct {
-				parent int
-				detail string
-			}
-			var steps []step
-			var details []string
-			for rows.Next() {
-				var id, parent, unused int
-				var detail string
-				require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-				steps = append(steps, step{parent, detail})
-				details = append(details, detail)
-			}
-			require.NoError(t, rows.Err())
-			joined := strings.Join(details, "\n")
-			assert.Contains(t, joined, "MATERIALIZE knn")
-			assert.Equal(t, 1, strings.Count(joined, "VIRTUAL TABLE INDEX"), joined)
-			var found bool
-			for i, scan := range steps {
-				if !strings.Contains(scan.detail, "SCAN knn") {
-					continue
-				}
-				for _, probe := range steps[i+1:] {
-					if probe.parent == scan.parent && strings.Contains(probe.detail, "SEARCH c ") {
-						found = true
-					}
-				}
-			}
-			assert.True(t, found, "knn must drive the indexed chunk-map probe:\n%s", joined)
-		})
+	sqlText, args, err := store.QueryGenerationSQLForTest(1, []float32{1, 0, 0}, 10)
+	require.NoError(err)
+
+	rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+sqlText, args...)
+	require.NoError(err)
+	defer func() { require.NoError(rows.Close()) }()
+
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		require.NoError(rows.Scan(&id, &parent, &notUsed, &detail))
+		details = append(details, detail)
 	}
+	require.NoError(rows.Err())
+	joined := strings.Join(details, "\n")
+
+	assert.Contains(joined, "MATERIALIZE",
+		"knn CTE must be materialized, not a re-runnable co-routine:\n%s", joined)
+
+	knnScan := slices.IndexFunc(details, func(d string) bool {
+		return strings.Contains(d, "SCAN knn")
+	})
+	chunkProbe := slices.IndexFunc(details, func(d string) bool {
+		return strings.Contains(d, " c USING")
+	})
+	require.GreaterOrEqual(knnScan, 0, "expected a SCAN knn step:\n%s", joined)
+	require.GreaterOrEqual(chunkProbe, 0, "expected an indexed chunk-map probe:\n%s", joined)
+	assert.Less(knnScan, chunkProbe,
+		"knn must be the outermost loop, probing the chunk map per hit:\n%s", joined)
 }

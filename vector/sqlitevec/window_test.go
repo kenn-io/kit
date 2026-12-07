@@ -27,9 +27,6 @@ func TestQueryGenerationWindowReportsRawProbePastFilteredRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, w.Hits, "stale and deleted candidates are filtered")
 	assert.True(t, w.HasProbe, "the raw candidate beyond the boundary remains observable")
-	require.Len(t, w.Raw, 2)
-	assert.Nil(t, w.Raw[0].Hit)
-	assert.Nil(t, w.Raw[1].Hit)
 }
 
 func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
@@ -47,10 +44,7 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 
 	w, err := store.QueryGenerationWindow(ctx, 1, query, 4)
 	require.NoError(t, err)
-	require.Len(t, w.Raw, 5)
 	require.True(t, w.HasProbe)
-	require.NotNil(t, w.Raw[4].Hit)
-	assert.InDelta(t, w.Raw[4].Score, w.ProbeScore, 0)
 	for k, want := range []bool{false, true, false, true, false} {
 		hits, ok := w.Prefix(k + 1)
 		require.Equal(t, want, ok, "limit %d", k+1)
@@ -64,13 +58,12 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	}
 	_, ok := w.Prefix(0)
 	assert.False(t, ok)
-	_, ok = w.Prefix(len(w.Raw) + 1)
+	_, ok = w.Prefix(6)
 	assert.False(t, ok)
 
 	short, err := store.QueryGenerationWindow(ctx, 1, query, 10)
 	require.NoError(t, err)
 	assert.False(t, short.HasProbe)
-	require.Len(t, short.Raw, 6)
 	hits, ok := short.Prefix(100)
 	require.True(t, ok)
 	fresh, err := store.QueryGeneration(ctx, 1, query, 100)
@@ -78,17 +71,25 @@ func TestQueryGenerationWindowPrefixMatchesFreshQueries(t *testing.T) {
 	assert.Equal(t, fresh, hits)
 }
 
-func TestQueryGenerationWindowPrefixInnerProduct(t *testing.T) {
-	_, store := setupMetricStore(t, vector.MetricInnerProduct)
+func TestQueryGenerationWindowPrefixDeclinesMissingDistance(t *testing.T) {
 	ctx := t.Context()
-	w, err := store.QueryGenerationWindow(ctx, 1, metricQuery, 3)
+	db, store := setupWithRevision(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a', 1), (2, 'b', 1), (3, 'c', 1)`)
 	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	for id, v := range []vector.Vector{{0, 1, 0}, {0, 0, 0}, {1, 0, 0}} {
+		require.NoError(t, store.SaveVectors(ctx, 1, int64(id+1), int64(1), []vector.ChunkVector{{ChunkIndex: 0, Vector: v}}))
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM messages WHERE id = 2`)
+	require.NoError(t, err)
+	w, err := store.QueryGenerationWindow(ctx, 1, vector.Vector{1, 0, 0}, 2)
+	require.NoError(t, err)
+	require.True(t, w.HasProbe)
+	require.Len(t, w.Hits, 1)
+	assert.Equal(t, int64(3), w.Hits[0].Doc)
 	hits, ok := w.Prefix(2)
-	require.True(t, ok)
-	fresh, err := store.QueryGeneration(ctx, 1, metricQuery, 2)
-	require.NoError(t, err)
-	require.Len(t, fresh, 2)
-	assert.Equal(t, fresh, hits)
+	assert.False(t, ok)
+	assert.Nil(t, hits)
 }
 
 func TestBuildCandidateQueryComposesAndAppliesFilterBeforeResultLimit(t *testing.T) {

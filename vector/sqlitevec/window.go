@@ -15,45 +15,37 @@ import (
 // Window contains current candidates and the score of the next raw neighbor.
 // HasProbe means more raw neighbors exist, not that more eligible results exist.
 // Stale or deleted documents can occupy every slot, leaving Hits empty even
-// when HasProbe is true. The probe is excluded from Hits but included in Raw,
-// with its hit when current. Use Prefix to check whether raw slots reproduce a
-// narrower search; a raw slice alone cannot establish that across tied scores.
+// when HasProbe is true. ProbeScore never belongs to a returned hit.
 type Window[K comparable] struct {
 	Hits       []vector.Hit[K]
 	ProbeScore float32
 	HasProbe   bool
-	// Raw contains every neighbor including the probe, in raw rank order.
-	Raw []RawSlot[K]
+	neighbors  []windowNeighbor
 }
 
-// RawSlot records a neighbor's score and its hit when its source is current.
-type RawSlot[K comparable] struct {
-	Score float32
-	Hit   *vector.Hit[K]
+type windowNeighbor struct {
+	distance sql.NullFloat64
+	hits     int
 }
 
-// Prefix returns the current hits from the first limit raw neighbors when they
-// match a fresh QueryGeneration at that limit. If it returns false, use
-// QueryGeneration instead. Both queries must use the same generation and source
-// snapshot for their results to be comparable. Equal scores can represent
-// distinct distances, so Prefix may decline a prefix that would match.
+// Prefix returns the hits from the first limit raw neighbors when they match a
+// fresh QueryGeneration at that limit. If it returns false, use QueryGeneration
+// instead. Both calls must see the same data.
 func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
-	if limit < 1 || (limit >= len(w.Raw) && w.HasProbe) {
+	if limit < 1 {
 		return nil, false
 	}
-	if limit > len(w.Raw) {
-		limit = len(w.Raw)
-	}
-	if limit < len(w.Raw) && w.Raw[limit-1].Score == w.Raw[limit].Score {
-		return nil, false
-	}
-	var hits []vector.Hit[K]
-	for _, slot := range w.Raw[:limit] {
-		if slot.Hit != nil {
-			hits = append(hits, *slot.Hit)
+	if limit >= len(w.neighbors) {
+		if w.HasProbe {
+			return nil, false
 		}
+		return append([]vector.Hit[K](nil), w.Hits...), true
 	}
-	return hits, true
+	before, after := w.neighbors[limit-1].distance, w.neighbors[limit].distance
+	if !w.neighbors[0].distance.Valid || !before.Valid || !after.Valid || !(before.Float64 < after.Float64) {
+		return nil, false
+	}
+	return append([]vector.Hit[K](nil), w.Hits[:w.neighbors[limit-1].hits]...), true
 }
 
 // CandidateQuery describes a bounded chunk search in a single generation.
@@ -162,7 +154,10 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 	if err != nil {
 		return Window[K]{}, err
 	}
-	text := s.queryGenerationWindowSQL(layout)
+	text := s.candidateCTEs(layout, "", "", true) + `
+SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
+FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
+ORDER BY ranked.raw_rank`
 	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit)...)
 	if err != nil {
 		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
@@ -178,35 +173,26 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 		if err := rows.Scan(&doc, &chunk, &revision, &distance, &rank); err != nil {
 			return Window[K]{}, fmt.Errorf("scan generation window: %w", err)
 		}
-		if !distance.Valid {
-			return Window[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+		if doc.Valid || rank == limit {
+			if !distance.Valid {
+				return Window[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+			}
+			score, err := layout.score(distance.Float64)
+			if err != nil {
+				return Window[K]{}, err
+			}
+			if rank == limit {
+				out.ProbeScore, out.HasProbe = score, true
+			} else {
+				out.Hits = append(out.Hits, vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score})
+			}
 		}
-		score, err := layout.score(distance.Float64)
-		if err != nil {
-			return Window[K]{}, err
-		}
-		slot := RawSlot[K]{Score: score}
-		if doc.Valid {
-			slot.Hit = &vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score}
-		}
-		out.Raw = append(out.Raw, slot)
-		if rank == limit {
-			out.ProbeScore, out.HasProbe = score, true
-		} else if slot.Hit != nil {
-			out.Hits = append(out.Hits, *slot.Hit)
-		}
+		out.neighbors = append(out.neighbors, windowNeighbor{distance: distance, hits: len(out.Hits)})
 	}
 	if err := rows.Err(); err != nil {
 		return Window[K]{}, fmt.Errorf("read generation window: %w", err)
 	}
 	return out, nil
-}
-
-func (s *Store[K, G]) queryGenerationWindowSQL(layout generationLayout) string {
-	return s.candidateCTEs(layout, "", "", true) + `
-SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
-FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
-ORDER BY ranked.raw_rank`
 }
 
 // prepareQuery looks up gen and returns the query-vector arguments its
@@ -251,7 +237,7 @@ func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predica
       LEFT JOIN %s stamp ON stamp.ordinal = c.ordinal AND stamp.doc_key = c.doc_key
      WHERE %s`, projection, from, s.chunksTable(), s.schema.DocsTable, s.schema.IDColumn, s.stampsTable(), s.coveredPredicate("d", "stamp"))
 	if probe {
-		text += " AND knn.raw_rank <= ?"
+		text += " AND knn.raw_rank < ?"
 	}
 	if predicate != "" {
 		text += " AND (" + predicate + ")"
