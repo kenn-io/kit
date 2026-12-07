@@ -82,9 +82,10 @@ type Worker struct {
 	// worker's final record, after Snapshot reports that record or, for a
 	// transient worker, no longer reports the worker. It runs on a goroutine
 	// the group owns: the worker's, or one Wait starts for a worker the group
-	// dropped without running. Wait does not return until it has, and names
-	// the worker when its context ends first. It may add workers. A panic in
-	// it is recovered and logged with its stack.
+	// dropped without running. Wait waits for Finished to return. If the
+	// context passed to Wait ends first, Wait returns an error that names the
+	// worker. Finished may add workers. A panic in it is recovered and logged
+	// with its stack.
 	//
 	// A failure is written to the log only after Finished returns, so a
 	// Finished that does not return keeps that failure out of the log.

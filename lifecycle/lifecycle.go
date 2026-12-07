@@ -204,11 +204,12 @@
 //     worker after one request sets it, so the records do not grow with the
 //     number of requests. The worker is still joined and named by Wait, and
 //     its failure is still logged under its name.
-//   - Finished is called with the worker's final record. Snapshot reports
-//     that record by then, and no longer reports a transient worker at all,
-//     so a host that wakes its own waiters there passes them the record.
-//     Waking them from a defer in the worker's function is too early: the
-//     function has not returned, so the record still says running.
+//   - Finished is called with the worker's final record. By then Snapshot
+//     reports that record, except for a transient worker, which Snapshot no
+//     longer lists. A host that wakes its own waiters there therefore passes
+//     them the record. Waking them from a defer in the worker's function is
+//     too early: the function has not returned, so the record still says
+//     running.
 //
 // The record is set before the failure is logged, so a slow log write delays
 // neither Snapshot nor Finished. Wait still returns only after Finished has

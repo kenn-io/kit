@@ -96,7 +96,6 @@ does belong to the caller.
   without running them, and names the workers in `Workers.live` when its
   context ends. A worker is live from its launch until it is released. Every
   worker `Snapshot` reports as running is live: set both under `Workers.mu`.
-  A pending worker that `Wait` drops is live while its `Finished` is called.
 - A worker ends in this order: its record is set, its `Finished` is called,
   its failure is logged, and it is released. The record comes first so that a
   slow log write or `Finished` never leaves `Snapshot` reporting an ended
