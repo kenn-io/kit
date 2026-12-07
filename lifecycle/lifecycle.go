@@ -221,9 +221,11 @@ func (a *App) Start(ctx context.Context) error {
 	return withUnwind(err, a.unwind(ctx))
 }
 
-// errShutdownRequested ends a start that a component or a call to Stop asked
-// to stop.
+// errShutdownRequested ends a start that a component asked to stop.
 var errShutdownRequested = errors.New("lifecycle: shutdown requested during startup")
+
+// errStopCalled ends a start that Stop interrupted or came before.
+var errStopCalled = errors.New("lifecycle: Stop was called before Start returned")
 
 func (a *App) start(ctx context.Context) error {
 	a.running <- struct{}{}
@@ -236,7 +238,7 @@ func (a *App) start(ctx context.Context) error {
 		// while it waited for that hook, and then only this start can release
 		// what the hooks started.
 		if a.stopping.Load() {
-			return errShutdownRequested
+			return errStopCalled
 		}
 		start, ok := a.hooks.nextStart()
 		if !ok {
@@ -280,7 +282,7 @@ func (a *App) Stop(ctx context.Context) error {
 	a.running <- struct{}{}
 	defer func() { <-a.running }()
 	if a.unfinished != nil {
-		return fmt.Errorf("lifecycle: an earlier Stop ran out of time, so this call ran no hook: %w", a.unfinished)
+		return fmt.Errorf("lifecycle: no stop hook ran, because an earlier Stop ran out of time: %w", a.unfinished)
 	}
 	a.hooks.dropStarts()
 	var errs []error
@@ -318,7 +320,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 	}()
 	err := a.start(startCtx)
-	stoppedEarly := startCtx.Err() != nil || errors.Is(err, errShutdownRequested)
+	stoppedEarly := startCtx.Err() != nil || errors.Is(err, errShutdownRequested) || errors.Is(err, errStopCalled)
 	cancelStart()
 	if err != nil {
 		unwindErr := a.unwind(ctx)

@@ -32,8 +32,8 @@ does belong to the caller.
   the running hook is waited for, the hooks after it do not run, and the error
   says how many were skipped. Those hooks would close what the unfinished hook
   may still be using. That `Stop` is final: every later `Stop` runs nothing
-  and returns an error that wraps the first one. A `Stop` whose context ended before it ran any
-  hook is not final, and a later `Stop` runs the hooks.
+  and returns an error that wraps the first one. A `Stop` whose context ended
+  before it ran any hook is not final, and a later `Stop` runs the hooks.
 - A stop run after a failure or at shutdown uses
   `context.WithoutCancel(ctx)` with the fx stop timeout, because the stop must
   outlive the cancellation that began it.

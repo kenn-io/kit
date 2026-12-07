@@ -345,7 +345,7 @@ func TestStopIsFinalOnceDeadlinePassesWithHooksLeft(t *testing.T) {
 		err = app.Stop(t.Context())
 
 		require.ErrorIs(t, err, unjoined)
-		require.ErrorContains(t, err, "an earlier Stop ran out of time, so this call ran no hook")
+		require.ErrorContains(t, err, "no stop hook ran, because an earlier Stop ran out of time")
 		require.Empty(t, stopped, "a retried stop closed the store under the unfinished hook")
 	})
 }
@@ -414,7 +414,7 @@ func TestStopDuringStartFailsTheStartAndReleasesEverything(t *testing.T) {
 				<-stopCtx.Done()
 				close(release)
 
-				require.ErrorContains(t, <-startErr, "shutdown requested during startup")
+				require.ErrorContains(t, <-startErr, "Stop was called before Start returned")
 				<-stopDone
 				require.False(t, laterStarted, "a start hook ran after Stop was called")
 				require.Equal(t, stopLog{"store"}, stopped)
@@ -436,6 +436,6 @@ func TestStartAfterStopRunsNoStartHook(t *testing.T) {
 
 	err = app.Start(t.Context())
 
-	require.ErrorContains(t, err, "shutdown requested during startup")
+	require.ErrorContains(t, err, "Stop was called before Start returned")
 	require.False(t, started)
 }
