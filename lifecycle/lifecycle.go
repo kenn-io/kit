@@ -143,6 +143,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -400,10 +401,9 @@ func (h *hooks) nextStart() (func(context.Context) error, bool) {
 		return nil, false
 	}
 	start := h.starts[0]
-	// Cleared so that what the hook captured for startup is not kept for the
-	// life of the process.
-	h.starts[0] = nil
-	h.starts = h.starts[1:]
+	// Delete clears the slot it frees, so what the hook captured for startup
+	// is not kept for the life of the process.
+	h.starts = slices.Delete(h.starts, 0, 1)
 	return start, true
 }
 
