@@ -122,9 +122,7 @@ func (w *Workers) SetLogger(logger *slog.Logger) {
 func (w *Workers) Hold() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.stopping {
-		w.holding = true
-	}
+	w.holding = true
 }
 
 // Go adds a worker. It reports false, without running the worker, once the
@@ -210,21 +208,16 @@ func (w *Workers) launchLocked(entry *worker, run func() error) {
 	entry.StartedAt = time.Now()
 	go func() {
 		var err error
-		// Deferred so that a worker that calls runtime.Goexit is still
-		// accounted for.
-		defer func() { w.finish(entry, err) }()
-		err = recovered(run)
+		// Deferred so that a worker that panics or calls runtime.Goexit is
+		// still accounted for.
+		defer func() {
+			if value := recover(); value != nil {
+				err = &PanicError{Value: value, Stack: debug.Stack()}
+			}
+			w.finish(entry, err)
+		}()
+		err = run()
 	}()
-}
-
-// recovered calls run and turns a panic into a *PanicError.
-func recovered(run func() error) (err error) {
-	defer func() {
-		if value := recover(); value != nil {
-			err = &PanicError{Value: value, Stack: debug.Stack()}
-		}
-	}()
-	return run()
 }
 
 // finish records how the worker ended.
@@ -325,7 +318,6 @@ func (w *Workers) Attach(lc fx.Lifecycle) {
 func (w *Workers) Wait(ctx context.Context) error {
 	w.mu.Lock()
 	w.stopping = true
-	w.holding = false
 	now := time.Now()
 	for _, entry := range w.workers {
 		if entry.State == WorkerPending {

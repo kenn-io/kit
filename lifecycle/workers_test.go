@@ -147,13 +147,10 @@ func TestStuckWorkerIsNamedAndKeepsItsDependenciesOpen(t *testing.T) {
 		workers.Hold()
 		release := make(chan struct{})
 		workers.Go("github-sync", func() { <-release })
-		storeClosed := false
+		var stopped stopLog
 
 		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
-			lc.Append(fx.Hook{OnStop: func(context.Context) error {
-				storeClosed = true
-				return nil
-			}})
+			lc.Append(stopped.hook("store"))
 			workers.Attach(lc)
 		}))
 		require.NoError(t, err)
@@ -165,7 +162,7 @@ func TestStuckWorkerIsNamedAndKeepsItsDependenciesOpen(t *testing.T) {
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.ErrorContains(t, err, "workers did not stop: github-sync:")
-		require.False(t, storeClosed, "the store closed under a worker that was still running")
+		require.Empty(t, stopped, "the store closed under a worker that was still running")
 		close(release)
 	})
 }

@@ -288,7 +288,6 @@ func (a *App) Stop(ctx context.Context) error {
 	if a.unfinished != nil {
 		return fmt.Errorf("lifecycle: no stop hook ran, because an earlier Stop ran out of time: %w", a.unfinished)
 	}
-	a.hooks.dropStarts()
 	var errs []error
 	for ctx.Err() == nil {
 		stop, ok := a.hooks.nextStop()
@@ -390,14 +389,11 @@ func (h *hooks) nextStart() (func(context.Context) error, bool) {
 		return nil, false
 	}
 	start := h.starts[0]
+	// Cleared so that what the hook captured for startup is not kept for the
+	// life of the process.
+	h.starts[0] = nil
 	h.starts = h.starts[1:]
 	return start, true
-}
-
-func (h *hooks) dropStarts() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.starts = nil
 }
 
 // nextStop removes and returns the newest stop hook that has not run.
