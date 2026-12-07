@@ -428,6 +428,9 @@ func TestHookConsentFlow(t *testing.T) {
 				snapshotLimit = 25 * time.Millisecond
 				t.Cleanup(func() { snapshotLimit = previous })
 			}
+			if name == "baseline" {
+				t.Setenv("SETUP_START_DELAY", "100ms")
+			}
 			executable := testserver.InstallExecutable(t, "codex")
 			previous := isTerminal
 			isTerminal = func(int) bool { return name != "nonterminal" }
