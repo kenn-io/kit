@@ -40,9 +40,32 @@ does belong to the caller.
   when they ran. Every caller learns how the stop went, whichever call ran the
   hooks. `Run` and `Start` depend on this when another caller's `Stop` ran the
   hooks before their own.
+- A stop that ended with hooks unfinished returns an error that matches
+  `ErrStopUnfinished`: a hook had not returned in time, or hooks did not run.
+  The error of the `New`, `Start`, `Run`, or `OneShot` that ran that stop
+  matches it too. A stop whose hooks all ran in time never matches it, even
+  when they failed. Hosts react to this error, so keep both directions.
 - A stop run after a failure or at shutdown uses
   `context.WithoutCancel(ctx)` with the fx stop timeout, because the stop must
   outlive the cancellation that began it.
+- Each start hook's context carries a `stopBudget` holding the application's
+  stop timeout. An application built or started under that context unwinds
+  within what the budget has left, and the time its unwinding takes is taken
+  from the budget. When the hook returns an error, the application that ran
+  the hook unwinds within what is left, so a nested build and the application
+  around it share one stop timeout. Unwindings under one budget that overlap
+  share it by the clock: the time they take together is taken once, and one
+  that begins while another runs gets what is left at that moment. A hook
+  that returns no error releases its budget. An ordinary deadline on a
+  context never limits an unwinding, and `Stop` is limited only by the context
+  it is given.
+- A start hook that returns an error matching `ErrStopUnfinished` makes the
+  application final, as a `Stop` that ran out of time does: no stop hook runs,
+  then or later, because the hooks would release what the unfinished work may
+  still be using. `Start` and `Run` return that error even when a stop was
+  asked for during the start. No start hook begins after it either, also in
+  another `Start` that takes the hooks before the first one's `Stop`: nothing
+  could stop what that hook started.
 - No start hook begins once shutdown is requested or `Stop` has been called.
   `Stop` records the call before it waits for a running start hook. A `Start`
   that has not returned when `Stop` is called, or is called later, runs the
@@ -55,7 +78,8 @@ does belong to the caller.
 - In `Run`, a stop asked for before startup finishes cancels the context of
   the start hook that is running, because that hook may wait for its context
   while `Stop` waits for the hook. It is a clean exit, whatever the hook
-  returns. `Run` then returns only what the stop hooks reported. `Run` reads
+  returns, unless the hook's error matches `ErrStopUnfinished`. `Run` then
+  returns only what the stop hooks reported. `Run` reads
   each request itself to decide that. The hook returns its own error, and the
   goroutine that cancels the start may not have run yet.
 - Never install a signal handler. The caller cancels the context it passes.

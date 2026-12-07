@@ -3,6 +3,8 @@ package lifecycle_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -293,7 +295,7 @@ func TestStopSkipsLaterHooksOnceDeadlinePasses(t *testing.T) {
 
 		require.ErrorIs(t, err, unjoined)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.ErrorContains(t, err, "1 stop hooks did not run")
+		require.ErrorContains(t, err, "1 of the stop hooks did not run")
 		require.Empty(t, stopped, "the store closed while a worker was still running")
 	})
 }
@@ -452,7 +454,7 @@ func TestStopRunsHooksAfterCallWhoseContextHadEnded(t *testing.T) {
 	require.NoError(t, err)
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorContains(t, app.Stop(ended), "2 stop hooks did not run")
+	require.ErrorContains(t, app.Stop(ended), "2 of the stop hooks did not run")
 	require.Empty(t, stopped)
 
 	require.NoError(t, app.Stop(t.Context()))
@@ -531,4 +533,360 @@ func TestStartAfterStopRunsNoStartHook(t *testing.T) {
 
 	require.ErrorContains(t, err, "Stop was called before Start returned")
 	require.False(t, started)
+}
+
+// stuckHook is a stop hook that is still running when the stop's deadline
+// passes, and reports failure once it does.
+func stuckHook(failure error) fx.Hook {
+	return fx.Hook{OnStop: func(ctx context.Context) error {
+		<-ctx.Done()
+		return errors.Join(failure, ctx.Err())
+	}}
+}
+
+// A host reacts to a stop that left hooks unfinished, so every path that runs
+// a stop reports it the same way. A stop that only failed is a different
+// outcome: everything was released.
+func TestStopThatRunsOutOfTimeIsErrStopUnfinished(t *testing.T) {
+	unjoined := errors.New("workers did not stop")
+	unflushed := errors.New("flush store: disk full")
+	boom := errors.New("open index: disk full")
+	for _, path := range []struct {
+		name string
+		// stop registers hook in an application and returns what the stop
+		// that ran the hook reported.
+		stop func(t *testing.T, hook fx.Hook) error
+	}{
+		{name: "stop", stop: func(t *testing.T, hook fx.Hook) error {
+			t.Helper()
+			app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) { lc.Append(hook) }))
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			return app.Stop(ctx)
+		}},
+		{name: "new_unwind", stop: func(t *testing.T, hook fx.Hook) error {
+			t.Helper()
+			_, err := lifecycle.New(t.Context(), nil,
+				fx.StopTimeout(time.Minute),
+				fx.Invoke(func(lc fx.Lifecycle) error {
+					lc.Append(hook)
+					return boom
+				}),
+			)
+			require.ErrorIs(t, err, boom)
+			return err
+		}},
+		{name: "start_unwind", stop: func(t *testing.T, hook fx.Hook) error {
+			t.Helper()
+			app, err := lifecycle.New(t.Context(), nil,
+				fx.StopTimeout(time.Minute),
+				fx.Invoke(func(lc fx.Lifecycle) {
+					lc.Append(hook)
+					lc.Append(fx.StartHook(func() error { return boom }))
+				}),
+			)
+			require.NoError(t, err)
+			err = app.Start(t.Context())
+			require.ErrorIs(t, err, boom)
+			return err
+		}},
+	} {
+		t.Run(path.name+"/deadline_passes", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				err := path.stop(t, stuckHook(unjoined))
+
+				require.ErrorIs(t, err, lifecycle.ErrStopUnfinished)
+				require.ErrorIs(t, err, unjoined)
+			})
+		})
+		t.Run(path.name+"/hook_fails_in_time", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				err := path.stop(t, fx.StopHook(func() error { return unflushed }))
+
+				require.ErrorIs(t, err, unflushed)
+				require.NotErrorIs(t, err, lifecycle.ErrStopUnfinished)
+			})
+		})
+	}
+}
+
+// A start hook that stopped what it had built and ran out of time returns
+// that error. The application must then release nothing, because the
+// unfinished work may still be using it, and must say so even when a stop was
+// asked for during the start, which otherwise makes the exit a clean one.
+func TestStartHookThatLeftAStopUnfinishedKeepsEveryStopHookFromRunning(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// shutdown makes the start hook ask for shutdown before it fails.
+		shutdown bool
+		start    func(*lifecycle.App, context.Context) error
+	}{
+		{name: "run", start: (*lifecycle.App).Run},
+		{name: "run_with_stop_asked_during_start", shutdown: true, start: (*lifecycle.App).Run},
+		{name: "start", start: (*lifecycle.App).Start},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var stopped stopLog
+				backendStuck := fmt.Errorf("stop backend: %w", lifecycle.ErrStopUnfinished)
+				app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle, shutdown fx.Shutdowner) {
+					lc.Append(stopped.hook("store"))
+					lc.Append(fx.Hook{OnStart: func(context.Context) error {
+						if tt.shutdown {
+							if err := shutdown.Shutdown(); err != nil {
+								return err
+							}
+						}
+						return backendStuck
+					}})
+					lc.Append(stopped.hook("server"))
+				}))
+				require.NoError(t, err)
+
+				err = tt.start(app, t.Context())
+
+				require.ErrorIs(t, err, backendStuck)
+				require.ErrorContains(t, err, "no stop hook ran, because a start hook left a stop unfinished")
+				require.Empty(t, stopped, "the store closed under the work the start hook left unfinished")
+
+				// The state is final, as after a Stop that ran out of time.
+				require.ErrorIs(t, app.Stop(t.Context()), backendStuck)
+				require.Empty(t, stopped, "a later Stop closed the store under the unfinished work")
+			})
+		})
+	}
+}
+
+// A daemon builds its backend inside a start hook, and is asked to stop while
+// the backend is being built. The backend's constructor fails with the
+// cancellation, and the backend cannot be unwound in time. The daemon must
+// report that, keep what the backend still uses, and take one stop timeout
+// for all of it.
+func TestRunReportsNestedBuildThatCouldNotBeUnwoundInTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var stopped stopLog
+		unjoined := errors.New("backend workers did not stop")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		outer, err := lifecycle.New(ctx, nil,
+			fx.StopTimeout(time.Minute),
+			fx.Invoke(func(lc fx.Lifecycle) {
+				// The store the backend's unfinished hook may still be using.
+				lc.Append(stopped.hook("store"))
+				lc.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+					_, err := lifecycle.New(ctx, nil,
+						fx.StopTimeout(time.Minute),
+						fx.Provide(
+							func(lc fx.Lifecycle) *first {
+								lc.Append(stuckHook(unjoined))
+								return &first{}
+							},
+							func(*first) (*second, error) {
+								<-ctx.Done()
+								return nil, context.Cause(ctx)
+							},
+						),
+						fx.Invoke(func(*second) {}),
+					)
+					return err
+				}})
+			}),
+		)
+		require.NoError(t, err)
+
+		began := time.Now()
+		done := make(chan error, 1)
+		go func() { done <- outer.Run(ctx) }()
+		synctest.Wait()
+		cancel()
+		err = <-done
+
+		require.ErrorIs(t, err, lifecycle.ErrStopUnfinished)
+		require.ErrorIs(t, err, unjoined)
+		require.Empty(t, stopped, "the store closed under the backend's unfinished stop hook")
+		require.Equal(t, time.Minute, time.Since(began), "the nested unwinding and the daemon's own share one stop timeout")
+	})
+}
+
+// What a nested application's unwinding takes is taken from the unwinding of
+// the application whose start hook built it, so both end within one stop
+// timeout. Here the nested stop takes 40 seconds of a minute, and the outer
+// one must give up 20 seconds later.
+func TestNestedUnwindingSharesTheOuterStopTimeout(t *testing.T) {
+	boom := errors.New("open index: disk full")
+	for _, tt := range []struct {
+		name string
+		// nested builds an application holding hook under ctx and fails.
+		nested func(ctx context.Context, hook fx.Hook) error
+	}{
+		{name: "new_fails", nested: func(ctx context.Context, hook fx.Hook) error {
+			_, err := lifecycle.New(ctx, nil,
+				fx.StopTimeout(time.Minute),
+				fx.Invoke(func(lc fx.Lifecycle) error {
+					lc.Append(hook)
+					return boom
+				}),
+			)
+			return err
+		}},
+		{name: "start_fails", nested: func(ctx context.Context, hook fx.Hook) error {
+			app, err := lifecycle.New(ctx, nil,
+				fx.StopTimeout(time.Minute),
+				fx.Invoke(func(lc fx.Lifecycle) {
+					lc.Append(hook)
+					lc.Append(fx.StartHook(func() error { return boom }))
+				}),
+			)
+			if err != nil {
+				return err
+			}
+			// A host starts the nested application under a context that
+			// outlives the hook.
+			return app.Start(context.WithoutCancel(ctx))
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var stopped stopLog
+				unjoined := errors.New("workers did not stop")
+				outer, err := lifecycle.New(t.Context(), nil,
+					fx.StopTimeout(time.Minute),
+					fx.Invoke(func(lc fx.Lifecycle) {
+						lc.Append(stopped.hook("store"))
+						lc.Append(stuckHook(unjoined))
+						lc.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+							return tt.nested(ctx, fx.StopHook(func() { time.Sleep(40 * time.Second) }))
+						}})
+					}),
+				)
+				require.NoError(t, err)
+
+				began := time.Now()
+				err = outer.Run(t.Context())
+
+				require.ErrorIs(t, err, boom)
+				require.ErrorIs(t, err, unjoined)
+				require.ErrorIs(t, err, lifecycle.ErrStopUnfinished)
+				require.Equal(t, time.Minute, time.Since(began))
+				require.Empty(t, stopped)
+			})
+		})
+	}
+}
+
+// A nested application may keep running under a context derived from the
+// start hook's. Once the hook has returned, that context no longer ties the
+// nested application to the outer stop timeout. Here the outer timeout is 10
+// seconds, and the nested application's own minute must cover a stop hook
+// that takes 40 seconds.
+func TestNestedApplicationOutlivingItsStartHookStopsOnItsOwnTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var stopped stopLog
+		var shutdown fx.Shutdowner
+		innerDone := make(chan error, 1)
+		outer, err := lifecycle.New(t.Context(), nil,
+			fx.StopTimeout(10*time.Second),
+			fx.Invoke(func(lc fx.Lifecycle) {
+				lc.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+					inner, err := lifecycle.New(ctx, nil,
+						fx.StopTimeout(time.Minute),
+						fx.Populate(&shutdown),
+						fx.Invoke(func(lc fx.Lifecycle) {
+							lc.Append(stopped.hook("store"))
+							lc.Append(fx.StopHook(func() { time.Sleep(40 * time.Second) }))
+						}),
+					)
+					if err != nil {
+						return err
+					}
+					go func() { innerDone <- inner.Run(context.WithoutCancel(ctx)) }()
+					return nil
+				}})
+			}),
+		)
+		require.NoError(t, err)
+		require.NoError(t, outer.Start(t.Context()))
+
+		require.NoError(t, shutdown.Shutdown())
+
+		require.NoError(t, <-innerDone)
+		require.Equal(t, stopLog{"store"}, stopped)
+	})
+}
+
+// A start hook may build nested applications on several goroutines. Their
+// unwindings share the hook's stop timeout by the clock: time that two of
+// them take together counts once, and one that begins while another runs
+// gets only what is left. The first nested stop takes 40 seconds of a minute
+// in both cases.
+func TestNestedUnwindingsThatOverlapShareTheOuterStopTimeout(t *testing.T) {
+	boom := errors.New("open index: disk full")
+	innerStuck := errors.New("backend workers did not stop")
+	outerStuck := errors.New("workers did not stop")
+	// failedBuild builds a nested application that holds hook, and fails.
+	failedBuild := func(ctx context.Context, hook fx.Hook) error {
+		_, err := lifecycle.New(ctx, nil,
+			fx.StopTimeout(time.Minute),
+			fx.Invoke(func(lc fx.Lifecycle) error {
+				lc.Append(hook)
+				return boom
+			}),
+		)
+		return err
+	}
+	for _, tt := range []struct {
+		name string
+		// delay is how long after the first build the second one fails.
+		delay time.Duration
+		// secondStuck gives the second nested application a stop hook that
+		// runs until its deadline. Otherwise its stop takes 40 seconds too.
+		secondStuck bool
+		// gaveUp is the hook that must be running when the minute ends.
+		gaveUp error
+	}{
+		// Both nested stops end after 40 seconds, so the outer one has 20.
+		{name: "at_the_same_time", gaveUp: outerStuck},
+		// The second nested stop begins with 30 seconds left.
+		{name: "one_while_the_other_runs", delay: 30 * time.Second, secondStuck: true, gaveUp: innerStuck},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var stopped stopLog
+				slow := fx.StopHook(func() { time.Sleep(40 * time.Second) })
+				second := slow
+				if tt.secondStuck {
+					second = stuckHook(innerStuck)
+				}
+				outer, err := lifecycle.New(t.Context(), nil,
+					fx.StopTimeout(time.Minute),
+					fx.Invoke(func(lc fx.Lifecycle) {
+						lc.Append(stopped.hook("store"))
+						lc.Append(stuckHook(outerStuck))
+						lc.Append(fx.Hook{OnStart: func(ctx context.Context) error {
+							var firstErr, secondErr error
+							var builds sync.WaitGroup
+							builds.Go(func() { firstErr = failedBuild(ctx, slow) })
+							builds.Go(func() {
+								time.Sleep(tt.delay)
+								secondErr = failedBuild(ctx, second)
+							})
+							builds.Wait()
+							return errors.Join(firstErr, secondErr)
+						}})
+					}),
+				)
+				require.NoError(t, err)
+
+				began := time.Now()
+				err = outer.Run(t.Context())
+
+				require.ErrorIs(t, err, boom)
+				require.ErrorIs(t, err, lifecycle.ErrStopUnfinished)
+				require.ErrorIs(t, err, tt.gaveUp)
+				require.Equal(t, time.Minute, time.Since(began))
+				require.Empty(t, stopped)
+			})
+		})
+	}
 }
