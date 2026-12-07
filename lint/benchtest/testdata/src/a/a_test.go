@@ -2521,6 +2521,50 @@ func TestBoundMethodMethodExprAndDeferredConditional(t *testing.T) {
 	// Calling a factory-returned bound method does not treat the discarded
 	// receiver's return value as the method's own return callable.
 	makeDiscardRecvFactory()()()
+
+	// Function-type conversion passed exclusively to require.Eventually preserves polling context.
+	convertedPoll := func() bool {
+		return time.Since(start) > time.Millisecond
+	}
+	require.Eventually(t, boolCallback(convertedPoll), 5*time.Second, 50*time.Millisecond)
+	require.Eventually(t, boolCallback(convertedPollingNamedHelper), 5*time.Second, 50*time.Millisecond)
+
+	// Local variadic helper ranging over inline callbacks for require.Eventually preserves polling context.
+	localWaitAll := func(fns ...func() bool) {
+		for _, fn := range fns {
+			require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+		}
+	}
+	localWaitAll(
+		func() bool { return time.Since(start) > time.Millisecond },
+		func() bool { return time.Since(start) < time.Second },
+	)
+
+	// Factory returning a method expression preserves explicit receiver argument offset.
+	getMethodExprWaiter()(methodExprWaiterRecv{}, t, func() bool {
+		return time.Since(start) > time.Millisecond
+	})
+
+	// Go 1.23 range-over-func invokes the iterator directly.
+	for range probeIteratorHelper {
+	}
+
+	// Wrapping a bound method and passing it only to require.Eventually preserves bound receiver polling context.
+	var wrappedBoolCb boolCallback = func() bool {
+		return time.Since(start) > time.Millisecond
+	}
+	require.Eventually(t, wrapBoolHelper(wrappedBoolCb.run), 5*time.Second, 50*time.Millisecond)
+
+	// Binding a closure receiver whose return is discarded does not execute that discarded return.
+	bindDiscardRecvFactory(func() func() {
+		return func() {
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+		}
+	})()()
+
+	// Nested factory returning a closure that calls another factory still reaches the inner probe.
+	forwardNestedFactory()()()
 }
 
 func makePollingWaiter() func(*testing.T, func() bool) {
@@ -2624,4 +2668,48 @@ func discardedRecvReturnsMemProbe() func() {
 
 func makeDiscardRecvFactory() func() func() {
 	return funcFactoryCallback(discardedRecvReturnsMemProbe).callAndReturnHarmless
+}
+
+func convertedPollingNamedHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+type methodExprWaiterRecv struct{}
+
+func (methodExprWaiterRecv) wait(t *testing.T, fn func() bool) {
+	t.Helper()
+	require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+}
+
+func getMethodExprWaiter() func(methodExprWaiterRecv, *testing.T, func() bool) {
+	return methodExprWaiterRecv.wait
+}
+
+func probeIteratorHelper(yield func() bool) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	yield()
+}
+
+func wrapBoolHelper(fn func() bool) func() bool {
+	return func() bool { return fn() }
+}
+
+func bindDiscardRecvFactory(c funcFactoryCallback) func() func() {
+	return c.callAndReturnHarmless
+}
+
+func makeNestedProbe() func() {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	}
+}
+
+func forwardNestedFactory() func() func() {
+	return func() func() {
+		return makeNestedProbe()
+	}
 }
