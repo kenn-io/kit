@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"go.kenn.io/kit/consolewindow"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 )
@@ -90,7 +91,7 @@ func isAppleGit() bool {
 
 func claudeMainRoot(ctx context.Context, cwd string, appleGit bool, xcodeSelect string) (string, error) {
 	if appleGit {
-		err := exec.CommandContext(ctx, xcodeSelect, "--print-path").Run() //nolint:forbidigo // This macOS command cannot open a Windows console.
+		err := consolewindow.CommandContext(ctx, xcodeSelect, "--print-path").Run()
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
