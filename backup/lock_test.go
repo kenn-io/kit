@@ -152,28 +152,62 @@ func TestForceOverridesFreshLock(t *testing.T) {
 }
 
 func TestHeartbeatReadErrorKeepsExclusiveLock(t *testing.T) {
-	require := require.New(t)
-	r := initTestRepo(t)
-	oldInterval, oldStale, oldRead := lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock
-	lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, time.Second
-	t.Cleanup(func() { lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock = oldInterval, oldStale, oldRead })
-	var reads atomic.Int32
-	readHeartbeatLock = func(r io.Reader) ([]byte, error) {
-		if reads.Add(1) == 1 {
-			return nil, os.ErrPermission
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		r := initTestRepo(t)
+		oldInterval, oldStale, oldRead := lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock
+		lockHeartbeatInterval, lockStaleAfter = 10*time.Millisecond, 100*time.Millisecond
+		t.Cleanup(func() { lockHeartbeatInterval, lockStaleAfter, readHeartbeatLock = oldInterval, oldStale, oldRead })
+
+		var reads atomic.Int32
+		readHeartbeatLock = func(r io.Reader) ([]byte, error) {
+			if reads.Add(1) == 1 {
+				return nil, os.ErrPermission
+			}
+			return io.ReadAll(r)
 		}
-		return io.ReadAll(r)
-	}
-	l, err := r.AcquireExclusiveLock("create", false)
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(l.Release()) })
-	require.Eventually(func() bool { return reads.Load() > 1 }, time.Second, 10*time.Millisecond)
-	time.Sleep(2 * lockStaleAfter) //nolint:kennlint // sleeptest: let the real file mtime cross the stale window
-	other, err := r.AcquireExclusiveLock("prune", false)
-	if err == nil {
-		t.Cleanup(func() { require.NoError(other.Release()) })
-	}
-	require.ErrorIs(err, ErrRepoLocked)
+
+		l, err := r.AcquireExclusiveLock("create", false)
+		require.NoError(err)
+		t.Cleanup(func() { require.NoError(l.Release()) })
+		synctest.Wait()
+
+		// Age the lock file past lockStaleAfter before the first tick so only
+		// a real heartbeat refresh can make it fresh again.
+		stale := time.Now().Add(-lockStaleAfter - time.Minute).Truncate(time.Second)
+		require.NoError(os.Chtimes(l.path, stale, stale))
+
+		// First tick hits the transient read error: heartbeat must neither
+		// refresh the unverified file nor exit.
+		time.Sleep(lockHeartbeatInterval)
+		synctest.Wait()
+		require.Equal(int32(1), reads.Load())
+		info, err := os.Stat(l.path)
+		require.NoError(err)
+		require.Equal(stale.Unix(), info.ModTime().Unix())
+
+		// Second tick succeeds and refreshes the file's mtime.
+		time.Sleep(lockHeartbeatInterval)
+		synctest.Wait()
+		require.Equal(int32(2), reads.Load())
+		info, err = os.Stat(l.path)
+		require.NoError(err)
+		require.True(info.ModTime().After(stale), "heartbeat should refresh the lock file mtime")
+
+		// Advance past the original stale window and re-age the file to confirm
+		// the heartbeat updated lastRefresh and is still actively refreshing.
+		time.Sleep(lockStaleAfter)
+		synctest.Wait()
+		require.NoError(os.Chtimes(l.path, stale, stale))
+		time.Sleep(lockHeartbeatInterval)
+		synctest.Wait()
+
+		other, err := r.AcquireExclusiveLock("prune", false)
+		if err == nil {
+			t.Cleanup(func() { require.NoError(other.Release()) })
+		}
+		require.ErrorIs(err, ErrRepoLocked)
+	})
 }
 
 func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
