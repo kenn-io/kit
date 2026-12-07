@@ -20,6 +20,14 @@ type Window[K comparable] struct {
 	Hits       []vector.Hit[K]
 	ProbeScore float32
 	HasProbe   bool
+	// Raw contains every neighbor including the probe, in raw rank order.
+	Raw []RawSlot[K]
+}
+
+// RawSlot records a neighbor's score and its hit when its source is current.
+type RawSlot[K comparable] struct {
+	Score float32
+	Hit   *vector.Hit[K]
 }
 
 // CandidateQuery describes a bounded chunk search in a single generation.
@@ -129,11 +137,10 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 		return Window[K]{}, err
 	}
 	text := s.candidateCTEs(layout, "", "", true) + `
-SELECT doc_key, chunk_index, revision, distance, 0 AS is_probe, vec_rowid FROM candidates
-UNION ALL
-SELECT NULL, NULL, NULL, distance, 1, rowid FROM ranked WHERE raw_rank = ?
-ORDER BY is_probe, distance, vec_rowid`
-	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit, limit)...)
+SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
+FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
+ORDER BY ranked.raw_rank`
+	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit)...)
 	if err != nil {
 		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
@@ -142,11 +149,10 @@ ORDER BY is_probe, distance, vec_rowid`
 	for rows.Next() {
 		var doc sql.Null[K]
 		var chunk sql.Null[int]
-		var candidate vector.Hit[K]
+		var revision any
 		var distance sql.NullFloat64
-		var isProbe bool
-		var rowid int64
-		if err := rows.Scan(&doc, &chunk, &candidate.Revision, &distance, &isProbe, &rowid); err != nil {
+		var rank int
+		if err := rows.Scan(&doc, &chunk, &revision, &distance, &rank); err != nil {
 			return Window[K]{}, fmt.Errorf("scan generation window: %w", err)
 		}
 		if !distance.Valid {
@@ -156,12 +162,15 @@ ORDER BY is_probe, distance, vec_rowid`
 		if err != nil {
 			return Window[K]{}, err
 		}
-		if isProbe {
+		slot := RawSlot[K]{Score: score}
+		if doc.Valid {
+			slot.Hit = &vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score}
+		}
+		out.Raw = append(out.Raw, slot)
+		if rank == limit {
 			out.ProbeScore, out.HasProbe = score, true
-		} else {
-			candidate.Doc, candidate.ChunkIndex = doc.V, chunk.V
-			candidate.Score = score
-			out.Hits = append(out.Hits, candidate)
+		} else if slot.Hit != nil {
+			out.Hits = append(out.Hits, *slot.Hit)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -212,7 +221,7 @@ func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predica
       LEFT JOIN %s stamp ON stamp.ordinal = c.ordinal AND stamp.doc_key = c.doc_key
      WHERE %s`, projection, from, s.chunksTable(), s.schema.DocsTable, s.schema.IDColumn, s.stampsTable(), s.coveredPredicate("d", "stamp"))
 	if probe {
-		text += " AND knn.raw_rank < ?"
+		text += " AND knn.raw_rank <= ?"
 	}
 	if predicate != "" {
 		text += " AND (" + predicate + ")"

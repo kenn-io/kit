@@ -27,6 +27,47 @@ func TestQueryGenerationWindowReportsRawProbePastFilteredRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, w.Hits, "stale and deleted candidates are filtered")
 	assert.True(t, w.HasProbe, "the raw candidate beyond the boundary remains observable")
+	require.Len(t, w.Raw, 2)
+	assert.Nil(t, w.Raw[0].Hit)
+	assert.Nil(t, w.Raw[1].Hit)
+	assert.Equal(t, w.Raw[0].Score, w.Raw[1].Score)
+	assert.Equal(t, w.ProbeScore, w.Raw[1].Score)
+}
+
+func TestQueryGenerationWindowRawSlotsMatchFreshQueries(t *testing.T) {
+	ctx := t.Context()
+	db, store := setupWithRevision(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body, last_modified) VALUES (1, 'a cat sat', 1), (2, 'a cat slept', 1), (3, 'a dog ran', 1)`)
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateActive))
+	_, err = vector.Fill(ctx, store, 1, topicEncoder())
+	require.NoError(t, err)
+	query := vector.Vector{1, 0, 0}
+
+	w, err := store.QueryGenerationWindow(ctx, 1, query, 2)
+	require.NoError(t, err)
+	require.Len(t, w.Raw, 3)
+	require.True(t, w.HasProbe)
+	require.NotNil(t, w.Raw[2].Hit)
+	assert.Equal(t, w.Raw[2].Score, w.ProbeScore)
+	assert.Equal(t, w.Raw[0].Score, w.Raw[1].Score)
+	for _, k := range []int{2, 3} {
+		var hits []vector.Hit[int64]
+		for _, slot := range w.Raw[:k] {
+			if slot.Hit != nil {
+				hits = append(hits, *slot.Hit)
+			}
+		}
+		fresh, err := store.QueryGeneration(ctx, 1, query, k)
+		require.NoError(t, err)
+		assert.Equal(t, fresh, hits)
+	}
+	assert.Equal(t, w.Hits, []vector.Hit[int64]{*w.Raw[0].Hit, *w.Raw[1].Hit})
+
+	short, err := store.QueryGenerationWindow(ctx, 1, query, 4095)
+	require.NoError(t, err)
+	assert.False(t, short.HasProbe)
+	assert.Equal(t, w.Raw, short.Raw)
 }
 
 func TestBuildCandidateQueryComposesAndAppliesFilterBeforeResultLimit(t *testing.T) {
