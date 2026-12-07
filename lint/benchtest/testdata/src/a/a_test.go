@@ -2263,4 +2263,62 @@ func TestDiscardedInlinePassthroughAndMethodCtor(t *testing.T) {
 
 	// Constructor expression before a helper method is still walked.
 	newMemMethodHolder().cleanHelperMethod()
+
+	// Deferring or launching a polling-forwarding helper preserves polling exemption.
+	defer waitForPollingHelper(t, deferredPollingOnlyHelper)
+	go waitForPollingHelper(t, goPollingOnlyHelper)
+
+	// Calling a polling-forwarding helper through a local alias preserves inline polling exemption.
+	aliasWait := waitForPollingHelper
+	aliasWait(t, func() bool {
+		return time.Since(start) > time.Millisecond
+	})
+
+	// Discarded passthrough callback does not make a named memory helper reachable.
+	passthroughCond(func() bool {
+		return discardedPassthroughMemHelper()
+	})
+
+	// Clean method on a factory-returned function value does not execute the unused callback;
+	// a method that invokes its receiver still reports.
+	makeUnusedCallback().clean()
+	makeInvokedCallback().invoke()
+}
+
+func deferredPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func goPollingOnlyHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func discardedPassthroughMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.Alloc > 0
+}
+
+type testCallback func()
+
+func (testCallback) clean() {}
+
+func (c testCallback) invoke() { c() }
+
+func makeUnusedCallback() testCallback {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+	}
+}
+
+func makeInvokedCallback() testCallback {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	}
 }
