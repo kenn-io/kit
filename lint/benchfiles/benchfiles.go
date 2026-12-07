@@ -10,6 +10,7 @@
 package benchfiles
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -300,8 +301,65 @@ func (s *scopeStack) assign(name string, kind varKind, line int) *varEntry {
 		if _, ok := f.vars[name]; ok {
 			return s.setInFrame(i, name, kind, line)
 		}
+		if f.isFunc {
+			return s.setInFrame(i, name, kind, line)
+		}
 	}
 	return s.setInFrame(len(s.frames)-1, name, kind, line)
+}
+
+func (s *scopeStack) clone() *scopeStack {
+	frames := make([]scopeFrame, len(s.frames))
+	for i, f := range s.frames {
+		vars := make(map[string]*varEntry, len(f.vars))
+		maps.Copy(vars, f.vars)
+		frames[i] = scopeFrame{vars: vars, isFunc: f.isFunc}
+	}
+	return &scopeStack{frames: frames}
+}
+
+func mergeScopeBranches(base *scopeStack, branches []*scopeStack) (*scopeStack, []*varEntry) {
+	if len(branches) == 0 {
+		return base.clone(), nil
+	}
+	merged := &scopeStack{frames: make([]scopeFrame, len(base.frames))}
+	var evicted []*varEntry
+	for i := range base.frames {
+		out := map[string]*varEntry{}
+		names := map[string]bool{}
+		for _, br := range branches {
+			if i < len(br.frames) {
+				for k := range br.frames[i].vars {
+					names[k] = true
+				}
+			}
+		}
+		for name := range names {
+			var best *varEntry
+			for _, br := range branches {
+				if i >= len(br.frames) {
+					continue
+				}
+				e := br.frames[i].vars[name]
+				if e == nil {
+					continue
+				}
+				if best == nil || e.kind > best.kind || (e.kind == best.kind && e.line < best.line) {
+					best = e
+				}
+			}
+			if best != nil {
+				out[name] = best
+			}
+		}
+		for name, prev := range base.frames[i].vars {
+			if prev != nil && prev.kind == varPerfElapsed && !prev.reported && out[name] != prev {
+				evicted = append(evicted, prev)
+			}
+		}
+		merged.frames[i] = scopeFrame{vars: out, isFunc: base.frames[i].isFunc}
+	}
+	return merged, evicted
 }
 
 func (s *scopeStack) lookup(name string) *varEntry {
@@ -437,39 +495,68 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 		return varNone
 	}
 
-	tsAssertedElapsed := func(n *gotreesitter.Node) (bool, *varEntry) {
+	var tsAssertedElapsed func(n *gotreesitter.Node) bool
+	tsAssertedElapsed = func(n *gotreesitter.Node) bool {
 		n = unwrapParen(n)
 		if n == nil {
-			return false, nil
+			return false
 		}
 		if tsInlineClockDelta(n) {
-			return true, nil
+			return true
 		}
-		if n.Type(lang) == "identifier" {
+		switch n.Type(lang) {
+		case "identifier":
 			if e := scopes.lookup(n.Text(src)); e != nil && (e.kind == varElapsed || e.kind == varPerfElapsed) {
-				return true, e
+				e.reported = true
+				return true
+			}
+		case "unary_expression":
+			op := n.ChildByFieldName("operator", lang)
+			if op != nil && (op.Text(src) == "+" || op.Text(src) == "-") {
+				return tsAssertedElapsed(n.ChildByFieldName("argument", lang))
+			}
+		case "binary_expression":
+			op := n.ChildByFieldName("operator", lang)
+			if op != nil {
+				switch op.Text(src) {
+				case "+", "-", "*", "/", "%", "**":
+					leftHit := tsAssertedElapsed(n.ChildByFieldName("left", lang))
+					rightHit := tsAssertedElapsed(n.ChildByFieldName("right", lang))
+					return leftHit || rightHit
+				}
 			}
 		}
-		return false, nil
+		return false
 	}
 
-	var bindTSPattern func(n *gotreesitter.Node, line int)
-	bindTSPattern = func(n *gotreesitter.Node, line int) {
+	condDepth := 0
+	flushEvicted := func(evicted *varEntry) {
+		if evicted != nil && condDepth == 0 {
+			flushPerf([]*varEntry{evicted})
+		}
+	}
+
+	var bindTSPattern func(n *gotreesitter.Node, line int, isVar bool)
+	bindTSPattern = func(n *gotreesitter.Node, line int, isVar bool) {
 		if n == nil {
 			return
 		}
 		switch n.Type(lang) {
 		case "identifier", "shorthand_property_identifier_pattern":
-			scopes.declare(n.Text(src), varNone, line)
+			if isVar {
+				flushEvicted(scopes.declareFunc(n.Text(src), varNone, line))
+			} else {
+				flushEvicted(scopes.declare(n.Text(src), varNone, line))
+			}
 		case "required_parameter", "optional_parameter":
-			bindTSPattern(n.ChildByFieldName("pattern", lang), line)
+			bindTSPattern(n.ChildByFieldName("pattern", lang), line, isVar)
 		case "assignment_pattern":
-			bindTSPattern(n.ChildByFieldName("left", lang), line)
+			bindTSPattern(n.ChildByFieldName("left", lang), line, isVar)
 		case "pair_pattern":
-			bindTSPattern(n.ChildByFieldName("value", lang), line)
+			bindTSPattern(n.ChildByFieldName("value", lang), line, isVar)
 		case "rest_pattern", "array_pattern", "object_pattern", "formal_parameters":
 			for i := range n.NamedChildCount() {
-				bindTSPattern(n.NamedChild(i), line)
+				bindTSPattern(n.NamedChild(i), line, isVar)
 			}
 		default:
 		}
@@ -516,9 +603,9 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 			scopes.pushFunc()
 			line := nodeLine(n)
 			if params := n.ChildByFieldName("parameters", lang); params != nil {
-				bindTSPattern(params, line)
+				bindTSPattern(params, line, false)
 			} else if param := n.ChildByFieldName("parameter", lang); param != nil {
-				bindTSPattern(param, line)
+				bindTSPattern(param, line, false)
 			}
 			if body := n.ChildByFieldName("body", lang); body != nil {
 				walk(body, body.Type(lang) == "statement_block")
@@ -529,12 +616,85 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 		case "catch_clause":
 			scopes.push()
 			if param := n.ChildByFieldName("parameter", lang); param != nil {
-				bindTSPattern(param, nodeLine(n))
+				bindTSPattern(param, nodeLine(n), false)
 			}
 			if body := n.ChildByFieldName("body", lang); body != nil {
 				walk(body, body.Type(lang) == "statement_block")
 			}
 			flushPerf(scopes.pop())
+			return
+
+		case "if_statement":
+			walk(n.ChildByFieldName("condition", lang), false)
+			base := scopes.clone()
+			condDepth++
+			scopes = base.clone()
+			walk(n.ChildByFieldName("consequence", lang), false)
+			branches := []*scopeStack{scopes}
+			if alt := n.ChildByFieldName("alternative", lang); alt != nil {
+				scopes = base.clone()
+				walk(alt, false)
+				branches = append(branches, scopes)
+			} else {
+				branches = append(branches, base)
+			}
+			condDepth--
+			merged, evicted := mergeScopeBranches(base, branches)
+			scopes = merged
+			if condDepth == 0 {
+				flushPerf(evicted)
+			}
+			return
+
+		case "ternary_expression":
+			walk(n.ChildByFieldName("condition", lang), false)
+			base := scopes.clone()
+			condDepth++
+			scopes = base.clone()
+			walk(n.ChildByFieldName("consequence", lang), false)
+			b1 := scopes
+			scopes = base.clone()
+			walk(n.ChildByFieldName("alternative", lang), false)
+			b2 := scopes
+			condDepth--
+			merged, evicted := mergeScopeBranches(base, []*scopeStack{b1, b2})
+			scopes = merged
+			if condDepth == 0 {
+				flushPerf(evicted)
+			}
+			return
+
+		case "switch_statement":
+			walk(n.ChildByFieldName("value", lang), false)
+			body := n.ChildByFieldName("body", lang)
+			if body == nil {
+				return
+			}
+			base := scopes.clone()
+			var branches []*scopeStack
+			hasDefault := false
+			condDepth++
+			for i := range body.NamedChildCount() {
+				ch := body.NamedChild(i)
+				if ch == nil {
+					continue
+				}
+				if ch.Type(lang) == "switch_default" {
+					hasDefault = true
+				}
+				scopes = base.clone()
+				walk(ch, false)
+				branches = append(branches, scopes)
+			}
+			condDepth--
+			if !hasDefault {
+				branches = append(branches, base)
+			}
+			merged, evicted := mergeScopeBranches(base, branches)
+			scopes = merged
+			if condDepth == 0 {
+				flushPerf(evicted)
+			}
 			return
 
 		case "for_statement", "for_in_statement":
@@ -564,9 +724,9 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 					} else {
 						evicted = scopes.declare(nameNode.Text(src), kind, nodeLine(decl))
 					}
-					if evicted != nil {
-						flushPerf([]*varEntry{evicted})
-					}
+					flushEvicted(evicted)
+				} else if nameNode != nil {
+					bindTSPattern(nameNode, nodeLine(decl), isVar)
 				}
 				if kind != varPerfElapsed && valNode != nil {
 					walk(valNode, false)
@@ -580,9 +740,7 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 			right := n.ChildByFieldName("right", lang)
 			if (op == nil || op.Text(src) == "=") && left != nil && left.Type(lang) == "identifier" {
 				kind := classifyTSRHS(right)
-				if evicted := scopes.assign(left.Text(src), kind, nodeLine(n)); evicted != nil {
-					flushPerf([]*varEntry{evicted})
-				}
+				flushEvicted(scopes.assign(left.Text(src), kind, nodeLine(n)))
 				if kind != varPerfElapsed && right != nil {
 					walk(right, false)
 				}
@@ -592,7 +750,7 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 		case "call_expression":
 			fn := unwrapParen(n.ChildByFieldName("function", lang))
 			args := n.ChildByFieldName("arguments", lang)
-			// expect(<arg>).toBeLessThan*(...)
+			// expect(<arg>).toBeLessThan*(<rhs>)
 			if fn != nil && fn.Type(lang) == "member_expression" {
 				obj := unwrapParen(fn.ChildByFieldName("object", lang))
 				prop := fn.ChildByFieldName("property", lang)
@@ -602,27 +760,25 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 						innerFn := unwrapParen(obj.ChildByFieldName("function", lang))
 						innerArgs := obj.ChildByFieldName("arguments", lang)
 						if innerFn != nil && innerFn.Text(src) == "expect" && innerArgs != nil && innerArgs.NamedChildCount() > 0 {
-							arg0 := innerArgs.NamedChild(0)
-							if ok, entry := tsAssertedElapsed(arg0); ok {
-								if entry != nil {
-									entry.reported = true
-								}
+							lhsHit := tsAssertedElapsed(innerArgs.NamedChild(0))
+							rhsHit := args != nil && args.NamedChildCount() > 0 && tsAssertedElapsed(args.NamedChild(0))
+							if lhsHit || rhsHit {
 								add(nodeLine(n), "wall-clock-assertion", tsAssertMsg)
 								if args != nil {
-									walk(args, false)
+									for i := 1; i < args.NamedChildCount(); i++ {
+										walk(args.NamedChild(i), false)
+									}
 								}
 								return
 							}
 						}
 					}
 					if obj.Text(src) == "assert" && isTSAssertCmpMethod(propName) && args != nil && args.NamedChildCount() > 0 {
-						arg0 := args.NamedChild(0)
-						if ok, entry := tsAssertedElapsed(arg0); ok {
-							if entry != nil {
-								entry.reported = true
-							}
+						lhsHit := tsAssertedElapsed(args.NamedChild(0))
+						rhsHit := args.NamedChildCount() > 1 && tsAssertedElapsed(args.NamedChild(1))
+						if lhsHit || rhsHit {
 							add(nodeLine(n), "wall-clock-assertion", tsAssertMsg)
-							for i := 1; i < args.NamedChildCount(); i++ {
+							for i := 2; i < args.NamedChildCount(); i++ {
 								walk(args.NamedChild(i), false)
 							}
 							return
@@ -636,17 +792,14 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 				if arg0 != nil && arg0.Type(lang) == "binary_expression" {
 					op := arg0.ChildByFieldName("operator", lang)
 					if op != nil && isComparisonOp(op.Text(src)) {
-						for _, side := range []*gotreesitter.Node{arg0.ChildByFieldName("left", lang), arg0.ChildByFieldName("right", lang)} {
-							if ok, entry := tsAssertedElapsed(side); ok {
-								if entry != nil {
-									entry.reported = true
-								}
-								add(nodeLine(n), "wall-clock-assertion", tsAssertMsg)
-								for i := 1; i < args.NamedChildCount(); i++ {
-									walk(args.NamedChild(i), false)
-								}
-								return
+						lhsHit := tsAssertedElapsed(arg0.ChildByFieldName("left", lang))
+						rhsHit := tsAssertedElapsed(arg0.ChildByFieldName("right", lang))
+						if lhsHit || rhsHit {
+							add(nodeLine(n), "wall-clock-assertion", tsAssertMsg)
+							for i := 1; i < args.NamedChildCount(); i++ {
+								walk(args.NamedChild(i), false)
 							}
+							return
 						}
 					}
 				}
@@ -691,17 +844,62 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 	)
 
 	var findings []Finding
-	scopes := []map[string]pyBindKind{{"time": pyBindTimeMod}}
+	type pyScope struct {
+		vars    map[string]pyBindKind
+		isClass bool
+	}
+	scopes := []pyScope{{vars: map[string]pyBindKind{"time": pyBindTimeMod}}}
+	clonePyScopes := func(srcScopes []pyScope) []pyScope {
+		out := make([]pyScope, len(srcScopes))
+		for i, sc := range srcScopes {
+			v := make(map[string]pyBindKind, len(sc.vars))
+			maps.Copy(v, sc.vars)
+			out[i] = pyScope{vars: v, isClass: sc.isClass}
+		}
+		return out
+	}
+	mergePyScopes := func(base []pyScope, branches [][]pyScope) []pyScope {
+		out := make([]pyScope, len(base))
+		for i, bsc := range base {
+			v := map[string]pyBindKind{}
+			names := map[string]bool{}
+			for _, br := range branches {
+				if i < len(br) {
+					for name := range br[i].vars {
+						names[name] = true
+					}
+				}
+			}
+			for name := range names {
+				best := pyBindNone
+				for _, br := range branches {
+					if i >= len(br) {
+						continue
+					}
+					if k, ok := br[i].vars[name]; ok && k > best {
+						best = k
+					}
+				}
+				v[name] = best
+			}
+			out[i] = pyScope{vars: v, isClass: bsc.isClass}
+		}
+		return out
+	}
 	lookup := func(name string) pyBindKind {
-		for _, sc := range slices.Backward(scopes) {
-			if k, ok := sc[name]; ok {
+		topIdx := len(scopes) - 1
+		for i, sc := range slices.Backward(scopes) {
+			if sc.isClass && i < topIdx {
+				continue
+			}
+			if k, ok := sc.vars[name]; ok {
 				return k
 			}
 		}
 		return pyBindNone
 	}
 	setBinding := func(name string, kind pyBindKind) {
-		scopes[len(scopes)-1][name] = kind
+		scopes[len(scopes)-1].vars[name] = kind
 	}
 
 	unwrapParen := func(n *gotreesitter.Node) *gotreesitter.Node {
@@ -856,6 +1054,70 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		}
 	}
 
+	var clearPyTarget func(n *gotreesitter.Node)
+	clearPyTarget = func(n *gotreesitter.Node) {
+		n = unwrapParen(n)
+		if n == nil {
+			return
+		}
+		switch n.Type(lang) {
+		case "identifier":
+			setBinding(n.Text(src), pyBindNone)
+		case "pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern":
+			for i := range n.NamedChildCount() {
+				clearPyTarget(n.NamedChild(i))
+			}
+		default:
+		}
+	}
+
+	var assignPyTarget func(left, right *gotreesitter.Node)
+	assignPyTarget = func(left, right *gotreesitter.Node) {
+		left = unwrapParen(left)
+		right = unwrapParen(right)
+		if left == nil {
+			return
+		}
+		switch left.Type(lang) {
+		case "identifier":
+			if right == nil {
+				setBinding(left.Text(src), pyBindNone)
+				return
+			}
+			switch {
+			case isPyClockSub(right, true):
+				setBinding(left.Text(src), pyBindElapsedVal)
+			case isPyClockCall(right):
+				setBinding(left.Text(src), pyBindClockVal)
+			default:
+				setBinding(left.Text(src), pyBindNone)
+			}
+		case "pattern_list", "tuple_pattern", "list_pattern":
+			if right != nil && (right.Type(lang) == "tuple" || right.Type(lang) == "list" || right.Type(lang) == "expression_list") &&
+				left.NamedChildCount() == right.NamedChildCount() {
+				hasSplat := false
+				for i := range left.NamedChildCount() {
+					lt := left.NamedChild(i)
+					rt := right.NamedChild(i)
+					if (lt != nil && lt.Type(lang) == "list_splat_pattern") || (rt != nil && rt.Type(lang) == "list_splat") {
+						hasSplat = true
+						break
+					}
+				}
+				if !hasSplat {
+					for i := range left.NamedChildCount() {
+						assignPyTarget(left.NamedChild(i), right.NamedChild(i))
+					}
+					return
+				}
+			}
+			clearPyTarget(left)
+		case "list_splat_pattern":
+			clearPyTarget(left)
+		default:
+		}
+	}
+
 	var walk func(n *gotreesitter.Node)
 	walk = func(n *gotreesitter.Node) {
 		if n == nil {
@@ -866,7 +1128,7 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 			return
 
 		case "function_definition", "class_definition", "lambda":
-			scopes = append(scopes, map[string]pyBindKind{})
+			scopes = append(scopes, pyScope{vars: map[string]pyBindKind{}, isClass: n.Type(lang) == "class_definition"})
 			if params := n.ChildByFieldName("parameters", lang); params != nil {
 				bindPyParams(params)
 			}
@@ -874,6 +1136,39 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 				walk(body)
 			}
 			scopes = scopes[:len(scopes)-1]
+			return
+
+		case "if_statement":
+			walk(n.ChildByFieldName("condition", lang))
+			base := clonePyScopes(scopes)
+			var branches [][]pyScope
+			scopes = clonePyScopes(base)
+			walk(n.ChildByFieldName("consequence", lang))
+			branches = append(branches, scopes)
+			hasElse := false
+			for i := range n.NamedChildCount() {
+				ch := n.NamedChild(i)
+				if ch == nil {
+					continue
+				}
+				switch ch.Type(lang) {
+				case "elif_clause":
+					scopes = clonePyScopes(base)
+					walk(ch.ChildByFieldName("condition", lang))
+					walk(ch.ChildByFieldName("consequence", lang))
+					branches = append(branches, scopes)
+				case "else_clause":
+					hasElse = true
+					scopes = clonePyScopes(base)
+					walk(ch.ChildByFieldName("body", lang))
+					branches = append(branches, scopes)
+				default:
+				}
+			}
+			if !hasElse {
+				branches = append(branches, base)
+			}
+			scopes = mergePyScopes(base, branches)
 			return
 
 		case "import_statement":
@@ -943,16 +1238,8 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		case "assignment":
 			left := n.ChildByFieldName("left", lang)
 			right := n.ChildByFieldName("right", lang)
-			if left != nil && left.Type(lang) == "identifier" && right != nil {
-				name := left.Text(src)
-				switch {
-				case isPyClockSub(right, true):
-					setBinding(name, pyBindElapsedVal)
-				case isPyClockCall(right):
-					setBinding(name, pyBindClockVal)
-				default:
-					setBinding(name, pyBindNone)
-				}
+			if left != nil {
+				assignPyTarget(left, right)
 			}
 			if right != nil {
 				walk(right)
@@ -1112,17 +1399,21 @@ func scanRustAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byt
 			return
 		}
 		switch n.Type(lang) {
-		case "identifier":
+		case "identifier", "shorthand_field_identifier":
 			if name := n.Text(src); name != "self" && name != "_" {
 				scopes.declare(name, varNone, line)
 			}
-		case "parameter":
-			bindRustPattern(n.ChildByFieldName("pattern", lang), line)
-		case "mut_pattern", "ref_pattern", "reference_pattern":
-			for i := range n.NamedChildCount() {
-				bindRustPattern(n.NamedChild(i), line)
+		case "parameter", "field_pattern":
+			if p := n.ChildByFieldName("pattern", lang); p != nil {
+				bindRustPattern(p, line)
+			} else {
+				for i := range n.NamedChildCount() {
+					bindRustPattern(n.NamedChild(i), line)
+				}
 			}
-		case "parameters", "closure_parameters", "tuple_pattern":
+		case "mut_pattern", "ref_pattern", "reference_pattern",
+			"parameters", "closure_parameters", "tuple_pattern",
+			"slice_pattern", "struct_pattern", "tuple_struct_pattern", "captured_pattern":
 			for i := range n.NamedChildCount() {
 				bindRustPattern(n.NamedChild(i), line)
 			}
@@ -1226,7 +1517,7 @@ func scanRustAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byt
 			return
 
 		case "function_item":
-			scopes.push()
+			scopes.pushFunc()
 			if params := n.ChildByFieldName("parameters", lang); params != nil {
 				bindRustPattern(params, nodeLine(n))
 			}
@@ -1237,7 +1528,7 @@ func scanRustAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byt
 			return
 
 		case "closure_expression":
-			scopes.push()
+			scopes.pushFunc()
 			if params := n.ChildByFieldName("parameters", lang); params != nil {
 				bindRustPattern(params, nodeLine(n))
 			}
@@ -1247,6 +1538,44 @@ func scanRustAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byt
 			scopes.pop()
 			return
 
+		case "if_expression":
+			walkRust(n.ChildByFieldName("condition", lang), inTest, false)
+			base := scopes.clone()
+			scopes = base.clone()
+			walkRust(n.ChildByFieldName("consequence", lang), inTest, false)
+			branches := []*scopeStack{scopes}
+			if alt := n.ChildByFieldName("alternative", lang); alt != nil {
+				scopes = base.clone()
+				walkRust(alt, inTest, false)
+				branches = append(branches, scopes)
+			} else {
+				branches = append(branches, base)
+			}
+			scopes, _ = mergeScopeBranches(base, branches)
+			return
+
+		case "match_expression":
+			walkRust(n.ChildByFieldName("value", lang), inTest, false)
+			body := n.ChildByFieldName("body", lang)
+			if body == nil {
+				return
+			}
+			base := scopes.clone()
+			var branches []*scopeStack
+			for i := range body.NamedChildCount() {
+				ch := body.NamedChild(i)
+				if ch == nil || ch.Type(lang) != "match_arm" {
+					continue
+				}
+				scopes = base.clone()
+				walkRust(ch, inTest, false)
+				branches = append(branches, scopes)
+			}
+			if len(branches) > 0 {
+				scopes, _ = mergeScopeBranches(base, branches)
+			}
+			return
+
 		case "let_declaration":
 			if !inTest {
 				return
@@ -1254,8 +1583,14 @@ func scanRustAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byt
 			pat := n.ChildByFieldName("pattern", lang)
 			val := n.ChildByFieldName("value", lang)
 			kind := classifyRustExpr(val, inTest)
-			if pat != nil && pat.Type(lang) == "identifier" {
-				scopes.declare(pat.Text(src), kind, nodeLine(n))
+			singlePat := pat
+			if singlePat != nil && singlePat.Type(lang) == "mut_pattern" && singlePat.NamedChildCount() == 1 {
+				singlePat = singlePat.NamedChild(0)
+			}
+			if singlePat != nil && singlePat.Type(lang) == "identifier" {
+				scopes.declare(singlePat.Text(src), kind, nodeLine(n))
+			} else if pat != nil {
+				bindRustPattern(pat, nodeLine(n))
 			}
 			if val != nil && val.Type(lang) != "block" {
 				walkRust(val, inTest, false)
@@ -1488,7 +1823,7 @@ func scanSwiftAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []by
 			return
 
 		case "function_declaration", "init_declaration":
-			scopes.push()
+			scopes.pushFunc()
 			line := nodeLine(n)
 			for i := range n.NamedChildCount() {
 				ch := n.NamedChild(i)
@@ -1516,7 +1851,7 @@ func scanSwiftAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []by
 			return
 
 		case "lambda_literal":
-			scopes.push()
+			scopes.pushFunc()
 			line := nodeLine(n)
 			var bindLambdaParams func(sub *gotreesitter.Node)
 			bindLambdaParams = func(sub *gotreesitter.Node) {
@@ -1549,6 +1884,79 @@ func scanSwiftAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []by
 				}
 			}
 			scopes.pop()
+			return
+
+		case "if_statement":
+			var conds []*gotreesitter.Node
+			var consequence, alternative *gotreesitter.Node
+			sawElse := false
+			for i := range n.NamedChildCount() {
+				ch := n.NamedChild(i)
+				if ch == nil {
+					continue
+				}
+				typ := ch.Type(lang)
+				if typ == "else" {
+					sawElse = true
+					continue
+				}
+				if sawElse {
+					alternative = ch
+					continue
+				}
+				if typ == "statements" && consequence == nil {
+					consequence = ch
+					continue
+				}
+				conds = append(conds, ch)
+			}
+			for _, c := range conds {
+				walk(c)
+			}
+			base := scopes.clone()
+			scopes = base.clone()
+			walk(consequence)
+			branches := []*scopeStack{scopes}
+			if alternative != nil {
+				scopes = base.clone()
+				walk(alternative)
+				branches = append(branches, scopes)
+			} else {
+				branches = append(branches, base)
+			}
+			scopes, _ = mergeScopeBranches(base, branches)
+			return
+
+		case "switch_statement":
+			var entries []*gotreesitter.Node
+			hasDefault := false
+			for i := range n.NamedChildCount() {
+				ch := n.NamedChild(i)
+				if ch == nil {
+					continue
+				}
+				if ch.Type(lang) == "switch_entry" {
+					entries = append(entries, ch)
+					for j := range ch.NamedChildCount() {
+						if sub := ch.NamedChild(j); sub != nil && sub.Type(lang) == "default_keyword" {
+							hasDefault = true
+						}
+					}
+				} else {
+					walk(ch)
+				}
+			}
+			base := scopes.clone()
+			var branches []*scopeStack
+			for _, entry := range entries {
+				scopes = base.clone()
+				walk(entry)
+				branches = append(branches, scopes)
+			}
+			if !hasDefault {
+				branches = append(branches, base)
+			}
+			scopes, _ = mergeScopeBranches(base, branches)
 			return
 
 		case "statements":

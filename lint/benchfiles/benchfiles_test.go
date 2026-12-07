@@ -618,3 +618,107 @@ def test_clock_delta_only_in_failure_message(self):
 	assert.Equal(t, 9, tsFindings[2].Line)
 	assert.Equal(t, "wall-clock-assertion", tsFindings[2].Rule)
 }
+
+func TestScanDestructuringBranchesOperandsAndScope(t *testing.T) {
+	tsSrc := `
+it("destructuring, nested writes, conditional resets, and comparison operands", () => {
+  const start = Date.now()
+  let elapsed = Date.now() - start
+  {
+    const { elapsed } = obj
+    expect(elapsed).toBeLessThan(10)
+  }
+  {
+    const [elapsed] = arr
+    expect(elapsed).toBeLessThan(10)
+  }
+  function uncalledReset() {
+    elapsed = 0
+    expect(elapsed).toBeLessThan(10)
+  }
+  if (maybe) {
+    elapsed = 0
+  }
+  expect(500).toBeGreaterThan(elapsed)
+  expect(elapsed * 2).toBeLessThan(1000)
+  assert.isAbove(500, elapsed, "too slow")
+  assert.isAbove(count, 0, elapsed)
+  if (maybe) {
+    elapsed = 0
+  } else {
+    elapsed = 1
+  }
+  expect(elapsed).toBeLessThan(10)
+})
+`
+	tsFindings := Scan("web/scope_branch.test.ts", []byte(tsSrc))
+	require.Len(t, tsFindings, 3)
+	assert.Equal(t, 20, tsFindings[0].Line)
+	assert.Equal(t, 21, tsFindings[1].Line)
+	assert.Equal(t, 22, tsFindings[2].Line)
+
+	pySrc := `
+import time
+
+class TestClock:
+    time = 1
+
+    def test_method_sees_module_time(self):
+        start = time.monotonic()
+        elapsed = time.monotonic() - start
+        if maybe:
+            elapsed = 0
+        assert elapsed < 1.0
+        elapsed, count = (0, 1)
+        assert elapsed < 10
+        elapsed, *rest = [0, 1, 2]
+        assert elapsed < 10
+        elapsed, count = (time.monotonic() - start, 1)
+        assert elapsed < 1.0
+        if maybe:
+            elapsed = 0
+        else:
+            elapsed = 1
+        assert elapsed < 10
+`
+	pyFindings := Scan("tests/test_scope_branch.py", []byte(pySrc))
+	require.Len(t, pyFindings, 2)
+	assert.Equal(t, 12, pyFindings[0].Line)
+	assert.Equal(t, 18, pyFindings[1].Line)
+
+	rustSrc := `
+#[test]
+fn destructure_and_branch(started: Instant) {
+    let mut elapsed = started.elapsed();
+    if maybe {
+        elapsed = 0;
+    }
+    assert!(elapsed < Duration::from_secs(1));
+    let (elapsed, _) = (1_u64, 0);
+    assert!(elapsed < 10);
+}
+`
+	rustFindings := Scan("rust/src/branch_test.rs", []byte(rustSrc))
+	require.Len(t, rustFindings, 1)
+	assert.Equal(t, 8, rustFindings[0].Line)
+
+	swiftSrc := `
+@Test func branchReset() {
+    let startedAt = ContinuousClock.now
+    var elapsed = ContinuousClock.now - startedAt
+    if maybe {
+        elapsed = 0
+    }
+    #expect(elapsed < .seconds(1))
+    if maybe {
+        elapsed = 0
+    } else {
+        elapsed = 1
+    }
+    #expect(elapsed < 10)
+}
+`
+	swiftFindings := Scan("Tests/App/BranchTests.swift", []byte(swiftSrc))
+	require.Len(t, swiftFindings, 1)
+	assert.Equal(t, 8, swiftFindings[0].Line)
+}

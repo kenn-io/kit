@@ -1812,3 +1812,99 @@ func makeInlineDirectLitCond() func() bool {
 		return time.Since(start) > time.Millisecond // want "wall-clock duration comparison in Test function"
 	}
 }
+
+func makeNamedBareMemHelper() (fn func() bool) {
+	fn = namedBareMemHelper
+	return
+}
+
+func namedBareMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func makeNamedDeferMemHelper() (fn func() bool) {
+	defer func() {
+		fn = namedDeferMemHelper
+	}()
+	return plainBoolHelper
+}
+
+func namedDeferMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func makeNamedBarePollingHelper() (fn func() bool) {
+	fn = namedBarePollingHelper
+	return
+}
+
+func namedBarePollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func lateParallelMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return m.Alloc > 0
+}
+
+func prePauseUnreachedMemHelper() bool {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.Alloc > 0
+}
+
+func helperLocalFactoryPolling(t *testing.T) {
+	start := time.Now()
+	makeCond := func() func() bool {
+		assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+		return func() bool {
+			return time.Since(start) > time.Millisecond
+		}
+	}
+	require.Eventually(t, makeCond(), 5*time.Second, 50*time.Millisecond)
+}
+
+func TestNamedReturnsLocalFactoriesAndParallelResume(t *testing.T) {
+	bare := makeNamedBareMemHelper()
+	_ = bare()
+
+	deferred := makeNamedDeferMemHelper()
+	_ = deferred()
+
+	require.Eventually(t, makeNamedBarePollingHelper(), 5*time.Second, 50*time.Millisecond)
+
+	helperLocalFactoryPolling(t)
+
+	// Local factory inside Test* whose returned closure is used only in require.Eventually.
+	start := time.Now()
+	makeCond := func() func() bool {
+		assert.Less(t, time.Since(start), time.Second) // want "assert.Less compares wall-clock duration"
+		return func() bool {
+			return time.Since(start) > time.Millisecond
+		}
+	}
+	require.Eventually(t, makeCond(), 5*time.Second, 50*time.Millisecond)
+
+	// Parallel subtest resumes after parent finishes, seeing later helper reassignment.
+	lateFn := plainBoolHelper
+	t.Run("late-parallel-reassign", func(t *testing.T) {
+		t.Parallel()
+		_ = lateFn()
+	})
+	lateFn = lateParallelMemHelper
+
+	// Calls before t.Parallel() stay synchronous and do not see later parent writes.
+	preFn := plainBoolHelper
+	t.Run("pre-parallel-sync", func(t *testing.T) {
+		_ = preFn()
+		t.Parallel()
+	})
+	preFn = prePauseUnreachedMemHelper
+}
