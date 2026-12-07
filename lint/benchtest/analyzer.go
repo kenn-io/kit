@@ -574,10 +574,10 @@ type closureVal struct {
 }
 
 func (c closureVal) clone() closureVal {
-	if c.env == nil {
-		return closureVal{lit: c.lit, inBubble: c.inBubble, inPolling: c.inPolling, execOnly: c.execOnly}
+	if c.env != nil {
+		c.env = c.env.clone()
 	}
-	return closureVal{lit: c.lit, env: c.env.clone(), inBubble: c.inBubble, inPolling: c.inPolling, execOnly: c.execOnly}
+	return c
 }
 
 func mergeClosureValsCtx(dst *[]closureVal, src []closureVal, inBubble, inPolling, execOnly bool) bool {
@@ -865,6 +865,7 @@ func collectBodyHelperSummary(
 	paramUses := make([]paramUse, len(paramObjs))
 	var recvUse paramUse
 	var collectedLitReturns map[*ast.FuncLit][][]helperEdge
+	summarizingLits := map[*ast.FuncLit]bool{}
 	var summarizeSlots func(slots []retSlot, st *wallState) [][]helperEdge
 	summarizeSlots = func(slots []retSlot, st *wallState) [][]helperEdge {
 		if len(slots) == 0 {
@@ -884,6 +885,10 @@ func collectBodyHelperSummary(
 					continue
 				}
 				retEdgeSet[helperEdge{retLit: cv.lit, inBubble: cv.inBubble, inPolling: cv.inPolling, execOnly: cv.execOnly}] = true
+				if summarizingLits[cv.lit] {
+					continue
+				}
+				summarizingLits[cv.lit] = true
 				innerSlots := fc.invokeClosure(cv, nil, st.clone(), false, false, nil)
 				if !cv.execOnly && len(innerSlots) > 0 {
 					if innerEdges := summarizeSlots(innerSlots, st); len(innerEdges) > 0 {
@@ -893,6 +898,7 @@ func collectBodyHelperSummary(
 						collectedLitReturns[cv.lit] = innerEdges
 					}
 				}
+				delete(summarizingLits, cv.lit)
 			}
 			for e := range execEdgeSet {
 				e.execOnly = true
@@ -3167,12 +3173,7 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 			}
 		}
 		var retHelperTargets []calleeTarget
-		type retLitTarget struct {
-			lit       *ast.FuncLit
-			inBubble  bool
-			inPolling bool
-		}
-		var retLitTargets []retLitTarget
+		var retLitTargets []helperEdge
 		if funRef != nil && !funRef.empty() {
 			callInBubble := fc.inBubbleContext(e)
 			fc.emitHelperRef(funRef, callInBubble, fc.pollingDepth > 0)
@@ -3187,7 +3188,7 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 				if re.target != nil {
 					retHelperTargets = append(retHelperTargets, calleeTarget{obj: re.target, inBubble: re.inBubble, inPolling: re.inPolling})
 				} else if re.retLit != nil {
-					retLitTargets = append(retLitTargets, retLitTarget{lit: re.retLit, inBubble: re.inBubble, inPolling: re.inPolling})
+					retLitTargets = append(retLitTargets, re)
 				}
 			}
 		}
@@ -3271,7 +3272,7 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 			}
 		}
 		for _, lt := range retLitTargets {
-			for i, edges := range fc.litReturns[lt.lit] {
+			for i, edges := range fc.litReturns[lt.retLit] {
 				if len(edges) == 0 {
 					continue
 				}

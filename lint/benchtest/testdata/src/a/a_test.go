@@ -2565,6 +2565,9 @@ func TestBoundMethodMethodExprAndDeferredConditional(t *testing.T) {
 
 	// Nested factory returning a closure that calls another factory still reaches the inner probe.
 	forwardNestedFactory()()()
+
+	// Mutually-returning closures terminate during summary and preserve reachability.
+	makeMutualStep()()()
 }
 
 func makePollingWaiter() func(*testing.T, func() bool) {
@@ -2712,4 +2715,23 @@ func forwardNestedFactory() func() func() {
 	return func() func() {
 		return makeNestedProbe()
 	}
+}
+
+type recursiveStep func() recursiveStep
+
+func unusedSelfReturningStep() recursiveStep {
+	var next recursiveStep
+	next = func() recursiveStep { return next }
+	return next
+}
+
+func makeMutualStep() recursiveStep {
+	var a, b recursiveStep
+	a = func() recursiveStep { return b }
+	b = func() recursiveStep {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+		return a
+	}
+	return a
 }
