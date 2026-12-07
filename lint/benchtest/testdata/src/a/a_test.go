@@ -2322,3 +2322,106 @@ func makeInvokedCallback() testCallback {
 		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
 	}
 }
+
+func (c testCallback) identity() testCallback { return c }
+
+type boolCallback func() bool
+
+func (c boolCallback) run() bool { return c() }
+
+type methodExprForwarder struct{}
+
+func (methodExprForwarder) waitFor(t *testing.T, fn func() bool) {
+	require.Eventually(t, fn, 5*time.Second, 50*time.Millisecond)
+}
+
+func (methodExprForwarder) passthrough(fn func() bool) func() bool {
+	return fn
+}
+
+func methodExprPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func methodExprDeferredPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func methodExprReturnedPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func maybeCallHelper(run bool, fn func()) {
+	if run {
+		fn()
+	}
+}
+
+func newEscapedMemMethodHolder() methodCtorHolder {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	return methodCtorHolder{}
+}
+
+func makeDiscardedMethodCallback() testCallback {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+	}
+}
+
+func makeIdentityCallback() testCallback {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	}
+}
+
+func TestBoundMethodMethodExprAndDeferredConditional(t *testing.T) {
+	// Discarding a bound method value does not execute the receiver callback.
+	_ = makeDiscardedMethodCallback().invoke
+
+	// Using a bound method value exclusively in require.Eventually keeps polling exemption.
+	start := time.Now()
+	makePollingBool := func() boolCallback {
+		return func() bool {
+			return time.Since(start) > time.Millisecond
+		}
+	}
+	require.Eventually(t, makePollingBool().run, 5*time.Second, 50*time.Millisecond)
+
+	// Deferring a bound method value does not mutate pre-return state.
+	deferredElapsed := time.Second
+	var setElapsedCb testCallback = func() {
+		deferredElapsed = time.Since(start)
+	}
+	defer setElapsedCb.invoke()
+	assert.Less(t, deferredElapsed, 2*time.Second)
+
+	// Method returning its function-typed receiver preserves diagnostics when called.
+	makeIdentityCallback().identity()()
+
+	// Method expressions shift explicit receiver argument when forwarding callbacks.
+	var mf methodExprForwarder
+	(methodExprForwarder).waitFor(mf, t, methodExprPollingHelper)
+	defer (methodExprForwarder).waitFor(mf, t, methodExprDeferredPollingHelper)
+	require.Eventually(t, (methodExprForwarder).passthrough(mf, methodExprReturnedPollingHelper), 5*time.Second, 50*time.Millisecond)
+
+	// Conditional deferred helper does not unconditionally clear measured duration.
+	condElapsed := time.Since(start)
+	defer func() {
+		assert.Less(t, condElapsed, time.Second) // want "assert.Less compares wall-clock duration"
+	}()
+	defer maybeCallHelper(false, func() {
+		condElapsed = time.Second
+	})
+
+	// Passing a constructed object's helper method value still walks the constructor.
+	t.Log(newEscapedMemMethodHolder().cleanHelperMethod)
+}
