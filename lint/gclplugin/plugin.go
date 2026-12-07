@@ -15,7 +15,7 @@
 //	settings:
 //	  disable: [deadlinetest]     # analyzer names to leave out
 //	  benchtest:
-//	    enabled: true             # report timing, memory, and large-data checks in Test* functions (default false)
+//	    enabled: false            # disable benchtest (default true)
 //	  errtext:
 //	    include-tests: true       # also report err.Error() matching in tests
 //	  sleeptest:
@@ -77,8 +77,8 @@ type Settings struct {
 // BenchtestSettings configures the benchtest analyzer.
 type BenchtestSettings struct {
 	// Enabled runs benchtest inside the kennlint golangci-lint plugin.
-	// Defaults to false so consumers can opt in via their overlay.
-	Enabled bool `json:"enabled"`
+	// nil means the analyzer default (true).
+	Enabled *bool `json:"enabled"`
 }
 
 // TestifyhelperSettings configures the testifyhelper analyzer.
@@ -160,7 +160,7 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 		if slices.Contains(p.settings.Disable, a.Name) {
 			continue
 		}
-		if a.Name == benchtest.Analyzer.Name && !p.settings.Benchtest.Enabled {
+		if a.Name == benchtest.Analyzer.Name && p.settings.Benchtest.Enabled != nil && !*p.settings.Benchtest.Enabled {
 			continue
 		}
 		switch a.Name {

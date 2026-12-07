@@ -5,6 +5,7 @@
 //	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
 //	kennlint sql [path ...]
+//	kennlint benchfiles [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
 //	kennlint config [-overlay FILE] [-out FILE] [-check]
 //	kennlint baseline {generate|check} [flags] REPORT...
@@ -39,6 +40,10 @@ const usage = `usage:
   kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
+  kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift tests (default: .)
+                                             Skips .git, .worktrees, .claude, .t3, node_modules, .venv, venv,
+                                             target, .build, vendor, dist, build, and __pycache__. Name one
+                                             as a path to scan it.
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
   kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings
@@ -82,6 +87,15 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		n, err := runSQL(args[1:], stdout)
 		if err != nil {
 			fmt.Fprintf(stderr, "kennlint sql: %v\n", err)
+			return 2
+		}
+		if n > 0 {
+			return 1
+		}
+	case "benchfiles":
+		n, err := runBenchfiles(args[1:], stdout)
+		if err != nil {
+			fmt.Fprintf(stderr, "kennlint benchfiles: %v\n", err)
 			return 2
 		}
 		if n > 0 {
@@ -185,13 +199,15 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 	}
 }
 
+var defaultSkipDirs = []string{".git", "node_modules"}
+
 // runSQL scans .sql files under each path (or the current directory) and
 // prints one line per finding. It returns the number of findings.
 func runSQL(paths []string, stdout io.Writer) (int, error) {
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}
-	return scanFiles(paths, []string{".sql"}, func(path string, src []byte) (int, error) {
+	return scanFiles(paths, []string{".sql"}, defaultSkipDirs, func(path string, src []byte) (int, error) {
 		findings := sqlcheck.Scan(string(src))
 		for _, f := range findings {
 			fmt.Fprintf(stdout, "%s:%d:%d: %s\n", filepath.ToSlash(path), f.Line, f.Column, f.Message())
@@ -201,7 +217,7 @@ func runSQL(paths []string, stdout io.Writer) (int, error) {
 }
 
 // scanFiles shares path selection and error handling for non-Go checks.
-func scanFiles(paths, extensions []string, scan func(string, []byte) (int, error)) (int, error) {
+func scanFiles(paths, extensions, skipDirs []string, scan func(string, []byte) (int, error)) (int, error) {
 	total := 0
 	for _, root := range paths {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -209,7 +225,7 @@ func scanFiles(paths, extensions []string, scan func(string, []byte) (int, error
 				return err
 			}
 			if d.IsDir() {
-				if path != root && (d.Name() == ".git" || d.Name() == "node_modules") {
+				if path != root && slices.Contains(skipDirs, d.Name()) {
 					return filepath.SkipDir
 				}
 				return nil

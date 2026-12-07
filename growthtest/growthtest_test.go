@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,15 +30,6 @@ func (tb *recordingTB) FailNow() {
 	panic("growth check stopped")
 }
 
-func allocationFixture(_ testing.TB, size int) (run, reset func()) {
-	items := make([]*[32]byte, size)
-	return func() {
-		for i := range items {
-			items[i] = new([32]byte)
-		}
-	}, nil
-}
-
 func TestRunVerdicts(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -50,15 +39,22 @@ func TestRunVerdicts(t *testing.T) {
 		wantError string
 		wantLog   string
 	}{
-		{name: "linear", floor: 1, wantLog: "small(size=1000)=1000 large(size=10000)=10000 ratio=10 bound=20"},
-		{name: "quadratic", quadratic: true, floor: 1, wantError: "small(size=1000)=10000 large(size=10000)=1e+06 ratio=100 bound=20"},
-		{name: "at bound", floor: 1, stub: []float64{1000, 20000}, wantLog: "small(size=1000)=1000 large(size=10000)=20000 ratio=20 bound=20"},
-		{name: "below floor", floor: 2000, stub: []float64{1000, 10000}, wantError: "small below Floor=2000; small(size=1000)=1000 large(size=10000)=10000 ratio=10 bound=20"},
-		{name: "below floor hides ratio", floor: 1, stub: []float64{0, 5}, wantError: "small below Floor=1; small(size=1000)=0 large(size=10000)=5 ratio=+Inf bound=20"},
-		{name: "at floor", floor: 1000, stub: []float64{1000, 10000}, wantLog: "small(size=1000)=1000 large(size=10000)=10000 ratio=10 bound=20"},
+		{name: "linear", floor: 1, wantLog: "small(size=10)=10 large(size=100)=100 ratio=10 bound=20"},
+		{name: "quadratic", quadratic: true, floor: 1, wantError: "small(size=10)=100 large(size=100)=10000 ratio=100 bound=20"},
+		{name: "at bound", floor: 1, stub: []float64{10, 200}, wantLog: "small(size=10)=10 large(size=100)=200 ratio=20 bound=20"},
+		{name: "below floor", floor: 20, stub: []float64{10, 100}, wantError: "small below Floor=20; small(size=10)=10 large(size=100)=100 ratio=10 bound=20"},
+		{name: "below floor hides ratio", floor: 1, stub: []float64{0, 5}, wantError: "small below Floor=1; small(size=10)=0 large(size=100)=5 ratio=+Inf bound=20"},
+		{name: "at floor", floor: 10, stub: []float64{10, 100}, wantLog: "small(size=10)=10 large(size=100)=100 ratio=10 bound=20"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			measure := growthtest.Allocs(3)
+			var cost float64
+			measure := func(run, reset func()) float64 {
+				if reset != nil {
+					reset()
+				}
+				run()
+				return cost
+			}
 			if tc.stub != nil {
 				values := tc.stub
 				measure = func(run, reset func()) float64 {
@@ -69,13 +65,16 @@ func TestRunVerdicts(t *testing.T) {
 			}
 			tb := &recordingTB{TB: t}
 			growthtest.Run(tb, growthtest.Check{
-				Small: 1000, Large: 10000, MaxRatio: 20, Floor: tc.floor,
+				Small: 10, Large: 100, MaxRatio: 20, Floor: tc.floor,
 				Build: func(tb testing.TB, size int) (run, reset func()) {
 					tb.Helper()
+					work := size
 					if tc.quadratic {
-						size = size * size / 100
+						work = size * size
 					}
-					return allocationFixture(tb, size)
+					return func() {
+						cost = float64(work)
+					}, nil
 				},
 				Measure: measure,
 			})
@@ -91,6 +90,10 @@ func TestRunVerdicts(t *testing.T) {
 }
 
 func TestRunRejectsInvalidCheck(t *testing.T) {
+	noopMeasure := func(run, _ func()) float64 {
+		run()
+		return 1
+	}
 	for _, tc := range []struct {
 		name      string
 		edit      func(*growthtest.Check)
@@ -112,7 +115,7 @@ func TestRunRejectsInvalidCheck(t *testing.T) {
 					built = true
 					return func() {}, nil
 				},
-				Measure: growthtest.Allocs(1),
+				Measure: noopMeasure,
 			}
 			tc.edit(&check)
 			tb := &recordingTB{TB: t}
@@ -126,99 +129,36 @@ func TestRunRejectsInvalidCheck(t *testing.T) {
 
 func TestConsumingFixtureReset(t *testing.T) {
 	tb := &recordingTB{TB: t}
+	var lastCost float64
+	resets := 0
 	growthtest.Run(tb, growthtest.Check{
-		Small: 1000, Large: 10000, MaxRatio: 30, Floor: 1, Measure: growthtest.Allocs(3),
+		Small: 10, Large: 100, MaxRatio: 30, Floor: 1,
+		Measure: func(run, reset func()) float64 {
+			if reset != nil {
+				reset()
+			}
+			run()
+			return lastCost
+		},
 		Build: func(tb testing.TB, size int) (run, reset func()) {
 			tb.Helper()
-			op, _ := allocationFixture(tb, size*size/100)
 			pending := true
 			return func() {
-				if pending {
-					op()
-					pending = false
+					if pending {
+						lastCost = float64(size * size)
+						pending = false
+					} else {
+						lastCost = 0
+					}
+				}, func() {
+					resets++
+					pending = true
 				}
-			}, func() { pending = true }
 		},
 	})
 	require.Len(t, tb.errors, 1, "reset must restore work before every sample")
 	assert.Contains(t, tb.errors[0], "ratio=100 bound=30")
-}
-
-func TestAllocsExcludesReset(t *testing.T) {
-	var items []*[32]byte
-	resets := 0
-	got := growthtest.Allocs(3)(func() {
-		items[0] = new([32]byte)
-	}, func() {
-		resets++
-		items = make([]*[32]byte, 1000)
-		for i := range items {
-			items[i] = new([32]byte)
-		}
-	})
-	assert.InDelta(t, 1, got, 0)
-	assert.Equal(t, 4, resets, "reset also prepares the warm-up run")
-}
-
-func TestAllocsSampling(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		runs      int
-		heavyCall int
-		wantCalls int
-	}{
-		{name: "warm-up is not sampled", runs: 1, heavyCall: 1, wantCalls: 2},
-		{name: "fewest sample wins", runs: 3, heavyCall: 2, wantCalls: 4},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			items := make([]*[32]byte, 100)
-			calls := 0
-			got := growthtest.Allocs(tc.runs)(func() {
-				calls++
-				count := 1
-				if calls == tc.heavyCall {
-					count = 100
-				}
-				for i := range count {
-					items[i] = new([32]byte)
-				}
-			}, nil)
-			assert.InDelta(t, 1, got, 0)
-			assert.Equal(t, tc.wantCalls, calls)
-		})
-	}
-}
-
-func TestFastestWarmup(t *testing.T) {
-	for _, withReset := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reset=%t", withReset), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				calls, resets := 0, 0
-				var reset func()
-				if withReset {
-					reset = func() {
-						resets++
-						time.Sleep(time.Second)
-					}
-				}
-				got := growthtest.Fastest(2)(func() {
-					calls++
-					if withReset {
-						assert.Equal(t, calls, resets, "reset must prepare every run")
-					}
-					if calls == 1 {
-						time.Sleep(time.Second)
-					}
-					if calls == 2 {
-						time.Sleep(10 * time.Millisecond)
-					}
-					time.Sleep(time.Millisecond)
-				}, reset)
-				assert.InDelta(t, time.Millisecond.Nanoseconds(), got, 0)
-				assert.Equal(t, 3, calls)
-			})
-		})
-	}
+	assert.Equal(t, 2, resets)
 }
 
 func TestShortSkipsBuild(t *testing.T) {

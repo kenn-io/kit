@@ -13,7 +13,7 @@ func runWorkflows(paths []string, stdout io.Writer) (int, error) {
 	if len(paths) == 0 {
 		paths = []string{".github"}
 	}
-	return scanFiles(paths, []string{".yml", ".yaml"}, func(path string, src []byte) (int, error) {
+	return scanFiles(paths, []string{".yml", ".yaml"}, defaultSkipDirs, func(path string, src []byte) (int, error) {
 		workflowFindings, err := workflow.Scan(src)
 		if err != nil {
 			return 0, err
