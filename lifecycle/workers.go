@@ -48,8 +48,9 @@ type WorkerSnapshot struct {
 	// without running.
 	FinishedAt time.Time
 	// Err is what a failed worker returned, or a *PanicError when it
-	// panicked. A cancelled worker keeps the error it returned, which may
-	// carry more than the cancellation. It is nil in every other state.
+	// panicked. A cancelled worker keeps the error it returned. That is
+	// usually only context.Canceled, and is worth showing when it carries
+	// more than the cancellation. It is nil in every other state.
 	Err error
 }
 
@@ -139,9 +140,9 @@ func (w *Workers) Go(name string, run func()) bool {
 }
 
 // GoErr adds a worker whose function reports how it ended. A worker that
-// returns an error other than context.Canceled is recorded as failed. Like Go,
-// it reports false, without running the worker, once the group has begun to
-// stop.
+// returns an error that does not wrap context.Canceled is recorded as failed.
+// Like Go, it reports false, without running the worker, once the group has
+// begun to stop.
 func (w *Workers) GoErr(name string, run func() error) bool {
 	if run == nil {
 		return false
