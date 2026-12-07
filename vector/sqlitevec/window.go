@@ -35,9 +35,10 @@ type RawSlot[K comparable] struct {
 // Prefix returns the current hits from the first limit raw neighbors when they
 // match a fresh QueryGeneration at that limit. If it returns false, use
 // QueryGeneration instead. Both queries must use the same generation and source
-// snapshot for their results to be comparable.
+// snapshot for their results to be comparable. Equal scores can represent
+// distinct distances, so Prefix may decline a prefix that would match.
 func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
-	if limit < 1 || (limit > len(w.Raw) && w.HasProbe) {
+	if limit < 1 || (limit >= len(w.Raw) && w.HasProbe) {
 		return nil, false
 	}
 	if limit > len(w.Raw) {
