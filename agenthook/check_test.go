@@ -573,20 +573,28 @@ func TestClaudeMainRootAppleGit(t *testing.T) {
 			dir := t.TempDir()
 			selectPath := filepath.Join(t.TempDir(), "xcode-select")
 			gitMarker := filepath.Join(dir, "git-ran")
+			probeMarker := filepath.Join(dir, "probe-ran")
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(fmt.Sprintf("#!/bin/sh\n: > %q\nexit 0\n", gitMarker)), 0o700))
-			require.NoError(t, os.WriteFile(selectPath, []byte("#!/bin/sh\nexit "+tc.selectExit+"\n"), 0o700))
-			t.Setenv("PATH", dir)
-			ctx := t.Context()
+			script := "#!/bin/sh\nexit " + tc.selectExit + "\n"
 			if tc.cancel {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				cancel()
+				script = fmt.Sprintf("#!/bin/sh\n: > %q\nexec /bin/sleep 30\n", probeMarker)
 			}
-			_, err := claudeMainRoot(ctx, dir, tc.appleGit, selectPath)
+			require.NoError(t, os.WriteFile(selectPath, []byte(script), 0o700))
+			t.Setenv("PATH", dir)
+			var err error
+			if tc.cancel {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				result := make(chan error, 1)
+				go func() { _, err := claudeMainRoot(ctx, dir, tc.appleGit, selectPath); result <- err }()
+				require.Eventually(t, func() bool { _, err := os.Stat(probeMarker); return err == nil }, 5*time.Second, 10*time.Millisecond)
+				cancel()
+				err = <-result
+			} else {
+				_, err = claudeMainRoot(t.Context(), dir, tc.appleGit, selectPath)
+			}
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
-			} else {
-				require.NoError(t, err)
 			}
 			_, gitErr := os.Stat(gitMarker)
 			assert.Equal(t, tc.wantGit, gitErr == nil)
@@ -604,7 +612,7 @@ func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 		name                            string
 		linked, home, foreign, appleGit bool
 		want                            CheckState
-	}{{"subdirectory", false, false, false, false, CheckDisabled}, {"linked", true, false, false, false, CheckDisabled}, {"home", false, true, false, false, CheckOK}, {"foreign-owned", false, false, true, false, CheckDisabled}, {"Apple git with restricted PATH", false, false, false, true, CheckDisabled}} {
+	}{{"subdirectory", false, false, false, false, CheckDisabled}, {"linked", true, false, false, false, CheckDisabled}, {"home", false, true, false, false, CheckOK}, {"foreign-owned", false, false, true, false, CheckDisabled}, {"Apple git finds disabled root settings with restricted PATH", false, false, false, true, CheckDisabled}} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.appleGit && (runtime.GOOS != "darwin" || exec.CommandContext(t.Context(), "/usr/bin/xcode-select", "--print-path").Run() != nil) {
 				t.Skip("requires Apple's git and selected developer tools")
@@ -644,6 +652,7 @@ func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 				bin := t.TempDir()
 				require.NoError(t, os.Symlink("/usr/bin/git", filepath.Join(bin, "git")))
 				t.Setenv("PATH", bin)
+				require.True(t, isAppleGit())
 			}
 			result, err := Check(t.Context(), AgentClaude, opts)
 			require.NoError(t, err)
