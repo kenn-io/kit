@@ -1362,8 +1362,9 @@ func TestScriptHookHelper(t *testing.T) {
 	case "agent_settled":
 		// Ignore SIGTERM and outlive the 1s hook timeout, so only a forced kill
 		// with an unconditional deadline keeps the extension from waiting.
-		fmt.Fprintln(os.Stderr, "helper still settling")
 		signal.Ignore(syscall.SIGTERM)
+		fmt.Fprintln(os.Stderr, "helper still settling")
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(out), "settling.ready"), []byte("1"), 0o600))
 		<-time.After(4 * time.Minute)
 		_ = os.WriteFile(filepath.Join(filepath.Dir(out), "sleep-expired"), []byte("settled"), 0o600)
 	}
@@ -1373,6 +1374,44 @@ const piExtensionDriver = `
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+// Start the short per-hook timeouts only once the helper process has written
+// its payload and reached the state under test, so slow subprocess startup
+// cannot expire a 1s or 2s timeout before the helper runs.
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+const timerGates = new Map([
+	[2000, join(process.argv[3], "linger.pid")],
+	[1000, join(process.argv[3], "settling.ready")],
+]);
+const gatedTimers = new Map();
+let nextGatedID = 1;
+globalThis.setTimeout = (fn, ms, ...args) => {
+	const gate = timerGates.get(ms);
+	if (!gate) return realSetTimeout(fn, ms, ...args);
+	const id = { gated: nextGatedID++ };
+	const state = { cleared: false, inner: null };
+	gatedTimers.set(id, state);
+	const arm = () => {
+		if (state.cleared) return;
+		if (!existsSync(gate)) {
+			state.inner = realSetTimeout(arm, 10);
+			return;
+		}
+		state.inner = realSetTimeout((...cbArgs) => {
+			gatedTimers.delete(id);
+			fn(...cbArgs);
+		}, ms, ...args);
+	};
+	arm();
+	return id;
+};
+globalThis.clearTimeout = (id) => {
+	const state = gatedTimers.get(id);
+	if (!state) return realClearTimeout(id);
+	state.cleared = true;
+	realClearTimeout(state.inner);
+	gatedTimers.delete(id);
+};
 const extension = await import(pathToFileURL(process.argv[2]).href);
 const fileA = join(process.argv[3], "a.jsonl");
 const fileB = join(process.argv[3], "b.jsonl");
