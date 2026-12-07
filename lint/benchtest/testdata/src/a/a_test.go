@@ -2424,4 +2424,93 @@ func TestBoundMethodMethodExprAndDeferredConditional(t *testing.T) {
 
 	// Passing a constructed object's helper method value still walks the constructor.
 	t.Log(newEscapedMemMethodHolder().cleanHelperMethod)
+
+	// Repeated method binding in a loop terminates and keeps reachable diagnostics.
+	var loopCb testCallback = func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	}
+	for range 2 {
+		loopCb = loopCb.invoke
+	}
+	loopCb()
+
+	// Recursive t.Cleanup registration of a bound method terminates.
+	var recCb testCallback
+	recGuard := false
+	recCb = func() {
+		if !recGuard {
+			recGuard = true
+			t.Cleanup(recCb.invoke)
+		}
+	}
+	t.Cleanup(recCb.invoke)
+
+	// Factory returning a polling-forwarding helper preserves polling exemption.
+	makePollingWaiter()(t, factoryReturnedWaiterPollingHelper)
+
+	// Returning a bound method preserves receiver dependencies when called and stays quiet when discarded.
+	makeBoundInvoked()()
+	_ = makeBoundDiscarded()
+
+	// Merging clean and invoke bound methods keeps each receiver paired with its own method.
+	var harmlessCb testCallback = func() {}
+	mergedMethod := makeUnusedMergedCallback().clean
+	if ready() {
+		mergedMethod = harmlessCb.invoke
+	}
+	mergedMethod()
+
+	// Substituted receiver literal returned inside a polling wrapper keeps polling context.
+	makeWaiterBool := func() boolCallback {
+		return func() bool {
+			return time.Since(start) > time.Millisecond
+		}
+	}
+	makeWaiterBool().waiter(t)()
+}
+
+func makePollingWaiter() func(*testing.T, func() bool) {
+	return waitForPollingHelper
+}
+
+func factoryReturnedWaiterPollingHelper() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
+}
+
+func makeBoundInvoked() func() {
+	return makeBoundInvokedTarget().invoke
+}
+
+func makeBoundInvokedTarget() testCallback {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m) // want "runtime.ReadMemStats probes process-global allocations or memory"
+	}
+}
+
+func makeBoundDiscarded() func() {
+	return makeBoundDiscardedTarget().invoke
+}
+
+func makeBoundDiscardedTarget() testCallback {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+	}
+}
+
+func makeUnusedMergedCallback() testCallback {
+	return func() {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+	}
+}
+
+func (c boolCallback) waiter(t *testing.T) func() {
+	return func() {
+		require.Eventually(t, c, 5*time.Second, 50*time.Millisecond)
+	}
 }

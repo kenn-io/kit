@@ -1164,3 +1164,53 @@ it("multiline block comment suppresses only directive line and next line", () =>
 	assert.Equal(t, 8, blockFindings[0].Line)
 	assert.Equal(t, 14, blockFindings[1].Line)
 }
+
+func TestScanClockOffsetTimestampsAllowed(t *testing.T) {
+	pySrc := `
+import time
+
+WINDOW_SECS = 60
+
+def test_timestamp_window_checks(self, started):
+    assert current.stat().st_mtime > time.time() - 60
+    assert fresh.stat().st_ctime > time.time() - (15 * 86400)
+    assert current.stat().st_mtime > time.time() - WINDOW_SECS
+    self.assertGreater(current.stat().st_mtime, time.time() - 60)
+    margin = 10 * 60
+    assert current.stat().st_mtime > time.time() - margin
+    t0 = time.monotonic()
+    if cond:
+        t0 = 60
+    assert time.monotonic() - t0 < 1.0
+    assert time.monotonic() - started < 1.0
+`
+	pyFindings := mustScan(t, "tests/test_timestamp_offsets.py", pySrc)
+	require.Len(t, pyFindings, 2)
+	assert.Equal(t, 16, pyFindings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", pyFindings[0].Rule)
+	assert.Equal(t, 17, pyFindings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", pyFindings[1].Rule)
+
+	tsSrc := `
+const WINDOW_MS = 60 * 1000
+
+it("allows wall-clock timestamp offset math while flagging elapsed deltas", () => {
+  expect(file.mtimeMs).toBeGreaterThan(Date.now() - 60_000)
+  assert.ok(file.mtimeMs > Date.now() - WINDOW_MS)
+  let t0 = Date.now()
+  if (cond) {
+    t0 = 60_000
+  }
+  expect(Date.now() - t0).toBeLessThan(100)
+  t0 = 60_000
+  expect(file.mtimeMs).toBeGreaterThan(Date.now() - t0)
+  expect(Date.now() - state.startedAt).toBeLessThan(100)
+})
+`
+	tsFindings := mustScan(t, "web/timestamp_offsets.test.ts", tsSrc)
+	require.Len(t, tsFindings, 2)
+	assert.Equal(t, 11, tsFindings[0].Line)
+	assert.Equal(t, "wall-clock-assertion", tsFindings[0].Rule)
+	assert.Equal(t, 14, tsFindings[1].Line)
+	assert.Equal(t, "wall-clock-assertion", tsFindings[1].Rule)
+}

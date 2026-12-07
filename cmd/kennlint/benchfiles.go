@@ -10,7 +10,7 @@ import (
 
 var (
 	benchfileExts     = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".swift"}
-	benchfileSkipDirs = []string{".git", "node_modules", ".venv", "venv", "target", ".build", "vendor", "dist", "build", "__pycache__"}
+	benchfileSkipDirs = []string{".git", ".worktrees", ".claude", ".t3", "node_modules", ".venv", "venv", "target", ".build", "vendor", "dist", "build", "__pycache__"}
 )
 
 func runBenchfiles(paths []string, stdout io.Writer) (int, error) {

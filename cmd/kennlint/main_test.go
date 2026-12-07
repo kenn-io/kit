@@ -94,6 +94,9 @@ func TestBenchfilesSkipsGeneratedDirsOnWalkAndScansExplicitPaths(t *testing.T) {
 	}{
 		{"src/test_app.py", badPy},
 		{".venv/lib/test_dep.py", badPy},
+		{".worktrees/branch/test_wt.py", badPy},
+		{".claude/worktrees/agent/test_claude.py", badPy},
+		{".t3/worktrees/thread/test_t3.py", badPy},
 		{"target/debug/lib.rs", badRs},
 		{".build/checkouts/AppTests.swift", badSwift},
 	} {
@@ -108,6 +111,9 @@ func TestBenchfilesSkipsGeneratedDirsOnWalkAndScansExplicitPaths(t *testing.T) {
 	assert.Equal(1, n)
 	assert.Contains(stdout.String(), "src/test_app.py:4: wall-clock-assertion")
 	assert.NotContains(stdout.String(), ".venv/")
+	assert.NotContains(stdout.String(), ".worktrees/")
+	assert.NotContains(stdout.String(), ".claude/")
+	assert.NotContains(stdout.String(), ".t3/")
 	assert.NotContains(stdout.String(), "target/")
 	assert.NotContains(stdout.String(), ".build/")
 

@@ -248,6 +248,7 @@ const (
 	varPerfClock
 	varElapsed
 	varPerfElapsed
+	varNumeric varKind = -1 // strictly below varNone so non-numeric branches override it
 )
 
 func isClockKind(k varKind) bool {
@@ -611,6 +612,35 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 		return varNone
 	}
 
+	var isTSNumericConst func(n *gotreesitter.Node) bool
+	isTSNumericConst = func(n *gotreesitter.Node) bool {
+		n = unwrapParen(n, lang)
+		if n == nil {
+			return false
+		}
+		switch n.Type(lang) {
+		case "number":
+			return true
+		case "identifier":
+			e := scopes.lookup(n.Text(src))
+			return e != nil && e.kind == varNumeric
+		case "unary_expression":
+			if op := n.ChildByFieldName("operator", lang); op != nil && (op.Text(src) == "+" || op.Text(src) == "-") {
+				return isTSNumericConst(n.ChildByFieldName("argument", lang))
+			}
+		case "binary_expression":
+			if op := n.ChildByFieldName("operator", lang); op != nil {
+				switch op.Text(src) {
+				case "+", "-", "*", "/", "%", "**":
+					return isTSNumericConst(n.ChildByFieldName("left", lang)) &&
+						isTSNumericConst(n.ChildByFieldName("right", lang))
+				}
+			}
+		default:
+		}
+		return false
+	}
+
 	tsInlineClockDelta := func(n *gotreesitter.Node) bool {
 		n = unwrapParen(n, lang)
 		if n == nil {
@@ -620,7 +650,8 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 			op := n.ChildByFieldName("operator", lang)
 			if op != nil && op.Text(src) == "-" {
 				left := unwrapParen(n.ChildByFieldName("left", lang), lang)
-				if tsClockCallKind(left) != varNone {
+				right := unwrapParen(n.ChildByFieldName("right", lang), lang)
+				if tsClockCallKind(left) != varNone && !isTSNumericConst(right) {
 					return true
 				}
 			}
@@ -697,6 +728,9 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 				return tsRHSInfo{kind: varPerfElapsed, line: nodeLine(n), perfNodes: [][2]uint32{nodeSpan(n)}}
 			}
 			return tsRHSInfo{kind: varElapsed}
+		}
+		if topLevel && isTSNumericConst(n) {
+			return tsRHSInfo{kind: varNumeric}
 		}
 		switch n.Type(lang) {
 		case "identifier":
@@ -1206,6 +1240,7 @@ const (
 	pyBindElapsedVal
 	pyBindTimeMod
 	pyBindClockFunc
+	pyBindNumeric pyBindKind = -1 // strictly below pyBindNone so non-numeric branches override it
 )
 
 func pyLoopHasBreak(n *gotreesitter.Node, lang *gotreesitter.Language) bool {
@@ -1301,6 +1336,34 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		return false
 	}
 
+	var isPyNumericConst func(n *gotreesitter.Node) bool
+	isPyNumericConst = func(n *gotreesitter.Node) bool {
+		n = unwrapParen(n, lang)
+		if n == nil {
+			return false
+		}
+		switch n.Type(lang) {
+		case "integer", "float":
+			return true
+		case "identifier":
+			return lookup(n.Text(src)) == pyBindNumeric
+		case "unary_operator":
+			if op := n.ChildByFieldName("operator", lang); op != nil && (op.Text(src) == "+" || op.Text(src) == "-") {
+				return isPyNumericConst(n.ChildByFieldName("argument", lang))
+			}
+		case "binary_operator":
+			if op := n.ChildByFieldName("operator", lang); op != nil {
+				switch op.Text(src) {
+				case "+", "-", "*", "/", "//", "%", "**":
+					return isPyNumericConst(n.ChildByFieldName("left", lang)) &&
+						isPyNumericConst(n.ChildByFieldName("right", lang))
+				}
+			}
+		default:
+		}
+		return false
+	}
+
 	isPyClockSub := func(n *gotreesitter.Node, requireTrackedBase bool) bool {
 		n = unwrapParen(n, lang)
 		if n == nil || n.Type(lang) != "binary_operator" {
@@ -1317,7 +1380,7 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		}
 		if isPyClockCall(left) {
 			if !requireTrackedBase {
-				return true
+				return !isPyNumericConst(right)
 			}
 			return right.Type(lang) == "identifier" && lookup(right.Text(src)) == pyBindClockVal
 		}
@@ -1338,6 +1401,9 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		}
 		if isPyClockSub(n, true) {
 			return pyBindElapsedVal
+		}
+		if topLevel && isPyNumericConst(n) {
+			return pyBindNumeric
 		}
 		switch n.Type(lang) {
 		case "identifier":
