@@ -536,27 +536,36 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 		}
 	}
 
-	var bindTSPattern func(n *gotreesitter.Node, line int, isVar bool)
-	bindTSPattern = func(n *gotreesitter.Node, line int, isVar bool) {
+	declareTS := func(isVar bool) func(string, int) {
+		return func(name string, line int) {
+			if isVar {
+				flushEvicted(scopes.declareFunc(name, varNone, line))
+			} else {
+				flushEvicted(scopes.declare(name, varNone, line))
+			}
+		}
+	}
+	assignTS := func(name string, line int) {
+		flushEvicted(scopes.assign(name, varNone, line))
+	}
+
+	var bindTSPattern func(n *gotreesitter.Node, line int, bind func(string, int))
+	bindTSPattern = func(n *gotreesitter.Node, line int, bind func(string, int)) {
 		if n == nil {
 			return
 		}
 		switch n.Type(lang) {
 		case "identifier", "shorthand_property_identifier_pattern":
-			if isVar {
-				flushEvicted(scopes.declareFunc(n.Text(src), varNone, line))
-			} else {
-				flushEvicted(scopes.declare(n.Text(src), varNone, line))
-			}
+			bind(n.Text(src), line)
 		case "required_parameter", "optional_parameter":
-			bindTSPattern(n.ChildByFieldName("pattern", lang), line, isVar)
+			bindTSPattern(n.ChildByFieldName("pattern", lang), line, bind)
 		case "assignment_pattern":
-			bindTSPattern(n.ChildByFieldName("left", lang), line, isVar)
+			bindTSPattern(n.ChildByFieldName("left", lang), line, bind)
 		case "pair_pattern":
-			bindTSPattern(n.ChildByFieldName("value", lang), line, isVar)
+			bindTSPattern(n.ChildByFieldName("value", lang), line, bind)
 		case "rest_pattern", "array_pattern", "object_pattern", "formal_parameters":
 			for i := range n.NamedChildCount() {
-				bindTSPattern(n.NamedChild(i), line, isVar)
+				bindTSPattern(n.NamedChild(i), line, bind)
 			}
 		default:
 		}
@@ -603,9 +612,9 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 			scopes.pushFunc()
 			line := nodeLine(n)
 			if params := n.ChildByFieldName("parameters", lang); params != nil {
-				bindTSPattern(params, line, false)
+				bindTSPattern(params, line, declareTS(false))
 			} else if param := n.ChildByFieldName("parameter", lang); param != nil {
-				bindTSPattern(param, line, false)
+				bindTSPattern(param, line, declareTS(false))
 			}
 			if body := n.ChildByFieldName("body", lang); body != nil {
 				walk(body, body.Type(lang) == "statement_block")
@@ -616,7 +625,7 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 		case "catch_clause":
 			scopes.push()
 			if param := n.ChildByFieldName("parameter", lang); param != nil {
-				bindTSPattern(param, nodeLine(n), false)
+				bindTSPattern(param, nodeLine(n), declareTS(false))
 			}
 			if body := n.ChildByFieldName("body", lang); body != nil {
 				walk(body, body.Type(lang) == "statement_block")
@@ -726,7 +735,7 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 					}
 					flushEvicted(evicted)
 				} else if nameNode != nil {
-					bindTSPattern(nameNode, nodeLine(decl), isVar)
+					bindTSPattern(nameNode, nodeLine(decl), declareTS(isVar))
 				}
 				if kind != varPerfElapsed && valNode != nil {
 					walk(valNode, false)
@@ -738,13 +747,22 @@ func scanTSAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byte)
 			op := n.ChildByFieldName("operator", lang)
 			left := n.ChildByFieldName("left", lang)
 			right := n.ChildByFieldName("right", lang)
-			if (op == nil || op.Text(src) == "=") && left != nil && left.Type(lang) == "identifier" {
-				kind := classifyTSRHS(right)
-				flushEvicted(scopes.assign(left.Text(src), kind, nodeLine(n)))
-				if kind != varPerfElapsed && right != nil {
-					walk(right, false)
+			if (op == nil || op.Text(src) == "=") && left != nil {
+				if left.Type(lang) == "identifier" {
+					kind := classifyTSRHS(right)
+					flushEvicted(scopes.assign(left.Text(src), kind, nodeLine(n)))
+					if kind != varPerfElapsed && right != nil {
+						walk(right, false)
+					}
+					return
 				}
-				return
+				if left.Type(lang) == "array_pattern" || left.Type(lang) == "object_pattern" {
+					bindTSPattern(left, nodeLine(n), assignTS)
+					if right != nil {
+						walk(right, false)
+					}
+					return
+				}
 			}
 
 		case "call_expression":
@@ -1071,8 +1089,12 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		}
 	}
 
-	var assignPyTarget func(left, right *gotreesitter.Node)
-	assignPyTarget = func(left, right *gotreesitter.Node) {
+	type pyAssign struct {
+		name string
+		kind pyBindKind
+	}
+	var collectPyAssigns func(left, right *gotreesitter.Node, out *[]pyAssign)
+	collectPyAssigns = func(left, right *gotreesitter.Node, out *[]pyAssign) {
 		left = unwrapParen(left)
 		right = unwrapParen(right)
 		if left == nil {
@@ -1080,18 +1102,16 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 		}
 		switch left.Type(lang) {
 		case "identifier":
-			if right == nil {
-				setBinding(left.Text(src), pyBindNone)
-				return
+			kind := pyBindNone
+			if right != nil {
+				switch {
+				case isPyClockSub(right, true):
+					kind = pyBindElapsedVal
+				case isPyClockCall(right):
+					kind = pyBindClockVal
+				}
 			}
-			switch {
-			case isPyClockSub(right, true):
-				setBinding(left.Text(src), pyBindElapsedVal)
-			case isPyClockCall(right):
-				setBinding(left.Text(src), pyBindClockVal)
-			default:
-				setBinding(left.Text(src), pyBindNone)
-			}
+			*out = append(*out, pyAssign{name: left.Text(src), kind: kind})
 		case "pattern_list", "tuple_pattern", "list_pattern":
 			if right != nil && (right.Type(lang) == "tuple" || right.Type(lang) == "list" || right.Type(lang) == "expression_list") &&
 				left.NamedChildCount() == right.NamedChildCount() {
@@ -1106,15 +1126,26 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 				}
 				if !hasSplat {
 					for i := range left.NamedChildCount() {
-						assignPyTarget(left.NamedChild(i), right.NamedChild(i))
+						collectPyAssigns(left.NamedChild(i), right.NamedChild(i), out)
 					}
 					return
 				}
 			}
-			clearPyTarget(left)
+			for i := range left.NamedChildCount() {
+				collectPyAssigns(left.NamedChild(i), nil, out)
+			}
 		case "list_splat_pattern":
-			clearPyTarget(left)
+			for i := range left.NamedChildCount() {
+				collectPyAssigns(left.NamedChild(i), nil, out)
+			}
 		default:
+		}
+	}
+	assignPyTarget := func(left, right *gotreesitter.Node) {
+		var updates []pyAssign
+		collectPyAssigns(left, right, &updates)
+		for _, u := range updates {
+			setBinding(u.name, u.kind)
 		}
 	}
 
@@ -1169,6 +1200,18 @@ func scanPythonAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []b
 				branches = append(branches, base)
 			}
 			scopes = mergePyScopes(base, branches)
+			return
+
+		case "for_statement":
+			walk(n.ChildByFieldName("right", lang))
+			base := clonePyScopes(scopes)
+			scopes = clonePyScopes(base)
+			clearPyTarget(n.ChildByFieldName("left", lang))
+			walk(n.ChildByFieldName("body", lang))
+			if alt := n.ChildByFieldName("alternative", lang); alt != nil {
+				walk(alt)
+			}
+			scopes = mergePyScopes(base, [][]pyScope{base, scopes})
 			return
 
 		case "import_statement":
@@ -1412,7 +1455,7 @@ func scanRustAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byt
 				}
 			}
 		case "mut_pattern", "ref_pattern", "reference_pattern",
-			"parameters", "closure_parameters", "tuple_pattern",
+			"parameters", "closure_parameters", "tuple_pattern", "match_pattern",
 			"slice_pattern", "struct_pattern", "tuple_struct_pattern", "captured_pattern":
 			for i := range n.NamedChildCount() {
 				bindRustPattern(n.NamedChild(i), line)
@@ -1568,7 +1611,12 @@ func scanRustAST(root *gotreesitter.Node, lang *gotreesitter.Language, src []byt
 					continue
 				}
 				scopes = base.clone()
+				scopes.push()
+				if pat := ch.ChildByFieldName("pattern", lang); pat != nil {
+					bindRustPattern(pat, nodeLine(ch))
+				}
 				walkRust(ch, inTest, false)
+				scopes.pop()
 				branches = append(branches, scopes)
 			}
 			if len(branches) > 0 {

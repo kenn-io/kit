@@ -721,4 +721,49 @@ fn destructure_and_branch(started: Instant) {
 	swiftFindings := Scan("Tests/App/BranchTests.swift", []byte(swiftSrc))
 	require.Len(t, swiftFindings, 1)
 	assert.Equal(t, 8, swiftFindings[0].Line)
+
+	tsDestructAssign := `
+it("destructuring assignment clears elapsed", () => {
+  const start = Date.now()
+  let elapsed = Date.now() - start
+  ;[elapsed] = [0]
+  expect(elapsed).toBeLessThan(10)
+  elapsed = Date.now() - start
+  ;({ elapsed } = obj)
+  expect(elapsed).toBeLessThan(10)
+})
+`
+	assert.Empty(t, Scan("web/destruct_assign.test.ts", []byte(tsDestructAssign)))
+
+	pySimulLoop := `
+import time
+
+def test_simul_and_loop():
+    start = time.monotonic()
+    start, elapsed = 0, time.monotonic() - start
+    assert elapsed < 1.0
+    for elapsed in range(5):
+        assert elapsed < 10
+    assert elapsed < 1.0
+`
+	pySimulFindings := Scan("tests/test_simul_loop.py", []byte(pySimulLoop))
+	require.Len(t, pySimulFindings, 2)
+	assert.Equal(t, 7, pySimulFindings[0].Line)
+	assert.Equal(t, 10, pySimulFindings[1].Line)
+
+	rustMatchShadow := `
+#[test]
+fn match_arm_shadow(started: Instant) {
+    let elapsed = started.elapsed();
+    match count {
+        elapsed => {
+            assert!(elapsed < 10);
+        }
+    }
+    assert!(elapsed < Duration::from_secs(1));
+}
+`
+	rustMatchFindings := Scan("rust/src/match_shadow.rs", []byte(rustMatchShadow))
+	require.Len(t, rustMatchFindings, 1)
+	assert.Equal(t, 10, rustMatchFindings[0].Line)
 }

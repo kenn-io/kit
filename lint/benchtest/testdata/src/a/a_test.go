@@ -1907,4 +1907,29 @@ func TestNamedReturnsLocalFactoriesAndParallelResume(t *testing.T) {
 		t.Parallel()
 	})
 	preFn = prePauseUnreachedMemHelper
+
+	// Copying a package-level SQL generator constant into a local variable still reports.
+	q := copiedBigSQLConst // want "SQL generate_series generates 5000 rows"
+	_ = q
+
+	// Factory-returned callback passed to synctest.Test honors bubble context.
+	makeBubbleFn := func() func(*testing.T) {
+		return func(t *testing.T) {
+			s := time.Now()
+			doWork()
+			assert.Less(t, time.Since(s), time.Second)
+		}
+	}
+	synctest.Test(t, makeBubbleFn())
+
+	// Generic helper passed with explicit type arguments to require.Eventually stays exempt.
+	require.Eventually(t, genericPollingHelper[int], 5*time.Second, 50*time.Millisecond)
+}
+
+const copiedBigSQLConst = "SELECT * FROM generate_series(1, 5000)"
+
+func genericPollingHelper[T any]() bool {
+	start := time.Now()
+	doWork()
+	return time.Since(start) > time.Millisecond
 }

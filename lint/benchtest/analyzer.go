@@ -1828,6 +1828,14 @@ func (fc *funcChecker) resolveHelperRef(e ast.Expr, state *wallState) *helperRef
 		if obj := fc.pass.TypesInfo.Uses[x.Sel]; obj != nil && fc.helpers[obj] != nil {
 			return &helperRef{helpers: map[types.Object]bool{obj: true}}
 		}
+	case *ast.IndexExpr:
+		if isFuncTypeExpr(fc.pass, x) {
+			return fc.resolveHelperRef(x.X, state)
+		}
+	case *ast.IndexListExpr:
+		if isFuncTypeExpr(fc.pass, x) {
+			return fc.resolveHelperRef(x.X, state)
+		}
 	case *ast.CallExpr:
 		if refs := fc.callReturnRefs[x]; len(refs) > 0 && refs[0] != nil {
 			return refs[0].clone()
@@ -2037,13 +2045,25 @@ func (fc *funcChecker) walkExprValue(expr ast.Expr, state *wallState) {
 	}
 	switch u := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		return
-	case *ast.SelectorExpr:
-		if obj := fc.pass.TypesInfo.Uses[u.Sel]; obj != nil && fc.helpers[obj] != nil {
+		if fc.helpers != nil && isFuncTypeExpr(fc.pass, expr) {
 			return
 		}
-		fc.walkExpr(u.X, state)
-		return
+	case *ast.SelectorExpr:
+		if fc.helpers != nil && isFuncTypeExpr(fc.pass, expr) {
+			if obj := fc.pass.TypesInfo.Uses[u.Sel]; obj != nil && fc.helpers[obj] != nil {
+				return
+			}
+		}
+	case *ast.IndexExpr:
+		if fc.helpers != nil && isFuncTypeExpr(fc.pass, expr) {
+			fc.walkExprValue(u.X, state)
+			return
+		}
+	case *ast.IndexListExpr:
+		if fc.helpers != nil && isFuncTypeExpr(fc.pass, expr) {
+			fc.walkExprValue(u.X, state)
+			return
+		}
 	case *ast.CallExpr:
 		fc.push(u)
 		fc.walkCallExpr(u, state, true)
@@ -2054,8 +2074,9 @@ func (fc *funcChecker) walkExprValue(expr ast.Expr, state *wallState) {
 }
 
 func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureReturn bool) {
-	checkMemProbe(fc.pass, e, fc.inBubble(e), fc.reportf)
-	if !fc.inBubble(e) {
+	inBubble := fc.inBubbleContext(e)
+	checkMemProbe(fc.pass, e, inBubble, fc.reportf)
+	if !inBubble {
 		if fc.reporting && (astutil.IsPackageFunc(fc.pass, e, "time", "Since") || fc.isWallSubCall(e, state)) && !fc.inPollingLoopExpr() {
 			fc.hasTimedMeasure = true
 		}
@@ -2221,7 +2242,7 @@ func (fc *funcChecker) walkExpr(expr ast.Expr, state *wallState) {
 		}
 
 	case *ast.BinaryExpr:
-		if !fc.inBubble(e) && isOrderOp(e.Op) && (fc.isWallDur(e.X, state) || fc.isWallDur(e.Y, state)) {
+		if !fc.inBubbleContext(e) && isOrderOp(e.Op) && (fc.isWallDur(e.X, state) || fc.isWallDur(e.Y, state)) {
 			if !fc.inPollingLoopExpr() {
 				fc.reportf(e.Pos(), "wall-clock duration comparison in Test function makes the test timing-dependent; move timing measurements to func Benchmark* or run under testing/synctest")
 			}
