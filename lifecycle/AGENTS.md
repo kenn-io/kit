@@ -36,6 +36,10 @@ does belong to the caller.
   `Stop` runs nothing and returns an error that wraps the first one, so a
   retry never reports success. A `Stop` whose context ended before it ran any
   hook is not final, and a later `Stop` runs the hooks.
+- A `Stop` that finds no stop hook left to run returns what the hooks reported
+  when they ran. Every caller learns how the stop went, whichever call ran the
+  hooks. `Run` and `Start` depend on this when another caller's `Stop` ran the
+  hooks before their own.
 - A stop run after a failure or at shutdown uses
   `context.WithoutCancel(ctx)` with the fx stop timeout, because the stop must
   outlive the cancellation that began it.
@@ -44,11 +48,14 @@ does belong to the caller.
   that has not returned when `Stop` is called, or is called later, runs the
   stop hooks and returns an error, even when its last start hook had begun:
   that `Stop` may have run out of time while it waited.
+- A stop is asked for when the context ends, a component requests shutdown, or
+  `Stop` is called. `Run` returns once a stop is asked for, and returns what
+  the stop hooks reported. Never let `Run` keep waiting after a `Stop`: the
+  application holds nothing by then.
 - In `Run`, a stop asked for before startup finishes is a clean exit, whatever
-  the start hook that was running returns: the context ends, a component
-  requests shutdown, or `Stop` is called. `Run` then returns only what the
-  stop hooks report. `Run` reads each request itself to decide that. The hook
-  returns its own error, and the goroutine that cancels the start on a
+  the start hook that was running returns. `Run` then returns only what the
+  stop hooks reported. `Run` reads each request itself to decide that. The
+  hook returns its own error, and the goroutine that cancels the start on a
   shutdown request may not have run yet.
 - Never install a signal handler. The caller cancels the context it passes.
 - `Workers` never cancels a worker's context. `Attach` registers `Wait` as its

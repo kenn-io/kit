@@ -190,26 +190,53 @@ func TestRunTreatsShutdownBeforeStartupFinishesAsCleanExit(t *testing.T) {
 }
 
 // A Stop called while Run starts the application ends the start, like a
-// shutdown request. Run then reports how the cleanup went, whatever the start
-// hook that was running returns.
-func TestRunTreatsStopDuringStartupAsCleanExit(t *testing.T) {
+// shutdown request. Run then reports how the cleanup went and drops the error
+// of the start hook that was running. The Stop that came first runs the stop
+// hooks, and Run must still report their failure.
+func TestRunReportsOnlyTheCleanupWhenStopIsCalledDuringStartup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var stopped stopLog
+		unflushed := errors.New("flush store: disk full")
+		portTaken := errors.New("listen: address already in use")
+		flushes := 0
 		var app *lifecycle.App
 		stopResult := make(chan error, 1)
 		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
-			lc.Append(stopped.hook("store"))
+			lc.Append(fx.Hook{OnStop: func(context.Context) error {
+				flushes++
+				return unflushed
+			}})
 			lc.Append(fx.Hook{OnStart: func(context.Context) error {
 				go func() { stopResult <- app.Stop(t.Context()) }()
 				// Stop has been called and waits for this hook to return.
 				synctest.Wait()
-				return errors.New("listen: address already in use")
+				return portTaken
 			}})
 		}))
 		require.NoError(t, err)
 
-		require.NoError(t, app.Run(t.Context()))
-		require.NoError(t, <-stopResult)
+		err = app.Run(t.Context())
+		require.ErrorIs(t, err, unflushed)
+		require.NotErrorIs(t, err, portTaken)
+		require.ErrorIs(t, <-stopResult, unflushed)
+		require.Equal(t, 1, flushes, "the stop hook must run once, whichever call ran it")
+	})
+}
+
+// A Stop called while Run is serving releases everything the application
+// holds, so Run must return instead of waiting for its context.
+func TestRunReturnsWhenStopIsCalled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var stopped stopLog
+		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
+			lc.Append(stopped.hook("store"))
+		}))
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() { done <- app.Run(t.Context()) }()
+		synctest.Wait()
+
+		require.NoError(t, app.Stop(t.Context()))
+		require.NoError(t, <-done)
 		require.Equal(t, stopLog{"store"}, stopped)
 	})
 }
