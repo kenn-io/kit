@@ -2,6 +2,7 @@ package sqlitevec_test
 
 import (
 	"database/sql"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -90,6 +91,28 @@ func TestQueryGenerationWindowPrefixDeclinesMissingDistance(t *testing.T) {
 	hits, ok := w.Prefix(2)
 	assert.False(t, ok)
 	assert.Nil(t, hits)
+}
+
+func TestQueryGenerationWindowPrefixSurvivesInPlaceFiltering(t *testing.T) {
+	_, store := setupMetricStore(t, vector.MetricL2)
+	ctx := t.Context()
+	for _, windowLimit := range []int{3, 10} {
+		w, err := store.QueryGenerationWindow(ctx, 1, metricQuery, windowLimit)
+		require.NoError(t, err)
+		fresh, err := store.QueryGeneration(ctx, 1, metricQuery, 2)
+		require.NoError(t, err)
+		w.Hits = slices.DeleteFunc(w.Hits, func(hit vector.Hit[int64]) bool { return hit.Doc == fresh[0].Doc })
+		hits, ok := w.Prefix(2)
+		require.True(t, ok)
+		assert.Equal(t, fresh, hits)
+		if !w.HasProbe {
+			fresh, err = store.QueryGeneration(ctx, 1, metricQuery, 10)
+			require.NoError(t, err)
+			hits, ok = w.Prefix(10)
+			require.True(t, ok)
+			assert.Equal(t, fresh, hits)
+		}
+	}
 }
 
 func TestBuildCandidateQueryComposesAndAppliesFilterBeforeResultLimit(t *testing.T) {

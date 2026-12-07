@@ -20,12 +20,12 @@ type Window[K comparable] struct {
 	Hits       []vector.Hit[K]
 	ProbeScore float32
 	HasProbe   bool
-	neighbors  []windowNeighbor
+	neighbors  []windowNeighbor[K]
 }
 
-type windowNeighbor struct {
+type windowNeighbor[K comparable] struct {
 	distance sql.NullFloat64
-	hits     int
+	hit      *vector.Hit[K]
 }
 
 // Prefix returns the hits from the first limit raw neighbors when they match a
@@ -39,13 +39,20 @@ func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
 		if w.HasProbe {
 			return nil, false
 		}
-		return append([]vector.Hit[K](nil), w.Hits...), true
+		limit = len(w.neighbors)
+	} else {
+		before, after := w.neighbors[limit-1].distance, w.neighbors[limit].distance
+		if !w.neighbors[0].distance.Valid || !before.Valid || !after.Valid || !(before.Float64 < after.Float64) {
+			return nil, false
+		}
 	}
-	before, after := w.neighbors[limit-1].distance, w.neighbors[limit].distance
-	if !w.neighbors[0].distance.Valid || !before.Valid || !after.Valid || !(before.Float64 < after.Float64) {
-		return nil, false
+	var hits []vector.Hit[K]
+	for _, neighbor := range w.neighbors[:limit] {
+		if neighbor.hit != nil {
+			hits = append(hits, *neighbor.hit)
+		}
 	}
-	return append([]vector.Hit[K](nil), w.Hits[:w.neighbors[limit-1].hits]...), true
+	return hits, true
 }
 
 // CandidateQuery describes a bounded chunk search in a single generation.
@@ -173,6 +180,7 @@ ORDER BY ranked.raw_rank`
 		if err := rows.Scan(&doc, &chunk, &revision, &distance, &rank); err != nil {
 			return Window[K]{}, fmt.Errorf("scan generation window: %w", err)
 		}
+		neighbor := windowNeighbor[K]{distance: distance}
 		if doc.Valid || rank == limit {
 			if !distance.Valid {
 				return Window[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
@@ -184,10 +192,11 @@ ORDER BY ranked.raw_rank`
 			if rank == limit {
 				out.ProbeScore, out.HasProbe = score, true
 			} else {
-				out.Hits = append(out.Hits, vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score})
+				neighbor.hit = &vector.Hit[K]{Doc: doc.V, ChunkIndex: chunk.V, Revision: revision, Score: score}
+				out.Hits = append(out.Hits, *neighbor.hit)
 			}
 		}
-		out.neighbors = append(out.neighbors, windowNeighbor{distance: distance, hits: len(out.Hits)})
+		out.neighbors = append(out.neighbors, neighbor)
 	}
 	if err := rows.Err(); err != nil {
 		return Window[K]{}, fmt.Errorf("read generation window: %w", err)
