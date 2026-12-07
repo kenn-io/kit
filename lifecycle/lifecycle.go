@@ -269,10 +269,14 @@ func withUnwind(err, unwindErr error) error {
 // Stop runs the stop hooks newest first, each at most once, until ctx ends.
 // It waits for a hook that is still running when ctx ends. The hooks after it
 // do not run, because they would close what the unfinished hook may still be
-// using; the error says how many. That stop is final: every later call runs
-// nothing and returns an error that wraps the first one, so a retry cannot
-// close what the unfinished hook is using. A call whose ctx ended before it
-// ran any hook has left nothing unfinished, and a later call runs the hooks.
+// using; the error says how many.
+//
+// A Stop that ran a hook, ran out of time, and returns an error is final,
+// with or without hooks left to run. Every later call runs nothing and
+// returns an error that wraps the first one, so a retry can neither close
+// what the unfinished hook is using nor report success. A call whose ctx
+// ended before it ran any hook has left nothing unfinished, and a later call
+// runs the hooks.
 //
 // No start hook begins once Stop has been called. When a start hook is
 // running, Stop waits for it to return before it runs the stop hooks, and the
@@ -293,15 +297,18 @@ func (a *App) Stop(ctx context.Context) error {
 		}
 		errs = append(errs, stop(ctx))
 	}
+	// The deadline passed. A stop that had run a hook by then and reports an
+	// error may have left that hook unfinished, whether or not hooks were
+	// left after it, so it is final.
+	ranHook := len(errs) > 0
 	if skipped := a.hooks.pendingStops(); skipped > 0 {
-		err := errors.Join(append(errs, fmt.Errorf("lifecycle: %d stop hooks did not run: %w", skipped, context.Cause(ctx)))...)
-		// Only a stop that ran a hook has left one unfinished.
-		if len(errs) > 0 {
-			a.unfinished = err
-		}
-		return err
+		errs = append(errs, fmt.Errorf("lifecycle: %d stop hooks did not run: %w", skipped, context.Cause(ctx)))
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	if ranHook && err != nil {
+		a.unfinished = err
+	}
+	return err
 }
 
 // Done is closed once a component has requested shutdown.

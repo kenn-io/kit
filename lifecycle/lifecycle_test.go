@@ -325,29 +325,43 @@ func TestRunStartsNoHookAfterShutdownIsRequested(t *testing.T) {
 }
 
 // A stop that ran out of time left a hook unfinished. A retry must not run
-// the hooks after it, which would close what the unfinished hook is using.
-func TestStopIsFinalOnceDeadlinePassesWithHooksLeft(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var stopped stopLog
-		unjoined := errors.New("workers did not stop")
-		app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
-			lc.Append(stopped.hook("store"))
-			lc.Append(fx.Hook{OnStop: func(ctx context.Context) error {
-				<-ctx.Done()
-				return errors.Join(unjoined, ctx.Err())
-			}})
-		}))
-		require.NoError(t, err)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		require.ErrorIs(t, app.Stop(ctx), unjoined)
+// the hooks after it, which would close what the unfinished hook is using,
+// and must not report success when that hook was the last one.
+func TestStopIsFinalOnceDeadlinePassesInAHook(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// storeHook registers a stop hook that runs after the unfinished one.
+		storeHook bool
+	}{
+		{name: "hooks_left", storeHook: true},
+		{name: "last_hook"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var stopped stopLog
+				unjoined := errors.New("workers did not stop")
+				app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle) {
+					if tt.storeHook {
+						lc.Append(stopped.hook("store"))
+					}
+					lc.Append(fx.Hook{OnStop: func(ctx context.Context) error {
+						<-ctx.Done()
+						return errors.Join(unjoined, ctx.Err())
+					}})
+				}))
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				require.ErrorIs(t, app.Stop(ctx), unjoined)
 
-		err = app.Stop(t.Context())
+				err = app.Stop(t.Context())
 
-		require.ErrorIs(t, err, unjoined)
-		require.ErrorContains(t, err, "no stop hook ran, because an earlier Stop ran out of time")
-		require.Empty(t, stopped, "a retried stop closed the store under the unfinished hook")
-	})
+				require.ErrorIs(t, err, unjoined)
+				require.ErrorContains(t, err, "no stop hook ran, because an earlier Stop ran out of time")
+				require.Empty(t, stopped, "a retried stop closed the store under the unfinished hook")
+			})
+		})
+	}
 }
 
 func TestStopRunsHooksAfterCallWhoseContextHadEnded(t *testing.T) {

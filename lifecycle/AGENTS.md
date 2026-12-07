@@ -31,9 +31,11 @@ does belong to the caller.
 - Stop hooks run newest first, each at most once. When the deadline passes,
   the running hook is waited for, the hooks after it do not run, and the error
   says how many were skipped. Those hooks would close what the unfinished hook
-  may still be using. That `Stop` is final: every later `Stop` runs nothing
-  and returns an error that wraps the first one. A `Stop` whose context ended
-  before it ran any hook is not final, and a later `Stop` runs the hooks.
+  may still be using. A `Stop` that ran a hook, ran out of time, and returns an
+  error is final, even when the unfinished hook was the last one: every later
+  `Stop` runs nothing and returns an error that wraps the first one, so a
+  retry never reports success. A `Stop` whose context ended before it ran any
+  hook is not final, and a later `Stop` runs the hooks.
 - A stop run after a failure or at shutdown uses
   `context.WithoutCancel(ctx)` with the fx stop timeout, because the stop must
   outlive the cancellation that began it.
