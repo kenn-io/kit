@@ -47,7 +47,7 @@ func claudeHooksDisabled(ctx context.Context, user map[string]any, cwd string) (
 	if runtime.GOOS != "windows" {
 		// Claude keeps local settings at the main checkout root on Unix.
 		// https://code.claude.com/docs/en/settings#where-claude-code-keeps-the-local-file-in-a-git-repository
-		root, err := claudeMainRoot(ctx, cwd, isAppleGit())
+		root, err := claudeMainRoot(ctx, cwd, isAppleGit(), "/usr/bin/xcode-select")
 		if err != nil && !gitcmd.IsExitCode(err, 128) && !errors.Is(err, exec.ErrNotFound) {
 			return false, err
 		}
@@ -88,9 +88,9 @@ func isAppleGit() bool {
 	return err == nil && sameConfigPath(path, "/usr/bin/git")
 }
 
-func claudeMainRoot(ctx context.Context, cwd string, appleGit bool) (string, error) {
+func claudeMainRoot(ctx context.Context, cwd string, appleGit bool, xcodeSelect string) (string, error) {
 	if appleGit {
-		err := exec.CommandContext(ctx, "xcode-select", "--print-path").Run() //nolint:forbidigo // macOS only.
+		err := exec.CommandContext(ctx, xcodeSelect, "--print-path").Run() //nolint:forbidigo // This macOS command cannot open a Windows console.
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

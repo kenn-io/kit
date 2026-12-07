@@ -572,10 +572,11 @@ func TestClaudeMainRootAppleGit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			selectPath := filepath.Join(t.TempDir(), "xcode-select")
 			gitMarker := filepath.Join(dir, "git-ran")
 			selectMarker := filepath.Join(dir, "select-ran")
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(fmt.Sprintf("#!/bin/sh\n: > %q\nexit 0\n", gitMarker)), 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "xcode-select"), []byte("#!/bin/sh\n: > \"$SELECT_MARKER\"\nexit "+tc.selectExit+"\n"), 0o700))
+			require.NoError(t, os.WriteFile(selectPath, []byte("#!/bin/sh\n: > \"$SELECT_MARKER\"\nexit "+tc.selectExit+"\n"), 0o700))
 			t.Setenv("PATH", dir)
 			t.Setenv("SELECT_MARKER", selectMarker)
 			ctx := t.Context()
@@ -584,7 +585,7 @@ func TestClaudeMainRootAppleGit(t *testing.T) {
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			_, err := claudeMainRoot(ctx, dir, tc.appleGit)
+			_, err := claudeMainRoot(ctx, dir, tc.appleGit, selectPath)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 			} else {
@@ -596,6 +597,54 @@ func TestClaudeMainRootAppleGit(t *testing.T) {
 			assert.Equal(t, tc.wantSelect, selectErr == nil)
 		})
 	}
+}
+
+func TestCheckClaudeAppleGitWithoutDeveloperTools(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires Apple's git")
+	}
+	if err := exec.CommandContext(t.Context(), "/usr/bin/xcode-select", "--print-path").Run(); err == nil {
+		t.Skip("developer tools are selected")
+	}
+	t.Chdir(t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	opts := InstallOptions{Executable: executable, Arguments: []string{"example-marker"}, Marker: "example-marker", Hooks: []Hook{{Event: EventStop}}}
+	_, err = Install(AgentClaude, opts)
+	require.NoError(t, err)
+	bin := t.TempDir()
+	require.NoError(t, os.Symlink("/usr/bin/git", filepath.Join(bin, "git")))
+	t.Setenv("PATH", bin)
+	result, err := Check(t.Context(), AgentClaude, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckOK, result.State, result.Reason)
+}
+
+func TestCheckClaudeAppleGitWithRestrictedPath(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires Apple's git and developer tools")
+	}
+	if err := exec.CommandContext(t.Context(), "/usr/bin/xcode-select", "--print-path").Run(); err != nil {
+		t.Skip("developer tools are not selected")
+	}
+	repo := gittest.NewRepoWithCommit(t)
+	repo.WriteFile(".claude/settings.local.json", `{"disableAllHooks":true}`)
+	workspace := filepath.Join(repo.Root, "subdir")
+	require.NoError(t, os.Mkdir(workspace, 0o700))
+	t.Chdir(workspace)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	opts := InstallOptions{Executable: executable, Arguments: []string{"example-marker"}, Marker: "example-marker", Hooks: []Hook{{Event: EventStop}}}
+	_, err = Install(AgentClaude, opts)
+	require.NoError(t, err)
+	bin := t.TempDir()
+	require.NoError(t, os.Symlink("/usr/bin/git", filepath.Join(bin, "git")))
+	t.Setenv("PATH", bin)
+	result, err := Check(t.Context(), AgentClaude, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckDisabled, result.State, result.Reason)
 }
 
 func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
