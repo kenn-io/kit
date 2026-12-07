@@ -21,8 +21,13 @@ type Window[K comparable] struct {
 	Hits       []vector.Hit[K]
 	ProbeScore float32
 	HasProbe   bool
-	neighbors  []windowNeighbor[K]
-	hasProbe   bool
+}
+
+// PrefixWindow contains a window and the raw neighbors needed to certify prefixes.
+type PrefixWindow[K comparable] struct {
+	Window[K]
+	neighbors []windowNeighbor[K]
+	hasProbe  bool
 }
 
 type windowNeighbor[K comparable] struct {
@@ -37,7 +42,7 @@ type windowNeighbor[K comparable] struct {
 // Prefix uses the window's private snapshot, ignoring edits to exported Window
 // fields. When limit includes every captured raw neighbor, it may return the
 // original probe hit.
-func (w Window[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
+func (w PrefixWindow[K]) Prefix(limit int) ([]vector.Hit[K], bool) {
 	if limit < 1 || w.neighbors == nil {
 		return nil, false
 	}
@@ -176,15 +181,71 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 		return Window[K]{}, err
 	}
 	text := s.candidateCTEs(layout, "", "", true) + `
+SELECT doc_key, chunk_index, revision, distance, 0 AS is_probe, vec_rowid FROM candidates
+UNION ALL
+SELECT NULL, NULL, NULL, distance, 1, rowid FROM ranked WHERE raw_rank = ?
+ORDER BY is_probe, distance, vec_rowid`
+	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit-1, limit)...)
+	if err != nil {
+		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out Window[K]
+	for rows.Next() {
+		var doc sql.Null[K]
+		var chunk sql.Null[int]
+		var candidate vector.Hit[K]
+		var distance sql.NullFloat64
+		var isProbe bool
+		var rowid int64
+		if err := rows.Scan(&doc, &chunk, &candidate.Revision, &distance, &isProbe, &rowid); err != nil {
+			return Window[K]{}, fmt.Errorf("scan generation window: %w", err)
+		}
+		if !distance.Valid {
+			return Window[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+		}
+		score, err := layout.score(distance.Float64)
+		if err != nil {
+			return Window[K]{}, err
+		}
+		if isProbe {
+			out.ProbeScore, out.HasProbe = score, true
+		} else {
+			candidate.Doc, candidate.ChunkIndex = doc.V, chunk.V
+			candidate.Score = score
+			out.Hits = append(out.Hits, candidate)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Window[K]{}, fmt.Errorf("read generation window: %w", err)
+	}
+	return out, nil
+}
+
+// QueryGenerationPrefixWindow returns at most limit current candidates plus a raw
+// boundary probe, using one materialized KNN scan. Revision, score and probe
+// come from the same statement. limit must be positive.
+func (s *Store[K, G]) QueryGenerationPrefixWindow(ctx context.Context, gen G, query vector.Vector, limit int) (PrefixWindow[K], error) {
+	if limit <= 0 {
+		return PrefixWindow[K]{}, errors.New("sqlitevec: window limit must be positive")
+	}
+	if limit == math.MaxInt {
+		return PrefixWindow[K]{}, errors.New("sqlitevec: window limit too large")
+	}
+	layout, queryArgs, err := s.prepareQuery(ctx, gen, query)
+	if err != nil {
+		return PrefixWindow[K]{}, err
+	}
+	text := s.candidateCTEs(layout, "", "", true) + `
 SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
 FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
 ORDER BY ranked.raw_rank`
 	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit)...)
 	if err != nil {
-		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
+		return PrefixWindow[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	out := Window[K]{neighbors: make([]windowNeighbor[K], 0)}
+	out := PrefixWindow[K]{neighbors: make([]windowNeighbor[K], 0)}
 	for rows.Next() {
 		var doc sql.Null[K]
 		var chunk sql.Null[int]
@@ -192,16 +253,16 @@ ORDER BY ranked.raw_rank`
 		var distance sql.NullFloat64
 		var rank int
 		if err := rows.Scan(&doc, &chunk, &revision, &distance, &rank); err != nil {
-			return Window[K]{}, fmt.Errorf("scan generation window: %w", err)
+			return PrefixWindow[K]{}, fmt.Errorf("scan generation window: %w", err)
 		}
 		neighbor := windowNeighbor[K]{distance: distance}
 		if doc.Valid || rank == limit {
 			if !distance.Valid {
-				return Window[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
+				return PrefixWindow[K]{}, fmt.Errorf("sqlitevec: %w", vector.ErrNonFinite)
 			}
 			score, err := layout.score(distance.Float64)
 			if err != nil {
-				return Window[K]{}, err
+				return PrefixWindow[K]{}, err
 			}
 			if rank == limit {
 				out.ProbeScore, out.HasProbe, out.hasProbe = score, true, true
@@ -218,7 +279,7 @@ ORDER BY ranked.raw_rank`
 		out.neighbors = append(out.neighbors, neighbor)
 	}
 	if err := rows.Err(); err != nil {
-		return Window[K]{}, fmt.Errorf("read generation window: %w", err)
+		return PrefixWindow[K]{}, fmt.Errorf("read generation window: %w", err)
 	}
 	return out, nil
 }

@@ -267,8 +267,8 @@ that drives the real code.
   freshness checks. Raw probes survive source filtering; an empty result
   window can still have more raw neighbors. Candidate limits precede source
   filters; result limits follow them.
-- A wide sqlitevec window matches a narrower search only when `Prefix`
-  certifies it. vec0 search limits cannot exceed 4096.
+- A wide sqlitevec `QueryGenerationPrefixWindow` result matches a narrower
+  search only when `Prefix` certifies it. vec0 search limits cannot exceed 4096.
 - `BuildFilteredQuery` is the exact alternative to raw KNN windows: apply
   source eligibility and the shared freshness predicate before scoring, select
   the best chunk per optional source group, then limit results. Its work scales
