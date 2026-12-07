@@ -552,6 +552,56 @@ func TestCheckClaudeSettingsPrecedence(t *testing.T) {
 	}
 }
 
+func TestClaudeMainRootAppleGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts require Unix")
+	}
+	for _, tc := range []struct {
+		name       string
+		appleGit   bool
+		selectExit string
+		cancel     bool
+		wantGit    bool
+		wantErr    error
+	}{
+		{"no developer tools", true, "2", false, false, exec.ErrNotFound},
+		{"developer tools selected", true, "0", false, true, nil},
+		{"other git", false, "2", false, true, nil},
+		{"cancelled", true, "0", true, false, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			selectPath := filepath.Join(t.TempDir(), "xcode-select")
+			gitMarker := filepath.Join(dir, "git-ran")
+			probeMarker := filepath.Join(dir, "probe-ran")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(fmt.Sprintf("#!/bin/sh\n: > %q\nexit 0\n", gitMarker)), 0o700))
+			script := "#!/bin/sh\nexit " + tc.selectExit + "\n"
+			if tc.cancel {
+				script = fmt.Sprintf("#!/bin/sh\n: > %q\nexec /bin/sleep 30\n", probeMarker)
+			}
+			require.NoError(t, os.WriteFile(selectPath, []byte(script), 0o700))
+			t.Setenv("PATH", dir)
+			var err error
+			if tc.cancel {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				result := make(chan error, 1)
+				go func() { _, err := claudeMainRoot(ctx, dir, tc.appleGit, selectPath); result <- err }()
+				require.Eventually(t, func() bool { _, err := os.Stat(probeMarker); return err == nil }, 5*time.Second, 10*time.Millisecond)
+				cancel()
+				err = <-result
+			} else {
+				_, err = claudeMainRoot(t.Context(), dir, tc.appleGit, selectPath)
+			}
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+			_, gitErr := os.Stat(gitMarker)
+			assert.Equal(t, tc.wantGit, gitErr == nil)
+		})
+	}
+}
+
 func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Claude keeps local settings in the starting directory on Windows")
@@ -559,11 +609,14 @@ func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name                  string
-		linked, home, foreign bool
-		want                  CheckState
-	}{{"subdirectory", false, false, false, CheckDisabled}, {"linked", true, false, false, CheckDisabled}, {"home", false, true, false, CheckOK}, {"foreign-owned", false, false, true, CheckDisabled}} {
+		name                            string
+		linked, home, foreign, appleGit bool
+		want                            CheckState
+	}{{"subdirectory", false, false, false, false, CheckDisabled}, {"linked", true, false, false, false, CheckDisabled}, {"home", false, true, false, false, CheckOK}, {"foreign-owned", false, false, true, false, CheckDisabled}, {"Apple git finds disabled root settings with restricted PATH", false, false, false, true, CheckDisabled}} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.appleGit && (runtime.GOOS != "darwin" || exec.CommandContext(t.Context(), "/usr/bin/xcode-select", "--print-path").Run() != nil) {
+				t.Skip("requires Apple's git and selected developer tools")
+			}
 			repo := gittest.NewRepoWithCommit(t)
 			rootValue, localValue := `{"disableAllHooks":true}`, `{"disableAllHooks":false}`
 			if tc.foreign {
@@ -595,6 +648,12 @@ func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 			opts := InstallOptions{Executable: executable, Arguments: []string{"example-marker"}, Marker: "example-marker", Hooks: []Hook{{Event: EventStop}}}
 			_, err := Install(AgentClaude, opts)
 			require.NoError(t, err)
+			if tc.appleGit {
+				bin := t.TempDir()
+				require.NoError(t, os.Symlink("/usr/bin/git", filepath.Join(bin, "git")))
+				t.Setenv("PATH", bin)
+				require.True(t, isAppleGit())
+			}
 			result, err := Check(t.Context(), AgentClaude, opts)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, result.State, result.Reason)

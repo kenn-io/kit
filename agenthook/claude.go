@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"go.kenn.io/kit/consolewindow"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitrepo "go.kenn.io/kit/git/repo"
 )
@@ -47,7 +48,7 @@ func claudeHooksDisabled(ctx context.Context, user map[string]any, cwd string) (
 	if runtime.GOOS != "windows" {
 		// Claude keeps local settings at the main checkout root on Unix.
 		// https://code.claude.com/docs/en/settings#where-claude-code-keeps-the-local-file-in-a-git-repository
-		root, err := gitrepo.MainRoot(ctx, cwd)
+		root, err := claudeMainRoot(ctx, cwd, isAppleGit(), "/usr/bin/xcode-select")
 		if err != nil && !gitcmd.IsExitCode(err, 128) && !errors.Is(err, exec.ErrNotFound) {
 			return false, err
 		}
@@ -78,4 +79,28 @@ func claudeHooksDisabled(ctx context.Context, user map[string]any, cwd string) (
 		}
 	}
 	return disabled, nil
+}
+
+func isAppleGit() bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	path, err := exec.LookPath("git")
+	return err == nil && sameConfigPath(path, "/usr/bin/git")
+}
+
+func claudeMainRoot(ctx context.Context, cwd string, appleGit bool, xcodeSelect string) (string, error) {
+	if appleGit {
+		err := consolewindow.CommandContext(ctx, xcodeSelect, "--print-path").Run()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			return "", exec.ErrNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return gitrepo.MainRoot(ctx, cwd)
 }
