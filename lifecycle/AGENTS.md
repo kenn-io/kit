@@ -2,8 +2,8 @@
 
 ## Scope
 
-`lifecycle/` runs the start and stop hooks of an fx application and owns its
-background goroutines. fx builds the dependency graph; this package replaces
+`lifecycle/` runs the start and stop hooks of an fx application, owns its
+background goroutines, and reports the state of each one. fx builds the dependency graph; this package replaces
 `fx.Lifecycle` and `fx.Shutdowner` through `fx.Decorate` and never calls fx's
 own `Start`, `Stop`, or `Run`. Signal handling, readiness records, shutdown
 deadlines, and what each hook does belong to the caller.
@@ -43,8 +43,24 @@ deadlines, and what each hook does belong to the caller.
 - `Workers` never cancels a worker's context. `Attach` registers `Wait` as its
   stop hook, so the application's cancel hook must be registered after
   `Attach` to run before the workers are joined.
-- `Workers.Wait` refuses new workers, drops held ones, and names the workers
-  still running when its context ends.
+- `Workers.Wait` refuses new workers, records the pending ones as cancelled
+  without running them, and names the workers still running when its context
+  ends. `Snapshot` must report exactly those workers as running: derive both
+  from the same entries under `Workers.mu`.
+- `Workers` records a failed worker and imposes no policy. It never stops the
+  other workers, the application, or the process. `Failure` and `Err` expose
+  the first failure so the application can decide.
+- A worker's panic is recovered, recorded as a `*PanicError`, and logged with
+  its stack. The accounting that lets `Wait` return runs in a deferred call,
+  so a worker that panics or calls `runtime.Goexit` is still joined.
+- `Snapshot` keeps one entry for each name, plus one for each further worker
+  running under a name that is already running. Adding a name again replaces
+  its finished or pending entry, so the snapshot stays bounded for a fixed set
+  of names.
+- Changes to `Workers` are additive. `NewWorkers`, `Hold`, `Go`, `Attach`, and
+  `Wait` keep their signatures and behavior.
+- Retry policies and idle or parking helpers for polling workers stay out of
+  this package. An application builds them on top of `Workers`.
 - Update the package documentation when a guarantee or a caller obligation
   changes. It lists what an application must do for the guarantees to hold.
 

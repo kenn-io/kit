@@ -103,6 +103,38 @@
 // OneShot runs one function against a graph, for a command that starts, does
 // its work and exits. Workers also works without fx. A caller that never
 // calls Hold or Attach adds workers with Go and joins them with Wait.
+//
+// # Worker status
+//
+// Workers records what became of each worker, and Snapshot returns a copy of
+// those records for a health or status endpoint: the name, the state, the
+// start and finish times, and the failure. A worker is pending, running,
+// completed, failed or cancelled.
+//
+//   - Pending records a name that is not running yet, with a reason a person
+//     can read. A component that is still initializing is reported this way
+//     while the process stays ready, and adding the worker later replaces the
+//     record. A worker added while the group holds its workers is pending too.
+//   - A worker added with GoErr that returns an error is failed. A worker that
+//     panics is failed with a *PanicError, and the panic and its stack are
+//     logged. The process does not crash.
+//   - A worker that returns context.Canceled, or returns no error after the
+//     group began to stop, is cancelled. So is a worker that was still pending
+//     when the group began to stop.
+//
+// Workers records a failure and leaves the other workers running. What the
+// failure means is the application's decision. An application that only
+// reports it reads Snapshot. An application that stops on it waits on Failure
+// and returns Err:
+//
+//	select {
+//	case <-ctx.Done():
+//	case <-workers.Failure():
+//		return workers.Err()
+//	}
+//
+// When Wait runs out of time it names the workers still running, and those
+// are the workers Snapshot reports as running.
 package lifecycle
 
 import (
