@@ -726,7 +726,7 @@ func TestCheckCodexConformance(t *testing.T) {
 			require.NoError(t, err)
 		case CheckUntrusted:
 			// Only this fixture records trust, through Codex's reported native hash.
-			client, err := codexapp.Start(t.Context(), codex, dir, 10*time.Second)
+			client, err := codexapp.Start(t.Context(), codex, dir, codexapp.DefaultLimit)
 			require.NoError(t, err)
 			defer client.Close()
 			var listed struct {

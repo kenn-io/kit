@@ -3,7 +3,6 @@ package agentmcp
 import (
 	"context"
 	"encoding/json/jsontext"
-	"time"
 
 	"go.kenn.io/kit/internal/codexapp"
 )
@@ -16,7 +15,7 @@ type codexConfig struct {
 }
 
 func checkCodex(ctx context.Context, name string, config codexConfig, result CheckResult) CheckResult {
-	client, err := codexapp.Start(ctx, "codex", "", 10*time.Second)
+	client, err := codexapp.Start(ctx, "codex", "", codexapp.DefaultLimit)
 	if err != nil {
 		return checkProbeError(err, result)
 	}

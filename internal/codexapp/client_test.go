@@ -122,7 +122,7 @@ func TestClientCancellationAndEOF(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			client, startErr := Start(ctx, executable, dir, 10*time.Second)
+			client, startErr := Start(ctx, executable, dir, DefaultLimit)
 			if mode == "initialize-eof" {
 				require.Error(t, startErr)
 			} else {
