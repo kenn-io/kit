@@ -20,14 +20,17 @@
 //     context ends and leaves the hook it was running on another goroutine.
 //   - A stop has one deadline. A hook still running at the deadline is waited
 //     for, and the hooks after it do not run, because they would close what
-//     the unfinished hook may still be using.
+//     the unfinished hook may still be using. That stop is final, so a later
+//     Stop runs nothing either.
 //   - Nothing installs a signal handler. Waiting on fx for shutdown installs
 //     one, which swallows the second interrupt a program may use to force an
 //     exit. The caller handles signals and cancels the context it passes to
 //     Run.
 //
 // Hooks run one at a time on the goroutine that calls Start, Stop or Run. A
-// hook that ignores its context blocks that call until the hook returns.
+// hook that ignores its context blocks that call until the hook returns. A
+// Stop called while a start hook runs waits for that hook, and no later start
+// hook runs.
 //
 // The context passed to Start or Run is the only limit on a start, and
 // fx.StartTimeout has no effect. fx.StopTimeout, 15 seconds unless set,
@@ -108,6 +111,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/dig"
@@ -120,9 +124,17 @@ type App struct {
 	hooks       *hooks
 	shutdown    *shutdowner
 	stopTimeout time.Duration
-	// running is held while hooks run, so no stop hook runs beside a start
-	// hook.
-	running sync.Mutex
+	// running holds one token while hooks run, so no stop hook runs beside a
+	// start hook. It is a channel because a goroutine waiting on a channel is
+	// durably blocked under testing/synctest and one waiting on a mutex is
+	// not, and the tests need to see a Stop that waits for a start hook.
+	running chan struct{}
+	// stopping is set as soon as Stop is called, before Stop waits for a
+	// start hook that is running, so that no later start hook runs.
+	stopping atomic.Bool
+	// unfinished is the error of a Stop whose deadline passed after it had
+	// run a hook. Every later Stop returns it. running guards it.
+	unfinished error
 }
 
 // New builds the application from opts. When a constructor or invoked
@@ -138,6 +150,7 @@ func New(ctx context.Context, logger *slog.Logger, opts ...fx.Option) (*App, err
 	a := &App{
 		hooks:    &hooks{},
 		shutdown: &shutdowner{requested: make(chan struct{})},
+		running:  make(chan struct{}, 1),
 	}
 	app := fx.New(
 		fx.WithLogger(func() fxevent.Logger { return eventLogger(logger) }),
@@ -163,8 +176,9 @@ func eventLogger(logger *slog.Logger) fxevent.Logger {
 	return events
 }
 
-// Start runs the start hooks in registration order. When a hook fails or ctx
-// ends first, Start runs every registered stop hook before it returns.
+// Start runs the start hooks in registration order. When a hook fails, ctx
+// ends first, or Stop is called while a hook runs, Start runs no further start
+// hook and runs every registered stop hook before it returns an error.
 func (a *App) Start(ctx context.Context) error {
 	err := a.start(ctx)
 	if err == nil {
@@ -173,12 +187,13 @@ func (a *App) Start(ctx context.Context) error {
 	return withUnwind(err, a.unwind(ctx))
 }
 
-// errShutdownRequested ends a start that a component asked to stop.
+// errShutdownRequested ends a start that a component or a call to Stop asked
+// to stop.
 var errShutdownRequested = errors.New("lifecycle: shutdown requested during startup")
 
 func (a *App) start(ctx context.Context) error {
-	a.running.Lock()
-	defer a.running.Unlock()
+	a.running <- struct{}{}
+	defer func() { <-a.running }()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -193,6 +208,9 @@ func (a *App) start(ctx context.Context) error {
 		case <-a.shutdown.requested:
 			return errShutdownRequested
 		default:
+		}
+		if a.stopping.Load() {
+			return errShutdownRequested
 		}
 		if err := start(ctx); err != nil {
 			return err
@@ -212,10 +230,21 @@ func withUnwind(err, unwindErr error) error {
 // Stop runs the stop hooks newest first, each at most once, until ctx ends.
 // It waits for a hook that is still running when ctx ends. The hooks after it
 // do not run, because they would close what the unfinished hook may still be
-// using; the error says how many. No start hook runs once Stop has begun.
+// using; the error says how many. That stop is final: every later call
+// returns the same error and runs nothing, so a retry cannot close what the
+// unfinished hook is using. A call whose ctx ended before it ran any hook has
+// left nothing unfinished, and a later call runs the hooks.
+//
+// No start hook begins once Stop has been called. When a start hook is
+// running, Stop waits for it to return before it runs the stop hooks, and the
+// start that was running it returns an error.
 func (a *App) Stop(ctx context.Context) error {
-	a.running.Lock()
-	defer a.running.Unlock()
+	a.stopping.Store(true)
+	a.running <- struct{}{}
+	defer func() { <-a.running }()
+	if a.unfinished != nil {
+		return a.unfinished
+	}
 	a.hooks.dropStarts()
 	var errs []error
 	for ctx.Err() == nil {
@@ -225,10 +254,17 @@ func (a *App) Stop(ctx context.Context) error {
 		}
 		errs = append(errs, stop(ctx))
 	}
-	if skipped := a.hooks.pendingStops(); skipped > 0 {
-		errs = append(errs, fmt.Errorf("lifecycle: %d stop hooks did not run: %w", skipped, context.Cause(ctx)))
+	skipped := a.hooks.pendingStops()
+	if skipped == 0 {
+		return errors.Join(errs...)
 	}
-	return errors.Join(errs...)
+	ranHook := len(errs) > 0
+	errs = append(errs, fmt.Errorf("lifecycle: %d stop hooks did not run: %w", skipped, context.Cause(ctx)))
+	err := errors.Join(errs...)
+	if ranHook {
+		a.unfinished = err
+	}
+	return err
 }
 
 // Done is closed once a component has requested shutdown.
