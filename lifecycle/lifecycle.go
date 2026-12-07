@@ -118,9 +118,10 @@
 //   - A worker added with GoErr that returns an error is failed. A worker that
 //     panics is failed with a *PanicError, and the panic and its stack are
 //     logged. The process does not crash.
-//   - A worker that returns context.Canceled, or returns no error after the
-//     group began to stop, is cancelled. So is a worker that was still pending
-//     when the group began to stop.
+//   - A worker that returns an error wrapping context.Canceled, or returns no
+//     error after the group began to stop, is cancelled, and the snapshot
+//     keeps the error it returned. A worker that was still pending when the
+//     group began to stop is cancelled too.
 //
 // Workers records a failure and leaves the other workers running. What the
 // failure means is the application's decision. An application that only

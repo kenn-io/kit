@@ -29,9 +29,10 @@ const (
 	WorkerCompleted WorkerState = "completed"
 	// WorkerFailed is a worker that returned an error or panicked.
 	WorkerFailed WorkerState = "failed"
-	// WorkerCancelled is a worker that stopped because the application did.
-	// It returned context.Canceled, returned no error after the group began
-	// to stop, or was still pending when the group began to stop.
+	// WorkerCancelled is a worker that ended because its context was
+	// canceled or because the group began to stop. It returned an error that
+	// wraps context.Canceled, returned no error after the group began to
+	// stop, or was still pending when the group began to stop.
 	WorkerCancelled WorkerState = "cancelled"
 )
 
@@ -47,7 +48,8 @@ type WorkerSnapshot struct {
 	// without running.
 	FinishedAt time.Time
 	// Err is what a failed worker returned, or a *PanicError when it
-	// panicked. It is nil in every other state.
+	// panicked. A cancelled worker keeps the error it returned, which may
+	// carry more than the cancellation. It is nil in every other state.
 	Err error
 }
 
@@ -174,10 +176,8 @@ func (w *Workers) Pending(name, reason string) bool {
 	if w.stopping {
 		return false
 	}
-	for _, entry := range w.workers {
-		if entry.Name == name && entry.inUse() {
-			return false
-		}
+	if slices.ContainsFunc(w.workers, func(e *worker) bool { return e.Name == name && e.inUse() }) {
+		return false
 	}
 	entry := w.entryLocked(name)
 	entry.State, entry.Reason = WorkerPending, reason
@@ -247,7 +247,8 @@ func (w *Workers) finish(entry *worker, err error) {
 	case err == nil && !w.stopping:
 		entry.State = WorkerCompleted
 	default:
-		entry.State = WorkerCancelled
+		// The error is kept: it may join a real failure to the cancellation.
+		entry.State, entry.Err = WorkerCancelled, err
 	}
 	w.active--
 	if w.active == 0 {

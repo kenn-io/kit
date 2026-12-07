@@ -3,10 +3,11 @@
 ## Scope
 
 `lifecycle/` runs the start and stop hooks of an fx application, owns its
-background goroutines, and reports the state of each one. fx builds the dependency graph; this package replaces
-`fx.Lifecycle` and `fx.Shutdowner` through `fx.Decorate` and never calls fx's
-own `Start`, `Stop`, or `Run`. Signal handling, readiness records, shutdown
-deadlines, and what each hook does belong to the caller.
+background goroutines, and reports the state of each one. fx builds the
+dependency graph; this package replaces `fx.Lifecycle` and `fx.Shutdowner`
+through `fx.Decorate` and never calls fx's own `Start`, `Stop`, or `Run`.
+Signal handling, readiness records, shutdown deadlines, and what each hook
+does belong to the caller.
 
 ## Invariants
 

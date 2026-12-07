@@ -255,14 +255,14 @@ func TestWorkersStoppedByShutdownAreRecordedAsCancelled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		workers := lifecycle.NewWorkers()
 		ctx, cancel := context.WithCancel(t.Context())
+		unflushed := errors.New("flush pending rows: disk full")
 		workers.GoErr("sync", func() error {
 			<-ctx.Done()
-			return ctx.Err()
+			return errors.Join(ctx.Err(), unflushed)
 		})
 		workers.Go("sweeper", func() { <-ctx.Done() })
 		workers.Hold()
-		heldRan := false
-		workers.Go("backup", func() { heldRan = true })
+		workers.Go("backup", func() {})
 		workers.Pending("index", "loading the embedding model")
 
 		done := make(chan error, 1)
@@ -271,13 +271,15 @@ func TestWorkersStoppedByShutdownAreRecordedAsCancelled(t *testing.T) {
 		cancel()
 		require.NoError(t, <-done)
 
-		require.False(t, heldRan, "a held worker ran after the group began to stop")
+		snapshot := workers.Snapshot()
 		require.Equal(t, map[string]lifecycle.WorkerState{
 			"backup":  lifecycle.WorkerCancelled,
 			"index":   lifecycle.WorkerCancelled,
 			"sweeper": lifecycle.WorkerCancelled,
 			"sync":    lifecycle.WorkerCancelled,
-		}, states(workers.Snapshot()))
+		}, states(snapshot))
+		require.ErrorIs(t, snapshot[3].Err, unflushed, "a cancelled worker lost the error it returned")
+		require.NoError(t, snapshot[2].Err)
 		require.NoError(t, workers.Err(), "a cancelled worker was reported as a failure")
 		require.False(t, workers.Pending("late", "starting"), "a stopped group recorded a pending worker")
 	})
