@@ -26,6 +26,12 @@ does belong to the caller.
   function fails, and returns that failure as its own error value through
   `dig.RootCause`, without fx's dependency path. `OneShot` returns the
   function's error the same way, because callers match on error identity.
+- When the stop that `New`, `Start`, `Run`, or `OneShot` runs after a failure
+  reports an error, they return an `*UnwindError` with the failure in `Cause`
+  and the stop's error in `Unwind`. Never join the two into one error: a
+  cause can itself be a join, so a caller could not tell a failed release from
+  the failure that began it. Keep `Error` and `Unwrap() []error` matching what
+  `errors.Join(cause, unwind)` gives, because released callers read both.
 - A failed or canceled start runs every registered stop hook, including hooks
   registered after the start hook that failed.
 - Stop hooks run newest first, each at most once. When the deadline passes,
@@ -87,9 +93,24 @@ does belong to the caller.
   stop hook, so the application's cancel hook must be registered after
   `Attach` to run before the workers are joined.
 - `Workers.Wait` refuses new workers, records the pending ones as cancelled
-  without running them, and names the workers still running when its context
-  ends. `Snapshot` must report exactly those workers as running: derive both
-  from the same entries under `Workers.mu`.
+  without running them, and names the workers in `Workers.live` when its
+  context ends. A worker is live from its launch until it is released. Every
+  worker `Snapshot` reports as running is live: set both under `Workers.mu`.
+- A worker ends in this order: its record is set, its `Finished` is called,
+  its failure is logged, and it is released. The record comes first so that a
+  slow log write or `Finished` never leaves `Snapshot` reporting an ended
+  worker as running. The release comes last, and `Failure` is closed with it,
+  so `Wait` and `Failure` never signal before the failure is written to the
+  log. A worker with no `Finished` and no failure is released in the step that
+  sets its record. Any other worker can be named by `Wait` after its record is
+  final, until it is released.
+- Never call `Finished` while holding `Workers.mu`. It reads `Snapshot` and may
+  add workers. It is called exactly once for each worker `Add` accepted. A
+  panic in it is recovered and logged.
+- Call `Finished` only on a goroutine of a live worker, never on the caller of
+  `Wait`. A worker that never ran gets a goroutine for the call. A `Finished`
+  on the caller's goroutine would escape a second `Wait`, ignore the deadline,
+  and take the other workers' calls with it when it exits that goroutine.
 - `Workers` records a failed worker and imposes no policy. It never stops the
   other workers, the application, or the process. `Failure` and `Err` expose
   the first failure so the application can decide.
@@ -99,9 +120,11 @@ does belong to the caller.
 - `Snapshot` keeps one entry for each name, plus one for each further worker
   running under a name that is already running. Adding a name again replaces
   its finished or pending entry, so the snapshot stays bounded for a fixed set
-  of names.
-- Changes to `Workers` are additive. `NewWorkers`, `Hold`, `Go`, `Attach`, and
-  `Wait` keep their signatures and behavior.
+  of names. A worker added with `Worker.Transient` has its entry removed when
+  it ends, so names used once do not accumulate.
+- Changes to `Workers` are additive. `NewWorkers`, `Hold`, `Go`, `GoErr`,
+  `Add`, `Attach`, and `Wait` keep their signatures and behavior. A new
+  per-worker setting is a field of `Worker`.
 - Retry policies and idle or parking helpers for polling workers stay out of
   this package. An application builds them on top of `Workers`.
 - Update the package documentation when a guarantee or a caller obligation
