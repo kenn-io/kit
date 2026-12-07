@@ -75,8 +75,9 @@
 //     build or start within the outer application's stop timeout, and the
 //     time that takes is taken from the outer application's own unwinding
 //     when the hook returns an error. A hook that returns no error gives the
-//     time back. A hook that builds several inner applications at once gets
-//     the same: time that their unwindings take together counts once.
+//     time back. When a hook builds several inner applications at once, they
+//     share that timeout, and time that their unwindings take together
+//     counts once.
 //   - The outer application releases nothing under unfinished inner work.
 //     When the hook returns an error that matches ErrStopUnfinished, the
 //     outer application runs none of its stop hooks, then or later, because
@@ -84,11 +85,13 @@
 //     Start and Run return that error, also when a stop was asked for during
 //     the start.
 //
-// A shutdown that a component of the inner application requests stops
-// neither application here, because nothing waits on the inner application's
-// Done. A host that wants such a request to stop both starts a worker that
-// waits on backend.Done() and on its own context, and requests shutdown of
-// the outer application through fx.Shutdowner when Done is closed.
+// Once the inner application has started, a shutdown that one of its
+// components requests stops neither application here, because nothing waits
+// on the inner application's Done. A host that wants such a request to stop
+// both starts a worker that waits on backend.Done() and on its own context,
+// and requests shutdown of the outer application through fx.Shutdowner when
+// Done is closed. A request made while inner start hooks are still to run
+// fails the inner Start, and with it the outer hook.
 //
 // # What the application must do
 //
@@ -419,7 +422,7 @@ func (a *App) Stop(ctx context.Context) error {
 	// error may have left that hook unfinished, whether or not hooks were
 	// left after it, so it is final.
 	if skipped > 0 {
-		errs = append(errs, fmt.Errorf("%d stop hooks did not run: %w", skipped, context.Cause(ctx)))
+		errs = append(errs, fmt.Errorf("%d of the stop hooks did not run: %w", skipped, context.Cause(ctx)))
 	}
 	err := errors.Join(errs...)
 	if err == nil {

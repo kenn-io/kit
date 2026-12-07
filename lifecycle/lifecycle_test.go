@@ -295,7 +295,7 @@ func TestStopSkipsLaterHooksOnceDeadlinePasses(t *testing.T) {
 
 		require.ErrorIs(t, err, unjoined)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.ErrorContains(t, err, "1 stop hooks did not run")
+		require.ErrorContains(t, err, "1 of the stop hooks did not run")
 		require.Empty(t, stopped, "the store closed while a worker was still running")
 	})
 }
@@ -454,7 +454,7 @@ func TestStopRunsHooksAfterCallWhoseContextHadEnded(t *testing.T) {
 	require.NoError(t, err)
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorContains(t, app.Stop(ended), "2 stop hooks did not run")
+	require.ErrorContains(t, app.Stop(ended), "2 of the stop hooks did not run")
 	require.Empty(t, stopped)
 
 	require.NoError(t, app.Stop(t.Context()))
