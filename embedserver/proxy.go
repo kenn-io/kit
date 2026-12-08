@@ -1,0 +1,86 @@
+package embedserver
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedmodel"
+)
+
+// RequestLimiter decides whether a principal may make another request.
+// The application retains the same limiter across requests for that principal.
+type RequestLimiter interface{ Allow() bool }
+
+// Principal carries the application's identity and per-request limits.
+// Zero caps and a nil Requests impose no limit beyond the body ceiling.
+type Principal struct {
+	ID        string
+	MaxInputs int
+	MaxBytes  int64
+	Requests  RequestLimiter
+}
+
+// ProxyOptions configures authentication and the model and role policy.
+type ProxyOptions struct {
+	Descriptor     embedmodel.Descriptor
+	Authorize      func(*http.Request) (Principal, error)
+	AllowDocuments bool
+}
+
+// Proxy serves the embedding contract on the application's listener. The
+// backend must match Descriptor; the application owns authentication and TLS.
+func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error) {
+	if backend == nil {
+		return nil, errors.New("embed proxy: nil backend")
+	}
+	if opts.Authorize == nil {
+		return nil, errors.New("embed proxy: nil authorize hook")
+	}
+	if err := opts.Descriptor.Validate(); err != nil {
+		return nil, err
+	}
+	model := strings.TrimSpace(opts.Descriptor.Model.Name)
+	dimensions := opts.Descriptor.Model.Dimensions
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, err := opts.Authorize(r)
+		if err != nil || strings.TrimSpace(principal.ID) == "" {
+			writeError(w, 401, "unauthorized", "unauthorized")
+			return
+		}
+		if principal.MaxInputs < 0 || principal.MaxBytes < 0 {
+			writeError(w, 500, "internal_error", "invalid principal limits")
+			return
+		}
+		if principal.Requests != nil && !principal.Requests.Allow() {
+			writeError(w, 429, "rate_limited", "request rate exceeded")
+			return
+		}
+		maxBody := int64(64 << 20)
+		if principal.MaxBytes > 0 && principal.MaxBytes < maxBody {
+			maxBody = principal.MaxBytes
+		}
+		serveKit(w, r, backend, maxBody, func(name string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
+			if name != model {
+				return 0, &admissionFailure{404, "model_not_found", "model not found"}
+			}
+			if dims != 0 && dims != dimensions {
+				return 0, &admissionFailure{400, "invalid_request", "invalid dimensions"}
+			}
+			for _, input := range inputs {
+				if input.Validate() != nil {
+					return 0, &admissionFailure{400, "invalid_request", "invalid input"}
+				}
+				if input.Role == embedconfig.RoleDocument && !opts.AllowDocuments {
+					return 0, &admissionFailure{403, "forbidden", "role not allowed"}
+				}
+			}
+			if principal.MaxInputs > 0 && len(inputs) > principal.MaxInputs {
+				return 0, &admissionFailure{413, "input_too_long", "too many inputs"}
+			}
+			return dimensions, nil
+		})
+	}), nil
+}

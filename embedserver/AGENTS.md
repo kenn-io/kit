@@ -7,3 +7,4 @@
 - Hold the kit-embed owner lock from before model load until runtime record removal.
 - Decode requests as leniently as Ollama: replace invalid UTF-8 and lone surrogates with U+FFFD and keep the last duplicate member.
 - Take the inference gate per input, so other requests run between batch items.
+- Proxy authorizes and charges the principal request limiter before reading the body; never expose authorization errors. Reject model, dimension, role, and principal limits before calling the backend. Serve remains loopback-only.
