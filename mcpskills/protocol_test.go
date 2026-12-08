@@ -39,7 +39,9 @@ func TestProtocol(t *testing.T) {
 			c, err := mcpskills.New(config)
 			require.NoError(t, err)
 			caps := &mcp.ServerCapabilities{Extensions: map[string]any{"example/other": map[string]any{}}}
-			session := connect(t, c, &mcp.ServerOptions{Capabilities: caps})
+			session := connect(t, c, &mcp.ServerOptions{Capabilities: caps, Instructions: "Use these guides"})
+			assert.Equal(t, "Use these guides", session.InitializeResult().Instructions)
+			assert.Contains(t, session.InitializeResult().Capabilities.Extensions, "example/other")
 			assert.NotContains(t, caps.Extensions, skills.ExtensionID)
 			assert.Contains(t, session.InitializeResult().Capabilities.Extensions, skills.ExtensionID)
 			var entries []*skills.Skill
@@ -52,27 +54,30 @@ func TestProtocol(t *testing.T) {
 			assert.Equal(t, "skill://"+app+"/search/SKILL.md", entries[0].URI)
 			assert.Equal(t, "workflow", entries[1].Frontmatter.Name())
 			assert.Equal(t, "Start here", entries[1].Frontmatter.Description())
-			got, err := skills.Get(t.Context(), session, &skills.GetSkillParams{URI: entries[1].URI})
-			require.NoError(t, err)
-			content, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: got.Skill.URI})
-			require.NoError(t, err)
-			require.Len(t, content.Contents, 1)
-			text := content.Contents[0].Text
-			assert.True(t, strings.HasSuffix(text, config.Guides[0].Markdown))
-			require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(text)))
 			resources, err := session.ListResources(t.Context(), nil)
 			require.NoError(t, err)
 			require.Len(t, resources.Resources, 2)
-			for _, r := range resources.Resources {
-				if r.URI == got.Skill.URI {
-					assert.Equal(t, "Workflow", r.Title)
-					assert.EqualValues(t, len(text), r.Size)
+			for _, guide := range config.Guides {
+				uri := "skill://" + app + "/" + guide.Name + "/SKILL.md"
+				got, err := skills.Get(t.Context(), session, &skills.GetSkillParams{URI: uri})
+				require.NoError(t, err)
+				content, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: got.Skill.URI})
+				require.NoError(t, err)
+				require.Len(t, content.Contents, 1)
+				text := content.Contents[0].Text
+				assert.True(t, strings.HasSuffix(text, guide.Markdown))
+				require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(text)))
+				for _, r := range resources.Resources {
+					if r.URI == uri {
+						assert.Equal(t, guide.Title, r.Title)
+						assert.EqualValues(t, len(text), r.Size)
+					}
 				}
+				manifest, _ := got.Skill.Resources.List()
+				require.Len(t, manifest, 1)
+				assert.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))), manifest[0].Digest)
+				assert.EqualValues(t, len(text), manifest[0].Size)
 			}
-			manifest, _ := got.Skill.Resources.List()
-			require.Len(t, manifest, 1)
-			assert.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))), manifest[0].Digest)
-			assert.EqualValues(t, len(text), manifest[0].Size)
 			tools, err := session.ListTools(t.Context(), nil)
 			require.NoError(t, err)
 			assert.Empty(t, tools.Tools)
@@ -120,4 +125,37 @@ func TestSnapshot(t *testing.T) {
 	}
 	assert.Equal(t, texts[0], texts[1])
 	assert.True(t, strings.HasSuffix(texts[0], fixture().Guides[0].Markdown))
+}
+
+func TestServerValidation(t *testing.T) {
+	for _, mutate := range []func(*mcpskills.Config){
+		func(c *mcpskills.Config) { c.Guides[0].Name = strings.Repeat("a", 65) },
+		func(c *mcpskills.Config) { c.Guides[0].Summary = strings.Repeat("é", 1025) },
+	} {
+		cfg := fixture()
+		mutate(&cfg)
+		c, err := mcpskills.New(cfg)
+		require.NoError(t, err)
+		_, err = c.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+		require.Error(t, err)
+	}
+}
+
+func TestClientWithoutExtension(t *testing.T) {
+	c, err := mcpskills.New(fixture())
+	require.NoError(t, err)
+	server, err := c.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	require.NoError(t, err)
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(t.Context(), st, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, ss.Close()) })
+	client := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), ct, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, session.Close()) })
+	result, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "skill://alpha/workflow/SKILL.md"})
+	require.NoError(t, err)
+	require.Len(t, result.Contents, 1)
+	assert.True(t, strings.HasSuffix(result.Contents[0].Text, fixture().Guides[0].Markdown))
 }

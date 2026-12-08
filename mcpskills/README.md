@@ -28,8 +28,8 @@ App identifiers and guide names start with a lowercase ASCII letter and use
 lowercase letters, digits, and single hyphens. Names are at most 64 characters;
 summaries are at most 1024 characters. Titles and summaries must be single-line
 text without control characters. Empty catalogs, blank text, invalid UTF-8 and
-Markdown with its own frontmatter are rejected by `New`; duplicate names are
-rejected by `NewServer`. The catalog snapshots its inputs.
+Markdown with its own frontmatter and duplicate names are rejected by `New`.
+The SDK checks name and summary length when `NewServer` registers the skills. The catalog snapshots its inputs.
 
 When migrating, remove the custom skills tool and its instructions line, and
 rename guide names containing underscores. The application owns authentication,

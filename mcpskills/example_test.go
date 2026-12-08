@@ -12,7 +12,7 @@ import (
 func ExampleCatalog() {
 	ctx := context.Background()
 	for _, app := range []string{"alpha", "beta"} {
-		catalog, err := mcpskills.New(mcpskills.Config{App: app, Guides: []mcpskills.Guide{{mcpskills.Entry{Name: "workflow", Title: "Workflow", Summary: "Start here"}, "# Workflow\n"}}})
+		catalog, err := mcpskills.New(mcpskills.Config{App: app, Guides: []mcpskills.Guide{{Name: "workflow", Title: "Workflow", Summary: "Start here", Markdown: "# Workflow\n"}}})
 		if err != nil {
 			panic(err)
 		}

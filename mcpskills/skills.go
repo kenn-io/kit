@@ -56,10 +56,15 @@ func New(config Config) (*Catalog, error) {
 		return nil, errors.New("skills catalog requires at least one guide")
 	}
 	c := &Catalog{guides: make([]storedGuide, 0, len(config.Guides))}
+	seen := make(map[string]bool, len(config.Guides))
 	for i, g := range config.Guides {
 		if !slug.MatchString(g.Name) {
 			return nil, fmt.Errorf("guide %d name must match %s", i, slug)
 		}
+		if seen[g.Name] {
+			return nil, fmt.Errorf("duplicate guide name %q", g.Name)
+		}
+		seen[g.Name] = true
 		for _, f := range []struct{ name, value string }{{"title", g.Title}, {"summary", g.Summary}, {"Markdown", g.Markdown}} {
 			if !utf8.ValidString(f.value) || strings.TrimSpace(f.value) == "" {
 				return nil, fmt.Errorf("guide %q %s must be nonblank valid UTF-8", g.Name, f.name)
@@ -70,7 +75,7 @@ func New(config Config) (*Catalog, error) {
 				return nil, fmt.Errorf("guide %q %s must be a single line without control characters", g.Name, f.name)
 			}
 		}
-		if _, err := okf.Parse([]byte(g.Markdown)); !errors.Is(err, okf.ErrNoFrontmatter) {
+		if _, err := okf.Parse([]byte(g.Markdown)); err == nil {
 			return nil, fmt.Errorf("guide %q Markdown must not include its own frontmatter", g.Name)
 		}
 		doc := okf.New([]byte(g.Markdown))
@@ -81,17 +86,19 @@ func New(config Config) (*Catalog, error) {
 		if err != nil {
 			return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
 		}
-		item := storedGuide{entry: g.Entry, uri: "skill://" + config.App + "/" + g.Name + "/SKILL.md", content: string(content)}
-		if err := skills.VerifySkillMD(item.skill(), content); err != nil {
-			return nil, fmt.Errorf("guide %q: %w", g.Name, err)
-		}
-		c.guides = append(c.guides, item)
+		c.guides = append(c.guides, storedGuide{entry: g.Entry, uri: "skill://" + config.App + "/" + g.Name + "/SKILL.md", content: string(content)})
 	}
 	return c, nil
 }
 
 func (g storedGuide) skill() *skills.Skill {
-	return &skills.Skill{URI: g.uri, Frontmatter: skills.Frontmatter{"name": g.entry.Name, "description": g.entry.Summary}, Resources: skills.StaticResources(&skills.Resource{URI: g.uri, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(g.content))), Size: int64(len(g.content))})}
+	return &skills.Skill{
+		URI:         g.uri,
+		Frontmatter: skills.Frontmatter{"name": g.entry.Name, "description": g.entry.Summary},
+		Resources: skills.StaticResources(&skills.Resource{
+			URI: g.uri, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(g.content))), Size: int64(len(g.content)),
+		}),
+	}
 }
 
 // Entries returns an independent copy of the metadata in authored order.
