@@ -120,9 +120,7 @@ func (c *Catalog) NewServer(impl *mcp.Implementation, options *mcp.ServerOptions
 	if options != nil {
 		opts = *options
 	}
-	// Preserve the SDK default for callers who do not supply capabilities.
-	//nolint:staticcheck // The SDK still enables logging by default.
-	caps := mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+	var caps mcp.ServerCapabilities
 	if opts.Capabilities != nil {
 		caps = *opts.Capabilities
 		caps.Extensions = maps.Clone(caps.Extensions)

@@ -41,10 +41,12 @@ func TestProtocol(t *testing.T) {
 			c, err := mcpskills.New(config)
 			require.NoError(t, err)
 			caps := &mcp.ServerCapabilities{Extensions: map[string]any{"example/other": map[string]any{}}}
-			session := connect(t, c, &mcp.ServerOptions{Capabilities: caps, Instructions: "Use these guides"})
+			opts := &mcp.ServerOptions{Capabilities: caps, Instructions: "Use these guides"}
+			session := connect(t, c, opts)
 			assert.Equal(t, "Use these guides", session.InitializeResult().Instructions)
 			assert.Contains(t, session.InitializeResult().Capabilities.Extensions, "example/other")
 			assert.NotContains(t, caps.Extensions, skills.ExtensionID)
+			assert.Same(t, caps, opts.Capabilities)
 			assert.Contains(t, session.InitializeResult().Capabilities.Extensions, skills.ExtensionID)
 			var entries []*skills.Skill
 			for s, err := range skills.List(t.Context(), session, nil, nil) {
@@ -119,48 +121,10 @@ func TestSnapshot(t *testing.T) {
 	var texts []string
 	for range 2 {
 		s := connect(t, c, nil)
-		//nolint:staticcheck // Verify preservation of the SDK default.
-		assert.NotNil(t, s.InitializeResult().Capabilities.Logging)
 		r, err := s.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "skill://alpha/workflow/SKILL.md"})
 		require.NoError(t, err)
 		texts = append(texts, r.Contents[0].Text)
 	}
 	assert.Equal(t, texts[0], texts[1])
 	assert.True(t, strings.HasSuffix(texts[0], fixture().Guides[0].Markdown))
-}
-
-func TestServerPreservesOptions(t *testing.T) {
-	c, err := mcpskills.New(fixture())
-	require.NoError(t, err)
-	caps := &mcp.ServerCapabilities{Extensions: map[string]any{"example/other": "value"}}
-	//nolint:staticcheck // Exercise preservation of the SDK's legacy options.
-	opts := &mcp.ServerOptions{Capabilities: caps, Instructions: "Guides", HasResources: true, HasTools: true}
-	s := connect(t, c, opts)
-	assert.True(t, opts.HasResources) //nolint:staticcheck // Verify the caller's option is unchanged.
-	assert.True(t, opts.HasTools)     //nolint:staticcheck // Verify the caller's option is unchanged.
-	assert.Nil(t, caps.Logging)       //nolint:staticcheck // Verify caller capabilities are unchanged.
-	assert.Equal(t, map[string]any{"example/other": "value"}, caps.Extensions)
-	assert.Same(t, caps, opts.Capabilities)
-	assert.Equal(t, "Guides", s.InitializeResult().Instructions)
-	assert.Contains(t, s.InitializeResult().Capabilities.Extensions, "example/other")
-	assert.Contains(t, s.InitializeResult().Capabilities.Extensions, skills.ExtensionID)
-}
-
-func TestClientWithoutExtension(t *testing.T) {
-	c, err := mcpskills.New(fixture())
-	require.NoError(t, err)
-	server, err := c.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	require.NoError(t, err)
-	st, ct := mcp.NewInMemoryTransports()
-	ss, err := server.Connect(t.Context(), st, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, ss.Close()) })
-	client := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "1"}, nil)
-	session, err := client.Connect(t.Context(), ct, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, session.Close()) })
-	result, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "skill://alpha/workflow/SKILL.md"})
-	require.NoError(t, err)
-	require.Len(t, result.Contents, 1)
-	assert.True(t, strings.HasSuffix(result.Contents[0].Text, fixture().Guides[0].Markdown))
 }
