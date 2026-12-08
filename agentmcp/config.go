@@ -12,13 +12,14 @@ import (
 
 // InstallOptions registers one caller-owned server name. A same-named entry is
 // the application's when it declares no other manager and either Install
-// recorded writing it or, with no record, it equals the current registration.
+// recorded writing it or, with no record, its launch fields match the current registration (or, for other agents,
+// the whole entry matches).
 // Install records ownership in a .<config name>.agentmcp sidecar beside the
 // config. Any other same-named entry is foreign: Install leaves it and returns
 // ErrForeignServer unless ReplaceForeign is set, which replaces it whole.
 // For Claude Code and Codex, updating an owned entry on the same transport
-// replaces command, args, url, type, bearer_token_env_var, env and the header
-// maps, and keeps the user's other settings. Other agents' entries are
+// replaces launch fields and merges env and header maps per key; supplied
+// values override matching keys and user-added keys remain. Other agents' entries are
 // replaced whole, so any setting added to them makes the entry foreign.
 // PreviousBearerTokenEnvVar names the bearer variable an earlier registration
 // used, so an unrecorded entry using it is adopted.
@@ -53,7 +54,7 @@ func MarshalConfig(agent Agent, name string, server Server) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := planConfig(agent, nil, name, entry, false, false)
+	p, err := planConfig(agent, nil, name, entry, server.PreviousBearerTokenEnvVar, false, false)
 	return p.data, err
 }
 
@@ -79,11 +80,11 @@ type plan struct {
 
 // planConfig computes the config with entry under name. replace writes entry
 // whole instead of keeping user settings; checkOnly skips encoding the config.
-func planConfig(agent Agent, original []byte, name string, entry map[string]any, replace, checkOnly bool) (plan, error) {
+func planConfig(agent Agent, original []byte, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
 	if agent == AgentCodex || agent == AgentHermes {
-		return planDocument(agent, original, name, entry, replace, checkOnly)
+		return planDocument(agent, original, name, entry, owned, replace, checkOnly)
 	}
-	return planJSON(agent, original, name, entry, replace)
+	return planJSON(agent, original, name, entry, owned, replace)
 }
 
 // PlanInstall computes a registration without writing files. Other server
@@ -107,7 +108,7 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, fmt.Errorf("read MCP config %s: %w", path, err)
 	}
-	p, err := planConfig(agent, original, opts.Name, entry, false, false)
+	p, err := planConfig(agent, original, opts.Name, entry, opts.Server.PreviousBearerTokenEnvVar, false, false)
 	if err != nil {
 		return Result{}, fmt.Errorf("plan MCP config %s: %w", path, err)
 	}
@@ -123,7 +124,7 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 		if !opts.ReplaceForeign {
 			return Result{Agent: agent, ConfigPath: path, Foreign: foreign}, ErrForeignServer
 		}
-		if p, err = planConfig(agent, original, opts.Name, entry, true, false); err != nil {
+		if p, err = planConfig(agent, original, opts.Name, entry, opts.Server.PreviousBearerTokenEnvVar, true, false); err != nil {
 			return Result{}, fmt.Errorf("plan MCP config %s: %w", path, err)
 		}
 	}
@@ -137,9 +138,9 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 
 // Install registers a named server atomically. Callers must serialize changes
 // to the same config file. It preserves existing modes and follows an existing
-// config symlink. It records the old and new entries in the sidecar before the
-// config write and the new entry alone after it, so the entry stays owned if a
-// write fails; recording an adopted entry needs a writable sidecar directory.
+// config symlink. For owned updates it records old and new fingerprints before the config
+// write; after success it records the new fingerprint alone. A takeover is
+// recorded only after the config write; recording an adopted entry needs a writable sidecar directory.
 // An error wrapping atomicfile.ErrPublished returns the populated result
 // because the config mutation has already become visible.
 func Install(agent Agent, opts InstallOptions) (Result, error) {

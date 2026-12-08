@@ -13,7 +13,7 @@ import (
 	"go.kenn.io/kit/internal/ownership"
 )
 
-func planJSON(agent Agent, original []byte, name string, entry map[string]any, replace bool) (plan, error) {
+func planJSON(agent Agent, original []byte, name string, entry map[string]any, owned string, replace bool) (plan, error) {
 	input := original
 	var bom []byte
 	if agent == AgentGemini && len(input) >= 3 && bytes.HasPrefix(input, []byte{0xef, 0xbb, 0xbf}) {
@@ -62,7 +62,7 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, r
 		if agent == AgentClaude && !replace && fields != nil {
 			normalized := maps.Clone(fields)
 			dropEmptyFields(normalized)
-			entry = mergeEntry(agent, normalized, entry)
+			entry = mergeEntry(agent, normalized, entry, owned)
 			previous, err = encodeJSON(normalized)
 			if err != nil {
 				return plan{}, err

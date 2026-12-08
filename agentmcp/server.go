@@ -22,6 +22,9 @@ const (
 // URL selects streamable HTTP and Command selects stdio. Use TransportSSE
 // explicitly for SSE endpoints; this package never guesses from a URL suffix.
 // Command, Args, and Env belong to stdio; URL and Headers belong to HTTP.
+// Claude and Codex ownership tracks launch fields, not env or headers; supplied
+// env and headers merge per key on same-transport updates. Other agents track
+// the whole entry.
 type Server struct {
 	Transport Transport
 	Command   string

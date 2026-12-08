@@ -6,13 +6,16 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
+
+	"github.com/creachadair/tomledit"
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/kit/internal/ownership"
 	"gopkg.in/yaml.v3"
 )
 
-func planDocument(agent Agent, original []byte, name string, entry map[string]any, replace, checkOnly bool) (plan, error) {
+func planDocument(agent Agent, original []byte, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
 	doc := map[string]any{}
 	if len(original) > 0 {
 		if agent == AgentCodex {
@@ -45,16 +48,24 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	}
 	previous, present := servers[name]
 	fields, _ := previous.(map[string]any)
+	var tomlDoc *tomledit.Document
+	if agent == AgentCodex {
+		var err error
+		tomlDoc, err = tomledit.Parse(bytes.NewReader(original))
+		if err != nil {
+			return plan{}, err
+		}
+	}
 	manager := ownership.ManagedBy(fields)
 	if agent == AgentCodex && present && manager == "" {
-		manager = tomlManager(original, name)
+		manager = tomlManager(tomlDoc, name)
 	}
 	if present {
 		if fields != nil {
 			normalized := maps.Clone(fields)
 			dropEmptyFields(normalized)
 			if agent == AgentCodex && !replace {
-				entry = mergeEntry(agent, normalized, entry)
+				entry = mergeEntry(agent, normalized, entry, owned)
 			}
 			previous = normalized
 		}
@@ -79,15 +90,13 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	if agent == AgentHermes {
 		result.data, err = editYAML(original, name, entry, servers)
 	} else {
-		result.data, err = editTOML(original, name, entry, replace)
+		result.data, err = editTOML(tomlDoc, name, entry, replace)
 	}
 	return result, err
 }
 
-// mergeEntry updates an owned entry on the same transport: it replaces the
-// values the application writes (replacedKeys) and keeps every other setting.
-// A transport change replaces the entry whole.
-func mergeEntry(agent Agent, previous, desired map[string]any) map[string]any {
+// mergeEntry keeps user settings when updating an entry on the same transport.
+func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map[string]any {
 	_, oldURL := previous["url"]
 	_, newURL := desired["url"]
 	oldType, _ := previous["type"].(string)
@@ -96,8 +105,37 @@ func mergeEntry(agent Agent, previous, desired map[string]any) map[string]any {
 		return desired
 	}
 	merged := maps.Clone(previous)
-	maps.DeleteFunc(merged, func(key string, _ any) bool { return slices.Contains(replacedKeys, key) })
+	maps.DeleteFunc(merged, func(k string, v any) bool {
+		return slices.Contains([]string{"command", "args", "url", "type"}, k) || k == "bearer_token_env_var" && v == owned
+	})
 	maps.Copy(merged, desired)
+	for _, field := range []string{"env", "headers", "http_headers", "env_http_headers"} {
+		values := map[string]any{}
+		saved, _ := previous[field].(map[string]any)
+		maps.Copy(values, saved)
+		claudeHeaders := agent == AgentClaude && field == "headers"
+		codexBearer := strings.HasSuffix(field, "http_headers") && desired["bearer_token_env_var"] != nil
+		maps.DeleteFunc(values, func(k string, v any) bool {
+			return strings.EqualFold(k, "Authorization") && (codexBearer || claudeHeaders && v == "Bearer ${"+owned+"}")
+		})
+		supplied, ok := desired[strings.TrimPrefix(field, "env_")].(map[string]string)
+		for key, value := range supplied {
+			maps.DeleteFunc(values, func(old string, _ any) bool {
+				return field != "env" && strings.EqualFold(old, key)
+			})
+			if strings.HasSuffix(field, "http_headers") && strings.EqualFold(key, "Authorization") {
+				delete(merged, "bearer_token_env_var")
+			}
+			if field != "env_http_headers" {
+				values[key] = value
+			}
+		}
+		if len(values) != 0 && (ok || claudeHeaders || codexBearer) {
+			merged[field] = values
+		} else if ok || claudeHeaders || codexBearer {
+			delete(merged, field)
+		}
+	}
 	return merged
 }
 

@@ -154,16 +154,25 @@ func TestOutsideEditsMakeServerForeign(t *testing.T) {
 		{"command", stdio, func(_ agentmcp.Agent, e map[string]any) bool { e["command"] = "other"; return true }},
 		{"args added", stdio, func(_ agentmcp.Agent, e map[string]any) bool { e["args"] = []any{"serve", "--debug"}; return true }},
 		{"args removed", stdio, func(_ agentmcp.Agent, e map[string]any) bool { delete(e, "args"); return true }},
-		{"env value", stdio, func(_ agentmcp.Agent, e map[string]any) bool { e["env"].(map[string]any)["APP"] = "2"; return true }},
-		{"env added", stdio, func(_ agentmcp.Agent, e map[string]any) bool { e["env"].(map[string]any)["DEBUG"] = "1"; return true }},
-		{"env deleted", stdio, func(_ agentmcp.Agent, e map[string]any) bool { delete(e["env"].(map[string]any), "APP"); return true }},
+		{"env value", stdio, func(a agentmcp.Agent, e map[string]any) bool {
+			e["env"].(map[string]any)["APP"] = "2"
+			return a != agentmcp.AgentClaude && a != agentmcp.AgentCodex
+		}},
+		{"env added", stdio, func(a agentmcp.Agent, e map[string]any) bool {
+			e["env"].(map[string]any)["DEBUG"] = "1"
+			return a != agentmcp.AgentClaude && a != agentmcp.AgentCodex
+		}},
+		{"env deleted", stdio, func(a agentmcp.Agent, e map[string]any) bool {
+			delete(e["env"].(map[string]any), "APP")
+			return a != agentmcp.AgentClaude && a != agentmcp.AgentCodex
+		}},
 		{"header value", remote, func(a agentmcp.Agent, e map[string]any) bool {
 			e[headersKey(a)].(map[string]any)["X-App"] = "2"
-			return true
+			return a != agentmcp.AgentClaude && a != agentmcp.AgentCodex
 		}},
 		{"header added", remote, func(a agentmcp.Agent, e map[string]any) bool {
 			e[headersKey(a)].(map[string]any)["Authorization"] = "Bearer user"
-			return true
+			return a != agentmcp.AgentClaude && a != agentmcp.AgentCodex
 		}},
 		{"bearer added", remote, func(a agentmcp.Agent, e map[string]any) bool {
 			e["bearer_token_env_var"] = "USER_TOKEN"
@@ -238,8 +247,10 @@ func TestAppUpgradesUpdateOwnedServers(t *testing.T) {
 				opts := agentmcp.InstallOptions{Name: "example", Server: tc.upgraded}
 				result, err := agentmcp.Install(agent, opts)
 				require.NoError(t, err)
-				assert.True(t, result.Changed)
-				if tc.missing != "" {
+				if tc.missing != "env" || (agent != agentmcp.AgentClaude && agent != agentmcp.AgentCodex) {
+					assert.True(t, result.Changed)
+				}
+				if tc.missing != "" && !(tc.missing == "env" && (agent == agentmcp.AgentClaude || agent == agentmcp.AgentCodex)) {
 					assert.NotContains(t, readEntry(t, agent, path), tc.missing)
 				}
 				again, err := agentmcp.Install(agent, opts)
@@ -273,9 +284,9 @@ func TestUnrecordedExactMatchIsAdopted(t *testing.T) {
 	}{
 		{"claude exact", `{"mcpServers":{"example":{"type":"stdio","command":"app","args":["serve"],"env":{"APP":"1"}}}}`, agentmcp.AgentClaude, server, true},
 		{"codex exact", "[mcp_servers.example]\ncommand = 'app'\nargs = ['serve']\nenv = { APP = '1' }\n", agentmcp.AgentCodex, server, true},
-		{"claude extra key", `{"mcpServers":{"example":{"type":"stdio","command":"app","args":["serve"],"env":{"APP":"1"},"timeout":30}}}`, agentmcp.AgentClaude, server, false},
-		{"codex extra key", "[mcp_servers.example]\ncommand = 'app'\nargs = ['serve']\nenv = { APP = '1' }\nenabled = false\n", agentmcp.AgentCodex, server, false},
-		{"codex other env value", "[mcp_servers.example]\ncommand = 'app'\nargs = ['serve']\nenv = { APP = '2' }\n", agentmcp.AgentCodex, server, false},
+		{"claude extra key", `{"mcpServers":{"example":{"type":"stdio","command":"app","args":["serve"],"env":{"APP":"1"},"timeout":30}}}`, agentmcp.AgentClaude, server, true},
+		{"codex extra key", "[mcp_servers.example]\ncommand = 'app'\nargs = ['serve']\nenv = { APP = '1' }\nenabled = false\n", agentmcp.AgentCodex, server, true},
+		{"codex other env value", "[mcp_servers.example]\ncommand = 'app'\nargs = ['serve']\nenv = { APP = '2' }\n", agentmcp.AgentCodex, server, true},
 		{"claude previous bearer", `{"mcpServers":{"example":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${OLD_TOKEN}"}}}}`, agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "NEW_TOKEN", PreviousBearerTokenEnvVar: "OLD_TOKEN"}, true},
 		{"codex previous bearer", "[mcp_servers.example]\nurl = 'https://example.com/mcp'\nbearer_token_env_var = 'OLD_TOKEN'\n", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com/mcp", PreviousBearerTokenEnvVar: "OLD_TOKEN"}, true},
 	} {
@@ -423,6 +434,79 @@ func TestInterimRecordKeepsServerOwned(t *testing.T) {
 			got, err := os.ReadFile(sidecarPath(path))
 			require.NoError(t, err)
 			assert.Equal(t, string(want), string(got))
+		})
+	}
+}
+
+func TestUserEnvAndHeadersSurviveUpdates(t *testing.T) {
+	for _, agent := range []agentmcp.Agent{agentmcp.AgentClaude, agentmcp.AgentCodex} {
+		for _, remote := range []bool{false, true} {
+			name := "env"
+			initial := agentmcp.Server{Command: "app", Env: map[string]string{"APP": "old"}}
+			next := agentmcp.Server{Command: "app", Args: []string{"v2"}, Env: map[string]string{"APP": "new"}}
+			if remote {
+				name = "headers"
+				initial = agentmcp.Server{URL: "https://example.com/old", Headers: map[string]string{"X-App": "old"}}
+				next = agentmcp.Server{URL: "https://example.com/new", Headers: map[string]string{"X-App": "new"}}
+			}
+			t.Run(string(agent)+"/"+name, func(t *testing.T) {
+				path := agentHome(t, agent)
+				_, err := agentmcp.Install(agent, agentmcp.InstallOptions{Name: "example", Server: initial})
+				require.NoError(t, err)
+				field := "env"
+				if remote {
+					field = headersKey(agent)
+				}
+				editEntry(t, agent, path, func(e map[string]any) { e[field].(map[string]any)["USER"] = "keep" })
+				_, err = agentmcp.Install(agent, agentmcp.InstallOptions{Name: "example", Server: next})
+				require.NoError(t, err)
+				values := readEntry(t, agent, path)[field].(map[string]any)
+				assert.Equal(t, "keep", values["USER"])
+				key := "APP"
+				if remote {
+					key = "X-App"
+				}
+				assert.Equal(t, "new", values[key])
+			})
+		}
+	}
+}
+
+func TestLaunchFieldEditsAreForeign(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		agent  agentmcp.Agent
+		server agentmcp.Server
+		edit   func(map[string]any)
+	}{
+		{"claude url", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com"}, func(e map[string]any) { e["url"] = "https://other.example" }},
+		{"codex url", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com"}, func(e map[string]any) { e["url"] = "https://other.example" }},
+		{"claude type", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com"}, func(e map[string]any) { e["type"] = "sse" }},
+		{"codex bearer", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com", BearerTokenEnvVar: "TOKEN"}, func(e map[string]any) { e["bearer_token_env_var"] = "OTHER" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := agentHome(t, tc.agent)
+			_, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{Name: "example", Server: tc.server})
+			require.NoError(t, err)
+			editEntry(t, tc.agent, path, tc.edit)
+			requireForeign(t, tc.agent, path, tc.server, "")
+		})
+	}
+}
+
+func TestAdoptUnrecordedLaunchWithExtraHeaders(t *testing.T) {
+	for agent, config := range map[agentmcp.Agent]string{
+		agentmcp.AgentClaude: `{"mcpServers":{"example":{"type":"http","url":"https://example.com","headers":{"X-User":"keep"}}}}`,
+		agentmcp.AgentCodex:  "[mcp_servers.example]\nurl='https://example.com'\nhttp_headers={ X-User='keep' }\n",
+	} {
+		t.Run(string(agent), func(t *testing.T) {
+			path := agentHome(t, agent)
+			require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+			server := agentmcp.Server{URL: "https://example.com"}
+			_, err := agentmcp.Install(agent, agentmcp.InstallOptions{Name: "example", Server: server})
+			require.NoError(t, err)
+			assert.FileExists(t, sidecarPath(path))
+			assert.Equal(t, "keep", readEntry(t, agent, path)[headersKey(agent)].(map[string]any)["X-User"])
 		})
 	}
 }

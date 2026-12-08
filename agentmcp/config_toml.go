@@ -11,11 +11,7 @@ import (
 	"github.com/creachadair/tomledit/parser"
 )
 
-func editTOML(original []byte, name string, entry map[string]any, takeover bool) ([]byte, error) {
-	doc, err := tomledit.Parse(bytes.NewReader(original))
-	if err != nil {
-		return nil, err
-	}
+func editTOML(doc *tomledit.Document, name string, entry map[string]any, takeover bool) ([]byte, error) {
 	encoded, err := encodeDocument(AgentCodex, entry)
 	if err != nil {
 		return nil, err
@@ -203,11 +199,7 @@ func managedByComment(comment string) string {
 
 // tomlManager returns the manager named by a marker comment above the
 // [mcp_servers.<name>] header or trailing it.
-func tomlManager(data []byte, name string) string {
-	doc, err := tomledit.Parse(bytes.NewReader(data))
-	if err != nil {
-		return ""
-	}
+func tomlManager(doc *tomledit.Document, name string) string {
 	for _, section := range doc.Sections {
 		if !slices.Equal(section.TableName(), parser.Key{"mcp_servers", name}) {
 			continue

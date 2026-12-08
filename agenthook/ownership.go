@@ -214,7 +214,7 @@ func (o *ownership) state(uninstall, changed bool) ownershipState {
 	if o.path == "" {
 		return ownershipState{}
 	}
-	before := encodeOwnership(o.owned)
+	before := ownstore.Encode(o.owned)
 	if uninstall {
 		if len(o.foreign) > 0 && (o.hasRecord() || changed) {
 			interim := before
@@ -235,8 +235,6 @@ func (o *ownership) state(uninstall, changed bool) ownershipState {
 func (o *ownership) record(hashes []string) []byte {
 	return ownstore.Record(o.owned, o.marker, hashes)
 }
-
-func encodeOwnership(owned map[string][]string) []byte { return ownstore.Encode(owned) }
 
 // write replaces the sidecar contents from with to, deleting it for nil.
 func (s ownershipState) write(from, to []byte) error {

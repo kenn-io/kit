@@ -1,7 +1,6 @@
 package agentmcp
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -25,12 +24,10 @@ type ForeignServer struct {
 	ManagedBy string
 }
 
-// replacedKeys are the values an install replaces in a Claude Code or Codex
-// entry. mergeEntry keeps every other key. Changing this list or the
+// replacedKeys are the launch fields tracked for Claude Code and Codex. Changing this list or the
 // fingerprint encoding needs a new sidecar version.
 var replacedKeys = []string{
-	"args", "bearer_token_env_var", "command", "env", "env_http_headers",
-	"headers", "http_headers", "type", "url",
+	"args", "bearer_token_env_var", "command", "type", "url",
 }
 
 // mergesEntries reports whether an install keeps the user's other keys in an
@@ -39,8 +36,8 @@ func mergesEntries(agent Agent) bool {
 	return agent == AgentClaude || agent == AgentCodex
 }
 
-// fingerprint hashes the values an install replaces in entry, so it stores no
-// env value or credential.
+// fingerprint hashes launch fields for merging agents and the whole entry for
+// other agents, storing only the hash.
 func fingerprint(agent Agent, entry map[string]any) (string, error) {
 	values := maps.Clone(entry)
 	if mergesEntries(agent) {
@@ -71,7 +68,7 @@ func registrations(agent Agent, server Server, entry map[string]any) []map[strin
 
 // classify decides whether the entry p found under name is the application's.
 // It is when it declares no manager and either its fingerprint is in record or
-// it equals, user settings included, one of the current registrations. It
+// its fingerprint matches one of the current registrations. It
 // returns the owned entry's fingerprint, or the foreign server.
 func classify(agent Agent, name string, p plan, record []string, current []map[string]any) (string, *ForeignServer, error) {
 	if !p.present {
@@ -87,18 +84,12 @@ func classify(agent Agent, name string, p plan, record []string, current []map[s
 	if slices.Contains(record, old) {
 		return old, nil, nil
 	}
-	previous := maps.Clone(p.previous)
-	dropEmptyFields(previous)
-	encoded, err := encodeJSON(previous)
-	if err != nil {
-		return "", nil, err
-	}
 	for _, entry := range current {
-		want, err := encodeJSON(entry)
+		want, err := fingerprint(agent, entry)
 		if err != nil {
 			return "", nil, err
 		}
-		if bytes.Equal(encoded, want) {
+		if old == want {
 			return old, nil, nil
 		}
 	}
@@ -107,22 +98,25 @@ func classify(agent Agent, name string, p plan, record []string, current []map[s
 
 // recordState holds the sidecar contents before an install, while it writes
 // the config, and after. While the config is written the record holds the old
-// and new fingerprints, so a failed write leaves the entry owned either way.
+// and new fingerprints for owned updates; takeovers remain unrecorded until
+// their config write succeeds.
 type recordState struct {
 	path                   string
 	before, interim, after []byte
 }
 
 func newRecordState(path string, records map[string][]string, name, old, written string) recordState {
-	interim := slices.Clone(records[name])
+	before := ownership.Encode(records)
+	interim := before
 	if old != "" {
-		interim = append(interim, old)
+		hashes := append(slices.Clone(records[name]), old, written)
+		hashes = slices.Compact(slices.Sorted(slices.Values(hashes)))
+		interim = ownership.Record(records, name, hashes)
 	}
-	interim = slices.Compact(slices.Sorted(slices.Values(append(interim, written))))
 	return recordState{
 		path:    path,
-		before:  ownership.Encode(records),
-		interim: ownership.Record(records, name, interim),
+		before:  before,
+		interim: interim,
 		after:   ownership.Record(records, name, []string{written}),
 	}
 }

@@ -57,7 +57,7 @@ func Check(ctx context.Context, agent Agent, name string, server Server) (CheckR
 	var p plan
 	var foreign *ForeignServer
 	if err == nil {
-		p, err = planConfig(agent, original, name, entry, false, true)
+		p, err = planConfig(agent, original, name, entry, server.PreviousBearerTokenEnvVar, false, true)
 	}
 	if err == nil {
 		var records map[string][]string

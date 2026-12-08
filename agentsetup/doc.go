@@ -8,14 +8,15 @@
 // inspection is unavailable.
 //
 // MCP setup updates a server the application wrote. For Claude Code and Codex
-// it replaces the launch, env, header and bearer values and keeps the user's
-// other settings on the same transport; other agents' entries are replaced
+// it tracks launch fields and merges env and headers per key on the same
+// transport, keeping user-added keys; other agents' entries are replaced
 // whole. A same-named server the application did not write, such as one
 // another manager owns, is foreign: setup leaves it and reports foreign, and
 // --replace (Options.ReplaceForeign) takes it over. Kit records the servers it
 // wrote in a .<config name>.agentmcp file beside the config. A server
 // registered before this version is adopted when it matches the current
-// registration exactly; any other needs --replace once.
+// registration's launch fields (the whole entry for other agents); any other
+// needs --replace once.
 //
 // On a terminal, setup offers to trust newly written Codex hooks after listing
 // their commands. Check-only and non-terminal runs do not ask or record trust.
