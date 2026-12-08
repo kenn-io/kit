@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: Codex GPT-6.1 Terra, at: "2026-12-08T20:53:01Z" }
+generated: { by: Codex GPT-6.1 Terra, at: "2026-12-08T21:32:32Z" }
 ---
 
 # Embedding HTTP contract
@@ -191,6 +191,7 @@ zero values and a nil limiter leave that limit unset. Query inputs are allowed;
 set `AllowDocuments` to allow document inputs too. Both HTTP routes enforce
 the model, dimension, role, and principal limits before calling the backend.
 `embedclient.Check` probes a document role, so run it against a gateway with `AllowDocuments` enabled or expect 403 from a query-only gateway.
+A query-only gateway answers `/embeddings` with 403 `forbidden` unless the request sets `input_type` to `query`.
 The request limiter counts only requests admitted to the backend. Refused
 requests can still consume body-reading and parsing work without being charged;
 an application that needs an earlier throttle can add one in `Authorize` or
