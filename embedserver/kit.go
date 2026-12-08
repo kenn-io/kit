@@ -21,6 +21,8 @@ import (
 	"go.kenn.io/kit/embedmodel"
 )
 
+const maxRequestBody = 64 << 20
+
 // Local runs the built-in text model without starting an HTTP service.
 type Local struct{ h *handler }
 
@@ -109,14 +111,12 @@ func Handler(backend embedclient.Backend, models []string) http.Handler {
 		if !checkKitRoute(w, r) {
 			return
 		}
-		serveKit(w, r, backend, 64<<20, func(model string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
+		serveKit(w, r, backend, maxRequestBody, func(model string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
 			if !slices.Contains(models, model) {
 				return 0, &admissionFailure{404, "model_not_found", "model not found"}
 			}
-			for _, input := range inputs {
-				if input.Validate() != nil {
-					return 0, &admissionFailure{400, "invalid_request", "invalid input"}
-				}
+			if failure := validateInputs(inputs); failure != nil {
+				return 0, failure
 			}
 			return dims, nil
 		})
@@ -126,6 +126,15 @@ func Handler(backend embedclient.Backend, models []string) http.Handler {
 type admissionFailure struct {
 	status        int
 	code, message string
+}
+
+func validateInputs(inputs []embedclient.Input) *admissionFailure {
+	for _, input := range inputs {
+		if input.Validate() != nil {
+			return &admissionFailure{400, "invalid_request", "invalid input"}
+		}
+	}
+	return nil
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
@@ -154,7 +163,7 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			message := "request exceeds 64 MiB"
-			if maxBody < 64<<20 {
+			if maxBody < maxRequestBody {
 				message = "request exceeds byte limit"
 			}
 			writeError(w, 413, "input_too_long", message)

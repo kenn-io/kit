@@ -64,7 +64,7 @@ func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error)
 			writeError(w, 500, "internal_error", "invalid principal limits")
 			return
 		}
-		maxBody := int64(64 << 20)
+		maxBody := int64(maxRequestBody)
 		if principal.MaxBytes > 0 && principal.MaxBytes < maxBody {
 			maxBody = principal.MaxBytes
 		}
@@ -75,10 +75,8 @@ func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error)
 			if dims != 0 && dims != dimensions {
 				return 0, &admissionFailure{400, "invalid_request", "invalid dimensions"}
 			}
-			for _, input := range inputs {
-				if input.Validate() != nil {
-					return 0, &admissionFailure{400, "invalid_request", "invalid input"}
-				}
+			if failure := validateInputs(inputs); failure != nil {
+				return 0, failure
 			}
 			for _, input := range inputs {
 				if input.Role == embedconfig.RoleDocument && !opts.AllowDocuments {

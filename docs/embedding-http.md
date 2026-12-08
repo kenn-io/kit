@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: Codex GPT-6, at: "2026-12-08T20:34:22Z" }
+generated: { by: Codex GPT-6.1 Terra, at: "2026-12-08T20:53:01Z" }
 ---
 
 # Embedding HTTP contract
@@ -181,6 +181,7 @@ the application token. Every `Authorize` error produces 401 `unauthorized`
 with a fixed message and no `WWW-Authenticate` header. An `Authorize` hook
 that reads the body must cap it and restore `r.Body` for the gateway. A negative
 `MaxInputs` or `MaxBytes` in a returned `Principal` produces 500 `internal_error`.
+If authorization can fail transiently, such as when a token store is down, the application must answer that failure before invoking the gateway.
 Build the backend and descriptor from the same
 configuration; kit does not check that they match. The provider key stays
 on the gateway; clients send the application token as `api_key` in the TOML
@@ -189,6 +190,7 @@ same limiter on each request. `MaxInputs` and `MaxBytes` limit one request;
 zero values and a nil limiter leave that limit unset. Query inputs are allowed;
 set `AllowDocuments` to allow document inputs too. Both HTTP routes enforce
 the model, dimension, role, and principal limits before calling the backend.
+`embedclient.Check` probes a document role, so run it against a gateway with `AllowDocuments` enabled or expect 403 from a query-only gateway.
 The request limiter counts only requests admitted to the backend. Refused
 requests can still consume body-reading and parsing work without being charged;
 an application that needs an earlier throttle can add one in `Authorize` or
