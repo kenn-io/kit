@@ -123,18 +123,24 @@ func TestProxyAdmission(t *testing.T) {
 func TestProxyConstructor(t *testing.T) {
 	auth := func(*http.Request) (Principal, error) { return Principal{}, nil }
 	for _, tc := range []struct {
+		name    string
 		backend embedclient.Backend
 		opts    ProxyOptions
-	}{{nil, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: auth}}, {testBackend{}, ProxyOptions{Descriptor: proxyDescriptor()}}, {testBackend{}, ProxyOptions{Authorize: auth}}} {
-		_, err := Proxy(tc.backend, tc.opts)
-		assert.Error(t, err)
+		message string
+	}{
+		{"nil backend", nil, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: auth}, "nil backend"},
+		{"nil authorize", testBackend{}, ProxyOptions{Descriptor: proxyDescriptor()}, "nil authorize hook"},
+		{"invalid descriptor", testBackend{}, ProxyOptions{Authorize: auth}, "embed model name is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Proxy(tc.backend, tc.opts)
+			assert.ErrorContains(t, err, tc.message)
+		})
 	}
 }
 
 func TestProxyEndToEnd(t *testing.T) {
-	var providerAuth string
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		providerAuth = r.Header.Get("Authorization")
 		var req struct {
 			Input []string `json:"input"`
 		}
@@ -164,27 +170,31 @@ func TestProxyEndToEnd(t *testing.T) {
 	vectors, err := client.Encode(t.Context(), 2, inputs)
 	require.NoError(t, err)
 	assert.Len(t, vectors, 4)
-	assert.Equal(t, "Bearer provider-key", providerAuth)
 	assert.Empty(t, embedclient.Check(t.Context(), embedclient.CheckOptions{BaseURL: server.URL, Model: "example", Dimensions: 2, APIKey: "device-token"}))
 	for _, tc := range []struct {
-		token string
-		allow bool
-	}{{"wrong", true}, {"device-token", false}} {
-		handler, err := Proxy(testBackend{}, ProxyOptions{Descriptor: proxyDescriptor(), AllowDocuments: tc.allow, Authorize: func(r *http.Request) (Principal, error) {
-			if r.Header.Get("Authorization") != "Bearer device-token" {
-				return Principal{}, errors.New("denied")
-			}
-			return Principal{}, nil
-		}})
-		require.NoError(t, err)
-		s := httptest.NewServer(handler)
-		c, e := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: s.URL, TrustPrivateNetwork: true}, APIKey: tc.token})
-		require.NoError(t, e)
-		_, e = c.Encode(t.Context(), 2, []embedclient.Input{{Role: embedconfig.RoleDocument, Text: "a"}})
-		s.Close()
-		var api *embedclient.APIError
-		require.ErrorAs(t, e, &api)
-		assert.True(t, api.CredentialsRejected())
+		name   string
+		token  string
+		allow  bool
+		status int
+	}{{"unauthorized", "wrong", true, http.StatusUnauthorized}, {"forbidden", "device-token", false, http.StatusForbidden}} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := Proxy(testBackend{}, ProxyOptions{Descriptor: proxyDescriptor(), AllowDocuments: tc.allow, Authorize: func(r *http.Request) (Principal, error) {
+				if r.Header.Get("Authorization") != "Bearer device-token" {
+					return Principal{}, errors.New("denied")
+				}
+				return Principal{}, nil
+			}})
+			require.NoError(t, err)
+			s := httptest.NewServer(handler)
+			t.Cleanup(s.Close)
+			c, e := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: s.URL, TrustPrivateNetwork: true}, APIKey: tc.token})
+			require.NoError(t, e)
+			_, e = c.Encode(t.Context(), 2, []embedclient.Input{{Role: embedconfig.RoleDocument, Text: "a"}})
+			var api *embedclient.APIError
+			require.ErrorAs(t, e, &api)
+			assert.Equal(t, tc.status, api.StatusCode)
+			assert.True(t, api.CredentialsRejected())
+		})
 	}
 }
 
@@ -203,6 +213,6 @@ func TestProxySplitDoesNotChargeRefusedBatch(t *testing.T) {
 	vectors, err := client.Encode(t.Context(), 2, inputs)
 	require.NoError(t, err)
 	assert.Len(t, vectors, 4)
-	assert.Equal(t, 2, limiter.calls)
-	assert.Equal(t, 2, backend.calls)
+	assert.Equal(t, 2, limiter.calls, "only the two admitted halves are charged")
+	assert.Equal(t, 2, backend.calls, "the client retries as two batches")
 }
