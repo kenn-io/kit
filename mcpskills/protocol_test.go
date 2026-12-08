@@ -35,6 +35,8 @@ func TestProtocol(t *testing.T) {
 		t.Run(app, func(t *testing.T) {
 			config := fixture()
 			config.App = app
+			config.Guides[0].Title = "First\nsecond"
+			config.Guides[0].Summary = "Start here\nand continue"
 			config.Guides[0].Markdown = " \r\n# Guide café\r\n```json\n{\"x\":1}\n```\n"
 			c, err := mcpskills.New(config)
 			require.NoError(t, err)
@@ -53,7 +55,7 @@ func TestProtocol(t *testing.T) {
 			assert.Equal(t, "skill://"+app+"/workflow/SKILL.md", entries[1].URI)
 			assert.Equal(t, "skill://"+app+"/search/SKILL.md", entries[0].URI)
 			assert.Equal(t, "workflow", entries[1].Frontmatter.Name())
-			assert.Equal(t, "Start here", entries[1].Frontmatter.Description())
+			assert.Equal(t, config.Guides[0].Summary, entries[1].Frontmatter.Description())
 			resources, err := session.ListResources(t.Context(), nil)
 			require.NoError(t, err)
 			require.Len(t, resources.Resources, 2)
@@ -90,7 +92,7 @@ func TestProtocol(t *testing.T) {
 }
 
 func TestFrontmatter(t *testing.T) {
-	for _, summary := range []string{"colon: value", "a # comment", "a \"quote\"", "null", "- leading", "2026-01-01", " padded "} {
+	for _, summary := range []string{"colon: value", "a # comment", "a \"quote\"", "null", "- leading", "2026-01-01", " padded ", "a\x00b", "a\x7fb", "a\u2028b"} {
 		t.Run(summary, func(t *testing.T) {
 			cfg := fixture()
 			cfg.Guides[0].Summary = summary
@@ -127,18 +129,21 @@ func TestSnapshot(t *testing.T) {
 	assert.True(t, strings.HasSuffix(texts[0], fixture().Guides[0].Markdown))
 }
 
-func TestServerValidation(t *testing.T) {
-	for _, mutate := range []func(*mcpskills.Config){
-		func(c *mcpskills.Config) { c.Guides[0].Name = strings.Repeat("a", 65) },
-		func(c *mcpskills.Config) { c.Guides[0].Summary = strings.Repeat("é", 1025) },
-	} {
-		cfg := fixture()
-		mutate(&cfg)
-		c, err := mcpskills.New(cfg)
-		require.NoError(t, err)
-		_, err = c.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-		require.Error(t, err)
-	}
+func TestServerPreservesOptions(t *testing.T) {
+	c, err := mcpskills.New(fixture())
+	require.NoError(t, err)
+	caps := &mcp.ServerCapabilities{Extensions: map[string]any{"example/other": "value"}}
+	//nolint:staticcheck // Exercise preservation of the SDK's legacy options.
+	opts := &mcp.ServerOptions{Capabilities: caps, Instructions: "Guides", HasResources: true, HasTools: true}
+	s := connect(t, c, opts)
+	assert.True(t, opts.HasResources) //nolint:staticcheck // Verify the caller's option is unchanged.
+	assert.True(t, opts.HasTools)     //nolint:staticcheck // Verify the caller's option is unchanged.
+	assert.Nil(t, caps.Logging)       //nolint:staticcheck // Verify caller capabilities are unchanged.
+	assert.Equal(t, map[string]any{"example/other": "value"}, caps.Extensions)
+	assert.Same(t, caps, opts.Capabilities)
+	assert.Equal(t, "Guides", s.InitializeResult().Instructions)
+	assert.Contains(t, s.InitializeResult().Capabilities.Extensions, "example/other")
+	assert.Contains(t, s.InitializeResult().Capabilities.Extensions, skills.ExtensionID)
 }
 
 func TestClientWithoutExtension(t *testing.T) {

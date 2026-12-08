@@ -1,6 +1,7 @@
 package mcpskills_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,11 +24,9 @@ func TestNewRejects(t *testing.T) {
 		"blank summary":   func(c *mcpskills.Config) { c.Guides[0].Summary = " " },
 		"blank title":     func(c *mcpskills.Config) { c.Guides[0].Title = " " }, "invalid title": func(c *mcpskills.Config) { c.Guides[0].Title = "\xff" },
 		"invalid summary": func(c *mcpskills.Config) { c.Guides[0].Summary = "\xff" }, "blank markdown": func(c *mcpskills.Config) { c.Guides[0].Markdown = " " }, "invalid markdown": func(c *mcpskills.Config) { c.Guides[0].Markdown = "\xff" },
-		"frontmatter":            func(c *mcpskills.Config) { c.Guides[0].Markdown = "---\nname: other\n---\n# Hi\n" },
-		"title newline":          func(c *mcpskills.Config) { c.Guides[0].Title = "first\nsecond" },
-		"summary nul":            func(c *mcpskills.Config) { c.Guides[0].Summary = "a\x00b" },
-		"summary del":            func(c *mcpskills.Config) { c.Guides[0].Summary = "a\x7fb" },
-		"summary line separator": func(c *mcpskills.Config) { c.Guides[0].Summary = "a\u2028b" },
+		"frontmatter":  func(c *mcpskills.Config) { c.Guides[0].Markdown = "---\nname: other\n---\n# Hi\n" },
+		"long name":    func(c *mcpskills.Config) { c.Guides[0].Name = strings.Repeat("a", 65) },
+		"long summary": func(c *mcpskills.Config) { c.Guides[0].Summary = strings.Repeat("é", 1025) },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -58,5 +57,16 @@ func TestNewAcceptsOpeningRule(t *testing.T) {
 		cfg.Guides[0].Markdown = body
 		_, err := mcpskills.New(cfg)
 		require.NoError(t, err)
+	}
+}
+
+func TestNewAcceptsSDKNames(t *testing.T) {
+	for _, name := range []string{"123", "café", strings.Repeat("a", 64)} {
+		t.Run(name, func(t *testing.T) {
+			cfg := fixture()
+			cfg.Guides[0].Name = name
+			_, err := mcpskills.New(cfg)
+			require.NoError(t, err)
+		})
 	}
 }

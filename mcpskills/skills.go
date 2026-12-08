@@ -10,7 +10,6 @@ import (
 	"maps"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/extensions/skills"
@@ -57,10 +56,7 @@ func New(config Config) (*Catalog, error) {
 	}
 	c := &Catalog{guides: make([]storedGuide, 0, len(config.Guides))}
 	seen := make(map[string]bool, len(config.Guides))
-	for i, g := range config.Guides {
-		if !slug.MatchString(g.Name) {
-			return nil, fmt.Errorf("guide %d name must match %s", i, slug)
-		}
+	for _, g := range config.Guides {
 		if seen[g.Name] {
 			return nil, fmt.Errorf("duplicate guide name %q", g.Name)
 		}
@@ -68,11 +64,6 @@ func New(config Config) (*Catalog, error) {
 		for _, f := range []struct{ name, value string }{{"title", g.Title}, {"summary", g.Summary}, {"Markdown", g.Markdown}} {
 			if !utf8.ValidString(f.value) || strings.TrimSpace(f.value) == "" {
 				return nil, fmt.Errorf("guide %q %s must be nonblank valid UTF-8", g.Name, f.name)
-			}
-		}
-		for _, f := range []struct{ name, value string }{{"title", g.Title}, {"summary", g.Summary}} {
-			if strings.IndexFunc(f.value, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) >= 0 {
-				return nil, fmt.Errorf("guide %q %s must be a single line without control characters", g.Name, f.name)
 			}
 		}
 		if _, err := okf.Parse([]byte(g.Markdown)); err == nil {
@@ -86,7 +77,11 @@ func New(config Config) (*Catalog, error) {
 		if err != nil {
 			return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
 		}
-		c.guides = append(c.guides, storedGuide{entry: g.Entry, uri: "skill://" + config.App + "/" + g.Name + "/SKILL.md", content: string(content)})
+		stored := storedGuide{entry: g.Entry, uri: "skill://" + config.App + "/" + g.Name + "/SKILL.md", content: string(content)}
+		if err := skills.VerifySkillMD(stored.skill(), content); err != nil {
+			return nil, fmt.Errorf("guide %q: %w", g.Name, err)
+		}
+		c.guides = append(c.guides, stored)
 	}
 	return c, nil
 }
