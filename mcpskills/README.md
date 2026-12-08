@@ -22,11 +22,14 @@ without its own frontmatter; kit writes `name` and `description` from `Name`
 and `Summary`. `Title` becomes the resource's display title. Clients discover
 and load guides using `skills/list` and `skills/get`, then read
 `skill://<app>/<name>/SKILL.md` as a resource.
+The SDK orders `skills/list` by URI; only `Entries()` retains authored order.
 
 App identifiers and guide names start with a lowercase ASCII letter and use
 lowercase letters, digits, and single hyphens. Names are at most 64 characters;
-summaries are at most 1024 characters. Empty catalogs, duplicate names, blank
-text and invalid UTF-8 are rejected. The catalog snapshots its inputs.
+summaries are at most 1024 characters. Titles and summaries must be single-line
+text without control characters. Empty catalogs, blank text, invalid UTF-8 and
+Markdown with its own frontmatter are rejected by `New`; duplicate names are
+rejected by `NewServer`. The catalog snapshots its inputs.
 
 When migrating, remove the custom skills tool and its instructions line, and
 rename guide names containing underscores. The application owns authentication,

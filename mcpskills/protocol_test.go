@@ -85,7 +85,7 @@ func TestProtocol(t *testing.T) {
 }
 
 func TestFrontmatter(t *testing.T) {
-	for _, summary := range []string{"colon: value", "a # comment", "a \"quote\"", "first\nsecond", "null", "- leading", "2026-01-01", " padded "} {
+	for _, summary := range []string{"colon: value", "a # comment", "a \"quote\"", "null", "- leading", "2026-01-01", " padded "} {
 		t.Run(summary, func(t *testing.T) {
 			cfg := fixture()
 			cfg.Guides[0].Summary = summary
