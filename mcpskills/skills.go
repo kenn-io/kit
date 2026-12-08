@@ -1,21 +1,20 @@
-// Package mcpskills serves caller-bundled Markdown guides through a fixed,
-// read-only MCP tool. It never reads files or executes guide content.
+// Package mcpskills serves caller-bundled Markdown guides through the MCP
+// Skills extension. It never reads files or executes guide content.
 package mcpskills
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/extensions/skills"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/kit/okf"
 )
 
 // Entry describes a guide without its Markdown body.
@@ -31,200 +30,101 @@ type Guide struct {
 	Markdown string
 }
 
-// Config selects the exact tool name and the ordered, bundled guides it serves.
+// Config selects the application identifier and ordered bundled guides.
 type Config struct {
-	ToolName string
-	Guides   []Guide
+	App    string
+	Guides []Guide
 }
-
-// Output is the structured metadata returned by both catalog and guide calls.
-// A named call contains one entry; the Markdown is returned as text content.
-type Output struct {
-	Skills []Entry `json:"skills"`
+type storedGuide struct {
+	entry        Entry
+	uri, content string
 }
 
 // Catalog is an immutable snapshot, safe to use concurrently on multiple servers.
 // Construct one with New; the zero value is not usable.
-type Catalog struct {
-	toolName string
-	guides   []Guide
-}
+type Catalog struct{ guides []storedGuide }
 
-var (
-	guideName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
-	toolName  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-)
+var slug = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
-// New validates and snapshots config. ToolName must match ^[a-zA-Z0-9_-]{1,64}$.
-// Guide names are exact, case-sensitive ASCII identifiers. Titles, summaries
-// and Markdown must be nonblank valid UTF-8; their bytes are preserved. At least
-// one guide is required.
+// New validates and snapshots the guides. Markdown is the body without frontmatter.
 func New(config Config) (*Catalog, error) {
-	if !toolName.MatchString(config.ToolName) {
-		return nil, fmt.Errorf("skills tool name %q must match %s", config.ToolName, toolName)
+	if !slug.MatchString(config.App) {
+		return nil, fmt.Errorf("app must match %s", slug)
 	}
 	if len(config.Guides) == 0 {
 		return nil, errors.New("skills catalog requires at least one guide")
 	}
+	c := &Catalog{guides: make([]storedGuide, 0, len(config.Guides))}
 	seen := make(map[string]bool, len(config.Guides))
-	for i, guide := range config.Guides {
-		if !guideName.MatchString(guide.Name) {
-			return nil, fmt.Errorf("guide %d name must match %s", i, guideName)
+	for i, g := range config.Guides {
+		if !slug.MatchString(g.Name) {
+			return nil, fmt.Errorf("guide %d name must match %s", i, slug)
 		}
-		if seen[guide.Name] {
-			return nil, fmt.Errorf("duplicate guide name %q", guide.Name)
+		if seen[g.Name] {
+			return nil, fmt.Errorf("duplicate guide name %q", g.Name)
 		}
-		seen[guide.Name] = true
-		for _, field := range []struct{ name, value string }{
-			{"title", guide.Title}, {"summary", guide.Summary}, {"Markdown", guide.Markdown},
-		} {
-			if !utf8.ValidString(field.value) || strings.TrimSpace(field.value) == "" {
-				return nil, fmt.Errorf("guide %q %s must be nonblank valid UTF-8", guide.Name, field.name)
+		seen[g.Name] = true
+		for _, f := range []struct{ name, value string }{{"title", g.Title}, {"summary", g.Summary}, {"Markdown", g.Markdown}} {
+			if !utf8.ValidString(f.value) || strings.TrimSpace(f.value) == "" {
+				return nil, fmt.Errorf("guide %q %s must be nonblank valid UTF-8", g.Name, f.name)
 			}
 		}
+		doc := okf.New([]byte(g.Markdown))
+		if err := doc.Metadata.Encode(map[string]string{"name": g.Name, "description": g.Summary}); err != nil {
+			return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
+		}
+		content, err := doc.Marshal()
+		if err != nil {
+			return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
+		}
+		item := storedGuide{entry: g.Entry, uri: "skill://" + config.App + "/" + g.Name + "/SKILL.md", content: string(content)}
+		if err := skills.VerifySkillMD(item.skill(), content); err != nil {
+			return nil, fmt.Errorf("guide %q: %w", g.Name, err)
+		}
+		c.guides = append(c.guides, item)
 	}
-	return &Catalog{toolName: config.ToolName, guides: slices.Clone(config.Guides)}, nil
+	return c, nil
+}
+
+func (g storedGuide) skill() *skills.Skill {
+	return &skills.Skill{URI: g.uri, Frontmatter: skills.Frontmatter{"name": g.entry.Name, "description": g.entry.Summary}, Resources: skills.StaticResources(&skills.Resource{URI: g.uri, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(g.content))), Size: int64(len(g.content))})}
 }
 
 // Entries returns an independent copy of the metadata in authored order.
 func (c *Catalog) Entries() []Entry {
-	entries := make([]Entry, len(c.guides))
-	for i, guide := range c.guides {
-		entries[i] = guide.Entry
+	out := make([]Entry, len(c.guides))
+	for i, g := range c.guides {
+		out[i] = g.entry
 	}
-	return entries
+	return out
 }
 
-// Instructions returns discovery text to append to existing server instructions
-// before constructing the server. It does not modify any server options.
-func (c *Catalog) Instructions() string {
-	return fmt.Sprintf("Call %s {} to list this server's bundled how-to guides; call %s {\"name\":\"<guide-name>\"} to read a guide as Markdown. Guides are read-only and do not execute actions.", c.toolName, c.toolName)
-}
-
-// Tool returns an independent tool definition, including its schemas and hints.
-// Use it with Handler when the application owns a central tool catalog.
-func (c *Catalog) Tool() *mcp.Tool {
-	closedWorld := false
-	return &mcp.Tool{
-		Name: c.toolName, Title: "Bundled how-to guides",
-		Description: "List this server's fixed catalog of bundled how-to guides with no arguments ({}), or read one guide as authored Markdown with an exact name ({\"name\":\"<guide-name>\"}). This tool cannot read paths or execute skills.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closedWorld},
-		InputSchema: map[string]any{
-			"type": "object", "additionalProperties": false,
-			"properties": map[string]any{"name": map[string]any{"type": "string", "minLength": 1, "pattern": guideName.String()}},
-		},
-		OutputSchema: map[string]any{
-			"type": "object", "additionalProperties": false, "required": []string{"skills"},
-			"properties": map[string]any{"skills": map[string]any{
-				"type": "array", "items": map[string]any{
-					"type": "object", "additionalProperties": false, "required": []string{"name", "title", "summary"},
-					"properties": map[string]any{"name": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "summary": map[string]any{"type": "string"}},
-				},
-			}},
-		},
+// NewServer constructs a server advertising and serving this catalog. Options
+// and capabilities are copied; applications add their own tools afterward.
+func (c *Catalog) NewServer(impl *mcp.Implementation, options *mcp.ServerOptions) (*mcp.Server, error) {
+	var opts mcp.ServerOptions
+	if options != nil {
+		opts = *options
 	}
-}
-
-// Register adds the tool to server using its raw handler. The caller owns server
-// instructions, authentication, authorization and any deferred tool discovery;
-// register the tool outside optional sections if it must always be present.
-// SDK AddTool replaces an existing tool with the same name, so the caller must
-// choose or reserve a unique tool name.
-func (c *Catalog) Register(server *mcp.Server) {
-	server.AddTool(c.Tool(), c.Handler)
-}
-
-// Handler lists metadata when arguments are absent or {}, or returns the exact
-// named Markdown with one metadata entry. All mutable results belong to the
-// caller. Present names must be nonempty exact identifiers; null and unknown
-// keys fail. Invalid arguments and unknown names return a result with IsError
-// set, so the client model can read the message and correct its call. A nil
-// request or missing params is a caller bug and returns JSON-RPC invalid-params.
-func (c *Catalog) Handler(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	if request == nil || request.Params == nil {
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "missing call parameters"}
+	// Preserve the SDK default for callers who do not supply capabilities.
+	//nolint:staticcheck // The SDK still enables logging by default.
+	caps := mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+	if opts.Capabilities != nil {
+		caps = *opts.Capabilities
+		caps.Extensions = maps.Clone(caps.Extensions)
 	}
-	return c.respond(request.Params.Arguments), nil
-}
-
-// respond builds the result for raw arguments. Argument problems become tool
-// errors rather than Go errors, so it has no error return.
-func (c *Catalog) respond(arguments json.RawMessage) *mcp.CallToolResult {
-	name, err := parseName(arguments)
-	if err != nil {
-		return c.toolError(err.Error())
+	caps.AddExtension(skills.ExtensionID, nil)
+	opts.Capabilities = &caps
+	server := mcp.NewServer(impl, &opts)
+	entries := make([]*skills.Skill, 0, len(c.guides))
+	for _, g := range c.guides {
+		entries = append(entries, g.skill())
+		server.AddResource(&mcp.Resource{URI: g.uri, Name: g.entry.Name, Title: g.entry.Title, Description: g.entry.Summary, MIMEType: "text/markdown", Size: int64(len(g.content))}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: g.uri, MIMEType: "text/markdown", Text: g.content}}}, nil
+		})
 	}
-	if name != "" {
-		for _, guide := range c.guides {
-			if guide.Name == name {
-				return result(guide.Markdown, []Entry{guide.Entry})
-			}
-		}
-		return c.toolError("unknown guide")
+	if err := skills.Add(server, entries, nil); err != nil {
+		return nil, fmt.Errorf("register skills: %w", err)
 	}
-	var text strings.Builder
-	for _, guide := range c.guides {
-		fmt.Fprintf(&text, "- %s: %s. %s\n", guide.Name, guide.Title, guide.Summary)
-	}
-	return result(text.String(), c.Entries())
-}
-
-func result(text string, entries []Entry) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
-		Content:           []mcp.Content{&mcp.TextContent{Text: text}},
-		StructuredContent: Output{Skills: entries},
-	}
-}
-
-func (c *Catalog) toolError(problem string) *mcp.CallToolResult {
-	message := problem + "; call " + c.toolName + " {} to list available guides"
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: message}},
-		IsError: true,
-	}
-}
-
-func parseName(arguments json.RawMessage) (string, error) {
-	if len(arguments) == 0 {
-		return "", nil
-	}
-	if !utf8.Valid(arguments) {
-		return "", errors.New("arguments must be valid UTF-8 JSON")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(arguments))
-	start, err := decoder.Token()
-	if err != nil || start != json.Delim('{') {
-		return "", errors.New("arguments must be a JSON object")
-	}
-	var name string
-	seen := false
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return "", errors.New("arguments must be a complete JSON object")
-		}
-		if key != "name" {
-			return "", errors.New("unknown field; only optional name is accepted")
-		}
-		if seen {
-			return "", errors.New("duplicate name field")
-		}
-		seen = true
-		value, err := decoder.Token()
-		if err != nil {
-			return "", errors.New("name must be a nonempty guide identifier")
-		}
-		var ok bool
-		name, ok = value.(string)
-		if !ok || !guideName.MatchString(name) {
-			return "", errors.New("name must be a nonempty guide identifier")
-		}
-	}
-	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
-		return "", errors.New("arguments must be a complete JSON object")
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return "", errors.New("arguments must contain exactly one JSON object")
-	}
-	return name, nil
+	return server, nil
 }

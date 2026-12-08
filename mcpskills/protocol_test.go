@@ -1,88 +1,123 @@
 package mcpskills_test
 
 import (
-	"encoding/json"
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"testing"
 
-	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/extensions/skills"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	"go.kenn.io/kit/mcpskills"
 )
 
-func TestTwoConsumersOverMCP(t *testing.T) {
-	for _, consumer := range []struct {
-		name     string
-		register func(*mcpskills.Catalog, *mcp.Server)
-	}{
-		{"alpha_skills", func(c *mcpskills.Catalog, s *mcp.Server) { c.Register(s) }},
-		{"beta_guides", func(c *mcpskills.Catalog, s *mcp.Server) { s.AddTool(c.Tool(), c.Handler) }},
-	} {
-		t.Run(consumer.name, func(t *testing.T) {
-			name := consumer.name
+func connect(t *testing.T, c *mcpskills.Catalog, opts *mcp.ServerOptions) *mcp.ClientSession {
+	t.Helper()
+	server, err := c.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, opts)
+	require.NoError(t, err)
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(t.Context(), st, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, ss.Close()) })
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	require.NoError(t, skills.AddMethods(client))
+	cs, err := client.Connect(t.Context(), ct, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, cs.Close()) })
+	return cs
+}
+
+func TestProtocol(t *testing.T) {
+	for _, app := range []string{"alpha", "beta"} {
+		t.Run(app, func(t *testing.T) {
 			config := fixture()
-			config.ToolName = name
-			config.Guides[0].Markdown = " \r\n# Guide café\r\n\n```json\n{\"quoted\": \"\\\\\"}\n```\n\t"
-			expectedEntries := []mcpskills.Entry{
-				{Name: "workflow", Title: "Workflow", Summary: "Start here"},
-				{Name: "search", Title: "Search", Summary: "Find things"},
+			config.App = app
+			config.Guides[0].Markdown = " \r\n# Guide café\r\n```json\n{\"x\":1}\n```\n"
+			c, err := mcpskills.New(config)
+			require.NoError(t, err)
+			caps := &mcp.ServerCapabilities{Extensions: map[string]any{"example/other": map[string]any{}}}
+			session := connect(t, c, &mcp.ServerOptions{Capabilities: caps})
+			assert.NotContains(t, caps.Extensions, skills.ExtensionID)
+			assert.Contains(t, session.InitializeResult().Capabilities.Extensions, skills.ExtensionID)
+			var entries []*skills.Skill
+			for s, err := range skills.List(t.Context(), session, nil, nil) {
+				require.NoError(t, err)
+				entries = append(entries, s)
 			}
-			catalog, err := mcpskills.New(config)
+			require.Len(t, entries, 2)
+			assert.Equal(t, "skill://"+app+"/workflow/SKILL.md", entries[1].URI)
+			assert.Equal(t, "skill://"+app+"/search/SKILL.md", entries[0].URI)
+			assert.Equal(t, "workflow", entries[1].Frontmatter.Name())
+			assert.Equal(t, "Start here", entries[1].Frontmatter.Description())
+			got, err := skills.Get(t.Context(), session, &skills.GetSkillParams{URI: entries[1].URI})
 			require.NoError(t, err)
-			server := mcp.NewServer(&mcp.Implementation{Name: name, Version: "test"}, &mcp.ServerOptions{Instructions: "Existing instructions. " + catalog.Instructions()})
-			consumer.register(catalog, server)
-			serverTransport, clientTransport := mcp.NewInMemoryTransports()
-			serverSession, err := server.Connect(t.Context(), serverTransport, nil)
+			content, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: got.Skill.URI})
 			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, serverSession.Close()) })
-			client := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "test"}, nil)
-			session, err := client.Connect(t.Context(), clientTransport, nil)
+			require.Len(t, content.Contents, 1)
+			text := content.Contents[0].Text
+			assert.True(t, strings.HasSuffix(text, config.Guides[0].Markdown))
+			require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(text)))
+			resources, err := session.ListResources(t.Context(), nil)
 			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, session.Close()) })
-			assert.Contains(t, session.InitializeResult().Instructions, "Existing instructions.")
-			assert.Contains(t, session.InitializeResult().Instructions, name)
+			require.Len(t, resources.Resources, 2)
+			for _, r := range resources.Resources {
+				if r.URI == got.Skill.URI {
+					assert.Equal(t, "Workflow", r.Title)
+					assert.EqualValues(t, len(text), r.Size)
+				}
+			}
+			manifest, _ := got.Skill.Resources.List()
+			require.Len(t, manifest, 1)
+			assert.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))), manifest[0].Digest)
+			assert.EqualValues(t, len(text), manifest[0].Size)
 			tools, err := session.ListTools(t.Context(), nil)
 			require.NoError(t, err)
-			require.Len(t, tools.Tools, 1)
-			assert.Equal(t, name, tools.Tools[0].Name)
-			assert.True(t, tools.Tools[0].Annotations.ReadOnlyHint)
-			assert.True(t, tools.Tools[0].Annotations.IdempotentHint)
-			require.NotNil(t, tools.Tools[0].Annotations.OpenWorldHint)
-			assert.False(t, *tools.Tools[0].Annotations.OpenWorldHint)
-			inputSchema := resolveSchema(t, tools.Tools[0].InputSchema)
-			require.NoError(t, inputSchema.Validate(map[string]any{}))
-			require.NoError(t, inputSchema.Validate(map[string]any{"name": "workflow"}))
-			require.Error(t, inputSchema.Validate(map[string]any{"name": ""}))
-			require.Error(t, inputSchema.Validate(map[string]any{"name": nil}))
-			require.Error(t, inputSchema.Validate(map[string]any{"unknown": "workflow"}))
-			outputSchema := resolveSchema(t, tools.Tools[0].OutputSchema)
-			listed, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
-			require.NoError(t, err)
-			assert.Equal(t, expectedEntries, metadata(t, listed).Skills)
-			require.NoError(t, outputSchema.Validate(listed.StructuredContent))
-			read, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]string{"name": "workflow"}})
-			require.NoError(t, err)
-			assert.Equal(t, config.Guides[0].Markdown, read.Content[0].(*mcp.TextContent).Text)
-			assert.Equal(t, []mcpskills.Entry{config.Guides[0].Entry}, metadata(t, read).Skills)
-			require.NoError(t, outputSchema.Validate(read.StructuredContent))
-			missing, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(`{"name":"missing"}`)})
-			require.NoError(t, err)
-			assert.True(t, missing.IsError)
-			require.Len(t, missing.Content, 1)
-			assert.Contains(t, missing.Content[0].(*mcp.TextContent).Text, "call "+name+" {} to list available guides")
+			assert.Empty(t, tools.Tools)
+			_, err = skills.Get(t.Context(), session, &skills.GetSkillParams{URI: "skill://" + app + "/missing/SKILL.md"})
+			var rpc *jsonrpc.Error
+			require.ErrorAs(t, err, &rpc)
+			assert.EqualValues(t, jsonrpc.CodeInvalidParams, rpc.Code)
 		})
 	}
 }
 
-func resolveSchema(t *testing.T, value any) *jsonschema.Resolved {
-	t.Helper()
-	data, err := json.Marshal(value)
+func TestFrontmatter(t *testing.T) {
+	for _, summary := range []string{"colon: value", "a # comment", "a \"quote\"", "first\nsecond", "null", "- leading", "2026-01-01", " padded "} {
+		t.Run(summary, func(t *testing.T) {
+			cfg := fixture()
+			cfg.Guides[0].Summary = summary
+			c, err := mcpskills.New(cfg)
+			require.NoError(t, err)
+			s := connect(t, c, nil)
+			got, err := skills.Get(t.Context(), s, &skills.GetSkillParams{URI: "skill://alpha/workflow/SKILL.md"})
+			require.NoError(t, err)
+			resource, err := s.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: got.Skill.URI})
+			require.NoError(t, err)
+			require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(resource.Contents[0].Text)))
+			assert.Equal(t, summary, got.Skill.Frontmatter.Description())
+		})
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	cfg := fixture()
+	c, err := mcpskills.New(cfg)
 	require.NoError(t, err)
-	var schema jsonschema.Schema
-	require.NoError(t, json.Unmarshal(data, &schema))
-	resolved, err := schema.Resolve(nil)
-	require.NoError(t, err)
-	return resolved
+	cfg.Guides[0].Markdown = "changed"
+	cfg.Guides[0].Name = "changed"
+	c.Entries()[0].Name = "changed"
+	var texts []string
+	for range 2 {
+		s := connect(t, c, nil)
+		//nolint:staticcheck // Verify preservation of the SDK default.
+		assert.NotNil(t, s.InitializeResult().Capabilities.Logging)
+		r, err := s.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "skill://alpha/workflow/SKILL.md"})
+		require.NoError(t, err)
+		texts = append(texts, r.Contents[0].Text)
+	}
+	assert.Equal(t, texts[0], texts[1])
+	assert.True(t, strings.HasSuffix(texts[0], fixture().Guides[0].Markdown))
 }

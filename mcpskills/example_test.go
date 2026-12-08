@@ -4,56 +4,52 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/modelcontextprotocol/go-sdk/extensions/skills"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"go.kenn.io/kit/mcpskills"
 )
 
 func ExampleCatalog() {
 	ctx := context.Background()
-	for _, toolName := range []string{"alpha_skills", "beta_skills"} {
-		if err := exampleConsumer(ctx, toolName); err != nil {
+	for _, app := range []string{"alpha", "beta"} {
+		catalog, err := mcpskills.New(mcpskills.Config{App: app, Guides: []mcpskills.Guide{{mcpskills.Entry{Name: "workflow", Title: "Workflow", Summary: "Start here"}, "# Workflow\n"}}})
+		if err != nil {
 			panic(err)
 		}
+		server, err := catalog.NewServer(&mcp.Implementation{Name: app, Version: "1"}, nil)
+		if err != nil {
+			panic(err)
+		}
+		st, ct := mcp.NewInMemoryTransports()
+		ss, err := server.Connect(ctx, st, nil)
+		if err != nil {
+			panic(err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "1"}, nil)
+		if err = skills.AddMethods(client); err != nil {
+			panic(err)
+		}
+		session, err := client.Connect(ctx, ct, nil)
+		if err != nil {
+			panic(err)
+		}
+		for skill, err := range skills.List(ctx, session, nil, nil) {
+			if err != nil {
+				panic(err)
+			}
+			resource, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: skill.URI})
+			if err != nil {
+				panic(err)
+			}
+			if err = skills.VerifySkillMD(skill, []byte(resource.Contents[0].Text)); err != nil {
+				panic(err)
+			}
+			fmt.Println(skill.URI, skill.Frontmatter.Description())
+		}
+		_ = session.Close()
+		_ = ss.Close()
 	}
 	// Output:
-	// alpha_skills: Workflow
-	// # Workflow
-	//
-	// Use alpha_search to find items.
-	// beta_skills: Workflow
-	// # Workflow
-	//
-	// Use beta_search to find items.
-}
-
-func exampleConsumer(ctx context.Context, toolName string) error {
-	searchTool := "alpha_search"
-	if toolName == "beta_skills" {
-		searchTool = "beta_search"
-	}
-	// Reuse the application's bundled guide, then add its MCP adaptation.
-	const bundledWorkflow = "# Workflow\n"
-	catalog, err := mcpskills.New(mcpskills.Config{
-		ToolName: toolName,
-		Guides: []mcpskills.Guide{{
-			Name:     "workflow",
-			Title:    "Workflow",
-			Summary:  "Start here",
-			Markdown: bundledWorkflow + "\nUse " + searchTool + " to find items.\n",
-		}},
-	})
-	if err != nil {
-		return err
-	}
-	listed, err := catalog.Handler(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}})
-	if err != nil {
-		return err
-	}
-	read, err := catalog.Handler(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: []byte(`{"name":"workflow"}`)}})
-	if err != nil {
-		return err
-	}
-	fmt.Printf("%s: %s\n%s", toolName, listed.StructuredContent.(mcpskills.Output).Skills[0].Title, read.Content[0].(*mcp.TextContent).Text)
-	return nil
+	// skill://alpha/workflow/SKILL.md Start here
+	// skill://beta/workflow/SKILL.md Start here
 }
