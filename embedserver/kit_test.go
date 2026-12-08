@@ -51,6 +51,7 @@ func TestKitHandler(t *testing.T) {
 		{"success", "POST", `{"model":"example","dimensions":2,"inputs":[{"role":"query","text":"hello"}]}`, 200, ""},
 		{"base64", "POST", `{"model":"example","encoding_format":"base64","inputs":[{"role":"document","text":"hello"}]}`, 200, ""},
 		{"unknown", "POST", `{"model":"other","inputs":[{"role":"query","text":"hello"}]}`, 404, "model_not_found"},
+		{"unknown invalid input", "POST", `{"model":"other","inputs":[{"role":"document"}]}`, 404, "model_not_found"},
 		{"role", "POST", `{"model":"example","inputs":[{"role":"bad","text":"hello"}]}`, 400, "invalid_request"},
 		{"media", "POST", `{"model":"example","inputs":[{"role":"query","media_type":"image/png","data":"AQ=="}]}`, 415, "unsupported_content"},
 		{"method", "GET", "", 405, "method_not_allowed"},

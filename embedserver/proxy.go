@@ -33,6 +33,10 @@ type ProxyOptions struct {
 // Proxy serves the embedding contract on the application's listener. The
 // backend must match Descriptor. Build both from the same configuration; kit
 // does not check that they match. The application owns authentication and TLS.
+// Route and method errors precede authorization. Thereafter checks run in order:
+// authorization, principal limits, body size and request shape, model,
+// dimensions, input validity, allowed roles, input count, and request limit.
+// The request limit charges only requests admitted to the backend.
 func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error) {
 	if backend == nil {
 		return nil, errors.New("embed proxy: nil backend")
@@ -68,6 +72,11 @@ func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error)
 			}
 			if dims != 0 && dims != dimensions {
 				return 0, &admissionFailure{400, "invalid_request", "invalid dimensions"}
+			}
+			for _, input := range inputs {
+				if input.Validate() != nil {
+					return 0, &admissionFailure{400, "invalid_request", "invalid input"}
+				}
 			}
 			for _, input := range inputs {
 				if input.Role == embedconfig.RoleDocument && !opts.AllowDocuments {

@@ -28,10 +28,6 @@ func (b *proxyBackend) Encode(ctx context.Context, dims int, inputs []embedclien
 	return (testBackend{}).Encode(ctx, dims, inputs)
 }
 
-type denyLimiter struct{}
-
-func (denyLimiter) Allow() bool { return false }
-
 type countingLimiter struct{ calls, limit int }
 
 func (l *countingLimiter) Allow() bool { l.calls++; return l.calls <= l.limit }
@@ -49,14 +45,21 @@ func TestProxyAdmission(t *testing.T) {
 		{"dimensions", "/embed", strings.Replace(query, `"inputs"`, `"dimensions":3,"inputs"`, 1), "invalid_request", Principal{}, nil, 400},
 		{"document", "/embed", strings.Replace(query, "query", "document", 1), "forbidden", Principal{}, nil, 403},
 		{"malformed document", "/embed", `{"model":"example","inputs":[{"role":"document"}]}`, "invalid_request", Principal{}, nil, 400},
+		{"model before invalid input", "/embed", `{"model":"other","inputs":[{"role":"document"}]}`, "model_not_found", Principal{}, nil, 404},
+		{"dimensions before invalid input", "/embed", `{"model":"example","dimensions":3,"inputs":[{"role":"document"}]}`, "invalid_request", Principal{}, nil, 400},
+		{"role before count", "/embed", `{"model":"example","inputs":[{"role":"document","text":"a"},{"role":"query","text":"b"}]}`, "forbidden", Principal{MaxInputs: 1}, nil, 403},
 		{"openai role", "/embeddings", `{"model":"example","input":"hello"}`, "forbidden", Principal{}, nil, 403},
-		{"rate", "/embed", query, "rate_limited", Principal{Requests: denyLimiter{}}, nil, 429},
+		{"rate", "/embed", query, "rate_limited", Principal{Requests: &countingLimiter{}}, nil, 429},
 		{"inputs", "/embed", `{"model":"example","inputs":[{"role":"query","text":"a"},{"role":"query","text":"b"}]}`, "input_too_long", Principal{MaxInputs: 1}, nil, 413},
 		{"bytes", "/embed", query, "input_too_long", Principal{MaxBytes: 10}, nil, 413},
 		{"negative", "/embed", query, "internal_error", Principal{MaxInputs: -1}, nil, 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &proxyBackend{}
+			limiter := &countingLimiter{limit: 1}
+			if tc.principal.Requests == nil {
+				tc.principal.Requests = limiter
+			}
 			h, err := Proxy(b, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: func(*http.Request) (Principal, error) { return tc.principal, tc.authErr }})
 			require.NoError(t, err)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body))
@@ -67,6 +70,10 @@ func TestProxyAdmission(t *testing.T) {
 			assert.Contains(t, w.Body.String(), tc.code)
 			assert.NotContains(t, w.Body.String(), "secret hook error")
 			assert.Zero(t, b.calls)
+			assert.Zero(t, limiter.calls)
+			if tc.name == "dimensions before invalid input" {
+				assert.Contains(t, w.Body.String(), "invalid dimensions")
+			}
 		})
 	}
 	for _, tc := range []struct {

@@ -106,6 +106,9 @@ func encodeEmbedding(v []float32, format string) any {
 // Handler serves the Kit embedding HTTP contract for the named models.
 func Handler(backend embedclient.Backend, models []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !checkKitRoute(w, r) {
+			return
+		}
 		serveKit(w, r, backend, 64<<20, func(model string, dims int, _ []embedclient.Input) (int, *admissionFailure) {
 			if !slices.Contains(models, model) {
 				return 0, &admissionFailure{404, "model_not_found", "model not found"}
@@ -141,9 +144,6 @@ func checkKitRoute(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure)) {
-	if !checkKitRoute(w, r) {
-		return
-	}
 	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
@@ -202,16 +202,16 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		writeError(w, 400, "invalid_request", "invalid request")
 		return
 	}
+	dims, refusal := admit(req.Model, req.Dimensions, req.Inputs)
+	if refusal != nil {
+		writeError(w, refusal.status, refusal.code, refusal.message)
+		return
+	}
 	for _, in := range req.Inputs {
 		if in.Validate() != nil {
 			writeError(w, 400, "invalid_request", "invalid input")
 			return
 		}
-	}
-	dims, refusal := admit(req.Model, req.Dimensions, req.Inputs)
-	if refusal != nil {
-		writeError(w, refusal.status, refusal.code, refusal.message)
-		return
 	}
 	req.Dimensions = dims
 	vectors, err := backend.Encode(r.Context(), req.Dimensions, req.Inputs)

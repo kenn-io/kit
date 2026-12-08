@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: Codex GPT-6.1 Terra, at: "2026-12-08T10:32:57Z" }
+generated: { by: Codex GPT-6, at: "2026-12-08T18:49:27Z" }
 ---
 
 # Embedding HTTP contract
@@ -185,3 +185,7 @@ same limiter on each request. `MaxInputs` and `MaxBytes` limit one request;
 zero values and a nil limiter leave that limit unset. Query inputs are allowed;
 set `AllowDocuments` to allow document inputs too. Both HTTP routes enforce
 the model, dimension, role, and principal limits before calling the backend.
+The request limiter counts only requests admitted to the backend. Refused
+requests can still consume body-reading and parsing work without being charged;
+an application that needs an earlier throttle can add one in `Authorize` or
+on its listener.
