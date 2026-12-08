@@ -61,7 +61,11 @@ func New(config Config) (*Catalog, error) {
 			return nil, fmt.Errorf("duplicate guide name %q", g.Name)
 		}
 		seen[g.Name] = true
-		for _, f := range []struct{ name, value string }{{"title", g.Title}, {"summary", g.Summary}, {"Markdown", g.Markdown}} {
+		for _, f := range []struct{ name, value string }{
+			{"title", g.Title},
+			{"summary", g.Summary},
+			{"Markdown", g.Markdown},
+		} {
 			if !utf8.ValidString(f.value) || strings.TrimSpace(f.value) == "" {
 				return nil, fmt.Errorf("guide %q %s must be nonblank valid UTF-8", g.Name, f.name)
 			}
@@ -77,7 +81,11 @@ func New(config Config) (*Catalog, error) {
 		if err != nil {
 			return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
 		}
-		stored := storedGuide{entry: g.Entry, uri: "skill://" + config.App + "/" + g.Name + "/SKILL.md", content: string(content)}
+		stored := storedGuide{
+			entry:   g.Entry,
+			uri:     "skill://" + config.App + "/" + g.Name + "/SKILL.md",
+			content: string(content),
+		}
 		if err := skills.VerifySkillMD(stored.skill(), content); err != nil {
 			return nil, fmt.Errorf("guide %q: %w", g.Name, err)
 		}
@@ -125,7 +133,14 @@ func (c *Catalog) NewServer(impl *mcp.Implementation, options *mcp.ServerOptions
 	entries := make([]*skills.Skill, 0, len(c.guides))
 	for _, g := range c.guides {
 		entries = append(entries, g.skill())
-		server.AddResource(&mcp.Resource{URI: g.uri, Name: g.entry.Name, Title: g.entry.Title, Description: g.entry.Summary, MIMEType: "text/markdown", Size: int64(len(g.content))}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		server.AddResource(&mcp.Resource{
+			URI:         g.uri,
+			Name:        g.entry.Name,
+			Title:       g.entry.Title,
+			Description: g.entry.Summary,
+			MIMEType:    "text/markdown",
+			Size:        int64(len(g.content)),
+		}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: g.uri, MIMEType: "text/markdown", Text: g.content}}}, nil
 		})
 	}
