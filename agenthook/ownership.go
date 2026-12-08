@@ -1,19 +1,16 @@
 package agenthook
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	ownstore "go.kenn.io/kit/internal/ownership"
 )
 
 // ErrForeignHook reports marker hooks the application did not write; the
@@ -30,15 +27,6 @@ type ForeignHook struct {
 	ManagedBy string
 }
 
-const ownershipVersion = 1
-
-// ownershipFile is the sidecar beside a config that records, per marker, the
-// fingerprints of the entries each application wrote there.
-type ownershipFile struct {
-	Version int                 `json:"version"`
-	Owned   map[string][]string `json:"owned"`
-}
-
 // ownership decides which marker entries install and uninstall may replace or
 // remove, and collects the others in foreign.
 type ownership struct {
@@ -52,10 +40,7 @@ type ownership struct {
 	foreign   []ForeignHook
 }
 
-func ownershipPath(configPath string) string {
-	dir, base := filepath.Split(configPath)
-	return filepath.Join(dir, "."+base+".agenthook")
-}
+func ownershipPath(configPath string) string { return ownstore.Path(configPath, ".agenthook") }
 
 // newOwnership reads the sidecar beside configPath; a missing one is empty.
 // Script profiles own their whole module, so they keep no sidecar.
@@ -63,25 +48,12 @@ func newOwnership(spec profileSpec, configPath string, opts InstallOptions) (*ow
 	if spec.format == formatScript {
 		return &ownership{marker: opts.Marker, replace: true}, nil
 	}
-	o := &ownership{marker: opts.Marker, path: ownershipPath(configPath), owned: map[string][]string{}, replace: opts.ReplaceForeign}
-	data, err := os.ReadFile(o.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return o, nil
-	}
+	path := ownershipPath(configPath)
+	owned, err := ownstore.Load(path, "agent hook")
 	if err != nil {
-		return nil, fmt.Errorf("read agent hook ownership %s: %w", o.path, err)
+		return nil, err
 	}
-	var file ownershipFile
-	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("decode agent hook ownership %s: %w", o.path, err)
-	}
-	if file.Version != ownershipVersion {
-		return nil, fmt.Errorf("agent hook ownership %s has unsupported version %d", o.path, file.Version)
-	}
-	if file.Owned != nil {
-		o.owned = file.Owned
-	}
-	return o, nil
+	return &ownership{marker: opts.Marker, path: path, owned: owned, replace: opts.ReplaceForeign}, nil
 }
 
 func entryHash(event, matcher, command string) string {
@@ -191,22 +163,6 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 	return false
 }
 
-// mapManagedBy returns the manager named by a "_managedBy" key on m (either
-// "<manager>:<entry>" or a bare "<manager>"), or empty string when absent.
-func mapManagedBy(m map[string]any) string {
-	key, _ := m["_managedBy"].(string)
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return ""
-	}
-	if manager, _, ok := strings.Cut(key, ":"); ok {
-		if manager = strings.TrimSpace(manager); manager != "" {
-			return manager
-		}
-	}
-	return key
-}
-
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"
 // comment on one of text's shell commands, never an exec-form argument, or
 // else by a "<manager>:<entry>" _managedBy key on the hook entry or its
@@ -217,10 +173,10 @@ func managedBy(text hookText, hook, group map[string]any) string {
 			return manager
 		}
 	}
-	if manager := mapManagedBy(hook); manager != "" {
+	if manager := ownstore.ManagedBy(hook); manager != "" {
 		return manager
 	}
-	return mapManagedBy(group)
+	return ownstore.ManagedBy(group)
 }
 
 // trailingComment returns the text of a shell comment that ends command, so a
@@ -277,35 +233,12 @@ func (o *ownership) state(uninstall, changed bool) ownershipState {
 // record encodes the sidecar with hashes as the marker's record. A nil slice
 // deletes the marker's entry; a non-nil empty slice records zero owned hooks.
 func (o *ownership) record(hashes []string) []byte {
-	owned := maps.Clone(o.owned)
-	delete(owned, o.marker)
-	if hashes != nil {
-		owned[o.marker] = hashes
-	}
-	return encodeOwnership(owned)
+	return ownstore.Record(o.owned, o.marker, hashes)
 }
 
-func encodeOwnership(owned map[string][]string) []byte {
-	if len(owned) == 0 {
-		return nil
-	}
-	data, _ := json.MarshalIndent(ownershipFile{Version: ownershipVersion, Owned: owned}, "", "  ") //nolint:errchkjson // strings always encode as JSON
-	return append(data, '\n')
-}
+func encodeOwnership(owned map[string][]string) []byte { return ownstore.Encode(owned) }
 
 // write replaces the sidecar contents from with to, deleting it for nil.
 func (s ownershipState) write(from, to []byte) error {
-	if s.path == "" || bytes.Equal(from, to) {
-		return nil
-	}
-	if to != nil {
-		if err := writeConfig(s.path, to); err != nil {
-			return fmt.Errorf("write agent hook ownership %s: %w", s.path, err)
-		}
-		return nil
-	}
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove agent hook ownership %s: %w", s.path, err)
-	}
-	return nil
+	return ownstore.Write(s.path, "agent hook", from, to, writeConfig)
 }

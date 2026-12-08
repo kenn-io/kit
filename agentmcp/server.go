@@ -33,8 +33,9 @@ type Server struct {
 	// Codex remote servers. It cannot accompany an Authorization header.
 	// Names must match [A-Za-z_][A-Za-z0-9_]*.
 	BearerTokenEnvVar string
-	// PreviousBearerTokenEnvVar identifies the previously supplied variable to
-	// remove when BearerTokenEnvVar is empty. Other credentials are preserved.
+	// PreviousBearerTokenEnvVar names the variable an earlier registration
+	// supplied as BearerTokenEnvVar, so an unrecorded entry still using it is
+	// adopted as the application's and updated.
 	PreviousBearerTokenEnvVar string
 }
 

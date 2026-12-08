@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/internal/codexapp"
 )
 
@@ -24,7 +25,8 @@ type Options struct {
 	RepairCommand string
 	Items         func(agent string) ([]Item, error)
 	// ReplaceForeign lets hook items take over hooks containing the
-	// application's marker that it did not write. Run passes it to each
+	// application's marker, and MCP items same-named servers, that the
+	// application did not write. Run passes it to each
 	// Install through its context, so a caller's wrapper still applies.
 	ReplaceForeign bool
 }
@@ -156,7 +158,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 				installCtx = context.WithValue(ctx, replaceForeignKey{}, true)
 			}
 			if err := e.item.Install(installCtx); err != nil {
-				if errors.Is(err, agenthook.ErrForeignHook) {
+				if errors.Is(err, agenthook.ErrForeignHook) || errors.Is(err, agentmcp.ErrForeignServer) {
 					installForeign[i] = err
 				} else {
 					installFailed[i] = true

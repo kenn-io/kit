@@ -7,13 +7,15 @@
 // and report unknown readiness. Known profiles can install even when readiness
 // inspection is unavailable.
 //
-// Claude Code and Codex MCP setup keeps user settings when the supplied entry
-// contains only launch fields, env, headers, and bearer settings and uses the same
-// transport. App env and header values override matching user values. Other keys
-// remain until manually removed. PreviousBearerTokenEnvVar identifies an old
-// bearer setting to remove. Args follow the application, so hand-added arguments
-// make Check report outdated.
-// Other entries are replaced.
+// MCP setup updates a server the application wrote. For Claude Code and Codex
+// it replaces the launch, env, header and bearer values and keeps the user's
+// other settings on the same transport; other agents' entries are replaced
+// whole. A same-named server the application did not write, such as one
+// another manager owns, is foreign: setup leaves it and reports foreign, and
+// --replace (Options.ReplaceForeign) takes it over. Kit records the servers it
+// wrote in a .<config name>.agentmcp file beside the config. A server
+// registered before this version is adopted when it matches the current
+// registration exactly; any other needs --replace once.
 //
 // On a terminal, setup offers to trust newly written Codex hooks after listing
 // their commands. Check-only and non-terminal runs do not ask or record trust.

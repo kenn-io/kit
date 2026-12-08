@@ -81,7 +81,7 @@ mcp_servers:
 			path := filepath.Join(t.TempDir(), "config")
 			require.NoError(t, os.WriteFile(path, []byte(tt.original), 0o600))
 			before := decodeConfig(t, tt.agent, []byte(tt.original))
-			opts := agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "Bearer example"}}}
+			opts := agentmcp.InstallOptions{ConfigPath: path, Name: "example", ReplaceForeign: true, Server: agentmcp.Server{URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "Bearer example"}}}
 			result, err := agentmcp.Install(tt.agent, opts)
 			require.NoError(t, err)
 			for _, comment := range tt.comments {
@@ -129,7 +129,7 @@ func TestJSONCReplacementKeepsFieldComments(t *testing.T) {
   }
 }`)
 	require.NoError(t, os.WriteFile(path, original, 0o600))
-	opts := agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{URL: "https://example.com/mcp"}}
+	opts := agentmcp.InstallOptions{ConfigPath: path, Name: "example", ReplaceForeign: true, Server: agentmcp.Server{URL: "https://example.com/mcp"}}
 	result, err := agentmcp.Install(agentmcp.AgentGemini, opts)
 	require.NoError(t, err)
 	for _, comment := range []string{"// server note", "// command note", "// argument note", "/* env note */", "// final field note"} {

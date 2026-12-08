@@ -43,12 +43,16 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 func formatForeignHooks(foreign []agenthook.ForeignHook) string {
 	hooks := make([]string, len(foreign))
 	for i, hook := range foreign {
-		hooks[i] = fmt.Sprintf("%s %q", hook.Event, hook.Command)
-		if hook.ManagedBy != "" {
-			hooks[i] += " (managed by " + hook.ManagedBy + ")"
-		}
+		hooks[i] = formatForeignDetail(fmt.Sprintf("%s %q", hook.Event, hook.Command), hook.ManagedBy)
 	}
 	return strings.Join(hooks, ", ")
+}
+
+func formatForeignDetail(detail, manager string) string {
+	if manager != "" {
+		return detail + " (managed by " + manager + ")"
+	}
+	return detail
 }
 
 // MCP installs and checks a named MCP server.
@@ -70,8 +74,12 @@ func MCP(agent, name string, server agentmcp.Server) Item {
 		return status, nil
 	}}
 	if known {
-		item.Install = func(context.Context) error {
-			_, err := agentmcp.Install(a, agentmcp.InstallOptions{Name: name, Server: server})
+		item.Install = func(ctx context.Context) error {
+			res, err := agentmcp.Install(a, agentmcp.InstallOptions{Name: name, Server: server, ReplaceForeign: ctx.Value(replaceForeignKey{}) != nil})
+			if errors.Is(err, agentmcp.ErrForeignServer) && res.Foreign != nil {
+				detail := formatForeignDetail(fmt.Sprintf("%q", res.Foreign.Name), res.Foreign.ManagedBy)
+				return fmt.Errorf("%w: %s", err, detail)
+			}
 			return err
 		}
 	}

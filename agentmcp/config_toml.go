@@ -5,12 +5,13 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/creachadair/tomledit"
 	"github.com/creachadair/tomledit/parser"
 )
 
-func editTOML(original []byte, name string, entry map[string]any) ([]byte, error) {
+func editTOML(original []byte, name string, entry map[string]any, takeover bool) ([]byte, error) {
 	doc, err := tomledit.Parse(bytes.NewReader(original))
 	if err != nil {
 		return nil, err
@@ -59,9 +60,12 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 				if position < 0 {
 					position = len(kept)
 				}
-				comments = append(comments, section.Block...)
-				if section.Trailer != "" {
-					comments = append(comments, section.Trailer)
+				// A takeover drops the manager marker on the server's own table.
+				marker := takeover && slices.Equal(section.TableName(), key)
+				for _, comment := range append(slices.Clone(section.Block), section.Trailer) {
+					if comment != "" && (!marker || managedByComment(comment) == "") {
+						comments = append(comments, comment)
+					}
 				}
 				comments = append(comments, tomlItemComments(section.Items)...)
 			} else {
@@ -182,4 +186,37 @@ func tomlValueComments(value parser.Datum) parser.Comments {
 		}
 	}
 	return comments
+}
+
+// managedByComment returns the manager a "# managed by <manager>" comment
+// names, with or without a ": <entry>" suffix. Kit defines this marker; no
+// manager is known to write it.
+func managedByComment(comment string) string {
+	text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(comment), "#"))
+	rest, ok := strings.CutPrefix(text, "managed by ")
+	if !ok {
+		return ""
+	}
+	manager, _, _ := strings.Cut(rest, ":")
+	return strings.TrimSpace(manager)
+}
+
+// tomlManager returns the manager named by a marker comment above the
+// [mcp_servers.<name>] header or trailing it.
+func tomlManager(data []byte, name string) string {
+	doc, err := tomledit.Parse(bytes.NewReader(data))
+	if err != nil {
+		return ""
+	}
+	for _, section := range doc.Sections {
+		if !slices.Equal(section.TableName(), parser.Key{"mcp_servers", name}) {
+			continue
+		}
+		for _, comment := range append(slices.Clone(section.Block), section.Trailer) {
+			if manager := managedByComment(comment); manager != "" {
+				return manager
+			}
+		}
+	}
+	return ""
 }
