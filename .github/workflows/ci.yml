@@ -384,6 +384,9 @@ jobs:
           install: true
 
       - name: Start PostgreSQL and ClickHouse
+        # pgvector is pinned by version and digest so a new pgvector release
+        # cannot change test behavior without a reviewed bump. Renovate does
+        # not read images in run scripts, so bump this pin by hand.
         run: |
           docker run --detach --rm \
             --name kit-postgres-conformance \
@@ -391,7 +394,7 @@ jobs:
             --env POSTGRES_PASSWORD=postgres \
             --env POSTGRES_USER=postgres \
             --env POSTGRES_DB=kit \
-            pgvector/pgvector:pg17
+            pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
           docker run --detach --rm \
             --name kit-clickhouse-conformance \
             --publish 127.0.0.1:9000:9000 \
