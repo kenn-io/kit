@@ -126,18 +126,25 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.MarshalWrite(w, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
-func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure)) {
+func checkKitRoute(w http.ResponseWriter, r *http.Request) bool {
 	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
 	if !openai && !strings.HasSuffix(r.URL.Path, "/embed") {
 		http.NotFound(w, r)
-		return
+		return false
 	}
-	fail := func(status int, code, message string) { writeError(w, status, code, message) }
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
-		fail(405, "method_not_allowed", "POST required")
+		writeError(w, 405, "method_not_allowed", "POST required")
+		return false
+	}
+	return true
+}
+
+func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure)) {
+	if !checkKitRoute(w, r) {
 		return
 	}
+	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -145,9 +152,9 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 			if maxBody < 64<<20 {
 				message = "request exceeds byte limit"
 			}
-			fail(413, "input_too_long", message)
+			writeError(w, 413, "input_too_long", message)
 		} else {
-			fail(400, "invalid_request", "could not read body")
+			writeError(w, 400, "invalid_request", "could not read body")
 		}
 		return
 	}
@@ -160,7 +167,7 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		InputType  string              `json:"input_type"`
 	}
 	if err := json.Unmarshal(body, &req, decodeOptions); err != nil {
-		fail(400, "invalid_request", "invalid request")
+		writeError(w, 400, "invalid_request", "invalid request")
 		return
 	}
 	if openai {
@@ -172,12 +179,12 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		} else {
 			var items []*string
 			if err := json.Unmarshal(req.Input, &items, decodeOptions); err != nil {
-				fail(400, "invalid_request", "invalid input")
+				writeError(w, 400, "invalid_request", "invalid input")
 				return
 			}
 			for _, item := range items {
 				if item == nil {
-					fail(400, "invalid_request", "invalid input")
+					writeError(w, 400, "invalid_request", "invalid input")
 					return
 				}
 				texts = append(texts, *item)
@@ -192,51 +199,51 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		}
 	}
 	if req.Model == "" || len(req.Inputs) == 0 || req.Dimensions < 0 || (req.Encoding != "" && req.Encoding != "float" && req.Encoding != "base64") {
-		fail(400, "invalid_request", "invalid request")
+		writeError(w, 400, "invalid_request", "invalid request")
 		return
 	}
-	dims, refusal := admit(req.Model, req.Dimensions, req.Inputs)
-	if refusal != nil {
-		fail(refusal.status, refusal.code, refusal.message)
-		return
-	}
-	req.Dimensions = dims
 	for _, in := range req.Inputs {
 		if in.Validate() != nil {
-			fail(400, "invalid_request", "invalid input")
+			writeError(w, 400, "invalid_request", "invalid input")
 			return
 		}
 	}
+	dims, refusal := admit(req.Model, req.Dimensions, req.Inputs)
+	if refusal != nil {
+		writeError(w, refusal.status, refusal.code, refusal.message)
+		return
+	}
+	req.Dimensions = dims
 	vectors, err := backend.Encode(r.Context(), req.Dimensions, req.Inputs)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
 		}
 		if errors.Is(err, embedclient.ErrInvalidDimensions) {
-			fail(400, "invalid_request", "invalid dimensions")
+			writeError(w, 400, "invalid_request", "invalid dimensions")
 			return
 		}
 		if errors.Is(err, embedmodel.ErrUnsupportedContent) {
-			fail(415, "unsupported_content", "content is unsupported")
+			writeError(w, 415, "unsupported_content", "content is unsupported")
 			return
 		}
 		if _, ok := errors.AsType[*modelLoadError](err); ok {
 			if local, ok := backend.(*Local); ok {
 				_, _ = fmt.Fprintf(local.h.log, "inference failed: %v\n", err)
 			}
-			fail(424, "model_unavailable", "model could not be loaded")
+			writeError(w, 424, "model_unavailable", "model could not be loaded")
 			return
 		}
 		if api, ok := errors.AsType[*embedclient.APIError](err); ok {
 			switch {
 			case api.Reason == embedclient.ReasonInputTooLong:
-				fail(413, "input_too_long", "input too long")
+				writeError(w, 413, "input_too_long", "input too long")
 				return
 			case api.Reason == embedclient.ReasonContentPolicy:
-				fail(400, "content_policy_violation", "content refused by policy")
+				writeError(w, 400, "content_policy_violation", "content refused by policy")
 				return
 			case api.CredentialsRejected():
-				fail(502, "upstream_credentials", "upstream credentials rejected")
+				writeError(w, 502, "upstream_credentials", "upstream credentials rejected")
 				return
 			case api.StatusCode == http.StatusTooManyRequests:
 				if api.RetryAfter > 0 {
@@ -246,23 +253,23 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 				if api.Reason == embedclient.ReasonQuotaExhausted {
 					code, message = "insufficient_quota", "upstream quota exhausted"
 				}
-				fail(429, code, message)
+				writeError(w, 429, code, message)
 				return
 			case api.Reason == embedclient.ReasonInvalidRequest || api.StatusCode >= 400 && api.StatusCode < 500 && !api.Retryable():
-				fail(400, "invalid_request", "upstream request invalid")
+				writeError(w, 400, "invalid_request", "upstream request invalid")
 				return
 			}
 		}
-		fail(503, "unavailable", "embedding failed")
+		writeError(w, 503, "unavailable", "embedding failed")
 		return
 	}
 	if len(vectors) != len(req.Inputs) {
-		fail(500, "internal_error", "invalid backend response")
+		writeError(w, 500, "internal_error", "invalid backend response")
 		return
 	}
 	for _, v := range vectors {
 		if len(v) == 0 || (req.Dimensions > 0 && len(v) != req.Dimensions) {
-			fail(500, "internal_error", "invalid backend response")
+			writeError(w, 500, "internal_error", "invalid backend response")
 			return
 		}
 		nonzero := false
@@ -271,12 +278,12 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 				nonzero = true
 			}
 			if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
-				fail(500, "internal_error", "invalid backend response")
+				writeError(w, 500, "internal_error", "invalid backend response")
 				return
 			}
 		}
 		if !nonzero {
-			fail(500, "internal_error", "invalid backend response")
+			writeError(w, 500, "internal_error", "invalid backend response")
 			return
 		}
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,10 +32,9 @@ type denyLimiter struct{}
 
 func (denyLimiter) Allow() bool { return false }
 
-type unreadBody struct{ read bool }
+type countingLimiter struct{ calls, limit int }
 
-func (b *unreadBody) Read([]byte) (int, error) { b.read = true; return 0, io.EOF }
-func (*unreadBody) Close() error               { return nil }
+func (l *countingLimiter) Allow() bool { l.calls++; return l.calls <= l.limit }
 
 func TestProxyAdmission(t *testing.T) {
 	const query = `{"model":"example","inputs":[{"role":"query","text":"hello"}]}`
@@ -47,15 +45,15 @@ func TestProxyAdmission(t *testing.T) {
 		status                 int
 	}{
 		{"auth", "/embed", query, "unauthorized", Principal{}, errors.New("secret hook error"), 401},
-		{"blank", "/embed", query, "unauthorized", Principal{ID: " "}, nil, 401},
-		{"model", "/embed", strings.Replace(query, "example", "other", 1), "model_not_found", Principal{ID: "x"}, nil, 404},
-		{"dimensions", "/embed", strings.Replace(query, `"inputs"`, `"dimensions":3,"inputs"`, 1), "invalid_request", Principal{ID: "x"}, nil, 400},
-		{"document", "/embed", strings.Replace(query, "query", "document", 1), "forbidden", Principal{ID: "x"}, nil, 403},
-		{"openai role", "/embeddings", `{"model":"example","input":"hello"}`, "forbidden", Principal{ID: "x"}, nil, 403},
-		{"rate", "/embed", query, "rate_limited", Principal{ID: "x", Requests: denyLimiter{}}, nil, 429},
-		{"inputs", "/embed", `{"model":"example","inputs":[{"role":"query","text":"a"},{"role":"query","text":"b"}]}`, "input_too_long", Principal{ID: "x", MaxInputs: 1}, nil, 413},
-		{"bytes", "/embed", query, "input_too_long", Principal{ID: "x", MaxBytes: 10}, nil, 413},
-		{"negative", "/embed", query, "internal_error", Principal{ID: "x", MaxInputs: -1}, nil, 500},
+		{"model", "/embed", strings.Replace(query, "example", "other", 1), "model_not_found", Principal{}, nil, 404},
+		{"dimensions", "/embed", strings.Replace(query, `"inputs"`, `"dimensions":3,"inputs"`, 1), "invalid_request", Principal{}, nil, 400},
+		{"document", "/embed", strings.Replace(query, "query", "document", 1), "forbidden", Principal{}, nil, 403},
+		{"malformed document", "/embed", `{"model":"example","inputs":[{"role":"document"}]}`, "invalid_request", Principal{}, nil, 400},
+		{"openai role", "/embeddings", `{"model":"example","input":"hello"}`, "forbidden", Principal{}, nil, 403},
+		{"rate", "/embed", query, "rate_limited", Principal{Requests: denyLimiter{}}, nil, 429},
+		{"inputs", "/embed", `{"model":"example","inputs":[{"role":"query","text":"a"},{"role":"query","text":"b"}]}`, "input_too_long", Principal{MaxInputs: 1}, nil, 413},
+		{"bytes", "/embed", query, "input_too_long", Principal{MaxBytes: 10}, nil, 413},
+		{"negative", "/embed", query, "internal_error", Principal{MaxInputs: -1}, nil, 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &proxyBackend{}
@@ -71,26 +69,52 @@ func TestProxyAdmission(t *testing.T) {
 			assert.Zero(t, b.calls)
 		})
 	}
-	for _, p := range []Principal{{}, {ID: "x", Requests: denyLimiter{}}} {
-		b := &unreadBody{}
-		h, err := Proxy(testBackend{}, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: func(*http.Request) (Principal, error) { return p, nil }})
-		require.NoError(t, err)
-		r := httptest.NewRequestWithContext(t.Context(), "POST", "/embed", nil)
-		r.Body = b
-		h.ServeHTTP(httptest.NewRecorder(), r)
-		assert.False(t, b.read)
+	for _, tc := range []struct {
+		name      string
+		principal Principal
+	}{
+		{"allowing limiter", Principal{Requests: &countingLimiter{limit: 1}}},
+		{"exact input limit", Principal{MaxInputs: 1}},
+		{"exact byte limit", Principal{MaxBytes: int64(len(query))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &proxyBackend{}
+			h, err := Proxy(b, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: func(*http.Request) (Principal, error) { return tc.principal, nil }})
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/embed", strings.NewReader(query)))
+			assert.Equal(t, 200, w.Code)
+			assert.Equal(t, 1, b.calls)
+			assert.Equal(t, 2, b.dims)
+			if limiter, ok := tc.principal.Requests.(*countingLimiter); ok {
+				assert.Equal(t, 1, limiter.calls)
+			}
+		})
 	}
-	b := &proxyBackend{}
-	h, err := Proxy(b, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: func(*http.Request) (Principal, error) { return Principal{ID: "x"}, nil }})
-	require.NoError(t, err)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "POST", "/embed", strings.NewReader(query)))
-	assert.Equal(t, 200, w.Code)
-	assert.Equal(t, 2, b.dims)
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, "/embed", 405},
+		{http.MethodPost, "/other", 404},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			authCalled := false
+			h, err := Proxy(testBackend{}, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: func(*http.Request) (Principal, error) { authCalled = true; return Principal{}, errors.New("denied") }})
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil))
+			assert.Equal(t, tc.status, w.Code)
+			assert.False(t, authCalled)
+			if tc.status == 405 {
+				assert.Equal(t, "POST", w.Header().Get("Allow"))
+			}
+		})
+	}
 }
 
 func TestProxyConstructor(t *testing.T) {
-	auth := func(*http.Request) (Principal, error) { return Principal{ID: "x"}, nil }
+	auth := func(*http.Request) (Principal, error) { return Principal{}, nil }
 	for _, tc := range []struct {
 		backend embedclient.Backend
 		opts    ProxyOptions
@@ -122,7 +146,7 @@ func TestProxyEndToEnd(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer device-token" {
 			return Principal{}, errors.New("bad token")
 		}
-		return Principal{ID: "device", MaxInputs: 2}, nil
+		return Principal{MaxInputs: 2}, nil
 	}})
 	require.NoError(t, err)
 	server := httptest.NewServer(h)
@@ -143,7 +167,7 @@ func TestProxyEndToEnd(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer device-token" {
 				return Principal{}, errors.New("denied")
 			}
-			return Principal{ID: "x"}, nil
+			return Principal{}, nil
 		}})
 		require.NoError(t, err)
 		s := httptest.NewServer(handler)
@@ -155,4 +179,23 @@ func TestProxyEndToEnd(t *testing.T) {
 		require.ErrorAs(t, e, &api)
 		assert.True(t, api.CredentialsRejected())
 	}
+}
+
+func TestProxySplitDoesNotChargeRefusedBatch(t *testing.T) {
+	limiter := &countingLimiter{limit: 2}
+	backend := &proxyBackend{}
+	h, err := Proxy(backend, ProxyOptions{Descriptor: proxyDescriptor(), Authorize: func(*http.Request) (Principal, error) {
+		return Principal{MaxInputs: 2, Requests: limiter}, nil
+	}})
+	require.NoError(t, err)
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client, err := embedclient.New(embedclient.Options{Model: proxyDescriptor().Model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL, TrustPrivateNetwork: true}})
+	require.NoError(t, err)
+	inputs := []embedclient.Input{{Role: embedconfig.RoleQuery, Text: "a"}, {Role: embedconfig.RoleQuery, Text: "b"}, {Role: embedconfig.RoleQuery, Text: "c"}, {Role: embedconfig.RoleQuery, Text: "d"}}
+	vectors, err := client.Encode(t.Context(), 2, inputs)
+	require.NoError(t, err)
+	assert.Len(t, vectors, 4)
+	assert.Equal(t, 2, limiter.calls)
+	assert.Equal(t, 2, backend.calls)
 }
