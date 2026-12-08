@@ -109,9 +109,14 @@ func Handler(backend embedclient.Backend, models []string) http.Handler {
 		if !checkKitRoute(w, r) {
 			return
 		}
-		serveKit(w, r, backend, 64<<20, func(model string, dims int, _ []embedclient.Input) (int, *admissionFailure) {
+		serveKit(w, r, backend, 64<<20, func(model string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
 			if !slices.Contains(models, model) {
 				return 0, &admissionFailure{404, "model_not_found", "model not found"}
+			}
+			for _, input := range inputs {
+				if input.Validate() != nil {
+					return 0, &admissionFailure{400, "invalid_request", "invalid input"}
+				}
 			}
 			return dims, nil
 		})
@@ -206,12 +211,6 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 	if refusal != nil {
 		writeError(w, refusal.status, refusal.code, refusal.message)
 		return
-	}
-	for _, in := range req.Inputs {
-		if in.Validate() != nil {
-			writeError(w, 400, "invalid_request", "invalid input")
-			return
-		}
 	}
 	req.Dimensions = dims
 	vectors, err := backend.Encode(r.Context(), req.Dimensions, req.Inputs)

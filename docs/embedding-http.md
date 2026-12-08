@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: Codex GPT-6, at: "2026-12-08T18:49:27Z" }
+generated: { by: Codex GPT-6, at: "2026-12-08T20:34:22Z" }
 ---
 
 # Embedding HTTP contract
@@ -177,7 +177,11 @@ api_key = { env = "EMBED_API_KEY" }
 
 Mount `embedserver.Proxy` on an application-owned listener with TLS. Supply a
 backend matching the pinned descriptor and an `Authorize` hook that verifies
-the application token. Build the backend and descriptor from the same
+the application token. Every `Authorize` error produces 401 `unauthorized`
+with a fixed message and no `WWW-Authenticate` header. An `Authorize` hook
+that reads the body must cap it and restore `r.Body` for the gateway. A negative
+`MaxInputs` or `MaxBytes` in a returned `Principal` produces 500 `internal_error`.
+Build the backend and descriptor from the same
 configuration; kit does not check that they match. The provider key stays
 on the gateway; clients send the application token as `api_key` in the TOML
 above. The application owns any per-principal request limiter and returns the

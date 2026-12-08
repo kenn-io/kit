@@ -24,8 +24,7 @@ type Principal struct {
 
 // ProxyOptions configures authentication and the model and role policy.
 type ProxyOptions struct {
-	Descriptor embedmodel.Descriptor
-	// Authorize errors produce 401 unauthorized; their text is never sent to clients.
+	Descriptor     embedmodel.Descriptor
 	Authorize      func(*http.Request) (Principal, error)
 	AllowDocuments bool
 }
@@ -37,6 +36,9 @@ type ProxyOptions struct {
 // authorization, principal limits, body size and request shape, model,
 // dimensions, input validity, allowed roles, input count, and request limit.
 // The request limit charges only requests admitted to the backend.
+// Every Authorize error produces 401 unauthorized with a fixed message and no WWW-Authenticate header.
+// An Authorize hook that reads the body must cap it and restore r.Body for the gateway.
+// Negative MaxInputs or MaxBytes in a returned Principal produces 500 internal_error.
 func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error) {
 	if backend == nil {
 		return nil, errors.New("embed proxy: nil backend")
