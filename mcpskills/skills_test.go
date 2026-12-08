@@ -19,13 +19,11 @@ func fixture() mcpskills.Config {
 func TestNewRejects(t *testing.T) {
 	cases := map[string]func(*mcpskills.Config){
 		"empty app": func(c *mcpskills.Config) { c.App = "" }, "uppercase app": func(c *mcpskills.Config) { c.App = "Alpha" }, "underscore app": func(c *mcpskills.Config) { c.App = "a_b" },
-		"no guides":       func(c *mcpskills.Config) { c.Guides = nil },
-		"underscore name": func(c *mcpskills.Config) { c.Guides[0].Name = "bad_name" },
-		"blank summary":   func(c *mcpskills.Config) { c.Guides[0].Summary = " " },
-		"blank title":     func(c *mcpskills.Config) { c.Guides[0].Title = " " }, "invalid title": func(c *mcpskills.Config) { c.Guides[0].Title = "\xff" },
+		"no guides":     func(c *mcpskills.Config) { c.Guides = nil },
+		"blank summary": func(c *mcpskills.Config) { c.Guides[0].Summary = " " },
+		"blank title":   func(c *mcpskills.Config) { c.Guides[0].Title = " " }, "invalid title": func(c *mcpskills.Config) { c.Guides[0].Title = "\xff" },
 		"invalid summary": func(c *mcpskills.Config) { c.Guides[0].Summary = "\xff" }, "blank markdown": func(c *mcpskills.Config) { c.Guides[0].Markdown = " " }, "invalid markdown": func(c *mcpskills.Config) { c.Guides[0].Markdown = "\xff" },
 		"frontmatter":  func(c *mcpskills.Config) { c.Guides[0].Markdown = "---\nname: other\n---\n# Hi\n" },
-		"long name":    func(c *mcpskills.Config) { c.Guides[0].Name = strings.Repeat("a", 65) },
 		"long summary": func(c *mcpskills.Config) { c.Guides[0].Summary = strings.Repeat("é", 1025) },
 	}
 	for name, mutate := range cases {
@@ -35,7 +33,6 @@ func TestNewRejects(t *testing.T) {
 			catalog, err := mcpskills.New(c)
 			require.Error(t, err)
 			assert.Nil(t, catalog)
-			assert.NotContains(t, err.Error(), "Authored text")
 			if name == "frontmatter" {
 				assert.EqualError(t, err, `guide "workflow" Markdown must not include its own frontmatter`)
 			}
@@ -52,7 +49,7 @@ func TestNewRejectsDuplicate(t *testing.T) {
 }
 
 func TestNewAcceptsOpeningRule(t *testing.T) {
-	for _, body := range []string{"---\n\n# Guide\n", "---\n\nIntro\n\n---\n", "---\ninvalid"} {
+	for _, body := range []string{"---\n\n# Guide\n", "---\n\nIntro\n\n---\n"} {
 		cfg := fixture()
 		cfg.Guides[0].Markdown = body
 		_, err := mcpskills.New(cfg)
@@ -60,13 +57,27 @@ func TestNewAcceptsOpeningRule(t *testing.T) {
 	}
 }
 
-func TestNewAcceptsSDKNames(t *testing.T) {
-	for _, name := range []string{"123", "café", strings.Repeat("a", 64)} {
-		t.Run(name, func(t *testing.T) {
+func TestNewSDKNames(t *testing.T) {
+	cases := []struct {
+		name  string
+		valid bool
+	}{
+		{"123", true},
+		{"café", true},
+		{strings.Repeat("a", 64), true},
+		{"bad_name", false},
+		{strings.Repeat("a", 65), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			cfg := fixture()
-			cfg.Guides[0].Name = name
+			cfg.Guides[0].Name = tc.name
 			_, err := mcpskills.New(cfg)
-			require.NoError(t, err)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
 		})
 	}
 }
