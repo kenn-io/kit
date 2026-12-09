@@ -184,20 +184,22 @@ func vec0Neighbors(t *testing.T, db *sql.DB, store *sqlitevec.Store[int64, int64
 }
 
 // assertMatchesWithinBound splits full, vec0's whole result, into proximity
-// groups: a neighbor joins the previous one's group when their distances differ
-// by at most 2*dims*2^-24. The hit at each rank must come from the group vec0
-// has at that rank, so hits move only within a group, which may straddle the
-// limit. Each hit's score must also be within the bound of vec0's score for the
+// groups in vec0's order: a neighbor starts a new group when its distance
+// exceeds that of the group's first neighbor by more than 2*dims*2^-24, so
+// every pair in a group is within that bound. The hit at each rank must come
+// from the group vec0 has at that rank: hits move only within a group, which
+// may straddle the limit, and groups keep vec0's order. Each hit's score must also be within the bound of vec0's score for the
 // same hit, plus 2^-24 because scores are rounded to float32.
 func assertMatchesWithinBound(t *testing.T, want, got []vector.Hit[int64], full []vec0Neighbor, dims, limit int) {
 	t.Helper()
 	require.Len(t, got, len(want), "limit %d", limit)
 	bound := 2 * float64(dims) * 0x1p-24
 	group := make([]int, len(full))
-	for i := 1; i < len(full); i++ {
+	for i, first := 1, 0; i < len(full); i++ {
 		group[i] = group[i-1]
-		if full[i].distance-full[i-1].distance > bound {
+		if full[i].distance-full[first].distance > bound {
 			group[i]++
+			first = i
 		}
 	}
 	returned := make([]bool, len(full))
