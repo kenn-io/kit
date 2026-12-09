@@ -118,7 +118,7 @@ func (s *Store[K, G]) scanKNN(ctx context.Context, layout generationLayout, quer
 	workers := helpers + 1
 	var qmag float32
 	for _, c := range query {
-		qmag += c * c
+		qmag += float32(c * c)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -230,15 +230,17 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 	return top.result(), nil
 }
 
-// cosineDistance mirrors sqlite-vec's distance_cosine_float: float32 products
-// and sums in index order, double square roots, and a float32 result. The
-// target compiler chooses whether to fuse each multiply-add, as in sqlite-vec.
+// cosineDistance follows sqlite-vec's distance_cosine_float: float32 products
+// and sums in index order, double square roots, and a float32 result. Each
+// product is converted to float32 before it is added, which keeps Go from
+// fusing the multiply-add on any architecture. The result is the same
+// everywhere and within one float32 step of vec0 where vec0's compiler fuses.
 func cosineDistance(query vector.Vector, qmag float32, vec []byte) float32 {
 	var dot, mag float32
 	for i, q := range query {
 		x := math.Float32frombits(binary.NativeEndian.Uint32(vec[i*4:]))
-		dot += x * q
-		mag += x * x
+		dot += float32(x * q)
+		mag += float32(x * x)
 	}
 	return float32(1 - float64(dot)/(math.Sqrt(float64(mag))*math.Sqrt(float64(qmag))))
 }

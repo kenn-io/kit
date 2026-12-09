@@ -122,32 +122,47 @@ func TestScanMatchesVec0(t *testing.T) {
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
 				got := runReads(t, store, query, limit)
 				require.Equal(t, int32(3), scans.Load(), "limit %d: each of the three reads ran the scan", limit)
-				if !ties {
-					assert.Equal(t, want.hits, got.hits, "limit %d", limit)
-					assert.Equal(t, want.window.Hits, got.window.Hits, "limit %d", limit)
-					assert.Equal(t, math.Float32bits(want.window.ProbeScore), math.Float32bits(got.window.ProbeScore), "limit %d", limit)
-					assert.Equal(t, want.window.HasProbe, got.window.HasProbe, "limit %d", limit)
-					assert.Equal(t, want.prefix.Hits, got.prefix.Hits, "limit %d", limit)
-					for p := 1; p <= min(limit, 12); p++ {
-						wantPrefix, wantOK := want.prefix.Prefix(p)
-						gotPrefix, gotOK := got.prefix.Prefix(p)
-						assert.Equal(t, wantOK, gotOK, "prefix %d of %d", p, limit)
-						assert.Equal(t, wantPrefix, gotPrefix, "prefix %d of %d", p, limit)
-					}
-					continue
-				}
-				assertSameExceptCutTies(t, want.hits[0], got.hits[0], limit)
-				assertSameExceptCutTies(t, want.window.Hits, got.window.Hits, limit)
+				assertSameWithinStep(t, want.hits[0], got.hits[0], limit)
+				assertSameWithinStep(t, want.window.Hits, got.window.Hits, limit)
 				assert.Equal(t, want.window.HasProbe, got.window.HasProbe, "limit %d", limit)
+				if want.window.HasProbe && got.window.HasProbe {
+					assert.LessOrEqual(t, scoreSteps(want.window.ProbeScore, got.window.ProbeScore), uint32(1), "probe, limit %d", limit)
+				}
+				assertSameWithinStep(t, want.prefix.Hits, got.prefix.Hits, limit)
+				for p := 1; p <= min(limit, 12); p++ {
+					wantPrefix, wantOK := want.prefix.Prefix(p)
+					gotPrefix, gotOK := got.prefix.Prefix(p)
+					require.Equal(t, wantOK, gotOK, "prefix %d of %d", p, limit)
+					assertSameWithinStep(t, wantPrefix, gotPrefix, limit)
+				}
 			}
 		})
 	}
 }
 
-// assertSameExceptCutTies requires equal scores in order, and equal hits
-// wherever the score is strictly inside the cut. Hits scoring the same as
-// the last one may be different members of that equal-distance group.
-func assertSameExceptCutTies(t *testing.T, want, got []vector.Hit[int64], limit int) {
+// scoreSteps counts the float32 steps between two scores. Bit patterns map to
+// an order-preserving integer so negative roundoff and signed zero compare
+// correctly.
+func scoreSteps(a, b float32) uint32 {
+	key := func(f float32) int64 {
+		bits := math.Float32bits(f)
+		if bits&(1<<31) != 0 {
+			return -int64(bits & 0x7fffffff)
+		}
+		return int64(bits)
+	}
+	d := key(a) - key(b)
+	if d < 0 {
+		d = -d
+	}
+	return uint32(d)
+}
+
+// assertSameWithinStep requires each rank's score within one float32 step of
+// vec0's. A hit may differ from vec0's only where its score is within one step
+// of a neighboring score or of the cut, since the kernel and vec0 may order
+// such rows differently.
+func assertSameWithinStep(t *testing.T, want, got []vector.Hit[int64], limit int) {
 	t.Helper()
 	require.Len(t, got, len(want), "limit %d", limit)
 	if len(want) == 0 {
@@ -155,10 +170,18 @@ func assertSameExceptCutTies(t *testing.T, want, got []vector.Hit[int64], limit 
 	}
 	cut := want[len(want)-1].Score
 	for i := range want {
-		require.Equal(t, math.Float32bits(want[i].Score), math.Float32bits(got[i].Score), "limit %d rank %d", limit, i)
-		if want[i].Score != cut {
-			require.Equal(t, want[i], got[i], "limit %d rank %d", limit, i)
+		require.LessOrEqual(t, scoreSteps(want[i].Score, got[i].Score), uint32(1), "limit %d rank %d", limit, i)
+		if want[i] == got[i] {
+			continue
 		}
+		near := scoreSteps(want[i].Score, cut) <= 1
+		if i > 0 {
+			near = near || scoreSteps(want[i].Score, want[i-1].Score) <= 1
+		}
+		if i+1 < len(want) {
+			near = near || scoreSteps(want[i].Score, want[i+1].Score) <= 1
+		}
+		require.True(t, near, "limit %d rank %d: hit %v differs from vec0's %v away from any near-equal score", limit, i, got[i], want[i])
 	}
 }
 
