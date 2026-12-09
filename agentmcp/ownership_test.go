@@ -16,6 +16,32 @@ import (
 
 var ownershipAgents = []agentmcp.Agent{agentmcp.AgentClaude, agentmcp.AgentCodex, agentmcp.AgentGemini, agentmcp.AgentHermes}
 
+func TestCodexInnerManagerCommentsStayOwned(t *testing.T) {
+	for _, tc := range []struct{ name, config string }{
+		{"field", "[mcp_servers.example]\ncommand = 'old' # managed by someone: x\n"},
+		{"nested table", "[mcp_servers.example]\ncommand = 'old'\n[mcp_servers.example.env] # managed by someone: x\nMODE = 'test'\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := agentHome(t, agentmcp.AgentCodex)
+			_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "old"}})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
+			server := agentmcp.Server{Command: "new"}
+			opts := agentmcp.InstallOptions{Name: "example", Server: server}
+			_, err = agentmcp.Install(agentmcp.AgentCodex, opts)
+			require.NoError(t, err)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "# managed by someone: x")
+			check, err := agentmcp.Check(t.Context(), agentmcp.AgentCodex, "example", server)
+			require.NoError(t, err)
+			assert.NotEqual(t, agentmcp.CheckForeign, check.State, check.Reason)
+			_, err = agentmcp.Install(agentmcp.AgentCodex, opts)
+			require.NoError(t, err)
+		})
+	}
+}
+
 // agentHome points every agent at a fresh config home, so Check reads the
 // same file Install writes, and returns agent's config path.
 func agentHome(t *testing.T, agent agentmcp.Agent) string {

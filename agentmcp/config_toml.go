@@ -48,7 +48,7 @@ func editTOML(doc *tomledit.Document, name string, entry map[string]any, takeove
 		target.Block = append(target.Block, tomlValueComments(target.Value.X)...)
 		target.Value.X = inlineEntry.X
 	default:
-		var comments parser.Comments
+		var comments, header parser.Comments
 		var kept []*tomledit.Section
 		position := -1
 		for _, section := range doc.Sections {
@@ -56,12 +56,10 @@ func editTOML(doc *tomledit.Document, name string, entry map[string]any, takeove
 				if position < 0 {
 					position = len(kept)
 				}
-				// A takeover drops the manager marker on the server's own table.
-				marker := takeover && slices.Equal(section.TableName(), key)
-				for _, comment := range append(slices.Clone(section.Block), section.Trailer) {
-					if comment != "" && (!marker || managedByComment(comment) == "") {
-						comments = append(comments, comment)
-					}
+				if slices.Equal(section.TableName(), key) {
+					header = append(header, tomlHeaderComments(section, takeover)...)
+				} else {
+					comments = append(comments, tomlHeaderComments(section, false)...)
 				}
 				comments = append(comments, tomlItemComments(section.Items)...)
 			} else {
@@ -82,7 +80,7 @@ func editTOML(doc *tomledit.Document, name string, entry map[string]any, takeove
 			}
 			section.Items = items
 		}
-		root := &tomledit.Section{Heading: &parser.Heading{Name: key, Block: comments}, Items: replacement.Global.Items}
+		root := &tomledit.Section{Heading: &parser.Heading{Name: key, Block: header}, Items: append([]parser.Item{comments}, replacement.Global.Items...)}
 		sections := []*tomledit.Section{root}
 		for _, section := range replacement.Sections {
 			section.Name = append(slices.Clone(key), section.Name...)
@@ -98,6 +96,17 @@ func editTOML(doc *tomledit.Document, name string, entry map[string]any, takeove
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// tomlHeaderComments removes manager markers only from a taken-over header.
+func tomlHeaderComments(section *tomledit.Section, takeover bool) parser.Comments {
+	var comments parser.Comments
+	for _, comment := range append(slices.Clone(section.Block), section.Trailer) {
+		if comment != "" && (!takeover || managedByComment(comment) == "") {
+			comments = append(comments, comment)
+		}
+	}
+	return comments
 }
 
 func tomlValue(v reflect.Value) (parser.Value, error) {
