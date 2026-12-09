@@ -48,13 +48,13 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	}
 	previous, present := servers[name]
 	fields, _ := previous.(map[string]any)
-	var tomlDoc *tomledit.Document
+	tomlDoc := new(tomledit.Document)
 	if agent == AgentCodex {
-		var err error
-		tomlDoc, err = tomledit.Parse(bytes.NewReader(original))
+		parsed, err := tomledit.Parse(bytes.NewReader(original))
 		if err != nil {
 			return plan{}, err
 		}
+		*tomlDoc = *parsed
 	}
 	manager := ownership.ManagedBy(fields)
 	if agent == AgentCodex && present && manager == "" {
@@ -78,7 +78,7 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 			return plan{}, err
 		}
 		// A takeover rewrites an equal entry to drop its manager marker.
-		if bytes.Equal(before, after) && !(replace && manager != "") {
+		if bytes.Equal(before, after) && (!replace || manager == "") {
 			return plan{data: original, present: true, previous: fields, written: entry, manager: manager}, nil
 		}
 	}

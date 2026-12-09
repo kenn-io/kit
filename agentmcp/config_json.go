@@ -113,8 +113,8 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 	if root.IsStandard() {
 		root.Format()
 	}
-	data := append(bom, root.Pack()...)
-	return plan{data: data, changed: true, present: present, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
+	bom = append(bom, root.Pack()...)
+	return plan{data: bom, changed: true, present: present, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
 }
 
 func encodeJSON(value any) ([]byte, error) {

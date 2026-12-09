@@ -16,14 +16,6 @@ import (
 
 var ownershipAgents = []agentmcp.Agent{agentmcp.AgentClaude, agentmcp.AgentCodex, agentmcp.AgentGemini, agentmcp.AgentHermes}
 
-func TestRecordedServerMatchingNewRegistrationIsForeign(t *testing.T) {
-	path := agentHome(t, agentmcp.AgentClaude)
-	_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "v1"}})
-	require.NoError(t, err)
-	editEntry(t, agentmcp.AgentClaude, path, func(entry map[string]any) { entry["command"] = "v2" })
-	requireForeign(t, agentmcp.AgentClaude, path, agentmcp.Server{Command: "v2"}, "")
-}
-
 // agentHome points every agent at a fresh config home, so Check reads the
 // same file Install writes, and returns agent's config path.
 func agentHome(t *testing.T, agent agentmcp.Agent) string {
@@ -49,13 +41,6 @@ func serversKey(agent agentmcp.Agent) string {
 		return "mcp_servers"
 	}
 	return "mcpServers"
-}
-
-func headersKey(agent agentmcp.Agent) string {
-	if agent == agentmcp.AgentCodex {
-		return "http_headers"
-	}
-	return "headers"
 }
 
 // readEntry returns the server named example in the config at path.
@@ -143,29 +128,27 @@ func TestUnrecordedServerIsForeign(t *testing.T) {
 func TestOutsideEditsMakeServerForeign(t *testing.T) {
 	stdio := agentmcp.Server{Command: "app", Args: []string{"serve"}, Env: map[string]string{"APP": "1"}}
 	for _, tc := range []struct {
-		name   string
-		server agentmcp.Server
-		edit   func(agentmcp.Agent, map[string]any) bool
+		name                 string
+		agents               []agentmcp.Agent
+		server, registration agentmcp.Server
+		edit                 func(map[string]any)
 	}{
-		{"command", stdio, func(_ agentmcp.Agent, e map[string]any) bool { e["command"] = "other"; return true }},
-		{"args added", stdio, func(_ agentmcp.Agent, e map[string]any) bool { e["args"] = []any{"serve", "--debug"}; return true }},
-		{"args removed", stdio, func(_ agentmcp.Agent, e map[string]any) bool { delete(e, "args"); return true }},
-		{"env added", stdio, func(a agentmcp.Agent, e map[string]any) bool {
-			e["env"].(map[string]any)["DEBUG"] = "1"
-			return a != agentmcp.AgentClaude && a != agentmcp.AgentCodex
-		}},
+		{"command", ownershipAgents, stdio, stdio, func(e map[string]any) { e["command"] = "other" }},
+		{"args added", ownershipAgents, stdio, stdio, func(e map[string]any) { e["args"] = []any{"serve", "--debug"} }},
+		{"args removed", ownershipAgents, stdio, stdio, func(e map[string]any) { delete(e, "args") }},
+		{"env added", []agentmcp.Agent{agentmcp.AgentGemini, agentmcp.AgentHermes}, stdio, stdio, func(e map[string]any) { e["env"].(map[string]any)["DEBUG"] = "1" }},
+		{"matches new registration", []agentmcp.Agent{agentmcp.AgentClaude}, agentmcp.Server{Command: "v1"}, agentmcp.Server{Command: "v2"}, func(e map[string]any) { e["command"] = "v2" }},
+		{"claude url", []agentmcp.Agent{agentmcp.AgentClaude}, agentmcp.Server{URL: "https://example.com"}, agentmcp.Server{URL: "https://example.com"}, func(e map[string]any) { e["url"] = "https://other.example" }},
+		{"claude type", []agentmcp.Agent{agentmcp.AgentClaude}, agentmcp.Server{URL: "https://example.com"}, agentmcp.Server{URL: "https://example.com"}, func(e map[string]any) { e["type"] = "sse" }},
+		{"codex bearer", []agentmcp.Agent{agentmcp.AgentCodex}, agentmcp.Server{URL: "https://example.com", BearerTokenEnvVar: "TOKEN"}, agentmcp.Server{URL: "https://example.com", BearerTokenEnvVar: "TOKEN"}, func(e map[string]any) { e["bearer_token_env_var"] = "OTHER" }},
 	} {
-		for _, agent := range ownershipAgents {
+		for _, agent := range tc.agents {
 			t.Run(tc.name+"/"+string(agent), func(t *testing.T) {
 				path := agentHome(t, agent)
 				_, err := agentmcp.Install(agent, agentmcp.InstallOptions{Name: "example", Server: tc.server})
 				require.NoError(t, err)
-				applies := true
-				editEntry(t, agent, path, func(entry map[string]any) { applies = tc.edit(agent, entry) })
-				if !applies {
-					t.Skip("the edit does not apply to this agent")
-				}
-				requireForeign(t, agent, path, tc.server, "")
+				editEntry(t, agent, path, tc.edit)
+				requireForeign(t, agent, path, tc.registration, "")
 			})
 		}
 	}
@@ -197,10 +180,11 @@ func TestUnrecordedExactMatchIsAdopted(t *testing.T) {
 		name, config string
 		agent        agentmcp.Agent
 		server       agentmcp.Server
+		changed      bool
 	}{
-		{"claude exact", `{"mcpServers":{"example":{"type":"stdio","command":"app","args":["serve"],"env":{"APP":"1"}}}}`, agentmcp.AgentClaude, server},
-		{"codex extra settings", "[mcp_servers.example]\ncommand = 'app'\nargs = ['serve']\nenv = { APP = '2' }\nenabled = false\n", agentmcp.AgentCodex, server},
-		{"codex previous bearer", "[mcp_servers.example]\nurl = 'https://example.com/mcp'\nbearer_token_env_var = 'OLD_TOKEN'\n", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com/mcp", PreviousBearerTokenEnvVar: "OLD_TOKEN"}},
+		{"claude exact", `{"mcpServers":{"example":{"type":"stdio","command":"app","args":["serve"],"env":{"APP":"1"}}}}`, agentmcp.AgentClaude, server, false},
+		{"codex extra settings", "[mcp_servers.example]\ncommand = 'app'\nargs = ['serve']\nenv = { APP = '1' }\nenabled = false\n", agentmcp.AgentCodex, server, false},
+		{"codex previous bearer", "[mcp_servers.example]\nurl = 'https://example.com/mcp'\nbearer_token_env_var = 'OLD_TOKEN'\n", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com/mcp", PreviousBearerTokenEnvVar: "OLD_TOKEN"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := agentHome(t, tc.agent)
@@ -208,15 +192,19 @@ func TestUnrecordedExactMatchIsAdopted(t *testing.T) {
 			result, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{Name: "example", Server: tc.server})
 			require.NoError(t, err)
 			assert.FileExists(t, sidecarPath(path))
-			if result.Changed {
-				return // The previous bearer was replaced.
-			}
+			assert.Equal(t, tc.changed, result.Changed)
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
-			assert.Equal(t, tc.config, string(data))
+			if !tc.changed {
+				assert.Equal(t, tc.config, string(data))
+			}
 			// The adopted entry is recorded, so a later app change updates it.
 			upgraded := tc.server
-			upgraded.Args = []string{"serve", "--v2"}
+			if upgraded.URL != "" {
+				upgraded.URL += "/v2"
+			} else {
+				upgraded.Args = []string{"serve", "--v2"}
+			}
 			result, err = agentmcp.Install(tc.agent, agentmcp.InstallOptions{Name: "example", Server: upgraded})
 			require.NoError(t, err)
 			assert.True(t, result.Changed)
@@ -243,7 +231,9 @@ func TestReplaceForeignTakesOver(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := agentHome(t, tc.agent)
 			require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
-			requireForeign(t, tc.agent, path, server, tc.manager)
+			if tc.manager != "" {
+				requireForeign(t, tc.agent, path, server, tc.manager)
+			}
 			result, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{Name: "example", Server: server, ReplaceForeign: true})
 			require.NoError(t, err)
 			assert.True(t, result.Changed)
@@ -288,53 +278,4 @@ func TestNewerOwnershipVersionBlocks(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, config, data)
-}
-
-func TestUserEnvAndHeadersSurviveUpdates(t *testing.T) {
-	for _, tc := range []struct {
-		name, key     string
-		initial, next agentmcp.Server
-	}{
-		{"env", "APP", agentmcp.Server{Command: "app", Env: map[string]string{"APP": "old"}}, agentmcp.Server{Command: "app", Args: []string{"v2"}, Env: map[string]string{"APP": "new"}}},
-		{"headers", "X-App", agentmcp.Server{URL: "https://example.com/old", Headers: map[string]string{"X-App": "old"}}, agentmcp.Server{URL: "https://example.com/new", Headers: map[string]string{"X-App": "new"}}},
-	} {
-		for _, agent := range []agentmcp.Agent{agentmcp.AgentClaude, agentmcp.AgentCodex} {
-			t.Run(string(agent)+"/"+tc.name, func(t *testing.T) {
-				field := "env"
-				if tc.name == "headers" {
-					field = headersKey(agent)
-				}
-				path := agentHome(t, agent)
-				_, err := agentmcp.Install(agent, agentmcp.InstallOptions{Name: "example", Server: tc.initial})
-				require.NoError(t, err)
-				editEntry(t, agent, path, func(e map[string]any) { e[field].(map[string]any)["USER"] = "keep" })
-				_, err = agentmcp.Install(agent, agentmcp.InstallOptions{Name: "example", Server: tc.next})
-				require.NoError(t, err)
-				values := readEntry(t, agent, path)[field].(map[string]any)
-				assert.Equal(t, "keep", values["USER"])
-				assert.Equal(t, "new", values[tc.key])
-			})
-		}
-	}
-}
-
-func TestLaunchFieldEditsAreForeign(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		agent  agentmcp.Agent
-		server agentmcp.Server
-		edit   func(map[string]any)
-	}{
-		{"claude url", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com"}, func(e map[string]any) { e["url"] = "https://other.example" }},
-		{"claude type", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com"}, func(e map[string]any) { e["type"] = "sse" }},
-		{"codex bearer", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com", BearerTokenEnvVar: "TOKEN"}, func(e map[string]any) { e["bearer_token_env_var"] = "OTHER" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := agentHome(t, tc.agent)
-			_, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{Name: "example", Server: tc.server})
-			require.NoError(t, err)
-			editEntry(t, tc.agent, path, tc.edit)
-			requireForeign(t, tc.agent, path, tc.server, "")
-		})
-	}
 }

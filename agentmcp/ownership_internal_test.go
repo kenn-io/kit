@@ -10,17 +10,23 @@ import (
 // TestFingerprintGolden pins the record encoding: a change needs a new
 // sidecar version, or existing records stop matching.
 func TestFingerprintGolden(t *testing.T) {
-	entry := map[string]any{"command": "app", "args": []any{"serve"}, "env": map[string]any{"APP": "1"}, "enabled": false, "tools": map[string]any{}}
+	entry := map[string]any{"command": "app", "args": []any{"serve"}}
 	got, err := fingerprint(AgentCodex, entry)
 	require.NoError(t, err)
 	assert.Equal(t, "b6618f515edad9446e28855e96162dff9fc9ad281482d794dae8ad011ca1819e", got)
-	// Empty args and env are the same registration.
-	entry["args"], entry["env"] = []any{}, map[string]any{}
+	// Empty args are the same registration.
+	entry["args"] = []any{}
 	empty, err := fingerprint(AgentCodex, entry)
 	require.NoError(t, err)
 	bare, err := fingerprint(AgentCodex, map[string]any{"command": "app"})
 	require.NoError(t, err)
 	assert.Equal(t, bare, empty)
+	// Whole-entry fingerprints also normalize empty env.
+	wholeEmpty, err := fingerprint(AgentGemini, map[string]any{"command": "app", "env": map[string]any{}})
+	require.NoError(t, err)
+	wholeBare, err := fingerprint(AgentGemini, map[string]any{"command": "app"})
+	require.NoError(t, err)
+	assert.Equal(t, wholeBare, wholeEmpty)
 	// Agents whose entries are replaced whole hash every setting.
 	whole, err := fingerprint(AgentGemini, map[string]any{"command": "app", "enabled": false})
 	require.NoError(t, err)

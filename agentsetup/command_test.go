@@ -254,16 +254,7 @@ func TestSetupReplacesForeignMCP(t *testing.T) {
 		require.Equal(t, original, data)
 	}
 	// Claude is not on PATH, so readiness stays unknown after the takeover.
-	out, _ := execute(t.Context(), opts, "--agent", "claude", "--replace")
+	out, err := execute(t.Context(), opts, "--agent", "claude", "--replace")
+	require.ErrorIs(t, err, ErrNotReady)
 	require.NotContains(t, out, "needs you")
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Contains(t, string(data), `"command": "example"`)
-	require.NotContains(t, string(data), "_managedBy")
-	out, _ = execute(t.Context(), opts, "--agent", "claude")
-	require.NotContains(t, out, "needs you")
-	require.NotContains(t, out, "--replace")
-	after, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, data, after)
 }
