@@ -67,9 +67,9 @@ func registrations(agent Agent, server Server, entry map[string]any) []map[strin
 }
 
 // classify decides whether the entry p found under name is the application's.
-// It is when it declares no manager and either its fingerprint is in record or
-// its fingerprint matches one of the current registrations. It
-// returns the owned entry's fingerprint, or the foreign server.
+// It is when it declares no manager and either its fingerprint is in record,
+// or it has no record and matches a current registration. It returns the owned
+// entry's fingerprint, or the foreign server.
 func classify(agent Agent, name string, p plan, record []string, current []map[string]any) (string, *ForeignServer, error) {
 	if !p.present {
 		return "", nil, nil
@@ -84,8 +84,8 @@ func classify(agent Agent, name string, p plan, record []string, current []map[s
 	if slices.Contains(record, old) {
 		return old, nil, nil
 	}
-	for _, entry := range current {
-		want, err := fingerprint(agent, entry)
+	for i := 0; len(record) == 0 && i < len(current); i++ {
+		want, err := fingerprint(agent, current[i])
 		if err != nil {
 			return "", nil, err
 		}

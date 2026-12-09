@@ -185,8 +185,8 @@ func tomlValueComments(value parser.Datum) parser.Comments {
 }
 
 // managedByComment returns the manager a "# managed by <manager>" comment
-// names, with or without a ": <entry>" suffix. Kit defines this marker; no
-// manager is known to write it.
+// names, with or without a ": <entry>" suffix. The marker was proposed in
+// runkids/skillshare#1188; no manager kit knows of writes it.
 func managedByComment(comment string) string {
 	text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(comment), "#"))
 	rest, ok := strings.CutPrefix(text, "managed by ")

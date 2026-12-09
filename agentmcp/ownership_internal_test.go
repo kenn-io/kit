@@ -24,6 +24,7 @@ func TestFingerprintGolden(t *testing.T) {
 	// Agents whose entries are replaced whole hash every setting.
 	whole, err := fingerprint(AgentGemini, map[string]any{"command": "app", "enabled": false})
 	require.NoError(t, err)
+	assert.Equal(t, "059e137f411a82d53a24eef188460aecb7c8a7f7601734d23e34c7c5ebb4e776", whole)
 	assert.NotEqual(t, bare, whole)
 }
 

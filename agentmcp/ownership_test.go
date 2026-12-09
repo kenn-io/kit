@@ -16,6 +16,27 @@ import (
 
 var ownershipAgents = []agentmcp.Agent{agentmcp.AgentClaude, agentmcp.AgentCodex, agentmcp.AgentGemini, agentmcp.AgentHermes}
 
+func TestRecordedServerMatchingNewRegistrationIsForeign(t *testing.T) {
+	path := agentHome(t, agentmcp.AgentClaude)
+	_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "v1"}})
+	require.NoError(t, err)
+	editEntry(t, agentmcp.AgentClaude, path, func(entry map[string]any) {
+		entry["command"] = "v2"
+		entry["env"] = map[string]any{"OWNER": "manager"}
+	})
+	server := agentmcp.Server{Command: "v2", Env: map[string]string{"OWNER": "app"}}
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	check, err := agentmcp.Check(t.Context(), agentmcp.AgentClaude, "example", server)
+	require.NoError(t, err)
+	assert.Equal(t, agentmcp.CheckForeign, check.State)
+	_, err = agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{Name: "example", Server: server})
+	assert.ErrorIs(t, err, agentmcp.ErrForeignServer)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 // agentHome points every agent at a fresh config home, so Check reads the
 // same file Install writes, and returns agent's config path.
 func agentHome(t *testing.T, agent agentmcp.Agent) string {
