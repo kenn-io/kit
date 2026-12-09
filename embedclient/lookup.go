@@ -106,7 +106,10 @@ func (c *Client) lookupBatch(ctx context.Context, vectorSpace string, entries []
 		return nil, nil, err
 	}
 	payload, err := retryCall(ctx, c.retry, len(entries) > 1, func() ([]byte, error) { return c.postJSON(ctx, c.serviceURL+"/lookup", body) })
-	if apiErr, ok := errors.AsType[*APIError](err); ((ok && apiErr.StatusCode == http.StatusRequestEntityTooLarge) || splittableTimeout(err)) && len(entries) > 1 && ctx.Err() == nil {
+	_, requestLimited := errors.AsType[*requestLimitError](err)
+	apiErr, isAPIError := errors.AsType[*APIError](err)
+	splitRefusal := isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge)
+	if (splitRefusal || splittableTimeout(err)) && len(entries) > 1 && ctx.Err() == nil {
 		middle := len(entries) / 2
 		left, leftMissing, err := c.lookupBatch(ctx, vectorSpace, entries[:middle])
 		if err != nil {
