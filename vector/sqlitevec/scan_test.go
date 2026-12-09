@@ -117,24 +117,25 @@ func TestScanMatchesVec0(t *testing.T) {
 					query[i] = float32(rng.NormFloat64())
 				}
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
+				allWant := runReads(t, store, query, maxVec0Window)
 				want := runReads(t, store, query, limit)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
 				var scans atomic.Int32
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
 				got := runReads(t, store, query, limit)
 				require.Equal(t, int32(3), scans.Load(), "limit %d: each of the three reads ran the scan", limit)
-				assertSameWithinStep(t, want.hits[0], got.hits[0], limit)
-				assertSameWithinStep(t, want.window.Hits, got.window.Hits, limit)
+				assertSameWithinStep(t, want.hits[0], got.hits[0], allWant.hits[0], limit)
+				assertSameWithinStep(t, want.window.Hits, got.window.Hits, allWant.hits[0], limit)
 				assert.Equal(t, want.window.HasProbe, got.window.HasProbe, "limit %d", limit)
 				if want.window.HasProbe && got.window.HasProbe {
 					assert.LessOrEqual(t, scoreSteps(want.window.ProbeScore, got.window.ProbeScore), uint32(1), "probe, limit %d", limit)
 				}
-				assertSameWithinStep(t, want.prefix.Hits, got.prefix.Hits, limit)
+				assertSameWithinStep(t, want.prefix.Hits, got.prefix.Hits, allWant.hits[0], limit)
 				for p := 1; p <= min(limit, 12); p++ {
 					wantPrefix, wantOK := want.prefix.Prefix(p)
 					gotPrefix, gotOK := got.prefix.Prefix(p)
 					require.Equal(t, wantOK, gotOK, "prefix %d of %d", p, limit)
-					assertSameWithinStep(t, wantPrefix, gotPrefix, limit)
+					assertSameWithinStep(t, wantPrefix, gotPrefix, allWant.hits[0], limit)
 				}
 			}
 		})
@@ -160,32 +161,37 @@ func scoreSteps(a, b float32) uint32 {
 }
 
 // assertSameWithinStep requires each rank's score within one float32 step of
-// vec0's. A hit may differ from vec0's only where its score is within one step
-// of a neighboring score or of the cut, since the kernel and vec0 may order
-// such rows differently.
-func assertSameWithinStep(t *testing.T, want, got []vector.Hit[int64], limit int) {
+// vec0's. If the hit at a rank differs, its vec0 score must also be within one
+// step of vec0's score for that rank.
+func assertSameWithinStep(t *testing.T, want, got, allWant []vector.Hit[int64], limit int) {
 	t.Helper()
 	require.Len(t, got, len(want), "limit %d", limit)
 	if len(want) == 0 {
 		return
 	}
-	cut := want[len(want)-1].Score
 	for i := range want {
 		require.LessOrEqual(t, scoreSteps(want[i].Score, got[i].Score), uint32(1), "limit %d rank %d", limit, i)
-		if want[i].Doc == got[i].Doc &&
-			want[i].ChunkIndex == got[i].ChunkIndex &&
-			reflect.DeepEqual(want[i].Revision, got[i].Revision) {
+		if sameHitIdentity(want[i], got[i]) {
 			continue
 		}
-		near := scoreSteps(want[i].Score, cut) <= 1
-		if i > 0 {
-			near = near || scoreSteps(want[i].Score, want[i-1].Score) <= 1
+		var gotVec0Score float32
+		found := false
+		for _, ref := range allWant {
+			if sameHitIdentity(ref, got[i]) {
+				gotVec0Score = ref.Score
+				found = true
+				break
+			}
 		}
-		if i+1 < len(want) {
-			near = near || scoreSteps(want[i].Score, want[i+1].Score) <= 1
-		}
-		require.True(t, near, "limit %d rank %d: hit %v differs from vec0's %v away from any near-equal score", limit, i, got[i], want[i])
+		require.True(t, found, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, got[i])
+		require.LessOrEqual(t, scoreSteps(want[i].Score, gotVec0Score), uint32(1), "limit %d rank %d: hit %v's vec0 score differs from vec0's %v by more than one step", limit, i, got[i], want[i])
 	}
+}
+
+func sameHitIdentity(a, b vector.Hit[int64]) bool {
+	return a.Doc == b.Doc &&
+		a.ChunkIndex == b.ChunkIndex &&
+		reflect.DeepEqual(a.Revision, b.Revision)
 }
 
 // TestScanZeroVectorMatchesVec0 puts a vector with no cosine distance in the
