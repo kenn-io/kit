@@ -106,7 +106,7 @@ func (c *Client) classify(payload []byte, count int) ([][]float32, []error, erro
 	if err := jsonv2.Unmarshal(payload, &decoded); err != nil {
 		return nil, nil, errors.New("embed response is invalid")
 	}
-	raw, err := orderItems(decoded.Data, count, c.api == embedconfig.APIKit)
+	raw, err := orderItems(decoded.Data, nil, count, c.api == embedconfig.APIKit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -128,8 +128,8 @@ func (c *Client) decodeVectors(raw []wireEmbedding) ([][]float32, []error) {
 	return out, problems
 }
 
-func orderItems(items []wireItem, count int, requireIndex bool) ([]wireEmbedding, error) {
-	if len(items) != count {
+func orderItems(items []wireItem, absent []int, count int, requireIndex bool) ([]wireEmbedding, error) {
+	if len(items)+len(absent) != count {
 		return nil, fmt.Errorf("embed response contained %d vectors for %d inputs", len(items), count)
 	}
 	missing := 0
@@ -149,6 +149,12 @@ func orderItems(items []wireItem, count int, requireIndex bool) ([]wireEmbedding
 		return nil, errors.New("embed response mixes indexed and unindexed vectors")
 	}
 	seen := make([]bool, count)
+	for _, index := range absent {
+		if index < 0 || index >= count || seen[index] {
+			return nil, errors.New("embed response contains invalid missing index")
+		}
+		seen[index] = true
+	}
 	for pos, item := range items {
 		index := *item.Index
 		if index < 0 || index >= count {

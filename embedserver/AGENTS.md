@@ -7,5 +7,6 @@
 - Hold the kit-embed owner lock from before model load until runtime record removal.
 - Decode requests as leniently as Ollama: replace invalid UTF-8 and lone surrogates with U+FFFD and keep the last duplicate member.
 - Take the inference gate per input, so other requests run between batch items.
-- Proxy authorizes before reading the capped body and charges the principal request limiter only after admission passes; never expose authorization errors. Reject model, dimension, role, and principal limits before calling the backend. Serve remains loopback-only.
+- Proxy authorizes before reading the capped body and charges the principal request limiter for admitted `/embed` and `/lookup` requests only after admission passes; never expose authorization errors. Reject model, dimension, role, and principal limits before calling the backend. Serve remains loopback-only.
 - Refused requests can consume body-reading and parsing work without charging the request limiter. Apps that need an earlier throttle add it in Authorize or on their listener.
+- Cache keys use (scope, vector identity, role, SHA-256 of text as sent). A cache requires a nonblank principal scope; only validated vectors are stored or returned, and lookup charges the request limiter. The cache fills after a completed embed, so simultaneous cold requests for the same key can each call the provider once.
