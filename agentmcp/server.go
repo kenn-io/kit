@@ -35,6 +35,7 @@ type Server struct {
 	BearerTokenEnvVar string
 	// PreviousBearerTokenEnvVar identifies the previously supplied variable to
 	// remove when BearerTokenEnvVar is empty. Other credentials are preserved.
+	// An unrecorded entry still using it is adopted as the application's.
 	PreviousBearerTokenEnvVar string
 }
 

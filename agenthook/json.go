@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	ownstore "go.kenn.io/kit/internal/ownership"
 )
 
 func planNestedJSONConfig(
@@ -224,7 +226,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for _, strict := range []bool{preserve, false} {
 			for i := range slots {
 				owned := &slots[i]
-				if owned.desired != nil || mapManagedBy(owned.entry) != "" {
+				if owned.desired != nil || ownstore.ManagedBy(owned.entry) != "" {
 					continue
 				}
 				existing, _ := owned.handlers[owned.index].(map[string]any)
@@ -240,7 +242,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		for _, owned := range slots {
-			if owned.desired == nil && len(owned.handlers) == 1 && mapManagedBy(owned.entry) == "" {
+			if owned.desired == nil && len(owned.handlers) == 1 && ownstore.ManagedBy(owned.entry) == "" {
 				for j, hook := range desired[event] {
 					if !used[j] {
 						owned.desired = hook

@@ -231,3 +231,35 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Contains(t, customReport.Rows[0].Reason, "skillshare")
 	require.NotContains(t, customReport.Rows[0].Reason, "stale unknown reason")
 }
+
+func TestSetupReplacesForeignMCP(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	path := filepath.Join(dir, ".claude.json")
+	original := []byte(`{"mcpServers":{"example":{"command":"other","_managedBy":"manager:example"}}}`)
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		return []Item{MCP(agent, "example", agentmcp.Server{Command: "example"})}, nil
+	}}
+	for _, args := range [][]string{{"--agent", "claude"}, {"--agent", "claude", "--check"}} {
+		out, err := execute(t.Context(), opts, args...)
+		require.ErrorIs(t, err, ErrNotReady)
+		require.Contains(t, out, "needs you")
+		require.Contains(t, out, "manager")
+		require.Contains(t, out, "app setup --agent claude --replace")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, original, data)
+	}
+	// Claude is not on PATH, so readiness stays unknown after the takeover.
+	out, err := execute(t.Context(), opts, "--agent", "claude", "--replace")
+	require.ErrorIs(t, err, ErrNotReady)
+	require.NotContains(t, out, "needs you")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"command": "example"`)
+	require.NotContains(t, string(data), "_managedBy")
+	require.NotContains(t, string(data), `"other"`)
+}

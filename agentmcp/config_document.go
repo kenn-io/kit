@@ -9,30 +9,31 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"go.kenn.io/kit/internal/ownership"
 	"gopkg.in/yaml.v3"
 )
 
-func planDocument(agent Agent, original []byte, name string, entry map[string]any, owned string, checkOnly bool) ([]byte, bool, bool, error) {
+func planDocument(agent Agent, original []byte, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
 	doc := map[string]any{}
 	if len(original) > 0 {
 		if agent == AgentCodex {
 			if _, err := toml.Decode(string(original), &doc); err != nil {
-				return nil, false, false, err
+				return plan{}, err
 			}
 		} else {
 			decoder := yaml.NewDecoder(bytes.NewReader(original))
 			if err := decoder.Decode(&doc); errors.Is(err, io.EOF) {
 				doc = map[string]any{}
 			} else if err != nil {
-				return nil, false, false, err
+				return plan{}, err
 			}
 			var extra yaml.Node
 			if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-				return nil, false, false, errors.New("MCP config must contain one YAML document")
+				return plan{}, errors.New("MCP config must contain one YAML document")
 			}
 		}
 		if doc == nil {
-			return nil, false, false, errors.New("MCP config must be a mapping")
+			return plan{}, errors.New("MCP config must be a mapping")
 		}
 	}
 	servers := map[string]any{}
@@ -40,42 +41,44 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 		var valid bool
 		servers, valid = value.(map[string]any)
 		if !valid {
-			return nil, false, false, errors.New("mcp_servers must be a mapping")
+			return plan{}, errors.New("mcp_servers must be a mapping")
 		}
 	}
 	previous, present := servers[name]
+	fields, _ := previous.(map[string]any)
+	manager := ownership.ManagedBy(fields)
 	if present {
-		if fields, ok := previous.(map[string]any); ok {
+		if fields != nil {
 			fields = maps.Clone(fields)
 			dropEmptyFields(fields)
-			if agent == AgentCodex {
+			if agent == AgentCodex && !replace {
 				entry = mergeEntry(agent, fields, entry, owned)
 			}
 			previous = fields
 		}
 		before, err := encodeDocument(agent, previous)
 		if err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 		after, err := encodeDocument(agent, entry)
 		if err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 		if bytes.Equal(before, after) {
-			return original, false, true, nil
+			return plan{data: original, present: true, previous: fields, written: entry, manager: manager}, nil
 		}
 	}
+	result := plan{changed: true, present: present, previous: fields, written: entry, manager: manager}
 	if checkOnly {
-		return nil, true, present, nil
+		return result, nil
 	}
-	var data []byte
 	var err error
 	if agent == AgentHermes {
-		data, err = editYAML(original, name, entry, servers)
+		result.data, err = editYAML(original, name, entry, servers)
 	} else {
-		data, err = editTOML(original, name, entry)
+		result.data, err = editTOML(original, name, entry)
 	}
-	return data, true, present, err
+	return result, err
 }
 
 // mergeEntry keeps user settings when updating an entry on the same transport.

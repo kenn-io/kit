@@ -8,32 +8,40 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/pathresolve"
 )
 
-// InstallOptions registers one caller-owned server name. An existing entry
-// for Claude Code and Codex keeps user settings when the supplied entry contains
-// only launch fields, env, headers, and bearer settings and uses the same
-// transport. Supplied env and header values override matching user values;
-// other keys remain until removed manually. PreviousBearerTokenEnvVar identifies
-// an old bearer setting to remove. Args follow the application; hand-added
-// arguments make Check report outdated.
-// Other entries are replaced.
+// InstallOptions registers one caller-owned server name. A same-named entry is
+// the application's when it declares no other manager and either Install
+// recorded writing it in a .<config name>.agentmcp sidecar beside the config
+// or, with no record, its launch fields (for other agents, the whole entry)
+// match the current registration. Any other same-named entry is foreign:
+// Install leaves it and returns ErrForeignServer unless ReplaceForeign is set,
+// which replaces it whole. An owned entry for Claude Code and Codex keeps user
+// settings when updated on the same transport. Supplied env and header values
+// override matching user values. Other entries are replaced.
+// PreviousBearerTokenEnvVar identifies an old bearer setting to remove.
 // ConfigPath overrides the user config path with a file using the same top-level
 // schema. Nested Claude local-scope entries and Copilot bare server maps are not
 // handled by this option. Use a stable, application-namespaced Name.
 type InstallOptions struct {
-	ConfigPath string
-	Name       string
-	Server     Server
+	ConfigPath     string
+	Name           string
+	Server         Server
+	ReplaceForeign bool
 }
 
 // Result contains the planned or completed config mutation. Data can include
-// credentials and must be handled like the original config file.
+// credentials and must be handled like the original config file. Foreign names
+// the same-named server the application did not write and left in place.
 type Result struct {
 	Agent      Agent
 	ConfigPath string
 	Changed    bool
 	Data       []byte
+	Foreign    *ForeignServer
+
+	state recordState
 }
 
 // MarshalConfig returns a complete standalone client configuration document
@@ -44,8 +52,8 @@ func MarshalConfig(agent Agent, name string, server Server) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, _, _, err := planConfig(agent, nil, name, entry, server.PreviousBearerTokenEnvVar)
-	return data, err
+	p, err := planConfig(agent, nil, name, entry, server.PreviousBearerTokenEnvVar, false, false)
+	return p.data, err
 }
 
 func prepareConfig(agent Agent, name string, server Server) (map[string]any, error) {
@@ -58,17 +66,30 @@ func prepareConfig(agent Agent, name string, server Server) (map[string]any, err
 	return server.native(agent)
 }
 
-func planConfig(agent Agent, original []byte, name string, entry map[string]any, owned string) ([]byte, bool, bool, error) {
+// plan is a computed registration. previous is the entry found under the
+// name before merging, manager the manager it declares, and written the entry
+// the config holds afterward.
+type plan struct {
+	data              []byte
+	changed, present  bool
+	previous, written map[string]any
+	manager           string
+}
+
+// planConfig computes the config with entry under name. replace writes entry
+// whole instead of keeping user settings; checkOnly skips encoding the config.
+func planConfig(agent Agent, original []byte, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
 	if agent == AgentCodex || agent == AgentHermes {
-		return planDocument(agent, original, name, entry, owned, false)
+		return planDocument(agent, original, name, entry, owned, replace, checkOnly)
 	}
-	return planJSON(agent, original, name, entry, owned)
+	return planJSON(agent, original, name, entry, owned, replace, checkOnly)
 }
 
 // PlanInstall computes a registration without writing files. Other server
 // entries, settings, and comments are retained. Comments on replaced fields
 // remain next to the replacement. Formatting may change; unchanged files retain
-// all bytes.
+// all bytes. A same-named server the application did not write returns
+// ErrForeignServer, named in Result.Foreign, unless ReplaceForeign is set.
 func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	entry, err := prepareConfig(agent, opts.Name, opts.Server)
 	if err != nil {
@@ -85,43 +106,105 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, fmt.Errorf("read MCP config %s: %w", path, err)
 	}
-	data, changed, _, err := planConfig(agent, original, opts.Name, entry, opts.Server.PreviousBearerTokenEnvVar)
+	p, err := planConfig(agent, original, opts.Name, entry, opts.Server.PreviousBearerTokenEnvVar, false, false)
 	if err != nil {
 		return Result{}, fmt.Errorf("plan MCP config %s: %w", path, err)
 	}
-	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data}, nil
+	sidecar, records, err := loadOwnership(path)
+	if err != nil {
+		return Result{}, err
+	}
+	record, recorded := records[opts.Name]
+	old, foreign, err := classify(agent, opts.Name, p, record, recorded, registrations(agent, opts.Server, entry))
+	if err != nil {
+		return Result{}, err
+	}
+	if foreign != nil {
+		if !opts.ReplaceForeign {
+			return Result{Agent: agent, ConfigPath: path, Foreign: foreign}, ErrForeignServer
+		}
+		if p, err = planConfig(agent, original, opts.Name, entry, opts.Server.PreviousBearerTokenEnvVar, true, false); err != nil {
+			return Result{}, fmt.Errorf("plan MCP config %s: %w", path, err)
+		}
+	}
+	written, err := fingerprint(agent, p.written)
+	if err != nil {
+		return Result{}, err
+	}
+	state := newRecordState(sidecar, records, opts.Name, old, written)
+	return Result{Agent: agent, ConfigPath: path, Changed: p.changed, Data: p.data, state: state}, nil
 }
+
+type atomicWriter func(path string, data []byte, opts ...atomicfile.Option) error
 
 // Install registers a named server atomically. Callers must serialize changes
 // to the same config file. It preserves existing modes and follows an existing
-// config symlink. An error wrapping atomicfile.ErrPublished returns the populated
-// result because the mutation has already become visible.
+// config symlink. Recording an adopted entry needs a writable sidecar
+// directory. An error wrapping atomicfile.ErrPublished returns the populated
+// result because the config mutation has already become visible.
 func Install(agent Agent, opts InstallOptions) (Result, error) {
+	return install(agent, opts, atomicfile.WriteFile)
+}
+
+func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, error) {
 	result, err := PlanInstall(agent, opts)
-	if err != nil || !result.Changed {
+	if err != nil {
 		return result, err
 	}
-	writePath := result.ConfigPath
+	// Record the old and new entries before the config. A record published
+	// without being durable still lets the config write proceed.
+	state := result.state
+	var published error
+	if err := state.write(state.before, state.interim, writeFile); err != nil {
+		if !errors.Is(err, atomicfile.ErrPublished) {
+			return Result{}, err
+		}
+		published = err
+	}
+	if result.Changed {
+		if err := writeConfig(result.ConfigPath, result.Data, writeFile); err != nil {
+			if errors.Is(err, atomicfile.ErrPublished) {
+				if finErr := state.write(state.interim, state.after, writeFile); finErr != nil {
+					return result, errors.Join(err, finErr)
+				}
+				return result, err
+			}
+			// Config was not published; roll back the interim record so the
+			// unwritten entry is not claimed.
+			if rbErr := state.write(state.interim, state.before, writeFile); rbErr != nil {
+				return Result{}, errors.Join(err, rbErr)
+			}
+			return Result{}, err
+		}
+	}
+	if err := state.write(state.interim, state.after, writeFile); err != nil {
+		if result.Changed && !errors.Is(err, atomicfile.ErrPublished) {
+			err = fmt.Errorf("MCP config written (%w), but %w", atomicfile.ErrPublished, err)
+		}
+		return result, err
+	}
+	return result, published
+}
+
+func writeConfig(path string, data []byte, writeFile atomicWriter) error {
+	writePath := path
 	options := []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
 	info, err := os.Lstat(writePath)
 	switch {
 	case err == nil && info.Mode()&os.ModeSymlink != 0:
 		options = append(options, atomicfile.WithFollowLink())
-		writePath, err = filepath.EvalSymlinks(writePath)
+		writePath, err = pathresolve.EvalSymlinks(writePath)
 		if err != nil {
-			return Result{}, fmt.Errorf("resolve MCP config link: %w", err)
+			return fmt.Errorf("resolve MCP config link: %w", err)
 		}
 	case err != nil && !errors.Is(err, os.ErrNotExist):
-		return Result{}, fmt.Errorf("inspect MCP config: %w", err)
+		return fmt.Errorf("inspect MCP config: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(writePath), 0o700); err != nil {
-		return Result{}, fmt.Errorf("create MCP config directory: %w", err)
+		return fmt.Errorf("create MCP config directory: %w", err)
 	}
-	if err := atomicfile.WriteFile(result.ConfigPath, result.Data, options...); err != nil {
-		if errors.Is(err, atomicfile.ErrPublished) {
-			return result, fmt.Errorf("write MCP config: %w", err)
-		}
-		return Result{}, fmt.Errorf("write MCP config: %w", err)
+	if err := writeFile(path, data, options...); err != nil {
+		return fmt.Errorf("write MCP config: %w", err)
 	}
-	return result, nil
+	return nil
 }
