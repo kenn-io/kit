@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: unattributed, at: "2026-12-02T21:19:33Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-09T12:47:30Z" }
 ---
 
 # Embedding HTTP contract
@@ -13,7 +13,7 @@ A service has a base URL ending in `/v1`, such as `https://embed.example.com/v1`
 
 ## Request
 
-The client sends `POST {base}/embed` with `Content-Type: application/json`. When it has an API key, it sends `Authorization: Bearer <key>`. The service must accept request bodies of at least 64 MiB. Kit's own server accepts up to exactly 64 MiB.
+The client sends `POST {base}/embed` with `Content-Type: application/json`. When it has an API key, it sends `Authorization: Bearer <key>`. A general service must accept request bodies of at least 64 MiB, although an authenticated gateway may impose a lower per-caller limit. Kit's own server accepts up to exactly 64 MiB.
 
 ```json
 {
@@ -75,12 +75,14 @@ Use these statuses and codes. Kit clients classify errors by them. "Retryable" m
 |---|---|---|---|
 | 400 | `invalid_request` | The body is malformed or breaks a request rule, the service cannot serve the requested size, or the service recognizes the provider's rejection as a request or configuration error, such as an unknown model | Configuration error; not retried |
 | 400 | `content_policy_violation` | The provider refused an input under its content policy | Input rejected; not retried |
+| 401 | `unauthorized` | The gateway did not authorize the caller | Credentials error; not retried |
+| 403 | `forbidden` | The caller cannot use the requested role | Credentials error; not retried |
 | 404 | `model_not_found` | The service does not serve `model` | Configuration error; not retried |
 | 405 | `method_not_allowed` | The method is not `POST`; also send `Allow: POST` | Configuration error; not retried |
-| 413 | `input_too_long` | The body exceeds the service's limit, or an input exceeds the model's input limit and the service does not truncate it | Multi-input requests split in halves; a single input is rejected without retry |
+| 413 | `input_too_long` | The body exceeds the service's or gateway's limit, the input count exceeds a gateway limit, or an input exceeds the model's input limit and the service does not truncate it | Multi-input requests split in halves; a single input is rejected without retry |
 | 415 | `unsupported_content` | The service cannot embed a media input | Unsupported content; not retried |
 | 424 | `model_unavailable` | The service's own model cannot load | Configuration error; not retried |
-| 429 | `rate_limited` | The provider is rate limiting the service; send `Retry-After` in whole seconds when the provider gave a delay | Retryable |
+| 429 | `rate_limited` | The provider or gateway is rate limiting the caller; send `Retry-After` in whole seconds when the provider gave a delay; a gateway's own limit carries no `Retry-After` | Retryable |
 | 429 | `insufficient_quota` | The provider's balance, usage cap, or spend limit is exhausted; send `Retry-After` in whole seconds when the provider gave a delay | Retryable, counts toward `MaxAttempts` even with `RetryRateLimits` enabled |
 | 500 | `internal_error` | The service produced an invalid result | Retryable |
 | 502 | `upstream_credentials` | The provider rejected the service's credentials | Credentials error; not retried |
@@ -170,3 +172,27 @@ model = "example-model"
 dims = 768
 api_key = { env = "EMBED_API_KEY" }
 ```
+
+### Share a provider key through a gateway
+
+Mount `embedserver.Proxy` on an application-owned listener with TLS. Supply a
+backend matching the pinned descriptor and an `Authorize` hook that verifies
+the application token. Every `Authorize` error produces 401 `unauthorized`
+with a fixed message and no `WWW-Authenticate` header. An `Authorize` hook
+that reads the body must cap it and restore `r.Body` for the gateway. A negative
+`MaxInputs` or `MaxBytes` in a returned `Principal` produces 500 `internal_error`.
+If authorization can fail transiently, such as when a token store is down, the application must answer that failure before invoking the gateway.
+Build the backend and descriptor from the same
+configuration; kit does not check that they match. The provider key stays
+on the gateway; clients send the application token as `api_key` in the TOML
+above. The application owns any per-principal request limiter and returns the
+same limiter on each request. `MaxInputs` and `MaxBytes` limit one request;
+zero values and a nil limiter leave that limit unset. Query inputs are allowed;
+set `AllowDocuments` to allow document inputs too. Both HTTP routes enforce
+the model, dimension, role, and principal limits before calling the backend.
+`embedclient.Check` probes a document role, so run it against a gateway with `AllowDocuments` enabled or expect 403 from a query-only gateway.
+A query-only gateway answers `/embeddings` with 403 `forbidden` unless the request sets `input_type` to `query`.
+The request limiter counts only requests admitted to the backend. Refused
+requests can still consume body-reading and parsing work without being charged;
+an application that needs an earlier throttle can add one in `Authorize` or
+on its listener.
