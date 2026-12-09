@@ -3,7 +3,6 @@ package sqlitevec_test
 import (
 	"context"
 	"database/sql"
-	"math"
 	"math/rand/v2"
 	"path/filepath"
 	"reflect"
@@ -34,20 +33,7 @@ func scanFixture(t *testing.T, docs int, ties bool) (*sql.DB, *sqlitevec.Store[i
 
 func scanFixtureAt(t *testing.T, dsn string, docs int, ties bool) (*sql.DB, *sqlitevec.Store[int64, int64]) {
 	t.Helper()
-	ctx := t.Context()
-	db, err := openSQLiteTestDB(t, dsn)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, db.Close()) })
-	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER, last_modified INTEGER NOT NULL DEFAULT 0)`)
-	require.NoError(t, err)
-	store, err := sqlitevec.New[int64, int64](ctx, db, sqlitevec.Schema{
-		DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen",
-		RevisionColumn: "last_modified", VectorsPrefix: "message_vectors", VectorChunkSize: 8,
-	})
-	require.NoError(t, err)
-	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: scanDims}, sqlitevec.StateActive))
-	rng := rand.New(rand.NewPCG(1, 2))
-	vec := func() vector.Vector {
+	return scanFixtureOf(t, dsn, docs, scanDims, func(rng *rand.Rand) vector.Vector {
 		v := make(vector.Vector, scanDims)
 		for i := range v {
 			if ties {
@@ -60,13 +46,43 @@ func scanFixtureAt(t *testing.T, dsn string, docs int, ties bool) (*sql.DB, *sql
 			v[0] = 1
 		}
 		return v
+	})
+}
+
+// correlatedVector is a shared direction plus noise of a random size, so
+// cosine sums are large and many distances are close together.
+func correlatedVector(dims int) func(*rand.Rand) vector.Vector {
+	return func(rng *rand.Rand) vector.Vector {
+		noise := rng.Float64() / 4
+		v := make(vector.Vector, dims)
+		for i := range v {
+			v[i] = float32(1 + float64(i%7)/7 + noise*rng.NormFloat64())
+		}
+		return v
 	}
+}
+
+func scanFixtureOf(t *testing.T, dsn string, docs, dims int, gen func(*rand.Rand) vector.Vector) (*sql.DB, *sqlitevec.Store[int64, int64]) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := openSQLiteTestDB(t, dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(ctx, `CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER, last_modified INTEGER NOT NULL DEFAULT 0)`)
+	require.NoError(t, err)
+	store, err := sqlitevec.New[int64, int64](ctx, db, sqlitevec.Schema{
+		DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen",
+		RevisionColumn: "last_modified", VectorsPrefix: "message_vectors", VectorChunkSize: 8,
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "m", Dimensions: dims}, sqlitevec.StateActive))
+	rng := rand.New(rand.NewPCG(1, 2))
 	save := func(id int64) {
 		_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO messages (id, body) VALUES (?, 'x')`, id)
 		require.NoError(t, err)
 		var chunks []vector.ChunkVector
 		for c := range int(id%3) + 1 {
-			chunks = append(chunks, vector.ChunkVector{ChunkIndex: c, Vector: vec()})
+			chunks = append(chunks, vector.ChunkVector{ChunkIndex: c, Vector: gen(rng)})
 		}
 		require.NoError(t, store.SaveVectors(ctx, 1, id, int64(0), chunks))
 	}
@@ -101,16 +117,33 @@ func runReads(t *testing.T, store *sqlitevec.Store[int64, int64], query vector.V
 }
 
 func TestScanMatchesVec0(t *testing.T) {
-	for _, ties := range []bool{false, true} {
-		name := map[bool]string{false: "distinct", true: "ties"}[ties]
-		t.Run(name, func(t *testing.T) {
-			_, store := scanFixture(t, 60, ties)
+	normal := func(rng *rand.Rand) vector.Vector {
+		v := make(vector.Vector, scanDims)
+		for i := range v {
+			v[i] = float32(rng.NormFloat64())
+		}
+		return v
+	}
+	for _, tc := range []struct {
+		name  string
+		dims  int
+		ties  bool
+		query func(*rand.Rand) vector.Vector
+	}{
+		{name: "distinct", dims: scanDims, query: normal},
+		{name: "ties", dims: scanDims, ties: true, query: normal},
+		{name: "correlated 768", dims: 768, query: correlatedVector(768)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var store *sqlitevec.Store[int64, int64]
+			if tc.dims == scanDims {
+				_, store = scanFixture(t, 60, tc.ties)
+			} else {
+				_, store = scanFixtureOf(t, filepath.Join(t.TempDir(), "vec.db"), 60, tc.dims, tc.query)
+			}
 			rng := rand.New(rand.NewPCG(3, 4))
 			for _, limit := range []int{1, 5, 40, 4096} {
-				query := make(vector.Vector, scanDims)
-				for i := range query {
-					query[i] = float32(rng.NormFloat64())
-				}
+				query := tc.query(rng)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
 				want := runReads(t, store, query, limit)
 				allWant := want
@@ -122,34 +155,44 @@ func TestScanMatchesVec0(t *testing.T) {
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
 				got := runReads(t, store, query, limit)
 				require.Equal(t, int32(3), scans.Load(), "limit %d: each of the three reads ran the scan", limit)
-				assertSameWithinStep(t, want, got, allWant, limit)
+				assertMatchesWithinBound(t, want, got, allWant, tc.dims, limit)
 			}
 		})
 	}
 }
 
-// withinStep reports whether two scores are equal or adjacent float32 values.
-func withinStep(a, b float32) bool {
-	return a == b || math.Nextafter32(b, a) == a
-}
-
-// assertSameWithinStep requires each rank's score within one float32 step of
-// vec0's. If the hit at a rank differs, its vec0 score must also be within one
-// step of vec0's score for that rank.
-func assertSameWithinStep(t *testing.T, want, got, allWant []vector.Hit[int64], limit int) {
+// assertMatchesWithinBound requires each hit's distance within 2*dims*2^-24 of
+// vec0's. Hits whose vec0 distances are that close may swap places or cross the
+// limit; all others keep vec0's order.
+func assertMatchesWithinBound(t *testing.T, want, got, allWant []vector.Hit[int64], dims, limit int) {
 	t.Helper()
 	require.Len(t, got, len(want), "limit %d", limit)
-	if len(want) == 0 {
+	bound := 2 * float64(dims) * 0x1p-24
+	// A score is 1-distance rounded to float32, which can add 2^-24 between
+	// two scores in [-1, 1].
+	scoreBound := bound + 0x1p-24
+	ref := make([]float64, len(got)) // vec0's score for each returned hit
+	returned := make([]bool, len(allWant))
+	for i, hit := range got {
+		j := slices.IndexFunc(allWant, func(w vector.Hit[int64]) bool { return sameHitIdentity(w, hit) })
+		require.GreaterOrEqual(t, j, 0, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, hit)
+		require.False(t, returned[j], "limit %d rank %d: hit %v returned twice", limit, i, hit)
+		returned[j] = true
+		ref[i] = float64(allWant[j].Score)
+		require.InDelta(t, ref[i], float64(hit.Score), scoreBound, "limit %d rank %d: hit %v", limit, i, hit)
+	}
+	if len(got) == 0 {
 		return
 	}
-	for i := range want {
-		require.True(t, withinStep(want[i].Score, got[i].Score), "limit %d rank %d: score %v, vec0 %v", limit, i, got[i].Score, want[i].Score)
-		if sameHitIdentity(want[i], got[i]) {
-			continue
+	lowest := ref[0]
+	for i, score := range ref {
+		require.LessOrEqual(t, score, lowest+scoreBound, "limit %d rank %d: ranked after a hit vec0 puts clearly below it", limit, i)
+		lowest = min(lowest, score)
+	}
+	for j, w := range allWant {
+		if !returned[j] {
+			require.LessOrEqual(t, float64(w.Score), lowest+scoreBound, "limit %d: left out %v, which vec0 puts clearly above a returned hit", limit, w)
 		}
-		j := slices.IndexFunc(allWant, func(ref vector.Hit[int64]) bool { return sameHitIdentity(ref, got[i]) })
-		require.GreaterOrEqual(t, j, 0, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, got[i])
-		require.True(t, withinStep(want[i].Score, allWant[j].Score), "limit %d rank %d: hit %v's vec0 score differs from vec0's %v by more than one step", limit, i, got[i], want[i])
 	}
 }
 

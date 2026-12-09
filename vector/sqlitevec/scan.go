@@ -221,8 +221,11 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 // cosineDistance follows sqlite-vec's distance_cosine_float: float32 products
 // and sums in index order, double square roots, and a float32 result. Each
 // product is converted to float32 before it is added, which keeps Go from
-// fusing the multiply-add on any architecture. The result is the same
-// everywhere and within one float32 step of vec0 where vec0's compiler fuses.
+// fusing the multiply-add on any architecture.
+//
+// vec0's compiler may fuse, so each distance is within 2*d*2^-24 of vec0's,
+// absolute, for d dimensions. Rows whose vec0 distances are that close may
+// reorder, including across the limit; all others keep vec0's order.
 func cosineDistance(query vector.Vector, qmag float32, vec []byte) float32 {
 	var dot, mag float32
 	for i, q := range query {
@@ -265,8 +268,8 @@ func (t *topNeighbors) result() []scanNeighbor {
 }
 
 // scanKNNSource is the knn CTE body for scanned neighbors. It binds the rowid
-// list as JSON and the distances as a float32 blob, so each distance reaches
-// SQL exactly as vec0 would return it. The final limit keeps both paths'
+// list as JSON and the distances as a float32 blob, so each scanned distance
+// reaches SQL without rounding. The final limit keeps both paths'
 // argument lists identical.
 const scanKNNSource = `WITH r AS MATERIALIZED (SELECT key AS k, value AS rowid FROM json_each(?)),
  d AS MATERIALIZED (SELECT rowid AS k, value AS distance FROM vec_each(vec_f32(?)))

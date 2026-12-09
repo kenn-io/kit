@@ -183,6 +183,10 @@ pipeline. Preserve these invariants when changing it.
   `MATCH` feeds. `scan_test.go` compares both paths on every supported
   driver, so an extension update that changes the layout, rowid placement, or
   cosine arithmetic fails there. Do not add a fallback for such a change.
+- The Go cosine kernel never fuses; vec0's may. Each distance is within
+  `2*d*2^-24` of vec0's, absolute, for d dimensions. Rows whose vec0
+  distances are that close may reorder, including across the limit; all
+  others keep vec0's order.
 - The scan returns raw (rowid, distance) pairs only. The chunk-map, document
   and stamp joins that follow must stay, because writers commit between the
   scan and that statement. That is safe only while a vector under a rowid
