@@ -141,6 +141,7 @@ func TestProxyConstructor(t *testing.T) {
 
 func TestProxyEndToEnd(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer provider-key", r.Header.Get("Authorization"))
 		var req struct {
 			Input []string `json:"input"`
 		}

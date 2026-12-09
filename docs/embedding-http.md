@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: Codex GPT-6.1 Terra, at: "2026-12-08T21:32:32Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-09T12:47:30Z" }
 ---
 
 # Embedding HTTP contract
@@ -79,7 +79,7 @@ Use these statuses and codes. Kit clients classify errors by them. "Retryable" m
 | 403 | `forbidden` | The caller cannot use the requested role | Credentials error; not retried |
 | 404 | `model_not_found` | The service does not serve `model` | Configuration error; not retried |
 | 405 | `method_not_allowed` | The method is not `POST`; also send `Allow: POST` | Configuration error; not retried |
-| 413 | `input_too_long` | The body or input count exceeds a gateway limit, or an input exceeds the model's input limit and the service does not truncate it | Multi-input requests split in halves; a single input is rejected without retry |
+| 413 | `input_too_long` | The body exceeds the service's or gateway's limit, the input count exceeds a gateway limit, or an input exceeds the model's input limit and the service does not truncate it | Multi-input requests split in halves; a single input is rejected without retry |
 | 415 | `unsupported_content` | The service cannot embed a media input | Unsupported content; not retried |
 | 424 | `model_unavailable` | The service's own model cannot load | Configuration error; not retried |
 | 429 | `rate_limited` | The provider or gateway is rate limiting the caller; send `Retry-After` in whole seconds when the provider gave a delay; a gateway's own limit carries no `Retry-After` | Retryable |
