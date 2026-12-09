@@ -169,18 +169,23 @@ func TestScanOneChunkUsesVec0(t *testing.T) {
 	assert.Len(t, hits, 1)
 }
 
+// TestScanZeroVectorMatchesVec0 puts a vector with no cosine distance in the
+// index and reads windows that include and cut it: the scan defers to vec0, so
+// each window returns exactly what vec0 returns.
 func TestScanZeroVectorMatchesVec0(t *testing.T) {
 	ctx := t.Context()
 	_, store := scanFixture(t, 30, false)
 	require.NoError(t, store.DeleteVectors(ctx, 1))
 	require.NoError(t, store.SaveVectors(ctx, 1, 1, int64(0), []vector.ChunkVector{{Vector: make(vector.Vector, scanDims)}}))
 	query := vector.Vector{1, 2, 3, 4, 5}
-	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
-	_, wantErr := store.QueryGenerationWindow(ctx, 1, query, 100)
-	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
-	_, gotErr := store.QueryGenerationWindow(ctx, 1, query, 100)
-	require.ErrorIs(t, wantErr, vector.ErrNonFinite)
-	require.ErrorIs(t, gotErr, vector.ErrNonFinite)
+	for _, limit := range []int{1, 5, 100} {
+		sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
+		want, wantErr := store.QueryGenerationWindow(ctx, 1, query, limit)
+		sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
+		got, gotErr := store.QueryGenerationWindow(ctx, 1, query, limit)
+		assert.Equal(t, wantErr, gotErr, "limit %d", limit)
+		assert.Equal(t, want, got, "limit %d", limit)
+	}
 }
 
 func TestScanRowidsKeepIncreasing(t *testing.T) {

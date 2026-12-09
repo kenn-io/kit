@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -33,20 +34,15 @@ const maxScanHelpers = 7
 // free, falls back to vec0.
 var scanHelpers = semaphore.NewWeighted(int64(max(1, runtime.GOMAXPROCS(0)/2)))
 
-// scanNeighbor is one raw neighbor. A NaN distance is a vector with no cosine
-// distance, which SQL reads as NULL.
+// scanNeighbor is one raw neighbor.
 type scanNeighbor struct {
 	rowid    int64
 	distance float32
 }
 
-// neighborLess orders by distance then rowid, NULL (NaN) first as SQL does.
+// neighborLess orders by distance then rowid.
 func neighborLess(a, b scanNeighbor) bool {
-	an, bn := a.distance != a.distance, b.distance != b.distance
-	switch {
-	case an != bn:
-		return an
-	case !an && a.distance != b.distance:
+	if a.distance != b.distance {
 		return a.distance < b.distance
 	}
 	return a.rowid < b.rowid
@@ -61,6 +57,11 @@ func compareNeighbors(a, b scanNeighbor) int {
 	}
 	return 0
 }
+
+// errNaNDistance reports a vector with no cosine distance (all zeros or
+// non-finite). vec0 picks among such rows by storage position, so the read
+// uses vec0 and returns what it always did.
+var errNaNDistance = errors.New("sqlitevec: vector without a cosine distance")
 
 // scanMode and scanAfter let tests force a path and interleave writes between
 // the scan and the validating statement.
@@ -130,6 +131,9 @@ func (s *Store[K, G]) scanKNN(ctx context.Context, layout generationLayout, quer
 	}
 	scan(0) // the read's own goroutine takes the first range
 	wg.Wait()
+	if errors.Is(firstErr, errNaNDistance) {
+		return nil, false, nil
+	}
 	if firstErr != nil {
 		return nil, false, firstErr
 	}
@@ -188,10 +192,11 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 				continue
 			}
 			vec := vectors[slot*layout.dimension*4 : (slot+1)*layout.dimension*4]
-			top.add(scanNeighbor{
-				rowid:    int64(binary.LittleEndian.Uint64(rowids[slot*8:])),
-				distance: cosineDistance(query, qmag, vec),
-			})
+			distance := cosineDistance(query, qmag, vec)
+			if distance != distance {
+				return nil, errNaNDistance
+			}
+			top.add(scanNeighbor{rowid: int64(binary.LittleEndian.Uint64(rowids[slot*8:])), distance: distance})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -248,7 +253,7 @@ func (t *topNeighbors) result() []scanNeighbor {
 
 // scanKNNSource is the knn CTE body for scanned neighbors. It binds the rowid
 // list as JSON and the distances as a float32 blob, so each distance reaches
-// SQL exactly as vec0 would return it (NaN as NULL), plus the unused window
+// SQL exactly as vec0 would return it plus the unused window
 // limit that keeps the statements' argument lists identical to vec0's.
 const scanKNNSource = `WITH r AS MATERIALIZED (SELECT key AS k, value AS rowid FROM json_each(?)),
  d AS MATERIALIZED (SELECT rowid AS k, value AS distance FROM vec_each(vec_f32(?)))
