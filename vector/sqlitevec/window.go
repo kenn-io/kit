@@ -131,7 +131,7 @@ func (s *Store[K, G]) BuildCandidateQuery(ctx context.Context, db sqlquery.Query
 		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
 	}
 	ordinal := layout.ordinal
-	text := s.candidateCTEs(layout, projection.String(), predicate, false)
+	text := s.candidateCTEs(layout, projection.String(), predicate, false, false)
 	text += " SELECT doc_key, chunk_index, revision, distance" + columns.String() + " FROM candidates ORDER BY distance, vec_rowid"
 	args := append(layout.distanceArgs(query), q.CandidateLimit, ordinal)
 	args = append(args, q.SourcePredicate.Args...)
@@ -176,11 +176,15 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 	if limit == math.MaxInt {
 		return Window[K]{}, errors.New("sqlitevec: window limit too large")
 	}
-	layout, queryArgs, err := s.prepareQuery(ctx, gen, query)
+	layout, err := s.lookupQueryGeneration(ctx, gen, query)
 	if err != nil {
 		return Window[K]{}, err
 	}
-	text := s.candidateCTEs(layout, "", "", true) + `
+	queryArgs, scanned, err := s.knnArgs(ctx, layout, query, limit+1)
+	if err != nil {
+		return Window[K]{}, err
+	}
+	text := s.candidateCTEs(layout, "", "", true, scanned) + `
 SELECT doc_key, chunk_index, revision, distance, 0 AS is_probe, vec_rowid FROM candidates
 UNION ALL
 SELECT NULL, NULL, NULL, distance, 1, rowid FROM ranked WHERE raw_rank = ?
@@ -232,11 +236,15 @@ func (s *Store[K, G]) QueryGenerationPrefixWindow(ctx context.Context, gen G, qu
 	if limit == math.MaxInt {
 		return PrefixWindow[K]{}, errors.New("sqlitevec: window limit too large")
 	}
-	layout, queryArgs, err := s.prepareQuery(ctx, gen, query)
+	layout, err := s.lookupQueryGeneration(ctx, gen, query)
 	if err != nil {
 		return PrefixWindow[K]{}, err
 	}
-	text := s.candidateCTEs(layout, "", "", true) + `
+	queryArgs, scanned, err := s.knnArgs(ctx, layout, query, limit+1)
+	if err != nil {
+		return PrefixWindow[K]{}, err
+	}
+	text := s.candidateCTEs(layout, "", "", true, scanned) + `
 SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
 FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
 ORDER BY ranked.raw_rank`
@@ -284,29 +292,33 @@ ORDER BY ranked.raw_rank`
 	return out, nil
 }
 
-// prepareQuery looks up gen and returns the query-vector arguments its
-// candidate statements bind first.
-func (s *Store[K, G]) prepareQuery(ctx context.Context, gen G, query vector.Vector) (generationLayout, []any, error) {
+// lookupQueryGeneration looks up gen and checks the query length, as every
+// read does before it builds arguments.
+func (s *Store[K, G]) lookupQueryGeneration(ctx context.Context, gen G, query vector.Vector) (generationLayout, error) {
 	layout, err := s.lookupGeneration(ctx, gen)
 	if err != nil {
-		return generationLayout{}, nil, err
+		return generationLayout{}, err
 	}
 	if len(query) != layout.dimension {
-		return generationLayout{}, nil, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
+		return generationLayout{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
 	}
-	return layout, layout.distanceArgs(query), nil
+	return layout, nil
 }
 
-// candidateCTEs is shared by ordinary, composable and probed searches. Keep
+// candidateCTEs is shared by ordinary, composable and probed searches. When
+// scanned, the raw neighbors come from scanKNN's arguments instead of vec0
+// MATCH; every join and filter after them is the same. Keep
 // KNN materialized and on the outer side of the chunk-map join (see the plan
 // regression test). A probe ranks the raw window before any source joins.
 // Cosine and L2 generations use vec0 MATCH. vec0 cannot rank by inner
 // product, so an inner-product generation scores every row via sqlite-vec's
 // float32 cosine and L2 distances (see distanceSelect).
-func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predicate string, probe bool) string {
+func (s *Store[K, G]) candidateCTEs(layout generationLayout, projection, predicate string, probe, scanned bool) string {
 	ordinal := layout.ordinal
 	knn := fmt.Sprintf(`SELECT rowid, distance FROM %s WHERE embedding MATCH vec_f32(?) ORDER BY distance LIMIT ?`, s.vecTable(ordinal))
-	if layout.metric == vector.MetricInnerProduct {
+	if scanned {
+		knn = scanKNNSource
+	} else if layout.metric == vector.MetricInnerProduct {
 		knn = layout.distanceSelect("rowid", "embedding", "FROM "+s.vecTable(ordinal)) + " ORDER BY distance, rowid LIMIT ?"
 	}
 	text := fmt.Sprintf(`WITH knn AS MATERIALIZED (

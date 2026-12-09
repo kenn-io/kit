@@ -175,6 +175,25 @@ pipeline. Preserve these invariants when changing it.
   component is one; L2 and inner product depend on magnitude, so their vectors
   are stored unscaled and must fit half precision.
 
+## Cosine reads scan vec0 storage under a shared CPU budget
+
+- `sqlitevec` reads cosine neighbors from vec0's shadow tables
+  (`{table}_chunks` and `{table}_vector_chunks00`) in parallel instead of one
+  single-threaded `MATCH`, then validates them in the same final statement
+  `MATCH` feeds. `scan_test.go` compares both paths on every supported
+  driver, so an extension update that changes the layout, rowid placement, or
+  cosine arithmetic fails there. Do not add a fallback for such a change.
+- The scan returns raw (rowid, distance) pairs only. The chunk-map, document
+  and stamp joins that follow must stay, because writers commit between the
+  scan and that statement. That is safe only while a vector under a rowid
+  never changes: vec0 rowids are `AUTOINCREMENT` and Kit only inserts and
+  deletes vectors. `vector/spec/ScanValidate.tla` models it.
+- Scan helpers draw from one process-wide budget with `TryAcquire`, never a
+  blocking wait. A read with too few free helpers, or too few connections,
+  uses `MATCH`, so no read is slower than before when others hold the cores.
+- L2, inner product, and the builders that run on a caller's handle stay on
+  vec0.
+
 ## Concurrency protocols are modeled and checked
 
 A protocol that spans several SQL statements, which other processes can

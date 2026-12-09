@@ -32,6 +32,13 @@ func TestModels(t *testing.T) {
 		// It also relies on writers adding the column before they create
 		// a non-cosine generation.
 		{"MetricColumn.tla", "MetricColumnEarlyWrite.cfg", "NoMisread"},
+		{"ScanValidate.tla", "ScanValidate.cfg", ""},
+		// Without the final join, a scanned document deleted before the
+		// read ends is still returned.
+		{"ScanValidate.tla", "ScanValidateNoJoin.cfg", "NoStaleHit"},
+		// The join checks that a rowid is live, so it relies on a rowid
+		// never coming back with another vector.
+		{"ScanValidate.tla", "ScanValidateReuse.cfg", "NoStaleHit"},
 	} {
 		t.Run(strings.TrimSuffix(tc.config, ".cfg"), func(t *testing.T) {
 			t.Parallel()

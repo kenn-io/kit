@@ -454,17 +454,21 @@ SELECT gen_key FROM %s
 // single scan takes ~300ms. MATERIALIZED forces one evaluation of the KNN,
 // and CROSS JOIN pins knn as the outermost loop so the chunk map is probed
 // by its (ordinal, vec_rowid) index limit times, never the reverse.
-func (s *Store[K, G]) queryGenerationSQL(layout generationLayout) string {
-	return s.candidateCTEs(layout, "", "", false) +
+func (s *Store[K, G]) queryGenerationSQL(layout generationLayout, scanned bool) string {
+	return s.candidateCTEs(layout, "", "", false, scanned) +
 		" SELECT doc_key, chunk_index, distance, revision FROM candidates ORDER BY distance, vec_rowid"
 }
 
 func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.Vector, limit int) ([]vector.Hit[K], error) {
-	layout, queryArgs, err := s.prepareQuery(ctx, gen, query)
+	layout, err := s.lookupQueryGeneration(ctx, gen, query)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, s.queryGenerationSQL(layout), append(queryArgs, limit, layout.ordinal)...)
+	queryArgs, scanned, err := s.knnArgs(ctx, layout, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, s.queryGenerationSQL(layout, scanned), append(queryArgs, limit, layout.ordinal)...)
 	if err != nil {
 		return nil, fmt.Errorf("query generation: %w", err)
 	}
