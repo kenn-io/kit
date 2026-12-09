@@ -5,16 +5,13 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/creachadair/tomledit"
 	"github.com/creachadair/tomledit/parser"
 )
 
-func editTOML(original []byte, name string, entry map[string]any) ([]byte, error) {
-	doc, err := tomledit.Parse(bytes.NewReader(original))
-	if err != nil {
-		return nil, err
-	}
+func editTOML(doc *tomledit.Document, name string, entry map[string]any, takeover bool) ([]byte, error) {
 	encoded, err := encodeDocument(AgentCodex, entry)
 	if err != nil {
 		return nil, err
@@ -51,7 +48,7 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 		target.Block = append(target.Block, tomlValueComments(target.Value.X)...)
 		target.Value.X = inlineEntry.X
 	default:
-		var comments parser.Comments
+		var comments, header parser.Comments
 		var kept []*tomledit.Section
 		position := -1
 		for _, section := range doc.Sections {
@@ -59,9 +56,10 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 				if position < 0 {
 					position = len(kept)
 				}
-				comments = append(comments, section.Block...)
-				if section.Trailer != "" {
-					comments = append(comments, section.Trailer)
+				if slices.Equal(section.TableName(), key) {
+					header = append(header, tomlHeaderComments(section, takeover)...)
+				} else {
+					comments = append(comments, tomlHeaderComments(section, false)...)
 				}
 				comments = append(comments, tomlItemComments(section.Items)...)
 			} else {
@@ -82,7 +80,11 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 			}
 			section.Items = items
 		}
-		root := &tomledit.Section{Heading: &parser.Heading{Name: key, Block: comments}, Items: replacement.Global.Items}
+		items := replacement.Global.Items
+		if len(comments) > 0 {
+			items = append([]parser.Item{comments}, items...)
+		}
+		root := &tomledit.Section{Heading: &parser.Heading{Name: key, Block: header}, Items: items}
 		sections := []*tomledit.Section{root}
 		for _, section := range replacement.Sections {
 			section.Name = append(slices.Clone(key), section.Name...)
@@ -98,6 +100,17 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// tomlHeaderComments removes manager markers only from a taken-over header.
+func tomlHeaderComments(section *tomledit.Section, takeover bool) parser.Comments {
+	var comments parser.Comments
+	for _, comment := range append(slices.Clone(section.Block), section.Trailer) {
+		if comment != "" && (!takeover || managedByComment(comment) == "") {
+			comments = append(comments, comment)
+		}
+	}
+	return comments
 }
 
 func tomlValue(v reflect.Value) (parser.Value, error) {
@@ -182,4 +195,33 @@ func tomlValueComments(value parser.Datum) parser.Comments {
 		}
 	}
 	return comments
+}
+
+// managedByComment returns the manager a "# managed by <manager>" comment
+// names, with or without a ": <entry>" suffix. The marker was proposed in
+// runkids/skillshare#1188; no manager kit knows of writes it.
+func managedByComment(comment string) string {
+	text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(comment), "#"))
+	rest, ok := strings.CutPrefix(text, "managed by ")
+	if !ok {
+		return ""
+	}
+	manager, _, _ := strings.Cut(rest, ":")
+	return strings.TrimSpace(manager)
+}
+
+// tomlManager returns the manager named by a marker comment above the
+// [mcp_servers.<name>] header or trailing it.
+func tomlManager(doc *tomledit.Document, name string) string {
+	for _, section := range doc.Sections {
+		if !slices.Equal(section.TableName(), parser.Key{"mcp_servers", name}) {
+			continue
+		}
+		for _, comment := range append(slices.Clone(section.Block), section.Trailer) {
+			if manager := managedByComment(comment); manager != "" {
+				return manager
+			}
+		}
+	}
+	return ""
 }

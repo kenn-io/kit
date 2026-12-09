@@ -16,17 +16,18 @@ func TestCheckConfigStates(t *testing.T) {
 	for _, tc := range []struct {
 		name, config string
 		agent        agentmcp.Agent
+		recorded     string // command an earlier install wrote, or empty
 		want         agentmcp.CheckState
 		reason, next string
 	}{
-		{"missing file", "", agentmcp.AgentClaude, agentmcp.CheckMissing, "The named MCP server is missing", "Install the application's MCP server"},
-		{"missing name", `{"mcpServers":{"other":{"command":"other"}}}`, agentmcp.AgentClaude, agentmcp.CheckMissing, "The named MCP server is missing", "Install the application's MCP server"},
-		{"outdated Claude", `{"mcpServers":{"example":{"type":"stdio","command":"different"}}}`, agentmcp.AgentClaude, agentmcp.CheckOutdated, "The MCP server settings don't match this application's setup", "Reinstall the application's MCP server"},
-		{"disabled old command", "[mcp_servers.example]\ncommand='different'\nenabled=false\n", agentmcp.AgentCodex, agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
-		{"disabled matching command", "[mcp_servers.example]\ncommand='example'\nenabled=false\n", agentmcp.AgentCodex, agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
-		{"changed connection", "[mcp_servers.example]\ncommand='different'\n", agentmcp.AgentCodex, agentmcp.CheckOutdated, "The MCP server settings don't match this application's setup", "Reinstall the application's MCP server"},
-		{"malformed", `{"mcpServers":null}`, agentmcp.AgentClaude, agentmcp.CheckUnknown, "mcpServers must be an object", "Correct the agent MCP config"},
-		{"unsupported native check", "", agentmcp.AgentCopilot, agentmcp.CheckUnknown, "This check can't verify MCP servers in this agent", "Inspect the server in the agent"},
+		{"missing file", "", agentmcp.AgentClaude, "", agentmcp.CheckMissing, "The named MCP server is missing", "Install the application's MCP server"},
+		{"missing name", `{"mcpServers":{"other":{"command":"other"}}}`, agentmcp.AgentClaude, "", agentmcp.CheckMissing, "The named MCP server is missing", "Install the application's MCP server"},
+		{"outdated Claude", `{"mcpServers":{"example":{"type":"stdio","command":"different"}}}`, agentmcp.AgentClaude, "different", agentmcp.CheckOutdated, "The MCP server settings don't match this application's setup", "Reinstall the application's MCP server"},
+		{"disabled old command", "[mcp_servers.example]\ncommand='different'\nenabled=false\n", agentmcp.AgentCodex, "different", agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
+		{"disabled matching command", "[mcp_servers.example]\ncommand='example'\nenabled=false\n", agentmcp.AgentCodex, "example", agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
+		{"changed connection", "[mcp_servers.example]\ncommand='different'\n", agentmcp.AgentCodex, "different", agentmcp.CheckOutdated, "The MCP server settings don't match this application's setup", "Reinstall the application's MCP server"},
+		{"malformed", `{"mcpServers":null}`, agentmcp.AgentClaude, "", agentmcp.CheckUnknown, "mcpServers must be an object", "Correct the agent MCP config"},
+		{"unsupported native check", "", agentmcp.AgentCopilot, "", agentmcp.CheckUnknown, "This check can't verify MCP servers in this agent", "Inspect the server in the agent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -36,6 +37,10 @@ func TestCheckConfigStates(t *testing.T) {
 			t.Setenv("PATH", t.TempDir()) // Config outcomes must precede starting an agent.
 			path, err := agentmcp.ConfigPath(tc.agent)
 			require.NoError(t, err)
+			if tc.recorded != "" {
+				_, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: tc.recorded}})
+				require.NoError(t, err)
+			}
 			if tc.config != "" {
 				require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
 			}
@@ -121,13 +126,13 @@ func TestCheckCodex(t *testing.T) {
 			t.Setenv("CODEX_HOME", t.TempDir())
 			t.Setenv("KIT_MCP_CHECK_HELPER", "codex")
 			t.Setenv("KIT_MCP_CHECK_REPLY", tc.reply)
+			_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "example"}})
+			require.NoError(t, err)
 			if tc.config != "" {
+				// The config keeps the values kit recorded writing and adds settings.
 				path, err := agentmcp.ConfigPath(agentmcp.AgentCodex)
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
-			} else {
-				_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "example"}})
-				require.NoError(t, err)
 			}
 			ctx := t.Context()
 			if tc.expired {

@@ -19,6 +19,8 @@ const (
 	CheckOutdated CheckState = "outdated"
 	CheckFailed   CheckState = "failed"
 	CheckUnknown  CheckState = "unknown"
+	// CheckForeign is a same-named server the application did not write.
+	CheckForeign CheckState = "foreign"
 )
 
 // CheckResult contains native status and an actionable next step.
@@ -33,9 +35,11 @@ type CheckResult struct {
 }
 
 // Check inspects active user config and asks Claude or Codex about one server.
-// It writes no config, but the agent may launch the configured server and update
-// its own runtime state. An unsupported native check or an inconclusive probe
-// returns CheckUnknown.
+// It writes no config or ownership record, but the agent may launch the
+// configured server and update its own runtime state. A same-named server the
+// application did not write returns CheckForeign for every agent before any
+// probe. An unsupported native check or an inconclusive probe returns
+// CheckUnknown.
 func Check(ctx context.Context, agent Agent, name string, server Server) (CheckResult, error) {
 	entry, err := prepareConfig(agent, name, server)
 	if err != nil {
@@ -46,32 +50,43 @@ func Check(ctx context.Context, agent Agent, name string, server Server) (CheckR
 		return CheckResult{}, err
 	}
 	result := CheckResult{Agent: agent, ConfigPath: path, State: CheckUnknown, NextStep: "Inspect the server in the agent"}
-	if agent != AgentClaude && agent != AgentCodex {
-		result.Reason = "This check can't verify MCP servers in this agent"
-		return result, nil
-	}
 	original, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
-	var changed, present bool
-	if err == nil && agent == AgentCodex {
-		_, changed, present, err = planDocument(agent, original, name, entry, server.PreviousBearerTokenEnvVar, true)
-	} else if err == nil {
-		_, changed, present, err = planConfig(agent, original, name, entry, server.PreviousBearerTokenEnvVar)
+	var p plan
+	var foreign *ForeignServer
+	if err == nil {
+		p, err = planConfig(agent, original, name, entry, server.PreviousBearerTokenEnvVar, false, true)
+	}
+	if err == nil {
+		var records map[string][]string
+		if _, records, err = loadOwnership(path); err == nil {
+			record, recorded := records[name]
+			_, foreign, err = classify(agent, name, p, record, recorded, registrations(agent, server, entry))
+		}
 	}
 	var config codexConfig
-	if err == nil && agent == AgentCodex && present {
+	if err == nil && foreign == nil && agent == AgentCodex && p.present {
 		_, err = toml.Decode(string(original), &config)
 	}
 	switch {
 	case err != nil:
 		result.Reason, result.NextStep = err.Error(), "Correct the agent MCP config"
-	case !present:
+	case foreign != nil:
+		result.State = CheckForeign
+		result.Reason = fmt.Sprintf("The MCP server %q is not recorded as written by this application", name)
+		if foreign.ManagedBy != "" {
+			result.Reason += " (managed by " + foreign.ManagedBy + ")"
+		}
+		result.NextStep = "Remove it, or reinstall with --replace to take it over"
+	case agent != AgentClaude && agent != AgentCodex:
+		result.Reason = "This check can't verify MCP servers in this agent"
+	case !p.present:
 		result.State, result.Reason, result.NextStep = CheckMissing, "The named MCP server is missing", "Install the application's MCP server"
 	case agent == AgentCodex && config.Servers[name].Enabled != nil && !*config.Servers[name].Enabled:
 		result.State, result.Reason, result.NextStep = CheckFailed, "The MCP server is disabled", fmt.Sprintf("Set `enabled = true` for `mcp_servers.%s` in Codex's config.toml", name)
-	case changed:
+	case p.changed:
 		result.State, result.Reason, result.NextStep = CheckOutdated, "The MCP server settings don't match this application's setup", "Reinstall the application's MCP server"
 	case agent == AgentCodex:
 		result = checkCodex(ctx, name, config, result)

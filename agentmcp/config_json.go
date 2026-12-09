@@ -9,84 +9,91 @@ import (
 	"strings"
 
 	"github.com/tailscale/hujson"
+	"go.kenn.io/kit/internal/ownership"
 )
 
-func planJSON(agent Agent, original []byte, name string, entry map[string]any, owned string) ([]byte, bool, bool, error) {
+func planJSON(agent Agent, original []byte, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
 	input := original
 	var bom []byte
 	if agent == AgentGemini && len(input) >= 3 && bytes.HasPrefix(input, []byte{0xef, 0xbb, 0xbf}) {
-		bom, input = input[:3], input[3:]
+		bom, input = bytes.Clone(input[:3]), input[3:]
 	}
 	if len(input) == 0 {
 		input = []byte("{}")
 	}
 	root, err := hujson.Parse(input)
 	if err != nil {
-		return nil, false, false, err
+		return plan{}, err
 	}
 	if agent != AgentGemini && agent != AgentQwen && agent != AgentCursor && !root.IsStandard() {
-		return nil, false, false, errors.New("MCP config must use standard JSON")
+		return plan{}, errors.New("MCP config must use standard JSON")
 	}
 	standard := root.Clone()
 	standard.Standardize()
 	var doc map[string]jsontext.Value
 	if err := json.Unmarshal(standard.Pack(), &doc); err != nil {
-		return nil, false, false, err
+		return plan{}, err
 	}
 	if doc == nil {
-		return nil, false, false, errors.New("MCP config must be an object")
+		return plan{}, errors.New("MCP config must be an object")
 	}
 	servers := map[string]jsontext.Value{}
 	if raw, ok := doc["mcpServers"]; ok {
 		if err := json.Unmarshal(raw, &servers); err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 		if servers == nil {
-			return nil, false, false, errors.New("mcpServers must be an object")
+			return plan{}, errors.New("mcpServers must be an object")
 		}
 	}
 	previous, present := servers[name]
 	encoded, err := encodeJSON(entry)
 	if err != nil {
-		return nil, false, false, err
+		return plan{}, err
 	}
+	var fields map[string]any
 	if present {
-		var fields map[string]any
 		decoder := stdjson.NewDecoder(bytes.NewReader(previous))
 		decoder.UseNumber()
-		if agent == AgentClaude && decoder.Decode(&fields) == nil && fields != nil {
+		if decoder.Decode(&fields) != nil {
+			fields = nil
+		}
+		if agent == AgentClaude && !replace && fields != nil {
 			dropEmptyFields(fields)
 			entry = mergeEntry(agent, fields, entry, owned)
 			previous, err = encodeJSON(fields)
 			if err != nil {
-				return nil, false, false, err
+				return plan{}, err
 			}
 			encoded, err = encodeJSON(entry)
 			if err != nil {
-				return nil, false, false, err
+				return plan{}, err
 			}
 		}
 		if err := previous.Canonicalize(); err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 		canonical := jsontext.Value(bytes.Clone(encoded))
 		if err := canonical.Canonicalize(); err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 		if bytes.Equal(previous, canonical) {
-			return original, false, true, nil
+			return plan{data: original, present: true, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
 		}
+	}
+	if checkOnly {
+		return plan{changed: true, present: present, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
 	}
 	if _, ok := doc["mcpServers"]; !ok {
 		if err := root.Patch([]byte(`[{"op":"add","path":"/mcpServers","value":{}}]`)); err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 	}
 	pointer := "/mcpServers/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1")
 	if target := root.Find(pointer); target != nil {
 		replacement, err := hujson.Parse(encoded)
 		if err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 		inner := *target
 		inner.BeforeExtra, inner.AfterExtra = nil, nil
@@ -98,10 +105,10 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 	} else {
 		patch, err := json.Marshal([]map[string]any{{"op": "add", "path": pointer, "value": entry}}, json.Deterministic(true))
 		if err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 		if err := root.Patch(patch); err != nil {
-			return nil, false, false, err
+			return plan{}, err
 		}
 	}
 	// HuJSON formatting adds trailing commas to commented documents, while
@@ -109,7 +116,8 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 	if root.IsStandard() {
 		root.Format()
 	}
-	return append(bom, root.Pack()...), true, present, nil
+	bom = append(bom, root.Pack()...)
+	return plan{data: bom, changed: true, present: present, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
 }
 
 func encodeJSON(value any) ([]byte, error) {
