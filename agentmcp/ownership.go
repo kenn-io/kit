@@ -113,9 +113,9 @@ func newRecordState(path string, records map[string][]string, name, old, written
 	}
 }
 
-func (s recordState) write(from, to []byte) error {
+func (s recordState) write(from, to []byte, writeFile atomicWriter) error {
 	return ownership.Write(s.path, "agent MCP", from, to, func(path string, data []byte) error {
-		return writeAtomicFile(path, data, atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode())
+		return writeFile(path, data, atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode())
 	})
 }
 

@@ -135,12 +135,18 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	return Result{Agent: agent, ConfigPath: path, Changed: p.changed, Data: p.data, state: state}, nil
 }
 
+type atomicWriter func(path string, data []byte, opts ...atomicfile.Option) error
+
 // Install registers a named server atomically. Callers must serialize changes
 // to the same config file. It preserves existing modes and follows an existing
 // config symlink. Recording an adopted entry needs a writable sidecar
 // directory. An error wrapping atomicfile.ErrPublished returns the populated
 // result because the config mutation has already become visible.
 func Install(agent Agent, opts InstallOptions) (Result, error) {
+	return install(agent, opts, atomicfile.WriteFile)
+}
+
+func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, error) {
 	result, err := PlanInstall(agent, opts)
 	if err != nil {
 		return result, err
@@ -149,29 +155,29 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	// without being durable still lets the config write proceed.
 	state := result.state
 	var published error
-	if err := state.write(state.before, state.interim); err != nil {
+	if err := state.write(state.before, state.interim, writeFile); err != nil {
 		if !errors.Is(err, atomicfile.ErrPublished) {
 			return Result{}, err
 		}
 		published = err
 	}
 	if result.Changed {
-		if err := writeConfig(result.ConfigPath, result.Data); err != nil {
+		if err := writeConfig(result.ConfigPath, result.Data, writeFile); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
-				if finErr := state.write(state.interim, state.after); finErr != nil {
+				if finErr := state.write(state.interim, state.after, writeFile); finErr != nil {
 					return result, errors.Join(err, finErr)
 				}
 				return result, err
 			}
 			// Config was not published; roll back the interim record so the
 			// unwritten entry is not claimed.
-			if rbErr := state.write(state.interim, state.before); rbErr != nil {
+			if rbErr := state.write(state.interim, state.before, writeFile); rbErr != nil {
 				return Result{}, errors.Join(err, rbErr)
 			}
 			return Result{}, err
 		}
 	}
-	if err := state.write(state.interim, state.after); err != nil {
+	if err := state.write(state.interim, state.after, writeFile); err != nil {
 		if result.Changed && !errors.Is(err, atomicfile.ErrPublished) {
 			err = fmt.Errorf("MCP config written (%w), but %w", atomicfile.ErrPublished, err)
 		}
@@ -180,7 +186,7 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	return result, published
 }
 
-func writeConfig(path string, data []byte) error {
+func writeConfig(path string, data []byte, writeFile atomicWriter) error {
 	writePath := path
 	options := []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
 	info, err := os.Lstat(writePath)
@@ -197,10 +203,8 @@ func writeConfig(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(writePath), 0o700); err != nil {
 		return fmt.Errorf("create MCP config directory: %w", err)
 	}
-	if err := writeAtomicFile(path, data, options...); err != nil {
+	if err := writeFile(path, data, options...); err != nil {
 		return fmt.Errorf("write MCP config: %w", err)
 	}
 	return nil
 }
-
-var writeAtomicFile = atomicfile.WriteFile

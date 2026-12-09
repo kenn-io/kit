@@ -16,32 +16,6 @@ import (
 
 var ownershipAgents = []agentmcp.Agent{agentmcp.AgentClaude, agentmcp.AgentCodex, agentmcp.AgentGemini, agentmcp.AgentHermes}
 
-func TestCodexInnerManagerCommentsStayOwned(t *testing.T) {
-	for _, tc := range []struct{ name, config string }{
-		{"field", "[mcp_servers.example]\ncommand = 'old' # managed by someone: x\n"},
-		{"nested table", "[mcp_servers.example]\ncommand = 'old'\n[mcp_servers.example.env] # managed by someone: x\nMODE = 'test'\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := agentHome(t, agentmcp.AgentCodex)
-			_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "old"}})
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
-			server := agentmcp.Server{Command: "new"}
-			opts := agentmcp.InstallOptions{Name: "example", Server: server}
-			_, err = agentmcp.Install(agentmcp.AgentCodex, opts)
-			require.NoError(t, err)
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			assert.Contains(t, string(data), "# managed by someone: x")
-			check, err := agentmcp.Check(t.Context(), agentmcp.AgentCodex, "example", server)
-			require.NoError(t, err)
-			assert.NotEqual(t, agentmcp.CheckForeign, check.State, check.Reason)
-			_, err = agentmcp.Install(agentmcp.AgentCodex, opts)
-			require.NoError(t, err)
-		})
-	}
-}
-
 // agentHome points every agent at a fresh config home, so Check reads the
 // same file Install writes, and returns agent's config path.
 func agentHome(t *testing.T, agent agentmcp.Agent) string {
@@ -273,9 +247,6 @@ func TestReplaceForeignTakesOver(t *testing.T) {
 		dropped      []string
 	}{
 		{"claude managed key", `{"mcpServers":{"example":{"command":"other","timeout":30,"_managedBy":"manager:example"},"sibling":{"command":"sibling"}}}`, agentmcp.AgentClaude, "manager", []string{`"sibling"`}, []string{"_managedBy", "timeout", "other"}},
-		{"codex comment", "# keep this note\n# managed by manager\n[mcp_servers.example]\ncommand = 'app'\n\n[mcp_servers.sibling]\ncommand = 'sibling'\n", agentmcp.AgentCodex, "manager", []string{"# keep this note", "sibling"}, []string{"managed by"}},
-		{"codex comment with entry", "# managed by manager: example\n[mcp_servers.example]\ncommand = 'other'\nenabled = false\n", agentmcp.AgentCodex, "manager", nil, []string{"managed by", "other", "enabled"}},
-		{"codex header comment", "[mcp_servers.example] # managed by manager\ncommand = 'app'\n", agentmcp.AgentCodex, "manager", nil, []string{"managed by"}},
 		{"codex managed key", "[mcp_servers.example]\ncommand = 'app'\n_managedBy = 'manager:example'\n", agentmcp.AgentCodex, "manager", nil, []string{"_managedBy"}},
 		{"gemini unmarked", `{"mcpServers":{"example":{"command":"other"}}}`, agentmcp.AgentGemini, "", nil, []string{"other"}},
 	} {

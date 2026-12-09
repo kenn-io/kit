@@ -52,9 +52,8 @@ func TestPublishedTakeoverFinalizesSidecar(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{"example":{"type":"stdio","command":"foreign"}}}`), 0o600))
 
-	original := writeAtomicFile
-	writeAtomicFile = func(target string, data []byte, opts ...atomicfile.Option) error {
-		if err := original(target, data, opts...); err != nil {
+	failingWrite := func(target string, data []byte, opts ...atomicfile.Option) error {
+		if err := atomicfile.WriteFile(target, data, opts...); err != nil {
 			return err
 		}
 		if target == path {
@@ -62,14 +61,12 @@ func TestPublishedTakeoverFinalizesSidecar(t *testing.T) {
 		}
 		return nil
 	}
-	t.Cleanup(func() { writeAtomicFile = original })
 
 	opts := InstallOptions{ConfigPath: path, Name: "example", Server: Server{Command: "v2"}, ReplaceForeign: true}
-	result, err := Install(AgentClaude, opts)
+	result, err := install(AgentClaude, opts, failingWrite)
 	require.ErrorIs(t, err, atomicfile.ErrPublished)
 	assert.True(t, result.Changed)
 
-	writeAtomicFile = original
 	// The sidecar recorded v2 even though the config write returned ErrPublished,
 	// so a follow-up update owns the server without another --replace.
 	next, err := Install(AgentClaude, InstallOptions{ConfigPath: path, Name: "example", Server: Server{Command: "v3"}})

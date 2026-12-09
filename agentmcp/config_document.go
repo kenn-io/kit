@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/creachadair/tomledit"
-
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/kit/internal/ownership"
 	"gopkg.in/yaml.v3"
@@ -48,18 +46,7 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	}
 	previous, present := servers[name]
 	fields, _ := previous.(map[string]any)
-	tomlDoc := new(tomledit.Document)
-	if agent == AgentCodex {
-		parsed, err := tomledit.Parse(bytes.NewReader(original))
-		if err != nil {
-			return plan{}, err
-		}
-		*tomlDoc = *parsed
-	}
 	manager := ownership.ManagedBy(fields)
-	if agent == AgentCodex && present && manager == "" {
-		manager = tomlManager(tomlDoc, name)
-	}
 	if present {
 		if fields != nil {
 			fields = maps.Clone(fields)
@@ -77,8 +64,7 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 		if err != nil {
 			return plan{}, err
 		}
-		// A takeover rewrites an equal entry to drop its manager marker.
-		if bytes.Equal(before, after) && (!replace || manager == "") {
+		if bytes.Equal(before, after) {
 			return plan{data: original, present: true, previous: fields, written: entry, manager: manager}, nil
 		}
 	}
@@ -90,7 +76,7 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	if agent == AgentHermes {
 		result.data, err = editYAML(original, name, entry, servers)
 	} else {
-		result.data, err = editTOML(tomlDoc, name, entry, replace)
+		result.data, err = editTOML(original, name, entry)
 	}
 	return result, err
 }
