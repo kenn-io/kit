@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/internal/ownership"
@@ -46,14 +47,14 @@ func fingerprint(agent Agent, entry map[string]any) (string, error) {
 // and the entry PreviousBearerTokenEnvVar would have produced, so an install
 // from before a bearer change is adopted.
 func registrations(agent Agent, server Server, entry map[string]any) []map[string]any {
-	entries := []map[string]any{entry}
-	if server.PreviousBearerTokenEnvVar != "" {
+	if server.Headers = maps.Clone(server.Headers); server.PreviousBearerTokenEnvVar != "" {
+		maps.DeleteFunc(server.Headers, func(key, _ string) bool { return strings.EqualFold(key, "Authorization") })
 		server.BearerTokenEnvVar, server.PreviousBearerTokenEnvVar = server.PreviousBearerTokenEnvVar, ""
 		if previous, err := server.native(agent); err == nil {
-			entries = append(entries, previous)
+			return []map[string]any{entry, previous}
 		}
 	}
-	return entries
+	return []map[string]any{entry}
 }
 
 // classify decides whether the entry p found under name is the application's.

@@ -55,6 +55,31 @@ func readEntry(t *testing.T, agent agentmcp.Agent, path string) map[string]any {
 	return entry
 }
 
+func TestAdoptUnrecordedCodexBearerWithAuthorizationHeader(t *testing.T) {
+	for _, header := range []string{"Authorization", "authorization"} {
+		t.Run(header, func(t *testing.T) {
+			path := agentHome(t, agentmcp.AgentCodex)
+			require.NoError(t, os.WriteFile(path, []byte("[mcp_servers.example]\nurl = 'https://example.com/mcp'\nbearer_token_env_var = 'OLD_TOKEN'\nenabled = false\n"), 0o600))
+			assert.NoFileExists(t, sidecarPath(path))
+			server := agentmcp.Server{URL: "https://example.com/mcp", Headers: map[string]string{header: "Bearer new"}, PreviousBearerTokenEnvVar: "OLD_TOKEN"}
+			check, err := agentmcp.Check(t.Context(), agentmcp.AgentCodex, "example", server)
+			require.NoError(t, err)
+			assert.NotEqual(t, agentmcp.CheckForeign, check.State, check.Reason)
+			result, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: server})
+			require.NoError(t, err)
+			assert.Nil(t, result.Foreign)
+			entry := readEntry(t, agentmcp.AgentCodex, path)
+			assert.Equal(t, false, entry["enabled"])
+			assert.NotContains(t, entry, "bearer_token_env_var")
+			assert.Equal(t, map[string]any{header: "Bearer new"}, entry["http_headers"])
+			assert.Equal(t, map[string]string{header: "Bearer new"}, server.Headers)
+			check, err = agentmcp.Check(t.Context(), agentmcp.AgentCodex, "example", server)
+			require.NoError(t, err)
+			assert.NotEqual(t, agentmcp.CheckForeign, check.State, check.Reason)
+		})
+	}
+}
+
 // editEntry changes the server named example the way a person or another
 // manager would, outside Install.
 func editEntry(t *testing.T, agent agentmcp.Agent, path string, edit func(map[string]any)) {
