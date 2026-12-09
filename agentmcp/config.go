@@ -158,11 +158,10 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 		published = err
 	}
 	if result.Changed {
-		if err := writeConfig(result.ConfigPath, result.Data); err != nil {
+		if err := writeConfig(result.ConfigPath, result.Data, state); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				return result, err
 			}
-			// The interim record still holds the old entry, so it stays owned.
 			return Result{}, err
 		}
 	}
@@ -175,7 +174,23 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	return result, published
 }
 
-func writeConfig(path string, data []byte) error {
+// writeConfig writes the config. A failure before publication restores the
+// sidecar to its contents before Install, so a version that was never written
+// is not claimed; a rollback error joins the write error. After
+// atomicfile.ErrPublished the interim record stays: it still owns the old
+// entry the config may hold, and the new one it now holds.
+func writeConfig(path string, data []byte, state recordState) error {
+	err := writeConfigFile(path, data)
+	if err == nil || errors.Is(err, atomicfile.ErrPublished) {
+		return err
+	}
+	if rbErr := state.write(state.interim, state.before); rbErr != nil {
+		return errors.Join(err, rbErr)
+	}
+	return err
+}
+
+func writeConfigFile(path string, data []byte) error {
 	writePath := path
 	options := []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
 	info, err := os.Lstat(writePath)

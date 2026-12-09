@@ -66,7 +66,6 @@ func TestFailedTakeoverLeavesServerForeign(t *testing.T) {
 }
 
 func TestFailedUpdateDoesNotClaimUnwrittenVersion(t *testing.T) {
-	t.Skip("kit-455: fix pending")
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
