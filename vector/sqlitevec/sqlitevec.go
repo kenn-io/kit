@@ -23,11 +23,6 @@
 // with different model dimensions coexist while generations overlap.
 // A replacement committed between a cosine scan and its final validation may
 // be absent from that read and appear on the next one.
-// Cosine reads scan vec0's storage in parallel on file-backed databases. When
-// the main database is in memory, such as a private `:memory:` database, reads
-// stay on vec0 `MATCH`. With `:memory:`, set `db.SetMaxOpenConns(1)` when
-// concurrent operations must share one database because SQLite gives each
-// connection a separate database.
 package sqlitevec
 
 import (

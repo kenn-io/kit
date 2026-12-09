@@ -1,6 +1,7 @@
 package sqlitevec
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/binary"
@@ -40,22 +41,9 @@ type scanNeighbor struct {
 	distance float32
 }
 
-// neighborLess orders by distance then rowid.
-func neighborLess(a, b scanNeighbor) bool {
-	if a.distance != b.distance {
-		return a.distance < b.distance
-	}
-	return a.rowid < b.rowid
-}
-
+// compareNeighbors orders by distance then rowid.
 func compareNeighbors(a, b scanNeighbor) int {
-	switch {
-	case neighborLess(a, b):
-		return -1
-	case neighborLess(b, a):
-		return 1
-	}
-	return 0
+	return cmp.Or(cmp.Compare(a.distance, b.distance), cmp.Compare(a.rowid, b.rowid))
 }
 
 // errNaNDistance reports a vector with no cosine distance (all zeros or
@@ -149,7 +137,6 @@ func (s *Store[K, G]) scanKNN(ctx context.Context, layout generationLayout, quer
 	return merged[:min(n, len(merged))], true, nil
 }
 
-// scanChunkIDs lists the generation's vec0 chunk ids in order.
 // mainInMemory reports whether the main database has no file, as with
 // `:memory:` or an empty path. Each pooled connection to such a database may
 // see its own empty copy, so parallel scan connections could miss the tables.
@@ -169,6 +156,7 @@ func (s *Store[K, G]) mainInMemory(ctx context.Context) (bool, error) {
 	return !file.Valid || file.String == "", rows.Err()
 }
 
+// scanChunkIDs lists the generation's vec0 chunk ids in order.
 func (s *Store[K, G]) scanChunkIDs(ctx context.Context, layout generationLayout) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT chunk_id FROM %s_chunks ORDER BY chunk_id`, s.vecTable(layout.ordinal)))
 	if err != nil {
@@ -198,7 +186,7 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 		return nil, fmt.Errorf("sqlitevec: scan vector chunks: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	top := newTopNeighbors(n)
+	top := &topNeighbors{n: n}
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -253,10 +241,8 @@ type topNeighbors struct {
 	full  bool
 }
 
-func newTopNeighbors(n int) *topNeighbors { return &topNeighbors{n: n} }
-
 func (t *topNeighbors) add(c scanNeighbor) {
-	if t.full && !neighborLess(c, t.bound) {
+	if t.full && compareNeighbors(c, t.bound) >= 0 {
 		return
 	}
 	t.buf = append(t.buf, c)
@@ -299,25 +285,4 @@ func scanArgs(neighbors []scanNeighbor) ([]any, error) {
 		return nil, fmt.Errorf("sqlitevec: encode scanned rowids: %w", err)
 	}
 	return []any{string(list), blob}, nil
-}
-
-// knnArgs returns the leading arguments of a candidate statement for window
-// raw neighbors: vec0's query vector, or the scanned neighbors. scanned
-// reports which, so the statement text matches.
-func (s *Store[K, G]) knnArgs(ctx context.Context, layout generationLayout, query vector.Vector, window int) (args []any, scanned bool, err error) {
-	neighbors, ok, err := s.scanKNN(ctx, layout, query, window)
-	if err != nil {
-		return nil, false, err
-	}
-	if !ok {
-		return layout.distanceArgs(query), false, nil
-	}
-	if hook := scanAfter.Load(); hook != nil {
-		(*hook)()
-	}
-	args, err = scanArgs(neighbors)
-	if err != nil {
-		return nil, false, err
-	}
-	return args, true, nil
 }

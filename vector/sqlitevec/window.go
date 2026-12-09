@@ -176,11 +176,7 @@ func (s *Store[K, G]) QueryGenerationWindow(ctx context.Context, gen G, query ve
 	if limit == math.MaxInt {
 		return Window[K]{}, errors.New("sqlitevec: window limit too large")
 	}
-	layout, err := s.lookupQueryGeneration(ctx, gen, query)
-	if err != nil {
-		return Window[K]{}, err
-	}
-	queryArgs, scanned, err := s.knnArgs(ctx, layout, query, limit+1)
+	layout, queryArgs, scanned, err := s.prepareQuery(ctx, gen, query, limit+1)
 	if err != nil {
 		return Window[K]{}, err
 	}
@@ -236,11 +232,7 @@ func (s *Store[K, G]) QueryGenerationPrefixWindow(ctx context.Context, gen G, qu
 	if limit == math.MaxInt {
 		return PrefixWindow[K]{}, errors.New("sqlitevec: window limit too large")
 	}
-	layout, err := s.lookupQueryGeneration(ctx, gen, query)
-	if err != nil {
-		return PrefixWindow[K]{}, err
-	}
-	queryArgs, scanned, err := s.knnArgs(ctx, layout, query, limit+1)
+	layout, queryArgs, scanned, err := s.prepareQuery(ctx, gen, query, limit+1)
 	if err != nil {
 		return PrefixWindow[K]{}, err
 	}
@@ -292,17 +284,32 @@ ORDER BY ranked.raw_rank`
 	return out, nil
 }
 
-// lookupQueryGeneration looks up gen and checks the query length, as every
-// read does before it builds arguments.
-func (s *Store[K, G]) lookupQueryGeneration(ctx context.Context, gen G, query vector.Vector) (generationLayout, error) {
-	layout, err := s.lookupGeneration(ctx, gen)
+// prepareQuery looks up gen and returns the arguments its candidate
+// statements bind first: vec0's query vector, or the neighbors scanKNN read
+// when scanned is true, so the statement text matches.
+func (s *Store[K, G]) prepareQuery(ctx context.Context, gen G, query vector.Vector, window int) (layout generationLayout, args []any, scanned bool, err error) {
+	layout, err = s.lookupGeneration(ctx, gen)
 	if err != nil {
-		return generationLayout{}, err
+		return generationLayout{}, nil, false, err
 	}
 	if len(query) != layout.dimension {
-		return generationLayout{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
+		return generationLayout{}, nil, false, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
 	}
-	return layout, nil
+	neighbors, ok, err := s.scanKNN(ctx, layout, query, window)
+	if err != nil {
+		return generationLayout{}, nil, false, err
+	}
+	if !ok {
+		return layout, layout.distanceArgs(query), false, nil
+	}
+	if hook := scanAfter.Load(); hook != nil {
+		(*hook)()
+	}
+	args, err = scanArgs(neighbors)
+	if err != nil {
+		return generationLayout{}, nil, false, err
+	}
+	return layout, args, true, nil
 }
 
 // candidateCTEs is shared by ordinary, composable and probed searches. When

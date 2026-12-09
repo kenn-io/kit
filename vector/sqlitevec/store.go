@@ -460,11 +460,7 @@ func (s *Store[K, G]) queryGenerationSQL(layout generationLayout, scanned bool) 
 }
 
 func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.Vector, limit int) ([]vector.Hit[K], error) {
-	layout, err := s.lookupQueryGeneration(ctx, gen, query)
-	if err != nil {
-		return nil, err
-	}
-	queryArgs, scanned, err := s.knnArgs(ctx, layout, query, limit)
+	layout, queryArgs, scanned, err := s.prepareQuery(ctx, gen, query, limit)
 	if err != nil {
 		return nil, err
 	}

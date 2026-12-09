@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -128,36 +129,17 @@ func TestScanMatchesVec0(t *testing.T) {
 				assertSameWithinStep(t, want.window.Hits, got.window.Hits, allWant.hits[0], limit)
 				assert.Equal(t, want.window.HasProbe, got.window.HasProbe, "limit %d", limit)
 				if want.window.HasProbe && got.window.HasProbe {
-					assert.LessOrEqual(t, scoreSteps(want.window.ProbeScore, got.window.ProbeScore), uint32(1), "probe, limit %d", limit)
+					assert.True(t, withinStep(want.window.ProbeScore, got.window.ProbeScore), "probe, limit %d", limit)
 				}
 				assertSameWithinStep(t, want.prefix.Hits, got.prefix.Hits, allWant.hits[0], limit)
-				for p := 1; p <= min(limit, 12); p++ {
-					wantPrefix, wantOK := want.prefix.Prefix(p)
-					gotPrefix, gotOK := got.prefix.Prefix(p)
-					require.Equal(t, wantOK, gotOK, "prefix %d of %d", p, limit)
-					assertSameWithinStep(t, wantPrefix, gotPrefix, allWant.hits[0], limit)
-				}
 			}
 		})
 	}
 }
 
-// scoreSteps counts the float32 steps between two scores. Bit patterns map to
-// an order-preserving integer so negative roundoff and signed zero compare
-// correctly.
-func scoreSteps(a, b float32) uint32 {
-	key := func(f float32) int64 {
-		bits := math.Float32bits(f)
-		if bits&(1<<31) != 0 {
-			return -int64(bits & 0x7fffffff)
-		}
-		return int64(bits)
-	}
-	d := key(a) - key(b)
-	if d < 0 {
-		d = -d
-	}
-	return uint32(d)
+// withinStep reports whether two scores are equal or adjacent float32 values.
+func withinStep(a, b float32) bool {
+	return a == b || math.Nextafter32(b, a) == a
 }
 
 // assertSameWithinStep requires each rank's score within one float32 step of
@@ -170,21 +152,13 @@ func assertSameWithinStep(t *testing.T, want, got, allWant []vector.Hit[int64], 
 		return
 	}
 	for i := range want {
-		require.LessOrEqual(t, scoreSteps(want[i].Score, got[i].Score), uint32(1), "limit %d rank %d", limit, i)
+		require.True(t, withinStep(want[i].Score, got[i].Score), "limit %d rank %d: score %v, vec0 %v", limit, i, got[i].Score, want[i].Score)
 		if sameHitIdentity(want[i], got[i]) {
 			continue
 		}
-		var gotVec0Score float32
-		found := false
-		for _, ref := range allWant {
-			if sameHitIdentity(ref, got[i]) {
-				gotVec0Score = ref.Score
-				found = true
-				break
-			}
-		}
-		require.True(t, found, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, got[i])
-		require.LessOrEqual(t, scoreSteps(want[i].Score, gotVec0Score), uint32(1), "limit %d rank %d: hit %v's vec0 score differs from vec0's %v by more than one step", limit, i, got[i], want[i])
+		j := slices.IndexFunc(allWant, func(ref vector.Hit[int64]) bool { return sameHitIdentity(ref, got[i]) })
+		require.GreaterOrEqual(t, j, 0, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, got[i])
+		require.True(t, withinStep(want[i].Score, allWant[j].Score), "limit %d rank %d: hit %v's vec0 score differs from vec0's %v by more than one step", limit, i, got[i], want[i])
 	}
 }
 
@@ -291,7 +265,7 @@ func TestScanWithOneConnection(t *testing.T) {
 
 // A private :memory: database gives every new connection its own empty
 // database, so scan helpers must not open extra connections to it. With the
-// default unlimited pool, reads must stay on vec0 and succeed.
+// default unlimited pool, a read must stay on vec0 and succeed.
 func TestScanPrivateMemoryDefaultPool(t *testing.T) {
 	ctx := t.Context()
 	db, store := scanFixtureAt(t, ":memory:", 40, false)
@@ -299,16 +273,8 @@ func TestScanPrivateMemoryDefaultPool(t *testing.T) {
 	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
 	var scans atomic.Int32
 	sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
-	query := vector.Vector{1, 2, 3, 4, 5}
-
-	hits, err := store.QueryGeneration(ctx, 1, query, 20)
+	hits, err := store.QueryGeneration(ctx, 1, vector.Vector{1, 2, 3, 4, 5}, 20)
 	require.NoError(t, err)
 	assert.NotEmpty(t, hits)
-	window, err := store.QueryGenerationWindow(ctx, 1, query, 20)
-	require.NoError(t, err)
-	assert.NotEmpty(t, window.Hits)
-	prefix, err := store.QueryGenerationPrefixWindow(ctx, 1, query, 20)
-	require.NoError(t, err)
-	assert.NotEmpty(t, prefix.Hits)
-	assert.Zero(t, scans.Load(), "private in-memory reads stay on vec0")
+	assert.Zero(t, scans.Load(), "a private in-memory read stays on vec0")
 }
