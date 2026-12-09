@@ -22,9 +22,6 @@ const (
 // URL selects streamable HTTP and Command selects stdio. Use TransportSSE
 // explicitly for SSE endpoints; this package never guesses from a URL suffix.
 // Command, Args, and Env belong to stdio; URL and Headers belong to HTTP.
-// Claude and Codex ownership tracks launch fields, not env or headers; supplied
-// env and headers merge per key on same-transport updates. Other agents track
-// the whole entry.
 type Server struct {
 	Transport Transport
 	Command   string
@@ -36,9 +33,9 @@ type Server struct {
 	// Codex remote servers. It cannot accompany an Authorization header.
 	// Names must match [A-Za-z_][A-Za-z0-9_]*.
 	BearerTokenEnvVar string
-	// PreviousBearerTokenEnvVar names the variable an earlier registration
-	// supplied as BearerTokenEnvVar, so an unrecorded entry still using it is
-	// adopted as the application's and updated.
+	// PreviousBearerTokenEnvVar identifies the previously supplied variable to
+	// remove when BearerTokenEnvVar is empty. Other credentials are preserved.
+	// An unrecorded entry still using it is adopted as the application's.
 	PreviousBearerTokenEnvVar string
 }
 

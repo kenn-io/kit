@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"maps"
 	"strings"
 
 	"github.com/tailscale/hujson"
@@ -60,10 +59,9 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 			fields = nil
 		}
 		if agent == AgentClaude && !replace && fields != nil {
-			normalized := maps.Clone(fields)
-			dropEmptyFields(normalized)
-			entry = mergeEntry(agent, normalized, entry, owned)
-			previous, err = encodeJSON(normalized)
+			dropEmptyFields(fields)
+			entry = mergeEntry(agent, fields, entry, owned)
+			previous, err = encodeJSON(fields)
 			if err != nil {
 				return plan{}, err
 			}

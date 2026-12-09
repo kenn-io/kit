@@ -62,12 +62,12 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	}
 	if present {
 		if fields != nil {
-			normalized := maps.Clone(fields)
-			dropEmptyFields(normalized)
+			fields = maps.Clone(fields)
+			dropEmptyFields(fields)
 			if agent == AgentCodex && !replace {
-				entry = mergeEntry(agent, normalized, entry, owned)
+				entry = mergeEntry(agent, fields, entry, owned)
 			}
-			previous = normalized
+			previous = fields
 		}
 		before, err := encodeDocument(agent, previous)
 		if err != nil {

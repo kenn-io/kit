@@ -12,17 +12,14 @@ import (
 
 // InstallOptions registers one caller-owned server name. A same-named entry is
 // the application's when it declares no other manager and either Install
-// recorded writing it or, with no record, its launch fields match the current registration (or, for other agents,
-// the whole entry matches).
-// Install records ownership in a .<config name>.agentmcp sidecar beside the
-// config. Any other same-named entry is foreign: Install leaves it and returns
-// ErrForeignServer unless ReplaceForeign is set, which replaces it whole.
-// For Claude Code and Codex, updating an owned entry on the same transport
-// replaces launch fields and merges env and header maps per key; supplied
-// values override matching keys and user-added keys remain. Other agents' entries are
-// replaced whole, so any setting added to them makes the entry foreign.
-// PreviousBearerTokenEnvVar names the bearer variable an earlier registration
-// used, so an unrecorded entry using it is adopted.
+// recorded writing it in a .<config name>.agentmcp sidecar beside the config
+// or, with no record, its launch fields (for other agents, the whole entry)
+// match the current registration. Any other same-named entry is foreign:
+// Install leaves it and returns ErrForeignServer unless ReplaceForeign is set,
+// which replaces it whole. An owned entry for Claude Code and Codex keeps user
+// settings when updated on the same transport. Supplied env and header values
+// override matching user values. Other entries are replaced.
+// PreviousBearerTokenEnvVar identifies an old bearer setting to remove.
 // ConfigPath overrides the user config path with a file using the same top-level
 // schema. Nested Claude local-scope entries and Copilot bare server maps are not
 // handled by this option. Use a stable, application-namespaced Name.
@@ -138,18 +135,17 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 
 // Install registers a named server atomically. Callers must serialize changes
 // to the same config file. It preserves existing modes and follows an existing
-// config symlink. For owned updates it records old and new fingerprints before the config
-// write; after success it records the new fingerprint alone. A takeover is
-// recorded only after the config write; recording an adopted entry needs a writable sidecar directory.
-// An error wrapping atomicfile.ErrPublished returns the populated result
-// because the config mutation has already become visible.
+// config symlink. Recording an adopted entry needs a writable sidecar
+// directory. An error wrapping atomicfile.ErrPublished returns the populated
+// result because the config mutation has already become visible.
 func Install(agent Agent, opts InstallOptions) (Result, error) {
 	result, err := PlanInstall(agent, opts)
 	if err != nil {
 		return result, err
 	}
+	// Record the old and new entries before the config. A record published
+	// without being durable still lets the config write proceed.
 	state := result.state
-	// A record published without being durable still lets the config write proceed.
 	var published error
 	if err := state.write(state.before, state.interim); err != nil {
 		if !errors.Is(err, atomicfile.ErrPublished) {
@@ -158,9 +154,14 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 		published = err
 	}
 	if result.Changed {
-		if err := writeConfig(result.ConfigPath, result.Data, state); err != nil {
+		if err := writeConfig(result.ConfigPath, result.Data); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				return result, err
+			}
+			// Config was not published; roll back the interim record so the
+			// unwritten entry is not claimed.
+			if rbErr := state.write(state.interim, state.before); rbErr != nil {
+				return Result{}, errors.Join(err, rbErr)
 			}
 			return Result{}, err
 		}
@@ -174,23 +175,7 @@ func Install(agent Agent, opts InstallOptions) (Result, error) {
 	return result, published
 }
 
-// writeConfig writes the config. A failure before publication restores the
-// sidecar to its contents before Install, so a version that was never written
-// is not claimed; a rollback error joins the write error. After
-// atomicfile.ErrPublished the interim record stays: it still owns the old
-// entry the config may hold, and the new one it now holds.
-func writeConfig(path string, data []byte, state recordState) error {
-	err := writeConfigFile(path, data)
-	if err == nil || errors.Is(err, atomicfile.ErrPublished) {
-		return err
-	}
-	if rbErr := state.write(state.interim, state.before); rbErr != nil {
-		return errors.Join(err, rbErr)
-	}
-	return err
-}
-
-func writeConfigFile(path string, data []byte) error {
+func writeConfig(path string, data []byte) error {
 	writePath := path
 	options := []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
 	info, err := os.Lstat(writePath)

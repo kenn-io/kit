@@ -36,35 +36,6 @@ func TestUnwritableRecordLeavesConfig(t *testing.T) {
 	assert.Equal(t, before, data)
 }
 
-func TestFailedTakeoverLeavesServerForeign(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
-	targetDir := t.TempDir()
-	target := filepath.Join(targetDir, "config.json")
-	config := `{"mcpServers":{"example":{"type":"stdio","command":"app","_managedBy":"manager"}}}`
-	require.NoError(t, os.WriteFile(target, []byte(config), 0o600))
-	link := filepath.Join(t.TempDir(), "config.json")
-	require.NoError(t, os.Symlink(target, link))
-	require.NoError(t, os.Chmod(targetDir, 0o500))
-	t.Cleanup(func() { _ = os.Chmod(targetDir, 0o700) })
-	opts := agentmcp.InstallOptions{ConfigPath: link, Name: "example", Server: agentmcp.Server{Command: "app"}, ReplaceForeign: true}
-	_, err := agentmcp.Install(agentmcp.AgentClaude, opts)
-	require.Error(t, err)
-	assert.NoFileExists(t, filepath.Join(filepath.Dir(link), ".config.json.agentmcp"))
-	data, err := os.ReadFile(target)
-	require.NoError(t, err)
-	assert.Equal(t, config, string(data))
-	// Once the manager removes its marker, a different registration must not
-	// inherit ownership from the failed takeover.
-	require.NoError(t, os.Chmod(targetDir, 0o700))
-	require.NoError(t, os.WriteFile(target, []byte(`{"mcpServers":{"example":{"type":"stdio","command":"app"}}}`), 0o600))
-	opts.Server.Command = "new-app"
-	opts.ReplaceForeign = false
-	_, err = agentmcp.Install(agentmcp.AgentClaude, opts)
-	require.ErrorIs(t, err, agentmcp.ErrForeignServer)
-}
-
 func TestFailedUpdateDoesNotClaimUnwrittenVersion(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")

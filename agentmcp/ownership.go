@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"go.kenn.io/kit/atomicfile"
@@ -24,23 +22,15 @@ type ForeignServer struct {
 	ManagedBy string
 }
 
-// replacedKeys are the launch fields tracked for Claude Code and Codex. Changing this list or the
-// fingerprint encoding needs a new sidecar version.
-var replacedKeys = []string{
-	"args", "bearer_token_env_var", "command", "type", "url",
-}
+// replacedKeys are the launch fields tracked for Claude Code and Codex.
+// Changing this list or the fingerprint encoding needs a new sidecar version.
+var replacedKeys = []string{"args", "bearer_token_env_var", "command", "type", "url"}
 
-// mergesEntries reports whether an install keeps the user's other keys in an
-// existing entry. Other agents' entries are replaced whole.
-func mergesEntries(agent Agent) bool {
-	return agent == AgentClaude || agent == AgentCodex
-}
-
-// fingerprint hashes launch fields for merging agents and the whole entry for
-// other agents, storing only the hash.
+// fingerprint hashes launch fields for Claude Code and Codex, whose installs
+// keep the user's other keys, and the whole entry for other agents.
 func fingerprint(agent Agent, entry map[string]any) (string, error) {
 	values := maps.Clone(entry)
-	if mergesEntries(agent) {
+	if agent == AgentClaude || agent == AgentCodex {
 		maps.DeleteFunc(values, func(key string, _ any) bool { return !slices.Contains(replacedKeys, key) })
 	}
 	dropEmptyFields(values)
@@ -97,9 +87,7 @@ func classify(agent Agent, name string, p plan, record []string, current []map[s
 }
 
 // recordState holds the sidecar contents before an install, while it writes
-// the config, and after. While the config is written the record holds the old
-// and new fingerprints for owned updates; takeovers remain unrecorded until
-// their config write succeeds.
+// the config, and after.
 type recordState struct {
 	path                   string
 	before, interim, after []byte
@@ -123,9 +111,6 @@ func newRecordState(path string, records map[string][]string, name, old, written
 
 func (s recordState) write(from, to []byte) error {
 	return ownership.Write(s.path, "agent MCP", from, to, func(path string, data []byte) error {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
 		return atomicfile.WriteFile(path, data, atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode())
 	})
 }

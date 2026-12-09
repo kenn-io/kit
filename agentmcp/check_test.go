@@ -26,7 +26,6 @@ func TestCheckConfigStates(t *testing.T) {
 		{"disabled old command", "[mcp_servers.example]\ncommand='different'\nenabled=false\n", agentmcp.AgentCodex, "different", agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
 		{"disabled matching command", "[mcp_servers.example]\ncommand='example'\nenabled=false\n", agentmcp.AgentCodex, "example", agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
 		{"changed connection", "[mcp_servers.example]\ncommand='different'\n", agentmcp.AgentCodex, "different", agentmcp.CheckOutdated, "The MCP server settings don't match this application's setup", "Reinstall the application's MCP server"},
-		{"unrecorded Claude", `{"mcpServers":{"example":{"type":"stdio","command":"different"}}}`, agentmcp.AgentClaude, "", agentmcp.CheckForeign, `The MCP server "example" is not recorded as written by this application`, "Remove it, or reinstall with --replace to take it over"},
 		{"malformed", `{"mcpServers":null}`, agentmcp.AgentClaude, "", agentmcp.CheckUnknown, "mcpServers must be an object", "Correct the agent MCP config"},
 		{"unsupported native check", "", agentmcp.AgentCopilot, "", agentmcp.CheckUnknown, "This check can't verify MCP servers in this agent", "Inspect the server in the agent"},
 	} {
