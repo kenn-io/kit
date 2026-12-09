@@ -108,7 +108,7 @@ func encodeEmbedding(v []float32, format string) any {
 // Handler serves the Kit embedding HTTP contract for the named models.
 func Handler(backend embedclient.Backend, models []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !checkKitRoute(w, r) {
+		if !checkKitRoute(w, r, false) {
 			return
 		}
 		serveKit(w, r, backend, maxRequestBody, func(model string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
@@ -119,7 +119,7 @@ func Handler(backend embedclient.Backend, models []string) http.Handler {
 				return 0, failure
 			}
 			return dims, nil
-		})
+		}, nil)
 	})
 }
 
@@ -143,9 +143,9 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.MarshalWrite(w, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
-func checkKitRoute(w http.ResponseWriter, r *http.Request) bool {
+func checkKitRoute(w http.ResponseWriter, r *http.Request, lookup bool) bool {
 	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
-	if !openai && !strings.HasSuffix(r.URL.Path, "/embed") {
+	if !openai && !strings.HasSuffix(r.URL.Path, "/embed") && (!lookup || !strings.HasSuffix(r.URL.Path, "/lookup")) {
 		http.NotFound(w, r)
 		return false
 	}
@@ -157,19 +157,10 @@ func checkKitRoute(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure)) {
+func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure), store func([]embedclient.Input, [][]float32)) {
 	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			message := "request exceeds 64 MiB"
-			if maxBody < maxRequestBody {
-				message = "request exceeds byte limit"
-			}
-			writeError(w, 413, "input_too_long", message)
-		} else {
-			writeError(w, 400, "invalid_request", "could not read body")
-		}
+	body, ok := readBody(w, r, maxBody)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -271,29 +262,12 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		writeError(w, 503, "unavailable", "embedding failed")
 		return
 	}
-	if len(vectors) != len(req.Inputs) {
+	if len(vectors) != len(req.Inputs) || !validVectors(vectors, req.Dimensions) {
 		writeError(w, 500, "internal_error", "invalid backend response")
 		return
 	}
-	for _, v := range vectors {
-		if len(v) == 0 || (req.Dimensions > 0 && len(v) != req.Dimensions) {
-			writeError(w, 500, "internal_error", "invalid backend response")
-			return
-		}
-		nonzero := false
-		for _, x := range v {
-			if x != 0 {
-				nonzero = true
-			}
-			if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
-				writeError(w, 500, "internal_error", "invalid backend response")
-				return
-			}
-		}
-		if !nonzero {
-			writeError(w, 500, "internal_error", "invalid backend response")
-			return
-		}
+	if store != nil {
+		store(req.Inputs, vectors)
 	}
 	data := make([]item, len(vectors))
 	for i, v := range vectors {
@@ -308,4 +282,46 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		out["object"] = "list"
 	}
 	_ = json.MarshalWrite(w, out)
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, maxBody int64) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			message := "request exceeds 64 MiB"
+			if maxBody < maxRequestBody {
+				message = "request exceeds byte limit"
+			}
+			writeError(w, 413, "input_too_long", message)
+		} else {
+			writeError(w, 400, "invalid_request", "could not read body")
+		}
+		return nil, false
+	}
+	return body, true
+}
+
+func validVector(v []float32, dims int) bool {
+	if len(v) == 0 || (dims > 0 && len(v) != dims) {
+		return false
+	}
+	nonzero := false
+	for _, x := range v {
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return false
+		}
+		if x != 0 {
+			nonzero = true
+		}
+	}
+	return nonzero
+}
+
+func validVectors(vectors [][]float32, dims int) bool {
+	for _, v := range vectors {
+		if !validVector(v, dims) {
+			return false
+		}
+	}
+	return true
 }

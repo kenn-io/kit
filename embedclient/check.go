@@ -238,7 +238,7 @@ func (t *checkTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := jsonv2.Unmarshal(body, &result); err != nil {
 		return nil, err
 	}
-	if _, err := orderItems(result.Data, len(result.Data), true); err != nil {
+	if _, err := orderItems(result.Data, nil, len(result.Data), true); err != nil {
 		return nil, &checkContractError{message: "response indexes must be present, unique, and in range"}
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))

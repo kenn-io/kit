@@ -4,8 +4,11 @@
 // /v1/embeddings. Handler serves the Kit request at paths ending in /embed
 // and OpenAI text requests at paths ending in /embeddings, both from one
 // embedclient.Backend. Proxy serves the same contract on an application
-// listener for authorized callers pinned to one model. kennembed serves
-// /v1/embed through Handler and keeps its own /v1/embeddings handler and usage
+// listener for authorized callers pinned to one model. An optional cache keys
+// validated vectors by scope, vector identity, role, and SHA-256 of text as sent;
+// lookups are charged to the request limiter and require a nonblank scope.
+// kennembed serves /v1/embed through Handler and keeps its own /v1/embeddings
+// handler and usage
 // response. The HTTP contract is at
 // https://github.com/kenn-io/kit/blob/main/docs/embedding-http.md.
 // Indexed float or base64 float32 vectors use mean pooling and L2

@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-09T12:47:30Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-09T14:23:59Z" }
 ---
 
 # Embedding HTTP contract
@@ -192,7 +192,25 @@ set `AllowDocuments` to allow document inputs too. Both HTTP routes enforce
 the model, dimension, role, and principal limits before calling the backend.
 `embedclient.Check` probes a document role, so run it against a gateway with `AllowDocuments` enabled or expect 403 from a query-only gateway.
 A query-only gateway answers `/embeddings` with 403 `forbidden` unless the request sets `input_type` to `query`.
-The request limiter counts only requests admitted to the backend. Refused
+The request limiter charges admitted `/embed`, `/embeddings`, and `/lookup` requests. Refused
 requests can still consume body-reading and parsing work without being charged;
 an application that needs an earlier throttle can add one in `Authorize` or
 on its listener.
+
+## Hash lookup
+
+A gateway configured with `ProxyOptions.Cache` also serves `POST {base}/lookup`. The application supplies `VectorCache` storage and a nonblank `Principal.CacheScope` for each authorized principal. A blank scope is a 500 `internal_error`. Scope isolates cache entries; use the same scope only for principals allowed to share vectors.
+
+```json
+{
+  "model": "example-model",
+  "dimensions": 768,
+  "vector_space": "optional-vector-identity",
+  "encoding_format": "float",
+  "inputs": [{"role": "document", "sha256": "<64 lowercase hex characters>"}]
+}
+```
+
+The hash is SHA-256 of the exact UTF-8 text sent to `/embed`, including prefixes and suffixes. This hashes what the gateway sees and encodes, rather than combining `InputIdentity` with a raw chunk hash. The key also includes the scope, the gateway descriptor's vector identity, and the role. If supplied, `vector_space` must match that identity. Omitting `vector_space` skips the revision check, as `/embed` does. Callers needing the check must obtain the gateway descriptor's `VectorIdentity` fingerprint from the gateway operator and pass it as the gateway's published vector identity. The response contains `model`, indexed `data` vectors, and a `missing` array of indexes; together they cover every input exactly once. `encoding_format` accepts `float` or `base64` as on `/embed`.
+
+Embedding requests populate the cache after vector validation; lookup never calls the provider. Lookup uses the same authorization, body, role, count and request-rate limits as embedding. Applications serving `/lookup` should set `MaxInputs` to limit the number of vectors returned per request. A cache read failure returns 503 `unavailable`; malformed cache results return 500. A cached vector with the wrong dimension, non-finite values, or all zero values fails the entire lookup with 500 `internal_error`, causing `LookupEncodeFunc` to fail the fill. A gateway without a cache returns 404 for lookup. `LookupEncodeFunc` requires a gateway with a cache; it hashes its supplied strings without adding affixes, and sends only misses to `/embed`. It fails on lookup errors rather than sending all text as a fallback. Concurrent cold requests can both embed the same text.

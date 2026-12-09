@@ -244,23 +244,29 @@ func (c *Client) EmbedTexts(ctx context.Context, role embedconfig.Role, texts []
 // cosine pipeline from a different distance.
 func (c *Client) EncodeFunc(role embedconfig.Role) vector.EncodeFunc {
 	return func(ctx context.Context, texts []string) ([][]float32, error) {
-		if len(texts) == 0 {
-			return nil, nil
-		}
-		switch role {
-		case embedconfig.RoleDocument, embedconfig.RoleQuery:
-		default:
-			return nil, errors.New("embed role must be document or query")
-		}
-		inputs := make([]embedmodel.Content, len(texts))
-		for i, text := range texts {
-			if embedmodel.BlankText(text) {
-				return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
-			}
-			inputs[i] = embedmodel.Content{Role: role, Kind: embedmodel.KindText, Text: text}
+		inputs, err := textInputs(role, texts)
+		if err != nil || len(inputs) == 0 {
+			return nil, err
 		}
 		return c.embed(ctx, inputs, false)
 	}
+}
+
+func textInputs(role embedconfig.Role, texts []string) ([]embedmodel.Content, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	if role != embedconfig.RoleDocument && role != embedconfig.RoleQuery {
+		return nil, errors.New("embed role must be document or query")
+	}
+	inputs := make([]embedmodel.Content, len(texts))
+	for i, text := range texts {
+		if embedmodel.BlankText(text) {
+			return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
+		}
+		inputs[i] = embedmodel.Content{Role: role, Kind: embedmodel.KindText, Text: text}
+	}
+	return inputs, nil
 }
 
 type encoded struct {

@@ -811,13 +811,19 @@ func TestKitOpenAIInputForms(t *testing.T) {
 	}
 }
 
-type recordingBackend struct{ inputs []embedclient.Input }
+type recordingBackend struct {
+	inputs   []embedclient.Input
+	byLength bool
+}
 
 func (b *recordingBackend) Encode(_ context.Context, _ int, in []embedclient.Input) ([][]float32, error) {
-	b.inputs = in
+	b.inputs = append(b.inputs, in...)
 	out := make([][]float32, len(in))
 	for i := range out {
 		out[i] = []float32{0.6, 0.8}
+		if b.byLength {
+			out[i] = []float32{float32(len(in[i].Text)), 1}
+		}
 	}
 	return out, nil
 }
