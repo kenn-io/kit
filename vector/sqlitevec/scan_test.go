@@ -143,11 +143,25 @@ func TestScanMatchesVec0(t *testing.T) {
 				db, store = scanFixtureOf(t, filepath.Join(t.TempDir(), "vec.db"), 60, tc.dims, tc.query)
 			}
 			rng := rand.New(rand.NewPCG(3, 4))
-			for _, limit := range []int{1, 5, 40, 4096} {
+			// closeCutoff picks a limit that separates two rows within the bound.
+			const closeCutoff = 0
+			for _, limit := range []int{1, 5, 40, closeCutoff, 4096} {
 				query := tc.query(rng)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
-				want := runReads(t, store, query, limit)
 				full := vec0Neighbors(t, db, store, query)
+				if limit == closeCutoff {
+					for i := 1; i < len(full) && limit == closeCutoff; i++ {
+						if full[i].distance-full[i-1].distance <= distanceBound(tc.dims) {
+							limit = i
+						}
+					}
+					if tc.name == "distinct" {
+						require.Equal(t, closeCutoff, limit, "distinct rows are all farther apart than the bound")
+						continue
+					}
+					require.NotEqual(t, closeCutoff, limit, "the fixture has two rows within the bound")
+				}
+				want := runReads(t, store, query, limit)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
 				var scans atomic.Int32
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
@@ -183,33 +197,47 @@ func vec0Neighbors(t *testing.T, db *sql.DB, store *sqlitevec.Store[int64, int64
 	return neighbors
 }
 
-// assertMatchesWithinBound splits full, vec0's whole result, into proximity
-// groups in vec0's order: a neighbor starts a new group when its distance
-// exceeds that of the group's first neighbor by more than 2*dims*2^-24, so
-// every pair in a group is within that bound. The hit at each rank must come
-// from the group vec0 has at that rank: hits move only within a group, which
-// may straddle the limit, and groups keep vec0's order. Each hit's score must also be within the bound of vec0's score for the
-// same hit, plus 2^-24 because scores are rounded to float32.
+// distanceBound is the most a scanned cosine distance may differ from vec0's.
+func distanceBound(dims int) float64 {
+	return 2 * float64(dims) * 0x1p-24
+}
+
+// assertMatchesWithinBound compares got with full, vec0's whole result in
+// order. Two hits may be in the opposite order from vec0 only if their vec0
+// distances differ by at most distanceBound. A hit from outside vec0's top
+// len(want) may replace one inside it only if those two are that close. Each
+// hit's score must be within the bound of vec0's score for the same hit, plus
+// 2^-24 because scores are rounded to float32.
 func assertMatchesWithinBound(t *testing.T, want, got []vector.Hit[int64], full []vec0Neighbor, dims, limit int) {
 	t.Helper()
 	require.Len(t, got, len(want), "limit %d", limit)
-	bound := 2 * float64(dims) * 0x1p-24
-	group := make([]int, len(full))
-	for i, first := 1, 0; i < len(full); i++ {
-		group[i] = group[i-1]
-		if full[i].distance-full[first].distance > bound {
-			group[i]++
-			first = i
-		}
-	}
+	bound := distanceBound(dims)
+	ranks := make([]int, len(got)) // vec0's rank of each returned hit
 	returned := make([]bool, len(full))
 	for i, hit := range got {
 		j := slices.IndexFunc(full, func(n vec0Neighbor) bool { return sameHitIdentity(n.hit, hit) })
 		require.GreaterOrEqual(t, j, 0, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, hit)
 		require.False(t, returned[j], "limit %d rank %d: hit %v returned twice", limit, i, hit)
 		returned[j] = true
-		require.Equal(t, group[i], group[j], "limit %d rank %d: hit %v is vec0's rank %d, in another group", limit, i, hit, j)
+		ranks[i] = j
 		require.InDelta(t, full[j].hit.Score, hit.Score, bound+0x1p-24, "limit %d rank %d: hit %v", limit, i, hit)
+	}
+	for i, earlier := range ranks {
+		for _, later := range ranks[i+1:] {
+			if earlier > later {
+				require.LessOrEqual(t, full[earlier].distance-full[later].distance, bound, "limit %d: vec0 ranks %d and %d swapped", limit, later, earlier)
+			}
+		}
+	}
+	for _, in := range ranks {
+		if in < len(want) {
+			continue
+		}
+		for out := range want {
+			if !returned[out] {
+				require.LessOrEqual(t, full[in].distance-full[out].distance, bound, "limit %d: vec0 rank %d replaced rank %d", limit, in, out)
+			}
+		}
 	}
 }
 
