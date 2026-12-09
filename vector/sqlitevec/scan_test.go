@@ -135,64 +135,79 @@ func TestScanMatchesVec0(t *testing.T) {
 		{name: "correlated 768", dims: 768, query: correlatedVector(768)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var db *sql.DB
 			var store *sqlitevec.Store[int64, int64]
 			if tc.dims == scanDims {
-				_, store = scanFixture(t, 60, tc.ties)
+				db, store = scanFixture(t, 60, tc.ties)
 			} else {
-				_, store = scanFixtureOf(t, filepath.Join(t.TempDir(), "vec.db"), 60, tc.dims, tc.query)
+				db, store = scanFixtureOf(t, filepath.Join(t.TempDir(), "vec.db"), 60, tc.dims, tc.query)
 			}
 			rng := rand.New(rand.NewPCG(3, 4))
 			for _, limit := range []int{1, 5, 40, 4096} {
 				query := tc.query(rng)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
 				want := runReads(t, store, query, limit)
-				allWant := want
-				if limit < maxVec0Window {
-					allWant = runReads(t, store, query, maxVec0Window)
-				}
+				full := vec0Neighbors(t, db, store, query)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
 				var scans atomic.Int32
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
 				got := runReads(t, store, query, limit)
 				require.Equal(t, int32(3), scans.Load(), "limit %d: each of the three reads ran the scan", limit)
-				assertMatchesWithinBound(t, want, got, allWant, tc.dims, limit)
+				assertMatchesWithinBound(t, want, got, full, tc.dims, limit)
 			}
 		})
 	}
 }
 
-// assertMatchesWithinBound requires each hit's distance within 2*dims*2^-24 of
-// vec0's. Hits whose vec0 distances are that close may swap places or cross the
-// limit; all others keep vec0's order.
-func assertMatchesWithinBound(t *testing.T, want, got, allWant []vector.Hit[int64], dims, limit int) {
+type vec0Neighbor struct {
+	hit      vector.Hit[int64]
+	distance float64
+}
+
+// vec0Neighbors returns every current neighbor in vec0's order with its raw
+// distance. BuildCandidateQuery always reads through vec0.
+func vec0Neighbors(t *testing.T, db *sql.DB, store *sqlitevec.Store[int64, int64], query vector.Vector) []vec0Neighbor {
+	t.Helper()
+	q, err := store.BuildCandidateQuery(t.Context(), db, 1, query, sqlitevec.CandidateQuery{CandidateLimit: maxVec0Window})
+	require.NoError(t, err)
+	neighbors, err := q.All(t.Context(), db, func(rows *sql.Rows) (vec0Neighbor, error) {
+		var n vec0Neighbor
+		if err := rows.Scan(&n.hit.Doc, &n.hit.ChunkIndex, &n.hit.Revision, &n.distance); err != nil {
+			return n, err
+		}
+		var err error
+		n.hit.Score, err = sqlitevec.ScoreFromDistance(n.distance)
+		return n, err
+	})
+	require.NoError(t, err)
+	return neighbors
+}
+
+// assertMatchesWithinBound splits full, vec0's whole result, into proximity
+// groups: a neighbor joins the previous one's group when their distances differ
+// by at most 2*dims*2^-24. The hit at each rank must come from the group vec0
+// has at that rank, so hits move only within a group, which may straddle the
+// limit. Each hit's score must also be within the bound of vec0's score for the
+// same hit, plus 2^-24 because scores are rounded to float32.
+func assertMatchesWithinBound(t *testing.T, want, got []vector.Hit[int64], full []vec0Neighbor, dims, limit int) {
 	t.Helper()
 	require.Len(t, got, len(want), "limit %d", limit)
 	bound := 2 * float64(dims) * 0x1p-24
-	// A score is 1-distance rounded to float32, which can add 2^-24 between
-	// two scores in [-1, 1].
-	scoreBound := bound + 0x1p-24
-	ref := make([]float64, len(got)) // vec0's score for each returned hit
-	returned := make([]bool, len(allWant))
+	group := make([]int, len(full))
+	for i := 1; i < len(full); i++ {
+		group[i] = group[i-1]
+		if full[i].distance-full[i-1].distance > bound {
+			group[i]++
+		}
+	}
+	returned := make([]bool, len(full))
 	for i, hit := range got {
-		j := slices.IndexFunc(allWant, func(w vector.Hit[int64]) bool { return sameHitIdentity(w, hit) })
+		j := slices.IndexFunc(full, func(n vec0Neighbor) bool { return sameHitIdentity(n.hit, hit) })
 		require.GreaterOrEqual(t, j, 0, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, hit)
 		require.False(t, returned[j], "limit %d rank %d: hit %v returned twice", limit, i, hit)
 		returned[j] = true
-		ref[i] = float64(allWant[j].Score)
-		require.InDelta(t, ref[i], float64(hit.Score), scoreBound, "limit %d rank %d: hit %v", limit, i, hit)
-	}
-	if len(got) == 0 {
-		return
-	}
-	lowest := ref[0]
-	for i, score := range ref {
-		require.LessOrEqual(t, score, lowest+scoreBound, "limit %d rank %d: ranked after a hit vec0 puts clearly below it", limit, i)
-		lowest = min(lowest, score)
-	}
-	for j, w := range allWant {
-		if !returned[j] {
-			require.LessOrEqual(t, float64(w.Score), lowest+scoreBound, "limit %d: left out %v, which vec0 puts clearly above a returned hit", limit, w)
-		}
+		require.Equal(t, group[i], group[j], "limit %d rank %d: hit %v is vec0's rank %d, in another group", limit, i, hit, j)
+		require.InDelta(t, full[j].hit.Score, hit.Score, bound+0x1p-24, "limit %d rank %d: hit %v", limit, i, hit)
 	}
 }
 
