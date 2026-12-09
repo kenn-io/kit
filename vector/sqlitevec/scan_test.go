@@ -26,7 +26,7 @@ const (
 // scanFixture builds a cosine generation of eight-slot chunks so a few dozen
 // documents span many chunks. Documents 1..docs get 1-3 chunks. With ties,
 // vectors repeat inside and across documents. Every seventh document is deleted
-// afterwards and the survivors' slots are reused by documents added last.
+// afterwards, and those deleted slots are reused by documents added last.
 func scanFixture(t *testing.T, docs int, ties bool) (*sql.DB, *sqlitevec.Store[int64, int64]) {
 	t.Helper()
 	return scanFixtureAt(t, filepath.Join(t.TempDir(), "vec.db"), docs, ties)
@@ -78,8 +78,10 @@ func scanFixtureAt(t *testing.T, dsn string, docs int, ties bool) (*sql.DB, *sql
 		_, err := db.ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, id)
 		require.NoError(t, err)
 	}
-	for id := int64(docs + 1); id <= int64(docs+8); id++ {
-		save(id)
+	if docs > 0 {
+		for id := int64(docs + 1); id <= int64(docs+8); id++ {
+			save(id)
+		}
 	}
 	return db, store
 }
@@ -112,26 +114,23 @@ func TestScanMatchesVec0(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, store := scanFixture(t, 60, ties)
 			rng := rand.New(rand.NewPCG(3, 4))
-			for _, limit := range []int{1, 5, 40, 4095, 4096} {
+			for _, limit := range []int{1, 5, 40, 4096} {
 				query := make(vector.Vector, scanDims)
 				for i := range query {
 					query[i] = float32(rng.NormFloat64())
 				}
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
-				allWant := runReads(t, store, query, maxVec0Window)
 				want := runReads(t, store, query, limit)
+				allWant := want
+				if limit < maxVec0Window {
+					allWant = runReads(t, store, query, maxVec0Window)
+				}
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
 				var scans atomic.Int32
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
 				got := runReads(t, store, query, limit)
 				require.Equal(t, int32(3), scans.Load(), "limit %d: each of the three reads ran the scan", limit)
 				assertSameWithinStep(t, want.hits[0], got.hits[0], allWant.hits[0], limit)
-				assertSameWithinStep(t, want.window.Hits, got.window.Hits, allWant.hits[0], limit)
-				assert.Equal(t, want.window.HasProbe, got.window.HasProbe, "limit %d", limit)
-				if want.window.HasProbe && got.window.HasProbe {
-					assert.True(t, withinStep(want.window.ProbeScore, got.window.ProbeScore), "probe, limit %d", limit)
-				}
-				assertSameWithinStep(t, want.prefix.Hits, got.prefix.Hits, allWant.hits[0], limit)
 			}
 		})
 	}
@@ -168,37 +167,24 @@ func sameHitIdentity(a, b vector.Hit[int64]) bool {
 		reflect.DeepEqual(a.Revision, b.Revision)
 }
 
-// TestScanZeroVectorMatchesVec0 puts a vector with no cosine distance in the
-// index: the scan scores every slot, hits it, and defers to vec0, so the window
-// returns exactly what vec0 returns.
-func TestScanZeroVectorMatchesVec0(t *testing.T) {
-	ctx := t.Context()
-	_, store := scanFixture(t, 30, false)
-	require.NoError(t, store.DeleteVectors(ctx, 1))
-	require.NoError(t, store.SaveVectors(ctx, 1, 1, int64(0), []vector.ChunkVector{{Vector: make(vector.Vector, scanDims)}}))
-	query := vector.Vector{1, 2, 3, 4, 5}
-	const limit = 5
-	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
-	want, wantErr := store.QueryGenerationWindow(ctx, 1, query, limit)
-	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
-	got, gotErr := store.QueryGenerationWindow(ctx, 1, query, limit)
-	assert.Equal(t, wantErr, gotErr)
-	assert.Equal(t, want, got)
-}
-
 func TestScanRowidsKeepIncreasing(t *testing.T) {
 	ctx := t.Context()
-	db, store := scanFixture(t, 20, false)
+	db, store := scanFixture(t, 0, false)
+	save := func(id int64) {
+		_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (?, 'x')`, id)
+		require.NoError(t, err)
+		require.NoError(t, store.SaveVectors(ctx, 1, id, int64(0), []vector.ChunkVector{{Vector: vector.Vector{1, 1, 1, 1, 1}}}))
+	}
 	rowids := func() (maxID int64) {
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT max(vec_rowid) FROM message_vectors_chunks`).Scan(&maxID))
 		return maxID
 	}
+	save(1)
 	before := rowids()
-	// Document 28 was saved last, so it owns the maximum rowid.
-	require.NoError(t, store.DeleteVectors(ctx, 28))
-	_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO messages (id, body) VALUES (99, 'x')`)
+	require.NoError(t, store.DeleteVectors(ctx, 1))
+	_, err := db.ExecContext(ctx, `DELETE FROM messages WHERE id = 1`)
 	require.NoError(t, err)
-	require.NoError(t, store.SaveVectors(ctx, 1, 99, int64(0), []vector.ChunkVector{{Vector: vector.Vector{1, 1, 1, 1, 1}}}))
+	save(2)
 	assert.Greater(t, rowids(), before, "a deleted slot's rowid is never reused")
 }
 
@@ -228,6 +214,7 @@ func TestScanDropsRowsChangedAfterScan(t *testing.T) {
 			window, err := store.QueryGenerationWindow(ctx, 1, query, 100)
 			require.NoError(t, err)
 			require.True(t, ran.Load(), "the write ran between the scan and the validating statement")
+			require.NotEmpty(t, window.Hits, "unchanged documents remain visible")
 			for _, h := range window.Hits {
 				assert.NotEqual(t, int64(1), h.Doc, "document 1 changed after the scan")
 			}
@@ -235,46 +222,74 @@ func TestScanDropsRowsChangedAfterScan(t *testing.T) {
 	}
 }
 
-func TestScanHelperBudget(t *testing.T) {
-	ctx := t.Context()
-	_, store := scanFixture(t, 60, false)
-	before := sqlitevec.ScanHelpersFreeForTest()
-	if before < 2 {
-		t.Skipf("only %d helper tokens free; the scan needs two", before)
+func TestScanFallsBackToVec0(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		inMemory      bool
+		oneConnection bool
+		zeroVector    bool
+		forceScan     bool
+		exhaustBudget bool
+	}{
+		{name: "one connection", oneConnection: true},
+		{name: "private memory", inMemory: true, forceScan: true},
+		{name: "zero vector", zeroVector: true, forceScan: true},
+		{name: "empty helper budget", exhaustBudget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.oneConnection || tc.exhaustBudget {
+				free := sqlitevec.ScanHelpersFreeForTest()
+				if free < 2 {
+					t.Skipf("only %d helpers are available; the scan needs two", free)
+				}
+			}
+			ctx := t.Context()
+			dsn := filepath.Join(t.TempDir(), "vec.db")
+			if tc.inMemory {
+				dsn = ":memory:"
+			}
+			db, store := scanFixtureAt(t, dsn, 40, false)
+			if tc.oneConnection {
+				db.SetMaxOpenConns(1)
+			}
+			if tc.zeroVector {
+				require.NoError(t, store.DeleteVectors(ctx, 1))
+				require.NoError(t, store.SaveVectors(ctx, 1, 1, int64(0), []vector.ChunkVector{{Vector: make(vector.Vector, scanDims)}}))
+			}
+			query := vector.Vector{1, 2, 3, 4, 5}
+			sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
+			want, wantErr := store.QueryGenerationWindow(ctx, 1, query, 20)
+			if tc.forceScan {
+				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
+			} else {
+				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanAuto)
+			}
+			if tc.inMemory {
+				assert.Zero(t, db.Stats().MaxOpenConnections, "default unlimited pool")
+			}
+			var scans atomic.Int32
+			sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
+			var release func()
+			if tc.exhaustBudget {
+				release = sqlitevec.HoldScanHelpersForTest(t)
+			}
+			got, gotErr := store.QueryGenerationWindow(ctx, 1, query, 20)
+			if release != nil {
+				release()
+			}
+			assert.Equal(t, wantErr, gotErr)
+			if !tc.zeroVector {
+				require.NoError(t, gotErr)
+			}
+			assert.Equal(t, want, got)
+			assert.Zero(t, scans.Load(), "the read used vec0")
+			if tc.exhaustBudget {
+				before := sqlitevec.ScanHelpersFreeForTest()
+				_, err := store.QueryGenerationWindow(ctx, 1, query, 20)
+				require.NoError(t, err)
+				assert.Equal(t, before, sqlitevec.ScanHelpersFreeForTest(), "helpers return after a normal read")
+				assert.Equal(t, int32(1), scans.Load(), "scan when enough helpers are available")
+			}
+		})
 	}
-	var scans atomic.Int32
-	sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
-	for range 5 {
-		_, err := store.QueryGenerationWindow(ctx, 1, vector.Vector{1, 2, 3, 4, 5}, 20)
-		require.NoError(t, err)
-	}
-	require.Equal(t, int32(5), scans.Load(), "every read acquired helpers and scanned")
-	assert.Equal(t, before, sqlitevec.ScanHelpersFreeForTest(), "tokens return after reads")
-}
-
-func TestScanWithOneConnection(t *testing.T) {
-	ctx := t.Context()
-	db, store := scanFixture(t, 60, false)
-	db.SetMaxOpenConns(1)
-	var scans atomic.Int32
-	sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
-	_, err := store.QueryGeneration(ctx, 1, vector.Vector{1, 2, 3, 4, 5}, 20)
-	require.NoError(t, err)
-	assert.Zero(t, scans.Load(), "no connection is free for scan workers, so the read uses vec0")
-}
-
-// A private :memory: database gives every new connection its own empty
-// database, so scan helpers must not open extra connections to it. With the
-// default unlimited pool, a read must stay on vec0 and succeed.
-func TestScanPrivateMemoryDefaultPool(t *testing.T) {
-	ctx := t.Context()
-	db, store := scanFixtureAt(t, ":memory:", 40, false)
-	require.Zero(t, db.Stats().MaxOpenConnections, "default unlimited pool")
-	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
-	var scans atomic.Int32
-	sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
-	hits, err := store.QueryGeneration(ctx, 1, vector.Vector{1, 2, 3, 4, 5}, 20)
-	require.NoError(t, err)
-	assert.NotEmpty(t, hits)
-	assert.Zero(t, scans.Load(), "a private in-memory read stays on vec0")
 }

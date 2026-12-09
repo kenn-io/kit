@@ -2,6 +2,7 @@ package sqlitevec
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"go.kenn.io/kit/search/sqlquery"
@@ -64,4 +65,18 @@ func ScanHelpersFreeForTest() int {
 	}
 	scanHelpers.Release(int64(free))
 	return free
+}
+
+// HoldScanHelpersForTest drains the helper budget and returns a function that
+// restores it. The test cleanup also restores the budget if the test fails.
+func HoldScanHelpersForTest(tb testing.TB) func() {
+	tb.Helper()
+	var held int64
+	for scanHelpers.TryAcquire(1) {
+		held++
+	}
+	var once sync.Once
+	release := func() { once.Do(func() { scanHelpers.Release(held) }) }
+	tb.Cleanup(release)
+	return release
 }
