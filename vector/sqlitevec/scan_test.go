@@ -23,30 +23,33 @@ const (
 )
 
 // scanFixture builds a cosine generation of eight-slot chunks so a few dozen
-// documents span many chunks. Documents 1..docs get 1-3 chunks. With ties,
-// vectors repeat inside and across documents. Every seventh document is deleted
-// afterwards, and those deleted slots are reused by documents added last.
-func scanFixture(t *testing.T, docs int, ties bool) (*sql.DB, *sqlitevec.Store[int64, int64]) {
+// documents span many chunks. Documents 1..docs get 1-3 chunks from gen. Every
+// seventh document is deleted afterwards, and those deleted slots are reused by
+// documents added last.
+func scanFixture(t *testing.T, docs, dims int, gen func(*rand.Rand) vector.Vector) (*sql.DB, *sqlitevec.Store[int64, int64]) {
 	t.Helper()
-	return scanFixtureAt(t, filepath.Join(t.TempDir(), "vec.db"), docs, ties)
+	return scanFixtureAt(t, filepath.Join(t.TempDir(), "vec.db"), docs, dims, gen)
 }
 
-func scanFixtureAt(t *testing.T, dsn string, docs int, ties bool) (*sql.DB, *sqlitevec.Store[int64, int64]) {
-	t.Helper()
-	return scanFixtureOf(t, dsn, docs, scanDims, func(rng *rand.Rand) vector.Vector {
-		v := make(vector.Vector, scanDims)
-		for i := range v {
-			if ties {
-				v[i] = float32(rng.IntN(3) - 1)
-			} else {
-				v[i] = float32(rng.NormFloat64())
-			}
-		}
-		if ties && v[0] == 0 && v[1] == 0 {
-			v[0] = 1
-		}
-		return v
-	})
+func normalVector(rng *rand.Rand) vector.Vector {
+	v := make(vector.Vector, scanDims)
+	for i := range v {
+		v[i] = float32(rng.NormFloat64())
+	}
+	return v
+}
+
+// tiedVector draws each component from -1, 0 and 1, so vectors repeat inside
+// and across documents.
+func tiedVector(rng *rand.Rand) vector.Vector {
+	v := make(vector.Vector, scanDims)
+	for i := range v {
+		v[i] = float32(rng.IntN(3) - 1)
+	}
+	if v[0] == 0 && v[1] == 0 {
+		v[0] = 1
+	}
+	return v
 }
 
 // correlatedVector is a shared direction plus noise of a random size, so
@@ -62,7 +65,7 @@ func correlatedVector(dims int) func(*rand.Rand) vector.Vector {
 	}
 }
 
-func scanFixtureOf(t *testing.T, dsn string, docs, dims int, gen func(*rand.Rand) vector.Vector) (*sql.DB, *sqlitevec.Store[int64, int64]) {
+func scanFixtureAt(t *testing.T, dsn string, docs, dims int, gen func(*rand.Rand) vector.Vector) (*sql.DB, *sqlitevec.Store[int64, int64]) {
 	t.Helper()
 	ctx := t.Context()
 	db, err := openSQLiteTestDB(t, dsn)
@@ -117,49 +120,31 @@ func runReads(t *testing.T, store *sqlitevec.Store[int64, int64], query vector.V
 }
 
 func TestScanMatchesVec0(t *testing.T) {
-	normal := func(rng *rand.Rand) vector.Vector {
-		v := make(vector.Vector, scanDims)
-		for i := range v {
-			v[i] = float32(rng.NormFloat64())
-		}
-		return v
-	}
 	for _, tc := range []struct {
-		name  string
-		dims  int
-		ties  bool
-		query func(*rand.Rand) vector.Vector
+		name       string
+		dims       int
+		gen, query func(*rand.Rand) vector.Vector
 	}{
-		{name: "distinct", dims: scanDims, query: normal},
-		{name: "ties", dims: scanDims, ties: true, query: normal},
-		{name: "correlated 768", dims: 768, query: correlatedVector(768)},
+		{name: "distinct", dims: scanDims, gen: normalVector, query: normalVector},
+		{name: "ties", dims: scanDims, gen: tiedVector, query: normalVector},
+		{name: "correlated 768", dims: 768, gen: correlatedVector(768), query: correlatedVector(768)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var db *sql.DB
-			var store *sqlitevec.Store[int64, int64]
-			if tc.dims == scanDims {
-				db, store = scanFixture(t, 60, tc.ties)
-			} else {
-				db, store = scanFixtureOf(t, filepath.Join(t.TempDir(), "vec.db"), 60, tc.dims, tc.query)
-			}
+			db, store := scanFixture(t, 60, tc.dims, tc.gen)
 			rng := rand.New(rand.NewPCG(3, 4))
-			// closeCutoff picks a limit that separates two rows within the bound.
-			const closeCutoff = 0
-			for _, limit := range []int{1, 5, 40, closeCutoff, 4096} {
+			// A limit of 0 becomes one that separates two rows within the bound.
+			for _, limit := range []int{1, 5, 40, 0, 4096} {
 				query := tc.query(rng)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
 				full := vec0Neighbors(t, db, store, query)
-				if limit == closeCutoff {
-					for i := 1; i < len(full) && limit == closeCutoff; i++ {
-						if full[i].distance-full[i-1].distance <= distanceBound(tc.dims) {
-							limit = i
-						}
+				for i := 1; i < len(full) && limit == 0; i++ {
+					if full[i].distance-full[i-1].distance <= distanceBound(tc.dims) {
+						limit = i
 					}
-					if tc.name == "distinct" {
-						require.Equal(t, closeCutoff, limit, "distinct rows are all farther apart than the bound")
-						continue
-					}
-					require.NotEqual(t, closeCutoff, limit, "the fixture has two rows within the bound")
+				}
+				if limit == 0 {
+					require.Equal(t, "distinct", tc.name, "the fixture has two rows within the bound")
+					continue
 				}
 				want := runReads(t, store, query, limit)
 				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
@@ -203,39 +188,29 @@ func distanceBound(dims int) float64 {
 }
 
 // assertMatchesWithinBound compares got with full, vec0's whole result in
-// order. Two hits may be in the opposite order from vec0 only if their vec0
-// distances differ by at most distanceBound. A hit from outside vec0's top
-// len(want) may replace one inside it only if those two are that close. Each
-// hit's score must be within the bound of vec0's score for the same hit, plus
-// 2^-24 because scores are rounded to float32.
+// order. Each hit's score must be within distanceBound of vec0's score for the
+// same hit, plus 2^-24 because scores are rounded to float32. A hit may come
+// before one vec0 ranks ahead of it, or replace one inside vec0's top
+// len(want), only if their vec0 distances differ by at most distanceBound.
 func assertMatchesWithinBound(t *testing.T, want, got []vector.Hit[int64], full []vec0Neighbor, dims, limit int) {
 	t.Helper()
 	require.Len(t, got, len(want), "limit %d", limit)
 	bound := distanceBound(dims)
-	ranks := make([]int, len(got)) // vec0's rank of each returned hit
-	returned := make([]bool, len(full))
+	pos := make([]int, len(full)) // each vec0 rank's position in got, len(got) when absent
+	for j := range pos {
+		pos[j] = len(got)
+	}
 	for i, hit := range got {
 		j := slices.IndexFunc(full, func(n vec0Neighbor) bool { return sameHitIdentity(n.hit, hit) })
 		require.GreaterOrEqual(t, j, 0, "limit %d rank %d: hit %v is absent from vec0's full result", limit, i, hit)
-		require.False(t, returned[j], "limit %d rank %d: hit %v returned twice", limit, i, hit)
-		returned[j] = true
-		ranks[i] = j
+		require.Equal(t, len(got), pos[j], "limit %d rank %d: hit %v returned twice", limit, i, hit)
+		pos[j] = i
 		require.InDelta(t, full[j].hit.Score, hit.Score, bound+0x1p-24, "limit %d rank %d: hit %v", limit, i, hit)
 	}
-	for i, earlier := range ranks {
-		for _, later := range ranks[i+1:] {
-			if earlier > later {
-				require.LessOrEqual(t, full[earlier].distance-full[later].distance, bound, "limit %d: vec0 ranks %d and %d swapped", limit, later, earlier)
-			}
-		}
-	}
-	for _, in := range ranks {
-		if in < len(want) {
-			continue
-		}
-		for out := range want {
-			if !returned[out] {
-				require.LessOrEqual(t, full[in].distance-full[out].distance, bound, "limit %d: vec0 rank %d replaced rank %d", limit, in, out)
+	for a := range full {
+		for b := a + 1; b < len(full); b++ {
+			if pos[b] < pos[a] {
+				require.LessOrEqual(t, full[b].distance-full[a].distance, bound, "limit %d: vec0 rank %d came before rank %d", limit, b, a)
 			}
 		}
 	}
@@ -249,7 +224,7 @@ func sameHitIdentity(a, b vector.Hit[int64]) bool {
 
 func TestScanRowidsKeepIncreasing(t *testing.T) {
 	ctx := t.Context()
-	db, store := scanFixture(t, 0, false)
+	db, store := scanFixture(t, 0, scanDims, normalVector)
 	save := func(id int64) {
 		_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (?, 'x')`, id)
 		require.NoError(t, err)
@@ -282,7 +257,7 @@ func TestScanDropsRowsChangedAfterScan(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			db, store := scanFixture(t, 30, false)
+			db, store := scanFixture(t, 30, scanDims, normalVector)
 			query := vector.Vector{1, 2, 3, 4, 5}
 			sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
 			sqlitevec.AfterScanForTest(t, func() { write(ctx, db, store) })
@@ -327,7 +302,7 @@ func TestScanFallsBackToVec0(t *testing.T) {
 			if tc.inMemory {
 				dsn = ":memory:"
 			}
-			db, store := scanFixtureAt(t, dsn, 40, false)
+			db, store := scanFixtureAt(t, dsn, 40, scanDims, normalVector)
 			if tc.oneConnection {
 				db.SetMaxOpenConns(1)
 			}
