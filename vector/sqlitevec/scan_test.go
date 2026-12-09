@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -171,7 +172,9 @@ func assertSameWithinStep(t *testing.T, want, got []vector.Hit[int64], limit int
 	cut := want[len(want)-1].Score
 	for i := range want {
 		require.LessOrEqual(t, scoreSteps(want[i].Score, got[i].Score), uint32(1), "limit %d rank %d", limit, i)
-		if want[i] == got[i] {
+		if want[i].Doc == got[i].Doc &&
+			want[i].ChunkIndex == got[i].ChunkIndex &&
+			reflect.DeepEqual(want[i].Revision, got[i].Revision) {
 			continue
 		}
 		near := scoreSteps(want[i].Score, cut) <= 1
