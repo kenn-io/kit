@@ -2,7 +2,6 @@ package sqlitevec
 
 import (
 	"context"
-	"sync"
 	"testing"
 
 	"go.kenn.io/kit/search/sqlquery"
@@ -57,26 +56,20 @@ func AfterScanForTest(tb testing.TB, fn func()) {
 	tb.Cleanup(func() { scanAfter.Store(nil) })
 }
 
-// ScanHelpersFreeForTest reports how many helper tokens the budget has free.
-func ScanHelpersFreeForTest() int {
-	free := 0
-	for scanHelpers.TryAcquire(1) {
-		free++
-	}
-	scanHelpers.Release(int64(free))
-	return free
-}
-
-// HoldScanHelpersForTest drains the helper budget and returns a function that
-// restores it. The test cleanup also restores the budget if the test fails.
-func HoldScanHelpersForTest(tb testing.TB) func() {
+// HoldScanHelpersForTest drains and restores the helper budget.
+func HoldScanHelpersForTest(tb testing.TB) (int, func()) {
 	tb.Helper()
 	var held int64
 	for scanHelpers.TryAcquire(1) {
 		held++
 	}
-	var once sync.Once
-	release := func() { once.Do(func() { scanHelpers.Release(held) }) }
+	released := false
+	release := func() {
+		if !released {
+			scanHelpers.Release(held)
+			released = true
+		}
+	}
 	tb.Cleanup(release)
-	return release
+	return int(held), release
 }

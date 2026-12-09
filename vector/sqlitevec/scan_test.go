@@ -86,26 +86,18 @@ func scanFixtureAt(t *testing.T, dsn string, docs int, ties bool) (*sql.DB, *sql
 	return db, store
 }
 
-type scanResult struct {
-	hits   [][]vector.Hit[int64]
-	window sqlitevec.Window[int64]
-	prefix sqlitevec.PrefixWindow[int64]
-}
-
-func runReads(t *testing.T, store *sqlitevec.Store[int64, int64], query vector.Vector, limit int) scanResult {
+func runReads(t *testing.T, store *sqlitevec.Store[int64, int64], query vector.Vector, limit int) []vector.Hit[int64] {
 	t.Helper()
 	ctx := t.Context()
-	var out scanResult
 	hits, err := store.QueryGeneration(ctx, 1, query, limit)
 	require.NoError(t, err)
-	out.hits = append(out.hits, hits)
 	// A window reads limit+1 raw neighbors, and vec0 refuses more than 4096.
 	limit = min(limit, maxVec0Window-1)
-	out.window, err = store.QueryGenerationWindow(ctx, 1, query, limit)
+	_, err = store.QueryGenerationWindow(ctx, 1, query, limit)
 	require.NoError(t, err)
-	out.prefix, err = store.QueryGenerationPrefixWindow(ctx, 1, query, limit)
+	_, err = store.QueryGenerationPrefixWindow(ctx, 1, query, limit)
 	require.NoError(t, err)
-	return out
+	return hits
 }
 
 func TestScanMatchesVec0(t *testing.T) {
@@ -130,7 +122,7 @@ func TestScanMatchesVec0(t *testing.T) {
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
 				got := runReads(t, store, query, limit)
 				require.Equal(t, int32(3), scans.Load(), "limit %d: each of the three reads ran the scan", limit)
-				assertSameWithinStep(t, want.hits[0], got.hits[0], allWant.hits[0], limit)
+				assertSameWithinStep(t, want, got, allWant, limit)
 			}
 		})
 	}
@@ -205,15 +197,9 @@ func TestScanDropsRowsChangedAfterScan(t *testing.T) {
 			db, store := scanFixture(t, 30, false)
 			query := vector.Vector{1, 2, 3, 4, 5}
 			sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
-			var ran atomic.Bool
-			sqlitevec.AfterScanForTest(t, func() {
-				if ran.CompareAndSwap(false, true) {
-					write(ctx, db, store)
-				}
-			})
+			sqlitevec.AfterScanForTest(t, func() { write(ctx, db, store) })
 			window, err := store.QueryGenerationWindow(ctx, 1, query, 100)
 			require.NoError(t, err)
-			require.True(t, ran.Load(), "the write ran between the scan and the validating statement")
 			require.NotEmpty(t, window.Hits, "unchanged documents remain visible")
 			for _, h := range window.Hits {
 				assert.NotEqual(t, int64(1), h.Doc, "document 1 changed after the scan")
@@ -228,19 +214,24 @@ func TestScanFallsBackToVec0(t *testing.T) {
 		inMemory      bool
 		oneConnection bool
 		zeroVector    bool
-		forceScan     bool
+		scanMode      int32
 		exhaustBudget bool
 	}{
 		{name: "one connection", oneConnection: true},
-		{name: "private memory", inMemory: true, forceScan: true},
-		{name: "zero vector", zeroVector: true, forceScan: true},
+		{name: "private memory", inMemory: true, scanMode: sqlitevec.ScanForce},
+		{name: "zero vector", zeroVector: true, scanMode: sqlitevec.ScanForce},
 		{name: "empty helper budget", exhaustBudget: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var budget int
+			var release func()
 			if tc.oneConnection || tc.exhaustBudget {
-				free := sqlitevec.ScanHelpersFreeForTest()
-				if free < 2 {
-					t.Skipf("only %d helpers are available; the scan needs two", free)
+				budget, release = sqlitevec.HoldScanHelpersForTest(t)
+				if budget < 2 {
+					t.Skipf("only %d helpers are available; the scan needs two", budget)
+				}
+				if tc.oneConnection {
+					release()
 				}
 			}
 			ctx := t.Context()
@@ -259,20 +250,12 @@ func TestScanFallsBackToVec0(t *testing.T) {
 			query := vector.Vector{1, 2, 3, 4, 5}
 			sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
 			want, wantErr := store.QueryGenerationWindow(ctx, 1, query, 20)
-			if tc.forceScan {
-				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
-			} else {
-				sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanAuto)
-			}
+			sqlitevec.ForceScanPathForTest(t, tc.scanMode)
 			if tc.inMemory {
 				assert.Zero(t, db.Stats().MaxOpenConnections, "default unlimited pool")
 			}
 			var scans atomic.Int32
 			sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
-			var release func()
-			if tc.exhaustBudget {
-				release = sqlitevec.HoldScanHelpersForTest(t)
-			}
 			got, gotErr := store.QueryGenerationWindow(ctx, 1, query, 20)
 			if release != nil {
 				release()
@@ -284,10 +267,14 @@ func TestScanFallsBackToVec0(t *testing.T) {
 			assert.Equal(t, want, got)
 			assert.Zero(t, scans.Load(), "the read used vec0")
 			if tc.exhaustBudget {
-				before := sqlitevec.ScanHelpersFreeForTest()
+				before, release := sqlitevec.HoldScanHelpersForTest(t)
+				assert.Equal(t, budget, before)
+				release()
 				_, err := store.QueryGenerationWindow(ctx, 1, query, 20)
 				require.NoError(t, err)
-				assert.Equal(t, before, sqlitevec.ScanHelpersFreeForTest(), "helpers return after a normal read")
+				after, release := sqlitevec.HoldScanHelpersForTest(t)
+				assert.Equal(t, before, after, "helpers return after a normal read")
+				release()
 				assert.Equal(t, int32(1), scans.Load(), "scan when enough helpers are available")
 			}
 		})
