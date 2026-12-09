@@ -224,8 +224,8 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 // fusing the multiply-add on any architecture.
 //
 // vec0's compiler may fuse, so each distance is within 2*d*2^-24 of vec0's,
-// absolute, for d dimensions. Rows whose vec0 distances are that close may
-// reorder, including across the limit; all others keep vec0's order.
+// absolute, for d dimensions. A pair may reorder only when its vec0 distances
+// differ by at most that bound, including across the limit.
 func cosineDistance(query vector.Vector, qmag float32, vec []byte) float32 {
 	var dot, mag float32
 	for i, q := range query {
