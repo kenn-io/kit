@@ -187,10 +187,20 @@ pipeline. Preserve these invariants when changing it.
   and stamp joins that follow must stay, because writers commit between the
   scan and that statement. That is safe only while a vector under a rowid
   never changes: vec0 rowids are `AUTOINCREMENT` and Kit only inserts and
-  deletes vectors. `vector/spec/ScanValidate.tla` models it.
+  deletes vectors. A replacement committed between scan and validation may
+  be absent until the next read. `vector/spec/ScanValidate.tla` models it.
+- When the main database has no file (`:memory:` or an empty path), cosine
+  reads stay on `MATCH`, even when a test forces the scan, because scan
+  workers use separate pooled connections that may each see an empty
+  database. Set `MaxOpenConns(1)` when concurrent operations must share one
+  private in-memory database; SQLite gives each connection its own database.
 - Scan helpers draw from one process-wide budget with `TryAcquire`, never a
-  blocking wait. A read with too few free helpers, or too few connections,
-  uses `MATCH`, so no read is slower than before when others hold the cores.
+  blocking wait. A read with too few free helpers or connections uses
+  `MATCH`; concurrent reads may briefly queue if their connection snapshots
+  overlap.
+- Keep zero and non-finite vectors out through `EncodeBatched`. If one reaches
+  a cosine generation, the scan aborts and vec0 handles the read, so it pays
+  for the scan before the fallback.
 - L2, inner product, and the builders that run on a caller's handle stay on
   vec0.
 

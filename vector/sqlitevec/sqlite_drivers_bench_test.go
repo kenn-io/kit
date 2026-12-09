@@ -236,7 +236,7 @@ func BenchmarkQueryGenerationLarge(b *testing.B) {
 	for _, path := range []struct {
 		name string
 		mode int32
-	}{{"vec0", sqlitevec.ScanVec0}, {"scan", sqlitevec.ScanAuto}} {
+	}{{"vec0", sqlitevec.ScanVec0}, {"scan", sqlitevec.ScanForce}} {
 		for _, limit := range []int{200, 4095} {
 			b.Run(fmt.Sprintf("%s/k=%d", path.name, limit), func(b *testing.B) {
 				sqlitevec.ForceScanPathForTest(b, path.mode)

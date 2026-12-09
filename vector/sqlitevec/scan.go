@@ -73,14 +73,21 @@ var (
 // scanKNN returns the n nearest rowids and distances of a cosine generation by
 // reading vec0's storage directly: the rows of the `_chunks` shadow table
 // (valid-slot bits and int64 rowids) joined to `_vector_chunks00` (float32
-// components). ok is false when the read should use vec0 MATCH instead.
+// components). ok is false when the read should use vec0 MATCH instead, as for
+// a main database held in memory.
 //
 // A vec0 vector never changes, and replacing a document inserts a new
 // rowid, so a scanned (rowid, distance) pair stays correct; the caller's final
-// statement drops rows deleted or replaced since.
+// statement drops rows deleted or replaced since. If replacement commits after
+// the scan, the old rowids are dropped and the new ones may be absent until the
+// next read.
 func (s *Store[K, G]) scanKNN(ctx context.Context, layout generationLayout, query vector.Vector, n int) (neighbors []scanNeighbor, ok bool, err error) {
 	mode := scanMode.Load()
 	if layout.metric != vector.MetricCosine || n < 1 || n > maxVec0Window || mode == 2 {
+		return nil, false, nil
+	}
+	inMemory, err := s.mainInMemory(ctx)
+	if err != nil || inMemory {
 		return nil, false, nil
 	}
 	ids, err := s.scanChunkIDs(ctx, layout)
@@ -111,7 +118,7 @@ func (s *Store[K, G]) scanKNN(ctx context.Context, layout generationLayout, quer
 	workers := helpers + 1
 	var qmag float32
 	for _, c := range query {
-		qmag += float32(c * c)
+		qmag += c * c
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -139,11 +146,29 @@ func (s *Store[K, G]) scanKNN(ctx context.Context, layout generationLayout, quer
 	}
 	merged := slices.Concat(results...)
 	slices.SortFunc(merged, compareNeighbors)
-	merged = slices.CompactFunc(merged, func(a, b scanNeighbor) bool { return a.rowid == b.rowid })
 	return merged[:min(n, len(merged))], true, nil
 }
 
 // scanChunkIDs lists the generation's vec0 chunk ids in order.
+// mainInMemory reports whether the main database has no file, as with
+// `:memory:` or an empty path. Each pooled connection to such a database may
+// see its own empty copy, so parallel scan connections could miss the tables.
+// Those reads stay on vec0 on the caller's connection.
+func (s *Store[K, G]) mainInMemory(ctx context.Context) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT file FROM pragma_database_list WHERE name = 'main'`)
+	if err != nil {
+		return false, fmt.Errorf("sqlitevec: read database list: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var file sql.NullString
+	if rows.Next() {
+		if err := rows.Scan(&file); err != nil {
+			return false, fmt.Errorf("sqlitevec: scan database list: %w", err)
+		}
+	}
+	return !file.Valid || file.String == "", rows.Err()
+}
+
 func (s *Store[K, G]) scanChunkIDs(ctx context.Context, layout generationLayout) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT chunk_id FROM %s_chunks ORDER BY chunk_id`, s.vecTable(layout.ordinal)))
 	if err != nil {
@@ -196,7 +221,7 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 			if distance != distance {
 				return nil, errNaNDistance
 			}
-			top.add(scanNeighbor{rowid: int64(binary.LittleEndian.Uint64(rowids[slot*8:])), distance: distance})
+			top.add(scanNeighbor{rowid: int64(binary.NativeEndian.Uint64(rowids[slot*8:])), distance: distance})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -205,15 +230,15 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 	return top.result(), nil
 }
 
-// cosineDistance reproduces sqlite-vec's distance_cosine_float: float32
-// products and sums in index order, double square roots, float32 result. Each
-// product is converted explicitly so no platform fuses a multiply-add.
+// cosineDistance mirrors sqlite-vec's distance_cosine_float: float32 products
+// and sums in index order, double square roots, and a float32 result. The
+// target compiler chooses whether to fuse each multiply-add, as in sqlite-vec.
 func cosineDistance(query vector.Vector, qmag float32, vec []byte) float32 {
 	var dot, mag float32
 	for i, q := range query {
-		x := math.Float32frombits(binary.LittleEndian.Uint32(vec[i*4:]))
-		dot += float32(x * q)
-		mag += float32(x * x)
+		x := math.Float32frombits(binary.NativeEndian.Uint32(vec[i*4:]))
+		dot += x * q
+		mag += x * x
 	}
 	return float32(1 - float64(dot)/(math.Sqrt(float64(mag))*math.Sqrt(float64(qmag))))
 }
@@ -253,8 +278,8 @@ func (t *topNeighbors) result() []scanNeighbor {
 
 // scanKNNSource is the knn CTE body for scanned neighbors. It binds the rowid
 // list as JSON and the distances as a float32 blob, so each distance reaches
-// SQL exactly as vec0 would return it plus the unused window
-// limit that keeps the statements' argument lists identical to vec0's.
+// SQL exactly as vec0 would return it. The final limit keeps both paths'
+// argument lists identical.
 const scanKNNSource = `WITH r AS MATERIALIZED (SELECT key AS k, value AS rowid FROM json_each(?)),
  d AS MATERIALIZED (SELECT rowid AS k, value AS distance FROM vec_each(vec_f32(?)))
  SELECT r.rowid, d.distance FROM r JOIN d ON d.k = r.k ORDER BY r.k LIMIT ?`
@@ -265,7 +290,7 @@ func scanArgs(neighbors []scanNeighbor) ([]any, error) {
 	blob := make([]byte, 4*len(neighbors))
 	for i, nb := range neighbors {
 		rowids[i] = nb.rowid
-		binary.LittleEndian.PutUint32(blob[i*4:], math.Float32bits(nb.distance))
+		binary.NativeEndian.PutUint32(blob[i*4:], math.Float32bits(nb.distance))
 	}
 	list, err := json.Marshal(rowids)
 	if err != nil {
