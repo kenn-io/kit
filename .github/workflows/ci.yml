@@ -228,6 +228,103 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: go vet ./...
 
+  stress:
+    name: Changed tests, repeated
+    if: github.event_name == 'pull_request'
+    runs-on: namespace-profile-linux-8cpu
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: $/.github/actions/kit-retry
+
+      - name: Download modules
+        run: kit-retry 3 5 go mod download
+
+      # everystate checks the TLA+ specs in vector/spec and the runs the
+      # vector stores' interleaving tests record against them.
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.2.6
+        with:
+          cache: true
+          install: true
+
+      - name: Start PostgreSQL and ClickHouse
+        # pgvector is pinned by version and digest so a new pgvector release
+        # cannot change test behavior without a reviewed bump. Renovate does
+        # not read images in run scripts, so bump this pin by hand.
+        run: |
+          docker run --detach --rm \
+            --name kit-postgres-conformance \
+            --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_PASSWORD=postgres \
+            --env POSTGRES_USER=postgres \
+            --env POSTGRES_DB=kit \
+            pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+          docker run --detach --rm \
+            --name kit-clickhouse-conformance \
+            --publish 127.0.0.1:9000:9000 \
+            --env CLICKHOUSE_SKIP_USER_SETUP=1 \
+            clickhouse/clickhouse-server:26.2
+          for attempt in $(seq 1 60); do
+            pg=$(docker exec kit-postgres-conformance pg_isready -U postgres || true)
+            ch=$(docker exec kit-clickhouse-conformance clickhouse-client --query 'SELECT 1' || true)
+            if echo "$pg" | grep -q "accepting" && [ "$ch" = "1" ]; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs kit-postgres-conformance
+          docker logs kit-clickhouse-conformance
+          exit 1
+
+      - name: Start S3-compatible service
+        # MinIO no longer publishes images, so conformance runs against
+        # RustFS 1.0.0, pinned by digest. Docker picks a free host port.
+        run: |
+          docker run --detach --rm \
+            --name kit-s3-conformance \
+            --publish 127.0.0.1::9000 \
+            --env RUSTFS_ACCESS_KEY=kit-test \
+            --env RUSTFS_SECRET_KEY=kit-test-secret \
+            docker.io/rustfs/rustfs@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+          endpoint="http://$(docker port kit-s3-conformance 9000/tcp)"
+          echo "KIT_S3_TEST_ENDPOINT=${endpoint}" >> "${GITHUB_ENV}"
+          for attempt in $(seq 1 30); do
+            # workflowretry: allow local container readiness already retries
+            if curl --fail --silent --show-error \
+              "${endpoint}/health" >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs kit-s3-conformance
+          exit 1
+
+      # The services and settings of the conformance jobs, so that changed
+      # tests which need them run instead of skipping.
+      - name: Repeat added and edited tests
+        env:
+          STRESS_BASE: ${{ github.event.pull_request.base.sha }}
+          KIT_POSTGRES_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/kit?sslmode=disable
+          KIT_CLICKHOUSE_TEST_ADDR: 127.0.0.1:9000
+          KIT_REQUIRE_EVERYSTATE: "1"
+          KIT_S3_TEST_ACCESS_KEY: kit-test
+          KIT_S3_TEST_SECRET_KEY: kit-test-secret
+          KIT_S3_TEST_BUCKET: kit-conformance
+        run: make test-stress
+
   streaming-gates:
     name: Streaming race and portability gates
     runs-on: namespace-profile-linux-8cpu

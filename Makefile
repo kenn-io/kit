@@ -82,6 +82,12 @@ FRONTMATTER_BASE ?= origin/main
 lint-frontmatter-changed:
 	@go run ./cmd/kennlint frontmatter -changed $(FRONTMATTER_BASE) || { echo "fix locally: make fix-frontmatter (set stale generated.at by hand; BY=<actor> records generated.by)"; exit 1; }
 
+# test-stress repeats the tests added or edited since STRESS_BASE.
+.PHONY: test-stress
+STRESS_BASE ?= origin/main
+test-stress:
+	go run ./cmd/kennlint stress -base $(STRESS_BASE)
+
 fix-frontmatter:
 	go run ./cmd/kennlint frontmatter -fix $(FRONTMATTER_FIX_FLAGS) $${BY:+-by "$$BY"}
 
