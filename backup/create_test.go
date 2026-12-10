@@ -1248,9 +1248,9 @@ func TestCreateHoldsExclusiveLock(t *testing.T) {
 	require.NoError(err)
 	defer func() { require.NoError(shared.Release()) }()
 
-	oldTimeout, oldPoll := sharedWaitTimeout, sharedWaitPoll
-	sharedWaitTimeout, sharedWaitPoll = 200*time.Millisecond, 20*time.Millisecond //nolint:kennlint // deadlinetest: deadline expiry is the asserted result
-	t.Cleanup(func() { sharedWaitTimeout, sharedWaitPoll = oldTimeout, oldPoll })
+	oldTimeout, oldPoll := sharedWaitTimeout, sharedLockPoll
+	sharedWaitTimeout, sharedLockPoll = 200*time.Millisecond, 20*time.Millisecond //nolint:kennlint // deadlinetest: deadline expiry is the asserted result
+	t.Cleanup(func() { sharedWaitTimeout, sharedLockPoll = oldTimeout, oldPoll })
 
 	_, err = Create(t.Context(), r, newTestApp(), createOpts(dbPath, attachmentsDir, dataDir, t.TempDir()))
 	require.ErrorIs(err, ErrRepoLocked)

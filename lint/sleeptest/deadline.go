@@ -159,7 +159,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 					continue
 				}
 				v, ok := pass.TypesInfo.Uses[id].(*types.Var)
-				if ok && (v.IsField() || isPackageVar(v)) && budgetName(v.Name()) && isDuration(v.Type()) {
+				if ok && (v.IsField() || astutil.IsPackageVar(v)) && budgetName(v.Name()) && isDuration(v.Type()) {
 					report(n.Rhs[i], n.Rhs[i], v.Name(), timerBudget)
 				}
 			}
@@ -289,10 +289,6 @@ func wordBoundary(runes []rune, i int) bool {
 		return true
 	}
 	return false
-}
-
-func isPackageVar(v *types.Var) bool {
-	return v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
 }
 
 func isDuration(typ types.Type) bool {

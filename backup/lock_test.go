@@ -79,9 +79,9 @@ func TestExclusiveWaitsOutSharedLocks(t *testing.T) {
 	shared, err := r.AcquireSharedLock("verify", false)
 	require.NoError(err)
 
-	oldTimeout, oldPoll := sharedWaitTimeout, sharedWaitPoll
-	sharedWaitTimeout, sharedWaitPoll = 2*time.Second, 20*time.Millisecond //nolint:kennlint // deadlinetest: poll cadence, which cannot fail the test
-	t.Cleanup(func() { sharedWaitTimeout, sharedWaitPoll = oldTimeout, oldPoll })
+	oldTimeout, oldPoll := sharedWaitTimeout, sharedLockPoll
+	sharedWaitTimeout, sharedLockPoll = 2*time.Second, 20*time.Millisecond
+	t.Cleanup(func() { sharedWaitTimeout, sharedLockPoll = oldTimeout, oldPoll })
 
 	done := make(chan error, 1)
 	go func() {
@@ -112,9 +112,9 @@ func TestExclusiveRefusesUnderPersistentShared(t *testing.T) {
 	require.NoError(err)
 	defer func() { require.NoError(shared.Release()) }()
 
-	oldTimeout, oldPoll := sharedWaitTimeout, sharedWaitPoll
-	sharedWaitTimeout, sharedWaitPoll = 300*time.Millisecond, 20*time.Millisecond //nolint:kennlint // deadlinetest: deadline expiry is the asserted result
-	t.Cleanup(func() { sharedWaitTimeout, sharedWaitPoll = oldTimeout, oldPoll })
+	oldTimeout, oldPoll := sharedWaitTimeout, sharedLockPoll
+	sharedWaitTimeout, sharedLockPoll = 300*time.Millisecond, 20*time.Millisecond //nolint:kennlint // deadlinetest: deadline expiry is the asserted result
+	t.Cleanup(func() { sharedWaitTimeout, sharedLockPoll = oldTimeout, oldPoll })
 
 	_, err = r.AcquireExclusiveLock("create", false)
 	require.ErrorIs(err, ErrRepoLocked)

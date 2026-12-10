@@ -23,7 +23,7 @@ var (
 	lockStaleAfter        = 30 * time.Minute
 	lockHeartbeatInterval = 30 * time.Second
 	sharedWaitTimeout     = 60 * time.Second
-	sharedWaitPoll        = 200 * time.Millisecond
+	sharedLockPoll        = 200 * time.Millisecond
 	claimBusyTimeout      = renamebusy.DefaultTimeout
 )
 
@@ -97,7 +97,7 @@ func (r *Repo) AcquireExclusiveLockContext(ctx context.Context, operation string
 		return nil, err
 	}
 	deadline := time.Now().Add(sharedWaitTimeout)
-	ticker := time.NewTicker(sharedWaitPoll)
+	ticker := time.NewTicker(sharedLockPoll)
 	defer ticker.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
