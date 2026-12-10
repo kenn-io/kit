@@ -315,13 +315,57 @@ func TestOpenCurrentUserFileRejectsEmptyPath(t *testing.T) {
 	require.Nil(t, file)
 }
 
-func TestOpenCurrentUserFileAcceptsCurrentTokenOwner(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "record.json")
-	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+func TestOpenCurrentUserFileAcceptsOwner(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, path string)
+	}{
+		{name: "default owner", setup: func(*testing.T, string) {}},
+		{
+			name: "Administrators while default owner is the user",
+			setup: func(t *testing.T, path string) {
+				t.Helper()
+				require := require.New(t)
+				admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+				require.NoError(err)
+				elevated, err := windows.Token(0).IsMember(admins)
+				require.NoError(err)
+				if !elevated {
+					t.Skip("requires an elevated administrator")
+				}
+				require.NoError(windows.SetNamedSecurityInfo(
+					path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, admins, nil, nil, nil,
+				))
+				// Match a Git for Windows hook, whose default owner is the user.
+				userSID, err := currentWindowsUserSID()
+				require.NoError(err)
+				originalOwner, err := currentWindowsOwnerSID()
+				require.NoError(err)
+				var token windows.Token
+				require.NoError(windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_DEFAULT, &token))
+				t.Cleanup(func() { assert.NoError(t, token.Close()) })
+				setOwner := func(sid *windows.SID) error {
+					info := tokenOwner{Owner: sid}
+					return windows.SetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+				}
+				require.NoError(setOwner(userSID))
+				t.Cleanup(func() { assert.NoError(t, setOwner(originalOwner)) })
+			},
+		},
+	}
 
-	file, err := OpenCurrentUserFile(path)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			path := filepath.Join(t.TempDir(), "record.json")
+			require.NoError(os.WriteFile(path, []byte("{}"), 0o600))
+			tt.setup(t, path)
+
+			file, err := OpenCurrentUserFile(path)
+			require.NoError(err)
+			require.NoError(file.Close())
+		})
+	}
 }
 
 func TestValidatePrivateCurrentUserFileRejectsBroadDACL(t *testing.T) {

@@ -24,7 +24,8 @@ callers responsible for their own file formats and higher-level policy.
   use it for directories whose children hold no data.
   `ValidatePrivateDir` must report problems without repairing them.
 - Keep file ownership checks tied to current-user-only runtime state. On
-  Windows, private directories may also be owned by LocalSystem or built-in
+  Windows, a file may also be owned by built-in Administrators when the caller
+  has that group enabled. Private directories may also be owned by LocalSystem or built-in
   Administrators only when their protected DACL restricts access to the same
   trusted user, token-owner, system, and administrator principals. Use SID
   semantics rather than username string comparisons.
