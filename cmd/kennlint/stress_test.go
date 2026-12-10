@@ -78,6 +78,25 @@ func TestFlaky(t *testing.T) {
 	assert.Contains(t, stdout.String(), ".: failed on run 3")
 }
 
+func TestStressFailsTestThatExitsZero(t *testing.T) {
+	repo := newStressRepo(t, nil)
+	commitStressFiles(repo, map[string]string{"exit_test.go": `package fixture
+
+import (
+	"os"
+	"testing"
+)
+
+func TestExit(t *testing.T) { os.Exit(0) }
+`})
+
+	var stdout, stderr bytes.Buffer
+	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1"}, &stdout, &stderr)
+	require.NoError(t, err)
+	assert.Equal(t, 1, failed, stderr.String())
+	assert.Contains(t, stdout.String(), ".: failed on run 1")
+}
+
 func TestStressSelection(t *testing.T) {
 	const (
 		header  = "package fixture\n\nimport \"testing\"\n\n"
@@ -101,6 +120,7 @@ func TestStressSelection(t *testing.T) {
 		{name: "edited", write: map[string]string{"a_test.go": header + same + "func TestEdited(t *testing.T) { t.Log() }\n\n" + helper}, want: ".: repeating TestEdited\n"},
 		{name: "helper only", write: map[string]string{"a_test.go": header + same + edited + "func helper() int { return 2 }\n"}, want: none},
 		{name: "renamed", remove: "a_test.go", write: map[string]string{"moved_test.go": base}, want: none},
+		{name: "moved to the external package", remove: "a_test.go", write: map[string]string{"moved_test.go": "package fixture_test\n\nimport \"testing\"\n\n" + same + edited}, want: ".: repeating TestEdited TestSame\n"},
 		{name: "split", write: map[string]string{"a_test.go": header + same + helper, "moved_test.go": header + edited}, want: none},
 		{
 			name:  "edited to match another variant",

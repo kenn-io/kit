@@ -109,8 +109,8 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 		if p.runs > 0 && !time.Now().Before(deadline) {
 			fmt.Fprintf(stdout, "%s: passed %s; the %s cap ran out\n", p.dir, stressCount(p.runs), *limit)
 		} else {
-			// -test.timeout matches go test's default.
-			cmd := consolewindow.CommandContext(ctx, p.binary, "-test.run="+p.filter, "-test.shuffle=on", "-test.timeout=10m")
+			// -test.paniconexit0 and -test.timeout match what go test passes.
+			cmd := consolewindow.CommandContext(ctx, p.binary, "-test.run="+p.filter, "-test.shuffle=on", "-test.paniconexit0", "-test.timeout=10m")
 			cmd.Dir = filepath.Join(root, filepath.FromSlash(p.dir))
 			cmd.Env = append(os.Environ(), "GORACE="+gorace)
 			start := time.Now()
@@ -229,7 +229,8 @@ func stressFixture(file string) bool {
 	return false
 }
 
-// stressParse maps the names of a Go file's top-level tests to their source.
+// stressParse maps the names of a Go file's top-level tests to their package
+// name and source.
 func stressParse(file string, src []byte) (map[string]string, error) {
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, file, src, parser.SkipObjectResolution)
@@ -246,7 +247,7 @@ func stressParse(file string, src []byte) (map[string]string, error) {
 		if next, _ := utf8.DecodeRuneInString(rest); !ok || unicode.IsLower(next) {
 			continue
 		}
-		tests[fn.Name.Name] = string(src[fset.Position(fn.Pos()).Offset:fset.Position(fn.End()).Offset])
+		tests[fn.Name.Name] = parsed.Name.Name + " " + string(src[fset.Position(fn.Pos()).Offset:fset.Position(fn.End()).Offset])
 	}
 	return tests, nil
 }
