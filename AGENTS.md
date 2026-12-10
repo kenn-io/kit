@@ -102,10 +102,11 @@ provider workflows to this repo unless the package already owns that concern.
 - Prefer table tests when they make input and expected behavior clearer.
 - Use `t.TempDir()` for files created by tests unless the test specifically
   needs a fixed OS temp path to exercise permissions or runtime-dir behavior.
-- Register a worker, watcher, or server's stop with `t.Cleanup` after its temp
-  directory and database, so the stop runs first: cleanups run in reverse
-  order, and a component still running when its directory or database is
-  removed fails the test.
+- Stop a worker, watcher, or server and wait for it to exit in a `t.Cleanup`
+  registered after its temp directory and database. Close that database in a
+  `t.Cleanup` too, since a `defer` runs before every cleanup. Cleanups run in
+  reverse order, so the component exits before its directory or database goes
+  away.
 - Tests must not depend on the user's git config, global credentials, real
   repositories, home directory state, or live provider availability.
 - Never locate files from a path returned by `runtime.Caller` or a stack
