@@ -5,7 +5,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,6 +25,11 @@ func newStressRepo(t *testing.T, files map[string]string) *gittest.Repo {
 		t.Setenv(name, strings.TrimSpace(string(out)))
 	}
 	isolateFrontmatterGit(t)
+	// Go starts a background process that writes telemetry under the user config
+	// directory, which can race the removal of the temporary home.
+	t.Setenv("AppData", os.Getenv("HOME")) // the config directory on Windows
+	out, err := exec.CommandContext(t.Context(), "go", "telemetry", "off").CombinedOutput()
+	require.NoError(t, err, "%s", out)
 	repo := gittest.NewRepoWithCommit(t)
 	t.Chdir(repo.Root)
 	repo.WriteFile("go.mod", "module example.test/fixture\n\ngo 1.24\n")
@@ -45,9 +49,15 @@ func commitStressFiles(repo *gittest.Repo, files map[string]string) {
 	repo.Run("commit", "-m", "change")
 }
 
-func TestStressFailsOccasionallyFailingTest(t *testing.T) {
-	repo := newStressRepo(t, nil)
-	commitStressFiles(repo, map[string]string{"flaky_test.go": `package fixture
+func TestStressFails(t *testing.T) {
+	for _, tt := range []struct {
+		name, file, source string
+		args, want         []string
+	}{
+		{
+			name: "occasionally",
+			file: "flaky_test.go",
+			source: `package fixture
 
 import (
 	"os"
@@ -64,23 +74,13 @@ func TestFlaky(t *testing.T) {
 		t.Fatal("third run")
 	}
 }
-`})
-	plain := exec.CommandContext(t.Context(), "go", "test", "-count=1", ".")
-	out, err := plain.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.NoError(t, os.Remove(filepath.Join(repo.Root, "runs")))
-
-	var stdout, stderr bytes.Buffer
-	code := runCLI([]string{"stress", "-base", "HEAD~1"}, &stdout, &stderr)
-	assert.Equal(t, 1, code, stderr.String())
-	assert.Contains(t, stdout.String(), "--- FAIL: TestFlaky")
-	assert.Contains(t, stdout.String(), "-test.shuffle")
-	assert.Contains(t, stdout.String(), ".: failed on run 3")
-}
-
-func TestStressFailsTestThatExitsZero(t *testing.T) {
-	repo := newStressRepo(t, nil)
-	commitStressFiles(repo, map[string]string{"exit_test.go": `package fixture
+`,
+			want: []string{"--- FAIL: TestFlaky", "-test.shuffle", ".: failed on run 3"},
+		},
+		{
+			name: "exits zero",
+			file: "exit_test.go",
+			source: `package fixture
 
 import (
 	"os"
@@ -88,19 +88,14 @@ import (
 )
 
 func TestExit(t *testing.T) { os.Exit(0) }
-`})
-
-	var stdout, stderr bytes.Buffer
-	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1"}, &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Equal(t, 1, failed, stderr.String())
-	assert.Contains(t, stdout.String(), ".: failed on run 1")
-}
-
-func TestStressFailsTestThatLeavesChildRunning(t *testing.T) {
-	repo := newStressRepo(t, nil)
-	// The child holds the test's stdout open, then exits on its own.
-	commitStressFiles(repo, map[string]string{"child_test.go": `package fixture
+`,
+			want: []string{".: failed on run 1"},
+		},
+		{
+			// The child holds the test's stdout open, then exits on its own.
+			name: "leaves a child running",
+			file: "child_test.go",
+			source: `package fixture
 
 import (
 	"os"
@@ -115,19 +110,31 @@ func TestChild(t *testing.T) {
 		return
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestChild$")
+	// Windows can't delete a live process's working directory.
+	cmd.Dir = os.TempDir()
 	cmd.Env = append(os.Environ(), "STRESS_CHILD=1")
 	cmd.Stdout = os.Stdout
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 }
-`})
+`,
+			args: []string{"-cap", "1ns"},
+			want: []string{"WaitDelay expired"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newStressRepo(t, nil)
+			commitStressFiles(repo, map[string]string{tt.file: tt.source})
 
-	var stdout, stderr bytes.Buffer
-	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "1ns"}, &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Equal(t, 1, failed, stderr.String())
-	assert.Contains(t, stdout.String(), "WaitDelay expired")
+			var stdout, stderr bytes.Buffer
+			code := runCLI(append([]string{"stress", "-base", "HEAD~1"}, tt.args...), &stdout, &stderr)
+			assert.Equal(t, 1, code, stderr.String())
+			for _, want := range tt.want {
+				assert.Contains(t, stdout.String(), want)
+			}
+		})
+	}
 }
 
 func TestStressSelection(t *testing.T) {
@@ -161,8 +168,11 @@ func TestStressSelection(t *testing.T) {
 			write: map[string]string{"v_test.go": header + other, "w_test.go": never + variant},
 			want:  "skipping w_test.go" + skipped + ".: repeating TestVariant\n",
 		},
-		{name: "testdata", write: map[string]string{"testdata/new_test.go": added}, want: none},
-		{name: "excluded by tag", write: map[string]string{"new_test.go": "//go:build never\n\n" + added}, want: "skipping new_test.go" + skipped + none},
+		{
+			name:  "testdata and excluded by tag",
+			write: map[string]string{"testdata/new_test.go": added, "new_test.go": "//go:build never\n\n" + added},
+			want:  "skipping new_test.go" + skipped + none,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			files := map[string]string{"a_test.go": base}
