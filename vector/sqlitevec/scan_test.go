@@ -145,6 +145,33 @@ func TestScanMatchesVec0(t *testing.T) {
 	}
 }
 
+func TestScanPreservesOrderBeyondDistanceBound(t *testing.T) {
+	ctx := t.Context()
+	db, store := scanFixture(t, 0, 2, func(*rand.Rand) vector.Vector { return vector.Vector{1, 1} })
+	query := vector.Vector{0.037109941, -0.0512598}
+	vectors := []vector.Vector{
+		{-0.4660227, 0.57743943},
+		{-0.46657556, 0.57812762},
+	}
+	for id := int64(1); id <= 10; id++ {
+		_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (?, 'x')`, id)
+		require.NoError(t, err)
+		v := vector.Vector{-query[0], -query[1]}
+		if id <= int64(len(vectors)) {
+			v = vectors[id-1]
+		}
+		require.NoError(t, store.SaveVectors(ctx, 1, id, int64(0), []vector.ChunkVector{{Vector: v}}))
+	}
+	full := vec0Neighbors(t, db, store, query)
+	require.Len(t, full, 10)
+	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
+	var scans atomic.Int32
+	sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
+	got := runReads(t, store, query, 1)
+	assert.Equal(t, int32(3), scans.Load(), "each read used the parallel scan")
+	assertMatchesWithinBound(t, got, full, 2, 1)
+}
+
 type vec0Neighbor struct {
 	hit      vector.Hit[int64]
 	distance float64
@@ -235,10 +262,12 @@ func TestScanRowidsKeepIncreasing(t *testing.T) {
 func TestScanDropsRowsChangedAfterScan(t *testing.T) {
 	for name, write := range map[string]func(t *testing.T, db *sql.DB, store *sqlitevec.Store[int64, int64]){
 		"edit": func(t *testing.T, db *sql.DB, _ *sqlitevec.Store[int64, int64]) {
+			t.Helper()
 			_, err := db.ExecContext(t.Context(), `UPDATE messages SET last_modified = 5 WHERE id = 1`)
 			require.NoError(t, err)
 		},
 		"re-embed": func(t *testing.T, _ *sql.DB, store *sqlitevec.Store[int64, int64]) {
+			t.Helper()
 			require.NoError(t, store.SaveVectors(t.Context(), 1, 1, int64(0), []vector.ChunkVector{{Vector: vector.Vector{-1, -2, -3, -4, -5}}}))
 		},
 	} {

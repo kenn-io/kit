@@ -183,16 +183,16 @@ pipeline. Preserve these invariants when changing it.
   `MATCH` feeds. `scan_test.go` compares both paths on every supported
   driver, so an extension update that changes the layout, rowid placement, or
   cosine arithmetic fails there. Do not add a fallback for such a change.
-- The Go cosine kernel never fuses; vec0's may. Each distance is within
-  `2*d*2^-24` of vec0's, absolute, for d dimensions. Rows whose vec0
-  distances are that close may reorder, including across the limit; all
-  others keep vec0's order.
-- The scan returns raw (rowid, distance) pairs only. The chunk-map, document
-  and stamp joins that follow must stay, because writers commit between the
-  scan and that statement. That is safe only while a vector under a rowid
-  never changes: vec0 rowids are `AUTOINCREMENT` and Kit only inserts and
-  deletes vectors. A replacement committed between scan and validation may
-  be absent until the next read. `vector/spec/ScanValidate.tla` models it.
+- The Go cosine kernel never fuses; vec0's may. Each estimate is within
+  `2*d*2^-24` of vec0's distance, absolute, for d dimensions. Keep candidates
+  within twice that bound of each batch's estimate cutoff, then rank them
+  with vec0's cosine function before merging batches. This preserves vec0
+  order across the limit.
+- The final chunk-map, document and stamp joins must stay, because writers
+  commit between scanning and validation. That is safe only while a vector
+  under a rowid never changes: vec0 rowids are `AUTOINCREMENT` and Kit only
+  inserts and deletes vectors. A replacement committed mid-read may be absent
+  until the next read. `vector/spec/ScanValidate.tla` models it.
 - When the main database has no file (`:memory:` or an empty path), cosine
   reads stay on `MATCH`, even when a test forces the scan, because scan
   workers use separate pooled connections that may each see an empty
