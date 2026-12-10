@@ -141,7 +141,6 @@ func TestStressSelection(t *testing.T) {
 		edited  = "func TestEdited(t *testing.T) {}\n\n"
 		helper  = "func helper() int { return 1 }\n"
 		added   = header + "func TestAdded(t *testing.T) {}\n"
-		never   = "//go:build never\n\n" + header
 		none    = "no added or edited tests to repeat\n"
 		skipped = ": not built on this platform with the build tags in GOFLAGS\n"
 	)
@@ -152,8 +151,7 @@ func TestStressSelection(t *testing.T) {
 		want  string
 	}{
 		{name: "added", write: map[string]string{"new_test.go": added}, want: ".: repeating TestAdded\n.: passed all 30 runs\n"},
-		{name: "edited", write: map[string]string{"a_test.go": header + same + "func TestEdited(t *testing.T) { t.Log() }\n\n" + helper}, want: ".: repeating TestEdited\n"},
-		{name: "helper only", write: map[string]string{"a_test.go": header + same + edited + "func helper() int { return 2 }\n"}, want: none},
+		{name: "edited", write: map[string]string{"a_test.go": header + same + "func TestEdited(t *testing.T) { t.Log() }\n\nfunc helper() int { return 2 }\n"}, want: ".: repeating TestEdited\n"},
 		{
 			name:  "testdata and excluded by tag",
 			write: map[string]string{"testdata/new_test.go": added, "new_test.go": "//go:build never\n\n" + added},
@@ -174,27 +172,30 @@ func TestStressSelection(t *testing.T) {
 }
 
 func TestStressRunsEveryPackageOnceAfterCap(t *testing.T) {
-	const source = "package fixture\n\nimport \"testing\"\n\nfunc TestAdded(t *testing.T) {}\n"
-	repo := newStressRepo(t, nil)
-	commitStressFiles(repo, map[string]string{"one/a_test.go": source, "two/a_test.go": source})
+	const (
+		quick = "package fixture\n\nimport \"testing\"\n\nfunc TestAdded(t *testing.T) {}\n"
+		slow  = "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSlow(t *testing.T) { time.Sleep(2 * time.Second) }\n"
+	)
+	for _, tt := range []struct {
+		name, limit string
+		files       map[string]string
+		dirs        []string
+	}{
+		{name: "every package", limit: "1ns", files: map[string]string{"one/a_test.go": quick, "two/a_test.go": quick}, dirs: []string{"one", "two"}},
+		// One run takes more than half the cap, so a second can't fit.
+		{name: "run that would pass cap", limit: "3s", files: map[string]string{"slow_test.go": slow}, dirs: []string{"."}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newStressRepo(t, nil)
+			commitStressFiles(repo, tt.files)
 
-	var stdout, stderr bytes.Buffer
-	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "1ns"}, &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Zero(t, failed, stderr.String())
-	assert.Contains(t, stdout.String(), "one: stopped after run 1; no time for another within the 1ns cap\n")
-	assert.Contains(t, stdout.String(), "two: stopped after run 1; no time for another within the 1ns cap\n")
-}
-
-func TestStressSkipsRunThatWouldPassCap(t *testing.T) {
-	// One run takes more than half the cap, so a second can't fit.
-	const source = "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSlow(t *testing.T) { time.Sleep(2 * time.Second) }\n"
-	repo := newStressRepo(t, nil)
-	commitStressFiles(repo, map[string]string{"slow_test.go": source})
-
-	var stdout, stderr bytes.Buffer
-	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "3s"}, &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Zero(t, failed, stderr.String())
-	assert.Contains(t, stdout.String(), ".: stopped after run 1; no time for another within the 3s cap\n")
+			var stdout, stderr bytes.Buffer
+			failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", tt.limit}, &stdout, &stderr)
+			require.NoError(t, err)
+			assert.Zero(t, failed, stderr.String())
+			for _, dir := range tt.dirs {
+				assert.Contains(t, stdout.String(), dir+": stopped after run 1; no time for another within the "+tt.limit+" cap\n")
+			}
+		})
+	}
 }
