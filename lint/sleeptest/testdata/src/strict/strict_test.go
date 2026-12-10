@@ -87,6 +87,6 @@ func TestNamed(t *testing.T) {
 
 func TestFakeClock(t *testing.T) {
 	c := new(fake)
-	c.After(Hour)
-	c.Advance(Hour)
+	c.After(Second)
+	c.Advance(Second)
 }
