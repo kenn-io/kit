@@ -199,6 +199,19 @@ func TestStressRunsEveryPackageOnceAfterCap(t *testing.T) {
 	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "1ns"}, &stdout, &stderr)
 	require.NoError(t, err)
 	assert.Zero(t, failed, stderr.String())
-	assert.Contains(t, stdout.String(), "one: passed 1 run; the 1ns cap ran out\n")
-	assert.Contains(t, stdout.String(), "two: passed 1 run; the 1ns cap ran out\n")
+	assert.Contains(t, stdout.String(), "one: passed 1 run; no time for another within the 1ns cap\n")
+	assert.Contains(t, stdout.String(), "two: passed 1 run; no time for another within the 1ns cap\n")
+}
+
+func TestStressSkipsRunThatWouldPassCap(t *testing.T) {
+	// One run takes more than half the cap, so a second can't fit.
+	const source = "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSlow(t *testing.T) { time.Sleep(2 * time.Second) }\n"
+	repo := newStressRepo(t, nil)
+	commitStressFiles(repo, map[string]string{"slow_test.go": source})
+
+	var stdout, stderr bytes.Buffer
+	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "3s"}, &stdout, &stderr)
+	require.NoError(t, err)
+	assert.Zero(t, failed, stderr.String())
+	assert.Contains(t, stdout.String(), ".: passed 1 run; no time for another within the 3s cap\n")
 }

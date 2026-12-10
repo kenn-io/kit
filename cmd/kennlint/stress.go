@@ -106,8 +106,8 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 	for len(pending) > 0 {
 		p := slices.MinFunc(pending, func(a, b *stressPackage) int { return cmp.Compare(a.used, b.used) })
 		done := true
-		if p.runs > 0 && !time.Now().Before(deadline) {
-			fmt.Fprintf(stdout, "%s: passed %s; the %s cap ran out\n", p.dir, stressCount(p.runs), *limit)
+		if p.runs > 0 && time.Until(deadline) <= p.used/time.Duration(p.runs) {
+			fmt.Fprintf(stdout, "%s: passed %s; no time for another within the %s cap\n", p.dir, stressCount(p.runs), *limit)
 		} else {
 			out, err := p.run(ctx, root, gorace)
 			if ctx.Err() != nil {
