@@ -97,7 +97,7 @@ func TestStressSelection(t *testing.T) {
 		base, write  map[string]string
 		want         string
 	}{
-		{name: "added", write: map[string]string{"new_test.go": added}, want: ".: repeating TestAdded\n.: passed 30 runs\n"},
+		{name: "added", write: map[string]string{"new_test.go": added}, want: ".: repeating TestAdded\n.: passed all 30 runs\n"},
 		{name: "edited", write: map[string]string{"a_test.go": header + same + "func TestEdited(t *testing.T) { t.Log() }\n\n" + helper}, want: ".: repeating TestEdited\n"},
 		{name: "helper only", write: map[string]string{"a_test.go": header + same + edited + "func helper() int { return 2 }\n"}, want: none},
 		{name: "renamed", remove: "a_test.go", write: map[string]string{"moved_test.go": base}, want: none},
@@ -138,6 +138,6 @@ func TestStressRunsEveryPackageOnceAfterCap(t *testing.T) {
 	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "1ns"}, &stdout, &stderr)
 	require.NoError(t, err)
 	assert.Zero(t, failed, stderr.String())
-	assert.Contains(t, stdout.String(), "one: passed 1 runs; the 1ns cap ran out\n")
-	assert.Contains(t, stdout.String(), "two: passed 1 runs; the 1ns cap ran out\n")
+	assert.Contains(t, stdout.String(), "one: passed 1 run; the 1ns cap ran out\n")
+	assert.Contains(t, stdout.String(), "two: passed 1 run; the 1ns cap ran out\n")
 }

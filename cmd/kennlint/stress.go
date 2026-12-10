@@ -49,7 +49,7 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 		return 0, fmt.Errorf("unexpected argument %q; set build flags such as -tags through GOFLAGS", flags.Arg(0))
 	}
 	if *base == "" {
-		return 0, errors.New("-base is required")
+		return 0, errors.New("-base is required, such as -base origin/main")
 	}
 	rootBytes, err := frontmatterGit(ctx, "", "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -107,7 +107,7 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 		p := slices.MinFunc(pending, func(a, b *stressPackage) int { return cmp.Compare(a.used, b.used) })
 		done := true
 		if p.runs > 0 && !time.Now().Before(deadline) {
-			fmt.Fprintf(stdout, "%s: passed %d runs; the %s cap ran out\n", p.dir, p.runs, *limit)
+			fmt.Fprintf(stdout, "%s: passed %s; the %s cap ran out\n", p.dir, stressCount(p.runs), *limit)
 		} else {
 			// -test.timeout matches go test's default.
 			cmd := consolewindow.CommandContext(ctx, p.binary, "-test.run="+p.filter, "-test.shuffle=on", "-test.timeout=10m")
@@ -125,7 +125,7 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 				fmt.Fprintf(stdout, "%s%s: failed on run %d: %v\n", out, p.dir, p.runs, err)
 				failed++
 			case p.runs == stressRuns:
-				fmt.Fprintf(stdout, "%s: passed %d runs\n", p.dir, p.runs)
+				fmt.Fprintf(stdout, "%s: passed all %d runs\n", p.dir, p.runs)
 			default:
 				done = false
 			}
@@ -135,6 +135,14 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 		}
 	}
 	return failed, nil
+}
+
+// stressCount spells n runs, such as "1 run" or "4 runs".
+func stressCount(n int) string {
+	if n == 1 {
+		return "1 run"
+	}
+	return fmt.Sprintf("%d runs", n)
 }
 
 // stressChanged maps test files to the names of the tests added or edited

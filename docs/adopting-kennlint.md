@@ -156,7 +156,7 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
 
 ## Repeating changed tests on pull requests
 
-`kennlint stress -base REF` finds the top-level `Test*` functions added or edited since REF and runs only those up to 30 times, shuffled and under the race detector, so a test that fails now and then fails on the pull request that introduces it. Each run is a fresh process. `-cap` (default 10 minutes) is the time budget for those runs: every package runs at least once, slow tests run fewer times, and the log says how many. Building the test binaries comes on top of the cap, so set the job's timeout above it.
+`kennlint stress -base REF` finds the top-level `Test*` functions added or edited since REF and runs only those up to 30 times, in shuffled order and under the race detector, so a flaky test fails on the pull request that adds or edits it instead of later on main. Each run is a fresh process. `-cap` (default 10 minutes) is the time budget for those runs: every package runs at least once, slow tests run fewer times, and the log says how many. Building the test binaries comes on top of the cap, so set the job's timeout above it.
 
 ```yaml
 stress:
@@ -176,7 +176,7 @@ stress:
       run: go run go.kenn.io/kit/cmd/kennlint@<kit version> stress -base "$STRESS_BASE"
 ```
 
-Give the job the same setup as your Go test job, including the services, fixtures, and environment variables your tests need; a test that skips without them passes the job. kit's own job doesn't provide the native embedding fixtures. Set build tags and other build flags through `GOFLAGS`, such as `GOFLAGS=-tags=integration`.
+Give the job the same setup as your Go test job, including the services, fixtures, and environment variables your tests need; a test that skips without them passes the job. Set build tags and other build flags through `GOFLAGS`, such as `GOFLAGS=-tags=integration`.
 
 Only committed changes are selected. Moving a test to another file in the same directory doesn't select it.
 
