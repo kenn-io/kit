@@ -172,7 +172,7 @@ stress:
       with:
         go-version-file: go.mod
     - env:
-        STRESS_BASE: ${{ github.event.pull_request.base.sha }}
+        STRESS_BASE: HEAD^1
       run: go run go.kenn.io/kit/cmd/kennlint@<kit version> stress -base "$STRESS_BASE"
 ```
 

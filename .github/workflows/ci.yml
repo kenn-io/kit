@@ -316,7 +316,7 @@ jobs:
       # tests which need them run instead of skipping.
       - name: Repeat added and edited tests
         env:
-          STRESS_BASE: ${{ github.event.pull_request.base.sha }}
+          STRESS_BASE: HEAD^1
           KIT_POSTGRES_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/kit?sslmode=disable
           KIT_CLICKHOUSE_TEST_ADDR: 127.0.0.1:9000
           KIT_REQUIRE_EVERYSTATE: "1"
