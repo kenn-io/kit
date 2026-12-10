@@ -35,29 +35,44 @@ type stressPackage struct {
 	used                time.Duration
 }
 
-// runStress repeats the tests added or edited since -base under the race
-// detector. It returns the number of directories that failed.
-func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error) {
+// stressFlags parses the arguments and returns the base ref and the cap.
+func stressFlags(args []string, stderr io.Writer) (string, time.Duration, error) {
 	flags := flag.NewFlagSet("kennlint stress", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	base := flags.String("base", "", "repeat tests added or edited since this ref (required)")
 	limit := flags.Duration("cap", 10*time.Minute, "time budget for repeating tests, not counting builds")
 	if err := flags.Parse(args); err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	if flags.NArg() > 0 {
-		return 0, fmt.Errorf("unexpected argument %q; set build flags such as -tags through GOFLAGS", flags.Arg(0))
+		return "", 0, fmt.Errorf("unexpected argument %q; set build flags such as -tags through GOFLAGS", flags.Arg(0))
 	}
 	if *base == "" {
-		return 0, errors.New("-base is required, such as -base origin/main")
+		return "", 0, errors.New("-base is required, such as -base origin/main")
+	}
+	if *limit <= 0 {
+		return "", 0, fmt.Errorf("-cap must be more than zero, such as -cap 10m; %s leaves no time to repeat tests", *limit)
+	}
+	return *base, *limit, nil
+}
+
+// runStress repeats the tests added or edited since -base under the race
+// detector. It returns the number of directories that failed.
+func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error) {
+	base, limit, err := stressFlags(args, stderr)
+	if err != nil {
+		return 0, err
 	}
 	rootBytes, err := frontmatterGit(ctx, "", "rev-parse", "--show-toplevel")
 	if err != nil {
 		return 0, err
 	}
 	root := strings.TrimSpace(string(rootBytes))
-	changed, err := stressChanged(ctx, root, *base)
+	changed, err := stressChanged(ctx, root, base)
 	if err != nil {
+		return 0, err
+	}
+	if err := stressCommitted(ctx, root, slices.Collect(maps.Keys(changed))); err != nil {
 		return 0, err
 	}
 	selected, err := stressSelect(ctx, root, changed, stdout)
@@ -100,14 +115,14 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 
 	// The race detector otherwise sleeps for a second as each process exits.
 	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
-	deadline := time.Now().Add(*limit)
+	deadline := time.Now().Add(limit)
 	// The package that has used the least time goes next, so each one runs at
 	// least once and slow ones get the time that quick ones don't need.
 	for len(pending) > 0 {
 		p := slices.MinFunc(pending, func(a, b *stressPackage) int { return cmp.Compare(a.used, b.used) })
 		done := true
 		if p.runs > 0 && !time.Now().Before(deadline) {
-			fmt.Fprintf(stdout, "%s: passed %s; the %s cap ran out\n", p.dir, stressCount(p.runs), *limit)
+			fmt.Fprintf(stdout, "%s: passed %s; the %s cap ran out\n", p.dir, stressCount(p.runs), limit)
 		} else {
 			out, err := p.run(ctx, root, gorace)
 			if ctx.Err() != nil {
@@ -224,6 +239,24 @@ func stressChanged(ctx context.Context, root, ref string) (map[string][]string, 
 		}
 	}
 	return changed, nil
+}
+
+// stressCommitted refuses test files that differ from HEAD: tests are selected
+// from HEAD but built from the working tree.
+func stressCommitted(ctx context.Context, root string, files []string) error {
+	// With no paths, git diff would list every changed file.
+	if len(files) == 0 {
+		return nil
+	}
+	slices.Sort(files)
+	out, err := frontmatterGit(ctx, root, append([]string{"diff", "--name-only", "HEAD", "--"}, files...)...)
+	if err != nil {
+		return err
+	}
+	if dirty := strings.Fields(string(out)); len(dirty) > 0 {
+		return fmt.Errorf("uncommitted changes in %s; commit or stash them so the tests that run match HEAD", strings.Join(dirty, ", "))
+	}
+	return nil
 }
 
 // stressFixture reports paths under directories that the go command leaves out

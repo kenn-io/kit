@@ -194,3 +194,29 @@ func TestStressRunsEveryPackageOnceAfterCap(t *testing.T) {
 	assert.Contains(t, stdout.String(), "one: passed 1 run; the 1ns cap ran out\n")
 	assert.Contains(t, stdout.String(), "two: passed 1 run; the 1ns cap ran out\n")
 }
+
+func TestStressRefusesCapWithoutTime(t *testing.T) {
+	repo := newStressRepo(t, nil)
+	commitStressFiles(repo, map[string]string{"new_test.go": "package fixture\n\nimport \"testing\"\n\nfunc TestAdded(t *testing.T) {}\n"})
+
+	for _, limit := range []string{"-1s", "0"} {
+		t.Run(limit, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			_, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap=" + limit}, &stdout, &stderr)
+			require.ErrorContains(t, err, "-cap must be more than zero")
+			assert.Empty(t, stdout.String())
+		})
+	}
+}
+
+func TestStressRefusesUncommittedEditToSelectedFile(t *testing.T) {
+	const source = "package fixture\n\nimport \"testing\"\n\nfunc TestAdded(t *testing.T) {}\n"
+	repo := newStressRepo(t, nil)
+	commitStressFiles(repo, map[string]string{"new_test.go": source})
+	repo.WriteFile("new_test.go", source+"\n// uncommitted\n")
+
+	var stdout, stderr bytes.Buffer
+	_, err := runStress(t.Context(), []string{"-base", "HEAD~1"}, &stdout, &stderr)
+	require.ErrorContains(t, err, "uncommitted changes in new_test.go")
+	assert.Empty(t, stdout.String())
+}
