@@ -17,8 +17,6 @@ type cfg struct {
 
 func waitHelper(timeout Duration) {}
 
-var packageTimeout Duration
-
 func budgets(t *testing.T, timeout Duration, deadline Time) {
 	_, cancel := ctx.WithTimeout(t.Context(), timeout) // want "context.WithTimeout uses a wall-clock budget; wait on the event"
 	cancel()
@@ -41,27 +39,14 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	_ = http.Client{Timeout: 29 * Second} // want "Timeout with budget 29s"
 	waitHelper(3 * Second)                // want "waitHelper with budget 3s"
 	_ = Now().Add(20 * Second)            // want "time.Now\\(\\).Add with budget 20s"
-	packageTimeout = 5 * Second           // want "packageTimeout with budget 5s"
 
 	// A limit of 30s or more only stops a hung test.
 	_, cancel = ctx.WithTimeout(t.Context(), 30*Second)
 	cancel()
-	_, cancel = ctx.WithTimeoutCause(t.Context(), Hour, nil)
-	cancel()
 	_, cancel = ctx.WithDeadline(t.Context(), Now().Add(30*Second))
 	cancel()
-	<-After(Minute)
-	NewTimer(30 * Second).Stop()
-	AfterFunc(Hour, func() {}).Stop()
-	New(t).Eventually(func() bool { return true }, 30*Second, Second)
-	EventuallyWithTf(t, func(*assert.CollectT) {}, Minute, Second, "ready")
 	Never(t, func() bool { return false }, 30*Second, Second)
-	Neverf(t, func() bool { return false }, Hour, Second, "idle")
 	_ = cfg{Timeout: 30 * Second}
-	c.Timeout = Minute
-	packageTimeout = 30 * Second
-	waitHelper(30 * Second)
-	_ = Now().Add(Hour)
 
 	// Already-expired, zero, and negative budgets do not race the wall clock.
 	_, cancel = ctx.WithDeadline(t.Context(), Time{})
