@@ -37,18 +37,11 @@ func (fakeClock) Advance(d time.Duration) {}
 
 const watcherInterval = 100 * time.Millisecond
 
-var (
-	usageWaitTimeout time.Duration
-	scanTimeout      time.Duration
-)
+var usageWaitTimeout time.Duration
 
+// Package-level variables are checked only in strict mode.
 func TestPackageVars(t *testing.T) {
-	usageWaitTimeout = 100 * time.Millisecond // want "usageWaitTimeout with budget 100ms"
-	scanTimeout = time.Nanosecond             // want "scanTimeout with budget 1ns"
-
-	var localTimeout time.Duration
-	localTimeout = shortWait
-	_ = localTimeout
+	usageWaitTimeout = 100 * time.Millisecond
 }
 
 func TestHandoffs(t *testing.T) {

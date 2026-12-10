@@ -80,8 +80,7 @@ func TestExclusiveWaitsOutSharedLocks(t *testing.T) {
 	require.NoError(err)
 
 	oldTimeout, oldPoll := sharedWaitTimeout, sharedWaitPoll
-	sharedWaitTimeout = 2 * time.Second
-	sharedWaitPoll = 20 * time.Millisecond //nolint:kennlint // deadlinetest: poll interval, not a deadline
+	sharedWaitTimeout, sharedWaitPoll = 2*time.Second, 20*time.Millisecond
 	t.Cleanup(func() { sharedWaitTimeout, sharedWaitPoll = oldTimeout, oldPoll })
 
 	done := make(chan error, 1)
@@ -114,7 +113,7 @@ func TestExclusiveRefusesUnderPersistentShared(t *testing.T) {
 	defer func() { require.NoError(shared.Release()) }()
 
 	oldTimeout, oldPoll := sharedWaitTimeout, sharedWaitPoll
-	sharedWaitTimeout, sharedWaitPoll = 300*time.Millisecond, 20*time.Millisecond //nolint:kennlint // deadlinetest: deadline expiry is the asserted result
+	sharedWaitTimeout, sharedWaitPoll = 300*time.Millisecond, 20*time.Millisecond
 	t.Cleanup(func() { sharedWaitTimeout, sharedWaitPoll = oldTimeout, oldPoll })
 
 	_, err = r.AcquireExclusiveLock("create", false)

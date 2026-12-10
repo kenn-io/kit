@@ -293,7 +293,7 @@ func TestReadSafeDirectories(t *testing.T) {
 
 func TestReadSafeDirectoriesBoundsProbeRuntime(t *testing.T) {
 	origTimeout := safeDirectoryProbeTimeout
-	safeDirectoryProbeTimeout = 50 * time.Millisecond //nolint:kennlint // deadlinetest: deadline expiry is the asserted result
+	safeDirectoryProbeTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { safeDirectoryProbeTimeout = origTimeout })
 
 	release := make(chan struct{})

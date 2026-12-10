@@ -72,6 +72,21 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	_ = Now().Add(0)
 }
 
+var (
+	usageWaitTimeout Duration
+	scanTimeout      Duration
+)
+
+func TestPackageVars(t *testing.T) {
+	usageWaitTimeout = 100 * Millisecond // want "usageWaitTimeout with budget 100ms"
+	scanTimeout = Nanosecond             // want "scanTimeout with budget 1ns"
+	usageWaitTimeout = 30 * Second
+
+	var localTimeout Duration
+	localTimeout = Second
+	_ = localTimeout
+}
+
 func named(t *testing.T) {
 	func() {
 		<-After(Second)
