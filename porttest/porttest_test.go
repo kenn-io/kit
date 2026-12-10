@@ -18,10 +18,6 @@ func TestRefusedAddr(t *testing.T) {
 	}
 
 	var dialer net.Dialer
-	conn, err := dialer.DialContext(t.Context(), "tcp", porttest.RefusedAddr())
-	if err == nil {
-		require.NoError(t, conn.Close())
-	}
-
+	_, err := dialer.DialContext(t.Context(), "tcp", porttest.RefusedAddr())
 	require.ErrorIs(t, err, refused)
 }

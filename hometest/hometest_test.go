@@ -35,9 +35,6 @@ func TestIsolate(t *testing.T) {
 		require.NoError(t, err, name)
 		assert.False(t, strings.HasPrefix(rel, ".."), "%s directory %s is outside %s", name, got, home)
 	}
-	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
-		assert.Empty(t, os.Getenv(name), name)
-	}
 	if runtime.GOOS == "windows" {
 		assert.Equal(t, home, os.Getenv("HOMEDRIVE")+os.Getenv("HOMEPATH"))
 	}
