@@ -156,7 +156,7 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
 
 ## Repeating changed tests on pull requests
 
-`kennlint stress -base REF` finds the top-level `Test*` functions added or edited since REF and runs only those up to 30 times, in shuffled order and under the race detector, so a flaky test fails on the pull request that adds or edits it instead of later on main. Each run is a fresh process. `-cap` (default 10 minutes) is the time budget for those runs: every package runs at least once, slow tests run fewer times, and the log says how many. Building the test binaries comes on top of the cap, so set the job's timeout above it.
+`kennlint stress -base REF` finds the top-level `Test*` functions added or edited since REF and runs only those up to 30 times, in shuffled order and under the race detector, so a flaky test fails on the pull request that adds or edits it instead of later on main. Each run is a fresh process. `-cap` (default 10 minutes) is the time budget for those runs: every package runs at least once, changed tests in the same package run together, so one slow test means fewer runs for all of them, and the log says how many. Building the test binaries comes on top of the cap, so set the job's timeout above it.
 
 ```yaml
 stress:
