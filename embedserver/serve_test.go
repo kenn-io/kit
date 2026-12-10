@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/porttest"
 )
 
 func TestServeDiscoveryAndCancellation(t *testing.T) {
@@ -139,7 +140,7 @@ func TestServeRemovesStaleRecords(t *testing.T) {
 		t.Skipf("pid %d is alive on this host", stalePID)
 	}
 	dir := t.TempDir()
-	stale, err := daemon.RuntimeStore{Dir: dir, Prefix: "kit-embed"}.Write(daemon.RuntimeRecord{PID: stalePID, Network: daemon.NetworkTCP, Address: "127.0.0.1:9"})
+	stale, err := daemon.RuntimeStore{Dir: dir, Prefix: "kit-embed"}.Write(daemon.RuntimeRecord{PID: stalePID, Network: daemon.NetworkTCP, Address: porttest.RefusedAddr()})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
