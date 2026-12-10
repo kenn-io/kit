@@ -14,6 +14,10 @@ import (
 // Isolate changes the process environment, so it cannot be used in a test that
 // calls t.Parallel or has a parallel parent. Tool-specific overrides such as
 // CODEX_HOME and GIT_CONFIG_GLOBAL are left for the caller to set.
+//
+// If GOPATH, GOMODCACHE, or GOCACHE are unset, Go derives them from these
+// directories, so a go command run afterward starts with empty caches inside
+// the temporary directory.
 func Isolate(tb testing.TB) string {
 	tb.Helper()
 	home := tb.TempDir()

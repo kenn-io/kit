@@ -54,7 +54,7 @@ func TestStopMissingProofExitEvidence(t *testing.T) {
 	exitErr := errors.New("exit check failed")
 	for _, result := range []string{"exited", "running", "error"} {
 		t.Run(result, func(t *testing.T) {
-			rec := storedStopRecord(t, daemon.RuntimeRecord{PID: os.Getpid(), Network: daemon.NetworkTCP, Address: "127.0.0.1:1"})
+			rec := storedStopRecord(t, daemon.RuntimeRecord{PID: os.Getpid(), Network: daemon.NetworkTCP, Address: porttest.RefusedAddr()})
 			requests, checks := 0, 0
 			err := daemon.Stop(t.Context(), rec, daemon.StopOptions{
 				Request: func(context.Context, daemon.RuntimeRecord) error { requests++; return nil },

@@ -11,16 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	gittest "go.kenn.io/kit/git/test"
+	"go.kenn.io/kit/hometest"
 )
 
 func isolateFrontmatterGit(t *testing.T) {
 	t.Helper()
 	// The CLI honors the user's Git line-ending settings. Give these tests
 	// synthetic homes so their diff behavior cannot inherit those settings.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
+	hometest.Isolate(t)
 }
 
 func TestFrontmatterSelection(t *testing.T) {
