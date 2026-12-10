@@ -59,7 +59,18 @@ func isEnabledWindowsAdministrators(sid *windows.SID) (bool, error) {
 	if !sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 		return false, nil
 	}
-	return windows.Token(0).IsMember(sid)
+	// Token.IsMember would check the thread's token, which differs from the
+	// process token under impersonation.
+	groups, err := windows.GetCurrentProcessToken().GetTokenGroups()
+	if err != nil {
+		return false, err
+	}
+	for _, group := range groups.AllGroups() {
+		if group.Sid.Equals(sid) {
+			return group.Attributes&windows.SE_GROUP_ENABLED != 0, nil
+		}
+	}
+	return false, nil
 }
 
 func windowsOwnerMatches(owner *windows.SID, allowed ...*windows.SID) bool {
