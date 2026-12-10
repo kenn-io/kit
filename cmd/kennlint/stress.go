@@ -154,16 +154,15 @@ func stressCount(n int) string {
 }
 
 // stressChanged maps test files to the names of the tests added or edited
-// between the merge base with ref and HEAD. A test that its file didn't have
-// is unchanged if any base test file in the directory had the same source, so
-// renaming or splitting a file selects nothing.
+// between the merge base with ref and HEAD. Each file is compared with the same
+// path at the base, so every test in a new or renamed file counts as added.
 func stressChanged(ctx context.Context, root, ref string) (map[string][]string, error) {
 	baseBytes, err := frontmatterGit(ctx, root, "merge-base", "HEAD", ref)
 	if err != nil {
 		return nil, err
 	}
 	base := strings.TrimSpace(string(baseBytes))
-	diff, err := frontmatterGit(ctx, root, "diff", "--name-status", "-z", "--no-renames", "--diff-filter=AMD", base, "HEAD", "--", "*_test.go")
+	diff, err := frontmatterGit(ctx, root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM", base, "HEAD", "--", "*_test.go")
 	if err != nil {
 		return nil, err
 	}
@@ -175,50 +174,24 @@ func stressChanged(ctx context.Context, root, ref string) (map[string][]string, 
 		return stressParse(file, src)
 	}
 
-	before := make(map[string]map[string]bool)     // directory to base sources
-	previous := make(map[string]map[string]string) // file to base tests
-	var current []string
-	// The output alternates status and path, each NUL-terminated.
-	fields := strings.Split(string(diff), "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		status, file := fields[i], fields[i+1]
-		if stressFixture(file) {
-			continue
-		}
-		if status != "D" {
-			current = append(current, file)
-		}
-		if status == "A" {
-			continue
-		}
-		// A base file that does not parse leaves its tests counted as new.
-		tests, err := parse(base, file)
-		if err != nil {
-			continue
-		}
-		previous[file] = tests
-		dir := path.Dir(file)
-		if before[dir] == nil {
-			before[dir] = make(map[string]bool)
-		}
-		for _, source := range tests {
-			before[dir][source] = true
-		}
-	}
-
 	changed := make(map[string][]string)
-	for _, file := range current {
+	// Each path in the output is NUL-terminated.
+	for file := range strings.SplitSeq(string(diff), "\x00") {
+		if file == "" || stressFixture(file) {
+			continue
+		}
 		tests, err := parse("HEAD", file)
 		if err != nil {
 			return nil, err
 		}
+		// A file that is missing or does not parse at the base leaves its tests
+		// counted as new.
+		previous, err := parse(base, file)
+		if err != nil {
+			previous = nil
+		}
 		for name, source := range tests {
-			edited := !before[path.Dir(file)][source]
-			// An edit can copy the source of another platform's variant.
-			if old, ok := previous[file][name]; ok {
-				edited = old != source
-			}
-			if edited {
+			if previous[name] != source {
 				changed[file] = append(changed[file], name)
 			}
 		}
@@ -237,8 +210,7 @@ func stressFixture(file string) bool {
 	return false
 }
 
-// stressParse maps the names of a Go file's top-level tests to their package
-// name and source.
+// stressParse maps the names of a Go file's top-level tests to their source.
 func stressParse(file string, src []byte) (map[string]string, error) {
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, file, src, parser.SkipObjectResolution)
@@ -255,7 +227,7 @@ func stressParse(file string, src []byte) (map[string]string, error) {
 		if next, _ := utf8.DecodeRuneInString(rest); !ok || unicode.IsLower(next) {
 			continue
 		}
-		tests[fn.Name.Name] = parsed.Name.Name + " " + string(src[fset.Position(fn.Pos()).Offset:fset.Position(fn.End()).Offset])
+		tests[fn.Name.Name] = string(src[fset.Position(fn.Pos()).Offset:fset.Position(fn.End()).Offset])
 	}
 	return tests, nil
 }

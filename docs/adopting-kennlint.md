@@ -178,7 +178,7 @@ stress:
 
 Give the job the same setup as your Go test job, including the services, fixtures, and environment variables your tests need; a test that skips without them passes the job. Set build tags and other build flags through `GOFLAGS`, such as `GOFLAGS=-tags=integration`.
 
-Only committed changes are selected. Moving a test to another file in the same directory doesn't select it.
+Only committed changes are selected. A test moved to another file counts as added.
 
 A change outside a `Test*` function, such as to a helper or a test table, selects nothing. Testify suite methods and tests that don't build on the runner's platform aren't run.
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"maps"
 	"os/exec"
 	"strings"
 	"testing"
@@ -143,29 +142,18 @@ func TestStressSelection(t *testing.T) {
 		helper  = "func helper() int { return 1 }\n"
 		added   = header + "func TestAdded(t *testing.T) {}\n"
 		never   = "//go:build never\n\n" + header
-		variant = "func TestVariant(t *testing.T) { t.Log(1) }\n"
-		other   = "func TestVariant(t *testing.T) { t.Log(2) }\n"
 		none    = "no added or edited tests to repeat\n"
 		skipped = ": not built on this platform with the build tags in GOFLAGS\n"
 	)
 	base := header + same + edited + helper
 	for _, tt := range []struct {
-		name, remove string
-		base, write  map[string]string
-		want         string
+		name  string
+		write map[string]string
+		want  string
 	}{
 		{name: "added", write: map[string]string{"new_test.go": added}, want: ".: repeating TestAdded\n.: passed all 30 runs\n"},
 		{name: "edited", write: map[string]string{"a_test.go": header + same + "func TestEdited(t *testing.T) { t.Log() }\n\n" + helper}, want: ".: repeating TestEdited\n"},
 		{name: "helper only", write: map[string]string{"a_test.go": header + same + edited + "func helper() int { return 2 }\n"}, want: none},
-		{name: "renamed", remove: "a_test.go", write: map[string]string{"moved_test.go": base}, want: none},
-		{name: "moved to the external package", remove: "a_test.go", write: map[string]string{"moved_test.go": "package fixture_test\n\nimport \"testing\"\n\n" + same + edited}, want: ".: repeating TestEdited TestSame\n"},
-		{name: "split", write: map[string]string{"a_test.go": header + same + helper, "moved_test.go": header + edited}, want: none},
-		{
-			name:  "edited to match another variant",
-			base:  map[string]string{"v_test.go": header + variant, "w_test.go": never + other},
-			write: map[string]string{"v_test.go": header + other, "w_test.go": never + variant},
-			want:  "skipping w_test.go" + skipped + ".: repeating TestVariant\n",
-		},
 		{
 			name:  "testdata and excluded by tag",
 			write: map[string]string{"testdata/new_test.go": added, "new_test.go": "//go:build never\n\n" + added},
@@ -173,12 +161,7 @@ func TestStressSelection(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			files := map[string]string{"a_test.go": base}
-			maps.Copy(files, tt.base)
-			repo := newStressRepo(t, files)
-			if tt.remove != "" {
-				repo.Run("rm", "--quiet", tt.remove)
-			}
+			repo := newStressRepo(t, map[string]string{"a_test.go": base})
 			commitStressFiles(repo, tt.write)
 
 			var stdout, stderr bytes.Buffer
