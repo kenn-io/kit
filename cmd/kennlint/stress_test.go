@@ -182,8 +182,8 @@ func TestStressRunsEveryPackageOnceAfterCap(t *testing.T) {
 	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "1ns"}, &stdout, &stderr)
 	require.NoError(t, err)
 	assert.Zero(t, failed, stderr.String())
-	assert.Contains(t, stdout.String(), "one: passed 1 run; no time for another within the 1ns cap\n")
-	assert.Contains(t, stdout.String(), "two: passed 1 run; no time for another within the 1ns cap\n")
+	assert.Contains(t, stdout.String(), "one: stopped after run 1; no time for another within the 1ns cap\n")
+	assert.Contains(t, stdout.String(), "two: stopped after run 1; no time for another within the 1ns cap\n")
 }
 
 func TestStressSkipsRunThatWouldPassCap(t *testing.T) {
@@ -196,5 +196,5 @@ func TestStressSkipsRunThatWouldPassCap(t *testing.T) {
 	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "3s"}, &stdout, &stderr)
 	require.NoError(t, err)
 	assert.Zero(t, failed, stderr.String())
-	assert.Contains(t, stdout.String(), ".: passed 1 run; no time for another within the 3s cap\n")
+	assert.Contains(t, stdout.String(), ".: stopped after run 1; no time for another within the 3s cap\n")
 }

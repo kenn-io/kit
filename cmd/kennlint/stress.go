@@ -45,9 +45,6 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 	if err := flags.Parse(args); err != nil {
 		return 0, err
 	}
-	if flags.NArg() > 0 {
-		return 0, fmt.Errorf("unexpected argument %q; set build flags such as -tags through GOFLAGS", flags.Arg(0))
-	}
 	if *base == "" {
 		return 0, errors.New("-base is required, such as -base origin/main")
 	}
@@ -107,7 +104,7 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 		p := slices.MinFunc(pending, func(a, b *stressPackage) int { return cmp.Compare(a.used, b.used) })
 		done := true
 		if p.runs > 0 && time.Until(deadline) <= p.used/time.Duration(p.runs) {
-			fmt.Fprintf(stdout, "%s: passed %s; no time for another within the %s cap\n", p.dir, stressCount(p.runs), *limit)
+			fmt.Fprintf(stdout, "%s: stopped after run %d; no time for another within the %s cap\n", p.dir, p.runs, *limit)
 		} else {
 			out, err := p.run(ctx, root, gorace)
 			if ctx.Err() != nil {
@@ -143,14 +140,6 @@ func (p *stressPackage) run(ctx context.Context, root, gorace string) ([]byte, e
 	out, err := cmd.CombinedOutput()
 	p.used += time.Since(start)
 	return out, err
-}
-
-// stressCount spells n runs, such as "1 run" or "4 runs".
-func stressCount(n int) string {
-	if n == 1 {
-		return "1 run"
-	}
-	return fmt.Sprintf("%d runs", n)
 }
 
 // stressChanged maps test files to the names of the tests added or edited
@@ -249,7 +238,7 @@ func stressSelect(ctx context.Context, root string, changed map[string][]string,
 			if err != nil {
 				return nil, fmt.Errorf("go list in %s: %w: %s", dir, err, strings.TrimSpace(errOut.String()))
 			}
-			files = strings.Split(strings.ReplaceAll(string(out), "\r", ""), "\n")
+			files = strings.Split(string(out), "\n")
 			built[dir] = files
 		}
 		if !slices.Contains(files, path.Base(file)) {
