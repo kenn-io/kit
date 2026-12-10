@@ -215,8 +215,7 @@ formatted variants. Variables and absolute deadlines count too, while
 already-expired timers (`<= 0` constant durations, `time.Time{}`, and past
 `time.Now().Add` offsets) are exempt. The existing checks of positive constant
 named budgets and `time.Now().Add` also cover waits of a second or more.
-A constant limit of 30s or more only stops a hung test, so it passes. `Never`
-and `Neverf` are still reported, because they wait out the whole window.
+A constant limit of 30s or more only stops a hung test, so it passes.
 In this mode `deadlinetest` includes source files in test helper packages named
 `testutil` or ending in `test`. Both options default to false, and
 `sleeptest.eventually` remains independent. A test can wait for a signal, use

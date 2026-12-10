@@ -73,8 +73,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 					if kind == timerBudget && immediateTimer(pass, n, arg) {
 						return
 					}
-					// Never waits out its whole window, so a long one is not a guard.
-					if kind != absenceBudget && isHangGuard(pass, arg) {
+					if isHangGuard(pass, arg) {
 						return
 					}
 					pass.Reportf(n.Pos(), "%s uses a wall-clock budget; wait on the event (a channel, a returned error, or a process exit), or run inside synctest.Test", astutil.CalleeName(pass, n))

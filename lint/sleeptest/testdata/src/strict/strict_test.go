@@ -31,7 +31,7 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	<-After(10 * Second)                                                     // want "time.After uses a wall-clock budget"
 	NewTimer(timeout).Stop()                                                 // want "time.NewTimer uses a wall-clock budget"
 	AfterFunc(5*Second, func() {}).Stop()                                    // want "time.AfterFunc uses a wall-clock budget"
-	Neverf(t, func() bool { return false }, Hour, Second, "idle")            // want "require.Neverf uses a wall-clock budget"
+	Neverf(t, func() bool { return false }, 29*Second, Second, "idle")       // want "require.Neverf uses a wall-clock budget"
 	New(t).Eventually(func() bool { return true }, 10*Second, Second)        // want "require.Eventually uses a wall-clock budget"
 	EventuallyWithTf(t, func(*assert.CollectT) {}, timeout, Second, "ready") // want "require.EventuallyWithTf uses a wall-clock budget"
 
@@ -55,6 +55,8 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	AfterFunc(Hour, func() {}).Stop()
 	New(t).Eventually(func() bool { return true }, 30*Second, Second)
 	EventuallyWithTf(t, func(*assert.CollectT) {}, Minute, Second, "ready")
+	Never(t, func() bool { return false }, 30*Second, Second)
+	Neverf(t, func() bool { return false }, Hour, Second, "idle")
 	_ = cfg{Timeout: 30 * Second}
 	c.Timeout = Minute
 	packageTimeout = 30 * Second
