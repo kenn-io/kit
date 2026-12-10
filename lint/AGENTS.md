@@ -51,8 +51,10 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   `sleeptest`'s testify `Eventually` check stays off by default; consumers opt
   in per repository. `deadlinetest` checks testify `waitFor` budgets by default,
   but reports `Never` and `Neverf` only for zero or negative budgets by default.
-  Strict wall-clock settings are opt-in. With `deadlinetest.all-budgets`, test
-  helper package sources are checked too. With `sleeptest.tickers`, a receive or
+  Strict wall-clock settings are opt-in. With `deadlinetest.all-budgets`,
+  constant limits of 30s or more pass, since they only stop a hung test,
+  assignments to package-level duration variables with budget names are
+  checked, and test helper package sources are checked too. With `sleeptest.tickers`, a receive or
   range on a real ticker is checked.
 - `deadlinetest` checks duration fields and same-module parameters whose names
   have timeout, deadline, budget, or wait as a camelCase word, plus

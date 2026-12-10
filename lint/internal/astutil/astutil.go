@@ -3,6 +3,7 @@ package astutil
 
 import (
 	"go/ast"
+	"go/types"
 	"slices"
 	"strings"
 
@@ -41,6 +42,11 @@ func IsTestifyFunc(pass *analysis.Pass, call *ast.CallExpr, names ...string) boo
 func CalleeName(pass *analysis.Pass, call *ast.CallExpr) string {
 	fn := typeutil.StaticCallee(pass.TypesInfo, call)
 	return fn.Pkg().Name() + "." + fn.Name()
+}
+
+// IsPackageVar reports whether obj is declared at package scope.
+func IsPackageVar(obj types.Object) bool {
+	return obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
 }
 
 // IsTestFile reports whether n sits in a *_test.go file.

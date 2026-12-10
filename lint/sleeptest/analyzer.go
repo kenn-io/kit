@@ -19,7 +19,7 @@
 //
 // The optional tickers check reports waits on time.Tick and time.NewTicker.
 // DeadlineAnalyzer's all-budgets mode also checks test helper packages and
-// reports wall-clock API calls regardless of the duration or deadline.
+// reports wall-clock budgets under 30s or not constant.
 //
 // By default DeadlineAnalyzer (deadlinetest) reports sub-second wall-clock budgets in
 // _test.go files outside a bubble: context.WithTimeout, WithTimeoutCause,

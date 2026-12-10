@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"maps"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -27,7 +26,6 @@ func newStressRepo(t *testing.T, files map[string]string) *gittest.Repo {
 	isolateFrontmatterGit(t)
 	// Go starts a background process that writes telemetry under the user config
 	// directory, which can race the removal of the temporary home.
-	t.Setenv("AppData", os.Getenv("HOME")) // the config directory on Windows
 	out, err := exec.CommandContext(t.Context(), "go", "telemetry", "off").CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	repo := gittest.NewRepoWithCommit(t)
