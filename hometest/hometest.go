@@ -17,7 +17,9 @@ import (
 //
 // If GOPATH, GOMODCACHE, or GOCACHE are unset, Go derives them from these
 // directories, so a go command run afterward starts with empty caches inside
-// the temporary directory.
+// the temporary directory. Go writes the module cache read-only, so cleanup
+// fails if that command downloads a module; set GOMODCACHE first or pass
+// -modcacherw.
 func Isolate(tb testing.TB) string {
 	tb.Helper()
 	home := tb.TempDir()

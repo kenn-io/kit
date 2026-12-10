@@ -106,6 +106,8 @@ provider workflows to this repo unless the package already owns that concern.
   repositories, home directory state, or live provider availability.
 - Use `hometest.Isolate` to redirect the home directory, and
   `porttest.RefusedAddr` when a test needs a refused connection.
+  `hometest.Isolate` leaves tool overrides such as `CODEX_HOME` and
+  `CLAUDE_CONFIG_DIR` set, so a test of code that reads one must set it too.
 - Never locate files from a path returned by `runtime.Caller` or a stack
   trace; builds use `-trimpath`, so those paths are module-relative. Tests run
   from their package directory, so use paths relative to it.
