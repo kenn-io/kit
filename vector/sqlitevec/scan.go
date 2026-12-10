@@ -30,17 +30,18 @@ const minScanHelpers = 2
 // maxScanHelpers bounds the goroutines one read adds to its own.
 const maxScanHelpers = 7
 
-// maxScanRescoreCandidates and maxScanRescoreBytes bound each vec0 rescore
-// batch by both candidate count and copied vector data.
+// Scan batches stay within these limits. Each vec0 rescore statement handles
+// at most maxScanRescoreBatchCandidates vectors.
 const (
-	maxScanRescoreCandidates = 32768
-	maxScanRescoreBytes      = 96 << 20
+	maxScanBatchCandidates        = 32768
+	maxScanBatchVectorBytes       = 96 << 20
+	maxScanRescoreBatchCandidates = 1024
 )
 
 // scanHelpers is the process-wide CPU budget for scan helpers, shared by every
 // store. A read never blocks on it: it takes what is free and, with too little
 // free, falls back to vec0.
-var scanHelpers = semaphore.NewWeighted(int64(max(1, runtime.GOMAXPROCS(0)/2)))
+var scanHelpers = semaphore.NewWeighted(int64(max(1, min(maxScanHelpers+1, runtime.GOMAXPROCS(0)/2))))
 
 // scanNeighbor is one raw neighbor.
 type scanNeighbor struct {
@@ -58,6 +59,8 @@ func compareNeighbors(a, b scanNeighbor) int {
 // non-finite). vec0 picks among such rows by storage position, so the read
 // uses vec0 and returns what it always did.
 var errNaNDistance = errors.New("sqlitevec: vector without a cosine distance")
+
+var errTooManyScanCandidates = errors.New("sqlitevec: too many near-cutoff scan candidates")
 
 // scanMode and scanAfter let tests force a path and interleave writes between
 // the scan and the validating statement.
@@ -135,7 +138,7 @@ func (s *Store[K, G]) scanKNN(ctx context.Context, layout generationLayout, quer
 	}
 	scan(0) // the read's own goroutine takes the first range
 	wg.Wait()
-	if errors.Is(firstErr, errNaNDistance) {
+	if errors.Is(firstErr, errNaNDistance) || errors.Is(firstErr, errTooManyScanCandidates) {
 		return nil, false, nil
 	}
 	if firstErr != nil {
@@ -191,14 +194,15 @@ func (s *Store[K, G]) scanChunkIDs(ctx context.Context, layout generationLayout)
 // scanRange processes bounded chunk batches and keeps the exact n nearest.
 func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, query vector.Vector, qmag float32, chunks []scanChunk, n int) ([]scanNeighbor, error) {
 	var exact []scanNeighbor
-	maxBatch := min(maxScanRescoreCandidates, max(1, maxScanRescoreBytes/4/layout.dimension))
+	var top scanCandidates
+	maxBatch := min(maxScanBatchCandidates, max(1, maxScanBatchVectorBytes/4/layout.dimension))
 	for start := 0; start < len(chunks); {
 		end, slots := start, 0
 		for end < len(chunks) && (end == start || slots+chunks[end].size <= maxBatch) {
 			slots += chunks[end].size
 			end++
 		}
-		batch, err := s.scanChunkBatch(ctx, layout, query, qmag, chunks[start:end], n)
+		batch, err := s.scanChunkBatch(ctx, layout, query, qmag, chunks[start:end], n, &top)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +214,7 @@ func (s *Store[K, G]) scanRange(ctx context.Context, layout generationLayout, qu
 
 // scanChunkBatch scans a bounded set of chunks. It closes the source rows
 // before asking vec0 to rank the copied candidates.
-func (s *Store[K, G]) scanChunkBatch(ctx context.Context, layout generationLayout, query vector.Vector, qmag float32, chunks []scanChunk, n int) ([]scanNeighbor, error) {
+func (s *Store[K, G]) scanChunkBatch(ctx context.Context, layout generationLayout, query vector.Vector, qmag float32, chunks []scanChunk, n int, top *scanCandidates) ([]scanNeighbor, error) {
 	table := s.vecTable(layout.ordinal)
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(
 		`SELECT c.size, c.validity, c.rowids, v.vectors FROM %[1]s_vector_chunks00 v JOIN %[1]s_chunks c ON c.chunk_id = v.rowid
@@ -219,15 +223,20 @@ func (s *Store[K, G]) scanChunkBatch(ctx context.Context, layout generationLayou
 		return nil, fmt.Errorf("sqlitevec: scan vector chunks: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	maxBatch := min(maxScanRescoreCandidates, max(1, maxScanRescoreBytes/4/layout.dimension))
+	maxBatch := min(maxScanBatchCandidates, max(1, maxScanBatchVectorBytes/4/layout.dimension))
 	slots := 0
 	for _, chunk := range chunks {
 		slots += chunk.size
 	}
 	capacity := min(slots, maxBatch, max(2*n, 256))
-	top := scanCandidates{
-		n: n, margin: 4 * float64(layout.dimension) * 0x1p-24, dimension: layout.dimension,
-		buf: make([]scanNeighbor, 0, capacity), vectors: make([]byte, 0, capacity*layout.dimension*4),
+	top.n, top.margin, top.dimension, top.bound, top.full = n, 4*float64(layout.dimension)*0x1p-24, layout.dimension, scanNeighbor{}, false
+	top.buf = top.buf[:0]
+	if cap(top.buf) < capacity {
+		top.buf = make([]scanNeighbor, 0, capacity)
+	}
+	top.vectors = top.vectors[:0]
+	if cap(top.vectors) < capacity*layout.dimension*4 {
+		top.vectors = make([]byte, 0, capacity*layout.dimension*4)
 	}
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
@@ -251,7 +260,9 @@ func (s *Store[K, G]) scanChunkBatch(ctx context.Context, layout generationLayou
 			if distance != distance {
 				return nil, errNaNDistance
 			}
-			top.add(int64(binary.NativeEndian.Uint64(rowids[slot*8:])), distance, vec)
+			if !top.add(int64(binary.NativeEndian.Uint64(rowids[slot*8:])), distance, vec) {
+				return nil, errTooManyScanCandidates
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -260,7 +271,11 @@ func (s *Store[K, G]) scanChunkBatch(ctx context.Context, layout generationLayou
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("sqlitevec: close vector chunks: %w", err)
 	}
-	return s.rescoreNeighbors(ctx, query, top.result(), top.vectors, n)
+	neighbors := top.result()
+	if len(neighbors) > 2*n {
+		return nil, errTooManyScanCandidates
+	}
+	return s.rescoreNeighbors(ctx, query, neighbors, top.vectors, n)
 }
 
 // cosineDistance follows sqlite-vec's distance_cosine_float: float32 products
@@ -293,16 +308,21 @@ type scanCandidates struct {
 	full      bool
 }
 
-func (t *scanCandidates) add(rowid int64, distance float32, vec []byte) {
+func (t *scanCandidates) add(rowid int64, distance float32, vec []byte) bool {
 	if t.full && float64(distance) > float64(t.bound.distance)+t.margin {
-		return
+		return true
 	}
 	index := len(t.vectors) / (t.dimension * 4)
 	t.vectors = append(t.vectors, vec...)
 	t.buf = append(t.buf, scanNeighbor{rowid: rowid, distance: distance, vectorIndex: index})
 	if len(t.buf) == cap(t.buf) {
 		t.trim()
+		if len(t.buf) > 2*t.n {
+			return false
+		}
+		t.buf = slices.Grow(t.buf, len(t.buf))
 	}
+	return true
 }
 
 func (t *scanCandidates) trim() {
@@ -354,16 +374,30 @@ func mergeNeighbors(a, b []scanNeighbor, n int) []scanNeighbor {
 // rescoreNeighbors uses vec0's cosine function to rank candidates whose
 // scan estimates could beat the exact top n.
 func (s *Store[K, G]) rescoreNeighbors(ctx context.Context, query vector.Vector, neighbors []scanNeighbor, vectors []byte, n int) ([]scanNeighbor, error) {
-	if len(neighbors) == 0 {
-		return nil, nil
+	var rescored []scanNeighbor
+	for start := 0; start < len(neighbors); start += maxScanRescoreBatchCandidates {
+		end := min(start+maxScanRescoreBatchCandidates, len(neighbors))
+		batch, err := s.rescoreNeighborBatch(ctx, query, neighbors[start:end], vectors, min(n, end-start))
+		if err != nil {
+			return nil, err
+		}
+		rescored = mergeNeighbors(rescored, batch, n)
 	}
+	return rescored, nil
+}
+
+func (s *Store[K, G]) rescoreNeighborBatch(ctx context.Context, query vector.Vector, neighbors []scanNeighbor, vectors []byte, limit int) ([]scanNeighbor, error) {
 	refs := make([]struct {
 		Index int   `json:"index"`
 		RowID int64 `json:"rowid"`
 	}, len(neighbors))
+	vectorSize := len(query) * 4
+	batchVectors := make([]byte, 0, len(neighbors)*vectorSize)
 	for i, neighbor := range neighbors {
-		refs[i].Index = neighbor.vectorIndex
+		refs[i].Index = i
 		refs[i].RowID = neighbor.rowid
+		vectorStart := neighbor.vectorIndex * vectorSize
+		batchVectors = append(batchVectors, vectors[vectorStart:vectorStart+vectorSize]...)
 	}
 	list, err := json.Marshal(refs)
 	if err != nil {
@@ -376,12 +410,12 @@ func (s *Store[K, G]) rescoreNeighbors(ctx context.Context, query vector.Vector,
  v AS MATERIALIZED (SELECT vec_f32(?) AS vectors)
  SELECT r.rowid, vec_distance_cosine(
    vec_slice(v.vectors, r.k * ?, (r.k + 1) * ?), vec_f32(?)) AS distance
- FROM r CROSS JOIN v ORDER BY distance, r.rowid LIMIT ?`, string(list), vectors, len(query), len(query), queryValue, n)
+	 FROM r CROSS JOIN v ORDER BY distance, r.rowid LIMIT ?`, string(list), batchVectors, len(query), len(query), queryValue, limit)
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevec: rescore scan candidates: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	rescored := make([]scanNeighbor, 0, min(n, len(neighbors)))
+	rescored := make([]scanNeighbor, 0, limit)
 	for rows.Next() {
 		var neighbor scanNeighbor
 		var distance float64
@@ -395,7 +429,7 @@ func (s *Store[K, G]) rescoreNeighbors(ctx context.Context, query vector.Vector,
 		return nil, fmt.Errorf("sqlitevec: read rescored candidates: %w", err)
 	}
 	slices.SortFunc(rescored, compareNeighbors)
-	return rescored[:min(n, len(rescored))], nil
+	return rescored, nil
 }
 
 // scanKNNSource is the knn CTE body for scanned neighbors. It binds the rowid

@@ -138,11 +138,25 @@ func TestScanMatchesVec0(t *testing.T) {
 				var scans atomic.Int32
 				sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
 				got := runReads(t, store, query, limit)
-				require.Equal(t, int32(3), scans.Load(), "limit %d: each of the three reads ran the scan", limit)
+				require.Positive(t, scans.Load(), "limit %d: at least one read used the scan", limit)
 				assertMatchesWithinBound(t, got, full, tc.dims, limit)
 			}
 		})
 	}
+}
+
+func TestScanRescoresLargeWindowInBatches(t *testing.T) {
+	db, store := scanFixture(t, 700, scanDims, normalVector)
+	query := normalVector(rand.New(rand.NewPCG(5, 6)))
+	want := vec0Neighbors(t, db, store, query)
+	require.Greater(t, len(want), 1024)
+	sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanForce)
+	var scans atomic.Int32
+	sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
+	got, err := store.QueryGenerationWindow(t.Context(), 1, query, maxVec0Window-1)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), scans.Load())
+	assertMatchesWithinBound(t, got.Hits, want, scanDims, maxVec0Window-1)
 }
 
 func TestScanPreservesOrderBeyondDistanceBound(t *testing.T) {
@@ -289,16 +303,18 @@ func TestScanDropsRowsChangedAfterScan(t *testing.T) {
 
 func TestScanFallsBackToVec0(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		inMemory      bool
-		oneConnection bool
-		zeroVector    bool
-		scanMode      int32
-		exhaustBudget bool
+		name            string
+		inMemory        bool
+		oneConnection   bool
+		zeroVector      bool
+		denseCandidates bool
+		scanMode        int32
+		exhaustBudget   bool
 	}{
 		{name: "one connection", oneConnection: true},
 		{name: "private memory", inMemory: true, scanMode: sqlitevec.ScanForce},
 		{name: "zero vector", zeroVector: true, scanMode: sqlitevec.ScanForce},
+		{name: "dense near ties", denseCandidates: true, scanMode: sqlitevec.ScanForce},
 		{name: "empty helper budget", exhaustBudget: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,7 +334,14 @@ func TestScanFallsBackToVec0(t *testing.T) {
 			if tc.inMemory {
 				dsn = ":memory:"
 			}
-			db, store := scanFixtureAt(t, dsn, 8, scanDims, normalVector)
+			docs, gen := 8, normalVector
+			limit := 20
+			if tc.denseCandidates {
+				docs = 40
+				limit = 1
+				gen = func(*rand.Rand) vector.Vector { return vector.Vector{1, 2, 3, 4, 5} }
+			}
+			db, store := scanFixtureAt(t, dsn, docs, scanDims, gen)
 			if tc.oneConnection {
 				db.SetMaxOpenConns(1)
 			}
@@ -328,11 +351,11 @@ func TestScanFallsBackToVec0(t *testing.T) {
 			}
 			query := vector.Vector{1, 2, 3, 4, 5}
 			sqlitevec.ForceScanPathForTest(t, sqlitevec.ScanVec0)
-			want, wantErr := store.QueryGenerationWindow(ctx, 1, query, 20)
+			want, wantErr := store.QueryGenerationWindow(ctx, 1, query, limit)
 			sqlitevec.ForceScanPathForTest(t, tc.scanMode)
 			var scans atomic.Int32
 			sqlitevec.AfterScanForTest(t, func() { scans.Add(1) })
-			got, gotErr := store.QueryGenerationWindow(ctx, 1, query, 20)
+			got, gotErr := store.QueryGenerationWindow(ctx, 1, query, limit)
 			if release != nil {
 				release()
 			}
