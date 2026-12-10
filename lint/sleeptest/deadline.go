@@ -29,10 +29,15 @@ var DeadlineAnalyzer = &analysis.Analyzer{
 
 // AllBudgets reports wall-clock APIs even when their duration or deadline
 // comes from a variable. It also checks test helper packages in strict mode.
+// Constant limits of hangGuard or more are allowed.
 var AllBudgets bool
 
+// hangGuard is the shortest limit that only stops a hung test, so strict mode
+// leaves it alone.
+const hangGuard = 30 * time.Second
+
 func init() {
-	DeadlineAnalyzer.Flags.BoolVar(&AllBudgets, "all-budgets", false, "report wall-clock budgets of any duration in tests and test helper packages")
+	DeadlineAnalyzer.Flags.BoolVar(&AllBudgets, "all-budgets", false, "report wall-clock budgets under 30s, or not constant, in tests and test helper packages")
 }
 
 const deadlineMessage = "%s with budget %s in a test outside a synctest bubble races the wall clock; wait on a real event, or run the test under testing/synctest"
@@ -45,7 +50,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	inBubble := bubble.Checker(pass, inspect)
 	report := func(node ast.Node, arg ast.Expr, name string, kind budgetKind) {
-		if budget, ok := constantDuration(pass, arg); ok && (kind.reports(budget) || (AllBudgets && budget > 0)) {
+		if budget, ok := constantDuration(pass, arg); ok && (kind.reports(budget) || (AllBudgets && budget > 0 && budget < hangGuard)) {
 			pass.Reportf(node.Pos(), deadlineMessage, name, budget)
 		}
 	}
@@ -66,6 +71,10 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 			if arg, kind := budgetArg(pass, n); arg != nil {
 				if AllBudgets {
 					if kind == timerBudget && immediateTimer(pass, n, arg) {
+						return
+					}
+					// Never waits out its whole window, so a long one is not a guard.
+					if kind != absenceBudget && isHangGuard(pass, arg) {
 						return
 					}
 					pass.Reportf(n.Pos(), "%s uses a wall-clock budget; wait on the event (a channel, a returned error, or a process exit), or run inside synctest.Test", astutil.CalleeName(pass, n))
@@ -140,13 +149,18 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 				return
 			}
 			for i, lhs := range n.Lhs {
-				sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
-				if !ok {
+				var id *ast.Ident
+				switch lhs := ast.Unparen(lhs).(type) {
+				case *ast.Ident:
+					id = lhs
+				case *ast.SelectorExpr:
+					id = lhs.Sel
+				default:
 					continue
 				}
-				field, ok := pass.TypesInfo.Uses[sel.Sel].(*types.Var)
-				if ok && field.IsField() && budgetName(field.Name()) && isDuration(field.Type()) {
-					report(n.Rhs[i], n.Rhs[i], field.Name(), timerBudget)
+				v, ok := pass.TypesInfo.Uses[id].(*types.Var)
+				if ok && (v.IsField() || isPackageVar(v)) && budgetName(v.Name()) && isDuration(v.Type()) {
+					report(n.Rhs[i], n.Rhs[i], v.Name(), timerBudget)
 				}
 			}
 		}
@@ -277,6 +291,10 @@ func wordBoundary(runes []rune, i int) bool {
 	return false
 }
 
+func isPackageVar(v *types.Var) bool {
+	return v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+}
+
 func isDuration(typ types.Type) bool {
 	named, ok := types.Unalias(typ).(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Duration"
@@ -297,6 +315,16 @@ func immediateTimer(pass *analysis.Pass, call *ast.CallExpr, arg ast.Expr) bool 
 	}
 	budget, ok := constantDuration(pass, arg)
 	return ok && budget <= 0
+}
+
+// isHangGuard reports whether a duration, or a deadline written as
+// time.Now().Add(d), is a constant of at least hangGuard.
+func isHangGuard(pass *analysis.Pass, arg ast.Expr) bool {
+	if d := nowPlus(pass, arg); d != nil {
+		arg = d
+	}
+	budget, ok := constantDuration(pass, arg)
+	return ok && budget >= hangGuard
 }
 
 func isZeroTimeLit(pass *analysis.Pass, expr ast.Expr) bool {

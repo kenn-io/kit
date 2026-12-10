@@ -37,6 +37,30 @@ func (fakeClock) Advance(d time.Duration) {}
 
 const watcherInterval = 100 * time.Millisecond
 
+var (
+	usageWaitTimeout time.Duration
+	scanTimeout      time.Duration
+	pollInterval     time.Duration
+	retryWait        int
+)
+
+func TestPackageVars(t *testing.T) {
+	old := scanTimeout
+	defer func() { scanTimeout = old }()
+
+	usageWaitTimeout = 100 * time.Millisecond                        // want "usageWaitTimeout with budget 100ms"
+	scanTimeout = time.Nanosecond                                    // want "scanTimeout with budget 1ns"
+	(helper.Timeout) = shortWait                                     // want "Timeout with budget 50ms"
+	usageWaitTimeout, scanTimeout = time.Second, 20*time.Millisecond // want "scanTimeout with budget 20ms"
+
+	pollInterval = shortWait
+	retryWait = 20
+	scanTimeout = 0
+	var localTimeout time.Duration
+	localTimeout = shortWait
+	_ = localTimeout
+}
+
 func TestHandoffs(t *testing.T) {
 	_ = http.Client{Timeout: 20 * time.Millisecond}              // want "Timeout with budget 20ms"
 	c := config{20 * time.Millisecond, 20}                       // want "Timeout with budget 20ms"
