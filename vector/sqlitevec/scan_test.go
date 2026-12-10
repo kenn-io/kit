@@ -146,7 +146,8 @@ func TestScanMatchesVec0(t *testing.T) {
 }
 
 func TestScanRescoresLargeWindowInBatches(t *testing.T) {
-	db, store := scanFixture(t, 700, scanDims, normalVector)
+	db, store := scanFixture(t, 1800, scanDims, normalVector)
+	db.SetMaxOpenConns(3)
 	query := normalVector(rand.New(rand.NewPCG(5, 6)))
 	want := vec0Neighbors(t, db, store, query)
 	require.Greater(t, len(want), 1024)

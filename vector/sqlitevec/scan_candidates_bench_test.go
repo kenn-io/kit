@@ -5,7 +5,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/vector"
 )
+
+func TestRescoreNeighborsRejectsMissingVectors(t *testing.T) {
+	store := Store[int64, int64]{}
+	_, err := store.rescoreNeighbors(t.Context(), vector.Vector{1}, []scanNeighbor{{rowid: 1}}, nil, 1)
+	require.Error(t, err)
+}
 
 func TestScanCandidatesGrowsAfterPartialTrim(t *testing.T) {
 	top := scanCandidates{

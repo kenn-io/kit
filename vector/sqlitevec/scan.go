@@ -374,6 +374,12 @@ func mergeNeighbors(a, b []scanNeighbor, n int) []scanNeighbor {
 // rescoreNeighbors uses vec0's cosine function to rank candidates whose
 // scan estimates could beat the exact top n.
 func (s *Store[K, G]) rescoreNeighbors(ctx context.Context, query vector.Vector, neighbors []scanNeighbor, vectors []byte, n int) ([]scanNeighbor, error) {
+	if len(neighbors) == 0 {
+		return nil, nil
+	}
+	if vectors == nil {
+		return nil, fmt.Errorf("sqlitevec: rescore %d candidates without vector data", len(neighbors))
+	}
 	var rescored []scanNeighbor
 	for start := 0; start < len(neighbors); start += maxScanRescoreBatchCandidates {
 		end := min(start+maxScanRescoreBatchCandidates, len(neighbors))
