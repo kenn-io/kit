@@ -50,7 +50,19 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	cancel()
 	_, cancel = ctx.WithDeadline(t.Context(), Now().Add(30*Second))
 	cancel()
-	<-After(Minute)
+	select {
+	case <-After(Minute):
+	case <-t.Context().Done():
+	}
+	select {
+	case <-(NewTimer(30 * Second).C):
+	case <-t.Context().Done():
+	}
+	select {
+	case now := <-After(30 * Second):
+		_ = now
+	case <-t.Context().Done():
+	}
 	NewTimer(30 * Second).Stop()
 	AfterFunc(Hour, func() {}).Stop()
 	New(t).Eventually(func() bool { return true }, 30*Second, Second)
@@ -60,6 +72,19 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	packageTimeout = 30 * Second
 	waitHelper(30 * Second)
 	_ = Now().Add(Hour)
+
+	// A receive with nothing else to end it always waits out the timer.
+	<-After(30 * Second)      // want "time.After uses a wall-clock budget"
+	_ = <-(After(Minute))     // want "time.After uses a wall-clock budget"
+	<-NewTimer(30 * Second).C // want "time.NewTimer uses a wall-clock budget"
+	select {
+	case <-After(Minute): // want "time.After uses a wall-clock budget"
+	}
+	select {
+	case <-t.Context().Done():
+		<-After(Minute) // want "time.After uses a wall-clock budget"
+	default:
+	}
 
 	// Already-expired, zero, and negative budgets do not race the wall clock.
 	_, cancel = ctx.WithDeadline(t.Context(), Time{})

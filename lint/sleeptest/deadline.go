@@ -49,6 +49,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	inBubble := bubble.Checker(pass, inspect)
+	waited := waitedTimers(pass, inspect)
 	report := func(node ast.Node, arg ast.Expr, name string, kind budgetKind) {
 		if budget, ok := constantDuration(pass, arg); ok && (kind.reports(budget) || (AllBudgets && budget > 0 && budget < hangGuard)) {
 			pass.Reportf(node.Pos(), deadlineMessage, name, budget)
@@ -74,7 +75,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 						return
 					}
 					// Never waits out its whole window, so a long one is not a guard.
-					if kind != absenceBudget && isHangGuard(pass, arg) {
+					if kind != absenceBudget && !waited[n] && isHangGuard(pass, arg) {
 						return
 					}
 					pass.Reportf(n.Pos(), "%s uses a wall-clock budget; wait on the event (a channel, a returned error, or a process exit), or run inside synctest.Test", astutil.CalleeName(pass, n))
@@ -215,6 +216,47 @@ func budgetArg(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, budgetKind) {
 		return astutil.ArgAt(call, waitForIndex(pass, call)), pollingBudget
 	}
 	return nil, timerBudget
+}
+
+// waitedTimers returns the time.After and time.NewTimer calls whose channel is
+// received with no other select case to end the wait, so the test sits out the
+// whole duration however long it is.
+func waitedTimers(pass *analysis.Pass, inspect *inspector.Inspector) map[ast.Node]bool {
+	waited := map[ast.Node]bool{}
+	guarded := map[ast.Node]bool{}
+	// Preorder visits a select before the receives in its cases.
+	inspect.Preorder([]ast.Node{(*ast.SelectStmt)(nil), (*ast.UnaryExpr)(nil)}, func(n ast.Node) {
+		switch n := n.(type) {
+		case *ast.SelectStmt:
+			if len(n.Body.List) < 2 {
+				return
+			}
+			for _, clause := range n.Body.List {
+				var recv ast.Expr
+				switch comm := clause.(*ast.CommClause).Comm.(type) {
+				case *ast.ExprStmt:
+					recv = comm.X
+				case *ast.AssignStmt:
+					recv = comm.Rhs[0]
+				default:
+					continue
+				}
+				guarded[ast.Unparen(recv)] = true
+			}
+		case *ast.UnaryExpr:
+			if n.Op != token.ARROW || guarded[n] {
+				return
+			}
+			ch := ast.Unparen(n.X)
+			if sel, ok := ch.(*ast.SelectorExpr); ok && sel.Sel.Name == "C" {
+				ch = ast.Unparen(sel.X)
+			}
+			if call, ok := ch.(*ast.CallExpr); ok && astutil.IsPackageFunc(pass, call, "time", "After", "NewTimer") {
+				waited[call] = true
+			}
+		}
+	})
+	return waited
 }
 
 // nowPlus returns d when expr is written directly as time.Now().Add(d).
