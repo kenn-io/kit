@@ -51,7 +51,9 @@ behavior, or provider workflows live here.
 - **Share development tooling.** `lint` owns the shared Go lint policy,
   `logging` builds reusable slog loggers, `openssh` orchestrates an OpenSSH
   client, `telemetry` wraps OpenTelemetry and anonymous usage events,
-  `spill` moves oversized in-memory lists to a temporary file, and
+  `spill` moves oversized in-memory lists to a temporary file, `hometest`
+  isolates a test's home directory, `porttest` gives tests an address that
+  refuses connections, and
   [`provenance`](provenance/) defines the `version --json` record a release
   binary prints and checks an extracted or installed binary against the
   version, full commit, reported timestamps, and distribution its pipeline

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/porttest"
 )
 
 func storedStopRecord(t *testing.T, rec daemon.RuntimeRecord) daemon.RuntimeRecord {
@@ -89,11 +90,7 @@ func TestStopStaleEndpointWithoutExited(t *testing.T) {
 			if network == daemon.NetworkUnix {
 				rec.Address = staleUnixSocket(t)
 			} else {
-				var lc net.ListenConfig
-				listener, err := lc.Listen(t.Context(), daemon.NetworkTCP, "127.0.0.1:0")
-				require.NoError(t, err)
-				rec.Address = listener.Addr().String()
-				require.NoError(t, listener.Close())
+				rec.Address = porttest.RefusedAddr()
 				opts.Proof = newDaemonProof(t, []byte("stop-stale-key"))
 			}
 			rec = storedStopRecord(t, rec)
