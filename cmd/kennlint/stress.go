@@ -109,13 +109,7 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 		if p.runs > 0 && !time.Now().Before(deadline) {
 			fmt.Fprintf(stdout, "%s: passed %s; the %s cap ran out\n", p.dir, stressCount(p.runs), *limit)
 		} else {
-			// -test.paniconexit0 and -test.timeout match what go test passes.
-			cmd := consolewindow.CommandContext(ctx, p.binary, "-test.run="+p.filter, "-test.shuffle=on", "-test.paniconexit0", "-test.timeout=10m")
-			cmd.Dir = filepath.Join(root, filepath.FromSlash(p.dir))
-			cmd.Env = append(os.Environ(), "GORACE="+gorace)
-			start := time.Now()
-			out, err := cmd.CombinedOutput()
-			p.used += time.Since(start)
+			out, err := p.run(ctx, root, gorace)
 			if ctx.Err() != nil {
 				return failed, ctx.Err()
 			}
@@ -135,6 +129,20 @@ func runStress(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 		}
 	}
 	return failed, nil
+}
+
+// run runs the package's tests once and adds the time to p.used.
+func (p *stressPackage) run(ctx context.Context, root, gorace string) ([]byte, error) {
+	// -test.paniconexit0, -test.timeout, and WaitDelay match go test.
+	cmd := consolewindow.CommandContext(ctx, p.binary, "-test.run="+p.filter, "-test.shuffle=on", "-test.paniconexit0", "-test.timeout=10m")
+	cmd.Dir = filepath.Join(root, filepath.FromSlash(p.dir))
+	cmd.Env = append(os.Environ(), "GORACE="+gorace)
+	// A child that outlives the test holds the output open; fail instead of waiting for it.
+	cmd.WaitDelay = 5 * time.Second
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	p.used += time.Since(start)
+	return out, err
 }
 
 // stressCount spells n runs, such as "1 run" or "4 runs".

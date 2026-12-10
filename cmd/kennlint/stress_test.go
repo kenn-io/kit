@@ -97,6 +97,39 @@ func TestExit(t *testing.T) { os.Exit(0) }
 	assert.Contains(t, stdout.String(), ".: failed on run 1")
 }
 
+func TestStressFailsTestThatLeavesChildRunning(t *testing.T) {
+	repo := newStressRepo(t, nil)
+	// The child holds the test's stdout open, then exits on its own.
+	commitStressFiles(repo, map[string]string{"child_test.go": `package fixture
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+func TestChild(t *testing.T) {
+	if os.Getenv("STRESS_CHILD") != "" {
+		time.Sleep(10 * time.Second)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestChild$")
+	cmd.Env = append(os.Environ(), "STRESS_CHILD=1")
+	cmd.Stdout = os.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+}
+`})
+
+	var stdout, stderr bytes.Buffer
+	failed, err := runStress(t.Context(), []string{"-base", "HEAD~1", "-cap", "1ns"}, &stdout, &stderr)
+	require.NoError(t, err)
+	assert.Equal(t, 1, failed, stderr.String())
+	assert.Contains(t, stdout.String(), "WaitDelay expired")
+}
+
 func TestStressSelection(t *testing.T) {
 	const (
 		header  = "package fixture\n\nimport \"testing\"\n\n"
