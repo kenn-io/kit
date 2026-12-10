@@ -17,7 +17,7 @@ var reOpenFile = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReOpenFile")
 
 // OpenCurrentUserFile opens path without following reparse points and verifies
 // the opened handle is a regular file owned by the current token user or token
-// owner.
+// owner, or by built-in Administrators when that group is enabled for the caller.
 func OpenCurrentUserFile(path string) (*os.File, error) {
 	if path == "" {
 		return nil, errors.New("path is empty")
@@ -53,7 +53,7 @@ func OpenCurrentUserFile(path string) (*os.File, error) {
 }
 
 // ValidateCurrentUserFile verifies an already-open handle is a regular,
-// non-reparse file owned by the current token user or token owner.
+// non-reparse file with an owner that OpenCurrentUserFile accepts.
 func ValidateCurrentUserFile(file *os.File) error {
 	if file == nil {
 		return errors.New("file is nil")
@@ -150,8 +150,15 @@ func validateWindowsFileHandle(path string, handle windows.Handle) error {
 	if err != nil {
 		return err
 	}
-	if !windowsOwnerMatches(owner, userSID, ownerSID) {
-		return fmt.Errorf("%s is not owned by current user or token owner", path)
+	if windowsOwnerMatches(owner, userSID, ownerSID) {
+		return nil
+	}
+	enabledAdmins, err := isEnabledWindowsAdministrators(owner)
+	if err != nil {
+		return err
+	}
+	if !enabledAdmins {
+		return fmt.Errorf("%s is not owned by current user, token owner, or enabled Administrators group", path)
 	}
 	return nil
 }

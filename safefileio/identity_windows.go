@@ -51,6 +51,17 @@ func currentWindowsOwnerSID() (*windows.SID, error) {
 	}
 }
 
+// isEnabledWindowsAdministrators reports whether sid is built-in Administrators
+// and the caller has that group enabled. Elevated processes create files owned
+// by the group unless their default owner is the user, as in a Git for Windows
+// hook. A non-elevated administrator holds the group as deny-only.
+func isEnabledWindowsAdministrators(sid *windows.SID) (bool, error) {
+	if !sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		return false, nil
+	}
+	return windows.Token(0).IsMember(sid)
+}
+
 func windowsOwnerMatches(owner *windows.SID, allowed ...*windows.SID) bool {
 	if owner == nil {
 		return false
