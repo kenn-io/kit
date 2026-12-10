@@ -300,7 +300,7 @@ func (t *scanCandidates) add(rowid int64, distance float32, vec []byte) {
 	index := len(t.vectors) / (t.dimension * 4)
 	t.vectors = append(t.vectors, vec...)
 	t.buf = append(t.buf, scanNeighbor{rowid: rowid, distance: distance, vectorIndex: index})
-	if len(t.buf) >= 2*t.n {
+	if len(t.buf) == cap(t.buf) {
 		t.trim()
 	}
 }
