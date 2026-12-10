@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T13:58:00Z" }
+generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-10T01:33:15Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -214,7 +214,10 @@ testify Eventually, EventuallyWithT and Never families, including methods and
 formatted variants. Variables and absolute deadlines count too, while
 already-expired timers (`<= 0` constant durations, `time.Time{}`, and past
 `time.Now().Add` offsets) are exempt. The existing checks of positive constant
-named budgets and `time.Now().Add` also cover long waits.
+named budgets and `time.Now().Add` also cover waits of a second or more.
+A constant limit of 30s or more only stops a hung test, so it passes.
+Strict mode also checks plain `=` assignments to package-level duration
+variables with the same budget names.
 In this mode `deadlinetest` includes source files in test helper packages named
 `testutil` or ending in `test`. Both options default to false, and
 `sleeptest.eventually` remains independent. A test can wait for a signal, use
