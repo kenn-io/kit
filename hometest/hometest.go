@@ -19,7 +19,7 @@ import (
 // directories, so a go command run afterward starts with empty caches inside
 // the temporary directory. Go writes the module cache read-only, so cleanup
 // fails if that command downloads a module; set GOMODCACHE first or pass
-// -modcacherw.
+// -modcacherw. Settings saved with `go env -w` are not seen either.
 func Isolate(tb testing.TB) string {
 	tb.Helper()
 	home := tb.TempDir()
