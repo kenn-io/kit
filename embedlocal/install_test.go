@@ -682,6 +682,32 @@ func TestInstallRejectsUnsupportedPlatform(t *testing.T) {
 	require.ErrorContains(t, err, "plan9/amd64")
 }
 
+func TestInstallRejectsIntelMacWithoutBundle(t *testing.T) {
+	client := &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			require.FailNow(t, "unsupported Intel Mac must not make HTTP requests")
+			return nil, nil
+		}),
+	}
+	opts := InstallOptions{
+		DataDir: t.TempDir(),
+		Confirm: func(context.Context, int64) (bool, error) {
+			require.FailNow(t, "unsupported Intel Mac must not ask for confirmation")
+			return false, nil
+		},
+	}
+	bundlesWithoutIntelMac := map[embedassets.BundlePlatform]embedassets.Bundle{
+		{GOOS: "darwin", GOARCH: "arm64"}: {
+			Asset:       embedassets.Asset{Name: "kennembed_next_darwin_arm64.tar.gz", Digest: strings.Repeat("a", 64), Size: 100},
+			NativeFiles: []string{"libonnxruntime.1.32.0.dylib"},
+		},
+	}
+	_, err := install(t.Context(), opts, client, func() (embedassets.Bundle, error) {
+		return embedassets.PinnedBundleFrom(bundlesWithoutIntelMac, "darwin", "amd64")
+	}, nil)
+	require.EqualError(t, err, "kennembed does not support Intel Macs")
+}
+
 func TestInstallPinnedBundleMetadataAndOfflineReuse(t *testing.T) {
 	pinnedMeta, err := embedassets.CurrentBundle()
 	require.NoError(t, err)

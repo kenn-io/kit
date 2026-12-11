@@ -444,6 +444,24 @@ func TestBundleAsset(t *testing.T) {
 	}
 }
 
+func TestPinnedBundleFromWithoutIntelMac(t *testing.T) {
+	bundles := map[BundlePlatform]Bundle{
+		{GOOS: "darwin", GOARCH: "arm64"}: {
+			Asset:       Asset{Name: "kennembed_1.32.0_darwin_arm64.tar.gz", Digest: strings.Repeat("a", 64), Size: 100},
+			NativeFiles: []string{"libonnxruntime.1.32.0.dylib"},
+		},
+	}
+	_, err := PinnedBundleFrom(bundles, "darwin", "amd64")
+	require.EqualError(t, err, "kennembed does not support Intel Macs")
+
+	armBundle, err := PinnedBundleFrom(bundles, "darwin", "arm64")
+	require.NoError(t, err)
+	assert.Equal(t, "kennembed_1.32.0_darwin_arm64.tar.gz", armBundle.Asset.Name)
+
+	_, err = PinnedBundleFrom(bundles, "freebsd", "amd64")
+	require.EqualError(t, err, "no kennembed bundle is available for freebsd/amd64")
+}
+
 type errorTransport struct {
 	calls int
 	err   error
