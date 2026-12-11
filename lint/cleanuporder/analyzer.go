@@ -37,7 +37,7 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		obj, _ := pass.TypesInfo.Defs[fn.Name].(*types.Func)
-		indexes := map[int]bool{}
+		indexes, temp := map[int]bool{}, map[int]bool{}
 		used := backgroundObjects(pass, fn.Body)
 		arguments := map[int]bool{}
 		results := map[int]bool{}
@@ -61,25 +61,15 @@ func run(pass *analysis.Pass) (any, error) {
 				if target != nil && used[target] {
 					arguments[idx] = true
 				}
-				for _, stmt := range fn.Body.List {
-					expr, ok := stmt.(*ast.ExprStmt)
-					if !ok {
-						continue
-					}
-					call, ok := expr.X.(*ast.CallExpr)
-					if !ok || !astutil.IsTestingMethod(pass, call, "Cleanup") {
-						continue
-					}
-					recv, _ := astutil.TestingCallReceiver(pass, call)
-					if target != nil && astutil.IdentObject(pass, recv) == target {
-						indexes[idx] = true
-					}
+				if i := cleanupIndex(pass, fn.Body, target); i >= 0 {
+					indexes[idx] = true
+					temp[idx] = len(tempDirCalls(pass, map[types.Object]bool{target: true}, fn.Body.List[:i])) > 0
 				}
 				idx++
 			}
 		}
 		if obj != nil && len(indexes) > 0 {
-			helpers[obj] = helper{tests: indexes, used: arguments, results: results, params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
+			helpers[obj] = helper{tests: indexes, temp: temp, used: arguments, results: results, params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
 		}
 	}
 	for c := range root.Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
@@ -111,15 +101,16 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 type helper struct {
-	tests, used, results map[int]bool
-	params               int
-	variadic             bool
+	tests, temp, used, results map[int]bool
+	params                     int
+	variadic                   bool
 }
 
 type component struct {
 	pos     token.Pos
 	objects map[types.Object]bool
 	results map[types.Object]bool
+	temp    bool
 }
 type release struct {
 	pos      token.Pos
@@ -132,22 +123,9 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	var releases []release
 	temps := map[types.Object]*ast.CallExpr{}
 	var firstTemp token.Pos
-	for _, stmt := range body.List {
-		for _, a := range statementAssignments(stmt) {
-			for _, expr := range a.Rhs {
-				ast.Inspect(expr, func(n ast.Node) bool {
-					if _, ok := n.(*ast.FuncLit); ok {
-						return false
-					}
-					if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "TempDir") {
-						recv, _ := astutil.TestingCallReceiver(pass, call)
-						if tests[astutil.IdentObject(pass, recv)] && (firstTemp == 0 || call.Pos() < firstTemp) {
-							firstTemp = call.Pos()
-						}
-					}
-					return true
-				})
-			}
+	for _, call := range tempDirCalls(pass, tests, body.List) {
+		if firstTemp == 0 || call.Pos() < firstTemp {
+			firstTemp = call.Pos()
 		}
 	}
 	for _, stmt := range body.List {
@@ -172,6 +150,9 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				}
 				if c := startedComponent(pass, resolver, helpers, tests, call, lhs); c != nil {
 					components = append(components, *c)
+					if c.temp && (firstTemp == 0 || call.Pos() < firstTemp) {
+						firstTemp = call.Pos()
+					}
 				}
 				if astutil.IsTestingMethod(pass, call, "Cleanup") {
 					recv, offset := astutil.TestingCallReceiver(pass, call)
@@ -227,16 +208,16 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 // hands one of the tests to a helper that registers cleanup on it.
 func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, call *ast.CallExpr, lhs []ast.Expr) *component {
 	h := helpers[resolver.Func(pass.TypesInfo, call)]
-	matches := false
+	matches, temp := false, false
 	for i := range h.tests {
 		if i < len(call.Args) && tests[astutil.IdentObject(pass, call.Args[i])] {
-			matches = true
+			matches, temp = true, temp || h.temp[i]
 		}
 	}
 	if !matches {
 		return nil
 	}
-	c := &component{pos: call.End(), objects: map[types.Object]bool{}, results: map[types.Object]bool{}}
+	c := &component{pos: call.End(), temp: temp, objects: map[types.Object]bool{}, results: map[types.Object]bool{}}
 	for i, arg := range call.Args {
 		if h.variadic && i >= h.params {
 			i = h.params - 1
@@ -253,6 +234,47 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 		}
 	}
 	return c
+}
+
+// cleanupIndex returns the index of the first top-level t.Cleanup statement on target, or -1.
+func cleanupIndex(pass *analysis.Pass, body *ast.BlockStmt, target types.Object) int {
+	for i, stmt := range body.List {
+		expr, ok := stmt.(*ast.ExprStmt)
+		if !ok || target == nil {
+			continue
+		}
+		if call, ok := expr.X.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") {
+			recv, _ := astutil.TestingCallReceiver(pass, call)
+			if astutil.IdentObject(pass, recv) == target {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// tempDirCalls returns the TempDir calls on a test in the statements' expressions, skipping function literals.
+func tempDirCalls(pass *analysis.Pass, tests map[types.Object]bool, stmts []ast.Stmt) []*ast.CallExpr {
+	var calls []*ast.CallExpr
+	for _, stmt := range stmts {
+		for _, a := range statementAssignments(stmt) {
+			for _, expr := range a.Rhs {
+				ast.Inspect(expr, func(n ast.Node) bool {
+					if _, ok := n.(*ast.FuncLit); ok {
+						return false
+					}
+					if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "TempDir") {
+						recv, _ := astutil.TestingCallReceiver(pass, call)
+						if tests[astutil.IdentObject(pass, recv)] {
+							calls = append(calls, call)
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
+	return calls
 }
 
 // statementAssignments exposes calls uniformly; expression statements have a nil destination.

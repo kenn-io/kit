@@ -207,6 +207,30 @@ func TestStandaloneTempDirAlreadyRegistered(t *testing.T) {
 	a.path = t.TempDir()
 }
 
+func newAgentWithTemp(t *testing.T) *agent {
+	t.TempDir()
+	a := &agent{done: make(chan struct{})}
+	t.Cleanup(func() { close(a.done); a.bg.Wait() })
+	return a
+}
+
+func TestTempCreatedInsideHelper(t *testing.T) {
+	a := newAgentWithTemp(t)
+	a.path = t.TempDir()
+}
+
+func newAgentWithLateTemp(t *testing.T) *agent {
+	a := &agent{done: make(chan struct{})}
+	t.Cleanup(func() { close(a.done); a.bg.Wait() })
+	t.TempDir()
+	return a
+}
+
+func TestTempCreatedAfterHelperCleanup(t *testing.T) {
+	a := newAgentWithLateTemp(t)
+	a.path = t.TempDir() // want "create the temporary directory"
+}
+
 func startSelectedVar(t *testing.T, active, inactive *database) {
 	var a, b = active, inactive
 	_ = b
