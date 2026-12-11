@@ -1,10 +1,13 @@
 package agentmcp_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,7 +40,10 @@ func TestInstallEntryOwnership(t *testing.T) {
 		{"claude owned bearer with supplied header", agentmcp.AgentClaude, agentmcp.Server{URL: url, BearerTokenEnvVar: "APP_TOKEN"}, agentmcp.Server{URL: url, PreviousBearerTokenEnvVar: "APP_TOKEN", Headers: map[string]string{"X-App": "value"}}, "", `{"type":"http","url":"https://example.com","headers":{"X-App":"value"}}`, ""},
 		{"claude same bearer", agentmcp.AgentClaude, agentmcp.Server{URL: url, BearerTokenEnvVar: "APP_TOKEN"}, agentmcp.Server{URL: url, BearerTokenEnvVar: "APP_TOKEN", PreviousBearerTokenEnvVar: "APP_TOKEN"}, "", `{"type":"http","url":"https://example.com","headers":{"Authorization":"Bearer ${APP_TOKEN}"}}`, ""},
 		{"claude launch", agentmcp.AgentClaude, agentmcp.Server{Command: "old", Env: map[string]string{"APP": "old"}}, agentmcp.Server{Command: "new"}, `{"mcpServers":{"example":{"type":"stdio","command":"old","env":{"APP":"old","USER":"keep"},"timeout":9007199254740993}}}`, `{"type":"stdio","command":"new","env":{"APP":"old","USER":"keep"},"timeout":9007199254740993}`, "9007199254740993"},
-		{"claude transport", agentmcp.AgentClaude, agentmcp.Server{Command: "old"}, agentmcp.Server{URL: url}, `{"mcpServers":{"example":{"type":"stdio","command":"old","timeout":20}}}`, `{"type":"http","url":"https://example.com"}`, ""},
+		{"claude transport", agentmcp.AgentClaude, agentmcp.Server{Command: "old"}, agentmcp.Server{URL: url}, `{"mcpServers":{"example":{"type":"stdio","command":"old","env":{"USER":"keep"},"timeout":20}}}`, `{"type":"http","url":"https://example.com","timeout":20}`, ""},
+		{"claude url to local", agentmcp.AgentClaude, agentmcp.Server{URL: url}, agentmcp.Server{Command: "new"}, `{"mcpServers":{"example":{"type":"http","url":"https://example.com","headers":{"X":"y"},"headersHelper":"h","oauth":{"clientId":"c"},"timeout":20}}}`, `{"type":"stdio","command":"new","timeout":20}`, ""},
+		{"codex local to url", agentmcp.AgentCodex, agentmcp.Server{Command: "old"}, agentmcp.Server{URL: url}, "[mcp_servers.example]\ncommand='old'\nenv_vars=['A']\ncwd='/x'\nenabled=false\ntool_timeout_sec=20\n[mcp_servers.example.env]\nUSER='keep'\n", `{"url":"https://example.com","enabled":false,"tool_timeout_sec":20}`, ""},
+		{"codex url to local", agentmcp.AgentCodex, agentmcp.Server{URL: url, BearerTokenEnvVar: "T"}, agentmcp.Server{Command: "new", Env: map[string]string{"APP": "v"}}, "[mcp_servers.example]\nurl='https://example.com'\nbearer_token_env_var='T'\nauth='x'\nhttp_headers_helper='h'\nhttp_headers_helper_env_vars=['V']\noauth_resource='r'\nenabled=false\nscopes=['s']\n[mcp_servers.example.http_headers]\nX='y'\n[mcp_servers.example.env_http_headers]\nY='Z'\n", `{"command":"new","env":{"APP":"v"},"enabled":false,"scopes":["s"]}`, ""},
 		{"claude http to sse", agentmcp.AgentClaude, agentmcp.Server{URL: url}, agentmcp.Server{URL: url, Transport: agentmcp.TransportSSE}, `{"mcpServers":{"example":{"type":"http","url":"https://example.com","timeout":20}}}`, `{"type":"sse","url":"https://example.com"}`, ""},
 		{"claude sse to http", agentmcp.AgentClaude, agentmcp.Server{URL: url, Transport: agentmcp.TransportSSE}, agentmcp.Server{URL: url}, `{"mcpServers":{"example":{"type":"sse","url":"https://example.com","timeout":20}}}`, `{"type":"http","url":"https://example.com"}`, ""},
 		{"claude url ampersand", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com/?a=1&b=2"}, agentmcp.Server{URL: "https://example.com/?a=1&b=3"}, `{"mcpServers":{"example":{"type":"http","url":"https://example.com/?a=1&b=2","timeout":9007199254740993}}}`, `{"type":"http","url":"https://example.com/?a=1&b=3","timeout":9007199254740993}`, "a=1&b=3"},
@@ -80,4 +86,23 @@ func TestInstallEntryOwnership(t *testing.T) {
 			assert.Equal(t, result.Data, second.Data)
 		})
 	}
+}
+
+// TestCodexHeaderHelperGrantSwitch has the installed Codex accept an entry
+// with a header helper and helper environment grant after a URL-to-command
+// switch.
+func TestCodexHeaderHelperGrantSwitch(t *testing.T) {
+	setupInstalledAgent(t, agentmcp.AgentCodex)
+	path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+	original := "[mcp_servers.other]\ncommand='other'\n[mcp_servers.example]\nurl='https://example.com'\nhttp_headers_helper='/bin/true'\nhttp_headers_helper_env_vars=['HELPER_TOKEN']\n"
+	_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{URL: "https://example.com"}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	_, err = agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{Command: "new"}})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "codex", "mcp", "list").CombinedOutput()
+	require.NoError(t, err, string(output))
+	assert.Contains(t, string(output), "example")
 }

@@ -81,23 +81,48 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	return result, err
 }
 
-// mergeEntry keeps user settings when updating an entry on the same transport.
+// localOnlyFields and urlOnlyFields are the settings only one kind of
+// connection uses. Codex rejects each on the other kind; Claude's headers,
+// headersHelper, and oauth apply to URLs only. Codex accepts scopes on a
+// command, so they stay.
+var (
+	localOnlyFields = []string{"env", "env_vars", "cwd"}
+	urlOnlyFields   = []string{
+		"headers", "headersHelper", "oauth", "http_headers", "env_http_headers",
+		"http_headers_helper", "http_headers_helper_env_vars", "bearer_token_env_var",
+		"auth", "oauth_resource",
+	}
+)
+
+// mergeEntry keeps user settings when updating an entry, including across a
+// switch between a local command and a URL. Only Claude's switch between two
+// kinds of URL connection (http and sse) replaces the whole entry.
 func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map[string]any {
 	_, oldURL := previous["url"]
 	_, newURL := desired["url"]
 	oldType, _ := previous["type"].(string)
 	newType, _ := desired["type"].(string)
-	if oldURL != newURL || (agent == AgentClaude && oldURL && oldType != newType) {
+	if agent == AgentClaude && oldURL && newURL && oldType != newType {
 		return desired
+	}
+	var stale []string
+	if oldURL != newURL {
+		stale = localOnlyFields
+		if oldURL {
+			stale = urlOnlyFields
+		}
 	}
 	merged := maps.Clone(previous)
 	maps.DeleteFunc(merged, func(k string, v any) bool {
-		return slices.Contains([]string{"command", "args", "url", "type"}, k) || k == "bearer_token_env_var" && v == owned
+		return slices.Contains([]string{"command", "args", "url", "type"}, k) || slices.Contains(stale, k) || k == "bearer_token_env_var" && v == owned
 	})
 	maps.Copy(merged, desired)
 	for _, field := range []string{"env", "headers", "http_headers", "env_http_headers"} {
 		values := map[string]any{}
-		saved, _ := previous[field].(map[string]any)
+		var saved map[string]any
+		if !slices.Contains(stale, field) {
+			saved, _ = previous[field].(map[string]any)
+		}
 		maps.Copy(values, saved)
 		claudeHeaders := agent == AgentClaude && field == "headers"
 		codexBearer := strings.HasSuffix(field, "http_headers") && desired["bearer_token_env_var"] != nil
