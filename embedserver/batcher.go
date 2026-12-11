@@ -3,6 +3,7 @@ package embedserver
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 )
 
@@ -28,10 +29,11 @@ const batchWorkers = 2
 
 var errBatcherClosed = errors.New("embedding server is shutting down")
 
-// batcher shares one queue across requests. Each native call takes inputs
-// from pending requests in turn, up to the engine's token budget, so a short
-// request waits for at most one batch per worker instead of a whole large
-// request.
+// batcher shares one queue across requests. Each native call fills its token
+// budget from the requests that have had the fewest inputs taken, so a new
+// request's first input joins the next batch that starts, unless other new
+// requests arrived before it. A one-input query waits for the batches already
+// running, not for a large request to finish.
 type batcher struct {
 	engine batchEngine
 	// ctx outlives any single request: a batch holds inputs from several.
@@ -124,45 +126,36 @@ func (b *batcher) startLocked() {
 	}
 }
 
-// takeLocked forms one batch: one input from each pending request in turn
-// until the next one would exceed the budget. A batch always holds at least
-// one input, however long.
+// takeLocked forms one batch. It takes one input at a time from the pending
+// request with the fewest inputs taken so far, oldest first among equals,
+// skipping requests whose next input would exceed the budget. A new request
+// therefore goes ahead of requests already being served. A batch always holds
+// at least one input, however long.
 func (b *batcher) takeLocked() []batchItem {
 	budget := b.engine.batchTokens()
 	var items []batchItem
 	tokens := 0
-	for len(b.pending) > 0 {
-		progressed := false
-		for i := 0; i < len(b.pending); {
-			job := b.pending[i]
-			n := len(job.ids[job.next])
-			if len(items) == maxBatchInputs {
-				break
-			}
-			if len(items) > 0 && (budget == 0 || tokens+n > budget) {
-				i++
+	for len(items) < maxBatchInputs {
+		pick := -1
+		for i, job := range b.pending {
+			if pick >= 0 && job.next >= b.pending[pick].next {
 				continue
 			}
-			items = append(items, batchItem{job, job.next})
-			tokens += n
-			job.next++
-			progressed = true
-			if job.next == len(job.ids) {
-				b.pending = append(b.pending[:i], b.pending[i+1:]...)
-			} else {
-				i++
+			if len(items) > 0 && (budget == 0 || tokens+len(job.ids[job.next]) > budget) {
+				continue
 			}
-			if budget == 0 {
-				break
-			}
+			pick = i
 		}
-		if !progressed || budget == 0 || len(items) == maxBatchInputs {
+		if pick < 0 {
 			break
 		}
-	}
-	// Rotate so the next batch starts with a different request.
-	if len(b.pending) > 1 {
-		b.pending = append(b.pending[1:], b.pending[0])
+		job := b.pending[pick]
+		items = append(items, batchItem{job, job.next})
+		tokens += len(job.ids[job.next])
+		job.next++
+		if job.next == len(job.ids) {
+			b.pending = slices.Delete(b.pending, pick, pick+1)
+		}
 	}
 	return items
 }
