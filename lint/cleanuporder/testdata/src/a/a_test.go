@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"b"
 	"github.com/stretchr/testify/require"
 	"testing"
 )
@@ -350,4 +351,52 @@ func multipleTests(parent, child *testing.T) {
 	parent.Cleanup(func() { db.Close() })
 	a := newAgent(child)
 	a.path = child.TempDir()
+}
+
+type holder struct{ db *database }
+
+func TestFieldHeldResource(t *testing.T) {
+	h := &holder{db: &database{}}
+	startWorker(t, h.db)
+	h.db.Close()
+}
+
+func TestNestedReleases(t *testing.T) {
+	db := &database{}
+	startWorker(t, db)
+	if true {
+		db.Close()
+	}
+	for range 1 {
+		db.Close()
+	}
+	switch {
+	default:
+		db.Close()
+	}
+	{
+		db.Close()
+	}
+}
+
+func TestNestedHelper(t *testing.T) {
+	db := &database{}
+	{
+		startWorker(t, db)
+	}
+	db.Close()
+}
+
+func TestOuterTestInSubtest(t *testing.T) {
+	t.Run("child", func(child *testing.T) {
+		db := &database{}
+		startWorker(t, db)
+		db.Close()
+	})
+}
+
+func TestCrossPackageHelper(t *testing.T) {
+	db := &database{}
+	b.Start(t, db)
+	db.Close()
 }

@@ -1,5 +1,5 @@
 // Package cleanuporder reports resources released before helper-started test components stop.
-// Resource arguments are not traced through aliases or joined-path variables.
+// Resource arguments are not traced through fields, aliases, or joined-path variables.
 // A direct release before the helper call warns unless the variable is reassigned between them.
 // Reassigning a resource variable after a helper call can cause a false warning.
 // Goroutines started directly in tests are outside its scope. Helpers must
@@ -7,7 +7,8 @@
 // Any field of a returned component can trigger a TempDir warning; call
 // TempDir before the helper to register its cleanup first. Review functions with
 // several test parameters, closures invoked in place, conditional registrations,
-// and TempDir calls in short-circuit operands by hand. A returned stop function
+// helper calls and releases in nested blocks, subtest closures using the outer test,
+// cross-package helpers, and TempDir calls in short-circuit operands by hand. A returned stop function
 // counts as a join when its body calls Wait or receives from a channel, even on
 // something unrelated; stop functions that are aliased, called conditionally, or
 // called inside closures are not followed.
