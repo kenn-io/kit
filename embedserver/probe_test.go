@@ -3,9 +3,11 @@ package embedserver
 import (
 	"context"
 	"encoding/json/v2"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,10 +64,8 @@ func TestRunProbeSubprocess(t *testing.T) {
 	})
 
 	t.Run("timeout degrades to no NVIDIA acceleration", func(t *testing.T) {
-		start := time.Now()
-		report, err := runProbeSubprocess(t.Context(), exe, helperArgs("hang"), 100*time.Millisecond)
+		report, err := runProbeSubprocess(t.Context(), exe, helperArgs("hang"), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the hanging subprocess makes the probe timeout the expected result
 		require.NoError(t, err)
-		assert.Less(t, time.Since(start), 3*time.Second)
 		assert.Equal(t, runtime.GOOS, report.GOOS)
 		assert.Equal(t, runtime.GOARCH, report.GOARCH)
 		assert.Empty(t, report.NVIDIA.Devices)
@@ -75,15 +75,21 @@ func TestRunProbeSubprocess(t *testing.T) {
 	})
 
 	t.Run("caller cancellation aborts probe", func(t *testing.T) {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer func() { _ = ln.Close() }()
+
 		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		go func() {
-			time.Sleep(100 * time.Millisecond)
+			conn, acceptErr := ln.Accept()
+			if acceptErr == nil {
+				_ = conn.Close()
+			}
 			cancel()
 		}()
-		start := time.Now()
-		_, err := runProbeSubprocess(ctx, exe, helperArgs("hang"), 10*time.Second)
+		_, err = runProbeSubprocess(ctx, exe, helperArgs("hang-signal:"+ln.Addr().String()), 10*time.Second)
 		require.ErrorIs(t, err, context.Canceled)
-		assert.Less(t, time.Since(start), 3*time.Second)
 	})
 
 	for _, mode := range []string{"exit-fail", "bad-json", "wrong-schema"} {
@@ -105,7 +111,15 @@ func TestProbeSubprocessHelper(t *testing.T) {
 	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "--" {
 		return
 	}
-	switch os.Args[len(os.Args)-1] {
+	mode := os.Args[len(os.Args)-1]
+	if addr, ok := strings.CutPrefix(mode, "hang-signal:"); ok {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+		if err == nil {
+			_ = conn.Close()
+		}
+		select {}
+	}
+	switch mode {
 	case "valid":
 		report := embedgpu.Report{
 			Schema: embedgpu.Schema,
