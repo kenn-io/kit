@@ -605,7 +605,7 @@ func TestApproveNewCodexHooks(t *testing.T) {
 			})
 			if tc.outcome == "write failure" {
 				require.ErrorContains(t, err, "trust Codex hooks:")
-				assert.ErrorContains(t, err, "write failed")
+				require.ErrorContains(t, err, "write failed")
 				assert.Equal(t, 1, calls)
 				return
 			}
