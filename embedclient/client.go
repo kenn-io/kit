@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	jsonv2 "encoding/json/v2"
 
@@ -56,6 +57,7 @@ type Client struct {
 	serviceURL     string
 	ollamaRecovery bool
 	retry          Retry
+	hint           atomic.Int32 // inputs per request the server asked for; 0 means none
 }
 
 // New validates opts and returns a client pinned to the deployment origin.
@@ -171,7 +173,7 @@ func (c *Client) embedPrepared(ctx context.Context, prepared []encoded) ([][]flo
 	out := make([][]float32, len(prepared))
 	for start := 0; start < len(prepared); {
 		end := start + 1
-		for end < len(prepared) && (c.api == embedconfig.APIVertex || c.api == embedconfig.APIKit || prepared[end].role == prepared[start].role) && prepared[start].input.MediaType == "" && prepared[end].input.MediaType == "" && end-start < c.batchItems {
+		for end < len(prepared) && (c.api == embedconfig.APIVertex || c.api == embedconfig.APIKit || prepared[end].role == prepared[start].role) && prepared[start].input.MediaType == "" && prepared[end].input.MediaType == "" && end-start < c.requestItems() {
 			end++
 		}
 		vectors, err := c.postBatch(ctx, prepared[start:end])
@@ -205,6 +207,9 @@ func splittableTimeout(err error) bool {
 }
 
 func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, error) {
+	if n := c.requestItems(); len(inputs) > n {
+		return c.splitBatch(ctx, inputs, n)
+	}
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
 		return c.post(ctx, inputs)
 	})
@@ -215,7 +220,12 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	if (!splittableTimeout(err) && !splitRefusal) || len(inputs) < 2 || ctx.Err() != nil {
 		return vectors, publicError(err)
 	}
-	middle := len(inputs) / 2
+	return c.splitBatch(ctx, inputs, len(inputs)/2)
+}
+
+// splitBatch posts inputs[:middle] and then inputs[middle:], each through
+// postBatch so it applies the limit as it stands then.
+func (c *Client) splitBatch(ctx context.Context, inputs []encoded, middle int) ([][]float32, error) {
 	left, err := c.postBatch(ctx, inputs[:middle])
 	if err != nil {
 		return nil, err
