@@ -97,6 +97,27 @@ func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 }
 
 func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Asset, error), assets []embedassets.Asset) (Installation, error) {
+	return installWithPackPlanner(ctx, opts, client, resolveBundle, assets, func(ctx context.Context, bundle string) (packPlan, error) {
+		report, err := probeBundleGPU(ctx, bundle)
+		if err != nil {
+			if ctx.Err() != nil {
+				return packPlan{}, ctx.Err()
+			}
+			// A failed or unavailable GPU probe leaves the base bundle usable.
+			return packPlan{}, nil
+		}
+		return planPacksFromReport(bundle, report, nil)
+	})
+}
+
+func installWithPackPlanner(
+	ctx context.Context,
+	opts InstallOptions,
+	client *http.Client,
+	resolveBundle func() (embedassets.Asset, error),
+	assets []embedassets.Asset,
+	planPacks func(context.Context, string) (packPlan, error),
+) (Installation, error) {
 	if opts.DataDir == "" {
 		return Installation{}, errors.New("install embeddings: DataDir is required")
 	}
@@ -138,10 +159,17 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	for _, a := range missing {
 		modelBytes += a.Size
 	}
+	var packs packPlan
+	if ready && !older && planPacks != nil {
+		packs, err = planPacks(ctx, bundle)
+		if err != nil {
+			return Installation{}, err
+		}
+	}
 	// A complete bundle with every required model file runs without the
-	// optional ones, such as the GGUF GPU model, or an upgraded bundle.
+	// optional ones, such as the GGUF GPU model, GPU packs, or an upgraded bundle.
 	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0
-	if ready && !older && len(missing) == 0 {
+	if ready && !older && len(missing) == 0 && len(packs.missing) == 0 {
 		return result, nil
 	}
 	var bundleAsset embedassets.Asset
@@ -155,7 +183,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 			return Installation{}, bundleErr
 		}
 	}
-	size := modelBytes
+	size := modelBytes + packs.bytes
 	if !ready || older {
 		size += bundleDownloadBytes
 	}
@@ -238,7 +266,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	}
 	if len(missing) > 0 {
 		if progress == nil && opts.Progress != nil {
-			counter := &downloadProgress{report: opts.Progress, total: modelBytes}
+			counter := &downloadProgress{report: opts.Progress, total: modelBytes + packs.bytes}
 			opts.Progress(0, counter.total)
 			progress = counter
 		}
@@ -259,6 +287,44 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 				}
 				return Installation{}, err
 			}
+		}
+	}
+	activeBundle := filepath.Dir(result.Executable)
+	// When a bundle was just installed or upgraded, probe hardware now so
+	// optional NVIDIA packs can be offered before returning.
+	if (!ready || older) && planPacks != nil {
+		packs, err = planPacks(ctx, activeBundle)
+		if err != nil {
+			return Installation{}, err
+		}
+		if len(packs.missing) > 0 {
+			if opts.Confirm == nil {
+				return result, nil
+			}
+			ok, confirmErr := opts.Confirm(ctx, packs.bytes)
+			if confirmErr != nil {
+				if ctx.Err() != nil {
+					return Installation{}, confirmErr
+				}
+				return result, nil
+			}
+			if !ok {
+				return result, nil
+			}
+		}
+	}
+	if len(packs.missing) > 0 {
+		if progress == nil && opts.Progress != nil {
+			counter := &downloadProgress{report: opts.Progress, total: packs.bytes}
+			opts.Progress(0, counter.total)
+			progress = counter
+		}
+		if err := installPacks(ctx, httpClient, activeBundle, stage, packs, progress); err != nil {
+			if ctx.Err() != nil {
+				return Installation{}, err
+			}
+			// GPU packs are optional; keep the base CPU/Vulkan installation usable.
+			return result, nil
 		}
 	}
 	return result, nil

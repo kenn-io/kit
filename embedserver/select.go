@@ -5,11 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
+	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
 )
 
@@ -20,8 +19,8 @@ const (
 	coreMLDetectorUnits   = "ALL"
 	coreMLRecognizerUnits = "CPUAndGPU"
 
-	packTensorRTRTX = "nvidia-trtrtx"
-	packCUDA13      = "nvidia-cuda13"
+	packTensorRTRTX = embedassets.PackTensorRTRTX
+	packCUDA13      = embedassets.PackCUDA13
 )
 
 // engineEnv carries host hardware facts, installed paths, and logging into the
@@ -61,11 +60,15 @@ func defaultEngineEnv(dir, library string, probe embedgpu.Report, log io.Writer)
 		probe:   probe,
 		log:     log,
 	}
-	if trtDir := filepath.Join(bundleDir, "packs", packTensorRTRTX); dirExists(trtDir) {
-		env.trtrtxDir = trtDir
+	if pack, ok := embedassets.GPUPackByName(packTensorRTRTX, probe.GOOS, probe.GOARCH); ok {
+		if _, err := embedassets.VerifyPack(bundleDir, pack); err == nil {
+			env.trtrtxDir = embedassets.GPUPackDir(bundleDir, pack.Name)
+		}
 	}
-	if cudaLib := findCUDALibrary(filepath.Join(bundleDir, "packs", packCUDA13)); cudaLib != "" {
-		env.cudaLibrary = cudaLib
+	if pack, ok := embedassets.GPUPackByName(packCUDA13, probe.GOOS, probe.GOARCH); ok {
+		if libPath, err := embedassets.VerifyPack(bundleDir, pack); err == nil {
+			env.cudaLibrary = libPath
+		}
 	}
 	return env
 }
@@ -77,30 +80,6 @@ func prepareProcessRuntime(env engineEnv) {
 	if env.cudaLibrary != "" && matchCUDA(env.probe) {
 		_ = prepareLibraryDir(filepath.Dir(env.cudaLibrary))
 	}
-}
-
-func dirExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
-}
-
-func findCUDALibrary(packDir string) string {
-	var candidates []string
-	switch runtime.GOOS {
-	case "windows":
-		candidates = []string{"onnxruntime.dll"}
-	case "linux":
-		candidates = []string{"libonnxruntime.so.1.32.0", "libonnxruntime.so"}
-	default:
-		return ""
-	}
-	for _, name := range candidates {
-		path := filepath.Join(packDir, name)
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			return path
-		}
-	}
-	return ""
 }
 
 // Hardware matchers driven strictly by factual embedgpu.Report fields.
