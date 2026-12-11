@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sort"
 	"strings"
@@ -21,6 +20,7 @@ import (
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/internal/embedtest"
 	"go.kenn.io/kit/vector"
 )
 
@@ -185,11 +185,7 @@ func TestFillAndSearchAfterRequestRefusal(t *testing.T) {
 		{"failure after split", http.StatusBadRequest, `{"error":{"message":"maximum number of inputs per request is 1"}}`, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/ping" { // the loopback client's identity ping; answer like Ollama
-					http.NotFound(w, r)
-					return
-				}
+			server := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body struct {
 					Input []string `json:"input"`
 				}

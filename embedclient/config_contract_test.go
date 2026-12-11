@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedtest"
 )
 
 // These tests exercise the text transport with synthetic vectors. They do
@@ -133,7 +134,7 @@ func TestEmbedderTextContractRejectsNonText(t *testing.T) {
 
 func configuredTextClient(t *testing.T, dims int, requestDimensions bool, handler http.HandlerFunc) *embedclient.Client {
 	t.Helper()
-	server := newServer(handler)
+	server := embedtest.NewServer(handler)
 	t.Cleanup(server.Close)
 	var config embedconfig.Embedder
 	meta, err := toml.Decode(fmt.Sprintf(`

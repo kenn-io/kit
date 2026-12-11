@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedtest"
 )
 
 func proxyDescriptor() embedmodel.Descriptor {
@@ -140,7 +141,7 @@ func TestProxyConstructor(t *testing.T) {
 }
 
 func TestProxyEndToEnd(t *testing.T) {
-	provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer provider-key", r.Header.Get("Authorization"))
 		var req struct {
 			Input []string `json:"input"`

@@ -15,11 +15,12 @@ import (
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/internal/embedtest"
 )
 
 func retryClient(t *testing.T, retry embedclient.Retry, handler http.HandlerFunc) *embedclient.Client {
 	t.Helper()
-	srv := newServer(handler)
+	srv := embedtest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	client, err := embedclient.New(embedclient.Options{
 		Model:      unitModel(),

@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedtest"
 )
 
 func TestVertexMedia(t *testing.T) {
@@ -37,7 +38,7 @@ func TestVertexMedia(t *testing.T) {
 
 func TestKitInputs(t *testing.T) {
 	var bodies []map[string]any
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := readBody(t, r)
 		bodies = append(bodies, body)
 		inputs := body["inputs"].([]any)
@@ -182,7 +183,7 @@ func TestKitGeminiRoleGuard(t *testing.T) {
 
 func TestKitMediaFailureIndex(t *testing.T) {
 	calls := 0
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if calls == 3 {
 			w.WriteHeader(http.StatusUnsupportedMediaType)
@@ -208,7 +209,7 @@ func TestKitMediaFailureIndex(t *testing.T) {
 
 func TestKitBatchSingletonRejection(t *testing.T) {
 	var counts []int
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := readBody(t, r)
 		inputs := body["inputs"].([]any)
 		counts = append(counts, len(inputs))
@@ -237,7 +238,7 @@ func TestOpenAI413SplitsRequests(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sizes []int
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				inputs := readBody(t, r)["input"].([]any)
 				sizes = append(sizes, len(inputs))
 				if len(inputs) > 1 {

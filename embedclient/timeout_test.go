@@ -19,11 +19,12 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedtest"
 )
 
 func timeoutClient(t *testing.T, handler http.HandlerFunc, retry embedclient.Retry) *embedclient.Client {
 	t.Helper()
-	srv := newServer(handler)
+	srv := embedtest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	model := unitModel()
 	model.Normalization = embedconfig.NormalizationNone

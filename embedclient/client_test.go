@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedtest"
 	"go.kenn.io/kit/vector"
 )
 
@@ -496,7 +497,7 @@ func newClient(
 	handler http.HandlerFunc,
 ) *embedclient.Client {
 	t.Helper()
-	srv := newServer(handler)
+	srv := embedtest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	client, err := embedclient.New(embedclient.Options{
 		Model:      model,
@@ -590,7 +591,7 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var sizes []int
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body := readBody(t, r)
 				sizes = append(sizes, len(body["input"].([]any)))
 				w.WriteHeader(test.status)

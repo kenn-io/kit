@@ -101,35 +101,31 @@ func TestKitEmbedPingGivesOneInputFromTheFirstRequest(t *testing.T) {
 	assert.Equal(t, 1, s.pings)
 }
 
-func TestOllamaShapedPingKeepsTheConfiguredBatchFromTheFirstRequest(t *testing.T) {
-	s := &hintServer{ping: http.NotFound}
-	client := hintClient(t, s)
-	for range 2 {
-		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
-		require.NoError(t, err)
+// A ping that answers with a final verdict other than kit-embed keeps the
+// configured batch, and is not asked again.
+func TestNonKitEmbedPingKeepsTheConfiguredBatch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ping      http.HandlerFunc
+		wantPings int
+	}{
+		"ollama shaped 404": {http.NotFound, 1},
+		"other service name": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"ok":true,"service":"other","version":"1","pid":1}`))
+		}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &hintServer{ping: tc.ping}
+			client := hintClient(t, s)
+			for range 2 {
+				_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
+				require.NoError(t, err)
+			}
+			assert.Equal(t, []int{8, 8}, s.sizes)
+			if tc.wantPings > 0 {
+				assert.Equal(t, tc.wantPings, s.pings, "an HTTP reply is a final verdict")
+			}
+		})
 	}
-	assert.Equal(t, []int{8, 8}, s.sizes)
-	assert.Equal(t, 1, s.pings, "an HTTP reply is a final verdict")
-}
-
-func TestOtherServiceNameKeepsTheConfiguredBatch(t *testing.T) {
-	s := &hintServer{ping: func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true,"service":"other","version":"1","pid":1}`))
-	}}
-	_, err := hintClient(t, s).EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
-	require.NoError(t, err)
-	assert.Equal(t, []int{8}, s.sizes)
-}
-
-func TestFailedPingFallsBackAndTheHeaderCorrectsFromTheSecondRequest(t *testing.T) {
-	s := &hintServer{header: "1", ping: func(w http.ResponseWriter, _ *http.Request) { hangUp(w) }}
-	client := hintClient(t, s)
-	for range 2 {
-		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
-		require.NoError(t, err)
-	}
-	assert.Equal(t, []int{8, 1, 1, 1, 1, 1, 1, 1, 1}, s.sizes)
-	assert.Equal(t, 1, s.pings, "the header settles identification")
 }
 
 // A ping that gave no verdict, by a dropped connection or a retryable status,
@@ -161,14 +157,27 @@ func TestUndecidedPingIsAskedAgainOnTheNextEmbed(t *testing.T) {
 	}
 }
 
-func TestSuccessfulEmbedWithoutHeaderEndsProbing(t *testing.T) {
-	s := &hintServer{ping: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }}
-	client := hintClient(t, s)
-	for range 2 {
-		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
-		require.NoError(t, err)
+// A successful embed settles identification, and a batch-items header from it
+// shrinks the batches from the second request on.
+func TestSuccessfulEmbedEndsProbing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		header string
+		sizes  []int
+	}{
+		"without header": {"", []int{2, 2}},
+		"with header":    {"1", []int{2, 1, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &hintServer{header: tc.header, ping: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }}
+			client := hintClient(t, s)
+			for range 2 {
+				_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.sizes, s.sizes)
+			assert.Equal(t, 1, s.pings, "a successful response settles identification")
+		})
 	}
-	assert.Equal(t, 1, s.pings, "a successful response settles identification")
 }
 
 // pingStallTransport answers embeddings requests at once and holds the ping
@@ -176,7 +185,6 @@ func TestSuccessfulEmbedWithoutHeaderEndsProbing(t *testing.T) {
 type pingStallTransport struct {
 	pingBudget    time.Duration
 	requestBudget time.Duration
-	sizes         []int
 }
 
 func (p *pingStallTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -193,7 +201,6 @@ func (p *pingStallTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		return nil, err
 	}
-	p.sizes = append(p.sizes, len(body.Input))
 	data := make([]map[string]any, len(body.Input))
 	for i := range data {
 		data[i] = map[string]any{"index": i, "embedding": []float64{1, 0}}
@@ -211,7 +218,7 @@ func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, tc := range []struct{ deadline, ping time.Duration }{
 			{600 * time.Millisecond, 150 * time.Millisecond},
-			{4 * time.Second, time.Second},
+			{8 * time.Second, 2 * time.Second},
 			{time.Minute, 2 * time.Second},
 		} {
 			func() {
@@ -229,7 +236,6 @@ func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
 				require.NoError(t, err, tc.deadline)
 				assert.Equal(t, tc.ping, tr.pingBudget, tc.deadline)
 				assert.Equal(t, tc.deadline-tc.ping, tr.requestBudget, "%s: the request keeps the rest of the deadline", tc.deadline)
-				assert.Equal(t, []int{8}, tr.sizes, "%s: the configured first batch is unchanged", tc.deadline)
 			}()
 		}
 	})

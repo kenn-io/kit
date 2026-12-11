@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedtest"
 )
 
 type testBackend struct{}
@@ -115,7 +116,7 @@ func TestKitBackendsDirectAndHTTP(t *testing.T) {
 				localEngine = &fakeEngine{}
 				backend = newLocal(localEngine)
 			} else {
-				provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				provider := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var req map[string]any
 					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
 						return
@@ -373,7 +374,7 @@ func TestKitBackendErrorClasses(t *testing.T) {
 
 func TestKitKeepsAQuotaRefusalForAClient(t *testing.T) {
 	var calls atomic.Int32
-	provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	provider := embedtest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = io.WriteString(w, `{"error":{"code":"credit_balance_exhausted"}}`)

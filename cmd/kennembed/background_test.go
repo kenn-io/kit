@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedserver"
 )
 
@@ -29,7 +30,8 @@ func TestBackground(t *testing.T) {
 		return
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestBackground$")
-	cmd.Env = append(os.Environ(), "KIT_KENNEMBED_BACKGROUND_HELPER=1", "HOME="+t.TempDir(), "USERPROFILE="+t.TempDir())
+	home := t.TempDir()
+	cmd.Env = append(os.Environ(), "KIT_KENNEMBED_BACKGROUND_HELPER=1", "HOME="+home, "USERPROFILE="+home)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	require.Contains(t, string(output), servedMarker, "serve callback never ran")
@@ -48,7 +50,10 @@ func TestCoresFromDataDir(t *testing.T) {
 	run := func(t *testing.T, contents string) (stdout, stderr string) {
 		t.Helper()
 		home := t.TempDir()
-		shared := filepath.Join(home, ".kenn", "embeddings")
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		shared, err := embedlocal.DefaultDir()
+		require.NoError(t, err)
 		require.NoError(t, os.MkdirAll(shared, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(shared, "cpu-cores"), []byte(contents), 0o600))
 		var errOut strings.Builder
