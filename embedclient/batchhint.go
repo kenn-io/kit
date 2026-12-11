@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/kit/daemon"
@@ -24,6 +25,7 @@ const builtinService = "kit-embed"
 const identifyTimeout = 2 * time.Second
 
 func loopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if host == "localhost" {
 		return true
 	}
