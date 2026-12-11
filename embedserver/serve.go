@@ -119,7 +119,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	embeddings.log = os.Stderr
 	kitHandler := handlerForModels(func(name string) embedclient.Backend {
 		spec, _ := embedassets.LookupModel(name)
-		return &Local{h: local.h, name: spec.Name, view: true}
+		return modelBackend{local: local, name: spec.Name}
 	}, embedassets.TextAliases())
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
@@ -175,10 +175,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	// through cleanup.
 	embeddings.previews <- struct{}{}
 	embeddings.gate <- struct{}{}
-	if embeddings.batches != nil {
-		embeddings.batches.close()
-	}
-	for _, b := range embeddings.modelBatches {
+	for _, b := range embeddings.batches {
 		b.close()
 	}
 	return err

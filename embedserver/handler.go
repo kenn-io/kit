@@ -25,8 +25,7 @@ type handler struct {
 	previews chan struct{}
 	log      io.Writer
 	// batches runs text for engines that batch; it is nil for the others.
-	batches      *batcher
-	modelBatches map[string]*batcher
+	batches map[string]*batcher
 }
 
 type batchHintEngine interface {
@@ -173,10 +172,7 @@ func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, [
 
 func (h *handler) embedAllFor(ctx context.Context, name string, inputs []string) ([][]float32, []int, error) {
 	tokens := make([]int, len(inputs))
-	batches := h.batches
-	if h.modelBatches != nil {
-		batches = h.modelBatches[name]
-	}
+	batches := h.batches[name]
 	if batches == nil {
 		vectors := make([][]float32, len(inputs))
 		for i, text := range inputs {
@@ -193,7 +189,7 @@ func (h *handler) embedAllFor(ctx context.Context, name string, inputs []string)
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		encoded, err := batches.engine.tokenize(ctx, text)
+		encoded, err := batches.engine.tokenize(ctx, name, text)
 		if err != nil {
 			return nil, nil, err
 		}

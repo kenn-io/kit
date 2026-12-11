@@ -46,9 +46,9 @@ func TestModelsRejectTextAfterClose(t *testing.T) {
 		return nil, nil
 	}
 	require.NoError(t, m.Close())
-	_, err := m.tokenize(t.Context(), "text")
+	_, err := m.tokenize(t.Context(), embedassets.TextModel, "text")
 	require.ErrorIs(t, err, errModelsClosed)
-	_, err = m.embedBatch(t.Context(), [][]int{{1}})
+	_, err = m.embedBatch(t.Context(), embedassets.TextModel, [][]int{{1}})
 	require.ErrorIs(t, err, errModelsClosed)
 }
 
@@ -119,7 +119,7 @@ func TestModelsCancelWhileWaitingForTextLoad(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		waiting := make(chan error, 1)
 		go func() {
-			_, err := m.tokenize(ctx, "hello")
+			_, err := m.tokenize(ctx, embedassets.TextModel, "hello")
 			waiting <- err
 		}()
 		synctest.Wait()

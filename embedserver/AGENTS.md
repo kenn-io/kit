@@ -28,6 +28,7 @@
 - Hold the kit-embed owner lock from before model load until runtime record removal.
 - Decode requests as leniently as Ollama: replace invalid UTF-8 and lone surrogates with U+FFFD and keep the last duplicate member.
 - Give each text model its own batching queue (`batcher.go`).
+- Serialize CPU text inference across models while allowing GPU batches to overlap.
 - Fill each batch with first inputs from new requests, oldest first, then take one input at a time from started requests in turn, within the runtime's token budget and `maxBatchInputs`.
 - Preserve that order to keep query latency low without letting new requests starve nearly finished indexing requests.
 - Retain `batchWorkers` concurrent batches to overlap CPU preparation with GPU inference.

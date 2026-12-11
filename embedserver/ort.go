@@ -57,7 +57,7 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &ort{rt: rt, providerName: cpuProvider, dimensions: 768, pooling: embedassets.PoolingMean}
+	o := &ort{rt: rt, providerName: cpuProvider}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, o.Close())

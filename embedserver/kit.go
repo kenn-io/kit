@@ -26,9 +26,7 @@ const maxRequestBody = 64 << 20
 
 // Local runs the built-in text model without starting an HTTP service.
 type Local struct {
-	h    *handler
-	name string
-	view bool
+	h *handler
 }
 
 // NewLocal opens the model engine. The caller must close it after calls finish.
@@ -42,30 +40,27 @@ func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
 
 func newLocal(e engine) *Local {
 	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
-	if m, ok := e.(*models); ok {
-		h.modelBatches = make(map[string]*batcher)
-		for name := range m.textSlots {
-			h.modelBatches[name] = newBatcher(context.Background(), textView{m, name})
+	if b, ok := e.(batchEngine); ok {
+		h.batches = make(map[string]*batcher)
+		names := []string{embedassets.TextModel}
+		if m, ok := e.(*models); ok {
+			names = nil
+			for name := range m.textSlots {
+				names = append(names, name)
+			}
 		}
-	} else if b, ok := e.(batchEngine); ok {
-		// Batches hold inputs from several requests, so no one request's
-		// cancellation may stop them; close waits for them instead.
-		h.batches = newBatcher(context.Background(), b)
+		for _, name := range names {
+			h.batches[name] = newBatcher(context.Background(), b, name)
+		}
 	}
-	return &Local{h: h, name: embedassets.TextModel}
+	return &Local{h: h}
 }
 
 // Close releases the model engine after active calls finish.
 func (l *Local) Close() error {
-	if l.view {
-		return nil
-	}
 	l.h.gate <- struct{}{}
 	defer func() { <-l.h.gate }()
-	if l.h.batches != nil {
-		l.h.batches.close()
-	}
-	for _, b := range l.h.modelBatches {
+	for _, b := range l.h.batches {
 		b.close()
 	}
 	return l.h.engine.Close()
@@ -73,7 +68,21 @@ func (l *Local) Close() error {
 
 // Encode encodes text as given. The built-in model does not support media.
 func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
-	spec, ok := embedassets.LookupModel(l.name)
+	return l.encode(ctx, embedassets.TextModel, dims, inputs)
+}
+
+// modelBackend directs requests to one model while Local owns the engine.
+type modelBackend struct {
+	local *Local
+	name  string
+}
+
+func (b modelBackend) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
+	return b.local.encode(ctx, b.name, dims, inputs)
+}
+
+func (l *Local) encode(ctx context.Context, name string, dims int, inputs []embedclient.Input) ([][]float32, error) {
+	spec, ok := embedassets.LookupModel(name)
 	if !ok || spec.Text == nil || !spec.Text.ValidDimensions(dims) {
 		return nil, embedclient.ErrInvalidDimensions
 	}
@@ -261,7 +270,7 @@ func serveKit(w http.ResponseWriter, r *http.Request, backendFor func(string) em
 			return
 		}
 		if _, ok := errors.AsType[*modelLoadError](err); ok {
-			if local, ok := backend.(*Local); ok {
+			if local := backendLocal(backend); local != nil {
 				_, _ = fmt.Fprintf(local.h.log, "inference failed: %v\n", err)
 			}
 			writeError(w, 424, "model_unavailable", "model could not be loaded")
@@ -310,8 +319,12 @@ func serveKit(w http.ResponseWriter, r *http.Request, backendFor func(string) em
 			data[i].Object = "embedding"
 		}
 	}
-	if local, ok := backend.(*Local); ok {
-		if hint := local.h.modelBatchItemsHint(local.name); hint > 0 {
+	if local := backendLocal(backend); local != nil {
+		name := embedassets.TextModel
+		if b, ok := backend.(modelBackend); ok {
+			name = b.name
+		}
+		if hint := local.h.modelBatchItemsHint(name); hint > 0 {
 			w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
 		}
 	}
@@ -321,6 +334,17 @@ func serveKit(w http.ResponseWriter, r *http.Request, backendFor func(string) em
 		out["object"] = "list"
 	}
 	_ = json.MarshalWrite(w, out)
+}
+
+func backendLocal(backend embedclient.Backend) *Local {
+	switch b := backend.(type) {
+	case *Local:
+		return b
+	case modelBackend:
+		return b.local
+	default:
+		return nil
+	}
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, maxBody int64) ([]byte, bool) {

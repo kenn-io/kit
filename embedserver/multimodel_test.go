@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -43,6 +44,56 @@ func (r blockedRuntime) infer(ctx context.Context, _ []int) ([]float32, error) {
 func (blockedRuntime) placement() string { return "test" }
 func (blockedRuntime) Close() error      { return nil }
 
+type concurrentCPURuntime struct {
+	started chan struct{}
+	release chan struct{}
+	running atomic.Int32
+	peak    atomic.Int32
+}
+
+func (r *concurrentCPURuntime) infer(context.Context, []int) ([]float32, error) {
+	n := r.running.Add(1)
+	for old := r.peak.Load(); n > old && !r.peak.CompareAndSwap(old, n); old = r.peak.Load() {
+	}
+	r.started <- struct{}{}
+	<-r.release
+	r.running.Add(-1)
+	return []float32{1}, nil
+}
+func (*concurrentCPURuntime) placement() string { return "CPU test" }
+func (*concurrentCPURuntime) Close() error      { return nil }
+
+func TestCPUTextModelsSerializeInference(t *testing.T) {
+	lib := filepath.Join(t.TempDir(), "runtime")
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(lib, nil, 0o600))
+	synctest.Test(t, func(t *testing.T) {
+		m, err := openModelsWithProbe(t.Context(), dir, lib, embedgpu.Report{}, io.Discard)
+		require.NoError(t, err)
+		rt := &concurrentCPURuntime{started: make(chan struct{}, 2), release: make(chan struct{})}
+		m.openText = func(_, _ string, _ embedassets.ModelSpec) (*model, error) {
+			return &model{runtime: rt, cpu: true}, nil
+		}
+		defer func() { require.NoError(t, m.Close()) }()
+		done := make(chan error, 2)
+		go func() { _, err := m.embedBatch(t.Context(), embedassets.TextModel, [][]int{{1}}); done <- err }()
+		<-rt.started
+		go func() { _, err := m.embedBatch(t.Context(), embedassets.ArcticXSModel, [][]int{{1}}); done <- err }()
+		synctest.Wait()
+		assert.Empty(t, rt.started)
+		ctx, cancel := context.WithCancel(t.Context())
+		canceled := make(chan error, 1)
+		go func() { _, err := m.embedBatch(ctx, embedassets.ArcticXSModel, [][]int{{1}}); canceled <- err }()
+		synctest.Wait()
+		cancel()
+		assert.ErrorIs(t, <-canceled, context.Canceled)
+		close(rt.release)
+		require.NoError(t, <-done)
+		require.NoError(t, <-done)
+		assert.EqualValues(t, 1, rt.peak.Load())
+	})
+}
+
 func TestTextModelsHaveIndependentQueues(t *testing.T) {
 	lib := filepath.Join(t.TempDir(), "runtime")
 	require.NoError(t, os.WriteFile(lib, nil, 0o600))
@@ -54,10 +105,10 @@ func TestTextModelsHaveIndependentQueues(t *testing.T) {
 		if spec.Name == embedassets.ArcticXSModel {
 			rt = blocked
 		}
-		return &model{runtime: rt, tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}}, nil
+		return &model{runtime: rt, tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: spec.Name == embedassets.ArcticXSModel}, nil
 	}
 	local := newLocal(m)
-	arctic := &Local{h: local.h, name: embedassets.ArcticXSModel, view: true}
+	arctic := modelBackend{local: local, name: embedassets.ArcticXSModel}
 	done := make(chan error, 1)
 	go func() {
 		_, err := arctic.Encode(t.Context(), 0, []embedclient.Input{{Role: "document", Text: "arctic"}})
@@ -128,7 +179,7 @@ func TestServeRoutesTextModels(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, res.StatusCode)
 		require.NoError(t, res.Body.Close())
 	}
-	view := &Local{h: newLocal(m).h, name: embedassets.ArcticXSModel, view: true}
+	view := modelBackend{local: newLocal(m), name: embedassets.ArcticXSModel}
 	_, err = view.Encode(t.Context(), 768, []embedclient.Input{{Role: "document", Text: "x"}})
 	assert.ErrorIs(t, err, embedclient.ErrInvalidDimensions)
 }

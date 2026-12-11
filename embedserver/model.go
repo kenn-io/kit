@@ -131,11 +131,12 @@ type cpuText struct {
 	reason error
 }
 
-func openCPUText(model, library string, reason error) (*cpuText, error) {
+func openCPUText(model, library string, reason error, spec *embedassets.TextSpec) (*cpuText, error) {
 	o, err := openORT(library, filepath.Join(model, "model.onnx"))
 	if err != nil {
 		return nil, err
 	}
+	o.dimensions, o.pooling = spec.Dimensions, spec.Pooling
 	return &cpuText{o, reason}, nil
 }
 
