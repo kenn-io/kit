@@ -84,9 +84,6 @@ func ApproveNewCodexHooks(ctx context.Context, workspace string, install func(co
 	if !saw {
 		return status, fmt.Errorf("check did not report workspace %q", cwd)
 	}
-	if status.State != StateOK && status.State != StateUntrusted && status.State != StateModified {
-		return status, nil
-	}
 	type identity struct{ path, hash string }
 	// An identical pre-existing hook may have moved, so a count alone cannot
 	// distinguish it from a new duplicate. Leave both for review in /hooks.

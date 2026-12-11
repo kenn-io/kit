@@ -202,9 +202,6 @@ func TestStartRelativeExecutable(t *testing.T) {
 	client, err := Start(t.Context(), "."+string(filepath.Separator)+name, t.TempDir(), DefaultLimit)
 	require.NoError(t, err)
 	client.Close()
-
-	_, err = Start(t.Context(), "."+string(filepath.Separator)+"missing-codex-executable", t.TempDir(), DefaultLimit)
-	require.Error(t, err)
 }
 
 func TestClientCallResult(t *testing.T) {

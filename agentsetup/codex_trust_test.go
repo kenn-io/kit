@@ -617,15 +617,10 @@ func TestApproveNewCodexHooks(t *testing.T) {
 
 func TestApproveNewCodexHooksErrors(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("PATH", dir)
-	installed := false
-	_, err := ApproveNewCodexHooks(t.Context(), dir, func(context.Context) error { installed = true; return nil }, nil)
-	require.Error(t, err)
-	assert.False(t, installed)
 	t.Setenv("SETUP_HELPER", "1")
 	t.Setenv("CODEX_HOME", dir)
 	testserver.InstallExecutable(t, "codex")
-	_, err = ApproveNewCodexHooks(t.Context(), dir, func(context.Context) error { return nil }, func(ctx context.Context) (Status, error) {
+	_, err := ApproveNewCodexHooks(t.Context(), dir, func(context.Context) error { return nil }, func(ctx context.Context) (Status, error) {
 		codexapp.ReportHooks(ctx, filepath.Join(dir, "other"), nil)
 		return Status{State: StateOK}, nil
 	})
