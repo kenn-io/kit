@@ -174,6 +174,72 @@ func TestBatcherServesRequestsInTurn(t *testing.T) {
 	close(f.started)
 }
 
+// A new request goes ahead of requests that are already being served, however
+// many there are.
+func TestBatcherServesANewRequestBeforeActiveOnes(t *testing.T) {
+	f := &batchFake{budget: 4, release: make(chan struct{}), started: make(chan [][]int, 64)}
+	b := newBatcher(t.Context(), f)
+	const active = 16
+	done := make(chan error, active)
+	for j := range active {
+		go func() {
+			_, err := b.embed(t.Context(), inputs(1000*(j+1), 40, 2))
+			done <- err
+		}()
+	}
+	require.Eventually(t, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.pending) == active
+	}, 5*time.Second, time.Millisecond)
+	<-f.started
+	<-f.started
+	// Finish batches one at a time until every active request has had an input taken.
+	served := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for _, job := range b.pending {
+			if job.next == 0 {
+				return false
+			}
+		}
+		return true
+	}
+	for !served() {
+		f.release <- struct{}{}
+		<-f.started
+	}
+	small := make(chan []float32, 1)
+	go func() {
+		out, err := b.embed(t.Context(), inputs(1, 1, 2))
+		assert.NoError(t, err)
+		small <- out[0]
+	}()
+	require.Eventually(t, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.pending) == active+1
+	}, 5*time.Second, time.Millisecond)
+	f.release <- struct{}{}
+	next := <-f.started
+	found := false
+	for _, seq := range next {
+		found = found || seq[0] == 1
+	}
+	assert.True(t, found, "the new request waited behind %d active ones: next batch %v", active, next)
+	go func() {
+		for range f.started {
+		}
+	}()
+	close(f.release)
+	assert.Equal(t, []float32{1, 2}, <-small)
+	for range active {
+		require.NoError(t, <-done)
+	}
+	b.close()
+	close(f.started)
+}
+
 func TestBatcherCancelDropsQueuedInputs(t *testing.T) {
 	f := &batchFake{budget: 2, release: make(chan struct{}), started: make(chan [][]int, 64)}
 	b := newBatcher(t.Context(), f)
