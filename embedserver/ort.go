@@ -25,6 +25,9 @@ type ort struct {
 	createTensor                     func(uintptr, []int64, uintptr, int32, *uintptr) uintptr
 	tensorData                       func(uintptr, *unsafe.Pointer) uintptr
 	appendProvider                   func(uintptr, string, []*byte, []*byte, uintptr) uintptr
+	enableProfiling                  func(uintptr, string) uintptr
+	endProfiling                     func(uintptr, uintptr, **byte) uintptr
+	allocatorFree                    func(uintptr, unsafe.Pointer) uintptr
 
 	releaseEnv, releaseStatus, releaseSession, releaseValue, releaseOptions func(uintptr)
 }
@@ -34,6 +37,9 @@ type ort struct {
 type provider struct {
 	name    string
 	options [][2]string
+	// profile, when set, records which provider ran each node to a JSON file
+	// with this prefix. Tests use it to prove the provider did the work.
+	profile string
 }
 
 func openORT(library, model string) (*ort, error) {
@@ -83,6 +89,9 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 	purego.RegisterFunc(&o.releaseValue, api[96])
 	purego.RegisterFunc(&o.releaseOptions, api[100])
 	purego.RegisterFunc(&o.appendProvider, api[216])
+	purego.RegisterFunc(&o.enableProfiling, api[14])
+	purego.RegisterFunc(&o.endProfiling, api[110])
+	purego.RegisterFunc(&o.allocatorFree, api[76])
 	if err := o.check(o.createEnv(3, "kit-embed", &o.env)); err != nil {
 		return nil, err
 	}
@@ -103,6 +112,11 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 		}
 		if err := o.appendExecutionProvider(options, accel); err != nil {
 			return nil, err
+		}
+		if accel.profile != "" {
+			if err := o.check(o.enableProfiling(options, accel.profile)); err != nil {
+				return nil, err
+			}
 		}
 	} else if err := o.limitThreads(options); err != nil {
 		return nil, err
@@ -174,6 +188,20 @@ func (o *ort) check(status uintptr) error {
 	message := o.errorMessage(status)
 	o.releaseStatus(status)
 	return fmt.Errorf("ONNX Runtime: %s", message)
+}
+
+// stopProfiling writes the profile of a session opened with provider.profile
+// and returns the file's path.
+func (o *ort) stopProfiling() (string, error) {
+	var name *byte
+	if err := o.check(o.endProfiling(o.session, o.allocator, &name)); err != nil {
+		return "", err
+	}
+	if name == nil {
+		return "", errors.New("ONNX Runtime returned no profile file")
+	}
+	path := cString(name)
+	return path, o.check(o.allocatorFree(o.allocator, unsafe.Pointer(name)))
 }
 
 func (o *ort) Close() error {

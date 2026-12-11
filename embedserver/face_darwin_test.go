@@ -4,10 +4,12 @@ package embedserver
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,7 +61,9 @@ func closeORT(t *testing.T, o *ort) {
 }
 
 // TestNativeFacesCoreML requires the shipped runtime to run each face model
-// through CoreML itself, with no CPU retry, and to agree with the CPU.
+// through CoreML itself, with no CPU retry, and to agree with the CPU. The
+// session profile shows which provider ran each node, since a session whose
+// nodes CoreML all rejected would still agree with the CPU.
 func TestNativeFacesCoreML(t *testing.T) {
 	library, dir := nativeFaceDir(t)
 	for _, c := range faceCases {
@@ -68,10 +72,18 @@ func TestNativeFacesCoreML(t *testing.T) {
 			cpu, err := openORT(library, path)
 			require.NoError(t, err)
 			closeORT(t, cpu)
-			accel, err := openORTWith(library, path, coreML(c.units))
+			accel := coreML(c.units)
+			accel.profile = filepath.Join(t.TempDir(), "profile")
+			o, err := openORTWith(library, path, accel)
 			require.NoError(t, err)
-			closeORT(t, accel)
-			want, got := c.run(t, cpu), c.run(t, accel)
+			closeORT(t, o)
+			want, got := c.run(t, cpu), c.run(t, o)
+			profile, err := o.stopProfiling()
+			require.NoError(t, err)
+			nodes := providerNodes(t, profile)
+			assert.Positive(t, nodes["CoreMLExecutionProvider"], "nodes per provider: %v", nodes)
+			// AuraFace leaves two small nodes to the CPU.
+			assert.LessOrEqual(t, nodes["CPUExecutionProvider"], 2, "nodes per provider: %v", nodes)
 			var dot, left, right float64
 			for i := range want {
 				dot += float64(want[i]) * float64(got[i])
@@ -81,6 +93,37 @@ func TestNativeFacesCoreML(t *testing.T) {
 			assert.GreaterOrEqual(t, dot/math.Sqrt(left*right), 0.9999)
 		})
 	}
+}
+
+// providerNodes counts the distinct graph nodes each execution provider ran,
+// from an ONNX Runtime profile.
+func providerNodes(t *testing.T, profile string) map[string]int {
+	t.Helper()
+	data, err := os.ReadFile(profile)
+	require.NoError(t, err)
+	var events []struct {
+		Category string `json:"cat"`
+		Name     string `json:"name"`
+		Args     struct {
+			Provider string `json:"provider"`
+		} `json:"args"`
+	}
+	require.NoError(t, json.Unmarshal(data, &events))
+	seen := map[string]map[string]bool{}
+	for _, e := range events {
+		if e.Category != "Node" || e.Args.Provider == "" {
+			continue
+		}
+		if seen[e.Args.Provider] == nil {
+			seen[e.Args.Provider] = map[string]bool{}
+		}
+		seen[e.Args.Provider][strings.TrimSuffix(strings.TrimSuffix(e.Name, "_kernel_time"), "_fence_before")] = true
+	}
+	counts := map[string]int{}
+	for provider, nodes := range seen {
+		counts[provider] = len(nodes)
+	}
+	return counts
 }
 
 // Not parallel: it replaces faceFallbackLog.
