@@ -217,16 +217,26 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "nomic-embed-text-v1.5", revision)
 	assert.Equal(t, dir, ModelDir(root))
-	assets := ModelAssets()
-	require.Len(t, assets, 2)
-	assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/onnx/model_fp16.onnx", assets[0].URL)
-	assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/tokenizer.json", assets[1].URL)
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		assets := modelAssetsFor(goos)
+		assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/onnx/model_fp16.onnx", assets[0].URL)
+		assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/tokenizer.json", assets[1].URL)
+		if goos != "linux" {
+			assert.Len(t, assets, 2, goos)
+			continue
+		}
+		require.Len(t, assets, 3)
+		assert.Equal(t, Asset{Name: "model.gguf", URL: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf", Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb", Size: 274290560}, assets[2])
+	}
 
-	previous := modelAssets
+	previous, previousGGUF := modelAssets, ggufAsset
 	digest := sha256.Sum256([]byte("valid"))
 	modelAssets = []Asset{{Name: "model.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5}}
-	t.Cleanup(func() { modelAssets = previous })
+	ggufAsset = Asset{Name: "model.gguf", Digest: hex.EncodeToString(digest[:]), Size: 5}
+	t.Cleanup(func() { modelAssets, ggufAsset = previous, previousGGUF })
 	require.NoError(t, os.MkdirAll(dir, 0o700))
+	// Only Linux requires the GGUF model; elsewhere this file is ignored.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "model.gguf"), []byte("valid"), 0o600))
 	path := filepath.Join(dir, "model.onnx")
 	require.NoError(t, os.WriteFile(path, []byte("bad"), 0o600))
 	assert.False(t, ModelAvailable(root, TextModel))

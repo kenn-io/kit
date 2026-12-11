@@ -1,0 +1,67 @@
+package embedserver
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/internal/embedtest"
+)
+
+// TestNativeGPUParity compares llama.cpp on the GPU with ONNX Runtime on the
+// CPU and with Ollama. It skips where llama.cpp finds no GPU; set
+// KIT_EMBED_TEST_REQUIRE_GPU to fail instead.
+func TestNativeGPUParity(t *testing.T) {
+	dir, library := os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
+	if dir == "" || library == "" {
+		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
+	}
+	cached, err := embedassets.InstalledModel(dir, embedassets.TextModel)
+	require.NoError(t, err)
+	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
+	require.NoError(t, err)
+	gpu, err := openLlamaText(filepath.Dir(library), filepath.Join(cached, "model.gguf"))
+	if err != nil && os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") == "" {
+		t.Skip(err)
+	}
+	require.NoError(t, err)
+	defer func() { require.NoError(t, gpu.Close()) }()
+	t.Log("nomic-embed-text runs on " + gpu.placement())
+	cpu, err := openCPUText(cached, library, nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, cpu.Close()) }()
+	worst, deviation := 1.0, 0.0
+	for _, sample := range embedtest.Load(t, "testdata/ollama.json") {
+		ids := tokens.encode(sample.Input)
+		left, err := gpu.infer(t.Context(), ids)
+		require.NoError(t, err)
+		right, err := cpu.infer(t.Context(), ids)
+		require.NoError(t, err)
+		sample.AssertParity(t, left)
+		cosine, difference := compareUnit(left, right)
+		worst, deviation = min(worst, cosine), max(deviation, difference)
+		assert.GreaterOrEqual(t, cosine, 0.999, "%.60s", sample.Input)
+	}
+	t.Logf("GPU against CPU: minimum cosine %.7f, maximum normalized component difference %.6f", worst, deviation)
+}
+
+// compareUnit returns the cosine similarity of a and b and the largest
+// component difference after L2 normalization.
+func compareUnit(a, b []float32) (float64, float64) {
+	var dot, left, right float64
+	for i := range a {
+		dot += float64(a[i]) * float64(b[i])
+		left += float64(a[i]) * float64(a[i])
+		right += float64(b[i]) * float64(b[i])
+	}
+	left, right = math.Sqrt(left), math.Sqrt(right)
+	var difference float64
+	for i := range a {
+		difference = max(difference, math.Abs(float64(a[i])/left-float64(b[i])/right))
+	}
+	return dot / (left * right), difference
+}

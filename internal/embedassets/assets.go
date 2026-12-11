@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -271,11 +272,30 @@ func retrySeconds(header string) (time.Duration, bool) {
 // ModelDir is the revision-specific cache directory shared with the server.
 func ModelDir(dir string) string { return filepath.Join(dir, "nomic-embed-text-v1.5", revision) }
 
-// ModelAssets returns the pinned downloads with their absolute URLs.
+// ggufRevision pins the llama.cpp conversion of the same weights, which Linux
+// servers run on a GPU.
+const ggufRevision = "0188c9bf409793f810680a5a431e7b899c46104c"
+
+var ggufAsset = Asset{
+	Name:   "model.gguf",
+	URL:    "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf",
+	Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb",
+	Size:   274290560,
+}
+
+// ModelAssets returns the pinned downloads with their absolute URLs. Linux adds
+// the GGUF model for GPU inference and keeps the ONNX model for the CPU.
 func ModelAssets() []Asset {
+	return modelAssetsFor(runtime.GOOS)
+}
+
+func modelAssetsFor(goos string) []Asset {
 	assets := append([]Asset(nil), modelAssets...)
 	for i := range assets {
 		assets[i].URL = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/" + revision + "/" + assets[i].URL
+	}
+	if goos == "linux" {
+		assets = append(assets, ggufAsset)
 	}
 	return assets
 }

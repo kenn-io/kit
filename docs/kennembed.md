@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-04T11:37:33Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T02:13:17Z" }
 ---
 
 # Installing the local embedding server
@@ -12,6 +12,10 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 `InstallOptions.Model` selects `embedlocal.TextModel`, the default, or `embedlocal.FaceModel`. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. If the model files are complete, the install keeps the older bundle when approval is absent or the download fails. Failed approval or bundle download returns an error if the context is canceled. Face installations require the current bundle. Call `Install` before requesting inference. Direct `kennembed` launches also require installation first; they no longer download the text model at startup. The server loads verified, installed models on demand and makes no network requests. Installing another model makes it available to the running server.
 
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
+
+## GPU inference
+
+On Linux the server runs the text model on a GPU through the llama.cpp Vulkan build bundled beside it. The same archive drives AMD, NVIDIA, and Intel GPUs through the system Vulkan driver; users install nothing beyond their graphics driver. It prefers a discrete GPU and uses an integrated one when there is none. It falls back to ONNX Runtime on the CPU only when llama.cpp cannot load, for example on glibc older than 2.34, or when ggml finds no hardware Vulkan device; software drivers such as lavapipe do not count. The server logs once which device runs the model and, on the CPU, why no GPU could. Linux text installations therefore download the GGUF conversion of the same weights, 274,290,560 bytes, alongside the ONNX model. GPU vectors stay within 0.9999 cosine of the CPU path on the parity fixture, so existing indexes need no re-embedding. Faces, macOS, and Windows run on the CPU.
 
 ## Face vectors
 
@@ -33,4 +37,4 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 `internal/embedassets.BundleTag` pins the server independently of ordinary kit updates, alongside the six platform archive names, sizes, and SHA-256 digests in `internal/embedassets/bundle.go`. `embedlocal.Install` downloads the pinned release archive directly from the release download URL without calling `api.github.com`. The current pin is [v0.48.2-face.7](https://github.com/kenn-io/kit/releases/tag/v0.48.2-face.7), which sizes inference threads for CPU limits and includes face inference and all six platform archives with `SHA256SUMS`. For future updates, dispatch `kennembed.yml` with the reviewed release tag, then update `BundleTag` and all six archive sizes and SHA-256 digests in `internal/embedassets/bundle.go` from the release assets and `SHA256SUMS` after all archives and checksums are attached. The following ordinary kit release carries that pin for consumers.
 
-The workflow builds the selected tag's exact source, checks its embedded source revision, and exercises its native executable. It packages Linux, macOS, and Windows for amd64 and arm64 with runtime libraries and distribution notices. Pull requests build and exercise their checked-out candidate as workflow artifacts. No bundle workflow is required for unrelated kit releases.
+The workflow builds the selected tag's exact source, checks its embedded source revision, and exercises its native executable. It packages Linux, macOS, and Windows for amd64 and arm64 with runtime libraries and distribution notices. Linux archives add the pinned llama.cpp Vulkan libraries and its license. Pull requests build and exercise their checked-out candidate as workflow artifacts. No bundle workflow is required for unrelated kit releases.

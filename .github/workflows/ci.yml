@@ -454,7 +454,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/embedserver
-          key: embedserver-${{ runner.os }}-${{ runner.arch }}-ort-1.23.2-nomic-cf5b5a86-d241a60d-faces-af6d057c-f12e1279-${{ hashFiles('embedserver/testdata/faces/*') }}-nuget
+          key: embedserver-${{ runner.os }}-${{ runner.arch }}-ort-1.23.2-llama-b13146-nomic-cf5b5a86-d241a60d-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ hashFiles('embedserver/testdata/faces/*') }}-nuget
       - name: Stage ONNX Runtime 1.23.2
         shell: python
         run: |
