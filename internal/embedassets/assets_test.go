@@ -218,15 +218,25 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "nomic-embed-text-v1.5", revision)
 	assert.Equal(t, dir, ModelDir(root))
-	for _, goos := range []string{"darwin", "linux", "windows"} {
-		assets := modelAssetsFor(goos)
+	for _, platform := range []struct {
+		goos, goarch string
+		gguf         bool
+	}{
+		{"darwin", "amd64", false},
+		{"darwin", "arm64", true},
+		{"linux", "amd64", true},
+		{"linux", "arm64", true},
+		{"windows", "amd64", false},
+	} {
+		goos := platform.goos + "/" + platform.goarch
+		assets := modelAssetsFor(platform.goos, platform.goarch)
 		assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/onnx/model_fp16.onnx", assets[0].URL)
 		assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/tokenizer.json", assets[1].URL)
-		if goos != "linux" {
+		if !platform.gguf {
 			assert.Len(t, assets, 2, goos)
 			continue
 		}
-		require.Len(t, assets, 3)
+		require.Len(t, assets, 3, goos)
 		assert.Equal(t, Asset{Name: "model.gguf", URL: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf", Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb", Size: 274290560, Optional: true}, assets[2])
 	}
 
@@ -249,7 +259,7 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	assert.Equal(t, dir, loaded)
 
 	gguf := filepath.Join(dir, "model.gguf")
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64") {
 		_, err = InstalledAsset(root, TextModel, "model.gguf")
 		require.ErrorContains(t, err, "pins no model.gguf")
 		return

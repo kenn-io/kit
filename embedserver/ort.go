@@ -299,3 +299,12 @@ func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixel
 	}
 	return out, ctx.Err()
 }
+
+// cString copies a NUL-terminated C string.
+func cString(p *byte) string {
+	n := 0
+	for *(*byte)(unsafe.Add(unsafe.Pointer(p), n)) != 0 {
+		n++
+	}
+	return string(unsafe.Slice(p, n))
+}

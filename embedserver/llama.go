@@ -1,3 +1,5 @@
+//go:build linux || (darwin && arm64)
+
 package embedserver
 
 import (
@@ -14,13 +16,9 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// llamaLibrary is llama.cpp, staged beside ONNX Runtime with ggml and its
-// backends. ggml loads its Vulkan backend through the system Vulkan loader, so
-// one build drives AMD, NVIDIA, and Intel GPUs.
-const llamaLibrary = "libllama.so.1"
-
 // Layouts and constants from include/llama.h and ggml/include/ggml-backend.h
-// of the pinned llama.cpp release, identical on linux/amd64 and linux/arm64.
+// of the pinned llama.cpp release, identical on linux/amd64, linux/arm64, and
+// darwin/arm64.
 const (
 	llamaModelParamsSize   = 80
 	llamaContextParamsSize = 176
@@ -229,15 +227,6 @@ func (l *llamaAPI) lastLog() string {
 	return strings.Join(l.logTail, "; ")
 }
 
-// cString copies a NUL-terminated C string.
-func cString(p *byte) string {
-	n := 0
-	for *(*byte)(unsafe.Add(unsafe.Pointer(p), n)) != 0 {
-		n++
-	}
-	return string(unsafe.Slice(p, n))
-}
-
 // llamaText runs the text model with llama.cpp on a GPU.
 type llamaText struct {
 	api                   *llamaAPI
@@ -254,7 +243,7 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 		return nil, err
 	}
 	if api.gpu == "" {
-		return nil, fmt.Errorf("%w: ggml found no Vulkan GPU", errLlamaUnavailable)
+		return nil, fmt.Errorf("%w: ggml found no %s GPU", errLlamaUnavailable, llamaBackend)
 	}
 	t := &llamaText{api: api}
 	defer func() {
@@ -309,7 +298,7 @@ func textThreads() (int, error) {
 }
 
 func (t *llamaText) placement() string {
-	return "GPU " + t.api.gpu + " (llama.cpp Vulkan)"
+	return "GPU " + t.api.gpu + " (llama.cpp " + llamaBackend + ")"
 }
 
 func (t *llamaText) infer(ctx context.Context, ids []int) ([]float32, error) {

@@ -275,7 +275,7 @@ func retrySeconds(header string) (time.Duration, bool) {
 func ModelDir(dir string) string { return filepath.Join(dir, "nomic-embed-text-v1.5", revision) }
 
 // ggufRevision pins the llama.cpp conversion of the same weights, which Linux
-// servers run on a GPU.
+// and Apple silicon servers run on a GPU.
 const ggufRevision = "0188c9bf409793f810680a5a431e7b899c46104c"
 
 // ggufAsset is optional, so installations made before it keep serving text on
@@ -288,18 +288,19 @@ var ggufAsset = Asset{
 	Optional: true,
 }
 
-// ModelAssets returns the pinned downloads with their absolute URLs. Linux adds
-// the optional GGUF model for GPU inference and keeps the ONNX model for the CPU.
+// ModelAssets returns the pinned downloads with their absolute URLs. Linux and
+// Apple silicon add the optional GGUF model for GPU inference and keep the ONNX
+// model for the CPU.
 func ModelAssets() []Asset {
-	return modelAssetsFor(runtime.GOOS)
+	return modelAssetsFor(runtime.GOOS, runtime.GOARCH)
 }
 
-func modelAssetsFor(goos string) []Asset {
+func modelAssetsFor(goos, goarch string) []Asset {
 	assets := append([]Asset(nil), modelAssets...)
 	for i := range assets {
 		assets[i].URL = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/" + revision + "/" + assets[i].URL
 	}
-	if goos == "linux" {
+	if goos == "linux" || goos == "darwin" && goarch == "arm64" {
 		assets = append(assets, ggufAsset)
 	}
 	return assets

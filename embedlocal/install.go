@@ -6,8 +6,8 @@
 // a 20 MB bundle allowance. When only an older complete bundle is cached, an
 // approved install downloads the pinned bundle. If the model files are complete,
 // Install returns the older bundle when approval is absent or the bundle
-// download fails. Optional model files, such as the GGUF model Linux runs on a
-// GPU, need approval too, but declining them or a failed download of only
+// download fails. Optional model files, such as the GGUF model Linux and Apple
+// silicon run on a GPU, need approval too, but declining them or a failed download of only
 // those keeps a usable installation. Failed confirmation or bundle download
 // returns an error if the context is canceled. Missing model files need approval. Set Progress to
 // draw a progress bar while files download. Launch
@@ -138,7 +138,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		modelBytes += a.Size
 	}
 	// A complete bundle with every required model file runs without the
-	// optional ones, such as Linux's GPU model, or an upgraded bundle.
+	// optional ones, such as the GGUF GPU model, or an upgraded bundle.
 	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0
 	if ready && !older && len(missing) == 0 {
 		return result, nil
