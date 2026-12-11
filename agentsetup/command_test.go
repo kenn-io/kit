@@ -3,6 +3,7 @@ package agentsetup
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -151,7 +152,7 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	out, err := execute(t.Context(), opts, "--agent", "claude")
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "needs you")
-	require.Contains(t, out, "Remove or rename the conflicting entry, then run app setup --agent claude")
+	require.Contains(t, out, `Remove these hooks from `+path+`, or edit each command so it no longer contains "example-hook", then run app setup --agent claude`)
 	require.NotContains(t, out, "--replace")
 	require.Len(t, wrappedErrs, 1)
 	require.ErrorIs(t, wrappedErrs[0], agenthook.ErrForeignHook)
@@ -198,7 +199,7 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, checkReport.Rows[0].State)
 	require.Contains(t, checkReport.Rows[0].Reason, "skillshare")
 	require.NotContains(t, checkReport.Rows[0].Reason, "outside the active user config")
-	require.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", checkReport.Rows[0].NextStep)
+	require.Equal(t, hookStep(altPath), checkReport.Rows[0].NextStep)
 
 	report, err := Run(t.Context(), opts)
 	require.NoError(t, err)
@@ -206,7 +207,8 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, report.Rows[0].State)
 	require.Contains(t, report.Rows[0].Reason, "skillshare")
 	require.NotContains(t, report.Rows[0].Reason, "outside the active user config")
-	require.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", report.Rows[0].NextStep)
+	require.Equal(t, hookStep(altPath), report.Rows[0].NextStep)
+	require.Equal(t, altPath, report.Rows[0].ConfigPath)
 
 	// Even when a custom item's Check returns StateUnknown with a non-empty
 	// reason, Run overwrites Reason with the foreign-hook error from Install.
@@ -251,7 +253,7 @@ func TestSetupReplacesForeignMCP(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotReady)
 		require.Contains(t, out, "needs you")
 		require.Contains(t, out, "manager")
-		require.Contains(t, out, "Remove or rename the conflicting entry, then run app setup --agent claude")
+		require.Contains(t, out, `Remove or rename the MCP server "example" in `+path+`, then run app setup --agent claude`)
 		require.NotContains(t, out, "--replace")
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -334,7 +336,7 @@ func TestSetupForeignHookAdviceKeepsOtherItemsInstalling(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.Rows, 2)
 	assert.Equal(t, StateForeign, report.Rows[0].State)
-	assert.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", report.Rows[0].NextStep)
+	assert.Equal(t, hookStep(path), report.Rows[0].NextStep)
 	assert.Equal(t, StateOK, report.Rows[1].State, report.Rows[1].Reason)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -360,5 +362,102 @@ func TestSetupCheckOnlyForeignItemDropsReplaceAdvice(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.Rows, 1)
 	assert.Equal(t, StateForeign, report.Rows[0].State)
-	assert.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", report.Rows[0].NextStep)
+	assert.Equal(t, `Remove or rename the MCP server "example" in `+filepath.Join(dir, ".claude.json")+`, then run app setup --agent claude`, report.Rows[0].NextStep)
+}
+
+func hookStep(path string) string {
+	return `Remove these hooks from ` + homePath(path) + `, or edit each command so it no longer contains "example-hook", then run app setup --agent claude`
+}
+
+func TestSetupForeignHookAdviceNamesPathAndMatchers(t *testing.T) {
+	config, alternate, workspace := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", workspace)
+	t.Setenv("USERPROFILE", workspace)
+	t.Chdir(workspace)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	altPath := filepath.Join(alternate, "settings.json")
+	foreign := `{"type":"command","command":"example example-hook"}`
+	original := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[` + foreign + `]},{"matcher":"Read","hooks":[` + foreign + `]}]}}`
+	require.NoError(t, os.WriteFile(altPath, []byte(original), 0o600))
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		return []Item{Hooks(agent, agenthook.InstallOptions{
+			ConfigPath: altPath,
+			Executable: executable,
+			Arguments:  []string{"example-hook"},
+			Marker:     "example-hook",
+			Hooks:      []agenthook.Hook{{Event: agenthook.EventPreToolUse, Matcher: agenthook.ToolBash}},
+		})}, nil
+	}}
+	for _, args := range [][]string{{"--agent", "claude", "--check"}, {"--agent", "claude"}} {
+		out, err := execute(t.Context(), opts, args...)
+		require.ErrorIs(t, err, ErrNotReady)
+		assert.Contains(t, out, altPath, args)
+		assert.Contains(t, out, `(matcher "Bash")`, args)
+		assert.Contains(t, out, `(matcher "Read")`, args)
+		assert.Contains(t, out, `no longer contains "example-hook"`, args)
+	}
+	data, err := os.ReadFile(altPath)
+	require.NoError(t, err)
+	assert.JSONEq(t, original, string(data))
+}
+
+func TestSetupForeignKeepsCustomAdvice(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	report, err := Run(t.Context(), Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(string) ([]Item, error) {
+			return []Item{{
+				Name: "account",
+				Install: func(context.Context) error {
+					return fmt.Errorf("%w: owned by another account", agentmcp.ErrForeignServer)
+				},
+				Check: func(context.Context) (Status, error) {
+					return Status{State: StateForeign, Reason: "Another account owns this item", NextStep: "Sign in to the account owner; app setup --replace"}, nil
+				},
+			}}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	assert.Equal(t, StateForeign, report.Rows[0].State)
+	assert.Equal(t, "Another account owns this item", report.Rows[0].Reason)
+	assert.Equal(t, "Sign in to the account owner; app setup --replace", report.Rows[0].NextStep)
+}
+
+func TestSetupForwardedRefusalNamesItsOwnConfig(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	path := filepath.Join(dir, ".claude.json")
+	original := []byte(`{"mcpServers":{"example":{"command":"other","_managedBy":"manager:example"}}}`)
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+	checked := filepath.Join(other, "account.json")
+	report, err := Run(t.Context(), Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			mcp := MCP(agent, "example", agentmcp.Server{Command: "example"})
+			return []Item{{
+				Name:    "account",
+				Install: mcp.Install,
+				Check: func(context.Context) (Status, error) {
+					return Status{State: StateMissing, Reason: "Not signed in", NextStep: "Sign in", ConfigPath: checked}, nil
+				},
+			}}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	row := report.Rows[0]
+	assert.Equal(t, StateForeign, row.State)
+	assert.Contains(t, row.Reason, "manager")
+	assert.Equal(t, path, row.ConfigPath)
+	assert.Equal(t, `Remove or rename the MCP server "example" in `+path+`, then run app setup --agent claude`, row.NextStep)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, data)
 }

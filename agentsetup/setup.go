@@ -45,6 +45,9 @@ type Item struct {
 
 type replaceForeignKey struct{}
 
+// setupCommandKey carries Run's setup command to adapter checks.
+type setupCommandKey struct{}
+
 type entry struct {
 	agent agenthook.Agent
 	name  string
@@ -138,6 +141,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	if err != nil {
 		return Report{}, err
 	}
+	ctx = context.WithValue(ctx, setupCommandKey{}, opts.setupCommand())
 	report := Report{Rows: make([]Row, len(entries))}
 	for i, e := range entries {
 		if e.item.Check == nil {
@@ -175,12 +179,26 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
 		}
-		if installForeign[i] != nil && status.State != StateForeign {
-			status.State = StateForeign
-			status.Reason = installForeign[i].Error()
+		// A refusal names its own config, which a wrapped install can take
+		// from a different item than the one checked.
+		refusal, _ := errors.AsType[*foreignRefusalError](installForeign[i])
+		switch {
+		case installForeign[i] == nil:
+		case status.State != StateForeign:
+			// The check's step was for another state.
+			status.State, status.Reason, status.NextStep = StateForeign, installForeign[i].Error(), ""
+			if refusal != nil {
+				status.NextStep, status.ConfigPath = thenSetup(ctx, refusal.step), refusal.path
+			}
+		case refusal != nil && refusal.path != status.ConfigPath:
+			// Keep the check's own advice and add the refused config's.
+			status.Reason += "; " + refusal.Error()
+			status.NextStep = strings.TrimPrefix(status.NextStep+"; "+thenSetup(ctx, refusal.step), "; ")
 		}
-		if status.State == StateForeign && (e.item.Install != nil || strings.Contains(status.NextStep, "--replace")) {
-			status.NextStep = "Remove or rename the conflicting entry, then run " + opts.setupCommand()
+		if status.State == StateForeign {
+			if status.NextStep == "" {
+				status.NextStep = thenSetup(ctx, "Remove or rename the conflicting entry")
+			}
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {

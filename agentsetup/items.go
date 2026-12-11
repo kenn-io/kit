@@ -24,7 +24,11 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 		if err != nil {
 			return Status{}, err
 		}
-		return Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath, HookCount: r.HookCount}, nil
+		status := Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath, HookCount: r.HookCount}
+		if status.State == StateForeign {
+			status.NextStep = thenSetup(ctx, hookForeignStep(opts.Marker, r.ConfigPath))
+		}
+		return status, nil
 	}}
 	if known {
 		item.Install = func(ctx context.Context) error {
@@ -32,7 +36,7 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 			opts.ReplaceForeign = opts.ReplaceForeign || ctx.Value(replaceForeignKey{}) != nil
 			res, err := agenthook.Install(a, opts)
 			if errors.Is(err, agenthook.ErrForeignHook) && len(res.Foreign) > 0 {
-				return fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign))
+				return &foreignRefusalError{fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign)), res.ConfigPath, hookForeignStep(opts.Marker, res.ConfigPath)}
 			}
 			return err
 		}
@@ -40,10 +44,44 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 	return item
 }
 
+// foreignRefusalError is an install refused because of entries the application
+// did not write. Step says how to clear them, naming the refused config.
+type foreignRefusalError struct {
+	err  error
+	path string
+	step string
+}
+
+func (e *foreignRefusalError) Error() string { return e.err.Error() }
+func (e *foreignRefusalError) Unwrap() error { return e.err }
+
+// thenSetup appends the rerun of Run's setup command to a foreign next step.
+func thenSetup(ctx context.Context, step string) string {
+	if command, _ := ctx.Value(setupCommandKey{}).(string); command != "" {
+		return step + ", then run " + command
+	}
+	return step
+}
+
+func hookForeignStep(marker, path string) string {
+	return fmt.Sprintf("Remove these hooks%s, or edit each command so it no longer contains %q", inConfig(" from ", path), marker)
+}
+
+func mcpForeignStep(name, path string) string {
+	return fmt.Sprintf("Remove or rename the MCP server %q%s", name, inConfig(" in ", path))
+}
+
+func inConfig(prep, path string) string {
+	if path == "" {
+		return ""
+	}
+	return prep + homePath(path)
+}
+
 func formatForeignHooks(foreign []agenthook.ForeignHook) string {
 	hooks := make([]string, len(foreign))
 	for i, hook := range foreign {
-		hooks[i] = formatForeignDetail(fmt.Sprintf("%s %q", hook.Event, hook.Command), hook.ManagedBy)
+		hooks[i] = hook.String()
 	}
 	return strings.Join(hooks, ", ")
 }
@@ -68,6 +106,9 @@ func MCP(agent, name string, server agentmcp.Server) Item {
 			return Status{}, err
 		}
 		status := Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath}
+		if status.State == StateForeign {
+			status.NextStep = thenSetup(ctx, mcpForeignStep(name, r.ConfigPath))
+		}
 		if a == agentmcp.AgentCodex && r.State == agentmcp.CheckOK {
 			status.ToolCount = new(r.ToolCount)
 		}
@@ -78,7 +119,7 @@ func MCP(agent, name string, server agentmcp.Server) Item {
 			res, err := agentmcp.Install(a, agentmcp.InstallOptions{Name: name, Server: server, ReplaceForeign: ctx.Value(replaceForeignKey{}) != nil})
 			if errors.Is(err, agentmcp.ErrForeignServer) && res.Foreign != nil {
 				detail := formatForeignDetail(fmt.Sprintf("%q", res.Foreign.Name), res.Foreign.ManagedBy)
-				return fmt.Errorf("%w: %s", err, detail)
+				return &foreignRefusalError{fmt.Errorf("%w: %s", err, detail), res.ConfigPath, mcpForeignStep(name, res.ConfigPath)}
 			}
 			return err
 		}

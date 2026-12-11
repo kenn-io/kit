@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -25,6 +26,19 @@ type ForeignHook struct {
 	Matcher   string
 	Command   string
 	ManagedBy string
+}
+
+// String names the hook by event, matcher, command, and manager, so entries
+// that differ only by matcher stay distinguishable.
+func (h ForeignHook) String() string {
+	s := fmt.Sprintf("%s %q", h.Event, h.Command)
+	if h.Matcher != "" {
+		s += fmt.Sprintf(" (matcher %q)", h.Matcher)
+	}
+	if h.ManagedBy != "" {
+		s += " (managed by " + h.ManagedBy + ")"
+	}
+	return s
 }
 
 // ownership decides which marker entries install and uninstall may replace or
