@@ -2,7 +2,9 @@ package agentmcp_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -117,6 +119,19 @@ func TestCheckCodexSelectedExecutable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, agentmcp.CheckOK, result.State, result.Reason)
 	assert.Equal(t, 1, result.ToolCount)
+}
+
+func TestCheckCodexMissingSelectedExecutable(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
+	server := agentmcp.Server{Command: "example"}
+	_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: server})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "missing-codex")
+	ctx := agentsetup.WithCodexExecutable(t.Context(), path)
+	result, err := agentmcp.Check(ctx, agentmcp.AgentCodex, "example", server)
+	require.NoError(t, err)
+	assert.Equal(t, agentmcp.CheckUnknown, result.State)
+	assert.Equal(t, fmt.Sprintf("Correct the Codex executable path %q", path), result.NextStep)
 }
 
 func TestCheckCodex(t *testing.T) {

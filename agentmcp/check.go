@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 
@@ -96,9 +97,11 @@ func Check(ctx context.Context, agent Agent, name string, server Server) (CheckR
 	return result, nil
 }
 
-func checkProbeError(err error, result CheckResult) CheckResult {
+func checkProbeError(err error, result CheckResult, executable string) CheckResult {
 	result.Reason = err.Error()
-	if errors.Is(err, exec.ErrNotFound) {
+	if executable != "" && executable != "codex" && (errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)) {
+		result.NextStep = fmt.Sprintf("Correct the Codex executable path %q", executable)
+	} else if errors.Is(err, exec.ErrNotFound) {
 		profile, _ := LookupProfile(result.Agent)
 		result.NextStep = "Install " + profile.DisplayName + " and make it available on PATH"
 	} else if errors.Is(err, context.DeadlineExceeded) {

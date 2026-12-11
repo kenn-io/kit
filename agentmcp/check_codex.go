@@ -15,9 +15,10 @@ type codexConfig struct {
 }
 
 func checkCodex(ctx context.Context, name string, config codexConfig, result CheckResult) CheckResult {
-	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), "", codexapp.DefaultLimit)
+	executable := codexapp.Executable(ctx)
+	client, err := codexapp.Start(ctx, executable, "", codexapp.DefaultLimit)
 	if err != nil {
-		return checkProbeError(err, result)
+		return checkProbeError(err, result, executable)
 	}
 	defer client.Close()
 	var listed struct {
@@ -28,7 +29,7 @@ func checkCodex(ctx context.Context, name string, config codexConfig, result Che
 		} `json:"data"`
 	}
 	if err := client.Call("mcpServerStatus/list", map[string]any{"serverName": name}, &listed); err != nil {
-		return checkProbeError(err, result)
+		return checkProbeError(err, result, "")
 	}
 	for _, server := range listed.Data {
 		if server.Name != name {
