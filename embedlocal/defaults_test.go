@@ -1,4 +1,4 @@
-package embedlocal_test
+package embedlocal
 
 import (
 	"io"
@@ -15,12 +15,7 @@ import (
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/embedlocal"
 )
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // When other work keeps every core busy, one input can take well over two
 // minutes, and the server replies only after the last input in a request.
@@ -28,7 +23,7 @@ func TestDefaultRequestsFinishInTimeOnABusyMachine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const perInput = 145 * time.Second
 		requests := 0
-		server := roundTrip(func(r *http.Request) (*http.Response, error) {
+		server := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			requests++
 			var body struct {
 				Input []string `json:"input"`
@@ -51,8 +46,8 @@ func TestDefaultRequestsFinishInTimeOnABusyMachine(t *testing.T) {
 		client, err := embedclient.New(embedclient.Options{
 			Model:      embedconfig.Model{Name: "test", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
 			Deployment: embedconfig.Deployment{BaseURL: "http://127.0.0.1:1/v1"},
-			Batch:      embedconfig.Batch{Items: embedlocal.BatchItems},
-			HTTP:       &http.Client{Transport: server, Timeout: embedlocal.RequestTimeout},
+			Batch:      embedconfig.Batch{Items: BatchItems},
+			HTTP:       &http.Client{Transport: server, Timeout: RequestTimeout},
 		})
 		require.NoError(t, err)
 
