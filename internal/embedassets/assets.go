@@ -34,8 +34,8 @@ type Asset struct {
 }
 
 var modelAssets = []Asset{
-	{"model.onnx", "onnx/model_fp16.onnx", "cf5b5a86edb00f895561803cfc04729090a958340b8ca2ad76c143f565f6bb04", 273859028, false},
-	{"tokenizer.json", "tokenizer.json", "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", 711396, false},
+	{Name: "model.onnx", URL: "onnx/model_fp16.onnx", Digest: "cf5b5a86edb00f895561803cfc04729090a958340b8ca2ad76c143f565f6bb04", Size: 273859028},
+	{Name: "tokenizer.json", URL: "tokenizer.json", Digest: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", Size: 711396},
 }
 
 var errShortAsset = errors.New("asset size or SHA-256 mismatch")
@@ -275,7 +275,7 @@ func retrySeconds(header string) (time.Duration, bool) {
 func ModelDir(dir string) string { return filepath.Join(dir, "nomic-embed-text-v1.5", revision) }
 
 // ggufRevision pins the llama.cpp conversion of the same weights, which Linux
-// servers run on a GPU.
+// and Apple silicon servers run on a GPU.
 const ggufRevision = "0188c9bf409793f810680a5a431e7b899c46104c"
 
 // ggufAsset is optional, so installations made before it keep serving text on
@@ -288,18 +288,23 @@ var ggufAsset = Asset{
 	Optional: true,
 }
 
-// ModelAssets returns the pinned downloads with their absolute URLs. Linux adds
-// the optional GGUF model for GPU inference and keeps the ONNX model for the CPU.
+// ModelAssets returns the pinned downloads with their absolute URLs. Linux and
+// Apple silicon add the optional GGUF model for GPU inference and keep the ONNX
+// model for the CPU.
 func ModelAssets() []Asset {
-	return modelAssetsFor(runtime.GOOS)
+	return modelAssetsFor(runtime.GOOS, runtime.GOARCH)
 }
 
-func modelAssetsFor(goos string) []Asset {
+func supportsGGUF(goos, goarch string) bool {
+	return goos == "linux" || (goos == "darwin" && goarch == "arm64")
+}
+
+func modelAssetsFor(goos, goarch string) []Asset {
 	assets := append([]Asset(nil), modelAssets...)
 	for i := range assets {
 		assets[i].URL = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/" + revision + "/" + assets[i].URL
 	}
-	if goos == "linux" {
+	if supportsGGUF(goos, goarch) {
 		assets = append(assets, ggufAsset)
 	}
 	return assets

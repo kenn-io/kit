@@ -84,7 +84,7 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 			}
 			_, _ = w.Write(archive.Bytes())
 		case "/model.onnx", "/tokenizer.json", "/model.gguf", "/glintr100.onnx", "/yunet.onnx":
-			if req.URL.Path == "/tokenizer.json" && mode == "canceled" && !interrupted.Swap(true) {
+			if (req.URL.Path == "/tokenizer.json" && mode == "canceled" || req.URL.Path == "/model.gguf" && mode == "canceled optional") && !interrupted.Swap(true) {
 				cancel()
 				<-req.Context().Done()
 				// Abort so a successful empty response cannot race with cancellation.
@@ -246,6 +246,7 @@ func TestInstallOptionalModelFile(t *testing.T) {
 	}{
 		{name: "no confirmation"},
 		{name: "declined", confirm: func(context.Context, int64) (bool, error) { return false, nil }},
+		{name: "confirm error", confirm: func(context.Context, int64) (bool, error) { return false, errors.New("prompt failed") }},
 		{name: "download fails", confirm: func(context.Context, int64) (bool, error) { return true, nil }, unavailable: true},
 		{name: "approved", confirm: func(context.Context, int64) (bool, error) { return true, nil }, downloaded: true},
 	} {
@@ -289,6 +290,69 @@ func TestInstallOptionalModelFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInstallOptionalModelEdgeCases(t *testing.T) {
+	t.Run("fresh install keeps required files when optional fails", func(t *testing.T) {
+		client, bundle, assets, _, _ := installFixture(t, "", nil)
+		optional := assets[0]
+		optional.Name, optional.Optional = "model.gguf", true
+		optional.URL = strings.TrimSuffix(optional.URL, "/"+assets[0].Name) + "/model.gguf.missing"
+		// Put the optional asset first to prove Install orders required files first.
+		all := append([]embedassets.Asset{optional}, assets...)
+		var reports [][2]int64
+		opts := InstallOptions{
+			DataDir:  t.TempDir(),
+			Confirm:  func(context.Context, int64) (bool, error) { return true, nil },
+			Progress: func(done, total int64) { reports = append(reports, [2]int64{done, total}) },
+		}
+		got, err := install(t.Context(), opts, client, bundle, all)
+		require.NoError(t, err)
+		require.NoError(t, checkBundle(filepath.Dir(got.Executable)))
+		modelDir := embedassets.ModelDir(opts.DataDir)
+		assert.FileExists(t, filepath.Join(modelDir, "model.onnx"))
+		assert.FileExists(t, filepath.Join(modelDir, "tokenizer.json"))
+		assert.NoFileExists(t, filepath.Join(modelDir, "model.gguf"))
+		require.NotEmpty(t, reports)
+		last := reports[len(reports)-1]
+		assert.Positive(t, last[0])
+		assert.Equal(t, last[0], last[1], "progress drops abandoned optional bytes: %v", reports)
+		assert.Less(t, last[1], reports[0][1], "final total excludes the failed optional file")
+	})
+
+	t.Run("required failure skips optional download", func(t *testing.T) {
+		client, bundle, assets, calls, _ := installFixture(t, "", nil)
+		optional := assets[0]
+		optional.Name, optional.Optional = "model.gguf", true
+		optional.URL = strings.TrimSuffix(optional.URL, "/"+assets[0].Name) + "/model.gguf"
+		assets[0].URL += ".missing"
+		all := append([]embedassets.Asset{optional}, assets...)
+		opts := InstallOptions{
+			DataDir: t.TempDir(),
+			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+		}
+		_, err := install(t.Context(), opts, client, bundle, all)
+		require.ErrorContains(t, err, "model.onnx")
+		assert.Zero(t, requestCount(calls, "/model.gguf"), "required files must download before optional ones")
+	})
+
+	t.Run("canceled during optional download returns error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		client, bundle, assets, _, _ := installFixture(t, "canceled optional", cancel)
+		opts := InstallOptions{
+			DataDir: t.TempDir(),
+			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+		}
+		_, err := install(t.Context(), opts, client, bundle, assets)
+		require.NoError(t, err)
+		optional := assets[0]
+		optional.Name, optional.Optional = "model.gguf", true
+		optional.URL = strings.TrimSuffix(optional.URL, "/"+assets[0].Name) + "/model.gguf"
+		_, err = install(ctx, opts, client, bundle, append(assets, optional))
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NoFileExists(t, filepath.Join(embedassets.ModelDir(opts.DataDir), "model.gguf"))
+	})
 }
 
 func TestInstallCanceledDownloads(t *testing.T) {

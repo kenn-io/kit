@@ -20,6 +20,8 @@ type handler struct {
 	gate     chan struct{}
 	previews chan struct{}
 	log      io.Writer
+	// batches runs text for engines that batch; it is nil for the others.
+	batches *batcher
 }
 type request struct {
 	Model      string          `json:"model"`
@@ -119,21 +121,52 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) embeddings(ctx context.Context, req request, inputs []string) (response, error) {
 	out := response{Object: "list", Model: req.Model, Data: make([]item, len(inputs))}
-	for i, text := range inputs {
-		vector, tokens, err := h.embed(ctx, text)
-		if err != nil {
-			return out, err
-		}
+	vectors, tokens, err := h.embedAll(ctx, inputs)
+	if err != nil {
+		return out, err
+	}
+	for i, vector := range vectors {
 		vector = normalizeDimensions(vector, req.Dimensions)
 		embedding := encodeEmbedding(vector, req.Encoding)
 		out.Data[i] = item{Object: "embedding", Index: i, Embedding: embedding}
-		out.Usage.Prompt += tokens
-		out.Usage.Total += tokens
+		out.Usage.Prompt += tokens[i]
+		out.Usage.Total += tokens[i]
 	}
 	return out, nil
 }
 
-// embed holds the gate for one input, so other requests run between batch items.
+// embedAll returns one vector and token count per input. Batching engines
+// share one queue across requests; other engines take the gate per input,
+// so other requests run between batch items.
+func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, []int, error) {
+	tokens := make([]int, len(inputs))
+	if h.batches == nil {
+		vectors := make([][]float32, len(inputs))
+		for i, text := range inputs {
+			v, n, err := h.embed(ctx, text)
+			if err != nil {
+				return nil, nil, err
+			}
+			vectors[i], tokens[i] = v, n
+		}
+		return vectors, tokens, nil
+	}
+	ids := make([][]int, len(inputs))
+	for i, text := range inputs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		encoded, err := h.batches.engine.tokenize(ctx, text)
+		if err != nil {
+			return nil, nil, err
+		}
+		ids[i], tokens[i] = encoded, len(encoded)
+	}
+	vectors, err := h.batches.embed(ctx, ids)
+	return vectors, tokens, err
+}
+
+// embed holds the gate for one input.
 func (h *handler) embed(ctx context.Context, text string) ([]float32, int, error) {
 	select {
 	case h.gate <- struct{}{}:
