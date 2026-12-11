@@ -11,8 +11,9 @@
 // on the same transport it replaces launch fields and keeps user settings; app
 // env and header values override matching user values. Other entries are
 // replaced. A same-named server the application did not write is foreign:
-// setup leaves it and reports it, and --replace (Options.ReplaceForeign) takes
-// it over. Kit records the servers it wrote in a .<config name>.agentmcp file
+// setup leaves it and reports it. Its next step is to remove or rename that
+// entry and rerun setup; --replace (Options.ReplaceForeign) takes over every
+// foreign item in the run. Kit records the servers it wrote in a .<config name>.agentmcp file
 // beside the config, and adopts an unrecorded server whose launch fields (the
 // whole entry for other agents) match the current registration.
 //

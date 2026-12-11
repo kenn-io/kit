@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
@@ -150,7 +151,8 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	out, err := execute(t.Context(), opts, "--agent", "claude")
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "needs you")
-	require.Contains(t, out, "app setup --agent claude --replace")
+	require.Contains(t, out, "Remove or rename the conflicting entry, then run app setup --agent claude")
+	require.NotContains(t, out, "--replace")
 	require.Len(t, wrappedErrs, 1)
 	require.ErrorIs(t, wrappedErrs[0], agenthook.ErrForeignHook)
 
@@ -196,6 +198,7 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, checkReport.Rows[0].State)
 	require.Contains(t, checkReport.Rows[0].Reason, "skillshare")
 	require.NotContains(t, checkReport.Rows[0].Reason, "outside the active user config")
+	require.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", checkReport.Rows[0].NextStep)
 
 	report, err := Run(t.Context(), opts)
 	require.NoError(t, err)
@@ -203,7 +206,7 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, report.Rows[0].State)
 	require.Contains(t, report.Rows[0].Reason, "skillshare")
 	require.NotContains(t, report.Rows[0].Reason, "outside the active user config")
-	require.Contains(t, report.Rows[0].NextStep, "--replace")
+	require.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", report.Rows[0].NextStep)
 
 	// Even when a custom item's Check returns StateUnknown with a non-empty
 	// reason, Run overwrites Reason with the foreign-hook error from Install.
@@ -248,7 +251,8 @@ func TestSetupReplacesForeignMCP(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotReady)
 		require.Contains(t, out, "needs you")
 		require.Contains(t, out, "manager")
-		require.Contains(t, out, "app setup --agent claude --replace")
+		require.Contains(t, out, "Remove or rename the conflicting entry, then run app setup --agent claude")
+		require.NotContains(t, out, "--replace")
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, original, data)
@@ -262,4 +266,99 @@ func TestSetupReplacesForeignMCP(t *testing.T) {
 	require.Contains(t, string(data), `"command": "example"`)
 	require.NotContains(t, string(data), "_managedBy")
 	require.NotContains(t, string(data), `"other"`)
+}
+
+func TestSetupForeignAdviceDoesNotReplaceOtherAgents(t *testing.T) {
+	claude, gemini := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	t.Setenv("GEMINI_CLI_HOME", gemini)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	claudePath := filepath.Join(claude, ".claude.json")
+	geminiPath := filepath.Join(gemini, ".gemini", "settings.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(geminiPath), 0o700))
+	original := []byte(`{"mcpServers":{"example":{"command":"other","_managedBy":"manager:example"}}}`)
+	require.NoError(t, os.WriteFile(claudePath, original, 0o600))
+	require.NoError(t, os.WriteFile(geminiPath, original, 0o600))
+	report, err := Run(t.Context(), Options{
+		Agents:       []string{"claude", "gemini"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			return []Item{MCP(agent, "example", agentmcp.Server{Command: "example"})}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 2)
+	for _, row := range report.Rows {
+		assert.Equal(t, StateForeign, row.State, row.Agent)
+		assert.NotContains(t, row.NextStep, "--replace", row.Agent)
+	}
+	for _, path := range []string{claudePath, geminiPath} {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, original, data, path)
+	}
+}
+
+func TestSetupForeignHookAdviceKeepsOtherItemsInstalling(t *testing.T) {
+	config, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", workspace)
+	t.Setenv("USERPROFILE", workspace)
+	t.Chdir(workspace)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	path := filepath.Join(config, "settings.json")
+	foreign := `{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}`
+	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[`+foreign+`]}]}}`), 0o600))
+	report, err := Run(t.Context(), Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			hooks := Hooks(agent, agenthook.InstallOptions{
+				Executable: executable,
+				Arguments:  []string{"example-hook"},
+				Marker:     "example-hook",
+				Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+			})
+			other := Hooks(agent, agenthook.InstallOptions{
+				Executable: executable,
+				Arguments:  []string{"other-hook"},
+				Marker:     "other-hook",
+				Hooks:      []agenthook.Hook{{Event: agenthook.EventSessionStart}},
+			})
+			other.Name = "other hooks"
+			return []Item{hooks, other}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 2)
+	assert.Equal(t, StateForeign, report.Rows[0].State)
+	assert.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", report.Rows[0].NextStep)
+	assert.Equal(t, StateOK, report.Rows[1].State, report.Rows[1].Reason)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "skillshare:example")
+	assert.Contains(t, string(data), "other-hook")
+}
+
+func TestSetupCheckOnlyForeignItemDropsReplaceAdvice(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(`{"mcpServers":{"example":{"command":"other","_managedBy":"manager:example"}}}`), 0o600))
+	report, err := Run(t.Context(), Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			item := MCP(agent, "example", agentmcp.Server{Command: "example"})
+			item.Install = nil
+			return []Item{item}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	assert.Equal(t, StateForeign, report.Rows[0].State)
+	assert.Equal(t, "Remove or rename the conflicting entry, then run app setup --agent claude", report.Rows[0].NextStep)
 }

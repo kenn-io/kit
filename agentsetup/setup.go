@@ -178,10 +178,9 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if installForeign[i] != nil && status.State != StateForeign {
 			status.State = StateForeign
 			status.Reason = installForeign[i].Error()
-			status.NextStep = opts.setupCommand() + " --replace"
 		}
-		if status.State == StateForeign && e.item.Install != nil {
-			status.NextStep = opts.setupCommand() + " --replace"
+		if status.State == StateForeign && (e.item.Install != nil || strings.Contains(status.NextStep, "--replace")) {
+			status.NextStep = "Remove or rename the conflicting entry, then run " + opts.setupCommand()
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
