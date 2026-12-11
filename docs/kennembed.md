@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-11T22:53:00Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-11T23:01:43Z" }
 ---
 
 # Installing the local embedding server
@@ -11,7 +11,7 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 
 `InstallOptions.Model` selects `embedlocal.TextModel`, the default, or `embedlocal.FaceModel`. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. If the model files are complete, the install keeps the older bundle when approval is absent or the download fails. Failed approval or bundle download returns an error if the context is canceled. Face installations require the current bundle. Call `Install` before requesting inference. Direct `kennembed` launches also require installation first; they no longer download the text model at startup. The server loads verified, installed models on demand and makes no network requests. Installing another model makes it available to the running server.
 
-Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
+Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. When the server doesn't list the requested model, discovery returns `ErrNotFound` if the model files are missing, so the caller can offer installation. If the files are installed, it returns `RestartRequiredError` with the PID and model. An older text server without model discovery still serves text and returns `RestartRequiredError` for other models. Restart that process using the newly installed executable.
 
 ## GPU inference
 

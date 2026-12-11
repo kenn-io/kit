@@ -29,11 +29,14 @@ const (
 	FaceModel = embedassets.FaceModel
 )
 
-// RestartRequiredError identifies a running server predating face support.
-type RestartRequiredError struct{ PID int }
+// RestartRequiredError identifies a running server that cannot serve a model.
+type RestartRequiredError struct {
+	PID   int
+	Model string
+}
 
 func (e *RestartRequiredError) Error() string {
-	return fmt.Sprintf("restart kennembed PID %d to enable face embeddings", e.PID)
+	return fmt.Sprintf("restart kennembed PID %d to enable model %s", e.PID, e.Model)
 }
 
 // ErrNotFound means no local server was found and no executable was supplied.
@@ -111,7 +114,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if !ok {
 			return "", ErrNotFound
 		}
-		return modelEndpoint(ctx, rec, opts.Model)
+		return modelEndpoint(ctx, rec, opts.DataDir, opts.Model)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -162,7 +165,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		}
 		return "", startupError(path, err, current)
 	}
-	return modelEndpoint(ctx, rec, opts.Model)
+	return modelEndpoint(ctx, rec, opts.DataDir, opts.Model)
 }
 
 func probeOllama(ctx context.Context, origin, model string) bool {
@@ -236,7 +239,7 @@ func startupError(path string, cause error, current bool) error {
 }
 
 // Old text servers retain their existing contract; faces require capability discovery.
-func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) (string, error) {
+func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model string) (string, error) {
 	base := rec.Endpoint().BaseURL() + "/v1"
 	ctx, cancel := context.WithTimeout(ctx, time.Second*5)
 	defer cancel()
@@ -253,7 +256,7 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) 
 		if model == TextModel {
 			return base, nil
 		}
-		return "", &RestartRequiredError{PID: rec.PID}
+		return "", &RestartRequiredError{PID: rec.PID, Model: model}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("model discovery: HTTP %d", resp.StatusCode)
@@ -265,6 +268,9 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) 
 		return "", fmt.Errorf("model discovery: %w", err)
 	}
 	if !slices.Contains(available.Models, model) {
+		if embedassets.ModelAvailable(dir, model) {
+			return "", &RestartRequiredError{PID: rec.PID, Model: model}
+		}
 		return "", ErrNotFound
 	}
 	return base, nil
