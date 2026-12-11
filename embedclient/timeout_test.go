@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -164,11 +163,7 @@ func TestTimeoutSplitMapsBadVectorIndex(t *testing.T) {
 func TestSplitHalvesFollowALimitLearnedMidSplit(t *testing.T) {
 	var mu sync.Mutex
 	var sizes []int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/ping" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
+	client := timeoutClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Input []string `json:"input"`
 		}
@@ -192,16 +187,8 @@ func TestSplitHalvesFollowALimitLearnedMidSplit(t *testing.T) {
 			data[i] = map[string]any{"index": i, "embedding": vec}
 		}
 		writeJSON(t, w, map[string]any{"data": data})
-	}))
-	t.Cleanup(srv.Close)
-	model := unitModel()
-	model.Normalization = embedconfig.NormalizationNone
-	client, err := embedclient.New(embedclient.Options{
-		Model: model, Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 8},
-		HTTP: &http.Client{Timeout: 40 * time.Millisecond}, //nolint:kennlint // deadlinetest: the client timeout drives batch splitting
-	})
-	require.NoError(t, err)
-	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
+	}, embedclient.Retry{})
+	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
 	var vectorErr *embedclient.VectorError
 	require.ErrorAs(t, err, &vectorErr)
 	assert.Equal(t, 6, vectorErr.Index)
