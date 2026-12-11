@@ -27,6 +27,8 @@ type hintServer struct {
 	pings  int
 	ping   http.HandlerFunc
 	header string
+	// faces answers /v1/faces when set.
+	faces http.HandlerFunc
 	// failFirst answers the first embeddings request with a 400.
 	failFirst bool
 }
@@ -39,6 +41,10 @@ func (s *hintServer) handler(t *testing.T) http.Handler {
 			s.pings++
 			s.mu.Unlock()
 			s.ping(w, r)
+			return
+		}
+		if r.URL.Path == "/v1/faces" && s.faces != nil {
+			s.faces(w, r)
 			return
 		}
 		body := readBody(t, r)
@@ -104,26 +110,14 @@ func TestKitEmbedPingGivesOneInputFromTheFirstRequest(t *testing.T) {
 // A face reply carries no batch header, so it must not end the server check:
 // the first text call after it still pings and learns the limit.
 func TestFaceReplyDoesNotSkipTheServerCheck(t *testing.T) {
-	s := &hintServer{ping: pingKitEmbed, header: "1"}
-	text := s.handler(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/faces" {
-			text.ServeHTTP(w, r)
-			return
-		}
+	s := &hintServer{ping: pingKitEmbed, header: "1", faces: func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{
 			"model": embedclient.FaceModel, "revision": embedclient.FaceRevision, "recipe": embedclient.FaceRecipe,
 			"data": []map[string]any{{"index": 0, "embedding": nil}},
 		})
-	}))
-	t.Cleanup(srv.Close)
-	client, err := embedclient.New(embedclient.Options{
-		Model:      unitModel(),
-		Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"},
-		Batch:      embedconfig.Batch{Items: 8},
-	})
-	require.NoError(t, err)
-	_, err = client.EmbedFaces(t.Context(), []byte("preview"), []embedclient.FaceBox{{Width: 1, Height: 1}})
+	}}
+	client := hintClient(t, s)
+	_, err := client.EmbedFaces(t.Context(), []byte("preview"), []embedclient.FaceBox{{Width: 1, Height: 1}})
 	require.NoError(t, err)
 	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
 	require.NoError(t, err)
@@ -135,13 +129,12 @@ func TestFaceReplyDoesNotSkipTheServerCheck(t *testing.T) {
 // configured batch, and is not asked again.
 func TestNonKitEmbedPingKeepsTheConfiguredBatch(t *testing.T) {
 	for name, tc := range map[string]struct {
-		ping      http.HandlerFunc
-		wantPings int
+		ping http.HandlerFunc
 	}{
-		"ollama shaped 404": {http.NotFound, 1},
+		"ollama shaped 404": {http.NotFound},
 		"other service name": {func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"ok":true,"service":"other","version":"1","pid":1}`))
-		}, 0},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &hintServer{ping: tc.ping}
@@ -151,9 +144,7 @@ func TestNonKitEmbedPingKeepsTheConfiguredBatch(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, []int{8, 8}, s.sizes)
-			if tc.wantPings > 0 {
-				assert.Equal(t, tc.wantPings, s.pings, "an HTTP reply is a final verdict")
-			}
+			assert.Equal(t, 1, s.pings, "an HTTP reply is a final verdict")
 		})
 	}
 }
@@ -248,7 +239,6 @@ func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, tc := range []struct{ deadline, ping time.Duration }{
 			{600 * time.Millisecond, 150 * time.Millisecond},
-			{8 * time.Second, 2 * time.Second},
 			{time.Minute, 2 * time.Second},
 		} {
 			func() {

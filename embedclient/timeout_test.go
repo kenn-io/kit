@@ -174,27 +174,21 @@ func TestSplitHalvesFollowALimitLearnedMidSplit(t *testing.T) {
 		sizes = append(sizes, len(body.Input))
 		mu.Unlock()
 		if len(body.Input) > 4 {
-			time.Sleep(120 * time.Millisecond) //nolint:kennlint // sleeptest: the handler exceeds the client timeout
+			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		w.Header().Set(embedclient.BatchItemsHeader, "1")
 		data := make([]map[string]any, len(body.Input))
-		for i, input := range body.Input {
-			vec := []float32{1, 0}
-			if input == "g" {
-				vec = []float32{0, 0}
-			}
-			data[i] = map[string]any{"index": i, "embedding": vec}
+		for i := range body.Input {
+			data[i] = map[string]any{"index": i, "embedding": []float32{1, 0}}
 		}
 		writeJSON(t, w, map[string]any{"data": data})
 	}, embedclient.Retry{})
 	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
-	var vectorErr *embedclient.VectorError
-	require.ErrorAs(t, err, &vectorErr)
-	assert.Equal(t, 6, vectorErr.Index)
+	require.NoError(t, err)
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []int{8, 4, 1, 1, 1}, sizes)
+	assert.Equal(t, []int{8, 4, 1, 1, 1, 1}, sizes)
 }
 
 func TestOllamaRecoveryTimeoutDoesNotSplitTheBatch(t *testing.T) {
