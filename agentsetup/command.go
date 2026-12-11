@@ -53,5 +53,6 @@ func NewCommand(setup Options) *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output JSON")
 	cmd.Flags().BoolVar(&printOnly, "print", false, "print manual MCP commands")
 	cmd.Flags().BoolVar(&setup.ReplaceForeign, "replace", setup.ReplaceForeign, "take over hooks with this application's marker and same-named MCP servers it did not write")
+	cmd.Flags().StringArrayVar(&setup.ReplaceOnly, "replace-only", setup.ReplaceOnly, "like --replace, but only for the named item (repeatable)")
 	return cmd
 }

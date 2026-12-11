@@ -11,9 +11,10 @@
 // on the same transport it replaces launch fields and keeps user settings; app
 // env and header values override matching user values. Other entries are
 // replaced. A same-named server the application did not write is foreign:
-// setup leaves it and reports it, and --replace (Options.ReplaceForeign) takes
-// it over. Kit records the servers it wrote in a .<config name>.agentmcp file
-// beside the config, and adopts an unrecorded server whose launch fields (the
+// setup leaves it and reports it. --replace (Options.ReplaceForeign) takes
+// over every item, and --replace-only <item> (Options.ReplaceOnly) one item.
+// Only Hooks and MCP items honor these options. Kit records the servers it
+// wrote in a .<config name>.agentmcp file beside the config, and adopts an unrecorded server whose launch fields (the
 // whole entry for other agents) match the current registration.
 //
 // On a terminal, setup offers to trust newly written Codex hooks after listing
@@ -23,4 +24,7 @@
 // Repairable custom items retain their own next step alongside that command.
 // When a next step is absent, RepairCommand supplies it, or SetupCommand if
 // RepairCommand is empty.
+//
+// Suggested commands repeat only --agent. An application whose items depend on
+// other flags includes them in SetupCommand.
 package agentsetup

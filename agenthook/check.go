@@ -72,7 +72,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	if agent != AgentClaude && agent != AgentCodex {
 		// Install refuses foreign hooks for every agent, so report them here too.
 		if reason, ok := checkForeign(spec, path, opts, argv, hooks); ok {
-			return set(CheckForeign, reason, foreignNextStep(path))
+			return set(CheckForeign, reason, foreignNextStep)
 		}
 		return set(CheckUnknown, "Hook inspection is unavailable for this agent", "Inspect hooks in the agent")
 	}
@@ -82,7 +82,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	}
 	if !sameConfigPath(path, active) {
 		if reason, ok := checkForeign(spec, path, opts, argv, hooks); ok {
-			return set(CheckForeign, reason, foreignNextStep(path))
+			return set(CheckForeign, reason, foreignNextStep)
 		}
 		return set(CheckUnknown, "The requested config is outside the active user config", "Set the agent config home to the requested config directory")
 	}
@@ -109,7 +109,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 	}
 	result.HookCount = len(records)
 	if len(owner.foreign) > 0 {
-		return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep(path))
+		return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
 	}
 	if len(records) == 0 {
 		return set(CheckMissing, "This application's hooks are not installed", "Install the application's hooks")
@@ -203,9 +203,7 @@ func ownedRegistrations(root map[string]any, path string, owner *ownership) ([]o
 	return records, nil
 }
 
-func foreignNextStep(path string) string {
-	return fmt.Sprintf("Remove the named hooks from %s (or from the tool that manages them), then reinstall with the same options", path)
-}
+const foreignNextStep = "Remove them, or reinstall with --replace to take them over"
 
 func checkForeign(spec profileSpec, path string, opts InstallOptions, argv []string, hooks []nativeHook) (string, bool) {
 	owner, err := newOwnership(spec, path, opts)
@@ -222,7 +220,7 @@ func checkForeign(spec profileSpec, path string, opts InstallOptions, argv []str
 func foreignReason(foreign []ForeignHook) string {
 	hooks := make([]string, len(foreign))
 	for i, hook := range foreign {
-		hooks[i] = fmt.Sprintf("%s %q with matcher %q", hook.Event, hook.Command, hook.Matcher)
+		hooks[i] = fmt.Sprintf("%s %q", hook.Event, hook.Command)
 		if hook.ManagedBy != "" {
 			hooks[i] += " (managed by " + hook.ManagedBy + ")"
 		}

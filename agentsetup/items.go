@@ -43,7 +43,7 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 func formatForeignHooks(foreign []agenthook.ForeignHook) string {
 	hooks := make([]string, len(foreign))
 	for i, hook := range foreign {
-		hooks[i] = formatForeignDetail(fmt.Sprintf("%s %q with matcher %q", hook.Event, hook.Command, hook.Matcher), hook.ManagedBy)
+		hooks[i] = formatForeignDetail(fmt.Sprintf("%s %q", hook.Event, hook.Command), hook.ManagedBy)
 	}
 	return strings.Join(hooks, ", ")
 }

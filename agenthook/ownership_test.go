@@ -50,23 +50,6 @@ func TestInstallLeavesHooksItDidNotWrite(t *testing.T) {
 	assert.NoFileExists(t, ownershipPath(path))
 }
 
-// Matchers tell apart registrations that share an event and command.
-func TestCheckNamesForeignHookMatchers(t *testing.T) {
-	for _, matcher := range []string{"", "resume"} {
-		t.Run(strconv.Quote(matcher), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "settings.json")
-			group := `{"matcher":` + strconv.Quote(matcher) + `,"hooks":[{"type":"command","command":"` + foreignCommand + `"}]}`
-			require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"SessionStart":[`+group+`]}}`), 0o600))
-
-			result, err := Check(t.Context(), AgentClaude, claudeOptions(path))
-
-			require.NoError(t, err)
-			assert.Equal(t, CheckForeign, result.State, result.Reason)
-			assert.Contains(t, result.Reason, "SessionStart "+strconv.Quote(foreignCommand)+" with matcher "+strconv.Quote(matcher))
-		})
-	}
-}
-
 func TestForeignHooksNameTheirManager(t *testing.T) {
 	for name, tc := range map[string]struct{ group, manager string }{
 		"command comment": {`{"hooks":[{"type":"command","command":"` + foreignCommand + ` # skillshare:kata"}]}`, "skillshare"},
@@ -269,7 +252,7 @@ func TestCheckReportsForeignHooksForUninspectedAgents(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, CheckForeign, result.State, result.Reason)
-	assert.Equal(t, foreignNextStep(path), result.NextStep)
+	assert.Equal(t, foreignNextStep, result.NextStep)
 }
 
 // A copy of the application's command is not claimed under another matcher,

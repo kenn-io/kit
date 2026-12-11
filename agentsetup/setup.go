@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
@@ -29,6 +30,8 @@ type Options struct {
 	// application did not write. Run passes it to each
 	// Install through its context, so a caller's wrapper still applies.
 	ReplaceForeign bool
+	// ReplaceOnly is ReplaceForeign limited to items with these names.
+	ReplaceOnly []string
 }
 
 // Item describes one independently installed and checked piece of setup.
@@ -154,7 +157,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		}
 		if e.item.Install != nil && !opts.CheckOnly {
 			installCtx := ctx
-			if opts.ReplaceForeign {
+			if opts.ReplaceForeign || slices.Contains(opts.ReplaceOnly, e.item.Name) {
 				installCtx = context.WithValue(ctx, replaceForeignKey{}, true)
 			}
 			if err := e.item.Install(installCtx); err != nil {
@@ -175,17 +178,22 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
 		}
+		replace := opts.setupCommand() + " --replace-only " + strconv.Quote(e.item.Name)
 		if installForeign[i] != nil && status.State != StateForeign {
 			status.State = StateForeign
 			status.Reason = installForeign[i].Error()
-			if errors.Is(installForeign[i], agentmcp.ErrForeignServer) {
-				status.NextStep = "Copy any custom environment variables or headers, remove the named server from the agent's MCP config, reinstall with the same options, then add them back"
-			} else {
-				status.NextStep = "Remove the named hooks from the agent's hook config, then reinstall with the same options"
+			// A wrapped Install can return another item's refusal, which
+			// replacing this item alone would not clear.
+			own := agenthook.ErrForeignHook
+			if e.item.noHooks {
+				own = agentmcp.ErrForeignServer
+			}
+			if !errors.Is(installForeign[i], own) {
+				replace = opts.setupCommand() + " --replace"
 			}
 		}
-		if status.State == StateForeign && status.NextStep == "" {
-			status.NextStep = "Resolve the reported item in its owning configuration, then rerun setup with the same options"
+		if status.State == StateForeign && e.item.Install != nil {
+			status.NextStep = replace
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {

@@ -123,7 +123,7 @@ func requireForeign(t *testing.T, agent agentmcp.Agent, path string, server agen
 	if manager != "" {
 		assert.Contains(t, check.Reason, "(managed by "+manager+")")
 	}
-	assert.Equal(t, `Copy any custom environment variables or headers, remove the "example" entry from `+path+` (or from the tool that manages it), reinstall with the same options, then add them back`, check.NextStep)
+	assert.Equal(t, "Remove it, or reinstall with --replace to take it over", check.NextStep)
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)

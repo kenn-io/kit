@@ -3,12 +3,14 @@ package agentsetup
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
@@ -150,11 +152,9 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	out, err := execute(t.Context(), opts, "--agent", "claude")
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "needs you")
-	require.Contains(t, out, "Remove the named hooks from "+path)
-	require.NotContains(t, out, "--replace")
+	require.Contains(t, out, `app setup --agent claude --replace-only "hooks"`)
 	require.Len(t, wrappedErrs, 1)
 	require.ErrorIs(t, wrappedErrs[0], agenthook.ErrForeignHook)
-	require.ErrorContains(t, wrappedErrs[0], `Stop "example example-hook" with matcher ""`)
 
 	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace")
 	require.NoError(t, err, out)
@@ -205,8 +205,7 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, report.Rows[0].State)
 	require.Contains(t, report.Rows[0].Reason, "skillshare")
 	require.NotContains(t, report.Rows[0].Reason, "outside the active user config")
-	require.Contains(t, report.Rows[0].NextStep, "Remove the named hooks from "+altPath)
-	require.NotContains(t, report.Rows[0].NextStep, "--replace")
+	require.Contains(t, report.Rows[0].NextStep, `--replace-only "hooks"`)
 
 	// Even when a custom item's Check returns StateUnknown with a non-empty
 	// reason, Run overwrites Reason with the foreign-hook error from Install.
@@ -233,23 +232,6 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, customReport.Rows[0].State)
 	require.Contains(t, customReport.Rows[0].Reason, "skillshare")
 	require.NotContains(t, customReport.Rows[0].Reason, "stale unknown reason")
-	require.Equal(t, "Remove the named hooks from the agent's hook config, then reinstall with the same options", customReport.Rows[0].NextStep)
-}
-
-func TestSetupForeignCustomCheckWithoutAdvice(t *testing.T) {
-	opts := Options{
-		Agents:       []string{"claude"},
-		SetupCommand: "app setup",
-		Items: func(string) ([]Item, error) {
-			return []Item{{Name: "custom", Check: func(context.Context) (Status, error) {
-				return Status{State: StateForeign}, nil
-			}}}, nil
-		},
-	}
-	report, err := Run(t.Context(), opts)
-	require.NoError(t, err)
-	require.Len(t, report.Rows, 1)
-	require.Equal(t, "Resolve the reported item in its owning configuration, then rerun setup with the same options", report.Rows[0].NextStep)
 }
 
 func TestSetupReplacesForeignMCP(t *testing.T) {
@@ -268,8 +250,7 @@ func TestSetupReplacesForeignMCP(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotReady)
 		require.Contains(t, out, "needs you")
 		require.Contains(t, out, "manager")
-		require.Contains(t, out, `remove the "example" entry from`)
-		require.NotContains(t, out, "--replace")
+		require.Contains(t, out, `app setup --agent claude --replace-only "mcp example"`)
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, original, data)
@@ -283,4 +264,67 @@ func TestSetupReplacesForeignMCP(t *testing.T) {
 	require.Contains(t, string(data), `"command": "example"`)
 	require.NotContains(t, string(data), "_managedBy")
 	require.NotContains(t, string(data), `"other"`)
+}
+
+func TestSetupReplacesOnlyTheNamedItem(t *testing.T) {
+	config, home := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Chdir(home)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	settings := filepath.Join(config, "settings.json")
+	foreignHook := []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook","_managedBy":"skillshare:example"}]}]}}`)
+	require.NoError(t, os.WriteFile(settings, foreignHook, 0o600))
+	mcpPath := filepath.Join(config, ".claude.json")
+	require.NoError(t, os.WriteFile(mcpPath, []byte(`{"mcpServers":{"example":{"command":"other","_managedBy":"manager:example"}}}`), 0o600))
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		return []Item{
+			Hooks(agent, agenthook.InstallOptions{
+				Executable: executable,
+				Arguments:  []string{"example-hook"},
+				Marker:     "example-hook",
+				Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+			}),
+			MCP(agent, "example", agentmcp.Server{Command: "example"}),
+		}, nil
+	}}
+
+	out, err := execute(t.Context(), opts, "--agent", "claude")
+	require.ErrorIs(t, err, ErrNotReady)
+	require.Contains(t, out, `app setup --agent claude --replace-only "hooks"`)
+	require.Contains(t, out, `app setup --agent claude --replace-only "mcp example"`)
+
+	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace-only", "mcp example")
+	require.ErrorIs(t, err, ErrNotReady, out)
+	data, err := os.ReadFile(mcpPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"command": "example"`)
+	require.NotContains(t, string(data), "_managedBy")
+	data, err = os.ReadFile(settings)
+	require.NoError(t, err)
+	require.Equal(t, foreignHook, data)
+}
+
+func TestSetupSuggestsReplaceForAnotherItemsRefusal(t *testing.T) {
+	refused := fmt.Errorf("mcp example: %w", agentmcp.ErrForeignServer)
+	report, err := Run(t.Context(), Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(agent string) ([]Item, error) {
+			hooks := Item{Name: "hooks", Install: func(context.Context) error { return refused }, Check: func(context.Context) (Status, error) {
+				return Status{State: StateOK}, nil
+			}}
+			mcp := MCP(agent, "example", agentmcp.Server{Command: "example"})
+			mcp.Install = func(context.Context) error { return refused }
+			mcp.Check = hooks.Check
+			return []Item{hooks, mcp}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 2)
+	assert.Equal(t, "app setup --agent claude --replace", report.Rows[0].NextStep)
+	assert.Equal(t, `app setup --agent claude --replace-only "mcp example"`, report.Rows[1].NextStep)
 }

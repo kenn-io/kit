@@ -67,7 +67,7 @@ func checkAgy(ctx context.Context, path string, opts InstallOptions, hooks []nat
 		if !sameConfigPath(path, global) {
 			if owner, err := newOwnership(profiles[AgentAgy], path, opts); err == nil {
 				if _, err := planAgyJSONConfig(path, owner, opts.Command, hooks, false); err == nil && len(owner.foreign) > 0 {
-					return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep(path))
+					return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
 				}
 			}
 			return set(CheckUnknown, "The requested config is outside the Antigravity user and workspace hook paths", "Select the user config or .agents/hooks.json in the workspace")
@@ -84,7 +84,7 @@ func checkAgy(ctx context.Context, path string, opts InstallOptions, hooks []nat
 	result.HookCount = plan.count
 	switch {
 	case len(owner.foreign) > 0:
-		return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep(path))
+		return set(CheckForeign, foreignReason(owner.foreign), foreignNextStep)
 	case plan.count == 0:
 		return set(CheckMissing, "This application's hooks are not installed", "Install the application's hooks")
 	case plan.invalidEnabled:
