@@ -264,18 +264,70 @@ type llamaText struct {
 // llamaContexts matches batchWorkers, so every worker gets a context.
 const llamaContexts = batchWorkers
 
-// llamaContext is one llama_context with the arrays a batch passes to it.
+// llamaContext is one llama_context with its pinned batch buffers.
 type llamaContext struct {
 	handle    uintptr
+	pinner    runtime.Pinner
 	tokens    []int32
 	positions []int32
-	seqCounts []int32
 	seqIDs    []int32
 	seqIDPtrs []*int32
 }
 
+func newLlamaContext(handle uintptr) *llamaContext {
+	c := &llamaContext{
+		handle:    handle,
+		tokens:    make([]int32, maxTokens),
+		positions: make([]int32, maxTokens),
+		seqIDs:    make([]int32, maxTokens),
+		seqIDPtrs: make([]*int32, maxTokens),
+	}
+	for i := range c.seqIDPtrs {
+		c.seqIDPtrs[i] = &c.seqIDs[i]
+	}
+	// Pin the reusable buffers for the lifetime of the context (unpinned in
+	// Close) so inferBatch avoids per-call pinner heap allocations.
+	c.pinner.Pin(&c.tokens[0])
+	c.pinner.Pin(&c.positions[0])
+	c.pinner.Pin(&c.seqIDs[0])
+	c.pinner.Pin(&c.seqIDPtrs[0])
+	c.pinner.Pin(&llamaSeqCounts[0])
+	c.pinner.Pin(&llamaOutputs[0])
+	return c
+}
+
+func (c *llamaContext) prepareBatch(ids [][]int) llamaBatch {
+	k := 0
+	for s, seq := range ids {
+		seqID := int32(s)
+		for p, id := range seq {
+			c.tokens[k] = int32(id)
+			c.positions[k] = int32(p)
+			c.seqIDs[k] = seqID
+			k++
+		}
+	}
+	return llamaBatch{
+		tokenCount: int32(k),
+		token:      &c.tokens[0],
+		position:   &c.positions[0],
+		seqCount:   &llamaSeqCounts[0],
+		seqID:      &c.seqIDPtrs[0],
+		outputs:    &llamaOutputs[0],
+	}
+}
+
 // maxTokens matches the tokenizer's truncation, so one batch holds any input.
 const maxTokens = 2048
+
+// llamaSeqCounts marks every token as belonging to one sequence.
+var llamaSeqCounts = func() []int32 {
+	counts := make([]int32, maxTokens)
+	for i := range counts {
+		counts[i] = 1
+	}
+	return counts
+}()
 
 // llamaOutputs flags every token of a batch as an output.
 var llamaOutputs = func() []int8 {
@@ -361,14 +413,7 @@ func (t *llamaText) initContexts() error {
 		if handle == 0 {
 			return fmt.Errorf("llama.cpp could not create a context: %s", t.api.lastLog())
 		}
-		c := &llamaContext{
-			handle:    handle,
-			tokens:    make([]int32, maxTokens),
-			positions: make([]int32, maxTokens),
-			seqCounts: make([]int32, maxTokens),
-			seqIDs:    make([]int32, maxTokens),
-			seqIDPtrs: make([]*int32, maxTokens),
-		}
+		c := newLlamaContext(handle)
 		t.contexts = append(t.contexts, c)
 		t.idle <- c
 	}
@@ -413,33 +458,7 @@ func (t *llamaText) inferBatch(ctx context.Context, ids [][]int) ([][]float32, e
 		return nil, ctx.Err()
 	}
 	defer func() { t.idle <- c }()
-	k := 0
-	for s, seq := range ids {
-		for p, id := range seq {
-			c.tokens[k] = int32(id)
-			c.positions[k] = int32(p)
-			c.seqCounts[k] = 1
-			c.seqIDs[k] = int32(s)
-			c.seqIDPtrs[k] = &c.seqIDs[k]
-			k++
-		}
-	}
-	var pinner runtime.Pinner
-	pinner.Pin(&c.tokens[0])
-	pinner.Pin(&c.positions[0])
-	pinner.Pin(&c.seqCounts[0])
-	pinner.Pin(&c.seqIDs[0])
-	pinner.Pin(&c.seqIDPtrs[0])
-	pinner.Pin(&llamaOutputs[0])
-	status := t.api.encode(c.handle, llamaBatch{
-		tokenCount: int32(k),
-		token:      &c.tokens[0],
-		position:   &c.positions[0],
-		seqCount:   &c.seqCounts[0],
-		seqID:      &c.seqIDPtrs[0],
-		outputs:    &llamaOutputs[0],
-	})
-	pinner.Unpin()
+	status := t.api.encode(c.handle, c.prepareBatch(ids))
 	if status != 0 {
 		return nil, fmt.Errorf("llama.cpp inference failed with status %d: %s", status, t.api.lastLog())
 	}
@@ -461,6 +480,7 @@ func (t *llamaText) inferBatch(ctx context.Context, ids [][]int) ([][]float32, e
 func (t *llamaText) Close() error {
 	for _, c := range t.contexts {
 		t.api.freeContext(c.handle)
+		c.pinner.Unpin()
 	}
 	if t.model != 0 {
 		t.api.freeModel(t.model)

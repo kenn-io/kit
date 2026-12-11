@@ -35,6 +35,49 @@ func TestLlamaABIAssumptions(t *testing.T) {
 	assert.Equal(t, uintptr(8), unsafe.Offsetof(o.buffer))
 }
 
+func TestLlamaContextPrepareBatch(t *testing.T) {
+	c := newLlamaContext(0)
+	defer c.pinner.Unpin()
+	batch := c.prepareBatch([][]int{{101, 200, 102}, {101, 300}})
+	require.Equal(t, int32(5), batch.tokenCount)
+	assert.Equal(t, []int32{101, 200, 102, 101, 300}, unsafe.Slice(batch.token, 5))
+	assert.Equal(t, []int32{0, 1, 2, 0, 1}, unsafe.Slice(batch.position, 5))
+	assert.Equal(t, []int32{1, 1, 1, 1, 1}, unsafe.Slice(batch.seqCount, 5))
+	assert.Equal(t, []int8{1, 1, 1, 1, 1}, unsafe.Slice(batch.outputs, 5))
+	seqPtrs := unsafe.Slice(batch.seqID, 5)
+	seqIDs := make([]int32, 5)
+	for i, ptr := range seqPtrs {
+		require.NotNil(t, ptr)
+		seqIDs[i] = *ptr
+	}
+	assert.Equal(t, []int32{0, 0, 0, 1, 1}, seqIDs)
+}
+
+func BenchmarkLlamaContextPrepareBatch(b *testing.B) {
+	for _, tc := range []struct {
+		name      string
+		seqs, len int
+	}{
+		{"32x32", 32, 32},
+		{"64x16", 64, 16},
+		{"1x1024", 1, 1024},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			ids := inputs(1, tc.seqs, tc.len)
+			c := newLlamaContext(0)
+			defer c.pinner.Unpin()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				batch := c.prepareBatch(ids)
+				if batch.tokenCount == 0 {
+					require.Fail(b, "empty batch")
+				}
+			}
+		})
+	}
+}
+
 func TestLlamaRetriesFailedLoad(t *testing.T) {
 	llamaMu.Lock()
 	loaded := llamaLoaded
