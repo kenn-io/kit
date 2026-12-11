@@ -23,19 +23,11 @@ func BuildCommand(executable string, arguments ...string) (Commands, error) {
 	if executable == "" {
 		return Commands{}, errors.New("agent hook executable is required")
 	}
-	commands := QuoteArguments(append([]string{executable}, arguments...)...)
-	commands.PowerShell = "& " + commands.PowerShell
-	return commands, nil
-}
-
-// QuoteArguments quotes each argument for each shell and joins them with
-// spaces. Unlike BuildCommand, PowerShell has no call operator, so the result
-// can follow a command already written for that shell.
-func QuoteArguments(arguments ...string) Commands {
-	posix := make([]string, 0, len(arguments))
-	windows := make([]string, 0, len(arguments))
-	powerShell := make([]string, 0, len(arguments))
-	for _, arg := range arguments {
+	argv := append([]string{executable}, arguments...)
+	posix := make([]string, 0, len(argv))
+	windows := make([]string, 0, len(argv))
+	powerShell := make([]string, 0, len(argv))
+	for _, arg := range argv {
 		posix = append(posix, quotePOSIXArgument(arg))
 		windows = append(windows, quoteWindowsArgument(arg))
 		powerShell = append(powerShell, quotePowerShellArgument(arg))
@@ -44,12 +36,12 @@ func QuoteArguments(arguments ...string) Commands {
 		Native:     strings.Join(posix, " "),
 		POSIX:      strings.Join(posix, " "),
 		Windows:    strings.Join(windows, " "),
-		PowerShell: strings.Join(powerShell, " "),
+		PowerShell: "& " + strings.Join(powerShell, " "),
 	}
 	if runtime.GOOS == "windows" {
 		commands.Native = commands.Windows
 	}
-	return commands
+	return commands, nil
 }
 
 func resolveCommands(opts InstallOptions) (Commands, error) {

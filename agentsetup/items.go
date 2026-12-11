@@ -16,8 +16,7 @@ import (
 func Hooks(agent string, opts agenthook.InstallOptions) Item {
 	a := agenthook.Agent(agent)
 	_, known := agenthook.LookupProfile(a)
-	owner := new(byte)
-	item := Item{Name: "hooks", owner: owner, workspaceDir: opts.WorkspaceDir, retrySetup: true, Check: func(ctx context.Context) (Status, error) {
+	item := Item{Name: "hooks", workspaceDir: opts.WorkspaceDir, retrySetup: true, Check: func(ctx context.Context) (Status, error) {
 		if !known {
 			return Status{State: StateUnknown, Reason: "Hook inspection is unavailable for " + agent, NextStep: "Inspect hooks in " + agent}, nil
 		}
@@ -30,13 +29,10 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 	if known {
 		item.Install = func(ctx context.Context) error {
 			opts := opts
-			opts.ReplaceForeign = opts.ReplaceForeign || replacing(ctx, owner)
+			opts.ReplaceForeign = opts.ReplaceForeign || ctx.Value(replaceForeignKey{}) != nil
 			res, err := agenthook.Install(a, opts)
-			if errors.Is(err, agenthook.ErrForeignHook) {
-				if len(res.Foreign) > 0 {
-					err = fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign))
-				}
-				return &refusal{owner, err}
+			if errors.Is(err, agenthook.ErrForeignHook) && len(res.Foreign) > 0 {
+				return fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign))
 			}
 			return err
 		}
@@ -63,8 +59,7 @@ func formatForeignDetail(detail, manager string) string {
 func MCP(agent, name string, server agentmcp.Server) Item {
 	a := agentmcp.Agent(agent)
 	_, known := agentmcp.LookupProfile(a)
-	owner := new(byte)
-	item := Item{Name: "mcp " + name, owner: owner, retrySetup: true, noHooks: true, Check: func(ctx context.Context) (Status, error) {
+	item := Item{Name: "mcp " + name, retrySetup: true, noHooks: true, Check: func(ctx context.Context) (Status, error) {
 		if !known {
 			return Status{State: StateUnknown, Reason: "MCP inspection is unavailable for " + agent, NextStep: "Inspect the server in " + agent}, nil
 		}
@@ -80,12 +75,10 @@ func MCP(agent, name string, server agentmcp.Server) Item {
 	}}
 	if known {
 		item.Install = func(ctx context.Context) error {
-			res, err := agentmcp.Install(a, agentmcp.InstallOptions{Name: name, Server: server, ReplaceForeign: replacing(ctx, owner)})
-			if errors.Is(err, agentmcp.ErrForeignServer) {
-				if res.Foreign != nil {
-					err = fmt.Errorf("%w: %s", err, formatForeignDetail(fmt.Sprintf("%q", res.Foreign.Name), res.Foreign.ManagedBy))
-				}
-				return &refusal{owner, err}
+			res, err := agentmcp.Install(a, agentmcp.InstallOptions{Name: name, Server: server, ReplaceForeign: ctx.Value(replaceForeignKey{}) != nil})
+			if errors.Is(err, agentmcp.ErrForeignServer) && res.Foreign != nil {
+				detail := formatForeignDetail(fmt.Sprintf("%q", res.Foreign.Name), res.Foreign.ManagedBy)
+				return fmt.Errorf("%w: %s", err, detail)
 			}
 			return err
 		}

@@ -7,9 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
@@ -31,10 +29,6 @@ type Options struct {
 	// application did not write. Run passes it to each
 	// Install through its context, so a caller's wrapper still applies.
 	ReplaceForeign bool
-	// ReplaceOnly is ReplaceForeign limited to the items with these IDs. An
-	// ID is the agent, a colon, and the item name, such as "claude:hooks",
-	// with "#2", "#3" and so on added to repeats of a name for one agent.
-	ReplaceOnly []string
 }
 
 // Item describes one independently installed and checked piece of setup.
@@ -47,33 +41,13 @@ type Item struct {
 	retrySetup   bool
 	noHooks      bool
 	workspaceDir string
-	// owner identifies the registration Hooks or MCP installs, so Run can
-	// tell which item a refusal came from and take over only that one.
-	owner *byte
 }
 
-// replaceForeignKey's context value is true to take over every registration,
-// or the owner of the one registration to take over.
 type replaceForeignKey struct{}
-
-func replacing(ctx context.Context, owner *byte) bool {
-	v := ctx.Value(replaceForeignKey{})
-	return v == true || v == any(owner)
-}
-
-// refusal marks a foreign-registration error with the item that refused.
-type refusal struct {
-	owner *byte
-	err   error
-}
-
-func (r *refusal) Error() string { return r.err.Error() }
-func (r *refusal) Unwrap() error { return r.err }
 
 type entry struct {
 	agent agenthook.Agent
 	name  string
-	id    string
 	item  Item
 }
 
@@ -107,7 +81,6 @@ func resolve(opts Options) ([]entry, error) {
 		return nil, err
 	}
 	var entries []entry
-	ids := make(map[string]bool)
 	for _, name := range names {
 		agent := agenthook.Agent(name)
 		profile, ok := agenthook.LookupProfile(agent)
@@ -119,12 +92,7 @@ func resolve(opts Options) ([]entry, error) {
 			return nil, fmt.Errorf("%s items: %w", profile.DisplayName, err)
 		}
 		for _, item := range items {
-			id := name + ":" + item.Name
-			for n := 2; ids[id]; n++ {
-				id = name + ":" + item.Name + "#" + strconv.Itoa(n)
-			}
-			ids[id] = true
-			entries = append(entries, entry{agent, profile.DisplayName, id, item})
+			entries = append(entries, entry{agent, profile.DisplayName, item})
 		}
 	}
 	return entries, nil
@@ -146,14 +114,6 @@ func (opts Options) setupCommand() string {
 	}
 	names, _ := normalizeAgents(opts.Agents)
 	return opts.SetupCommand + " --agent " + strings.Join(names, ",")
-}
-
-func (opts Options) replaceCommand(id string) string {
-	quoted := agenthook.QuoteArguments(id)
-	if runtime.GOOS == "windows" {
-		return opts.setupCommand() + " --replace-only " + quoted.PowerShell
-	}
-	return opts.setupCommand() + " --replace-only " + quoted.POSIX
 }
 
 func (opts Options) repairCommand() string {
@@ -188,12 +148,6 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	before := hookSnapshots(ctx, entries, opts.CheckOnly || !terminal(in) || !terminal(errOut), errOut)
 	installFailed := make([]bool, len(entries))
 	installForeign := make([]error, len(entries))
-	owners := make(map[*byte]int)
-	for i, e := range entries {
-		if e.item.owner != nil {
-			owners[e.item.owner] = i
-		}
-	}
 	for i, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return report, err
@@ -202,8 +156,6 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			installCtx := ctx
 			if opts.ReplaceForeign {
 				installCtx = context.WithValue(ctx, replaceForeignKey{}, true)
-			} else if e.item.owner != nil && slices.Contains(opts.ReplaceOnly, e.id) {
-				installCtx = context.WithValue(ctx, replaceForeignKey{}, any(e.item.owner))
 			}
 			if err := e.item.Install(installCtx); err != nil {
 				if errors.Is(err, agenthook.ErrForeignHook) || errors.Is(err, agentmcp.ErrForeignServer) {
@@ -223,25 +175,13 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
 		}
-		// The registration to take over: this item's, unless a wrapped Install
-		// returned a refusal from another item or from no item Run knows.
-		target, known := i, e.item.owner != nil
-		if installForeign[i] != nil {
-			target, known = -1, false
-			if r, ok := errors.AsType[*refusal](installForeign[i]); ok {
-				target, known = owners[r.owner]
-			}
-			if status.State != StateForeign {
-				status.State = StateForeign
-				status.Reason = installForeign[i].Error()
-			}
+		if installForeign[i] != nil && status.State != StateForeign {
+			status.State = StateForeign
+			status.Reason = installForeign[i].Error()
+			status.NextStep = opts.setupCommand() + " --replace"
 		}
 		if status.State == StateForeign && e.item.Install != nil {
-			if known {
-				status.NextStep = opts.replaceCommand(entries[target].id)
-			} else {
-				status.NextStep = "Remove or rename the conflicting entry, then run " + opts.setupCommand()
-			}
+			status.NextStep = opts.setupCommand() + " --replace"
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
