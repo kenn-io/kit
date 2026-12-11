@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"go.kenn.io/kit/lint/benchtest"
+	"go.kenn.io/kit/lint/cleanuporder"
 	"go.kenn.io/kit/lint/compatmarker"
 	"go.kenn.io/kit/lint/detachedctx"
 	"go.kenn.io/kit/lint/errcollapse"
@@ -44,6 +45,7 @@ func Analyzers() []*analysis.Analyzer {
 // OptionalAnalyzers returns the checks that require explicit adoption.
 func OptionalAnalyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
+		cleanuporder.Analyzer,
 		compatmarker.Analyzer,
 		detachedctx.Analyzer,
 		errcollapse.Analyzer,

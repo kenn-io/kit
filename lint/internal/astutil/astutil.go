@@ -61,3 +61,40 @@ func ArgAt(call *ast.CallExpr, i int) ast.Expr {
 	}
 	return call.Args[i]
 }
+
+// TestingCallReceiver returns the receiver and argument offset for a method call.
+func TestingCallReceiver(pass *analysis.Pass, call *ast.CallExpr) (recv ast.Expr, argOffset int) {
+	if recv := MethodReceiver(pass, call); recv != nil {
+		return recv, 0
+	}
+	if len(call.Args) > 0 {
+		return call.Args[0], 1
+	}
+	return nil, 0
+}
+
+// IsTestingMethod reports whether a call invokes a named testing method.
+func IsTestingMethod(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection := pass.TypesInfo.Selections[sel]
+	if selection == nil {
+		return false
+	}
+	m, ok := selection.Obj().(*types.Func)
+	return ok && m.Pkg() != nil && m.Pkg().Path() == "testing" && slices.Contains(names, m.Name())
+}
+
+// MethodReceiver returns the receiver of a method value call.
+func MethodReceiver(pass *analysis.Pass, call *ast.CallExpr) ast.Expr {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if tv, ok := pass.TypesInfo.Types[sel.X]; ok && tv.IsType() {
+		return nil
+	}
+	return sel.X
+}
