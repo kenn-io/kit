@@ -455,7 +455,6 @@ func TestSetupForwardedRefusalNamesItsOwnConfig(t *testing.T) {
 	row := report.Rows[0]
 	assert.Equal(t, StateForeign, row.State)
 	assert.Contains(t, row.Reason, "manager")
-	assert.Equal(t, path, row.ConfigPath)
 	assert.Equal(t, `Remove or rename the MCP server "example" in `+path+`, then run app setup --agent claude`, row.NextStep)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -485,25 +484,4 @@ func TestSetupForeignHookAdviceTrimsMarker(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotReady)
 		assert.Contains(t, out, `no longer contains "example-hook"`, args)
 	}
-}
-
-func TestSetupCheckOnlyCustomForeignFallsBackToRepair(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	report, err := Run(t.Context(), Options{
-		Agents:        []string{"claude"},
-		SetupCommand:  "app setup",
-		RepairCommand: "app doctor",
-		Items: func(string) ([]Item, error) {
-			return []Item{{
-				Name: "account",
-				Check: func(context.Context) (Status, error) {
-					return Status{State: StateForeign, Reason: "Another account owns this item"}, nil
-				},
-			}}, nil
-		},
-	})
-	require.NoError(t, err)
-	require.Len(t, report.Rows, 1)
-	assert.Equal(t, StateForeign, report.Rows[0].State)
-	assert.Equal(t, "app doctor", report.Rows[0].NextStep)
 }

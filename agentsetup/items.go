@@ -36,7 +36,7 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 			opts.ReplaceForeign = opts.ReplaceForeign || ctx.Value(replaceForeignKey{}) != nil
 			res, err := agenthook.Install(a, opts)
 			if errors.Is(err, agenthook.ErrForeignHook) && len(res.Foreign) > 0 {
-				return &foreignRefusalError{fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign)), res.ConfigPath, hookForeignStep(opts.Marker, res.ConfigPath)}
+				return &foreignRefusalError{fmt.Errorf("%w: %s", err, formatForeignHooks(res.Foreign)), hookForeignStep(opts.Marker, res.ConfigPath)}
 			}
 			return err
 		}
@@ -48,7 +48,6 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 // did not write. Step says how to clear them, naming the refused config.
 type foreignRefusalError struct {
 	err  error
-	path string
 	step string
 }
 
@@ -119,7 +118,7 @@ func MCP(agent, name string, server agentmcp.Server) Item {
 			res, err := agentmcp.Install(a, agentmcp.InstallOptions{Name: name, Server: server, ReplaceForeign: ctx.Value(replaceForeignKey{}) != nil})
 			if errors.Is(err, agentmcp.ErrForeignServer) && res.Foreign != nil {
 				detail := formatForeignDetail(fmt.Sprintf("%q", res.Foreign.Name), res.Foreign.ManagedBy)
-				return &foreignRefusalError{fmt.Errorf("%w: %s", err, detail), res.ConfigPath, mcpForeignStep(name, res.ConfigPath)}
+				return &foreignRefusalError{fmt.Errorf("%w: %s", err, detail), mcpForeignStep(name, res.ConfigPath)}
 			}
 			return err
 		}

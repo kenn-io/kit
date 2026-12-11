@@ -11,15 +11,15 @@
 // on the same transport it replaces launch fields and keeps user settings; app
 // env and header values override matching user values. Other entries are
 // replaced. A same-named server the application did not write is foreign:
-// setup leaves it and reports it. Kit records the servers it wrote in a .<config name>.agentmcp file
-// beside the config, and adopts an unrecorded server whose launch fields (the
-// whole entry for other agents) match the current registration.
+// setup leaves it and reports it. Kit records the servers it wrote in a
+// .<config name>.agentmcp file beside the config, and adopts an unrecorded
+// server whose launch fields (the whole entry for other agents) match the
+// current registration.
 //
 // A foreign hook or MCP server's next step names its config and says to remove
 // or rename it (a hook's command must stop containing the marker), then rerun
-// setup. A refused install names the config it refused, which a wrapped install
-// can take from another item; custom items keep their own foreign next step.
-// --replace (Options.ReplaceForeign) takes over every foreign item in the run.
+// setup; custom items keep their own foreign next step. --replace
+// (Options.ReplaceForeign) takes over every foreign item in the run.
 //
 // On a terminal, setup offers to trust newly written Codex hooks after listing
 // their commands. Check-only and non-terminal runs do not ask or record trust.

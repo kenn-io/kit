@@ -180,11 +180,10 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			status.State, status.Reason = StateFailed, err.Error()
 		}
 		if installForeign[i] != nil && status.State != StateForeign {
-			// The check's step was for another state; a refusal names its own
-			// config, which a wrapped install can take from another item.
+			// The check's step was for another state.
 			status.State, status.Reason, status.NextStep = StateForeign, installForeign[i].Error(), ""
 			if refusal, ok := errors.AsType[*foreignRefusalError](installForeign[i]); ok {
-				status.NextStep, status.ConfigPath = thenSetup(ctx, refusal.step), refusal.path
+				status.NextStep = thenSetup(ctx, refusal.step)
 			}
 		}
 		if status.State == StateForeign && e.item.Install != nil {
