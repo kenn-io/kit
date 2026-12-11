@@ -26,6 +26,8 @@ type models struct {
 	text   *model
 	closed bool
 	faces  *faceModel
+	// openText loads the text model; tests replace it.
+	openText func(dir, library string) (*model, error)
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -42,7 +44,7 @@ func openModels(dir, library string, log io.Writer) (*models, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	return &models{dir: dir, library: path, log: log}, nil
+	return &models{dir: dir, library: path, log: log, openText: openTextModel}, nil
 }
 
 func (m *models) textModel() (*model, error) {
@@ -52,7 +54,7 @@ func (m *models) textModel() (*model, error) {
 		return nil, errModelsClosed
 	}
 	if m.text == nil {
-		model, err := openTextModel(m.dir, m.library)
+		model, err := m.openText(m.dir, m.library)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
