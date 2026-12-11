@@ -14,13 +14,13 @@ import zipfile
 curl = ['curl', '--silent', '--show-error', '--fail', '--location', '--retry', '2', '--retry-all-errors', '--retry-delay', '5', '--connect-timeout', '30', '--speed-limit', '1', '--speed-time', '60', '--remove-on-error']
 
 # The package contains native libraries for every supported target.
+# ONNX Runtime 1.32.0 dropped osx-x64 (Intel Mac).
 targets = {
-    ('linux', 'amd64'): ('linux-x64', 'libonnxruntime.so', 'libonnxruntime.so.1.23.2', '13ab8084954fa4a47c777880180b90810d6020f021441395712b48a75b74c68b', '086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d'),
-    ('linux', 'arm64'): ('linux-arm64', 'libonnxruntime.so', 'libonnxruntime.so.1.23.2', '648ffa64fbe027ae27139109410900cf776a030dec2dbbac51053318cc44c286', '3b6be288fbfb7dff8770d08a23defdde18e8f7e0f5a2b344a0e5e238c999ea88'),
-    ('darwin', 'amd64'): ('osx-x64', 'libonnxruntime.dylib', 'libonnxruntime.1.23.2.dylib', '8c9c78de65ea3786f987c0d980e9c1b13a3a5fbc6b3e2965ba05b450e6e4c054', None),
-    ('darwin', 'arm64'): ('osx-arm64', 'libonnxruntime.dylib', 'libonnxruntime.1.23.2.dylib', 'd306d2bc768540766c7ed8a1e0ff05d2870c77a934ebeee4a7bafa1b732ef299', None),
-    ('windows', 'amd64'): ('win-x64', 'onnxruntime.dll', 'onnxruntime.dll', 'dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea', 'a2b3a50956aa75a9879c8472bc7df4f7a8072bcd2db19a1b7d988e7688f293ef'),
-    ('windows', 'arm64'): ('win-arm64', 'onnxruntime.dll', 'onnxruntime.dll', '99a11bb077f723a81d100fd98099f332e4178bbb7025ac10fd40699a0b82c2f0', '27cafd6da30843bf4c5f42f1af16cdd42af4aca69f9003bb3ef7382d8c794978'),
+    ('linux', 'amd64'): ('linux-x64', 'libonnxruntime.so', 'libonnxruntime.so.1.32.0', '4213d6d8c42ac4754865849cb139d31fc39127db6a326babf90bbc81a6eb52fc', '8ef51f6bf2c621fc129f625b22241fa6f9a5870bc08eaf2fdd279169ec40d09a'),
+    ('linux', 'arm64'): ('linux-arm64', 'libonnxruntime.so', 'libonnxruntime.so.1.32.0', 'fd1db07c49cb1ad11370ef4393a405eef959fa9622fb5b2880f85d025757e719', 'f91fa2b0a2b8dba9cbc319254d342fa8201fd94b5912b9ce717f82e2207ee3d5'),
+    ('darwin', 'arm64'): ('osx-arm64', 'libonnxruntime.dylib', 'libonnxruntime.1.32.0.dylib', '21ff304871400e846a30c8a1165d15173add56598afb45f98227e2dfc716a497', None),
+    ('windows', 'amd64'): ('win-x64', 'onnxruntime.dll', 'onnxruntime.dll', '348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042', '6caf57ac07c9cf72fb4e73c5bb0fe156f02dd60bbbd7385530c9a5654f10f950'),
+    ('windows', 'arm64'): ('win-arm64', 'onnxruntime.dll', 'onnxruntime.dll', 'd9db6113549a3bd1eae55dbcb96bd95ee1f35c2823f39a42972664abab6517d2', 'a63690de2f89942e3e3c4dbb9ed77c6b5bfa56def6dc89bff0bdf120df9e5a6d'),
 }
 parser = argparse.ArgumentParser()
 parser.add_argument('--os', default=platform.system().lower())
@@ -32,14 +32,14 @@ target, library, output_library, digest, provider_digest = targets[(args.os, arg
 root = args.output
 root.mkdir(parents=True, exist_ok=True)
 cache = args.cache_dir or root.parent
-archive = cache / 'microsoft.ml.onnxruntime.1.23.2.nupkg'
+archive = cache / 'microsoft.ml.onnxruntime.1.32.0.nupkg'
 if not archive.exists():
-    subprocess.run(curl + ['--output', str(archive), 'https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/' + archive.name], check=True)
+    subprocess.run(curl + ['--output', str(archive), 'https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.32.0/' + archive.name], check=True)
 
 files = {
     'runtimes/' + target + '/native/' + library: (output_library, digest),
     'LICENSE': ('LICENSE', 'c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674'),
-    'ThirdPartyNotices.txt': ('ThirdPartyNotices.txt', 'e00f828e0a33de591a355ae6606d2625f5758da7d2c844db7821c9dd3e3647b6'),
+    'ThirdPartyNotices.txt': ('ThirdPartyNotices.txt', 'bf8073fd6a112ac2a656bb60799652127e881689e51d37ad20df446cd5188b2d'),
 }
 if provider_digest:
     provider = 'onnxruntime_providers_shared.dll' if args.os == 'windows' else 'libonnxruntime_providers_shared.so'

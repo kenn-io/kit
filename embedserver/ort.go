@@ -11,7 +11,7 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// OrtApi indices require a runtime providing API 23 or newer, tested with 1.23.2.
+// OrtApi indices require a runtime providing API 23 or newer, tested with 1.32.0.
 type ort struct {
 	createOptions, getAllocator func(*uintptr) uintptr
 

@@ -51,9 +51,9 @@ func LibraryName() string {
 	case "windows":
 		return "onnxruntime.dll"
 	case "darwin":
-		return "libonnxruntime.1.23.2.dylib"
+		return "libonnxruntime.1.32.0.dylib"
 	default:
-		return "libonnxruntime.so.1.23.2"
+		return "libonnxruntime.so.1.32.0"
 	}
 }
 
