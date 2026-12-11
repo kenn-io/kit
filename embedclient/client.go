@@ -211,16 +211,20 @@ func splittableTimeout(err error) bool {
 var errBatchLowered = errors.New("server lowered its batch size")
 
 func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, error) {
+	// limit is the hint that rejected the batch. Splitting at it, not at a
+	// fresh read that a concurrent response may have raised, keeps both
+	// halves nonempty.
+	var limit int
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
 		// A failed attempt, or another call during the backoff, can teach a
 		// smaller hint, so every attempt checks it.
-		if len(inputs) > c.requestItems() {
+		if limit = c.requestItems(); len(inputs) > limit {
 			return nil, errBatchLowered
 		}
 		return c.post(ctx, inputs)
 	})
 	if errors.Is(err, errBatchLowered) {
-		return c.splitBatch(ctx, inputs, c.requestItems())
+		return c.splitBatch(ctx, inputs, limit)
 	}
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
 	_, requestLimited := errors.AsType[*requestLimitError](err)
