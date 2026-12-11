@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-09T14:23:59Z" }
+generated: { by: process:pr-run, at: "2026-12-11T18:01:54Z" }
 ---
 
 # Embedding HTTP contract
