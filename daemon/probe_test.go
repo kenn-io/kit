@@ -570,3 +570,67 @@ func doRequest(t *testing.T, client *http.Client, method, url, contentType strin
 	}
 	return client.Do(req)
 }
+
+func TestDiscoverDamagedRuntimeRecords(t *testing.T) {
+	livePID := daemon.StartLivePIDHelperForTest(t)
+	for _, validate := range []bool{false, true} {
+		for _, requirePID := range []bool{false, true} {
+			for _, contents := range []string{"{broken", `{"pid":1,"address":"localhost:1"}`, fmt.Sprintf(`{"pid":%d}`, livePID)} {
+				t.Run(fmt.Sprintf("validate=%t/pid=%t/contents=%s", validate, requirePID, contents), func(t *testing.T) {
+					store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool", ValidateFiles: validate}
+					path, err := store.Path(livePID)
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+					_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: requirePID})
+					require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+					assert.NotErrorIs(t, err, daemon.ErrDaemonUnreachable)
+					assert.False(t, found)
+					assert.Contains(t, err.Error(), path)
+					assert.FileExists(t, path)
+					records, err := store.List()
+					require.NoError(t, err)
+					assert.Empty(t, records)
+				})
+			}
+		}
+	}
+}
+
+func TestDiscoverDamagedRuntimePrecedence(t *testing.T) {
+	livePID := daemon.StartLivePIDHelperForTest(t)
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	path, err := store.Path(livePID)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"ok":true,"pid":%d}`, os.Getpid())
+	}))
+	t.Cleanup(server.Close)
+	rec := daemon.NewRuntimeRecord("tool", "v1", daemon.Endpoint{Network: daemon.NetworkTCP, Address: listenerAddr(t, server)})
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+	got, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, rec.PID, got.PID)
+
+	server.Close()
+	_, _, found, err = daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+	require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+	require.ErrorIs(t, err, daemon.ErrDaemonUnreachable)
+	var unreachable *daemon.UnreachableError
+	require.ErrorAs(t, err, &unreachable)
+	assert.Equal(t, rec.PID, unreachable.Record.PID)
+	assert.False(t, found)
+}
+
+func TestDiscoverDamagedRuntimeDeadPID(t *testing.T) {
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	path, err := store.Path(deadPID(t))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
+	_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+	require.NoError(t, err)
+	assert.False(t, found)
+}

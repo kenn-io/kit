@@ -12,6 +12,12 @@ databases, command parsing, and shutdown policy belong to the caller.
 - On Windows, validate the writable runtime directory and each relevant record or lock before deep repair by default. Skip records that cannot be opened because of a sharing violation during scans; return that error for direct requests without reading the record. In `List`, skip records whose permissions pass but whose contents cannot be read. Force deep repair after other failed or unsupported permission checks, and only then repair other descendants.
 - Never infer live daemon state from a runtime record alone. Probe the endpoint
   before claiming a process is reachable.
+- A candidate record file that `List` skips and whose filename PID is live makes `Discover` uncertain unless another record verifies and is accepted.
+  This includes broken JSON, a PID mismatch, an empty address, and a file that cannot be opened or read.
+  Discovery never deletes the file or signals its PID.
+  `CleanupDead` keeps an addressless record while its filename PID is live.
+  A custom `FindFunc` gets this check by calling `Discover`.
+  Damage occurring between `List` and the scan is reported by the next `Discover`.
 - With PID-aware discovery, retain a live record's probe failure until another
   reachable record wins. Absence is a definite result, not a fallback for an
   endpoint that could not be probed.

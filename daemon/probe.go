@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -178,7 +179,24 @@ func (e *UnreachableError) Unwrap() []error {
 	return []error{ErrDaemonUnreachable, e.Err}
 }
 
-// Discover scans runtime records and returns the first live daemon.
+// ErrRuntimeRecordDamaged reports a record whose live filename PID cannot be identified.
+var ErrRuntimeRecordDamaged = errors.New("daemon runtime record is damaged")
+
+func damagedLive(files []recordFile, records []RuntimeRecord) error {
+	for _, file := range files {
+		if slices.ContainsFunc(records, func(rec RuntimeRecord) bool { return rec.SourcePath == file.path }) {
+			continue
+		}
+		_, err := os.Lstat(file.path)
+		if !errors.Is(err, os.ErrNotExist) && ProcessAlive(file.pid) {
+			return fmt.Errorf("%w: pid %d at %s", ErrRuntimeRecordDamaged, file.pid, file.path)
+		}
+	}
+	return nil
+}
+
+// Discover returns the first verified and accepted daemon. A damaged record
+// with a live filename PID makes discovery uncertain if none is accepted.
 func Discover(ctx context.Context, store RuntimeStore, opts DiscoverOptions) (RuntimeRecord, PingInfo, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return RuntimeRecord{}, PingInfo{}, false, err
@@ -186,6 +204,25 @@ func Discover(ctx context.Context, store RuntimeStore, opts DiscoverOptions) (Ru
 	records, err := store.List()
 	if err != nil {
 		return RuntimeRecord{}, PingInfo{}, false, err
+	}
+	files, err := store.recordFiles()
+	if err != nil {
+		return RuntimeRecord{}, PingInfo{}, false, err
+	}
+	if damagedLive(files, records) != nil {
+		later, err := store.List()
+		if err != nil {
+			return RuntimeRecord{}, PingInfo{}, false, err
+		}
+		for _, rec := range later {
+			index := slices.IndexFunc(records, func(old RuntimeRecord) bool { return old.SourcePath == rec.SourcePath })
+			if index < 0 {
+				records = append(records, rec)
+			} else {
+				records[index] = rec
+			}
+		}
+		sortRuntimeRecords(records)
 	}
 	var unreachable error
 	for _, rec := range records {
@@ -220,5 +257,5 @@ func Discover(ctx context.Context, store RuntimeStore, opts DiscoverOptions) (Ru
 		}
 		return rec, info, true, nil
 	}
-	return RuntimeRecord{}, PingInfo{}, false, unreachable
+	return RuntimeRecord{}, PingInfo{}, false, errors.Join(damagedLive(files, records), unreachable)
 }

@@ -458,3 +458,71 @@ func requireSignal(t *testing.T, signal <-chan struct{}) {
 		require.FailNow(t, "timed out waiting for test signal")
 	}
 }
+
+func TestManagerEnsureDamagedRuntime(t *testing.T) {
+	for _, kind := range []string{"dead", "self", "other"} {
+		t.Run(kind, func(t *testing.T) {
+			store := daemon.RuntimeStore{Dir: t.TempDir()}
+			pid := deadPID(t)
+			if kind == "other" {
+				pid = daemon.StartLivePIDHelperForTest(t)
+			} else if kind == "self" {
+				rec := daemon.NewRuntimeRecord("tool", "v1", daemon.Endpoint{Address: "localhost:1"})
+				pid = rec.PID
+				_, err := store.Write(rec)
+				require.NoError(t, err)
+			}
+			path, err := store.Path(pid)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
+			startErr := errors.New("start called")
+			started := false
+			manager := daemon.Manager{Store: store, Start: func(context.Context) error {
+				started = true
+				return startErr
+			}}
+			_, _, err = manager.Ensure(t.Context(), time.Second)
+			if kind != "dead" {
+				require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+				assert.False(t, started)
+			} else {
+				require.ErrorIs(t, err, startErr)
+				assert.True(t, started)
+			}
+		})
+	}
+}
+
+func TestManagerEnsureDamagedRuntimeWithIncompatibleDaemon(t *testing.T) {
+	server := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{}))
+	t.Cleanup(server.Close)
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	_, err := store.Write(daemon.NewRuntimeRecord("tool", "old", daemon.Endpoint{Network: daemon.NetworkTCP, Address: listenerAddr(t, server)}))
+	require.NoError(t, err)
+	path, err := store.Path(daemon.StartLivePIDHelperForTest(t))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
+	started := false
+	manager := daemon.Manager{
+		Store:      store,
+		Compatible: func(daemon.RuntimeRecord, daemon.PingInfo) bool { return false },
+		Start:      func(context.Context) error { started = true; return nil },
+	}
+	_, _, err = manager.Ensure(t.Context(), time.Second)
+	require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+	assert.False(t, started)
+}
+
+func TestManagerEnsureDamagedRuntimeCustomFind(t *testing.T) {
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	path, err := store.Path(os.Getpid())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
+	started := false
+	manager := daemon.Manager{Store: store, FindFunc: func(ctx context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+		return daemon.Discover(ctx, store, daemon.DiscoverOptions{})
+	}, Start: func(context.Context) error { started = true; return nil }}
+	_, _, err = manager.Ensure(t.Context(), time.Second)
+	require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+	assert.False(t, started)
+}
