@@ -39,12 +39,13 @@ jobs:
           tag = os.environ['RELEASE_TAG'] or re.search(r'const BundleTag = "([^"]+)"', pathlib.Path('internal/embedassets/bundle.go').read_text()).group(1)
           version = tag.removeprefix('v')
           target = os.environ['TARGET_OS']
-          source = pathlib.Path('.').resolve()
+          source_rel = '.'
           release = bool(os.environ['RELEASE_TAG'])
           if release:
               subprocess.run(['git', 'fetch', '--depth=1', 'origin', 'tag', tag], check=True)
               subprocess.run(['git', 'worktree', 'add', '--detach', 'release-source', tag], check=True)
-              source = pathlib.Path('release-source').resolve()
+              source_rel = 'release-source'
+          source = pathlib.Path(source_rel).resolve()
           revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
           native_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'amd64'
           output = pathlib.Path('dist')
@@ -53,10 +54,12 @@ jobs:
           # packages that tag's runtime dependencies instead of the current branch's.
           stage_script = source / '.github/scripts/stage-onnx.py'
           stage_text = stage_script.read_text()
+          stage_help = subprocess.check_output(['python', str(stage_script), '--help'], cwd=source, text=True)
           arches = ('arm64',) if target == 'darwin' and "('darwin', 'amd64')" not in stage_text else ('amd64', 'arm64')
+          stage_args = ['--cache-dir', os.environ['RUNNER_TEMP']] if '--cache-dir' in stage_help else []
           for arch in arches:
               bundle = pathlib.Path(os.environ['RUNNER_TEMP']) / ('kennembed-' + arch) / 'bundle'
-              staged_library = subprocess.check_output(['python', str(stage_script), '--os', target, '--arch', arch, '--output', str(bundle), '--cache-dir', os.environ['RUNNER_TEMP']], cwd=source, text=True).strip()
+              staged_library = subprocess.check_output(['python', str(stage_script), '--os', target, '--arch', arch, '--output', str(bundle)] + stage_args, cwd=source, text=True).strip()
               executable = bundle / ('kennembed.exe' if target == 'windows' else 'kennembed')
               subprocess.run(['go', 'build', '-trimpath', '-buildvcs=true', '-o', str(executable), './cmd/kennembed'], env=dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0'), cwd=source, check=True)
               metadata = subprocess.check_output(['go', 'version', '-m', str(executable)], text=True)
@@ -71,22 +74,25 @@ jobs:
                       env.write('KIT_EMBED_TEST_ARCHIVE=' + str(pathlib.Path(archive).resolve()) + '\n')
                       env.write('KIT_EMBED_TEST_LIBRARY=' + staged_library + '\n')
                       env.write('KIT_EMBED_TEST_DIR=' + str(bundle.parent / 'model') + '\n')
+                      env.write('KIT_EMBED_TEST_SOURCE=' + source_rel + '\n')
       - name: Cache verified model and photograph fixtures
         uses: actions/cache@v6.1.0
         with:
           path: ${{ env.KIT_EMBED_TEST_DIR }}
-          key: kennembed-models-${{ runner.os }}-${{ runner.arch }}-nomic-cf5b5a86-d241a60d-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ hashFiles('embedserver/testdata/faces/*') }}
+          key: kennembed-models-${{ runner.os }}-${{ runner.arch }}-nomic-cf5b5a86-d241a60d-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ inputs.tag != '' && hashFiles('release-source/embedserver/testdata/faces/*') || hashFiles('embedserver/testdata/faces/*') }}
       - name: Stage verified model and photograph fixtures
+        working-directory: ${{ env.KIT_EMBED_TEST_SOURCE }}
         shell: bash
         run: .github/actions/kit-retry/kit-retry 3 5 go run .github/scripts/stage-embed-test.go
       - name: Exercise the native server and models
+        working-directory: ${{ env.KIT_EMBED_TEST_SOURCE }}
         run: make test-embedserver GOTESTSUM_SUITE=kennembed-${{ matrix.os }}
       - name: Upload gotestsum results
-        if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/kennembed-{0}-reruns.txt', matrix.os)) != ''
+        if: failure() || github.run_attempt > 1 || hashFiles(format('{0}gotestsum/kennembed-{1}-reruns.txt', inputs.tag != '' && 'release-source/' || '', matrix.os)) != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-kennembed-${{ matrix.os }}-attempt-${{ github.run_attempt }}
-          path: gotestsum/*.json
+          path: ${{ inputs.tag != '' && 'release-source/gotestsum/*.json' || 'gotestsum/*.json' }}
           retention-days: 14
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7.0.2

@@ -170,4 +170,4 @@ if args.os == 'windows':
 # The server's optional face models retain their distribution notices.
 for notice in ('AuraFace-LICENSE', 'YuNet-LICENSE'):
     shutil.copy2(pathlib.Path('.github/licenses') / notice, root / notice)
-print(next(path for path in root.iterdir() if path.name.startswith(('onnxruntime.', 'libonnxruntime.'))))
+print(root / output_library)
