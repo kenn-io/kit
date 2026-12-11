@@ -358,9 +358,14 @@ func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
 // bundle older than the pinned one makes an upgrade worth offering. An incomplete
 // pinned bundle needs repair.
 func selectBundle(dir, model string) (string, bool, bool, error) {
+	if model == "" {
+		model = TextModel
+	} else if spec, ok := embedassets.LookupModel(model); ok {
+		model = spec.Name
+	}
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
 	bundle, older := pinned, false
-	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
+	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && model == TextModel {
 		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false, false, err

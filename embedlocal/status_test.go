@@ -44,7 +44,10 @@ func TestInspectFiles(t *testing.T) {
 		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
 		{name: "cached text default", cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
 		{name: "cached text explicit", selected: TextModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
+		{name: "cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
 		{name: "newer cached text", cached: "v0.99.0", model: true},
+		{name: "newer cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.99.0", model: true},
+		{name: "newer cached text v1.5 alias", selected: "nomic-embed-text:v1.5", cached: "v0.99.0", model: true},
 		{name: "older and newer cached text", cached: "v0.47.1", otherCached: "v0.99.0", model: true, bytes: bundleDownloadBytes},
 		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
 	} {

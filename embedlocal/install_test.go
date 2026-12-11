@@ -788,3 +788,33 @@ func TestInstallPinnedBundleMetadataAndOfflineReuse(t *testing.T) {
 		assert.Equal(t, filepath.Join(newerDir, embedassets.ExecutableName()), reusedNewer.Executable)
 	}
 }
+
+func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
+	for _, alias := range []string{"nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
+		for _, approval := range []string{"nil confirm", "declined"} {
+			t.Run(alias+"/"+approval, func(t *testing.T) {
+				client, bundle, assets, calls, closeServer := installFixture(t, "", nil)
+				opts := InstallOptions{
+					DataDir: t.TempDir(),
+					Model:   alias,
+					Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+				}
+				current, err := install(t.Context(), opts, client, bundle, assets)
+				require.NoError(t, err)
+				older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
+				require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+				closeServer()
+
+				if approval == "nil confirm" {
+					opts.Confirm = nil
+				} else {
+					opts.Confirm = func(context.Context, int64) (bool, error) { return false, nil }
+				}
+				got, err := install(t.Context(), opts, client, bundle, assets)
+				require.NoError(t, err)
+				assert.Equal(t, filepath.Join(older, embedassets.ExecutableName()), got.Executable)
+				assert.Equal(t, int64(1), requestCount(calls, "/archive"))
+			})
+		}
+	}
+}
