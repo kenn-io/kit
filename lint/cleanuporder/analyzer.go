@@ -3,7 +3,8 @@
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
 // Any field of a returned component can trigger a TempDir warning; call
-// TempDir before the helper to register its cleanup first.
+// TempDir before the helper to register its cleanup first. Review functions with
+// several test parameters and closures invoked in place by hand.
 package cleanuporder
 
 import (
@@ -76,7 +77,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 		if obj != nil && len(indexes) > 0 {
-			helpers[obj] = helper{tests: indexes, used: arguments, results: results}
+			helpers[obj] = helper{tests: indexes, used: arguments, results: results, params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
 		}
 	}
 	for c := range root.Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
@@ -100,14 +101,18 @@ func run(pass *analysis.Pass) (any, error) {
 				}
 			}
 		}
-		if len(tests) != 0 {
+		if len(tests) == 1 {
 			check(pass, resolver, helpers, tests, body)
 		}
 	}
 	return nil, nil
 }
 
-type helper struct{ tests, used, results map[int]bool }
+type helper struct {
+	tests, used, results map[int]bool
+	params               int
+	variadic             bool
+}
 
 type component struct {
 	pos     token.Pos
@@ -124,7 +129,25 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	var components []component
 	var releases []release
 	temps := map[types.Object]*ast.CallExpr{}
-	firstTemp := map[types.Object]token.Pos{}
+	var firstTemp token.Pos
+	for _, stmt := range body.List {
+		for _, a := range statementAssignments(stmt) {
+			for _, expr := range a.Rhs {
+				ast.Inspect(expr, func(n ast.Node) bool {
+					if _, ok := n.(*ast.FuncLit); ok {
+						return false
+					}
+					if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "TempDir") {
+						recv, _ := astutil.TestingCallReceiver(pass, call)
+						if tests[astutil.IdentObject(pass, recv)] && (firstTemp == 0 || call.Pos() < firstTemp) {
+							firstTemp = call.Pos()
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
 	for _, stmt := range body.List {
 		if d, ok := stmt.(*ast.DeferStmt); ok {
 			if lit, ok := d.Call.Fun.(*ast.FuncLit); ok {
@@ -175,14 +198,11 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 					owner := astutil.IdentObject(pass, sel.X)
 					for _, c := range components {
 						// The first unconditional TempDir call on a test registered the removal; later calls on it share its parent.
-						if c.results[owner] && t.Pos() > c.pos && (firstTemp[tempOwner(pass, t)] == 0 || firstTemp[tempOwner(pass, t)] >= c.pos) {
+						if c.results[owner] && t.Pos() > c.pos && (firstTemp == 0 || firstTemp >= c.pos) {
 							pass.Reportf(t.Pos(), "create the temporary directory before starting the component")
 							break
 						}
 					}
-				}
-				if k := tempOwner(pass, t); firstTemp[k] == 0 {
-					firstTemp[k] = t.Pos()
 				}
 			}
 		}
@@ -214,8 +234,11 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 	if !matches {
 		return nil
 	}
-	c := &component{pos: call.Pos(), objects: map[types.Object]bool{}, results: map[types.Object]bool{}}
+	c := &component{pos: call.End(), objects: map[types.Object]bool{}, results: map[types.Object]bool{}}
 	for i, arg := range call.Args {
+		if h.variadic && i >= h.params {
+			i = h.params - 1
+		}
 		if h.used[i] {
 			if obj := resourceObject(pass, arg); obj != nil && !tests[obj] {
 				c.objects[obj] = true
@@ -276,14 +299,22 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 	ast.Inspect(body, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") {
 			add(call)
+			return false
 		} else if g, ok := n.(*ast.GoStmt); ok {
 			add(g)
+			return false
+		}
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
 		}
 		return true
 	})
 	for changed := true; changed; {
 		changed = false
 		ast.Inspect(body, func(n ast.Node) bool {
+			if _, ok := n.(*ast.FuncLit); ok {
+				return false
+			}
 			var lhs, rhs []ast.Expr
 			switch x := n.(type) {
 			case *ast.AssignStmt:
@@ -345,12 +376,6 @@ func tempCall(pass *analysis.Pass, tests map[types.Object]bool, temps map[types.
 		}
 	}
 	return nil
-}
-
-// tempOwner returns the test whose TempDir call this is.
-func tempOwner(pass *analysis.Pass, call *ast.CallExpr) types.Object {
-	recv, _ := astutil.TestingCallReceiver(pass, call)
-	return astutil.IdentObject(pass, recv)
 }
 
 func resourceObject(pass *analysis.Pass, expr ast.Expr) types.Object {

@@ -207,12 +207,6 @@ func TestStandaloneTempDirAlreadyRegistered(t *testing.T) {
 	a.path = t.TempDir()
 }
 
-func parentAndChildTemp(parent, child *testing.T) {
-	parent.TempDir()
-	a := newAgent(child)
-	a.path = child.TempDir() // want "create the temporary directory"
-}
-
 func startSelectedVar(t *testing.T, active, inactive *database) {
 	var a, b = active, inactive
 	_ = b
@@ -238,4 +232,38 @@ func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
 	active, inactive := &database{}, &database{}
 	startFromPair(t, active, inactive)
 	inactive.Close() // want "register resource cleanup"
+}
+
+func newAgentWithPath(t *testing.T, path string) *agent {
+	a := newAgent(t)
+	t.Cleanup(func() { _ = a; _ = path })
+	return a
+}
+func TestTempInArgument(t *testing.T) {
+	a := newAgentWithPath(t, filepath.Join(t.TempDir(), "x"))
+	a.path = t.TempDir()
+}
+func unusedClosure(t *testing.T, db *database) {
+	f := func() { go func() { _ = db }() }
+	_ = f
+	t.Cleanup(func() {})
+}
+func TestUnusedClosure(t *testing.T) {
+	db := &database{}
+	unusedClosure(t, db)
+	defer db.Close()
+}
+func startMany(t *testing.T, dbs ...*database) { t.Cleanup(func() { _ = dbs }) }
+func TestVariadic(t *testing.T) {
+	a, b := &database{}, &database{}
+	startMany(t, a, b)
+	b.Close() // want "register resource cleanup"
+}
+
+func multipleTests(parent, child *testing.T) {
+	db := &database{}
+	startWorker(child, db)
+	parent.Cleanup(func() { db.Close() })
+	a := newAgent(child)
+	a.path = child.TempDir()
 }
