@@ -2,10 +2,13 @@ package embedclient_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +25,8 @@ type hintServer struct {
 	pings  int
 	ping   http.HandlerFunc
 	header string
+	// failFirst answers the first embeddings request with a 400.
+	failFirst bool
 }
 
 func (s *hintServer) handler(t *testing.T) http.Handler {
@@ -37,7 +42,12 @@ func (s *hintServer) handler(t *testing.T) http.Handler {
 		inputs, _ := body["input"].([]any)
 		s.mu.Lock()
 		s.sizes = append(s.sizes, len(inputs))
+		fail := s.failFirst && len(s.sizes) == 1
 		s.mu.Unlock()
+		if fail {
+			http.Error(w, "bad", http.StatusBadRequest)
+			return
+		}
 		if s.header != "" {
 			w.Header().Set(embedclient.BatchItemsHeader, s.header)
 		}
@@ -114,7 +124,7 @@ func TestFailedPingFallsBackAndTheHeaderCorrectsFromTheSecondRequest(t *testing.
 
 func TestDroppedPingIsAskedAgainOnTheNextEmbed(t *testing.T) {
 	calls := 0
-	s := &hintServer{}
+	s := &hintServer{failFirst: true}
 	s.ping = func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if calls == 1 {
@@ -128,17 +138,17 @@ func TestDroppedPingIsAskedAgainOnTheNextEmbed(t *testing.T) {
 		pingKitEmbed(w, r)
 	}
 	client := hintClient(t, s)
-	for range 2 {
-		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
-		require.NoError(t, err)
-	}
+	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+	require.Error(t, err)
+	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+	require.NoError(t, err)
 	assert.Equal(t, []int{2, 1, 1}, s.sizes)
 	assert.Equal(t, 2, s.pings)
 }
 
 func TestRetryablePingStatusIsAskedAgainOnTheNextEmbed(t *testing.T) {
 	calls := 0
-	s := &hintServer{}
+	s := &hintServer{failFirst: true}
 	s.ping = func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if calls == 1 {
@@ -148,10 +158,10 @@ func TestRetryablePingStatusIsAskedAgainOnTheNextEmbed(t *testing.T) {
 		pingKitEmbed(w, r)
 	}
 	client := hintClient(t, s)
-	for range 2 {
-		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
-		require.NoError(t, err)
-	}
+	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+	require.Error(t, err)
+	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+	require.NoError(t, err)
 	assert.Equal(t, []int{2, 1, 1}, s.sizes)
 	assert.Equal(t, 2, s.pings)
 }
@@ -169,4 +179,55 @@ func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
 	_, err := client.EmbedTexts(ctx, embedconfig.RoleDocument, eight)
 	require.NoError(t, err, "the probe may take a quarter of the deadline, leaving the rest for the request")
 	assert.Equal(t, []int{8}, s.sizes)
+}
+
+func TestSuccessfulEmbedWithoutHeaderEndsProbing(t *testing.T) {
+	s := &hintServer{ping: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }}
+	client := hintClient(t, s)
+	for range 2 {
+		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, s.pings, "a successful response settles identification")
+}
+
+// pingStallTransport answers embeddings requests at once and holds the ping
+// until its context ends. It records what the ping and the request were given.
+type pingStallTransport struct {
+	pingBudget    time.Duration
+	requestBudget time.Duration
+}
+
+func (p *pingStallTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	deadline, _ := req.Context().Deadline()
+	if strings.HasSuffix(req.URL.Path, "/api/ping") {
+		p.pingBudget = time.Until(deadline)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	p.requestBudget = time.Until(deadline)
+	_, _ = io.Copy(io.Discard, req.Body)
+	body := `{"data":[{"index":0,"embedding":[1,0]}]}`
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
+func TestPingIsBoundedToAQuarterOfTheCallersDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := &pingStallTransport{}
+		client, err := embedclient.New(embedclient.Options{
+			Model:      unitModel(),
+			Deployment: embedconfig.Deployment{BaseURL: "http://127.0.0.1:1/v1"},
+			Batch:      embedconfig.Batch{Items: 8},
+			HTTP:       &http.Client{Transport: tr},
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, []string{"a"})
+		require.NoError(t, err)
+		assert.Equal(t, time.Second, tr.pingBudget)
+		assert.Equal(t, time.Second, time.Since(start), "the stalled ping ends at its own budget")
+		assert.Equal(t, 3*time.Second, tr.requestBudget, "the request keeps the rest of the deadline")
+	})
 }

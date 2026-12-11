@@ -42,6 +42,17 @@ func (c *Client) requestItems() int {
 	return c.batchItems
 }
 
+// identifyBudget is the time the identity ping may take: identifyTimeout, or
+// a quarter of the caller's remaining deadline when that is shorter. It is
+// never zero, because ProbeOptions reads zero as its own default.
+func identifyBudget(ctx context.Context) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return identifyTimeout
+	}
+	return max(min(identifyTimeout, time.Until(deadline)/4), time.Nanosecond)
+}
+
 // identify asks a loopback endpoint who it is before the first request.
 // kennembed answers "kit-embed" and gets one input per request. Any other
 // reply, such as Ollama's 404, keeps the configured batch. Transport failures
@@ -51,7 +62,7 @@ func (c *Client) identify(ctx context.Context) {
 	if !c.probe || c.identified.Load() {
 		return
 	}
-	_, err := daemon.ProbeHTTP(ctx, c.http, c.origin, daemon.ProbeOptions{ExpectedService: builtinService, Timeout: identifyTimeout})
+	_, err := daemon.ProbeHTTP(ctx, c.http, c.origin, daemon.ProbeOptions{ExpectedService: builtinService, Timeout: identifyBudget(ctx)})
 	if err == nil {
 		c.hint.CompareAndSwap(0, 1)
 		c.identified.Store(true)
@@ -72,9 +83,11 @@ func (c *Client) identify(ctx context.Context) {
 }
 
 // learnBatchHint reads the server's batch request from a successful response.
+// kennembed sends the header on every success, so a success without it ends
+// identification too.
 func (c *Client) learnBatchHint(h http.Header) {
+	c.identified.Store(true)
 	if n, err := strconv.Atoi(h.Get(BatchItemsHeader)); err == nil && n > 0 {
 		c.hint.Store(int32(n))
-		c.identified.Store(true)
 	}
 }
