@@ -16,6 +16,7 @@ func TestSelectTextEngineOrder(t *testing.T) {
 	rtx4090 := embedgpu.Device{Index: 0, Name: "NVIDIA GeForce RTX 4090", CC: "8.9"}
 	rtx3090 := embedgpu.Device{Index: 0, Name: "NVIDIA GeForce RTX 3090", CC: "8.6"}
 	a100 := embedgpu.Device{Index: 0, Name: "NVIDIA A100", CC: "8.0"}
+	gh200 := embedgpu.Device{Index: 0, Name: "NVIDIA GH200", CC: "9.0"}
 	b300 := embedgpu.Device{Index: 0, Name: "NVIDIA B300", CC: "10.3"}
 	t4 := embedgpu.Device{Index: 0, Name: "Tesla T4", CC: "7.5"}
 	pascal := embedgpu.Device{Index: 0, Name: "GTX 1080", CC: "6.1"}
@@ -41,7 +42,7 @@ func TestSelectTextEngineOrder(t *testing.T) {
 				GOOS: "windows", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{rtx5070}},
 			},
-			want: []string{"tensorrt-rtx", "cuda", "llama-vulkan", "cpu"},
+			want: []string{"tensorrt-rtx", "llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
 			name: "NVIDIA RTX 4090 Linux x64 bare metal",
@@ -49,7 +50,7 @@ func TestSelectTextEngineOrder(t *testing.T) {
 				GOOS: "linux", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95.05", CUDADriver: 13040, Devices: []embedgpu.Device{rtx4090}},
 			},
-			want: []string{"tensorrt-rtx", "cuda", "llama-vulkan", "cpu"},
+			want: []string{"tensorrt-rtx", "llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
 			name: "NVIDIA RTX 3090 Linux arm64 bare metal",
@@ -57,31 +58,47 @@ func TestSelectTextEngineOrder(t *testing.T) {
 				GOOS: "linux", GOARCH: "arm64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95.05", CUDADriver: 13040, Devices: []embedgpu.Device{rtx3090}},
 			},
-			want: []string{"tensorrt-rtx", "cuda", "llama-vulkan", "cpu"},
+			want: []string{"tensorrt-rtx", "llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
-			name: "NVIDIA A100 Linux datacenter skips TensorRT RTX",
+			name: "NVIDIA A100 Linux x64 datacenter skips TensorRT RTX and uses llama-cuda on driver 570+",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
-				NVIDIA: embedgpu.NVIDIA{Driver: "580.95.05", CUDADriver: 13040, Devices: []embedgpu.Device{a100}},
+				NVIDIA: embedgpu.NVIDIA{Driver: "570.26", CUDADriver: 12080, Devices: []embedgpu.Device{a100}},
 			},
-			want: []string{"cuda", "llama-vulkan", "cpu"},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
-			name: "NVIDIA B300 Windows datacenter skips TensorRT RTX",
+			name: "NVIDIA B300 Windows datacenter skips TensorRT RTX and uses llama-cuda cubin",
 			probe: embedgpu.Report{
 				GOOS: "windows", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13040, Devices: []embedgpu.Device{b300}},
 			},
-			want: []string{"cuda", "llama-vulkan", "cpu"},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
-			name: "NVIDIA T4 Linux skips TensorRT RTX",
+			name: "NVIDIA T4 Linux x64 skips TensorRT RTX",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95.05", CUDADriver: 13040, Devices: []embedgpu.Device{t4}},
 			},
-			want: []string{"cuda", "llama-vulkan", "cpu"},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
+		},
+		{
+			name: "NVIDIA GH200 Linux arm64 PTX needs CUDA 13.5 driver 620+",
+			probe: embedgpu.Report{
+				GOOS: "linux", GOARCH: "arm64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.95.05", CUDADriver: 13040, Devices: []embedgpu.Device{gh200}},
+			},
+			want: []string{"llama-vulkan", "cpu"},
+		},
+		{
+			name: "NVIDIA GH200 Linux arm64 with driver 620 selects llama-cuda",
+			probe: embedgpu.Report{
+				GOOS: "linux", GOARCH: "arm64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "620.00", CUDADriver: 13050, Devices: []embedgpu.Device{gh200}},
+			},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
 			name: "NVIDIA RTX 5070 under WSL2 skips TensorRT RTX and Vulkan",
@@ -89,12 +106,20 @@ func TestSelectTextEngineOrder(t *testing.T) {
 				GOOS: "linux", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13040, WSL: true, Devices: []embedgpu.Device{rtx5070}},
 			},
-			want: []string{"cuda", "cpu"},
+			want: []string{"llama-cuda", "cpu"},
 		},
 		{
-			name: "NVIDIA driver older than 580 falls back to Vulkan then CPU",
+			name: "NVIDIA RTX 5070 Linux x64 driver 575 skips TensorRT RTX but runs llama-cuda 12.8",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "575.51", CUDADriver: 12090, Devices: []embedgpu.Device{rtx5070}},
+			},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
+		},
+		{
+			name: "NVIDIA RTX 5070 Windows driver 575 falls back to Vulkan then CPU",
+			probe: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "575.51", CUDADriver: 12090, Devices: []embedgpu.Device{rtx5070}},
 			},
 			want: []string{"llama-vulkan", "cpu"},
@@ -103,7 +128,7 @@ func TestSelectTextEngineOrder(t *testing.T) {
 			name: "Pascal GPU out of scope for NVIDIA packs",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
-				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13040, Devices: []embedgpu.Device{pascal}},
+				NVIDIA: embedgpu.NVIDIA{Driver: "620.00", CUDADriver: 13050, Devices: []embedgpu.Device{pascal}},
 			},
 			want: []string{"llama-vulkan", "cpu"},
 		},
@@ -181,17 +206,16 @@ func TestSelectFaceEngineOrderAndFallbackLog(t *testing.T) {
 				GOOS: "linux", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13040, Devices: []embedgpu.Device{rtx5070}},
 			},
-			want:    []string{"tensorrt-rtx", "cuda", "cpu"},
+			want:    []string{"tensorrt-rtx", "cpu"},
 			wantLog: "tensorrt-rtx is unavailable, running yunet.onnx on the CPU:",
 		},
 		{
-			name: "NVIDIA datacenter or WSL2",
+			name: "NVIDIA datacenter or WSL2 runs faces directly on CPU without fallback noise",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13040, WSL: true, Devices: []embedgpu.Device{a100}},
 			},
-			want:    []string{"cuda", "cpu"},
-			wantLog: "cuda is unavailable, running yunet.onnx on the CPU:",
+			want: []string{"cpu"},
 		},
 		{
 			name: "AMD Linux CPU only without fallback noise",

@@ -71,7 +71,7 @@ func TestRunProbeSubprocess(t *testing.T) {
 		assert.Empty(t, report.NVIDIA.Devices)
 		assert.NotEmpty(t, report.NVIDIA.Error)
 		assert.False(t, matchTensorRTRTX(report))
-		assert.False(t, matchCUDA(report))
+		assert.False(t, matchLlamaCUDA(report))
 	})
 
 	t.Run("caller cancellation aborts probe", func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestRunProbeSubprocess(t *testing.T) {
 			assert.Empty(t, report.NVIDIA.Devices)
 			assert.NotEmpty(t, report.NVIDIA.Error)
 			assert.False(t, matchTensorRTRTX(report))
-			assert.False(t, matchCUDA(report))
+			assert.False(t, matchLlamaCUDA(report))
 		})
 	}
 }

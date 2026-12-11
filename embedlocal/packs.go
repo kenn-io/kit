@@ -44,10 +44,7 @@ func probeBundleGPU(ctx context.Context, bundle string) (embedgpu.Report, error)
 	return report, nil
 }
 
-func planPacksFromReport(bundle string, report embedgpu.Report, packs []embedassets.GPUPack) packPlan {
-	if packs == nil {
-		packs = embedassets.PacksForProbe(report)
-	}
+func planPacksFromList(bundle string, packs []embedassets.GPUPack) packPlan {
 	var plan packPlan
 	for _, pack := range packs {
 		installed, err := embedassets.PackInstalled(bundle, pack, true)

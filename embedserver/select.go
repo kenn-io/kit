@@ -21,7 +21,7 @@ const (
 	coreMLRecognizerUnits = "CPUAndGPU"
 
 	packTensorRTRTX = embedassets.PackTensorRTRTX
-	packCUDA13      = embedassets.PackCUDA13
+	packLlamaCUDA   = embedassets.PackLlamaCUDA
 )
 
 // engineEnv carries host hardware facts, installed paths, and logging into the
@@ -31,7 +31,7 @@ type engineEnv struct {
 	modelDir       string
 	modelFile      string
 	library        string
-	cudaLibrary    string
+	llamaCUDALib   string
 	trtrtxDir      string
 	probe          embedgpu.Report
 	log            io.Writer
@@ -67,76 +67,22 @@ func defaultEngineEnv(dir, library string, probe embedgpu.Report, log io.Writer)
 			env.trtrtxDir = embedassets.GPUPackDir(bundleDir, pack.Name)
 		}
 	}
-	if pack, ok := embedassets.GPUPackByName(packCUDA13, probe.GOOS, probe.GOARCH); ok {
+	if pack, ok := embedassets.GPUPackByName(packLlamaCUDA, probe.GOOS, probe.GOARCH); ok {
 		if libPath, err := embedassets.VerifyPack(bundleDir, pack); err == nil {
-			env.cudaLibrary = libPath
+			env.llamaCUDALib = libPath
 		}
 	}
 	return env
 }
 
-// prepareProcessRuntime preloads conda-forge's GCC 15 libstdc++ (Linux) or sets
-// the pack DLL search path (Windows) before any engine opens, when a verified
-// CUDA 13.4 pack is present and eligible on this host.
-func prepareProcessRuntime(env engineEnv) {
-	if env.cudaLibrary != "" && matchCUDA(env.probe) {
-		_ = prepareLibraryDir(filepath.Dir(env.cudaLibrary))
-	}
-}
-
 // Hardware matchers driven strictly by factual embedgpu.Report fields.
 
-func nvidiaDriverReady(r embedgpu.Report) bool {
-	if r.NVIDIA.CUDADriver < 13000 {
-		return false
-	}
-	if r.NVIDIA.Driver != "" && embedgpu.CompareVersion(r.NVIDIA.Driver, "580") < 0 {
-		return false
-	}
-	return true
-}
-
-func supportsNVIDIAPacks(r embedgpu.Report) bool {
-	return (r.GOOS == "windows" && r.GOARCH == "amd64") ||
-		(r.GOOS == "linux" && (r.GOARCH == "amd64" || r.GOARCH == "arm64"))
-}
-
-// matchTensorRTRTX matches NVIDIA CC 8.6, 8.9, and 12.0+ cards on bare-metal
-// Windows x64 and Linux x64/arm64 with a CUDA 13 (driver 580+) driver.
 func matchTensorRTRTX(r embedgpu.Report) bool {
-	if !supportsNVIDIAPacks(r) || r.NVIDIA.WSL || !nvidiaDriverReady(r) {
-		return false
-	}
-	for _, dev := range r.NVIDIA.Devices {
-		if dev.TCC {
-			continue
-		}
-		cc, ok := embedgpu.Capability(dev.CC)
-		if ok && (cc == 86 || cc == 89 || cc >= 120) {
-			return true
-		}
-	}
-	return false
+	return embedassets.SupportsTensorRTRTX(r)
 }
 
-// matchCUDA matches NVIDIA CC 7.5+ cards (Turing through Blackwell/Grace) on
-// Windows x64 and Linux x64/arm64, including WSL2, with a CUDA 13 driver.
-func matchCUDA(r embedgpu.Report) bool {
-	_, ok := cudaDeviceIndex(r)
-	return ok
-}
-
-func cudaDeviceIndex(r embedgpu.Report) (int, bool) {
-	if !supportsNVIDIAPacks(r) || !nvidiaDriverReady(r) {
-		return 0, false
-	}
-	for _, dev := range r.NVIDIA.Devices {
-		cc, ok := embedgpu.Capability(dev.CC)
-		if ok && cc >= 75 {
-			return dev.Index, true
-		}
-	}
-	return 0, false
+func matchLlamaCUDA(r embedgpu.Report) bool {
+	return embedassets.SupportsLlamaCUDA(r)
 }
 
 func matchLlamaMetal(r embedgpu.Report) bool {
@@ -170,18 +116,14 @@ var defaultTextEngines = []textEngineSpec{
 		},
 	},
 	{
-		name:  "cuda",
-		pack:  packCUDA13,
-		match: matchCUDA,
+		name:  "llama-cuda",
+		pack:  packLlamaCUDA,
+		match: matchLlamaCUDA,
 		open: func(_ context.Context, env engineEnv, _ error) (textRuntime, error) {
-			if env.cudaLibrary == "" {
-				return nil, fmt.Errorf("pack %s is not installed", packCUDA13)
+			if env.llamaCUDALib == "" {
+				return nil, fmt.Errorf("pack %s is not installed", packLlamaCUDA)
 			}
-			devIndex, ok := cudaDeviceIndex(env.probe)
-			if !ok {
-				return nil, errors.New("no compatible CUDA device")
-			}
-			return openORTCUDA(env.cudaLibrary, filepath.Join(env.modelDir, "model.onnx"), devIndex, defaultCUDAMemLimit, true, env.log)
+			return openLlamaCUDATextRuntime(env.dir, env.library, env.llamaCUDALib)
 		},
 	},
 	{
@@ -232,21 +174,6 @@ var defaultFaceEngines = []faceEngineSpec{
 				return nil, fmt.Errorf("pack %s is not installed", packTensorRTRTX)
 			}
 			return openORTTensorRTRTX(env.library, env.modelFile, env.trtrtxDir, false, env.log)
-		},
-	},
-	{
-		name:  "cuda",
-		pack:  packCUDA13,
-		match: matchCUDA,
-		open: func(_ context.Context, env engineEnv) (*ort, error) {
-			if env.cudaLibrary == "" {
-				return nil, fmt.Errorf("pack %s is not installed", packCUDA13)
-			}
-			devIndex, ok := cudaDeviceIndex(env.probe)
-			if !ok {
-				return nil, errors.New("no compatible CUDA device")
-			}
-			return openORTCUDA(env.cudaLibrary, env.modelFile, devIndex, defaultCUDAMemLimit, false, env.log)
 		},
 	},
 	{

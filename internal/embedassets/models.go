@@ -129,7 +129,7 @@ var modelCatalog = []ModelSpec{
 		Revision:   revision,
 		OllamaName: TextModel,
 		DirName:    "nomic-embed-text-v1.5",
-		Engines:    []string{"tensorrt-rtx", "cuda", "llama-metal", "llama-vulkan", "cpu"},
+		Engines:    []string{"tensorrt-rtx", "llama-cuda", "llama-metal", "llama-vulkan", "cpu"},
 		Assets: []Asset{
 			{
 				Name:   "model.onnx",
@@ -169,7 +169,7 @@ var modelCatalog = []ModelSpec{
 		Revision: FaceRevision,
 		Recipe:   FaceRecipe,
 		DirName:  FaceModel,
-		Engines:  []string{"coreml", "tensorrt-rtx", "cuda", "cpu"},
+		Engines:  []string{"coreml", "tensorrt-rtx", "cpu"},
 		Assets: []Asset{
 			{
 				Name:   "glintr100.onnx",

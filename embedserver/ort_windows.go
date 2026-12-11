@@ -3,8 +3,6 @@
 package embedserver
 
 import (
-	"path/filepath"
-	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -44,25 +42,4 @@ func modelPath(path string) (unsafe.Pointer, any, error) {
 		return nil, nil, err
 	}
 	return unsafe.Pointer(&b[0]), b, nil
-}
-
-var (
-	dllDirMu sync.Mutex
-	dllDir   string
-)
-
-// prepareLibraryDir configures DLL search for a CUDA pack directory so lazy
-// cuDNN engine libraries resolve after ONNX Runtime's LoadLibraryEx returns.
-func prepareLibraryDir(dir string) error {
-	dir = filepath.Clean(dir)
-	dllDirMu.Lock()
-	defer dllDirMu.Unlock()
-	if dllDir == dir {
-		return nil
-	}
-	if err := windows.SetDllDirectory(dir); err != nil {
-		return err
-	}
-	dllDir = dir
-	return nil
 }
