@@ -428,7 +428,8 @@ func sortRuntimeRecords(records []RuntimeRecord) {
 // CleanupDead removes runtime files whose filename PID matches the record PID
 // and whose process is no longer alive (see RuntimeProcessAlive). Records this
 // caller can't judge (see AGENTS.md), malformed files, and PID-mismatched files
-// are left in place for human inspection.
+// are left in place for human inspection. An addressless record is also kept
+// while its filename PID is live.
 func (s RuntimeStore) CleanupDead() (int, error) {
 	prefix, err := s.validatePrefix()
 	if err != nil {
@@ -440,11 +441,34 @@ func (s RuntimeStore) CleanupDead() (int, error) {
 	}
 	removed := 0
 	for _, rec := range records {
-		if !RuntimeProcessAlive(rec) && os.Remove(rec.SourcePath) == nil {
+		if (rec.Address != "" || !ProcessAlive(rec.PID)) && !RuntimeProcessAlive(rec) && os.Remove(rec.SourcePath) == nil {
 			removed++
 		}
 	}
 	return removed, nil
+}
+
+type recordFile struct {
+	pid  int
+	path string
+}
+
+func (s RuntimeStore) recordFiles() ([]recordFile, error) {
+	entries, err := os.ReadDir(s.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read runtime dir: %w", err)
+	}
+	var files []recordFile
+	for _, entry := range entries {
+		pid, ok := pidFromName(s.prefix(), entry.Name())
+		if ok && !entry.IsDir() {
+			files = append(files, recordFile{pid: pid, path: filepath.Join(s.Dir, entry.Name())})
+		}
+	}
+	return files, nil
 }
 
 func pidFromName(prefix, name string) (int, bool) {
@@ -453,9 +477,9 @@ func pidFromName(prefix, name string) (int, bool) {
 		return 0, false
 	}
 	mid := strings.TrimSuffix(strings.TrimPrefix(name, filePrefix), ".json")
-	pid, err := strconv.Atoi(mid)
+	pid, err := strconv.ParseInt(mid, 10, 32)
 	if err != nil || pid <= 0 {
 		return 0, false
 	}
-	return pid, true
+	return int(pid), true
 }
