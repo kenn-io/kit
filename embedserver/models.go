@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
@@ -45,11 +44,10 @@ type models struct {
 	textSlots map[string]*textSlot
 	faceSlots map[string]*faceSlot
 	// openText loads a text model; tests replace it.
-	openText func(dir, library string) (*model, error)
-	// onCPUText runs once when a text model loads on the CPU rather than a GPU.
+	openText func(dir, library string, spec embedassets.ModelSpec) (*model, error)
+	// onCPUText lowers priority when CPU inference will not compete with a GPU model.
 	onCPUText     func()
 	onCPUTextOnce sync.Once
-	textBatchHint atomic.Int32
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -112,14 +110,11 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 			m.faceSlots[spec.Name] = &faceSlot{spec: spec, lock: make(chan struct{}, 1)}
 		}
 	}
-	m.openText = func(d, lib string) (*model, error) {
+	m.openText = func(d, lib string, spec embedassets.ModelSpec) (*model, error) {
 		e := m.env
 		e.dir, e.library = d, lib
-		if spec, ok := embedassets.LookupModel(embedassets.TextModel); ok {
-			e.allowedEngines = spec.Engines
-		}
 		// Model load outlives any single request; textModelFor checks ctx before and after.
-		return openTextModelWithEnv(context.Background(), e)
+		return openTextModelWithEnv(context.Background(), e, spec)
 	}
 	return m, nil
 }
@@ -150,15 +145,15 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		return nil, errModelsClosed
 	}
 	if slot.model == nil {
-		loaded, err := m.openText(m.dir, m.library)
+		loaded, err := m.openText(m.dir, m.library, spec)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
 		_, _ = fmt.Fprintln(m.log, spec.Name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
 		if loaded.cpu {
-			m.textBatchHint.Store(1)
-			if m.onCPUText != nil {
+			gpuHost := matchTensorRTRTX(m.env.probe) || matchCUDA(m.env.probe) || matchLlamaMetal(m.env.probe) || (matchLlamaVulkan(m.env.probe) && len(m.env.probe.Vendors) > 0)
+			if m.onCPUText != nil && (len(spec.Engines) > 1 || !gpuHost) {
 				m.onCPUTextOnce.Do(m.onCPUText)
 			}
 		}
@@ -208,7 +203,64 @@ func (m *models) batchTokens() int {
 }
 
 func (m *models) batchItemsHint() int {
-	return int(m.textBatchHint.Load())
+	return m.batchItemsHintFor(embedassets.TextModel)
+}
+
+func (m *models) batchItemsHintFor(name string) int {
+	slot := m.textSlots[name]
+	if slot == nil {
+		return 0
+	}
+	slot.lock <- struct{}{}
+	defer func() { <-slot.lock }()
+	if slot.model == nil {
+		return 0
+	}
+	return slot.model.batchItemsHint()
+}
+
+// textView directs one queue to a single model while models owns its lifetime.
+type textView struct {
+	models *models
+	name   string
+}
+
+func (v textView) Close() error { return nil }
+func (v textView) embed(ctx context.Context, text string) ([]float32, int, error) {
+	m, err := v.models.textModelFor(ctx, v.name)
+	if err != nil {
+		return nil, 0, err
+	}
+	return m.embed(ctx, text)
+}
+
+func (v textView) tokenize(ctx context.Context, text string) ([]int, error) {
+	m, err := v.models.textModelFor(ctx, v.name)
+	if err != nil {
+		return nil, err
+	}
+	return m.tokenizer.encode(text), nil
+}
+
+func (v textView) embedBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
+	m, err := v.models.textModelFor(ctx, v.name)
+	if err != nil {
+		return nil, err
+	}
+	return m.inferBatch(ctx, ids)
+}
+
+func (v textView) batchTokens() int {
+	slot := v.models.textSlots[v.name]
+	if slot == nil {
+		return 0
+	}
+	slot.lock <- struct{}{}
+	defer func() { <-slot.lock }()
+	if slot.model == nil {
+		return 0
+	}
+	return slot.model.batchTokens()
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {

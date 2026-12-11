@@ -17,7 +17,7 @@ type engine interface {
 	Close() error
 }
 
-// textRuntime encodes token IDs and returns the mean of the last hidden state.
+// textRuntime encodes token IDs and pools the last hidden state.
 type textRuntime interface {
 	infer(context.Context, []int) ([]float32, error)
 	// placement names the device that runs the model, and on the CPU why no
@@ -52,10 +52,11 @@ func loadModel(ctx context.Context, dir, library string) (engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openTextModelWithEnv(ctx, defaultEngineEnv(dir, library, probe, io.Discard))
+	spec, _ := embedassets.LookupModel(embedassets.TextModel)
+	return openTextModelWithEnv(ctx, defaultEngineEnv(dir, library, probe, io.Discard), spec)
 }
 
-func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
+func openTextModelWithEnv(ctx context.Context, env engineEnv, spec embedassets.ModelSpec) (*model, error) {
 	library, err := filepath.Abs(env.library)
 	if err != nil {
 		return nil, err
@@ -63,17 +64,19 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	if _, err := os.Stat(library); err != nil {
 		return nil, fmt.Errorf("ONNX Runtime library: %w", err)
 	}
-	cached, err := embedassets.InstalledModel(env.dir, embedassets.TextModel)
+	cached, err := embedassets.InstalledModel(env.dir, spec.Name)
 	if err != nil {
 		return nil, err
 	}
-	spec, _ := embedassets.LookupModel(embedassets.TextModel)
 	t, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"), spec.Text.MaxTokens)
 	if err != nil {
 		return nil, err
 	}
 	env.library = library
 	env.modelDir = cached
+	env.text = spec.Text
+	env.allowedEngines = spec.Engines
+	prepareProcessRuntime(env)
 	r, err := openTextRuntime(ctx, env)
 	if err != nil {
 		return nil, err

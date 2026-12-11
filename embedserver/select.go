@@ -38,6 +38,7 @@ type engineEnv struct {
 	allowedEngines []string
 	dynamicBatch   bool
 	coreMLUnits    string
+	text           *embedassets.TextSpec
 }
 
 type textEngineSpec struct {
@@ -144,7 +145,11 @@ var defaultTextEngines = []textEngineSpec{
 		name:  "cpu",
 		match: matchAlways,
 		open: func(_ context.Context, env engineEnv, priorErr error) (textRuntime, error) {
-			return openCPUText(env.modelDir, env.library, priorErr)
+			rt, err := openCPUText(env.modelDir, env.library, priorErr)
+			if err == nil && env.text != nil {
+				rt.dimensions, rt.pooling = env.text.Dimensions, env.text.Pooling
+			}
+			return rt, err
 		},
 	},
 }

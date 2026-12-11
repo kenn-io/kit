@@ -42,7 +42,7 @@ import (
 // conventionally ~/.kenn/embeddings, and own the confirmation prompt.
 type InstallOptions struct {
 	DataDir string
-	// Model selects TextModel (the default) or FaceModel.
+	// Model selects TextModel (the default), ArcticXSModel, or FaceModel.
 	Model string
 	// Confirm runs before base network downloads with the approximate missing
 	// bytes, including missing model files, the bundle allowance when

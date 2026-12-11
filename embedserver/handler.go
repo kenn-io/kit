@@ -25,7 +25,8 @@ type handler struct {
 	previews chan struct{}
 	log      io.Writer
 	// batches runs text for engines that batch; it is nil for the others.
-	batches *batcher
+	batches      *batcher
+	modelBatches map[string]*batcher
 }
 
 type batchHintEngine interface {
@@ -37,6 +38,13 @@ func (h *handler) batchItemsHint() int {
 		return hint.batchItemsHint()
 	}
 	return 0
+}
+
+func (h *handler) modelBatchItemsHint(name string) int {
+	if m, ok := h.engine.(*models); ok {
+		return m.batchItemsHintFor(name)
+	}
+	return h.batchItemsHint()
 }
 
 type request struct {
@@ -132,7 +140,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "encode failed", http.StatusInternalServerError)
 		return
 	}
-	if hint := h.batchItemsHint(); hint > 0 {
+	if hint := h.modelBatchItemsHint(spec.Name); hint > 0 {
 		w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -141,7 +149,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) embeddings(ctx context.Context, req request, inputs []string) (response, error) {
 	out := response{Object: "list", Model: req.Model, Data: make([]item, len(inputs))}
-	vectors, tokens, err := h.embedAll(ctx, inputs)
+	spec, _ := embedassets.LookupModel(req.Model)
+	vectors, tokens, err := h.embedAllFor(ctx, spec.Name, inputs)
 	if err != nil {
 		return out, err
 	}
@@ -159,8 +168,16 @@ func (h *handler) embeddings(ctx context.Context, req request, inputs []string) 
 // share one queue across requests; other engines take the gate per input,
 // so other requests run between batch items.
 func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, []int, error) {
+	return h.embedAllFor(ctx, embedassets.TextModel, inputs)
+}
+
+func (h *handler) embedAllFor(ctx context.Context, name string, inputs []string) ([][]float32, []int, error) {
 	tokens := make([]int, len(inputs))
-	if h.batches == nil {
+	batches := h.batches
+	if h.modelBatches != nil {
+		batches = h.modelBatches[name]
+	}
+	if batches == nil {
 		vectors := make([][]float32, len(inputs))
 		for i, text := range inputs {
 			v, n, err := h.embed(ctx, text)
@@ -176,13 +193,13 @@ func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, [
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		encoded, err := h.batches.engine.tokenize(ctx, text)
+		encoded, err := batches.engine.tokenize(ctx, text)
 		if err != nil {
 			return nil, nil, err
 		}
 		ids[i], tokens[i] = encoded, len(encoded)
 	}
-	vectors, err := h.batches.embed(ctx, ids)
+	vectors, err := batches.embed(ctx, ids)
 	return vectors, tokens, err
 }
 

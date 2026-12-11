@@ -41,7 +41,7 @@ func openTestModels(t *testing.T) *models {
 
 func TestModelsRejectTextAfterClose(t *testing.T) {
 	m := openTestModels(t)
-	m.openText = func(string, string) (*model, error) {
+	m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 		require.Fail(t, "a closed engine loaded the text model")
 		return nil, nil
 	}
@@ -66,7 +66,7 @@ func TestModelsCloseWaitsForLoadInProgress(t *testing.T) {
 		}
 		runtime := &closeCounter{record: record}
 		release := make(chan struct{})
-		m.openText = func(string, string) (*model, error) {
+		m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 			<-release
 			record("load done")
 			return &model{runtime: runtime}, nil
@@ -105,7 +105,7 @@ func TestModelsCancelWhileWaitingForTextLoad(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := openTestModels(t)
 		release := make(chan struct{})
-		m.openText = func(string, string) (*model, error) {
+		m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 			<-release
 			return &model{runtime: &closeCounter{}, tokenizer: &tokenizer{}}, nil
 		}

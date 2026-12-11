@@ -23,10 +23,11 @@ const Service = "kit-embed"
 // Version identifies the server runtime protocol.
 const Version = "1"
 
-// TextModel and FaceModel select installed model assets and server capabilities.
+// TextModel, ArcticXSModel, and FaceModel select installed assets and capabilities.
 const (
-	TextModel = embedassets.TextModel
-	FaceModel = embedassets.FaceModel
+	TextModel     = embedassets.TextModel
+	ArcticXSModel = embedassets.ArcticXSModel
+	FaceModel     = embedassets.FaceModel
 )
 
 // RestartRequiredError identifies a running server that cannot serve a model.
@@ -47,7 +48,7 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects TextModel (the default) or FaceModel.
+	// Model selects TextModel (the default), ArcticXSModel, or FaceModel.
 	Model string
 	// SkipOllama skips Ollama and discovers kennembed, starting it only when
 	// Executable is supplied.

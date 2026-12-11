@@ -22,6 +22,8 @@ type ort struct {
 	session      uintptr
 	providerName string
 	assignment   string
+	dimensions   int
+	pooling      embedassets.PoolingKind
 
 	// Fixed-shape GPU text batching state (TensorRT RTX).
 	batched       bool
@@ -55,7 +57,7 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &ort{rt: rt, providerName: cpuProvider}
+	o := &ort{rt: rt, providerName: cpuProvider, dimensions: 768, pooling: embedassets.PoolingMean}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, o.Close())
@@ -449,8 +451,8 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	if err := o.rt.check(o.rt.tensorData(output, &data)); err != nil {
 		return nil, err
 	}
-	hidden := unsafe.Slice((*float32)(data), len(ids)*768)
-	return poolText(hidden, len(ids), 768, embedassets.PoolingMean), nil
+	hidden := unsafe.Slice((*float32)(data), len(ids)*o.dimensions)
+	return poolText(hidden, len(ids), o.dimensions, o.pooling), nil
 }
 
 func poolText(hidden []float32, tokens, dimensions int, pooling embedassets.PoolingKind) []float32 {

@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"image"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/internal/embedgpu"
 	"go.kenn.io/kit/internal/embedtest"
 )
 
@@ -26,15 +30,59 @@ func TestNativeParity(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
 	}
-	samples := embedtest.Load(t, "testdata/ollama.json")
-	e, err := loadModel(t.Context(), dir, library)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, e.Close()) }()
-	for _, sample := range samples {
-		actual, tokens, err := e.embed(t.Context(), sample.Input)
+	for _, order := range [][]string{{embedassets.TextModel, embedassets.ArcticXSModel}, {embedassets.ArcticXSModel, embedassets.TextModel}} {
+		e, err := loadModels(t.Context(), dir, library)
 		require.NoError(t, err)
-		assert.Equal(t, sample.Tokens, tokens, sample.Input)
-		sample.AssertParity(t, actual)
+		local := newLocal(e)
+		for _, name := range order {
+			fixture := "testdata/ollama.json"
+			if name == embedassets.ArcticXSModel {
+				fixture = "testdata/arctic-xs.json"
+			}
+			for _, sample := range embedtest.Load(t, fixture) {
+				body, err := json.Marshal(map[string]string{"model": name, "input": sample.Input})
+				require.NoError(t, err)
+				response := httptest.NewRecorder()
+				local.h.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(string(body))))
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				var result struct {
+					Data []struct {
+						Embedding []float32 `json:"embedding"`
+					} `json:"data"`
+					Usage struct {
+						Prompt int `json:"prompt_tokens"`
+					} `json:"usage"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+				require.Len(t, result.Data, 1)
+				assert.Equal(t, sample.Tokens, result.Usage.Prompt, sample.Input)
+				sample.AssertParity(t, result.Data[0].Embedding)
+			}
+		}
+		require.NoError(t, local.Close())
+	}
+}
+
+func BenchmarkNativeText(b *testing.B) {
+	dir, library := os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
+	if dir == "" || library == "" {
+		b.Skip("native model assets are unset")
+	}
+	for _, name := range []string{embedassets.TextModel, embedassets.ArcticXSModel} {
+		b.Run(name, func(b *testing.B) {
+			spec, _ := embedassets.LookupModel(name)
+			spec.Engines = []string{"cpu"}
+			env := defaultEngineEnv(dir, library, embedgpu.Report{}, os.Stderr)
+			m, err := openTextModelWithEnv(b.Context(), env, spec)
+			require.NoError(b, err)
+			defer func() { require.NoError(b, m.Close()) }()
+			text := strings.Repeat("The agent inspected the repository and updated the implementation. ", 12)
+			b.ResetTimer()
+			for b.Loop() {
+				_, _, err = m.embed(b.Context(), text)
+				require.NoError(b, err)
+			}
+		})
 	}
 }
 

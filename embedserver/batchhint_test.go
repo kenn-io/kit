@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
 )
 
@@ -150,7 +151,7 @@ func TestServeEngineDependentHintAndPriority(t *testing.T) {
 			require.NoError(t, os.WriteFile(lib, nil, 0o600))
 			m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
 			require.NoError(t, err)
-			m.openText = func(string, string) (*model, error) {
+			m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 				if tc.cpu {
 					return &model{runtime: &fakeTextRT{place: "CPU (ONNX Runtime)"}, tokenizer: &tokenizer{maxTokens: 2048}, cpu: true}, nil
 				}

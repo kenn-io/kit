@@ -1,0 +1,163 @@
+package embedserver
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/internal/embedgpu"
+)
+
+type widthRuntime int
+
+func (r widthRuntime) infer(context.Context, []int) ([]float32, error) {
+	v := make([]float32, r)
+	v[0] = 1
+	return v, nil
+}
+func (widthRuntime) placement() string { return "test" }
+func (widthRuntime) Close() error      { return nil }
+
+type blockedRuntime struct{ started, release chan struct{} }
+
+func (r blockedRuntime) infer(ctx context.Context, _ []int) ([]float32, error) {
+	close(r.started)
+	select {
+	case <-r.release:
+		return widthRuntime(384).infer(ctx, nil)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func (blockedRuntime) placement() string { return "test" }
+func (blockedRuntime) Close() error      { return nil }
+
+func TestTextModelsHaveIndependentQueues(t *testing.T) {
+	lib := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(lib, nil, 0o600))
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
+	require.NoError(t, err)
+	blocked := blockedRuntime{started: make(chan struct{}), release: make(chan struct{})}
+	m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
+		var rt textRuntime = widthRuntime(spec.Text.Dimensions)
+		if spec.Name == embedassets.ArcticXSModel {
+			rt = blocked
+		}
+		return &model{runtime: rt, tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}}, nil
+	}
+	local := newLocal(m)
+	arctic := &Local{h: local.h, name: embedassets.ArcticXSModel, view: true}
+	done := make(chan error, 1)
+	go func() {
+		_, err := arctic.Encode(t.Context(), 0, []embedclient.Input{{Role: "document", Text: "arctic"}})
+		done <- err
+	}()
+	defer func() { close(blocked.release); <-done; require.NoError(t, local.Close()) }()
+	started := false
+	select {
+	case <-blocked.started:
+		started = true
+	case <-time.After(5 * time.Second):
+	}
+	require.True(t, started, "arctic did not start")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	vec, err := local.Encode(ctx, 0, []embedclient.Input{{Role: "document", Text: "nomic"}})
+	require.NoError(t, err)
+	require.Len(t, vec[0], 768)
+}
+
+func TestServeRoutesTextModels(t *testing.T) {
+	lib := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(lib, nil, 0o600))
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{GOOS: "darwin", GOARCH: "arm64"}, io.Discard)
+	require.NoError(t, err)
+	m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
+		return &model{runtime: widthRuntime(spec.Text.Dimensions), tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: spec.Name == embedassets.ArcticXSModel}, nil
+	}
+	var lowered atomic.Int32
+	ctx, cancel := context.WithCancel(t.Context())
+	record, done := startServeWithModels(t, ctx, m, func() { lowered.Add(1) })
+	defer func() { cancel(); require.NoError(t, <-done) }()
+	base := record.Endpoint().BaseURL() + "/v1"
+	for _, tc := range []struct {
+		route, body, hint string
+		width             int
+	}{
+		{"/embeddings", `{"model":"snowflake-arctic-embed:xs","input":"hello"}`, "1", 384},
+		{"/embed", `{"model":"snowflake-arctic-embed-xs","inputs":[{"role":"document","text":"hello"}]}`, "1", 384},
+		{"/embeddings", `{"model":"nomic-embed-text","input":"hello"}`, "", 768},
+		{"/embed", `{"model":"nomic-embed-text","inputs":[{"role":"document","text":"hello"}]}`, "", 768},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+tc.route, strings.NewReader(tc.body))
+		require.NoError(t, err)
+		res, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		var data struct {
+			Data []struct {
+				Embedding []float32 `json:"embedding"`
+			} `json:"data"`
+		}
+		require.Equal(t, http.StatusOK, res.StatusCode)
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&data))
+		require.NoError(t, res.Body.Close())
+		require.Len(t, data.Data, 1)
+		assert.Len(t, data.Data[0].Embedding, tc.width)
+		assert.Equal(t, tc.hint, res.Header.Get(embedclient.BatchItemsHeader))
+	}
+	assert.EqualValues(t, 0, lowered.Load())
+	for _, tc := range []struct{ route, body string }{
+		{"/embeddings", `{"model":"snowflake-arctic-embed-xs","dimensions":768,"input":"hello"}`},
+		{"/embed", `{"model":"snowflake-arctic-embed-xs","dimensions":768,"inputs":[{"role":"document","text":"hello"}]}`},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+tc.route, strings.NewReader(tc.body))
+		require.NoError(t, err)
+		res, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, res.StatusCode)
+		require.NoError(t, res.Body.Close())
+	}
+	view := &Local{h: newLocal(m).h, name: embedassets.ArcticXSModel, view: true}
+	_, err = view.Encode(t.Context(), 768, []embedclient.Input{{Role: "document", Text: "x"}})
+	assert.ErrorIs(t, err, embedclient.ErrInvalidDimensions)
+}
+
+func TestArcticPriorityByHost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		probe embedgpu.Report
+		lower bool
+	}{
+		{"linux without gpu", embedgpu.Report{GOOS: "linux", GOARCH: "amd64"}, true},
+		{"linux hardware adapter", embedgpu.Report{GOOS: "linux", GOARCH: "amd64", Vendors: []embedgpu.Vendor{{VendorID: embedgpu.VendorAMD}}}, false},
+		{"apple silicon", embedgpu.Report{GOOS: "darwin", GOARCH: "arm64"}, false},
+		{"cuda", embedgpu.Report{GOOS: "linux", GOARCH: "amd64", NVIDIA: embedgpu.NVIDIA{CUDADriver: 13000, Devices: []embedgpu.Device{{CC: "8.6"}}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lib := filepath.Join(t.TempDir(), "runtime")
+			require.NoError(t, os.WriteFile(lib, nil, 0o600))
+			m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, tc.probe, io.Discard)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, m.Close()) }()
+			m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
+				return &model{runtime: widthRuntime(spec.Text.Dimensions), tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: true}, nil
+			}
+			var lowered bool
+			m.onCPUText = func() { lowered = true }
+			_, err = m.textModelFor(t.Context(), embedassets.ArcticXSModel)
+			require.NoError(t, err)
+			assert.Equal(t, tc.lower, lowered)
+		})
+	}
+}

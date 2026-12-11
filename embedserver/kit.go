@@ -19,12 +19,17 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 const maxRequestBody = 64 << 20
 
 // Local runs the built-in text model without starting an HTTP service.
-type Local struct{ h *handler }
+type Local struct {
+	h    *handler
+	name string
+	view bool
+}
 
 // NewLocal opens the model engine. The caller must close it after calls finish.
 func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
@@ -37,31 +42,43 @@ func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
 
 func newLocal(e engine) *Local {
 	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
-	if b, ok := e.(batchEngine); ok {
+	if m, ok := e.(*models); ok {
+		h.modelBatches = make(map[string]*batcher)
+		for name := range m.textSlots {
+			h.modelBatches[name] = newBatcher(context.Background(), textView{m, name})
+		}
+	} else if b, ok := e.(batchEngine); ok {
 		// Batches hold inputs from several requests, so no one request's
 		// cancellation may stop them; close waits for them instead.
 		h.batches = newBatcher(context.Background(), b)
 	}
-	return &Local{h: h}
+	return &Local{h: h, name: embedassets.TextModel}
 }
 
 // Close releases the model engine after active calls finish.
 func (l *Local) Close() error {
+	if l.view {
+		return nil
+	}
 	l.h.gate <- struct{}{}
 	defer func() { <-l.h.gate }()
 	if l.h.batches != nil {
 		l.h.batches.close()
+	}
+	for _, b := range l.h.modelBatches {
+		b.close()
 	}
 	return l.h.engine.Close()
 }
 
 // Encode encodes text as given. The built-in model does not support media.
 func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
-	if dims == 0 {
-		dims = 768
-	}
-	if dims < 1 || dims > 768 {
+	spec, ok := embedassets.LookupModel(l.name)
+	if !ok || spec.Text == nil || !spec.Text.ValidDimensions(dims) {
 		return nil, embedclient.ErrInvalidDimensions
+	}
+	if dims == 0 {
+		dims = spec.Text.Dimensions
 	}
 	if err := validateLocalInputs(inputs); err != nil {
 		return nil, err
@@ -70,7 +87,7 @@ func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input
 	for i, input := range inputs {
 		texts[i] = input.Text
 	}
-	out, _, err := l.h.embedAll(ctx, texts)
+	out, _, err := l.h.embedAllFor(ctx, spec.Name, texts)
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +136,10 @@ func encodeEmbedding(v []float32, format string) any {
 
 // Handler serves the Kit embedding HTTP contract for the named models.
 func Handler(backend embedclient.Backend, models []string) http.Handler {
+	return handlerForModels(func(string) embedclient.Backend { return backend }, models)
+}
+
+func handlerForModels(backend func(string) embedclient.Backend, models []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !checkKitRoute(w, r, false) {
 			return
@@ -169,7 +190,7 @@ func checkKitRoute(w http.ResponseWriter, r *http.Request, lookup bool) bool {
 	return true
 }
 
-func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure), store func([]embedclient.Input, [][]float32)) {
+func serveKit(w http.ResponseWriter, r *http.Request, backendFor func(string) embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure), store func([]embedclient.Input, [][]float32)) {
 	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
 	body, ok := readBody(w, r, maxBody)
 	if !ok {
@@ -225,6 +246,7 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		return
 	}
 	req.Dimensions = dims
+	backend := backendFor(req.Model)
 	vectors, err := backend.Encode(r.Context(), req.Dimensions, req.Inputs)
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -289,7 +311,7 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		}
 	}
 	if local, ok := backend.(*Local); ok {
-		if hint := local.h.batchItemsHint(); hint > 0 {
+		if hint := local.h.modelBatchItemsHint(local.name); hint > 0 {
 			w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
 		}
 	}

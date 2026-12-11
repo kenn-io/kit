@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedassets"
 )
@@ -20,8 +21,8 @@ import (
 // Runtime records use the kit-embed prefix in DataDir.
 type Options struct {
 	DataDir, Listen, Library string
-	// OnCPUText, if non-nil, runs once when a text model loads on the CPU
-	// rather than a GPU.
+	// OnCPUText, if non-nil, runs once when Nomic loads on the CPU or a
+	// CPU-only host loads another text model.
 	OnCPUText func()
 }
 
@@ -116,7 +117,10 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	local := newLocal(engine)
 	embeddings := local.h
 	embeddings.log = os.Stderr
-	kitHandler := Handler(local, embedassets.TextAliases())
+	kitHandler := handlerForModels(func(name string) embedclient.Backend {
+		spec, _ := embedassets.LookupModel(name)
+		return &Local{h: local.h, name: spec.Name, view: true}
+	}, embedassets.TextAliases())
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +177,9 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	embeddings.gate <- struct{}{}
 	if embeddings.batches != nil {
 		embeddings.batches.close()
+	}
+	for _, b := range embeddings.modelBatches {
+		b.close()
 	}
 	return err
 }
