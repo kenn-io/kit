@@ -50,6 +50,8 @@ func WithCodexExecutable(ctx context.Context, path string) context.Context {
 
 // ApproveNewCodexHooks records trust for newly installed, owned hooks after the
 // application has obtained consent. Callers must serialize hook config edits.
+// The check must report the same workspace as workspace. For Hooks items, set
+// InstallOptions.WorkspaceDir to workspace; an empty value uses the process directory.
 // The returned status reports any hooks that still need review in /hooks.
 // If the check or trust write fails after installation, a retry treats those
 // hooks as pre-existing; review them in Codex with /hooks.
@@ -83,6 +85,8 @@ func ApproveNewCodexHooks(ctx context.Context, workspace string, install func(co
 		return status, nil
 	}
 	type identity struct{ path, hash string }
+	// An identical pre-existing hook may have moved, so a count alone cannot
+	// distinguish it from a new duplicate. Leave both for review in /hooks.
 	existing := make(map[identity]bool, len(before))
 	for _, hook := range before {
 		existing[identity{hook.SourcePath, hook.CurrentHash}] = true
