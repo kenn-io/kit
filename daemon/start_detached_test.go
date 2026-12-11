@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,14 +23,10 @@ func TestStartDetachedHelper(t *testing.T) {
 		t.Skip("helper process for TestStartDetachedRunsChild")
 	}
 	release := os.Getenv("KIT_DAEMON_TEST_RELEASE")
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(release); err == nil {
-			break
-		}
-		require.True(t, time.Now().Before(deadline), "launcher exit was never reported")
-		time.Sleep(25 * time.Millisecond) //nolint:kennlint // sleeptest: polls a file written by the grandparent test process
-	}
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(release)
+		return err == nil
+	}, 10*time.Second, 25*time.Millisecond, "launcher exit was never reported")
 	input, err := io.ReadAll(os.Stdin)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(marker, append([]byte("read:"), input...), 0o600))
@@ -89,14 +86,27 @@ func TestStartDetachedRunsChild(t *testing.T) {
 			require.NoError(t, err, "launcher failed: %s", output)
 			require.NoError(t, os.WriteFile(release, nil, 0o600))
 
-			deadline := time.Now().Add(10 * time.Second)
-			for {
-				if got, err := os.ReadFile(marker); err == nil && string(got) == tt.want {
-					return
-				}
-				require.True(t, time.Now().Before(deadline), "detached child never copied its stdin to the marker file")
-				time.Sleep(25 * time.Millisecond) //nolint:kennlint // sleeptest: polls a marker written by a detached child process
-			}
+			require.Eventually(t, func() bool {
+				got, err := os.ReadFile(marker)
+				return err == nil && string(got) == tt.want
+			}, 10*time.Second, 25*time.Millisecond, "detached child never copied its stdin to the marker file")
 		})
 	}
+}
+
+// A Go child opens the null device over a closed stdin itself, so only a
+// non-Go child can tell empty input from closed input.
+func TestStartDetachedNilStdinIsOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs /bin/sh")
+	}
+	marker := filepath.Join(t.TempDir(), "marker")
+	require.NoError(t, daemon.StartDetached(t.Context(), daemon.StartDetachedOptions{
+		Executable: "/bin/sh",
+		Args:       []string{"-c", `exec 3<&0 && printf open > "$1"`, "sh", marker},
+	}))
+	require.Eventually(t, func() bool {
+		got, err := os.ReadFile(marker)
+		return err == nil && string(got) == "open"
+	}, 10*time.Second, 25*time.Millisecond, "detached child started with its stdin closed")
 }
