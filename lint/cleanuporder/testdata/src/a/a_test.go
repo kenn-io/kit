@@ -240,3 +240,35 @@ func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
 	startFromPair(t, active, inactive)
 	inactive.Close() // want "use t.Cleanup"
 }
+
+func TestTempDirAlreadyRegistered(t *testing.T) {
+	_ = t.TempDir()
+	a := newAgent(t)
+	a.path = t.TempDir()
+}
+
+func TestMultipleHelperCalls(t *testing.T) {
+	first, second := newAgent(t), newAgent(t)
+	first.path = t.TempDir()  // want "create the temporary directory"
+	second.path = t.TempDir() // want "create the temporary directory"
+}
+
+func TestMultipleHelperDeclarations(t *testing.T) {
+	var first, second = newAgent(t), newAgent(t)
+	first.path = t.TempDir()  // want "create the temporary directory"
+	second.path = t.TempDir() // want "create the temporary directory"
+}
+
+func TestConditionalTempDirDoesNotEstablishCleanup(t *testing.T) {
+	if false {
+		_ = t.TempDir()
+	}
+	a := newAgent(t)
+	a.path = t.TempDir() // want "create the temporary directory"
+}
+
+func TestStandaloneTempDirAlreadyRegistered(t *testing.T) {
+	t.TempDir()
+	a := newAgent(t)
+	a.path = t.TempDir()
+}

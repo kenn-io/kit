@@ -1148,7 +1148,7 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 		fallsThrough := fc.walkLoop(label, false, nonEmpty, singleIter, nil, func(st *wallState) bool {
 			fc.clearIdent(s.Key, st)
 			fc.clearIdent(s.Value, st)
-			if obj := fc.identObj(s.Value); obj != nil && isFuncOrFuncSliceType(obj.Type()) && len(rangeCallables) > 0 {
+			if obj := astutil.IdentObject(fc.pass, s.Value); obj != nil && isFuncOrFuncSliceType(obj.Type()) && len(rangeCallables) > 0 {
 				st.callables[obj] = cloneCallables(rangeCallables)
 			}
 			return fc.walkBlock(s.Body, st)
@@ -1860,7 +1860,7 @@ func (fc *funcChecker) currentFuncLit() *ast.FuncLit {
 }
 
 func (fc *funcChecker) resolveTestObj(expr ast.Expr, state *wallState) types.Object {
-	obj := fc.identObj(expr)
+	obj := astutil.IdentObject(fc.pass, expr)
 	if obj == nil {
 		return nil
 	}
@@ -2264,7 +2264,7 @@ func (fc *funcChecker) applyValueSpec(vs *ast.ValueSpec, state *wallState) {
 func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
-			if obj := fc.identObj(s.Lhs[0]); obj != nil {
+			if obj := astutil.IdentObject(fc.pass, s.Lhs[0]); obj != nil {
 				flags := fc.exprFlags(s.Rhs[0], state) &^ flagWallTime
 				if flags != 0 {
 					state.origins[obj] |= flags
@@ -2277,7 +2277,7 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 	objs := make([]types.Object, len(s.Lhs))
 	discard := make([]bool, len(s.Lhs))
 	for i, lhs := range s.Lhs {
-		objs[i] = fc.identObj(lhs)
+		objs[i] = astutil.IdentObject(fc.pass, lhs)
 		id, ok := ast.Unparen(lhs).(*ast.Ident)
 		discard[i] = ok && id.Name == "_"
 	}
@@ -2404,16 +2404,8 @@ func setWallOrigin(state *wallState, obj types.Object, flags originFlags) {
 	}
 }
 
-func (fc *funcChecker) identObj(expr ast.Expr) types.Object {
-	id, ok := ast.Unparen(expr).(*ast.Ident)
-	if !ok || id.Name == "_" {
-		return nil
-	}
-	return fc.pass.TypesInfo.ObjectOf(id)
-}
-
 func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
-	if obj := fc.identObj(expr); obj != nil {
+	if obj := astutil.IdentObject(fc.pass, expr); obj != nil {
 		delete(state.origins, obj)
 		state.assignCallables(obj, nil)
 		if astutil.IsTestingType(obj.Type(), "T", "TB") {

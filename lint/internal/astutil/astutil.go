@@ -128,11 +128,8 @@ func IsTestingType(typ types.Type, names ...string) bool {
 // IdentObject returns the object defined or used by an identifier expression.
 func IdentObject(pass *analysis.Pass, expr ast.Expr) types.Object {
 	id, ok := ast.Unparen(expr).(*ast.Ident)
-	if !ok || id == nil {
+	if !ok || id == nil || id.Name == "_" {
 		return nil
 	}
-	if obj := pass.TypesInfo.Defs[id]; obj != nil {
-		return obj
-	}
-	return pass.TypesInfo.Uses[id]
+	return pass.TypesInfo.ObjectOf(id)
 }
