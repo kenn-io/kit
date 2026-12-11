@@ -3,6 +3,10 @@ package agentmcp
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os/exec"
 
 	"go.kenn.io/kit/internal/codexapp"
 )
@@ -18,7 +22,15 @@ func checkCodex(ctx context.Context, name string, config codexConfig, result Che
 	executable := codexapp.Executable(ctx)
 	client, err := codexapp.Start(ctx, executable, "", codexapp.DefaultLimit)
 	if err != nil {
-		return checkProbeError(err, result, executable)
+		result = checkProbeError(err, result)
+		switch {
+		case executable == "codex":
+		case errors.Is(err, fs.ErrPermission):
+			result.NextStep = fmt.Sprintf("Make the Codex executable %q executable", executable)
+		case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+			result.NextStep = fmt.Sprintf("Correct the Codex executable path %q", executable)
+		}
+		return result
 	}
 	defer client.Close()
 	var listed struct {
@@ -29,7 +41,7 @@ func checkCodex(ctx context.Context, name string, config codexConfig, result Che
 		} `json:"data"`
 	}
 	if err := client.Call("mcpServerStatus/list", map[string]any{"serverName": name}, &listed); err != nil {
-		return checkProbeError(err, result, "")
+		return checkProbeError(err, result)
 	}
 	for _, server := range listed.Data {
 		if server.Name != name {
