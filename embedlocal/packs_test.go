@@ -23,7 +23,7 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 	dir := t.TempDir()
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
 	require.NoError(t, os.MkdirAll(pinned, 0o700))
-	for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+	for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
 		mode := os.FileMode(0o600)
 		if name == embedassets.ExecutableName() {
 			mode = 0o700

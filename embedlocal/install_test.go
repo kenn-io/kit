@@ -33,10 +33,18 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http.Client, func() (embedassets.Asset, error), []embedassets.Asset, *sync.Map, func()) {
+func pinnedNativeFiles(t *testing.T) []string {
+	t.Helper()
+	files, err := embedassets.CurrentBundleNativeFiles()
+	require.NoError(t, err)
+	return files
+}
+
+func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http.Client, func() (embedassets.Bundle, error), []embedassets.Asset, *sync.Map, func()) {
 	t.Helper()
 	var archive bytes.Buffer
-	names := append(embedassets.NativeFiles(), embedassets.ExecutableName())
+	nativeFiles := pinnedNativeFiles(t)
+	names := append(slices.Clone(nativeFiles), embedassets.ExecutableName())
 	suffix := ".tar.gz"
 	if runtime.GOOS == "windows" {
 		suffix = ".zip"
@@ -98,12 +106,15 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 	t.Cleanup(server.Close)
 	transport := server.Client().Transport.(*http.Transport).Clone()
 	t.Cleanup(transport.CloseIdleConnections)
-	bundle := func() (embedassets.Asset, error) {
-		return embedassets.Asset{
-			Name:   name,
-			URL:    server.URL + "/archive",
-			Digest: hex.EncodeToString(digest[:]),
-			Size:   int64(archive.Len()),
+	bundle := func() (embedassets.Bundle, error) {
+		return embedassets.Bundle{
+			Asset: embedassets.Asset{
+				Name:   name,
+				URL:    server.URL + "/archive",
+				Digest: hex.EncodeToString(digest[:]),
+				Size:   int64(archive.Len()),
+			},
+			NativeFiles: slices.Clone(nativeFiles),
 		}, nil
 	}
 	sum := sha256.Sum256(modelFixture)
@@ -147,12 +158,13 @@ func TestCheckBundle(t *testing.T) {
 	for _, damage := range []string{"missing runtime", "empty executable", "execute permission"} {
 		t.Run(damage, func(t *testing.T) {
 			dir := t.TempDir()
-			for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+			nativeFiles := pinnedNativeFiles(t)
+			for _, name := range append(slices.Clone(nativeFiles), embedassets.ExecutableName()) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0o755))
 			}
 			switch damage {
 			case "missing runtime":
-				require.NoError(t, os.Remove(filepath.Join(dir, embedassets.LibraryName())))
+				require.NoError(t, os.Remove(filepath.Join(dir, nativeFiles[0])))
 			case "empty executable":
 				require.NoError(t, os.Truncate(filepath.Join(dir, embedassets.ExecutableName()), 0))
 			case "execute permission":
@@ -177,7 +189,7 @@ func TestInstallRepairsSharedCopy(t *testing.T) {
 			before := requestCount(calls, "/archive")
 			switch repair {
 			case "missing runtime":
-				require.NoError(t, os.Remove(filepath.Join(filepath.Dir(result.Executable), embedassets.LibraryName())))
+				require.NoError(t, os.Remove(filepath.Join(filepath.Dir(result.Executable), pinnedNativeFiles(t)[0])))
 			case "model only":
 				require.NoError(t, os.Remove(filepath.Join(embedassets.ModelDir(opts.DataDir), "tokenizer.json")))
 			case "offline":
@@ -463,8 +475,9 @@ func TestInstallReusesNewestTextBundle(t *testing.T) {
 			require.NoError(t, os.Rename(filepath.Dir(current.Executable), filepath.Join(opts.DataDir, "bin", tc.versions[0])))
 			bundleDir := filepath.Join(opts.DataDir, "bin", tc.versions[1])
 			require.NoError(t, os.MkdirAll(bundleDir, 0o700))
-			for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
-				if tc.broken && name == embedassets.LibraryName() {
+			nativeFiles := pinnedNativeFiles(t)
+			for _, name := range append(slices.Clone(nativeFiles), embedassets.ExecutableName()) {
+				if tc.broken && name == nativeFiles[0] {
 					continue
 				}
 				require.NoError(t, os.WriteFile(filepath.Join(bundleDir, name), []byte("fixture"), 0o755))
@@ -511,7 +524,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 			if tc.name == "older and newer bundles" {
 				newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
 				require.NoError(t, os.MkdirAll(newer, 0o700))
-				for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+				for _, name := range append(slices.Clone(pinnedNativeFiles(t)), embedassets.ExecutableName()) {
 					require.NoError(t, os.WriteFile(filepath.Join(newer, name), []byte("fixture"), 0o755))
 				}
 			}
@@ -663,8 +676,115 @@ func TestInstallRejectsUnsupportedPlatform(t *testing.T) {
 			return false, nil
 		},
 	}
-	_, err := install(t.Context(), opts, client, func() (embedassets.Asset, error) {
-		return embedassets.BundleAsset("plan9", "amd64")
+	_, err := install(t.Context(), opts, client, func() (embedassets.Bundle, error) {
+		return embedassets.PinnedBundle("plan9", "amd64")
 	}, nil)
 	require.ErrorContains(t, err, "plan9/amd64")
+}
+
+func TestInstallPinnedBundleMetadataAndOfflineReuse(t *testing.T) {
+	pinnedMeta, err := embedassets.CurrentBundle()
+	require.NoError(t, err)
+	// Confirm the currently pinned v0.48.2-face.7 bundle carries 1.23.2 metadata on Unix.
+	switch runtime.GOOS {
+	case "darwin":
+		require.Equal(t, []string{"libonnxruntime.1.23.2.dylib"}, pinnedMeta.NativeFiles)
+	case "linux":
+		require.Equal(t, []string{"libonnxruntime.so.1.23.2"}, pinnedMeta.NativeFiles)
+	case "windows":
+		require.Equal(t, []string{"onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}, pinnedMeta.NativeFiles)
+	}
+	var archive bytes.Buffer
+	names := append(slices.Clone(pinnedMeta.NativeFiles), embedassets.ExecutableName())
+	suffix := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		suffix = ".zip"
+		writer := zip.NewWriter(&archive)
+		for _, name := range names {
+			out, err := writer.Create(name)
+			require.NoError(t, err)
+			_, err = out.Write([]byte("fixture"))
+			require.NoError(t, err)
+		}
+		require.NoError(t, writer.Close())
+	} else {
+		compressor := gzip.NewWriter(&archive)
+		writer := tar.NewWriter(compressor)
+		for _, name := range names {
+			require.NoError(t, writer.WriteHeader(&tar.Header{Name: name, Size: 7, Mode: 0o755}))
+			_, err := writer.Write([]byte("fixture"))
+			require.NoError(t, err)
+		}
+		require.NoError(t, writer.Close())
+		require.NoError(t, compressor.Close())
+	}
+	sum := sha256.Sum256(archive.Bytes())
+	modelSum := sha256.Sum256(modelFixture)
+	var archiveHits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/archive":
+			archiveHits.Add(1)
+			_, _ = w.Write(archive.Bytes())
+		case "/model.onnx", "/tokenizer.json":
+			_, _ = w.Write(modelFixture)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	assets := []embedassets.Asset{
+		{Name: "model.onnx", URL: server.URL + "/model.onnx", Digest: hex.EncodeToString(modelSum[:]), Size: int64(len(modelFixture))},
+		{Name: "tokenizer.json", URL: server.URL + "/tokenizer.json", Digest: hex.EncodeToString(modelSum[:]), Size: int64(len(modelFixture))},
+	}
+	resolve := func() (embedassets.Bundle, error) {
+		return embedassets.Bundle{
+			Asset: embedassets.Asset{
+				Name:   "kennembed_" + strings.TrimPrefix(embedassets.BundleTag, "v") + "_" + runtime.GOOS + "_" + runtime.GOARCH + suffix,
+				URL:    server.URL + "/archive",
+				Digest: hex.EncodeToString(sum[:]),
+				Size:   int64(archive.Len()),
+			},
+			NativeFiles: slices.Clone(pinnedMeta.NativeFiles),
+		}, nil
+	}
+	dir := t.TempDir()
+	inst, err := install(t.Context(), InstallOptions{
+		DataDir: dir,
+		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+	}, server.Client(), resolve, assets)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "bin", embedassets.BundleTag, embedassets.ExecutableName()), inst.Executable)
+	assert.Equal(t, int64(1), archiveHits.Load())
+
+	// Offline reuse must succeed without network or confirmation.
+	server.Close()
+	reused, err := install(t.Context(), InstallOptions{
+		DataDir: dir,
+		Confirm: func(context.Context, int64) (bool, error) {
+			require.FailNow(t, "complete pinned bundle must reuse offline without confirmation")
+			return false, nil
+		},
+	}, server.Client(), resolve, assets)
+	require.NoError(t, err)
+	assert.Equal(t, inst, reused)
+
+	// A cached newer bundle containing the 1.32.0 runtime is also reusable offline.
+	if runtime.GOOS != "windows" {
+		newerDir := filepath.Join(dir, "bin", "v0.99.0")
+		require.NoError(t, os.MkdirAll(newerDir, 0o700))
+		for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+			require.NoError(t, os.WriteFile(filepath.Join(newerDir, name), []byte("fixture"), 0o755))
+		}
+		require.NoError(t, os.RemoveAll(filepath.Join(dir, "bin", embedassets.BundleTag)))
+		reusedNewer, err := install(t.Context(), InstallOptions{
+			DataDir: dir,
+			Confirm: func(context.Context, int64) (bool, error) {
+				require.FailNow(t, "complete newer cached bundle must reuse offline")
+				return false, nil
+			},
+		}, server.Client(), resolve, assets)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(newerDir, embedassets.ExecutableName()), reusedNewer.Executable)
+	}
 }

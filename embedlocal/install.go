@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -93,10 +94,10 @@ func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 	if err != nil {
 		return Installation{}, err
 	}
-	return install(ctx, opts, nil, embedassets.CurrentBundleAsset, assets)
+	return install(ctx, opts, nil, embedassets.CurrentBundle, assets)
 }
 
-func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Asset, error), assets []embedassets.Asset) (Installation, error) {
+func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Bundle, error), assets []embedassets.Asset) (Installation, error) {
 	return installWithPackPlanner(ctx, opts, client, resolveBundle, assets, func(ctx context.Context, bundle string) (packPlan, error) {
 		report, err := probeBundleGPU(ctx, bundle)
 		if err != nil {
@@ -114,7 +115,7 @@ func installWithPackPlanner(
 	ctx context.Context,
 	opts InstallOptions,
 	client *http.Client,
-	resolveBundle func() (embedassets.Asset, error),
+	resolveBundle func() (embedassets.Bundle, error),
 	assets []embedassets.Asset,
 	planPacks func(context.Context, string) (packPlan, error),
 ) (Installation, error) {
@@ -172,13 +173,13 @@ func installWithPackPlanner(
 	if ready && !older && len(missing) == 0 && len(packs.missing) == 0 {
 		return result, nil
 	}
-	var bundleAsset embedassets.Asset
+	var pinnedBundle embedassets.Bundle
 	var bundleErr error
 	if !ready || older {
 		if resolveBundle == nil {
-			resolveBundle = embedassets.CurrentBundleAsset
+			resolveBundle = embedassets.CurrentBundle
 		}
-		bundleAsset, bundleErr = resolveBundle()
+		pinnedBundle, bundleErr = resolveBundle()
 		if bundleErr != nil && !older {
 			return Installation{}, bundleErr
 		}
@@ -223,6 +224,7 @@ func installWithPackPlanner(
 		if bundleErr != nil {
 			return bundleErr
 		}
+		bundleAsset := pinnedBundle.Asset
 		if opts.Progress != nil {
 			counter := &downloadProgress{report: opts.Progress, total: modelBytes + bundleAsset.Size}
 			opts.Progress(0, counter.total)
@@ -241,7 +243,11 @@ func installWithPackPlanner(
 		if err != nil {
 			return err
 		}
-		if err := checkBundle(stagedBundle); err != nil {
+		if len(pinnedBundle.NativeFiles) > 0 {
+			if err := checkBundleFiles(stagedBundle, pinnedBundle.NativeFiles); err != nil {
+				return err
+			}
+		} else if err := checkBundle(stagedBundle); err != nil {
 			return err
 		}
 		if err := os.MkdirAll(filepath.Dir(pinned), 0o700); err != nil {
@@ -352,25 +358,52 @@ func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
 // bundle older than the pinned one makes an upgrade worth offering. An incomplete
 // pinned bundle needs repair.
 func selectBundle(dir, model string) (string, bool, bool, error) {
-	bundle, older := filepath.Join(dir, "bin", embedassets.BundleTag), false
-	if _, err := os.Stat(bundle); errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
+	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
+	bundle, older := pinned, false
+	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
 		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false, false, err
 		}
 		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			older = older || entry.IsDir() && selfupdate.IsNewer(embedassets.BundleTag, entry.Name()) && checkBundle(candidate) == nil
-			if entry.IsDir() && (checkBundle(bundle) != nil || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkBundle(candidate) == nil {
+			older = older || entry.IsDir() && selfupdate.IsNewer(embedassets.BundleTag, entry.Name()) && checkCachedBundle(candidate) == nil
+			if entry.IsDir() && (bundle == pinned || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkCachedBundle(candidate) == nil {
 				bundle = candidate
 			}
 		}
 	}
-	return bundle, checkBundle(bundle) == nil, older, nil
+	if bundle == pinned {
+		return bundle, checkBundle(bundle) == nil, older, nil
+	}
+	return bundle, checkCachedBundle(bundle) == nil, older, nil
 }
 
 func checkBundle(dir string) error {
-	for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+	nativeFiles, err := embedassets.CurrentBundleNativeFiles()
+	if err != nil {
+		return err
+	}
+	return checkBundleFiles(dir, nativeFiles)
+}
+
+func checkCachedBundle(dir string) error {
+	var lastErr error
+	for _, nativeFiles := range embedassets.CachedBundleNativeFiles(runtime.GOOS, runtime.GOARCH) {
+		if err := checkBundleFiles(dir, nativeFiles); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr == nil {
+		return checkBundle(dir)
+	}
+	return lastErr
+}
+
+func checkBundleFiles(dir string, nativeFiles []string) error {
+	for _, name := range append(slices.Clone(nativeFiles), embedassets.ExecutableName()) {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			return err

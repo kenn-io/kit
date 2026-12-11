@@ -404,12 +404,26 @@ func TestBundleAsset(t *testing.T) {
 		{"windows", "arm64", ".zip"},
 	} {
 		t.Run(tc.goos+"/"+tc.goarch, func(t *testing.T) {
+			bundle, err := PinnedBundle(tc.goos, tc.goarch)
+			require.NoError(t, err)
 			asset, err := BundleAsset(tc.goos, tc.goarch)
 			require.NoError(t, err)
+			assert.Equal(t, bundle.Asset, asset)
 			wantName := "kennembed_" + version + "_" + tc.goos + "_" + tc.goarch + tc.suffix
 			assert.Equal(t, wantName, asset.Name)
 			assert.Equal(t, "https://github.com/kenn-io/kit/releases/download/"+BundleTag+"/"+wantName, asset.URL)
 			assert.Positive(t, asset.Size)
+			switch tc.goos {
+			case "darwin":
+				assert.Equal(t, []string{"libonnxruntime.1.23.2.dylib"}, bundle.NativeFiles)
+			case "linux":
+				assert.Equal(t, []string{"libonnxruntime.so.1.23.2"}, bundle.NativeFiles)
+			case "windows":
+				assert.Equal(t, []string{"onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}, bundle.NativeFiles)
+			}
+			cachedSets := CachedBundleNativeFiles(tc.goos, tc.goarch)
+			assert.Contains(t, cachedSets, bundle.NativeFiles)
+			assert.Contains(t, cachedSets, nativeFilesFor(tc.goos))
 			decoded, err := hex.DecodeString(asset.Digest)
 			require.NoError(t, err)
 			assert.Len(t, decoded, sha256.Size)

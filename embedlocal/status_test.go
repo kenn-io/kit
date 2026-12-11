@@ -63,7 +63,7 @@ func TestInspectFiles(t *testing.T) {
 			for _, version := range versions {
 				bundle := filepath.Join(dir, "bin", version)
 				require.NoError(t, os.MkdirAll(bundle, 0o700))
-				for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+				for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
 					require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("fixture"), 0o700))
 				}
 			}
