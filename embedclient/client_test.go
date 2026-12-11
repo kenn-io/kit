@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ func TestEmbedKeepsPositionalOrderWhenIndexIsAbsent(t *testing.T) {
 }
 
 func TestKitRejectsUnindexedResponse(t *testing.T) {
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{"data": []map[string]any{{"embedding": []float64{0, 1}}, {"embedding": []float64{1, 0}}}})
 	}))
 	t.Cleanup(server.Close)
@@ -231,7 +232,7 @@ func TestEmbedKeepsUnnormalizedVectors(t *testing.T) {
 }
 
 func TestEmbedUsesCallerClientWithoutMutatingIt(t *testing.T) {
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer resolved-key", r.Header.Get("Authorization"))
 		writeJSON(t, w, map[string]any{
 			"data": []map[string]any{{"index": 0, "embedding": []float64{1, 0}}},
@@ -261,7 +262,7 @@ func TestEmbedRefusesCrossOriginRedirect(t *testing.T) {
 }
 
 func TestEmbedStripsTransportDetails(t *testing.T) {
-	srv := newServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(srv.Close)
 	owned := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("dial secret-host.example failed")
@@ -355,7 +356,7 @@ func TestEmbedKeepsADeadlineThatHitsWhileReadingTheBody(t *testing.T) {
 }
 
 func TestEmbedRejectsOversizedResponse(t *testing.T) {
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
 	}))
 	t.Cleanup(srv.Close)
@@ -628,7 +629,7 @@ func testRequestLimitIncompleteRead(t *testing.T) {
 }
 
 func testRequestLimitErrorBoundary(t *testing.T) {
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, err := w.Write([]byte("maximum number of inputs per request is 1"))
 		assert.NoError(t, err)
@@ -786,7 +787,7 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(test.status)
 				_, _ = io.WriteString(w, test.body)
 			}))

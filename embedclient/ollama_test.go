@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 
 func TestOllamaMetalRecoveryKeepsTheGoodVector(t *testing.T) {
 	var nativeBodies []string
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/embeddings":
 			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[3,4]},{"index":1,"embedding":[null,1]}]}`)
@@ -57,7 +58,7 @@ func TestOllamaMetalRecoveryKeepsTheGoodVector(t *testing.T) {
 func TestOllamaRecovery413DoesNotSplitOriginalBatch(t *testing.T) {
 	var primaryCalls int
 	var nativeBodies []string
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/embeddings":
 			primaryCalls++
@@ -99,7 +100,7 @@ func TestOllamaRecoverySendsDimensionsOnlyWhenRequested(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var nativeBodies []string
-			srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/embeddings":
 					_, _ = io.WriteString(w, `{"data":[{"embedding":[null,1]}]}`)
@@ -138,7 +139,7 @@ func TestOllamaRecoverySendsDimensionsOnlyWhenRequested(t *testing.T) {
 }
 
 func TestOllamaNativeRejectsANullComponent(t *testing.T) {
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/embeddings":
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[null,1]}]}`)
@@ -165,7 +166,7 @@ func TestOllamaNativeRejectsANullComponent(t *testing.T) {
 
 func TestOllamaMetalRecoveryFallsBackToCPU(t *testing.T) {
 	var nativeBodies []string
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/embeddings":
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[null,1]}]}`)
@@ -213,7 +214,7 @@ func TestOllamaRecoveryWaitHonorsTheCallerContext(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	unlock := func() { releaseOnce.Do(func() { close(release) }) }
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/embeddings":
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[null,1]}]}`)
@@ -257,7 +258,7 @@ func TestOllamaRecoveryWaitHonorsTheCallerContext(t *testing.T) {
 }
 
 func TestOllamaRecoveryIsNotBoundByTheRequestTimeout(t *testing.T) {
-	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/embeddings":
 			_, _ = io.WriteString(w, `{"data":[{"embedding":[null,1]}]}`)

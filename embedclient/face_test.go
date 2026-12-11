@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -31,7 +32,7 @@ func TestEmbedFaces(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			boxes := []FaceBox{{Width: 0.5, Height: 1}, {X: 0.5, Width: 0.5, Height: 1}}
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, err := w.Write([]byte(tc.body))
 				assert.NoError(t, err)
 			}))
@@ -55,7 +56,7 @@ func TestEmbedFacesEndpoint(t *testing.T) {
 		{"openai embed base", "/v1/embed", "/v1/embed/faces", embedconfig.APIOpenAI},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !assert.Equal(t, tc.path, r.URL.Path) {
 					http.NotFound(w, r)
 					return
@@ -86,7 +87,7 @@ func TestFaceBoxValidation(t *testing.T) {
 
 func TestEmbedFacesRetries(t *testing.T) {
 	var calls atomic.Int32
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) == 1 {
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -112,7 +113,7 @@ func TestEmbedFacesBatches(t *testing.T) {
 		boxes[i] = FaceBox{X: float64(i) / 256, Width: 1.0 / 256, Height: 1}
 	}
 	var calls atomic.Int32
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "/v1/faces", r.URL.Path)
 		var req FaceRequest
@@ -163,7 +164,7 @@ func TestEmbedFacesBatches(t *testing.T) {
 
 func TestEmbedFacesBatchVectorError(t *testing.T) {
 	var calls atomic.Int32
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req FaceRequest
 		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
 			w.WriteHeader(http.StatusBadRequest)

@@ -3,6 +3,7 @@ package embedclient_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,7 +20,7 @@ import (
 
 func TestVertexPredict(t *testing.T) {
 	var calls int
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		assert.Equal(t, "/publishers/google/models/gemini-embedding-001:predict", r.URL.Path)
 		assert.Equal(t, map[string]any{
@@ -52,7 +53,7 @@ func TestVertexBatchEmbedContents(t *testing.T) {
 	for _, name := range []string{"gemini-embedding-2", "gemini-embedding-2-preview"} {
 		t.Run(name, func(t *testing.T) {
 			var calls int
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				assert.Equal(t, "/publishers/google/models/"+name+":batchEmbedContents", r.URL.Path)
 				config := map[string]any{"outputDimensionality": float64(2), "autoTruncate": false}
@@ -86,7 +87,7 @@ func TestVertexBatchEmbedContents(t *testing.T) {
 // alone, and the error reports it as an input rejection.
 func TestVertexBatchEmbedContentsInputTooLong(t *testing.T) {
 	var sizes []int
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests := readBody(t, r)["requests"].([]any)
 		sizes = append(sizes, len(requests))
 		embeddings := make([]any, len(requests))
@@ -117,7 +118,7 @@ func TestVertexBatchEmbedContentsInputTooLong(t *testing.T) {
 }
 
 func TestVertexBatchEmbedContentsCountMismatch(t *testing.T) {
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{"embeddings": []any{map[string]any{"values": []float64{1, 0}}}})
 	}))
 	t.Cleanup(server.Close)
@@ -157,7 +158,7 @@ func TestVertexGeminiEmbedding2RequiresTaskRoles(t *testing.T) {
 }
 
 func TestGoogleHTTPClientOverridesAPIKey(t *testing.T) {
-	tokenServer := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"access_token":"token","token_type":"Bearer","expires_in":3600}`))
 	}))
@@ -167,7 +168,7 @@ func TestGoogleHTTPClientOverridesAPIKey(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(credentials), 0o600))
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
 	var authorization string
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authorization = r.Header.Get("Authorization")
 		writeJSON(t, w, map[string]any{"predictions": []any{map[string]any{"embeddings": map[string]any{"values": []float64{1, 0}}}}})
 	}))
@@ -202,7 +203,7 @@ func TestVertexBatchItemsAndRequests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var sizes []int
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body := readBody(t, r)
 				gemini2 := strings.HasSuffix(r.URL.Path, ":batchEmbedContents")
 				items, _ := body["instances"].([]any)
@@ -261,7 +262,7 @@ func TestVertexBatchItemsAndRequests(t *testing.T) {
 }
 
 func TestVertexInvalidPredictions(t *testing.T) {
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"predictions":[]}`))
 	}))
 	t.Cleanup(server.Close)
@@ -276,7 +277,7 @@ func TestVertexInvalidPredictions(t *testing.T) {
 
 func TestVertexUsesTransportTimeout(t *testing.T) {
 	release := make(chan struct{})
-	server := newServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		select {
 		case <-release:
 		case <-time.After(time.Second):

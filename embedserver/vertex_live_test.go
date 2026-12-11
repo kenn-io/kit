@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http/httptest"
 	"os"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestVertexLiveMedia(t *testing.T) {
 	roles := embedconfig.Roles{QueryPrefix: "task: search result | query: "}
 	vertex, err := embedclient.New(embedclient.Options{Model: model, Roles: roles, Deployment: embedconfig.Deployment{API: embedconfig.APIVertex, BaseURL: base}, HTTP: google})
 	require.NoError(t, err)
-	server := newServer(Handler(vertex, []string{model.Name}))
+	server := httptest.NewServer(Handler(vertex, []string{model.Name}))
 	t.Cleanup(server.Close)
 	kit, err := embedclient.New(embedclient.Options{Model: model, Roles: roles, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
 	require.NoError(t, err)

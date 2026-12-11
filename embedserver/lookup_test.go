@@ -92,7 +92,7 @@ func TestProxyLookupFill(t *testing.T) {
 		return Principal{CacheScope: r.Header.Get("Authorization")}, nil
 	}})
 	require.NoError(t, err)
-	server := newServer(h)
+	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	client := func(scope string) *embedclient.Client {
 		c, e := embedclient.New(embedclient.Options{Model: proxyDescriptor().Model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL, TrustPrivateNetwork: true}, APIKey: scope})
@@ -232,7 +232,7 @@ func TestProxyLookupSplitsAndDeduplicates(t *testing.T) {
 		return Principal{CacheScope: "a", MaxInputs: 1}, nil
 	}})
 	require.NoError(t, err)
-	server := newServer(h)
+	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)
 	c, err := embedclient.New(embedclient.Options{Model: proxyDescriptor().Model, Batch: embedconfig.Batch{Items: 3}, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL, TrustPrivateNetwork: true}})
 	require.NoError(t, err)

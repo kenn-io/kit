@@ -3,6 +3,7 @@ package embedclient_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 )
 
 func TestVertexMedia(t *testing.T) {
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/publishers/google/models/gemini-embedding-2:batchEmbedContents", r.URL.Path)
 		requests := readBody(t, r)["requests"].([]any)
 		assert.Equal(t, []any{map[string]any{
@@ -85,7 +86,7 @@ func TestKitRejectsInvalidInputs(t *testing.T) {
 }
 
 func TestKitUnsupportedContent(t *testing.T) {
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		_, _ = w.Write([]byte(`{"error":{"code":"unsupported_content"}}`))
 	}))
@@ -131,7 +132,7 @@ func TestErrorGuidanceClassification(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
 				_, _ = fmt.Fprint(w, tc.body)
 			}))
@@ -160,7 +161,7 @@ func TestErrorGuidanceClassification(t *testing.T) {
 }
 
 func TestKitGeminiRoleGuard(t *testing.T) {
-	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, map[string]any{"data": []any{map[string]any{"index": 0, "embedding": []float64{3, 4}}}})
 	}))
 	t.Cleanup(server.Close)
