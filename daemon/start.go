@@ -12,17 +12,17 @@ import (
 
 // StartDetachedOptions configures StartDetached.
 type StartDetachedOptions struct {
-	Executable string
-	Args       []string
-	Dir        string
-	Env        []string
-	// Stdin, when set, is the child's standard input; nil means empty input.
-	// It is a file so the child can keep reading after the caller exits.
-	Stdin           *os.File
+	Executable      string
+	Args            []string
+	Dir             string
+	Env             []string
 	Stdout          io.Writer
 	Stderr          io.Writer
 	RefuseEphemeral bool
 	AfterStart      func(*exec.Cmd)
+	// Stdin, when set, is the child's standard input; nil means empty input.
+	// It is a file so the child can keep reading after the caller exits.
+	Stdin *os.File
 	// Exited, when set, receives the child's exit result once the child
 	// exits. A caller waiting for the daemon to become reachable uses it to
 	// stop waiting for a child that has already died.
