@@ -162,7 +162,7 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 
 func codexFailure(err error, step string) (CheckState, string, string) {
 	if errors.Is(err, exec.ErrNotFound) {
-		step = "Install Codex and make it available on PATH"
+		step = "Check the Codex executable path or PATH"
 	}
 	return CheckUnknown, err.Error(), step
 }
