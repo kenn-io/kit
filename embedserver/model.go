@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"go.kenn.io/kit/internal/embedassets"
@@ -118,5 +119,7 @@ func (c *cpuText) placement() string {
 	if c.reason == nil {
 		return "CPU (ONNX Runtime)"
 	}
-	return fmt.Sprintf("CPU (ONNX Runtime) because no GPU could run it: %v", c.reason)
+	// Joined errors and native logs can span lines; keep the notice to one.
+	reason := strings.Join(strings.Fields(c.reason.Error()), " ")
+	return "CPU (ONNX Runtime) because no GPU could run it: " + reason
 }

@@ -37,6 +37,9 @@ func loadModels(_ context.Context, dir, library string) (engine, error) {
 }
 
 func openModels(dir, library string, log io.Writer) (*models, error) {
+	if log == nil {
+		log = io.Discard
+	}
 	path, err := filepath.Abs(library)
 	if err != nil {
 		return nil, err
