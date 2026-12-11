@@ -186,6 +186,10 @@ func TestFillAndSearchAfterRequestRefusal(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/ping" { // the loopback client's identity ping; answer like Ollama
+					http.NotFound(w, r)
+					return
+				}
 				var body struct {
 					Input []string `json:"input"`
 				}
