@@ -108,32 +108,66 @@ int stub_counts(int which) {
 	output, err := exec.CommandContext(t.Context(), compiler, "-shared", "-fPIC", "-o", library, source).CombinedOutput()
 	require.NoError(t, err, "%s", output)
 
+	// Hold a handle to the stub library so dlclose inside release() does not
+	// unload the library and reset its static create/release/plugin counters.
+	hold, err := openLibrary(library)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closeLibrary(hold) })
+	sym, err := librarySymbol(hold, "stub_counts")
+	require.NoError(t, err)
+	var counts func(int32) int32
+	purego.RegisterFunc(&counts, sym)
+
 	rt1, err := acquireORTRuntime(library)
 	require.NoError(t, err)
 	rt2, err := acquireORTRuntime(library)
 	require.NoError(t, err)
 	assert.Same(t, rt1, rt2, "sessions on the same library must share one ortRuntime")
 	assert.Equal(t, rt1.env, rt2.env)
+	assert.Equal(t, int32(1), counts(0), "shared runtime must create OrtEnv once")
+	assert.Equal(t, int32(0), counts(1), "active sessions must not release OrtEnv")
 
-	// Unpinned runtime releases OrtEnv when last reference closes.
+	// First close leaves the shared OrtEnv alive for the remaining active session.
 	require.NoError(t, rt1.release())
-	require.NoError(t, rt2.release())
+	assert.Equal(t, int32(0), counts(1), "first close must not release shared OrtEnv")
+	assert.NotZero(t, rt2.env)
 
-	// Re-acquire and register a plugin twice: only one native registration call.
+	// Last close of an unpinned runtime releases OrtEnv exactly once.
+	require.NoError(t, rt2.release())
+	assert.Equal(t, int32(1), counts(1), "last close must release unpinned OrtEnv exactly once")
+	assert.Zero(t, rt2.env)
+
+	// Re-acquire and register plugins twice each: each plugin registers once,
+	// without triggering extra OrtEnv releases, and pinning suppresses release
+	// even after the last close.
 	rt3, err := acquireORTRuntime(library)
 	require.NoError(t, err)
-	sym, err := librarySymbol(rt3.library, "stub_counts")
+	t.Cleanup(func() {
+		ortRuntimesMu.Lock()
+		delete(ortRuntimes, rt3.path)
+		ortRuntimesMu.Unlock()
+		_ = closeLibrary(rt3.library)
+	})
+	rt4, err := acquireORTRuntime(library)
 	require.NoError(t, err)
-	var counts func(int32) int32
-	purego.RegisterFunc(&counts, sym)
+	assert.Same(t, rt3, rt4)
+	assert.Equal(t, int32(2), counts(0), "re-acquiring after full release must create a new OrtEnv")
+	assert.Equal(t, int32(1), counts(1), "re-acquiring must not release OrtEnv")
+
 	require.NoError(t, rt3.registerPlugin("TestEP", "/fake/plugin.so", nil, nil))
 	require.NoError(t, rt3.registerPlugin("TestEP", "/fake/plugin.so", nil, nil))
 	assert.Equal(t, int32(1), counts(2), "plugin registration must be idempotent")
+	assert.Equal(t, int32(1), counts(1), "plugin registration must not release OrtEnv")
+
+	require.NoError(t, rt3.registerPlugin("OtherEP", "/fake/other.so", nil, nil))
+	require.NoError(t, rt3.registerPlugin("OtherEP", "/fake/other.so", nil, nil))
+	assert.Equal(t, int32(2), counts(2), "each distinct plugin must register once")
+	assert.Equal(t, int32(1), counts(1), "registering another plugin must not release OrtEnv")
 	assert.True(t, rt3.pinned)
-	// Clean up test entry from map after verifying pinned release keeps env alive.
+
 	require.NoError(t, rt3.release())
+	assert.Equal(t, int32(1), counts(1), "first close of pinned runtime must not release OrtEnv")
+	require.NoError(t, rt4.release())
+	assert.Equal(t, int32(1), counts(1), "last close of pinned runtime must not release OrtEnv")
 	assert.NotZero(t, rt3.env, "pinned runtime must keep OrtEnv alive after release")
-	ortRuntimesMu.Lock()
-	delete(ortRuntimes, rt3.path)
-	ortRuntimesMu.Unlock()
 }

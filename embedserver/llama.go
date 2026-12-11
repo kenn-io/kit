@@ -3,9 +3,11 @@
 package embedserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -19,10 +21,11 @@ import (
 
 // LP64 ABI layouts and enum values from include/llama.h,
 // ggml/include/ggml-backend.h, and ggml/include/ggml.h of the pinned llama.cpp
-// release, shared by linux/amd64, linux/arm64, and darwin/arm64.
+// release, shared by linux/amd64, linux/arm64, darwin/arm64, and windows/amd64.
 const (
 	// struct llama_model_params
 	llamaModelParamsSize = 80 // sizeof(struct llama_model_params)
+	modelDevices         = 0  // ggml_backend_dev_t *devices
 	modelTensorOverrides = 8  // const struct llama_model_tensor_buft_override *tensor_buft_overrides
 	modelNGPULayers      = 16 // int32_t n_gpu_layers
 
@@ -47,6 +50,9 @@ const (
 	// enum ggml_log_level
 	ggmlLogWarn  = 3 // GGML_LOG_LEVEL_WARN
 	ggmlLogError = 4 // GGML_LOG_LEVEL_ERROR
+
+	llamaCUDABackend     = "CUDA"
+	llamaCUDABatchTokens = 1536
 )
 
 // llamaModelParams is an opaque value-passed struct llama_model_params.
@@ -78,6 +84,14 @@ type llamaTensorOverride struct {
 	buffer  uintptr // ggml_backend_buffer_type_t buft
 }
 
+// llamaDevice identifies one ggml GPU device and its backend name.
+type llamaDevice struct {
+	handle  uintptr
+	name    string
+	backend string
+	buffer  uintptr
+}
+
 func (p *llamaModelParams) setInt32(offset uintptr, v int32) {
 	*(*int32)(unsafe.Add(unsafe.Pointer(&p.raw), offset)) = v
 }
@@ -98,17 +112,33 @@ func (p *llamaContextParams) setBool(offset uintptr, v bool) {
 	*(*bool)(unsafe.Add(unsafe.Pointer(&p.raw), offset)) = v
 }
 
+// libraryOps holds dynamic library open and close functions so backend
+// dependency preloading can be tested without real OS DLL handles.
+type libraryOps struct {
+	open  func(string) (uintptr, error)
+	close func(uintptr) error
+}
+
 // llamaAPI holds llama.cpp, which stays loaded for the life of the process:
 // ggml registers its backends globally, and GPU drivers may not unload.
 type llamaAPI struct {
 	dir string
-	// gpu names the GPU llama.cpp offloads to, or is empty when ggml found none.
-	gpu string
-	// gpuBuffer is the selected GPU's ggml_backend_buffer_type_t, used to place
-	// input lookup tables on the GPU when loading a model.
-	gpuBuffer uintptr
 
-	// C signatures from include/llama.h.
+	backendMu      sync.Mutex
+	loadedBackends map[string]bool
+	backendDeps    []uintptr
+	backendGOOS    string
+	backendLibOps  libraryOps
+
+	// C signatures from ggml/include/ggml-backend.h and include/llama.h.
+	loadBackend     func(string) uintptr                      // ggml_backend_reg_t ggml_backend_load(const char *)
+	deviceCount     func() uintptr                            // size_t ggml_backend_dev_count(void)
+	device          func(uintptr) uintptr                     // ggml_backend_dev_t ggml_backend_dev_get(size_t)
+	deviceType      func(uintptr) int32                       // enum ggml_backend_dev_type ggml_backend_dev_type(ggml_backend_dev_t)
+	deviceDescribe  func(uintptr) string                      // const char *ggml_backend_dev_description(ggml_backend_dev_t)
+	deviceBuffer    func(uintptr) uintptr                     // ggml_backend_buffer_type_t ggml_backend_dev_buffer_type(ggml_backend_dev_t)
+	deviceReg       func(uintptr) uintptr                     // ggml_backend_reg_t ggml_backend_dev_backend_reg(ggml_backend_dev_t)
+	regName         func(uintptr) string                      // const char *ggml_backend_reg_name(ggml_backend_reg_t)
 	modelDefaults   func() llamaModelParams                   // struct llama_model_params llama_model_default_params(void)
 	contextDefaults func() llamaContextParams                 // struct llama_context_params llama_context_default_params(void)
 	loadModel       func(string, llamaModelParams) uintptr    // struct llama_model *llama_model_load_from_file(const char *, struct llama_model_params)
@@ -159,35 +189,53 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load llama.cpp: %w", err)
 	}
-	l := &llamaAPI{dir: dir}
+	l := &llamaAPI{
+		dir:            dir,
+		loadedBackends: make(map[string]bool),
+	}
 	var (
 		// Init-only C signatures from include/llama.h and ggml/include/ggml-backend.h.
-		backendInit    func()                 // void llama_backend_init(void)
-		setLog         func(uintptr, uintptr) // void llama_log_set(ggml_log_callback, void *)
-		loadBackends   func(string)           // void ggml_backend_load_all_from_path(const char *)
-		deviceCount    func() uintptr         // size_t ggml_backend_dev_count(void)
-		device         func(uintptr) uintptr  // ggml_backend_dev_t ggml_backend_dev_get(size_t)
-		deviceType     func(uintptr) int32    // enum ggml_backend_dev_type ggml_backend_dev_type(ggml_backend_dev_t)
-		deviceDescribe func(uintptr) string   // const char *ggml_backend_dev_description(ggml_backend_dev_t)
-		deviceBuffer   func(uintptr) uintptr  // ggml_backend_buffer_type_t ggml_backend_dev_buffer_type(ggml_backend_dev_t)
-		missing        error
+		backendInit  func()                 // void llama_backend_init(void)
+		setLog       func(uintptr, uintptr) // void llama_log_set(ggml_log_callback, void *)
+		loadBackends func(string)           // void ggml_backend_load_all_from_path(const char *)
+		missing      error
 	)
 	// dlsym on the llama.cpp handle also searches libggml and libggml-base on
 	// Unix. On Windows, GetProcAddress only searches the target DLL, so load
-	// ggml.dll for ggml_* symbols when needed.
-	var ggmlLib uintptr
+	// ggml.dll and ggml-base.dll for ggml_* symbols when needed.
+	var ggmlLib, ggmlBaseLib uintptr
+	lookupGGML := func(name string) (uintptr, error) {
+		if ggmlLib == 0 {
+			ggmlLib, _ = openLibrary(filepath.Join(dir, "ggml.dll"))
+		}
+		if ggmlLib != 0 {
+			if addr, err := librarySymbol(ggmlLib, name); err == nil {
+				return addr, nil
+			}
+		}
+		if ggmlBaseLib == 0 {
+			ggmlBaseLib, _ = openLibrary(filepath.Join(dir, "ggml-base.dll"))
+		}
+		if ggmlBaseLib != 0 {
+			return librarySymbol(ggmlBaseLib, name)
+		}
+		return 0, fmt.Errorf("symbol %s not found in ggml DLLs", name)
+	}
 	for _, symbol := range []struct {
 		fn   any
 		name string
 	}{
 		{&backendInit, "llama_backend_init"},
 		{&setLog, "llama_log_set"},
+		{&l.loadBackend, "ggml_backend_load"},
 		{&loadBackends, "ggml_backend_load_all_from_path"},
-		{&deviceCount, "ggml_backend_dev_count"},
-		{&device, "ggml_backend_dev_get"},
-		{&deviceType, "ggml_backend_dev_type"},
-		{&deviceDescribe, "ggml_backend_dev_description"},
-		{&deviceBuffer, "ggml_backend_dev_buffer_type"},
+		{&l.deviceCount, "ggml_backend_dev_count"},
+		{&l.device, "ggml_backend_dev_get"},
+		{&l.deviceType, "ggml_backend_dev_type"},
+		{&l.deviceDescribe, "ggml_backend_dev_description"},
+		{&l.deviceBuffer, "ggml_backend_dev_buffer_type"},
+		{&l.deviceReg, "ggml_backend_dev_backend_reg"},
+		{&l.regName, "ggml_backend_reg_name"},
 		{&l.modelDefaults, "llama_model_default_params"},
 		{&l.contextDefaults, "llama_context_default_params"},
 		{&l.loadModel, "llama_model_load_from_file"},
@@ -200,12 +248,7 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 	} {
 		address, err := librarySymbol(library, symbol.name)
 		if err != nil && runtime.GOOS == "windows" && strings.HasPrefix(symbol.name, "ggml_") {
-			if ggmlLib == 0 {
-				ggmlLib, _ = openLibrary(filepath.Join(dir, "ggml.dll"))
-			}
-			if ggmlLib != 0 {
-				address, err = librarySymbol(ggmlLib, symbol.name)
-			}
+			address, err = lookupGGML(symbol.name)
 		}
 		if err != nil {
 			missing = errors.Join(missing, err)
@@ -214,6 +257,9 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		purego.RegisterFunc(symbol.fn, address)
 	}
 	if missing != nil {
+		if ggmlBaseLib != 0 {
+			missing = errors.Join(missing, closeLibrary(ggmlBaseLib))
+		}
 		if ggmlLib != 0 {
 			missing = errors.Join(missing, closeLibrary(ggmlLib))
 		}
@@ -224,24 +270,170 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 	setLog(purego.NewCallback(l.log), 0)
 	backendInit()
 	loadBackends(dir)
-	if d := selectLlamaGPU(deviceCount(), device, deviceType); d != 0 {
-		l.gpu = strings.TrimSpace(deviceDescribe(d))
-		if l.gpu == "" {
-			l.gpu = llamaBackend
-		}
-		l.gpuBuffer = deviceBuffer(d)
-	}
 	return l, nil
 }
 
-// selectLlamaGPU returns the first discrete GPU, or the first integrated GPU
-// when no discrete one is present. CPU, software, and accelerator devices are
-// ignored.
-func selectLlamaGPU(count uintptr, get func(uintptr) uintptr, kind func(uintptr) int32) uintptr {
+func (l *llamaAPI) targetGOOS() string {
+	if l.backendGOOS != "" {
+		return l.backendGOOS
+	}
+	return runtime.GOOS
+}
+
+func (l *llamaAPI) libOps() libraryOps {
+	ops := l.backendLibOps
+	if ops.open == nil {
+		ops.open = openLibrary
+	}
+	if ops.close == nil {
+		ops.close = closeLibrary
+	}
+	return ops
+}
+
+// loadBackendLibrary loads an external ggml backend shared library (such as
+// packs/llama-cuda/libggml-cuda.so or ggml-cuda.dll) into ggml's global
+// backend registry once per process.
+func (l *llamaAPI) loadBackendLibrary(path string) error {
+	clean := filepath.Clean(path)
+	l.backendMu.Lock()
+	defer l.backendMu.Unlock()
+	if l.loadedBackends[clean] {
+		return nil
+	}
+	if l.loadBackend == nil {
+		return fmt.Errorf("%w: ggml_backend_load unavailable", errLlamaUnavailable)
+	}
+	ops := l.libOps()
+	var deps []uintptr
+	if l.targetGOOS() == "windows" {
+		var err error
+		deps, err = preloadLlamaBackendDeps(clean, ops)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errLlamaUnavailable, err)
+		}
+	}
+	reg := l.loadBackend(clean)
+	if reg == 0 {
+		var closeErr error
+		for _, h := range slices.Backward(deps) {
+			closeErr = errors.Join(closeErr, ops.close(h))
+		}
+		return fmt.Errorf("%w: %w", errLlamaUnavailable, errors.Join(l.errorWithLog("load llama.cpp backend %s", filepath.Base(clean)), closeErr))
+	}
+	if l.loadedBackends == nil {
+		l.loadedBackends = make(map[string]bool)
+	}
+	l.loadedBackends[clean] = true
+	l.backendDeps = append(l.backendDeps, deps...)
+	return nil
+}
+
+// preloadLlamaBackendDeps preloads sibling CUDA runtime DLLs in backendPath's
+// directory on Windows so ggml's LoadLibraryW call resolves them from the
+// loaded-module table without altering the process DLL search path. On Linux,
+// libggml-cuda.so and libcublas.so.* use RUNPATH=$ORIGIN.
+func preloadLlamaBackendDeps(backendPath string, ops libraryOps) ([]uintptr, error) {
+	dir := filepath.Dir(backendPath)
+	self := strings.ToLower(filepath.Base(backendPath))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		lower := strings.ToLower(name)
+		if lower == self || !strings.HasSuffix(lower, ".dll") {
+			continue
+		}
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(windowsDLLLoadOrder(a), windowsDLLLoadOrder(b)), cmp.Compare(a, b))
+	})
+	var handles []uintptr
+	for _, name := range names {
+		h, err := ops.open(filepath.Join(dir, name))
+		if err != nil {
+			for _, prev := range slices.Backward(handles) {
+				err = errors.Join(err, ops.close(prev))
+			}
+			return nil, fmt.Errorf("preload %s: %w", name, err)
+		}
+		handles = append(handles, h)
+	}
+	return handles, nil
+}
+
+func windowsDLLLoadOrder(name string) int {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.HasPrefix(lower, "cudart"):
+		return 0
+	case strings.HasPrefix(lower, "cublaslt"):
+		return 1
+	case strings.HasPrefix(lower, "cublas"):
+		return 2
+	default:
+		return 3
+	}
+}
+
+func (l *llamaAPI) selectGPU(regName, backend string) (llamaDevice, error) {
+	if backend == "" {
+		backend = llamaBackend
+	}
+	if regName == "" {
+		regName = llamaRegName
+	}
+	if l.deviceCount == nil || l.device == nil || l.deviceType == nil {
+		return llamaDevice{}, fmt.Errorf("%w: ggml found no %s GPU", errLlamaUnavailable, backend)
+	}
+	matchBackend := func(d uintptr) bool {
+		if l.deviceReg == nil || l.regName == nil {
+			return backend == llamaBackend
+		}
+		reg := l.deviceReg(d)
+		if reg == 0 {
+			return false
+		}
+		return strings.EqualFold(strings.TrimSpace(l.regName(reg)), regName)
+	}
+	d := selectLlamaGPU(l.deviceCount(), l.device, l.deviceType, matchBackend)
+	if d == 0 {
+		return llamaDevice{}, fmt.Errorf("%w: ggml found no %s GPU", errLlamaUnavailable, backend)
+	}
+	name := ""
+	if l.deviceDescribe != nil {
+		name = strings.TrimSpace(l.deviceDescribe(d))
+	}
+	if name == "" {
+		name = backend
+	}
+	var buffer uintptr
+	if l.deviceBuffer != nil {
+		buffer = l.deviceBuffer(d)
+	}
+	return llamaDevice{
+		handle:  d,
+		name:    name,
+		backend: backend,
+		buffer:  buffer,
+	}, nil
+}
+
+// selectLlamaGPU returns the first discrete GPU matching allow, or the first
+// integrated GPU when no discrete one is present. CPU, software, and
+// accelerator devices are ignored.
+func selectLlamaGPU(count uintptr, get func(uintptr) uintptr, kind func(uintptr) int32, allow func(uintptr) bool) uintptr {
 	var integrated uintptr
 	for i := range count {
 		d := get(i)
-		if d == 0 {
+		if d == 0 || (allow != nil && !allow(d)) {
 			continue
 		}
 		switch kind(d) {
@@ -293,6 +485,7 @@ func (l *llamaAPI) errorWithLog(format string, args ...any) error {
 // llamaText runs the text model with llama.cpp on a GPU.
 type llamaText struct {
 	api        *llamaAPI
+	device     llamaDevice
 	model      uintptr
 	dimensions int
 	// idle holds the contexts not running a batch. Two let the CPU prepare
@@ -383,36 +576,59 @@ var llamaOutputs = func() []int8 {
 var llamaInputTables = append([]byte(`^(token_embd|token_types)\.weight$`), 0)
 
 func openGPUText(dir, library string) (*llamaText, error) {
-	gguf, err := embedassets.InstalledAsset(dir, embedassets.TextModel, "model.gguf")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errLlamaUnavailable, err)
-	}
-	return openLlamaText(filepath.Dir(library), gguf)
+	return openLlamaTextForBackend(dir, library, llamaRegName, llamaBackend, "")
 }
 
 func openLlamaTextRuntime(dir, library string) (textRuntime, error) {
 	return openGPUText(dir, library)
 }
 
-func openLlamaText(dir, model string) (*llamaText, error) {
-	api, err := loadLlama(dir)
+func openLlamaCUDATextRuntime(dir, library, cudaBackendLib string) (textRuntime, error) {
+	if cudaBackendLib == "" {
+		return nil, fmt.Errorf("%w: CUDA backend library is unavailable", errLlamaUnavailable)
+	}
+	return openLlamaTextForBackend(dir, library, llamaCUDABackend, llamaCUDABackend, cudaBackendLib)
+}
+
+func openLlamaTextForBackend(dir, library, regName, backend, backendLib string) (*llamaText, error) {
+	gguf, err := embedassets.InstalledAsset(dir, embedassets.TextModel, "model.gguf")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errLlamaUnavailable, err)
+	}
+	api, err := loadLlama(filepath.Dir(library))
 	if err != nil {
 		return nil, err
 	}
-	return newLlamaText(api, model)
+	if backendLib != "" {
+		if err := api.loadBackendLibrary(backendLib); err != nil {
+			return nil, err
+		}
+	}
+	dev, err := api.selectGPU(regName, backend)
+	if err != nil {
+		return nil, err
+	}
+	return newLlamaText(api, dev, gguf)
 }
 
-func newLlamaText(api *llamaAPI, model string) (_ *llamaText, err error) {
-	if api.gpu == "" {
-		return nil, fmt.Errorf("%w: ggml found no %s GPU", errLlamaUnavailable, llamaBackend)
+func newLlamaText(api *llamaAPI, dev llamaDevice, model string) (_ *llamaText, err error) {
+	if dev.name == "" {
+		backend := dev.backend
+		if backend == "" {
+			backend = llamaBackend
+		}
+		return nil, fmt.Errorf("%w: ggml found no %s GPU", errLlamaUnavailable, backend)
 	}
-	t := &llamaText{api: api, idle: make(chan *llamaContext, llamaContexts)}
+	if dev.backend == "" {
+		dev.backend = llamaBackend
+	}
+	t := &llamaText{api: api, device: dev, idle: make(chan *llamaContext, llamaContexts)}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, t.Close())
 		}
 	}()
-	t.model, err = loadLlamaModel(api, model)
+	t.model, err = loadLlamaModel(api, dev, model)
 	if err != nil {
 		return nil, err
 	}
@@ -426,16 +642,23 @@ func newLlamaText(api *llamaAPI, model string) (_ *llamaText, err error) {
 	return t, nil
 }
 
-func loadLlamaModel(api *llamaAPI, model string) (uintptr, error) {
+func loadLlamaModel(api *llamaAPI, dev llamaDevice, model string) (uintptr, error) {
 	params := api.modelDefaults()
 	// -1 offloads every model layer to the GPU.
 	params.setInt32(modelNGPULayers, -1)
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-	if api.gpuBuffer != 0 {
+	if dev.handle != 0 {
+		// Pin the NULL-terminated device list so CUDA and Vulkan backends do
+		// not interfere when both are registered in the same process.
+		devices := []uintptr{dev.handle, 0}
+		pinner.Pin(&devices[0])
+		params.setPointer(modelDevices, unsafe.Pointer(&devices[0]))
+	}
+	if dev.buffer != 0 {
 		// Keep the input layer's tables on the GPU too, so the first layer does
 		// not run on the CPU and copy its output to the GPU on every call.
-		overrides := []llamaTensorOverride{{pattern: &llamaInputTables[0], buffer: api.gpuBuffer}, {}}
+		overrides := []llamaTensorOverride{{pattern: &llamaInputTables[0], buffer: dev.buffer}, {}}
 		// llama.cpp reads the overrides only while it loads the model.
 		pinner.Pin(&llamaInputTables[0])
 		pinner.Pin(&overrides[0])
@@ -479,10 +702,15 @@ func (t *llamaText) initContexts() error {
 }
 
 func (t *llamaText) placement() string {
-	return "GPU " + t.api.gpu + " (llama.cpp " + llamaBackend + ")"
+	return "GPU " + t.device.name + " (llama.cpp " + t.device.backend + ")"
 }
 
-func (t *llamaText) batchTokens() int { return llamaBatchTokens }
+func (t *llamaText) batchTokens() int {
+	if t.device.backend == llamaCUDABackend {
+		return llamaCUDABatchTokens
+	}
+	return llamaBatchTokens
+}
 
 func (t *llamaText) infer(ctx context.Context, ids []int) ([]float32, error) {
 	out, err := t.inferBatch(ctx, [][]int{ids})

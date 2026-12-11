@@ -7,6 +7,7 @@ package embedserver
 const (
 	llamaLibrary = "llama.dll"
 	llamaBackend = "Vulkan"
+	llamaRegName = "Vulkan"
 )
 
 const llamaBatchTokens = 1536

@@ -9,3 +9,7 @@ var errLlamaUnavailable = errors.New("llama.cpp unavailable")
 func openLlamaTextRuntime(_, _ string) (textRuntime, error) {
 	return nil, errLlamaUnavailable
 }
+
+func openLlamaCUDATextRuntime(_, _, _ string) (textRuntime, error) {
+	return nil, errLlamaUnavailable
+}

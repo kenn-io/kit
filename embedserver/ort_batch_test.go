@@ -86,7 +86,7 @@ func newFakeORTRuntime(t *testing.T) (*fakeORTRuntimeHarness, *ort) {
 		optionsDims:    make(map[uintptr]map[string]int64),
 		sessions:       make(map[uintptr]fakeORTSessionSpec),
 		epGraphs:       []uintptr{1},
-		epName:         []byte(cudaProvider + "\x00"),
+		epName:         []byte(tensorRTRTXProvider + "\x00"),
 		modelPathBytes: []byte("model.onnx\x00"),
 	}
 	alloc := func() uintptr {
@@ -256,7 +256,7 @@ func newFakeORTRuntime(t *testing.T) (*fakeORTRuntimeHarness, *ort) {
 	h.rt = rt
 	o := &ort{
 		rt:            rt,
-		providerName:  cudaProvider,
+		providerName:  tensorRTRTXProvider,
 		batched:       true,
 		batchOpts:     batchOptsHandle,
 		modelPathPtr:  unsafe.Pointer(&h.modelPathBytes[0]),

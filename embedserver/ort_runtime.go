@@ -19,11 +19,7 @@ const ortAPIVersion uint32 = 24
 
 const (
 	tensorRTRTXProvider = "NvTensorRTRTXExecutionProvider"
-	cudaProvider        = "CUDAExecutionProvider"
 	cpuProvider         = "CPUExecutionProvider"
-	// defaultCUDAMemLimit caps the CUDA arena so a 137M-parameter model does
-	// not grow to multi-gigabyte VRAM allocations on shared GPUs.
-	defaultCUDAMemLimit uint64 = 2 << 30
 )
 
 type ortPluginReg struct {
@@ -76,10 +72,6 @@ type ortRuntime struct {
 	endProfiling             func(uintptr, uintptr, **byte) uintptr                                                  // 110
 	addFreeDimOverride       func(uintptr, string, int64) uintptr                                                    // 124
 	addSessionConfig         func(uintptr, string, string) uintptr                                                   // 130
-	appendCUDAv2             func(uintptr, uintptr) uintptr                                                          // 204
-	createCUDAOptions        func(*uintptr) uintptr                                                                  // 205
-	updateCUDAOptions        func(uintptr, []*byte, []*byte, uintptr) uintptr                                        // 206
-	releaseCUDAOptions       func(uintptr)                                                                           // 208
 	appendProvider           func(uintptr, string, []*byte, []*byte, uintptr) uintptr                                // 216
 	getKeyValue              func(uintptr, string) string                                                            // 297
 	registerEpLibrary        func(uintptr, string, unsafe.Pointer) uintptr                                           // 301
@@ -175,10 +167,6 @@ func openORTRuntime(library string) (_ *ortRuntime, err error) {
 	purego.RegisterFunc(&rt.endProfiling, api[110])
 	purego.RegisterFunc(&rt.addFreeDimOverride, api[124])
 	purego.RegisterFunc(&rt.addSessionConfig, api[130])
-	purego.RegisterFunc(&rt.appendCUDAv2, api[204])
-	purego.RegisterFunc(&rt.createCUDAOptions, api[205])
-	purego.RegisterFunc(&rt.updateCUDAOptions, api[206])
-	purego.RegisterFunc(&rt.releaseCUDAOptions, api[208])
 	purego.RegisterFunc(&rt.appendProvider, api[216])
 	purego.RegisterFunc(&rt.getKeyValue, api[297])
 	purego.RegisterFunc(&rt.registerEpLibrary, api[301])
@@ -207,19 +195,6 @@ func (rt *ortRuntime) check(status uintptr) error {
 	message := rt.errorMessage(status)
 	rt.releaseStatus(status)
 	return fmt.Errorf("ONNX Runtime: %s", message)
-}
-
-func (rt *ortRuntime) pin() error {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if rt.pinned {
-		return nil
-	}
-	if err := pinLibrary(rt.table); err != nil {
-		return err
-	}
-	rt.pinned = true
-	return nil
 }
 
 func (rt *ortRuntime) release() error {

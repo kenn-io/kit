@@ -67,7 +67,6 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	}
 	env.library = library
 	env.modelDir = cached
-	prepareProcessRuntime(env)
 	r, err := openTextRuntime(ctx, env)
 	if err != nil {
 		return nil, err
