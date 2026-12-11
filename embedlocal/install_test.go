@@ -261,6 +261,8 @@ func TestInstallOptionalModelFile(t *testing.T) {
 				optional.URL += ".missing"
 			}
 			var asked int64
+			var reports [][2]int64
+			opts.Progress = func(done, total int64) { reports = append(reports, [2]int64{done, total}) }
 			opts.Confirm = nil
 			if tc.confirm != nil {
 				opts.Confirm = func(ctx context.Context, size int64) (bool, error) {
@@ -275,6 +277,10 @@ func TestInstallOptionalModelFile(t *testing.T) {
 				assert.Equal(t, optional.Size, asked)
 			}
 			path := filepath.Join(embedassets.ModelDir(opts.DataDir), "model.gguf")
+			if len(reports) > 0 {
+				last := reports[len(reports)-1]
+				assert.Equal(t, last[0], last[1], "progress ends complete: %v", reports)
+			}
 			if tc.downloaded {
 				assert.FileExists(t, path)
 				assert.Equal(t, int64(1), requestCount(calls, "/model.gguf"))

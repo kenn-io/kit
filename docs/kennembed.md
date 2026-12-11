@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T02:13:17Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T02:33:01Z" }
 ---
 
 # Installing the local embedding server

@@ -45,7 +45,8 @@ type InstallOptions struct {
 	// Confirm runs once before any network request with the approximate download
 	// bytes, including the pinned bundle when it would replace an older cached
 	// one. A missing callback, refusal, or error prevents downloads. Install then
-	// returns the older bundle if no model files are missing, or an error if any are.
+	// returns the complete cached bundle, older or current, when no required model
+	// files are missing, even if optional ones are, and an error otherwise.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
 	// total across the bundle and every missing model file. The first call
@@ -249,6 +250,11 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		for _, a := range missing {
 			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
 				if a.Optional && ctx.Err() == nil {
+					// Optional files come last; drop their bytes from the total.
+					if counter, ok := progress.(*downloadProgress); ok {
+						counter.total = counter.downloaded
+						counter.report(counter.downloaded, counter.total)
+					}
 					return result, nil
 				}
 				return Installation{}, err

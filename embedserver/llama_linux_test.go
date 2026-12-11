@@ -23,6 +23,10 @@ func TestLlamaRetriesFailedLoad(t *testing.T) {
 	if library == "" || loaded != nil {
 		t.Skip("needs KIT_EMBED_TEST_LIBRARY and a process that has not loaded llama.cpp")
 	}
+	// A CPU-only runtime directory without llama.cpp is a supported fixture.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(library), llamaLibrary)); err != nil {
+		t.Skip(err)
+	}
 	api, err := loadLlama(filepath.Dir(library))
 	require.NoError(t, err, "a failed load must not block a later bundle")
 	assert.Equal(t, filepath.Dir(library), api.dir)
