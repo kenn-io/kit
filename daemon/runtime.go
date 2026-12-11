@@ -464,7 +464,7 @@ func (s RuntimeStore) recordFiles() ([]recordFile, error) {
 	var files []recordFile
 	for _, entry := range entries {
 		pid, ok := pidFromName(s.prefix(), entry.Name())
-		if ok && entry.Type().IsRegular() {
+		if ok && !entry.IsDir() {
 			files = append(files, recordFile{pid: pid, path: filepath.Join(s.Dir, entry.Name())})
 		}
 	}
