@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/internal/embedassets"
@@ -26,16 +27,17 @@ const (
 // engineEnv carries host hardware facts, installed paths, and logging into the
 // data-driven engine selection tables.
 type engineEnv struct {
-	dir          string
-	modelDir     string
-	modelFile    string
-	library      string
-	cudaLibrary  string
-	trtrtxDir    string
-	probe        embedgpu.Report
-	log          io.Writer
-	dynamicBatch bool
-	coreMLUnits  string
+	dir            string
+	modelDir       string
+	modelFile      string
+	library        string
+	cudaLibrary    string
+	trtrtxDir      string
+	probe          embedgpu.Report
+	log            io.Writer
+	allowedEngines []string
+	dynamicBatch   bool
+	coreMLUnits    string
 }
 
 type textEngineSpec struct {
@@ -268,6 +270,9 @@ func coreML(units string) *provider {
 func selectTextEngine(ctx context.Context, env engineEnv, specs []textEngineSpec) (textRuntime, error) {
 	var failures error
 	for _, spec := range specs {
+		if len(env.allowedEngines) > 0 && !slices.Contains(env.allowedEngines, spec.name) {
+			continue
+		}
 		if !spec.match(env.probe) {
 			continue
 		}
@@ -290,6 +295,9 @@ func selectFaceEngine(ctx context.Context, env engineEnv, specs []faceEngineSpec
 	var failures error
 	var failedName string
 	for _, spec := range specs {
+		if len(env.allowedEngines) > 0 && !slices.Contains(env.allowedEngines, spec.name) {
+			continue
+		}
 		if !spec.match(env.probe) {
 			continue
 		}

@@ -22,11 +22,11 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	require.NoError(t, err)
 	local := newLocal(m)
 	defer func() { require.NoError(t, local.Close()) }()
-	_, err = m.textModel(t.Context())
+	tm, err := m.textModel(t.Context())
 	require.NoError(t, err)
 	if m.batchTokens() == 0 {
 		if os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") != "" {
-			require.Fail(t, "the text model runs without batching", m.text.runtime.placement())
+			require.Fail(t, "the text model runs without batching", tm.runtime.placement())
 		}
 		t.Skip("the text model runs on the CPU, one input per call")
 	}

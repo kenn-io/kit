@@ -226,7 +226,8 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 		{"darwin", "arm64", true},
 		{"linux", "amd64", true},
 		{"linux", "arm64", true},
-		{"windows", "amd64", false},
+		{"windows", "amd64", true},
+		{"windows", "arm64", false},
 	} {
 		goos := platform.goos + "/" + platform.goarch
 		assets := modelAssetsFor(platform.goos, platform.goarch)
@@ -237,14 +238,16 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 			continue
 		}
 		require.Len(t, assets, 3, goos)
-		assert.Equal(t, Asset{Name: "model.gguf", URL: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf", Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb", Size: 274290560, Optional: true}, assets[2])
+		assert.Equal(t, Asset{Name: "model.gguf", URL: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf", Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb", Size: 274290560, Optional: true, Engine: "llama"}, assets[2])
 	}
 
-	previous, previousGGUF := modelAssets, ggufAsset
+	previousAssets := modelCatalog[0].Assets
 	digest := sha256.Sum256([]byte("valid"))
-	modelAssets = []Asset{{Name: "model.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5}}
-	ggufAsset = Asset{Name: "model.gguf", Digest: hex.EncodeToString(digest[:]), Size: 5, Optional: true}
-	t.Cleanup(func() { modelAssets, ggufAsset = previous, previousGGUF })
+	modelCatalog[0].Assets = []Asset{
+		{Name: "model.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5, Engine: "ort"},
+		{Name: "model.gguf", Digest: hex.EncodeToString(digest[:]), Size: 5, Optional: true, Engine: "llama"},
+	}
+	t.Cleanup(func() { modelCatalog[0].Assets = previousAssets })
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	path := filepath.Join(dir, "model.onnx")
 	require.NoError(t, os.WriteFile(path, []byte("bad"), 0o600))

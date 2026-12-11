@@ -8,27 +8,40 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
 )
 
-// models runs faces only while the shared inference gate is held. Text runs
-// in batches, which load the text model once under textLock.
+type textSlot struct {
+	spec embedassets.ModelSpec
+	// lock guards model and m.closed for this slot, and is held across the load
+	// so Close waits for a load in progress and frees what it produced.
+	// It is a one-slot channel so tests can observe cancellation while waiting.
+	lock  chan struct{}
+	model *model
+}
+
+type faceSlot struct {
+	spec  embedassets.ModelSpec
+	lock  chan struct{}
+	model *faceModel
+}
+
+// models owns per-model lazy state keyed by canonical catalog model name.
+// Faces run behind the handler's shared inference gate; text runs in batches
+// loading each model once under its slot lock.
 type models struct {
 	dir, library string
 	env          engineEnv
-	// log receives one line naming the device that runs the text model.
-	log io.Writer
-	// textLock guards text and closed, and is held for the whole load so Close
-	// waits for a load in progress and frees what it produced.
-	// It is a one-slot channel, so tests can see a goroutine wait for it.
-	textLock chan struct{}
-	text     *model
-	closed   bool
-	faces    *faceModel
-	// openText loads the text model; tests replace it.
+	// log receives one line naming the device that runs each loaded model.
+	log       io.Writer
+	closed    bool
+	textSlots map[string]*textSlot
+	faceSlots map[string]*faceSlot
+	// openText loads a text model; tests replace it.
 	openText func(dir, library string) (*model, error)
 }
 
@@ -58,41 +71,71 @@ func openModelsContext(ctx context.Context, dir, library string, log io.Writer) 
 	// Resolve and preload conda-forge's libstdc++ / CUDA DLL directory before
 	// any engine (llama.cpp or base ORT) opens.
 	prepareProcessRuntime(env)
-	m := &models{dir: dir, library: path, env: env, log: log, textLock: make(chan struct{}, 1)}
+	m := &models{
+		dir:       dir,
+		library:   path,
+		env:       env,
+		log:       log,
+		textSlots: make(map[string]*textSlot),
+		faceSlots: make(map[string]*faceSlot),
+	}
+	for _, spec := range embedassets.Catalog() {
+		switch spec.Kind {
+		case embedassets.ModelKindText:
+			m.textSlots[spec.Name] = &textSlot{spec: spec, lock: make(chan struct{}, 1)}
+		case embedassets.ModelKindFace:
+			m.faceSlots[spec.Name] = &faceSlot{spec: spec, lock: make(chan struct{}, 1)}
+		}
+	}
 	m.openText = func(d, lib string) (*model, error) {
 		e := m.env
 		e.dir, e.library = d, lib
-		// Model load outlives any single request; textModel checks ctx before and after.
+		if spec, ok := embedassets.LookupModel(embedassets.TextModel); ok {
+			e.allowedEngines = spec.Engines
+		}
+		// Model load outlives any single request; textModelFor checks ctx before and after.
 		return openTextModelWithEnv(context.Background(), e)
 	}
 	return m, nil
 }
 
 func (m *models) textModel(ctx context.Context) (*model, error) {
+	return m.textModelFor(ctx, embedassets.TextModel)
+}
+
+func (m *models) textModelFor(ctx context.Context, name string) (*model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	spec, ok := embedassets.LookupModel(name)
+	if !ok || spec.Kind != embedassets.ModelKindText {
+		return nil, fmt.Errorf("unknown text model %q", name)
+	}
+	slot := m.textSlots[spec.Name]
+	if slot == nil {
+		return nil, fmt.Errorf("unknown text model %q", name)
+	}
 	select {
-	case m.textLock <- struct{}{}:
+	case slot.lock <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	defer func() { <-m.textLock }()
+	defer func() { <-slot.lock }()
 	if m.closed {
 		return nil, errModelsClosed
 	}
-	if m.text == nil {
-		model, err := m.openText(m.dir, m.library)
+	if slot.model == nil {
+		loaded, err := m.openText(m.dir, m.library)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
-		_, _ = fmt.Fprintln(m.log, "nomic-embed-text runs on "+model.runtime.placement())
-		m.text = model
+		_, _ = fmt.Fprintln(m.log, spec.Name+" runs on "+loaded.runtime.placement())
+		slot.model = loaded
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return m.text, nil
+	return slot.model, nil
 }
 
 func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {
@@ -120,9 +163,13 @@ func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, erro
 }
 
 func (m *models) batchTokens() int {
-	m.textLock <- struct{}{}
-	t := m.text
-	<-m.textLock
+	slot := m.textSlots[embedassets.TextModel]
+	if slot == nil {
+		return 0
+	}
+	slot.lock <- struct{}{}
+	t := slot.model
+	<-slot.lock
 	if t == nil {
 		return 0
 	}
@@ -130,48 +177,99 @@ func (m *models) batchTokens() int {
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {
+	return m.faceModelFor(ctx, embedassets.FaceModel)
+}
+
+func (m *models) faceModelFor(ctx context.Context, name string) (*faceModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	spec, ok := embedassets.LookupModel(name)
+	if !ok || spec.Kind != embedassets.ModelKindFace || spec.Face == nil {
+		return nil, fmt.Errorf("unknown face model %q", name)
+	}
+	slot := m.faceSlots[spec.Name]
+	if slot == nil {
+		return nil, fmt.Errorf("unknown face model %q", name)
+	}
+	select {
+	case slot.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-slot.lock }()
 	if m.closed {
 		return nil, errModelsClosed
 	}
-	if m.faces == nil {
-		dir, err := embedassets.InstalledModel(m.dir, embedassets.FaceModel)
+	if slot.model == nil {
+		dir, err := embedassets.InstalledModel(m.dir, spec.Name)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
 		detEnv := m.env
-		detEnv.modelFile = filepath.Join(dir, "yunet.onnx")
-		detEnv.dynamicBatch = false
+		detEnv.modelFile = filepath.Join(dir, spec.Face.Detector.File)
+		detEnv.dynamicBatch = spec.Face.Detector.DynamicBatch
+		detEnv.allowedEngines = spec.Engines
 		detector, err := openFaceRuntime(ctx, detEnv)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
 		recEnv := m.env
-		recEnv.modelFile = filepath.Join(dir, "glintr100.onnx")
-		recEnv.dynamicBatch = true
+		recEnv.modelFile = filepath.Join(dir, spec.Face.Recognizer.File)
+		recEnv.dynamicBatch = spec.Face.Recognizer.DynamicBatch
+		recEnv.allowedEngines = spec.Engines
 		recognizer, err := openFaceRuntime(ctx, recEnv)
 		if err != nil {
 			return nil, &modelLoadError{errors.Join(err, detector.Close())}
 		}
-		m.faces = &faceModel{detector: detector, recognizer: recognizer}
+		slot.model = &faceModel{detector: detector, recognizer: recognizer}
 	}
-	return m.faces, ctx.Err()
+	return slot.model, ctx.Err()
 }
 
 func (m *models) Close() error {
-	m.textLock <- struct{}{}
-	m.closed = true
-	text := m.text
-	m.text = nil
-	<-m.textLock
-	var err error
-	if text != nil {
-		err = text.Close()
+	textNames := make([]string, 0, len(m.textSlots))
+	for name := range m.textSlots {
+		textNames = append(textNames, name)
 	}
-	if m.faces != nil {
-		err = errors.Join(err, m.faces.detector.Close(), m.faces.recognizer.Close())
+	slices.Sort(textNames)
+	faceNames := make([]string, 0, len(m.faceSlots))
+	for name := range m.faceSlots {
+		faceNames = append(faceNames, name)
+	}
+	slices.Sort(faceNames)
+
+	for _, name := range textNames {
+		m.textSlots[name].lock <- struct{}{}
+	}
+	for _, name := range faceNames {
+		m.faceSlots[name].lock <- struct{}{}
+	}
+	m.closed = true
+	var loadedText []*model
+	for _, name := range textNames {
+		slot := m.textSlots[name]
+		if slot.model != nil {
+			loadedText = append(loadedText, slot.model)
+			slot.model = nil
+		}
+		<-slot.lock
+	}
+	var loadedFace []*faceModel
+	for _, name := range faceNames {
+		slot := m.faceSlots[name]
+		if slot.model != nil {
+			loadedFace = append(loadedFace, slot.model)
+			slot.model = nil
+		}
+		<-slot.lock
+	}
+	var err error
+	for _, t := range loadedText {
+		err = errors.Join(err, t.Close())
+	}
+	for _, f := range loadedFace {
+		err = errors.Join(err, f.detector.Close(), f.recognizer.Close())
 	}
 	return err
 }

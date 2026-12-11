@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 // Ollama decodes requests with v1 semantics, replacing invalid UTF-8 and lone
@@ -60,7 +62,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	if req.Model != "nomic-embed-text" && req.Model != "nomic-embed-text:latest" && req.Model != "nomic-embed-text:v1.5" {
+	spec, ok := embedassets.LookupModel(req.Model)
+	if !ok || spec.Kind != embedassets.ModelKindText || spec.Text == nil {
 		http.Error(w, "model not found", http.StatusNotFound)
 		return
 	}
@@ -86,8 +89,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "input must contain at least one string", http.StatusBadRequest)
 		return
 	}
-	if req.Dimensions < 0 || req.Dimensions > 768 {
-		http.Error(w, "dimensions must be between 0 and 768", http.StatusBadRequest)
+	if !spec.Text.ValidDimensions(req.Dimensions) {
+		http.Error(w, fmt.Sprintf("dimensions must be between 0 and %d", spec.Text.Dimensions), http.StatusBadRequest)
 		return
 	}
 	if req.Encoding != "" && req.Encoding != "float" && req.Encoding != "base64" {
@@ -95,7 +98,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Dimensions == 0 {
-		req.Dimensions = 768
+		req.Dimensions = spec.Text.Dimensions
 	}
 	out, err := h.embeddings(r.Context(), req, inputs)
 	if err != nil {

@@ -108,7 +108,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	local := newLocal(engine)
 	embeddings := local.h
 	embeddings.log = os.Stderr
-	kitHandler := Handler(local, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"})
+	kitHandler := Handler(local, embedassets.TextAliases())
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

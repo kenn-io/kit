@@ -71,13 +71,15 @@ func Endpoint(ctx context.Context, opts Options) (string, error) {
 }
 
 func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Duration) (string, error) {
-	if _, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model); err != nil {
-		return "", err
-	}
 	if opts.Model == "" {
 		opts.Model = TextModel
 	}
-	if opts.Model == TextModel && !opts.SkipOllama && probeOllama(ctx, ollama) {
+	spec, ok := embedassets.LookupModel(opts.Model)
+	if !ok {
+		return "", fmt.Errorf("unknown embedding model %q", opts.Model)
+	}
+	opts.Model = spec.Name
+	if spec.OllamaName != "" && !opts.SkipOllama && probeOllama(ctx, ollama, spec.OllamaName) {
 		return ollama + "/v1", nil
 	}
 	var err error
@@ -163,10 +165,16 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	return modelEndpoint(ctx, rec, opts.Model)
 }
 
-func probeOllama(ctx context.Context, origin string) bool {
+func probeOllama(ctx context.Context, origin, model string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/show", strings.NewReader(`{"model":"nomic-embed-text"}`))
+	payload, err := json.Marshal(struct {
+		Model string `json:"model"`
+	}{Model: model})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/show", strings.NewReader(string(payload)))
 	if err != nil {
 		return false
 	}

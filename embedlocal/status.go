@@ -81,8 +81,12 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 	for _, asset := range missing {
 		status.DownloadBytes += asset.Size
 	}
-	if (opts.Model == "" || opts.Model == TextModel) && !opts.SkipOllama {
-		status.OllamaAvailable = probeOllama(ctx, ollama)
+	modelName := opts.Model
+	if modelName == "" {
+		modelName = TextModel
+	}
+	if spec, ok := embedassets.LookupModel(modelName); ok && spec.OllamaName != "" && !opts.SkipOllama {
+		status.OllamaAvailable = probeOllama(ctx, ollama, spec.OllamaName)
 	}
 	if err := ctx.Err(); err != nil {
 		return Status{}, err

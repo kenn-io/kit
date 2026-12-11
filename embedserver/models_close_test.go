@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 // closeCounter is a textRuntime that counts Close calls.
@@ -147,5 +148,19 @@ func TestModelsFaceCanceledBeforeLoad(t *testing.T) {
 	cancel()
 	_, err := m.face(ctx)
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Nil(t, m.faces)
+	assert.Nil(t, m.faceSlots[embedassets.FaceModel].model)
+}
+
+func TestModelsPerModelSlotsRejectUnknownAndClosed(t *testing.T) {
+	m := openTestModels(t)
+	_, err := m.textModelFor(t.Context(), "no-such-text-model")
+	require.ErrorContains(t, err, "unknown text model")
+	_, err = m.faceModelFor(t.Context(), "no-such-face-model")
+	require.ErrorContains(t, err, "unknown face model")
+
+	require.NoError(t, m.Close())
+	_, err = m.textModelFor(t.Context(), embedassets.TextModel)
+	require.ErrorIs(t, err, errModelsClosed)
+	_, err = m.faceModelFor(t.Context(), embedassets.FaceModel)
+	require.ErrorIs(t, err, errModelsClosed)
 }

@@ -26,16 +26,13 @@ import (
 const revision = "e9b6763023c676ca8431644204f50c2b100d9aab"
 
 // Asset describes a download with an exact size and SHA-256 digest. Install
-// downloads optional assets, but a model is usable without them.
+// downloads optional assets, but a model is usable without them. Engine names
+// the backend that consumes the asset ("ort", "llama", or "" when shared).
 type Asset struct {
 	Name, URL, Digest string
 	Size              int64
 	Optional          bool
-}
-
-var modelAssets = []Asset{
-	{Name: "model.onnx", URL: "onnx/model_fp16.onnx", Digest: "cf5b5a86edb00f895561803cfc04729090a958340b8ca2ad76c143f565f6bb04", Size: 273859028},
-	{Name: "tokenizer.json", URL: "tokenizer.json", Digest: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", Size: 711396},
+	Engine            string
 }
 
 var errShortAsset = errors.New("asset size or SHA-256 mismatch")
@@ -272,42 +269,25 @@ func retrySeconds(header string) (time.Duration, bool) {
 }
 
 // ModelDir is the revision-specific cache directory shared with the server.
-func ModelDir(dir string) string { return filepath.Join(dir, "nomic-embed-text-v1.5", revision) }
+func ModelDir(dir string) string { return modelCatalog[0].Dir(dir) }
 
-// ggufRevision pins the llama.cpp conversion of the same weights, which Linux
-// and Apple silicon servers run on a GPU.
+// ggufRevision pins the llama.cpp conversion of the same weights, which Linux,
+// Windows x64, and Apple silicon servers run on a GPU.
 const ggufRevision = "0188c9bf409793f810680a5a431e7b899c46104c"
 
-// ggufAsset is optional, so installations made before it keep serving text on
-// the CPU until Install downloads it.
-var ggufAsset = Asset{
-	Name:     "model.gguf",
-	URL:      "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf",
-	Digest:   "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb",
-	Size:     274290560,
-	Optional: true,
-}
-
-// ModelAssets returns the pinned downloads with their absolute URLs. Linux and
-// Apple silicon add the optional GGUF model for GPU inference and keep the ONNX
-// model for the CPU.
+// ModelAssets returns the pinned downloads with their absolute URLs. Linux,
+// Windows x64, and Apple silicon add the optional GGUF model for GPU inference
+// and keep the ONNX model for the CPU.
 func ModelAssets() []Asset {
 	return modelAssetsFor(runtime.GOOS, runtime.GOARCH)
 }
 
 func supportsGGUF(goos, goarch string) bool {
-	return goos == "linux" || (goos == "darwin" && goarch == "arm64")
+	return goos == "linux" || (goos == "darwin" && goarch == "arm64") || (goos == "windows" && goarch == "amd64")
 }
 
 func modelAssetsFor(goos, goarch string) []Asset {
-	assets := append([]Asset(nil), modelAssets...)
-	for i := range assets {
-		assets[i].URL = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/" + revision + "/" + assets[i].URL
-	}
-	if supportsGGUF(goos, goarch) {
-		assets = append(assets, ggufAsset)
-	}
-	return assets
+	return modelCatalog[0].AssetsFor(goos, goarch)
 }
 
 // RequiredAssets returns the assets a model cannot run without.
