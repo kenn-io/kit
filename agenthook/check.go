@@ -222,7 +222,7 @@ func checkForeign(spec profileSpec, path string, opts InstallOptions, argv []str
 func foreignReason(foreign []ForeignHook) string {
 	hooks := make([]string, len(foreign))
 	for i, hook := range foreign {
-		hooks[i] = fmt.Sprintf("%s %q", hook.Event, hook.Command)
+		hooks[i] = fmt.Sprintf("%s %q with matcher %q", hook.Event, hook.Command, hook.Matcher)
 		if hook.ManagedBy != "" {
 			hooks[i] += " (managed by " + hook.ManagedBy + ")"
 		}

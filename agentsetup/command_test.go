@@ -154,6 +154,7 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	require.NotContains(t, out, "--replace")
 	require.Len(t, wrappedErrs, 1)
 	require.ErrorIs(t, wrappedErrs[0], agenthook.ErrForeignHook)
+	require.ErrorContains(t, wrappedErrs[0], `Stop "example example-hook" with matcher ""`)
 
 	out, err = execute(t.Context(), opts, "--agent", "claude", "--replace")
 	require.NoError(t, err, out)

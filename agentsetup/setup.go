@@ -179,7 +179,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			status.State = StateForeign
 			status.Reason = installForeign[i].Error()
 			if errors.Is(installForeign[i], agentmcp.ErrForeignServer) {
-				status.NextStep = "Copy any custom settings, remove the named server from the agent's MCP config, then reinstall with the same options"
+				status.NextStep = "Copy any custom environment variables or headers, remove the named server from the agent's MCP config, reinstall with the same options, then add them back"
 			} else {
 				status.NextStep = "Remove the named hooks from the agent's hook config, then reinstall with the same options"
 			}
