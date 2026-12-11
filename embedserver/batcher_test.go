@@ -307,26 +307,30 @@ func TestBatcherCancelDropsQueuedInputs(t *testing.T) {
 
 func TestBatcherFailsOnlyRequestsInTheFailedBatch(t *testing.T) {
 	boom := errors.New("native failure")
-	f := &batchFake{budget: 2, fail: func(ids [][]int) error {
-		if ids[0][0] == 100 {
+	// Each batch has its own gate, so the failure is handled while the
+	// healthy batch still holds the other worker and a third request waits.
+	failGate, healthyGate := make(chan struct{}), make(chan struct{})
+	f := &batchFake{budget: 2, started: make(chan [][]int, 4), fail: func(ids [][]int) error {
+		switch ids[0][0] {
+		case 100:
+			<-failGate
 			return boom
+		case 200:
+			<-healthyGate
 		}
 		return nil
 	}}
-	f.release = make(chan struct{})
-	f.started = make(chan [][]int, 4)
 	b := newBatcher(t.Context(), f)
-	// The failing batch and a healthy one hold both workers while a third
-	// request waits in the queue, so the failure happens with work queued.
 	failing := startEmbed(t.Context(), b, inputs(100, 1, 2))
 	require.True(t, batchContainsToken(<-f.started, 100))
 	running := startEmbed(t.Context(), b, inputs(200, 1, 2))
 	require.True(t, batchContainsToken(<-f.started, 200))
 	queued := startEmbed(t.Context(), b, inputs(300, 1, 2))
 	waitPending(t, b, 1)
-	close(f.release)
 
+	close(failGate)
 	require.ErrorIs(t, (<-failing).err, boom)
+	close(healthyGate)
 	for _, tc := range []struct {
 		result <-chan embedResult
 		want   []float32
