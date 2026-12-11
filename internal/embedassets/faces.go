@@ -20,8 +20,8 @@ func SelectedModel(dir, model string) (string, []Asset, error) {
 		return ModelDir(dir), ModelAssets(), nil
 	case FaceModel:
 		return filepath.Join(dir, FaceModel, FaceRevision), []Asset{
-			{"glintr100.onnx", "https://huggingface.co/fal/AuraFace-v1/resolve/" + FaceRevision + "/glintr100.onnx", "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60", 260694151, false},
-			{"yunet.onnx", "https://github.com/opencv/opencv_zoo/raw/" + DetectorRevision + "/models/face_detection_yunet/face_detection_yunet_2023mar.onnx", "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", 232589, false},
+			{Name: "glintr100.onnx", URL: "https://huggingface.co/fal/AuraFace-v1/resolve/" + FaceRevision + "/glintr100.onnx", Digest: "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60", Size: 260694151},
+			{Name: "yunet.onnx", URL: "https://github.com/opencv/opencv_zoo/raw/" + DetectorRevision + "/models/face_detection_yunet/face_detection_yunet_2023mar.onnx", Digest: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", Size: 232589},
 		}, nil
 	default:
 		return "", nil, fmt.Errorf("unknown embedding model %q", model)
@@ -57,6 +57,9 @@ func ModelAvailable(dir, model string) bool {
 // InstalledAsset verifies one installed asset of model, optional or not, and
 // returns its path.
 func InstalledAsset(dir, model, name string) (string, error) {
+	if model == "" {
+		model = TextModel
+	}
 	path, assets, err := SelectedModel(dir, model)
 	if err != nil {
 		return "", err

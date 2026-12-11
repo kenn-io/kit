@@ -34,8 +34,8 @@ type Asset struct {
 }
 
 var modelAssets = []Asset{
-	{"model.onnx", "onnx/model_fp16.onnx", "cf5b5a86edb00f895561803cfc04729090a958340b8ca2ad76c143f565f6bb04", 273859028, false},
-	{"tokenizer.json", "tokenizer.json", "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", 711396, false},
+	{Name: "model.onnx", URL: "onnx/model_fp16.onnx", Digest: "cf5b5a86edb00f895561803cfc04729090a958340b8ca2ad76c143f565f6bb04", Size: 273859028},
+	{Name: "tokenizer.json", URL: "tokenizer.json", Digest: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", Size: 711396},
 }
 
 var errShortAsset = errors.New("asset size or SHA-256 mismatch")
@@ -295,12 +295,16 @@ func ModelAssets() []Asset {
 	return modelAssetsFor(runtime.GOOS, runtime.GOARCH)
 }
 
+func supportsGGUF(goos, goarch string) bool {
+	return goos == "linux" || (goos == "darwin" && goarch == "arm64")
+}
+
 func modelAssetsFor(goos, goarch string) []Asset {
 	assets := append([]Asset(nil), modelAssets...)
 	for i := range assets {
 		assets[i].URL = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/" + revision + "/" + assets[i].URL
 	}
-	if goos == "linux" || goos == "darwin" && goarch == "arm64" {
+	if supportsGGUF(goos, goarch) {
 		assets = append(assets, ggufAsset)
 	}
 	return assets

@@ -258,8 +258,11 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	require.NoError(t, err, "the optional GGUF model is not required")
 	assert.Equal(t, dir, loaded)
 
+	_, err = InstalledAsset(root, "", "unknown.bin")
+	require.ErrorContains(t, err, TextModel+" pins no unknown.bin")
+
 	gguf := filepath.Join(dir, "model.gguf")
-	if runtime.GOOS != "linux" && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64") {
+	if !supportsGGUF(runtime.GOOS, runtime.GOARCH) {
 		_, err = InstalledAsset(root, TextModel, "model.gguf")
 		require.ErrorContains(t, err, "pins no model.gguf")
 		return
