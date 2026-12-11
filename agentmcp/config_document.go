@@ -89,7 +89,8 @@ var (
 	localOnlyFields = []string{"env", "env_vars", "cwd"}
 	urlOnlyFields   = []string{
 		"headers", "headersHelper", "oauth", "http_headers", "env_http_headers",
-		"http_headers_helper", "bearer_token_env_var", "auth", "oauth_resource",
+		"http_headers_helper", "http_headers_helper_env_vars", "bearer_token_env_var",
+		"auth", "oauth_resource",
 	}
 )
 

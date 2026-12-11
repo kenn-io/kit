@@ -1,10 +1,13 @@
 package agentmcp_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,5 +85,31 @@ func TestInstallEntryOwnership(t *testing.T) {
 			assert.False(t, second.Changed)
 			assert.Equal(t, result.Data, second.Data)
 		})
+	}
+}
+
+// TestCodexHeaderHelperGrantSwitch switches an entry with a valid header
+// helper and helper environment grant between URL and command, and has Codex
+// itself validate the resulting configuration.
+func TestCodexHeaderHelperGrantSwitch(t *testing.T) {
+	setupInstalledAgent(t, agentmcp.AgentCodex)
+	path := filepath.Join(os.Getenv("CODEX_HOME"), "config.toml")
+	original := "[mcp_servers.other]\ncommand='other'\n[mcp_servers.example]\nurl='https://example.com'\nhttp_headers_helper='/bin/true'\nhttp_headers_helper_env_vars=['HELPER_TOKEN']\n"
+	_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{URL: "https://example.com"}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	listServers := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, "codex", "mcp", "list").CombinedOutput()
+		require.NoError(t, err, string(output))
+		assert.Contains(t, string(output), "other")
+	}
+	listServers()
+	for _, server := range []agentmcp.Server{{Command: "new"}, {URL: "https://example.com"}} {
+		_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: server})
+		require.NoError(t, err)
+		listServers()
 	}
 }
