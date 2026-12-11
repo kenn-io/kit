@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/internal/embedgpu"
 )
 
 func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
@@ -77,7 +76,7 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 		}},
 	}
 	planner := func(_ context.Context, bundle string) (packPlan, error) {
-		return planPacksFromReport(bundle, embedgpu.Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, []embedassets.GPUPack{pack}), nil
+		return planPacksFromList(bundle, []embedassets.GPUPack{pack}), nil
 	}
 
 	// Declining pack download keeps the base bundle usable without downloading.
@@ -192,7 +191,7 @@ func TestInstallUnreadableOptionalPackReusesBaseInstall(t *testing.T) {
 		if err := ctx.Err(); err != nil {
 			return packPlan{}, err
 		}
-		return planPacksFromReport(bundle, embedgpu.Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, []embedassets.GPUPack{pack}), nil
+		return planPacksFromList(bundle, []embedassets.GPUPack{pack}), nil
 	}
 
 	// With downloads disabled (Confirm == nil), the complete base installation must still be reused.
@@ -233,7 +232,7 @@ func TestInstallFailedOptionalGGUFStillInstallsGPUPack(t *testing.T) {
 		}},
 	}
 	planner := func(_ context.Context, b string) (packPlan, error) {
-		return planPacksFromReport(b, embedgpu.Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, []embedassets.GPUPack{pack}), nil
+		return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
 	}
 
 	var reports [][2]int64
@@ -288,7 +287,7 @@ func TestInstallProgressCountsAndDropsGPUPackBytes(t *testing.T) {
 				}},
 			}
 			planner := func(_ context.Context, b string) (packPlan, error) {
-				return planPacksFromReport(b, embedgpu.Report{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, []embedassets.GPUPack{pack}), nil
+				return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
 			}
 
 			var confirms []int64

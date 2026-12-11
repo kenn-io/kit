@@ -6,9 +6,11 @@
 // a 20 MB bundle allowance. When only an older complete bundle is cached, an
 // approved install downloads the pinned bundle. If the model files are complete,
 // Install returns the older bundle when approval is absent or the bundle
-// download fails. Optional model files, such as the GGUF model Linux and Apple
-// silicon run on a GPU, need approval too, but declining them or a failed download of only
-// those keeps a usable installation. Failed confirmation or bundle download
+// download fails. Optional model files (such as the GGUF model Linux, Windows
+// x64, and Apple silicon run on a GPU) and optional NVIDIA GPU runtime packs
+// (TensorRT RTX on bare-metal RTX, or llama.cpp CUDA for text on other NVIDIA
+// GPUs and WSL2) need approval too, but declining them or a failed download of
+// only those keeps a usable installation. Failed confirmation or bundle download
 // returns an error if the context is canceled. Missing model files need approval. Set Progress to
 // draw a progress bar while files download. Launch
 // Installation.Executable with --data-dir Installation.DataDir; both paths are
@@ -120,7 +122,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 			// base bundle remains usable and the server falls back to CPU.
 			return packPlan{}, nil
 		}
-		return planPacksFromReport(bundle, report, nil), nil
+		return planPacksFromList(bundle, embedassets.PacksForModel(opts.Model, report)), nil
 	})
 }
 

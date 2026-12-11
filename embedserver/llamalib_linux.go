@@ -6,6 +6,7 @@ package embedserver
 const (
 	llamaLibrary = "libllama.so.1"
 	llamaBackend = "Vulkan"
+	llamaRegName = "Vulkan"
 )
 
 // llamaBatchTokens packs inputs into calls of at most this many tokens. On

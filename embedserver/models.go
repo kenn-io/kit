@@ -96,9 +96,6 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 		return nil, err
 	}
 	env := defaultEngineEnv(dir, path, probe, log)
-	// Resolve and preload conda-forge's libstdc++ / CUDA DLL directory before
-	// any engine (llama.cpp or base ORT) opens.
-	prepareProcessRuntime(env)
 	m := &models{
 		dir:       dir,
 		library:   path,

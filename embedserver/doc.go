@@ -24,13 +24,17 @@
 // GPU, kennembed lowers its OS priority to the background band and sends
 // Kit-Batch-Items: 1 on /v1/embed and /v1/embeddings responses, so Kit clients
 // send one input per request after the first reply. With a GPU text engine
-// (TensorRT RTX, CUDA, llama.cpp Metal, or llama.cpp Vulkan), kennembed keeps
+// (TensorRT RTX, or llama.cpp on CUDA, Vulkan, or Metal), kennembed keeps
 // normal OS priority and sends no batch hint. ONNX Runtime must provide API 24
 // or newer, tested with 1.32.0. The caller installs that library beside the
-// executable or supplies Options.Library. On Linux and Apple silicon, llama.cpp
-// and ggml staged beside it run the text model on a Vulkan or Metal GPU, and
-// ONNX Runtime runs it on the CPU only when no GPU can. On macOS, ONNX Runtime
-// runs the face models through CoreML.
+// executable or supplies Options.Library. On bare-metal NVIDIA RTX GPUs (CC 8.6,
+// 8.9, 12+) with a verified TensorRT RTX pack, ONNX Runtime accelerates text and
+// faces. On other NVIDIA GPUs and WSL2 with a verified llama.cpp CUDA pack,
+// llama.cpp runs text on CUDA and ONNX Runtime runs faces on the CPU. On Linux,
+// Windows x64, and Apple silicon, llama.cpp and ggml staged beside the server
+// run the text model on a Vulkan or Metal GPU, and ONNX Runtime runs it on the
+// CPU when no GPU can. On macOS, ONNX Runtime runs the face models through
+// CoreML.
 // The -listen, -data-dir, and -library flags override those defaults.
 // Install models with embedlocal before inference. The server loads installed
 // models on demand and makes no network requests.

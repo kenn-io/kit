@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"sync"
 	"unsafe"
 
@@ -23,7 +22,7 @@ type ort struct {
 	providerName string
 	assignment   string
 
-	// Fixed-shape GPU text batching state (TensorRT RTX and CUDA).
+	// Fixed-shape GPU text batching state (TensorRT RTX).
 	batched       bool
 	batchMu       sync.Mutex
 	batchOpts     uintptr
@@ -151,7 +150,7 @@ func openORTTensorRTRTX(library, model, packDir string, text bool, log io.Writer
 				return err
 			}
 			defer rt.releaseOptions(opts)
-			if err := o.configureGPUOptions(opts, false); err != nil {
+			if err := o.configureGPUOptions(opts); err != nil {
 				return err
 			}
 			// CPU input/output tensor addresses change each call; disable CUDA
@@ -178,44 +177,7 @@ func openORTTensorRTRTX(library, model, packDir string, text bool, log io.Writer
 	return nil, failures
 }
 
-// openORTCUDA opens a model on conda-forge's ONNX Runtime 1.32.0 CUDA 13.4
-// build in-process, bounding CUDA arena growth with kSameAsRequested and
-// gpuMemLimit (defaulting to defaultCUDAMemLimit when 0).
-func openORTCUDA(library, model string, deviceIndex int, gpuMemLimit uint64, text bool, log io.Writer) (_ *ort, err error) {
-	if err := prepareLibraryDir(filepath.Dir(library)); err != nil {
-		return nil, fmt.Errorf("prepare CUDA library dir: %w", err)
-	}
-	rt, err := acquireORTRuntime(library)
-	if err != nil {
-		return nil, err
-	}
-	o := &ort{rt: rt, log: log}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, o.Close())
-		}
-	}()
-	if err := rt.pin(); err != nil {
-		return nil, err
-	}
-	var opts uintptr
-	if err := rt.check(rt.createOptions(&opts)); err != nil {
-		return nil, err
-	}
-	defer rt.releaseOptions(opts)
-	if err := o.configureGPUOptions(opts, true); err != nil {
-		return nil, err
-	}
-	if err := o.appendCUDAProvider(opts, deviceIndex, gpuMemLimit); err != nil {
-		return nil, err
-	}
-	if err := o.initGPUSession(model, opts, fmt.Sprintf("%s (device %d)", cudaProvider, deviceIndex), text); err != nil {
-		return nil, fmt.Errorf("initialize CUDA device %d: %w", deviceIndex, err)
-	}
-	return o, nil
-}
-
-func (o *ort) configureGPUOptions(opts uintptr, disableCPUFallback bool) error {
+func (o *ort) configureGPUOptions(opts uintptr) error {
 	if err := o.rt.check(o.rt.setOptimization(opts, 99)); err != nil {
 		return err
 	}
@@ -226,47 +188,12 @@ func (o *ort) configureGPUOptions(opts uintptr, disableCPUFallback bool) error {
 		{"session.intra_op.allow_spinning", "0"},
 		{"session.record_ep_graph_assignment_info", "1"},
 	}
-	if disableCPUFallback {
-		configs = append(configs, [2]string{"session.disable_cpu_ep_fallback", "1"})
-	}
 	for _, cfg := range configs {
 		if err := o.rt.check(o.rt.addSessionConfig(opts, cfg[0], cfg[1])); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (o *ort) appendCUDAProvider(opts uintptr, deviceIndex int, gpuMemLimit uint64) error {
-	if gpuMemLimit == 0 {
-		gpuMemLimit = defaultCUDAMemLimit
-	}
-	var cudaOpts uintptr
-	if err := o.rt.check(o.rt.createCUDAOptions(&cudaOpts)); err != nil {
-		return err
-	}
-	defer o.rt.releaseCUDAOptions(cudaOpts)
-	pairs := [][2]string{
-		{"device_id", strconv.Itoa(deviceIndex)},
-		{"arena_extend_strategy", "kSameAsRequested"},
-		{"gpu_mem_limit", strconv.FormatUint(gpuMemLimit, 10)},
-	}
-	var pin runtime.Pinner
-	defer pin.Unpin()
-	keys := make([]*byte, len(pairs))
-	values := make([]*byte, len(pairs))
-	for i, pair := range pairs {
-		k, v := append([]byte(pair[0]), 0), append([]byte(pair[1]), 0)
-		pin.Pin(&k[0])
-		pin.Pin(&v[0])
-		keys[i], values[i] = &k[0], &v[0]
-	}
-	pin.Pin(&keys[0])
-	pin.Pin(&values[0])
-	if err := o.rt.check(o.rt.updateCUDAOptions(cudaOpts, keys, values, uintptr(len(pairs)))); err != nil {
-		return err
-	}
-	return o.rt.check(o.rt.appendCUDAv2(opts, cudaOpts))
 }
 
 func (o *ort) initGPUSession(model string, opts uintptr, providerName string, text bool) error {
@@ -351,23 +278,15 @@ func tensorRTRTXLibraries(packDir string) (plugin string, sysDeps, localDeps []s
 			return "", nil, nil, statErr
 		}
 		sysDeps = []string{"libcuda.so.1"}
-		// Follow NVIDIA's wheel preload order; accept either SONAME symlink or
-		// versioned filename.
-		for _, candidates := range [][]string{
-			{"libcudart.so.13", "libcudart.so.13.5.18"},
-			{"libtensorrt_rtx.so.1", "libtensorrt_rtx.so.1.8.1"},
-			{"libtensorrt_onnxparser_rtx.so.1", "libtensorrt_onnxparser_rtx.so.1.8.1"},
-			{"libtensorrt_plugins.so"},
-			{"libtensorrt_shim.so"},
+		// Follow NVIDIA's wheel preload order directly on the extracted files.
+		for _, name := range []string{
+			"libcudart.so.13.5.18",
+			"libtensorrt_rtx.so.1.8.1",
+			"libtensorrt_onnxparser_rtx.so.1.8.1",
+			"libtensorrt_plugins.so",
+			"libtensorrt_shim.so",
 		} {
-			chosen := filepath.Join(packDir, candidates[0])
-			for _, name := range candidates {
-				if _, statErr := os.Stat(filepath.Join(packDir, name)); statErr == nil {
-					chosen = filepath.Join(packDir, name)
-					break
-				}
-			}
-			localDeps = append(localDeps, chosen)
+			localDeps = append(localDeps, filepath.Join(packDir, name))
 		}
 		return plugin, sysDeps, localDeps, nil
 	default:

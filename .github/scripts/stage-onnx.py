@@ -74,8 +74,10 @@ with zipfile.ZipFile(archive) as source:
 # the best ggml-cpu-* library for the host at runtime. Apple silicon uses the
 # macOS build, which links its Metal backend directly. The installer skips
 # archive symlinks, so stage each library under the name its dependents load.
-# Bumping llama_release requires rechecking embedserver/llama.go's ABI layout
-# (struct sizes and field offsets against llama.h).
+# Bumping llama_release requires updating llamaRelease in
+# internal/embedassets/packs.go in lockstep (the on-demand llama-cuda pack is
+# not staged here) and rechecking embedserver/llama.go's ABI layout (struct
+# sizes and field offsets against llama.h).
 llama_release = 'b13146'
 llama = {
     ('linux', 'amd64'): ('ubuntu-vulkan-x64.tar.gz', 'fddf8052d740f6c072e2deff3a9e8d8194a7f6a51ef57330d97eb7f51c3db331'),
