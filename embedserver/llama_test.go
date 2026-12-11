@@ -79,6 +79,33 @@ func BenchmarkLlamaContextPrepareBatch(b *testing.B) {
 	}
 }
 
+func TestLlamaLog(t *testing.T) {
+	var api llamaAPI
+	send := func(level uintptr, msg string) {
+		raw := append([]byte(msg), 0)
+		api.log(level, &raw[0], 0)
+	}
+	// Non-warning levels and nil text are ignored.
+	send(2, "info message\n")
+	api.log(ggmlLogError, nil, 0)
+	assert.Empty(t, api.lastLog())
+
+	// C passes enum ggml_log_level as a 32-bit int; AAPCS64 leaves upper
+	// register bits unspecified. Whitespace-only chunks (common from llama.cpp)
+	// must not consume ring slots or leave empty segments in lastLog.
+	const dirtyUpper = uintptr(0xdeadbeef) << 32
+	send(dirtyUpper|ggmlLogWarn, "first warning\n")
+	send(ggmlLogWarn, "   \n")
+	send(dirtyUpper|ggmlLogError, "  second error  \n")
+	assert.Equal(t, "first warning; second error", api.lastLog())
+
+	// Ring keeps the 8 newest non-empty entries, oldest first.
+	for i := range 8 {
+		send(ggmlLogWarn, string(rune('a'+i)))
+	}
+	assert.Equal(t, "a; b; c; d; e; f; g; h", api.lastLog())
+}
+
 func TestLlamaClosesHandleOnMissingSymbols(t *testing.T) {
 	compiler, err := exec.LookPath("cc")
 	if err != nil {

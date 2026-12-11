@@ -230,10 +230,15 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 }
 
 func (l *llamaAPI) log(level uintptr, text *byte, _ uintptr) uintptr {
-	if level != ggmlLogWarn && level != ggmlLogError || text == nil {
+	// C passes enum ggml_log_level as a 32-bit int; upper register bits are
+	// unspecified on arm64.
+	if int32(level) != ggmlLogWarn && int32(level) != ggmlLogError || text == nil {
 		return 0
 	}
 	line := strings.TrimSpace(cString(text))
+	if line == "" {
+		return 0
+	}
 	l.logMu.Lock()
 	defer l.logMu.Unlock()
 	l.logTail = append(l.logTail, line)
