@@ -186,10 +186,8 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 				status.NextStep = thenSetup(ctx, refusal.step)
 			}
 		}
-		if status.State == StateForeign && e.item.Install != nil {
-			if status.NextStep == "" {
-				status.NextStep = thenSetup(ctx, "Remove or rename the conflicting entry")
-			}
+		if status.State == StateForeign && (e.item.Install != nil && status.NextStep == "" || status.NextStep == "Remove it, or reinstall with --replace to take it over" || status.NextStep == "Remove them, or reinstall with --replace to take them over") {
+			status.NextStep = thenSetup(ctx, "Remove or rename the conflicting entry")
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {

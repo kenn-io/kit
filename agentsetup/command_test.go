@@ -371,6 +371,19 @@ func TestSetupForeignKeepsCustomAdvice(t *testing.T) {
 	assert.Equal(t, "Sign in to the account owner; app setup --replace", report.Rows[0].NextStep)
 }
 
+func TestSetupForeignForwardedAdviceAvoidsReplace(t *testing.T) {
+	for _, advice := range []string{"Remove it, or reinstall with --replace to take it over", "Remove them, or reinstall with --replace to take them over"} {
+		report, err := Run(t.Context(), Options{Agents: []string{"claude"}, SetupCommand: "app setup", Items: func(string) ([]Item, error) {
+			return []Item{{Name: "foreign", Check: func(context.Context) (Status, error) {
+				return Status{State: StateForeign, NextStep: advice}, nil
+			}}}, nil
+		}})
+		require.NoError(t, err)
+		require.Len(t, report.Rows, 1)
+		assert.NotContains(t, report.Rows[0].NextStep, "--replace")
+	}
+}
+
 func TestSetupForwardedRefusalNamesItsOwnConfig(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
