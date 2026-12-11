@@ -72,7 +72,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ env.KIT_EMBED_TEST_DIR }}
-          key: kennembed-models-${{ runner.os }}-${{ runner.arch }}-nomic-cf5b5a86-d241a60d-faces-af6d057c-f12e1279-${{ hashFiles('embedserver/testdata/faces/*') }}
+          key: kennembed-models-${{ runner.os }}-${{ runner.arch }}-nomic-cf5b5a86-d241a60d-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ hashFiles('embedserver/testdata/faces/*') }}
       - name: Stage verified model and photograph fixtures
         shell: bash
         run: .github/actions/kit-retry/kit-retry 3 5 go run .github/scripts/stage-embed-test.go
