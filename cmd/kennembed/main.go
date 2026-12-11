@@ -14,8 +14,12 @@ import (
 )
 
 func main() {
+	os.Exit(start(os.Args[1:], embedserver.Serve))
+}
+
+func start(args []string, serve func(context.Context, embedserver.Options) error) int {
 	lowerToBackground()
-	os.Exit(run(os.Args[1:], embedserver.Serve))
+	return run(args, serve)
 }
 
 // lowerToBackground keeps embedding to one core and yields it to other work.
