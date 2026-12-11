@@ -125,7 +125,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	var components []component
 	var releases []release
 	temps := map[types.Object]*ast.CallExpr{}
-	var firstTemp token.Pos
+	firstTemp := map[types.Object]token.Pos{}
 	for _, stmt := range body.List {
 		if d, ok := stmt.(*ast.DeferStmt); ok {
 			if lit, ok := d.Call.Fun.(*ast.FuncLit); ok {
@@ -178,15 +178,15 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				if sel, ok := lhs.(*ast.SelectorExpr); ok {
 					owner := astutil.IdentObject(pass, sel.X)
 					for _, c := range components {
-						// The first unconditional TempDir call registered the removal; later calls share its parent.
-						if c.results[owner] && t.Pos() > c.pos && (!firstTemp.IsValid() || firstTemp >= c.pos) {
+						// The first unconditional TempDir call on a test registered the removal; later calls on it share its parent.
+						if c.results[owner] && t.Pos() > c.pos && (firstTemp[tempOwner(pass, t)] == 0 || firstTemp[tempOwner(pass, t)] >= c.pos) {
 							pass.Reportf(t.Pos(), "create the temporary directory before starting the component")
 							break
 						}
 					}
 				}
-				if !firstTemp.IsValid() {
-					firstTemp = t.Pos()
+				if k := tempOwner(pass, t); firstTemp[k] == 0 {
+					firstTemp[k] = t.Pos()
 				}
 			}
 		}
@@ -352,6 +352,12 @@ func tempCall(pass *analysis.Pass, tests map[types.Object]bool, temps map[types.
 		}
 	}
 	return nil
+}
+
+// tempOwner returns the test whose TempDir call this is.
+func tempOwner(pass *analysis.Pass, call *ast.CallExpr) types.Object {
+	recv, _ := astutil.TestingCallReceiver(pass, call)
+	return astutil.IdentObject(pass, recv)
 }
 
 func resourceObject(pass *analysis.Pass, expr ast.Expr) types.Object {

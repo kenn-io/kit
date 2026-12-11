@@ -272,3 +272,9 @@ func TestStandaloneTempDirAlreadyRegistered(t *testing.T) {
 	a := newAgent(t)
 	a.path = t.TempDir()
 }
+
+func parentAndChildTemp(parent, child *testing.T) {
+	parent.TempDir()
+	a := newAgent(child)
+	a.path = child.TempDir() // want "create the temporary directory"
+}
