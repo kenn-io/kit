@@ -4,8 +4,10 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -339,7 +341,7 @@ func TestDownloadAndExtractPackRepairCorruptAndOutdated(t *testing.T) {
 	sentinel := filepath.Join(dest, "old-file.so")
 	require.NoError(t, os.WriteFile(sentinel, []byte("prior-state"), 0o600))
 	require.NoError(t, os.Remove(filepath.Join(dest, packManifestName)))
-	err = publishPackDir(bundle, filepath.Join(t.TempDir(), "does-not-exist"), dest, pack)
+	err = publishPackDir(t.Context(), bundle, filepath.Join(t.TempDir(), "does-not-exist"), dest, pack)
 	require.Error(t, err)
 	restored, err := os.ReadFile(sentinel)
 	require.NoError(t, err)
@@ -347,4 +349,286 @@ func TestDownloadAndExtractPackRepairCorruptAndOutdated(t *testing.T) {
 	backups, err := filepath.Glob(filepath.Join(filepath.Dir(dest), ".backup-*"))
 	require.NoError(t, err)
 	assert.Empty(t, backups)
+}
+
+type cancelOnCloseBody struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	b.cancel()
+	return nil
+}
+
+type staticRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f staticRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDownloadAndExtractPackCancelDuringExtraction(t *testing.T) {
+	condaV1 := makeSyntheticConda(t, "ort-v1", map[string][]byte{
+		"lib/libonnxruntime.so.1.32.0":         []byte("ort-v1-bytes"),
+		"lib/libonnxruntime_providers_cuda.so": []byte("cuda-v1-bytes"),
+	}, nil)
+	condaV1Sum := sha256.Sum256(condaV1)
+
+	condaV2 := makeSyntheticConda(t, "ort-v2", map[string][]byte{
+		"lib/libonnxruntime.so.1.32.0":         bytes.Repeat([]byte("ort-v2-bytes-"), 2048),
+		"lib/libonnxruntime_providers_cuda.so": bytes.Repeat([]byte("cuda-v2-bytes-"), 2048),
+		"lib/libcublas.so.13.8.0.4":            bytes.Repeat([]byte("cublas-v2-bytes-"), 2048),
+	}, nil)
+	condaV2Sum := sha256.Sum256(condaV2)
+
+	wheelV2 := makeSyntheticWheel(t, map[string][]byte{
+		"pkg/libonnxruntime_providers_nv_tensorrt_rtx.so": bytes.Repeat([]byte("plugin-v2-"), 2048),
+		"pkg/libtensorrt_rtx.so.1.8.1":                    bytes.Repeat([]byte("trt-v2-"), 2048),
+	})
+	wheelV2Sum := sha256.Sum256(wheelV2)
+
+	for _, tc := range []struct {
+		name        string
+		archiveName string
+		archiveData []byte
+		archiveSum  [32]byte
+		packName    string
+		kind        string
+		library     string
+	}{
+		{
+			name:        "conda multi-file archive",
+			archiveName: "ort.conda",
+			archiveData: condaV2,
+			archiveSum:  condaV2Sum,
+			packName:    PackCUDA13,
+			kind:        PackKindORTCore,
+			library:     "libonnxruntime.so.1.32.0",
+		},
+		{
+			name:        "wheel multi-file archive",
+			archiveName: "plugin.whl",
+			archiveData: wheelV2,
+			archiveSum:  wheelV2Sum,
+			packName:    PackTensorRTRTX,
+			kind:        PackKindORTPlugin,
+			library:     "libonnxruntime_providers_nv_tensorrt_rtx.so",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := &http.Client{
+				Transport: staticRoundTripper(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Status:     "200 OK",
+						Header:     make(http.Header),
+						Body:       &cancelOnCloseBody{Reader: bytes.NewReader(tc.archiveData), cancel: cancel},
+						Request:    r,
+					}, nil
+				}),
+			}
+			pack := GPUPack{
+				Name:    tc.packName,
+				Kind:    tc.kind,
+				GOOS:    "linux",
+				GOARCH:  "amd64",
+				Library: tc.library,
+				Archives: []Asset{{
+					Name:   tc.archiveName,
+					URL:    "http://example.invalid/" + tc.archiveName,
+					Digest: hex.EncodeToString(tc.archiveSum[:]),
+					Size:   int64(len(tc.archiveData)),
+				}},
+			}
+			bundle := t.TempDir()
+			err := DownloadAndExtractPack(ctx, client, bundle, t.TempDir(), pack, nil)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.NoDirExists(t, GPUPackDir(bundle, pack.Name), "canceled extraction must not publish pack")
+		})
+	}
+
+	t.Run("preserves existing installed pack", func(t *testing.T) {
+		bundle := t.TempDir()
+		oldClient := &http.Client{
+			Transport: staticRoundTripper(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Header:     make(http.Header),
+					Body:       io.NopCloser(bytes.NewReader(condaV1)),
+					Request:    r,
+				}, nil
+			}),
+		}
+		oldPack := GPUPack{
+			Name:    PackCUDA13,
+			Kind:    PackKindORTCore,
+			GOOS:    "linux",
+			GOARCH:  "amd64",
+			Library: "libonnxruntime.so.1.32.0",
+			Archives: []Asset{{
+				Name:   "ort-v1.conda",
+				URL:    "http://example.invalid/ort-v1.conda",
+				Digest: hex.EncodeToString(condaV1Sum[:]),
+				Size:   int64(len(condaV1)),
+			}},
+		}
+		require.NoError(t, DownloadAndExtractPack(t.Context(), oldClient, bundle, t.TempDir(), oldPack, nil))
+		oldLib, err := VerifyPack(bundle, oldPack)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		newClient := &http.Client{
+			Transport: staticRoundTripper(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Header:     make(http.Header),
+					Body:       &cancelOnCloseBody{Reader: bytes.NewReader(condaV2), cancel: cancel},
+					Request:    r,
+				}, nil
+			}),
+		}
+		newPack := GPUPack{
+			Name:    PackCUDA13,
+			Kind:    PackKindORTCore,
+			GOOS:    "linux",
+			GOARCH:  "amd64",
+			Library: "libonnxruntime.so.1.32.0",
+			Archives: []Asset{{
+				Name:   "ort-v2.conda",
+				URL:    "http://example.invalid/ort-v2.conda",
+				Digest: hex.EncodeToString(condaV2Sum[:]),
+				Size:   int64(len(condaV2)),
+			}},
+		}
+		err = DownloadAndExtractPack(ctx, newClient, bundle, t.TempDir(), newPack, nil)
+		require.ErrorIs(t, err, context.Canceled)
+
+		verifiedLib, err := VerifyPack(bundle, oldPack)
+		require.NoError(t, err, "existing installed pack must remain untouched and usable")
+		assert.Equal(t, oldLib, verifiedLib)
+		gotBytes, err := os.ReadFile(verifiedLib)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("ort-v1-bytes"), gotBytes)
+	})
+
+	t.Run("mid-extraction cancellation aborts before finishing multi-file archives", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			archiveName string
+			archiveData []byte
+			archiveSum  [32]byte
+			packName    string
+			kind        string
+			library     string
+		}{
+			{
+				name:        "conda",
+				archiveName: "ort.conda",
+				archiveData: condaV2,
+				archiveSum:  condaV2Sum,
+				packName:    PackCUDA13,
+				kind:        PackKindORTCore,
+				library:     "libonnxruntime.so.1.32.0",
+			},
+			{
+				name:        "wheel",
+				archiveName: "plugin.whl",
+				archiveData: wheelV2,
+				archiveSum:  wheelV2Sum,
+				packName:    PackTensorRTRTX,
+				kind:        PackKindORTPlugin,
+				library:     "libonnxruntime_providers_nv_tensorrt_rtx.so",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				client := &http.Client{
+					Transport: staticRoundTripper(func(r *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Status:     "200 OK",
+							Header:     make(http.Header),
+							Body:       io.NopCloser(bytes.NewReader(tc.archiveData)),
+							Request:    r,
+						}, nil
+					}),
+				}
+				pack := GPUPack{
+					Name:    tc.packName,
+					Kind:    tc.kind,
+					GOOS:    "linux",
+					GOARCH:  "amd64",
+					Library: tc.library,
+					Archives: []Asset{{
+						Name:   tc.archiveName,
+						URL:    "http://example.invalid/" + tc.archiveName,
+						Digest: hex.EncodeToString(tc.archiveSum[:]),
+						Size:   int64(len(tc.archiveData)),
+					}},
+				}
+				bundle := t.TempDir()
+				stage := t.TempDir()
+				var reads int
+				wrap := func(r io.Reader) io.Reader {
+					return &cancelAfterFirstReadReader{r: r, cancel: cancel, reads: &reads}
+				}
+				err := downloadAndExtractPack(ctx, client, bundle, stage, pack, nil, wrap)
+				require.ErrorIs(t, err, context.Canceled)
+				assert.Positive(t, reads, "cancellation must trigger during extraction reads")
+				assert.NoDirExists(t, GPUPackDir(bundle, pack.Name), "canceled mid-extraction must not publish pack")
+			})
+		}
+	})
+
+	t.Run("publish checks context before touching existing pack", func(t *testing.T) {
+		bundle := t.TempDir()
+		dest := GPUPackDir(bundle, PackCUDA13)
+		require.NoError(t, os.MkdirAll(dest, 0o700))
+		sentinel := filepath.Join(dest, "existing.so")
+		require.NoError(t, os.WriteFile(sentinel, []byte("keep-me"), 0o600))
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		pack := GPUPack{
+			Name:    PackCUDA13,
+			Kind:    PackKindORTCore,
+			GOOS:    "linux",
+			GOARCH:  "amd64",
+			Library: "libonnxruntime.so.1.32.0",
+			Archives: []Asset{{
+				Name:   "ort-v2.conda",
+				URL:    "http://example.invalid/ort-v2.conda",
+				Digest: hex.EncodeToString(condaV2Sum[:]),
+				Size:   int64(len(condaV2)),
+			}},
+		}
+		err := publishPackDir(canceled, bundle, t.TempDir(), dest, pack)
+		require.ErrorIs(t, err, context.Canceled)
+		got, err := os.ReadFile(sentinel)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("keep-me"), got)
+	})
+}
+
+type cancelAfterFirstReadReader struct {
+	r      io.Reader
+	cancel context.CancelFunc
+	reads  *int
+}
+
+func (c *cancelAfterFirstReadReader) Read(p []byte) (int, error) {
+	// Read a small slice on the first read so cancellation fires mid-stream
+	// before the entire archive or entry is consumed.
+	if *c.reads == 0 && len(p) > 64 {
+		p = p[:64]
+	}
+	n, err := c.r.Read(p)
+	*c.reads++
+	if *c.reads == 1 {
+		c.cancel()
+	}
+	return n, err
 }

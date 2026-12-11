@@ -571,7 +571,21 @@ func verifyPack(bundle string, pack GPUPack, verifyContent bool) (string, error)
 // native shared libraries into a staging directory, writes a verified
 // manifest.json, and atomically publishes into packs/<name>/ beside bundle.
 func DownloadAndExtractPack(ctx context.Context, client *http.Client, bundle, stage string, pack GPUPack, progress io.Writer) error {
+	return downloadAndExtractPack(ctx, client, bundle, stage, pack, progress, nil)
+}
+
+func downloadAndExtractPack(
+	ctx context.Context,
+	client *http.Client,
+	bundle, stage string,
+	pack GPUPack,
+	progress io.Writer,
+	wrapExtract func(io.Reader) io.Reader,
+) error {
 	if err := pack.Validate(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if _, err := VerifyPack(bundle, pack); err == nil {
@@ -587,13 +601,19 @@ func DownloadAndExtractPack(ctx context.Context, client *http.Client, bundle, st
 	}
 	extracted := make(map[string]Asset)
 	for _, archive := range pack.Archives {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := DownloadAsset(ctx, client, downloadDir, archive, progress, atomicfile.WithStagingDir(stage)); err != nil {
 			return fmt.Errorf("download pack %s: %w", pack.Name, err)
 		}
 		archivePath := filepath.Join(downloadDir, archive.Name)
-		if err := extractPackArchive(archivePath, extractDir, pack.GOOS, extracted); err != nil {
+		if err := extractPackArchive(ctx, archivePath, extractDir, pack.GOOS, extracted, wrapExtract); err != nil {
 			return fmt.Errorf("extract pack %s (%s): %w", pack.Name, archive.Name, err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if _, ok := extracted[pack.Library]; !ok {
 		return fmt.Errorf("pack %s archives did not produce %s", pack.Name, pack.Library)
@@ -615,16 +635,25 @@ func DownloadAndExtractPack(ctx context.Context, client *http.Client, bundle, st
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := atomicfile.WriteFile(filepath.Join(extractDir, packManifestName), manifestBytes, atomicfile.WithPrivate()); err != nil {
 		return err
 	}
 	dest := GPUPackDir(bundle, pack.Name)
-	return publishPackDir(bundle, extractDir, dest, pack)
+	return publishPackDir(ctx, bundle, extractDir, dest, pack)
 }
 
-func publishPackDir(bundle, extractDir, dest string, pack GPUPack) error {
+func publishPackDir(ctx context.Context, bundle, extractDir, dest string, pack GPUPack) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	packsDir := filepath.Dir(dest)
 	if err := os.MkdirAll(packsDir, 0o700); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	_, statErr := os.Lstat(dest)
@@ -637,6 +666,9 @@ func publishPackDir(bundle, extractDir, dest string, pack GPUPack) error {
 	// Retain an already verified pack untouched.
 	if _, err := VerifyPack(bundle, pack); err == nil {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	// Move the existing directory aside into a fresh backup slot in the same
 	// parent directory so renaming works on both Unix and Windows (neither
@@ -661,12 +693,15 @@ func publishPackDir(bundle, extractDir, dest string, pack GPUPack) error {
 	return nil
 }
 
-func extractPackArchive(archivePath, destDir, goos string, extracted map[string]Asset) error {
+func extractPackArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, wrap func(io.Reader) io.Reader) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	switch {
 	case strings.HasSuffix(archivePath, ".whl") || strings.HasSuffix(archivePath, ".zip"):
-		return extractWheelArchive(archivePath, destDir, goos, extracted)
+		return extractWheelArchive(ctx, archivePath, destDir, goos, extracted, wrap)
 	case strings.HasSuffix(archivePath, ".conda"):
-		return extractCondaArchive(archivePath, destDir, goos, extracted)
+		return extractCondaArchive(ctx, archivePath, destDir, goos, extracted, wrap)
 	default:
 		return fmt.Errorf("unsupported pack archive format %q", filepath.Base(archivePath))
 	}
@@ -682,13 +717,16 @@ func isNativeLibName(name, goos string) bool {
 	return strings.HasSuffix(name, ".so") || strings.Contains(name, ".so.")
 }
 
-func extractWheelArchive(archivePath, destDir, goos string, extracted map[string]Asset) error {
+func extractWheelArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, wrap func(io.Reader) io.Reader) error {
 	reader, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
 	for _, f := range reader.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
@@ -700,7 +738,11 @@ func extractWheelArchive(archivePath, destDir, goos string, extracted map[string
 		if err != nil {
 			return err
 		}
-		asset, err := writeVerifiedLib(rc, filepath.Join(destDir, base), base)
+		var src io.Reader = rc
+		if wrap != nil {
+			src = wrap(src)
+		}
+		asset, err := writeVerifiedLib(ctx, src, filepath.Join(destDir, base), base)
 		closeErr := rc.Close()
 		if err != nil {
 			return err
@@ -710,6 +752,9 @@ func extractWheelArchive(archivePath, destDir, goos string, extracted map[string
 		}
 		extracted[base] = asset
 		if goos == "linux" {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := createSONAMEAlias(destDir, base); err != nil {
 				return err
 			}
@@ -718,7 +763,7 @@ func extractWheelArchive(archivePath, destDir, goos string, extracted map[string
 	return nil
 }
 
-func extractCondaArchive(archivePath, destDir, goos string, extracted map[string]Asset) error {
+func extractCondaArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, wrap func(io.Reader) io.Reader) error {
 	reader, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
@@ -726,6 +771,9 @@ func extractCondaArchive(archivePath, destDir, goos string, extracted map[string
 	defer reader.Close()
 	var foundPkg bool
 	for _, f := range reader.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !strings.HasPrefix(f.Name, "pkg-") || !strings.HasSuffix(f.Name, ".tar.zst") {
 			continue
 		}
@@ -734,7 +782,11 @@ func extractCondaArchive(archivePath, destDir, goos string, extracted map[string
 		if err != nil {
 			return err
 		}
-		err = extractTarZst(rc, destDir, goos, extracted)
+		var src io.Reader = rc
+		if wrap != nil {
+			src = wrap(src)
+		}
+		err = extractTarZst(ctx, src, destDir, goos, extracted)
 		closeErr := rc.Close()
 		if err != nil {
 			return err
@@ -749,9 +801,15 @@ func extractCondaArchive(archivePath, destDir, goos string, extracted map[string
 	return nil
 }
 
-func extractTarZst(r io.Reader, destDir, goos string, extracted map[string]Asset) error {
-	dec, err := zstd.NewReader(r)
+func extractTarZst(ctx context.Context, r io.Reader, destDir, goos string, extracted map[string]Asset) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dec, err := zstd.NewReader(contextReader{ctx: ctx, r: r})
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return err
 	}
 	defer dec.Close()
@@ -759,11 +817,20 @@ func extractTarZst(r io.Reader, destDir, goos string, extracted map[string]Asset
 	type pendingLink struct{ link, target string }
 	var links []pendingLink
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			break
 		}
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return err
 		}
 		base := path.Base(hdr.Name)
@@ -772,7 +839,7 @@ func extractTarZst(r io.Reader, destDir, goos string, extracted map[string]Asset
 		}
 		switch hdr.Typeflag {
 		case tar.TypeReg:
-			asset, err := writeVerifiedLib(tr, filepath.Join(destDir, base), base)
+			asset, err := writeVerifiedLib(ctx, tr, filepath.Join(destDir, base), base)
 			if err != nil {
 				return err
 			}
@@ -787,6 +854,9 @@ func extractTarZst(r io.Reader, destDir, goos string, extracted map[string]Asset
 		}
 	}
 	for _, l := range links {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, isFile := extracted[l.link]; isFile {
 			continue
 		}
@@ -821,19 +891,46 @@ func createSONAMEAlias(destDir, name string) error {
 	return os.Symlink(name, aliasPath)
 }
 
-func writeVerifiedLib(r io.Reader, dst, name string) (Asset, error) {
+// contextReader checks ctx before and after each read so pack decompression,
+// copying, and hashing stop promptly on cancellation.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := r.r.Read(p)
+	if ctxErr := r.ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
+	return n, err
+}
+
+func writeVerifiedLib(ctx context.Context, r io.Reader, dst, name string) (Asset, error) {
+	if err := ctx.Err(); err != nil {
+		return Asset{}, err
+	}
 	file, err := atomicfile.Create(dst, atomicfile.WithPrivate())
 	if err != nil {
 		return Asset{}, err
 	}
 	defer func() { _ = file.Abort() }()
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(file, hash), r)
+	n, err := io.Copy(io.MultiWriter(file, hash), contextReader{ctx: ctx, r: r})
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Asset{}, ctxErr
+		}
 		return Asset{}, err
 	}
 	if n == 0 {
 		return Asset{}, fmt.Errorf("empty native library %s", name)
+	}
+	if err := ctx.Err(); err != nil {
+		return Asset{}, err
 	}
 	if err := file.Commit(); err != nil {
 		return Asset{}, err
