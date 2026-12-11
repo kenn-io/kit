@@ -134,3 +134,32 @@ func TestDiscoverDamagedFilenameAlias(t *testing.T) {
 	assert.False(t, found)
 	require.NoError(t, os.Remove(path))
 }
+
+func TestDiscoverRecordDamagedBetweenLists(t *testing.T) {
+	store := RuntimeStore{Dir: t.TempDir()}
+	pathA, err := store.Write(NewRuntimeRecord("tool", "v1", Endpoint{Address: "127.0.0.1:1"}))
+	require.NoError(t, err)
+	pathB, err := store.Path(StartLivePIDHelperForTest(t))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(pathB, []byte("{broken"), 0o600))
+	original := openRuntimeFile
+	calls := 0
+	openRuntimeFile = func(name string) (*os.File, error) {
+		if name == pathA {
+			calls++
+			if calls == 2 {
+				if err := os.WriteFile(pathA, []byte("{broken"), 0o600); err != nil {
+					return nil, err
+				}
+				if err := os.Remove(pathB); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return original(name)
+	}
+	t.Cleanup(func() { openRuntimeFile = original })
+	_, _, found, err := Discover(t.Context(), store, DiscoverOptions{})
+	require.ErrorIs(t, err, ErrRuntimeRecordDamaged)
+	assert.False(t, found)
+}

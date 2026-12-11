@@ -209,11 +209,13 @@ func Discover(ctx context.Context, store RuntimeStore, opts DiscoverOptions) (Ru
 	if err != nil {
 		return RuntimeRecord{}, PingInfo{}, false, err
 	}
+	current := records
 	if damagedLive(files, records) != nil {
 		later, err := store.List()
 		if err != nil {
 			return RuntimeRecord{}, PingInfo{}, false, err
 		}
+		current = later
 		for _, rec := range later {
 			index := slices.IndexFunc(records, func(old RuntimeRecord) bool { return old.SourcePath == rec.SourcePath })
 			if index < 0 {
@@ -257,5 +259,5 @@ func Discover(ctx context.Context, store RuntimeStore, opts DiscoverOptions) (Ru
 		}
 		return rec, info, true, nil
 	}
-	return RuntimeRecord{}, PingInfo{}, false, errors.Join(damagedLive(files, records), unreachable)
+	return RuntimeRecord{}, PingInfo{}, false, errors.Join(damagedLive(files, current), unreachable)
 }
