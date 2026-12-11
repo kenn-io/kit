@@ -1,6 +1,7 @@
 package a
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -109,6 +110,37 @@ func TestBackgroundResourceUse(t *testing.T) {
 	db := &database{}
 	startBackground(t, db)
 	defer db.Close() // want "use t.Cleanup instead of defer"
+}
+
+func startJoin(t *testing.T, db *database) func() {
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); <-ctx.Done(); _ = db }()
+	stop := func() { cancel(); wg.Wait() }
+	t.Cleanup(stop)
+	return stop
+}
+
+func TestStopAndJoinBeforeClose(t *testing.T) {
+	db := &database{}
+	stop := startJoin(t, db)
+	stop()
+	db.Close()
+}
+
+func startCancelOnly(t *testing.T, db *database) func() {
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { <-ctx.Done(); _ = db }()
+	t.Cleanup(cancel)
+	return func() { cancel() }
+}
+
+func TestCancelOnlyBeforeClose(t *testing.T) {
+	db := &database{}
+	stop := startCancelOnly(t, db)
+	stop()
+	db.Close() // want "register resource cleanup"
 }
 
 type cleanupService struct{ db *database }
