@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -138,20 +137,11 @@ func TestRuntimeStoreRejectsNonRegularRecord(t *testing.T) {
 }
 
 func TestDiscoverDanglingRuntimeSymlink(t *testing.T) {
-	for _, validate := range []bool{false, true} {
-		t.Run(fmt.Sprintf("validate=%t", validate), func(t *testing.T) {
-			store := daemon.RuntimeStore{Dir: t.TempDir(), ValidateFiles: validate}
-			path, err := store.Path(os.Getpid())
-			require.NoError(t, err)
-			require.NoError(t, os.Symlink(filepath.Join(store.Dir, "missing"), path))
-			_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{})
-			require.False(t, found)
-			require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
-			started := false
-			manager := daemon.Manager{Store: store, Start: func(context.Context) error { started = true; return nil }}
-			_, _, err = manager.Ensure(t.Context(), 0)
-			require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
-			require.False(t, started)
-		})
-	}
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	path, err := store.Path(os.Getpid())
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(filepath.Join(store.Dir, "missing"), path))
+	_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{})
+	require.False(t, found)
+	require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
 }

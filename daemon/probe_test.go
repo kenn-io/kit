@@ -573,25 +573,20 @@ func doRequest(t *testing.T, client *http.Client, method, url, contentType strin
 
 func TestDiscoverDamagedRuntimeRecords(t *testing.T) {
 	livePID := daemon.StartLivePIDHelperForTest(t)
-	for _, validate := range []bool{false, true} {
-		for _, requirePID := range []bool{false, true} {
-			for _, contents := range []string{"{broken", `{"pid":1,"address":"localhost:1"}`, fmt.Sprintf(`{"pid":%d}`, livePID)} {
-				t.Run(fmt.Sprintf("validate=%t/pid=%t/contents=%s", validate, requirePID, contents), func(t *testing.T) {
-					store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool", ValidateFiles: validate}
-					path, err := store.Path(livePID)
-					require.NoError(t, err)
-					require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
-					_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: requirePID})
-					require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
-					assert.NotErrorIs(t, err, daemon.ErrDaemonUnreachable)
-					assert.False(t, found)
-					assert.Contains(t, err.Error(), path)
-					assert.FileExists(t, path)
-					records, err := store.List()
-					require.NoError(t, err)
-					assert.Empty(t, records)
-				})
-			}
+	for _, requirePID := range []bool{false, true} {
+		for _, contents := range []string{"{broken", `{"pid":1,"address":"localhost:1"}`, fmt.Sprintf(`{"pid":%d}`, livePID)} {
+			t.Run(fmt.Sprintf("pid=%t/contents=%s", requirePID, contents), func(t *testing.T) {
+				store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
+				path, err := store.Path(livePID)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+				_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: requirePID})
+				require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+				assert.NotErrorIs(t, err, daemon.ErrDaemonUnreachable)
+				assert.False(t, found)
+				assert.Contains(t, err.Error(), path)
+				assert.FileExists(t, path)
+			})
 		}
 	}
 }

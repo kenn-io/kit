@@ -117,7 +117,7 @@ func TestDiscoverDamagedFilenameAlias(t *testing.T) {
 	t.Cleanup(server.Close)
 	store := RuntimeStore{Dir: t.TempDir()}
 	pid := os.Getpid()
-	path, err := store.Write(NewRuntimeRecord("tool", "v1", Endpoint{Address: strings.TrimPrefix(server.URL, "http://")}))
+	_, err := store.Write(NewRuntimeRecord("tool", "v1", Endpoint{Address: strings.TrimPrefix(server.URL, "http://")}))
 	require.NoError(t, err)
 	alias := filepath.Join(store.Dir, fmt.Sprintf("daemon.0%d.json", pid))
 	require.NoError(t, os.WriteFile(alias, []byte("{broken"), 0o600))
@@ -132,7 +132,6 @@ func TestDiscoverDamagedFilenameAlias(t *testing.T) {
 	require.ErrorIs(t, err, ErrRuntimeRecordDamaged)
 	require.ErrorIs(t, err, ErrDaemonUnreachable)
 	assert.False(t, found)
-	require.NoError(t, os.Remove(path))
 }
 
 func TestDiscoverRecordDamagedBetweenLists(t *testing.T) {
