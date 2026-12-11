@@ -22,7 +22,8 @@ func start(args []string, serve func(context.Context, embedserver.Options) error
 	return run(args, serve)
 }
 
-// lowerToBackground keeps embedding to one core and yields it to other work.
+// lowerToBackground keeps embedding to one core at the lowest OS priority. On
+// Linux, SCHED_IDLE yields only to work in kennembed's own cgroup.
 // A failed priority change is reported and serving continues.
 func lowerToBackground() {
 	runtime.GOMAXPROCS(1)

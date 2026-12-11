@@ -1,8 +1,6 @@
 package main
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"strconv"
 
@@ -25,21 +23,14 @@ func background() error {
 				return err
 			}
 			attr, err := unix.SchedGetAttr(tid, 0)
-			if errors.Is(err, unix.ESRCH) {
-				continue // the thread exited
-			}
 			if err != nil {
-				return fmt.Errorf("read thread %d scheduling: %w", tid, err)
+				return err
 			}
 			if attr.Policy == unix.SCHED_IDLE {
 				continue
 			}
-			err = unix.SchedSetAttr(tid, &unix.SchedAttr{Policy: unix.SCHED_IDLE, Nice: attr.Nice}, 0)
-			if errors.Is(err, unix.ESRCH) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("set thread %d to SCHED_IDLE: %w", tid, err)
+			if err := unix.SchedSetAttr(tid, &unix.SchedAttr{Policy: unix.SCHED_IDLE, Nice: attr.Nice}, 0); err != nil {
+				return err
 			}
 			changed = true
 		}
