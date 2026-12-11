@@ -30,10 +30,9 @@ const batchWorkers = 2
 var errBatcherClosed = errors.New("embedding server is shutting down")
 
 // batcher shares one queue across requests. Each native call fills its token
-// budget from the requests that have had the fewest inputs taken, so a new
-// request's first input joins the next batch that starts, unless other new
-// requests arrived before it. A one-input query waits for the batches already
-// running, not for a large request to finish.
+// budget with the first inputs of new requests, then with inputs from started
+// requests in turn. A query waits for the batches already running and for new
+// requests that arrived before it, not for large requests already being served.
 type batcher struct {
 	engine batchEngine
 	// ctx outlives any single request: a batch holds inputs from several.
@@ -126,25 +125,26 @@ func (b *batcher) startLocked() {
 	}
 }
 
-// takeLocked forms one batch. It takes one input at a time from the pending
-// request with the fewest inputs taken so far, oldest first among equals,
-// skipping requests whose next input would exceed the budget. A new request
-// therefore goes ahead of requests already being served. A batch always holds
-// at least one input, however long.
+// takeLocked forms one batch, one input at a time, skipping requests whose
+// next input would exceed the budget. The first input of a request that has
+// not started goes first, oldest request first. Otherwise the input comes from
+// the front of pending, and the request moves to the back, so requests already
+// started take turns. A batch always holds at least one input, however long.
+//
+// Only a request's first input jumps the queue. Favoring the requests with the
+// fewest inputs taken instead let each new array pass arrays that were nearly
+// done, and tripled the slowest indexing requests' latency.
 func (b *batcher) takeLocked() []batchItem {
 	budget := b.engine.batchTokens()
 	var items []batchItem
 	tokens := 0
+	fits := func(job *batchJob) bool {
+		return len(items) == 0 || (budget > 0 && tokens+len(job.ids[job.next]) <= budget)
+	}
 	for len(items) < maxBatchInputs {
-		pick := -1
-		for i, job := range b.pending {
-			if pick >= 0 && job.next >= b.pending[pick].next {
-				continue
-			}
-			if len(items) > 0 && (budget == 0 || tokens+len(job.ids[job.next]) > budget) {
-				continue
-			}
-			pick = i
+		pick := slices.IndexFunc(b.pending, func(job *batchJob) bool { return job.next == 0 && fits(job) })
+		if pick < 0 {
+			pick = slices.IndexFunc(b.pending, fits)
 		}
 		if pick < 0 {
 			break
@@ -153,8 +153,9 @@ func (b *batcher) takeLocked() []batchItem {
 		items = append(items, batchItem{job, job.next})
 		tokens += len(job.ids[job.next])
 		job.next++
-		if job.next == len(job.ids) {
-			b.pending = slices.Delete(b.pending, pick, pick+1)
+		b.pending = slices.Delete(b.pending, pick, pick+1)
+		if job.next < len(job.ids) {
+			b.pending = append(b.pending, job)
 		}
 	}
 	return items

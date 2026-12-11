@@ -240,6 +240,32 @@ func TestBatcherServesANewRequestBeforeActiveOnes(t *testing.T) {
 	close(f.started)
 }
 
+// A new request's first input goes ahead, but after that it takes turns with
+// requests that started earlier instead of passing them.
+func TestBatcherNewRequestDoesNotPassStartedOnes(t *testing.T) {
+	// A budget of 2 tokens with 2-token inputs makes each batch one input.
+	b := newBatcher(t.Context(), &batchFake{budget: 2})
+	queue := func(base int) {
+		ids := inputs(base, 6, 2)
+		b.pending = append(b.pending, &batchJob{ids: ids, out: make([][]float32, len(ids)), remaining: len(ids), done: make(chan struct{})})
+	}
+	take := func(n int) []int {
+		var firsts []int
+		for range n {
+			items := b.takeLocked()
+			require.Len(t, items, 1)
+			firsts = append(firsts, items[0].job.ids[items[0].index][0])
+		}
+		return firsts
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	queue(100)
+	assert.Equal(t, []int{100, 101, 102}, take(3))
+	queue(200)
+	assert.Equal(t, []int{200, 103, 201, 104}, take(4))
+}
+
 func TestBatcherCancelDropsQueuedInputs(t *testing.T) {
 	f := &batchFake{budget: 2, release: make(chan struct{}), started: make(chan [][]int, 64)}
 	b := newBatcher(t.Context(), f)
