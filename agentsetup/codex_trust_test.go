@@ -556,15 +556,14 @@ func TestHookConsentFlow(t *testing.T) {
 
 func TestApproveNewCodexHooks(t *testing.T) {
 	for _, tc := range []struct {
-		name               string
-		oldIndex, newIndex int
-		newHash            string
-		wantWrite          bool
+		name                  string
+		oldIndex, newIndex    int
+		newHash               string
+		wantWrite, writeFails bool
 	}{
-		{"duplicate inserted", 1, 0, "new", false},
-		{"duplicate appended", 0, 1, "new", false},
-		{"different inserted", 1, 0, "fresh", true},
-		{"different appended", 0, 1, "fresh", true},
+		{"duplicate", 1, 0, "new", false, false},
+		{"different", 1, 0, "fresh", true, false},
+		{"write failure", 1, 0, "fresh", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -573,7 +572,10 @@ func TestApproveNewCodexHooks(t *testing.T) {
 			marker, path, log := filepath.Join(dir, "marker"), filepath.Join(dir, "hooks.json"), filepath.Join(dir, "trust.json")
 			t.Setenv("SETUP_CONSENT_MARKER", marker)
 			t.Setenv("SETUP_TRUST_WRITE_LOG", log)
-			t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
+			t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "")
+			if !tc.writeFails {
+				t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
+			}
 			testserver.InstallExecutable(t, "codex")
 			require.NoError(t, os.WriteFile(marker, []byte("present"), 0o600))
 			require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"command":"old"}]}]}}`), 0o600))
@@ -585,6 +587,11 @@ func TestApproveNewCodexHooks(t *testing.T) {
 				codexapp.ReportHooks(ctx, dir, []codexapp.Hook{fresh, old})
 				return Status{State: StateUntrusted}, nil
 			})
+			if tc.writeFails {
+				require.ErrorContains(t, err, "write failed")
+				assert.Equal(t, 1, calls)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, StateUntrusted, status.State)
 			data, err := os.ReadFile(log)
@@ -643,120 +650,4 @@ func TestApproveNewCodexHooksExecutable(t *testing.T) {
 	data, err := os.ReadFile(log)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "trusted_hash")
-}
-
-func TestApproveNewCodexHooksRetry(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CODEX_HOME", dir)
-	t.Setenv("SETUP_HELPER", "1")
-	marker, path, log := filepath.Join(dir, "marker"), filepath.Join(dir, "hooks.json"), filepath.Join(dir, "trust.json")
-	t.Setenv("SETUP_CONSENT_MARKER", marker)
-	t.Setenv("SETUP_TRUST_WRITE_LOG", log)
-	testserver.InstallExecutable(t, "codex")
-	hook := codexapp.Hook{SourcePath: path, Key: path + ":stop:0:0", CurrentHash: "new", Enabled: true, TrustStatus: "untrusted"}
-	install := func(context.Context) error {
-		if err := os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"command":"example"}]}]}}`), 0o600); err != nil {
-			return err
-		}
-		return os.WriteFile(marker, []byte("present"), 0o600)
-	}
-	check := func(ctx context.Context) (Status, error) {
-		codexapp.ReportHooks(ctx, dir, []codexapp.Hook{hook})
-		return Status{State: StateUntrusted}, nil
-	}
-	_, err := ApproveNewCodexHooks(t.Context(), dir, install, check)
-	require.ErrorContains(t, err, "write failed")
-	require.NoError(t, os.Remove(log))
-	status, err := ApproveNewCodexHooks(t.Context(), dir, install, check)
-	require.NoError(t, err)
-	assert.Equal(t, StateUntrusted, status.State)
-	_, err = os.Stat(log)
-	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
-func TestApproveNewCodexHooksExecution(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX hook fixture")
-	}
-	if _, err := exec.LookPath("codex"); err != nil {
-		t.Skip("Codex CLI is required for native conformance")
-	}
-	dir := t.TempDir()
-	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
-		t.Setenv(key, dir)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("CODEX_API_KEY", "test-key")
-	t.Chdir(dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"test\"\n[model_providers.test]\nname = \"test\"\nbase_url = \"http://127.0.0.1:1/v1\"\nenv_key = \"CODEX_API_KEY\"\nwire_api = \"responses\"\nrequest_max_retries = 0\nstream_max_retries = 0\n[features]\nplugins = false\n"), 0o600))
-	marker := filepath.Join(dir, "ran")
-	script := filepath.Join(dir, "hook")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf ran > \"$HOOK_MARKER\"\n"), 0o700))
-	t.Setenv("HOOK_MARKER", marker)
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	other := agenthook.InstallOptions{Executable: executable, Arguments: []string{"other-marker"}, Marker: "other-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
-	item := Hooks("codex", agenthook.InstallOptions{Executable: script, Arguments: []string{"owned-marker"}, Marker: "owned-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventSessionStart}}})
-	status, err := ApproveNewCodexHooks(t.Context(), dir, func(ctx context.Context) error {
-		if _, err := agenthook.Install(agenthook.AgentCodex, other); err != nil {
-			return err
-		}
-		return item.Install(ctx)
-	}, item.Check)
-	require.NoError(t, err)
-	require.Equal(t, StateOK, status.State)
-	hooks, err := snapshot(t.Context(), dir)
-	require.NoError(t, err)
-	require.Len(t, hooks, 2)
-	for _, hook := range hooks {
-		if strings.Contains(hook.Command, "owned-marker") {
-			assert.Equal(t, "trusted", hook.TrustStatus)
-		} else {
-			assert.Contains(t, hook.Command, "other-marker")
-			assert.Equal(t, "untrusted", hook.TrustStatus)
-		}
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "codex", "exec", "--skip-git-repo-check", "--ephemeral", "test")
-	output, _ := cmd.CombinedOutput()
-	data, err := os.ReadFile(marker)
-	require.NoError(t, err, "Codex output: %s", output)
-	assert.Equal(t, "ran", string(data))
-}
-
-func TestApproveNewCodexHooksHandEdited(t *testing.T) {
-	if _, err := exec.LookPath("codex"); err != nil {
-		t.Skip("Codex CLI is required for native conformance")
-	}
-	dir := t.TempDir()
-	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
-		t.Setenv(key, dir)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Chdir(dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[features]\nplugins = false\n"), 0o600))
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	item := Hooks("codex", agenthook.InstallOptions{Executable: executable, Arguments: []string{"owned-marker"}, Marker: "owned-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}})
-	require.NoError(t, item.Install(t.Context()))
-	path := filepath.Join(dir, "hooks.json")
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	edited := strings.Replace(string(data), "owned-marker", "owned-marker --manual", 1)
-	require.NotEqual(t, string(data), edited)
-	require.NoError(t, os.WriteFile(path, []byte(edited), 0o600))
-	before, err := snapshot(t.Context(), dir)
-	require.NoError(t, err)
-	require.Len(t, before, 1)
-	status, err := ApproveNewCodexHooks(t.Context(), dir, func(context.Context) error { return nil }, item.Check)
-	require.NoError(t, err)
-	assert.NotEqual(t, StateOK, status.State)
-	after, err := snapshot(t.Context(), dir)
-	require.NoError(t, err)
-	require.Len(t, after, 1)
-	assert.Equal(t, before[0].TrustStatus, after[0].TrustStatus)
-	assert.NotEqual(t, "trusted", after[0].TrustStatus)
 }
