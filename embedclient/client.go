@@ -206,13 +206,22 @@ func splittableTimeout(err error) bool {
 	return ok && transport.Timeout()
 }
 
+// errBatchLowered ends the retries of a request that holds more inputs than
+// the server's latest batch hint allows, so postBatch splits it instead.
+var errBatchLowered = errors.New("server lowered its batch size")
+
 func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, error) {
-	if n := c.requestItems(); len(inputs) > n {
-		return c.splitBatch(ctx, inputs, n)
-	}
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
+		// A failed attempt, or another call during the backoff, can teach a
+		// smaller hint, so every attempt checks it.
+		if len(inputs) > c.requestItems() {
+			return nil, errBatchLowered
+		}
 		return c.post(ctx, inputs)
 	})
+	if errors.Is(err, errBatchLowered) {
+		return c.splitBatch(ctx, inputs, c.requestItems())
+	}
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)

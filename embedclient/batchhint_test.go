@@ -139,6 +139,46 @@ func TestBatchHintAppliesFromFirstSuccess(t *testing.T) {
 	}
 }
 
+// A 200 whose body is cut off teaches the hint and then fails with a
+// retryable transport error. The retry must follow the new hint.
+func TestBatchHintAppliesToRetries(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		sizes []int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inputs, _ := readBody(t, r)["input"].([]any)
+		mu.Lock()
+		first := len(sizes) == 0
+		sizes = append(sizes, len(inputs))
+		mu.Unlock()
+		w.Header().Set(embedclient.BatchItemsHeader, "1")
+		if first {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"data":`))
+			return
+		}
+		data := make([]map[string]any, len(inputs))
+		for i := range inputs {
+			data[i] = map[string]any{"index": i, "embedding": []float64{1, 0}}
+		}
+		writeJSON(t, w, map[string]any{"data": data})
+	}))
+	t.Cleanup(srv.Close)
+	client, err := embedclient.New(embedclient.Options{
+		Model:      unitModel(),
+		Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: srv.URL + "/v1"},
+		Batch:      embedconfig.Batch{Items: 8},
+		Retry:      embedclient.Retry{MaxAttempts: 3, InitialBackoff: 1},
+	})
+	require.NoError(t, err)
+
+	vectors, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
+	require.NoError(t, err)
+	assert.Len(t, vectors, len(eight))
+	assert.Equal(t, []int{8, 1, 1, 1, 1, 1, 1, 1, 1}, sizes)
+}
+
 func TestBatchHintIgnoredOnErrorAndFaceResponses(t *testing.T) {
 	t.Run("non-2xx response", func(t *testing.T) {
 		s := &hintServer{headers: []string{"1", ""}, failFirst: true}
