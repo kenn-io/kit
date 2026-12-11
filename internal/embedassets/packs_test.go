@@ -274,3 +274,77 @@ func TestDownloadAndExtractPackCondaAndPartialRejection(t *testing.T) {
 	assert.Equal(t, filepath.Join(GPUPackDir(bundle, PackCUDA13), pack.Library), libPath)
 	assert.NoFileExists(t, filepath.Join(GPUPackDir(bundle, PackCUDA13), "onnxruntime_c_api.h"))
 }
+
+func TestDownloadAndExtractPackRepairCorruptAndOutdated(t *testing.T) {
+	wheelBytes := makeSyntheticWheel(t, map[string][]byte{
+		"pkg/libonnxruntime_providers_nv_tensorrt_rtx.so": []byte("plugin-elf-bytes"),
+	})
+	digest := sha256.Sum256(wheelBytes)
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		_, _ = w.Write(wheelBytes)
+	}))
+	defer server.Close()
+
+	pack := GPUPack{
+		Name:    PackTensorRTRTX,
+		Kind:    PackKindORTPlugin,
+		GOOS:    "linux",
+		GOARCH:  "amd64",
+		Library: "libonnxruntime_providers_nv_tensorrt_rtx.so",
+		Archives: []Asset{{
+			Name:   "plugin.whl",
+			URL:    server.URL + "/plugin.whl",
+			Digest: hex.EncodeToString(digest[:]),
+			Size:   int64(len(wheelBytes)),
+		}},
+	}
+	bundle := t.TempDir()
+
+	// Fresh install succeeds.
+	require.NoError(t, DownloadAndExtractPack(t.Context(), server.Client(), bundle, t.TempDir(), pack, nil))
+	libPath, err := VerifyPack(bundle, pack)
+	require.NoError(t, err)
+	assert.Equal(t, 1, hits)
+
+	// Re-running on an already verified pack retains it without re-downloading.
+	require.NoError(t, DownloadAndExtractPack(t.Context(), server.Client(), bundle, t.TempDir(), pack, nil))
+	assert.Equal(t, 1, hits)
+
+	// Corrupting the extracted library must fail VerifyPack and be repaired on re-install.
+	require.NoError(t, os.WriteFile(libPath, []byte("corrupted-bytes!"), 0o600))
+	_, err = VerifyPack(bundle, pack)
+	require.ErrorIs(t, err, errPackVerification)
+
+	require.NoError(t, DownloadAndExtractPack(t.Context(), server.Client(), bundle, t.TempDir(), pack, nil))
+	repaired, err := VerifyPack(bundle, pack)
+	require.NoError(t, err)
+	assert.Equal(t, libPath, repaired)
+	gotBytes, err := os.ReadFile(libPath)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("plugin-elf-bytes"), gotBytes)
+	assert.Equal(t, 2, hits)
+
+	// Missing manifest (outdated/partial directory) must also be repaired cleanly.
+	require.NoError(t, os.Remove(filepath.Join(GPUPackDir(bundle, PackTensorRTRTX), packManifestName)))
+	require.NoError(t, DownloadAndExtractPack(t.Context(), server.Client(), bundle, t.TempDir(), pack, nil))
+	_, err = VerifyPack(bundle, pack)
+	require.NoError(t, err)
+	assert.Equal(t, 3, hits)
+
+	// If publishing a replacement fails, the previous directory is restored and
+	// no backup directory is left behind.
+	dest := GPUPackDir(bundle, PackTensorRTRTX)
+	sentinel := filepath.Join(dest, "old-file.so")
+	require.NoError(t, os.WriteFile(sentinel, []byte("prior-state"), 0o600))
+	require.NoError(t, os.Remove(filepath.Join(dest, packManifestName)))
+	err = publishPackDir(bundle, filepath.Join(t.TempDir(), "does-not-exist"), dest, pack)
+	require.Error(t, err)
+	restored, err := os.ReadFile(sentinel)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("prior-state"), restored)
+	backups, err := filepath.Glob(filepath.Join(filepath.Dir(dest), ".backup-*"))
+	require.NoError(t, err)
+	assert.Empty(t, backups)
+}

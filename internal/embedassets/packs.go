@@ -574,6 +574,9 @@ func DownloadAndExtractPack(ctx context.Context, client *http.Client, bundle, st
 	if err := pack.Validate(); err != nil {
 		return err
 	}
+	if _, err := VerifyPack(bundle, pack); err == nil {
+		return nil
+	}
 	downloadDir := filepath.Join(stage, "pack-dl-"+pack.Name)
 	if err := os.MkdirAll(downloadDir, 0o700); err != nil {
 		return err
@@ -616,10 +619,46 @@ func DownloadAndExtractPack(ctx context.Context, client *http.Client, bundle, st
 		return err
 	}
 	dest := GPUPackDir(bundle, pack.Name)
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+	return publishPackDir(bundle, extractDir, dest, pack)
+}
+
+func publishPackDir(bundle, extractDir, dest string, pack GPUPack) error {
+	packsDir := filepath.Dir(dest)
+	if err := os.MkdirAll(packsDir, 0o700); err != nil {
 		return err
 	}
-	return renamebusy.Replace(extractDir, dest, renamebusy.DefaultTimeout)
+	_, statErr := os.Lstat(dest)
+	if errors.Is(statErr, os.ErrNotExist) {
+		return renamebusy.Replace(extractDir, dest, renamebusy.DefaultTimeout)
+	}
+	if statErr != nil {
+		return statErr
+	}
+	// Retain an already verified pack untouched.
+	if _, err := VerifyPack(bundle, pack); err == nil {
+		return nil
+	}
+	// Move the existing directory aside into a fresh backup slot in the same
+	// parent directory so renaming works on both Unix and Windows (neither
+	// replaces a nonempty target directory) and remains recoverable on failure.
+	backupParent, err := os.MkdirTemp(packsDir, ".backup-"+pack.Name+"-*")
+	if err != nil {
+		return err
+	}
+	backup := filepath.Join(backupParent, pack.Name)
+	if err := renamebusy.Replace(dest, backup, renamebusy.DefaultTimeout); err != nil {
+		_ = os.RemoveAll(backupParent)
+		return err
+	}
+	if err := renamebusy.Replace(extractDir, dest, renamebusy.DefaultTimeout); err != nil {
+		restoreErr := renamebusy.Replace(backup, dest, renamebusy.DefaultTimeout)
+		if restoreErr == nil {
+			_ = os.RemoveAll(backupParent)
+		}
+		return errors.Join(err, restoreErr)
+	}
+	_ = os.RemoveAll(backupParent)
+	return nil
 }
 
 func extractPackArchive(archivePath, destDir, goos string, extracted map[string]Asset) error {
