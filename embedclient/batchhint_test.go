@@ -1,7 +1,9 @@
 package embedclient_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -166,21 +168,6 @@ func TestRetryablePingStatusIsAskedAgainOnTheNextEmbed(t *testing.T) {
 	assert.Equal(t, 2, s.pings)
 }
 
-func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
-	s := &hintServer{ping: func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}}
-	client := hintClient(t, s)
-	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
-	defer cancel()
-	_, err := client.EmbedTexts(ctx, embedconfig.RoleDocument, eight)
-	require.NoError(t, err, "the probe may take a quarter of the deadline, leaving the rest for the request")
-	assert.Equal(t, []int{8}, s.sizes)
-}
-
 func TestSuccessfulEmbedWithoutHeaderEndsProbing(t *testing.T) {
 	s := &hintServer{ping: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }}
 	client := hintClient(t, s)
@@ -196,6 +183,7 @@ func TestSuccessfulEmbedWithoutHeaderEndsProbing(t *testing.T) {
 type pingStallTransport struct {
 	pingBudget    time.Duration
 	requestBudget time.Duration
+	sizes         []int
 }
 
 func (p *pingStallTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -206,28 +194,52 @@ func (p *pingStallTransport) RoundTrip(req *http.Request) (*http.Response, error
 		return nil, req.Context().Err()
 	}
 	p.requestBudget = time.Until(deadline)
-	_, _ = io.Copy(io.Discard, req.Body)
-	body := `{"data":[{"index":0,"embedding":[1,0]}]}`
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	var body struct {
+		Input []any `json:"input"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	p.sizes = append(p.sizes, len(body.Input))
+	data := make([]map[string]any, len(body.Input))
+	for i := range data {
+		data[i] = map[string]any{"index": i, "embedding": []float64{1, 0}}
+	}
+	payload, err := json.Marshal(map[string]any{"data": data})
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(payload)), Request: req}, nil
 }
 
-func TestPingIsBoundedToAQuarterOfTheCallersDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		tr := &pingStallTransport{}
-		client, err := embedclient.New(embedclient.Options{
-			Model:      unitModel(),
-			Deployment: embedconfig.Deployment{BaseURL: "http://127.0.0.1:1/v1"},
-			Batch:      embedconfig.Batch{Items: 8},
-			HTTP:       &http.Client{Transport: tr},
+// A stalled ping gets a quarter of the caller's deadline, or two seconds, and
+// the request keeps the rest. The clock is virtual, so the waits are exact.
+func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
+	for _, tc := range []struct{ deadline, ping time.Duration }{
+		{600 * time.Millisecond, 150 * time.Millisecond},
+		{4 * time.Second, time.Second},
+		{time.Minute, 2 * time.Second},
+	} {
+		t.Run(tc.deadline.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tr := &pingStallTransport{}
+				client, err := embedclient.New(embedclient.Options{
+					Model:      unitModel(),
+					Deployment: embedconfig.Deployment{BaseURL: "http://127.0.0.1:1/v1"},
+					Batch:      embedconfig.Batch{Items: 8},
+					HTTP:       &http.Client{Transport: tr},
+				})
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+				defer cancel()
+				start := time.Now()
+				_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, eight)
+				require.NoError(t, err)
+				assert.Equal(t, tc.ping, tr.pingBudget)
+				assert.Equal(t, tc.ping, time.Since(start), "the stalled ping ends at its own budget")
+				assert.Equal(t, tc.deadline-tc.ping, tr.requestBudget, "the request keeps the rest of the deadline")
+				assert.Equal(t, []int{8}, tr.sizes, "the configured first batch is unchanged")
+			})
 		})
-		require.NoError(t, err)
-		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-		defer cancel()
-		start := time.Now()
-		_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, []string{"a"})
-		require.NoError(t, err)
-		assert.Equal(t, time.Second, tr.pingBudget)
-		assert.Equal(t, time.Second, time.Since(start), "the stalled ping ends at its own budget")
-		assert.Equal(t, 3*time.Second, tr.requestBudget, "the request keeps the rest of the deadline")
-	})
+	}
 }
