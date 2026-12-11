@@ -12,7 +12,7 @@ import (
 )
 
 func TestNativeFrames(t *testing.T) {
-	request := nativeRequest{Tokens: []int{101, 123, 102}, Pixels: nativeFloats{1, -2, math.SmallestNonzeroFloat32}, Shape: []int64{1, 3, 1, 1}}
+	request := nativeRequest{Tokens: []int{101, 123, 102}, TokenBatch: [][]int{{101, 102}, {101, 123, 102}}, Pixels: nativeFloats{1, -2, math.SmallestNonzeroFloat32}, Shape: []int64{1, 3, 1, 1}}
 	var buffer bytes.Buffer
 	require.NoError(t, writeNativeFrame(&buffer, request))
 	var actual nativeRequest
@@ -25,6 +25,14 @@ func TestNativeFrames(t *testing.T) {
 	}
 	var tensor nativeFloats
 	assert.Error(t, tensor.GobDecode([]byte{1}))
+}
+
+func TestNativeTextBatchValidation(t *testing.T) {
+	for _, ids := range [][][]int{nil, {{}}, {make([]int, 2049)}, make([][]int, maxBatchInputs+1), {make([]int, 2048), make([]int, 2048), {101}}} {
+		require.Error(t, validateNativeTextBatch(ids))
+	}
+	assert.NoError(t, validateNativeTextBatch([][]int{{101, 102}, {101, 123, 102}}))
+	assert.NoError(t, validateNativeTextBatch([][]int{make([]int, 2048), make([]int, 2048)}))
 }
 
 func TestNativeImageValidation(t *testing.T) {

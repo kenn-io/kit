@@ -38,6 +38,7 @@ type nativeInit struct {
 type nativeRequest struct {
 	Init         *nativeInit
 	Tokens       []int
+	TokenBatch   [][]int
 	Input        string
 	Shape        []int64
 	Pixels       nativeFloats
@@ -171,7 +172,13 @@ func ServeNativeWorker(ctx context.Context, input io.Reader, output io.Writer) e
 			}
 		}
 		if init.Text {
-			if len(request.Tokens) < 1 || len(request.Tokens) > 2048 {
+			if request.TokenBatch != nil {
+				if batch, ok := any(o).(batchRuntime); ok {
+					reply.Values, err = batch.inferBatch(ctx, request.TokenBatch)
+				} else {
+					err = errors.New("native text batching unavailable")
+				}
+			} else if len(request.Tokens) < 1 || len(request.Tokens) > 2048 {
 				err = errors.New("invalid native text input")
 			} else {
 				var vector []float32
@@ -205,6 +212,23 @@ func ServeNativeWorker(ctx context.Context, input io.Reader, output io.Writer) e
 			return err
 		}
 	}
+}
+
+func validateNativeTextBatch(ids [][]int) error {
+	if len(ids) == 0 || len(ids) > maxBatchInputs {
+		return errors.New("invalid native text batch size")
+	}
+	tokens := 0
+	for _, input := range ids {
+		if len(input) == 0 || len(input) > 2048 {
+			return errors.New("invalid native text batch input")
+		}
+		tokens += len(input)
+	}
+	if tokens > 4096 {
+		return errors.New("native text batch exceeds token budget")
+	}
+	return nil
 }
 
 func nativeImageRequest(model string, batch int64) (nativeRequest, bool) {

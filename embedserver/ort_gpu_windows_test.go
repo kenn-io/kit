@@ -114,12 +114,13 @@ func TestNativeWindowsPaddingParity(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	m := e.(*model)
-	if m.ort.platform.options == 0 {
+	o := m.runtime.(*ort)
+	if o.platform.options == 0 {
 		t.Skip("DirectML hardware is unavailable")
 	}
 	// Borrow the environment/allocator; own only this reference CPU session.
 	// Cleanup ordering releases it before the model unloads the native library.
-	cpu := *m.ort
+	cpu := *o
 	cpu.platform, cpu.session = ortPlatform{}, 0
 	var options uintptr
 	require.NoError(t, cpu.check(cpu.createOptions(&options)))
@@ -135,7 +136,7 @@ func TestNativeWindowsPaddingParity(t *testing.T) {
 	for _, length := range []int{31, 32, 33, 127, 128, 129, 2047, 2048} {
 		ids := m.tokenizer.encode(strings.Repeat("the ", length-2))
 		require.Len(t, ids, length)
-		actual, err := m.ort.infer(t.Context(), ids)
+		actual, err := o.infer(t.Context(), ids)
 		require.NoError(t, err)
 		expected, err := cpu.infer(t.Context(), ids)
 		require.NoError(t, err)
@@ -152,9 +153,9 @@ func TestNativeWindowsPaddingParity(t *testing.T) {
 		t.Logf("tokens=%d padded=%d cosine=%.9f max_deviation=%.9f", length, directMLTextLength(length), cosine, deviation)
 		assert.GreaterOrEqual(t, cosine, .999, "tokens %d", length)
 		assert.Less(t, deviation, .002, "tokens %d", length)
-		assert.LessOrEqual(t, len(m.ort.platform.text), 2)
-		cached := m.ort.platform.text[len(m.ort.platform.text)-1]
-		gpu, cpu, err := m.ort.assignmentCounts(m.ort.platform.table, cached.session)
+		assert.LessOrEqual(t, len(o.platform.text), 2)
+		cached := o.platform.text[len(o.platform.text)-1]
+		gpu, cpu, err := o.assignmentCounts(o.platform.table, cached.session)
 		require.NoError(t, err)
 		assert.Positive(t, gpu)
 		assert.Zero(t, cpu)

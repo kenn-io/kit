@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -26,6 +27,9 @@ type ortPlatform struct {
 	rtx         bool
 	text        []directMLTextSession // oldest first; inference is serialized
 	reported    map[int]bool
+	// native serializes session compilation and Run, but not CPU pooling.
+	native  *sync.Mutex
+	batches map[int]uintptr // five fixed (batch, length) engines, keyed by length
 }
 
 const ortAPIVersion = 24
@@ -36,6 +40,9 @@ type directMLTextSession struct {
 }
 
 func (o *ort) closePlatform() error {
+	for _, session := range o.platform.batches {
+		o.releaseSession(session)
+	}
 	for _, cached := range o.platform.text {
 		o.releaseSession(cached.session)
 	}
@@ -57,6 +64,16 @@ func (o *ort) closePlatform() error {
 
 func (o *ort) textRunOptions() uintptr    { return o.platform.runOptions }
 func (o *ort) platformAssignment() string { return o.platform.assignment }
+
+func (o *ort) placement() string {
+	if o.remote != nil {
+		return "CUDAExecutionProvider (isolated worker)"
+	}
+	if o.platform.provider != "" {
+		return o.platform.provider
+	}
+	return "CPUExecutionProvider"
+}
 
 // Dynamic sequence dimensions prevent DirectML graph fusion and leave rotary
 // shape nodes on CPU. Specialize a padded length instead; attention masks hide
@@ -174,6 +191,7 @@ func directMLTextLength(length int) int {
 // Each attempt clones pristine options: a failed GPU session must not leave a
 // provider factory or GPU-only settings in the CPU fallback.
 func (o *ort) createPlatformSession(ctx context.Context, table unsafe.Pointer, path unsafe.Pointer, options uintptr, library, model string, text bool) error {
+	o.platform.native = &sync.Mutex{}
 	if o.cudaOnly {
 		return o.createCUDASession(table, path, options, text)
 	}

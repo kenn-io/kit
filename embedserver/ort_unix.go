@@ -16,6 +16,8 @@ const ortAPIVersion = 23
 
 func (o *ort) closePlatform() error { return nil }
 
+func (o *ort) placement() string { return "CPUExecutionProvider" }
+
 func (o *ort) textRunOptions() uintptr { return 0 }
 
 func (o *ort) textSession(ids []int) (uintptr, []int, error) {

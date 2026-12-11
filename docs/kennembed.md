@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: codex/gpt-6.1-sol, at: "2026-12-11T04:31:03Z" }
+generated: { by: codex/gpt-6.1-sol, at: "2026-12-11T07:40:15Z" }
 ---
 
 # Installing the local embedding server
@@ -19,7 +19,11 @@ Windows bundles built from this source choose a GPU automatically. The single am
 
 The CUDA pack supports compute capability 7.5 through 12.x, including A100, H100, B300 and GB10. Unlike TensorRT RTX and DirectML, it does not require a graphics device or DirectX, so it also works with TCC devices. Its pinned upstream conda-forge ORT 1.22.2 CUDA 12.9 build retains generic architecture targets that newer distributions replaced with narrower architecture-specific targets. It runs in a private worker with its matching core, provider and dependencies; the base DirectML core remains isolated. A worker performs GPU inference before reporting readiness, disables CPU EP fallback, and terminates on canceled IPC. Faces exchange tensors through an 8 MiB shared-memory buffer per loaded model.
 
-The server prints the selected execution provider and adapter once when loading a model. The base runtime reports actual GPU/CPU node assignments; the CUDA worker's API 22 has no node-count report and instead logs that CPU EP fallback is disabled. Text uses fixed batch size 1 and padded token buckets, retaining two lengths. Padding is masked out of attention and mean pooling. This permits full GPU graph fusion, including the otherwise dynamic rotary subgraph. The first request for an uncached length compiles a session and is slower than warm inference. Model sessions and weights close normally; the base NVIDIA environment and DLL images remain mapped until process exit to preserve vendor callbacks.
+The server prints the selected execution provider and adapter once when loading a model. The base runtime reports actual GPU/CPU node assignments; the CUDA worker's API 22 has no node-count report and instead logs that CPU EP fallback is disabled. Text requests share one queue that takes inputs from waiting requests in turn, with two batches in flight. Canceling one request abandons its queued inputs while shared GPU calls finish for the others. Shutdown drains running calls before releasing their models.
+
+TensorRT RTX and CUDA text calls use a 4,096-token budget with five fixed (batch, padded length) shapes: (32,128), (16,256), (8,512), (4,1024) and (2,2048). Mixed lengths are grouped internally, with results returned in input order. All five compiled engines remain cached for the model's lifetime. CPU mean pooling of one TensorRT RTX call overlaps the next GPU call; every output keeps its own native allocation until pooling completes. Padding is masked out of attention and pooling. Fixed shapes permit full GPU graph fusion, including the otherwise dynamic rotary subgraph. DirectML and CPU continue to run one input at a time, with DirectML retaining two padded lengths.
+
+The first request for an uncached shape compiles an engine and is slower than warm inference. Compiling all five TensorRT RTX shapes took about 40–55 seconds in the throughput experiment; runtime disk caching remains a follow-up. Model sessions and weights close normally; the base NVIDIA environment and DLL images remain mapped until process exit to preserve vendor callbacks. The batched native path retained minimum cosine 0.99999465 on TensorRT RTX and 0.99999071 on CUDA against 200 single-input GPU reference vectors.
 
 On a GeForce RTX 5070 (12 GB), driver 621.47, Windows 11 Pro Education build 26300.10248, the extracted amd64 archive ran full 2,048-token inputs at roughly 12–14 ms each and short 13-token inputs at roughly 2 ms after warmup. On the same machine and inputs, Ollama 0.40.21 F16 measured about 52 ms and 9 ms; vLLM 0.35.0 F16 in WSL measured about 19 ms and 8 ms. These are serial requests using a persistent HTTP connection from Windows, not concurrent or batched throughput measurements. Hardware activity was checked separately with `nvidia-smi`, including the extracted kennembed process. ORT reported 1,073 model operators on GPU and zero on CPU, compiled into one GPU partition. The reproducible measurement helper is `.github/scripts/measure-kennembed-windows.py`.
 
