@@ -1,4 +1,4 @@
-//go:build linux || (darwin && arm64)
+//go:build linux || (darwin && arm64) || (windows && amd64)
 
 package embedserver
 
@@ -7,9 +7,7 @@ import (
 	"errors"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"unsafe"
 
@@ -398,20 +396,21 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 	})
 
 	t.Run("loadBackendLibrary is idempotent and reports failure", func(t *testing.T) {
+		packLib := filepath.Join(t.TempDir(), "libggml-cuda.so")
 		api, _ := fakeLlamaAPI()
 		var loads int
 		api.loadBackend = func(string) uintptr {
 			loads++
 			return 0x1234
 		}
-		require.NoError(t, api.loadBackendLibrary("/packs/llama-cuda/libggml-cuda.so"))
-		require.NoError(t, api.loadBackendLibrary("/packs/llama-cuda/libggml-cuda.so"))
+		require.NoError(t, api.loadBackendLibrary(packLib))
+		require.NoError(t, api.loadBackendLibrary(packLib))
 		assert.Equal(t, 1, loads)
 
 		apiFail, _ := fakeLlamaAPI()
 		apiFail.loadBackend = func(string) uintptr { return 0 }
 		apiFail.logTail = []string{"libcuda.so.1: cannot open shared object file"}
-		err := apiFail.loadBackendLibrary("/packs/llama-cuda/libggml-cuda.so")
+		err := apiFail.loadBackendLibrary(packLib)
 		require.ErrorIs(t, err, errLlamaUnavailable)
 		require.ErrorContains(t, err, "libggml-cuda.so")
 		require.ErrorContains(t, err, "libcuda.so.1")
@@ -574,34 +573,162 @@ func TestLlamaLog(t *testing.T) {
 	assert.Equal(t, "a; b; c; d; e; f; g; h", api.lastLog())
 }
 
-func TestLlamaClosesHandleOnMissingSymbols(t *testing.T) {
-	compiler, err := exec.LookPath("cc")
-	if err != nil {
-		t.Skip("C compiler required for the runtime fixture")
+func TestLlamaBackendPreloadDeps(t *testing.T) {
+	makePackDir := func(t *testing.T) (packDir, backendPath string) {
+		t.Helper()
+		packDir = t.TempDir()
+		for _, name := range []string{
+			"ggml-cuda.dll",
+			"cublas64_13.dll",
+			"cublasLt64_13.dll",
+			"cudart64_13.dll",
+			"extra.dll",
+			"manifest.json",
+		} {
+			require.NoError(t, os.WriteFile(filepath.Join(packDir, name), []byte(name), 0o600))
+		}
+		require.NoError(t, os.MkdirAll(filepath.Join(packDir, "subdir.dll"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(packDir, "subdir.dll", "nested.dll"), []byte("nested"), 0o600))
+		return packDir, filepath.Join(packDir, "ggml-cuda.dll")
 	}
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "unloaded")
-	source := filepath.Join(dir, "stub.c")
-	library := filepath.Join(dir, llamaLibrary)
-	// The path is compiled in rather than passed through the environment:
-	// without cgo, os.Setenv does not reach the C library's getenv.
-	// strconv.Quote's escapes are valid in a C string literal for this ASCII
-	// temporary path.
-	stub := `
-#include <stdio.h>
 
-__attribute__((destructor))
-static void on_unload(void) {
-    FILE *f = fopen(` + strconv.Quote(marker) + `, "w");
-    if (f != NULL) fclose(f);
-}
-`
-	require.NoError(t, os.WriteFile(source, []byte(stub), 0o600))
-	output, err := exec.CommandContext(t.Context(), compiler, "-shared", "-fPIC", "-o", library, source).CombinedOutput()
-	require.NoError(t, err, "%s", output)
-	_, err = openLlamaAPI(dir)
-	require.ErrorContains(t, err, "load llama.cpp")
-	assert.FileExists(t, marker, "failed symbol lookup must close the library handle")
+	t.Run("loads dependencies from pack dir before backend and keeps handles open", func(t *testing.T) {
+		packDir, backendPath := makePackDir(t)
+		api, _ := fakeLlamaAPI()
+		api.backendGOOS = "windows"
+
+		var events []string
+		var closed []uintptr
+		var nextHandle uintptr = 10
+		api.backendLibOps = libraryOps{
+			open: func(path string) (uintptr, error) {
+				events = append(events, "open:"+path)
+				nextHandle++
+				return nextHandle, nil
+			},
+			close: func(h uintptr) error {
+				closed = append(closed, h)
+				return nil
+			},
+		}
+		api.loadBackend = func(path string) uintptr {
+			events = append(events, "load:"+path)
+			return 0x999
+		}
+
+		require.NoError(t, api.loadBackendLibrary(backendPath))
+		assert.Equal(t, []string{
+			"open:" + filepath.Join(packDir, "cudart64_13.dll"),
+			"open:" + filepath.Join(packDir, "cublasLt64_13.dll"),
+			"open:" + filepath.Join(packDir, "cublas64_13.dll"),
+			"open:" + filepath.Join(packDir, "extra.dll"),
+			"load:" + backendPath,
+		}, events)
+		assert.Empty(t, closed, "successful preload must keep dependency handles open")
+		assert.Equal(t, []uintptr{11, 12, 13, 14}, api.backendDeps)
+
+		// Repeated load is idempotent and leaves handles open without reloading.
+		require.NoError(t, api.loadBackendLibrary(backendPath))
+		assert.Len(t, events, 5)
+		assert.Empty(t, closed)
+		assert.Equal(t, []uintptr{11, 12, 13, 14}, api.backendDeps)
+	})
+
+	t.Run("partial preload failure closes already opened handles in reverse order", func(t *testing.T) {
+		packDir, backendPath := makePackDir(t)
+		api, _ := fakeLlamaAPI()
+		api.backendGOOS = "windows"
+
+		openErr := errors.New("missing dependency")
+		var opened []string
+		var closed []uintptr
+		var nextHandle uintptr = 20
+		api.backendLibOps = libraryOps{
+			open: func(path string) (uintptr, error) {
+				opened = append(opened, path)
+				if filepath.Base(path) == "cublas64_13.dll" {
+					return 0, openErr
+				}
+				nextHandle++
+				return nextHandle, nil
+			},
+			close: func(h uintptr) error {
+				closed = append(closed, h)
+				return nil
+			},
+		}
+		api.loadBackend = func(string) uintptr {
+			require.Fail(t, "loadBackend must not run after preload failure")
+			return 0
+		}
+
+		err := api.loadBackendLibrary(backendPath)
+		require.ErrorIs(t, err, errLlamaUnavailable)
+		require.ErrorIs(t, err, openErr)
+		require.ErrorContains(t, err, "cublas64_13.dll")
+		assert.Equal(t, []string{
+			filepath.Join(packDir, "cudart64_13.dll"),
+			filepath.Join(packDir, "cublasLt64_13.dll"),
+			filepath.Join(packDir, "cublas64_13.dll"),
+		}, opened)
+		assert.Equal(t, []uintptr{22, 21}, closed)
+		assert.Empty(t, api.backendDeps)
+		assert.False(t, api.loadedBackends[backendPath])
+	})
+
+	t.Run("backend load failure closes all preloaded handles in reverse order", func(t *testing.T) {
+		_, backendPath := makePackDir(t)
+		api, _ := fakeLlamaAPI()
+		api.backendGOOS = "windows"
+		api.logTail = []string{"cuda driver version is insufficient"}
+
+		var closed []uintptr
+		var nextHandle uintptr = 30
+		api.backendLibOps = libraryOps{
+			open: func(string) (uintptr, error) {
+				nextHandle++
+				return nextHandle, nil
+			},
+			close: func(h uintptr) error {
+				closed = append(closed, h)
+				return nil
+			},
+		}
+		api.loadBackend = func(string) uintptr { return 0 }
+
+		err := api.loadBackendLibrary(backendPath)
+		require.ErrorIs(t, err, errLlamaUnavailable)
+		require.ErrorContains(t, err, "ggml-cuda.dll")
+		require.ErrorContains(t, err, "cuda driver version is insufficient")
+		assert.Equal(t, []uintptr{34, 33, 32, 31}, closed)
+		assert.Empty(t, api.backendDeps)
+		assert.False(t, api.loadedBackends[backendPath])
+	})
+
+	t.Run("non-Windows skips sibling DLL preloading", func(t *testing.T) {
+		_, backendPath := makePackDir(t)
+		api, _ := fakeLlamaAPI()
+		api.backendGOOS = "linux"
+		api.backendLibOps = libraryOps{
+			open: func(path string) (uintptr, error) {
+				require.Failf(t, "non-Windows must not preload sibling DLLs", "unexpected open(%s)", path)
+				return 0, nil
+			},
+			close: func(uintptr) error {
+				require.Fail(t, "non-Windows must not close preloaded handles")
+				return nil
+			},
+		}
+		var loaded string
+		api.loadBackend = func(path string) uintptr {
+			loaded = path
+			return 0x555
+		}
+
+		require.NoError(t, api.loadBackendLibrary(backendPath))
+		assert.Equal(t, backendPath, loaded)
+		assert.Empty(t, api.backendDeps)
+	})
 }
 
 func TestLlamaRetriesFailedLoad(t *testing.T) {

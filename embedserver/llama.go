@@ -112,6 +112,13 @@ func (p *llamaContextParams) setBool(offset uintptr, v bool) {
 	*(*bool)(unsafe.Add(unsafe.Pointer(&p.raw), offset)) = v
 }
 
+// libraryOps holds dynamic library open and close functions so backend
+// dependency preloading can be tested without real OS DLL handles.
+type libraryOps struct {
+	open  func(string) (uintptr, error)
+	close func(uintptr) error
+}
+
 // llamaAPI holds llama.cpp, which stays loaded for the life of the process:
 // ggml registers its backends globally, and GPU drivers may not unload.
 type llamaAPI struct {
@@ -120,6 +127,8 @@ type llamaAPI struct {
 	backendMu      sync.Mutex
 	loadedBackends map[string]bool
 	backendDeps    []uintptr
+	backendGOOS    string
+	backendLibOps  libraryOps
 
 	// C signatures from ggml/include/ggml-backend.h and include/llama.h.
 	loadBackend     func(string) uintptr                      // ggml_backend_reg_t ggml_backend_load(const char *)
@@ -264,6 +273,24 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 	return l, nil
 }
 
+func (l *llamaAPI) targetGOOS() string {
+	if l.backendGOOS != "" {
+		return l.backendGOOS
+	}
+	return runtime.GOOS
+}
+
+func (l *llamaAPI) libOps() libraryOps {
+	ops := l.backendLibOps
+	if ops.open == nil {
+		ops.open = openLibrary
+	}
+	if ops.close == nil {
+		ops.close = closeLibrary
+	}
+	return ops
+}
+
 // loadBackendLibrary loads an external ggml backend shared library (such as
 // packs/llama-cuda/libggml-cuda.so or ggml-cuda.dll) into ggml's global
 // backend registry once per process.
@@ -277,15 +304,20 @@ func (l *llamaAPI) loadBackendLibrary(path string) error {
 	if l.loadBackend == nil {
 		return fmt.Errorf("%w: ggml_backend_load unavailable", errLlamaUnavailable)
 	}
-	deps, err := preloadLlamaBackendDeps(clean)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errLlamaUnavailable, err)
+	ops := l.libOps()
+	var deps []uintptr
+	if l.targetGOOS() == "windows" {
+		var err error
+		deps, err = preloadLlamaBackendDeps(clean, ops)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errLlamaUnavailable, err)
+		}
 	}
 	reg := l.loadBackend(clean)
 	if reg == 0 {
 		var closeErr error
 		for _, h := range slices.Backward(deps) {
-			closeErr = errors.Join(closeErr, closeLibrary(h))
+			closeErr = errors.Join(closeErr, ops.close(h))
 		}
 		return fmt.Errorf("%w: %w", errLlamaUnavailable, errors.Join(l.errorWithLog("load llama.cpp backend %s", filepath.Base(clean)), closeErr))
 	}
@@ -301,10 +333,7 @@ func (l *llamaAPI) loadBackendLibrary(path string) error {
 // directory on Windows so ggml's LoadLibraryW call resolves them from the
 // loaded-module table without altering the process DLL search path. On Linux,
 // libggml-cuda.so and libcublas.so.* use RUNPATH=$ORIGIN.
-func preloadLlamaBackendDeps(backendPath string) ([]uintptr, error) {
-	if runtime.GOOS != "windows" {
-		return nil, nil
-	}
+func preloadLlamaBackendDeps(backendPath string, ops libraryOps) ([]uintptr, error) {
 	dir := filepath.Dir(backendPath)
 	self := strings.ToLower(filepath.Base(backendPath))
 	entries, err := os.ReadDir(dir)
@@ -328,10 +357,10 @@ func preloadLlamaBackendDeps(backendPath string) ([]uintptr, error) {
 	})
 	var handles []uintptr
 	for _, name := range names {
-		h, err := openLibrary(filepath.Join(dir, name))
+		h, err := ops.open(filepath.Join(dir, name))
 		if err != nil {
 			for _, prev := range slices.Backward(handles) {
-				err = errors.Join(err, closeLibrary(prev))
+				err = errors.Join(err, ops.close(prev))
 			}
 			return nil, fmt.Errorf("preload %s: %w", name, err)
 		}
