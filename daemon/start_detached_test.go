@@ -47,13 +47,7 @@ func TestStartDetachedLauncherHelper(t *testing.T) {
 		Args:       []string{"-test.run", "^TestStartDetachedHelper$"},
 	}
 	if source == "pipe" {
-		reader, writer, err := os.Pipe()
-		require.NoError(t, err)
-		defer reader.Close()
-		_, err = writer.WriteString("from stdin")
-		require.NoError(t, err)
-		require.NoError(t, writer.Close())
-		opts.Stdin = reader
+		opts.Stdin = os.Stdin
 	}
 	require.NoError(t, daemon.StartDetached(t.Context(), opts))
 }
@@ -80,10 +74,22 @@ func TestStartDetachedRunsChild(t *testing.T) {
 				"KIT_DAEMON_TEST_MARKER="+marker,
 				"KIT_DAEMON_TEST_RELEASE="+release,
 			)
-			// A nil Stdin must not pass the caller's own input to the child.
-			launcher.Stdin = strings.NewReader("launcher input")
+			reader, writer, err := os.Pipe()
+			require.NoError(t, err)
+			defer reader.Close()
+			defer writer.Close()
+			if tt.stdin == "pipe" {
+				launcher.Stdin = reader
+			} else {
+				// A nil Stdin must not pass the caller's own input to the child.
+				launcher.Stdin = strings.NewReader("launcher input")
+			}
 			output, err := launcher.CombinedOutput()
 			require.NoError(t, err, "launcher failed: %s", output)
+			// Input written only now reaches the child after its launcher has exited.
+			_, err = writer.WriteString("from stdin")
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
 			require.NoError(t, os.WriteFile(release, nil, 0o600))
 
 			require.Eventually(t, func() bool {
