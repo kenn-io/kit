@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agentmcp"
+	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/internal/codexapp/testserver"
 )
 
@@ -100,6 +101,22 @@ func TestCheckMissingAgent(t *testing.T) {
 			assert.Equal(t, tc.step, result.NextStep)
 		})
 	}
+}
+
+func TestCheckCodexSelectedExecutable(t *testing.T) {
+	executable := testserver.InstallExecutable(t, "codex")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("KIT_MCP_CHECK_HELPER", "codex")
+	t.Setenv("KIT_MCP_CHECK_REPLY", `{"data":[{"name":"example","tools":{"search":{}}}]}`)
+	server := agentmcp.Server{Command: "example"}
+	_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: server})
+	require.NoError(t, err)
+	ctx := agentsetup.WithCodexExecutable(t.Context(), executable)
+	result, err := agentmcp.Check(ctx, agentmcp.AgentCodex, "example", server)
+	require.NoError(t, err)
+	assert.Equal(t, agentmcp.CheckOK, result.State, result.Reason)
+	assert.Equal(t, 1, result.ToolCount)
 }
 
 func TestCheckCodex(t *testing.T) {

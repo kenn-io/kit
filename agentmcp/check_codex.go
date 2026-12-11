@@ -15,7 +15,7 @@ type codexConfig struct {
 }
 
 func checkCodex(ctx context.Context, name string, config codexConfig, result CheckResult) CheckResult {
-	client, err := codexapp.Start(ctx, "codex", "", codexapp.DefaultLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), "", codexapp.DefaultLimit)
 	if err != nil {
 		return checkProbeError(err, result)
 	}
