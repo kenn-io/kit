@@ -95,16 +95,10 @@ var (
 )
 
 // mergeEntry keeps user settings when updating an entry, including across a
-// switch between a local command and a URL. Only Claude's switch between two
-// kinds of URL connection (http and sse) replaces the whole entry.
+// switch between a local command and a URL, or between http and sse.
 func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map[string]any {
 	_, oldURL := previous["url"]
 	_, newURL := desired["url"]
-	oldType, _ := previous["type"].(string)
-	newType, _ := desired["type"].(string)
-	if agent == AgentClaude && oldURL && newURL && oldType != newType {
-		return desired
-	}
 	var stale []string
 	if oldURL != newURL {
 		stale = localOnlyFields
