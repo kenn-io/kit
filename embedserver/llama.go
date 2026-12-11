@@ -394,6 +394,9 @@ func newLlamaText(api *llamaAPI, model string) (_ *llamaText, err error) {
 		return nil, err
 	}
 	t.dimensions = int(api.embeddingSize(t.model))
+	if t.dimensions <= 0 {
+		return nil, fmt.Errorf("llama.cpp reported invalid embedding size %d", t.dimensions)
+	}
 	return t, nil
 }
 

@@ -199,6 +199,20 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		assert.Equal(t, []uintptr{42}, freedModels)
 	})
 
+	t.Run("invalid embedding size fails and frees contexts and model", func(t *testing.T) {
+		for _, size := range []int32{0, -1} {
+			api := fakeLlamaAPI()
+			var freedContexts, freedModels int
+			api.embeddingSize = func(uintptr) int32 { return size }
+			api.freeContext = func(uintptr) { freedContexts++ }
+			api.freeModel = func(uintptr) { freedModels++ }
+			_, err := newLlamaText(api, "model.gguf")
+			require.ErrorContains(t, err, "invalid embedding size")
+			assert.Equal(t, llamaContexts, freedContexts)
+			assert.Equal(t, 1, freedModels)
+		}
+	})
+
 	t.Run("gpuBuffer sets tensor override only when non-zero", func(t *testing.T) {
 		for _, buf := range []uintptr{0, 0xbeef} {
 			api := fakeLlamaAPI()
