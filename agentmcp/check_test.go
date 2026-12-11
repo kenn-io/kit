@@ -150,7 +150,7 @@ func TestCheckCodexUnexecutableSelectedExecutable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, agentmcp.CheckUnknown, result.State)
 	assert.Contains(t, result.Reason, "permission denied")
-	assert.Equal(t, fmt.Sprintf("Correct the Codex executable path %q", path), result.NextStep)
+	assert.Equal(t, fmt.Sprintf("Make the Codex executable %q executable", path), result.NextStep)
 }
 
 func TestCheckCodex(t *testing.T) {

@@ -97,10 +97,23 @@ func Check(ctx context.Context, agent Agent, name string, server Server) (CheckR
 	return result, nil
 }
 
+func selectedExecutableStep(err error, executable string) string {
+	if executable == "" || executable == "codex" {
+		return ""
+	}
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return fmt.Sprintf("Make the Codex executable %q executable", executable)
+	case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+		return fmt.Sprintf("Correct the Codex executable path %q", executable)
+	}
+	return ""
+}
+
 func checkProbeError(err error, result CheckResult, executable string) CheckResult {
 	result.Reason = err.Error()
-	if executable != "" && executable != "codex" && (errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission)) {
-		result.NextStep = fmt.Sprintf("Correct the Codex executable path %q", executable)
+	if step := selectedExecutableStep(err, executable); step != "" {
+		result.NextStep = step
 	} else if errors.Is(err, exec.ErrNotFound) {
 		profile, _ := LookupProfile(result.Agent)
 		result.NextStep = "Install " + profile.DisplayName + " and make it available on PATH"
