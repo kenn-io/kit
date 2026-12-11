@@ -115,10 +115,9 @@ type component struct {
 	results map[types.Object]bool
 }
 type release struct {
-	pos       token.Pos
-	object    types.Object
-	deferred  bool
-	immediate bool
+	pos      token.Pos
+	object   types.Object
+	deferred bool
 }
 
 func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, body *ast.BlockStmt) {
@@ -144,10 +143,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				}
 				lhs := a.Lhs
 				if len(a.Rhs) > 1 {
-					lhs = nil
-					if len(a.Lhs) == len(a.Rhs) {
-						lhs = a.Lhs[i : i+1]
-					}
+					lhs = a.Lhs[i : i+1]
 				}
 				if c := startedComponent(pass, resolver, helpers, tests, call, lhs); c != nil {
 					components = append(components, *c)
@@ -161,7 +157,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 					}
 				}
 				if obj := released(pass, call); obj != nil {
-					releases = append(releases, release{pos: call.Pos(), object: obj, immediate: true})
+					releases = append(releases, release{pos: call.Pos(), object: obj})
 				}
 			}
 			if len(a.Lhs) != len(a.Rhs) {
@@ -194,12 +190,9 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	for _, r := range releases {
 		for _, c := range components {
 			if c.objects[r.object] && (r.deferred || r.pos > c.pos) {
-				switch {
-				case r.deferred:
+				if r.deferred {
 					pass.Reportf(r.pos, "use t.Cleanup instead of defer, registered before starting the component")
-				case r.immediate:
-					pass.Reportf(r.pos, "use t.Cleanup registered before starting the component")
-				default:
+				} else {
 					pass.Reportf(r.pos, "register resource cleanup before starting the component")
 				}
 				break

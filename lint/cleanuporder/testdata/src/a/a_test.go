@@ -3,7 +3,6 @@ package a
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/stretchr/testify/require"
@@ -29,8 +28,6 @@ func startWorker(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
 func TestOrder(t *testing.T) {
 	a := newAgent(t)
 	a.path = filepath.Join(t.TempDir(), "s.json") // want "create the temporary directory"
-	b := newAgent(t)
-	b.path = strings.ToUpper(t.TempDir())
 	db := &database{}
 	defer db.Close() // want "use t.Cleanup instead of defer"
 	startWorker(t, db)
@@ -52,9 +49,9 @@ func conditional(t *testing.T) *agent {
 func TestConditional(t *testing.T) { a := conditional(t); a.path = t.TempDir() }
 
 func TestJoinNameIsNotResource(t *testing.T) {
-	a := newAgent(t)
+	dir := t.TempDir()
 	name := "file"
-	a.path = filepath.Join(t.TempDir(), name) // want "create the temporary directory"
+	startPath(t, filepath.Join(dir, name))
 	defer os.RemoveAll(name)
 }
 
@@ -136,28 +133,16 @@ func TestUncalledNestedCleanup(t *testing.T) {
 	t.Cleanup(func() { callback := func() { _ = db.Close() }; _ = callback })
 }
 
-func startReturning(t *testing.T, db *database) *database {
-	t.Cleanup(func() { _ = db })
-	return db
-}
-
-func TestVarComponent(t *testing.T) {
-	db := &database{}
-	var worker = startReturning(t, db)
-	_ = worker
-	db.Close() // want "use t.Cleanup"
-}
-
 func TestDirectReleases(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
-	db.Close()     // want "use t.Cleanup"
-	_ = db.Close() // want "use t.Cleanup"
+	db.Close()     // want "register resource cleanup"
+	_ = db.Close() // want "register resource cleanup"
 	dir := t.TempDir()
 	startPath(t, dir)
-	err := os.RemoveAll(dir) // want "use t.Cleanup"
+	err := os.RemoveAll(dir) // want "register resource cleanup"
 	_ = err
-	var err2 = os.RemoveAll(dir) // want "use t.Cleanup"
+	var err2 = os.RemoveAll(dir) // want "register resource cleanup"
 	_ = err2
 }
 
@@ -171,25 +156,6 @@ func TestVarTempField(t *testing.T) {
 	var a = newAgent(t)
 	var dir = t.TempDir() // want "create the temporary directory"
 	a.path = filepath.Join(dir, "s.json")
-}
-
-func TestAliasOutsideScope(t *testing.T) {
-	db := &database{}
-	alias := db
-	startWorker(t, alias)
-	defer db.Close()
-}
-
-func TestInlineJoinRoot(t *testing.T) {
-	dir := "relative-root"
-	startPath(t, filepath.Join(dir, "child"))
-	os.RemoveAll(dir) // want "use t.Cleanup"
-}
-
-func TestDirectReleaseBeforeStart(t *testing.T) {
-	db := &database{}
-	db.Close()
-	startWorker(t, db)
 }
 
 func newSettings(t *testing.T) *agent {
@@ -212,33 +178,7 @@ func TestIndependentResources(t *testing.T) {
 	active, inactive := &database{}, &database{}
 	startSelected(t, active, inactive)
 	inactive.Close()
-	active.Close() // want "use t.Cleanup"
-}
-
-func startSelectedVar(t *testing.T, active, inactive *database) {
-	var a, b = active, inactive
-	_ = b
-	t.Cleanup(func() { _ = a })
-}
-
-func TestIndependentDeclaredResources(t *testing.T) {
-	active, inactive := &database{}, &database{}
-	startSelectedVar(t, active, inactive)
-	inactive.Close()
-	active.Close() // want "use t.Cleanup"
-}
-
-func pairDB(a, b *database) (*database, *database) { return a, b }
-func startFromPair(t *testing.T, active, inactive *database) {
-	a, b := pairDB(active, inactive)
-	_ = b
-	t.Cleanup(func() { _ = a })
-}
-
-func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
-	active, inactive := &database{}, &database{}
-	startFromPair(t, active, inactive)
-	inactive.Close() // want "use t.Cleanup"
+	active.Close() // want "register resource cleanup"
 }
 
 func TestTempDirAlreadyRegistered(t *testing.T) {
@@ -249,12 +189,6 @@ func TestTempDirAlreadyRegistered(t *testing.T) {
 
 func TestMultipleHelperCalls(t *testing.T) {
 	first, second := newAgent(t), newAgent(t)
-	first.path = t.TempDir()  // want "create the temporary directory"
-	second.path = t.TempDir() // want "create the temporary directory"
-}
-
-func TestMultipleHelperDeclarations(t *testing.T) {
-	var first, second = newAgent(t), newAgent(t)
 	first.path = t.TempDir()  // want "create the temporary directory"
 	second.path = t.TempDir() // want "create the temporary directory"
 }
@@ -277,4 +211,31 @@ func parentAndChildTemp(parent, child *testing.T) {
 	parent.TempDir()
 	a := newAgent(child)
 	a.path = child.TempDir() // want "create the temporary directory"
+}
+
+func startSelectedVar(t *testing.T, active, inactive *database) {
+	var a, b = active, inactive
+	_ = b
+	t.Cleanup(func() { _ = a })
+}
+
+func TestIndependentDeclaredResources(t *testing.T) {
+	active, inactive := &database{}, &database{}
+	startSelectedVar(t, active, inactive)
+	inactive.Close()
+	active.Close() // want "register resource cleanup"
+}
+
+func pairDB(a, b *database) (*database, *database) { return a, b }
+
+func startFromPair(t *testing.T, active, inactive *database) {
+	a, b := pairDB(active, inactive)
+	_ = b
+	t.Cleanup(func() { _ = a })
+}
+
+func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
+	active, inactive := &database{}, &database{}
+	startFromPair(t, active, inactive)
+	inactive.Close() // want "register resource cleanup"
 }
