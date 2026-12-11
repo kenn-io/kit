@@ -32,7 +32,7 @@ const (
 	PackTensorRTRTX = "nvidia-trtrtx"
 	PackCUDA13      = "nvidia-cuda13"
 
-	packManifestSchema = 1
+	packManifestSchema = 2
 	packManifestName   = "manifest.json"
 )
 
@@ -81,15 +81,24 @@ func (p GPUPack) Validate() error {
 	return nil
 }
 
-// PackManifest records the pinned archive digests and verified extracted files
-// written atomically to packs/<name>/manifest.json after extraction.
+// PackAlias records an expected library symlink inside packs/<name>/ and its
+// relative target filename in the same directory.
+type PackAlias struct {
+	Name   string `json:"name"`
+	Target string `json:"target"`
+}
+
+// PackManifest records the pinned archive digests, verified extracted files,
+// and expected library symlink aliases written atomically to
+// packs/<name>/manifest.json after extraction.
 type PackManifest struct {
-	Schema         int      `json:"schema"`
-	Pack           string   `json:"pack"`
-	Kind           string   `json:"kind"`
-	Library        string   `json:"library"`
-	ArchiveDigests []string `json:"archive_digests"`
-	Files          []Asset  `json:"files"`
+	Schema         int         `json:"schema"`
+	Pack           string      `json:"pack"`
+	Kind           string      `json:"kind"`
+	Library        string      `json:"library"`
+	ArchiveDigests []string    `json:"archive_digests"`
+	Files          []Asset     `json:"files"`
+	Aliases        []PackAlias `json:"aliases,omitempty"`
 }
 
 func validPackName(name string) bool {
@@ -544,17 +553,22 @@ func verifyPack(bundle string, pack GPUPack, verifyContent bool) (string, error)
 		return "", fmt.Errorf("%w: manifest mismatch for %s", errPackVerification, pack.Name)
 	}
 	hasLibrary := false
+	fileSet := make(map[string]struct{}, len(manifest.Files))
 	for _, f := range manifest.Files {
 		if f.Name == "" || filepath.Base(f.Name) != f.Name || strings.ContainsAny(f.Name, "/\\:") ||
 			f.Size <= 0 || !validPackDigest(f.Digest) {
 			return "", fmt.Errorf("%w: invalid manifest entry %q", errPackVerification, f.Name)
 		}
+		fileSet[f.Name] = struct{}{}
 		if f.Name == pack.Library {
 			hasLibrary = true
 		}
 	}
 	if !hasLibrary {
 		return "", fmt.Errorf("%w: primary library %s missing from manifest", errPackVerification, pack.Library)
+	}
+	if err := validateManifestAliases(manifest.Aliases, fileSet); err != nil {
+		return "", err
 	}
 	missing, err := MissingModel(packDir, manifest.Files, verifyContent)
 	if err != nil {
@@ -563,7 +577,90 @@ func verifyPack(bundle string, pack GPUPack, verifyContent bool) (string, error)
 	if len(missing) != 0 {
 		return "", fmt.Errorf("%w: %s is missing or corrupt", errPackVerification, missing[0].Name)
 	}
+	if err := verifyPackAliases(packDir, manifest.Aliases); err != nil {
+		return "", err
+	}
 	return filepath.Join(packDir, pack.Library), nil
+}
+
+func validManifestEntryName(name string) bool {
+	return name != "" && name != "." && name != ".." && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\:")
+}
+
+func validateManifestAliases(aliases []PackAlias, files map[string]struct{}) error {
+	if len(aliases) == 0 {
+		return nil
+	}
+	targets := make(map[string]string, len(aliases))
+	for _, a := range aliases {
+		if !validManifestEntryName(a.Name) || !validManifestEntryName(a.Target) || a.Name == a.Target {
+			return fmt.Errorf("%w: invalid manifest alias %q -> %q", errPackVerification, a.Name, a.Target)
+		}
+		if _, isFile := files[a.Name]; isFile {
+			return fmt.Errorf("%w: alias %q conflicts with regular file", errPackVerification, a.Name)
+		}
+		if _, dup := targets[a.Name]; dup {
+			return fmt.Errorf("%w: duplicate manifest alias %q", errPackVerification, a.Name)
+		}
+		targets[a.Name] = a.Target
+	}
+	for name := range targets {
+		if !aliasResolvesToFile(name, targets, files) {
+			return fmt.Errorf("%w: alias %q does not resolve to a manifest file", errPackVerification, name)
+		}
+	}
+	return nil
+}
+
+func aliasResolvesToFile(name string, aliases map[string]string, files map[string]struct{}) bool {
+	cur := name
+	seen := make(map[string]struct{})
+	for {
+		if _, dup := seen[cur]; dup {
+			return false
+		}
+		seen[cur] = struct{}{}
+		next, isAlias := aliases[cur]
+		if !isAlias {
+			_, isFile := files[cur]
+			return isFile
+		}
+		cur = next
+	}
+}
+
+func verifyPackAliases(packDir string, aliases []PackAlias) error {
+	for _, a := range aliases {
+		aliasPath := filepath.Join(packDir, a.Name)
+		linfo, err := os.Lstat(aliasPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: alias %s is missing", errPackVerification, a.Name)
+		}
+		if err != nil {
+			return err
+		}
+		if linfo.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("%w: alias %s is not a symlink", errPackVerification, a.Name)
+		}
+		target, err := os.Readlink(aliasPath)
+		if err != nil {
+			return err
+		}
+		if target != a.Target {
+			return fmt.Errorf("%w: alias %s points to %q, want %q", errPackVerification, a.Name, target, a.Target)
+		}
+		info, err := os.Stat(aliasPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: alias %s is dangling", errPackVerification, a.Name)
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: alias %s target is not a regular file", errPackVerification, a.Name)
+		}
+	}
+	return nil
 }
 
 // DownloadAndExtractPack atomically downloads every pinned archive in pack
@@ -600,6 +697,7 @@ func downloadAndExtractPack(
 		return err
 	}
 	extracted := make(map[string]Asset)
+	aliases := make(map[string]string)
 	for _, archive := range pack.Archives {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -608,7 +706,7 @@ func downloadAndExtractPack(
 			return fmt.Errorf("download pack %s: %w", pack.Name, err)
 		}
 		archivePath := filepath.Join(downloadDir, archive.Name)
-		if err := extractPackArchive(ctx, archivePath, extractDir, pack.GOOS, extracted, wrapExtract); err != nil {
+		if err := extractPackArchive(ctx, archivePath, extractDir, pack.GOOS, extracted, aliases, wrapExtract); err != nil {
 			return fmt.Errorf("extract pack %s (%s): %w", pack.Name, archive.Name, err)
 		}
 	}
@@ -619,10 +717,21 @@ func downloadAndExtractPack(
 		return fmt.Errorf("pack %s archives did not produce %s", pack.Name, pack.Library)
 	}
 	files := make([]Asset, 0, len(extracted))
+	fileSet := make(map[string]struct{}, len(extracted))
 	for _, a := range extracted {
 		files = append(files, a)
+		fileSet[a.Name] = struct{}{}
 	}
 	slices.SortFunc(files, func(a, b Asset) int { return strings.Compare(a.Name, b.Name) })
+	var aliasList []PackAlias
+	for name, target := range aliases {
+		if !aliasResolvesToFile(name, aliases, fileSet) {
+			_ = os.Remove(filepath.Join(extractDir, name))
+			continue
+		}
+		aliasList = append(aliasList, PackAlias{Name: name, Target: target})
+	}
+	slices.SortFunc(aliasList, func(a, b PackAlias) int { return strings.Compare(a.Name, b.Name) })
 	manifest := PackManifest{
 		Schema:         packManifestSchema,
 		Pack:           pack.Name,
@@ -630,6 +739,7 @@ func downloadAndExtractPack(
 		Library:        pack.Library,
 		ArchiveDigests: pack.ArchiveDigests(),
 		Files:          files,
+		Aliases:        aliasList,
 	}
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
@@ -693,15 +803,15 @@ func publishPackDir(ctx context.Context, bundle, extractDir, dest string, pack G
 	return nil
 }
 
-func extractPackArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, wrap func(io.Reader) io.Reader) error {
+func extractPackArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, aliases map[string]string, wrap func(io.Reader) io.Reader) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	switch {
 	case strings.HasSuffix(archivePath, ".whl") || strings.HasSuffix(archivePath, ".zip"):
-		return extractWheelArchive(ctx, archivePath, destDir, goos, extracted, wrap)
+		return extractWheelArchive(ctx, archivePath, destDir, goos, extracted, aliases, wrap)
 	case strings.HasSuffix(archivePath, ".conda"):
-		return extractCondaArchive(ctx, archivePath, destDir, goos, extracted, wrap)
+		return extractCondaArchive(ctx, archivePath, destDir, goos, extracted, aliases, wrap)
 	default:
 		return fmt.Errorf("unsupported pack archive format %q", filepath.Base(archivePath))
 	}
@@ -717,7 +827,7 @@ func isNativeLibName(name, goos string) bool {
 	return strings.HasSuffix(name, ".so") || strings.Contains(name, ".so.")
 }
 
-func extractWheelArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, wrap func(io.Reader) io.Reader) error {
+func extractWheelArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, aliases map[string]string, wrap func(io.Reader) io.Reader) error {
 	reader, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
@@ -751,11 +861,12 @@ func extractWheelArchive(ctx context.Context, archivePath, destDir, goos string,
 			return closeErr
 		}
 		extracted[base] = asset
+		delete(aliases, base)
 		if goos == "linux" {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := createSONAMEAlias(destDir, base); err != nil {
+			if err := createSONAMEAlias(destDir, base, extracted, aliases); err != nil {
 				return err
 			}
 		}
@@ -763,7 +874,7 @@ func extractWheelArchive(ctx context.Context, archivePath, destDir, goos string,
 	return nil
 }
 
-func extractCondaArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, wrap func(io.Reader) io.Reader) error {
+func extractCondaArchive(ctx context.Context, archivePath, destDir, goos string, extracted map[string]Asset, aliases map[string]string, wrap func(io.Reader) io.Reader) error {
 	reader, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
@@ -786,7 +897,7 @@ func extractCondaArchive(ctx context.Context, archivePath, destDir, goos string,
 		if wrap != nil {
 			src = wrap(src)
 		}
-		err = extractTarZst(ctx, src, destDir, goos, extracted)
+		err = extractTarZst(ctx, src, destDir, goos, extracted, aliases)
 		closeErr := rc.Close()
 		if err != nil {
 			return err
@@ -801,7 +912,7 @@ func extractCondaArchive(ctx context.Context, archivePath, destDir, goos string,
 	return nil
 }
 
-func extractTarZst(ctx context.Context, r io.Reader, destDir, goos string, extracted map[string]Asset) error {
+func extractTarZst(ctx context.Context, r io.Reader, destDir, goos string, extracted map[string]Asset, aliases map[string]string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -844,6 +955,7 @@ func extractTarZst(ctx context.Context, r io.Reader, destDir, goos string, extra
 				return err
 			}
 			extracted[base] = asset
+			delete(aliases, base)
 		case tar.TypeSymlink:
 			if goos != "windows" {
 				target := path.Base(hdr.Linkname)
@@ -865,13 +977,15 @@ func extractTarZst(ctx context.Context, r io.Reader, destDir, goos string, extra
 		if err := os.Symlink(l.target, linkPath); err != nil {
 			return err
 		}
+		aliases[l.link] = l.target
 	}
 	return nil
 }
 
 // createSONAMEAlias creates a libfoo.so.<major> symlink for versioned Linux
-// libraries extracted from Python wheels (which cannot store symlinks).
-func createSONAMEAlias(destDir, name string) error {
+// libraries extracted from Python wheels (which cannot store symlinks) and
+// records it in aliases so VerifyPack checks it on disk.
+func createSONAMEAlias(destDir, name string, extracted map[string]Asset, aliases map[string]string) error {
 	prefix, rest, ok := strings.Cut(name, ".so.")
 	if !ok {
 		return nil
@@ -884,11 +998,21 @@ func createSONAMEAlias(destDir, name string) error {
 	if alias == name {
 		return nil
 	}
+	if _, isFile := extracted[alias]; isFile {
+		return nil
+	}
+	if _, exists := aliases[alias]; exists {
+		return nil
+	}
 	aliasPath := filepath.Join(destDir, alias)
 	if _, err := os.Lstat(aliasPath); err == nil {
 		return nil
 	}
-	return os.Symlink(name, aliasPath)
+	if err := os.Symlink(name, aliasPath); err != nil {
+		return err
+	}
+	aliases[alias] = name
+	return nil
 }
 
 // contextReader checks ctx before and after each read so pack decompression,

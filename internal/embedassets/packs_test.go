@@ -632,3 +632,129 @@ func (c *cancelAfterFirstReadReader) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+func TestVerifyPackChecksLibraryAliases(t *testing.T) {
+	wheelBytes := makeSyntheticWheel(t, map[string][]byte{
+		"onnxruntime_ep_nv_tensorrt_rtx/libonnxruntime_providers_nv_tensorrt_rtx.so": []byte("plugin-elf-bytes"),
+		"onnxruntime_ep_nv_tensorrt_rtx/libtensorrt_rtx.so.1.8.1":                    []byte("trt-elf-bytes"),
+	})
+	wheelSum := sha256.Sum256(wheelBytes)
+
+	condaBytes := makeSyntheticConda(t, "ort-1.32.0",
+		map[string][]byte{
+			"lib/libonnxruntime.so.1.32.0":         []byte("ort-cuda-binary"),
+			"lib/libonnxruntime_providers_cuda.so": []byte("cuda-provider"),
+		},
+		map[string]string{
+			"lib/libonnxruntime.so": "libonnxruntime.so.1.32.0",
+		},
+	)
+	condaSum := sha256.Sum256(condaBytes)
+
+	for _, archiveTC := range []struct {
+		name        string
+		packName    string
+		kind        string
+		library     string
+		archiveName string
+		archiveData []byte
+		archiveSum  [32]byte
+		aliasName   string
+		wantTarget  string
+		wrongTarget string
+	}{
+		{
+			name:        "wheel SONAME alias",
+			packName:    PackTensorRTRTX,
+			kind:        PackKindORTPlugin,
+			library:     "libonnxruntime_providers_nv_tensorrt_rtx.so",
+			archiveName: "plugin.whl",
+			archiveData: wheelBytes,
+			archiveSum:  wheelSum,
+			aliasName:   "libtensorrt_rtx.so.1",
+			wantTarget:  "libtensorrt_rtx.so.1.8.1",
+			wrongTarget: "libonnxruntime_providers_nv_tensorrt_rtx.so",
+		},
+		{
+			name:        "conda symlink alias",
+			packName:    PackCUDA13,
+			kind:        PackKindORTCore,
+			library:     "libonnxruntime.so.1.32.0",
+			archiveName: "ort.conda",
+			archiveData: condaBytes,
+			archiveSum:  condaSum,
+			aliasName:   "libonnxruntime.so",
+			wantTarget:  "libonnxruntime.so.1.32.0",
+			wrongTarget: "libonnxruntime_providers_cuda.so",
+		},
+	} {
+		t.Run(archiveTC.name, func(t *testing.T) {
+			for _, damage := range []string{"missing", "dangling", "mis-targeted", "regular-file"} {
+				t.Run(damage, func(t *testing.T) {
+					var hits int
+					client := &http.Client{
+						Transport: staticRoundTripper(func(r *http.Request) (*http.Response, error) {
+							hits++
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Status:     "200 OK",
+								Header:     make(http.Header),
+								Body:       io.NopCloser(bytes.NewReader(archiveTC.archiveData)),
+								Request:    r,
+							}, nil
+						}),
+					}
+					pack := GPUPack{
+						Name:    archiveTC.packName,
+						Kind:    archiveTC.kind,
+						GOOS:    "linux",
+						GOARCH:  "amd64",
+						Library: archiveTC.library,
+						Archives: []Asset{{
+							Name:   archiveTC.archiveName,
+							URL:    "http://example.invalid/" + archiveTC.archiveName,
+							Digest: hex.EncodeToString(archiveTC.archiveSum[:]),
+							Size:   int64(len(archiveTC.archiveData)),
+						}},
+					}
+					bundle := t.TempDir()
+					require.NoError(t, DownloadAndExtractPack(t.Context(), client, bundle, t.TempDir(), pack, nil))
+					_, err := VerifyPack(bundle, pack)
+					require.NoError(t, err)
+					assert.Equal(t, 1, hits)
+
+					aliasPath := filepath.Join(GPUPackDir(bundle, pack.Name), archiveTC.aliasName)
+					require.NoError(t, os.Remove(aliasPath))
+					switch damage {
+					case "missing":
+						// Already removed.
+					case "dangling":
+						require.NoError(t, os.Symlink("libmissing.so.9.9.9", aliasPath))
+					case "mis-targeted":
+						require.NoError(t, os.Symlink(archiveTC.wrongTarget, aliasPath))
+					case "regular-file":
+						require.NoError(t, os.WriteFile(aliasPath, []byte("not-a-symlink"), 0o600))
+					}
+
+					_, err = VerifyPack(bundle, pack)
+					require.ErrorIs(t, err, errPackVerification)
+					installed, err := PackInstalled(bundle, pack, false)
+					require.NoError(t, err)
+					assert.False(t, installed, "damaged alias must count as needing repair even without content hashing")
+					installed, err = PackInstalled(bundle, pack, true)
+					require.NoError(t, err)
+					assert.False(t, installed, "damaged alias must count as needing repair")
+
+					// Re-running installation repairs the broken alias.
+					require.NoError(t, DownloadAndExtractPack(t.Context(), client, bundle, t.TempDir(), pack, nil))
+					assert.Equal(t, 2, hits)
+					_, err = VerifyPack(bundle, pack)
+					require.NoError(t, err)
+					target, err := os.Readlink(aliasPath)
+					require.NoError(t, err)
+					assert.Equal(t, archiveTC.wantTarget, target)
+				})
+			}
+		})
+	}
+}
