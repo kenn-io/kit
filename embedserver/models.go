@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
@@ -44,6 +46,10 @@ type models struct {
 	faceSlots map[string]*faceSlot
 	// openText loads a text model; tests replace it.
 	openText func(dir, library string) (*model, error)
+	// onCPUText runs once when a text model loads on the CPU rather than a GPU.
+	onCPUText     func()
+	onCPUTextOnce sync.Once
+	textBatchHint atomic.Int32
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -150,6 +156,12 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		}
 		_, _ = fmt.Fprintln(m.log, spec.Name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
+		if loaded.cpu {
+			m.textBatchHint.Store(1)
+			if m.onCPUText != nil {
+				m.onCPUTextOnce.Do(m.onCPUText)
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -193,6 +205,10 @@ func (m *models) batchTokens() int {
 		return 0
 	}
 	return t.batchTokens()
+}
+
+func (m *models) batchItemsHint() int {
+	return int(m.textBatchHint.Load())
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {

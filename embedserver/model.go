@@ -37,8 +37,14 @@ type batchRuntime interface {
 type model struct {
 	runtime   textRuntime
 	tokenizer *tokenizer
+	cpu       bool
 	// serial runs a runtime that cannot batch one input at a time.
 	serial sync.Mutex
+}
+
+func isCPUTextRuntime(r textRuntime) bool {
+	_, ok := r.(*cpuText)
+	return ok
 }
 
 func loadModel(ctx context.Context, dir, library string) (engine, error) {
@@ -71,9 +77,16 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &model{runtime: r, tokenizer: t}, nil
+	return &model{runtime: r, tokenizer: t, cpu: isCPUTextRuntime(r)}, nil
 }
 func (m *model) Close() error { return m.runtime.Close() }
+
+func (m *model) batchItemsHint() int {
+	if m.cpu {
+		return 1
+	}
+	return 0
+}
 
 // inferBatch returns one pooled vector per input, in order.
 func (m *model) inferBatch(ctx context.Context, ids [][]int) ([][]float32, error) {

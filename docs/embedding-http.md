@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-09T14:23:59Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-11T21:26:53Z" }
 ---
 
 # Embedding HTTP contract
@@ -58,6 +58,7 @@ A successful response has status 200 and a JSON body:
 - Each vector has exactly the requested number of dimensions. Its values are finite float32 values and are not all zero.
 - An input gets the same vector within float32 rounding whether it is sent alone or in a batch, and with either encoding. Each component may differ by at most `1e-5 + 1e-5 * max(abs(a), abs(b))`.
 - Kit ignores the optional `object` and `usage` fields.
+- A service may send a `Kit-Batch-Items` header with a positive whole number. Kit clients then send at most that many inputs per request, never more than their own batch setting, until a later reply changes it. Kit reads the header only from successful responses.
 
 ## Errors
 
@@ -119,7 +120,7 @@ A service may also serve `POST {base}/embeddings` for OpenAI-format callers. In 
 
 ## Kit's built-in server
 
-kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text.
+kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text. kennembed accepts any number of inputs on both routes. When the text model loads on the CPU, kennembed lowers itself to background OS priority and sends `Kit-Batch-Items: 1` on both text routes, so Kit clients send their configured batch on the first request and drop to one input per request from the first successful reply onward. When the text model runs on a GPU (llama.cpp Metal or Vulkan, TensorRT RTX, or CUDA), kennembed keeps normal OS priority and omits `Kit-Batch-Items` so clients keep their configured batch size. The hint applies to text requests only; face requests keep their own batch size. Callers that build their own requests should follow `Kit-Batch-Items`.
 
 ## Run the check
 
