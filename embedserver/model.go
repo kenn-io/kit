@@ -14,8 +14,14 @@ type engine interface {
 	Close() error
 }
 type model struct {
-	ort       *ort
+	runner    textRunner
 	tokenizer *tokenizer
+}
+
+// textRunner pools nomic-embed-text hidden states for token IDs.
+type textRunner interface {
+	infer(context.Context, []int) ([]float32, error)
+	Close() error
 }
 
 func loadModel(ctx context.Context, dir, library string) (engine, error) {
@@ -34,15 +40,15 @@ func loadModel(ctx context.Context, dir, library string) (engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	o, err := openORT(library, filepath.Join(cached, "model.onnx"))
+	r, err := openText(library, filepath.Join(cached, "model.onnx"), dir)
 	if err != nil {
 		return nil, err
 	}
-	return &model{o, t}, nil
+	return &model{r, t}, nil
 }
-func (m *model) Close() error { return m.ort.Close() }
+func (m *model) Close() error { return m.runner.Close() }
 func (m *model) embed(ctx context.Context, text string) ([]float32, int, error) {
 	ids := m.tokenizer.encode(text)
-	vector, err := m.ort.infer(ctx, ids)
+	vector, err := m.runner.infer(ctx, ids)
 	return vector, len(ids), err
 }

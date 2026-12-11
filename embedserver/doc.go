@@ -18,8 +18,10 @@
 // for active inference before releasing native resources and removing its record.
 // kennembed runs in the foreground until Ctrl-C or SIGTERM with the default
 // data dir and listen address. ONNX Runtime must provide API 23 or newer,
-// tested with 1.23.2. The caller installs that library beside the executable
-// or supplies Options.Library.
+// tested with 1.23.2 and, on Apple silicon, 1.32.0. The caller installs that
+// library beside the executable or supplies Options.Library. On Apple silicon
+// the text model runs through CoreML on the GPU and Neural Engine and runs on
+// the CPU only when CoreML cannot load it.
 // The -listen, -data-dir, and -library flags override those defaults.
 // Install models with embedlocal before inference. The server loads installed
 // models on demand and makes no network requests.

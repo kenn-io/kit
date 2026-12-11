@@ -51,6 +51,10 @@ func LibraryName() string {
 	case "windows":
 		return "onnxruntime.dll"
 	case "darwin":
+		// Apple silicon needs a newer runtime for CoreML; Intel has none.
+		if runtime.GOARCH == "arm64" {
+			return "libonnxruntime.1.32.0.dylib"
+		}
 		return "libonnxruntime.1.23.2.dylib"
 	default:
 		return "libonnxruntime.so.1.23.2"

@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-04T11:37:33Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T01:51:53Z" }
 ---
 
 # Installing the local embedding server
@@ -12,6 +12,12 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 `InstallOptions.Model` selects `embedlocal.TextModel`, the default, or `embedlocal.FaceModel`. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. If the model files are complete, the install keeps the older bundle when approval is absent or the download fails. Failed approval or bundle download returns an error if the context is canceled. Face installations require the current bundle. Call `Install` before requesting inference. Direct `kennembed` launches also require installation first; they no longer download the text model at startup. The server loads verified, installed models on demand and makes no network requests. Installing another model makes it available to the running server.
 
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
+
+## Hardware acceleration
+
+On Apple silicon, kennembed runs nomic-embed-text on the GPU and Neural Engine through ONNX Runtime 1.32.0's CoreML provider. Nothing needs configuring. The first load compiles the model for 128, 512, and 2,048 tokens, which takes about 11 seconds on an M5 Max, and caches the result, about 1.6 GB, under `coreml` in the data directory. Later loads take about a second. Each input runs at the shortest of those lengths that holds it. CoreML and CPU vectors for the same input agree to cosine similarity 0.99999 or better, so indexes built from CPU vectors do not need re-embedding.
+
+If CoreML cannot load the model, kennembed prints one line with the error to stderr and runs the model on the CPU. Intel Macs, Linux, and Windows run on the CPU. Intel Macs stay on ONNX Runtime 1.23.2, the last release Microsoft built for them; its CoreML provider cannot run this float16 model. Face models run on the CPU on every platform.
 
 ## Face vectors
 

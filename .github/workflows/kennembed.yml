@@ -65,7 +65,7 @@ jobs:
                       # The bundle test installs from the final archive, not this staging directory.
                       env.write('KIT_EMBED_TEST_ARCHIVE=' + str(pathlib.Path(archive).resolve()) + '\n')
                       libraries = list(bundle.glob('libonnxruntime.*')) + list(bundle.glob('onnxruntime.dll'))
-                      library = next(path for path in libraries if path.name.endswith(('1.23.2', '1.23.2.dylib', '.dll')))
+                      library = next(path for path in libraries if path.name.endswith(('.dylib', '.dll')) or '.so.' in path.name)
                       env.write('KIT_EMBED_TEST_LIBRARY=' + str(library) + '\n')
                       env.write('KIT_EMBED_TEST_DIR=' + str(bundle.parent / 'model') + '\n')
       - name: Cache verified model and photograph fixtures
