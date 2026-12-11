@@ -34,8 +34,8 @@ func stage() error {
 	defer base.CloseIdleConnections()
 	client := *base
 	client.Transport = fixtureTransport{base.Transport}
-	for _, model := range []string{embedassets.TextModel, embedassets.FaceModel} {
-		path, assets, err := embedassets.SelectedModel(dir, model)
+	for _, spec := range embedassets.Catalog() {
+		path, assets, err := embedassets.SelectedModel(dir, spec.Name)
 		if err != nil {
 			return err
 		}

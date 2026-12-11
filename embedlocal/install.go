@@ -6,9 +6,11 @@
 // a 20 MB bundle allowance. When only an older complete bundle is cached, an
 // approved install downloads the pinned bundle. If the model files are complete,
 // Install returns the older bundle when approval is absent or the bundle
-// download fails. Optional model files, such as the GGUF model Linux and Apple
-// silicon run on a GPU, need approval too, but declining them or a failed download of only
-// those keeps a usable installation. Failed confirmation or bundle download
+// download fails. Optional model files (such as the GGUF model Linux, Windows
+// x64, and Apple silicon run on a GPU) and optional NVIDIA GPU runtime packs
+// (TensorRT RTX on bare-metal RTX, or llama.cpp CUDA for text on other NVIDIA
+// GPUs and WSL2) need approval too, but declining them or a failed download of
+// only those keeps a usable installation. Failed confirmation or bundle download
 // returns an error if the context is canceled. Missing model files need approval. Set Progress to
 // draw a progress bar while files download. Launch
 // Installation.Executable with --data-dir Installation.DataDir; both paths are
@@ -25,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -41,20 +44,30 @@ type InstallOptions struct {
 	DataDir string
 	// Model selects TextModel (the default) or FaceModel.
 	Model string
-	// Confirm runs once before any network request with the approximate download
-	// bytes, including the pinned bundle when it would replace an older cached
-	// one. A missing callback, refusal, or error prevents downloads. Install then
-	// returns the complete cached bundle, older or current, when no required model
-	// files are missing, even if optional ones are, and an error otherwise.
+	// Confirm runs before base network downloads with the approximate missing
+	// bytes, including missing model files, the bundle allowance when
+	// installing or upgrading a bundle, and missing optional GPU runtime packs
+	// when the pinned bundle is already installed. A missing callback, refusal,
+	// or error prevents downloads; Install then returns the complete cached
+	// bundle, older or current, when no required model files are missing (even
+	// if optional ones are), and an error otherwise.
+	//
+	// On a fresh installation or bundle upgrade, once the bundle is extracted,
+	// Install probes host GPU hardware and may call Confirm a second time with
+	// the exact byte count of any missing optional GPU runtime packs. Declining
+	// that second request, or returning a non-cancellation error, skips GPU
+	// packs and returns the usable base installation without error.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
-	// total across the bundle and every missing model file. The first call
-	// reports zero with the total download size, and later calls follow each
-	// chunk read from the network. If an optional bundle upgrade fails, the
-	// total changes to bytes already downloaded plus remaining model bytes; if
-	// an optional model file fails, the total changes to bytes already
-	// downloaded. Progress runs on the installing goroutine and should return
-	// quickly.
+	// total across the bundle and every missing model file (plus missing GPU
+	// packs when the pinned bundle is already cached). The first call reports
+	// zero with the total download size, and later calls follow each chunk read
+	// from the network. When GPU packs are approved after a fresh install or
+	// upgrade, total increases by the approved pack bytes before pack downloads
+	// start. If an optional bundle upgrade, optional model file, or optional GPU
+	// pack fails, its abandoned bytes are removed from total so a successful
+	// install ends with downloaded equal to total. Progress runs on the
+	// installing goroutine and should return quickly.
 	Progress func(downloaded, total int64)
 }
 
@@ -93,10 +106,34 @@ func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 	if err != nil {
 		return Installation{}, err
 	}
-	return install(ctx, opts, nil, embedassets.CurrentBundleAsset, assets)
+	return install(ctx, opts, nil, embedassets.CurrentBundle, assets)
 }
 
-func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Asset, error), assets []embedassets.Asset) (Installation, error) {
+func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Bundle, error), assets []embedassets.Asset) (Installation, error) {
+	return installWithPackPlanner(ctx, opts, client, resolveBundle, assets, func(ctx context.Context, bundle string) (packPlan, error) {
+		report, err := probeBundleGPU(ctx, bundle)
+		if err != nil {
+			if ctx.Err() != nil {
+				return packPlan{}, ctx.Err()
+			}
+			// Older pinned bundles (such as v0.48.2-face.7) do not implement
+			// --probe-gpu; treat a probe failure as an empty pack plan so GPU
+			// packs stay unavailable until a newer bundle is pinned, while the
+			// base bundle remains usable and the server falls back to CPU.
+			return packPlan{}, nil
+		}
+		return planPacksFromList(bundle, embedassets.PacksForModel(opts.Model, report)), nil
+	})
+}
+
+func installWithPackPlanner(
+	ctx context.Context,
+	opts InstallOptions,
+	client *http.Client,
+	resolveBundle func() (embedassets.Bundle, error),
+	assets []embedassets.Asset,
+	planPacks func(context.Context, string) (packPlan, error),
+) (Installation, error) {
 	if opts.DataDir == "" {
 		return Installation{}, errors.New("install embeddings: DataDir is required")
 	}
@@ -138,24 +175,31 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	for _, a := range missing {
 		modelBytes += a.Size
 	}
+	var packs packPlan
+	if ready && !older && planPacks != nil {
+		packs, err = planPacks(ctx, bundle)
+		if err != nil {
+			return Installation{}, err
+		}
+	}
 	// A complete bundle with every required model file runs without the
-	// optional ones, such as the GGUF GPU model, or an upgraded bundle.
+	// optional ones, such as the GGUF GPU model, GPU packs, or an upgraded bundle.
 	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0
-	if ready && !older && len(missing) == 0 {
+	if ready && !older && len(missing) == 0 && len(packs.missing) == 0 {
 		return result, nil
 	}
-	var bundleAsset embedassets.Asset
+	var pinnedBundle embedassets.Bundle
 	var bundleErr error
 	if !ready || older {
 		if resolveBundle == nil {
-			resolveBundle = embedassets.CurrentBundleAsset
+			resolveBundle = embedassets.CurrentBundle
 		}
-		bundleAsset, bundleErr = resolveBundle()
+		pinnedBundle, bundleErr = resolveBundle()
 		if bundleErr != nil && !older {
 			return Installation{}, bundleErr
 		}
 	}
-	size := modelBytes
+	size := modelBytes + packs.bytes
 	if !ready || older {
 		size += bundleDownloadBytes
 	}
@@ -191,12 +235,15 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	httpClient := cmp.Or(client, embedassets.DownloadClient())
 	defer httpClient.CloseIdleConnections()
 	var progress io.Writer
+	var counter *downloadProgress
+	var packsCounted bool
 	downloadBundle := func() error {
 		if bundleErr != nil {
 			return bundleErr
 		}
+		bundleAsset := pinnedBundle.Asset
 		if opts.Progress != nil {
-			counter := &downloadProgress{report: opts.Progress, total: modelBytes + bundleAsset.Size}
+			counter = &downloadProgress{report: opts.Progress, total: modelBytes + bundleAsset.Size}
 			opts.Progress(0, counter.total)
 			progress = counter
 		}
@@ -213,7 +260,11 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		if err != nil {
 			return err
 		}
-		if err := checkBundle(stagedBundle); err != nil {
+		if len(pinnedBundle.NativeFiles) > 0 {
+			if err := checkBundleFiles(stagedBundle, pinnedBundle.NativeFiles); err != nil {
+				return err
+			}
+		} else if err := checkBundle(stagedBundle); err != nil {
 			return err
 		}
 		if err := os.MkdirAll(filepath.Dir(pinned), 0o700); err != nil {
@@ -230,35 +281,97 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 			if !older || ctx.Err() != nil {
 				return Installation{}, err
 			}
-			if counter, ok := progress.(*downloadProgress); ok && counter.downloaded+modelBytes > 0 {
+			if counter != nil && counter.downloaded+modelBytes > 0 {
 				counter.total = counter.downloaded + modelBytes
 				counter.report(counter.downloaded, counter.total)
 			}
 		}
 	}
 	if len(missing) > 0 {
-		if progress == nil && opts.Progress != nil {
-			counter := &downloadProgress{report: opts.Progress, total: modelBytes}
+		if counter == nil && opts.Progress != nil {
+			counter = &downloadProgress{report: opts.Progress, total: modelBytes + packs.bytes}
 			opts.Progress(0, counter.total)
 			progress = counter
+			packsCounted = true
 		}
 		if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
 			return Installation{}, err
 		}
 		// Required files first, so a failed optional download leaves a
-		// usable installation.
+		// usable installation while still allowing GPU pack installation.
 		for _, a := range orderRequiredFirst(missing) {
+			var before int64
+			if counter != nil {
+				before = counter.downloaded
+			}
 			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
 				if a.Optional && ctx.Err() == nil {
-					// Optional files come last; drop their bytes from the total.
-					if counter, ok := progress.(*downloadProgress); ok {
-						counter.total = counter.downloaded
-						counter.report(counter.downloaded, counter.total)
+					if counter != nil {
+						abandoned := a.Size - (counter.downloaded - before)
+						if abandoned > 0 {
+							counter.total -= abandoned
+							counter.report(counter.downloaded, counter.total)
+						}
 					}
-					return result, nil
+					continue
 				}
 				return Installation{}, err
 			}
+		}
+	}
+	activeBundle := filepath.Dir(result.Executable)
+	// When a bundle was just installed or upgraded, probe hardware now so
+	// optional NVIDIA packs can be offered before returning.
+	if (!ready || older) && planPacks != nil {
+		packs, err = planPacks(ctx, activeBundle)
+		if err != nil {
+			return Installation{}, err
+		}
+		if len(packs.missing) > 0 {
+			if opts.Confirm == nil {
+				return result, nil
+			}
+			ok, confirmErr := opts.Confirm(ctx, packs.bytes)
+			if confirmErr != nil {
+				if ctx.Err() != nil {
+					return Installation{}, confirmErr
+				}
+				return result, nil
+			}
+			if !ok {
+				return result, nil
+			}
+		}
+	}
+	if len(packs.missing) > 0 {
+		if opts.Progress != nil {
+			if counter == nil {
+				counter = &downloadProgress{report: opts.Progress, total: packs.bytes}
+				opts.Progress(0, counter.total)
+				progress = counter
+			} else if !packsCounted {
+				counter.total += packs.bytes
+				counter.report(counter.downloaded, counter.total)
+			}
+		}
+		var before int64
+		if counter != nil {
+			before = counter.downloaded
+		}
+		if err := installPacks(ctx, httpClient, activeBundle, stage, packs, progress); err != nil {
+			if ctx.Err() != nil {
+				return Installation{}, err
+			}
+			// GPU packs are optional; drop abandoned pack bytes and keep the
+			// base CPU/Vulkan installation usable.
+			if counter != nil {
+				abandoned := packs.bytes - (counter.downloaded - before)
+				if abandoned > 0 {
+					counter.total -= abandoned
+					counter.report(counter.downloaded, counter.total)
+				}
+			}
+			return result, nil
 		}
 	}
 	return result, nil
@@ -286,25 +399,57 @@ func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
 // bundle older than the pinned one makes an upgrade worth offering. An incomplete
 // pinned bundle needs repair.
 func selectBundle(dir, model string) (string, bool, bool, error) {
-	bundle, older := filepath.Join(dir, "bin", embedassets.BundleTag), false
-	if _, err := os.Stat(bundle); errors.Is(err, os.ErrNotExist) && (model == "" || model == TextModel) {
+	if model == "" {
+		model = TextModel
+	} else if spec, ok := embedassets.LookupModel(model); ok {
+		model = spec.Name
+	}
+	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
+	bundle, older := pinned, false
+	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && model == TextModel {
 		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false, false, err
 		}
 		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			older = older || entry.IsDir() && selfupdate.IsNewer(embedassets.BundleTag, entry.Name()) && checkBundle(candidate) == nil
-			if entry.IsDir() && (checkBundle(bundle) != nil || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkBundle(candidate) == nil {
+			older = older || entry.IsDir() && selfupdate.IsNewer(embedassets.BundleTag, entry.Name()) && checkCachedBundle(candidate) == nil
+			if entry.IsDir() && (bundle == pinned || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkCachedBundle(candidate) == nil {
 				bundle = candidate
 			}
 		}
 	}
-	return bundle, checkBundle(bundle) == nil, older, nil
+	if bundle == pinned {
+		return bundle, checkBundle(bundle) == nil, older, nil
+	}
+	return bundle, checkCachedBundle(bundle) == nil, older, nil
 }
 
 func checkBundle(dir string) error {
-	for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+	nativeFiles, err := embedassets.CurrentBundleNativeFiles()
+	if err != nil {
+		return err
+	}
+	return checkBundleFiles(dir, nativeFiles)
+}
+
+func checkCachedBundle(dir string) error {
+	var lastErr error
+	for _, nativeFiles := range embedassets.CachedBundleNativeFiles(runtime.GOOS, runtime.GOARCH) {
+		if err := checkBundleFiles(dir, nativeFiles); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr == nil {
+		return checkBundle(dir)
+	}
+	return lastErr
+}
+
+func checkBundleFiles(dir string, nativeFiles []string) error {
+	for _, name := range append(slices.Clone(nativeFiles), embedassets.ExecutableName()) {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			return err

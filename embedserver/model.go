@@ -3,6 +3,7 @@ package embedserver
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,19 +41,23 @@ type model struct {
 	serial sync.Mutex
 }
 
-func loadModel(_ context.Context, dir, library string) (engine, error) {
-	return openTextModel(dir, library)
+func loadModel(ctx context.Context, dir, library string) (engine, error) {
+	probe, err := probeHostGPU(ctx, library)
+	if err != nil {
+		return nil, err
+	}
+	return openTextModelWithEnv(ctx, defaultEngineEnv(dir, library, probe, io.Discard))
 }
 
-func openTextModel(dir, library string) (*model, error) {
-	library, err := filepath.Abs(library)
+func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
+	library, err := filepath.Abs(env.library)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := os.Stat(library); err != nil {
 		return nil, fmt.Errorf("ONNX Runtime library: %w", err)
 	}
-	cached, err := embedassets.InstalledModel(dir, embedassets.TextModel)
+	cached, err := embedassets.InstalledModel(env.dir, embedassets.TextModel)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +65,9 @@ func openTextModel(dir, library string) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := openTextRuntime(dir, cached, library)
+	env.library = library
+	env.modelDir = cached
+	r, err := openTextRuntime(ctx, env)
 	if err != nil {
 		return nil, err
 	}

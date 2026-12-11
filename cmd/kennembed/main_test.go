@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedserver"
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 func TestRun(t *testing.T) {
@@ -58,4 +60,27 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunProbeGPU(t *testing.T) {
+	output, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	defer output.Close()
+	stdout := os.Stdout
+	os.Stdout = output
+	defer func() { os.Stdout = stdout }()
+
+	calls := 0
+	code := run([]string{"--probe-gpu"}, func(context.Context, embedserver.Options) error {
+		calls++
+		return nil
+	})
+	assert.Equal(t, 0, code)
+	assert.Equal(t, 0, calls)
+
+	data, err := os.ReadFile(output.Name())
+	require.NoError(t, err)
+	var report embedgpu.Report
+	require.NoError(t, json.Unmarshal(data, &report))
+	assert.Equal(t, embedgpu.Schema, report.Schema)
 }

@@ -4,32 +4,33 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"runtime"
+	"sync"
 	"unsafe"
 
-	"github.com/ebitengine/purego"
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// OrtApi indices require a runtime providing API 23 or newer, tested with 1.23.2.
+// ort owns one ONNX Runtime model session (and, for GPU text sessions, its
+// fixed-shape batch sessions) backed by the process-wide shared ortRuntime.
 type ort struct {
-	createOptions, getAllocator func(*uintptr) uintptr
+	rt           *ortRuntime
+	session      uintptr
+	providerName string
+	assignment   string
 
-	library, env, session, allocator uintptr
-	errorMessage                     func(uintptr) string
-	createEnv                        func(int32, string, *uintptr) uintptr
-	createSession                    func(uintptr, unsafe.Pointer, uintptr, *uintptr) uintptr
-	run                              func(uintptr, uintptr, []*byte, []uintptr, uintptr, []*byte, uintptr, *uintptr) uintptr
-	setOptimization                  func(uintptr, int32) uintptr
-	setIntraOp                       func(uintptr, int32) uintptr
-	createTensor                     func(uintptr, []int64, uintptr, int32, *uintptr) uintptr
-	tensorData                       func(uintptr, *unsafe.Pointer) uintptr
-	appendProvider                   func(uintptr, string, []*byte, []*byte, uintptr) uintptr
-	enableProfiling                  func(uintptr, unsafe.Pointer) uintptr
-	endProfiling                     func(uintptr, uintptr, **byte) uintptr
-	allocatorFree                    func(uintptr, unsafe.Pointer) uintptr
-
-	releaseEnv, releaseStatus, releaseSession, releaseValue, releaseOptions func(uintptr)
+	// Fixed-shape GPU text batching state (TensorRT RTX).
+	batched       bool
+	batchMu       sync.Mutex
+	batchOpts     uintptr
+	modelPathPtr  unsafe.Pointer
+	modelPathHold any // keeps the backing slice alive while batchOpts is live
+	batchSessions map[int]uintptr
+	querySession  uintptr
+	log           io.Writer
 }
 
 // provider names an execution provider placed ahead of the CPU, as
@@ -49,80 +50,44 @@ func openORT(library, model string) (*ort, error) {
 // openORTWith fails when the provider cannot be appended. Nodes the provider
 // rejects still run on the CPU.
 func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
-	o := new(ort)
-	o.library, err = openLibrary(library)
+	rt, err := acquireORTRuntime(library)
 	if err != nil {
-		return nil, fmt.Errorf("load ONNX Runtime: %w", err)
+		return nil, err
 	}
+	o := &ort{rt: rt, providerName: cpuProvider}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, o.Close())
 		}
 	}()
-	symbol, err := librarySymbol(o.library, "OrtGetApiBase")
-	if err != nil {
-		return nil, err
-	}
-	var base func() unsafe.Pointer
-	purego.RegisterFunc(&base, symbol)
-	b := (*uintptr)(base())
-	var getAPI func(uint32) unsafe.Pointer
-	purego.RegisterFunc(&getAPI, *b)
-	table := getAPI(23)
-	if table == nil {
-		return nil, errors.New("ONNX Runtime API 23 unavailable")
-	}
-	api := unsafe.Slice((*uintptr)(table), 217)
-	purego.RegisterFunc(&o.errorMessage, api[2])     // GetErrorMessage
-	purego.RegisterFunc(&o.createEnv, api[3])        // CreateEnv
-	purego.RegisterFunc(&o.createSession, api[7])    // CreateSession
-	purego.RegisterFunc(&o.run, api[9])              // Run
-	purego.RegisterFunc(&o.createOptions, api[10])   // CreateSessionOptions
-	purego.RegisterFunc(&o.enableProfiling, api[14]) // EnableProfiling
-	purego.RegisterFunc(&o.setOptimization, api[23]) // SetSessionGraphOptimizationLevel
-	purego.RegisterFunc(&o.setIntraOp, api[24])      // SetIntraOpNumThreads
-	purego.RegisterFunc(&o.createTensor, api[48])    // CreateTensorAsOrtValue
-	purego.RegisterFunc(&o.tensorData, api[51])      // GetTensorMutableData
-	purego.RegisterFunc(&o.allocatorFree, api[76])   // AllocatorFree
-	purego.RegisterFunc(&o.getAllocator, api[78])    // GetAllocatorWithDefaultOptions
-	purego.RegisterFunc(&o.releaseEnv, api[92])      // ReleaseEnv
-	purego.RegisterFunc(&o.releaseStatus, api[93])   // ReleaseStatus
-	purego.RegisterFunc(&o.releaseSession, api[95])  // ReleaseSession
-	purego.RegisterFunc(&o.releaseValue, api[96])    // ReleaseValue
-	purego.RegisterFunc(&o.releaseOptions, api[100]) // ReleaseSessionOptions
-	purego.RegisterFunc(&o.endProfiling, api[110])   // SessionEndProfiling
-	purego.RegisterFunc(&o.appendProvider, api[216]) // SessionOptionsAppendExecutionProvider
-	if err := o.check(o.createEnv(3, "kit-embed", &o.env)); err != nil {
-		return nil, err
-	}
 	var options uintptr
-	if err := o.check(o.createOptions(&options)); err != nil {
+	if err := rt.check(rt.createOptions(&options)); err != nil {
 		return nil, err
 	}
-	defer o.releaseOptions(options)
-	// Extended layer-normalization fusion in 1.23.2 cannot load this FP16
-	// graph. Basic optimizations preserve its cast nodes and numeric behavior.
-	if err := o.check(o.setOptimization(options, 1)); err != nil {
+	defer rt.releaseOptions(options)
+	// Basic optimizations preserve FP16 cast nodes and numeric behavior on CPU.
+	if err := rt.check(rt.setOptimization(options, 1)); err != nil {
 		return nil, err
 	}
 	if accel != nil {
+		o.providerName = accel.name
 		// The provider does the work; idle CPU pool threads would only spin.
-		if err := o.check(o.setIntraOp(options, 1)); err != nil {
+		if err := rt.check(rt.setIntraOp(options, 1)); err != nil {
 			return nil, err
 		}
 		if err := o.appendExecutionProvider(options, accel); err != nil {
 			return nil, err
 		}
 		if accel.profile != "" {
-			// The prefix is an ORTCHAR_T path: UTF-16 on Windows.
-			prefix, err := modelPath(accel.profile)
+			prefix, hold, err := modelPath(accel.profile)
 			if err != nil {
 				return nil, err
 			}
 			var pin runtime.Pinner
 			pin.Pin(prefix)
-			err = o.check(o.enableProfiling(options, prefix))
+			err = rt.check(rt.enableProfiling(options, prefix))
 			pin.Unpin()
+			runtime.KeepAlive(hold)
 			if err != nil {
 				return nil, err
 			}
@@ -130,20 +95,203 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 	} else if err := o.limitThreads(options); err != nil {
 		return nil, err
 	}
-	path, err := modelPath(model)
+	path, hold, err := modelPath(model)
 	if err != nil {
 		return nil, err
 	}
 	var pin runtime.Pinner
 	pin.Pin(path)
 	defer pin.Unpin()
-	if err := o.check(o.createSession(o.env, path, options, &o.session)); err != nil {
-		return nil, err
-	}
-	if err := o.check(o.getAllocator(&o.allocator)); err != nil {
+	defer runtime.KeepAlive(hold)
+	if err := rt.check(rt.createSession(rt.env, path, options, &o.session)); err != nil {
 		return nil, err
 	}
 	return o, nil
+}
+
+// openORTTensorRTRTX opens a model on NVIDIA's TensorRT RTX execution provider
+// plugin loaded into the shared ONNX Runtime 1.32.0 runtime.
+func openORTTensorRTRTX(library, model, packDir string, text bool, log io.Writer) (_ *ort, err error) {
+	plugin, sysDeps, localDeps, err := tensorRTRTXLibraries(packDir)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := acquireORTRuntime(library)
+	if err != nil {
+		return nil, err
+	}
+	o := &ort{rt: rt, log: log}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, o.Close())
+		}
+	}()
+	if err := rt.registerPlugin(tensorRTRTXProvider, plugin, sysDeps, localDeps); err != nil {
+		return nil, fmt.Errorf("register TensorRT RTX: %w", err)
+	}
+	candidates, err := rt.epDevices(tensorRTRTXProvider)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, errors.New("no supported NVIDIA RTX devices")
+	}
+	var baseOpts uintptr
+	if err := rt.check(rt.createOptions(&baseOpts)); err != nil {
+		return nil, err
+	}
+	defer rt.releaseOptions(baseOpts)
+
+	var failures error
+	for _, dev := range candidates {
+		tryErr := func() error {
+			var opts uintptr
+			if err := rt.check(rt.cloneOptions(baseOpts, &opts)); err != nil {
+				return err
+			}
+			defer rt.releaseOptions(opts)
+			if err := o.configureGPUOptions(opts); err != nil {
+				return err
+			}
+			// CPU input/output tensor addresses change each call; disable CUDA
+			// graph replay so stale CPU buffers are never replayed.
+			key, value := []byte("enable_cuda_graph\x00"), []byte("0\x00")
+			keys, values, devices := []*byte{&key[0]}, []*byte{&value[0]}, []uintptr{dev.handle}
+			var pin runtime.Pinner
+			defer pin.Unpin()
+			pin.Pin(&key[0])
+			pin.Pin(&value[0])
+			pin.Pin(&keys[0])
+			pin.Pin(&values[0])
+			pin.Pin(&devices[0])
+			if err := rt.check(rt.appendProviderV2(opts, rt.env, devices, 1, keys, values, 1)); err != nil {
+				return err
+			}
+			return o.initGPUSession(model, opts, fmt.Sprintf("%s (%s)", tensorRTRTXProvider, dev.name), text)
+		}()
+		if tryErr == nil {
+			return o, nil
+		}
+		failures = errors.Join(failures, fmt.Errorf("%s: %w", dev.name, tryErr))
+	}
+	return nil, failures
+}
+
+func (o *ort) configureGPUOptions(opts uintptr) error {
+	if err := o.rt.check(o.rt.setOptimization(opts, 99)); err != nil {
+		return err
+	}
+	if err := o.rt.check(o.rt.setIntraOp(opts, 1)); err != nil {
+		return err
+	}
+	configs := [][2]string{
+		{"session.intra_op.allow_spinning", "0"},
+		{"session.record_ep_graph_assignment_info", "1"},
+	}
+	for _, cfg := range configs {
+		if err := o.rt.check(o.rt.addSessionConfig(opts, cfg[0], cfg[1])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o *ort) initGPUSession(model string, opts uintptr, providerName string, text bool) error {
+	pathPtr, hold, err := modelPath(model)
+	if err != nil {
+		return err
+	}
+	var retainedOpts uintptr
+	if text {
+		if err := o.rt.check(o.rt.cloneOptions(opts, &retainedOpts)); err != nil {
+			return err
+		}
+		for _, dim := range []struct {
+			name  string
+			value int64
+		}{{"batch_size", 1}, {"sequence_length", 128}} {
+			if err := o.rt.check(o.rt.addFreeDimOverride(opts, dim.name, dim.value)); err != nil {
+				o.rt.releaseOptions(retainedOpts)
+				return err
+			}
+		}
+	}
+	var pin runtime.Pinner
+	pin.Pin(pathPtr)
+	var session uintptr
+	createErr := o.rt.check(o.rt.createSession(o.rt.env, pathPtr, opts, &session))
+	pin.Unpin()
+	if createErr != nil {
+		if session != 0 {
+			o.rt.releaseSession(session)
+		}
+		if retainedOpts != 0 {
+			o.rt.releaseOptions(retainedOpts)
+		}
+		return createErr
+	}
+	gpu, cpu, err := o.rt.assignmentCounts(session)
+	if err != nil {
+		o.rt.releaseSession(session)
+		if retainedOpts != 0 {
+			o.rt.releaseOptions(retainedOpts)
+		}
+		return err
+	}
+	if gpu == 0 {
+		o.rt.releaseSession(session)
+		if retainedOpts != 0 {
+			o.rt.releaseOptions(retainedOpts)
+		}
+		return fmt.Errorf("%s accepted no GPU nodes", providerName)
+	}
+	o.providerName = providerName
+	o.assignment = fmt.Sprintf("nodes GPU=%d CPU=%d", gpu, cpu)
+	if text {
+		o.batched = true
+		o.batchOpts = retainedOpts
+		o.modelPathPtr = pathPtr
+		o.modelPathHold = hold
+		o.querySession = session
+		o.batchSessions = make(map[int]uintptr)
+	} else {
+		o.session = session
+	}
+	return nil
+}
+
+func tensorRTRTXLibraries(packDir string) (plugin string, sysDeps, localDeps []string, err error) {
+	switch runtime.GOOS {
+	case "windows":
+		plugin = filepath.Join(packDir, "onnxruntime_providers_nv_tensorrt_rtx.dll")
+		if _, statErr := os.Stat(plugin); statErr != nil {
+			return "", nil, nil, statErr
+		}
+		sysDeps = []string{"nvcuda.dll"}
+		for _, name := range []string{"cudart64_13.dll", "tensorrt_rtx_1_8.dll", "tensorrt_onnxparser_rtx_1_8.dll", "tensorrt_plugins.dll"} {
+			localDeps = append(localDeps, filepath.Join(packDir, name))
+		}
+		return plugin, sysDeps, localDeps, nil
+	case "linux":
+		plugin = filepath.Join(packDir, "libonnxruntime_providers_nv_tensorrt_rtx.so")
+		if _, statErr := os.Stat(plugin); statErr != nil {
+			return "", nil, nil, statErr
+		}
+		sysDeps = []string{"libcuda.so.1"}
+		// Follow NVIDIA's wheel preload order directly on the extracted files.
+		for _, name := range []string{
+			"libcudart.so.13.5.18",
+			"libtensorrt_rtx.so.1.8.1",
+			"libtensorrt_onnxparser_rtx.so.1.8.1",
+			"libtensorrt_plugins.so",
+			"libtensorrt_shim.so",
+		} {
+			localDeps = append(localDeps, filepath.Join(packDir, name))
+		}
+		return plugin, sysDeps, localDeps, nil
+	default:
+		return "", nil, nil, fmt.Errorf("TensorRT RTX is unsupported on %s", runtime.GOOS)
+	}
 }
 
 // cpuThreadLimit returns the bounded intra-op thread count for this host, or 0
@@ -167,7 +315,7 @@ func (o *ort) limitThreads(options uintptr) error {
 		return err
 	}
 	if n > 0 {
-		return o.check(o.setIntraOp(options, int32(n)))
+		return o.rt.check(o.rt.setIntraOp(options, int32(n)))
 	}
 	return nil
 }
@@ -187,7 +335,7 @@ func (o *ort) appendExecutionProvider(options uintptr, p *provider) error {
 		pin.Pin(&keys[0])
 		pin.Pin(&values[0])
 	}
-	return o.check(o.appendProvider(options, p.name, keys, values, uintptr(len(keys))))
+	return o.rt.check(o.rt.appendProvider(options, p.name, keys, values, uintptr(len(keys))))
 }
 
 func intraOpThreads(allowed, quota, physical int) int {
@@ -200,33 +348,48 @@ func intraOpThreads(allowed, quota, physical int) int {
 	return 0
 }
 
-func (o *ort) check(status uintptr) error {
-	if status == 0 {
-		return nil
+func (o *ort) placement() string {
+	if o.assignment != "" {
+		return o.providerName + " (" + o.assignment + ")"
 	}
-	message := o.errorMessage(status)
-	o.releaseStatus(status)
-	return fmt.Errorf("ONNX Runtime: %s", message)
+	return o.providerName
 }
 
 func (o *ort) Close() error {
+	if o.rt == nil {
+		return nil
+	}
+	if o.querySession != 0 {
+		o.rt.releaseSession(o.querySession)
+		o.querySession = 0
+	}
+	for length, session := range o.batchSessions {
+		if session != 0 {
+			o.rt.releaseSession(session)
+		}
+		delete(o.batchSessions, length)
+	}
+	if o.batchOpts != 0 {
+		o.rt.releaseOptions(o.batchOpts)
+		o.batchOpts = 0
+	}
 	if o.session != 0 {
-		o.releaseSession(o.session)
+		o.rt.releaseSession(o.session)
+		o.session = 0
 	}
-	if o.env != 0 {
-		o.releaseEnv(o.env)
-	}
-	return closeLibrary(o.library)
+	rt := o.rt
+	o.rt = nil
+	return rt.release()
 }
 
 func (o *ort) tensor(values []int) (uintptr, error) {
 	var value uintptr
-	if err := o.check(o.createTensor(o.allocator, []int64{1, int64(len(values))}, 2, 7, &value)); err != nil {
+	if err := o.rt.check(o.rt.createTensor(o.rt.allocator, []int64{1, int64(len(values))}, 2, 7, &value)); err != nil {
 		return 0, err
 	}
 	var data unsafe.Pointer
-	if err := o.check(o.tensorData(value, &data)); err != nil {
-		o.releaseValue(value)
+	if err := o.rt.check(o.rt.tensorData(value, &data)); err != nil {
+		o.rt.releaseValue(value)
 		return 0, err
 	}
 	tensor := unsafe.Slice((*int64)(data), len(values))
@@ -237,13 +400,20 @@ func (o *ort) tensor(values []int) (uintptr, error) {
 }
 
 func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
+	if o.batched {
+		out, err := o.inferBatch(ctx, [][]int{ids})
+		if err != nil {
+			return nil, err
+		}
+		return out[0], nil
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	values := make([]uintptr, 0, 3)
 	defer func() {
 		for _, v := range values {
-			o.releaseValue(v)
+			o.rt.releaseValue(v)
 		}
 	}()
 	mask := make([]int, len(ids))
@@ -267,13 +437,15 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	}
 	pin.Pin(&pointers[0])
 	var output uintptr
-	status := o.run(o.session, 0, pointers[:3], values, 3, pointers[3:], 1, &output)
-	defer o.releaseValue(output)
-	if err := o.check(status); err != nil {
+	status := o.rt.run(o.session, 0, pointers[:3], values, 3, pointers[3:], 1, &output)
+	if output != 0 {
+		defer o.rt.releaseValue(output)
+	}
+	if err := o.rt.check(status); err != nil {
 		return nil, err
 	}
 	var data unsafe.Pointer
-	if err := o.check(o.tensorData(output, &data)); err != nil {
+	if err := o.rt.check(o.rt.tensorData(output, &data)); err != nil {
 		return nil, err
 	}
 	hidden := unsafe.Slice((*float32)(data), len(ids)*768)
@@ -292,12 +464,12 @@ func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixel
 		return nil, err
 	}
 	var value uintptr
-	if err := o.check(o.createTensor(o.allocator, shape, uintptr(len(shape)), 1, &value)); err != nil {
+	if err := o.rt.check(o.rt.createTensor(o.rt.allocator, shape, uintptr(len(shape)), 1, &value)); err != nil {
 		return nil, err
 	}
-	defer o.releaseValue(value)
+	defer o.rt.releaseValue(value)
 	var data unsafe.Pointer
-	if err := o.check(o.tensorData(value, &data)); err != nil {
+	if err := o.rt.check(o.rt.tensorData(value, &data)); err != nil {
 		return nil, err
 	}
 	copy(unsafe.Slice((*float32)(data), len(pixels)), pixels)
@@ -316,19 +488,28 @@ func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixel
 	defer func() {
 		for _, output := range outputs {
 			if output != 0 {
-				o.releaseValue(output)
+				o.rt.releaseValue(output)
 			}
 		}
 	}()
-	if err := o.check(o.run(o.session, 0, pointers[:1], values, 1, pointers[1:], uintptr(len(names)), &outputs[0])); err != nil {
+	if err := o.rt.check(o.rt.run(o.session, 0, pointers[:1], values, 1, pointers[1:], uintptr(len(names)), &outputs[0])); err != nil {
 		return nil, err
 	}
 	out := make([][]float32, len(names))
 	for i, output := range outputs {
-		if err := o.check(o.tensorData(output, &data)); err != nil {
+		if err := o.rt.check(o.rt.tensorData(output, &data)); err != nil {
 			return nil, err
 		}
 		out[i] = append([]float32(nil), unsafe.Slice((*float32)(data), lengths[i])...)
 	}
 	return out, ctx.Err()
+}
+
+// cString copies a NUL-terminated C string.
+func cString(p *byte) string {
+	n := 0
+	for *(*byte)(unsafe.Add(unsafe.Pointer(p), n)) != 0 {
+		n++
+	}
+	return string(unsafe.Slice(p, n))
 }
