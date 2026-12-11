@@ -656,6 +656,33 @@ func TestApproveNewCodexHooksNative(t *testing.T) {
 	}
 }
 
+func TestApproveNewCodexHooksExecutable(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("SETUP_HELPER", "1")
+	marker := filepath.Join(dir, "marker")
+	log := filepath.Join(dir, "trust.json")
+	t.Setenv("SETUP_CONSENT_MARKER", marker)
+	t.Setenv("SETUP_TRUST_WRITE_LOG", log)
+	t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	item := Hooks("codex", agenthook.InstallOptions{WorkspaceDir: dir, Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}})
+	ctx := WithCodexExecutable(t.Context(), executable)
+	status, err := ApproveNewCodexHooks(ctx, dir, func(ctx context.Context) error {
+		if err := item.Install(ctx); err != nil {
+			return err
+		}
+		return os.WriteFile(marker, []byte("installed"), 0o600)
+	}, item.Check)
+	require.NoError(t, err)
+	assert.Equal(t, StateUntrusted, status.State)
+	data, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "trusted_hash")
+}
+
 func TestApproveNewCodexHooksRetry(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CODEX_HOME", dir)

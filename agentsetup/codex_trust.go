@@ -27,7 +27,7 @@ func terminal(v any) bool {
 }
 
 func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd, snapshotLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, snapshotLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -42,9 +42,17 @@ func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
 	return hooks, nil
 }
 
+// WithCodexExecutable selects the Codex executable used for hook checks and approval.
+// An empty path uses codex on PATH.
+func WithCodexExecutable(ctx context.Context, path string) context.Context {
+	return codexapp.WithExecutable(ctx, path)
+}
+
 // ApproveNewCodexHooks records trust for newly installed, owned hooks after the
 // application has obtained consent. Callers must serialize hook config edits.
 // The returned status reports any hooks that still need review in /hooks.
+// If the check or trust write fails after installation, a retry treats those
+// hooks as pre-existing; review them in Codex with /hooks.
 func ApproveNewCodexHooks(ctx context.Context, workspace string, install func(context.Context) error, check func(context.Context) (Status, error)) (Status, error) {
 	cwd, err := filepath.Abs(workspace)
 	if err != nil {
@@ -256,7 +264,7 @@ func trustHooks(ctx context.Context, hooks []codexapp.Hook) error {
 	if err != nil {
 		return err
 	}
-	client, err := codexapp.Start(ctx, "codex", cwd, codexapp.DefaultLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, codexapp.DefaultLimit)
 	if err != nil {
 		return err
 	}
