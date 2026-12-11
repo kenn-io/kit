@@ -26,8 +26,9 @@ Installation and removal affect only registrations identified by your marker
 that kit wrote; other hooks and harness trust decisions remain the user's. A
 marker registration kit did not write, such as one another hook manager owns,
 stays in place: install, uninstall and setup name it and fail. `--replace`
-takes over every item, and setup's `--replace-only <item>` takes over one, such
-as `--replace-only hooks`. A hook installed before this version that differs
+takes over every item, and setup's `--replace-only <agent>:<item>` takes over
+one, such as `--replace-only claude:hooks`; the row that reports a refusal
+names its item. A hook installed before this version that differs
 from the current registration may need `--replace` once. Kit records the hooks it wrote
 in a `.<config name>.agenthook` file beside the config; a project should ignore
 the one beside a workspace config such as Antigravity's `.agents/hooks.json`. Dry runs report the

@@ -12,7 +12,8 @@
 // env and header values override matching user values. Other entries are
 // replaced. A same-named server the application did not write is foreign:
 // setup leaves it and reports it. --replace (Options.ReplaceForeign) takes
-// over every item, and --replace-only <item> (Options.ReplaceOnly) one item.
+// over every item, and --replace-only <agent>:<item> (Options.ReplaceOnly) one,
+// as the refusing row suggests.
 // Only Hooks and MCP items honor these options. Kit records the servers it
 // wrote in a .<config name>.agentmcp file beside the config, and adopts an unrecorded server whose launch fields (the
 // whole entry for other agents) match the current registration.
