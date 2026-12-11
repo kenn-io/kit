@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/internal/embedgpu"
 )
 
 type engine interface {
@@ -43,7 +42,11 @@ type model struct {
 }
 
 func loadModel(ctx context.Context, dir, library string) (engine, error) {
-	return openTextModelWithEnv(ctx, defaultEngineEnv(dir, library, embedgpu.Probe(ctx), io.Discard))
+	probe, err := probeHostGPU(ctx, library)
+	if err != nil {
+		return nil, err
+	}
+	return openTextModelWithEnv(ctx, defaultEngineEnv(dir, library, probe, io.Discard))
 }
 
 func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {

@@ -58,6 +58,27 @@ func openModels(dir, library string, log io.Writer) (*models, error) {
 }
 
 func openModelsContext(ctx context.Context, dir, library string, log io.Writer) (*models, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	path, err := filepath.Abs(library)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	probe, err := probeHostGPU(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return openModelsWithProbe(ctx, dir, path, probe, log)
+}
+
+func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgpu.Report, log io.Writer) (*models, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if log == nil {
 		log = io.Discard
 	}
@@ -68,7 +89,7 @@ func openModelsContext(ctx context.Context, dir, library string, log io.Writer) 
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	env := defaultEngineEnv(dir, path, embedgpu.Probe(ctx), log)
+	env := defaultEngineEnv(dir, path, probe, log)
 	// Resolve and preload conda-forge's libstdc++ / CUDA DLL directory before
 	// any engine (llama.cpp or base ORT) opens.
 	prepareProcessRuntime(env)
