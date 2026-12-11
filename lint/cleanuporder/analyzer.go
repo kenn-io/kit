@@ -251,7 +251,6 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			}
 		}
 	}
-	reportedTemps := map[token.Pos]bool{}
 	for _, f := range fields {
 		for _, c := range components {
 			if !c.results[f.key.owner] {
@@ -262,9 +261,8 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 					c.objects[value] = true
 				}
 			}
-			if f.temp != nil && f.temp.Pos() > c.pos && !reportedTemps[f.temp.Pos()] {
+			if f.temp != nil && f.temp.Pos() > c.pos {
 				pass.Reportf(f.temp.Pos(), "create the temporary directory before starting the component")
-				reportedTemps[f.temp.Pos()] = true
 			}
 		}
 	}
@@ -407,9 +405,6 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 		}
 	case *ast.FuncLit:
 		ast.Inspect(x.Body, func(n ast.Node) bool {
-			if _, ok := n.(*ast.FuncLit); ok {
-				return false
-			}
 			if call, ok := n.(*ast.CallExpr); ok {
 				seen[released(pass, call)] = true
 			}

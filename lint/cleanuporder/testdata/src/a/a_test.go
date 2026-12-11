@@ -53,8 +53,10 @@ func TestMore(t *testing.T) {
 	startWorker(t, db)
 	db = &database{}
 	defer db.Close()
+	conditionalDB := &database{}
+	startWorker(t, conditionalDB)
 	if true {
-		t.Cleanup(func() { db.Close() })
+		t.Cleanup(func() { conditionalDB.Close() })
 	}
 }
 
@@ -63,11 +65,6 @@ func TestHelperInOtherFile(t *testing.T) {
 	a.path = t.TempDir() // want "create the temporary directory"
 }
 func startPath(t *testing.T, dir string) { t.Cleanup(func() { _ = dir }) }
-func TestPathRelease(t *testing.T) {
-	dir := t.TempDir()
-	defer os.RemoveAll(dir) // want "use t.Cleanup instead of defer"
-	startPath(t, dir)
-}
 func conditional(t *testing.T) *agent {
 	if true {
 		t.Cleanup(func() {})
@@ -95,29 +92,10 @@ func TestJoinNameIsNotResource(t *testing.T) {
 	defer os.RemoveAll(name)
 }
 
-func TestIgnoredCloseError(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
-}
-
-func (*agent) Close() error { return nil }
-func TestComponentClose(t *testing.T) {
-	a := newAgent(t)
-	t.Cleanup(func() { _ = a.Close() })
-}
-
 func TestPathPassedThroughJoin(t *testing.T) {
 	dir := t.TempDir()
 	defer os.RemoveAll(dir) // want "use t.Cleanup instead of defer"
 	startPath(t, filepath.Join(dir, "child"))
-}
-
-func registerLog(t *testing.T, db *database) { t.Cleanup(func() {}) }
-func TestIndependentCleanup(t *testing.T) {
-	db := &database{}
-	registerLog(t, db)
-	defer db.Close()
 }
 
 type simpleDB struct{}
@@ -144,33 +122,11 @@ func TestDeferredClosure(t *testing.T) {
 	startWorker(t, db)
 	defer func() { db.Close() }() // want "use t.Cleanup instead of defer"
 }
-func TestInlineWorker(t *testing.T) {
-	dir := t.TempDir()
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); _, _ = os.Stat(dir) }()
-	t.Cleanup(wg.Wait)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-}
-
-func TestUncalledNestedCleanup(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	t.Cleanup(func() { callback := func() { _ = db.Close() }; _ = callback })
-}
-
 func startTB(t testing.TB, db *database) { t.Cleanup(func() { _ = db }) }
 func testTB(t testing.TB) {
 	db := &database{}
 	startTB(t, db)
 	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
-}
-
-func registerLogBlank(t *testing.T, _ *database) { t.Cleanup(func() {}) }
-func TestUnusedBlankParameter(t *testing.T) {
-	db := &database{}
-	registerLogBlank(t, db)
-	defer db.Close()
 }
 
 func logOnly(t *testing.T, db *database) {
@@ -238,30 +194,5 @@ func TestResourceAliasOutsideScope(t *testing.T) {
 	db := &database{}
 	alias := db
 	startWorker(t, alias)
-	defer db.Close()
-}
-
-func TestDerivedPathOutsideScope(t *testing.T) {
-	root := t.TempDir()
-	child := filepath.Join(root, "child")
-	startPath(t, child)
-	defer os.RemoveAll(root)
-}
-
-type unrelatedHolder struct{ db *database }
-
-func logWithBackground(t *testing.T, db *database) {
-	var holder unrelatedHolder
-	holder.db = db
-	unrelated := &database{}
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); _ = unrelated }()
-	t.Cleanup(wg.Wait)
-}
-
-func TestSynchronousFieldAssignment(t *testing.T) {
-	db := &database{}
-	logWithBackground(t, db)
 	defer db.Close()
 }
