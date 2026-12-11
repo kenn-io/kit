@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-04T11:37:33Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T01:59:48Z" }
 ---
 
 # Installing the local embedding server
@@ -12,6 +12,12 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 `InstallOptions.Model` selects `embedlocal.TextModel`, the default, or `embedlocal.FaceModel`. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. If the model files are complete, the install keeps the older bundle when approval is absent or the download fails. Failed approval or bundle download returns an error if the context is canceled. Face installations require the current bundle. Call `Install` before requesting inference. Direct `kennembed` launches also require installation first; they no longer download the text model at startup. The server loads verified, installed models on demand and makes no network requests. Installing another model makes it available to the running server.
 
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
+
+## Hardware acceleration
+
+On Apple silicon, kennembed runs nomic-embed-text on the GPU and Neural Engine through ONNX Runtime 1.32.0's CoreML provider. Nothing needs configuring. The first load compiles the model for 128, 512, and 2,048 tokens, which takes about 11 seconds on an M5 Max, and caches the result, about 1.6 GB, under `coreml` in the data directory. Later loads take about a second. Each input runs at the shortest of those lengths that holds it. CoreML and CPU vectors for the same input agree to cosine similarity 0.99999 or better, so indexes built from CPU vectors do not need re-embedding.
+
+If CoreML cannot load the model, kennembed prints one line with the error to stderr and runs the model on the CPU. Intel Macs, Linux, and Windows run on the CPU. Intel Macs stay on ONNX Runtime 1.23.2, the last release Microsoft built for them; its CoreML provider cannot run this float16 model. Face models run on the CPU on every platform.
 
 ## Face vectors
 
@@ -31,6 +37,6 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 ## Publishing bundles
 
-`internal/embedassets.BundleTag` pins the server independently of ordinary kit updates, alongside the six platform archive names, sizes, and SHA-256 digests in `internal/embedassets/bundle.go`. `embedlocal.Install` downloads the pinned release archive directly from the release download URL without calling `api.github.com`. The current pin is [v0.48.2-face.7](https://github.com/kenn-io/kit/releases/tag/v0.48.2-face.7), which sizes inference threads for CPU limits and includes face inference and all six platform archives with `SHA256SUMS`. For future updates, dispatch `kennembed.yml` with the reviewed release tag, then update `BundleTag` and all six archive sizes and SHA-256 digests in `internal/embedassets/bundle.go` from the release assets and `SHA256SUMS` after all archives and checksums are attached. The following ordinary kit release carries that pin for consumers.
+`internal/embedassets.BundleTag` pins the server independently of ordinary kit updates, alongside the six platform archive names, sizes, and SHA-256 digests in `internal/embedassets/bundle.go`. `embedlocal.Install` downloads the pinned release archive directly from the release download URL without calling `api.github.com`. The current pin is [v0.48.2-face.7](https://github.com/kenn-io/kit/releases/tag/v0.48.2-face.7), which sizes inference threads for CPU limits and includes face inference and all six platform archives with `SHA256SUMS`. For future updates, dispatch `kennembed.yml` with the reviewed release tag, then update `BundleTag` and all six archive sizes and SHA-256 digests in `internal/embedassets/bundle.go` from the release assets and `SHA256SUMS` after all archives and checksums are attached. Update `LibraryName` with the same change when the new bundles carry a different runtime; installs check the pinned bundle for that file, and the server loads `BuildLibraryName`. Bundles built from the current source carry ONNX Runtime 1.32.0 on darwin/arm64. The following ordinary kit release carries that pin for consumers.
 
 The workflow builds the selected tag's exact source, checks its embedded source revision, and exercises its native executable. It packages Linux, macOS, and Windows for amd64 and arm64 with runtime libraries and distribution notices. Pull requests build and exercise their checked-out candidate as workflow artifacts. No bundle workflow is required for unrelated kit releases.

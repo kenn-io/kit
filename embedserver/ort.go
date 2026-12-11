@@ -11,7 +11,8 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// OrtApi indices require a runtime providing API 23 or newer, tested with 1.23.2.
+// OrtApi indices require a runtime providing API 23 or newer, tested with
+// 1.23.2 and 1.32.0.
 type ort struct {
 	createOptions, getAllocator func(*uintptr) uintptr
 
@@ -24,11 +25,35 @@ type ort struct {
 	setIntraOp                       func(uintptr, int32) uintptr
 	createTensor                     func(uintptr, []int64, uintptr, int32, *uintptr) uintptr
 	tensorData                       func(uintptr, *unsafe.Pointer) uintptr
+	createSessionFromArray           func(uintptr, []byte, uintptr, uintptr, *uintptr) uintptr
+	addConfig                        func(uintptr, string, string) uintptr
+	overrideDimension                func(uintptr, string, int64) uintptr
+	appendProvider                   func(uintptr, string, []*byte, []*byte, uintptr) uintptr
+
+	// length is the static sequence length a session was built for. Zero
+	// means the session accepts any length.
+	length int
 
 	releaseEnv, releaseStatus, releaseSession, releaseValue, releaseOptions func(uintptr)
 }
 
-func openORT(library, model string) (_ *ort, err error) {
+// sessionSpec builds a session from a serialized graph with static
+// dimensions and an execution provider. Callers own the fallback to a plain
+// CPU session when it fails.
+type sessionSpec struct {
+	model    []byte
+	length   int         // sequence_length; batch_size becomes 1
+	threads  int         // intra-op threads, replacing the CPU default
+	provider string      // as named by SessionOptionsAppendExecutionProvider
+	options  [][2]string // provider options
+	config   [][2]string // session configuration entries
+}
+
+func openORT(library, model string) (*ort, error) {
+	return openSession(library, model, nil)
+}
+
+func openSession(library, model string, spec *sessionSpec) (_ *ort, err error) {
 	o := new(ort)
 	o.library, err = openLibrary(library)
 	if err != nil {
@@ -52,10 +77,11 @@ func openORT(library, model string) (_ *ort, err error) {
 	if table == nil {
 		return nil, errors.New("ONNX Runtime API 23 unavailable")
 	}
-	api := unsafe.Slice((*uintptr)(table), 101)
+	api := unsafe.Slice((*uintptr)(table), 217)
 	purego.RegisterFunc(&o.errorMessage, api[2])
 	purego.RegisterFunc(&o.createEnv, api[3])
 	purego.RegisterFunc(&o.createSession, api[7])
+	purego.RegisterFunc(&o.createSessionFromArray, api[8])
 	purego.RegisterFunc(&o.run, api[9])
 	purego.RegisterFunc(&o.createOptions, api[10])
 	purego.RegisterFunc(&o.setOptimization, api[23])
@@ -68,6 +94,9 @@ func openORT(library, model string) (_ *ort, err error) {
 	purego.RegisterFunc(&o.releaseSession, api[95])
 	purego.RegisterFunc(&o.releaseValue, api[96])
 	purego.RegisterFunc(&o.releaseOptions, api[100])
+	purego.RegisterFunc(&o.overrideDimension, api[124])
+	purego.RegisterFunc(&o.addConfig, api[130])
+	purego.RegisterFunc(&o.appendProvider, api[216])
 	if err := o.check(o.createEnv(3, "kit-embed", &o.env)); err != nil {
 		return nil, err
 	}
@@ -95,20 +124,71 @@ func openORT(library, model string) (_ *ort, err error) {
 			return nil, err
 		}
 	}
-	path, err := modelPath(model)
-	if err != nil {
-		return nil, err
-	}
-	var pin runtime.Pinner
-	pin.Pin(path)
-	defer pin.Unpin()
-	if err := o.check(o.createSession(o.env, path, options, &o.session)); err != nil {
-		return nil, err
+	if spec != nil {
+		if err := o.configure(options, spec); err != nil {
+			return nil, err
+		}
+		o.length = spec.length
+		if err := o.check(o.createSessionFromArray(o.env, spec.model, uintptr(len(spec.model)), options, &o.session)); err != nil {
+			return nil, err
+		}
+	} else {
+		path, err := modelPath(model)
+		if err != nil {
+			return nil, err
+		}
+		var pin runtime.Pinner
+		pin.Pin(path)
+		defer pin.Unpin()
+		if err := o.check(o.createSession(o.env, path, options, &o.session)); err != nil {
+			return nil, err
+		}
 	}
 	if err := o.check(o.getAllocator(&o.allocator)); err != nil {
 		return nil, err
 	}
 	return o, nil
+}
+
+func (o *ort) configure(options uintptr, spec *sessionSpec) error {
+	if spec.threads > 0 {
+		if err := o.check(o.setIntraOp(options, int32(spec.threads))); err != nil {
+			return err
+		}
+	}
+	if spec.length > 0 {
+		for _, dim := range []struct {
+			name  string
+			value int64
+		}{{"batch_size", 1}, {"sequence_length", int64(spec.length)}} {
+			if err := o.check(o.overrideDimension(options, dim.name, dim.value)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, entry := range spec.config {
+		if err := o.check(o.addConfig(options, entry[0], entry[1])); err != nil {
+			return err
+		}
+	}
+	if spec.provider == "" {
+		return nil
+	}
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	keys := make([]*byte, len(spec.options))
+	values := make([]*byte, len(spec.options))
+	for i, option := range spec.options {
+		key, value := append([]byte(option[0]), 0), append([]byte(option[1]), 0)
+		pin.Pin(&key[0])
+		pin.Pin(&value[0])
+		keys[i], values[i] = &key[0], &value[0]
+	}
+	if len(keys) > 0 {
+		pin.Pin(&keys[0])
+		pin.Pin(&values[0])
+	}
+	return o.check(o.appendProvider(options, spec.provider, keys, values, uintptr(len(keys))))
 }
 
 func intraOpThreads(allowed, quota, physical int) int {
@@ -167,8 +247,16 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 			o.releaseValue(v)
 		}
 	}()
+	n := len(ids)
+	if o.length > 0 {
+		// Static sessions take padding that the attention mask hides.
+		if n > o.length {
+			return nil, fmt.Errorf("%d tokens exceed the %d-token session", n, o.length)
+		}
+		ids = append(ids[:n:n], make([]int, o.length-n)...)
+	}
 	mask := make([]int, len(ids))
-	for i := range mask {
+	for i := range n {
 		mask[i] = 1
 	}
 	for _, input := range [][]int{ids, mask, make([]int, len(ids))} {
@@ -199,9 +287,9 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	}
 	hidden := unsafe.Slice((*float32)(data), len(ids)*768)
 	pooled := make([]float32, 768)
-	for i := range ids {
+	for i := range n {
 		for j := range pooled {
-			pooled[j] += hidden[i*768+j] / float32(len(ids))
+			pooled[j] += hidden[i*768+j] / float32(n)
 		}
 	}
 	return pooled, nil

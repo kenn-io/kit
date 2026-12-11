@@ -6,7 +6,8 @@ import (
 )
 
 // BundleTag selects a published server with the pinned model and runtime.
-// Publish all six bundles and update bundleAssets before changing this tag.
+// Publish all six bundles and update bundleAssets and LibraryName before
+// changing this tag.
 const BundleTag = "v0.48.2-face.7"
 
 type bundlePlatform struct {
@@ -45,7 +46,7 @@ func ExecutableName() string {
 	return "kennembed"
 }
 
-// LibraryName is the runtime loaded beside the server.
+// LibraryName is the runtime in the pinned bundle, which installs require.
 func LibraryName() string {
 	switch runtime.GOOS {
 	case "windows":
@@ -55,6 +56,18 @@ func LibraryName() string {
 	default:
 		return "libonnxruntime.so.1.23.2"
 	}
+}
+
+// BuildLibraryName is the runtime that bundles built from this source carry
+// and that the server loads beside its executable. It differs from
+// LibraryName until BundleTag pins a bundle built from this source.
+func BuildLibraryName() string {
+	// Apple silicon needs a newer runtime for CoreML. Microsoft publishes no
+	// newer Intel macOS runtime.
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		return "libonnxruntime.1.32.0.dylib"
+	}
+	return LibraryName()
 }
 
 // NativeFiles lists required libraries, including Windows runtime dependencies.
