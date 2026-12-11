@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -131,6 +132,24 @@ func TestCheckCodexMissingSelectedExecutable(t *testing.T) {
 	result, err := agentmcp.Check(ctx, agentmcp.AgentCodex, "example", server)
 	require.NoError(t, err)
 	assert.Equal(t, agentmcp.CheckUnknown, result.State)
+	assert.Equal(t, fmt.Sprintf("Correct the Codex executable path %q", path), result.NextStep)
+}
+
+func TestCheckCodexUnexecutableSelectedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions do not apply on Windows")
+	}
+	t.Setenv("CODEX_HOME", t.TempDir())
+	server := agentmcp.Server{Command: "example"}
+	_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: server})
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "codex")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o600))
+	ctx := agentsetup.WithCodexExecutable(t.Context(), path)
+	result, err := agentmcp.Check(ctx, agentmcp.AgentCodex, "example", server)
+	require.NoError(t, err)
+	assert.Equal(t, agentmcp.CheckUnknown, result.State)
+	assert.Contains(t, result.Reason, "permission denied")
 	assert.Equal(t, fmt.Sprintf("Correct the Codex executable path %q", path), result.NextStep)
 }
 

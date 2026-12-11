@@ -99,7 +99,7 @@ func Check(ctx context.Context, agent Agent, name string, server Server) (CheckR
 
 func checkProbeError(err error, result CheckResult, executable string) CheckResult {
 	result.Reason = err.Error()
-	if executable != "" && executable != "codex" && (errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)) {
+	if executable != "" && executable != "codex" && (errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission)) {
 		result.NextStep = fmt.Sprintf("Correct the Codex executable path %q", executable)
 	} else if errors.Is(err, exec.ErrNotFound) {
 		profile, _ := LookupProfile(result.Agent)
