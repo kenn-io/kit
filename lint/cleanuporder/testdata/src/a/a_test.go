@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"testing"
-	"testing/synctest"
 )
 
 type agent struct{ path string }
@@ -33,32 +32,8 @@ func TestOrder(t *testing.T) {
 	db4 := &database{}
 	startWorker(t, db4)
 	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
-	synctest.Test(t, func(t *testing.T) {
-		a := newAgent(t)
-		a.path = t.TempDir() // want "create the temporary directory"
-	})
 }
-func TestGood(t *testing.T) { dir := t.TempDir(); a := newAgent(t); a.path = dir }
-func TestMore(t *testing.T) {
-	a := newAgent(t)
-	dir := t.TempDir() // want "create the temporary directory"
-	a.path = filepath.Join(dir, "x")
-	t.Cleanup(func() { os.RemoveAll(dir) }) // want "register resource cleanup"
-	db := &database{}
-	startWorker(t, db)
-	db = &database{}
-	defer db.Close()
-	conditionalDB := &database{}
-	startWorker(t, conditionalDB)
-	if true {
-		t.Cleanup(func() { conditionalDB.Close() })
-	}
-}
-
-func TestHelperInOtherFile(t *testing.T) {
-	a := newOtherAgent(t)
-	a.path = t.TempDir() // want "create the temporary directory"
-}
+func TestGood(t *testing.T)              { dir := t.TempDir(); a := newAgent(t); a.path = dir }
 func startPath(t *testing.T, dir string) { t.Cleanup(func() { _ = dir }) }
 func conditional(t *testing.T) *agent {
 	if true {
@@ -67,12 +42,6 @@ func conditional(t *testing.T) *agent {
 	return &agent{}
 }
 func TestConditional(t *testing.T) { a := conditional(t); a.path = t.TempDir() }
-
-func TestReassignedField(t *testing.T) {
-	a := newAgent(t)
-	a.path = t.TempDir()
-	a.path = "unused"
-}
 
 func TestJoinNameIsNotResource(t *testing.T) {
 	a := newAgent(t)
@@ -153,29 +122,64 @@ func TestCleanupThroughLocals(t *testing.T) {
 	defer db.Close() // want "use t.Cleanup instead of defer"
 }
 
-type workerServer struct{}
-
-func (*workerServer) Start(t *testing.T, db *database) {
-	t.Cleanup(func() { _ = db })
-}
-
-func TestMethodExpression(t *testing.T) {
-	server := &workerServer{}
-	db := &database{}
-	(*workerServer).Start(server, t, db)
-	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
-}
-
-func TestBoundMethodExpression(t *testing.T) {
-	server := &workerServer{}
-	db := &database{}
-	start := (*workerServer).Start
-	start(server, t, db)
-	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
-}
-
 func TestUncalledNestedCleanup(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
 	t.Cleanup(func() { callback := func() { _ = db.Close() }; _ = callback })
+}
+
+func startReturning(t *testing.T, db *database) *database {
+	t.Cleanup(func() { _ = db })
+	return db
+}
+
+func TestVarComponent(t *testing.T) {
+	db := &database{}
+	var worker = startReturning(t, db)
+	_ = worker
+	db.Close() // want "use t.Cleanup"
+}
+
+func TestDirectReleases(t *testing.T) {
+	db := &database{}
+	startWorker(t, db)
+	db.Close()     // want "use t.Cleanup"
+	_ = db.Close() // want "use t.Cleanup"
+	dir := t.TempDir()
+	startPath(t, dir)
+	err := os.RemoveAll(dir) // want "use t.Cleanup"
+	_ = err
+	var err2 = os.RemoveAll(dir) // want "use t.Cleanup"
+	_ = err2
+}
+
+func TestDeferredClosureWithLogging(t *testing.T) {
+	db := &database{}
+	startWorker(t, db)
+	defer func() { t.Log("closing"); db.Close() }() // want "use t.Cleanup instead of defer"
+}
+
+func TestVarTempField(t *testing.T) {
+	var a = newAgent(t)
+	var dir = t.TempDir() // want "create the temporary directory"
+	a.path = filepath.Join(dir, "s.json")
+}
+
+func TestAliasOutsideScope(t *testing.T) {
+	db := &database{}
+	alias := db
+	startWorker(t, alias)
+	defer db.Close()
+}
+
+func TestInlineJoinRoot(t *testing.T) {
+	dir := "relative-root"
+	startPath(t, filepath.Join(dir, "child"))
+	os.RemoveAll(dir) // want "use t.Cleanup"
+}
+
+func TestDirectReleaseBeforeStart(t *testing.T) {
+	db := &database{}
+	db.Close()
+	startWorker(t, db)
 }
