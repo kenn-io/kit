@@ -5,12 +5,14 @@ package embedserver
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,6 +61,20 @@ func (c faceCase) run(t *testing.T, o *ort) []float32 {
 func closeORT(t *testing.T, o *ort) {
 	t.Helper()
 	t.Cleanup(func() { require.NoError(t, o.Close()) })
+}
+
+// stopProfiling writes the profile of a session opened with provider.profile
+// and returns the file's path.
+func (o *ort) stopProfiling() (string, error) {
+	var name *byte
+	if err := o.rt.check(o.rt.endProfiling(o.session, o.rt.allocator, &name)); err != nil {
+		return "", err
+	}
+	if name == nil {
+		return "", errors.New("ONNX Runtime returned no profile file")
+	}
+	path := cString(name)
+	return path, o.rt.check(o.rt.allocatorFree(o.rt.allocator, unsafe.Pointer(name)))
 }
 
 // TestNativeFacesCoreML requires the shipped runtime to run each face model

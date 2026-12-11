@@ -436,20 +436,6 @@ func (o *ort) placement() string {
 	return o.providerName
 }
 
-// stopProfiling writes the profile of a session opened with provider.profile
-// and returns the file's path.
-func (o *ort) stopProfiling() (string, error) {
-	var name *byte
-	if err := o.rt.check(o.rt.endProfiling(o.session, o.rt.allocator, &name)); err != nil {
-		return "", err
-	}
-	if name == nil {
-		return "", errors.New("ONNX Runtime returned no profile file")
-	}
-	path := cString(name)
-	return path, o.rt.check(o.rt.allocatorFree(o.rt.allocator, unsafe.Pointer(name)))
-}
-
 func (o *ort) Close() error {
 	if o.rt == nil {
 		return nil
