@@ -7,6 +7,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 
 	"go.kenn.io/kit/lint/internal/astutil"
 	"go.kenn.io/kit/lint/internal/calltarget"
@@ -408,14 +410,10 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 			if call, ok := n.(*ast.CallExpr); ok {
 				seen[released(pass, call)] = true
 			}
-			return true
+			_, nested := n.(*ast.FuncLit)
+			return !nested
 		})
 	}
-	var objects []types.Object
-	for obj := range seen {
-		if obj != nil {
-			objects = append(objects, obj)
-		}
-	}
-	return objects
+	delete(seen, nil)
+	return slices.Collect(maps.Keys(seen))
 }

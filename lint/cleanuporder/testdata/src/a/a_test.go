@@ -196,3 +196,9 @@ func TestResourceAliasOutsideScope(t *testing.T) {
 	startWorker(t, alias)
 	defer db.Close()
 }
+
+func TestUncalledNestedCleanup(t *testing.T) {
+	db := &database{}
+	startWorker(t, db)
+	t.Cleanup(func() { callback := func() { _ = db.Close() }; _ = callback })
+}
