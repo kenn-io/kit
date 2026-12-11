@@ -218,7 +218,17 @@ func TestKitServeCheck(t *testing.T) {
 	failures := embedclient.Check(t.Context(), embedclient.CheckOptions{BaseURL: record.Endpoint().BaseURL() + "/v1", Model: "nomic-embed-text", Dimensions: 2})
 	cancel()
 	require.NoError(t, <-done)
-	assert.Empty(t, failures)
+	assertOnlyInputCap(t, failures)
+}
+
+// embedcheck sends multi-input requests, which Serve refuses; the refusal is
+// the only failure it reports.
+func assertOnlyInputCap(t *testing.T, failures []error) {
+	t.Helper()
+	require.NotEmpty(t, failures)
+	for _, failure := range failures {
+		assert.ErrorContains(t, failure, "one input per request")
+	}
 }
 
 type batchBackend struct{}

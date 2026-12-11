@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"strconv"
 
@@ -22,20 +23,32 @@ func background() error {
 			if err != nil {
 				return err
 			}
-			attr, err := unix.SchedGetAttr(tid, 0)
+			lowered, err := lowerThread(tid)
 			if err != nil {
 				return err
 			}
-			if attr.Policy == unix.SCHED_IDLE {
-				continue
-			}
-			if err := unix.SchedSetAttr(tid, &unix.SchedAttr{Policy: unix.SCHED_IDLE, Nice: attr.Nice}, 0); err != nil {
-				return err
-			}
-			changed = true
+			changed = changed || lowered
 		}
 		if !changed {
 			return nil
 		}
 	}
+}
+
+// lowerThread reports whether it changed the thread. A thread that already
+// idles or exited since the scan is skipped.
+func lowerThread(tid int) (bool, error) {
+	attr, err := unix.SchedGetAttr(tid, 0)
+	if err != nil || attr.Policy == unix.SCHED_IDLE {
+		return false, skipGone(err)
+	}
+	err = unix.SchedSetAttr(tid, &unix.SchedAttr{Policy: unix.SCHED_IDLE, Nice: attr.Nice}, 0)
+	return err == nil, skipGone(err)
+}
+
+func skipGone(err error) error {
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	return err
 }

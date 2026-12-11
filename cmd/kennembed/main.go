@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"syscall"
 
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedserver"
 )
 
@@ -19,11 +20,37 @@ func main() {
 
 func start(args []string, serve func(context.Context, embedserver.Options) error) int {
 	lowerToBackground()
-	return run(args, serve)
+	return run(args, withCores(serve))
 }
 
-// lowerToBackground keeps embedding to one core at the lowest OS priority. On
-// Linux, SCHED_IDLE yields only to work in kennembed's own cgroup.
+// withCores sets GOMAXPROCS from the cpu-cores file in the data directory the
+// flags resolved, before serve starts.
+func withCores(serve func(context.Context, embedserver.Options) error) func(context.Context, embedserver.Options) error {
+	return func(ctx context.Context, opts embedserver.Options) error {
+		applyCores(opts.DataDir)
+		return serve(ctx, opts)
+	}
+}
+
+// applyCores caps the file's count at the machine's CPUs. An unreadable file
+// is reported and gives one core.
+func applyCores(dir string) {
+	if dir == "" {
+		var err error
+		if dir, err = embedlocal.DefaultDir(); err != nil {
+			return
+		}
+	}
+	n, err := embedlocal.Cores(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "kennembed:", err)
+	}
+	runtime.GOMAXPROCS(min(n, runtime.NumCPU()))
+}
+
+// lowerToBackground starts on one core at the lowest OS priority; withCores
+// raises the core count once the data directory is known. On Linux,
+// SCHED_IDLE yields only to work in kennembed's own cgroup.
 // A failed priority change is reported and serving continues.
 func lowerToBackground() {
 	runtime.GOMAXPROCS(1)

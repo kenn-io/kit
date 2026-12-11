@@ -26,7 +26,10 @@ func TestServeTakesOneInputPerRequest(t *testing.T) {
 	} {
 		t.Run(route.path, func(t *testing.T) {
 			for body, want := range map[string]int{route.one: http.StatusOK, route.two: http.StatusRequestEntityTooLarge} {
-				res, err := http.Post(base+route.path, "application/json", strings.NewReader(body))
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+route.path, strings.NewReader(body))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				res, err := http.DefaultClient.Do(req)
 				require.NoError(t, err)
 				res.Body.Close()
 				assert.Equal(t, want, res.StatusCode, body)

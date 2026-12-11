@@ -119,7 +119,7 @@ A service may also serve `POST {base}/embeddings` for OpenAI-format callers. In 
 
 ## Kit's built-in server
 
-kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text.
+kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text. kennembed runs at background priority and takes one input per request on both routes. It returns 413 `input_too_long` for more, and Kit clients then split the batch in halves until each request holds one input. `embedcheck`'s multi-input checks fail against kennembed, which has no fixed port and is found only through `embedlocal`. `embedserver.Handler` and `NewLocal` take any number of inputs.
 
 ## Run the check
 

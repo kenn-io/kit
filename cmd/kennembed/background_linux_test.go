@@ -23,3 +23,9 @@ func assertBackground(t *testing.T) {
 		assert.Equal(t, uint32(unix.SCHED_IDLE), attr.Policy, "thread %d", tid)
 	}
 }
+
+func TestLowerThreadSkipsExitedThread(t *testing.T) {
+	lowered, err := lowerThread(1 << 30)
+	require.NoError(t, err)
+	assert.False(t, lowered)
+}

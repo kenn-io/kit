@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -53,6 +54,6 @@ func TestCoresFromDataDir(t *testing.T) {
 		cmd.Env = append(os.Environ(), "KIT_KENNEMBED_CORES_DIR="+dir, "HOME="+t.TempDir(), "USERPROFILE="+t.TempDir())
 		output, err := cmd.Output()
 		require.NoError(t, err, contents)
-		require.True(t, strings.HasPrefix(string(output), fmt.Sprint(want)+"PASS"), "%s: got %q, want %d", contents, output, want)
+		require.True(t, strings.HasPrefix(string(output), strconv.Itoa(want)+"PASS"), "%s: got %q, want %d", contents, output, want)
 	}
 }
