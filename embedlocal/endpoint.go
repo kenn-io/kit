@@ -253,20 +253,20 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model str
 		return "", err
 	}
 	defer resp.Body.Close()
+	var available struct {
+		Models []string `json:"models"`
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		if model == TextModel {
 			return base, nil
 		}
-		return "", &RestartRequiredError{PID: rec.PID, Model: model}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("model discovery: HTTP %d", resp.StatusCode)
-	}
-	var available struct {
-		Models []string `json:"models"`
-	}
-	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &available); err != nil {
-		return "", fmt.Errorf("model discovery: %w", err)
+	} else {
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("model discovery: HTTP %d", resp.StatusCode)
+		}
+		if err := json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &available); err != nil {
+			return "", fmt.Errorf("model discovery: %w", err)
+		}
 	}
 	if !slices.Contains(available.Models, model) {
 		if embedassets.ModelAvailable(dir, model) {
