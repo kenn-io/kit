@@ -16,9 +16,9 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// LP64 ABI layouts and enum values from include/llama.h and
-// ggml/include/ggml-backend.h of the pinned llama.cpp release, shared by
-// linux/amd64, linux/arm64, and darwin/arm64.
+// LP64 ABI layouts and enum values from include/llama.h,
+// ggml/include/ggml-backend.h, and ggml/include/ggml.h of the pinned llama.cpp
+// release, shared by linux/amd64, linux/arm64, and darwin/arm64.
 const (
 	// struct llama_model_params
 	llamaModelParamsSize = 80 // sizeof(struct llama_model_params)
@@ -103,8 +103,11 @@ type llamaAPI struct {
 	dir string
 	// gpu names the GPU llama.cpp offloads to, or is empty when ggml found none.
 	gpu string
+	// gpuBuffer is the selected GPU's ggml_backend_buffer_type_t, used to place
+	// input lookup tables on the GPU when loading a model.
+	gpuBuffer uintptr
 
-	// C signatures from include/llama.h and ggml/include/ggml-backend.h.
+	// C signatures from include/llama.h.
 	modelDefaults   func() llamaModelParams                   // struct llama_model_params llama_model_default_params(void)
 	contextDefaults func() llamaContextParams                 // struct llama_context_params llama_context_default_params(void)
 	loadModel       func(string, llamaModelParams) uintptr    // struct llama_model *llama_model_load_from_file(const char *, struct llama_model_params)
@@ -114,8 +117,6 @@ type llamaAPI struct {
 	freeModel       func(uintptr)                             // void llama_model_free(struct llama_model *)
 	encode          func(uintptr, llamaBatch) int32           // int32_t llama_encode(struct llama_context *, struct llama_batch)
 	sequenceEmbed   func(uintptr, int32) unsafe.Pointer       // float *llama_get_embeddings_seq(struct llama_context *, llama_seq_id)
-	deviceByType    func(int32) uintptr                       // ggml_backend_dev_t ggml_backend_dev_by_type(enum ggml_backend_dev_type)
-	deviceBuffer    func(uintptr) uintptr                     // ggml_backend_buffer_type_t ggml_backend_dev_buffer_type(ggml_backend_dev_t)
 
 	logMu sync.Mutex
 	// logTail keeps recent warnings and errors to explain failed loads.
@@ -136,6 +137,7 @@ var errLlamaUnavailable = errors.New("llama.cpp unavailable")
 // loadLlama loads llama.cpp from dir once per process and registers ggml's
 // backends found there.
 func loadLlama(dir string) (*llamaAPI, error) {
+	dir = filepath.Clean(dir)
 	llamaMu.Lock()
 	defer llamaMu.Unlock()
 	if llamaLoaded == nil {
@@ -152,19 +154,21 @@ func loadLlama(dir string) (*llamaAPI, error) {
 }
 
 func openLlamaAPI(dir string) (*llamaAPI, error) {
-	library, err := purego.Dlopen(filepath.Join(dir, llamaLibrary), purego.RTLD_NOW|purego.RTLD_LOCAL)
+	library, err := openLibrary(filepath.Join(dir, llamaLibrary))
 	if err != nil {
 		return nil, fmt.Errorf("load llama.cpp: %w", err)
 	}
 	l := &llamaAPI{dir: dir}
 	var (
-		backendInit    func()
-		setLog         func(uintptr, uintptr)
-		loadBackends   func(string)
-		deviceCount    func() uintptr
-		device         func(uintptr) uintptr
-		deviceType     func(uintptr) int32
-		deviceDescribe func(uintptr) string
+		// Init-only C signatures from include/llama.h and ggml/include/ggml-backend.h.
+		backendInit    func()                 // void llama_backend_init(void)
+		setLog         func(uintptr, uintptr) // void llama_log_set(ggml_log_callback, void *)
+		loadBackends   func(string)           // void ggml_backend_load_all_from_path(const char *)
+		deviceCount    func() uintptr         // size_t ggml_backend_dev_count(void)
+		device         func(uintptr) uintptr  // ggml_backend_dev_t ggml_backend_dev_get(size_t)
+		deviceType     func(uintptr) int32    // enum ggml_backend_dev_type ggml_backend_dev_type(ggml_backend_dev_t)
+		deviceDescribe func(uintptr) string   // const char *ggml_backend_dev_description(ggml_backend_dev_t)
+		deviceBuffer   func(uintptr) uintptr  // ggml_backend_buffer_type_t ggml_backend_dev_buffer_type(ggml_backend_dev_t)
 		missing        error
 	)
 	// dlsym on the llama.cpp handle also searches libggml and libggml-base,
@@ -180,6 +184,7 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		{&device, "ggml_backend_dev_get"},
 		{&deviceType, "ggml_backend_dev_type"},
 		{&deviceDescribe, "ggml_backend_dev_description"},
+		{&deviceBuffer, "ggml_backend_dev_buffer_type"},
 		{&l.modelDefaults, "llama_model_default_params"},
 		{&l.contextDefaults, "llama_context_default_params"},
 		{&l.loadModel, "llama_model_load_from_file"},
@@ -189,10 +194,8 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		{&l.freeModel, "llama_model_free"},
 		{&l.encode, "llama_encode"},
 		{&l.sequenceEmbed, "llama_get_embeddings_seq"},
-		{&l.deviceByType, "ggml_backend_dev_by_type"},
-		{&l.deviceBuffer, "ggml_backend_dev_buffer_type"},
 	} {
-		address, err := purego.Dlsym(library, symbol.name)
+		address, err := librarySymbol(library, symbol.name)
 		if err != nil {
 			missing = errors.Join(missing, err)
 			continue
@@ -200,33 +203,43 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		purego.RegisterFunc(symbol.fn, address)
 	}
 	if missing != nil {
-		return nil, errors.Join(fmt.Errorf("load llama.cpp: %w", missing), purego.Dlclose(library))
+		return nil, errors.Join(fmt.Errorf("load llama.cpp: %w", missing), closeLibrary(library))
 	}
 	// llama.cpp logs model metadata to stderr by default. Keep only warnings
 	// and errors, to explain a failed load.
 	setLog(purego.NewCallback(l.log), 0)
 	backendInit()
 	loadBackends(dir)
-	var integrated string
-	for i := range deviceCount() {
-		d := device(i)
-		switch deviceType(d) {
+	if d := selectLlamaGPU(deviceCount(), device, deviceType); d != 0 {
+		l.gpu = strings.TrimSpace(deviceDescribe(d))
+		if l.gpu == "" {
+			l.gpu = llamaBackend
+		}
+		l.gpuBuffer = deviceBuffer(d)
+	}
+	return l, nil
+}
+
+// selectLlamaGPU returns the first discrete GPU, or the first integrated GPU
+// when no discrete one is present. CPU, software, and accelerator devices are
+// ignored.
+func selectLlamaGPU(count uintptr, get func(uintptr) uintptr, kind func(uintptr) int32) uintptr {
+	var integrated uintptr
+	for i := range count {
+		d := get(i)
+		if d == 0 {
+			continue
+		}
+		switch kind(d) {
 		case ggmlDeviceGPU:
-			if l.gpu == "" {
-				l.gpu = deviceDescribe(d)
-			}
+			return d
 		case ggmlDeviceIGPU:
-			if integrated == "" {
-				integrated = deviceDescribe(d)
+			if integrated == 0 {
+				integrated = d
 			}
 		}
 	}
-	// llama.cpp offloads to discrete GPUs, and to an integrated GPU only when
-	// there is no discrete one.
-	if l.gpu == "" {
-		l.gpu = integrated
-	}
-	return l, nil
+	return integrated
 }
 
 func (l *llamaAPI) log(level uintptr, text *byte, _ uintptr) uintptr {
@@ -253,6 +266,14 @@ func (l *llamaAPI) lastLog() string {
 	l.logMu.Lock()
 	defer l.logMu.Unlock()
 	return strings.Join(l.logTail, "; ")
+}
+
+func (l *llamaAPI) errorWithLog(format string, args ...any) error {
+	msg := fmt.Sprintf(format, args...)
+	if detail := l.lastLog(); detail != "" {
+		return fmt.Errorf("%s: %s", msg, detail)
+	}
+	return errors.New(msg)
 }
 
 // llamaText runs the text model with llama.cpp on a GPU.
@@ -347,11 +368,15 @@ var llamaOutputs = func() []int8 {
 // keeps on the CPU by default.
 var llamaInputTables = append([]byte(`^(token_embd|token_types)\.weight$`), 0)
 
-func openLlamaText(dir, model string) (_ *llamaText, err error) {
+func openLlamaText(dir, model string) (*llamaText, error) {
 	api, err := loadLlama(dir)
 	if err != nil {
 		return nil, err
 	}
+	return newLlamaText(api, model)
+}
+
+func newLlamaText(api *llamaAPI, model string) (_ *llamaText, err error) {
 	if api.gpu == "" {
 		return nil, fmt.Errorf("%w: ggml found no %s GPU", errLlamaUnavailable, llamaBackend)
 	}
@@ -374,23 +399,22 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 
 func loadLlamaModel(api *llamaAPI, model string) (uintptr, error) {
 	params := api.modelDefaults()
+	// -1 offloads every model layer to the GPU.
 	params.setInt32(modelNGPULayers, -1)
-	// Keep the input layer's tables on the GPU too, so the first layer does
-	// not run on the CPU and copy its output to the GPU on every call.
-	device := api.deviceByType(ggmlDeviceGPU)
-	if device == 0 {
-		device = api.deviceByType(ggmlDeviceIGPU)
-	}
-	overrides := []llamaTensorOverride{{&llamaInputTables[0], api.deviceBuffer(device)}, {}}
-	// llama.cpp reads the overrides only while it loads the model.
 	var pinner runtime.Pinner
-	pinner.Pin(&llamaInputTables[0])
-	pinner.Pin(&overrides[0])
-	params.setPointer(modelTensorOverrides, unsafe.Pointer(&overrides[0]))
+	defer pinner.Unpin()
+	if api.gpuBuffer != 0 {
+		// Keep the input layer's tables on the GPU too, so the first layer does
+		// not run on the CPU and copy its output to the GPU on every call.
+		overrides := []llamaTensorOverride{{pattern: &llamaInputTables[0], buffer: api.gpuBuffer}, {}}
+		// llama.cpp reads the overrides only while it loads the model.
+		pinner.Pin(&llamaInputTables[0])
+		pinner.Pin(&overrides[0])
+		params.setPointer(modelTensorOverrides, unsafe.Pointer(&overrides[0]))
+	}
 	handle := api.loadModel(model, params)
-	pinner.Unpin()
 	if handle == 0 {
-		return 0, fmt.Errorf("llama.cpp could not load %s: %s", filepath.Base(model), api.lastLog())
+		return 0, api.errorWithLog("llama.cpp could not load %s", filepath.Base(model))
 	}
 	return handle, nil
 }
@@ -416,7 +440,7 @@ func (t *llamaText) initContexts() error {
 	for range llamaContexts {
 		handle := t.api.initContext(t.model, params)
 		if handle == 0 {
-			return fmt.Errorf("llama.cpp could not create a context: %s", t.api.lastLog())
+			return t.api.errorWithLog("llama.cpp could not create a context")
 		}
 		c := newLlamaContext(handle)
 		t.contexts = append(t.contexts, c)
@@ -468,7 +492,7 @@ func (t *llamaText) inferBatch(ctx context.Context, ids [][]int) ([][]float32, e
 	defer func() { t.idle <- c }()
 	status := t.api.encode(c.handle, c.prepareBatch(ids))
 	if status != 0 {
-		return nil, fmt.Errorf("llama.cpp inference failed with status %d: %s", status, t.api.lastLog())
+		return nil, t.api.errorWithLog("llama.cpp inference failed with status %d", status)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
