@@ -838,3 +838,17 @@ func TestLiteralPreSidecarClaudeFixtureAdoption(t *testing.T) {
 	_, err = os.Stat(ownershipPath(path))
 	require.NoError(t, err)
 }
+
+func TestForeignHookNamesWindowsCommandHoldingMarker(t *testing.T) {
+	windows := "& 'other.exe' " + testMarker
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":"`+windows+`"},{"type":"command","command":"/opt/other","commandWindows":"& 'other.exe'"}`)
+
+	result, err := Install(AgentClaude, claudeOptions(path))
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.Equal(t, []ForeignHook{{Event: "SessionStart", Command: "/opt/other", CommandWindows: windows}}, result.Foreign)
+
+	check, err := Check(t.Context(), AgentClaude, claudeOptions(path))
+	require.NoError(t, err)
+	assert.Equal(t, CheckForeign, check.State)
+	assert.Contains(t, check.Reason, strconv.Quote(windows))
+}

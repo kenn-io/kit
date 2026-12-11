@@ -179,23 +179,15 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if err != nil {
 			status.State, status.Reason = StateFailed, err.Error()
 		}
-		// A refusal names its own config, which a wrapped install can take
-		// from a different item than the one checked.
-		refusal, _ := errors.AsType[*foreignRefusalError](installForeign[i])
-		switch {
-		case installForeign[i] == nil:
-		case status.State != StateForeign:
-			// The check's step was for another state.
+		if installForeign[i] != nil && status.State != StateForeign {
+			// The check's step was for another state; a refusal names its own
+			// config, which a wrapped install can take from another item.
 			status.State, status.Reason, status.NextStep = StateForeign, installForeign[i].Error(), ""
-			if refusal != nil {
+			if refusal, ok := errors.AsType[*foreignRefusalError](installForeign[i]); ok {
 				status.NextStep, status.ConfigPath = thenSetup(ctx, refusal.step), refusal.path
 			}
-		case refusal != nil && refusal.path != status.ConfigPath:
-			// Keep the check's own advice and add the refused config's.
-			status.Reason += "; " + refusal.Error()
-			status.NextStep = strings.TrimPrefix(status.NextStep+"; "+thenSetup(ctx, refusal.step), "; ")
 		}
-		if status.State == StateForeign {
+		if status.State == StateForeign && e.item.Install != nil {
 			if status.NextStep == "" {
 				status.NextStep = thenSetup(ctx, "Remove or rename the conflicting entry")
 			}

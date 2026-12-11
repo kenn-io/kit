@@ -461,3 +461,49 @@ func TestSetupForwardedRefusalNamesItsOwnConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, original, data)
 }
+
+func TestSetupForeignHookAdviceTrimsMarker(t *testing.T) {
+	config, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	t.Setenv("HOME", workspace)
+	t.Setenv("USERPROFILE", workspace)
+	t.Chdir(workspace)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	path := filepath.Join(config, "settings.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"example example-hook"}]}]}}`), 0o600))
+	opts := Options{Items: func(agent string) ([]Item, error) {
+		return []Item{Hooks(agent, agenthook.InstallOptions{
+			Executable: executable,
+			Arguments:  []string{"example-hook"},
+			Marker:     " example-hook ",
+			Hooks:      []agenthook.Hook{{Event: agenthook.EventStop}},
+		})}, nil
+	}}
+	for _, args := range [][]string{{"--agent", "claude", "--check"}, {"--agent", "claude"}} {
+		out, err := execute(t.Context(), opts, args...)
+		require.ErrorIs(t, err, ErrNotReady)
+		assert.Contains(t, out, `no longer contains "example-hook"`, args)
+	}
+}
+
+func TestSetupCheckOnlyCustomForeignFallsBackToRepair(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	report, err := Run(t.Context(), Options{
+		Agents:        []string{"claude"},
+		SetupCommand:  "app setup",
+		RepairCommand: "app doctor",
+		Items: func(string) ([]Item, error) {
+			return []Item{{
+				Name: "account",
+				Check: func(context.Context) (Status, error) {
+					return Status{State: StateForeign, Reason: "Another account owns this item"}, nil
+				},
+			}}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	assert.Equal(t, StateForeign, report.Rows[0].State)
+	assert.Equal(t, "app doctor", report.Rows[0].NextStep)
+}

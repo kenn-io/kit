@@ -64,7 +64,7 @@ func thenSetup(ctx context.Context, step string) string {
 }
 
 func hookForeignStep(marker, path string) string {
-	return fmt.Sprintf("Remove these hooks%s, or edit each command so it no longer contains %q", inConfig(" from ", path), marker)
+	return fmt.Sprintf("Remove these hooks%s, or edit each command so it no longer contains %q", inConfig(" from ", path), strings.TrimSpace(marker))
 }
 
 func mcpForeignStep(name, path string) string {
