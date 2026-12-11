@@ -1,6 +1,7 @@
 package embedserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -228,27 +229,30 @@ func (m *models) faceModelFor(ctx context.Context, name string) (*faceModel, err
 }
 
 func (m *models) Close() error {
-	textNames := make([]string, 0, len(m.textSlots))
-	for name := range m.textSlots {
-		textNames = append(textNames, name)
+	textSlots := make([]*textSlot, 0, len(m.textSlots))
+	for _, slot := range m.textSlots {
+		if slot != nil {
+			textSlots = append(textSlots, slot)
+		}
 	}
-	slices.Sort(textNames)
-	faceNames := make([]string, 0, len(m.faceSlots))
-	for name := range m.faceSlots {
-		faceNames = append(faceNames, name)
+	slices.SortFunc(textSlots, func(a, b *textSlot) int { return cmp.Compare(a.spec.Name, b.spec.Name) })
+	faceSlots := make([]*faceSlot, 0, len(m.faceSlots))
+	for _, slot := range m.faceSlots {
+		if slot != nil {
+			faceSlots = append(faceSlots, slot)
+		}
 	}
-	slices.Sort(faceNames)
+	slices.SortFunc(faceSlots, func(a, b *faceSlot) int { return cmp.Compare(a.spec.Name, b.spec.Name) })
 
-	for _, name := range textNames {
-		m.textSlots[name].lock <- struct{}{}
+	for _, slot := range textSlots {
+		slot.lock <- struct{}{}
 	}
-	for _, name := range faceNames {
-		m.faceSlots[name].lock <- struct{}{}
+	for _, slot := range faceSlots {
+		slot.lock <- struct{}{}
 	}
 	m.closed = true
 	var loadedText []*model
-	for _, name := range textNames {
-		slot := m.textSlots[name]
+	for _, slot := range textSlots {
 		if slot.model != nil {
 			loadedText = append(loadedText, slot.model)
 			slot.model = nil
@@ -256,8 +260,7 @@ func (m *models) Close() error {
 		<-slot.lock
 	}
 	var loadedFace []*faceModel
-	for _, name := range faceNames {
-		slot := m.faceSlots[name]
+	for _, slot := range faceSlots {
 		if slot.model != nil {
 			loadedFace = append(loadedFace, slot.model)
 			slot.model = nil

@@ -46,11 +46,6 @@ func loadModel(ctx context.Context, dir, library string) (engine, error) {
 	return openTextModelWithEnv(ctx, defaultEngineEnv(dir, library, embedgpu.Probe(ctx), io.Discard))
 }
 
-func openTextModel(dir, library string) (*model, error) {
-	ctx := context.Background()
-	return openTextModelWithEnv(ctx, defaultEngineEnv(dir, library, embedgpu.Probe(ctx), io.Discard))
-}
-
 func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	library, err := filepath.Abs(env.library)
 	if err != nil {

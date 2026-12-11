@@ -133,7 +133,7 @@ func parseNvidiaProcVersion(content string) string {
 		if !ok {
 			continue
 		}
-		for _, field := range strings.Fields(after) {
+		for field := range strings.FieldsSeq(after) {
 			if isDottedVersion(field) {
 				return field
 			}
