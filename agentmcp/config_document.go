@@ -83,13 +83,14 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 
 // localOnlyFields and urlOnlyFields are the settings that only make sense for
 // one kind of connection; a switch between a local command and a URL drops the
-// old kind's fields and keeps the rest.
+// old kind's fields and keeps the rest. Codex rejects each listed field on the
+// other kind; Claude's headers, headersHelper, and oauth apply to URLs only.
+// Codex accepts scopes on a command, so they stay.
 var (
 	localOnlyFields = []string{"env", "env_vars", "cwd"}
 	urlOnlyFields   = []string{
 		"headers", "headersHelper", "oauth", "http_headers", "env_http_headers",
-		"http_headers_helper", "http_headers_helper_env_vars", "bearer_token_env_var",
-		"auth", "oauth_resource",
+		"http_headers_helper", "bearer_token_env_var", "auth", "oauth_resource",
 	}
 )
 
@@ -104,24 +105,24 @@ func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map
 	if agent == AgentClaude && oldURL && newURL && oldType != newType {
 		return desired
 	}
+	var stale []string
 	if oldURL != newURL {
-		previous = maps.Clone(previous)
-		fields := localOnlyFields
+		stale = localOnlyFields
 		if oldURL {
-			fields = urlOnlyFields
-		}
-		for _, field := range fields {
-			delete(previous, field)
+			stale = urlOnlyFields
 		}
 	}
 	merged := maps.Clone(previous)
 	maps.DeleteFunc(merged, func(k string, v any) bool {
-		return slices.Contains([]string{"command", "args", "url", "type"}, k) || k == "bearer_token_env_var" && v == owned
+		return slices.Contains([]string{"command", "args", "url", "type"}, k) || slices.Contains(stale, k) || k == "bearer_token_env_var" && v == owned
 	})
 	maps.Copy(merged, desired)
 	for _, field := range []string{"env", "headers", "http_headers", "env_http_headers"} {
 		values := map[string]any{}
-		saved, _ := previous[field].(map[string]any)
+		var saved map[string]any
+		if !slices.Contains(stale, field) {
+			saved, _ = previous[field].(map[string]any)
+		}
 		maps.Copy(values, saved)
 		claudeHeaders := agent == AgentClaude && field == "headers"
 		codexBearer := strings.HasSuffix(field, "http_headers") && desired["bearer_token_env_var"] != nil
