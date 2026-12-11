@@ -209,20 +209,6 @@ func (o *ort) check(status uintptr) error {
 	return fmt.Errorf("ONNX Runtime: %s", message)
 }
 
-// stopProfiling writes the profile of a session opened with provider.profile
-// and returns the file's path.
-func (o *ort) stopProfiling() (string, error) {
-	var name *byte
-	if err := o.check(o.endProfiling(o.session, o.allocator, &name)); err != nil {
-		return "", err
-	}
-	if name == nil {
-		return "", errors.New("ONNX Runtime returned no profile file")
-	}
-	path := cString(name)
-	return path, o.check(o.allocatorFree(o.allocator, unsafe.Pointer(name)))
-}
-
 func (o *ort) Close() error {
 	if o.session != 0 {
 		o.releaseSession(o.session)
@@ -345,13 +331,4 @@ func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixel
 		out[i] = append([]float32(nil), unsafe.Slice((*float32)(data), lengths[i])...)
 	}
 	return out, ctx.Err()
-}
-
-// cString copies a NUL-terminated C string.
-func cString(p *byte) string {
-	n := 0
-	for *(*byte)(unsafe.Add(unsafe.Pointer(p), n)) != 0 {
-		n++
-	}
-	return string(unsafe.Slice(p, n))
 }
