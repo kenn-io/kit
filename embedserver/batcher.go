@@ -3,6 +3,7 @@ package embedserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 )
@@ -168,7 +169,7 @@ func (b *batcher) run(items []batchItem) {
 	}
 	vectors, err := b.engine.embedBatch(b.ctx, ids)
 	if err == nil && len(vectors) != len(items) {
-		err = errors.New("embedding batch returned the wrong number of vectors")
+		err = fmt.Errorf("embedding batch returned %d vectors, want %d", len(vectors), len(items))
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -202,11 +203,9 @@ func (b *batcher) finishLocked(job *batchJob, err error) {
 	if err != nil {
 		job.out = nil
 	}
-	for i, pending := range b.pending {
-		if pending == job {
-			b.pending = append(b.pending[:i], b.pending[i+1:]...)
-			break
-		}
+	// slices.Delete clears the vacated slot, so the queue drops its reference.
+	if i := slices.Index(b.pending, job); i >= 0 {
+		b.pending = slices.Delete(b.pending, i, i+1)
 	}
 	close(job.done)
 }
