@@ -288,6 +288,11 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 			data[i].Object = "embedding"
 		}
 	}
+	if local, ok := backend.(*Local); ok {
+		if hint := local.h.batchItemsHint(); hint > 0 {
+			w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	out := map[string]any{"model": req.Model, "data": data}
 	if openai {

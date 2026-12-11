@@ -18,7 +18,12 @@ import (
 // Options configures the foreground server. DataDir defaults to DefaultDir,
 // Listen defaults to 127.0.0.1:0, and Library defaults beside the executable.
 // Runtime records use the kit-embed prefix in DataDir.
-type Options struct{ DataDir, Listen, Library string }
+type Options struct {
+	DataDir, Listen, Library string
+	// OnCPUText, if non-nil, runs once when a text model loads on the CPU
+	// rather than a GPU.
+	OnCPUText func()
+}
 
 // DefaultDir returns the shared per-user embeddings data directory.
 func DefaultDir() (string, error) {
@@ -87,6 +92,9 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	engine, err := load(ctx, opts.DataDir, opts.Library)
 	if err != nil {
 		return err
+	}
+	if m, ok := engine.(*models); ok {
+		m.onCPUText = opts.OnCPUText
 	}
 	var path string
 	defer func() {

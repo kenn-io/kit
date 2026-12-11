@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 
+	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
 )
 
@@ -25,6 +27,18 @@ type handler struct {
 	// batches runs text for engines that batch; it is nil for the others.
 	batches *batcher
 }
+
+type batchHintEngine interface {
+	batchItemsHint() int
+}
+
+func (h *handler) batchItemsHint() int {
+	if hint, ok := h.engine.(batchHintEngine); ok {
+		return hint.batchItemsHint()
+	}
+	return 0
+}
+
 type request struct {
 	Model      string          `json:"model"`
 	Input      json.RawMessage `json:"input"`
@@ -117,6 +131,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "encode failed", http.StatusInternalServerError)
 		return
+	}
+	if hint := h.batchItemsHint(); hint > 0 {
+		w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(data)
