@@ -58,6 +58,7 @@ After showing its consent screen, an app can call `ApproveNewCodexHooks` around
 installation and read the returned readiness status. Serialize hook config edits
 during the call. The check must report the same workspace supplied to the call;
 for a `Hooks` item, set `InstallOptions.WorkspaceDir` to that workspace.
+The check must run in this process; a subprocess check cannot report, so approval returns an error and the hooks stay for review in `/hooks`.
 Use `WithCodexExecutable` on the context when Codex is outside `PATH`. If the
 check or trust write fails after installation, a retry treats those hooks as
 pre-existing; review them in Codex with `/hooks`.

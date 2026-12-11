@@ -53,6 +53,8 @@ func WithCodexExecutable(ctx context.Context, path string) context.Context {
 // application has obtained consent. Callers must serialize hook config edits.
 // The check must report the same workspace as workspace. For Hooks items, set
 // InstallOptions.WorkspaceDir to workspace.
+// The check must run in this process; a subprocess check cannot report, so
+// approval returns an error and the hooks stay for review in /hooks.
 // The returned status reports any hooks that still need review in /hooks.
 // If the check or trust write fails after installation, a retry treats those
 // hooks as pre-existing; review them in Codex with /hooks.
