@@ -17,7 +17,7 @@
 // Serve prints its ready URL to stderr. Cancellation closes connections and waits
 // for active inference before releasing native resources and removing its record.
 // kennembed runs in the foreground until Ctrl-C or SIGTERM with the default
-// data dir and listen address. ONNX Runtime must provide API 23 or newer,
+// data dir and listen address. ONNX Runtime must provide API 24 or newer,
 // tested with 1.32.0. The caller installs that library beside the executable
 // or supplies Options.Library. On Linux and Apple silicon, llama.cpp and ggml
 // staged beside it run the text model on a Vulkan or Metal GPU, and ONNX
