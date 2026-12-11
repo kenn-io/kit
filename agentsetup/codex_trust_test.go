@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agenthook"
@@ -597,8 +598,14 @@ func TestApproveNewCodexHooks(t *testing.T) {
 			data, err := os.ReadFile(log)
 			if tc.wantWrite {
 				require.NoError(t, err)
-				assert.Contains(t, string(data), fresh.Key)
-				assert.NotContains(t, string(data), old.Key)
+				var request struct {
+					Edits []struct {
+						KeyPath string `json:"keyPath"`
+					} `json:"edits"`
+				}
+				require.NoError(t, json.Unmarshal(data, &request))
+				require.Len(t, request.Edits, 1)
+				assert.Equal(t, toml.Key{"hooks", "state", fresh.Key, "trusted_hash"}.String(), request.Edits[0].KeyPath)
 				assert.Equal(t, 2, calls)
 			} else {
 				require.ErrorIs(t, err, os.ErrNotExist)
@@ -638,7 +645,16 @@ func TestApproveNewCodexHooksExecutable(t *testing.T) {
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	item := Hooks("codex", agenthook.InstallOptions{WorkspaceDir: dir, Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}})
-	ctx := WithCodexExecutable(t.Context(), executable)
+	processDir := t.TempDir()
+	data, err := os.ReadFile(executable)
+	require.NoError(t, err)
+	name := "codex"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(processDir, name), data, 0o700))
+	t.Chdir(processDir)
+	ctx := WithCodexExecutable(t.Context(), "."+string(filepath.Separator)+name)
 	status, err := ApproveNewCodexHooks(ctx, dir, func(ctx context.Context) error {
 		if err := item.Install(ctx); err != nil {
 			return err
@@ -647,7 +663,7 @@ func TestApproveNewCodexHooksExecutable(t *testing.T) {
 	}, item.Check)
 	require.NoError(t, err)
 	assert.Equal(t, StateUntrusted, status.State)
-	data, err := os.ReadFile(log)
+	data, err = os.ReadFile(log)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "trusted_hash")
 }

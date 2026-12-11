@@ -43,7 +43,8 @@ func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
 }
 
 // WithCodexExecutable selects the Codex executable used for hook checks and approval.
-// An empty path uses codex on PATH.
+// An empty path uses codex on PATH. Relative paths are resolved from the process
+// directory when approval starts.
 func WithCodexExecutable(ctx context.Context, path string) context.Context {
 	return codexapp.WithExecutable(ctx, path)
 }
@@ -56,6 +57,14 @@ func WithCodexExecutable(ctx context.Context, path string) context.Context {
 // If the check or trust write fails after installation, a retry treats those
 // hooks as pre-existing; review them in Codex with /hooks.
 func ApproveNewCodexHooks(ctx context.Context, workspace string, install func(context.Context) error, check func(context.Context) (Status, error)) (Status, error) {
+	executable := codexapp.Executable(ctx)
+	if !filepath.IsAbs(executable) && strings.ContainsAny(executable, string(filepath.Separator)+"/") {
+		path, err := filepath.Abs(executable)
+		if err != nil {
+			return Status{}, fmt.Errorf("resolve Codex executable: %w", err)
+		}
+		ctx = codexapp.WithExecutable(ctx, path)
+	}
 	cwd, err := filepath.Abs(workspace)
 	if err != nil {
 		return Status{}, fmt.Errorf("resolve workspace: %w", err)
