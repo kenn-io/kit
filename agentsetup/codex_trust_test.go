@@ -684,3 +684,71 @@ func TestApproveNewCodexHooksRetry(t *testing.T) {
 	_, err = os.Stat(log)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestApproveNewCodexHooksExecution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX hook fixture")
+	}
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("Codex CLI is required for native conformance")
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(key, dir)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("CODEX_API_KEY", "test-key")
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"test\"\n[model_providers.test]\nname = \"test\"\nbase_url = \"http://127.0.0.1:1/v1\"\nenv_key = \"CODEX_API_KEY\"\nwire_api = \"responses\"\nrequest_max_retries = 0\nstream_max_retries = 0\n[features]\nplugins = false\n"), 0o600))
+	marker := filepath.Join(dir, "ran")
+	script := filepath.Join(dir, "hook")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf ran > \"$HOOK_MARKER\"\n"), 0o700))
+	t.Setenv("HOOK_MARKER", marker)
+	item := Hooks("codex", agenthook.InstallOptions{Executable: script, Arguments: []string{"owned-marker"}, Marker: "owned-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventSessionStart}}})
+	status, err := ApproveNewCodexHooks(t.Context(), dir, item.Install, item.Check)
+	require.NoError(t, err)
+	require.Equal(t, StateOK, status.State)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "codex", "exec", "--skip-git-repo-check", "--ephemeral", "test")
+	output, _ := cmd.CombinedOutput()
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err, "Codex output: %s", output)
+	assert.Equal(t, "ran", string(data))
+}
+
+func TestApproveNewCodexHooksHandEdited(t *testing.T) {
+	if _, err := exec.LookPath("codex"); err != nil {
+		t.Skip("Codex CLI is required for native conformance")
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(key, dir)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[features]\nplugins = false\n"), 0o600))
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	item := Hooks("codex", agenthook.InstallOptions{Executable: executable, Arguments: []string{"owned-marker"}, Marker: "owned-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}})
+	require.NoError(t, item.Install(t.Context()))
+	path := filepath.Join(dir, "hooks.json")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	edited := strings.Replace(string(data), "owned-marker", "owned-marker --manual", 1)
+	require.NotEqual(t, string(data), edited)
+	require.NoError(t, os.WriteFile(path, []byte(edited), 0o600))
+	before, err := snapshot(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	status, err := ApproveNewCodexHooks(t.Context(), dir, func(context.Context) error { return nil }, item.Check)
+	require.NoError(t, err)
+	assert.NotEqual(t, StateOK, status.State)
+	after, err := snapshot(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	assert.Equal(t, before[0].TrustStatus, after[0].TrustStatus)
+	assert.NotEqual(t, "trusted", after[0].TrustStatus)
+}
