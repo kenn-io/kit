@@ -23,23 +23,21 @@ func start(args []string, serve func(context.Context, embedserver.Options) error
 	return run(args, withCores(serve))
 }
 
-// withCores sets GOMAXPROCS from the cpu-cores file in the data directory the
-// flags resolved, before serve starts.
+// withCores sets GOMAXPROCS from the cpu-cores file in the shared embeddings
+// directory, whatever -data-dir says, before serve starts.
 func withCores(serve func(context.Context, embedserver.Options) error) func(context.Context, embedserver.Options) error {
 	return func(ctx context.Context, opts embedserver.Options) error {
-		applyCores(opts.DataDir)
+		applyCores()
 		return serve(ctx, opts)
 	}
 }
 
 // applyCores caps the file's count at the machine's CPUs. An unreadable file
 // is reported and gives one core.
-func applyCores(dir string) {
-	if dir == "" {
-		var err error
-		if dir, err = embedlocal.DefaultDir(); err != nil {
-			return
-		}
+func applyCores() {
+	dir, err := embedlocal.DefaultDir()
+	if err != nil {
+		return
 	}
 	n, err := embedlocal.Cores(dir)
 	if err != nil {
@@ -49,7 +47,7 @@ func applyCores(dir string) {
 }
 
 // lowerToBackground starts on one core at the lowest OS priority; withCores
-// raises the core count once the data directory is known. On Linux,
+// raises the core count once the shared directory is read. On Linux,
 // SCHED_IDLE yields only to work in kennembed's own cgroup.
 // A failed priority change is reported and serving continues.
 func lowerToBackground() {
