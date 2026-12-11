@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"go.kenn.io/kit/lint/internal/astutil"
 )
 
 // Analyzer enforces canonical testify names. Local helpers are optional.
@@ -141,10 +143,10 @@ func analyzeBody(pass *analysis.Pass, body *ast.BlockStmt, tName string, imports
 				}
 				if ident, ok := node.Lhs[i].(*ast.Ident); ok {
 					if isAssertNewCall(pass, rhs, tName) {
-						assertHelper.add(identObject(pass, ident))
+						assertHelper.add(astutil.IdentObject(pass, ident))
 					}
 					if isRequireNewCall(pass, rhs, tName) {
-						requireHelper.add(identObject(pass, ident))
+						requireHelper.add(astutil.IdentObject(pass, ident))
 					}
 				}
 			}
@@ -154,10 +156,10 @@ func analyzeBody(pass *analysis.Pass, body *ast.BlockStmt, tName string, imports
 					continue
 				}
 				if isAssertNewCall(pass, value, tName) {
-					assertHelper.add(identObject(pass, node.Names[i]))
+					assertHelper.add(astutil.IdentObject(pass, node.Names[i]))
 				}
 				if isRequireNewCall(pass, value, tName) {
-					requireHelper.add(identObject(pass, node.Names[i]))
+					requireHelper.add(astutil.IdentObject(pass, node.Names[i]))
 				}
 			}
 		case *ast.CallExpr:
@@ -227,16 +229,6 @@ func (s *helperState) has(obj types.Object) bool {
 	}
 	_, ok := s.objs[obj]
 	return ok
-}
-
-func identObject(pass *analysis.Pass, ident *ast.Ident) types.Object {
-	if ident == nil {
-		return nil
-	}
-	if obj := pass.TypesInfo.Defs[ident]; obj != nil {
-		return obj
-	}
-	return pass.TypesInfo.Uses[ident]
 }
 
 func isAssertNewCall(pass *analysis.Pass, expr ast.Expr, tName string) bool {

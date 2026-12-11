@@ -7,6 +7,8 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
+
+	"go.kenn.io/kit/lint/internal/astutil"
 )
 
 func testifyName(path string) string {
@@ -75,7 +77,7 @@ func renameObject(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 	var edits []analysis.TextEdit
 	ast.Inspect(file, func(n ast.Node) bool {
 		ident, ok := n.(*ast.Ident)
-		if ok && identObject(pass, ident) == obj {
+		if ok && astutil.IdentObject(pass, ident) == obj {
 			edits = append(edits, analysis.TextEdit{Pos: ident.Pos(), End: ident.End(), NewText: []byte(name)})
 		}
 		return true
@@ -164,7 +166,7 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 			body = candidate
 		}
 		if stmt, ok := n.(*ast.AssignStmt); ok && len(stmt.Lhs) == 1 && len(stmt.Rhs) == 1 {
-			if ident, ok := stmt.Lhs[0].(*ast.Ident); ok && identObject(pass, ident) == obj {
+			if ident, ok := stmt.Lhs[0].(*ast.Ident); ok && astutil.IdentObject(pass, ident) == obj {
 				declaration = stmt
 			}
 		}
@@ -206,13 +208,13 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 			return true
 		}
 		ident, ok := sel.X.(*ast.Ident)
-		if !ok || identObject(pass, ident) != obj {
+		if !ok || astutil.IdentObject(pass, ident) != obj {
 			return true
 		}
 		for _, scope := range pass.TypesInfo.Scopes {
 			if scope.Contains(call.Pos()) {
 				_, resolved := scope.LookupParent(arg.Name, call.Pos())
-				if resolved != nil && resolved != identObject(pass, arg) {
+				if resolved != nil && resolved != astutil.IdentObject(pass, arg) {
 					argumentVisible = false
 				}
 			}

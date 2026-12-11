@@ -2304,7 +2304,7 @@ func (fc *funcChecker) applyTargets(objs []types.Object, discard []bool, rhs []a
 			if len(slot) > 0 {
 				fc.markReturnedCallables(slot, true)
 			}
-			if isTestingType(obj.Type(), "T", "TB") {
+			if astutil.IsTestingType(obj.Type(), "T", "TB") {
 				state.testAliases[obj] = nil
 			}
 			setWallOrigin(state, obj, flags)
@@ -2389,7 +2389,7 @@ func (fc *funcChecker) applyArgOrigins(objs []types.Object, origins []argOrigin,
 		}
 		orig := origins[i]
 		state.assignCallables(obj, orig.callables)
-		if isTestingType(obj.Type(), "T", "TB") {
+		if astutil.IsTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = orig.testTarget
 		}
 		setWallOrigin(state, obj, orig.flags)
@@ -2416,7 +2416,7 @@ func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
 	if obj := fc.identObj(expr); obj != nil {
 		delete(state.origins, obj)
 		state.assignCallables(obj, nil)
-		if isTestingType(obj.Type(), "T", "TB") {
+		if astutil.IsTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = nil
 		}
 		fc.markPostWritten(obj)
@@ -3378,7 +3378,7 @@ func bodyWritesBytes(pass *analysis.Pass, body *ast.BlockStmt) bool {
 			if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok {
 				switch sel.Sel.Name {
 				case "Write", "WriteByte", "WriteRune", "WriteString":
-					if pkg, name, _, ok := namedTypeInfo(pass.TypesInfo.TypeOf(sel.X)); ok &&
+					if pkg, name, _, ok := astutil.NamedTypeInfo(pass.TypesInfo.TypeOf(sel.X)); ok &&
 						(pkg+"."+name == "bytes.Buffer" || pkg+"."+name == "strings.Builder" || pkg+"."+name == "bufio.Writer") {
 						found = true
 						return false
@@ -4016,31 +4016,7 @@ func isTestFunc(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 		return false
 	}
 	sig, ok := obj.Type().(*types.Signature)
-	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 0 && isTestingType(sig.Params().At(0).Type(), "T")
-}
-
-func namedTypeInfo(typ types.Type) (pkgPath, name string, isPtr, ok bool) {
-	if typ == nil {
-		return "", "", false, false
-	}
-	typ = types.Unalias(typ)
-	if ptr, pOK := typ.(*types.Pointer); pOK {
-		isPtr = true
-		typ = types.Unalias(ptr.Elem())
-	}
-	named, nOK := typ.(*types.Named)
-	if !nOK || named.Obj().Pkg() == nil {
-		return "", "", false, false
-	}
-	return named.Obj().Pkg().Path(), named.Obj().Name(), isPtr, true
-}
-
-func isTestingType(typ types.Type, names ...string) bool {
-	pkg, name, isPtr, ok := namedTypeInfo(typ)
-	if !ok || pkg != "testing" || !slices.Contains(names, name) {
-		return false
-	}
-	return (name == "T") == isPtr
+	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 0 && astutil.IsTestingType(sig.Params().At(0).Type(), "T")
 }
 
 func testingParamObj(pass *analysis.Pass, params *ast.FieldList) types.Object {
@@ -4049,7 +4025,7 @@ func testingParamObj(pass *analysis.Pass, params *ast.FieldList) types.Object {
 	}
 	for _, field := range params.List {
 		for _, name := range field.Names {
-			if obj := pass.TypesInfo.Defs[name]; name.Name != "_" && obj != nil && isTestingType(obj.Type(), "T", "TB") {
+			if obj := pass.TypesInfo.Defs[name]; name.Name != "_" && obj != nil && astutil.IsTestingType(obj.Type(), "T", "TB") {
 				return obj
 			}
 		}
@@ -4070,7 +4046,7 @@ func isNamedTypeMethod(pass *analysis.Pass, call *ast.CallExpr, pkgPath, typeNam
 	if !ok || sig.Recv() == nil {
 		return false
 	}
-	pkg, name, _, ok := namedTypeInfo(sig.Recv().Type())
+	pkg, name, _, ok := astutil.NamedTypeInfo(sig.Recv().Type())
 	return ok && pkg == pkgPath && name == typeName
 }
 
