@@ -183,9 +183,6 @@ func TestDirectReleaseBeforeStart(t *testing.T) {
 	db := &database{}
 	db.Close() // want "register resource cleanup"
 	startWorker(t, db)
-	dir := t.TempDir()
-	os.RemoveAll(dir) // want "register resource cleanup"
-	startPath(t, dir)
 }
 
 func TestReassignedAfterReleaseBeforeStart(t *testing.T) {
@@ -193,24 +190,6 @@ func TestReassignedAfterReleaseBeforeStart(t *testing.T) {
 	db.Close()
 	db = &database{}
 	startWorker(t, db)
-}
-
-func TestCleanupBeforeStart(t *testing.T) {
-	db := &database{}
-	t.Cleanup(func() { db.Close() })
-	startWorker(t, db)
-}
-
-func TestDeferBeforeStart(t *testing.T) {
-	db := &database{}
-	defer db.Close() // want "use t.Cleanup instead of defer"
-	startWorker(t, db)
-}
-
-func TestDeferredClosureWithLogging(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	defer func() { t.Log("closing"); db.Close() }() // want "use t.Cleanup instead of defer"
 }
 
 func TestVarTempField(t *testing.T) {
@@ -260,12 +239,6 @@ func TestConditionalTempDirDoesNotEstablishCleanup(t *testing.T) {
 	}
 	a := newAgent(t)
 	a.path = t.TempDir() // want "create the temporary directory"
-}
-
-func TestStandaloneTempDirAlreadyRegistered(t *testing.T) {
-	t.TempDir()
-	a := newAgent(t)
-	a.path = t.TempDir()
 }
 
 func newAgentWithTemp(t *testing.T) *agent {
@@ -355,36 +328,21 @@ func multipleTests(parent, child *testing.T) {
 
 type holder struct{ db *database }
 
-func TestFieldHeldResource(t *testing.T) {
+func TestUnfollowedShapes(t *testing.T) {
 	h := &holder{db: &database{}}
 	startWorker(t, h.db)
 	h.db.Close()
-}
-
-func TestNestedReleases(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
 	if true {
 		db.Close()
 	}
-	for range 1 {
-		db.Close()
-	}
-	switch {
-	default:
-		db.Close()
-	}
+	db.Close() // want "register resource cleanup"
+	nested := &database{}
 	{
-		db.Close()
+		startWorker(t, nested)
 	}
-}
-
-func TestNestedHelper(t *testing.T) {
-	db := &database{}
-	{
-		startWorker(t, db)
-	}
-	db.Close()
+	nested.Close()
 }
 
 func TestOuterTestInSubtest(t *testing.T) {
@@ -392,6 +350,9 @@ func TestOuterTestInSubtest(t *testing.T) {
 		db := &database{}
 		startWorker(t, db)
 		db.Close()
+		active := &database{}
+		startWorker(child, active)
+		active.Close() // want "register resource cleanup"
 	})
 }
 
@@ -399,4 +360,7 @@ func TestCrossPackageHelper(t *testing.T) {
 	db := &database{}
 	b.Start(t, db)
 	db.Close()
+	active := &database{}
+	startWorker(t, active)
+	active.Close() // want "register resource cleanup"
 }

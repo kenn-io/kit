@@ -67,7 +67,7 @@ func run(pass *analysis.Pass) (any, error) {
 				}
 				if i := cleanupIndex(pass, fn.Body, target); i >= 0 {
 					indexes[idx] = true
-					temp[idx] = len(tempDirCalls(pass, map[types.Object]bool{target: true}, fn.Body.List[:i])) > 0
+					temp[idx] = firstTempDir(pass, map[types.Object]bool{target: true}, fn.Body.List[:i]) != 0
 				}
 				idx++
 			}
@@ -129,7 +129,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	var components []component
 	var releases []release
 	temps := map[types.Object]*ast.CallExpr{}
-	firstTemp := firstPos(tempDirCalls(pass, tests, body.List))
+	firstTemp := firstTempDir(pass, tests, body.List)
 	for _, stmt := range body.List {
 		markStopped(pass, components, stmt)
 		if d, ok := stmt.(*ast.DeferStmt); ok {
@@ -282,20 +282,19 @@ func cleanupIndex(pass *analysis.Pass, body *ast.BlockStmt, target types.Object)
 	return -1
 }
 
-// tempDirCalls returns the TempDir calls on a test in the statements' expressions, skipping function literals.
-func tempDirCalls(pass *analysis.Pass, tests map[types.Object]bool, stmts []ast.Stmt) []*ast.CallExpr {
-	var calls []*ast.CallExpr
+// firstTempDir returns the position of the first TempDir call on a test in the statements' expressions, skipping function literals, or zero.
+func firstTempDir(pass *analysis.Pass, tests map[types.Object]bool, stmts []ast.Stmt) (first token.Pos) {
 	for _, stmt := range stmts {
 		for _, a := range statementAssignments(stmt) {
 			for _, expr := range a.Rhs {
 				ast.Inspect(expr, func(n ast.Node) bool {
-					if _, ok := n.(*ast.FuncLit); ok {
+					if _, ok := n.(*ast.FuncLit); ok || first != 0 {
 						return false
 					}
 					if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "TempDir") {
 						recv, _ := astutil.TestingCallReceiver(pass, call)
 						if tests[astutil.IdentObject(pass, recv)] {
-							calls = append(calls, call)
+							first = call.Pos()
 						}
 					}
 					return true
@@ -303,7 +302,7 @@ func tempDirCalls(pass *analysis.Pass, tests map[types.Object]bool, stmts []ast.
 			}
 		}
 	}
-	return calls
+	return first
 }
 
 // statementAssignments exposes calls uniformly; expression statements have a nil destination.
@@ -483,16 +482,6 @@ func markStopped(pass *analysis.Pass, components []component, stmt ast.Stmt) {
 			c.stopped = call.End()
 		}
 	}
-}
-
-// firstPos returns the earliest position of the calls, or zero when there are none.
-func firstPos(calls []*ast.CallExpr) (first token.Pos) {
-	for _, call := range calls {
-		if first == 0 || call.Pos() < first {
-			first = call.Pos()
-		}
-	}
-	return first
 }
 
 // resultObjects returns the variables receiving the call results flagged in want.
