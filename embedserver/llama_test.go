@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"unsafe"
 
@@ -400,22 +401,22 @@ func TestLlamaClosesHandleOnMissingSymbols(t *testing.T) {
 	}
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "unloaded")
-	t.Setenv("KIT_LLAMA_TEST_UNLOADED", marker)
 	source := filepath.Join(dir, "stub.c")
 	library := filepath.Join(dir, llamaLibrary)
-	require.NoError(t, os.WriteFile(source, []byte(`
+	// The path is compiled in rather than passed through the environment:
+	// without cgo, os.Setenv does not reach the C library's getenv.
+	// strconv.Quote's escapes are valid in a C string literal for this ASCII
+	// temporary path.
+	stub := `
 #include <stdio.h>
-#include <stdlib.h>
 
 __attribute__((destructor))
 static void on_unload(void) {
-    const char *path = getenv("KIT_LLAMA_TEST_UNLOADED");
-    if (path != NULL) {
-        FILE *f = fopen(path, "w");
-        if (f != NULL) fclose(f);
-    }
+    FILE *f = fopen(` + strconv.Quote(marker) + `, "w");
+    if (f != NULL) fclose(f);
 }
-`), 0o600))
+`
+	require.NoError(t, os.WriteFile(source, []byte(stub), 0o600))
 	output, err := exec.CommandContext(t.Context(), compiler, "-shared", "-fPIC", "-o", library, source).CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	_, err = openLlamaAPI(dir)
