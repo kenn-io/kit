@@ -155,7 +155,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 	require.Equal(t, "locked\n", line)
 	got, err := Inspect(t.Context(), Options{DataDir: dir, SkipOllama: true})
 	require.NoError(t, err)
-	wantBytes := int64(bundleDownloadBytes)
+	wantBytes := bundleDownloadBytes
 	for _, asset := range embedassets.ModelAssets() {
 		wantBytes += asset.Size
 	}

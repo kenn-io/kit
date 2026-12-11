@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 
 	"go.kenn.io/kit/embedserver"
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 func main() {
@@ -17,9 +19,17 @@ func main() {
 }
 
 func run(args []string, serve func(context.Context, embedserver.Options) error) int {
+	if len(args) == 1 && args[0] == embedserver.NativeWorkerArgument {
+		if err := embedserver.ServeNativeWorker(context.Background(), os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "kennembed: native worker:", err)
+			return 1
+		}
+		return 0
+	}
 	flags := flag.NewFlagSet("kennembed", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	var opts embedserver.Options
+	probe := flags.Bool("probe-gpu", false, "report available GPU runtime packs as JSON and exit")
 	flags.StringVar(&opts.Listen, "listen", "", "loopback listen address (default 127.0.0.1:0)")
 	flags.StringVar(&opts.DataDir, "data-dir", "", "data directory (default embedserver.DefaultDir)")
 	flags.StringVar(&opts.Library, "library", "", "ONNX Runtime library path (default beside the executable)")
@@ -36,6 +46,12 @@ func run(args []string, serve func(context.Context, embedserver.Options) error) 
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *probe {
+		if err := json.MarshalWrite(os.Stdout, embedgpu.Probe(ctx)); err != nil {
+			return 1
+		}
+		return 0
+	}
 
 	if err := serve(ctx, opts); err != nil {
 		return 1

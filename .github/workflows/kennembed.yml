@@ -21,7 +21,7 @@ jobs:
           - os: windows
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 13
+    timeout-minutes: 45
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       TARGET_OS: ${{ matrix.os }}
@@ -32,6 +32,10 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-python@v6.1.0
+        if: matrix.os == 'windows'
+        with:
+          python-version: '3.14'
       - name: Build both architectures and package runtime dependencies
         shell: python
         run: |
@@ -52,6 +56,8 @@ jobs:
           for arch in ('amd64', 'arm64'):
               bundle = pathlib.Path(os.environ['RUNNER_TEMP']) / ('kennembed-' + arch) / 'bundle'
               subprocess.run(['python', str(source / '.github/scripts/stage-onnx.py'), '--os', target, '--arch', arch, '--output', str(bundle), '--cache-dir', os.environ['RUNNER_TEMP']], cwd=source, check=True)
+              if target == 'windows' and arch == 'amd64':
+                  subprocess.run(['python', str(source / '.github/scripts/stage-nvidia.py'), '--bundle', str(bundle), '--output', str(output.resolve()), '--cache-dir', os.environ['RUNNER_TEMP'], '--version', version], cwd=source, check=True)
               executable = bundle / ('kennembed.exe' if target == 'windows' else 'kennembed')
               subprocess.run(['go', 'build', '-trimpath', '-buildvcs=true', '-o', str(executable), './cmd/kennembed'], env=dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0'), cwd=source, check=True)
               metadata = subprocess.check_output(['go', 'version', '-m', str(executable)], text=True)
@@ -110,5 +116,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          sha256sum kennembed_* > SHA256SUMS
-          gh release upload "$RELEASE_TAG" kennembed_* SHA256SUMS
+          sha256sum kennembed_* kennembed-pack_* > SHA256SUMS
+          gh release upload "$RELEASE_TAG" kennembed_* kennembed-pack_* SHA256SUMS

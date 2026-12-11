@@ -3,7 +3,7 @@
 // Call Install with the shared directory chosen by server discovery and startup
 // and an app-owned Confirm callback. The callback receives approximate missing bytes
 // before network access. A fresh install needs about 275 MB of model files plus
-// a 20 MB bundle allowance. When only an older complete bundle is cached, an
+// a platform runtime allowance. When only an older complete bundle is cached, an
 // approved install downloads the pinned bundle. If the model files are complete,
 // Install returns the older bundle when approval is absent or the bundle
 // download fails. Failed confirmation or bundle download returns an error if
@@ -49,6 +49,7 @@ type InstallOptions struct {
 	// reports zero with the total download size, and later calls follow each
 	// chunk read from the network. If an optional bundle upgrade fails, the
 	// total changes to bytes already downloaded plus remaining model bytes.
+	// A new bundle's hardware probe can add a GPU runtime pack to that total.
 	// Progress runs on the installing goroutine and should return quickly.
 	Progress func(downloaded, total int64)
 }
@@ -69,7 +70,12 @@ func (p *downloadProgress) Write(b []byte) (int, error) {
 type Installation struct{ Executable, DataDir string }
 
 // Bundle downloads include a platform-dependent native runtime and executable.
-const bundleDownloadBytes = 20_000_000
+var bundleDownloadBytes = func() int64 {
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		return 2_500_000_000
+	}
+	return 20_000_000
+}()
 
 const (
 	installLockPrefix  = "kit-embed-install"
@@ -134,7 +140,17 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		modelBytes += a.Size
 	}
 	canFallback := older && len(missing) == 0
-	if ready && !older && len(missing) == 0 {
+	var gpu gpuPlan
+	if ready && !older {
+		gpu, err = planGPU(ctx, bundle)
+		if err != nil {
+			return Installation{}, err
+		}
+	}
+	if ready && !older && len(missing) == 0 && gpu.bytes == 0 {
+		if err := installGPU(ctx, nil, bundle, "", gpu, nil); err != nil {
+			return Installation{}, err
+		}
 		return result, nil
 	}
 	var bundleAsset embedassets.Asset
@@ -148,8 +164,11 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 			return Installation{}, bundleErr
 		}
 	}
-	size := modelBytes
+	size := modelBytes + gpu.bytes
 	if !ready || older {
+		// The new executable must be downloaded before it can probe hardware.
+		// Include a conservative runtime allowance in the one existing approval;
+		// exact progress is adjusted after the verified bundle is inspected.
 		size += bundleDownloadBytes
 	}
 	if opts.Confirm == nil {
@@ -228,6 +247,22 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 				counter.report(counter.downloaded, counter.total)
 			}
 		}
+		gpu, err = planGPU(ctx, filepath.Dir(result.Executable))
+		if err != nil {
+			return Installation{}, err
+		}
+	}
+	if opts.Progress != nil && gpu.enabled && (gpu.bytes > 0 || modelBytes > 0) {
+		counter, ok := progress.(*downloadProgress)
+		if !ok {
+			counter = &downloadProgress{report: opts.Progress}
+			progress = counter
+		}
+		counter.total = counter.downloaded + modelBytes + gpu.bytes
+		counter.report(counter.downloaded, counter.total)
+	}
+	if err := installGPU(ctx, httpClient, filepath.Dir(result.Executable), stage, gpu, progress); err != nil {
+		return Installation{}, err
 	}
 	if len(missing) > 0 {
 		if progress == nil && opts.Progress != nil {

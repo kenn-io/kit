@@ -46,11 +46,11 @@ func (m *models) face(ctx context.Context) (*faceModel, error) {
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
-		detector, err := openORT(m.library, filepath.Join(dir, "yunet.onnx"))
+		detector, err := openORTContext(ctx, m.library, filepath.Join(dir, "yunet.onnx"))
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
-		recognizer, err := openORT(m.library, filepath.Join(dir, "glintr100.onnx"))
+		recognizer, err := openORTContext(ctx, m.library, filepath.Join(dir, "glintr100.onnx"))
 		if err != nil {
 			return nil, &modelLoadError{errors.Join(err, detector.Close())}
 		}

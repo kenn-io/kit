@@ -3,6 +3,8 @@
 package embedserver
 
 import (
+	"context"
+	"errors"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -31,6 +33,11 @@ func modelPath(path string) (unsafe.Pointer, error) {
 	return unsafe.Pointer(&b[0]), nil
 }
 
-func (o *ort) createPlatformSession(_ unsafe.Pointer, path unsafe.Pointer, options uintptr, _ string, _ bool) error {
+func prepareCUDAWorker(_ string) error {
+	return errors.New("CUDA workers are not available on this platform")
+}
+func (o *ort) platformAssignment() string { return "" }
+
+func (o *ort) createPlatformSession(_ context.Context, _ unsafe.Pointer, path unsafe.Pointer, options uintptr, _, _ string, _ bool) error {
 	return o.check(o.createSession(o.env, path, options, &o.session))
 }

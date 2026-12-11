@@ -1,6 +1,7 @@
 package embedserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -54,7 +55,8 @@ func (o *ort) closePlatform() error {
 	return err
 }
 
-func (o *ort) textRunOptions() uintptr { return o.platform.runOptions }
+func (o *ort) textRunOptions() uintptr    { return o.platform.runOptions }
+func (o *ort) platformAssignment() string { return o.platform.assignment }
 
 // Dynamic sequence dimensions prevent DirectML graph fusion and leave rotary
 // shape nodes on CPU. Specialize a padded length instead; attention masks hide
@@ -121,7 +123,7 @@ func (o *ort) textSession(ids []int) (uintptr, []int, error) {
 		return 0, nil, err
 	}
 	if !o.platform.reported[length] {
-		fmt.Fprintf(os.Stderr, "kennembed: text tokens=%d nodes GPU=%d CPU=%d\n", length, gpu, cpu)
+		fmt.Fprintf(os.Stderr, "kennembed: text tokens=%d %s\n", length, assignmentDescription(gpu, cpu))
 		o.platform.reported[length] = true
 	}
 	o.platform.text = append(o.platform.text, directMLTextSession{length, session})
@@ -171,13 +173,22 @@ func directMLTextLength(length int) int {
 // adapters in Windows' performance order, never the software (WARP) adapter.
 // Each attempt clones pristine options: a failed GPU session must not leave a
 // provider factory or GPU-only settings in the CPU fallback.
-func (o *ort) createPlatformSession(table unsafe.Pointer, path unsafe.Pointer, options uintptr, library string, text bool) error {
+func (o *ort) createPlatformSession(ctx context.Context, table unsafe.Pointer, path unsafe.Pointer, options uintptr, library, model string, text bool) error {
+	if o.cudaOnly {
+		return o.createCUDASession(table, path, options, text)
+	}
 	adapters, gpuErr := directMLAdapters()
 	if provider, err := o.tryTensorRTRTX(table, path, options, filepath.Dir(library), text); err == nil && provider != "" {
 		fmt.Fprintln(os.Stderr, "kennembed: ONNX Runtime "+provider+"; "+o.platform.assignment)
 		return nil
 	} else if err != nil {
 		gpuErr = errors.Join(gpuErr, fmt.Errorf("TensorRT RTX: %w", err))
+	}
+	if provider, err := o.tryCUDAPack(ctx, library, model, text); err == nil && provider != "" {
+		fmt.Fprintln(os.Stderr, "kennembed: ONNX Runtime "+provider)
+		return nil
+	} else if err != nil {
+		gpuErr = errors.Join(gpuErr, fmt.Errorf("CUDA: %w", err))
 	}
 	api := unsafe.Slice((*uintptr)(table), 217)
 	var clone func(uintptr, *uintptr) uintptr
@@ -259,8 +270,10 @@ func (o *ort) initializeGPU(table unsafe.Pointer, path unsafe.Pointer, options u
 	purego.RegisterFunc(&clone, api[12])
 	purego.RegisterFunc(&override, api[124])
 	purego.RegisterFunc(&addConfig, api[130])
-	if err := o.check(addConfig(options, "session.record_ep_graph_assignment_info", "1")); err != nil {
-		return err
+	if o.apiVersion >= 24 {
+		if err := o.check(addConfig(options, "session.record_ep_graph_assignment_info", "1")); err != nil {
+			return err
+		}
 	}
 	var retained uintptr
 	if err := o.check(clone(options, &retained)); err != nil {
@@ -294,7 +307,7 @@ func (o *ort) initializeGPU(table unsafe.Pointer, path unsafe.Pointer, options u
 		return fmt.Errorf("%s accepted no GPU nodes", provider)
 	}
 	o.platform.table, o.platform.path, o.platform.options, o.platform.provider = table, path, retained, provider
-	o.platform.assignment = fmt.Sprintf("nodes GPU=%d CPU=%d", gpu, cpu)
+	o.platform.assignment = assignmentDescription(gpu, cpu)
 	if text {
 		o.platform.text = []directMLTextSession{{32, o.session}}
 		o.platform.reported = map[int]bool{32: true}
@@ -306,6 +319,9 @@ func (o *ort) initializeGPU(table unsafe.Pointer, path unsafe.Pointer, options u
 // API 24 records assignment before extended provider fusion, so these counts
 // describe model operators rather than just the final fused GPU partition.
 func (o *ort) assignmentCounts(table unsafe.Pointer, session uintptr) (gpu, cpu int, err error) {
+	if o.apiVersion < 24 || o.remote != nil {
+		return -1, 0, nil
+	}
 	api := unsafe.Slice((*uintptr)(table), 410)
 	var subgraphs func(uintptr, *unsafe.Pointer, *uintptr) uintptr
 	var epName func(uintptr, **byte) uintptr
@@ -335,6 +351,13 @@ func (o *ort) assignmentCounts(table unsafe.Pointer, session uintptr) (gpu, cpu 
 		}
 	}
 	return gpu, cpu, nil
+}
+
+func assignmentDescription(gpu, cpu int) string {
+	if gpu < 0 {
+		return "CPU EP fallback disabled (runtime API has no node-count report)"
+	}
+	return fmt.Sprintf("nodes GPU=%d CPU=%d", gpu, cpu)
 }
 
 func selectWindowsSession(adapters []directMLAdapter, gpuErr error, create func(*directMLAdapter) error) (string, error) {
