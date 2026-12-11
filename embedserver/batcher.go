@@ -77,6 +77,10 @@ func (b *batcher) embed(ctx context.Context, ids [][]int) ([][]float32, error) {
 		b.mu.Unlock()
 		return nil, errBatcherClosed
 	}
+	if err := ctx.Err(); err != nil {
+		b.mu.Unlock()
+		return nil, err
+	}
 	b.pending = append(b.pending, job)
 	b.startLocked()
 	b.mu.Unlock()
@@ -87,8 +91,9 @@ func (b *batcher) embed(ctx context.Context, ids [][]int) ([][]float32, error) {
 		b.mu.Lock()
 		b.finishLocked(job, ctx.Err())
 		b.mu.Unlock()
+		// The job may have completed before the cancellation took effect.
 		<-job.done
-		return nil, job.err
+		return job.out, job.err
 	}
 }
 
@@ -97,7 +102,9 @@ func (b *batcher) close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closed = true
-	for _, job := range b.pending {
+	pending := b.pending
+	b.pending = nil
+	for _, job := range pending {
 		b.finishLocked(job, errBatcherClosed)
 	}
 	for b.running > 0 {
@@ -107,7 +114,7 @@ func (b *batcher) close() {
 
 // startLocked launches workers while slots and queued inputs remain.
 func (b *batcher) startLocked() {
-	for b.running < batchWorkers && len(b.pending) > 0 {
+	for !b.closed && b.running < batchWorkers && len(b.pending) > 0 {
 		items := b.takeLocked()
 		if len(items) == 0 {
 			return

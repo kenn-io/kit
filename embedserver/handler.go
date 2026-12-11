@@ -153,6 +153,9 @@ func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, [
 	}
 	ids := make([][]int, len(inputs))
 	for i, text := range inputs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		encoded, err := h.batches.engine.tokenize(ctx, text)
 		if err != nil {
 			return nil, nil, err

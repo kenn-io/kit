@@ -257,3 +257,82 @@ func TestBatcherCloseWaitsForRunningBatches(t *testing.T) {
 		require.ErrorIs(t, err, errBatcherClosed)
 	})
 }
+
+func TestBatcherCloseFailsEveryQueuedRequest(t *testing.T) {
+	f := &batchFake{budget: 2, release: make(chan struct{}), started: make(chan [][]int, 64)}
+	b := newBatcher(t.Context(), f)
+	// Occupy both workers, then queue three more requests.
+	for _, base := range []int{100, 200} {
+		go func() { _, _ = b.embed(t.Context(), inputs(base, 1, 2)) }()
+	}
+	<-f.started
+	<-f.started
+	queued := make(chan error, 3)
+	for _, base := range []int{300, 400, 500} {
+		go func() {
+			_, err := b.embed(t.Context(), inputs(base, 1, 2))
+			queued <- err
+		}()
+	}
+	require.Eventually(t, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.pending) == 3
+	}, 5*time.Second, time.Millisecond)
+	closed := make(chan struct{})
+	go func() {
+		b.close()
+		close(closed)
+	}()
+	var errs []error
+	require.Eventually(t, func() bool {
+		select {
+		case err := <-queued:
+			errs = append(errs, err)
+		default:
+		}
+		return len(errs) == 3
+	}, 5*time.Second, time.Millisecond, "close left a queued request waiting")
+	for _, err := range errs {
+		require.ErrorIs(t, err, errBatcherClosed)
+	}
+	close(f.release)
+	<-closed
+	for _, batch := range f.batches {
+		for _, seq := range batch {
+			assert.Less(t, seq[0], 300, "a queued request ran after close")
+		}
+	}
+}
+
+func TestBatcherIgnoresAlreadyCanceledRequests(t *testing.T) {
+	f := &batchFake{budget: 4}
+	b := newBatcher(t.Context(), f)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := b.embed(ctx, inputs(1, 3, 2))
+	require.ErrorIs(t, err, context.Canceled)
+	b.close()
+	assert.Empty(t, f.batches)
+}
+
+// Cancellation racing completion returns either the vectors or the
+// cancellation, never an empty success.
+func TestBatcherCancelRacingCompletion(t *testing.T) {
+	for range 200 {
+		ctx, cancel := context.WithCancel(t.Context())
+		f := &batchFake{budget: 4, fail: func([][]int) error {
+			cancel()
+			return nil
+		}}
+		b := newBatcher(t.Context(), f)
+		out, err := b.embed(ctx, inputs(7, 1, 2))
+		if err == nil {
+			require.Len(t, out, 1)
+			require.Equal(t, []float32{7, 2}, out[0])
+		} else {
+			require.ErrorIs(t, err, context.Canceled)
+		}
+		b.close()
+	}
+}

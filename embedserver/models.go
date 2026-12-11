@@ -19,11 +19,16 @@ import (
 type models struct {
 	dir, library string
 	// log receives one line naming the device that runs the text model.
-	log    io.Writer
+	log io.Writer
+	// textMu guards text and closed, and is held for the whole load so Close
+	// waits for a load in progress and frees what it produced.
 	textMu sync.Mutex
 	text   *model
+	closed bool
 	faces  *faceModel
 }
+
+var errModelsClosed = errors.New("embedding models are closed")
 
 func loadModels(_ context.Context, dir, library string) (engine, error) {
 	return openModels(dir, library, io.Discard)
@@ -43,6 +48,9 @@ func openModels(dir, library string, log io.Writer) (*models, error) {
 func (m *models) textModel() (*model, error) {
 	m.textMu.Lock()
 	defer m.textMu.Unlock()
+	if m.closed {
+		return nil, errModelsClosed
+	}
 	if m.text == nil {
 		model, err := openTextModel(m.dir, m.library)
 		if err != nil {
@@ -62,7 +70,10 @@ func (m *models) embed(ctx context.Context, text string) ([]float32, int, error)
 	return t.embed(ctx, text)
 }
 
-func (m *models) tokenize(_ context.Context, text string) ([]int, error) {
+func (m *models) tokenize(ctx context.Context, text string) ([]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	t, err := m.textModel()
 	if err != nil {
 		return nil, err
@@ -108,9 +119,14 @@ func (m *models) face(ctx context.Context) (*faceModel, error) {
 }
 
 func (m *models) Close() error {
+	m.textMu.Lock()
+	m.closed = true
+	text := m.text
+	m.text = nil
+	m.textMu.Unlock()
 	var err error
-	if m.text != nil {
-		err = m.text.Close()
+	if text != nil {
+		err = text.Close()
 	}
 	if m.faces != nil {
 		err = errors.Join(err, m.faces.detector.Close(), m.faces.recognizer.Close())
