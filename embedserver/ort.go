@@ -24,11 +24,25 @@ type ort struct {
 	setIntraOp                       func(uintptr, int32) uintptr
 	createTensor                     func(uintptr, []int64, uintptr, int32, *uintptr) uintptr
 	tensorData                       func(uintptr, *unsafe.Pointer) uintptr
+	appendProvider                   func(uintptr, string, []*byte, []*byte, uintptr) uintptr
 
 	releaseEnv, releaseStatus, releaseSession, releaseValue, releaseOptions func(uintptr)
 }
 
-func openORT(library, model string) (_ *ort, err error) {
+// provider names an execution provider placed ahead of the CPU, as
+// SessionOptionsAppendExecutionProvider accepts it.
+type provider struct {
+	name    string
+	options [][2]string
+}
+
+func openORT(library, model string) (*ort, error) {
+	return openORTWith(library, model, nil)
+}
+
+// openORTWith fails when the provider cannot be appended. Nodes the provider
+// rejects still run on the CPU.
+func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 	o := new(ort)
 	o.library, err = openLibrary(library)
 	if err != nil {
@@ -52,7 +66,7 @@ func openORT(library, model string) (_ *ort, err error) {
 	if table == nil {
 		return nil, errors.New("ONNX Runtime API 23 unavailable")
 	}
-	api := unsafe.Slice((*uintptr)(table), 101)
+	api := unsafe.Slice((*uintptr)(table), 217)
 	purego.RegisterFunc(&o.errorMessage, api[2])
 	purego.RegisterFunc(&o.createEnv, api[3])
 	purego.RegisterFunc(&o.createSession, api[7])
@@ -68,6 +82,7 @@ func openORT(library, model string) (_ *ort, err error) {
 	purego.RegisterFunc(&o.releaseSession, api[95])
 	purego.RegisterFunc(&o.releaseValue, api[96])
 	purego.RegisterFunc(&o.releaseOptions, api[100])
+	purego.RegisterFunc(&o.appendProvider, api[216])
 	if err := o.check(o.createEnv(3, "kit-embed", &o.env)); err != nil {
 		return nil, err
 	}
@@ -81,19 +96,16 @@ func openORT(library, model string) (_ *ort, err error) {
 	if err := o.check(o.setOptimization(options, 1)); err != nil {
 		return nil, err
 	}
-	// ORT's default thread count ignores CPU limits.
-	quota, err := cgroupCPULimit()
-	if err != nil {
-		return nil, fmt.Errorf("read CPU quota: %w", err)
-	}
-	physical, err := cpu.Counts(false)
-	if err != nil || physical <= 0 {
-		physical = runtime.NumCPU()
-	}
-	if n := intraOpThreads(runtime.GOMAXPROCS(0), quota, physical); n > 0 {
-		if err := o.check(o.setIntraOp(options, int32(n))); err != nil {
+	if accel != nil {
+		// The provider does the work; idle CPU pool threads would only spin.
+		if err := o.check(o.setIntraOp(options, 1)); err != nil {
 			return nil, err
 		}
+		if err := o.appendExecutionProvider(options, accel); err != nil {
+			return nil, err
+		}
+	} else if err := o.limitThreads(options); err != nil {
+		return nil, err
 	}
 	path, err := modelPath(model)
 	if err != nil {
@@ -109,6 +121,40 @@ func openORT(library, model string) (_ *ort, err error) {
 		return nil, err
 	}
 	return o, nil
+}
+
+// limitThreads applies CPU limits, which ORT's default thread count ignores.
+func (o *ort) limitThreads(options uintptr) error {
+	quota, err := cgroupCPULimit()
+	if err != nil {
+		return fmt.Errorf("read CPU quota: %w", err)
+	}
+	physical, err := cpu.Counts(false)
+	if err != nil || physical <= 0 {
+		physical = runtime.NumCPU()
+	}
+	if n := intraOpThreads(runtime.GOMAXPROCS(0), quota, physical); n > 0 {
+		return o.check(o.setIntraOp(options, int32(n)))
+	}
+	return nil
+}
+
+func (o *ort) appendExecutionProvider(options uintptr, p *provider) error {
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	keys := make([]*byte, len(p.options))
+	values := make([]*byte, len(p.options))
+	for i, option := range p.options {
+		key, value := append([]byte(option[0]), 0), append([]byte(option[1]), 0)
+		pin.Pin(&key[0])
+		pin.Pin(&value[0])
+		keys[i], values[i] = &key[0], &value[0]
+	}
+	if len(keys) > 0 {
+		pin.Pin(&keys[0])
+		pin.Pin(&values[0])
+	}
+	return o.check(o.appendProvider(options, p.name, keys, values, uintptr(len(keys))))
 }
 
 func intraOpThreads(allowed, quota, physical int) int {

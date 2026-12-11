@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T02:33:01Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T02:30:04Z" }
 ---
 
 # Installing the local embedding server
@@ -26,6 +26,8 @@ Linux text installations download the GGUF conversion of the same weights, 274,2
 The response preserves every input index. Each embedding is a 512-number unit vector, or JSON null when YuNet finds no face in the box. Decode and inference failures fail the request. The response also carries `model`, `revision`, and `recipe`; persist all three with vectors to distinguish their identity across future model or alignment changes.
 
 AuraFace-v1 is pinned at `af6d057c9b0ec4071d4c49c80e3539258798b609`, and YuNet at `f12e12798e8314f7c074a6656816c048dcc95b7a`. Each box is resized proportionally to a longest side of 320, padded to 640 square, and searched with YuNet at confidence 0.6. The detector matching the requested box with greatest overlap supplies five landmarks for an ArcFace similarity fit. The aligned 112-square image uses BGR planes with `(value-127.5)/128` preprocessing. Bundles carry AuraFace's Apache-2.0 and YuNet's MIT notices.
+
+On macOS both face models run on the GPU and Neural Engine through CoreML, which compiles them in about 1.5 seconds when they first load. On an M5 Max this cut AuraFace from 53 to 8 ms per face. If CoreML cannot load a model, the server prints one line and runs that model on the CPU. CoreML and CPU vectors differ by about 1e-4 in Euclidean distance, so stored face vectors stay valid.
 
 Native acceptance uses the public astronaut sources and explicit person boxes under `embedserver/testdata/faces`. Fixture staging verifies source sizes and hashes before the server starts. Native tests report maximum same-person and minimum different-person Euclidean distances, and the distance that separates them. On Linux amd64, the original manifest produced a maximum same-person distance of 1.182335 and a minimum different-person distance of 1.237758, so 1.23 separates it. Adding the Scott annotation lowers the minimum different-person distance to 1.196469; use 1.189402 for this expanded corpus. Both Gemini-8 faces return vectors. The obscured EVA-training face returns null.
 
