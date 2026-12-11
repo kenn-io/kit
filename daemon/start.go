@@ -12,11 +12,13 @@ import (
 
 // StartDetachedOptions configures StartDetached.
 type StartDetachedOptions struct {
-	Executable      string
-	Args            []string
-	Dir             string
-	Env             []string
-	Stdin           io.Reader
+	Executable string
+	Args       []string
+	Dir        string
+	Env        []string
+	// Stdin, when set, is the child's standard input; nil means empty input.
+	// It is a file so the child can keep reading after the caller exits.
+	Stdin           *os.File
 	Stdout          io.Writer
 	Stderr          io.Writer
 	RefuseEphemeral bool
@@ -50,7 +52,9 @@ func StartDetached(ctx context.Context, opts StartDetachedOptions) error {
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	}
-	cmd.Stdin = opts.Stdin
+	if opts.Stdin != nil {
+		cmd.Stdin = opts.Stdin
+	}
 	cmd.Stdout = opts.Stdout
 	cmd.Stderr = opts.Stderr
 	detachChild(cmd)
