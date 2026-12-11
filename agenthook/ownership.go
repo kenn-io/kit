@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -18,13 +19,31 @@ import (
 var ErrForeignHook = errors.New("agent hook config holds hooks this application did not write")
 
 // ForeignHook is a marker registration the application did not write. Event
-// is the agent's native event name. ManagedBy names the manager a trailing
+// is the agent's native event name. CommandWindows is the handler's Windows
+// command when it holds the marker. ManagedBy names the manager a trailing
 // " # <manager>:<entry>" command comment or "_managedBy" field declares.
 type ForeignHook struct {
-	Event     string
-	Matcher   string
-	Command   string
-	ManagedBy string
+	Event          string
+	Matcher        string
+	Command        string
+	CommandWindows string
+	ManagedBy      string
+}
+
+// String names the hook by event, commands, matcher, and manager, so entries
+// that differ only by matcher stay distinguishable.
+func (h ForeignHook) String() string {
+	s := fmt.Sprintf("%s %q", h.Event, h.Command)
+	if h.CommandWindows != "" {
+		s += fmt.Sprintf(" (Windows %q)", h.CommandWindows)
+	}
+	if h.Matcher != "" {
+		s += fmt.Sprintf(" (matcher %q)", h.Matcher)
+	}
+	if h.ManagedBy != "" {
+		s += " (managed by " + h.ManagedBy + ")"
+	}
+	return s
 }
 
 // ownership decides which marker entries install and uninstall may replace or
@@ -118,6 +137,16 @@ func (t hookText) contains(marker string) bool {
 	return slices.ContainsFunc(t.markers, func(text string) bool { return strings.Contains(text, marker) })
 }
 
+// foreign names the entry as a ForeignHook, showing its Windows command when
+// that command holds marker.
+func (t hookText) foreign(event, matcher, marker, manager string) ForeignHook {
+	h := ForeignHook{Event: event, Matcher: matcher, Command: t.command, ManagedBy: manager}
+	if strings.Contains(t.windows, marker) {
+		h.CommandWindows = t.windows
+	}
+	return h
+}
+
 // previouslyOwned reports whether a marker entry already belonged to the
 // application before ReplaceForeign is applied.
 func (o *ownership) previouslyOwned(event, scope string, text hookText, hook, group map[string]any) bool {
@@ -156,9 +185,7 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 		return true
 	}
 	if text.contains(o.marker) {
-		o.foreign = append(o.foreign, ForeignHook{
-			Event: event, Matcher: matcher, Command: text.command, ManagedBy: managedBy(text, hook, group),
-		})
+		o.foreign = append(o.foreign, text.foreign(event, matcher, o.marker, managedBy(text, hook, group)))
 	}
 	return false
 }

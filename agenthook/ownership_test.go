@@ -838,3 +838,24 @@ func TestLiteralPreSidecarClaudeFixtureAdoption(t *testing.T) {
 	_, err = os.Stat(ownershipPath(path))
 	require.NoError(t, err)
 }
+
+func TestForeignHookNamesWindowsCommandHoldingMarker(t *testing.T) {
+	windows := "& 'other.exe' " + testMarker
+	path := filepath.Join(t.TempDir(), "settings.json")
+	config := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/opt/other","commandWindows":"` + windows + `"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	opts := claudeOptions(path)
+	opts.Hooks = []Hook{{Event: EventPreToolUse, Matcher: ToolBash}}
+
+	result, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	foreign := ForeignHook{Event: "PreToolUse", Matcher: "Bash", Command: "/opt/other", CommandWindows: windows}
+	assert.Equal(t, []ForeignHook{foreign}, result.Foreign)
+	assert.Equal(t, `PreToolUse "/opt/other" (Windows `+strconv.Quote(windows)+`) (matcher "Bash")`, foreign.String())
+
+	check, err := Check(t.Context(), AgentClaude, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckForeign, check.State)
+	assert.Contains(t, check.Reason, strconv.Quote(windows))
+	assert.Contains(t, check.Reason, `(matcher "Bash")`)
+}

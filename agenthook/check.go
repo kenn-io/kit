@@ -220,10 +220,7 @@ func checkForeign(spec profileSpec, path string, opts InstallOptions, argv []str
 func foreignReason(foreign []ForeignHook) string {
 	hooks := make([]string, len(foreign))
 	for i, hook := range foreign {
-		hooks[i] = fmt.Sprintf("%s %q", hook.Event, hook.Command)
-		if hook.ManagedBy != "" {
-			hooks[i] += " (managed by " + hook.ManagedBy + ")"
-		}
+		hooks[i] = hook.String()
 	}
 	return fmt.Sprintf("%d hook(s) containing this application's marker are not recorded as written by it: %s",
 		len(foreign), strings.Join(hooks, ", "))

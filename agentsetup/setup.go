@@ -45,6 +45,9 @@ type Item struct {
 
 type replaceForeignKey struct{}
 
+// setupCommandKey carries Run's setup command to adapter checks.
+type setupCommandKey struct{}
+
 type entry struct {
 	agent agenthook.Agent
 	name  string
@@ -138,6 +141,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	if err != nil {
 		return Report{}, err
 	}
+	ctx = context.WithValue(ctx, setupCommandKey{}, opts.setupCommand())
 	report := Report{Rows: make([]Row, len(entries))}
 	for i, e := range entries {
 		if e.item.Check == nil {
@@ -176,12 +180,14 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			status.State, status.Reason = StateFailed, err.Error()
 		}
 		if installForeign[i] != nil && status.State != StateForeign {
-			status.State = StateForeign
-			status.Reason = installForeign[i].Error()
-			status.NextStep = opts.setupCommand() + " --replace"
+			// The check's step was for another state.
+			status.State, status.Reason, status.NextStep = StateForeign, installForeign[i].Error(), ""
+			if refusal, ok := errors.AsType[*foreignRefusalError](installForeign[i]); ok {
+				status.NextStep = thenSetup(ctx, refusal.step)
+			}
 		}
-		if status.State == StateForeign && e.item.Install != nil {
-			status.NextStep = opts.setupCommand() + " --replace"
+		if status.State == StateForeign && (e.item.Install != nil && status.NextStep == "" || status.NextStep == "Remove it, or reinstall with --replace to take it over" || status.NextStep == "Remove them, or reinstall with --replace to take them over") {
+			status.NextStep = thenSetup(ctx, "Remove or rename the conflicting entry")
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
