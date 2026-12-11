@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 type faceCase struct {
@@ -24,8 +25,8 @@ type faceCase struct {
 }
 
 var faceCases = []faceCase{
-	{"yunet.onnx", detectorUnits, "input", "bbox_8", []int64{1, 3, 640, 640}, 6400 * 4},
-	{"glintr100.onnx", recognizerUnits, "data", "1333", []int64{1, 3, 112, 112}, 512},
+	{"yunet.onnx", coreMLDetectorUnits, "input", "bbox_8", []int64{1, 3, 640, 640}, 6400 * 4},
+	{"glintr100.onnx", coreMLRecognizerUnits, "data", "1333", []int64{1, 3, 112, 112}, 512},
 }
 
 func nativeFaceDir(t *testing.T) (library, dir string) {
@@ -135,14 +136,23 @@ func TestNativeFaceCPUFallback(t *testing.T) {
 	_, err := openORTWith(library, path, coreML("NoSuchUnits"))
 	require.Error(t, err, "precondition: CoreML refuses the session")
 
-	o, err := openFace(library, path, "NoSuchUnits", &log)
+	env := engineEnv{
+		library:     library,
+		modelFile:   path,
+		probe:       embedgpu.Probe(t.Context()),
+		log:         &log,
+		coreMLUnits: "NoSuchUnits",
+	}
+	o, err := openFaceRuntime(t.Context(), env)
 	require.NoError(t, err)
 	closeORT(t, o)
 	assert.Len(t, c.run(t, o), c.length)
 	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")))
 	assert.Contains(t, log.String(), "running yunet.onnx on the CPU")
 
-	_, err = openFace(library, filepath.Join(t.TempDir(), "missing.onnx"), detectorUnits, &log)
+	env.modelFile = filepath.Join(t.TempDir(), "missing.onnx")
+	env.coreMLUnits = coreMLDetectorUnits
+	_, err = openFaceRuntime(t.Context(), env)
 	require.Error(t, err)
 	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")), "failed CPU load must not log a fallback notice")
 }

@@ -292,13 +292,14 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 func TestOpenTextRuntimeFallback(t *testing.T) {
 	t.Run("uses GPU when available", func(t *testing.T) {
 		gpu := &closeCounter{}
-		got, err := openTextRuntimeWith(
-			func() (textRuntime, error) { return gpu, nil },
-			func(error) (textRuntime, error) {
+		specs := []textEngineSpec{
+			{name: "gpu", match: matchAlways, open: func(context.Context, engineEnv, error) (textRuntime, error) { return gpu, nil }},
+			{name: "cpu", match: matchAlways, open: func(context.Context, engineEnv, error) (textRuntime, error) {
 				require.Fail(t, "CPU fallback must not run when GPU succeeds")
 				return nil, nil
-			},
-		)
+			}},
+		}
+		got, err := selectTextEngine(t.Context(), engineEnv{}, specs)
 		require.NoError(t, err)
 		assert.Same(t, gpu, got)
 	})
@@ -307,13 +308,14 @@ func TestOpenTextRuntimeFallback(t *testing.T) {
 		gpuErr := errors.New("no Vulkan GPU")
 		var gotReason error
 		cpu := &closeCounter{}
-		got, err := openTextRuntimeWith(
-			func() (textRuntime, error) { return nil, gpuErr },
-			func(reason error) (textRuntime, error) {
+		specs := []textEngineSpec{
+			{name: "gpu", match: matchAlways, open: func(context.Context, engineEnv, error) (textRuntime, error) { return nil, gpuErr }},
+			{name: "cpu", match: matchAlways, open: func(_ context.Context, _ engineEnv, reason error) (textRuntime, error) {
 				gotReason = reason
 				return cpu, nil
-			},
-		)
+			}},
+		}
+		got, err := selectTextEngine(t.Context(), engineEnv{}, specs)
 		require.NoError(t, err)
 		assert.Same(t, cpu, got)
 		require.ErrorIs(t, gotReason, gpuErr)
@@ -322,10 +324,11 @@ func TestOpenTextRuntimeFallback(t *testing.T) {
 	t.Run("joins GPU and CPU errors when both fail", func(t *testing.T) {
 		gpuErr := errors.New("gpu failed")
 		cpuErr := errors.New("cpu failed")
-		_, err := openTextRuntimeWith(
-			func() (textRuntime, error) { return nil, gpuErr },
-			func(error) (textRuntime, error) { return nil, cpuErr },
-		)
+		specs := []textEngineSpec{
+			{name: "gpu", match: matchAlways, open: func(context.Context, engineEnv, error) (textRuntime, error) { return nil, gpuErr }},
+			{name: "cpu", match: matchAlways, open: func(context.Context, engineEnv, error) (textRuntime, error) { return nil, cpuErr }},
+		}
+		_, err := selectTextEngine(t.Context(), engineEnv{}, specs)
 		require.ErrorIs(t, err, gpuErr)
 		require.ErrorIs(t, err, cpuErr)
 	})

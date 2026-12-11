@@ -1,4 +1,4 @@
-//go:build linux || (darwin && arm64)
+//go:build linux || (darwin && arm64) || (windows && amd64)
 
 package embedserver
 
@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 // LP64 ABI layouts and enum values from include/llama.h,
@@ -171,8 +172,10 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		deviceBuffer   func(uintptr) uintptr  // ggml_backend_buffer_type_t ggml_backend_dev_buffer_type(ggml_backend_dev_t)
 		missing        error
 	)
-	// dlsym on the llama.cpp handle also searches libggml and libggml-base,
-	// which it links.
+	// dlsym on the llama.cpp handle also searches libggml and libggml-base on
+	// Unix. On Windows, GetProcAddress only searches the target DLL, so load
+	// ggml.dll for ggml_* symbols when needed.
+	var ggmlLib uintptr
 	for _, symbol := range []struct {
 		fn   any
 		name string
@@ -196,6 +199,14 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		{&l.sequenceEmbed, "llama_get_embeddings_seq"},
 	} {
 		address, err := librarySymbol(library, symbol.name)
+		if err != nil && runtime.GOOS == "windows" && strings.HasPrefix(symbol.name, "ggml_") {
+			if ggmlLib == 0 {
+				ggmlLib, _ = openLibrary(filepath.Join(dir, "ggml.dll"))
+			}
+			if ggmlLib != 0 {
+				address, err = librarySymbol(ggmlLib, symbol.name)
+			}
+		}
 		if err != nil {
 			missing = errors.Join(missing, err)
 			continue
@@ -203,6 +214,9 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		purego.RegisterFunc(symbol.fn, address)
 	}
 	if missing != nil {
+		if ggmlLib != 0 {
+			missing = errors.Join(missing, closeLibrary(ggmlLib))
+		}
 		return nil, errors.Join(fmt.Errorf("load llama.cpp: %w", missing), closeLibrary(library))
 	}
 	// llama.cpp logs model metadata to stderr by default. Keep only warnings
@@ -367,6 +381,18 @@ var llamaOutputs = func() []int8 {
 // llamaInputTables are the input layer's lookup tables, which llama.cpp
 // keeps on the CPU by default.
 var llamaInputTables = append([]byte(`^(token_embd|token_types)\.weight$`), 0)
+
+func openGPUText(dir, library string) (*llamaText, error) {
+	gguf, err := embedassets.InstalledAsset(dir, embedassets.TextModel, "model.gguf")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errLlamaUnavailable, err)
+	}
+	return openLlamaText(filepath.Dir(library), gguf)
+}
+
+func openLlamaTextRuntime(dir, library string) (textRuntime, error) {
+	return openGPUText(dir, library)
+}
 
 func openLlamaText(dir, model string) (*llamaText, error) {
 	api, err := loadLlama(dir)

@@ -11,12 +11,14 @@ import (
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 // models runs faces only while the shared inference gate is held. Text runs
 // in batches, which load the text model once under textLock.
 type models struct {
 	dir, library string
+	env          engineEnv
 	// log receives one line naming the device that runs the text model.
 	log io.Writer
 	// textLock guards text and closed, and is held for the whole load so Close
@@ -32,11 +34,16 @@ type models struct {
 
 var errModelsClosed = errors.New("embedding models are closed")
 
-func loadModels(_ context.Context, dir, library string) (engine, error) {
-	return openModels(dir, library, io.Discard)
+func loadModels(ctx context.Context, dir, library string) (engine, error) {
+	return openModelsContext(ctx, dir, library, io.Discard)
 }
 
 func openModels(dir, library string, log io.Writer) (*models, error) {
+	// Compatibility entry point for callers without a context.
+	return openModelsContext(context.Background(), dir, library, log)
+}
+
+func openModelsContext(ctx context.Context, dir, library string, log io.Writer) (*models, error) {
 	if log == nil {
 		log = io.Discard
 	}
@@ -47,7 +54,18 @@ func openModels(dir, library string, log io.Writer) (*models, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	return &models{dir: dir, library: path, log: log, openText: openTextModel, textLock: make(chan struct{}, 1)}, nil
+	env := defaultEngineEnv(dir, path, embedgpu.Probe(ctx), log)
+	// Resolve and preload conda-forge's libstdc++ / CUDA DLL directory before
+	// any engine (llama.cpp or base ORT) opens.
+	prepareProcessRuntime(env)
+	m := &models{dir: dir, library: path, env: env, log: log, textLock: make(chan struct{}, 1)}
+	m.openText = func(d, lib string) (*model, error) {
+		e := m.env
+		e.dir, e.library = d, lib
+		// Model load outlives any single request; textModel checks ctx before and after.
+		return openTextModelWithEnv(context.Background(), e)
+	}
+	return m, nil
 }
 
 func (m *models) textModel(ctx context.Context) (*model, error) {
@@ -123,11 +141,17 @@ func (m *models) face(ctx context.Context) (*faceModel, error) {
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
-		detector, err := openFace(m.library, filepath.Join(dir, "yunet.onnx"), detectorUnits, m.log)
+		detEnv := m.env
+		detEnv.modelFile = filepath.Join(dir, "yunet.onnx")
+		detEnv.dynamicBatch = false
+		detector, err := openFaceRuntime(ctx, detEnv)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
-		recognizer, err := openFace(m.library, filepath.Join(dir, "glintr100.onnx"), recognizerUnits, m.log)
+		recEnv := m.env
+		recEnv.modelFile = filepath.Join(dir, "glintr100.onnx")
+		recEnv.dynamicBatch = true
+		recognizer, err := openFaceRuntime(ctx, recEnv)
 		if err != nil {
 			return nil, &modelLoadError{errors.Join(err, detector.Close())}
 		}

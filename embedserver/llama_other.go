@@ -1,0 +1,11 @@
+//go:build !linux && !(darwin && arm64) && !(windows && amd64)
+
+package embedserver
+
+import "errors"
+
+var errLlamaUnavailable = errors.New("llama.cpp unavailable")
+
+func openLlamaTextRuntime(_, _ string) (textRuntime, error) {
+	return nil, errLlamaUnavailable
+}
