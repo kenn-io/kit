@@ -1,10 +1,12 @@
 // Package cleanuporder reports resources released before helper-started test components stop.
 // Resource arguments are not traced through aliases or joined-path variables.
+// Reassigning a resource variable after a helper call can cause a false warning.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
 // Any field of a returned component can trigger a TempDir warning; call
 // TempDir before the helper to register its cleanup first. Review functions with
-// several test parameters and closures invoked in place by hand.
+// several test parameters, closures invoked in place, conditional registrations,
+// and TempDir calls in short-circuit operands by hand.
 package cleanuporder
 
 import (
