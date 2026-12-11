@@ -8,24 +8,24 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
 )
 
 // models runs faces only while the shared inference gate is held. Text runs
-// in batches, which load the text model once under textMu.
+// in batches, which load the text model once under textLock.
 type models struct {
 	dir, library string
 	// log receives one line naming the device that runs the text model.
 	log io.Writer
-	// textMu guards text and closed, and is held for the whole load so Close
+	// textLock guards text and closed, and is held for the whole load so Close
 	// waits for a load in progress and frees what it produced.
-	textMu sync.Mutex
-	text   *model
-	closed bool
-	faces  *faceModel
+	// It is a one-slot channel, so tests can see a goroutine wait for it.
+	textLock chan struct{}
+	text     *model
+	closed   bool
+	faces    *faceModel
 	// openText loads the text model; tests replace it.
 	openText func(dir, library string) (*model, error)
 }
@@ -44,12 +44,12 @@ func openModels(dir, library string, log io.Writer) (*models, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	return &models{dir: dir, library: path, log: log, openText: openTextModel}, nil
+	return &models{dir: dir, library: path, log: log, openText: openTextModel, textLock: make(chan struct{}, 1)}, nil
 }
 
 func (m *models) textModel() (*model, error) {
-	m.textMu.Lock()
-	defer m.textMu.Unlock()
+	m.textLock <- struct{}{}
+	defer func() { <-m.textLock }()
 	if m.closed {
 		return nil, errModelsClosed
 	}
@@ -92,9 +92,9 @@ func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, erro
 }
 
 func (m *models) batchTokens() int {
-	m.textMu.Lock()
+	m.textLock <- struct{}{}
 	t := m.text
-	m.textMu.Unlock()
+	<-m.textLock
 	if t == nil {
 		return 0
 	}
@@ -121,11 +121,11 @@ func (m *models) face(ctx context.Context) (*faceModel, error) {
 }
 
 func (m *models) Close() error {
-	m.textMu.Lock()
+	m.textLock <- struct{}{}
 	m.closed = true
 	text := m.text
 	m.text = nil
-	m.textMu.Unlock()
+	<-m.textLock
 	var err error
 	if text != nil {
 		err = text.Close()
