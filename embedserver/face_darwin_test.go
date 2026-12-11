@@ -126,25 +126,23 @@ func providerNodes(t *testing.T, profile string) map[string]int {
 	return counts
 }
 
-// Not parallel: it replaces faceFallbackLog.
 func TestNativeFaceCPUFallback(t *testing.T) {
 	library, dir := nativeFaceDir(t)
 	var log bytes.Buffer
-	faceFallbackLog = &log
-	t.Cleanup(func() { faceFallbackLog = os.Stderr })
 	c := faceCases[0]
 	path := filepath.Join(dir, c.file)
 
 	_, err := openORTWith(library, path, coreML("NoSuchUnits"))
 	require.Error(t, err, "precondition: CoreML refuses the session")
 
-	o, err := openFace(library, path, "NoSuchUnits")
+	o, err := openFace(library, path, "NoSuchUnits", &log)
 	require.NoError(t, err)
 	closeORT(t, o)
 	assert.Len(t, c.run(t, o), c.length)
 	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")))
 	assert.Contains(t, log.String(), "running yunet.onnx on the CPU")
 
-	_, err = openFace(library, filepath.Join(t.TempDir(), "missing.onnx"), detectorUnits)
-	assert.Error(t, err)
+	_, err = openFace(library, filepath.Join(t.TempDir(), "missing.onnx"), detectorUnits, &log)
+	require.Error(t, err)
+	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")), "failed CPU load must not log a fallback notice")
 }

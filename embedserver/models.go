@@ -107,11 +107,11 @@ func (m *models) face(ctx context.Context) (*faceModel, error) {
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
-		detector, err := openFace(m.library, filepath.Join(dir, "yunet.onnx"), detectorUnits)
+		detector, err := openFace(m.library, filepath.Join(dir, "yunet.onnx"), detectorUnits, m.log)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
-		recognizer, err := openFace(m.library, filepath.Join(dir, "glintr100.onnx"), recognizerUnits)
+		recognizer, err := openFace(m.library, filepath.Join(dir, "glintr100.onnx"), recognizerUnits, m.log)
 		if err != nil {
 			return nil, &modelLoadError{errors.Join(err, detector.Close())}
 		}
