@@ -101,6 +101,36 @@ func TestKitEmbedPingGivesOneInputFromTheFirstRequest(t *testing.T) {
 	assert.Equal(t, 1, s.pings)
 }
 
+// A face reply carries no batch header, so it must not end the server check:
+// the first text call after it still pings and learns the limit.
+func TestFaceReplyDoesNotSkipTheServerCheck(t *testing.T) {
+	s := &hintServer{ping: pingKitEmbed, header: "1"}
+	text := s.handler(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/faces" {
+			text.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(t, w, map[string]any{
+			"model": embedclient.FaceModel, "revision": embedclient.FaceRevision, "recipe": embedclient.FaceRecipe,
+			"data": []map[string]any{{"index": 0, "embedding": nil}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	client, err := embedclient.New(embedclient.Options{
+		Model:      unitModel(),
+		Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"},
+		Batch:      embedconfig.Batch{Items: 8},
+	})
+	require.NoError(t, err)
+	_, err = client.EmbedFaces(t.Context(), []byte("preview"), []embedclient.FaceBox{{Width: 1, Height: 1}})
+	require.NoError(t, err)
+	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
+	require.NoError(t, err)
+	assert.Equal(t, []int{1, 1, 1, 1, 1, 1, 1, 1}, s.sizes)
+	assert.Equal(t, 1, s.pings)
+}
+
 // A ping that answers with a final verdict other than kit-embed keeps the
 // configured batch, and is not asked again.
 func TestNonKitEmbedPingKeepsTheConfiguredBatch(t *testing.T) {

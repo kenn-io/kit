@@ -62,7 +62,9 @@ func (c *Client) postJSON(ctx context.Context, endpoint string, body []byte) ([]
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, newAPIError(resp, c.api)
 	}
-	c.learnBatchHint(resp.Header)
+	if endpoint == c.endpoint {
+		c.learnBatchHint(resp.Header)
+	}
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
 	if err != nil {
 		return nil, &TransportError{Err: err}
