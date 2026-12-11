@@ -145,6 +145,125 @@ func TestSelectLlamaGPU(t *testing.T) {
 	}
 }
 
+func TestLlamaAPISelectGPU(t *testing.T) {
+	type fakeDev struct {
+		handle uintptr
+		kind   int32
+		reg    uintptr
+		desc   string
+		buffer uintptr
+	}
+	const (
+		regCPU    uintptr = 0x10
+		regVulkan uintptr = 0x20
+		regCUDA   uintptr = 0x30
+		regMetal  uintptr = 0x40
+	)
+	regNames := map[uintptr]string{
+		regCPU:    "CPU",
+		regVulkan: "Vulkan",
+		regCUDA:   "CUDA",
+		regMetal:  "  MTL  ",
+	}
+	makeAPI := func(devices []fakeDev) *llamaAPI {
+		byHandle := make(map[uintptr]fakeDev, len(devices))
+		for _, d := range devices {
+			if d.handle != 0 {
+				byHandle[d.handle] = d
+			}
+		}
+		return &llamaAPI{
+			deviceCount:    func() uintptr { return uintptr(len(devices)) },
+			device:         func(i uintptr) uintptr { return devices[i].handle },
+			deviceType:     func(h uintptr) int32 { return byHandle[h].kind },
+			deviceDescribe: func(h uintptr) string { return byHandle[h].desc },
+			deviceBuffer:   func(h uintptr) uintptr { return byHandle[h].buffer },
+			deviceReg:      func(h uintptr) uintptr { return byHandle[h].reg },
+			regName:        func(r uintptr) string { return regNames[r] },
+		}
+	}
+
+	multi := makeAPI([]fakeDev{
+		{handle: 1, kind: 0, reg: regCPU, desc: "CPU", buffer: 0x001},
+		{handle: 2, kind: ggmlDeviceGPU, reg: 0, desc: "Unregistered GPU", buffer: 0x002},
+		{handle: 3, kind: ggmlDeviceIGPU, reg: regVulkan, desc: "Integrated Vulkan GPU", buffer: 0x101},
+		{handle: 4, kind: ggmlDeviceGPU, reg: regVulkan, desc: "  Discrete Vulkan GPU  ", buffer: 0x102},
+		{handle: 5, kind: ggmlDeviceGPU, reg: regCUDA, desc: "NVIDIA B300", buffer: 0x201},
+		{handle: 6, kind: ggmlDeviceGPU, reg: regCUDA, desc: "NVIDIA A100", buffer: 0x202},
+		{handle: 7, kind: ggmlDeviceGPU, reg: regMetal, desc: "Apple M4 Max", buffer: 0x301},
+	})
+
+	t.Run("isolates CUDA, Vulkan, and Metal by registration name", func(t *testing.T) {
+		cudaDev, err := multi.selectGPU(llamaCUDABackend, llamaCUDABackend)
+		require.NoError(t, err)
+		assert.Equal(t, llamaDevice{
+			handle:  5,
+			name:    "NVIDIA B300",
+			backend: llamaCUDABackend,
+			buffer:  0x201,
+		}, cudaDev)
+
+		vulkanDev, err := multi.selectGPU("Vulkan", "Vulkan")
+		require.NoError(t, err)
+		assert.Equal(t, llamaDevice{
+			handle:  4,
+			name:    "Discrete Vulkan GPU",
+			backend: "Vulkan",
+			buffer:  0x102,
+		}, vulkanDev)
+
+		metalDev, err := multi.selectGPU("MTL", "Metal")
+		require.NoError(t, err)
+		assert.Equal(t, llamaDevice{
+			handle:  7,
+			name:    "Apple M4 Max",
+			backend: "Metal",
+			buffer:  0x301,
+		}, metalDev)
+	})
+
+	t.Run("defaults empty regName and backend to platform backend", func(t *testing.T) {
+		dev, err := multi.selectGPU("", "")
+		require.NoError(t, err)
+		assert.Equal(t, llamaBackend, dev.backend)
+		if llamaRegName == "MTL" {
+			assert.Equal(t, uintptr(7), dev.handle)
+			assert.Equal(t, uintptr(0x301), dev.buffer)
+		} else {
+			assert.Equal(t, uintptr(4), dev.handle)
+			assert.Equal(t, uintptr(0x102), dev.buffer)
+		}
+	})
+
+	t.Run("missing backend returns errLlamaUnavailable", func(t *testing.T) {
+		vulkanOnly := makeAPI([]fakeDev{
+			{handle: 1, kind: 0, reg: regCPU, desc: "CPU"},
+			{handle: 4, kind: ggmlDeviceGPU, reg: regVulkan, desc: "Discrete Vulkan GPU", buffer: 0x102},
+		})
+		_, err := vulkanOnly.selectGPU(llamaCUDABackend, llamaCUDABackend)
+		require.ErrorIs(t, err, errLlamaUnavailable)
+		require.ErrorContains(t, err, "ggml found no CUDA GPU")
+
+		_, err = vulkanOnly.selectGPU("MTL", "Metal")
+		require.ErrorIs(t, err, errLlamaUnavailable)
+		require.ErrorContains(t, err, "ggml found no Metal GPU")
+	})
+
+	t.Run("blank description falls back to backend name", func(t *testing.T) {
+		api := makeAPI([]fakeDev{
+			{handle: 9, kind: ggmlDeviceGPU, reg: regCUDA, desc: "   ", buffer: 0x209},
+		})
+		dev, err := api.selectGPU(llamaCUDABackend, llamaCUDABackend)
+		require.NoError(t, err)
+		assert.Equal(t, llamaDevice{
+			handle:  9,
+			name:    llamaCUDABackend,
+			backend: llamaCUDABackend,
+			buffer:  0x209,
+		}, dev)
+	})
+}
+
 func fakeLlamaAPI() (*llamaAPI, llamaDevice) {
 	var nextCtx uintptr = 100
 	api := &llamaAPI{
