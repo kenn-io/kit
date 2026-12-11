@@ -93,6 +93,14 @@ func probeRecordEndpoint(ctx context.Context, rec RuntimeRecord, proof *Proof, o
 	return Probe(ctx, rec.Endpoint(), opts)
 }
 
+// StatusError is the error ProbeHTTP returns when the ping endpoint answers
+// with a status other than 200.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("daemon ping returned %d", e.Code)
+}
+
 // ProbeHTTP checks that baseURL answers its ping endpoint.
 func ProbeHTTP(ctx context.Context, client *http.Client, baseURL string, opts ProbeOptions) (PingInfo, error) {
 	info, _, err := probeHTTP(ctx, client, baseURL, opts, "")
@@ -121,7 +129,7 @@ func probeHTTP(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return PingInfo{}, nil, fmt.Errorf("daemon ping returned %d", resp.StatusCode)
+		return PingInfo{}, nil, &StatusError{Code: resp.StatusCode}
 	}
 	var info PingInfo
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {

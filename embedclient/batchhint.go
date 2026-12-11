@@ -45,7 +45,8 @@ func (c *Client) requestItems() int {
 // identify asks a loopback endpoint who it is before the first request.
 // kennembed answers "kit-embed" and gets one input per request. Any other
 // reply, such as Ollama's 404, keeps the configured batch. Transport failures
-// give no verdict, so the next call asks again.
+// and retryable statuses (5xx, 408, 429) give no verdict, so the next call
+// asks again.
 func (c *Client) identify(ctx context.Context) {
 	if !c.probe || c.identified.Load() {
 		return
@@ -59,6 +60,12 @@ func (c *Client) identify(ctx context.Context) {
 	// ProbeHTTP returns the transport error as is and every HTTP reply
 	// problem (status, body, service name) as a plain error.
 	if _, transport := errors.AsType[*url.Error](err); transport || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return
+	}
+	// A proxy's 502/503/504, a timeout, or a rate limit says nothing about
+	// the endpoint, so the next call asks again.
+	if se, ok := errors.AsType[*daemon.StatusError](err); ok &&
+		(se.Code >= 500 || se.Code == http.StatusRequestTimeout || se.Code == http.StatusTooManyRequests) {
 		return
 	}
 	c.identified.Store(true)

@@ -133,3 +133,23 @@ func TestDroppedPingIsAskedAgainOnTheNextEmbed(t *testing.T) {
 	assert.Equal(t, []int{2, 1, 1}, s.sizes)
 	assert.Equal(t, 2, s.pings)
 }
+
+func TestRetryablePingStatusIsAskedAgainOnTheNextEmbed(t *testing.T) {
+	calls := 0
+	s := &hintServer{}
+	s.ping = func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		pingKitEmbed(w, r)
+	}
+	client := hintClient(t, s)
+	for range 2 {
+		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []int{2, 1, 1}, s.sizes)
+	assert.Equal(t, 2, s.pings)
+}
