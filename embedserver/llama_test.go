@@ -42,6 +42,7 @@ func TestLlamaABIAssumptions(t *testing.T) {
 		name               string
 		offset, size, maxS uintptr
 	}{
+		{"modelDevices", modelDevices, 8, llamaModelParamsSize},
 		{"modelTensorOverrides", modelTensorOverrides, 8, llamaModelParamsSize},
 		{"modelNGPULayers", modelNGPULayers, 4, llamaModelParamsSize},
 		{"contextNCtx", contextNCtx, 4, llamaContextParamsSize},
@@ -103,43 +104,51 @@ func BenchmarkLlamaContextPrepareBatch(b *testing.B) {
 
 func TestSelectLlamaGPU(t *testing.T) {
 	type dev struct {
-		handle uintptr
-		kind   int32
+		handle  uintptr
+		kind    int32
+		backend string
 	}
 	for _, tc := range []struct {
 		name    string
 		devices []dev
+		backend string
 		want    uintptr
 	}{
 		{name: "no devices"},
-		{name: "cpu and accelerator only", devices: []dev{{1, 0}, {2, 3}}},
-		{name: "nil handle ignored", devices: []dev{{0, ggmlDeviceGPU}, {2, ggmlDeviceIGPU}}, want: 2},
-		{name: "first integrated gpu", devices: []dev{{1, 0}, {2, ggmlDeviceIGPU}, {3, ggmlDeviceIGPU}}, want: 2},
-		{name: "discrete preferred over earlier integrated", devices: []dev{{1, ggmlDeviceIGPU}, {2, ggmlDeviceGPU}}, want: 2},
-		{name: "first discrete gpu", devices: []dev{{1, ggmlDeviceGPU}, {2, ggmlDeviceGPU}, {3, ggmlDeviceIGPU}}, want: 1},
+		{name: "cpu and accelerator only", devices: []dev{{1, 0, "CPU"}, {2, 3, "ACCEL"}}},
+		{name: "nil handle ignored", devices: []dev{{0, ggmlDeviceGPU, "Vulkan"}, {2, ggmlDeviceIGPU, "Vulkan"}}, want: 2},
+		{name: "first integrated gpu", devices: []dev{{1, 0, "CPU"}, {2, ggmlDeviceIGPU, "Vulkan"}, {3, ggmlDeviceIGPU, "Vulkan"}}, want: 2},
+		{name: "discrete preferred over earlier integrated", devices: []dev{{1, ggmlDeviceIGPU, "Vulkan"}, {2, ggmlDeviceGPU, "Vulkan"}}, want: 2},
+		{name: "first discrete gpu", devices: []dev{{1, ggmlDeviceGPU, "Vulkan"}, {2, ggmlDeviceGPU, "Vulkan"}, {3, ggmlDeviceIGPU, "Vulkan"}}, want: 1},
+		{name: "filters by backend name CUDA vs Vulkan", devices: []dev{{1, ggmlDeviceGPU, "Vulkan"}, {2, ggmlDeviceGPU, "CUDA"}}, backend: "CUDA", want: 2},
+		{name: "returns zero when requested backend absent", devices: []dev{{1, ggmlDeviceGPU, "Vulkan"}}, backend: "CUDA", want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			byHandle := make(map[uintptr]int32, len(tc.devices))
+			byHandle := make(map[uintptr]dev, len(tc.devices))
 			for _, d := range tc.devices {
 				if d.handle != 0 {
-					byHandle[d.handle] = d.kind
+					byHandle[d.handle] = d
 				}
+			}
+			var allow func(uintptr) bool
+			if tc.backend != "" {
+				allow = func(h uintptr) bool { return byHandle[h].backend == tc.backend }
 			}
 			got := selectLlamaGPU(
 				uintptr(len(tc.devices)),
 				func(i uintptr) uintptr { return tc.devices[i].handle },
-				func(h uintptr) int32 { return byHandle[h] },
+				func(h uintptr) int32 { return byHandle[h].kind },
+				allow,
 			)
 			assert.Equal(t, tc.want, got)
 		})
 	}
 }
 
-func fakeLlamaAPI() *llamaAPI {
+func fakeLlamaAPI() (*llamaAPI, llamaDevice) {
 	var nextCtx uintptr = 100
-	return &llamaAPI{
-		gpu:             "Fake GPU",
-		gpuBuffer:       0xbeef,
+	api := &llamaAPI{
+		loadedBackends:  make(map[string]bool),
 		modelDefaults:   func() llamaModelParams { return llamaModelParams{} },
 		contextDefaults: func() llamaContextParams { return llamaContextParams{} },
 		loadModel:       func(string, llamaModelParams) uintptr { return 42 },
@@ -152,35 +161,37 @@ func fakeLlamaAPI() *llamaAPI {
 		freeModel:     func(uintptr) {},
 		encode:        func(uintptr, llamaBatch) int32 { return 0 },
 	}
+	dev := llamaDevice{handle: 0xcafe, name: "Fake GPU", backend: llamaBackend, buffer: 0xbeef}
+	return api, dev
 }
 
 func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 	t.Run("no gpu reports unavailable", func(t *testing.T) {
-		api := fakeLlamaAPI()
-		api.gpu = ""
+		api, dev := fakeLlamaAPI()
+		dev.name = ""
 		api.loadModel = func(string, llamaModelParams) uintptr {
 			require.Fail(t, "loadModel must not run without a GPU")
 			return 0
 		}
-		_, err := newLlamaText(api, "model.gguf")
+		_, err := newLlamaText(api, dev, "model.gguf")
 		require.ErrorIs(t, err, errLlamaUnavailable)
 		require.ErrorContains(t, err, "ggml found no "+llamaBackend+" GPU")
 	})
 
 	t.Run("loadModel failure formats log and skips free", func(t *testing.T) {
-		api := fakeLlamaAPI()
+		api, dev := fakeLlamaAPI()
 		api.loadModel = func(string, llamaModelParams) uintptr { return 0 }
 		api.freeModel = func(uintptr) { assert.Fail(t, "freeModel must not run on null handle") }
-		_, err := newLlamaText(api, "/tmp/model.gguf")
+		_, err := newLlamaText(api, dev, "/tmp/model.gguf")
 		require.EqualError(t, err, "llama.cpp could not load model.gguf")
 
 		api.logTail = []string{"out of VRAM"}
-		_, err = newLlamaText(api, "/tmp/model.gguf")
+		_, err = newLlamaText(api, dev, "/tmp/model.gguf")
 		require.EqualError(t, err, "llama.cpp could not load model.gguf: out of VRAM")
 	})
 
 	t.Run("initContext failure frees prior contexts and model", func(t *testing.T) {
-		api := fakeLlamaAPI()
+		api, dev := fakeLlamaAPI()
 		var freedContexts []uintptr
 		var freedModels []uintptr
 		calls := 0
@@ -194,7 +205,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		api.freeContext = func(h uintptr) { freedContexts = append(freedContexts, h) }
 		api.freeModel = func(h uintptr) { freedModels = append(freedModels, h) }
 
-		_, err := newLlamaText(api, "model.gguf")
+		_, err := newLlamaText(api, dev, "model.gguf")
 		require.ErrorContains(t, err, "llama.cpp could not create a context")
 		assert.Equal(t, []uintptr{1}, freedContexts)
 		assert.Equal(t, []uintptr{42}, freedModels)
@@ -202,46 +213,93 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 
 	t.Run("invalid embedding size fails and frees contexts and model", func(t *testing.T) {
 		for _, size := range []int32{0, -1} {
-			api := fakeLlamaAPI()
+			api, dev := fakeLlamaAPI()
 			var freedContexts, freedModels int
 			api.embeddingSize = func(uintptr) int32 { return size }
 			api.freeContext = func(uintptr) { freedContexts++ }
 			api.freeModel = func(uintptr) { freedModels++ }
-			_, err := newLlamaText(api, "model.gguf")
+			_, err := newLlamaText(api, dev, "model.gguf")
 			require.ErrorContains(t, err, "invalid embedding size")
 			assert.Equal(t, llamaContexts, freedContexts)
 			assert.Equal(t, 1, freedModels)
 		}
 	})
 
-	t.Run("gpuBuffer sets tensor override only when non-zero", func(t *testing.T) {
-		for _, buf := range []uintptr{0, 0xbeef} {
-			api := fakeLlamaAPI()
-			api.gpuBuffer = buf
+	t.Run("device handle and gpuBuffer populate model params only when non-zero", func(t *testing.T) {
+		for _, tc := range []struct {
+			handle, buf uintptr
+		}{
+			{0, 0},
+			{0xcafe, 0xbeef},
+		} {
+			api, dev := fakeLlamaAPI()
+			dev.handle, dev.buffer = tc.handle, tc.buf
+			var gotDevices *uintptr
 			var gotOverride *llamaTensorOverride
 			api.loadModel = func(_ string, p llamaModelParams) uintptr {
+				gotDevices = *(**uintptr)(unsafe.Add(unsafe.Pointer(&p.raw), modelDevices))
+				if tc.handle != 0 {
+					require.NotNil(t, gotDevices)
+					pair := unsafe.Slice(gotDevices, 2)
+					assert.Equal(t, tc.handle, pair[0])
+					assert.Zero(t, pair[1])
+				}
 				gotOverride = *(**llamaTensorOverride)(unsafe.Add(unsafe.Pointer(&p.raw), modelTensorOverrides))
-				if buf != 0 {
+				if tc.buf != 0 {
 					require.NotNil(t, gotOverride)
 					pair := unsafe.Slice(gotOverride, 2)
 					assert.Equal(t, &llamaInputTables[0], pair[0].pattern)
-					assert.Equal(t, buf, pair[0].buffer)
+					assert.Equal(t, tc.buf, pair[0].buffer)
 					assert.Nil(t, pair[1].pattern)
 					assert.Zero(t, pair[1].buffer)
 				}
 				return 42
 			}
-			text, err := newLlamaText(api, "model.gguf")
+			text, err := newLlamaText(api, dev, "model.gguf")
 			require.NoError(t, err)
 			require.NoError(t, text.Close())
-			if buf == 0 {
+			if tc.handle == 0 {
+				assert.Nil(t, gotDevices)
+			}
+			if tc.buf == 0 {
 				assert.Nil(t, gotOverride)
 			}
 		}
 	})
 
+	t.Run("CUDA backend placement and batch token budget", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		dev.name = "NVIDIA A100"
+		dev.backend = llamaCUDABackend
+		text, err := newLlamaText(api, dev, "model.gguf")
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+		assert.Equal(t, "GPU NVIDIA A100 (llama.cpp CUDA)", text.placement())
+		assert.Equal(t, llamaCUDABatchTokens, text.batchTokens())
+	})
+
+	t.Run("loadBackendLibrary is idempotent and reports failure", func(t *testing.T) {
+		api, _ := fakeLlamaAPI()
+		var loads int
+		api.loadBackend = func(string) uintptr {
+			loads++
+			return 0x1234
+		}
+		require.NoError(t, api.loadBackendLibrary("/packs/llama-cuda/libggml-cuda.so"))
+		require.NoError(t, api.loadBackendLibrary("/packs/llama-cuda/libggml-cuda.so"))
+		assert.Equal(t, 1, loads)
+
+		apiFail, _ := fakeLlamaAPI()
+		apiFail.loadBackend = func(string) uintptr { return 0 }
+		apiFail.logTail = []string{"libcuda.so.1: cannot open shared object file"}
+		err := apiFail.loadBackendLibrary("/packs/llama-cuda/libggml-cuda.so")
+		require.ErrorIs(t, err, errLlamaUnavailable)
+		require.ErrorContains(t, err, "libggml-cuda.so")
+		require.ErrorContains(t, err, "libcuda.so.1")
+	})
+
 	t.Run("inferBatch validation, errors, cloning, and idempotent Close", func(t *testing.T) {
-		api := fakeLlamaAPI()
+		api, dev := fakeLlamaAPI()
 		var freedContexts, freedModels int
 		api.freeContext = func(uintptr) { freedContexts++ }
 		api.freeModel = func(uintptr) { freedModels++ }
@@ -250,7 +308,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 			return unsafe.Pointer(&vectors[seq][0])
 		}
 
-		text, err := newLlamaText(api, "model.gguf")
+		text, err := newLlamaText(api, dev, "model.gguf")
 		require.NoError(t, err)
 		assert.Equal(t, "GPU Fake GPU (llama.cpp "+llamaBackend+")", text.placement())
 
