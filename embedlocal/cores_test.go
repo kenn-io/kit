@@ -17,11 +17,17 @@ func TestCores(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, got, "missing file")
 
-	for contents, want := range map[string]int{"3\n": 3, " 2 ": 2} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "cpu-cores"), []byte(contents), 0o600))
+	for _, tc := range []struct {
+		contents string
+		want     int
+	}{
+		{"3\n", 3},
+		{" 2 ", 2},
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "cpu-cores"), []byte(tc.contents), 0o600))
 		got, err = Cores(dir)
 		require.NoError(t, err)
-		assert.Equal(t, want, got, contents)
+		assert.Equal(t, tc.want, got, tc.contents)
 	}
 	for _, bad := range []string{"", "0", "-1", "1.5", "bad"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "cpu-cores"), []byte(bad), 0o600))

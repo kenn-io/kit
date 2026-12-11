@@ -38,8 +38,16 @@ func (f *fakeTextRT) placement() string { return f.place }
 func (f *fakeTextRT) Close() error      { return nil }
 
 type fakeGPUTextRT struct {
-	fakeTextRT
+	place string
 }
+
+func (f *fakeGPUTextRT) infer(context.Context, []int) ([]float32, error) {
+	v := make([]float32, 768)
+	v[0] = 1
+	return v, nil
+}
+func (f *fakeGPUTextRT) placement() string { return f.place }
+func (f *fakeGPUTextRT) Close() error      { return nil }
 
 func (f *fakeGPUTextRT) inferBatch(_ context.Context, ids [][]int) ([][]float32, error) {
 	out := make([][]float32, len(ids))
@@ -80,7 +88,7 @@ func (c *inputCounter) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestIsCPUTextRuntime(t *testing.T) {
 	assert.True(t, isCPUTextRuntime(&cpuText{}))
-	assert.False(t, isCPUTextRuntime(&llamaText{}))
+	assert.False(t, isCPUTextRuntime(&fakeGPUTextRT{}))
 	assert.False(t, isCPUTextRuntime(&ort{providerName: cudaProvider}))
 	assert.False(t, isCPUTextRuntime(&ort{providerName: tensorRTRTXProvider}))
 }
@@ -147,7 +155,7 @@ func TestServeEngineDependentHintAndPriority(t *testing.T) {
 				if tc.cpu {
 					return &model{runtime: &fakeTextRT{place: "CPU (ONNX Runtime)"}, tokenizer: &tokenizer{}, cpu: true}, nil
 				}
-				return &model{runtime: &fakeGPUTextRT{fakeTextRT: fakeTextRT{place: "GPU test"}}, tokenizer: &tokenizer{}, cpu: false}, nil
+				return &model{runtime: &fakeGPUTextRT{place: "GPU test"}, tokenizer: &tokenizer{}, cpu: false}, nil
 			}
 
 			var lowered atomic.Int32
