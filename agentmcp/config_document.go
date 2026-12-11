@@ -81,11 +81,10 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	return result, err
 }
 
-// localOnlyFields and urlOnlyFields are the settings that only make sense for
-// one kind of connection; a switch between a local command and a URL drops the
-// old kind's fields and keeps the rest. Codex rejects each listed field on the
-// other kind; Claude's headers, headersHelper, and oauth apply to URLs only.
-// Codex accepts scopes on a command, so they stay.
+// localOnlyFields and urlOnlyFields are the settings only one kind of
+// connection uses. Codex rejects each on the other kind; Claude's headers,
+// headersHelper, and oauth apply to URLs only. Codex accepts scopes on a
+// command, so they stay.
 var (
 	localOnlyFields = []string{"env", "env_vars", "cwd"}
 	urlOnlyFields   = []string{
