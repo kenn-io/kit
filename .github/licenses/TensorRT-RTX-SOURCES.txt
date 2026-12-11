@@ -1,0 +1,16 @@
+TensorRT RTX EP native distribution sources
+
+EP 0.5.1: NVIDIA/TensorRT-RTX-EP-ABI v0.5.1
+Source commit: 19b2293ac03fccc1396ae6025651bce18e121d56
+https://github.com/NVIDIA/TensorRT-RTX-EP-ABI/tree/19b2293ac03fccc1396ae6025651bce18e121d56
+The EP LICENSE and ThirdPartyNotices.txt are copied without modification.
+
+Native wheel: onnxruntime_ep_nv_tensorrt_rtx_cu13-0.5.1-py3-none-win_amd64.whl
+SHA-256: 0c07ab437d27711f92bd7caa57f7a23659d6e71124743ccfe5463f5cdc8c708a
+https://pypi.org/project/onnxruntime-ep-nv-tensorrt-rtx-cu13/0.5.1/
+The wheel supplies the matching TensorRT RTX 1.8.1, plugins, parser, and CUDA runtime.
+
+TensorRT RTX software license agreement, retrieved 2026-12-11 UTC:
+https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/reference/sla.html
+CUDA end user license agreement, retrieved 2026-12-11 UTC:
+https://docs.nvidia.com/cuda/eula/index.html

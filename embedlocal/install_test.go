@@ -192,7 +192,7 @@ func TestInstallRepairsSharedCopy(t *testing.T) {
 					assert.Equal(t, int64(70_000), size)
 					assert.Equal(t, int64(1), requestCount(calls, "/tokenizer.json"))
 				} else {
-					assert.Equal(t, int64(bundleDownloadBytes), size)
+					assert.Equal(t, bundleDownloadBytes, size)
 				}
 				return true, nil
 			}
@@ -224,7 +224,7 @@ func TestInstallConsentAndFailures(t *testing.T) {
 			opts := InstallOptions{DataDir: t.TempDir()}
 			if mode == "declined" {
 				opts.Confirm = func(_ context.Context, size int64) (bool, error) {
-					assert.Equal(t, int64(bundleDownloadBytes+140_000), size)
+					assert.Equal(t, bundleDownloadBytes+140_000, size)
 					return false, nil
 				}
 			}
@@ -449,7 +449,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 				require.ErrorIs(t, err, os.ErrNotExist)
 			}
 			if opts.Confirm != nil && tc.name != "newer bundle" {
-				assert.Equal(t, int64(bundleDownloadBytes), confirmed)
+				assert.Equal(t, bundleDownloadBytes, confirmed)
 			}
 			assert.NoError(t, checkBundle(older))
 			assert.Equal(t, int64(1), requestCount(calls, "/model.onnx"))

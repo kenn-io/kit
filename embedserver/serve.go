@@ -30,7 +30,10 @@ func DefaultDir() (string, error) {
 // and waits for active inference before native cleanup. Serve prints any
 // returned error to stderr.
 func Serve(ctx context.Context, opts Options) error {
-	return serve(ctx, opts, loadModels, daemon.Endpoint.ListenContext)
+	load := func(_ context.Context, dir, library string) (engine, error) {
+		return openModels(dir, library, os.Stderr)
+	}
+	return serve(ctx, opts, load, daemon.Endpoint.ListenContext)
 }
 
 func serve(ctx context.Context, opts Options, load func(context.Context, string, string) (engine, error), listen func(daemon.Endpoint, context.Context) (net.Listener, error)) (err error) {
@@ -160,5 +163,8 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	// through cleanup.
 	embeddings.previews <- struct{}{}
 	embeddings.gate <- struct{}{}
+	if embeddings.batches != nil {
+		embeddings.batches.close()
+	}
 	return err
 }

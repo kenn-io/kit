@@ -11,8 +11,15 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// OrtApi indices require a runtime providing API 23 or newer, tested with 1.23.2.
+// OrtApi slots are append-only. Unix requests API 23; Windows requests API 24.
 type ort struct {
+	platform        ortPlatform
+	remote          *nativeClient
+	apiVersion      uint32
+	cudaOnly        bool
+	cudaDevice      int
+	cudaDiagnostics bool
+
 	createOptions, getAllocator func(*uintptr) uintptr
 
 	library, env, session, allocator uintptr
@@ -28,8 +35,25 @@ type ort struct {
 	releaseEnv, releaseStatus, releaseSession, releaseValue, releaseOptions func(uintptr)
 }
 
-func openORT(library, model string) (_ *ort, err error) {
-	o := new(ort)
+func openORTContext(ctx context.Context, library, model string) (*ort, error) {
+	return openORTConfigured(ctx, library, model, false, ortAPIVersion, false, 0)
+}
+
+func openTextORTContext(ctx context.Context, library, model string) (*ort, error) {
+	return openORTConfigured(ctx, library, model, true, ortAPIVersion, false, 0)
+}
+
+func openORTConfigured(ctx context.Context, library, model string, text bool, version uint32, cudaOnly bool, device int, diagnostics ...bool) (_ *ort, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	o := &ort{apiVersion: version, cudaOnly: cudaOnly, cudaDevice: device}
+	o.cudaDiagnostics = len(diagnostics) > 0 && diagnostics[0]
+	if cudaOnly {
+		if err := prepareCUDAWorker(library); err != nil {
+			return nil, err
+		}
+	}
 	o.library, err = openLibrary(library)
 	if err != nil {
 		return nil, fmt.Errorf("load ONNX Runtime: %w", err)
@@ -48,9 +72,9 @@ func openORT(library, model string) (_ *ort, err error) {
 	b := (*uintptr)(base())
 	var getAPI func(uint32) unsafe.Pointer
 	purego.RegisterFunc(&getAPI, *b)
-	table := getAPI(23)
+	table := getAPI(version)
 	if table == nil {
-		return nil, errors.New("ONNX Runtime API 23 unavailable")
+		return nil, fmt.Errorf("ONNX Runtime API %d unavailable", version)
 	}
 	api := unsafe.Slice((*uintptr)(table), 101)
 	purego.RegisterFunc(&o.errorMessage, api[2])
@@ -102,7 +126,7 @@ func openORT(library, model string) (_ *ort, err error) {
 	var pin runtime.Pinner
 	pin.Pin(path)
 	defer pin.Unpin()
-	if err := o.check(o.createSession(o.env, path, options, &o.session)); err != nil {
+	if err := o.createPlatformSession(ctx, table, path, options, library, model, text); err != nil {
 		return nil, err
 	}
 	if err := o.check(o.getAllocator(&o.allocator)); err != nil {
@@ -131,13 +155,18 @@ func (o *ort) check(status uintptr) error {
 }
 
 func (o *ort) Close() error {
+	var remoteErr error
+	if o.remote != nil {
+		remoteErr = o.remote.Close()
+	}
 	if o.session != 0 {
 		o.releaseSession(o.session)
 	}
+	err := o.closePlatform()
 	if o.env != 0 {
 		o.releaseEnv(o.env)
 	}
-	return closeLibrary(o.library)
+	return errors.Join(remoteErr, err, closeLibrary(o.library))
 }
 
 func (o *ort) tensor(values []int) (uintptr, error) {
@@ -158,6 +187,23 @@ func (o *ort) tensor(values []int) (uintptr, error) {
 }
 
 func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
+	if o.remote != nil {
+		reply, err := o.remote.call(ctx, nativeRequest{Tokens: ids})
+		if err != nil {
+			return nil, err
+		}
+		if len(reply.Values) != 1 || len(reply.Values[0]) != 768 {
+			return nil, errors.New("invalid native text response")
+		}
+		return reply.Values[0], nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	session, inputIDs, err := o.textSession(ids)
+	if err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -167,11 +213,11 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 			o.releaseValue(v)
 		}
 	}()
-	mask := make([]int, len(ids))
-	for i := range mask {
+	mask := make([]int, len(inputIDs))
+	for i := range ids {
 		mask[i] = 1
 	}
-	for _, input := range [][]int{ids, mask, make([]int, len(ids))} {
+	for _, input := range [][]int{inputIDs, mask, make([]int, len(inputIDs))} {
 		value, err := o.tensor(input)
 		if err != nil {
 			return nil, err
@@ -188,7 +234,7 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	}
 	pin.Pin(&pointers[0])
 	var output uintptr
-	status := o.run(o.session, 0, pointers[:3], values, 3, pointers[3:], 1, &output)
+	status := o.run(session, o.textRunOptions(), pointers[:3], values, 3, pointers[3:], 1, &output)
 	defer o.releaseValue(output)
 	if err := o.check(status); err != nil {
 		return nil, err
@@ -197,7 +243,7 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	if err := o.check(o.tensorData(output, &data)); err != nil {
 		return nil, err
 	}
-	hidden := unsafe.Slice((*float32)(data), len(ids)*768)
+	hidden := unsafe.Slice((*float32)(data), len(inputIDs)*768)
 	pooled := make([]float32, 768)
 	for i := range ids {
 		for j := range pooled {
@@ -209,6 +255,21 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 
 // inferFloat reuses the runtime for image tensors and named detector outputs.
 func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixels []float32, names []string, lengths []int) ([][]float32, error) {
+	if o.remote != nil {
+		reply, err := o.remote.call(ctx, nativeRequest{Input: input, Shape: shape, Pixels: pixels, Names: names, Lengths: lengths})
+		if err != nil {
+			return nil, err
+		}
+		if len(reply.Values) != len(lengths) {
+			return nil, errors.New("invalid native image response")
+		}
+		for i, value := range reply.Values {
+			if len(value) != lengths[i] {
+				return nil, errors.New("invalid native image response length")
+			}
+		}
+		return reply.Values, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

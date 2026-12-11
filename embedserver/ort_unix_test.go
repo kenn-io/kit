@@ -39,6 +39,6 @@ const void *OrtGetApiBase(void) { return &base; }
 `), 0o600))
 	output, err := exec.CommandContext(t.Context(), compiler, "-shared", "-fPIC", "-o", library, source).CombinedOutput()
 	require.NoError(t, err, "%s", output)
-	_, err = openORT(library, "unused.onnx")
+	_, err = openORTContext(t.Context(), library, "unused.onnx")
 	require.EqualError(t, err, "ONNX Runtime API 23 unavailable")
 }
