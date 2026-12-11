@@ -16,6 +16,7 @@ type StartDetachedOptions struct {
 	Args            []string
 	Dir             string
 	Env             []string
+	Stdin           io.Reader
 	Stdout          io.Writer
 	Stderr          io.Writer
 	RefuseEphemeral bool
@@ -49,6 +50,7 @@ func StartDetached(ctx context.Context, opts StartDetachedOptions) error {
 	if opts.Env != nil {
 		cmd.Env = opts.Env
 	}
+	cmd.Stdin = opts.Stdin
 	cmd.Stdout = opts.Stdout
 	cmd.Stderr = opts.Stderr
 	detachChild(cmd)
