@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -24,7 +23,7 @@ import (
 
 func timeoutClient(t *testing.T, handler http.HandlerFunc, retry embedclient.Retry) *embedclient.Client {
 	t.Helper()
-	srv := httptest.NewServer(handler)
+	srv := newServer(handler)
 	t.Cleanup(srv.Close)
 	model := unitModel()
 	model.Normalization = embedconfig.NormalizationNone

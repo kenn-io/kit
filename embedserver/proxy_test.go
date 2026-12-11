@@ -140,7 +140,7 @@ func TestProxyConstructor(t *testing.T) {
 }
 
 func TestProxyEndToEnd(t *testing.T) {
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer provider-key", r.Header.Get("Authorization"))
 		var req struct {
 			Input []string `json:"input"`
@@ -163,7 +163,7 @@ func TestProxyEndToEnd(t *testing.T) {
 		return Principal{MaxInputs: 2}, nil
 	}})
 	require.NoError(t, err)
-	server := httptest.NewServer(h)
+	server := newServer(h)
 	t.Cleanup(server.Close)
 	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL, TrustPrivateNetwork: true}, APIKey: "device-token"})
 	require.NoError(t, err)
@@ -186,7 +186,7 @@ func TestProxyEndToEnd(t *testing.T) {
 				return Principal{}, nil
 			}})
 			require.NoError(t, err)
-			s := httptest.NewServer(handler)
+			s := newServer(handler)
 			t.Cleanup(s.Close)
 			c, e := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: s.URL, TrustPrivateNetwork: true}, APIKey: tc.token})
 			require.NoError(t, e)
@@ -206,7 +206,7 @@ func TestProxySplitDoesNotChargeRefusedBatch(t *testing.T) {
 		return Principal{MaxInputs: 2, Requests: limiter}, nil
 	}})
 	require.NoError(t, err)
-	server := httptest.NewServer(h)
+	server := newServer(h)
 	t.Cleanup(server.Close)
 	client, err := embedclient.New(embedclient.Options{Model: proxyDescriptor().Model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL, TrustPrivateNetwork: true}})
 	require.NoError(t, err)

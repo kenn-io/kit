@@ -20,27 +20,7 @@ type handler struct {
 	gate     chan struct{}
 	previews chan struct{}
 	log      io.Writer
-	// maxInputs caps the inputs in one request; 0 means no cap.
-	maxInputs int
 }
-
-// forServer applies the limits of the kennembed server: one input per request,
-// so each finishes in time when other work keeps every core busy.
-func (h *handler) forServer(log io.Writer) {
-	h.log, h.maxInputs = log, serverMaxInputs
-}
-
-// inputCount returns the refusal status and message for n inputs, or 0.
-func (h *handler) inputCount(n int) (int, string) {
-	switch {
-	case n == 0:
-		return http.StatusBadRequest, "input must contain at least one string"
-	case h.maxInputs > 0 && n > h.maxInputs:
-		return http.StatusRequestEntityTooLarge, "one input per request"
-	}
-	return 0, ""
-}
-
 type request struct {
 	Model      string          `json:"model"`
 	Input      json.RawMessage `json:"input"`
@@ -100,8 +80,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			inputs = append(inputs, *text)
 		}
 	}
-	if status, message := h.inputCount(len(inputs)); status != 0 {
-		http.Error(w, message, status)
+	if len(inputs) == 0 {
+		http.Error(w, "input must contain at least one string", http.StatusBadRequest)
 		return
 	}
 	if req.Dimensions < 0 || req.Dimensions > 768 {

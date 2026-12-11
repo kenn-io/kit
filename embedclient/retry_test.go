@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +19,7 @@ import (
 
 func retryClient(t *testing.T, retry embedclient.Retry, handler http.HandlerFunc) *embedclient.Client {
 	t.Helper()
-	srv := httptest.NewServer(handler)
+	srv := newServer(handler)
 	t.Cleanup(srv.Close)
 	client, err := embedclient.New(embedclient.Options{
 		Model:      unitModel(),

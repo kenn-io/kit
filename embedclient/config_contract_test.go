@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -134,7 +133,7 @@ func TestEmbedderTextContractRejectsNonText(t *testing.T) {
 
 func configuredTextClient(t *testing.T, dims int, requestDimensions bool, handler http.HandlerFunc) *embedclient.Client {
 	t.Helper()
-	server := httptest.NewServer(handler)
+	server := newServer(handler)
 	t.Cleanup(server.Close)
 	var config embedconfig.Embedder
 	meta, err := toml.Decode(fmt.Sprintf(`

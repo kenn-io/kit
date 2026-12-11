@@ -2,7 +2,6 @@ package embedserver
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,7 +44,7 @@ func TestNativeFaces(t *testing.T) {
 	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: os.Stderr}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/faces", h.faces)
-	server := httptest.NewServer(mux)
+	server := newServer(mux)
 	defer server.Close()
 	client, err := embedclient.New(embedclient.Options{Model: embedconfig.Model{Name: "nomic-embed-text", Dimensions: 768, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}, Deployment: embedconfig.Deployment{BaseURL: server.URL + "/v1"}})
 	require.NoError(t, err)

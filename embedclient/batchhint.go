@@ -1,0 +1,71 @@
+package embedclient
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"go.kenn.io/kit/daemon"
+)
+
+// BatchItemsHeader is the response header kennembed sets to the inputs per
+// request it wants. Clients lower their batch to it.
+const BatchItemsHeader = "Kit-Batch-Items"
+
+// builtinService is the ping service name of kennembed. It repeats
+// embedlocal.Service, which this package can't import, because embedlocal's
+// internal tests import embedclient.
+const builtinService = "kit-embed"
+
+const identifyTimeout = 2 * time.Second
+
+func loopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// requestItems is the inputs per request: the configured cap, lowered to the
+// server's hint.
+func (c *Client) requestItems() int {
+	if h := int(c.hint.Load()); h > 0 {
+		return min(c.batchItems, h)
+	}
+	return c.batchItems
+}
+
+// identify asks a loopback endpoint who it is before the first request.
+// kennembed answers "kit-embed" and gets one input per request. Any other
+// reply, such as Ollama's 404, keeps the configured batch. Transport failures
+// give no verdict, so the next call asks again.
+func (c *Client) identify(ctx context.Context) {
+	if !c.probe || c.identified.Load() {
+		return
+	}
+	_, err := daemon.ProbeHTTP(ctx, c.http, c.origin, daemon.ProbeOptions{ExpectedService: builtinService, Timeout: identifyTimeout})
+	if err == nil {
+		c.hint.CompareAndSwap(0, 1)
+		c.identified.Store(true)
+		return
+	}
+	// ProbeHTTP returns the transport error as is and every HTTP reply
+	// problem (status, body, service name) as a plain error.
+	if _, transport := errors.AsType[*url.Error](err); transport || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		return
+	}
+	c.identified.Store(true)
+}
+
+// learnBatchHint reads the server's batch request from a successful response.
+func (c *Client) learnBatchHint(h http.Header) {
+	if n, err := strconv.Atoi(h.Get(BatchItemsHeader)); err == nil && n > 0 {
+		c.hint.Store(int32(n))
+		c.identified.Store(true)
+	}
+}

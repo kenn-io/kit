@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	jsonv2 "encoding/json/v2"
 
@@ -56,6 +57,10 @@ type Client struct {
 	serviceURL     string
 	ollamaRecovery bool
 	retry          Retry
+	origin         string
+	probe          bool         // loopback text endpoint that may be kennembed
+	identified     atomic.Bool  // the endpoint has answered the identity ping
+	hint           atomic.Int32 // inputs per request the server asked for; 0 means none
 }
 
 // New validates opts and returns a client pinned to the deployment origin.
@@ -146,6 +151,8 @@ func New(opts Options) (*Client, error) {
 		roles:          roles,
 		batchItems:     items,
 		maxResponse:    int64(transport.MaxResponseBytes),
+		origin:         origin,
+		probe:          deployment.API != embedconfig.APIVertex && loopbackHost(parsed.Hostname()),
 	}, nil
 }
 
@@ -168,10 +175,11 @@ func (c *Client) embed(ctx context.Context, inputs []embedmodel.Content, format 
 }
 
 func (c *Client) embedPrepared(ctx context.Context, prepared []encoded) ([][]float32, error) {
+	c.identify(ctx)
 	out := make([][]float32, len(prepared))
 	for start := 0; start < len(prepared); {
 		end := start + 1
-		for end < len(prepared) && (c.api == embedconfig.APIVertex || c.api == embedconfig.APIKit || prepared[end].role == prepared[start].role) && prepared[start].input.MediaType == "" && prepared[end].input.MediaType == "" && end-start < c.batchItems {
+		for end < len(prepared) && (c.api == embedconfig.APIVertex || c.api == embedconfig.APIKit || prepared[end].role == prepared[start].role) && prepared[start].input.MediaType == "" && prepared[end].input.MediaType == "" && end-start < c.requestItems() {
 			end++
 		}
 		vectors, err := c.postBatch(ctx, prepared[start:end])

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedassets"
 )
@@ -104,8 +105,8 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	defer cancel()
 	local := newLocal(engine)
 	embeddings := local.h
-	embeddings.forServer(os.Stderr)
-	kitHandler := newKitHandler(local, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"}, serverMaxInputs)
+	embeddings.log = os.Stderr
+	kitHandler := Handler(local, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"})
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +128,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 				}
 				embeddings.faces(w, r)
 			case "/v1/embed":
+				w.Header().Set(embedclient.BatchItemsHeader, "1")
 				kitHandler.ServeHTTP(w, r)
 			case "/v1/embeddings":
 				if r.Method != http.MethodPost {
@@ -134,6 +136,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 					http.Error(w, "POST required", http.StatusMethodNotAllowed)
 					return
 				}
+				w.Header().Set(embedclient.BatchItemsHeader, "1")
 				embeddings.ServeHTTP(w, r)
 			default:
 				http.NotFound(w, r)

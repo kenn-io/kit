@@ -76,7 +76,7 @@ func TestKitHandler(t *testing.T) {
 }
 
 func TestKitCheck(t *testing.T) {
-	server := httptest.NewServer(Handler(testBackend{}, []string{"example"}))
+	server := newServer(Handler(testBackend{}, []string{"example"}))
 	t.Cleanup(server.Close)
 	failures := embedclient.Check(t.Context(), embedclient.CheckOptions{BaseURL: server.URL, Model: "example", Dimensions: 2})
 	assert.Empty(t, failures)
@@ -115,7 +115,7 @@ func TestKitBackendsDirectAndHTTP(t *testing.T) {
 				localEngine = &fakeEngine{}
 				backend = newLocal(localEngine)
 			} else {
-				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var req map[string]any
 					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
 						return
@@ -159,7 +159,7 @@ func TestKitBackendsDirectAndHTTP(t *testing.T) {
 			inputs := []embedclient.Input{{Role: embedconfig.RoleQuery, Text: "  query\ntext  "}, {Role: embedconfig.RoleDocument, Text: "  document\ntext  "}}
 			direct, err := backend.Encode(t.Context(), 2, inputs)
 			require.NoError(t, err)
-			server := httptest.NewServer(Handler(backend, []string{modelName}))
+			server := newServer(Handler(backend, []string{modelName}))
 			t.Cleanup(server.Close)
 			client, err := embedclient.New(embedclient.Options{Model: embedconfig.Model{Name: modelName, Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}, Roles: embedconfig.Roles{QueryFormatter: "as-given"}, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
 			require.NoError(t, err)
@@ -218,17 +218,7 @@ func TestKitServeCheck(t *testing.T) {
 	failures := embedclient.Check(t.Context(), embedclient.CheckOptions{BaseURL: record.Endpoint().BaseURL() + "/v1", Model: "nomic-embed-text", Dimensions: 2})
 	cancel()
 	require.NoError(t, <-done)
-	assertOnlyInputCap(t, failures)
-}
-
-// embedcheck sends multi-input requests, which Serve refuses; the refusal is
-// the only failure it reports.
-func assertOnlyInputCap(t *testing.T, failures []error) {
-	t.Helper()
-	require.NotEmpty(t, failures)
-	for _, failure := range failures {
-		assert.ErrorContains(t, failure, "one input per request")
-	}
+	assert.Empty(t, failures)
 }
 
 type batchBackend struct{}
@@ -292,7 +282,7 @@ func TestKitCheckDetectsBrokenServices(t *testing.T) {
 		})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(tc.handler)
+			server := newServer(tc.handler)
 			t.Cleanup(server.Close)
 			dims := 2
 			if tc.name == "dimensions" {
@@ -361,7 +351,7 @@ func TestKitBackendErrorClasses(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(Handler(errorBackend{tc.err}, []string{"example"}))
+			server := newServer(Handler(errorBackend{tc.err}, []string{"example"}))
 			t.Cleanup(server.Close)
 			client, err := embedclient.New(embedclient.Options{Model: embedconfig.Model{Name: "example", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
 			require.NoError(t, err)
@@ -383,7 +373,7 @@ func TestKitBackendErrorClasses(t *testing.T) {
 
 func TestKitKeepsAQuotaRefusalForAClient(t *testing.T) {
 	var calls atomic.Int32
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = io.WriteString(w, `{"error":{"code":"credit_balance_exhausted"}}`)
@@ -392,7 +382,7 @@ func TestKitKeepsAQuotaRefusalForAClient(t *testing.T) {
 	model := embedconfig.Model{Name: "example", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}
 	backend, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIOpenAI, BaseURL: provider.URL}})
 	require.NoError(t, err)
-	server := httptest.NewServer(Handler(backend, []string{"example"}))
+	server := newServer(Handler(backend, []string{"example"}))
 	t.Cleanup(server.Close)
 	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}, Retry: embedclient.Retry{MaxAttempts: 2, InitialBackoff: time.Millisecond, RetryRateLimits: true}})
 	require.NoError(t, err)
@@ -454,7 +444,7 @@ func TestKitUpstreamMissingModel(t *testing.T) {
 	assert.True(t, (&embedclient.APIError{StatusCode: http.StatusUnauthorized}).CredentialsRejected())
 	assert.True(t, (&embedclient.APIError{StatusCode: http.StatusForbidden}).CredentialsRejected())
 	assert.False(t, (&embedclient.APIError{StatusCode: http.StatusForbidden, Reason: embedclient.ReasonInvalidRequest}).CredentialsRejected())
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":{"code":"model_not_found","message":"model not found"}}`))
 	}))
@@ -462,7 +452,7 @@ func TestKitUpstreamMissingModel(t *testing.T) {
 	model := embedconfig.Model{Name: "example", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}
 	upstream, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: provider.URL}})
 	require.NoError(t, err)
-	server := httptest.NewServer(Handler(upstream, []string{"example"}))
+	server := newServer(Handler(upstream, []string{"example"}))
 	t.Cleanup(server.Close)
 	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
 	require.NoError(t, err)
@@ -476,7 +466,7 @@ func TestKitUpstreamMissingModel(t *testing.T) {
 }
 
 func TestKitUpstreamUnknownClientError(t *testing.T) {
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	provider := newServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":{"message":"unsupported media"}}`))
 	}))
@@ -484,7 +474,7 @@ func TestKitUpstreamUnknownClientError(t *testing.T) {
 	model := embedconfig.Model{Name: "example", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}
 	upstream, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{BaseURL: provider.URL}})
 	require.NoError(t, err)
-	server := httptest.NewServer(Handler(upstream, []string{"example"}))
+	server := newServer(Handler(upstream, []string{"example"}))
 	t.Cleanup(server.Close)
 	client, err := embedclient.New(embedclient.Options{Model: model, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
 	require.NoError(t, err)
@@ -581,7 +571,7 @@ func independentService(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestKitCheckIndependentService(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(independentService))
+	server := newServer(http.HandlerFunc(independentService))
 	t.Cleanup(server.Close)
 	assert.Empty(t, embedclient.Check(t.Context(), embedclient.CheckOptions{BaseURL: server.URL, Model: "example", Dimensions: 2}))
 }
@@ -600,7 +590,7 @@ func TestKitCheckRequiresGuidance(t *testing.T) {
 		{"oversized unrelated", http.StatusBadRequest, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				recorded := httptest.NewRecorder()
 				independentService(recorded, r)
 				maps.Copy(w.Header(), recorded.Header())
@@ -632,7 +622,7 @@ func TestKitCheckRequiresGuidance(t *testing.T) {
 func TestKitCheckRejectsFaultyIndependentServices(t *testing.T) {
 	for _, kind := range []string{"batch encoding", "zero", "index", "size"} {
 		t.Run(kind, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body bytes.Buffer
 				_, _ = body.ReadFrom(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(body.Bytes()))
@@ -685,7 +675,7 @@ func TestKitCheckRejectsInvalidPayloadAcceptance(t *testing.T) {
 		{"media without data", "missing media data", func(in map[string]any) bool { return in["media_type"] != nil && in["data"] == nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body bytes.Buffer
 				_, _ = body.ReadFrom(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(body.Bytes()))
@@ -715,7 +705,7 @@ func TestKitCheckRejectsInvalidPayloadAcceptance(t *testing.T) {
 func TestKitCheckRequiresIndexesAnd200(t *testing.T) {
 	for _, kind := range []string{"missing-index", "missing-one-index", "duplicate-index", "out-of-range-index", "status-201", "singleton-index", "media-index", "singleton-201"} {
 		t.Run(kind, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body bytes.Buffer
 				_, _ = body.ReadFrom(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(body.Bytes()))
@@ -853,7 +843,7 @@ func (roleSensitiveBackend) Encode(_ context.Context, _ int, inputs []embedclien
 }
 
 func TestKitRoleSensitiveIdentity(t *testing.T) {
-	server := httptest.NewServer(Handler(roleSensitiveBackend{}, []string{"example"}))
+	server := newServer(Handler(roleSensitiveBackend{}, []string{"example"}))
 	t.Cleanup(server.Close)
 	model := embedconfig.Model{Name: "example", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, RequestDimensions: true}
 	inputs := []embedclient.Input{{Role: embedconfig.RoleQuery, Text: "query"}, {Role: embedconfig.RoleDocument, Text: "document"}}
@@ -876,7 +866,7 @@ func TestKitRoleSensitiveIdentity(t *testing.T) {
 }
 
 func TestKitCheckValidPNG(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if !assert.NoError(t, err) {
 			return
@@ -914,7 +904,7 @@ func TestKitLocalMixedMediaPrevalidation(t *testing.T) {
 
 func TestKitBatchBodyLimit(t *testing.T) {
 	backend := &testBackend{}
-	server := httptest.NewServer(Handler(backend, []string{"example"}))
+	server := newServer(Handler(backend, []string{"example"}))
 	t.Cleanup(server.Close)
 	client, err := embedclient.New(embedclient.Options{Model: embedconfig.Model{Name: "example", Dimensions: 2, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, RequestDimensions: true}, Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
 	require.NoError(t, err)
@@ -926,7 +916,7 @@ func TestKitBatchBodyLimit(t *testing.T) {
 }
 
 func TestKitCheckToleratesFloatRounding(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body bytes.Buffer
 		_, _ = body.ReadFrom(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body.Bytes()))

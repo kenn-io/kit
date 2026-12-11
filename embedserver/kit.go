@@ -105,16 +105,8 @@ func encodeEmbedding(v []float32, format string) any {
 	return base64.StdEncoding.EncodeToString(data)
 }
 
-// serverMaxInputs is the inputs per request that kennembed's server accepts.
-const serverMaxInputs = 1
-
 // Handler serves the Kit embedding HTTP contract for the named models.
 func Handler(backend embedclient.Backend, models []string) http.Handler {
-	return newKitHandler(backend, models, 0)
-}
-
-// newKitHandler is Handler with a cap on inputs per request; 0 means no cap.
-func newKitHandler(backend embedclient.Backend, models []string, maxInputs int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !checkKitRoute(w, r, false) {
 			return
@@ -125,9 +117,6 @@ func newKitHandler(backend embedclient.Backend, models []string, maxInputs int) 
 			}
 			if failure := validateInputs(inputs); failure != nil {
 				return 0, failure
-			}
-			if maxInputs > 0 && len(inputs) > maxInputs {
-				return 0, &admissionFailure{413, "input_too_long", "one input per request"}
 			}
 			return dims, nil
 		}, nil)
