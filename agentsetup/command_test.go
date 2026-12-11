@@ -236,6 +236,22 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, "Remove the named hooks from the agent's hook config, then reinstall with the same options", customReport.Rows[0].NextStep)
 }
 
+func TestSetupForeignCustomCheckWithoutAdvice(t *testing.T) {
+	opts := Options{
+		Agents:       []string{"claude"},
+		SetupCommand: "app setup",
+		Items: func(string) ([]Item, error) {
+			return []Item{{Name: "custom", Check: func(context.Context) (Status, error) {
+				return Status{State: StateForeign}, nil
+			}}}, nil
+		},
+	}
+	report, err := Run(t.Context(), opts)
+	require.NoError(t, err)
+	require.Len(t, report.Rows, 1)
+	require.Equal(t, "Resolve the reported item in its owning configuration, then rerun setup with the same options", report.Rows[0].NextStep)
+}
+
 func TestSetupReplacesForeignMCP(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)

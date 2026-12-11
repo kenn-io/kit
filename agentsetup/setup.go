@@ -184,7 +184,9 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 				status.NextStep = "Remove the named hooks from the agent's hook config, then reinstall with the same options"
 			}
 		}
-		if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
+		if status.State == StateForeign && status.NextStep == "" {
+			status.NextStep = "Resolve the reported item in its owning configuration, then rerun setup with the same options"
+		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
 			status.NextStep += "; " + opts.repairCommand()
