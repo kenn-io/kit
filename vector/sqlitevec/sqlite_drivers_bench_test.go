@@ -5,7 +5,10 @@ package sqlitevec_test
 import (
 	"database/sql"
 	"fmt"
+	"math/rand/v2"
+	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	cgosqlitevec "github.com/asg017/sqlite-vec-go-bindings/cgo"
@@ -159,5 +162,90 @@ func BenchmarkSQLiteDriverPendingCursor(b *testing.B) {
 				})
 			}
 		})
+	}
+}
+
+// BenchmarkQueryGenerationLarge compares the vec0 and scan paths on a large
+// index. It is skipped unless KIT_BENCH_VECTORS names a vector count, since
+// building the index takes minutes: KIT_BENCH_VECTORS=1200000 KIT_BENCH_DIMS=768,
+// and KIT_BENCH_CHUNK sets the vec0 chunk size (default 64).
+// KIT_BENCH_DB reuses an existing database file, built on first use.
+func BenchmarkQueryGenerationLarge(b *testing.B) {
+	count, _ := strconv.Atoi(os.Getenv("KIT_BENCH_VECTORS"))
+	if count == 0 {
+		b.Skip("set KIT_BENCH_VECTORS to run")
+	}
+	dims, _ := strconv.Atoi(os.Getenv("KIT_BENCH_DIMS"))
+	if dims == 0 {
+		dims = 768
+	}
+	chunk, _ := strconv.Atoi(os.Getenv("KIT_BENCH_CHUNK"))
+	if chunk == 0 {
+		// vec0 rewrites a whole chunk per insert, so the 1024 default makes
+		// building a large index take days.
+		chunk = 64
+	}
+	ctx := b.Context()
+	path := os.Getenv("KIT_BENCH_DB")
+	if path == "" {
+		path = filepath.Join(b.TempDir(), "large.db")
+	}
+	_, statErr := os.Stat(path)
+	driver := sqliteDriverBenches[1]
+	driver.setup()
+	db, err := sql.Open(driver.driverName, path)
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, db.Close()) })
+	db.SetMaxOpenConns(1) // one connection keeps the build's pragmas and avoids lock waits
+	for _, pragma := range []string{"synchronous=OFF", "journal_mode=OFF", "locking_mode=EXCLUSIVE"} {
+		_, err = db.ExecContext(ctx, "PRAGMA "+pragma)
+		require.NoError(b, err)
+	}
+	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, body TEXT, embed_gen INTEGER)`)
+	require.NoError(b, err)
+	store, err := sqlitevec.New[int64, int64](ctx, db, sqlitevec.Schema{
+		DocsTable: "messages", IDColumn: "id", ContentColumn: "body", EmbedGenColumn: "embed_gen", VectorsPrefix: "message_vectors", VectorChunkSize: chunk,
+	})
+	require.NoError(b, err)
+	require.NoError(b, store.EnsureGeneration(ctx, 1, vector.Generation{Model: "bench", Dimensions: dims}, sqlitevec.StateActive))
+	if statErr != nil {
+		rng := rand.New(rand.NewPCG(1, 2))
+		for start := 1; start <= count; start += 500 {
+			var docs []sqlitevec.Document[int64]
+			for id := start; id < min(start+500, count+1); id++ {
+				_, err := db.ExecContext(ctx, `INSERT INTO messages (id, body) VALUES (?, 'x')`, id)
+				require.NoError(b, err)
+				v := make(vector.Vector, dims)
+				for i := range v {
+					v[i] = float32(rng.IntN(64)-32) / 8
+				}
+				docs = append(docs, sqlitevec.Document[int64]{Doc: int64(id), Vectors: []vector.ChunkVector{{Vector: v}}})
+			}
+			require.NoError(b, store.SaveDocuments(ctx, 1, docs))
+		}
+	}
+	_, err = db.ExecContext(ctx, "PRAGMA locking_mode=NORMAL")
+	require.NoError(b, err)
+	_, err = db.ExecContext(ctx, "SELECT count(*) FROM messages") // releases the exclusive lock
+	require.NoError(b, err)
+	db.SetMaxOpenConns(0)
+	query := make(vector.Vector, dims)
+	for i := range query {
+		query[i] = float32(i%7) - 3
+	}
+	for _, path := range []struct {
+		name string
+		mode int32
+	}{{"vec0", sqlitevec.ScanVec0}, {"scan", sqlitevec.ScanForce}} {
+		for _, limit := range []int{200, 4095} {
+			b.Run(fmt.Sprintf("%s/k=%d", path.name, limit), func(b *testing.B) {
+				sqlitevec.ForceScanPathForTest(b, path.mode)
+				b.ReportAllocs()
+				for range b.N {
+					_, err := store.QueryGenerationWindow(ctx, 1, query, limit)
+					require.NoError(b, err)
+				}
+			})
+		}
 	}
 }

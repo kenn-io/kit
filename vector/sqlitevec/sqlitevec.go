@@ -21,6 +21,8 @@
 // vector tables derived from VectorsPrefix. Each generation gets its own
 // vec0 virtual table sized to that generation's dimension, so generations
 // with different model dimensions coexist while generations overlap.
+// A replacement committed between a cosine scan and its final validation may
+// be absent from that read and appear on the next one.
 package sqlitevec
 
 import (
