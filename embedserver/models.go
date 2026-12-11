@@ -47,8 +47,15 @@ func openModels(dir, library string, log io.Writer) (*models, error) {
 	return &models{dir: dir, library: path, log: log, openText: openTextModel, textLock: make(chan struct{}, 1)}, nil
 }
 
-func (m *models) textModel() (*model, error) {
-	m.textLock <- struct{}{}
+func (m *models) textModel(ctx context.Context) (*model, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case m.textLock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	defer func() { <-m.textLock }()
 	if m.closed {
 		return nil, errModelsClosed
@@ -61,11 +68,14 @@ func (m *models) textModel() (*model, error) {
 		_, _ = fmt.Fprintln(m.log, "nomic-embed-text runs on "+model.runtime.placement())
 		m.text = model
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return m.text, nil
 }
 
 func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {
-	t, err := m.textModel()
+	t, err := m.textModel(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -73,10 +83,7 @@ func (m *models) embed(ctx context.Context, text string) ([]float32, int, error)
 }
 
 func (m *models) tokenize(ctx context.Context, text string) ([]int, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	t, err := m.textModel()
+	t, err := m.textModel(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +91,7 @@ func (m *models) tokenize(ctx context.Context, text string) ([]int, error) {
 }
 
 func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
-	t, err := m.textModel()
+	t, err := m.textModel(ctx)
 	if err != nil {
 		return nil, err
 	}

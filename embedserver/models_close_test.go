@@ -72,7 +72,7 @@ func TestModelsCloseWaitsForLoadInProgress(t *testing.T) {
 		}
 		loaded := make(chan error, 1)
 		go func() {
-			_, err := m.textModel()
+			_, err := m.textModel(t.Context())
 			loaded <- err
 		}()
 		// The load holds the text lock and waits for release.
@@ -97,5 +97,45 @@ func TestModelsCloseWaitsForLoadInProgress(t *testing.T) {
 		defer eventsMu.Unlock()
 		assert.Equal(t, []string{"load done", "runtime closed", "close returned"}, events)
 		assert.Equal(t, 1, runtime.closes)
+	})
+}
+
+func TestModelsCancelWhileWaitingForTextLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := openTestModels(t)
+		release := make(chan struct{})
+		m.openText = func(string, string) (*model, error) {
+			<-release
+			return &model{runtime: &closeCounter{}, tokenizer: &tokenizer{}}, nil
+		}
+		loading := make(chan error, 1)
+		go func() {
+			_, err := m.textModel(t.Context())
+			loading <- err
+		}()
+		synctest.Wait()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		waiting := make(chan error, 1)
+		go func() {
+			_, err := m.tokenize(ctx, "hello")
+			waiting <- err
+		}()
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-waiting:
+			require.ErrorIs(t, err, context.Canceled)
+		default:
+			close(release)
+			<-loading
+			require.Fail(t, "tokenize remained blocked on textLock after ctx was canceled")
+		}
+
+		close(release)
+		require.NoError(t, <-loading)
+		require.NoError(t, m.Close())
 	})
 }
