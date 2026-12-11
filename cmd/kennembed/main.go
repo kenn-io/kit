@@ -7,13 +7,24 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"go.kenn.io/kit/embedserver"
 )
 
 func main() {
+	lowerToBackground()
 	os.Exit(run(os.Args[1:], embedserver.Serve))
+}
+
+// lowerToBackground keeps embedding to one core and yields it to other work.
+// A failed priority change is reported and serving continues.
+func lowerToBackground() {
+	runtime.GOMAXPROCS(1)
+	if err := background(); err != nil {
+		fmt.Fprintln(os.Stderr, "kennembed: lower priority:", err)
+	}
 }
 
 func run(args []string, serve func(context.Context, embedserver.Options) error) int {

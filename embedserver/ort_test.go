@@ -14,6 +14,7 @@ func TestIntraOpThreads(t *testing.T) {
 		{16, 12, 8, 0},
 		{8, 0, 8, 0},
 		{1, 0, 2, 1},
+		{1, 0, 4, 1},
 	} {
 		assert.Equal(t, tc.want, intraOpThreads(tc.gomaxprocs, tc.quota, tc.physical), "%+v", tc)
 	}
