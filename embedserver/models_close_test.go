@@ -139,3 +139,13 @@ func TestModelsCancelWhileWaitingForTextLoad(t *testing.T) {
 		require.NoError(t, m.Close())
 	})
 }
+
+func TestModelsFaceCanceledBeforeLoad(t *testing.T) {
+	m := openTestModels(t)
+	defer func() { require.NoError(t, m.Close()) }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := m.face(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, m.faces)
+}

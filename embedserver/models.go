@@ -112,6 +112,12 @@ func (m *models) batchTokens() int {
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if m.closed {
+		return nil, errModelsClosed
+	}
 	if m.faces == nil {
 		dir, err := embedassets.InstalledModel(m.dir, embedassets.FaceModel)
 		if err != nil {
