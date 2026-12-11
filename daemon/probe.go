@@ -201,30 +201,19 @@ func Discover(ctx context.Context, store RuntimeStore, opts DiscoverOptions) (Ru
 	if err := ctx.Err(); err != nil {
 		return RuntimeRecord{}, PingInfo{}, false, err
 	}
-	records, err := store.List()
-	if err != nil {
-		return RuntimeRecord{}, PingInfo{}, false, err
-	}
 	files, err := store.recordFiles()
 	if err != nil {
-		return RuntimeRecord{}, PingInfo{}, false, err
-	}
-	current := records
-	if damagedLive(files, records) != nil {
-		later, err := store.List()
+		if _, err := store.List(); err != nil {
+			return RuntimeRecord{}, PingInfo{}, false, err
+		}
+		files, err = store.recordFiles()
 		if err != nil {
 			return RuntimeRecord{}, PingInfo{}, false, err
 		}
-		current = later
-		for _, rec := range later {
-			index := slices.IndexFunc(records, func(old RuntimeRecord) bool { return old.SourcePath == rec.SourcePath })
-			if index < 0 {
-				records = append(records, rec)
-			} else {
-				records[index] = rec
-			}
-		}
-		sortRuntimeRecords(records)
+	}
+	records, err := store.List()
+	if err != nil {
+		return RuntimeRecord{}, PingInfo{}, false, err
 	}
 	var unreachable error
 	for _, rec := range records {
@@ -259,5 +248,9 @@ func Discover(ctx context.Context, store RuntimeStore, opts DiscoverOptions) (Ru
 		}
 		return rec, info, true, nil
 	}
-	return RuntimeRecord{}, PingInfo{}, false, errors.Join(damagedLive(files, current), unreachable)
+	damaged := damagedLive(files, records)
+	if damaged == nil {
+		return RuntimeRecord{}, PingInfo{}, false, unreachable
+	}
+	return RuntimeRecord{}, PingInfo{}, false, errors.Join(damaged, unreachable)
 }

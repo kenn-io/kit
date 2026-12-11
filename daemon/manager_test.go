@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -464,9 +465,10 @@ func TestManagerEnsureDamagedRuntime(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			store := daemon.RuntimeStore{Dir: t.TempDir()}
 			pid := deadPID(t)
-			if kind == "other" {
+			switch kind {
+			case "other":
 				pid = daemon.StartLivePIDHelperForTest(t)
-			} else if kind == "self" {
+			case "self":
 				rec := daemon.NewRuntimeRecord("tool", "v1", daemon.Endpoint{Address: "localhost:1"})
 				pid = rec.PID
 				_, err := store.Write(rec)
@@ -525,4 +527,14 @@ func TestManagerEnsureDamagedRuntimeCustomFind(t *testing.T) {
 	_, _, err = manager.Ensure(t.Context(), time.Second)
 	require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
 	assert.False(t, started)
+}
+
+func TestManagerEnsureIgnoresOutOfRangeRuntimePID(t *testing.T) {
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	name := fmt.Sprintf("daemon.%d.json", uint64(1)<<32+uint64(os.Getpid()))
+	require.NoError(t, os.WriteFile(filepath.Join(store.Dir, name), []byte("{broken"), 0o600))
+	startErr := errors.New("start called")
+	manager := daemon.Manager{Store: store, Start: func(context.Context) error { return startErr }}
+	_, _, err := manager.Ensure(t.Context(), time.Second)
+	require.ErrorIs(t, err, startErr)
 }

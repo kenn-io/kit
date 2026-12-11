@@ -17,7 +17,7 @@ databases, command parsing, and shutdown policy belong to the caller.
   Discovery never deletes the file or signals its PID.
   `CleanupDead` keeps an addressless record while its filename PID is live.
   A custom `FindFunc` gets this check by calling `Discover`.
-  Damage occurring between `List` and the scan is reported by the next `Discover`.
+  Damage after the scan is reported by the next `Discover`.
 - With PID-aware discovery, retain a live record's probe failure until another
   reachable record wins. Absence is a definite result, not a fallback for an
   endpoint that could not be probed.

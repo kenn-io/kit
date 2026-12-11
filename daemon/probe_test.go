@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -249,7 +248,7 @@ func TestDiscoverReturnsUnreachableErrorForLiveRuntime(t *testing.T) {
 	require.Error(err)
 	assert.False(ok)
 	require.ErrorIs(err, daemon.ErrDaemonUnreachable)
-	unreachable, ok := errors.AsType[*daemon.UnreachableError](err)
+	unreachable, ok := err.(*daemon.UnreachableError) //nolint:errorlint // The concrete type is part of the discovery contract.
 	if !ok || unreachable == nil {
 		require.FailNow("expected UnreachableError")
 		return
@@ -592,7 +591,7 @@ func TestDiscoverDamagedRuntimeRecords(t *testing.T) {
 			_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
 			if tc.damaged {
 				require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
-				assert.NotErrorIs(t, err, daemon.ErrDaemonUnreachable)
+				require.NotErrorIs(t, err, daemon.ErrDaemonUnreachable)
 				assert.Contains(t, err.Error(), path)
 			} else {
 				require.NoError(t, err)

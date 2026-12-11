@@ -441,7 +441,7 @@ func (s RuntimeStore) CleanupDead() (int, error) {
 	}
 	removed := 0
 	for _, rec := range records {
-		if !(rec.Address == "" && ProcessAlive(rec.PID)) && !RuntimeProcessAlive(rec) && os.Remove(rec.SourcePath) == nil {
+		if (rec.Address != "" || !ProcessAlive(rec.PID)) && !RuntimeProcessAlive(rec) && os.Remove(rec.SourcePath) == nil {
 			removed++
 		}
 	}
@@ -477,9 +477,9 @@ func pidFromName(prefix, name string) (int, bool) {
 		return 0, false
 	}
 	mid := strings.TrimSuffix(strings.TrimPrefix(name, filePrefix), ".json")
-	pid, err := strconv.Atoi(mid)
+	pid, err := strconv.ParseInt(mid, 10, 32)
 	if err != nil || pid <= 0 {
 		return 0, false
 	}
-	return pid, true
+	return int(pid), true
 }
