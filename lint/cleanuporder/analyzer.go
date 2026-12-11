@@ -1,5 +1,6 @@
 // Package cleanuporder reports resources released before helper-started test components stop.
-// Goroutines started directly in tests are outside its scope.
+// Goroutines started directly in tests are outside its scope. Resource aliases
+// and joined paths stored in variables are not followed to their sources.
 package cleanuporder
 
 import (
@@ -29,13 +30,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		obj, _ := pass.TypesInfo.Defs[fn.Name].(*types.Func)
 		indexes := map[int]bool{}
-		used := map[types.Object]bool{}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok {
-				used[pass.TypesInfo.Uses[id]] = true
-			}
-			return true
-		})
+		used := backgroundObjects(pass, fn.Body)
 		arguments := map[int]bool{}
 		idx := 0
 		for _, field := range fn.Type.Params.List {
@@ -193,17 +188,17 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			}
 		}
 		if call != nil {
-			if h := helpers[resolver.Func(pass.TypesInfo, call)]; len(h.tests) > 0 {
+			if h, offset := helpers[resolver.Func(pass.TypesInfo, call)], methodExprOffset(pass, resolver, call); len(h.tests) > 0 {
 				matches := false
 				for i := range h.tests {
-					if i < len(call.Args) && tests[astutil.IdentObject(pass, call.Args[i])] {
+					if i+offset < len(call.Args) && tests[astutil.IdentObject(pass, call.Args[i+offset])] {
 						matches = true
 					}
 				}
 				if matches {
 					c := component{pos: call.Pos(), objects: map[types.Object]bool{}, results: map[types.Object]bool{}}
 					for i, arg := range call.Args {
-						if !h.used[i] {
+						if i < offset || !h.used[i-offset] {
 							continue
 						}
 						for _, o := range resourceObjects(pass, temps, arg, false) {
@@ -286,6 +281,67 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			}
 		}
 	}
+}
+
+// methodExprOffset is 1 when the call passes the receiver as its first argument, as in (*T).Method(recv, ...).
+func methodExprOffset(pass *analysis.Pass, resolver calltarget.Resolver, call *ast.CallExpr) int {
+	fun := ast.Unparen(call.Fun)
+	if id, ok := fun.(*ast.Ident); ok && resolver[pass.TypesInfo.Uses[id]] != nil {
+		fun = ast.Unparen(resolver[pass.TypesInfo.Uses[id]])
+	}
+	if sel, ok := fun.(*ast.SelectorExpr); ok && pass.TypesInfo.Selections[sel] != nil && pass.TypesInfo.Selections[sel].Kind() == types.MethodExpr {
+		return 1
+	}
+	return 0
+}
+
+// backgroundObjects returns the objects a helper hands to goroutines or cleanups,
+// following local assignments, so a synchronous use does not count as background work.
+func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Object]bool {
+	bg := map[types.Object]bool{}
+	add := func(n ast.Node) bool {
+		before := len(bg)
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				bg[astutil.IdentObject(pass, id)] = true
+			}
+			return true
+		})
+		return len(bg) != before
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") {
+			add(call)
+		} else if g, ok := n.(*ast.GoStmt); ok {
+			add(g)
+		}
+		return true
+	})
+	for changed := true; changed; {
+		changed = false
+		ast.Inspect(body, func(n ast.Node) bool {
+			var lhs, rhs []ast.Expr
+			switch x := n.(type) {
+			case *ast.AssignStmt:
+				lhs, rhs = x.Lhs, x.Rhs
+			case *ast.ValueSpec:
+				for _, id := range x.Names {
+					lhs = append(lhs, id)
+				}
+				rhs = x.Values
+			}
+			for _, l := range lhs {
+				if obj := astutil.IdentObject(pass, l); obj != nil && bg[obj] {
+					for _, r := range rhs {
+						changed = add(r) || changed
+					}
+					break
+				}
+			}
+			return true
+		})
+	}
+	return bg
 }
 
 func released(pass *analysis.Pass, call *ast.CallExpr) types.Object {

@@ -172,3 +172,96 @@ func TestUnusedBlankParameter(t *testing.T) {
 	registerLogBlank(t, db)
 	defer db.Close()
 }
+
+func logOnly(t *testing.T, db *database) {
+	t.Log(db)
+	t.Cleanup(func() {})
+}
+
+func TestSynchronousResourceUse(t *testing.T) {
+	db := &database{}
+	logOnly(t, db)
+	defer db.Close()
+}
+
+func startBackground(t *testing.T, db *database) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = db }()
+	t.Cleanup(wg.Wait)
+}
+
+func TestBackgroundResourceUse(t *testing.T) {
+	db := &database{}
+	startBackground(t, db)
+	defer db.Close() // want "use t.Cleanup instead of defer"
+}
+
+type cleanupService struct{ db *database }
+
+func newCleanupService(db *database) *cleanupService { return &cleanupService{db: db} }
+func (*cleanupService) Stop()                        {}
+func startAliasedService(t *testing.T, db *database) {
+	service := newCleanupService(db)
+	alias := service
+	t.Cleanup(alias.Stop)
+}
+
+func TestCleanupThroughLocals(t *testing.T) {
+	db := &database{}
+	startAliasedService(t, db)
+	defer db.Close() // want "use t.Cleanup instead of defer"
+}
+
+type workerServer struct{}
+
+func (*workerServer) Start(t *testing.T, db *database) {
+	t.Cleanup(func() { _ = db })
+}
+
+func TestMethodExpression(t *testing.T) {
+	server := &workerServer{}
+	db := &database{}
+	(*workerServer).Start(server, t, db)
+	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
+}
+
+func TestBoundMethodExpression(t *testing.T) {
+	server := &workerServer{}
+	db := &database{}
+	start := (*workerServer).Start
+	start(server, t, db)
+	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
+}
+
+func TestResourceAliasOutsideScope(t *testing.T) {
+	db := &database{}
+	alias := db
+	startWorker(t, alias)
+	defer db.Close()
+}
+
+func TestDerivedPathOutsideScope(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "child")
+	startPath(t, child)
+	defer os.RemoveAll(root)
+}
+
+type unrelatedHolder struct{ db *database }
+
+func logWithBackground(t *testing.T, db *database) {
+	var holder unrelatedHolder
+	holder.db = db
+	unrelated := &database{}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = unrelated }()
+	t.Cleanup(wg.Wait)
+}
+
+func TestSynchronousFieldAssignment(t *testing.T) {
+	db := &database{}
+	logWithBackground(t, db)
+	defer db.Close()
+}
