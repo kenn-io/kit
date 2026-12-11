@@ -10,8 +10,9 @@
 // Without a caller deadline, startup waits at most two minutes. A detached
 // startup continues loading after cancellation, and later callers can join it.
 // Startup diagnostics live in kennembed.log in the shared data directory.
-// For a built-in server endpoint, use BatchItems and RequestTimeout when the
-// user has not set their own values, and send one request at a time.
+// For a built-in server endpoint, use RequestTimeout when the user has not set
+// their own value, and send one request at a time with one input each.
+// Kit's client lowers BatchItems to one input for kennembed by itself.
 //
 // Call Inspect to check the shared installation and Ollama before presenting
 // download choices. Its approximate DownloadBytes uses file types and sizes,
@@ -31,7 +32,8 @@
 // built-in choice. On a server choice read error, leave that server off.
 // RecordServer leaves kit-embed-server-choice.lock beside the record; keep it.
 //
-// kennembed uses one core unless the cpu-cores file in the embeddings
-// directory holds a larger whole number. RecordCores writes that file;
-// kennembed reads it at startup, so a running server needs a restart.
+// kennembed uses one core unless the cpu-cores file under `~/.kenn/embeddings`
+// holds a larger whole number, regardless of `Options.DataDir`. RecordCores
+// writes that file; kennembed reads it at startup, so a running server needs
+// a restart.
 package embedlocal

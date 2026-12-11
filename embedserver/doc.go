@@ -18,9 +18,10 @@
 // for active inference before releasing native resources and removing its record.
 // kennembed runs in the foreground until Ctrl-C or SIGTERM with the default
 // data dir and listen address. It runs inference at background priority on one
-// core, or on the count in the embeddings directory's cpu-cores file, read at
-// startup. It accepts any number of inputs and sends Kit-Batch-Items: 1 on
-// /v1/embed and /v1/embeddings, so Kit clients send one input per request.
+// core, or on the count in the cpu-cores file in the shared embeddings
+// directory, read at startup whatever -data-dir says. It accepts any number
+// of inputs and sends Kit-Batch-Items: 1 on /v1/embed and /v1/embeddings, so
+// Kit clients send one input per request.
 // ONNX Runtime must provide API 23 or newer, tested with 1.23.2. The caller installs that library beside the
 // executable or supplies Options.Library.
 // The -listen, -data-dir, and -library flags override those defaults.
