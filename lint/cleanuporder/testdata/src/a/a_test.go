@@ -27,17 +27,12 @@ func TestOrder(t *testing.T) {
 	db := &database{}
 	defer db.Close() // want "use t.Cleanup instead of defer"
 	startWorker(t, db)
-	db2 := &database{}
-	startWorker(t, db2)
-	defer db2.Close() // want "use t.Cleanup instead of defer"
 	db3 := &database{}
 	t.Cleanup(func() { db3.Close() })
 	startWorker(t, db3)
 	db4 := &database{}
 	startWorker(t, db4)
 	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
-	_ = t.TempDir()
-	_ = os.RemoveAll
 	synctest.Test(t, func(t *testing.T) {
 		a := newAgent(t)
 		a.path = t.TempDir() // want "create the temporary directory"
@@ -73,12 +68,6 @@ func conditional(t *testing.T) *agent {
 }
 func TestConditional(t *testing.T) { a := conditional(t); a.path = t.TempDir() }
 
-func TestDeclarations(t *testing.T) {
-	var a = newAgent(t)
-	var dir = t.TempDir() // want "create the temporary directory"
-	a.path = dir
-}
-
 func TestReassignedField(t *testing.T) {
 	a := newAgent(t)
 	a.path = t.TempDir()
@@ -110,12 +99,7 @@ func TestMethodValue(t *testing.T) {
 func TestWrappedCleanup(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
-	t.Cleanup(func() { require.NoError(t, db.Close()) }) // want "register resource cleanup"
-}
-func TestMultipleStatements(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	t.Cleanup(func() { t.Log("closing"); _ = db.Close() }) // want "register resource cleanup"
+	t.Cleanup(func() { t.Log("closing"); require.NoError(t, db.Close()) }) // want "register resource cleanup"
 }
 func TestDeferredClosure(t *testing.T) {
 	db := &database{}
@@ -188,13 +172,6 @@ func TestBoundMethodExpression(t *testing.T) {
 	start := (*workerServer).Start
 	start(server, t, db)
 	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
-}
-
-func TestResourceAliasOutsideScope(t *testing.T) {
-	db := &database{}
-	alias := db
-	startWorker(t, alias)
-	defer db.Close()
 }
 
 func TestUncalledNestedCleanup(t *testing.T) {

@@ -146,25 +146,9 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	})
 	stable := func(o types.Object) bool { return o != nil && writes[o] <= 1 }
 	for _, stmt := range body.List {
-		assignments := []*ast.AssignStmt{}
-		switch x := stmt.(type) {
-		case *ast.AssignStmt:
-			assignments = append(assignments, x)
-		case *ast.DeclStmt:
-			if d, ok := x.Decl.(*ast.GenDecl); ok {
-				for _, spec := range d.Specs {
-					if v, ok := spec.(*ast.ValueSpec); ok && len(v.Values) > 0 {
-						lhs := make([]ast.Expr, len(v.Names))
-						for i, name := range v.Names {
-							lhs[i] = name
-						}
-						assignments = append(assignments, &ast.AssignStmt{Lhs: lhs, Rhs: v.Values})
-					}
-				}
-			}
-		}
 		var call *ast.CallExpr
 		var lhs []ast.Expr
+		assign, _ := stmt.(*ast.AssignStmt)
 		switch x := stmt.(type) {
 		case *ast.ExprStmt:
 			call, _ = x.X.(*ast.CallExpr)
@@ -172,11 +156,6 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			if len(x.Rhs) == 1 {
 				call, _ = x.Rhs[0].(*ast.CallExpr)
 				lhs = x.Lhs
-			}
-		case *ast.DeclStmt:
-			if len(assignments) == 1 && len(assignments[0].Rhs) == 1 {
-				call, _ = assignments[0].Rhs[0].(*ast.CallExpr)
-				lhs = assignments[0].Lhs
 			}
 		case *ast.DeferStmt:
 			if lit, ok := x.Call.Fun.(*ast.FuncLit); ok && len(lit.Body.List) == 1 {
@@ -229,12 +208,9 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				}
 			}
 		}
-		for _, a := range assignments {
-			if len(a.Lhs) != len(a.Rhs) {
-				continue
-			}
-			for i, l := range a.Lhs {
-				t := tempCall(pass, tests, temps, a.Rhs[i])
+		if assign != nil && len(assign.Lhs) == len(assign.Rhs) {
+			for i, l := range assign.Lhs {
+				t := tempCall(pass, tests, temps, assign.Rhs[i])
 				if id, ok := l.(*ast.Ident); ok {
 					if o := astutil.IdentObject(pass, id); stable(o) && t != nil {
 						temps[o] = t
@@ -246,7 +222,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 					if stable(owner) && selection != nil {
 						key := fieldKey{owner, selection.Obj()}
 						if fieldWrites[key] == 1 {
-							fields = append(fields, fieldLink{key: key, values: resourceObjects(pass, temps, a.Rhs[i], false), temp: t})
+							fields = append(fields, fieldLink{key: key, values: resourceObjects(pass, temps, assign.Rhs[i], false), temp: t})
 						}
 					}
 				}
