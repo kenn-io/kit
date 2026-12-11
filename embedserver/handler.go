@@ -139,9 +139,9 @@ func (h *handler) embeddings(ctx context.Context, req request, inputs []string) 
 // share one queue across requests; other engines take the gate per input,
 // so other requests run between batch items.
 func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, []int, error) {
-	vectors := make([][]float32, len(inputs))
 	tokens := make([]int, len(inputs))
 	if h.batches == nil {
+		vectors := make([][]float32, len(inputs))
 		for i, text := range inputs {
 			v, n, err := h.embed(ctx, text)
 			if err != nil {
