@@ -90,6 +90,10 @@ func TestLookupTimeoutSplitting(t *testing.T) {
 func TestLookupEncodeFunc(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" {
+			http.NotFound(w, r)
+			return
+		}
 		calls++
 		if r.URL.Path == "/lookup" {
 			var req struct {
