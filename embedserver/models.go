@@ -8,18 +8,21 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
 )
 
-// models is used only while the shared inference gate is held.
+// models runs faces only while the shared inference gate is held. Text runs
+// in batches, which load the text model once under textMu.
 type models struct {
 	dir, library string
 	// log receives one line naming the device that runs the text model.
-	log   io.Writer
-	text  engine
-	faces *faceModel
+	log    io.Writer
+	textMu sync.Mutex
+	text   *model
+	faces  *faceModel
 }
 
 func loadModels(_ context.Context, dir, library string) (engine, error) {
@@ -37,16 +40,52 @@ func openModels(dir, library string, log io.Writer) (*models, error) {
 	return &models{dir: dir, library: path, log: log}, nil
 }
 
-func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {
+func (m *models) textModel() (*model, error) {
+	m.textMu.Lock()
+	defer m.textMu.Unlock()
 	if m.text == nil {
 		model, err := openTextModel(m.dir, m.library)
 		if err != nil {
-			return nil, 0, &modelLoadError{err}
+			return nil, &modelLoadError{err}
 		}
 		_, _ = fmt.Fprintln(m.log, "nomic-embed-text runs on "+model.runtime.placement())
 		m.text = model
 	}
-	return m.text.embed(ctx, text)
+	return m.text, nil
+}
+
+func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {
+	t, err := m.textModel()
+	if err != nil {
+		return nil, 0, err
+	}
+	return t.embed(ctx, text)
+}
+
+func (m *models) tokenize(_ context.Context, text string) ([]int, error) {
+	t, err := m.textModel()
+	if err != nil {
+		return nil, err
+	}
+	return t.tokenizer.encode(text), nil
+}
+
+func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
+	t, err := m.textModel()
+	if err != nil {
+		return nil, err
+	}
+	return t.inferBatch(ctx, ids)
+}
+
+func (m *models) batchTokens() int {
+	m.textMu.Lock()
+	t := m.text
+	m.textMu.Unlock()
+	if t == nil {
+		return 0
+	}
+	return t.batchTokens()
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {

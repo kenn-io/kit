@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T02:39:53Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T06:57:01Z" }
 ---
 
 # Installing the local embedding server
@@ -18,6 +18,8 @@ Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Fac
 On Linux the server runs the text model on a GPU through the llama.cpp Vulkan build bundled beside it, with GCC's OpenMP runtime. Users install nothing beyond their graphics driver and its Vulkan support. The server prefers a discrete GPU and uses an integrated one when there is none. It falls back to ONNX Runtime on the CPU, with unchanged vectors, when ggml finds no hardware Vulkan device, when llama.cpp cannot load, or when the GPU model is not installed. Software drivers such as lavapipe do not count. llama.cpp needs glibc 2.34 and libstdc++ from GCC 12, as in Ubuntu 22.04, Debian 12, and Fedora 36 or later. On WSL, Ubuntu 22.04 reaches NVIDIA GPUs through CUDA but has no Vulkan driver for them, so the server falls back to the CPU there. The server logs once which device runs the model and, on the CPU, why no GPU could.
 
 On Apple silicon Macs the server runs the text model through llama.cpp's Metal build, under the same fallback rules. On an M5 Max it embedded 2,048-token chunks at 15 to 22 per second, against under 1 per second on the CPU, and short inputs at about 310 per second, using a quarter of a CPU core. Intel Macs run the text model on the CPU, because llama.cpp publishes no Metal build for them.
+
+On a GPU the server batches text across requests. Each call to llama.cpp packs inputs from all waiting requests, taking one from each in turn, up to about 1,000 tokens on Apple silicon and 1,500 on Linux. Two calls run at once, so the CPU prepares one while the GPU runs the other. A short query therefore waits for at most one batch, not for a large indexing request to finish. Send many inputs per request, or several requests at once; a client that sends one input at a time and waits for each answer gets no batching. Batched vectors stay within 0.9999 cosine of single-input vectors.
 
 Linux and Apple silicon text installations download the GGUF conversion of the same weights, 274,290,560 bytes, as an optional file. `Install` asks for it with the other missing files, and `Inspect` counts it. Declining it, or a failed download of only that file, keeps a usable installation that runs on the CPU, so installations made before it keep working. GPU vectors stay within 0.9999 cosine of the CPU path on the parity fixture, so existing indexes need no re-embedding. Windows and Intel Macs run text on the CPU. Faces run on the CPU on Linux and Windows.
 

@@ -221,23 +221,36 @@ func (l *llamaAPI) lastLog() string {
 
 // llamaText runs the text model with llama.cpp on a GPU.
 type llamaText struct {
-	api            *llamaAPI
-	model, context uintptr
-	dimensions     int
-	// tokens holds one input's token IDs for llama.cpp.
-	tokens []int32
+	api        *llamaAPI
+	model      uintptr
+	dimensions int
+	// idle holds the contexts not running a batch. Two let the CPU prepare
+	// one batch while the GPU runs the other.
+	idle     chan *llamaContext
+	contexts []*llamaContext
 }
 
-// llamaBatch is struct llama_batch. llama.cpp places a batch whose positions
-// and sequence IDs are NULL at positions 0 to n-1 of sequence 0.
-// The blank fields keep the C layout; this binding leaves them NULL.
+// llamaContexts matches batchWorkers, so every worker gets a context.
+const llamaContexts = batchWorkers
+
+// llamaContext is one llama_context with the arrays a batch passes to it.
+type llamaContext struct {
+	handle    uintptr
+	tokens    []int32
+	positions []int32
+	seqCounts []int32
+	seqIDs    []int32
+	seqIDPtrs []*int32
+}
+
+// llamaBatch is struct llama_batch. The blank field keeps the C layout.
 type llamaBatch struct {
 	tokenCount int32
 	token      *int32
 	_          *float32 // embd
-	_          *int32   // pos
-	_          *int32   // n_seq_id
-	_          **int32  // seq_id
+	position   *int32
+	seqCount   *int32
+	seqID      **int32
 	// outputs flags each token as an output, as a mean needs.
 	outputs *int8
 }
@@ -272,7 +285,7 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 	if api.gpu == "" {
 		return nil, fmt.Errorf("%w: ggml found no %s GPU", errLlamaUnavailable, llamaBackend)
 	}
-	t := &llamaText{api: api, tokens: make([]int32, maxTokens)}
+	t := &llamaText{api: api, idle: make(chan *llamaContext, llamaContexts)}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, t.Close())
@@ -301,7 +314,7 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 	contextParams.setInt32(contextNCtx, maxTokens)
 	contextParams.setInt32(contextNBatch, maxTokens)
 	contextParams.setInt32(contextNUBatch, maxTokens)
-	contextParams.setInt32(contextNSeqMax, 1)
+	contextParams.setInt32(contextNSeqMax, maxBatchInputs)
 	contextParams.setInt32(contextPoolingType, llamaPoolingMean)
 	contextParams.setBool(contextEmbeddings, true)
 	// The GPU does the work; the CPU only schedules it, so respect CPU limits
@@ -314,8 +327,21 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 		contextParams.setInt32(contextNThreads, int32(threads))
 		contextParams.setInt32(contextNThreadsBatch, int32(threads))
 	}
-	if t.context = api.initContext(t.model, contextParams); t.context == 0 {
-		return nil, fmt.Errorf("llama.cpp could not create a context: %s", api.lastLog())
+	for range llamaContexts {
+		handle := api.initContext(t.model, contextParams)
+		if handle == 0 {
+			return nil, fmt.Errorf("llama.cpp could not create a context: %s", api.lastLog())
+		}
+		c := &llamaContext{
+			handle:    handle,
+			tokens:    make([]int32, maxTokens),
+			positions: make([]int32, maxTokens),
+			seqCounts: make([]int32, maxTokens),
+			seqIDs:    make([]int32, maxTokens),
+			seqIDPtrs: make([]*int32, maxTokens),
+		}
+		t.contexts = append(t.contexts, c)
+		t.idle <- c
 	}
 	t.dimensions = int(api.embeddingSize(t.model))
 	return t, nil
@@ -339,45 +365,89 @@ func (t *llamaText) placement() string {
 	return "GPU " + t.api.gpu + " (llama.cpp " + llamaBackend + ")"
 }
 
+func (t *llamaText) batchTokens() int { return llamaBatchTokens }
+
 func (t *llamaText) infer(ctx context.Context, ids []int) ([]float32, error) {
-	if err := ctx.Err(); err != nil {
+	out, err := t.inferBatch(ctx, [][]int{ids})
+	if err != nil {
 		return nil, err
 	}
-	if len(ids) == 0 || len(ids) > maxTokens {
-		return nil, fmt.Errorf("llama.cpp accepts 1 to %d tokens, got %d", maxTokens, len(ids))
+	return out[0], nil
+}
+
+// inferBatch runs each input as its own sequence in one llama.cpp call. The
+// non-causal mask keeps sequences from attending to each other, and
+// nomic-bert keeps no memory between calls.
+func (t *llamaText) inferBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
+	if len(ids) == 0 || len(ids) > maxBatchInputs {
+		return nil, fmt.Errorf("llama.cpp accepts 1 to %d inputs per call, got %d", maxBatchInputs, len(ids))
 	}
-	api := t.api
-	for i, id := range ids {
-		t.tokens[i] = int32(id)
+	total := 0
+	for _, seq := range ids {
+		if len(seq) == 0 {
+			return nil, errors.New("llama.cpp cannot embed an empty input")
+		}
+		total += len(seq)
 	}
-	// One call hands llama.cpp the whole input; nomic-bert keeps no memory,
-	// so each call is its own sequence.
+	if total > maxTokens {
+		return nil, fmt.Errorf("llama.cpp accepts at most %d tokens per call, got %d", maxTokens, total)
+	}
+	var c *llamaContext
+	select {
+	case c = <-t.idle:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { t.idle <- c }()
+	k := 0
+	for s, seq := range ids {
+		for p, id := range seq {
+			c.tokens[k] = int32(id)
+			c.positions[k] = int32(p)
+			c.seqCounts[k] = 1
+			c.seqIDs[k] = int32(s)
+			c.seqIDPtrs[k] = &c.seqIDs[k]
+			k++
+		}
+	}
 	var pinner runtime.Pinner
-	pinner.Pin(&t.tokens[0])
+	pinner.Pin(&c.tokens[0])
+	pinner.Pin(&c.positions[0])
+	pinner.Pin(&c.seqCounts[0])
+	pinner.Pin(&c.seqIDs[0])
+	pinner.Pin(&c.seqIDPtrs[0])
 	pinner.Pin(&llamaOutputs[0])
-	status := api.encode(t.context, llamaBatch{
-		tokenCount: int32(len(ids)),
-		token:      &t.tokens[0],
+	status := t.api.encode(c.handle, llamaBatch{
+		tokenCount: int32(k),
+		token:      &c.tokens[0],
+		position:   &c.positions[0],
+		seqCount:   &c.seqCounts[0],
+		seqID:      &c.seqIDPtrs[0],
 		outputs:    &llamaOutputs[0],
 	})
 	pinner.Unpin()
 	if status != 0 {
-		return nil, fmt.Errorf("llama.cpp inference failed with status %d: %s", status, api.lastLog())
+		return nil, fmt.Errorf("llama.cpp inference failed with status %d: %s", status, t.api.lastLog())
 	}
-	pooled := api.sequenceEmbed(t.context, 0)
-	if pooled == nil {
-		return nil, errors.New("llama.cpp returned no embedding")
+	out := make([][]float32, len(ids))
+	for s := range ids {
+		pooled := t.api.sequenceEmbed(c.handle, int32(s))
+		if pooled == nil {
+			return nil, fmt.Errorf("llama.cpp returned no embedding for input %d", s)
+		}
+		out[s] = append([]float32(nil), unsafe.Slice((*float32)(pooled), t.dimensions)...)
 	}
-	return append([]float32(nil), unsafe.Slice((*float32)(pooled), t.dimensions)...), ctx.Err()
+	return out, ctx.Err()
 }
 
+// Close frees the contexts and model; callers stop inference first.
 func (t *llamaText) Close() error {
-	if t.context != 0 {
-		t.api.freeContext(t.context)
+	for _, c := range t.contexts {
+		t.api.freeContext(c.handle)
 	}
 	if t.model != 0 {
 		t.api.freeModel(t.model)
 	}
-	t.context, t.model = 0, 0
+	t.contexts, t.model = nil, 0
 	return nil
 }

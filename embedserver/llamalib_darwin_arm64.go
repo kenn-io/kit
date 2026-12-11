@@ -7,3 +7,7 @@ const (
 	llamaLibrary = "libllama.1.dylib"
 	llamaBackend = "Metal"
 )
+
+// llamaBatchTokens packs inputs into calls of at most this many tokens. On
+// an M5 Max, attention over larger packed calls cost more than it saved.
+const llamaBatchTokens = 1024
