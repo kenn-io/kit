@@ -34,6 +34,20 @@ func run(pass *analysis.Pass) (any, error) {
 		indexes := map[int]bool{}
 		used := backgroundObjects(pass, fn.Body)
 		arguments := map[int]bool{}
+		results := map[int]bool{}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if _, ok := n.(*ast.FuncLit); ok {
+				return false
+			}
+			if ret, ok := n.(*ast.ReturnStmt); ok {
+				for i, expr := range ret.Results {
+					if obj := astutil.IdentObject(pass, expr); obj != nil && used[obj] {
+						results[i] = true
+					}
+				}
+			}
+			return true
+		})
 		idx := 0
 		for _, field := range fn.Type.Params.List {
 			for _, name := range field.Names {
@@ -59,7 +73,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 		if obj != nil && len(indexes) > 0 {
-			helpers[obj] = helper{tests: indexes, used: arguments}
+			helpers[obj] = helper{tests: indexes, used: arguments, results: results}
 		}
 	}
 	for c := range root.Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
@@ -90,7 +104,7 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-type helper struct{ tests, used map[int]bool }
+type helper struct{ tests, used, results map[int]bool }
 
 type component struct {
 	pos     token.Pos
@@ -137,8 +151,8 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 									}
 								}
 							}
-							for _, lhs := range a.Lhs {
-								if obj := astutil.IdentObject(pass, lhs); obj != nil {
+							for i, lhs := range a.Lhs {
+								if obj := astutil.IdentObject(pass, lhs); h.results[i] && obj != nil {
 									c.results[obj] = true
 								}
 							}
@@ -259,12 +273,15 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 				}
 				rhs = x.Values
 			}
-			for _, l := range lhs {
+			for i, l := range lhs {
 				if obj := astutil.IdentObject(pass, l); obj != nil && bg[obj] {
-					for _, r := range rhs {
-						changed = add(r) || changed
+					if len(lhs) == len(rhs) {
+						changed = add(rhs[i]) || changed
+					} else {
+						for _, r := range rhs {
+							changed = add(r) || changed
+						}
 					}
-					break
 				}
 			}
 			return true

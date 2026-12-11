@@ -10,9 +10,17 @@ import (
 	"testing"
 )
 
-type agent struct{ path string }
+type agent struct {
+	path string
+	done chan struct{}
+	bg   sync.WaitGroup
+}
 
-func newAgent(t *testing.T) *agent { t.Cleanup(func() {}); return &agent{} }
+func newAgent(t *testing.T) *agent {
+	a := &agent{done: make(chan struct{})}
+	t.Cleanup(func() { close(a.done); a.bg.Wait() })
+	return a
+}
 
 type database struct{}
 
@@ -182,4 +190,53 @@ func TestDirectReleaseBeforeStart(t *testing.T) {
 	db := &database{}
 	db.Close()
 	startWorker(t, db)
+}
+
+func newSettings(t *testing.T) *agent {
+	t.Cleanup(func() {})
+	return &agent{}
+}
+
+func TestSynchronousSettings(t *testing.T) {
+	settings := newSettings(t)
+	settings.path = t.TempDir()
+}
+
+func startSelected(t *testing.T, active, inactive *database) {
+	a, b := active, inactive
+	_ = b
+	t.Cleanup(func() { _ = a })
+}
+
+func TestIndependentResources(t *testing.T) {
+	active, inactive := &database{}, &database{}
+	startSelected(t, active, inactive)
+	inactive.Close()
+	active.Close() // want "use t.Cleanup"
+}
+
+func startSelectedVar(t *testing.T, active, inactive *database) {
+	var a, b = active, inactive
+	_ = b
+	t.Cleanup(func() { _ = a })
+}
+
+func TestIndependentDeclaredResources(t *testing.T) {
+	active, inactive := &database{}, &database{}
+	startSelectedVar(t, active, inactive)
+	inactive.Close()
+	active.Close() // want "use t.Cleanup"
+}
+
+func pairDB(a, b *database) (*database, *database) { return a, b }
+func startFromPair(t *testing.T, active, inactive *database) {
+	a, b := pairDB(active, inactive)
+	_ = b
+	t.Cleanup(func() { _ = a })
+}
+
+func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
+	active, inactive := &database{}, &database{}
+	startFromPair(t, active, inactive)
+	inactive.Close() // want "use t.Cleanup"
 }
