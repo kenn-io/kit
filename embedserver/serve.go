@@ -76,7 +76,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 		if e != nil {
 			return e
 		}
-		opts.Library = filepath.Join(filepath.Dir(executable), embedassets.LibraryName())
+		opts.Library = filepath.Join(filepath.Dir(executable), embedassets.BuildLibraryName())
 	}
 	if _, err := fmt.Fprintln(os.Stderr, "Starting local embeddings server..."); err != nil {
 		return err
