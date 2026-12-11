@@ -137,6 +137,7 @@ func TestServeRoutesTextModels(t *testing.T) {
 	m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
 		return &model{runtime: widthRuntime(spec.Text.Dimensions), tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: spec.Name == embedassets.ArcticXSModel}, nil
 	}
+	m.llamaGPUAvailable = func(string) bool { return true }
 	var lowered atomic.Int32
 	ctx, cancel := context.WithCancel(t.Context())
 	record, done := startServeWithModels(t, ctx, m, func() { lowered.Add(1) })
@@ -184,16 +185,23 @@ func TestServeRoutesTextModels(t *testing.T) {
 	assert.ErrorIs(t, err, embedclient.ErrInvalidDimensions)
 }
 
-func TestArcticPriorityByHost(t *testing.T) {
+func TestTextPriorityByPlacementAndAvailability(t *testing.T) {
+	linux := embedgpu.Report{GOOS: "linux", GOARCH: "amd64"}
+	adapter := linux
+	adapter.Vendors = []embedgpu.Vendor{{VendorID: embedgpu.VendorAMD}}
 	for _, tc := range []struct {
-		name  string
-		probe embedgpu.Report
-		lower bool
+		name                   string
+		probe                  embedgpu.Report
+		gpuAvailable, nomicCPU bool
+		order                  []string
+		want                   []int32
 	}{
-		{"linux without gpu", embedgpu.Report{GOOS: "linux", GOARCH: "amd64"}, true},
-		{"linux hardware adapter", embedgpu.Report{GOOS: "linux", GOARCH: "amd64", Vendors: []embedgpu.Vendor{{VendorID: embedgpu.VendorAMD}}}, false},
-		{"apple silicon", embedgpu.Report{GOOS: "darwin", GOARCH: "arm64"}, false},
-		{"cuda", embedgpu.Report{GOOS: "linux", GOARCH: "amd64", NVIDIA: embedgpu.NVIDIA{CUDADriver: 13000, Devices: []embedgpu.Device{{CC: "8.6"}}}}, false},
+		{"GPU Nomic first, empty probe", linux, false, false, []string{embedassets.TextModel, embedassets.ArcticXSModel}, []int32{0, 0}},
+		{"GPU Arctic first, empty probe", linux, true, false, []string{embedassets.ArcticXSModel, embedassets.TextModel}, []int32{0, 0}},
+		{"unusable adapter Arctic first", adapter, false, true, []string{embedassets.ArcticXSModel, embedassets.TextModel}, []int32{1, 1}},
+		{"unusable adapter Nomic first", adapter, false, true, []string{embedassets.TextModel, embedassets.ArcticXSModel}, []int32{1, 1}},
+		{"GPU available but Nomic falls back", linux, true, true, []string{embedassets.ArcticXSModel, embedassets.TextModel}, []int32{0, 1}},
+		{"Nomic fallback overrides availability", linux, true, true, []string{embedassets.TextModel, embedassets.ArcticXSModel}, []int32{1, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lib := filepath.Join(t.TempDir(), "runtime")
@@ -201,14 +209,66 @@ func TestArcticPriorityByHost(t *testing.T) {
 			m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, tc.probe, io.Discard)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, m.Close()) }()
+			m.llamaGPUAvailable = func(string) bool { return tc.gpuAvailable }
 			m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
-				return &model{runtime: widthRuntime(spec.Text.Dimensions), tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: true}, nil
+				return &model{runtime: widthRuntime(spec.Text.Dimensions), cpu: spec.Name == embedassets.ArcticXSModel || tc.nomicCPU}, nil
 			}
-			var lowered bool
-			m.onCPUText = func() { lowered = true }
-			_, err = m.textModelFor(t.Context(), embedassets.ArcticXSModel)
-			require.NoError(t, err)
-			assert.Equal(t, tc.lower, lowered)
+			var lowered int32
+			m.onCPUText = func() { lowered++ }
+			for i, name := range tc.order {
+				_, err = m.textModelFor(t.Context(), name)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want[i], lowered)
+			}
 		})
 	}
+}
+
+func TestNomicGPUAvailabilityUsesReadyEngines(t *testing.T) {
+	probe := embedgpu.Report{GOOS: "linux", GOARCH: "amd64", NVIDIA: embedgpu.NVIDIA{CUDADriver: 13000, Devices: []embedgpu.Device{{CC: "8.6"}}}}
+	for _, tc := range []struct {
+		name, cuda, trt string
+		llama, want     bool
+	}{
+		{"no packs or llama GPU", "", "", false, false},
+		{"CUDA pack", "cuda", "", false, true},
+		{"TensorRT pack", "", "trt", false, true},
+		{"llama GPU", "", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &models{env: engineEnv{probe: probe, cudaLibrary: tc.cuda, trtrtxDir: tc.trt}, llamaGPUAvailable: func(string) bool { return tc.llama }}
+			assert.Equal(t, tc.want, m.nomicGPUAvailable())
+		})
+	}
+}
+
+func TestConcurrentTextLoadsPreserveGPUPriority(t *testing.T) {
+	lib := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(lib, nil, 0o600))
+	synctest.Test(t, func(t *testing.T) {
+		m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{GOOS: "linux", GOARCH: "amd64"}, io.Discard)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, m.Close()) }()
+		m.llamaGPUAvailable = func(string) bool { return false }
+		started, release := make(chan struct{}), make(chan struct{})
+		m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
+			if spec.Name == embedassets.TextModel {
+				close(started)
+				<-release
+			}
+			return &model{runtime: widthRuntime(spec.Text.Dimensions), cpu: spec.Name == embedassets.ArcticXSModel}, nil
+		}
+		var lowered atomic.Int32
+		m.onCPUText = func() { lowered.Add(1) }
+		done := make(chan error, 2)
+		go func() { _, err := m.textModelFor(t.Context(), embedassets.TextModel); done <- err }()
+		<-started
+		go func() { _, err := m.textModelFor(t.Context(), embedassets.ArcticXSModel); done <- err }()
+		synctest.Wait()
+		assert.Zero(t, lowered.Load())
+		close(release)
+		require.NoError(t, <-done)
+		require.NoError(t, <-done)
+		assert.Zero(t, lowered.Load())
+	})
 }

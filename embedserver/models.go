@@ -47,6 +47,10 @@ type models struct {
 	cpuRun chan struct{}
 	// openText loads a text model; tests replace it.
 	openText func(dir, library string, spec embedassets.ModelSpec) (*model, error)
+	// textLoad serializes placement and priority decisions across model loads.
+	textLoad                   chan struct{}
+	gpuTextLoaded, nomicLoaded bool
+	llamaGPUAvailable          func(string) bool
 	// onCPUText lowers priority when CPU inference will not compete with a GPU model.
 	onCPUText     func()
 	onCPUTextOnce sync.Once
@@ -97,13 +101,15 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 	}
 	env := defaultEngineEnv(dir, path, probe, log)
 	m := &models{
-		dir:       dir,
-		library:   path,
-		env:       env,
-		log:       log,
-		textSlots: make(map[string]*textSlot),
-		faceSlots: make(map[string]*faceSlot),
-		cpuRun:    make(chan struct{}, 1),
+		dir:               dir,
+		library:           path,
+		env:               env,
+		log:               log,
+		textSlots:         make(map[string]*textSlot),
+		faceSlots:         make(map[string]*faceSlot),
+		cpuRun:            make(chan struct{}, 1),
+		textLoad:          make(chan struct{}, 1),
+		llamaGPUAvailable: llamaGPUAvailable,
 	}
 	for _, spec := range embedassets.Catalog() {
 		switch spec.Kind {
@@ -148,23 +154,61 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		return nil, errModelsClosed
 	}
 	if slot.model == nil {
+		select {
+		case m.textLoad <- struct{}{}:
+			defer func() { <-m.textLoad }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		loaded, err := m.openText(m.dir, m.library, spec)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
 		_, _ = fmt.Fprintln(m.log, spec.Name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
-		if loaded.cpu {
-			gpuHost := matchTensorRTRTX(m.env.probe) || matchCUDA(m.env.probe) || matchLlamaMetal(m.env.probe) || (matchLlamaVulkan(m.env.probe) && len(m.env.probe.Vendors) > 0)
-			if m.onCPUText != nil && (len(spec.Engines) > 1 || !gpuHost) {
-				m.onCPUTextOnce.Do(m.onCPUText)
-			}
+		if !loaded.cpu {
+			m.gpuTextLoaded = true
+		}
+		if spec.Name == embedassets.TextModel {
+			m.nomicLoaded = true
+		}
+		if loaded.cpu && m.onCPUText != nil && !m.gpuTextLoaded && (m.nomicLoaded || !m.nomicGPUAvailable()) {
+			m.onCPUTextOnce.Do(m.onCPUText)
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return slot.model, nil
+}
+
+// nomicGPUAvailable checks the engines Nomic can actually select before an
+// Arctic-first load lowers process priority, which cannot be restored later.
+func (m *models) nomicGPUAvailable() bool {
+	spec, ok := embedassets.LookupModel(embedassets.TextModel)
+	if !ok {
+		return false
+	}
+	for _, engine := range defaultTextEngines {
+		if !slices.Contains(spec.Engines, engine.name) || !engine.match(m.env.probe) {
+			continue
+		}
+		switch engine.name {
+		case "tensorrt-rtx":
+			if m.env.trtrtxDir != "" {
+				return true
+			}
+		case "cuda":
+			if m.env.cudaLibrary != "" {
+				return true
+			}
+		case "llama-metal", "llama-vulkan":
+			if m.llamaGPUAvailable(filepath.Dir(m.library)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {
