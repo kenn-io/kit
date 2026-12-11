@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,6 +83,8 @@ func TestStartDetachedRunsChild(t *testing.T) {
 				"KIT_DAEMON_TEST_MARKER="+marker,
 				"KIT_DAEMON_TEST_RELEASE="+release,
 			)
+			// A nil Stdin must not pass the caller's own input to the child.
+			launcher.Stdin = strings.NewReader("launcher input")
 			output, err := launcher.CombinedOutput()
 			require.NoError(t, err, "launcher failed: %s", output)
 			require.NoError(t, os.WriteFile(release, nil, 0o600))
