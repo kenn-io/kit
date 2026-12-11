@@ -26,6 +26,9 @@
 // On a terminal, setup offers to trust newly written Codex hooks after listing
 // their commands. Check-only and non-terminal runs do not ask or record trust.
 //
+// After an app consent screen, ApproveNewCodexHooks wraps installation and
+// returns readiness. Serialize edits to the hook config during the call.
+//
 // RepairCommand supplies the next step for missing or outdated built-in items.
 // Repairable custom items retain their own next step alongside that command.
 // When a next step is absent, RepairCommand supplies it, or SetupCommand if

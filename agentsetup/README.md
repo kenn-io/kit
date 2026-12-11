@@ -53,3 +53,5 @@ If `status` already lists live sessions, first find the readiness child with
 `Aliases` before attaching the existing session-status command.
 Git hooks and managed instruction-file blocks are separate integrations: do
 not register command hooks as a substitute for an explicitly hookless setup.
+
+After showing its consent screen, an app can call `ApproveNewCodexHooks` around installation and read the returned readiness status. Serialize hook config edits during the call.

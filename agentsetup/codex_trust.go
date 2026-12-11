@@ -42,6 +42,58 @@ func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
 	return hooks, nil
 }
 
+// ApproveNewCodexHooks records trust for newly installed, owned hooks after the
+// application has obtained consent. Callers must serialize hook config edits.
+// The returned status reports any hooks that still need review in /hooks.
+func ApproveNewCodexHooks(ctx context.Context, workspace string, install func(context.Context) error, check func(context.Context) (Status, error)) (Status, error) {
+	cwd, err := filepath.Abs(workspace)
+	if err != nil {
+		return Status{}, fmt.Errorf("resolve workspace: %w", err)
+	}
+	before, err := snapshot(ctx, cwd)
+	if err != nil {
+		return Status{}, fmt.Errorf("snapshot Codex hooks: %w", err)
+	}
+	if err := install(ctx); err != nil {
+		return Status{}, err
+	}
+	var reported []codexapp.Hook
+	saw := false
+	status, err := check(codexapp.WithHookReport(ctx, func(path string, hooks []codexapp.Hook) {
+		if path == cwd {
+			saw = true
+			reported = append(reported, hooks...)
+		}
+	}))
+	if err != nil {
+		return status, err
+	}
+	if !saw {
+		return status, fmt.Errorf("check did not report workspace %q", cwd)
+	}
+	if status.State != StateOK && status.State != StateUntrusted && status.State != StateModified {
+		return status, nil
+	}
+	type identity struct{ path, hash string }
+	existing := make(map[identity]bool, len(before))
+	for _, hook := range before {
+		existing[identity{hook.SourcePath, hook.CurrentHash}] = true
+	}
+	var fresh []codexapp.Hook
+	for _, hook := range newHooks(before, reported) {
+		if !existing[identity{hook.SourcePath, hook.CurrentHash}] {
+			fresh = append(fresh, hook)
+		}
+	}
+	if len(fresh) == 0 {
+		return status, nil
+	}
+	if err := trustHooks(ctx, fresh); err != nil {
+		return status, fmt.Errorf("trust Codex hooks: %w", err)
+	}
+	return check(ctx)
+}
+
 // checkWorkspaces returns the workspaces an item's Codex check reports hooks from. A
 // declared workspace is used as is; otherwise the check runs once, before install, so
 // the baseline comes from the workspace it reports, falling back to the process directory.
