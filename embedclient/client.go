@@ -213,6 +213,9 @@ func splittableTimeout(err error) bool {
 }
 
 func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, error) {
+	if n := c.requestItems(); len(inputs) > n {
+		return c.splitBatch(ctx, inputs, n)
+	}
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
 		return c.post(ctx, inputs)
 	})
@@ -223,7 +226,12 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	if (!splittableTimeout(err) && !splitRefusal) || len(inputs) < 2 || ctx.Err() != nil {
 		return vectors, publicError(err)
 	}
-	middle := len(inputs) / 2
+	return c.splitBatch(ctx, inputs, len(inputs)/2)
+}
+
+// splitBatch posts inputs[:middle] and then inputs[middle:], each through
+// postBatch so it applies the limit as it stands then.
+func (c *Client) splitBatch(ctx context.Context, inputs []encoded, middle int) ([][]float32, error) {
 	left, err := c.postBatch(ctx, inputs[:middle])
 	if err != nil {
 		return nil, err

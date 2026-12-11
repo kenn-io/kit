@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,6 +157,57 @@ func TestTimeoutSplitMapsBadVectorIndex(t *testing.T) {
 	var vectorErr *embedclient.VectorError
 	require.ErrorAs(t, err, &vectorErr)
 	assert.Equal(t, 7, vectorErr.Index)
+}
+
+// A limit learned from the left half of a split applies to the right half too,
+// so the right half is not sent whole.
+func TestSplitHalvesFollowALimitLearnedMidSplit(t *testing.T) {
+	var mu sync.Mutex
+	var sizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var body struct {
+			Input []string `json:"input"`
+		}
+		if !assert.NoError(t, jsonv2.UnmarshalRead(r.Body, &body)) {
+			return
+		}
+		mu.Lock()
+		sizes = append(sizes, len(body.Input))
+		mu.Unlock()
+		if len(body.Input) > 4 {
+			time.Sleep(120 * time.Millisecond) //nolint:kennlint // sleeptest: the handler exceeds the client timeout
+			return
+		}
+		w.Header().Set(embedclient.BatchItemsHeader, "1")
+		data := make([]map[string]any, len(body.Input))
+		for i, input := range body.Input {
+			vec := []float32{1, 0}
+			if input == "g" {
+				vec = []float32{0, 0}
+			}
+			data[i] = map[string]any{"index": i, "embedding": vec}
+		}
+		writeJSON(t, w, map[string]any{"data": data})
+	}))
+	t.Cleanup(srv.Close)
+	model := unitModel()
+	model.Normalization = embedconfig.NormalizationNone
+	client, err := embedclient.New(embedclient.Options{
+		Model: model, Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"}, Batch: embedconfig.Batch{Items: 8},
+		HTTP: &http.Client{Timeout: 40 * time.Millisecond}, //nolint:kennlint // deadlinetest: the client timeout drives batch splitting
+	})
+	require.NoError(t, err)
+	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
+	var vectorErr *embedclient.VectorError
+	require.ErrorAs(t, err, &vectorErr)
+	assert.Equal(t, 6, vectorErr.Index)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []int{8, 4, 1, 1, 1}, sizes)
 }
 
 func TestOllamaRecoveryTimeoutDoesNotSplitTheBatch(t *testing.T) {
