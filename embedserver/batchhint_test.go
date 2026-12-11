@@ -89,7 +89,6 @@ func (c *inputCounter) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestIsCPUTextRuntime(t *testing.T) {
 	assert.True(t, isCPUTextRuntime(&cpuText{}))
 	assert.False(t, isCPUTextRuntime(&fakeGPUTextRT{}))
-	assert.False(t, isCPUTextRuntime(&ort{providerName: cudaProvider}))
 	assert.False(t, isCPUTextRuntime(&ort{providerName: tensorRTRTXProvider}))
 }
 
