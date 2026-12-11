@@ -5,7 +5,6 @@ package embedgpu
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"syscall"
 	"unsafe"
 
@@ -17,73 +16,64 @@ import (
 // timeout: driver calls cannot be canceled.
 func Probe(ctx context.Context) Report {
 	vendors := dxgiVendors()
-	n := NVIDIA{Devices: []Device{}}
-	if err := ctx.Err(); err != nil {
-		n.Error = err.Error()
-		return newReport(n, vendors)
-	}
 	driver := cudaDriver{windows.NewLazySystemDLL("nvcuda.dll")}
-	if err := driver.call("cuInit", 0); err != nil {
-		n.Error = err.Error()
-		return newReport(n, vendors)
-	}
-	var version, count int32
-	if err := driver.call("cuDriverGetVersion", uintptr(unsafe.Pointer(&version))); err != nil {
-		n.Error = err.Error()
-		return newReport(n, vendors)
-	}
-	n.CUDADriver = int(version)
-	n.Driver = driverVersion()
-	if err := driver.call("cuDeviceGetCount", uintptr(unsafe.Pointer(&count))); err != nil {
-		n.Error = err.Error()
-		return newReport(n, vendors)
-	}
-	for index := range count {
-		if err := ctx.Err(); err != nil {
-			n.Error = err.Error()
-			break
-		}
-		var device int32
-		if err := driver.call("cuDeviceGet", uintptr(unsafe.Pointer(&device)), uintptr(index)); err != nil {
-			n.Error = err.Error()
-			continue
-		}
-		var name [256]byte
-		var uuid [16]byte
-		var memory uintptr
-		var major, minor, tcc int32
-		var err error
-		for _, request := range []struct {
-			attribute uintptr
-			value     *int32
-		}{{75, &major}, {76, &minor}, {35, &tcc}} {
-			if err = driver.call("cuDeviceGetAttribute", uintptr(unsafe.Pointer(request.value)), request.attribute, uintptr(device)); err != nil {
-				break
+	api := cudaAPI{
+		init: func() error {
+			return driver.call("cuInit", 0)
+		},
+		driverGetVersion: func() (int, error) {
+			var version int32
+			if err := driver.call("cuDriverGetVersion", uintptr(unsafe.Pointer(&version))); err != nil {
+				return 0, err
 			}
-		}
-		if err == nil {
-			err = driver.call("cuDeviceGetName", uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)), uintptr(device))
-		}
-		if err == nil {
-			err = driver.call("cuDeviceTotalMem_v2", uintptr(unsafe.Pointer(&memory)), uintptr(device))
-		}
-		if err == nil {
-			err = driver.call("cuDeviceGetUuid", uintptr(unsafe.Pointer(&uuid[0])), uintptr(device))
-		}
-		if err != nil {
-			n.Error = err.Error()
-			continue
-		}
-		n.Devices = append(n.Devices, Device{
-			Index:       int(index),
-			Name:        windows.ByteSliceToString(name[:]),
-			CC:          strconv.Itoa(int(major)) + "." + strconv.Itoa(int(minor)),
-			UUID:        fmt.Sprintf("GPU-%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:]),
-			MemoryBytes: uint64(memory),
-			TCC:         tcc != 0,
-		})
+			return int(version), nil
+		},
+		driverVersion: driverVersion,
+		deviceGetCount: func() (int, error) {
+			var count int32
+			if err := driver.call("cuDeviceGetCount", uintptr(unsafe.Pointer(&count))); err != nil {
+				return 0, err
+			}
+			return int(count), nil
+		},
+		deviceGet: func(index int) (int32, error) {
+			var device int32
+			if err := driver.call("cuDeviceGet", uintptr(unsafe.Pointer(&device)), uintptr(index)); err != nil {
+				return 0, err
+			}
+			return device, nil
+		},
+		deviceGetAttr: func(attr, dev int32) (int32, error) {
+			var value int32
+			if err := driver.call("cuDeviceGetAttribute", uintptr(unsafe.Pointer(&value)), uintptr(attr), uintptr(dev)); err != nil {
+				return 0, err
+			}
+			return value, nil
+		},
+		deviceGetName: func(dev int32) (string, error) {
+			var name [256]byte
+			if err := driver.call("cuDeviceGetName", uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)), uintptr(dev)); err != nil {
+				return "", err
+			}
+			return windows.ByteSliceToString(name[:]), nil
+		},
+		deviceTotalMem: func(dev int32) (uint64, error) {
+			var memory uintptr
+			if err := driver.call("cuDeviceTotalMem_v2", uintptr(unsafe.Pointer(&memory)), uintptr(dev)); err != nil {
+				return 0, err
+			}
+			return uint64(memory), nil
+		},
+		deviceGetUUID: func(dev int32) ([16]byte, error) {
+			var uuid [16]byte
+			if err := driver.call("cuDeviceGetUuid", uintptr(unsafe.Pointer(&uuid[0])), uintptr(dev)); err != nil {
+				return [16]byte{}, err
+			}
+			return uuid, nil
+		},
+		queryTCC: true,
 	}
-	return newReport(n, vendors)
+	return newReport(probeNVIDIA(ctx, false, api), vendors)
 }
 
 type cudaDriver struct{ library *windows.LazyDLL }

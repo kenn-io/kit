@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strconv"
 
 	"github.com/ebitengine/purego"
 )
@@ -17,8 +16,9 @@ func Probe(ctx context.Context) Report {
 	vendors := readDRMVendors("/sys/class/drm")
 	procVersion, _ := os.ReadFile("/proc/version")
 	_, dxgErr := os.Stat("/dev/dxg")
+	wsl := detectWSL(string(procVersion), dxgErr == nil)
 	n := NVIDIA{
-		WSL:     detectWSL(string(procVersion), dxgErr == nil),
+		WSL:     wsl,
 		Devices: []Device{},
 	}
 	if err := ctx.Err(); err != nil {
@@ -62,64 +62,65 @@ func Probe(ctx context.Context) Report {
 		}
 		purego.RegisterFunc(sym.fn, addr)
 	}
-	if code := cuInit(0); code != 0 {
-		n.Error = fmt.Sprintf("cuInit: CUDA error %d", code)
-		return newReport(n, vendors)
+	api := cudaAPI{
+		init: func() error {
+			if code := cuInit(0); code != 0 {
+				return fmt.Errorf("cuInit: CUDA error %d", code)
+			}
+			return nil
+		},
+		driverGetVersion: func() (int, error) {
+			var version int32
+			if code := cuDriverGetVersion(&version); code != 0 {
+				return 0, fmt.Errorf("cuDriverGetVersion: CUDA error %d", code)
+			}
+			return int(version), nil
+		},
+		driverVersion: linuxDriverVersion,
+		deviceGetCount: func() (int, error) {
+			var count int32
+			if code := cuDeviceGetCount(&count); code != 0 {
+				return 0, fmt.Errorf("cuDeviceGetCount: CUDA error %d", code)
+			}
+			return int(count), nil
+		},
+		deviceGet: func(index int) (int32, error) {
+			var dev int32
+			if code := cuDeviceGet(&dev, int32(index)); code != 0 {
+				return 0, fmt.Errorf("cuDeviceGet: CUDA error %d", code)
+			}
+			return dev, nil
+		},
+		deviceGetAttr: func(attr, dev int32) (int32, error) {
+			var value int32
+			if code := cuDeviceGetAttr(&value, attr, dev); code != 0 {
+				return 0, fmt.Errorf("cuDeviceGetAttribute(%d): CUDA error %d", attr, code)
+			}
+			return value, nil
+		},
+		deviceGetName: func(dev int32) (string, error) {
+			var name [256]byte
+			if code := cuDeviceGetName(&name[0], int32(len(name)), dev); code != 0 {
+				return "", fmt.Errorf("cuDeviceGetName: CUDA error %d", code)
+			}
+			return cBytesToString(name[:]), nil
+		},
+		deviceTotalMem: func(dev int32) (uint64, error) {
+			var memory uintptr
+			if code := cuDeviceTotalMem(&memory, dev); code != 0 {
+				return 0, fmt.Errorf("cuDeviceTotalMem_v2: CUDA error %d", code)
+			}
+			return uint64(memory), nil
+		},
+		deviceGetUUID: func(dev int32) ([16]byte, error) {
+			var uuid [16]byte
+			if code := cuDeviceGetUUID(&uuid[0], dev); code != 0 {
+				return [16]byte{}, fmt.Errorf("cuDeviceGetUuid: CUDA error %d", code)
+			}
+			return uuid, nil
+		},
 	}
-	var version, count int32
-	if code := cuDriverGetVersion(&version); code != 0 {
-		n.Error = fmt.Sprintf("cuDriverGetVersion: CUDA error %d", code)
-		return newReport(n, vendors)
-	}
-	n.CUDADriver = int(version)
-	n.Driver = linuxDriverVersion()
-	if code := cuDeviceGetCount(&count); code != 0 {
-		n.Error = fmt.Sprintf("cuDeviceGetCount: CUDA error %d", code)
-		return newReport(n, vendors)
-	}
-	for index := range count {
-		if err := ctx.Err(); err != nil {
-			n.Error = err.Error()
-			break
-		}
-		var dev int32
-		if code := cuDeviceGet(&dev, index); code != 0 {
-			n.Error = fmt.Sprintf("cuDeviceGet: CUDA error %d", code)
-			continue
-		}
-		var major, minor int32
-		if code := cuDeviceGetAttr(&major, 75, dev); code != 0 {
-			n.Error = fmt.Sprintf("cuDeviceGetAttribute(major): CUDA error %d", code)
-			continue
-		}
-		if code := cuDeviceGetAttr(&minor, 76, dev); code != 0 {
-			n.Error = fmt.Sprintf("cuDeviceGetAttribute(minor): CUDA error %d", code)
-			continue
-		}
-		var name [256]byte
-		if code := cuDeviceGetName(&name[0], int32(len(name)), dev); code != 0 {
-			n.Error = fmt.Sprintf("cuDeviceGetName: CUDA error %d", code)
-			continue
-		}
-		var memory uintptr
-		if code := cuDeviceTotalMem(&memory, dev); code != 0 {
-			n.Error = fmt.Sprintf("cuDeviceTotalMem_v2: CUDA error %d", code)
-			continue
-		}
-		var uuid [16]byte
-		if code := cuDeviceGetUUID(&uuid[0], dev); code != 0 {
-			n.Error = fmt.Sprintf("cuDeviceGetUuid: CUDA error %d", code)
-			continue
-		}
-		n.Devices = append(n.Devices, Device{
-			Index:       int(index),
-			Name:        cBytesToString(name[:]),
-			CC:          strconv.Itoa(int(major)) + "." + strconv.Itoa(int(minor)),
-			UUID:        fmt.Sprintf("GPU-%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:]),
-			MemoryBytes: uint64(memory),
-		})
-	}
-	return newReport(n, vendors)
+	return newReport(probeNVIDIA(ctx, wsl, api), vendors)
 }
 
 func linuxDriverVersion() string {
