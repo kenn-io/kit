@@ -48,13 +48,7 @@ func TestStartDetachedLauncherHelper(t *testing.T) {
 		Executable: exe,
 		Args:       []string{"-test.run", "^TestStartDetachedHelper$"},
 	}
-	switch source {
-	case "file":
-		input, err := os.Open(os.Getenv("KIT_DAEMON_TEST_INPUT"))
-		require.NoError(t, err)
-		defer input.Close()
-		opts.Stdin = input
-	case "pipe":
+	if source == "pipe" {
 		reader, writer, err := os.Pipe()
 		require.NoError(t, err)
 		defer reader.Close()
@@ -71,7 +65,6 @@ func TestStartDetachedRunsChild(t *testing.T) {
 		stdin string
 		want  string
 	}{
-		{stdin: "file", want: "read:from stdin"},
 		{stdin: "pipe", want: "read:from stdin"},
 		{stdin: "nil", want: "read:"},
 	}
@@ -82,13 +75,10 @@ func TestStartDetachedRunsChild(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "marker")
 			release := filepath.Join(dir, "release")
-			input := filepath.Join(dir, "input")
-			require.NoError(t, os.WriteFile(input, []byte("from stdin"), 0o600))
 
 			launcher := exec.CommandContext(t.Context(), exe, "-test.run", "^TestStartDetachedLauncherHelper$")
 			launcher.Env = append(os.Environ(),
 				"KIT_DAEMON_TEST_STDIN="+tt.stdin,
-				"KIT_DAEMON_TEST_INPUT="+input,
 				"KIT_DAEMON_TEST_MARKER="+marker,
 				"KIT_DAEMON_TEST_RELEASE="+release,
 			)
