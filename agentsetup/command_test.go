@@ -372,15 +372,44 @@ func TestSetupForeignKeepsCustomAdvice(t *testing.T) {
 }
 
 func TestSetupForeignForwardedAdviceAvoidsReplace(t *testing.T) {
-	for _, advice := range []string{"Remove it, or reinstall with --replace to take it over", "Remove them, or reinstall with --replace to take them over"} {
-		report, err := Run(t.Context(), Options{Agents: []string{"claude"}, SetupCommand: "app setup", Items: func(string) ([]Item, error) {
-			return []Item{{Name: "foreign", Check: func(context.Context) (Status, error) {
-				return Status{State: StateForeign, NextStep: advice}, nil
-			}}}, nil
-		}})
-		require.NoError(t, err)
-		require.Len(t, report.Rows, 1)
-		assert.NotContains(t, report.Rows[0].NextStep, "--replace")
+	for _, kind := range []string{"mcp", "hooks"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CLAUDE_CONFIG_DIR", dir)
+			t.Setenv("PATH", t.TempDir())
+			mcpPath := filepath.Join(dir, ".claude.json")
+			hookPath := filepath.Join(dir, "settings.json")
+			other := `"other":{"command":"other-wrapper","_managedBy":"manager"}`
+			require.NoError(t, os.WriteFile(mcpPath, []byte(`{"mcpServers":{"first":{"command":"wrapper","_managedBy":"manager"},`+other+`}}`), 0o600))
+			require.NoError(t, os.WriteFile(hookPath, []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"foreign example-hook"}]}]}}`), 0o600))
+			hookOpts := agenthook.InstallOptions{ConfigPath: hookPath, Executable: "example", Arguments: []string{"example-hook"}, Marker: "example-hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
+			opts := Options{Agents: []string{"claude"}, SetupCommand: "app setup", Items: func(agent string) ([]Item, error) {
+				return []Item{{Name: "forwarded", Check: func(ctx context.Context) (Status, error) {
+					if kind == "hooks" {
+						r, err := agenthook.Check(ctx, agenthook.AgentClaude, hookOpts)
+						return Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep}, err
+					}
+					r, err := agentmcp.Check(ctx, agentmcp.AgentClaude, "first", agentmcp.Server{Command: "example"})
+					return Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep}, err
+				}}, MCP(agent, "other", agentmcp.Server{Command: "example"})}, nil
+			}}
+			report, err := Run(t.Context(), opts)
+			require.NoError(t, err)
+			require.Equal(t, StateForeign, report.Rows[0].State)
+			assert.NotContains(t, report.Rows[0].NextStep, "--replace")
+			assert.Contains(t, report.Rows[0].NextStep, "Remove or rename")
+			if kind == "hooks" {
+				require.NoError(t, os.WriteFile(hookPath, []byte(`{"hooks":{}}`), 0o600))
+			} else {
+				require.NoError(t, os.WriteFile(mcpPath, []byte(`{"mcpServers":{`+other+`}}`), 0o600))
+			}
+			_, err = Run(t.Context(), opts)
+			require.NoError(t, err)
+			data, err := os.ReadFile(mcpPath)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), other)
+		})
 	}
 }
 
