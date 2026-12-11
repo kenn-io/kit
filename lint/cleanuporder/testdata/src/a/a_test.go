@@ -178,6 +178,34 @@ func TestDirectReleases(t *testing.T) {
 	_ = err2
 }
 
+func TestDirectReleaseBeforeStart(t *testing.T) {
+	db := &database{}
+	db.Close() // want "register resource cleanup"
+	startWorker(t, db)
+	dir := t.TempDir()
+	os.RemoveAll(dir) // want "register resource cleanup"
+	startPath(t, dir)
+}
+
+func TestReassignedAfterReleaseBeforeStart(t *testing.T) {
+	db := &database{}
+	db.Close()
+	db = &database{}
+	startWorker(t, db)
+}
+
+func TestCleanupBeforeStart(t *testing.T) {
+	db := &database{}
+	t.Cleanup(func() { db.Close() })
+	startWorker(t, db)
+}
+
+func TestDeferBeforeStart(t *testing.T) {
+	db := &database{}
+	defer db.Close() // want "use t.Cleanup instead of defer"
+	startWorker(t, db)
+}
+
 func TestDeferredClosureWithLogging(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)

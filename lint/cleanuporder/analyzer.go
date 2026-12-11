@@ -1,5 +1,6 @@
 // Package cleanuporder reports resources released before helper-started test components stop.
 // Resource arguments are not traced through aliases or joined-path variables.
+// A direct release before the helper call warns unless the variable is reassigned between them.
 // Reassigning a resource variable after a helper call can cause a false warning.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
@@ -120,6 +121,7 @@ type release struct {
 	pos      token.Pos
 	object   types.Object
 	deferred bool
+	cleanup  bool // registered with t.Cleanup, which runs after the helper's cleanup when registered first
 }
 
 func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, body *ast.BlockStmt) {
@@ -158,7 +160,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 					recv, offset := astutil.TestingCallReceiver(pass, call)
 					if tests[astutil.IdentObject(pass, recv)] && len(call.Args) == offset+1 {
 						for _, obj := range cleanupReleases(pass, call.Args[offset]) {
-							releases = append(releases, release{pos: call.Pos(), object: obj})
+							releases = append(releases, release{pos: call.Pos(), object: obj, cleanup: true})
 						}
 					}
 				}
@@ -190,18 +192,49 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			}
 		}
 	}
+	reportReleases(pass, components, releases, assignmentPositions(pass, body))
+}
+
+// reportReleases warns about releases that run before the component they feed stops.
+// A direct release ahead of the helper call counts unless the resource was reassigned in between.
+func reportReleases(pass *analysis.Pass, components []component, releases []release, assigns map[types.Object][]token.Pos) {
 	for _, r := range releases {
 		for _, c := range components {
-			if c.objects[r.object] && (r.deferred || r.pos > c.pos) && (r.deferred || !c.joinedBefore(r.pos)) {
-				if r.deferred {
-					pass.Reportf(r.pos, "use t.Cleanup instead of defer, registered before starting the component")
-				} else {
-					pass.Reportf(r.pos, "register resource cleanup before starting the component")
-				}
-				break
+			if !c.objects[r.object] {
+				continue
 			}
+			after := r.pos > c.pos && !c.joinedBefore(r.pos)
+			before := r.pos < c.pos && !r.cleanup && !reassignedBetween(assigns[r.object], r.pos, c.pos)
+			if r.deferred {
+				pass.Reportf(r.pos, "use t.Cleanup instead of defer, registered before starting the component")
+			} else if after || before {
+				pass.Reportf(r.pos, "register resource cleanup before starting the component")
+			} else {
+				continue
+			}
+			break
 		}
 	}
+}
+
+// assignmentPositions returns where each variable is assigned in body, closures included.
+func assignmentPositions(pass *analysis.Pass, body *ast.BlockStmt) map[types.Object][]token.Pos {
+	assigns := map[types.Object][]token.Pos{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok {
+			for _, l := range a.Lhs {
+				if obj := astutil.IdentObject(pass, l); obj != nil {
+					assigns[obj] = append(assigns[obj], a.Pos())
+				}
+			}
+		}
+		return true
+	})
+	return assigns
+}
+
+func reassignedBetween(positions []token.Pos, from, to token.Pos) bool {
+	return slices.ContainsFunc(positions, func(p token.Pos) bool { return p > from && p < to })
 }
 
 // startedComponent describes the component a helper call starts, if the call
