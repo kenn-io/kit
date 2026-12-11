@@ -30,4 +30,8 @@
 // apps. An app uses its own provider first, then its named server, then the
 // built-in choice. On a server choice read error, leave that server off.
 // RecordServer leaves kit-embed-server-choice.lock beside the record; keep it.
+//
+// kennembed uses one core unless the cpu-cores file in the embeddings
+// directory holds a larger whole number. RecordCores writes that file;
+// kennembed reads it at startup, so a running server needs a restart.
 package embedlocal

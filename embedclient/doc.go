@@ -33,6 +33,13 @@
 // single-input refusal keeps its classification.
 // A non-2xx response, a short body, or a vector that fails validation fails
 // the whole call.
+//
+// A successful response's Kit-Batch-Items header lowers the inputs per text
+// request to its value, never above Batch.Items. Before the first request to
+// a loopback endpoint other than Vertex, the client asks /api/ping at the
+// endpoint's origin, waiting at most 2 seconds. A kit-embed answer means
+// kennembed and one input per request; any other answer keeps Batch.Items. A
+// connection failure or timeout gives no answer, so the next call asks again.
 // Response indexes are applied inside each request. A missing index on every item means the
 // provider kept request order.
 //

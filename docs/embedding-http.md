@@ -58,6 +58,7 @@ A successful response has status 200 and a JSON body:
 - Each vector has exactly the requested number of dimensions. Its values are finite float32 values and are not all zero.
 - An input gets the same vector within float32 rounding whether it is sent alone or in a batch, and with either encoding. Each component may differ by at most `1e-5 + 1e-5 * max(abs(a), abs(b))`.
 - Kit ignores the optional `object` and `usage` fields.
+- A service may send a `Kit-Batch-Items` header with a positive whole number. Kit clients then send at most that many inputs per request, never more than their own batch setting, until a later reply changes it. Kit reads the header only from successful responses.
 
 ## Errors
 
@@ -119,7 +120,7 @@ A service may also serve `POST {base}/embeddings` for OpenAI-format callers. In 
 
 ## Kit's built-in server
 
-kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text. kennembed runs at background priority and takes one input per request on both routes. It returns 413 `input_too_long` for more, and Kit clients then split the batch in halves until each request holds one input. `embedcheck`'s multi-input checks fail against kennembed, which has no fixed port and is found only through `embedlocal`. `embedserver.Handler` and `NewLocal` take any number of inputs.
+kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text. kennembed runs at background priority and accepts any number of inputs on both routes. It sends `Kit-Batch-Items: 1` on both and answers `GET /api/ping` with service `kit-embed`. Before its first request, a Kit client whose endpoint is on `localhost` or a loopback address, and is not Vertex, asks `/api/ping` with a 2-second timeout. If kennembed answers, the client sends one input per request. Other replies, such as Ollama's 404, keep the configured batch. A connection failure or timeout leaves the endpoint unidentified, so the next call asks again. A client on any other host sends its first batch at full size and drops to one input after kennembed's first reply. The hint applies to text requests only; face requests keep their own batch size.
 
 ## Run the check
 
