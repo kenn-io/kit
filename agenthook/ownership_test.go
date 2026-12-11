@@ -252,7 +252,7 @@ func TestCheckReportsForeignHooksForUninspectedAgents(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, CheckForeign, result.State, result.Reason)
-	assert.Equal(t, foreignNextStep, result.NextStep)
+	assert.Equal(t, foreignNextStep(path), result.NextStep)
 }
 
 // A copy of the application's command is not claimed under another matcher,

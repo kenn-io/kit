@@ -150,7 +150,8 @@ func TestSetupReplacesForeignHooks(t *testing.T) {
 	out, err := execute(t.Context(), opts, "--agent", "claude")
 	require.ErrorIs(t, err, ErrNotReady)
 	require.Contains(t, out, "needs you")
-	require.Contains(t, out, "app setup --agent claude --replace")
+	require.Contains(t, out, "Remove the named hooks from "+path)
+	require.NotContains(t, out, "--replace")
 	require.Len(t, wrappedErrs, 1)
 	require.ErrorIs(t, wrappedErrs[0], agenthook.ErrForeignHook)
 
@@ -203,7 +204,8 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, report.Rows[0].State)
 	require.Contains(t, report.Rows[0].Reason, "skillshare")
 	require.NotContains(t, report.Rows[0].Reason, "outside the active user config")
-	require.Contains(t, report.Rows[0].NextStep, "--replace")
+	require.Contains(t, report.Rows[0].NextStep, "Remove the named hooks from "+altPath)
+	require.NotContains(t, report.Rows[0].NextStep, "--replace")
 
 	// Even when a custom item's Check returns StateUnknown with a non-empty
 	// reason, Run overwrites Reason with the foreign-hook error from Install.
@@ -230,6 +232,7 @@ func TestSetupReportsForeignWhenCheckCannotInspectExplicitPath(t *testing.T) {
 	require.Equal(t, StateForeign, customReport.Rows[0].State)
 	require.Contains(t, customReport.Rows[0].Reason, "skillshare")
 	require.NotContains(t, customReport.Rows[0].Reason, "stale unknown reason")
+	require.Equal(t, "Remove the named hooks from the agent's hook config, then reinstall with the same options", customReport.Rows[0].NextStep)
 }
 
 func TestSetupReplacesForeignMCP(t *testing.T) {
@@ -248,7 +251,8 @@ func TestSetupReplacesForeignMCP(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotReady)
 		require.Contains(t, out, "needs you")
 		require.Contains(t, out, "manager")
-		require.Contains(t, out, "app setup --agent claude --replace")
+		require.Contains(t, out, `remove the "example" entry from`)
+		require.NotContains(t, out, "--replace")
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, original, data)

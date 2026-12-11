@@ -178,11 +178,13 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 		if installForeign[i] != nil && status.State != StateForeign {
 			status.State = StateForeign
 			status.Reason = installForeign[i].Error()
-			status.NextStep = opts.setupCommand() + " --replace"
+			if errors.Is(installForeign[i], agentmcp.ErrForeignServer) {
+				status.NextStep = "Copy any custom settings, remove the named server from the agent's MCP config, then reinstall with the same options"
+			} else {
+				status.NextStep = "Remove the named hooks from the agent's hook config, then reinstall with the same options"
+			}
 		}
-		if status.State == StateForeign && e.item.Install != nil {
-			status.NextStep = opts.setupCommand() + " --replace"
-		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
+		if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {
 			status.NextStep += "; " + opts.repairCommand()

@@ -79,7 +79,7 @@ func Check(ctx context.Context, agent Agent, name string, server Server) (CheckR
 		if foreign.ManagedBy != "" {
 			result.Reason += " (managed by " + foreign.ManagedBy + ")"
 		}
-		result.NextStep = "Remove it, or reinstall with --replace to take it over"
+		result.NextStep = fmt.Sprintf("Copy any custom settings, remove the %q entry from %s (or from the tool that manages it), then reinstall with the same options", name, path)
 	case agent != AgentClaude && agent != AgentCodex:
 		result.Reason = "This check can't verify MCP servers in this agent"
 	case !p.present:
