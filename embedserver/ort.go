@@ -25,7 +25,7 @@ type ort struct {
 	createTensor                     func(uintptr, []int64, uintptr, int32, *uintptr) uintptr
 	tensorData                       func(uintptr, *unsafe.Pointer) uintptr
 	appendProvider                   func(uintptr, string, []*byte, []*byte, uintptr) uintptr
-	enableProfiling                  func(uintptr, string) uintptr
+	enableProfiling                  func(uintptr, unsafe.Pointer) uintptr
 	endProfiling                     func(uintptr, uintptr, **byte) uintptr
 	allocatorFree                    func(uintptr, unsafe.Pointer) uintptr
 
@@ -114,7 +114,16 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 			return nil, err
 		}
 		if accel.profile != "" {
-			if err := o.check(o.enableProfiling(options, accel.profile)); err != nil {
+			// The prefix is an ORTCHAR_T path: UTF-16 on Windows.
+			prefix, err := modelPath(accel.profile)
+			if err != nil {
+				return nil, err
+			}
+			var pin runtime.Pinner
+			pin.Pin(prefix)
+			err = o.check(o.enableProfiling(options, prefix))
+			pin.Unpin()
+			if err != nil {
 				return nil, err
 			}
 		}
