@@ -81,14 +81,38 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	return result, err
 }
 
-// mergeEntry keeps user settings when updating an entry on the same transport.
+// localOnlyFields and urlOnlyFields are the settings that only make sense for
+// one kind of connection; a switch between a local command and a URL drops the
+// old kind's fields and keeps the rest.
+var (
+	localOnlyFields = []string{"env", "env_vars", "cwd"}
+	urlOnlyFields   = []string{
+		"headers", "headersHelper", "oauth", "http_headers", "env_http_headers",
+		"http_headers_helper", "http_headers_helper_env_vars", "bearer_token_env_var",
+		"auth", "oauth_resource",
+	}
+)
+
+// mergeEntry keeps user settings when updating an entry, including across a
+// switch between a local command and a URL. Only Claude's switch between two
+// kinds of URL connection (http and sse) replaces the whole entry.
 func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map[string]any {
 	_, oldURL := previous["url"]
 	_, newURL := desired["url"]
 	oldType, _ := previous["type"].(string)
 	newType, _ := desired["type"].(string)
-	if oldURL != newURL || (agent == AgentClaude && oldURL && oldType != newType) {
+	if agent == AgentClaude && oldURL && newURL && oldType != newType {
 		return desired
+	}
+	if oldURL != newURL {
+		previous = maps.Clone(previous)
+		fields := localOnlyFields
+		if oldURL {
+			fields = urlOnlyFields
+		}
+		for _, field := range fields {
+			delete(previous, field)
+		}
 	}
 	merged := maps.Clone(previous)
 	maps.DeleteFunc(merged, func(k string, v any) bool {

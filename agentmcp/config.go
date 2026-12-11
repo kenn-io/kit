@@ -18,7 +18,8 @@ import (
 // match the current registration. Any other same-named entry is foreign:
 // Install leaves it and returns ErrForeignServer unless ReplaceForeign is set,
 // which replaces it whole. An owned entry for Claude Code and Codex keeps user
-// settings when updated on the same transport. Supplied env and header values
+// settings when updated, including across a switch between a local command and
+// a URL, which drops only the old kind's fields. Supplied env and header values
 // override matching user values. Other entries are replaced.
 // PreviousBearerTokenEnvVar identifies an old bearer setting to remove.
 // ConfigPath overrides the user config path with a file using the same top-level

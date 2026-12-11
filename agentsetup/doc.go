@@ -8,9 +8,11 @@
 // inspection is unavailable.
 //
 // MCP setup updates a server the application wrote. For Claude Code and Codex
-// on the same transport it replaces launch fields and keeps user settings; app
-// env and header values override matching user values. Other entries are
-// replaced. A same-named server the application did not write is foreign:
+// it replaces launch fields and keeps user settings, dropping only the old
+// connection kind's fields (a local command's env, a URL's headers) when the
+// server switches between the two; app env and header values override matching
+// user values. Other entries are replaced. A same-named server the application
+// did not write is foreign:
 // setup leaves it and reports it. Kit records the servers it wrote in a
 // .<config name>.agentmcp file beside the config, and adopts an unrecorded
 // server whose launch fields (the whole entry for other agents) match the
