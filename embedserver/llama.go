@@ -200,7 +200,7 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		purego.RegisterFunc(symbol.fn, address)
 	}
 	if missing != nil {
-		return nil, fmt.Errorf("load llama.cpp: %w", missing)
+		return nil, errors.Join(fmt.Errorf("load llama.cpp: %w", missing), purego.Dlclose(library))
 	}
 	// llama.cpp logs model metadata to stderr by default. Keep only warnings
 	// and errors, to explain a failed load.

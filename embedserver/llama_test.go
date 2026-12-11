@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"unsafe"
@@ -76,6 +77,36 @@ func BenchmarkLlamaContextPrepareBatch(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestLlamaClosesHandleOnMissingSymbols(t *testing.T) {
+	compiler, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("C compiler required for the runtime fixture")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "unloaded")
+	t.Setenv("KIT_LLAMA_TEST_UNLOADED", marker)
+	source := filepath.Join(dir, "stub.c")
+	library := filepath.Join(dir, llamaLibrary)
+	require.NoError(t, os.WriteFile(source, []byte(`
+#include <stdio.h>
+#include <stdlib.h>
+
+__attribute__((destructor))
+static void on_unload(void) {
+    const char *path = getenv("KIT_LLAMA_TEST_UNLOADED");
+    if (path != NULL) {
+        FILE *f = fopen(path, "w");
+        if (f != NULL) fclose(f);
+    }
+}
+`), 0o600))
+	output, err := exec.CommandContext(t.Context(), compiler, "-shared", "-fPIC", "-o", library, source).CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	_, err = openLlamaAPI(dir)
+	require.ErrorContains(t, err, "load llama.cpp")
+	assert.FileExists(t, marker, "failed symbol lookup must close the library handle")
 }
 
 func TestLlamaRetriesFailedLoad(t *testing.T) {
