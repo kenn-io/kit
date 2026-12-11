@@ -1,10 +1,12 @@
 package embedclient_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,4 +154,19 @@ func TestRetryablePingStatusIsAskedAgainOnTheNextEmbed(t *testing.T) {
 	}
 	assert.Equal(t, []int{2, 1, 1}, s.sizes)
 	assert.Equal(t, 2, s.pings)
+}
+
+func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
+	s := &hintServer{ping: func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}}
+	client := hintClient(t, s)
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+	_, err := client.EmbedTexts(ctx, embedconfig.RoleDocument, eight)
+	require.NoError(t, err, "the probe may take a quarter of the deadline, leaving the rest for the request")
+	assert.Equal(t, []int{8}, s.sizes)
 }
