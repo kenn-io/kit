@@ -67,7 +67,8 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
+	spec, _ := embedassets.LookupModel(embedassets.TextModel)
+	t, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"), spec.Text.MaxTokens)
 	if err != nil {
 		return nil, err
 	}

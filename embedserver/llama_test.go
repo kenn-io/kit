@@ -779,7 +779,7 @@ func TestNativeGPUParity(t *testing.T) {
 	dir, library := nativeTextFixture(t)
 	cached, err := embedassets.InstalledModel(dir, embedassets.TextModel)
 	require.NoError(t, err)
-	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
+	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"), 2048)
 	require.NoError(t, err)
 	gpu := openNativeGPUText(t, dir, library)
 	t.Log("nomic-embed-text runs on " + gpu.placement())

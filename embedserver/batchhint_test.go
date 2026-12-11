@@ -152,9 +152,9 @@ func TestServeEngineDependentHintAndPriority(t *testing.T) {
 			require.NoError(t, err)
 			m.openText = func(string, string) (*model, error) {
 				if tc.cpu {
-					return &model{runtime: &fakeTextRT{place: "CPU (ONNX Runtime)"}, tokenizer: &tokenizer{}, cpu: true}, nil
+					return &model{runtime: &fakeTextRT{place: "CPU (ONNX Runtime)"}, tokenizer: &tokenizer{maxTokens: 2048}, cpu: true}, nil
 				}
-				return &model{runtime: &fakeGPUTextRT{place: "GPU test"}, tokenizer: &tokenizer{}, cpu: false}, nil
+				return &model{runtime: &fakeGPUTextRT{place: "GPU test"}, tokenizer: &tokenizer{maxTokens: 2048}, cpu: false}, nil
 			}
 
 			var lowered atomic.Int32
