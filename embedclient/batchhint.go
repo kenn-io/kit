@@ -13,7 +13,7 @@ const BatchItemsHeader = "Kit-Batch-Items"
 // requestItems is the inputs per request: the configured cap, lowered to the
 // server's hint.
 func (c *Client) requestItems() int {
-	if h := int(c.hint.Load()); h > 0 {
+	if h := int(c.hint.Load()); h > 0 && !c.ignoreHint {
 		return min(c.batchItems, h)
 	}
 	return c.batchItems

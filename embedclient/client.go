@@ -58,6 +58,7 @@ type Client struct {
 	ollamaRecovery bool
 	retry          Retry
 	hint           atomic.Int32 // inputs per request the server asked for; 0 means none
+	ignoreHint     bool         // Check sends real batches whatever the server asks
 }
 
 // New validates opts and returns a client pinned to the deployment origin.

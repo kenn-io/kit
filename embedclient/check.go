@@ -48,6 +48,9 @@ func Check(ctx context.Context, opts CheckOptions) []error {
 			return nil, err
 		}
 		c.http.Transport = &checkTransport{base: c.http.Transport, maxResponse: c.maxResponse}
+		// Check compares batched vectors with single ones, so it must send the
+		// batch even when the server asks for one input per request.
+		c.ignoreHint = true
 		return c, nil
 	}
 	client, err := makeClient("float")
