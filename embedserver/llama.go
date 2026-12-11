@@ -184,11 +184,6 @@ func loadLlama(dir string) (*llamaAPI, error) {
 	return llamaLoaded, nil
 }
 
-func llamaGPUAvailable(dir string) bool {
-	api, err := loadLlama(dir)
-	return err == nil && api.gpu != ""
-}
-
 func openLlamaAPI(dir string) (*llamaAPI, error) {
 	library, err := openLibrary(filepath.Join(dir, llamaLibrary))
 	if err != nil {

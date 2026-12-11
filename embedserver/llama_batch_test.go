@@ -50,7 +50,7 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	var wg sync.WaitGroup
 	for c := range callers {
 		wg.Go(func() {
-			results[c], _, errs[c] = local.h.embedAll(t.Context(), texts)
+			results[c], _, errs[c] = local.h.embedAllFor(t.Context(), embedassets.TextModel, texts)
 		})
 	}
 	wg.Wait()

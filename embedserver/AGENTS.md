@@ -21,9 +21,9 @@
 - The `llama-cuda` pack in `internal/embedassets/packs.go` must stay at the same llama.cpp release as the base archive in `.github/scripts/stage-onnx.py` so `libggml-cuda.so`/`ggml-cuda.dll` stays ABI-compatible with the base `libggml-base`. `llama.go` hard-codes struct sizes and field offsets from the pinned llama.cpp release's `llama.h`, shared by linux, darwin/arm64, and windows/amd64: the model and context parameters (including `devices` and `tensor_buft_overrides`), `llama_batch`, and `llama_model_tensor_buft_override`. Recompute them from the new headers and recheck the CUDA architecture/driver matrix whenever bumping the llama.cpp release, then run `TestNativeGPUParity` with `KIT_EMBED_TEST_REQUIRE_GPU=1` on a Linux GPU and on Apple silicon.
 - llama.cpp loads once per process and stays loaded: ggml registers backends globally, and GPU drivers may not unload. Pass `llama_model_params.devices` for the selected backend device so CUDA and Vulkan do not interfere if one fails and falls back to the other.
 - Under a CPU limit, intra-op threads are the smaller of GOMAXPROCS and the process's own cgroup CPU quota; otherwise use the ONNX Runtime default. A mounted quota that cannot be read or parsed fails model load.
-- Cap `GOMAXPROCS` from `cpu-cores` for CPU inference.
+- Cap `GOMAXPROCS` from `cpu-cores` for CPU inference: default one, any positive whole number, up to the machine's CPUs.
 - Send `Kit-Batch-Items: 1` for each CPU text model.
-- Lower OS priority when Nomic falls back to CPU or Arctic XS loads on a host without a GPU capable of running Nomic; preserve priority for Arctic XS on a GPU-capable host.
+- Lower the whole process priority when Nomic falls back to CPU; Arctic XS never lowers priority itself and otherwise runs at normal priority.
 - On shutdown, close HTTP connections, wait for inference and for running batches (`batcher.close`), then close the model and remove its runtime record.
 - Hold the kit-embed owner lock from before model load until runtime record removal.
 - Decode requests as leniently as Ollama: replace invalid UTF-8 and lone surrogates with U+FFFD and keep the last duplicate member.

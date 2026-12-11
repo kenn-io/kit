@@ -18,12 +18,11 @@
 // data dir and listen address. At startup it caps GOMAXPROCS to one core, or to
 // the count in the cpu-cores file in the shared embeddings directory whatever
 // -data-dir says, bounding ONNX Runtime CPU threads (including faces on the CPU
-// while text runs on a GPU). When the text model loads on the CPU rather than a
-// GPU, kennembed lowers its OS priority to the background band and sends
-// Kit-Batch-Items: 1 on /v1/embed and /v1/embeddings responses, so Kit clients
-// send one input per request after the first reply. With a GPU text engine
-// (TensorRT RTX, or llama.cpp on CUDA, Vulkan, or Metal), kennembed keeps
-// normal OS priority and sends no batch hint. ONNX Runtime must provide API 24
+// while text runs on a GPU). Nomic falling back to CPU lowers the whole
+// process priority. Arctic XS runs on CPU and does not lower priority itself;
+// it runs at normal priority until Nomic falls back to CPU. CPU models send
+// Kit-Batch-Items: 1 on /v1/embed and /v1/embeddings. GPU text engines send
+// no batch hint. ONNX Runtime must provide API 24
 // or newer, tested with 1.32.0. The caller installs that library beside the
 // executable or supplies Options.Library. On bare-metal NVIDIA RTX GPUs (CC 8.6,
 // 8.9, 12+) with a verified TensorRT RTX pack, ONNX Runtime accelerates text and

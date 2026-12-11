@@ -76,7 +76,6 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv, spec embedassets.M
 	env.modelDir = cached
 	env.text = spec.Text
 	env.allowedEngines = spec.Engines
-	prepareProcessRuntime(env)
 	r, err := openTextRuntime(ctx, env)
 	if err != nil {
 		return nil, err
@@ -131,12 +130,11 @@ type cpuText struct {
 	reason error
 }
 
-func openCPUText(model, library string, reason error, spec *embedassets.TextSpec) (*cpuText, error) {
+func openCPUText(model, library string, reason error) (*cpuText, error) {
 	o, err := openORT(library, filepath.Join(model, "model.onnx"))
 	if err != nil {
 		return nil, err
 	}
-	o.dimensions, o.pooling = spec.Dimensions, spec.Pooling
 	return &cpuText{o, reason}, nil
 }
 

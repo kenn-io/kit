@@ -784,7 +784,10 @@ func TestNativeGPUParity(t *testing.T) {
 	gpu := openNativeGPUText(t, dir, library)
 	t.Log("nomic-embed-text runs on " + gpu.placement())
 	spec, _ := embedassets.LookupModel(embedassets.TextModel)
-	cpu, err := openCPUText(cached, library, nil, spec.Text)
+	cpu, err := openCPUText(cached, library, nil)
+	if err == nil {
+		cpu.dimensions, cpu.pooling = spec.Text.Dimensions, spec.Text.Pooling
+	}
 	require.NoError(t, err)
 	defer func() { require.NoError(t, cpu.Close()) }()
 	worst, deviation := 1.0, 0.0

@@ -21,8 +21,7 @@ import (
 // Runtime records use the kit-embed prefix in DataDir.
 type Options struct {
 	DataDir, Listen, Library string
-	// OnCPUText, if non-nil, runs once when Nomic loads on the CPU or a
-	// CPU-only host loads another text model.
+	// OnCPUText, if non-nil, runs once when a GPU-capable text model loads on the CPU.
 	OnCPUText func()
 }
 

@@ -28,22 +28,11 @@ type handler struct {
 	batches map[string]*batcher
 }
 
-type batchHintEngine interface {
-	batchItemsHint() int
-}
-
-func (h *handler) batchItemsHint() int {
-	if hint, ok := h.engine.(batchHintEngine); ok {
-		return hint.batchItemsHint()
-	}
-	return 0
-}
-
 func (h *handler) modelBatchItemsHint(name string) int {
 	if m, ok := h.engine.(*models); ok {
 		return m.batchItemsHintFor(name)
 	}
-	return h.batchItemsHint()
+	return 0
 }
 
 type request struct {
@@ -161,13 +150,6 @@ func (h *handler) embeddings(ctx context.Context, req request, inputs []string) 
 		out.Usage.Total += tokens[i]
 	}
 	return out, nil
-}
-
-// embedAll returns one vector and token count per input. Batching engines
-// share one queue across requests; other engines take the gate per input,
-// so other requests run between batch items.
-func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, []int, error) {
-	return h.embedAllFor(ctx, embedassets.TextModel, inputs)
 }
 
 func (h *handler) embedAllFor(ctx context.Context, name string, inputs []string) ([][]float32, []int, error) {

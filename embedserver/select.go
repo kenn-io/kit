@@ -145,7 +145,7 @@ var defaultTextEngines = []textEngineSpec{
 		name:  "cpu",
 		match: matchAlways,
 		open: func(_ context.Context, env engineEnv, priorErr error) (textRuntime, error) {
-			return openCPUText(env.modelDir, env.library, priorErr, env.text)
+			return openCPUText(env.modelDir, env.library, priorErr)
 		},
 	},
 }
@@ -206,8 +206,13 @@ func selectTextEngine(ctx context.Context, env engineEnv, specs []textEngineSpec
 		}
 		rt, err := spec.open(ctx, env, failures)
 		if err == nil {
-			if o, ok := rt.(*ort); ok && env.text != nil {
-				o.dimensions, o.pooling = env.text.Dimensions, env.text.Pooling
+			if env.text != nil {
+				switch o := rt.(type) {
+				case *ort:
+					o.dimensions, o.pooling = env.text.Dimensions, env.text.Pooling
+				case *cpuText:
+					o.dimensions, o.pooling = env.text.Dimensions, env.text.Pooling
+				}
 			}
 			return rt, nil
 		}

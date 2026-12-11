@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-11T23:07:20Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-11T23:50:00Z" }
 ---
 
 # Embedding HTTP contract
@@ -120,7 +120,7 @@ A service may also serve `POST {base}/embeddings` for OpenAI-format callers. In 
 
 ## Kit's built-in server
 
-kennembed serves Nomic and Arctic XS at `/v1/embed` and `/v1/embeddings`; the latter also returns `usage`. Nomic accepts widths from 1 to 768 and defaults to 768. Arctic XS returns 384 dimensions. Their windows are 2,048 and 512 tokens respectively, including start and end tokens; both routes truncate longer text. `embedlocal.TextInfoFor` returns their role prefixes and limits. Callers apply the prefixes themselves. Both routes return `Kit-Batch-Items: 1` for a CPU model, while a GPU model omits it. Arctic XS runs on the CPU and Nomic may use a GPU. The server lowers its OS priority when Nomic falls back to the CPU or when Arctic XS loads on a host without a GPU capable of running Nomic. Face requests keep their own batch size.
+kennembed serves Nomic and Arctic XS at `/v1/embed` and `/v1/embeddings`; the latter also returns `usage`. Nomic accepts widths from 1 to 768 and defaults to 768. Arctic XS returns 384 dimensions. Their windows are 2,048 and 512 tokens respectively, including start and end tokens; both routes truncate longer text. `embedlocal.TextInfoFor` returns their role prefixes and limits. Callers apply the prefixes themselves. Both routes return `Kit-Batch-Items: 1` for a CPU model, while a GPU model omits it. Arctic XS runs on the CPU and Nomic may use a GPU. The server lowers its OS priority when Nomic falls back to the CPU and lowers the whole process, including Arctic XS. Arctic XS never lowers priority itself and otherwise runs at normal priority, using at most `cpu-cores` CPUs (one by default, a positive whole number capped at the machine’s CPUs). Face requests keep their own batch size.
 
 ## Run the check
 
