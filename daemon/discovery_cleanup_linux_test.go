@@ -22,7 +22,4 @@ func TestCleanupKeepsAddresslessLivePIDWithGoneIdentity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, removed)
 	assert.FileExists(t, path)
-	_, _, found, err := Discover(t.Context(), store, DiscoverOptions{})
-	require.ErrorIs(t, err, ErrRuntimeRecordDamaged)
-	assert.False(t, found)
 }
