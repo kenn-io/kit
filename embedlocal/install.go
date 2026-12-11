@@ -42,20 +42,30 @@ type InstallOptions struct {
 	DataDir string
 	// Model selects TextModel (the default) or FaceModel.
 	Model string
-	// Confirm runs once before any network request with the approximate download
-	// bytes, including the pinned bundle when it would replace an older cached
-	// one. A missing callback, refusal, or error prevents downloads. Install then
-	// returns the complete cached bundle, older or current, when no required model
-	// files are missing, even if optional ones are, and an error otherwise.
+	// Confirm runs before base network downloads with the approximate missing
+	// bytes, including missing model files, the bundle allowance when
+	// installing or upgrading a bundle, and missing optional GPU runtime packs
+	// when the pinned bundle is already installed. A missing callback, refusal,
+	// or error prevents downloads; Install then returns the complete cached
+	// bundle, older or current, when no required model files are missing (even
+	// if optional ones are), and an error otherwise.
+	//
+	// On a fresh installation or bundle upgrade, once the bundle is extracted,
+	// Install probes host GPU hardware and may call Confirm a second time with
+	// the exact byte count of any missing optional GPU runtime packs. Declining
+	// that second request, or returning a non-cancellation error, skips GPU
+	// packs and returns the usable base installation without error.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives the bytes downloaded so far and the exact
-	// total across the bundle and every missing model file. The first call
-	// reports zero with the total download size, and later calls follow each
-	// chunk read from the network. If an optional bundle upgrade fails, the
-	// total changes to bytes already downloaded plus remaining model bytes; if
-	// an optional model file fails, the total changes to bytes already
-	// downloaded. Progress runs on the installing goroutine and should return
-	// quickly.
+	// total across the bundle and every missing model file (plus missing GPU
+	// packs when the pinned bundle is already cached). The first call reports
+	// zero with the total download size, and later calls follow each chunk read
+	// from the network. When GPU packs are approved after a fresh install or
+	// upgrade, total increases by the approved pack bytes before pack downloads
+	// start. If an optional bundle upgrade, optional model file, or optional GPU
+	// pack fails, its abandoned bytes are removed from total so a successful
+	// install ends with downloaded equal to total. Progress runs on the
+	// installing goroutine and should return quickly.
 	Progress func(downloaded, total int64)
 }
 
@@ -104,10 +114,13 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 			if ctx.Err() != nil {
 				return packPlan{}, ctx.Err()
 			}
-			// A failed or unavailable GPU probe leaves the base bundle usable.
+			// Older pinned bundles (such as v0.48.2-face.7) do not implement
+			// --probe-gpu; treat a probe failure as an empty pack plan so GPU
+			// packs stay unavailable until a newer bundle is pinned, while the
+			// base bundle remains usable and the server falls back to CPU.
 			return packPlan{}, nil
 		}
-		return planPacksFromReport(bundle, report, nil)
+		return planPacksFromReport(bundle, report, nil), nil
 	})
 }
 
@@ -220,13 +233,15 @@ func installWithPackPlanner(
 	httpClient := cmp.Or(client, embedassets.DownloadClient())
 	defer httpClient.CloseIdleConnections()
 	var progress io.Writer
+	var counter *downloadProgress
+	var packsCounted bool
 	downloadBundle := func() error {
 		if bundleErr != nil {
 			return bundleErr
 		}
 		bundleAsset := pinnedBundle.Asset
 		if opts.Progress != nil {
-			counter := &downloadProgress{report: opts.Progress, total: modelBytes + bundleAsset.Size}
+			counter = &downloadProgress{report: opts.Progress, total: modelBytes + bundleAsset.Size}
 			opts.Progress(0, counter.total)
 			progress = counter
 		}
@@ -264,32 +279,39 @@ func installWithPackPlanner(
 			if !older || ctx.Err() != nil {
 				return Installation{}, err
 			}
-			if counter, ok := progress.(*downloadProgress); ok && counter.downloaded+modelBytes > 0 {
+			if counter != nil && counter.downloaded+modelBytes > 0 {
 				counter.total = counter.downloaded + modelBytes
 				counter.report(counter.downloaded, counter.total)
 			}
 		}
 	}
 	if len(missing) > 0 {
-		if progress == nil && opts.Progress != nil {
-			counter := &downloadProgress{report: opts.Progress, total: modelBytes + packs.bytes}
+		if counter == nil && opts.Progress != nil {
+			counter = &downloadProgress{report: opts.Progress, total: modelBytes + packs.bytes}
 			opts.Progress(0, counter.total)
 			progress = counter
+			packsCounted = true
 		}
 		if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
 			return Installation{}, err
 		}
 		// Required files first, so a failed optional download leaves a
-		// usable installation.
+		// usable installation while still allowing GPU pack installation.
 		for _, a := range orderRequiredFirst(missing) {
+			var before int64
+			if counter != nil {
+				before = counter.downloaded
+			}
 			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
 				if a.Optional && ctx.Err() == nil {
-					// Optional files come last; drop their bytes from the total.
-					if counter, ok := progress.(*downloadProgress); ok {
-						counter.total = counter.downloaded
-						counter.report(counter.downloaded, counter.total)
+					if counter != nil {
+						abandoned := a.Size - (counter.downloaded - before)
+						if abandoned > 0 {
+							counter.total -= abandoned
+							counter.report(counter.downloaded, counter.total)
+						}
 					}
-					return result, nil
+					continue
 				}
 				return Installation{}, err
 			}
@@ -320,16 +342,33 @@ func installWithPackPlanner(
 		}
 	}
 	if len(packs.missing) > 0 {
-		if progress == nil && opts.Progress != nil {
-			counter := &downloadProgress{report: opts.Progress, total: packs.bytes}
-			opts.Progress(0, counter.total)
-			progress = counter
+		if opts.Progress != nil {
+			if counter == nil {
+				counter = &downloadProgress{report: opts.Progress, total: packs.bytes}
+				opts.Progress(0, counter.total)
+				progress = counter
+			} else if !packsCounted {
+				counter.total += packs.bytes
+				counter.report(counter.downloaded, counter.total)
+			}
+		}
+		var before int64
+		if counter != nil {
+			before = counter.downloaded
 		}
 		if err := installPacks(ctx, httpClient, activeBundle, stage, packs, progress); err != nil {
 			if ctx.Err() != nil {
 				return Installation{}, err
 			}
-			// GPU packs are optional; keep the base CPU/Vulkan installation usable.
+			// GPU packs are optional; drop abandoned pack bytes and keep the
+			// base CPU/Vulkan installation usable.
+			if counter != nil {
+				abandoned := packs.bytes - (counter.downloaded - before)
+				if abandoned > 0 {
+					counter.total -= abandoned
+					counter.report(counter.downloaded, counter.total)
+				}
+			}
 			return result, nil
 		}
 	}

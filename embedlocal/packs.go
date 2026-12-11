@@ -44,22 +44,22 @@ func probeBundleGPU(ctx context.Context, bundle string) (embedgpu.Report, error)
 	return report, nil
 }
 
-func planPacksFromReport(bundle string, report embedgpu.Report, packs []embedassets.GPUPack) (packPlan, error) {
+func planPacksFromReport(bundle string, report embedgpu.Report, packs []embedassets.GPUPack) packPlan {
 	if packs == nil {
 		packs = embedassets.PacksForProbe(report)
 	}
 	var plan packPlan
 	for _, pack := range packs {
 		installed, err := embedassets.PackInstalled(bundle, pack, true)
-		if err != nil {
-			return packPlan{}, err
-		}
-		if !installed {
+		if err != nil || !installed {
+			// An unreadable or corrupt optional pack counts as unavailable so
+			// it does not block reuse of a complete base installation.
+			// embedassets.VerifyPack still rejects it before GPU use.
 			plan.missing = append(plan.missing, pack)
 			plan.bytes += pack.TotalSize()
 		}
 	}
-	return plan, nil
+	return plan
 }
 
 func installPacks(ctx context.Context, client *http.Client, bundle, stage string, plan packPlan, progress io.Writer) error {
