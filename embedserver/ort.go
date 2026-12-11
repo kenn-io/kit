@@ -73,25 +73,25 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 		return nil, errors.New("ONNX Runtime API 23 unavailable")
 	}
 	api := unsafe.Slice((*uintptr)(table), 217)
-	purego.RegisterFunc(&o.errorMessage, api[2])
-	purego.RegisterFunc(&o.createEnv, api[3])
-	purego.RegisterFunc(&o.createSession, api[7])
-	purego.RegisterFunc(&o.run, api[9])
-	purego.RegisterFunc(&o.createOptions, api[10])
-	purego.RegisterFunc(&o.setOptimization, api[23])
-	purego.RegisterFunc(&o.setIntraOp, api[24])
-	purego.RegisterFunc(&o.createTensor, api[48])
-	purego.RegisterFunc(&o.tensorData, api[51])
-	purego.RegisterFunc(&o.getAllocator, api[78])
-	purego.RegisterFunc(&o.releaseEnv, api[92])
-	purego.RegisterFunc(&o.releaseStatus, api[93])
-	purego.RegisterFunc(&o.releaseSession, api[95])
-	purego.RegisterFunc(&o.releaseValue, api[96])
-	purego.RegisterFunc(&o.releaseOptions, api[100])
-	purego.RegisterFunc(&o.appendProvider, api[216])
-	purego.RegisterFunc(&o.enableProfiling, api[14])
-	purego.RegisterFunc(&o.endProfiling, api[110])
-	purego.RegisterFunc(&o.allocatorFree, api[76])
+	purego.RegisterFunc(&o.errorMessage, api[2])     // GetErrorMessage
+	purego.RegisterFunc(&o.createEnv, api[3])        // CreateEnv
+	purego.RegisterFunc(&o.createSession, api[7])    // CreateSession
+	purego.RegisterFunc(&o.run, api[9])              // Run
+	purego.RegisterFunc(&o.createOptions, api[10])   // CreateSessionOptions
+	purego.RegisterFunc(&o.enableProfiling, api[14]) // EnableProfiling
+	purego.RegisterFunc(&o.setOptimization, api[23]) // SetSessionGraphOptimizationLevel
+	purego.RegisterFunc(&o.setIntraOp, api[24])      // SetIntraOpNumThreads
+	purego.RegisterFunc(&o.createTensor, api[48])    // CreateTensorAsOrtValue
+	purego.RegisterFunc(&o.tensorData, api[51])      // GetTensorMutableData
+	purego.RegisterFunc(&o.allocatorFree, api[76])   // AllocatorFree
+	purego.RegisterFunc(&o.getAllocator, api[78])    // GetAllocatorWithDefaultOptions
+	purego.RegisterFunc(&o.releaseEnv, api[92])      // ReleaseEnv
+	purego.RegisterFunc(&o.releaseStatus, api[93])   // ReleaseStatus
+	purego.RegisterFunc(&o.releaseSession, api[95])  // ReleaseSession
+	purego.RegisterFunc(&o.releaseValue, api[96])    // ReleaseValue
+	purego.RegisterFunc(&o.releaseOptions, api[100]) // ReleaseSessionOptions
+	purego.RegisterFunc(&o.endProfiling, api[110])   // SessionEndProfiling
+	purego.RegisterFunc(&o.appendProvider, api[216]) // SessionOptionsAppendExecutionProvider
 	if err := o.check(o.createEnv(3, "kit-embed", &o.env)); err != nil {
 		return nil, err
 	}
@@ -146,17 +146,27 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 	return o, nil
 }
 
-// limitThreads applies CPU limits, which ORT's default thread count ignores.
-func (o *ort) limitThreads(options uintptr) error {
+// cpuThreadLimit returns the bounded intra-op thread count for this host, or 0
+// when no CPU limit is tighter than the physical core count.
+func cpuThreadLimit() (int, error) {
 	quota, err := cgroupCPULimit()
 	if err != nil {
-		return fmt.Errorf("read CPU quota: %w", err)
+		return 0, fmt.Errorf("read CPU quota: %w", err)
 	}
 	physical, err := cpu.Counts(false)
 	if err != nil || physical <= 0 {
 		physical = runtime.NumCPU()
 	}
-	if n := intraOpThreads(runtime.GOMAXPROCS(0), quota, physical); n > 0 {
+	return intraOpThreads(runtime.GOMAXPROCS(0), quota, physical), nil
+}
+
+// limitThreads applies CPU limits, which ORT's default thread count ignores.
+func (o *ort) limitThreads(options uintptr) error {
+	n, err := cpuThreadLimit()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
 		return o.check(o.setIntraOp(options, int32(n)))
 	}
 	return nil

@@ -8,47 +8,73 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// Layouts and constants from include/llama.h and ggml/include/ggml-backend.h
-// of the pinned llama.cpp release, identical on linux/amd64, linux/arm64, and
-// darwin/arm64.
+// LP64 ABI layouts and enum values from include/llama.h and
+// ggml/include/ggml-backend.h of the pinned llama.cpp release, shared by
+// linux/amd64, linux/arm64, and darwin/arm64.
 const (
-	llamaModelParamsSize   = 80
-	llamaContextParamsSize = 176
+	// struct llama_model_params
+	llamaModelParamsSize = 80 // sizeof(struct llama_model_params)
+	modelTensorOverrides = 8  // const struct llama_model_tensor_buft_override *tensor_buft_overrides
+	modelNGPULayers      = 16 // int32_t n_gpu_layers
 
-	modelTensorOverrides = 8
-	modelNGPULayers      = 16
+	// struct llama_context_params
+	llamaContextParamsSize = 176 // sizeof(struct llama_context_params)
+	contextNCtx            = 0   // uint32_t n_ctx
+	contextNBatch          = 4   // uint32_t n_batch
+	contextNUBatch         = 8   // uint32_t n_ubatch
+	contextNSeqMax         = 12  // uint32_t n_seq_max
+	contextNThreads        = 28  // int32_t n_threads
+	contextNThreadsBatch   = 32  // int32_t n_threads_batch
+	contextPoolingType     = 44  // enum llama_pooling_type pooling_type
+	contextEmbeddings      = 144 // bool embeddings
 
-	contextNCtx          = 0
-	contextNBatch        = 4
-	contextNUBatch       = 8
-	contextNSeqMax       = 12
-	contextNThreads      = 28
-	contextNThreadsBatch = 32
-	contextPoolingType   = 44
-	contextEmbeddings    = 144
+	// enum llama_pooling_type
+	llamaPoolingMean = 1 // LLAMA_POOLING_TYPE_MEAN
 
-	llamaPoolingMean = 1
+	// enum ggml_backend_dev_type
+	ggmlDeviceGPU  = 1 // GGML_BACKEND_DEVICE_TYPE_GPU
+	ggmlDeviceIGPU = 2 // GGML_BACKEND_DEVICE_TYPE_IGPU
 
-	ggmlDeviceGPU  = 1
-	ggmlDeviceIGPU = 2
-
-	ggmlLogWarn  = 3
-	ggmlLogError = 4
+	// enum ggml_log_level
+	ggmlLogWarn  = 3 // GGML_LOG_LEVEL_WARN
+	ggmlLogError = 4 // GGML_LOG_LEVEL_ERROR
 )
 
+// llamaModelParams is an opaque value-passed struct llama_model_params.
+// uint64 elements guarantee 8-byte alignment for pointer fields.
 type llamaModelParams struct {
 	raw [llamaModelParamsSize / 8]uint64
 }
+
+// llamaContextParams is an opaque value-passed struct llama_context_params.
 type llamaContextParams struct {
 	raw [llamaContextParamsSize / 8]uint64
+}
+
+// llamaBatch matches struct llama_batch in include/llama.h.
+// The blank field preserves the C layout for embd.
+type llamaBatch struct {
+	tokenCount int32    // int32_t n_tokens (+4 bytes LP64 padding)
+	token      *int32   // llama_token *token
+	_          *float32 // float *embd
+	position   *int32   // llama_pos *pos
+	seqCount   *int32   // int32_t *n_seq_id
+	seqID      **int32  // llama_seq_id **seq_id
+	outputs    *int8    // int8_t *logits (1 marks a token for mean pooling)
+}
+
+// llamaTensorOverride matches struct llama_model_tensor_buft_override in include/llama.h.
+type llamaTensorOverride struct {
+	pattern *byte   // const char *pattern
+	buffer  uintptr // ggml_backend_buffer_type_t buft
 }
 
 func (p *llamaModelParams) setInt32(offset uintptr, v int32) {
@@ -57,6 +83,10 @@ func (p *llamaModelParams) setInt32(offset uintptr, v int32) {
 
 func (p *llamaModelParams) setPointer(offset uintptr, v unsafe.Pointer) {
 	*(*unsafe.Pointer)(unsafe.Add(unsafe.Pointer(&p.raw), offset)) = v
+}
+
+func (p *llamaContextParams) setUint32(offset uintptr, v uint32) {
+	*(*uint32)(unsafe.Add(unsafe.Pointer(&p.raw), offset)) = v
 }
 
 func (p *llamaContextParams) setInt32(offset uintptr, v int32) {
@@ -74,17 +104,18 @@ type llamaAPI struct {
 	// gpu names the GPU llama.cpp offloads to, or is empty when ggml found none.
 	gpu string
 
-	modelDefaults   func() llamaModelParams
-	contextDefaults func() llamaContextParams
-	loadModel       func(string, llamaModelParams) uintptr
-	initContext     func(uintptr, llamaContextParams) uintptr
-	embeddingSize   func(uintptr) int32
-	freeContext     func(uintptr)
-	freeModel       func(uintptr)
-	encode          func(uintptr, llamaBatch) int32
-	sequenceEmbed   func(uintptr, int32) unsafe.Pointer
-	deviceByType    func(int32) uintptr
-	deviceBuffer    func(uintptr) uintptr
+	// C signatures from include/llama.h and ggml/include/ggml-backend.h.
+	modelDefaults   func() llamaModelParams                   // struct llama_model_params llama_model_default_params(void)
+	contextDefaults func() llamaContextParams                 // struct llama_context_params llama_context_default_params(void)
+	loadModel       func(string, llamaModelParams) uintptr    // struct llama_model *llama_model_load_from_file(const char *, struct llama_model_params)
+	initContext     func(uintptr, llamaContextParams) uintptr // struct llama_context *llama_init_from_model(struct llama_model *, struct llama_context_params)
+	embeddingSize   func(uintptr) int32                       // int32_t llama_model_n_embd(const struct llama_model *)
+	freeContext     func(uintptr)                             // void llama_free(struct llama_context *)
+	freeModel       func(uintptr)                             // void llama_model_free(struct llama_model *)
+	encode          func(uintptr, llamaBatch) int32           // int32_t llama_encode(struct llama_context *, struct llama_batch)
+	sequenceEmbed   func(uintptr, int32) unsafe.Pointer       // float *llama_get_embeddings_seq(struct llama_context *, llama_seq_id)
+	deviceByType    func(int32) uintptr                       // ggml_backend_dev_t ggml_backend_dev_by_type(enum ggml_backend_dev_type)
+	deviceBuffer    func(uintptr) uintptr                     // ggml_backend_buffer_type_t ggml_backend_dev_buffer_type(ggml_backend_dev_t)
 
 	logMu sync.Mutex
 	// logTail keeps recent warnings and errors to explain failed loads.
@@ -243,24 +274,6 @@ type llamaContext struct {
 	seqIDPtrs []*int32
 }
 
-// llamaBatch is struct llama_batch. The blank field keeps the C layout.
-type llamaBatch struct {
-	tokenCount int32
-	token      *int32
-	_          *float32 // embd
-	position   *int32
-	seqCount   *int32
-	seqID      **int32
-	// outputs flags each token as an output, as a mean needs.
-	outputs *int8
-}
-
-// llamaTensorOverride is struct llama_model_tensor_buft_override.
-type llamaTensorOverride struct {
-	pattern *byte
-	buffer  uintptr
-}
-
 // maxTokens matches the tokenizer's truncation, so one batch holds any input.
 const maxTokens = 2048
 
@@ -291,8 +304,20 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 			err = errors.Join(err, t.Close())
 		}
 	}()
-	modelParams := api.modelDefaults()
-	modelParams.setInt32(modelNGPULayers, -1)
+	t.model, err = loadLlamaModel(api, model)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.initContexts(); err != nil {
+		return nil, err
+	}
+	t.dimensions = int(api.embeddingSize(t.model))
+	return t, nil
+}
+
+func loadLlamaModel(api *llamaAPI, model string) (uintptr, error) {
+	params := api.modelDefaults()
+	params.setInt32(modelNGPULayers, -1)
 	// Keep the input layer's tables on the GPU too, so the first layer does
 	// not run on the CPU and copy its output to the GPU on every call.
 	device := api.deviceByType(ggmlDeviceGPU)
@@ -304,33 +329,37 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 	var pinner runtime.Pinner
 	pinner.Pin(&llamaInputTables[0])
 	pinner.Pin(&overrides[0])
-	modelParams.setPointer(modelTensorOverrides, unsafe.Pointer(&overrides[0]))
-	t.model = api.loadModel(model, modelParams)
+	params.setPointer(modelTensorOverrides, unsafe.Pointer(&overrides[0]))
+	handle := api.loadModel(model, params)
 	pinner.Unpin()
-	if t.model == 0 {
-		return nil, fmt.Errorf("llama.cpp could not load %s: %s", filepath.Base(model), api.lastLog())
+	if handle == 0 {
+		return 0, fmt.Errorf("llama.cpp could not load %s: %s", filepath.Base(model), api.lastLog())
 	}
-	contextParams := api.contextDefaults()
-	contextParams.setInt32(contextNCtx, maxTokens)
-	contextParams.setInt32(contextNBatch, maxTokens)
-	contextParams.setInt32(contextNUBatch, maxTokens)
-	contextParams.setInt32(contextNSeqMax, maxBatchInputs)
-	contextParams.setInt32(contextPoolingType, llamaPoolingMean)
-	contextParams.setBool(contextEmbeddings, true)
+	return handle, nil
+}
+
+func (t *llamaText) initContexts() error {
+	params := t.api.contextDefaults()
+	params.setUint32(contextNCtx, maxTokens)
+	params.setUint32(contextNBatch, maxTokens)
+	params.setUint32(contextNUBatch, maxTokens)
+	params.setUint32(contextNSeqMax, maxBatchInputs)
+	params.setInt32(contextPoolingType, llamaPoolingMean)
+	params.setBool(contextEmbeddings, true)
 	// The GPU does the work; the CPU only schedules it, so respect CPU limits
 	// as ONNX Runtime does.
-	threads, err := textThreads()
+	threads, err := cpuThreadLimit()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if threads > 0 {
-		contextParams.setInt32(contextNThreads, int32(threads))
-		contextParams.setInt32(contextNThreadsBatch, int32(threads))
+		params.setInt32(contextNThreads, int32(threads))
+		params.setInt32(contextNThreadsBatch, int32(threads))
 	}
 	for range llamaContexts {
-		handle := api.initContext(t.model, contextParams)
+		handle := t.api.initContext(t.model, params)
 		if handle == 0 {
-			return nil, fmt.Errorf("llama.cpp could not create a context: %s", api.lastLog())
+			return fmt.Errorf("llama.cpp could not create a context: %s", t.api.lastLog())
 		}
 		c := &llamaContext{
 			handle:    handle,
@@ -343,22 +372,7 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 		t.contexts = append(t.contexts, c)
 		t.idle <- c
 	}
-	t.dimensions = int(api.embeddingSize(t.model))
-	return t, nil
-}
-
-// textThreads bounds llama.cpp's CPU threads like ONNX Runtime's intra-op
-// threads, or returns 0 to keep its default.
-func textThreads() (int, error) {
-	quota, err := cgroupCPULimit()
-	if err != nil {
-		return 0, fmt.Errorf("read CPU quota: %w", err)
-	}
-	physical, err := cpu.Counts(false)
-	if err != nil || physical <= 0 {
-		physical = runtime.NumCPU()
-	}
-	return intraOpThreads(runtime.GOMAXPROCS(0), quota, physical), nil
+	return nil
 }
 
 func (t *llamaText) placement() string {
@@ -429,15 +443,18 @@ func (t *llamaText) inferBatch(ctx context.Context, ids [][]int) ([][]float32, e
 	if status != 0 {
 		return nil, fmt.Errorf("llama.cpp inference failed with status %d: %s", status, t.api.lastLog())
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := make([][]float32, len(ids))
 	for s := range ids {
 		pooled := t.api.sequenceEmbed(c.handle, int32(s))
 		if pooled == nil {
 			return nil, fmt.Errorf("llama.cpp returned no embedding for input %d", s)
 		}
-		out[s] = append([]float32(nil), unsafe.Slice((*float32)(pooled), t.dimensions)...)
+		out[s] = slices.Clone(unsafe.Slice((*float32)(pooled), t.dimensions))
 	}
-	return out, ctx.Err()
+	return out, nil
 }
 
 // Close frees the contexts and model; callers stop inference first.

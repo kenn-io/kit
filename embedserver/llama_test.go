@@ -8,12 +8,32 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedtest"
 )
+
+func TestLlamaABIAssumptions(t *testing.T) {
+	assert.Equal(t, uintptr(llamaModelParamsSize), unsafe.Sizeof(llamaModelParams{}))
+	assert.Equal(t, uintptr(llamaContextParamsSize), unsafe.Sizeof(llamaContextParams{}))
+
+	var b llamaBatch
+	assert.Equal(t, uintptr(56), unsafe.Sizeof(b))
+	assert.Equal(t, uintptr(0), unsafe.Offsetof(b.tokenCount))
+	assert.Equal(t, uintptr(8), unsafe.Offsetof(b.token))
+	assert.Equal(t, uintptr(24), unsafe.Offsetof(b.position))
+	assert.Equal(t, uintptr(32), unsafe.Offsetof(b.seqCount))
+	assert.Equal(t, uintptr(40), unsafe.Offsetof(b.seqID))
+	assert.Equal(t, uintptr(48), unsafe.Offsetof(b.outputs))
+
+	var o llamaTensorOverride
+	assert.Equal(t, uintptr(16), unsafe.Sizeof(o))
+	assert.Equal(t, uintptr(0), unsafe.Offsetof(o.pattern))
+	assert.Equal(t, uintptr(8), unsafe.Offsetof(o.buffer))
+}
 
 func TestLlamaRetriesFailedLoad(t *testing.T) {
 	llamaMu.Lock()
