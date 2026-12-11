@@ -316,6 +316,10 @@ func SupportsTensorRTRTX(report embedgpu.Report) bool {
 // SupportsLlamaCUDA reports whether the host hardware in report can run the
 // pinned llama.cpp CUDA backend pack for report's platform.
 //
+// It evaluates only CUDA ordinal 0 (report.NVIDIA.Devices[0] with Index == 0),
+// matching the first CUDA device ggml-cuda enumerates and llamaAPI.selectGPU
+// selects at runtime.
+//
 // CUDA minor-version compatibility covers precompiled cubins (SASS) down to the
 // toolkit's major driver floor, whereas PTX JIT compilation requires a driver
 // new enough for the toolkit that generated the PTX:
@@ -329,16 +333,18 @@ func SupportsLlamaCUDA(report embedgpu.Report) bool {
 	if _, ok := GPUPackByName(PackLlamaCUDA, report.GOOS, report.GOARCH); !ok {
 		return false
 	}
-	for _, dev := range report.NVIDIA.Devices {
-		cc, ok := embedgpu.Capability(dev.CC)
-		if !ok || cc < 75 {
-			continue
-		}
-		if llamaCUDADeviceSupported(report.GOOS, report.GOARCH, report.NVIDIA, cc) {
-			return true
-		}
+	if len(report.NVIDIA.Devices) == 0 {
+		return false
 	}
-	return false
+	dev := report.NVIDIA.Devices[0]
+	if dev.Index != 0 {
+		return false
+	}
+	cc, ok := embedgpu.Capability(dev.CC)
+	if !ok || cc < 75 {
+		return false
+	}
+	return llamaCUDADeviceSupported(report.GOOS, report.GOARCH, report.NVIDIA, cc)
 }
 
 func llamaCUDADeviceSupported(goos, goarch string, nvidia embedgpu.NVIDIA, cc int) bool {

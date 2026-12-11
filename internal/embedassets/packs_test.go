@@ -179,6 +179,46 @@ func TestPacksForProbeAndModel(t *testing.T) {
 			wantPacks: []string{PackLlamaCUDA},
 		},
 		{
+			name: "ineligible A100 first before eligible B300 on Windows x64 driver 580 selects no pack",
+			report: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{
+					{Index: 0, Name: "A100", CC: "8.0"},
+					{Index: 1, Name: "B300", CC: "10.3"},
+				}},
+			},
+		},
+		{
+			name: "ineligible T4 first before eligible B300 on Windows x64 driver 580 selects no pack",
+			report: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{
+					{Index: 0, Name: "Tesla T4", CC: "7.5"},
+					{Index: 1, Name: "B300", CC: "10.3"},
+				}},
+			},
+		},
+		{
+			name: "eligible B300 first before ineligible A100 on Windows x64 driver 580 selects llama-cuda",
+			report: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{
+					{Index: 0, Name: "B300", CC: "10.3"},
+					{Index: 1, Name: "A100", CC: "8.0"},
+				}},
+			},
+			wantPacks: []string{PackLlamaCUDA},
+		},
+		{
+			name: "missing CUDA ordinal 0 with eligible ordinal 1 selects no pack",
+			report: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{
+					{Index: 1, Name: "B300", CC: "10.3"},
+				}},
+			},
+		},
+		{
 			name: "TCC RTX 5070 Windows x64 skips TensorRT RTX and uses llama-cuda cubin",
 			report: embedgpu.Report{
 				GOOS: "windows", GOARCH: "amd64",

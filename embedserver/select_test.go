@@ -77,6 +77,28 @@ func TestSelectTextEngineOrder(t *testing.T) {
 			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
+			name: "mixed GPU Windows driver 580 with ineligible A100 first and eligible B300 second skips llama-cuda",
+			probe: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13040, Devices: []embedgpu.Device{
+					{Index: 0, Name: "NVIDIA A100", CC: "8.0"},
+					{Index: 1, Name: "NVIDIA B300", CC: "10.3"},
+				}},
+			},
+			want: []string{"llama-vulkan", "cpu"},
+		},
+		{
+			name: "mixed GPU Windows driver 580 with eligible B300 first and ineligible A100 second uses llama-cuda",
+			probe: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13040, Devices: []embedgpu.Device{
+					{Index: 0, Name: "NVIDIA B300", CC: "10.3"},
+					{Index: 1, Name: "NVIDIA A100", CC: "8.0"},
+				}},
+			},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
+		},
+		{
 			name: "NVIDIA T4 Linux x64 skips TensorRT RTX",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
