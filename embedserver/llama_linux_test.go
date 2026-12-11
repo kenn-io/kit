@@ -1,6 +1,7 @@
 package embedserver
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -11,6 +12,21 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedtest"
 )
+
+func TestLlamaRetriesFailedLoad(t *testing.T) {
+	llamaMu.Lock()
+	loaded := llamaLoaded
+	llamaMu.Unlock()
+	_, err := loadLlama(t.TempDir())
+	require.ErrorIs(t, err, errLlamaUnavailable)
+	library := os.Getenv("KIT_EMBED_TEST_LIBRARY")
+	if library == "" || loaded != nil {
+		t.Skip("needs KIT_EMBED_TEST_LIBRARY and a process that has not loaded llama.cpp")
+	}
+	api, err := loadLlama(filepath.Dir(library))
+	require.NoError(t, err, "a failed load must not block a later bundle")
+	assert.Equal(t, filepath.Dir(library), api.dir)
+}
 
 // TestNativeGPUParity compares llama.cpp on the GPU with ONNX Runtime on the
 // CPU and with Ollama. It skips where llama.cpp finds no GPU; set
@@ -24,8 +40,9 @@ func TestNativeGPUParity(t *testing.T) {
 	require.NoError(t, err)
 	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
 	require.NoError(t, err)
-	gpu, err := openLlamaText(filepath.Dir(library), filepath.Join(cached, "model.gguf"))
-	if err != nil && os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") == "" {
+	gpu, err := openGPUText(dir, library)
+	// Skip hosts without a GPU or the GGUF model; fail anything else.
+	if errors.Is(err, errLlamaUnavailable) && os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") == "" {
 		t.Skip(err)
 	}
 	require.NoError(t, err)
@@ -44,7 +61,8 @@ func TestNativeGPUParity(t *testing.T) {
 		sample.AssertParity(t, left)
 		cosine, difference := compareUnit(left, right)
 		worst, deviation = min(worst, cosine), max(deviation, difference)
-		assert.GreaterOrEqual(t, cosine, 0.999, "%.60s", sample.Input)
+		// docs/kennembed.md promises this bound for index compatibility.
+		assert.GreaterOrEqual(t, cosine, 0.9999, "%.60s", sample.Input)
 	}
 	t.Logf("GPU against CPU: minimum cosine %.7f, maximum normalized component difference %.6f", worst, deviation)
 }

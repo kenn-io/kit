@@ -48,7 +48,7 @@ func openTextModel(dir, library string) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := openTextRuntime(cached, library)
+	r, err := openTextRuntime(dir, cached, library)
 	if err != nil {
 		return nil, err
 	}

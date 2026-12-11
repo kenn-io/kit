@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,7 +28,7 @@ func TestCacheVerifiedAndOffline(t *testing.T) {
 	data := "public model fixture"
 	digest := sha256.Sum256([]byte(data))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(data)) }))
-	a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), int64(len(data))}
+	a := Asset{Name: "model", URL: server.URL, Digest: hex.EncodeToString(digest[:]), Size: int64(len(data))}
 	dir := t.TempDir()
 	require.NoError(t, CacheAsset(t.Context(), server.Client(), dir, a))
 	server.Close()
@@ -44,7 +45,7 @@ func TestCacheRejectsBadDownloads(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("old corrupt cache"), 0o600))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("wrong")) }))
 	defer server.Close()
-	a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), 5}
+	a := Asset{Name: "model", URL: server.URL, Digest: hex.EncodeToString(digest[:]), Size: 5}
 	require.Error(t, CacheAsset(t.Context(), server.Client(), dir, a))
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -107,7 +108,7 @@ func TestDownloadAssetRetries(t *testing.T) {
 				}
 				dir := t.TempDir()
 				var progress bytes.Buffer
-				err := DownloadAsset(t.Context(), client, dir, Asset{"model", server.URL, hex.EncodeToString(digest[:]), int64(len(data))}, &progress)
+				err := DownloadAsset(t.Context(), client, dir, Asset{Name: "model", URL: server.URL, Digest: hex.EncodeToString(digest[:]), Size: int64(len(data))}, &progress)
 				if tc.failure != nil {
 					require.ErrorIs(t, err, tc.failure)
 					calls = transport.calls
@@ -151,7 +152,7 @@ func TestDownloadAssetCancellation(t *testing.T) {
 				}))
 				client := server.Client()
 				digest := sha256.Sum256([]byte("complete model"))
-				a := Asset{"model", server.URL, hex.EncodeToString(digest[:]), int64(len("complete model"))}
+				a := Asset{Name: "model", URL: server.URL, Digest: hex.EncodeToString(digest[:]), Size: int64(len("complete model"))}
 				done := make(chan error, 1)
 				dir := t.TempDir()
 				go func() { done <- CacheAsset(ctx, client, dir, a) }()
@@ -226,17 +227,15 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 			continue
 		}
 		require.Len(t, assets, 3)
-		assert.Equal(t, Asset{Name: "model.gguf", URL: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf", Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb", Size: 274290560}, assets[2])
+		assert.Equal(t, Asset{Name: "model.gguf", URL: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf", Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb", Size: 274290560, Optional: true}, assets[2])
 	}
 
 	previous, previousGGUF := modelAssets, ggufAsset
 	digest := sha256.Sum256([]byte("valid"))
 	modelAssets = []Asset{{Name: "model.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5}}
-	ggufAsset = Asset{Name: "model.gguf", Digest: hex.EncodeToString(digest[:]), Size: 5}
+	ggufAsset = Asset{Name: "model.gguf", Digest: hex.EncodeToString(digest[:]), Size: 5, Optional: true}
 	t.Cleanup(func() { modelAssets, ggufAsset = previous, previousGGUF })
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	// Only Linux requires the GGUF model; elsewhere this file is ignored.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "model.gguf"), []byte("valid"), 0o600))
 	path := filepath.Join(dir, "model.onnx")
 	require.NoError(t, os.WriteFile(path, []byte("bad"), 0o600))
 	assert.False(t, ModelAvailable(root, TextModel))
@@ -246,8 +245,24 @@ func TestModelPinsDiscoveryAndLoading(t *testing.T) {
 	require.ErrorContains(t, err, "missing or corrupt model.onnx")
 	require.NoError(t, os.WriteFile(path, []byte("valid"), 0o600))
 	loaded, err := InstalledModel(root, TextModel)
-	require.NoError(t, err)
+	require.NoError(t, err, "the optional GGUF model is not required")
 	assert.Equal(t, dir, loaded)
+
+	gguf := filepath.Join(dir, "model.gguf")
+	if runtime.GOOS != "linux" {
+		_, err = InstalledAsset(root, TextModel, "model.gguf")
+		require.ErrorContains(t, err, "pins no model.gguf")
+		return
+	}
+	_, err = InstalledAsset(root, TextModel, "model.gguf")
+	require.ErrorContains(t, err, "model.gguf is missing or corrupt")
+	require.NoError(t, os.WriteFile(gguf, []byte("wrong"), 0o600))
+	_, err = InstalledAsset(root, TextModel, "model.gguf")
+	require.ErrorContains(t, err, "model.gguf is missing or corrupt")
+	require.NoError(t, os.WriteFile(gguf, []byte("valid"), 0o600))
+	verified, err := InstalledAsset(root, TextModel, "model.gguf")
+	require.NoError(t, err)
+	assert.Equal(t, gguf, verified)
 }
 
 func TestDownloadRetryAfter(t *testing.T) {

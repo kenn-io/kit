@@ -96,26 +96,32 @@ type llamaAPI struct {
 }
 
 var (
-	llamaOnce   sync.Once
+	// llamaMu guards llamaLoaded. A successful load lasts for the process; a
+	// failed one is retried, since it fails before initializing anything.
+	llamaMu     sync.Mutex
 	llamaLoaded *llamaAPI
-	errLlama    error
 )
+
+// errLlamaUnavailable marks a host where llama.cpp cannot run: its files are
+// missing or do not load, or ggml finds no GPU. Other failures are defects.
+var errLlamaUnavailable = errors.New("llama.cpp unavailable")
 
 // loadLlama loads llama.cpp from dir once per process and registers ggml's
 // backends found there.
 func loadLlama(dir string) (*llamaAPI, error) {
-	llamaOnce.Do(func() { llamaLoaded, errLlama = openLlamaAPI(dir) })
-	api, err := llamaLoaded, errLlama
-	if err != nil {
-		return nil, err
+	llamaMu.Lock()
+	defer llamaMu.Unlock()
+	if llamaLoaded == nil {
+		api, err := openLlamaAPI(dir)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errLlamaUnavailable, err)
+		}
+		llamaLoaded = api
 	}
-	if api == nil {
-		return nil, errors.New("llama.cpp did not load")
+	if llamaLoaded.dir != dir {
+		return nil, fmt.Errorf("%w: already loaded from %s", errLlamaUnavailable, llamaLoaded.dir)
 	}
-	if api.dir != dir {
-		return nil, fmt.Errorf("llama.cpp is already loaded from %s", api.dir)
-	}
-	return api, nil
+	return llamaLoaded, nil
 }
 
 func openLlamaAPI(dir string) (*llamaAPI, error) {
@@ -248,7 +254,7 @@ func openLlamaText(dir, model string) (_ *llamaText, err error) {
 		return nil, err
 	}
 	if api.gpu == "" {
-		return nil, errors.New("ggml found no Vulkan GPU")
+		return nil, fmt.Errorf("%w: ggml found no Vulkan GPU", errLlamaUnavailable)
 	}
 	t := &llamaText{api: api}
 	defer func() {

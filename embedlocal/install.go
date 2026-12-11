@@ -6,8 +6,10 @@
 // a 20 MB bundle allowance. When only an older complete bundle is cached, an
 // approved install downloads the pinned bundle. If the model files are complete,
 // Install returns the older bundle when approval is absent or the bundle
-// download fails. Failed confirmation or bundle download returns an error if
-// the context is canceled. Missing model files need approval. Set Progress to
+// download fails. Optional model files, such as the GGUF model Linux runs on a
+// GPU, need approval too, but declining them or a failed download of only
+// those keeps a usable installation. Failed confirmation or bundle download
+// returns an error if the context is canceled. Missing model files need approval. Set Progress to
 // draw a progress bar while files download. Launch
 // Installation.Executable with --data-dir Installation.DataDir; both paths are
 // absolute.
@@ -23,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -133,7 +136,9 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	for _, a := range missing {
 		modelBytes += a.Size
 	}
-	canFallback := older && len(missing) == 0
+	// A complete bundle with every required model file runs without the
+	// optional ones, such as Linux's GPU model, or an upgraded bundle.
+	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0
 	if ready && !older && len(missing) == 0 {
 		return result, nil
 	}
@@ -238,8 +243,14 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		if err := safefileio.EnsurePrivateDir(modelDir); err != nil {
 			return Installation{}, err
 		}
+		// Required files first, so a failed optional download leaves a
+		// usable installation.
+		missing = append(embedassets.RequiredAssets(missing), slices.DeleteFunc(missing, func(a embedassets.Asset) bool { return !a.Optional })...)
 		for _, a := range missing {
 			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
+				if a.Optional && ctx.Err() == nil {
+					return result, nil
+				}
 				return Installation{}, err
 			}
 		}

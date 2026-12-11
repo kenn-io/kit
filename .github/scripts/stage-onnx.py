@@ -1,6 +1,7 @@
 """Stage verified native runtime files beside kennembed, including notices."""
 import argparse
 import hashlib
+import io
 import os
 import pathlib
 import platform
@@ -75,6 +76,22 @@ if (args.os, args.arch) in llama:
                 staged.add(target)
     if not set(renames.values()) <= staged or not any(name.startswith('libggml-cpu-') for name in staged):
         raise RuntimeError('llama.cpp archive is missing libraries: ' + archive.name)
+    # ggml needs GCC's OpenMP runtime, which minimal systems lack. conda-forge
+    # builds it against glibc 2.17; zstd decompresses the .conda payload.
+    gomp_subdir, gomp_package, gomp_digest = {
+        'amd64': ('linux-64', 'libgomp-16.2.0-he0feb66_7', '92a0bb350c7be6a4eedcb4e111c60aefd176018e6b1c009a6e025dbe9bbcd758'),
+        'arm64': ('linux-aarch64', 'libgomp-16.2.0-h8acb6b2_7', '4406fd67c5beeb99b9372f9bf07aa3e40ca141e337eceebac3ff64aa72799494'),
+    }[args.arch]
+    gomp = cache / (gomp_subdir + '-' + gomp_package + '.conda')
+    if not gomp.exists():
+        subprocess.run(curl + ['--output', str(gomp), 'https://conda.anaconda.org/conda-forge/' + gomp_subdir + '/' + gomp_package + '.conda'], check=True)
+    if hashlib.sha256(gomp.read_bytes()).hexdigest() != gomp_digest:
+        raise RuntimeError('libgomp SHA-256 mismatch: ' + gomp.name)
+    with zipfile.ZipFile(gomp) as source:
+        payload = subprocess.run(['zstd', '--decompress', '--stdout'], input=source.read('pkg-' + gomp_package + '.tar.zst'), stdout=subprocess.PIPE, check=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(payload)) as source:
+        (root / 'libgomp.so.1').write_bytes(source.extractfile('lib/libgomp.so.1.0.0').read())
+    shutil.copy2(pathlib.Path('.github/licenses') / 'libgomp-LICENSE', root / 'libgomp-LICENSE')
 if args.os == 'windows':
     # Use the licensed Visual Studio redistribution files, never System32 copies.
     vswhere = pathlib.Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'

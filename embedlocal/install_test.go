@@ -83,7 +83,7 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 				return
 			}
 			_, _ = w.Write(archive.Bytes())
-		case "/model.onnx", "/tokenizer.json", "/glintr100.onnx", "/yunet.onnx":
+		case "/model.onnx", "/tokenizer.json", "/model.gguf", "/glintr100.onnx", "/yunet.onnx":
 			if req.URL.Path == "/tokenizer.json" && mode == "canceled" && !interrupted.Swap(true) {
 				cancel()
 				<-req.Context().Done()
@@ -232,6 +232,55 @@ func TestInstallConsentAndFailures(t *testing.T) {
 			require.Error(t, err)
 			assert.NoDirExists(t, filepath.Join(opts.DataDir, "bin", embedassets.BundleTag))
 			calls.Range(func(_, value any) bool { assert.Zero(t, value.(*atomic.Int64).Load()); return true })
+		})
+	}
+}
+
+func TestInstallOptionalModelFile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		confirm func(context.Context, int64) (bool, error)
+		// unavailable makes the optional download fail.
+		unavailable bool
+		downloaded  bool
+	}{
+		{name: "no confirmation"},
+		{name: "declined", confirm: func(context.Context, int64) (bool, error) { return false, nil }},
+		{name: "download fails", confirm: func(context.Context, int64) (bool, error) { return true, nil }, unavailable: true},
+		{name: "approved", confirm: func(context.Context, int64) (bool, error) { return true, nil }, downloaded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, bundle, assets, calls, _ := installFixture(t, "", nil)
+			opts := InstallOptions{DataDir: t.TempDir(), Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+			installed, err := install(t.Context(), opts, client, bundle, assets)
+			require.NoError(t, err)
+			optional := assets[0]
+			optional.Name, optional.Optional = "model.gguf", true
+			optional.URL = strings.TrimSuffix(optional.URL, "/"+assets[0].Name) + "/model.gguf"
+			if tc.unavailable {
+				optional.URL += ".missing"
+			}
+			var asked int64
+			opts.Confirm = nil
+			if tc.confirm != nil {
+				opts.Confirm = func(ctx context.Context, size int64) (bool, error) {
+					asked = size
+					return tc.confirm(ctx, size)
+				}
+			}
+			got, err := install(t.Context(), opts, client, bundle, append(assets, optional))
+			require.NoError(t, err, "required files and the bundle are complete")
+			assert.Equal(t, installed, got)
+			if tc.confirm != nil {
+				assert.Equal(t, optional.Size, asked)
+			}
+			path := filepath.Join(embedassets.ModelDir(opts.DataDir), "model.gguf")
+			if tc.downloaded {
+				assert.FileExists(t, path)
+				assert.Equal(t, int64(1), requestCount(calls, "/model.gguf"))
+			} else {
+				assert.NoFileExists(t, path)
+			}
 		})
 	}
 }
