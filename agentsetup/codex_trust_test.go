@@ -618,44 +618,6 @@ func TestApproveNewCodexHooksErrors(t *testing.T) {
 	require.ErrorContains(t, err, "did not report workspace")
 }
 
-func TestApproveNewCodexHooksNative(t *testing.T) {
-	if _, err := exec.LookPath("codex"); err != nil {
-		t.Skip("Codex CLI is required for native conformance")
-	}
-	dir := t.TempDir()
-	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
-		t.Setenv(key, dir)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Chdir(dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[features]\nplugins = false\n"), 0o600))
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	ours := agenthook.InstallOptions{Executable: executable, Arguments: []string{"our-marker"}, Marker: "our-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
-	other := agenthook.InstallOptions{Executable: executable, Arguments: []string{"other-marker"}, Marker: "other-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
-	item := Hooks("codex", ours)
-	status, err := ApproveNewCodexHooks(t.Context(), dir, func(ctx context.Context) error {
-		if _, err := agenthook.Install(agenthook.AgentCodex, other); err != nil {
-			return err
-		}
-		return item.Install(ctx)
-	}, item.Check)
-	require.NoError(t, err)
-	assert.Equal(t, StateOK, status.State)
-	hooks, err := snapshot(t.Context(), dir)
-	require.NoError(t, err)
-	require.Len(t, hooks, 2)
-	for _, hook := range hooks {
-		if strings.Contains(hook.Command, "our-marker") {
-			assert.Equal(t, "trusted", hook.TrustStatus)
-		} else {
-			assert.Contains(t, hook.Command, "other-marker")
-			assert.Equal(t, "untrusted", hook.TrustStatus)
-		}
-	}
-}
-
 func TestApproveNewCodexHooksExecutable(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
@@ -732,10 +694,29 @@ func TestApproveNewCodexHooksExecution(t *testing.T) {
 	script := filepath.Join(dir, "hook")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf ran > \"$HOOK_MARKER\"\n"), 0o700))
 	t.Setenv("HOOK_MARKER", marker)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	other := agenthook.InstallOptions{Executable: executable, Arguments: []string{"other-marker"}, Marker: "other-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}}
 	item := Hooks("codex", agenthook.InstallOptions{Executable: script, Arguments: []string{"owned-marker"}, Marker: "owned-marker", Hooks: []agenthook.Hook{{Event: agenthook.EventSessionStart}}})
-	status, err := ApproveNewCodexHooks(t.Context(), dir, item.Install, item.Check)
+	status, err := ApproveNewCodexHooks(t.Context(), dir, func(ctx context.Context) error {
+		if _, err := agenthook.Install(agenthook.AgentCodex, other); err != nil {
+			return err
+		}
+		return item.Install(ctx)
+	}, item.Check)
 	require.NoError(t, err)
 	require.Equal(t, StateOK, status.State)
+	hooks, err := snapshot(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, hooks, 2)
+	for _, hook := range hooks {
+		if strings.Contains(hook.Command, "owned-marker") {
+			assert.Equal(t, "trusted", hook.TrustStatus)
+		} else {
+			assert.Contains(t, hook.Command, "other-marker")
+			assert.Equal(t, "untrusted", hook.TrustStatus)
+		}
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "codex", "exec", "--skip-git-repo-check", "--ephemeral", "test")
