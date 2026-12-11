@@ -75,6 +75,14 @@ func TestNativeWindowsTextBatch(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	// Exercise the throughput shape as well as the B1/L128 query session.
+	actual, err := o.inferBatch(t.Context(), [][]int{inputs[0], inputs[1]})
+	require.NoError(t, err)
+	require.Len(t, actual, 2)
+	for i := range actual {
+		assert.GreaterOrEqual(t, batchCosine(actual[i], want[i]), .9999)
+	}
+	assert.NotZero(t, o.platform.query)
 	assert.Len(t, o.platform.batches, 5)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -30,6 +30,7 @@ type ortPlatform struct {
 	// native serializes session compilation and Run, but not CPU pooling.
 	native  *sync.Mutex
 	batches map[int]uintptr // five fixed (batch, length) engines, keyed by length
+	query   uintptr         // B1/L128 avoids padding a lone short query to 32 rows
 }
 
 const ortAPIVersion = 24
@@ -40,6 +41,9 @@ type directMLTextSession struct {
 }
 
 func (o *ort) closePlatform() error {
+	if o.platform.query != 0 {
+		o.releaseSession(o.platform.query)
+	}
 	for _, session := range o.platform.batches {
 		o.releaseSession(session)
 	}

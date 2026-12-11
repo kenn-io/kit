@@ -82,7 +82,13 @@ func (o *ort) inferBatch(ctx context.Context, ids [][]int) ([][]float32, error) 
 			for i, index := range rows {
 				inputs[i] = ids[index]
 			}
-			vectors, err := o.runTextBatch(ctx, inputs, batch, length)
+			nativeBatch := batch
+			if len(rows) == 1 && length == 128 {
+				// An isolated query must not pay for 31 duplicate rows. This
+				// also applies to the short row of a mixed indexing/query batch.
+				nativeBatch = 1
+			}
+			vectors, err := o.runTextBatch(ctx, inputs, nativeBatch, length)
 			if err != nil {
 				return nil, err
 			}
@@ -96,7 +102,10 @@ func (o *ort) inferBatch(ctx context.Context, ids [][]int) ([][]float32, error) 
 }
 
 func (o *ort) batchSession(batch, length int) (uintptr, error) {
-	if session := o.platform.batches[length]; session != 0 {
+	if batch == 1 && o.platform.query != 0 {
+		return o.platform.query, nil
+	}
+	if session := o.platform.batches[length]; batch != 1 && session != 0 {
 		return session, nil
 	}
 	api := unsafe.Slice((*uintptr)(o.platform.table), 131)
@@ -141,7 +150,11 @@ func (o *ort) batchSession(batch, length int) (uintptr, error) {
 		}
 		o.platform.text = nil
 	}
-	o.platform.batches[length] = session
+	if batch == 1 {
+		o.platform.query = session
+	} else {
+		o.platform.batches[length] = session
+	}
 	fmt.Fprintf(os.Stderr, "kennembed: text batch=%d tokens=%d %s\n", batch, length, assignmentDescription(gpu, cpu))
 	return session, nil
 }

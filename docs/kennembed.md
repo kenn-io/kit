@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: codex/gpt-6.1-sol, at: "2026-12-11T07:48:11Z" }
+generated: { by: codex/gpt-6.1-sol, at: "2026-12-11T07:56:16Z" }
 ---
 
 # Installing the local embedding server
@@ -21,7 +21,7 @@ The CUDA pack supports compute capability 7.5 through 12.x, including A100, H100
 
 The server prints the selected execution provider and adapter once when loading a model. The base runtime reports actual GPU/CPU node assignments; the CUDA worker's API 22 has no node-count report and instead logs that CPU EP fallback is disabled. Text requests share one queue with two batches in flight. Each batch favors requests with the fewest inputs taken so far, oldest first among equals, so a new query goes ahead of indexing requests already being served. Canceling one request abandons its queued inputs while shared GPU calls finish for the others. Shutdown drains running calls before releasing their models.
 
-TensorRT RTX and CUDA text calls use a 4,096-token budget with five fixed (batch, padded length) shapes: (32,128), (16,256), (8,512), (4,1024) and (2,2048). Mixed lengths are grouped internally, with results returned in input order. All five compiled engines remain cached for the model's lifetime. CPU mean pooling of one TensorRT RTX call overlaps the next GPU call; every output keeps its own native allocation until pooling completes. Padding is masked out of attention and pooling. Fixed shapes permit full GPU graph fusion, including the otherwise dynamic rotary subgraph. DirectML and CPU continue to run one input at a time, with DirectML retaining two padded lengths.
+TensorRT RTX and CUDA text calls use a 4,096-token budget with five fixed (batch, padded length) shapes: (32,128), (16,256), (8,512), (4,1024) and (2,2048). Mixed lengths are grouped internally, with results returned in input order. All five compiled engines remain cached for the model's lifetime. One additional (1,128) engine serves a lone short input, including the short row of a mixed query/indexing call, so interactive queries avoid paying for 31 duplicate rows. CPU mean pooling of one TensorRT RTX call overlaps the next GPU call; every output keeps its own native allocation until pooling completes. Padding is masked out of attention and pooling. Fixed shapes permit full GPU graph fusion, including the otherwise dynamic rotary subgraph. DirectML and CPU continue to run one input at a time, with DirectML retaining two padded lengths.
 
 The first request for an uncached shape compiles an engine and is slower than warm inference. Compiling all five TensorRT RTX shapes took about 40–55 seconds in the throughput experiment; runtime disk caching remains a follow-up. Model sessions and weights close normally; the base NVIDIA environment and DLL images remain mapped until process exit to preserve vendor callbacks. The batched native path retained minimum cosine 0.99999465 on TensorRT RTX and 0.99999071 on CUDA against 200 single-input GPU reference vectors.
 
