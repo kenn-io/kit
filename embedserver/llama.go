@@ -456,6 +456,9 @@ func (t *llamaText) inferBatch(ctx context.Context, ids [][]int) ([][]float32, e
 	if total > maxTokens {
 		return nil, fmt.Errorf("llama.cpp accepts at most %d tokens per call, got %d", maxTokens, total)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var c *llamaContext
 	select {
 	case c = <-t.idle:

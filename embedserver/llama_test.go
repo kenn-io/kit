@@ -3,6 +3,7 @@
 package embedserver
 
 import (
+	"context"
 	"errors"
 	"math"
 	"os"
@@ -76,6 +77,28 @@ func BenchmarkLlamaContextPrepareBatch(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestLlamaInferBatchHonorsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c := newLlamaContext(1)
+	defer c.pinner.Unpin()
+	idle := make(chan *llamaContext, 1)
+	idle <- c
+	text := &llamaText{
+		api: &llamaAPI{
+			encode: func(uintptr, llamaBatch) int32 {
+				assert.Fail(t, "encode must not run for a canceled context")
+				return 0
+			},
+		},
+		idle: idle,
+	}
+	for range 32 {
+		_, err := text.inferBatch(ctx, [][]int{{101, 102}})
+		require.ErrorIs(t, err, context.Canceled)
 	}
 }
 
