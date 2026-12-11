@@ -34,7 +34,7 @@ func loadModel(ctx context.Context, dir, library string) (engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	o, err := openORT(library, filepath.Join(cached, "model.onnx"))
+	o, err := openTextORT(library, filepath.Join(cached, "model.onnx"))
 	if err != nil {
 		return nil, err
 	}

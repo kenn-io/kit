@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server and its model assets."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-04T11:37:33Z" }
+generated: { by: codex/gpt-6.1-sol, at: "2026-12-11T02:27:51Z" }
 ---
 
 # Installing the local embedding server
@@ -12,6 +12,18 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 `InstallOptions.Model` selects `embedlocal.TextModel`, the default, or `embedlocal.FaceModel`. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. If the model files are complete, the install keeps the older bundle when approval is absent or the download fails. Failed approval or bundle download returns an error if the context is canceled. Face installations require the current bundle. Call `Install` before requesting inference. Direct `kennembed` launches also require installation first; they no longer download the text model at startup. The server loads verified, installed models on demand and makes no network requests. Installing another model makes it available to the running server.
 
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
+
+## Windows GPU runtime
+
+Windows bundles built from this source choose a GPU automatically. The single amd64 archive includes NVIDIA TensorRT RTX and cross-vendor DirectML, plus the matching native dependencies and distribution notices. Supported NVIDIA RTX devices use TensorRT RTX first; otherwise the server tries DirectML hardware adapters in Windows' high-performance order. AMD and Intel GPUs use DirectML. CPU is the last option after GPU initialization fails. No provider selection, vendor SDK, CUDA installation, or additional runtime installer is required. Windows arm64 bundles use DirectML.
+
+The server prints the selected execution provider, adapter, and actual GPU/CPU node assignments once when loading a model. Newly compiled text lengths also report their assignments. Text uses fixed batch size 1 and padded token buckets, retaining two lengths. Padding is masked out of attention and mean pooling. This permits full GPU graph fusion, including the otherwise dynamic rotary subgraph. The first request for an uncached length compiles a session and is slower than warm inference. Model sessions and weights close normally; the shared NVIDIA native environment and DLL images remain mapped until process exit to preserve vendor callbacks.
+
+On a GeForce RTX 5070 (12 GB), driver 621.47, Windows 11 Pro Education build 26300.10248, the extracted amd64 archive ran full 2,048-token inputs at roughly 12–14 ms each and short 13-token inputs at roughly 2 ms after warmup. On the same machine and inputs, Ollama 0.40.21 F16 measured about 52 ms and 9 ms; vLLM 0.35.0 F16 in WSL measured about 19 ms and 8 ms. These are serial requests using a persistent HTTP connection from Windows, not concurrent or batched throughput measurements. Hardware activity was checked separately with `nvidia-smi`, including the extracted kennembed process. ORT reported 1,073 model operators on GPU and zero on CPU, compiled into one GPU partition. The reproducible measurement helper is `.github/scripts/measure-kennembed-windows.py`.
+
+The combined archive is approximately 135 MB compressed, versus 28 MB for DirectML alone and 18 MB for the previous CPU bundle. TensorRT RTX adds about 105 MB of compressed native libraries and avoids the much larger CUDA/cuDNN distribution. Native Ollama fixture parity and padded-length CPU/GPU comparisons retain cosine similarity above 0.999. The measured maximum normalized component deviation from the CPU baseline was below 0.0008. The model, tokenizer, dimensions, and pooling recipe retain their identity, so existing CPU-built indexes do not need re-embedding.
+
+The currently pinned release below predates this GPU implementation. Publishing a reviewed bundle and updating the bundle pin are separate release steps.
 
 ## Face vectors
 

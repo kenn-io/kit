@@ -11,8 +11,10 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// OrtApi indices require a runtime providing API 23 or newer, tested with 1.23.2.
+// OrtApi slots are append-only. Unix requests API 23; Windows requests API 24.
 type ort struct {
+	platform ortPlatform
+
 	createOptions, getAllocator func(*uintptr) uintptr
 
 	library, env, session, allocator uintptr
@@ -29,6 +31,14 @@ type ort struct {
 }
 
 func openORT(library, model string) (_ *ort, err error) {
+	return openORTModel(library, model, false)
+}
+
+func openTextORT(library, model string) (*ort, error) {
+	return openORTModel(library, model, true)
+}
+
+func openORTModel(library, model string, text bool) (_ *ort, err error) {
 	o := new(ort)
 	o.library, err = openLibrary(library)
 	if err != nil {
@@ -48,9 +58,9 @@ func openORT(library, model string) (_ *ort, err error) {
 	b := (*uintptr)(base())
 	var getAPI func(uint32) unsafe.Pointer
 	purego.RegisterFunc(&getAPI, *b)
-	table := getAPI(23)
+	table := getAPI(ortAPIVersion)
 	if table == nil {
-		return nil, errors.New("ONNX Runtime API 23 unavailable")
+		return nil, fmt.Errorf("ONNX Runtime API %d unavailable", ortAPIVersion)
 	}
 	api := unsafe.Slice((*uintptr)(table), 101)
 	purego.RegisterFunc(&o.errorMessage, api[2])
@@ -102,7 +112,7 @@ func openORT(library, model string) (_ *ort, err error) {
 	var pin runtime.Pinner
 	pin.Pin(path)
 	defer pin.Unpin()
-	if err := o.check(o.createSession(o.env, path, options, &o.session)); err != nil {
+	if err := o.createPlatformSession(table, path, options, library, text); err != nil {
 		return nil, err
 	}
 	if err := o.check(o.getAllocator(&o.allocator)); err != nil {
@@ -134,10 +144,11 @@ func (o *ort) Close() error {
 	if o.session != 0 {
 		o.releaseSession(o.session)
 	}
+	err := o.closePlatform()
 	if o.env != 0 {
 		o.releaseEnv(o.env)
 	}
-	return closeLibrary(o.library)
+	return errors.Join(err, closeLibrary(o.library))
 }
 
 func (o *ort) tensor(values []int) (uintptr, error) {
@@ -161,17 +172,24 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	session, inputIDs, err := o.textSession(ids)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	values := make([]uintptr, 0, 3)
 	defer func() {
 		for _, v := range values {
 			o.releaseValue(v)
 		}
 	}()
-	mask := make([]int, len(ids))
-	for i := range mask {
+	mask := make([]int, len(inputIDs))
+	for i := range ids {
 		mask[i] = 1
 	}
-	for _, input := range [][]int{ids, mask, make([]int, len(ids))} {
+	for _, input := range [][]int{inputIDs, mask, make([]int, len(inputIDs))} {
 		value, err := o.tensor(input)
 		if err != nil {
 			return nil, err
@@ -188,7 +206,7 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	}
 	pin.Pin(&pointers[0])
 	var output uintptr
-	status := o.run(o.session, 0, pointers[:3], values, 3, pointers[3:], 1, &output)
+	status := o.run(session, o.textRunOptions(), pointers[:3], values, 3, pointers[3:], 1, &output)
 	defer o.releaseValue(output)
 	if err := o.check(status); err != nil {
 		return nil, err
@@ -197,7 +215,7 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	if err := o.check(o.tensorData(output, &data)); err != nil {
 		return nil, err
 	}
-	hidden := unsafe.Slice((*float32)(data), len(ids)*768)
+	hidden := unsafe.Slice((*float32)(data), len(inputIDs)*768)
 	pooled := make([]float32, 768)
 	for i := range ids {
 		for j := range pooled {
