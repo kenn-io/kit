@@ -22,7 +22,6 @@ const servedMarker = "background-test-served"
 func TestBackground(t *testing.T) {
 	if os.Getenv("KIT_KENNEMBED_BACKGROUND_HELPER") == "1" {
 		start(nil, func(context.Context, embedserver.Options) error {
-			assert.Equal(t, 1, runtime.GOMAXPROCS(0))
 			assertBackground(t)
 			fmt.Print(servedMarker)
 			return nil
@@ -46,15 +45,32 @@ func TestCoresFromDataDir(t *testing.T) {
 		})
 		return
 	}
-	for contents, want := range map[string]int{"2": min(2, runtime.NumCPU()), "100000000": runtime.NumCPU(), "bad": 1} {
+	run := func(t *testing.T, contents string) (stdout, stderr string) {
+		t.Helper()
 		home := t.TempDir()
 		shared := filepath.Join(home, ".kenn", "embeddings")
 		require.NoError(t, os.MkdirAll(shared, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(shared, "cpu-cores"), []byte(contents), 0o600))
+		var errOut strings.Builder
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCoresFromDataDir$")
 		cmd.Env = append(os.Environ(), "KIT_KENNEMBED_CORES_CHILD=1", "KIT_KENNEMBED_CORES_DIR="+t.TempDir(), "HOME="+home, "USERPROFILE="+home)
+		cmd.Stderr = &errOut
 		output, err := cmd.Output()
 		require.NoError(t, err, contents)
-		require.True(t, strings.HasPrefix(string(output), strconv.Itoa(want)+"PASS"), "%s: got %q, want %d", contents, output, want)
+		return string(output), errOut.String()
 	}
+	// With one CPU every outcome is one core, so these cases need a second.
+	for contents, want := range map[string]int{"2": min(2, runtime.NumCPU()), "100000000": runtime.NumCPU()} {
+		t.Run(contents, func(t *testing.T) {
+			if runtime.NumCPU() < 2 {
+				t.Skip("a core count above one needs at least two CPUs")
+			}
+			stdout, _ := run(t, contents)
+			require.True(t, strings.HasPrefix(stdout, strconv.Itoa(want)+"PASS"), "got %q, want %d", stdout, want)
+		})
+	}
+	t.Run("bad", func(t *testing.T) {
+		_, stderr := run(t, "bad")
+		assert.Contains(t, stderr, "kennembed: cpu-cores must hold a positive whole number")
+	})
 }

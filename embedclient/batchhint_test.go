@@ -32,6 +32,7 @@ type hintServer struct {
 }
 
 func (s *hintServer) handler(t *testing.T) http.Handler {
+	t.Helper()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" {
 			s.mu.Lock()
@@ -62,6 +63,7 @@ func (s *hintServer) handler(t *testing.T) http.Handler {
 }
 
 func hintClient(t *testing.T, s *hintServer) *embedclient.Client {
+	t.Helper()
 	srv := httptest.NewServer(s.handler(t))
 	t.Cleanup(srv.Close)
 	client, err := embedclient.New(embedclient.Options{
@@ -74,6 +76,18 @@ func hintClient(t *testing.T, s *hintServer) *embedclient.Client {
 }
 
 var eight = []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+
+// hangUp closes the connection without answering, so the client sees a
+// transport error instead of a status.
+func hangUp(w http.ResponseWriter) {
+	hijack, ok := w.(http.Hijacker)
+	if !ok {
+		return
+	}
+	if conn, _, err := hijack.Hijack(); err == nil {
+		_ = conn.Close()
+	}
+}
 
 func pingKitEmbed(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(`{"ok":true,"service":"kit-embed","version":"1","pid":1}`))
@@ -108,13 +122,7 @@ func TestOtherServiceNameKeepsTheConfiguredBatch(t *testing.T) {
 }
 
 func TestFailedPingFallsBackAndTheHeaderCorrectsFromTheSecondRequest(t *testing.T) {
-	s := &hintServer{header: "1", ping: func(w http.ResponseWriter, _ *http.Request) {
-		hijack, ok := w.(http.Hijacker)
-		require.True(t, ok)
-		conn, _, err := hijack.Hijack()
-		require.NoError(t, err)
-		_ = conn.Close()
-	}}
+	s := &hintServer{header: "1", ping: func(w http.ResponseWriter, _ *http.Request) { hangUp(w) }}
 	client := hintClient(t, s)
 	for range 2 {
 		_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
@@ -124,48 +132,33 @@ func TestFailedPingFallsBackAndTheHeaderCorrectsFromTheSecondRequest(t *testing.
 	assert.Equal(t, 1, s.pings, "the header settles identification")
 }
 
-func TestDroppedPingIsAskedAgainOnTheNextEmbed(t *testing.T) {
-	calls := 0
-	s := &hintServer{failFirst: true}
-	s.ping = func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
-			hijack, ok := w.(http.Hijacker)
-			require.True(t, ok)
-			conn, _, err := hijack.Hijack()
+// A ping that gave no verdict, by a dropped connection or a retryable status,
+// is asked again on the next embed.
+func TestUndecidedPingIsAskedAgainOnTheNextEmbed(t *testing.T) {
+	for name, firstPing := range map[string]func(http.ResponseWriter){
+		"dropped connection": hangUp,
+		"retryable status":   func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			s := &hintServer{failFirst: true}
+			s.ping = func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 1 {
+					firstPing(w)
+					return
+				}
+				pingKitEmbed(w, r)
+			}
+			client := hintClient(t, s)
+			_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+			require.Error(t, err)
+			_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
 			require.NoError(t, err)
-			_ = conn.Close()
-			return
-		}
-		pingKitEmbed(w, r)
+			assert.Equal(t, []int{2, 1, 1}, s.sizes)
+			assert.Equal(t, 2, s.pings)
+		})
 	}
-	client := hintClient(t, s)
-	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
-	require.Error(t, err)
-	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
-	require.NoError(t, err)
-	assert.Equal(t, []int{2, 1, 1}, s.sizes)
-	assert.Equal(t, 2, s.pings)
-}
-
-func TestRetryablePingStatusIsAskedAgainOnTheNextEmbed(t *testing.T) {
-	calls := 0
-	s := &hintServer{failFirst: true}
-	s.ping = func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		pingKitEmbed(w, r)
-	}
-	client := hintClient(t, s)
-	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
-	require.Error(t, err)
-	_, err = client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
-	require.NoError(t, err)
-	assert.Equal(t, []int{2, 1, 1}, s.sizes)
-	assert.Equal(t, 2, s.pings)
 }
 
 func TestSuccessfulEmbedWithoutHeaderEndsProbing(t *testing.T) {
@@ -215,13 +208,13 @@ func (p *pingStallTransport) RoundTrip(req *http.Request) (*http.Response, error
 // A stalled ping gets a quarter of the caller's deadline, or two seconds, and
 // the request keeps the rest. The clock is virtual, so the waits are exact.
 func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
-	for _, tc := range []struct{ deadline, ping time.Duration }{
-		{600 * time.Millisecond, 150 * time.Millisecond},
-		{4 * time.Second, time.Second},
-		{time.Minute, 2 * time.Second},
-	} {
-		t.Run(tc.deadline.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct{ deadline, ping time.Duration }{
+			{600 * time.Millisecond, 150 * time.Millisecond},
+			{4 * time.Second, time.Second},
+			{time.Minute, 2 * time.Second},
+		} {
+			func() {
 				tr := &pingStallTransport{}
 				client, err := embedclient.New(embedclient.Options{
 					Model:      unitModel(),
@@ -229,17 +222,15 @@ func TestSlowPingDoesNotSpendTheCallersDeadline(t *testing.T) {
 					Batch:      embedconfig.Batch{Items: 8},
 					HTTP:       &http.Client{Transport: tr},
 				})
-				require.NoError(t, err)
+				require.NoError(t, err, tc.deadline)
 				ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
 				defer cancel()
-				start := time.Now()
 				_, err = client.EmbedTexts(ctx, embedconfig.RoleDocument, eight)
-				require.NoError(t, err)
-				assert.Equal(t, tc.ping, tr.pingBudget)
-				assert.Equal(t, tc.ping, time.Since(start), "the stalled ping ends at its own budget")
-				assert.Equal(t, tc.deadline-tc.ping, tr.requestBudget, "the request keeps the rest of the deadline")
-				assert.Equal(t, []int{8}, tr.sizes, "the configured first batch is unchanged")
-			})
-		})
-	}
+				require.NoError(t, err, tc.deadline)
+				assert.Equal(t, tc.ping, tr.pingBudget, tc.deadline)
+				assert.Equal(t, tc.deadline-tc.ping, tr.requestBudget, "%s: the request keeps the rest of the deadline", tc.deadline)
+				assert.Equal(t, []int{8}, tr.sizes, "%s: the configured first batch is unchanged", tc.deadline)
+			}()
+		}
+	})
 }

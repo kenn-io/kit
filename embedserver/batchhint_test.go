@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
-	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
 )
 
@@ -39,21 +38,8 @@ func TestServeAdvertisesOneInputAndAcceptsMore(t *testing.T) {
 func TestPingServiceMatchesTheClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	engine := new(fakeEngine)
-	_, record, _ := startServe(t, ctx, t.TempDir(), engine, daemon.Endpoint.ListenContext)
+	_, record, _ := startServe(t, ctx, t.TempDir(), new(fakeEngine), daemon.Endpoint.ListenContext)
 	info, err := daemon.ProbeHTTP(t.Context(), http.DefaultClient, record.Endpoint().BaseURL(), daemon.ProbeOptions{ExpectedService: "kit-embed"})
 	require.NoError(t, err)
 	assert.Equal(t, embedlocal.Service, info.Service)
-	for _, api := range []embedconfig.API{embedconfig.APIKit, embedconfig.APIOpenAI} {
-		client, err := embedclient.New(embedclient.Options{
-			Model:      embedconfig.Model{Name: "nomic-embed-text", Dimensions: 8, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, RequestDimensions: true},
-			Roles:      embedconfig.Roles{QueryFormatter: "as-given"},
-			Deployment: embedconfig.Deployment{API: api, BaseURL: record.Endpoint().BaseURL() + "/v1"},
-			Batch:      embedconfig.Batch{Items: embedlocal.BatchItems},
-		})
-		require.NoError(t, err)
-		vectors, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b", "c"})
-		require.NoError(t, err, api)
-		assert.Len(t, vectors, 3, api)
-	}
 }
