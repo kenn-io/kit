@@ -3,7 +3,6 @@
 package embedserver
 
 import (
-	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -18,10 +17,7 @@ import (
 // parallel, and checks every vector against Ollama and against the same input
 // embedded alone.
 func TestNativeGPUBatchParity(t *testing.T) {
-	dir, library := os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
-	if dir == "" || library == "" {
-		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
-	}
+	dir, library := nativeTextFixture(t)
 	m, err := openModels(dir, library, os.Stderr)
 	require.NoError(t, err)
 	local := newLocal(m)
@@ -74,17 +70,9 @@ func TestNativeGPUBatchParity(t *testing.T) {
 }
 
 func TestLlamaBatchRejectsOversizedCalls(t *testing.T) {
-	dir, library := os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
-	if dir == "" || library == "" {
-		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
-	}
-	gpu, err := openGPUText(dir, library)
-	if errors.Is(err, errLlamaUnavailable) && os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") == "" {
-		t.Skip(err)
-	}
-	require.NoError(t, err)
-	defer func() { require.NoError(t, gpu.Close()) }()
-	_, err = gpu.inferBatch(t.Context(), [][]int{make([]int, maxTokens), {101, 102}})
+	dir, library := nativeTextFixture(t)
+	gpu := openNativeGPUText(t, dir, library)
+	_, err := gpu.inferBatch(t.Context(), [][]int{make([]int, maxTokens), {101, 102}})
 	require.ErrorContains(t, err, "at most 2048 tokens")
 	_, err = gpu.inferBatch(t.Context(), make([][]int, maxBatchInputs+1))
 	require.ErrorContains(t, err, "inputs per call")

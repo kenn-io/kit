@@ -3,6 +3,7 @@ package embedserver
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -75,6 +76,51 @@ func inputs(base, count, length int) [][]int {
 	return out
 }
 
+type embedResult struct {
+	out [][]float32
+	err error
+}
+
+func startEmbed(ctx context.Context, b *batcher, ids [][]int) <-chan embedResult {
+	ch := make(chan embedResult, 1)
+	go func() {
+		out, err := b.embed(ctx, ids)
+		ch <- embedResult{out: out, err: err}
+	}()
+	return ch
+}
+
+func waitPending(t *testing.T, b *batcher, want int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.pending) == want
+	}, 5*time.Second, time.Millisecond)
+}
+
+func batchContainsToken(batch [][]int, firstToken int) bool {
+	return slices.ContainsFunc(batch, func(seq []int) bool {
+		return len(seq) > 0 && seq[0] == firstToken
+	})
+}
+
+// releaseAndDrain unblocks f.release and drains f.started so remaining batches
+// complete without blocking; call the returned stop function after b.close().
+func releaseAndDrain(f *batchFake) func() {
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		for range f.started {
+		}
+	}()
+	close(f.release)
+	return func() {
+		close(f.started)
+		<-drained
+	}
+}
+
 func TestBatcherReturnsEachInputsVectorInOrder(t *testing.T) {
 	f := &batchFake{budget: 10}
 	b := newBatcher(t.Context(), f)
@@ -136,42 +182,24 @@ func TestBatcherCapsInputsPerCall(t *testing.T) {
 func TestBatcherServesRequestsInTurn(t *testing.T) {
 	f := &batchFake{budget: 4, release: make(chan struct{}), started: make(chan [][]int, 64)}
 	b := newBatcher(t.Context(), f)
-	large := make(chan error, 1)
-	go func() {
-		_, err := b.embed(t.Context(), inputs(1000, 40, 2))
-		large <- err
-	}()
+	large := startEmbed(t.Context(), b, inputs(1000, 40, 2))
 	// Both workers start batches of the large request.
 	<-f.started
 	<-f.started
-	small := make(chan []float32, 1)
-	go func() {
-		out, err := b.embed(t.Context(), inputs(5000, 1, 2))
-		assert.NoError(t, err)
-		small <- out[0]
-	}()
-	require.Eventually(t, func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return len(b.pending) == 2
-	}, 5*time.Second, time.Millisecond)
+	small := startEmbed(t.Context(), b, inputs(5000, 1, 2))
+	waitPending(t, b, 2)
 	// Finish one batch; the next one must include the short request.
 	f.release <- struct{}{}
 	next := <-f.started
-	found := false
-	for _, seq := range next {
-		found = found || seq[0] == 5000
-	}
-	assert.True(t, found, "the short request waited: next batch %v", next)
-	go func() {
-		for range f.started {
-		}
-	}()
-	close(f.release)
-	assert.Equal(t, []float32{5000, 2}, <-small)
-	require.NoError(t, <-large)
+	assert.True(t, batchContainsToken(next, 5000), "the short request waited: next batch %v", next)
+	stopDrain := releaseAndDrain(f)
+	res := <-small
+	require.NoError(t, res.err)
+	require.Len(t, res.out, 1)
+	assert.Equal(t, []float32{5000, 2}, res.out[0])
+	require.NoError(t, (<-large).err)
 	b.close()
-	close(f.started)
+	stopDrain()
 }
 
 // A new request goes ahead of requests that are already being served, however
@@ -187,11 +215,7 @@ func TestBatcherServesANewRequestBeforeActiveOnes(t *testing.T) {
 			done <- err
 		}()
 	}
-	require.Eventually(t, func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return len(b.pending) == active
-	}, 5*time.Second, time.Millisecond)
+	waitPending(t, b, active)
 	<-f.started
 	<-f.started
 	// Finish batches one at a time until every active request has had an input taken.
@@ -209,35 +233,21 @@ func TestBatcherServesANewRequestBeforeActiveOnes(t *testing.T) {
 		f.release <- struct{}{}
 		<-f.started
 	}
-	small := make(chan []float32, 1)
-	go func() {
-		out, err := b.embed(t.Context(), inputs(1, 1, 2))
-		assert.NoError(t, err)
-		small <- out[0]
-	}()
-	require.Eventually(t, func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return len(b.pending) == active+1
-	}, 5*time.Second, time.Millisecond)
+	small := startEmbed(t.Context(), b, inputs(1, 1, 2))
+	waitPending(t, b, active+1)
 	f.release <- struct{}{}
 	next := <-f.started
-	found := false
-	for _, seq := range next {
-		found = found || seq[0] == 1
-	}
-	assert.True(t, found, "the new request waited behind %d active ones: next batch %v", active, next)
-	go func() {
-		for range f.started {
-		}
-	}()
-	close(f.release)
-	assert.Equal(t, []float32{1, 2}, <-small)
+	assert.True(t, batchContainsToken(next, 1), "the new request waited behind %d active ones: next batch %v", active, next)
+	stopDrain := releaseAndDrain(f)
+	res := <-small
+	require.NoError(t, res.err)
+	require.Len(t, res.out, 1)
+	assert.Equal(t, []float32{1, 2}, res.out[0])
 	for range active {
 		require.NoError(t, <-done)
 	}
 	b.close()
-	close(f.started)
+	stopDrain()
 }
 
 // A new request's first input goes ahead, but after that it takes turns with
@@ -280,18 +290,10 @@ func TestBatcherCancelDropsQueuedInputs(t *testing.T) {
 	<-f.started
 	<-f.started
 	ctx, cancel := context.WithCancel(t.Context())
-	canceled := make(chan error, 1)
-	go func() {
-		_, err := b.embed(ctx, inputs(900, 5, 2))
-		canceled <- err
-	}()
-	require.Eventually(t, func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return len(b.pending) == 1
-	}, 5*time.Second, time.Millisecond)
+	canceled := startEmbed(ctx, b, inputs(900, 5, 2))
+	waitPending(t, b, 1)
 	cancel()
-	require.ErrorIs(t, <-canceled, context.Canceled)
+	require.ErrorIs(t, (<-canceled).err, context.Canceled)
 	close(f.release)
 	require.NoError(t, <-busy)
 	require.NoError(t, <-busy)
@@ -354,8 +356,9 @@ func TestBatcherCloseFailsEveryQueuedRequest(t *testing.T) {
 	f := &batchFake{budget: 2, release: make(chan struct{}), started: make(chan [][]int, 64)}
 	b := newBatcher(t.Context(), f)
 	// Occupy both workers, then queue three more requests.
+	var busy sync.WaitGroup
 	for _, base := range []int{100, 200} {
-		go func() { _, _ = b.embed(t.Context(), inputs(base, 1, 2)) }()
+		busy.Go(func() { _, _ = b.embed(t.Context(), inputs(base, 1, 2)) })
 	}
 	<-f.started
 	<-f.started
@@ -366,11 +369,7 @@ func TestBatcherCloseFailsEveryQueuedRequest(t *testing.T) {
 			queued <- err
 		}()
 	}
-	require.Eventually(t, func() bool {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return len(b.pending) == 3
-	}, 5*time.Second, time.Millisecond)
+	waitPending(t, b, 3)
 	closed := make(chan struct{})
 	go func() {
 		b.close()
@@ -390,6 +389,7 @@ func TestBatcherCloseFailsEveryQueuedRequest(t *testing.T) {
 	}
 	close(f.release)
 	<-closed
+	busy.Wait()
 	for _, batch := range f.batches {
 		for _, seq := range batch {
 			assert.Less(t, seq[0], 300, "a queued request ran after close")

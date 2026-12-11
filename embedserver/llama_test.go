@@ -97,25 +97,37 @@ func TestLlamaRetriesFailedLoad(t *testing.T) {
 	assert.Equal(t, filepath.Dir(library), api.dir)
 }
 
-// TestNativeGPUParity compares llama.cpp on the GPU with ONNX Runtime on the
-// CPU and with Ollama. It skips where llama.cpp finds no GPU; set
-// KIT_EMBED_TEST_REQUIRE_GPU to fail instead.
-func TestNativeGPUParity(t *testing.T) {
-	dir, library := os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
+func nativeTextFixture(t *testing.T) (dir, library string) {
+	t.Helper()
+	dir, library = os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
 	}
-	cached, err := embedassets.InstalledModel(dir, embedassets.TextModel)
-	require.NoError(t, err)
-	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
-	require.NoError(t, err)
+	return dir, library
+}
+
+func openNativeGPUText(t *testing.T, dir, library string) *llamaText {
+	t.Helper()
 	gpu, err := openGPUText(dir, library)
 	// Skip hosts without a GPU or the GGUF model; fail anything else.
 	if errors.Is(err, errLlamaUnavailable) && os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") == "" {
 		t.Skip(err)
 	}
 	require.NoError(t, err)
-	defer func() { require.NoError(t, gpu.Close()) }()
+	t.Cleanup(func() { require.NoError(t, gpu.Close()) })
+	return gpu
+}
+
+// TestNativeGPUParity compares llama.cpp on the GPU with ONNX Runtime on the
+// CPU and with Ollama. It skips where llama.cpp finds no GPU; set
+// KIT_EMBED_TEST_REQUIRE_GPU to fail instead.
+func TestNativeGPUParity(t *testing.T) {
+	dir, library := nativeTextFixture(t)
+	cached, err := embedassets.InstalledModel(dir, embedassets.TextModel)
+	require.NoError(t, err)
+	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
+	require.NoError(t, err)
+	gpu := openNativeGPUText(t, dir, library)
 	t.Log("nomic-embed-text runs on " + gpu.placement())
 	cpu, err := openCPUText(cached, library, nil)
 	require.NoError(t, err)
