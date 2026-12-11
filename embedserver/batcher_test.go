@@ -313,12 +313,31 @@ func TestBatcherFailsOnlyRequestsInTheFailedBatch(t *testing.T) {
 		}
 		return nil
 	}}
+	f.release = make(chan struct{})
+	f.started = make(chan [][]int, 4)
 	b := newBatcher(t.Context(), f)
-	_, err := b.embed(t.Context(), inputs(100, 1, 2))
-	require.ErrorIs(t, err, boom)
-	out, err := b.embed(t.Context(), inputs(200, 1, 2))
+	// The failing batch and a healthy one hold both workers while a third
+	// request waits in the queue, so the failure happens with work queued.
+	failing := startEmbed(t.Context(), b, inputs(100, 1, 2))
+	require.True(t, batchContainsToken(<-f.started, 100))
+	running := startEmbed(t.Context(), b, inputs(200, 1, 2))
+	require.True(t, batchContainsToken(<-f.started, 200))
+	queued := startEmbed(t.Context(), b, inputs(300, 1, 2))
+	waitPending(t, b, 1)
+	close(f.release)
+
+	require.ErrorIs(t, (<-failing).err, boom)
+	for _, tc := range []struct {
+		result <-chan embedResult
+		want   []float32
+	}{{running, []float32{200, 2}}, {queued, []float32{300, 2}}} {
+		r := <-tc.result
+		require.NoError(t, r.err)
+		assert.Equal(t, tc.want, r.out[0])
+	}
+	out, err := b.embed(t.Context(), inputs(400, 1, 2))
 	require.NoError(t, err)
-	assert.Equal(t, []float32{200, 2}, out[0])
+	assert.Equal(t, []float32{400, 2}, out[0])
 	b.close()
 }
 
