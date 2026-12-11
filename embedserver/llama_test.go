@@ -163,7 +163,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		}
 		_, err := newLlamaText(api, "model.gguf")
 		require.ErrorIs(t, err, errLlamaUnavailable)
-		assert.ErrorContains(t, err, "ggml found no "+llamaBackend+" GPU")
+		require.ErrorContains(t, err, "ggml found no "+llamaBackend+" GPU")
 	})
 
 	t.Run("loadModel failure formats log and skips free", func(t *testing.T) {
@@ -267,7 +267,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		assert.Equal(t, [][]float32{{1, 2, 3}, {4, 5, 6}}, got)
 		// Mutating returned vectors must not affect the native buffer.
 		got[0][0] = 99
-		assert.Equal(t, float32(1), vectors[0][0])
+		assert.InDelta(t, float32(1), vectors[0][0], 0)
 
 		// Encode failure propagates status and log.
 		api.encode = func(uintptr, llamaBatch) int32 { return -2 }
@@ -315,7 +315,7 @@ func TestOpenTextRuntimeFallback(t *testing.T) {
 		)
 		require.NoError(t, err)
 		assert.Same(t, cpu, got)
-		assert.ErrorIs(t, gotReason, gpuErr)
+		require.ErrorIs(t, gotReason, gpuErr)
 	})
 
 	t.Run("joins GPU and CPU errors when both fail", func(t *testing.T) {
@@ -333,14 +333,14 @@ func TestOpenTextRuntimeFallback(t *testing.T) {
 		dir := t.TempDir()
 		_, err := openGPUText(dir, filepath.Join(t.TempDir(), "runtime"))
 		require.ErrorIs(t, err, errLlamaUnavailable)
-		assert.ErrorContains(t, err, "model.gguf is missing or corrupt")
+		require.ErrorContains(t, err, "model.gguf is missing or corrupt")
 
 		modelDir := embedassets.ModelDir(dir)
 		require.NoError(t, os.MkdirAll(modelDir, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(modelDir, "model.gguf"), []byte("corrupt"), 0o600))
 		_, err = openGPUText(dir, filepath.Join(t.TempDir(), "runtime"))
 		require.ErrorIs(t, err, errLlamaUnavailable)
-		assert.ErrorContains(t, err, "model.gguf is missing or corrupt")
+		require.ErrorContains(t, err, "model.gguf is missing or corrupt")
 	})
 }
 
