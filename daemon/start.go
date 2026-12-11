@@ -20,6 +20,9 @@ type StartDetachedOptions struct {
 	Stderr          io.Writer
 	RefuseEphemeral bool
 	AfterStart      func(*exec.Cmd)
+	// Stdin, when set, is the child's standard input; nil means empty input.
+	// It is a file so the child can keep reading after the caller exits.
+	Stdin *os.File
 	// Exited, when set, receives the child's exit result once the child
 	// exits. A caller waiting for the daemon to become reachable uses it to
 	// stop waiting for a child that has already died.
@@ -48,6 +51,9 @@ func StartDetached(ctx context.Context, opts StartDetachedOptions) error {
 	cmd.Dir = opts.Dir
 	if opts.Env != nil {
 		cmd.Env = opts.Env
+	}
+	if opts.Stdin != nil {
+		cmd.Stdin = opts.Stdin
 	}
 	cmd.Stdout = opts.Stdout
 	cmd.Stderr = opts.Stderr
