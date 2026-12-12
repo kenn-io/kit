@@ -1072,7 +1072,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 			return true, nil
 		}})
 		require.NoError(t, err)
-		assert.Equal(t, int64(62_523_136), confirmed)
+		assert.Equal(t, int64(granite30MDownloadBytes), confirmed)
 		calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
 		require.NoError(t, err)
 		assert.Equal(t, Granite30MModel+" offline=true\n"+Granite30MModel+" offline=false\n", string(calls))

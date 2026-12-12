@@ -48,7 +48,8 @@ type InstallOptions struct {
 	// Not required for offline SourceDir installs.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives bytes transferred so far and the total across
-	// bundle, face model files, and GPU packs.
+	// bundle, face model files, and GPU packs. It excludes model prefetches,
+	// whose approximate size is included in Confirm.
 	Progress func(downloaded, total int64)
 }
 
@@ -94,6 +95,7 @@ const (
 // defaultModelDownloadBytes approximates the default nomic GGUF model download
 // size for confirmation prompts before running kennembed -resolve-model.
 const defaultModelDownloadBytes = 274_290_560
+const granite30MDownloadBytes = 62_523_136
 
 const (
 	installLockPrefix  = "kit-embed-install"
@@ -276,7 +278,7 @@ func installWithHooks(
 		}
 		if needPrefetch {
 			if prefetchRef == embedassets.Granite30MModel {
-				size += 62_523_136
+				size += granite30MDownloadBytes
 			} else {
 				size += defaultModelDownloadBytes
 			}
