@@ -2,6 +2,9 @@
 
 - Keep the pinned assets, tokenizer, and Ollama parity fixture in sync.
 - The ONNX Runtime table indices require a runtime providing API 23 or newer, tested with 1.23.2.
+- On Linux the text model runs on a GPU through llama.cpp's Vulkan build whenever ggml reports a GPU or integrated GPU, and on ONNX Runtime's CPU provider only when llama.cpp cannot load, finds none, or the optional GGUF model is not installed. Never make the GGUF required: installations without it must keep serving text on the CPU. ggml ignores software Vulkan drivers such as lavapipe. The server logs the device once per model load, with the reason on CPU. Faces stay on ONNX Runtime's CPU provider.
+- `llama_linux.go` hard-codes struct sizes and field offsets from the pinned llama.cpp release's `llama.h`. Recompute them from the new headers whenever `stage-onnx.py` changes the release, then run `TestNativeGPUParity` with `KIT_EMBED_TEST_REQUIRE_GPU=1` on a GPU.
+- llama.cpp loads once per process and stays loaded: ggml registers backends globally, and GPU drivers may not unload.
 - Under a CPU limit, intra-op threads are the smaller of GOMAXPROCS and the process's own cgroup CPU quota; otherwise use the ONNX Runtime default. A mounted quota that cannot be read or parsed fails model load.
 - On shutdown, close HTTP connections, wait for inference, then close the model and remove its runtime record.
 - Hold the kit-embed owner lock from before model load until runtime record removal.

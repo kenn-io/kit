@@ -19,7 +19,9 @@
 // kennembed runs in the foreground until Ctrl-C or SIGTERM with the default
 // data dir and listen address. ONNX Runtime must provide API 23 or newer,
 // tested with 1.23.2. The caller installs that library beside the executable
-// or supplies Options.Library.
+// or supplies Options.Library. On Linux, llama.cpp and ggml staged beside it
+// run the text model on any Vulkan GPU, and ONNX Runtime runs it on the CPU
+// only when no GPU can.
 // The -listen, -data-dir, and -library flags override those defaults.
 // Install models with embedlocal before inference. The server loads installed
 // models on demand and makes no network requests.

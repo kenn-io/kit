@@ -3,7 +3,9 @@ package embedserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -14,11 +16,17 @@ import (
 // models is used only while the shared inference gate is held.
 type models struct {
 	dir, library string
-	text         engine
-	faces        *faceModel
+	// log receives one line naming the device that runs the text model.
+	log   io.Writer
+	text  engine
+	faces *faceModel
 }
 
 func loadModels(_ context.Context, dir, library string) (engine, error) {
+	return openModels(dir, library, io.Discard)
+}
+
+func openModels(dir, library string, log io.Writer) (*models, error) {
 	path, err := filepath.Abs(library)
 	if err != nil {
 		return nil, err
@@ -26,15 +34,16 @@ func loadModels(_ context.Context, dir, library string) (engine, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	return &models{dir: dir, library: path}, nil
+	return &models{dir: dir, library: path, log: log}, nil
 }
 
 func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {
 	if m.text == nil {
-		model, err := loadModel(ctx, m.dir, m.library)
+		model, err := openTextModel(m.dir, m.library)
 		if err != nil {
 			return nil, 0, &modelLoadError{err}
 		}
+		_, _ = fmt.Fprintln(m.log, "nomic-embed-text runs on "+model.runtime.placement())
 		m.text = model
 	}
 	return m.text.embed(ctx, text)
