@@ -5,6 +5,7 @@
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
 // A defer or t.Cleanup closure that stops or waits for the component before releasing the resource still warns.
+// Stopping or joining the component in the test body before a deferred release also warns; register the release with t.Cleanup before calling the helper instead.
 // A helper using one result from a multi-result call can cause a false warning for another argument.
 package cleanuporder
 
