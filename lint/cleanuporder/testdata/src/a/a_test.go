@@ -2,6 +2,7 @@ package a
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 
@@ -29,6 +30,9 @@ func TestOrder(t *testing.T) {
 	db := &database{}
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 	startWorker(t, db)
+	db2 := &database{}
+	(startWorker(t, db2))
+	defer db2.Close() // want "register resource release with t.Cleanup before calling the helper"
 	db3 := &database{}
 	t.Cleanup(func() { db3.Close() })
 	startWorker(t, db3)
@@ -47,6 +51,9 @@ func TestPathPassedThroughJoin(t *testing.T) {
 	startPath(t, filepath.Join(dir, name))
 	defer os.RemoveAll(name)
 	defer os.RemoveAll(dir) // want "register resource release with t.Cleanup before calling the helper"
+	other := t.TempDir()
+	startPath(t, path.Join(other, name))
+	defer os.RemoveAll(other) // want "register resource release with t.Cleanup before calling the helper"
 }
 
 type simpleDB struct{}
@@ -139,7 +146,7 @@ func startFromConstructor(t *testing.T, db *database) {
 	t.Cleanup(service.Stop)
 }
 
-func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
+func TestMultiResultConstructorLinksArgument(t *testing.T) {
 	db := &database{}
 	startFromConstructor(t, db)
 	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
@@ -148,7 +155,10 @@ func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
 func unusedClosure(t *testing.T, db *database) {
 	f := func() { go func() { _ = db }() }
 	_ = f
-	t.Cleanup(func() {})
+	var captured *database
+	g := func() { captured = db }
+	_ = g
+	t.Cleanup(func() { _ = captured })
 }
 func TestUnusedClosure(t *testing.T) {
 	db := &database{}
