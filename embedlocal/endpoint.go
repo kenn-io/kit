@@ -21,7 +21,7 @@ import (
 const Service = "kit-embed"
 
 // Version identifies the server runtime protocol.
-const Version = "1"
+const Version = "2"
 
 // TextModel and FaceModel select installed model assets and server capabilities.
 const (

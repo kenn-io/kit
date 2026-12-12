@@ -90,7 +90,8 @@ func TestEndpointNotFound(t *testing.T) {
 		skipOllama bool
 	}{
 		{"missing", http.StatusNotFound, "", false},
-		{"incompatible", http.StatusNotFound, "2", false},
+		{"v1 server not reused", http.StatusNotFound, "1", false},
+		{"incompatible future version", http.StatusNotFound, "3", false},
 		{"skip Ollama", http.StatusOK, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,8 +287,15 @@ func waitForStartup(t *testing.T, store daemon.RuntimeStore) {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "-data-dir" {
-		os.Exit(runServer(os.Args[1:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-data-dir":
+			os.Exit(runServer(os.Args[1:]))
+		case "-resolve-model":
+			os.Exit(runResolveModelHelper(os.Args[1:]))
+		case "--probe-gpu":
+			os.Exit(1)
+		}
 	}
 	os.Exit(m.Run())
 }

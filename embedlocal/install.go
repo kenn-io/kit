@@ -20,8 +20,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/renamebusy"
@@ -36,9 +38,11 @@ type InstallOptions struct {
 	// Model selects TextModel (the default), FaceModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
-	// DefaultModel overrides the default text model with a local GGUF file path
-	// (any extension), ollama:<name>[:tag], or HF reference. When set to a local
-	// file or Ollama model, Install verifies it locally without network access.
+	// DefaultModel selects the default text model to verify locally (for a local
+	// GGUF file path or ollama:<name>[:tag]) or prefetch into llama.cpp's Hugging
+	// Face cache via kennembed -resolve-model (for an HF reference) instead of the
+	// built-in nomic default. It does not configure the served model at runtime;
+	// pass Options.DefaultModel when starting the server.
 	DefaultModel string
 	// SourceDir installs completely offline from a local directory holding the
 	// pinned bundle, face model, and GPU pack files under their upstream file
@@ -72,6 +76,10 @@ type Installation struct{ Executable, DataDir string }
 // Bundle downloads include a platform-dependent native runtime and executable.
 const bundleDownloadBytes = 20_000_000
 
+// defaultModelDownloadBytes approximates the default nomic GGUF model download
+// size for confirmation prompts before running kennembed -resolve-model.
+const defaultModelDownloadBytes = 274_290_560
+
 const (
 	installLockPrefix  = "kit-embed-install"
 	installStagePrefix = ".install-"
@@ -102,11 +110,11 @@ func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 	if err != nil {
 		return Installation{}, err
 	}
-	return install(ctx, opts, nil, embedassets.CurrentBundle, assets)
+	return installWithHooks(ctx, opts, nil, embedassets.CurrentBundle, assets, defaultPackPlanner(opts.Model), resolveModelSubprocess)
 }
 
-func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Bundle, error), assets []embedassets.Asset) (Installation, error) {
-	return installWithHooks(ctx, opts, client, resolveBundle, assets, func(ctx context.Context, bundle string) (packPlan, error) {
+func defaultPackPlanner(model string) func(context.Context, string) (packPlan, error) {
+	return func(ctx context.Context, bundle string) (packPlan, error) {
 		report, err := probeBundleGPU(ctx, bundle)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -118,8 +126,12 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 			// base bundle remains usable and the server falls back to CPU.
 			return packPlan{}, nil
 		}
-		return planPacksFromList(bundle, embedassets.PacksForModel(opts.Model, report)), nil
-	}, nil)
+		return planPacksFromList(bundle, embedassets.PacksForModel(model, report)), nil
+	}
+}
+
+func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Bundle, error), assets []embedassets.Asset) (Installation, error) {
+	return installWithHooks(ctx, opts, client, resolveBundle, assets, defaultPackPlanner(opts.Model), nil)
 }
 
 func installWithPackPlanner(
@@ -140,7 +152,7 @@ func installWithHooks(
 	resolveBundle func() (embedassets.Bundle, error),
 	assets []embedassets.Asset,
 	planPacks func(context.Context, string) (packPlan, error),
-	prefetchModel func(context.Context, string, string) error,
+	prefetchModel func(ctx context.Context, executable, ref string, offline bool) error,
 ) (Installation, error) {
 	if opts.DataDir == "" {
 		return Installation{}, errors.New("install embeddings: DataDir is required")
@@ -212,15 +224,24 @@ func installWithHooks(
 			return Installation{}, err
 		}
 	}
+	prefetchRef := prefetchModelRef(opts)
+	needPrefetch := false
+	if prefetchModel != nil && prefetchRef != "" {
+		if ready {
+			if err := prefetchModel(ctx, result.Executable, prefetchRef, true); err != nil {
+				if ctx.Err() != nil {
+					return Installation{}, ctx.Err()
+				}
+				needPrefetch = true
+			}
+		} else {
+			needPrefetch = true
+		}
+	}
 	// A complete bundle with every required model file runs without the
 	// optional ones, such as GPU packs or an upgraded bundle.
-	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0
-	if ready && !older && len(missing) == 0 && len(packs.missing) == 0 {
-		if prefetchModel != nil && offlineSource == "" && !embedassets.IsFaceModel(opts.Model) && opts.DefaultModel == "" {
-			if err := prefetchModel(ctx, result.Executable, opts.Model); err != nil {
-				return Installation{}, err
-			}
-		}
+	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0 && !needPrefetch
+	if ready && !older && len(missing) == 0 && len(packs.missing) == 0 && !needPrefetch {
 		return result, nil
 	}
 	var pinnedBundle embedassets.Bundle
@@ -242,6 +263,9 @@ func installWithHooks(
 		size := modelBytes + packs.bytes
 		if !ready || older {
 			size += bundleDownloadBytes
+		}
+		if needPrefetch {
+			size += defaultModelDownloadBytes
 		}
 		if opts.Confirm == nil {
 			if canFallback {
@@ -378,6 +402,7 @@ func installWithHooks(
 	activeBundle := filepath.Dir(result.Executable)
 	// When a bundle was just installed or upgraded, probe hardware now so
 	// optional NVIDIA packs can be offered before returning.
+	skipPacks := false
 	if (!ready || older) && planPacks != nil {
 		packs, err = planPacks(ctx, activeBundle)
 		if err != nil {
@@ -385,21 +410,21 @@ func installWithHooks(
 		}
 		if len(packs.missing) > 0 && offlineSource == "" {
 			if opts.Confirm == nil {
-				return result, nil
-			}
-			ok, confirmErr := opts.Confirm(ctx, packs.bytes)
-			if confirmErr != nil {
-				if ctx.Err() != nil {
-					return Installation{}, confirmErr
+				skipPacks = true
+			} else {
+				ok, confirmErr := opts.Confirm(ctx, packs.bytes)
+				if confirmErr != nil {
+					if ctx.Err() != nil {
+						return Installation{}, confirmErr
+					}
+					skipPacks = true
+				} else if !ok {
+					skipPacks = true
 				}
-				return result, nil
-			}
-			if !ok {
-				return result, nil
 			}
 		}
 	}
-	if len(packs.missing) > 0 {
+	if !skipPacks && len(packs.missing) > 0 {
 		if offlineSource != "" {
 			if err := checkSourceDirAssets(offlineSource, false, embedassets.Bundle{}, nil, nil, packs.missing); err != nil {
 				return Installation{}, err
@@ -438,15 +463,84 @@ func installWithHooks(
 					counter.report(counter.downloaded, counter.total)
 				}
 			}
-			return result, nil
 		}
 	}
-	if prefetchModel != nil && offlineSource == "" && !embedassets.IsFaceModel(opts.Model) && opts.DefaultModel == "" {
-		if err := prefetchModel(ctx, result.Executable, opts.Model); err != nil {
-			return Installation{}, err
+	if needPrefetch {
+		// On a fresh install the bundle was not yet available for the initial
+		// offline check; re-check offline before downloading in case the HF
+		// cache already holds the model.
+		alreadyCached := false
+		if !ready {
+			if err := prefetchModel(ctx, result.Executable, prefetchRef, true); err == nil {
+				alreadyCached = true
+			} else if ctx.Err() != nil {
+				return Installation{}, ctx.Err()
+			}
+		}
+		if !alreadyCached {
+			if err := prefetchModel(ctx, result.Executable, prefetchRef, false); err != nil {
+				return Installation{}, err
+			}
 		}
 	}
 	return result, nil
+}
+
+func isOfflineEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LLAMA_ARG_OFFLINE"))) {
+	case "1", "true", "yes", "y", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// prefetchModelRef returns the Hugging Face reference Install should prefetch
+// into llama.cpp's cache, or "" when no network prefetch applies (face installs,
+// offline/SourceDir installs, local GGUF paths, or ollama: names).
+func prefetchModelRef(opts InstallOptions) string {
+	if strings.TrimSpace(opts.SourceDir) != "" || isOfflineEnv() {
+		return ""
+	}
+	if embedassets.IsFaceModel(opts.Model) {
+		return ""
+	}
+	if def := strings.TrimSpace(opts.DefaultModel); def != "" {
+		if embedassets.IsOllamaRef(def) || embedassets.LooksLikeLocalPath(def) || embedassets.IsExistingLocalFile(def) {
+			return ""
+		}
+		if embedassets.IsDefaultTextAlias(def) {
+			return embedassets.DefaultTextHFRef
+		}
+		return def
+	}
+	if mod := strings.TrimSpace(opts.Model); mod != "" {
+		if embedassets.IsOllamaRef(mod) || embedassets.LooksLikeLocalPath(mod) || embedassets.IsExistingLocalFile(mod) {
+			return ""
+		}
+	}
+	return embedassets.DefaultTextHFRef
+}
+
+func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {
+	args := []string{"-resolve-model", ref}
+	if offline {
+		args = append(args, "-offline")
+	}
+	cmd := consolewindow.CommandContext(ctx, executable, args...)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("resolve model %s: %w: %s", ref, err, detail)
+		}
+		return fmt.Errorf("resolve model %s: %w", ref, err)
+	}
+	return nil
 }
 
 func validateLocalOverride(defaultModel string) error {

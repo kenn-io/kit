@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1002,5 +1005,321 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 			SourceDir:    t.TempDir(),
 		}, blockedClient, resolveBundle, nil, nil)
 		require.ErrorContains(t, err, "not a GGUF file")
+	})
+}
+
+func runResolveModelHelper(args []string) int {
+	flags := flag.NewFlagSet("kennembed", flag.ContinueOnError)
+	ref := flags.String("resolve-model", "", "")
+	offline := flags.Bool("offline", false, "")
+	if flags.Parse(args) != nil || *ref == "" {
+		return 2
+	}
+	cacheDir := os.Getenv("KIT_EMBEDLOCAL_TEST_CACHE")
+	if cacheDir == "" {
+		fmt.Fprintln(os.Stderr, "KIT_EMBEDLOCAL_TEST_CACHE is required")
+		return 3
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 3
+	}
+	logFile, err := os.OpenFile(filepath.Join(cacheDir, "calls.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err == nil {
+		_, _ = fmt.Fprintf(logFile, "%s offline=%t\n", *ref, *offline)
+		_ = logFile.Close()
+	}
+	sum := sha256.Sum256([]byte(*ref))
+	marker := filepath.Join(cacheDir, hex.EncodeToString(sum[:])+".gguf")
+	if *offline {
+		if _, err := os.Stat(marker); err == nil {
+			fmt.Fprintln(os.Stdout, marker)
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, "model not found in cache (offline)")
+		return 1
+	}
+	if hangFile := os.Getenv("KIT_EMBEDLOCAL_TEST_HANG"); hangFile != "" {
+		_ = os.WriteFile(hangFile, []byte("started"), 0o600)
+		select {}
+	}
+	if err := os.WriteFile(marker, append([]byte("GGUF"), make([]byte, 16)...), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 4
+	}
+	fmt.Fprintln(os.Stdout, marker)
+	return 0
+}
+
+func stageSelfBundle(t *testing.T, dataDir string) {
+	t.Helper()
+	bundleDir := filepath.Join(dataDir, "bin", embedassets.BundleTag)
+	require.NoError(t, os.MkdirAll(bundleDir, 0o700))
+	for _, name := range pinnedNativeFiles(t) {
+		require.NoError(t, os.WriteFile(filepath.Join(bundleDir, name), []byte("fixture"), 0o755))
+	}
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	binBytes, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, embedassets.ExecutableName()), binBytes, 0o755))
+}
+
+func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
+	t.Run("default install fetches nomic via subprocess then reuses offline", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		dataDir := t.TempDir()
+		stageSelfBundle(t, dataDir)
+
+		var confirmed int64
+		inst, err := Install(t.Context(), InstallOptions{
+			DataDir: dataDir,
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				confirmed = size
+				return true, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dataDir, "bin", embedassets.BundleTag, embedassets.ExecutableName()), inst.Executable)
+		assert.Equal(t, int64(defaultModelDownloadBytes), confirmed)
+
+		calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+		require.NoError(t, err)
+		assert.Equal(t,
+			embedassets.DefaultTextHFRef+" offline=true\n"+embedassets.DefaultTextHFRef+" offline=false\n",
+			string(calls),
+		)
+
+		// Second Install finds the model offline without asking Confirm or downloading.
+		again, err := Install(t.Context(), InstallOptions{
+			DataDir: dataDir,
+			Confirm: func(context.Context, int64) (bool, error) {
+				require.FailNow(t, "already-cached default model must reuse offline without Confirm")
+				return false, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, inst, again)
+	})
+
+	t.Run("DefaultModel HF ref prefetches that model instead of nomic", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		dataDir := t.TempDir()
+		stageSelfBundle(t, dataDir)
+
+		const customRef = "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
+		_, err := Install(t.Context(), InstallOptions{
+			DataDir:      dataDir,
+			DefaultModel: customRef,
+			Confirm:      func(context.Context, int64) (bool, error) { return true, nil },
+		})
+		require.NoError(t, err)
+
+		calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+		require.NoError(t, err)
+		assert.Equal(t,
+			customRef+" offline=true\n"+customRef+" offline=false\n",
+			string(calls),
+		)
+	})
+
+	t.Run("uncached default model requires confirmation before download", func(t *testing.T) {
+		for _, mode := range []string{"nil confirm", "declined"} {
+			t.Run(mode, func(t *testing.T) {
+				cacheDir := t.TempDir()
+				t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
+				t.Setenv("LLAMA_ARG_OFFLINE", "")
+				dataDir := t.TempDir()
+				stageSelfBundle(t, dataDir)
+
+				opts := InstallOptions{DataDir: dataDir}
+				if mode == "declined" {
+					opts.Confirm = func(_ context.Context, size int64) (bool, error) {
+						assert.Equal(t, int64(defaultModelDownloadBytes), size)
+						return false, nil
+					}
+				}
+				_, err := Install(t.Context(), opts)
+				require.Error(t, err)
+				calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+				require.NoError(t, err)
+				assert.Equal(t, embedassets.DefaultTextHFRef+" offline=true\n", string(calls), "online download must not run without approval")
+			})
+		}
+	})
+
+	t.Run("caller cancellation stops resolve-model subprocess", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		hangMarker := filepath.Join(t.TempDir(), "started")
+		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
+		t.Setenv("KIT_EMBEDLOCAL_TEST_HANG", hangMarker)
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		dataDir := t.TempDir()
+		stageSelfBundle(t, dataDir)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := Install(ctx, InstallOptions{
+				DataDir: dataDir,
+				Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+			})
+			done <- err
+		}()
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(hangMarker)
+			return err == nil
+		}, 5*time.Second, 10*time.Millisecond)
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+
+	t.Run("exported Install confirms bundle plus default model bytes on fresh text install", func(t *testing.T) {
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		var asked int64
+		_, err := Install(t.Context(), InstallOptions{
+			DataDir: t.TempDir(),
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				asked = size
+				return false, nil
+			},
+		})
+		require.ErrorContains(t, err, "declined")
+		assert.Equal(t, int64(bundleDownloadBytes+defaultModelDownloadBytes), asked)
+
+		// Local DefaultModel skips HF prefetch, so Confirm asks only for the bundle.
+		localGGUF := filepath.Join(t.TempDir(), "local.gguf")
+		require.NoError(t, os.WriteFile(localGGUF, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
+		_, err = Install(t.Context(), InstallOptions{
+			DataDir:      t.TempDir(),
+			DefaultModel: localGGUF,
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				asked = size
+				return false, nil
+			},
+		})
+		require.ErrorContains(t, err, "declined")
+		assert.Equal(t, int64(bundleDownloadBytes), asked)
+	})
+}
+
+func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
+	t.Run("fresh install prefetches after bundle and survives declined GPU pack", func(t *testing.T) {
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		client, bundle, _, _, _ := installFixture(t, "", nil)
+		pack := embedassets.GPUPack{
+			Name:    embedassets.PackLlamaCUDA,
+			Kind:    embedassets.PackKindLlamaBackend,
+			GOOS:    runtime.GOOS,
+			GOARCH:  runtime.GOARCH,
+			Library: "libggml-cuda.so",
+			Archives: []embedassets.Asset{{
+				Name:   "cuda.tar.gz",
+				URL:    "https://example.invalid/cuda.tar.gz",
+				Digest: strings.Repeat("a", 64),
+				Size:   12345,
+			}},
+		}
+		planner := func(_ context.Context, b string) (packPlan, error) {
+			return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
+		}
+		var confirms []int64
+		var prefetches []string
+		prefetch := func(_ context.Context, exe, ref string, offline bool) error {
+			assert.FileExists(t, exe)
+			prefetches = append(prefetches, fmt.Sprintf("%s offline=%t", ref, offline))
+			if offline {
+				return errors.New("cache miss")
+			}
+			return nil
+		}
+		_, err := installWithHooks(t.Context(), InstallOptions{
+			DataDir: t.TempDir(),
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				confirms = append(confirms, size)
+				// Approve initial bundle+model install, decline optional GPU pack.
+				return len(confirms) == 1, nil
+			},
+		}, client, bundle, nil, planner, prefetch)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{bundleDownloadBytes + defaultModelDownloadBytes, 12345}, confirms)
+		assert.Equal(t, []string{
+			embedassets.DefaultTextHFRef + " offline=true",
+			embedassets.DefaultTextHFRef + " offline=false",
+		}, prefetches)
+	})
+
+	t.Run("skips prefetch for local path, ollama, face, offline env, and SourceDir", func(t *testing.T) {
+		localGGUF := filepath.Join(t.TempDir(), "custom.gguf")
+		require.NoError(t, os.WriteFile(localGGUF, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
+
+		ollamaDir := t.TempDir()
+		t.Setenv("OLLAMA_MODELS", ollamaDir)
+		blobBytes := append([]byte{'G', 'G', 'U', 'F', 3, 0, 0, 0}, make([]byte, 32)...)
+		blobSum := sha256.Sum256(blobBytes)
+		digest := "sha256:" + hex.EncodeToString(blobSum[:])
+		blobPath := filepath.Join(ollamaDir, "blobs", "sha256-"+hex.EncodeToString(blobSum[:]))
+		require.NoError(t, os.MkdirAll(filepath.Dir(blobPath), 0o700))
+		require.NoError(t, os.WriteFile(blobPath, blobBytes, 0o600))
+		manifestPath := filepath.Join(ollamaDir, "manifests", "registry.ollama.ai", "library", "demo", "latest")
+		require.NoError(t, os.MkdirAll(filepath.Dir(manifestPath), 0o700))
+		require.NoError(t, os.WriteFile(manifestPath, []byte(`{"schemaVersion":2,"layers":[{"mediaType":"application/vnd.ollama.image.model","digest":"`+digest+`","size":40}]}`), 0o600))
+
+		for _, tc := range []struct {
+			name       string
+			opts       InstallOptions
+			offlineEnv string
+			sourceDir  bool
+		}{
+			{name: "local DefaultModel", opts: InstallOptions{DefaultModel: localGGUF}},
+			{name: "ollama DefaultModel", opts: InstallOptions{DefaultModel: "ollama:demo"}},
+			{name: "local Model", opts: InstallOptions{Model: localGGUF}},
+			{name: "ollama Model", opts: InstallOptions{Model: "ollama:demo"}},
+			{name: "FaceModel", opts: InstallOptions{Model: FaceModel}},
+			{name: "LLAMA_ARG_OFFLINE", opts: InstallOptions{}, offlineEnv: "1"},
+			{name: "SourceDir", opts: InstallOptions{}, sourceDir: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("LLAMA_ARG_OFFLINE", tc.offlineEnv)
+				client, bundle, _, _, _ := installFixture(t, "", nil)
+				opts := tc.opts
+				opts.DataDir = t.TempDir()
+				opts.Confirm = func(_ context.Context, size int64) (bool, error) {
+					assert.Equal(t, int64(bundleDownloadBytes), size)
+					return true, nil
+				}
+				if tc.sourceDir {
+					nativeFiles := pinnedNativeFiles(t)
+					bundleName, bundleBytes, bundleDigest := makeBundleArchiveBytes(t, nativeFiles)
+					srcDir := t.TempDir()
+					require.NoError(t, os.WriteFile(filepath.Join(srcDir, bundleName), bundleBytes, 0o600))
+					opts.SourceDir = srcDir
+					opts.Confirm = nil
+					bundle = func() (embedassets.Bundle, error) {
+						return embedassets.Bundle{
+							Asset: embedassets.Asset{
+								Name:   bundleName,
+								URL:    "https://example.invalid/" + bundleName,
+								Digest: bundleDigest,
+								Size:   int64(len(bundleBytes)),
+							},
+							NativeFiles: slices.Clone(nativeFiles),
+						}, nil
+					}
+				}
+				prefetchCalled := false
+				_, err := installWithHooks(t.Context(), opts, client, bundle, nil, nil, func(context.Context, string, string, bool) error {
+					prefetchCalled = true
+					return errors.New("prefetch must not be called")
+				})
+				require.NoError(t, err)
+				assert.False(t, prefetchCalled)
+			})
+		}
 	})
 }
