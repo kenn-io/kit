@@ -90,9 +90,11 @@
   uninstall drops the record after it. Check never writes the sidecar, script
   profiles keep none, and applications should have version control ignore a
   workspace config's sidecar.
-- With `AdoptMatchingArguments`, an unrecorded marker command is owned when its event, scope, and every command variant's argument words match the registration, regardless of executable path.
-- Script profiles ignore `AdoptMatchingArguments`.
-- The interim record includes claimed old commands during the config write.
+- With `AdoptMatchingArguments`, treat an unrecorded marker command as owned
+  when its event, scope, and every command variant's argument words match the
+  registration, whatever its executable path.
+- Ignore `AdoptMatchingArguments` in script profiles.
+- Add adopted old commands to the interim record before the config write.
 - Claude exec-form hooks store the executable in `command` and its arguments
   in `args`. Install validation and removal must both match the marker against
   `command` and `args` joined by single spaces, while ownership fingerprints
