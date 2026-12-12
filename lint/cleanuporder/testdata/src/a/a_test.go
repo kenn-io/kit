@@ -82,6 +82,16 @@ func TestCleanupArgumentIsNotBackgroundUse(t *testing.T) {
 	defer db.Close()
 }
 
+func logWithNameDuringCleanup(t *testing.T, db *database) {
+	t.Cleanup(func() { t.Logf("%p %s", db, t.Name()) })
+}
+
+func TestCleanupMixedLogArguments(t *testing.T) {
+	db := &database{}
+	logWithNameDuringCleanup(t, db)
+	defer db.Close()
+}
+
 func logPingDuringCleanup(t *testing.T, db *database) {
 	t.Cleanup(func() { t.Log(db.Ping()) })
 }
