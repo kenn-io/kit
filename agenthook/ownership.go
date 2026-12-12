@@ -21,7 +21,7 @@ var ErrForeignHook = errors.New("agent hook config holds hooks this application 
 
 // ForeignHook is a marker registration the application did not write. Event
 // is the agent's native event name. CommandWindows is the handler's Windows
-// command when it holds the marker. ManagedBy names the manager a trailing
+// command when present. ManagedBy names the manager a trailing
 // " # <manager>:<entry>" command comment or "_managedBy" field declares.
 type ForeignHook struct {
 	Event          string
@@ -199,11 +199,10 @@ func (o *ownership) marked(text hookText) bool {
 	return false
 }
 
-// foreign names the entry as a ForeignHook, showing its Windows command when
-// that command holds marker.
-func (t hookText) foreign(event, matcher, marker, manager string) ForeignHook {
+// foreign names the entry as a ForeignHook, showing its Windows command when present.
+func (t hookText) foreign(event, matcher, manager string) ForeignHook {
 	h := ForeignHook{Event: event, Matcher: matcher, Command: t.command, ManagedBy: manager}
-	if strings.Contains(t.windows, marker) {
+	if t.windows != "" {
 		h.CommandWindows = t.windows
 	}
 	return h
@@ -255,7 +254,7 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 		return true
 	}
 	if o.marked(text) {
-		o.foreign = append(o.foreign, text.foreign(event, matcher, o.marker, managedBy(text, hook, group)))
+		o.foreign = append(o.foreign, text.foreign(event, matcher, managedBy(text, hook, group)))
 	}
 	return false
 }
