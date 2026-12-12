@@ -698,11 +698,7 @@ func extractTarGzArchive(ctx context.Context, archivePath, destDir string, pack 
 		return err
 	}
 	defer file.Close()
-	var src io.Reader = &contextio.Reader{Context: ctx, Reader: file}
-	if wrap != nil {
-		src = wrap(src)
-	}
-	gz, err := gzip.NewReader(src)
+	gz, err := gzip.NewReader(&contextio.Reader{Context: ctx, Reader: file})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -735,7 +731,11 @@ func extractTarGzArchive(ctx context.Context, archivePath, destDir string, pack 
 		if !wantPackFile(base, pack) {
 			continue
 		}
-		asset, err := writeVerifiedLib(ctx, tr, filepath.Join(destDir, base), base)
+		var src io.Reader = tr
+		if wrap != nil {
+			src = wrap(src)
+		}
+		asset, err := writeVerifiedLib(ctx, src, filepath.Join(destDir, base), base)
 		if err != nil {
 			return err
 		}

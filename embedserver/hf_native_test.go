@@ -374,7 +374,10 @@ func TestNativeHFShimSubprocess(t *testing.T) {
 		assert.Equal(t, want, gotBytes)
 
 		// Offline hit in the same process returns the exact same path.
-		offlineResolved, err := ResolveModel(t.Context(), library, "demo/embed-gguf:Q8_0", true)
+		// A caller can supply a relative path to the same bundle that
+		// inference opens by absolute path.
+		t.Chdir(filepath.Dir(library))
+		offlineResolved, err := ResolveModel(t.Context(), filepath.Base(library), "demo/embed-gguf:Q8_0", true)
 		require.NoError(t, err)
 		assert.Equal(t, resolved, offlineResolved)
 

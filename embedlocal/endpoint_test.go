@@ -82,6 +82,26 @@ func TestEndpointOllamaFallback(t *testing.T) {
 	}
 }
 
+func TestOllamaDiscoveryRequiresRequestedTag(t *testing.T) {
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) || req.Model != TextModel {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ollama.Close()
+	opts := Options{DataDir: t.TempDir(), Model: "nomic-embed-text:v1.5"}
+	local := localServer(t, opts.DataDir, Version)
+	status, err := inspect(t.Context(), opts, ollama.URL)
+	require.NoError(t, err)
+	assert.False(t, status.OllamaAvailable)
+	got, err := endpoint(t.Context(), opts, ollama.URL, time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, local.URL+"/v1", got)
+}
+
 func TestEndpointNotFound(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

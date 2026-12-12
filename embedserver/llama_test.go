@@ -639,12 +639,10 @@ func TestLlamaTokenizeFromGGUF(t *testing.T) {
 			assert.True(t, addSpecial)
 			assert.True(t, parseSpecial)
 			calls++
-			// Simulate needing more space than the initial buffer on call 1.
-			want := []int32{1, 2, 3, 4, 5, 6, 7, 999}
-			if calls == 1 {
+			want := []int32{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 999}
+			if int(maxOut) < len(want) {
 				return -int32(len(want))
 			}
-			require.GreaterOrEqual(t, int(maxOut), len(want))
 			copy(unsafe.Slice(out, len(want)), want)
 			return int32(len(want))
 		}

@@ -89,7 +89,7 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 		return Status{}, err
 	}
 	if embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama {
-		status.OllamaAvailable = probeOllama(ctx, ollama, TextModel)
+		status.OllamaAvailable = probeOllama(ctx, ollama, opts.Model)
 	}
 	if err := ctx.Err(); err != nil {
 		return Status{}, err
