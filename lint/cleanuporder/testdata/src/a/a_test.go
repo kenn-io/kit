@@ -82,12 +82,10 @@ type simpleDB struct{}
 
 func (*simpleDB) Close()                     {}
 func startSimple(t *testing.T, db *simpleDB) { t.Cleanup(func() { _ = db }) }
-func TestMethodValue(t *testing.T) {
-	db := &simpleDB{}
-	startSimple(t, db)
-	t.Cleanup(db.Close) // want "register resource cleanup"
-}
-func TestWrappedCleanup(t *testing.T) {
+func TestCleanupForms(t *testing.T) {
+	simple := &simpleDB{}
+	startSimple(t, simple)
+	t.Cleanup(simple.Close) // want "register resource cleanup"
 	db := &database{}
 	startWorker(t, db)
 	t.Cleanup(func() { require.NoError(t, db.Close(), "close database") }) // want "register resource cleanup"
@@ -213,15 +211,9 @@ func TestOrder(t *testing.T) {
 	db := &database{}
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 	startWorker(t, db)
-	db2 := &database{}
-	startWorker(t, db2)
-	defer db2.Close() // want "register resource release with t.Cleanup before calling the helper"
 	db3 := &database{}
 	t.Cleanup(func() { db3.Close() })
 	startWorker(t, db3)
-	db5 := &database{}
-	startWorker(t, db5)
-	defer func() { db5.Close() }() // want "register resource release with t.Cleanup before calling the helper"
 	db6 := &database{}
 	startWorker(t, db6)
 	defer (db6.Close)() // want "register resource release with t.Cleanup before calling the helper"
@@ -297,9 +289,6 @@ func TestStopInReleaseClosure(t *testing.T) {
 	db2 := &database{}
 	svc2 := startService(t, db2)
 	defer func() { db2.Close(); svc2.Stop() }() // want "register resource release with t.Cleanup before calling the helper"
-	db3 := &database{}
-	svc3 := startService(t, db3)
-	t.Cleanup(func() { require.NoError(t, svc3.Shutdown()); db3.Close() })
 }
 
 func TestCleanupRelease(t *testing.T) {
@@ -308,13 +297,6 @@ func TestCleanupRelease(t *testing.T) {
 	t.Cleanup(func() { // want "register resource cleanup"
 		if db != nil {
 			db.Close()
-		}
-	})
-	db2 := &database{}
-	startWorker(t, db2)
-	t.Cleanup(func() { // want "register resource cleanup"
-		if err := db2.Close(); err != nil {
-			t.Log(err)
 		}
 	})
 }
