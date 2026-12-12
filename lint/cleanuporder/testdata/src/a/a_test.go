@@ -296,3 +296,41 @@ func TestDirectReleases(t *testing.T) {
 	closeErr, stopErr := db5.Close(), svc5.Shutdown() // want "register resource cleanup"
 	_, _ = closeErr, stopErr
 }
+
+func TestConditionalStopBeforeDirectRelease(t *testing.T) {
+	db := &database{}
+	svc := startAliasedService(t, db)
+	ready := t.Name() != ""
+	_ = ready && svc.Shutdown() == nil
+	db.Close() // want "register resource cleanup"
+}
+
+func TestConditionalStopBeforeDeferredRelease(t *testing.T) {
+	db := &database{}
+	svc := startAliasedService(t, db)
+	ready := t.Name() != ""
+	_ = ready || svc.Shutdown() == nil
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
+}
+
+func TestConditionalStopInCleanup(t *testing.T) {
+	db := &database{}
+	svc := startAliasedService(t, db)
+	ready := t.Name() != ""
+	t.Cleanup(func() { _ = ready && (ready || svc.Shutdown() == nil); db.Close() }) // want "register resource cleanup"
+}
+
+func TestConditionalReleaseBeforeStopInCleanup(t *testing.T) {
+	db := &database{}
+	svc := startAliasedService(t, db)
+	ready := t.Name() != ""
+	t.Cleanup(func() { _ = ready && db.Close() == nil; svc.Stop() }) // want "register resource cleanup"
+}
+
+func TestStopInLeftOperand(t *testing.T) {
+	db := &database{}
+	svc := startAliasedService(t, db)
+	ready := t.Name() != ""
+	_ = svc.Shutdown() == nil && ready
+	defer db.Close()
+}
