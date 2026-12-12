@@ -48,6 +48,10 @@ func startLengthDirect(t *testing.T, dir string) {
 	t.Cleanup(func() {})
 }
 
+func startCleanupLength(t *testing.T, dir string) {
+	t.Cleanup(func() { consumeLength(len(dir)) })
+}
+
 func startLengthAssigned(t *testing.T, dir string) {
 	n := len(dir)
 	go consumeLength(n)
@@ -71,6 +75,9 @@ func startShadowedLength(t *testing.T, dir string) {
 }
 
 func TestBackgroundStringLength(t *testing.T) {
+	cleanup := t.TempDir()
+	startCleanupLength(t, cleanup)
+	defer os.RemoveAll(cleanup)
 	direct := t.TempDir()
 	startLengthDirect(t, direct)
 	defer os.RemoveAll(direct)
