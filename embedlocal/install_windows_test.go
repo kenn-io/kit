@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
-
-	"go.kenn.io/kit/internal/embedassets"
 )
 
 func TestInstallWaitsForBusyBundle(t *testing.T) {
@@ -55,7 +53,7 @@ func TestInstallWaitsForBusyBundle(t *testing.T) {
 		require.True(t, held, "the fixture must hold the staged bundle before publication")
 		require.NoError(t, checkBundle(filepath.Dir(result.Executable)))
 		for _, asset := range assets {
-			contents, err := os.ReadFile(filepath.Join(embedassets.ModelDir(result.DataDir), asset.Name))
+			contents, err := os.ReadFile(filepath.Join(testModelDir(result.DataDir), asset.Name))
 			require.NoError(t, err)
 			assert.Equal(t, modelFixture, contents)
 		}

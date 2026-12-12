@@ -38,10 +38,19 @@ func TestBundleNativeParity(t *testing.T) {
 	} else {
 		require.NoError(t, selfupdate.ExtractTarGz(archive, bundle))
 	}
+	for _, name := range embedassets.NativeFiles() {
+		require.FileExists(t, filepath.Join(bundle, name))
+	}
 	executable := filepath.Join(bundle, embedassets.ExecutableName())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, executable, "--data-dir", dir)
+	args := []string{"--data-dir", dir}
+	// Name CI's staged nomic GGUF so the test needs no download.
+	textModel := embedassets.TextModel
+	if staged := filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf"); fileExists(staged) {
+		textModel = staged
+	}
+	command := exec.CommandContext(ctx, executable, args...)
 	command.Dir = t.TempDir()
 	stderr, err := command.StderrPipe()
 	require.NoError(t, err)
@@ -60,7 +69,7 @@ func TestBundleNativeParity(t *testing.T) {
 	go func() { _, _ = io.Copy(io.Discard, stderr); close(drained) }()
 	require.NotEmpty(t, endpoint, "bundle exited before publishing its endpoint")
 	client, err := embedclient.New(embedclient.Options{
-		Model:      embedconfig.Model{Name: "nomic-embed-text", Dimensions: 768, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
+		Model:      embedconfig.Model{Name: textModel, Dimensions: 768, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
 		Deployment: embedconfig.Deployment{BaseURL: endpoint},
 	})
 	require.NoError(t, err)
@@ -87,8 +96,13 @@ func TestBundleNativeParity(t *testing.T) {
 		script := fmt.Sprintf("(Get-Process -Id %d).Modules | ForEach-Object { $_.FileName }", command.Process.Pid)
 		output, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command", script).CombinedOutput()
 		require.NoError(t, err, string(output))
-		for _, name := range embedassets.NativeFiles() {
+		for _, name := range embedassets.ORTNativeFiles() {
 			assert.Contains(t, strings.ToLower(string(output)), strings.ToLower(filepath.Join(filepath.Dir(executable), name)))
 		}
 	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

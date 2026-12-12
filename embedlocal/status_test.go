@@ -25,27 +25,24 @@ func TestInspectFiles(t *testing.T) {
 	for _, asset := range faces {
 		totalFaceBytes += asset.Size
 	}
-	var totalModelBytes int64
-	for _, asset := range embedassets.ModelAssets() {
-		totalModelBytes += asset.Size
-	}
 	for _, tc := range []struct {
 		name, selected, installed string
 		bundle, model             bool
 		cached, otherCached       string
 		bytes                     int64
 	}{
-		{name: "missing directory", bytes: totalModelBytes + bundleDownloadBytes},
-		{name: "complete", bundle: true, model: true},
-		{name: "model missing", bundle: true, bytes: totalModelBytes},
-		{name: "bundle missing", model: true, bytes: bundleDownloadBytes},
-		{name: "faces missing from text installation", selected: FaceModel, bundle: true, model: true, bytes: totalFaceBytes},
-		{name: "text missing from face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true, bytes: totalModelBytes},
+		{name: "missing directory", bytes: bundleDownloadBytes},
+		{name: "complete text bundle", bundle: true},
+		{name: "faces missing from text installation", selected: FaceModel, bundle: true, bytes: totalFaceBytes},
+		{name: "text complete with face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true},
 		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
-		{name: "cached text default", cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
-		{name: "cached text explicit", selected: TextModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
-		{name: "newer cached text", cached: "v0.99.0", model: true},
-		{name: "older and newer cached text", cached: "v0.47.1", otherCached: "v0.99.0", model: true, bytes: bundleDownloadBytes},
+		{name: "cached text default", cached: "v0.47.1", bytes: bundleDownloadBytes},
+		{name: "cached text explicit", selected: TextModel, cached: "v0.47.1", bytes: bundleDownloadBytes},
+		{name: "cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.47.1", bytes: bundleDownloadBytes},
+		{name: "newer cached text", cached: "v0.99.0"},
+		{name: "newer cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.99.0"},
+		{name: "newer cached text v1.5 alias", selected: "nomic-embed-text:v1.5", cached: "v0.99.0"},
+		{name: "older and newer cached text", cached: "v0.47.1", otherCached: "v0.99.0", bytes: bundleDownloadBytes},
 		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,11 +60,15 @@ func TestInspectFiles(t *testing.T) {
 			for _, version := range versions {
 				bundle := filepath.Join(dir, "bin", version)
 				require.NoError(t, os.MkdirAll(bundle, 0o700))
-				for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+				files := embedassets.NativeFiles()
+				if version == embedassets.BundleTag {
+					files = pinnedNativeFiles(t)
+				}
+				for _, name := range append(files, embedassets.ExecutableName()) {
 					require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("fixture"), 0o700))
 				}
 			}
-			if tc.model {
+			if tc.model && tc.installed != "" {
 				model, assets, err := embedassets.SelectedModel(dir, tc.installed)
 				require.NoError(t, err)
 				require.NoError(t, os.MkdirAll(model, 0o700))
@@ -155,11 +156,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 	require.Equal(t, "locked\n", line)
 	got, err := Inspect(t.Context(), Options{DataDir: dir, SkipOllama: true})
 	require.NoError(t, err)
-	wantBytes := int64(bundleDownloadBytes)
-	for _, asset := range embedassets.ModelAssets() {
-		wantBytes += asset.Size
-	}
-	assert.Equal(t, Status{Installing: true, DownloadBytes: wantBytes}, got)
+	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleDownloadBytes}, got)
 	// Returning before stdin closes proves Inspect did not wait on the child's lock.
 	require.NoError(t, stdin.Close())
 	require.NoError(t, cmd.Wait())

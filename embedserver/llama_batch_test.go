@@ -3,6 +3,7 @@
 package embedserver
 
 import (
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -20,13 +21,14 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	dir, library := nativeTextFixture(t)
 	m, err := openModels(dir, library, os.Stderr)
 	require.NoError(t, err)
+	m.env.resolveHF = stagedNomicResolver(dir)
 	local := newLocal(m)
 	defer func() { require.NoError(t, local.Close()) }()
-	_, err = m.textModel(t.Context())
+	tm, err := m.textModel(t.Context())
 	require.NoError(t, err)
 	if m.batchTokens() == 0 {
 		if os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") != "" {
-			require.Fail(t, "the text model runs without batching", m.text.runtime.placement())
+			require.Fail(t, "the text model runs without batching", tm.runtime.placement())
 		}
 		t.Skip("the text model runs on the CPU, one input per call")
 	}
@@ -49,7 +51,7 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	var wg sync.WaitGroup
 	for c := range callers {
 		wg.Go(func() {
-			results[c], _, errs[c] = local.h.embedAll(t.Context(), texts)
+			results[c], _, _, errs[c] = local.h.embedAllFor(t.Context(), "nomic-embed-text", 0, texts)
 		})
 	}
 	wg.Wait()
@@ -72,8 +74,8 @@ func TestNativeGPUBatchParity(t *testing.T) {
 func TestLlamaBatchRejectsOversizedCalls(t *testing.T) {
 	dir, library := nativeTextFixture(t)
 	gpu := openNativeGPUText(t, dir, library)
-	_, err := gpu.inferBatch(t.Context(), [][]int{make([]int, maxTokens), {101, 102}})
-	require.ErrorContains(t, err, "at most 2048 tokens")
+	_, err := gpu.inferBatch(t.Context(), [][]int{make([]int, gpu.maxTokens), {101, 102}})
+	require.ErrorContains(t, err, fmt.Sprintf("at most %d tokens", gpu.maxTokens))
 	_, err = gpu.inferBatch(t.Context(), make([][]int, maxBatchInputs+1))
 	require.ErrorContains(t, err, "inputs per call")
 }

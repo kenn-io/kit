@@ -286,3 +286,50 @@ func TestFaceRunsTextBetweenItems(t *testing.T) {
 		assert.Equal(t, []string{"face 0", "query", "face 1"}, order)
 	})
 }
+
+func TestFaceCancelDoesNotBreakSubsequentRequests(t *testing.T) {
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 8, 4))))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	calls := 0
+	e := &faceEngine{fakeEngine: new(fakeEngine), runFace: func(ctx context.Context, _ image.Image, _ embedclient.FaceBox) ([]float32, error) {
+		calls++
+		if calls == 1 {
+			close(started)
+			<-release
+			return nil, ctx.Err()
+		}
+		v := make([]float32, 512)
+		v[0] = 1
+		return v, nil
+	}}
+	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
+	body, err := json.Marshal(embedclient.FaceRequest{
+		Image: encoded.Bytes(),
+		Boxes: []embedclient.FaceBox{{Width: 0.5, Height: 1}, {X: 0.5, Width: 0.5, Height: 1}},
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w := httptest.NewRecorder()
+		h.faces(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/faces", bytes.NewReader(body)))
+	}()
+	<-started
+	cancel()
+	close(release)
+	<-done
+	assert.Equal(t, 1, calls, "canceled multi-box request must stop before later boxes")
+
+	w := httptest.NewRecorder()
+	h.faces(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/faces", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, w.Code)
+	var result embedclient.FaceResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.Len(t, result.Data, 2)
+	assert.Len(t, result.Data[0].Embedding, 512)
+	assert.Len(t, result.Data[1].Embedding, 512)
+}

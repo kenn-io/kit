@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 type faceCase struct {
@@ -26,8 +27,8 @@ type faceCase struct {
 }
 
 var faceCases = []faceCase{
-	{"yunet.onnx", detectorUnits, "input", "bbox_8", []int64{1, 3, 640, 640}, 6400 * 4},
-	{"glintr100.onnx", recognizerUnits, "data", "1333", []int64{1, 3, 112, 112}, 512},
+	{"yunet.onnx", coreMLDetectorUnits, "input", "bbox_8", []int64{1, 3, 640, 640}, 6400 * 4},
+	{"glintr100.onnx", coreMLRecognizerUnits, "data", "1333", []int64{1, 3, 112, 112}, 512},
 }
 
 func nativeFaceDir(t *testing.T) (library, dir string) {
@@ -63,17 +64,17 @@ func closeORT(t *testing.T, o *ort) {
 }
 
 // stopProfiling writes the profile of a session opened with provider.profile
-// and returns the file's path. Only the CoreML face test reads profiles.
+// and returns the file's path.
 func (o *ort) stopProfiling() (string, error) {
 	var name *byte
-	if err := o.check(o.endProfiling(o.session, o.allocator, &name)); err != nil {
+	if err := o.rt.check(o.rt.endProfiling(o.session, o.rt.allocator, &name)); err != nil {
 		return "", err
 	}
 	if name == nil {
 		return "", errors.New("ONNX Runtime returned no profile file")
 	}
 	path := cString(name)
-	return path, o.check(o.allocatorFree(o.allocator, unsafe.Pointer(name)))
+	return path, o.rt.check(o.rt.allocatorFree(o.rt.allocator, unsafe.Pointer(name)))
 }
 
 // TestNativeFacesCoreML requires the shipped runtime to run each face model
@@ -151,14 +152,23 @@ func TestNativeFaceCPUFallback(t *testing.T) {
 	_, err := openORTWith(library, path, coreML("NoSuchUnits"))
 	require.Error(t, err, "precondition: CoreML refuses the session")
 
-	o, err := openFace(library, path, "NoSuchUnits", &log)
+	env := engineEnv{
+		library:     library,
+		modelFile:   path,
+		probe:       embedgpu.Probe(t.Context()),
+		log:         &log,
+		coreMLUnits: "NoSuchUnits",
+	}
+	o, err := openFaceRuntime(t.Context(), env)
 	require.NoError(t, err)
 	closeORT(t, o)
 	assert.Len(t, c.run(t, o), c.length)
 	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")))
 	assert.Contains(t, log.String(), "running yunet.onnx on the CPU")
 
-	_, err = openFace(library, filepath.Join(t.TempDir(), "missing.onnx"), detectorUnits, &log)
+	env.modelFile = filepath.Join(t.TempDir(), "missing.onnx")
+	env.coreMLUnits = coreMLDetectorUnits
+	_, err = openFaceRuntime(t.Context(), env)
 	require.Error(t, err)
 	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")), "failed CPU load must not log a fallback notice")
 }

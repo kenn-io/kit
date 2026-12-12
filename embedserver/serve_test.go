@@ -71,6 +71,15 @@ func TestServeDiscoveryAndCancellation(t *testing.T) {
 				path, body = "/v1/faces", string(encoded)
 			}
 			store, record, done := startServe(t, ctx, t.TempDir(), active, daemon.Endpoint.ListenContext)
+			assert.Equal(t, "2", record.Version)
+			pingReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, record.Endpoint().BaseURL()+"/api/ping", nil)
+			require.NoError(t, err)
+			pingResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(pingReq)
+			require.NoError(t, err)
+			var pingInfo daemon.PingInfo
+			require.NoError(t, json.UnmarshalRead(pingResp.Body, &pingInfo))
+			require.NoError(t, pingResp.Body.Close())
+			assert.Equal(t, "2", pingInfo.Version)
 			requestDone := startEmbeddingRequest(t, record, path, body)
 			select {
 			case <-entered:
