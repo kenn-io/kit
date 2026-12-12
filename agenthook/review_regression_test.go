@@ -227,3 +227,19 @@ func TestWindowsHostShellTextParsesNatively(t *testing.T) {
 	owner.adopt("event", "", shellText(`D:\new\tool marker`))
 	assert.True(t, owner.previouslyOwned("event", "", shellText(`C:\old\Tool.EXE marker`), nil, nil))
 }
+
+func TestPowerShellLiteralTextEmptyArguments(t *testing.T) {
+	for _, tc := range []struct{ command, want string }{
+		{`--source '' shared-agent-hook-test`, "--source  shared-agent-hook-test"},
+		{`--source "" shared-agent-hook-test`, "--source  shared-agent-hook-test"},
+		{`a''b  c`, "ab c"},
+		{`'x '  y  `, "x  y "},
+	} {
+		text, err := powerShellLiteralText(tc.command)
+		require.NoError(t, err, tc.command)
+		assert.Equal(t, tc.want, text, tc.command)
+	}
+	text, err := powerShellLiteralText(`--source '' shared-agent-hook-test`)
+	require.NoError(t, err)
+	assert.NotContains(t, text, testMarker)
+}

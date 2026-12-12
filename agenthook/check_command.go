@@ -91,19 +91,23 @@ func literalFields(fields ...literalField) string {
 // marker spans them.
 func powerShellLiteralText(command string) (string, error) {
 	var out, word strings.Builder
-	dynamic := false
+	started, dynamic := false, false
 	flush := func() {
+		if !started {
+			return
+		}
 		if dynamic {
 			out.WriteByte(0)
 		} else {
 			out.WriteString(word.String())
 		}
 		word.Reset()
-		dynamic = false
+		started, dynamic = false, false
 	}
 	for i := 0; i < len(command); i++ {
 		switch char := command[i]; {
 		case char == '\'':
+			started = true
 			end := i + 1
 			for ; end < len(command); end++ {
 				if command[end] != '\'' {
@@ -120,6 +124,7 @@ func powerShellLiteralText(command string) (string, error) {
 			}
 			i = end
 		case char == '"':
+			started = true
 			end := i + 1
 			for ; end < len(command); end++ {
 				if command[end] != '"' {
@@ -136,22 +141,23 @@ func powerShellLiteralText(command string) (string, error) {
 			}
 			dynamic = dynamic || strings.ContainsAny(command[i+1:end], "$`")
 			i = end
-		case char == '#' && word.Len() == 0 && !dynamic:
+		case char == '#' && !started:
 			for i < len(command) && command[i] != '\n' {
 				i++
 			}
 			i--
 		case char == ' ' || char == '\t':
-			flush()
-			if out.Len() > 0 && !strings.HasSuffix(out.String(), " ") {
+			if started {
+				flush()
 				out.WriteByte(' ')
 			}
 		case strings.IndexByte("$`", char) >= 0:
-			dynamic = true
+			started, dynamic = true, true
 		case strings.IndexByte(";|&<>(){},@\r\n", char) >= 0:
 			flush()
 			out.WriteByte(0)
 		default:
+			started = true
 			word.WriteByte(char)
 		}
 	}
