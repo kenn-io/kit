@@ -259,6 +259,24 @@ func TestDirectRelease(t *testing.T) {
 	db.Close() // want "register resource cleanup"
 }
 
+func TestReleaseInIfInit(t *testing.T) {
+	db := &database{}
+	startWorker(t, db)
+	if err := db.Close(); err != nil { // want "register resource cleanup"
+		t.Log(err)
+	}
+}
+
+func TestReleaseInCleanupIf(t *testing.T) {
+	db := &database{}
+	startWorker(t, db)
+	t.Cleanup(func() { // want "register resource cleanup"
+		if err := db.Close(); err != nil {
+			t.Log(err)
+		}
+	})
+}
+
 func TestDirectReleaseBeforeStart(t *testing.T) {
 	db := &database{}
 	db.Close()
