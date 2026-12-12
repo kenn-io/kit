@@ -175,7 +175,7 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		return false
 	}
 	for _, stmt := range body.List {
-		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt), func(call *ast.CallExpr) bool {
+		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt, true), func(call *ast.CallExpr) bool {
 			return stops(call) && (!r.direct || call.Pos() < r.pos)
 		}) {
 			return true
@@ -198,11 +198,11 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 			continue
 		}
 		for _, s := range lit.Body.List {
-			for _, call := range nestedStatementCalls(s) {
+			for _, call := range nestedStatementCalls(s, false) {
 				if released(pass, call) == r.object {
 					return false
 				}
-				if stops(call) {
+				if stops(call) && slices.Contains(nestedStatementCalls(s, true), call) {
 					return true
 				}
 			}
@@ -219,16 +219,22 @@ func ifInit(stmt ast.Stmt) ast.Stmt {
 	return stmt
 }
 
-func nestedStatementCalls(stmt ast.Stmt) []*ast.CallExpr {
+// nestedStatementCalls returns the calls in a statement. With always, it skips
+// the right operand of && and ||, which may not run.
+func nestedStatementCalls(stmt ast.Stmt, always bool) []*ast.CallExpr {
 	switch stmt = ifInit(stmt); stmt.(type) {
 	case *ast.ExprStmt, *ast.AssignStmt:
 	default:
 		return nil
 	}
 	var calls []*ast.CallExpr
+	skip := map[ast.Node]bool{}
 	ast.Inspect(stmt, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok {
+		if _, ok := n.(*ast.FuncLit); ok || skip[n] {
 			return false
+		}
+		if b, ok := n.(*ast.BinaryExpr); ok && always && (b.Op == token.LAND || b.Op == token.LOR) {
+			skip[b.Y] = true
 		}
 		if call, ok := n.(*ast.CallExpr); ok {
 			calls = append(calls, call)
@@ -416,7 +422,7 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 		}
 	case *ast.FuncLit:
 		for _, s := range x.Body.List {
-			for _, call := range nestedStatementCalls(s) {
+			for _, call := range nestedStatementCalls(s, false) {
 				seen[released(pass, call)] = true
 			}
 		}
