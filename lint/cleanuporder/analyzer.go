@@ -8,6 +8,7 @@
 // Components started with a captured parent test inside a subtest are not followed.
 // Any other object's Stop, Shutdown, or Wait after the helper call counts as stopping the component, so unrelated stops can hide a warning.
 // Releases inside nested functions in a cleanup callback are not followed.
+// Resource uses in uncalled closures can be missed.
 package cleanuporder
 
 import (

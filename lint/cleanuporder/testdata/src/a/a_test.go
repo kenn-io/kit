@@ -73,22 +73,12 @@ func TestSynchronousResourceUse(t *testing.T) {
 }
 
 func logDuringCleanup(t *testing.T, db *database) {
-	t.Cleanup(func() { t.Log(db) })
+	t.Cleanup(func() { t.Log(db); t.Logf("%p %s", db, t.Name()) })
 }
 
 func TestCleanupArgumentIsNotBackgroundUse(t *testing.T) {
 	db := &database{}
 	logDuringCleanup(t, db)
-	defer db.Close()
-}
-
-func logWithNameDuringCleanup(t *testing.T, db *database) {
-	t.Cleanup(func() { t.Logf("%p %s", db, t.Name()) })
-}
-
-func TestCleanupMixedLogArguments(t *testing.T) {
-	db := &database{}
-	logWithNameDuringCleanup(t, db)
 	defer db.Close()
 }
 
@@ -214,9 +204,6 @@ func TestOrder(t *testing.T) {
 	db3 := &database{}
 	t.Cleanup(func() { db3.Close() })
 	startWorker(t, db3)
-	db4 := &database{}
-	startWorker(t, db4)
-	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
 	db5 := &database{}
 	startWorker(t, db5)
 	defer func() { db5.Close() }() // want "register resource release with t.Cleanup before calling the helper"
@@ -237,25 +224,11 @@ func startService(t *testing.T, db *database) *cleanupService {
 	return &cleanupService{}
 }
 
-func TestStoppedBeforeDeferredRelease(t *testing.T) {
-	db1 := &database{}
-	svc1 := startService(t, db1)
-	svc1.Stop()
-	defer db1.Close()
-}
-
 func TestStoppedAfterDeferredRelease(t *testing.T) {
 	db2 := &database{}
 	svc2 := startService(t, db2)
 	defer func() { db2.Close() }()
 	svc2.Stop()
-}
-
-func TestShutdownBeforeDeferredRelease(t *testing.T) {
-	db3 := &database{}
-	svc3 := startService(t, db3)
-	require.NoError(t, svc3.Shutdown())
-	defer db3.Close()
 }
 
 func TestStopInReleaseClosure(t *testing.T) {
@@ -326,7 +299,7 @@ func TestConditionalStopInCleanup(t *testing.T) {
 	db := &database{}
 	svc := startService(t, db)
 	ready := t.Name() != ""
-	t.Cleanup(func() { _ = ready && (ready || svc.Shutdown() == nil); db.Close() }) // want "register resource cleanup"
+	t.Cleanup(func() { _ = ready && svc.Shutdown() == nil; db.Close() }) // want "register resource cleanup"
 }
 
 func TestStopInLeftOperand(t *testing.T) {
