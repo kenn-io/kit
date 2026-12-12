@@ -16,9 +16,12 @@ import (
 )
 
 // Options configures the foreground server. DataDir defaults to DefaultDir,
-// Listen defaults to 127.0.0.1:0, and Library defaults beside the executable.
+// Listen defaults to 127.0.0.1:0, Library defaults beside the executable, and
+// DefaultModel names the text model a request with an empty model gets. It
+// defaults to the built-in nomic model and never changes what the
+// nomic-embed-text names mean.
 // Runtime records use the kit-embed prefix in DataDir.
-type Options struct{ DataDir, Listen, Library string }
+type Options struct{ DataDir, Listen, Library, DefaultModel string }
 
 // DefaultDir returns the shared per-user embeddings data directory.
 func DefaultDir() (string, error) {
@@ -30,8 +33,8 @@ func DefaultDir() (string, error) {
 // and waits for active inference before native cleanup. Serve prints any
 // returned error to stderr.
 func Serve(ctx context.Context, opts Options) error {
-	load := func(_ context.Context, dir, library string) (engine, error) {
-		return openModels(dir, library, os.Stderr)
+	load := func(ctx context.Context, dir, library string) (engine, error) {
+		return openModelsContext(ctx, dir, library, opts.DefaultModel, os.Stderr)
 	}
 	return serve(ctx, opts, load, daemon.Endpoint.ListenContext)
 }
@@ -108,7 +111,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	local := newLocal(engine)
 	embeddings := local.h
 	embeddings.log = os.Stderr
-	kitHandler := Handler(local, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"})
+	kitHandler := localModelHandler(local)
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -34,8 +34,8 @@ func stage() error {
 	defer base.CloseIdleConnections()
 	client := *base
 	client.Transport = fixtureTransport{base.Transport}
-	for _, model := range []string{embedassets.TextModel, embedassets.FaceModel} {
-		path, assets, err := embedassets.SelectedModel(dir, model)
+	for _, spec := range embedassets.Catalog() {
+		path, assets, err := embedassets.SelectedModel(dir, spec.Name)
 		if err != nil {
 			return err
 		}
@@ -47,6 +47,19 @@ func stage() error {
 				return fmt.Errorf("stage %s: %w", asset.Name, err)
 			}
 		}
+	}
+	// Stage the nomic-embed-text GGUF fixture for native text parity tests.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	nomicFixture := embedassets.Asset{
+		Name:   "nomic-embed-text-v1.5.f16.gguf",
+		URL:    "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/0188c9bf409793f810680a5a431e7b899c46104c/nomic-embed-text-v1.5.f16.gguf",
+		Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb",
+		Size:   274290560,
+	}
+	if err := embedassets.CacheAsset(context.Background(), &client, dir, nomicFixture); err != nil {
+		return fmt.Errorf("stage %s: %w", nomicFixture.Name, err)
 	}
 	manifest, err := os.Open("embedserver/testdata/faces/sources.tsv")
 	if err != nil {

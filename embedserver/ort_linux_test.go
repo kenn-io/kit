@@ -23,7 +23,7 @@ func TestNativeThreadLimit(t *testing.T) {
 	defer runtime.GOMAXPROCS(previous)
 	before, err := os.ReadDir("/proc/self/task")
 	require.NoError(t, err)
-	e, err := loadModel(t.Context(), dir, library)
+	e, err := loadNativeModel(t.Context(), dir, library)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, e.Close()) }()
 	after, err := os.ReadDir("/proc/self/task")

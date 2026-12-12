@@ -108,17 +108,22 @@ func (h *handler) embedFace(ctx context.Context, preview image.Image, box embedc
 
 func (h *handler) availableModels(w http.ResponseWriter, r *http.Request) {
 	available := []string{}
+	defaultModel := ""
 	if m, ok := h.engine.(*models); ok {
-		for _, name := range []string{embedassets.TextModel, embedassets.FaceModel} {
-			if embedassets.ModelAvailable(m.dir, name) {
-				available = append(available, name)
+		available = append(available, embedassets.TextModel)
+		defaultModel = m.defaultModel
+		for _, spec := range embedassets.Catalog() {
+			if embedassets.ModelAvailable(m.dir, spec.Name) {
+				available = append(available, spec.Name)
 			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.MarshalWrite(w, struct {
 		Models []string `json:"models"`
-	}{available}); err != nil {
+		// Default is the canonical model a request with no model name gets.
+		Default string `json:"default,omitempty"`
+	}{available, defaultModel}); err != nil {
 		_, _ = fmt.Fprintf(h.log, "encode models: %v\n", err)
 	}
 }
