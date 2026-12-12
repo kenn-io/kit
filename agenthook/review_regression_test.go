@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -185,4 +186,44 @@ func TestPowerShellLiteralKeepsExpansionBoundaries(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, text, testMarker)
 	assert.Contains(t, text, "--source a'b c d")
+}
+
+func TestPowerShellCompoundMarkerSpellings(t *testing.T) {
+	for _, tc := range []struct{ name, windows string }{
+		{"extra spaces", `& 'C:\old\tool.exe' run;  & 'C:\old\tool.exe'  --source   'shared-agent-hook-test'`},
+		{"comment with apostrophe", `& 'C:\old\tool.exe' run; & 'C:\old\tool.exe' --source 'shared-agent-hook-test' # don't duplicate`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":`+strconv.Quote(tc.windows)+`}`)
+			opts := claudeOptions(path)
+			opts.AdoptMatchingArguments = true
+			_, err := Install(AgentClaude, opts)
+			require.ErrorIs(t, err, ErrForeignHook)
+		})
+	}
+}
+
+func TestPowerShellLiteralTextRules(t *testing.T) {
+	text, err := powerShellLiteralText(`other "shared-agent-hook-""test"`)
+	require.NoError(t, err)
+	assert.NotContains(t, text, "shared-agent-hook-test")
+	assert.Contains(t, text, `shared-agent-hook-"test`)
+
+	text, err = powerShellLiteralText("a#b # skip 'this\nc")
+	require.NoError(t, err)
+	assert.Equal(t, "a#b \x00c", strings.ReplaceAll(text, "\n", "\x00"))
+	_, err = powerShellLiteralText(`'open # not a comment`)
+	require.Error(t, err)
+}
+
+func TestExpansionSourceTextIsNotMarker(t *testing.T) {
+	owner := &ownership{marker: "MYAPP_HOOK run", matchArgs: true}
+	assert.False(t, owner.marked("event", "", shellText(`other $MYAPP_HOOK 'run'`)))
+}
+
+func TestWindowsHostShellTextParsesNatively(t *testing.T) {
+	setWindowsHost(t)
+	owner := &ownership{marker: "marker", matchArgs: true}
+	owner.adopt("event", "", shellText(`D:\new\tool marker`))
+	assert.True(t, owner.previouslyOwned("event", "", shellText(`C:\old\Tool.EXE marker`), nil, nil))
 }

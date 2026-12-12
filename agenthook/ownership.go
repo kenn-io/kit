@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -130,7 +131,7 @@ type hookText struct {
 }
 
 func shellText(command string) hookText {
-	return hookText{command: command, markers: []string{command}, shell: []string{command}, variants: []func() ([]string, error){func() ([]string, error) { return posixHookWords(command) }}, literal: func() (string, error) { return posixLiteralText(command) }}
+	return hookText{command: command, markers: []string{command}, shell: []string{command}, fold: []bool{windowsHost}, variants: []func() ([]string, error){func() ([]string, error) { return nativeHookWords(command) }}, literal: func() (string, error) { return nativeLiteralText(command) }}
 }
 
 // print returns the text an entry's fingerprint covers.
@@ -206,11 +207,26 @@ func (t hookText) parsedContains(marker string) bool {
 			continue
 		}
 		words, err := parse()
-		if err == nil && strings.Contains(strings.Join(words, " "), marker) {
+		if err == nil && strings.Contains(strings.Join(slices.Collect(expansionBoundaries(words)), " "), marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// expansionBoundaries yields words with each expanded one, tagged by a leading
+// NUL, replaced by a lone NUL so its source text never matches a marker.
+func expansionBoundaries(words []string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, word := range words {
+			if strings.HasPrefix(word, "\x00") {
+				word = "\x00"
+			}
+			if !yield(word) {
+				return
+			}
+		}
+	}
 }
 
 // foreign names the entry as a ForeignHook, showing its Windows command when

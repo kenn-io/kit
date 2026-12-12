@@ -120,20 +120,35 @@ func powerShellLiteralText(command string) (string, error) {
 			}
 			i = end
 		case char == '"':
-			end := strings.IndexByte(command[i+1:], '"')
-			if end < 0 {
+			end := i + 1
+			for ; end < len(command); end++ {
+				if command[end] != '"' {
+					word.WriteByte(command[end])
+				} else if end+1 < len(command) && command[end+1] == '"' {
+					word.WriteByte('"')
+					end++
+				} else {
+					break
+				}
+			}
+			if end >= len(command) {
 				return "", errors.New("hook command has an unterminated quote")
 			}
-			quoted := command[i+1 : i+1+end]
-			dynamic = dynamic || strings.ContainsAny(quoted, "$`")
-			word.WriteString(quoted)
-			i += end + 1
+			dynamic = dynamic || strings.ContainsAny(command[i+1:end], "$`")
+			i = end
+		case char == '#' && word.Len() == 0 && !dynamic:
+			for i < len(command) && command[i] != '\n' {
+				i++
+			}
+			i--
 		case char == ' ' || char == '\t':
 			flush()
-			out.WriteByte(' ')
+			if out.Len() > 0 && !strings.HasSuffix(out.String(), " ") {
+				out.WriteByte(' ')
+			}
 		case strings.IndexByte("$`", char) >= 0:
 			dynamic = true
-		case strings.IndexByte(";|&<>(){},@#\r\n", char) >= 0:
+		case strings.IndexByte(";|&<>(){},@\r\n", char) >= 0:
 			flush()
 			out.WriteByte(0)
 		default:
@@ -196,6 +211,32 @@ func windowsHookWords(command string) ([]string, error) {
 		words = append(words, word.String())
 	}
 	return words, nil
+}
+
+// nativeHookWords splits a command the harness runs through the host's own
+// shell: a command line on Windows, POSIX elsewhere.
+func nativeHookWords(command string) ([]string, error) {
+	if windowsHost {
+		return windowsHookWords(command)
+	}
+	return posixHookWords(command)
+}
+
+func nativeLiteralText(command string) (string, error) {
+	if !windowsHost {
+		return posixLiteralText(command)
+	}
+	words, err := windowsHookWords(command)
+	return strings.Join(words, " "), err
+}
+
+// agyHookWords splits an Antigravity command, which Windows passes to cmd.exe.
+// https://antigravity.google/releases?tab=cli&version=1.5.8
+func agyHookWords(command string) ([]string, error) {
+	if windowsHost {
+		return windowsHookWords(strings.TrimSpace(command))
+	}
+	return posixHookWords(command)
 }
 
 // executableName returns an executable's file name without its directory. A
