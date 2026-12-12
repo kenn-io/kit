@@ -16,7 +16,7 @@ func (*database) Close() error               { return nil }
 func startWorker(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
 func TestOrder(t *testing.T) {
 	db := &database{}
-	defer db.Close() // want "use t.Cleanup instead of defer"
+	defer db.Close() // want "use t.Cleanup instead of defer so the release runs after the helper.s cleanup"
 	startWorker(t, db)
 	db3 := &database{}
 	t.Cleanup(func() { db3.Close() })

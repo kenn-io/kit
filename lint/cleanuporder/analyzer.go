@@ -4,10 +4,8 @@
 // A variable reassigned between a release and a helper call is treated as one resource; use a separate variable for the second.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
-// Review fields of returned components, including t.TempDir paths, direct releases,
-// functions with several test parameters, closures invoked in place, conditional
-// registrations, helper calls and releases in nested blocks, subtest closures using
-// the outer test, cross-package helpers, and stop functions by hand.
+// A defer or t.Cleanup closure that stops or waits for the component before releasing the resource still warns.
+// A helper using one result from a multi-result call can cause a false warning for another argument.
 package cleanuporder
 
 import (
@@ -140,7 +138,7 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 				continue
 			}
 			if r.deferred {
-				pass.Reportf(r.pos, "use t.Cleanup instead of defer, registered before starting the component")
+				pass.Reportf(r.pos, "use t.Cleanup instead of defer so the release runs after the helper's cleanup")
 			} else if r.pos > c.pos {
 				pass.Reportf(r.pos, "register resource cleanup before starting the component")
 			} else {
