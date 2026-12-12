@@ -189,8 +189,8 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		case *ast.DeferStmt:
 			lit, _ = ast.Unparen(x.Call.Fun).(*ast.FuncLit)
 		case *ast.ExprStmt:
-			if call, ok := x.X.(*ast.CallExpr); ok && len(call.Args) > 0 {
-				lit, _ = ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit)
+			if call, ok := x.X.(*ast.CallExpr); ok && len(call.Args) == 1 {
+				lit, _ = ast.Unparen(call.Args[0]).(*ast.FuncLit)
 			}
 		}
 		if lit == nil {
@@ -366,7 +366,7 @@ func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
 	}
 	nodes := []ast.Node{}
 	ast.Inspect(call, func(n ast.Node) bool {
-		if c, ok := n.(*ast.CallExpr); ok && c != call && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") && !slices.ContainsFunc(c.Args, hasCall) {
+		if c, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") && !slices.ContainsFunc(c.Args, hasCall) {
 			return false
 		}
 		if id, ok := n.(*ast.Ident); ok {
