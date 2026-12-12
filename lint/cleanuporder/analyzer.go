@@ -203,7 +203,7 @@ func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Obj
 	return false
 }
 
-// statementCalls returns direct calls from top-level statements.
+// statementCalls returns calls in top-level statement expressions, excluding function bodies.
 func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
 	var exprs []ast.Expr
 	switch x := stmt.(type) {
@@ -222,9 +222,15 @@ func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
 	}
 	var calls []*ast.CallExpr
 	for _, expr := range exprs {
-		if call, ok := expr.(*ast.CallExpr); ok {
-			calls = append(calls, call)
-		}
+		ast.Inspect(expr, func(node ast.Node) bool {
+			if _, ok := node.(*ast.FuncLit); ok {
+				return false
+			}
+			if call, ok := node.(*ast.CallExpr); ok {
+				calls = append(calls, call)
+			}
+			return true
+		})
 	}
 	return calls
 }

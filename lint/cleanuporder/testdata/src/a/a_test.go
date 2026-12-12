@@ -14,6 +14,23 @@ type database struct{}
 
 func (*database) Close() error               { return nil }
 func startWorker(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
+func startWithError(t *testing.T, db *database) error {
+	t.Cleanup(func() { _ = db })
+	return nil
+}
+
+func TestNestedHelperCall(t *testing.T) {
+	db := &database{}
+	require.NoError(t, startWithError(t, db))
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
+}
+
+func TestUncalledNestedHelper(t *testing.T) {
+	db := &database{}
+	_ = func() { startWorker(t, db) }
+	defer db.Close()
+}
+
 func TestOrder(t *testing.T) {
 	db := &database{}
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
