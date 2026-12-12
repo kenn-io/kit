@@ -3,6 +3,8 @@ package agenthook
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/expand"
@@ -71,6 +73,18 @@ func posixLiteralFields(commands ...string) string {
 		}
 	}
 	return strings.Join(parts, "\x00")
+}
+
+// executableName returns an executable's file name without its directory.
+// A Windows command extension is dropped and the name folded to lower case,
+// since Windows runs "Tool.EXE" and "tool" as one command.
+func executableName(path string) string {
+	name := path[strings.LastIndexAny(path, `/\`)+1:]
+	ext := filepath.Ext(name)
+	if slices.Contains([]string{".exe", ".cmd", ".bat", ".com"}, strings.ToLower(ext)) {
+		return strings.ToLower(strings.TrimSuffix(name, ext))
+	}
+	return name
 }
 
 func posixLiteral(word *syntax.Word) (string, bool) {

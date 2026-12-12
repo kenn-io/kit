@@ -3,6 +3,7 @@ package agenthook
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,4 +31,48 @@ func TestCursorAdoptionPreservesForeignCompoundQuotedMarker(t *testing.T) {
 	after, readErr := os.ReadFile(path)
 	require.NoError(t, readErr)
 	assert.Equal(t, before, after)
+}
+
+func TestAdoptionRequiresSameExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		name, old, new string
+		adopted        bool
+	}{
+		{"other executable", "/other/different marker", "/new/tool marker", false},
+		{"moved directory", "/old/tool marker", "/new/tool marker", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeForeignClaudeConfig(t, `{"type":"command","command":`+strconv.Quote(tc.old)+`}`)
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			opts := InstallOptions{ConfigPath: path, Command: tc.new, Marker: "marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true}
+			_, err = Install(AgentClaude, opts)
+			if tc.adopted {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrForeignHook)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
+func TestAdoptionWindowsExecutableIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, old, desired string
+		match              bool
+	}{
+		{"directory and extension", `& 'C:\old\Tool.EXE' marker`, `& 'D:\new\tool' marker`, true},
+		{"other executable", `& 'C:\old\other.exe' marker`, `& 'D:\new\tool.exe' marker`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := map[string]any{"command": "/old/tool marker", "commandWindows": tc.old}
+			desired := map[string]any{"command": "/new/tool marker", "commandWindows": tc.desired}
+			owner := &ownership{marker: "marker", matchArgs: true}
+			owner.adopt("event", "", nestedText(desired))
+			assert.Equal(t, tc.match, owner.previouslyOwned("event", "", nestedText(old), old, nil))
+		})
+	}
 }

@@ -16,12 +16,12 @@ import (
 )
 
 func TestRetryAfterInterruptedAdoption(t *testing.T) {
-	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/old/one agent-hook run --source shared-agent-hook-test"},{"type":"command","command":"/old/two agent-hook run --source shared-agent-hook-test"}`)
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/old/one/example agent-hook run --source shared-agent-hook-test"},{"type":"command","command":"/old/two/example agent-hook run --source shared-agent-hook-test"}`)
 	opts := claudeOptions(path)
 	opts.AdoptMatchingArguments = true
 	opts.ReplaceMoved = true
-	first := entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one agent-hook run --source shared-agent-hook-test"}).print())
-	second := entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/two agent-hook run --source shared-agent-hook-test"}).print())
+	first := entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one/example agent-hook run --source shared-agent-hook-test"}).print())
+	second := entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/two/example agent-hook run --source shared-agent-hook-test"}).print())
 	require.NoError(t, os.WriteFile(ownershipPath(path), []byte(fmt.Sprintf(`{"version":1,"owned":{%q:[%q]}}`, testMarker, first)), 0o600))
 	original := writeAtomicFile
 	var interim []byte
@@ -88,7 +88,7 @@ func TestAdoptionArgumentSafety(t *testing.T) {
 	}{
 		{"bare executable", `{"type":"command","command":"example agent-hook run --source shared-agent-hook-test"}`, false},
 		{"quoted executable", `{"type":"command","command":"'/old path/example' agent-hook run --source shared-agent-hook-test"}`, false},
-		{"quoted marker", `{"type":"command","command":"old agent-hook run --source shared-agent-hook-\"test\""}`, false},
+		{"quoted marker", `{"type":"command","command":"example agent-hook run --source shared-agent-hook-\"test\""}`, false},
 		{"exec form", `{"type":"command","command":"/old/example","args":["agent-hook","run","--source","shared-agent-hook-test"]}`, false},
 		{"different argument", `{"type":"command","command":"example agent-hook other --source shared-agent-hook-test"}`, true},
 		{"different boundary", `{"type":"command","command":"example agent-hook 'run --source' shared-agent-hook-test"}`, true},
@@ -146,14 +146,14 @@ func TestAdoptionCommandVariants(t *testing.T) {
 		text               func(map[string]any) hookText
 		match              bool
 	}{
-		{"direct both", `{"bash":"old marker","powershell":"old marker"}`, `{"bash":"new marker","powershell":"new marker"}`, directText, true},
-		{"direct missing powershell", `{"bash":"old marker"}`, `{"bash":"new marker","powershell":"new marker"}`, directText, false},
-		{"direct different powershell", `{"bash":"old marker","powershell":"old other marker"}`, `{"bash":"new marker","powershell":"new marker"}`, directText, false},
-		{"direct extra command", `{"command":"old other","bash":"old marker"}`, `{"bash":"new marker"}`, directText, false},
-		{"nested both", `{"command":"old marker","commandWindows":"old marker"}`, `{"command":"new marker","commandWindows":"new marker"}`, nested, true},
-		{"nested missing", `{"command":"old marker"}`, `{"command":"new marker","commandWindows":"new marker"}`, nested, false},
-		{"nested different", `{"command":"old marker","commandWindows":"old other marker"}`, `{"command":"new marker","commandWindows":"new marker"}`, nested, false},
-		{"nested empty", `{"command":"old marker","commandWindows":""}`, `{"command":"new marker","commandWindows":"new marker"}`, nested, false},
+		{"direct both", `{"bash":"/old/tool marker","powershell":"/old/tool marker"}`, `{"bash":"/new/tool marker","powershell":"/new/tool marker"}`, directText, true},
+		{"direct missing powershell", `{"bash":"/old/tool marker"}`, `{"bash":"/new/tool marker","powershell":"/new/tool marker"}`, directText, false},
+		{"direct different powershell", `{"bash":"/old/tool marker","powershell":"/old/tool other marker"}`, `{"bash":"/new/tool marker","powershell":"/new/tool marker"}`, directText, false},
+		{"direct extra command", `{"command":"/old/tool other","bash":"/old/tool marker"}`, `{"bash":"/new/tool marker"}`, directText, false},
+		{"nested both", `{"command":"/old/tool marker","commandWindows":"/old/tool marker"}`, `{"command":"/new/tool marker","commandWindows":"/new/tool marker"}`, nested, true},
+		{"nested missing", `{"command":"/old/tool marker"}`, `{"command":"/new/tool marker","commandWindows":"/new/tool marker"}`, nested, false},
+		{"nested different", `{"command":"/old/tool marker","commandWindows":"/old/tool other marker"}`, `{"command":"/new/tool marker","commandWindows":"/new/tool marker"}`, nested, false},
+		{"nested empty", `{"command":"/old/tool marker","commandWindows":""}`, `{"command":"/new/tool marker","commandWindows":"/new/tool marker"}`, nested, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var old, desired map[string]any
@@ -202,7 +202,7 @@ func TestAdoptionPreservedQuotedHookUninstalls(t *testing.T) {
 		t.Skip("POSIX executable stub")
 	}
 	dir := t.TempDir()
-	old := filepath.Join(dir, "old")
+	old := filepath.Join(dir, "example")
 	require.NoError(t, os.WriteFile(old, []byte("#!/bin/sh\n"), 0o700))
 	path := writeForeignClaudeConfig(t, fmt.Sprintf(`{"type":"command","command":%q}`, old+` agent-hook run --source 'shared-agent-hook-test'`))
 	opts := claudeOptions(path)
@@ -237,14 +237,14 @@ func TestAdoptLegacyHookAlongsideRecordedHook(t *testing.T) {
 		name, second, manager       string
 		recordFirst, adopt, foreign bool
 	}{
-		{"adopt legacy", "/old/two", "", true, true, false},
-		{"empty record", "/old/two", "", false, true, true},
-		{"other manager", "/old/two", `,"_managedBy":"other:hook"`, true, true, true},
+		{"adopt legacy", "/old/two/example", "", true, true, false},
+		{"empty record", "/old/two/example", "", false, true, true},
+		{"other manager", "/old/two/example", `,"_managedBy":"other:hook"`, true, true, true},
 		{"identical unrecorded without adoption", "/opt/example", "", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			second := fmt.Sprintf(`{"type":"command","command":%q%s}`, tc.second+" agent-hook run --source shared-agent-hook-test", tc.manager)
-			handlers := `{"type":"command","command":"/old/one agent-hook run --source shared-agent-hook-test"},` + second
+			handlers := `{"type":"command","command":"/old/one/example agent-hook run --source shared-agent-hook-test"},` + second
 			if !tc.adopt {
 				handlers = second
 			}
@@ -252,7 +252,7 @@ func TestAdoptLegacyHookAlongsideRecordedHook(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(path))
 			hashes := []string{}
 			if tc.recordFirst {
-				hashes = append(hashes, entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one agent-hook run --source shared-agent-hook-test"}).print()))
+				hashes = append(hashes, entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one/example agent-hook run --source shared-agent-hook-test"}).print()))
 			}
 			data, err := json.Marshal(map[string]any{"version": 1, "owned": map[string][]string{testMarker: hashes, "unrelated-marker": {"other-hash"}}})
 			require.NoError(t, err)

@@ -159,7 +159,8 @@ func commandVariant(entry map[string]any, field string, parse func(string) ([]st
 	}
 }
 
-// argsKey preserves slot and argument boundaries while omitting executables.
+// argsKey preserves slot and argument boundaries, and names each executable
+// by its file name so a moved install keeps its identity.
 func (t hookText) argsKey() (string, bool) {
 	args := make([][]string, len(t.variants))
 	for i, parse := range t.variants {
@@ -175,7 +176,7 @@ func (t hookText) argsKey() (string, bool) {
 				return "", false
 			}
 		}
-		args[i] = append([]string{}, words[1:]...)
+		args[i] = append([]string{executableName(words[0])}, words[1:]...)
 	}
 	key, err := json.Marshal(args)
 	return string(key), err == nil
