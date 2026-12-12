@@ -4,12 +4,10 @@
 // A variable reassigned between a release and a helper call is treated as one resource; use a separate variable for the second.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
-// Any field of a returned component can trigger a TempDir warning; call
-// TempDir before the helper to register its cleanup first. Review functions with
-// several test parameters, closures invoked in place, conditional registrations,
-// helper calls and releases in nested blocks, subtest closures using the outer test,
-// cross-package helpers, direct releases, stop functions, and TempDir calls in
-// short-circuit operands by hand.
+// Review fields of returned components, including t.TempDir paths, direct releases,
+// functions with several test parameters, closures invoked in place, conditional
+// registrations, helper calls and releases in nested blocks, subtest closures using
+// the outer test, cross-package helpers, and stop functions by hand.
 package cleanuporder
 
 import (
@@ -40,22 +38,9 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		obj, _ := pass.TypesInfo.Defs[fn.Name].(*types.Func)
-		indexes, temp, tempAfter := map[int]bool{}, map[int]bool{}, map[int]bool{}
+		indexes := map[int]bool{}
 		used := backgroundObjects(pass, fn.Body)
-		arguments, results := map[int]bool{}, map[int]bool{}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if _, ok := n.(*ast.FuncLit); ok {
-				return false
-			}
-			if ret, ok := n.(*ast.ReturnStmt); ok {
-				for i, expr := range ret.Results {
-					if obj := astutil.IdentObject(pass, expr); obj != nil && used[obj] {
-						results[i] = true
-					}
-				}
-			}
-			return true
-		})
+		arguments := map[int]bool{}
 		idx := 0
 		for _, field := range fn.Type.Params.List {
 			for _, name := range field.Names {
@@ -63,16 +48,14 @@ func run(pass *analysis.Pass) (any, error) {
 				if target != nil && used[target] {
 					arguments[idx] = true
 				}
-				if i := cleanupIndex(pass, fn.Body, target); i >= 0 {
+				if registersCleanup(pass, fn.Body, target) {
 					indexes[idx] = true
-					temp[idx] = firstTempDir(pass, map[types.Object]bool{target: true}, fn.Body.List[:i]) != 0
-					tempAfter[idx] = firstTempDir(pass, map[types.Object]bool{target: true}, fn.Body.List) != 0
 				}
 				idx++
 			}
 		}
 		if obj != nil && len(indexes) > 0 {
-			helpers[obj] = helper{tests: indexes, temp: temp, tempAfter: tempAfter, used: arguments, results: results, params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
+			helpers[obj] = helper{tests: indexes, used: arguments, params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
 		}
 	}
 	for c := range root.Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
@@ -104,17 +87,14 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 type helper struct {
-	tests, temp, tempAfter, used, results map[int]bool
-	params                                int
-	variadic                              bool
+	tests, used map[int]bool
+	params      int
+	variadic    bool
 }
 
 type component struct {
-	pos       token.Pos
-	objects   map[types.Object]bool
-	results   map[types.Object]bool
-	temp      bool
-	tempAfter bool
+	pos     token.Pos
+	objects map[types.Object]bool
 }
 type release struct {
 	pos      token.Pos
@@ -125,8 +105,6 @@ type release struct {
 func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, body *ast.BlockStmt) {
 	var components []component
 	var releases []release
-	temps := map[types.Object]*ast.CallExpr{}
-	firstTemp := firstTempDir(pass, tests, body.List)
 	for _, stmt := range body.List {
 		if d, ok := stmt.(*ast.DeferStmt); ok {
 			if lit, ok := d.Call.Fun.(*ast.FuncLit); ok {
@@ -137,53 +115,15 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				releases = append(releases, release{pos: d.Pos(), object: obj, deferred: true})
 			}
 		}
-		for _, a := range statementAssignments(stmt) {
-			for i, rhs := range a.Rhs {
-				call, ok := rhs.(*ast.CallExpr)
-				if !ok {
-					continue
-				}
-				lhs := a.Lhs
-				if len(a.Rhs) > 1 {
-					lhs = a.Lhs[i : i+1]
-				}
-				if c := startedComponent(pass, resolver, helpers, tests, call, lhs); c != nil {
-					components = append(components, *c)
-					if c.tempAfter && (firstTemp == 0 || call.Pos() < firstTemp) {
-						firstTemp = call.End()
-						if c.temp {
-							firstTemp = call.Pos()
-						}
-					}
-				}
-				if astutil.IsTestingMethod(pass, call, "Cleanup") {
-					recv, offset := astutil.TestingCallReceiver(pass, call)
-					if tests[astutil.IdentObject(pass, recv)] && len(call.Args) == offset+1 {
-						for _, obj := range cleanupReleases(pass, call.Args[offset]) {
-							releases = append(releases, release{pos: call.Pos(), object: obj})
-						}
-					}
-				}
+		for _, call := range statementCalls(stmt) {
+			if c := startedComponent(pass, resolver, helpers, tests, call); c != nil {
+				components = append(components, *c)
 			}
-			if len(a.Lhs) != len(a.Rhs) {
-				continue
-			}
-			for i, lhs := range a.Lhs {
-				t := tempCall(pass, tests, temps, a.Rhs[i])
-				if t == nil {
-					continue
-				}
-				if id, ok := lhs.(*ast.Ident); ok {
-					temps[astutil.IdentObject(pass, id)] = t
-				}
-				if sel, ok := lhs.(*ast.SelectorExpr); ok {
-					owner := astutil.IdentObject(pass, sel.X)
-					for _, c := range components {
-						// The first unconditional TempDir call on a test registered the removal; later calls on it share its parent.
-						if c.results[owner] && t.Pos() > c.pos && (firstTemp == 0 || firstTemp >= c.pos) {
-							pass.Reportf(t.Pos(), "create the temporary directory before starting the component")
-							break
-						}
+			if astutil.IsTestingMethod(pass, call, "Cleanup") {
+				recv, offset := astutil.TestingCallReceiver(pass, call)
+				if tests[astutil.IdentObject(pass, recv)] && len(call.Args) == offset+1 {
+					for _, obj := range cleanupReleases(pass, call.Args[offset]) {
+						releases = append(releases, release{pos: call.Pos(), object: obj})
 					}
 				}
 			}
@@ -213,7 +153,7 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 
 // startedComponent describes the component a helper call starts, if the call
 // hands one of the tests to a helper that registers cleanup on it.
-func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, call *ast.CallExpr, lhs []ast.Expr) *component {
+func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, call *ast.CallExpr) *component {
 	h := helpers[resolver.Func(pass.TypesInfo, call)]
 	args := call.Args
 	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
@@ -221,17 +161,16 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 			args = args[1:]
 		}
 	}
-	matches, temp, tempAfter := false, false, false
+	matches := false
 	for i := range h.tests {
 		if i < len(args) && tests[astutil.IdentObject(pass, args[i])] {
-			matches, temp = true, temp || h.temp[i]
-			tempAfter = tempAfter || h.tempAfter[i]
+			matches = true
 		}
 	}
 	if !matches {
 		return nil
 	}
-	c := &component{pos: call.End(), temp: temp, tempAfter: tempAfter, objects: map[types.Object]bool{}, results: resultObjects(pass, lhs, h.results)}
+	c := &component{pos: call.End(), objects: map[types.Object]bool{}}
 	for i, arg := range args {
 		if h.variadic && i >= h.params {
 			i = h.params - 1
@@ -245,73 +184,51 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 	return c
 }
 
-// cleanupIndex returns the index of the first top-level t.Cleanup statement on target, or -1.
-func cleanupIndex(pass *analysis.Pass, body *ast.BlockStmt, target types.Object) int {
-	for i, stmt := range body.List {
+// registersCleanup reports a top-level t.Cleanup on target.
+func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Object) bool {
+	if target == nil {
+		return false
+	}
+	for _, stmt := range body.List {
 		expr, ok := stmt.(*ast.ExprStmt)
-		if !ok || target == nil {
+		if !ok {
 			continue
 		}
-		if call, ok := expr.X.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") {
+		call, ok := expr.X.(*ast.CallExpr)
+		if ok && astutil.IsTestingMethod(pass, call, "Cleanup") {
 			recv, _ := astutil.TestingCallReceiver(pass, call)
 			if astutil.IdentObject(pass, recv) == target {
-				return i
+				return true
 			}
 		}
 	}
-	return -1
+	return false
 }
 
-// firstTempDir returns the position of the first TempDir call on a test in the statements' expressions, skipping function literals, or zero.
-func firstTempDir(pass *analysis.Pass, tests map[types.Object]bool, stmts []ast.Stmt) (first token.Pos) {
-	for _, stmt := range stmts {
-		for _, a := range statementAssignments(stmt) {
-			for _, expr := range a.Rhs {
-				ast.Inspect(expr, func(n ast.Node) bool {
-					if _, ok := n.(*ast.FuncLit); ok || first != 0 {
-						return false
-					}
-					if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "TempDir") {
-						recv, _ := astutil.TestingCallReceiver(pass, call)
-						if tests[astutil.IdentObject(pass, recv)] {
-							first = call.Pos()
-						}
-					}
-					return true
-				})
-			}
-		}
-	}
-	return first
-}
-
-// statementAssignments exposes calls uniformly; expression statements have a nil destination.
-func statementAssignments(stmt ast.Stmt) []*ast.AssignStmt {
+// statementCalls returns direct calls from top-level statements.
+func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
+	var exprs []ast.Expr
 	switch x := stmt.(type) {
 	case *ast.ExprStmt:
-		return []*ast.AssignStmt{{Lhs: []ast.Expr{nil}, Rhs: []ast.Expr{x.X}}}
+		exprs = []ast.Expr{x.X}
 	case *ast.AssignStmt:
-		return []*ast.AssignStmt{x}
+		exprs = x.Rhs
 	case *ast.DeclStmt:
-		d, ok := x.Decl.(*ast.GenDecl)
-		if !ok {
-			return nil
-		}
-		var result []*ast.AssignStmt
-		for _, spec := range d.Specs {
-			v, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
+		if d, ok := x.Decl.(*ast.GenDecl); ok {
+			for _, spec := range d.Specs {
+				if v, ok := spec.(*ast.ValueSpec); ok {
+					exprs = append(exprs, v.Values...)
+				}
 			}
-			lhs := make([]ast.Expr, len(v.Names))
-			for i, name := range v.Names {
-				lhs[i] = name
-			}
-			result = append(result, &ast.AssignStmt{Lhs: lhs, Rhs: v.Values})
 		}
-		return result
 	}
-	return nil
+	var calls []*ast.CallExpr
+	for _, expr := range exprs {
+		if call, ok := expr.(*ast.CallExpr); ok {
+			calls = append(calls, call)
+		}
+	}
+	return calls
 }
 
 // backgroundObjects returns the objects a helper hands to goroutines or cleanups,
@@ -385,31 +302,6 @@ func released(pass *analysis.Pass, call *ast.CallExpr) types.Object {
 	return astutil.IdentObject(pass, sel.X)
 }
 
-func tempCall(pass *analysis.Pass, tests map[types.Object]bool, temps map[types.Object]*ast.CallExpr, expr ast.Expr) *ast.CallExpr {
-	if id := astutil.IdentObject(pass, expr); id != nil {
-		return temps[id]
-	}
-	call, ok := ast.Unparen(expr).(*ast.CallExpr)
-	if !ok {
-		return nil
-	}
-	if astutil.IsTestingMethod(pass, call, "TempDir") {
-		recv, _ := astutil.TestingCallReceiver(pass, call)
-		if tests[astutil.IdentObject(pass, recv)] {
-			return call
-		}
-		return nil
-	}
-	if astutil.IsPackageFunc(pass, call, "path/filepath", "Join") || astutil.IsPackageFunc(pass, call, "path", "Join") {
-		for _, arg := range call.Args {
-			if t := tempCall(pass, tests, temps, arg); t != nil {
-				return t
-			}
-		}
-	}
-	return nil
-}
-
 func resourceObject(pass *analysis.Pass, expr ast.Expr) types.Object {
 	if obj := astutil.IdentObject(pass, expr); obj != nil {
 		if _, ok := obj.(*types.Var); ok {
@@ -442,15 +334,4 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 	}
 	delete(seen, nil)
 	return slices.Collect(maps.Keys(seen))
-}
-
-// resultObjects returns the variables receiving the call results flagged in want.
-func resultObjects(pass *analysis.Pass, lhs []ast.Expr, want map[int]bool) map[types.Object]bool {
-	objects := map[types.Object]bool{}
-	for i, l := range lhs {
-		if obj := astutil.IdentObject(pass, l); want[i] && obj != nil {
-			objects[obj] = true
-		}
-	}
-	return objects
 }

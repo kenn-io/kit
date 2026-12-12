@@ -10,25 +10,11 @@ import (
 	"testing"
 )
 
-type agent struct {
-	path string
-	done chan struct{}
-	bg   sync.WaitGroup
-}
-
-func newAgent(t *testing.T) *agent {
-	a := &agent{done: make(chan struct{})}
-	t.Cleanup(func() { close(a.done); a.bg.Wait() })
-	return a
-}
-
 type database struct{}
 
 func (*database) Close() error               { return nil }
 func startWorker(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
 func TestOrder(t *testing.T) {
-	a := newAgent(t)
-	a.path = filepath.Join(t.TempDir(), "s.json") // want "create the temporary directory"
 	db := &database{}
 	defer db.Close() // want "use t.Cleanup instead of defer"
 	startWorker(t, db)
@@ -39,16 +25,7 @@ func TestOrder(t *testing.T) {
 	startWorker(t, db4)
 	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
 }
-func TestGood(t *testing.T)              { dir := t.TempDir(); a := newAgent(t); a.path = dir }
 func startPath(t *testing.T, dir string) { t.Cleanup(func() { _ = dir }) }
-func conditional(t *testing.T) *agent {
-	a := &agent{}
-	if true {
-		t.Cleanup(func() { _ = a })
-	}
-	return a
-}
-func TestConditional(t *testing.T) { a := conditional(t); a.path = t.TempDir() }
 
 func TestJoinNameIsNotResource(t *testing.T) {
 	dir := t.TempDir()
@@ -137,23 +114,6 @@ func TestUncalledNestedCleanup(t *testing.T) {
 	t.Cleanup(func() { callback := func() { _ = db.Close() }; _ = callback })
 }
 
-func TestVarTempField(t *testing.T) {
-	var a = newAgent(t)
-	var dir = t.TempDir() // want "create the temporary directory"
-	a.path = filepath.Join(dir, "s.json")
-}
-
-func newSettings(t *testing.T) *agent {
-	s := &agent{}
-	t.Cleanup(func() {})
-	return s
-}
-
-func TestSynchronousSettings(t *testing.T) {
-	settings := newSettings(t)
-	settings.path = t.TempDir()
-}
-
 func startSelected(t *testing.T, active, inactive *database) {
 	a, b := active, inactive
 	_ = b
@@ -169,50 +129,6 @@ func TestIndependentResources(t *testing.T) {
 	startSelectedVar(t, declaredActive, declaredInactive)
 	t.Cleanup(func() { _ = declaredInactive.Close() })
 	t.Cleanup(func() { _ = declaredActive.Close() }) // want "register resource cleanup"
-}
-
-func TestTempDirAlreadyRegistered(t *testing.T) {
-	_ = t.TempDir()
-	a := newAgent(t)
-	a.path = t.TempDir()
-}
-
-func TestMultipleHelperCalls(t *testing.T) {
-	first, second := newAgent(t), newAgent(t)
-	first.path = t.TempDir()  // want "create the temporary directory"
-	second.path = t.TempDir() // want "create the temporary directory"
-}
-
-func TestConditionalTempDirDoesNotEstablishCleanup(t *testing.T) {
-	if false {
-		_ = t.TempDir()
-	}
-	a := newAgent(t)
-	a.path = t.TempDir() // want "create the temporary directory"
-}
-
-func newAgentWithTemp(t *testing.T) *agent {
-	t.TempDir()
-	a := &agent{done: make(chan struct{})}
-	t.Cleanup(func() { close(a.done); a.bg.Wait() })
-	return a
-}
-
-func TestTempCreatedInsideHelper(t *testing.T) {
-	a := newAgentWithTemp(t)
-	a.path = t.TempDir()
-}
-
-func newAgentWithLateTemp(t *testing.T) *agent {
-	a := &agent{done: make(chan struct{})}
-	t.Cleanup(func() { close(a.done); a.bg.Wait() })
-	t.TempDir()
-	return a
-}
-
-func TestTempCreatedAfterHelperCleanup(t *testing.T) {
-	a := newAgentWithLateTemp(t)
-	a.path = t.TempDir() // want "create the temporary directory"
 }
 
 func startSelectedVar(t *testing.T, active, inactive *database) {
@@ -235,15 +151,6 @@ func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
 	t.Cleanup(func() { _ = inactive.Close() }) // want "register resource cleanup"
 }
 
-func newAgentWithPath(t *testing.T, path string) *agent {
-	a := newAgent(t)
-	t.Cleanup(func() { _ = a; _ = path })
-	return a
-}
-func TestTempInArgument(t *testing.T) {
-	a := newAgentWithPath(t, filepath.Join(t.TempDir(), "x"))
-	a.path = t.TempDir()
-}
 func unusedClosure(t *testing.T, db *database) {
 	f := func() { go func() { _ = db }() }
 	_ = f
@@ -265,8 +172,6 @@ func multipleTests(parent, child *testing.T) {
 	db := &database{}
 	startWorker(child, db)
 	parent.Cleanup(func() { db.Close() })
-	a := newAgent(child)
-	a.path = child.TempDir()
 }
 
 type holder struct{ db *database }
@@ -302,13 +207,6 @@ func TestCrossPackageHelper(t *testing.T) {
 	db := &database{}
 	b.Start(t, db)
 	defer db.Close()
-}
-
-func TestTempFromEarlierHelper(t *testing.T) {
-	first := newAgentWithLateTemp(t)
-	_ = first
-	second := newAgent(t)
-	second.path = t.TempDir()
 }
 
 type harness struct{}
