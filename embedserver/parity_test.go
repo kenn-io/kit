@@ -3,7 +3,9 @@ package embedserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,15 +21,45 @@ import (
 	"go.kenn.io/kit/internal/embedtest"
 )
 
-func stageNativeModelEnv(t *testing.T, dir string) {
+// stagedNomicResolver serves the nomic GGUF that CI stages in dir for the
+// built-in default model, so native tests load it without network access.
+// It returns nil when nothing is staged, and resolution then uses llama.cpp's
+// Hugging Face cache.
+func stagedNomicResolver(dir string) hfResolver {
+	staged := nativeTextModelPath(dir)
+	if _, err := os.Stat(staged); err != nil {
+		return nil
+	}
+	return func(_ context.Context, ref string, _ bool) (string, error) {
+		if ref != embedassets.DefaultTextHFRef {
+			return "", fmt.Errorf("native tests stage only %s, not %s", embedassets.DefaultTextHFRef, ref)
+		}
+		return staged, nil
+	}
+}
+
+func nativeTextModelPath(dir string) string {
+	return filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf")
+}
+
+// loadNativeModel opens the default text model the way the server does.
+func loadNativeModel(ctx context.Context, dir, library string) (engine, error) {
+	probe, err := probeHostGPU(ctx, library)
+	if err != nil {
+		return nil, err
+	}
+	env := defaultEngineEnv(dir, library, probe, io.Discard)
+	env.resolveHF = stagedNomicResolver(dir)
+	return openTextModelWithEnv(ctx, env)
+}
+
+// newNativeLocal is NewLocal with the staged nomic GGUF.
+func newNativeLocal(t *testing.T, dir, library string) *Local {
 	t.Helper()
-	if os.Getenv(embedassets.EnvDefaultModel) != "" {
-		return
-	}
-	staged := filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf")
-	if _, err := os.Stat(staged); err == nil {
-		t.Setenv(embedassets.EnvDefaultModel, staged)
-	}
+	m, err := openModelsContext(t.Context(), dir, library, io.Discard)
+	require.NoError(t, err)
+	m.env.resolveHF = stagedNomicResolver(dir)
+	return newLocal(m)
 }
 
 // TestNativeParity uses public, synthetic Ollama outputs. Ordinary unit tests
@@ -38,9 +70,8 @@ func TestNativeParity(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
 	}
-	stageNativeModelEnv(t, dir)
 	samples := embedtest.Load(t, "testdata/ollama.json")
-	e, err := loadModel(t.Context(), dir, library)
+	e, err := loadNativeModel(t.Context(), dir, library)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, e.Close()) }()
 	for _, sample := range samples {

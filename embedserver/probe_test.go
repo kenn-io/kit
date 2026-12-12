@@ -21,7 +21,7 @@ func TestOpenModelsContextHonorsCancellation(t *testing.T) {
 	require.NoError(t, os.WriteFile(library, []byte("stub"), 0o600))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := openModelsContext(ctx, t.TempDir(), library, "", nil)
+	_, err := openModelsContext(ctx, t.TempDir(), library, nil)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -38,7 +38,7 @@ func TestOpenModelsWithPrecomputedProbe(t *testing.T) {
 			Devices:    []embedgpu.Device{{Index: 0, Name: "RTX 5070", CC: "12.0"}},
 		},
 	}
-	m, err := openModelsWithProbe(t.Context(), t.TempDir(), library, "", precomputed, nil)
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), library, precomputed, nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, m.Close()) }()
 	assert.Equal(t, precomputed, m.env.probe)

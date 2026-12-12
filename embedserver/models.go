@@ -38,7 +38,6 @@ type faceSlot struct {
 // face models are keyed by pinned catalog name.
 type models struct {
 	dir, library string
-	defaultModel string
 	env          engineEnv
 	// log receives one line naming the device that runs each loaded model.
 	log       io.Writer
@@ -53,15 +52,15 @@ type models struct {
 var errModelsClosed = errors.New("embedding models are closed")
 
 func loadModels(ctx context.Context, dir, library string) (engine, error) {
-	return openModelsContext(ctx, dir, library, "", io.Discard)
+	return openModelsContext(ctx, dir, library, io.Discard)
 }
 
 func openModels(dir, library string, log io.Writer) (*models, error) {
 	// Compatibility entry point for callers without a context.
-	return openModelsContext(context.Background(), dir, library, "", log)
+	return openModelsContext(context.Background(), dir, library, log)
 }
 
-func openModelsContext(ctx context.Context, dir, library, defaultModel string, log io.Writer) (*models, error) {
+func openModelsContext(ctx context.Context, dir, library string, log io.Writer) (*models, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -76,10 +75,10 @@ func openModelsContext(ctx context.Context, dir, library, defaultModel string, l
 	if err != nil {
 		return nil, err
 	}
-	return openModelsWithProbe(ctx, dir, path, defaultModel, probe, log)
+	return openModelsWithProbe(ctx, dir, path, probe, log)
 }
 
-func openModelsWithProbe(ctx context.Context, dir, library, defaultModel string, probe embedgpu.Report, log io.Writer) (*models, error) {
+func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgpu.Report, log io.Writer) (*models, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -94,18 +93,13 @@ func openModelsWithProbe(ctx context.Context, dir, library, defaultModel string,
 		return nil, err
 	}
 	env := defaultEngineEnv(dir, path, probe, log)
-	if strings.TrimSpace(defaultModel) == "" {
-		defaultModel = os.Getenv(embedassets.EnvDefaultModel)
-	}
-	env.defaultModel = strings.TrimSpace(defaultModel)
 	m := &models{
-		dir:          dir,
-		library:      path,
-		defaultModel: env.defaultModel,
-		env:          env,
-		log:          log,
-		textSlots:    make(map[string]*textSlot),
-		faceSlots:    make(map[string]*faceSlot),
+		dir:       dir,
+		library:   path,
+		env:       env,
+		log:       log,
+		textSlots: make(map[string]*textSlot),
+		faceSlots: make(map[string]*faceSlot),
 	}
 	for _, spec := range embedassets.Catalog() {
 		if spec.Kind == embedassets.ModelKindFace {
@@ -120,14 +114,10 @@ func openModelsWithProbe(ctx context.Context, dir, library, defaultModel string,
 	return m, nil
 }
 
-func canonicalTextSlotKey(name, defaultOverride string) string {
+func canonicalTextSlotKey(name string) string {
 	trimmed := strings.TrimSpace(name)
 	if embedassets.IsDefaultTextAlias(trimmed) {
-		if ov := strings.TrimSpace(defaultOverride); ov != "" {
-			trimmed = ov
-		} else {
-			return embedassets.DefaultTextHFRef
-		}
+		return embedassets.DefaultTextHFRef
 	}
 	if path, ok, err := embedassets.LocalModelPath(trimmed); ok && err == nil {
 		return path
@@ -163,7 +153,7 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 	if !embedassets.ValidTextModelName(name) {
 		return nil, fmt.Errorf("unknown text model %q", name)
 	}
-	key := canonicalTextSlotKey(name, m.defaultModel)
+	key := canonicalTextSlotKey(name)
 	slot, err := m.getOrCreateTextSlot(key)
 	if err != nil {
 		return nil, err
@@ -247,7 +237,7 @@ func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, erro
 }
 
 func (m *models) batchTokens() int {
-	key := canonicalTextSlotKey(embedassets.TextModel, m.defaultModel)
+	key := canonicalTextSlotKey(embedassets.TextModel)
 	m.slotsMu.Lock()
 	slot := m.textSlots[key]
 	m.slotsMu.Unlock()
@@ -284,7 +274,7 @@ func (m *models) isCPU() bool {
 
 // isCPUFor reports whether the named loaded text model is running on CPU.
 func (m *models) isCPUFor(name string) bool {
-	key := canonicalTextSlotKey(name, m.defaultModel)
+	key := canonicalTextSlotKey(name)
 	m.slotsMu.Lock()
 	slot := m.textSlots[key]
 	m.slotsMu.Unlock()

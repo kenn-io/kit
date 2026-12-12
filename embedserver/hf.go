@@ -178,20 +178,16 @@ type hfResolver func(ctx context.Context, ref string, offline bool) (string, err
 // to a local GGUF file path. Local file paths and Ollama store references
 // bypass the Hugging Face shim completely.
 func ResolveModel(ctx context.Context, library, name string, offline bool) (string, error) {
-	return resolveTextModelPath(ctx, library, "", name, offline, nil)
+	return resolveTextModelPath(ctx, library, name, offline, nil)
 }
 
-func resolveTextModelPath(ctx context.Context, library, defaultOverride, name string, offline bool, resolveHF hfResolver) (string, error) {
+func resolveTextModelPath(ctx context.Context, library, name string, offline bool, resolveHF hfResolver) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	ref := strings.TrimSpace(name)
 	if embedassets.IsDefaultTextAlias(ref) {
-		if override := strings.TrimSpace(defaultOverride); override != "" {
-			ref = override
-		} else {
-			ref = embedassets.DefaultTextHFRef
-		}
+		ref = embedassets.DefaultTextHFRef
 	}
 	if embedassets.IsOllamaRef(ref) {
 		return embedassets.ResolveOllamaModel("", ref)

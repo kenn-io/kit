@@ -15,10 +15,6 @@ import (
 	"go.kenn.io/kit/fsname"
 )
 
-// EnvDefaultModel names the environment variable that overrides the default
-// text embedding model (with a local GGUF file path, ollama:<name>, or HF ref).
-const EnvDefaultModel = "KENNEMBED_MODEL"
-
 // LocalModelPath reports whether ref names a local model file and returns its
 // absolute path. A ref is local when it reads as a file system path (absolute,
 // ./ or ../ or ~/ prefix, a backslash, a drive letter, or a .gguf suffix) or

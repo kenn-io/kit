@@ -14,7 +14,6 @@ func TestNativeThreadLimit(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native test")
 	}
-	stageNativeModelEnv(t, dir)
 	host, err := cpu.Counts(false)
 	require.NoError(t, err)
 	if host < 8 {
@@ -24,7 +23,7 @@ func TestNativeThreadLimit(t *testing.T) {
 	defer runtime.GOMAXPROCS(previous)
 	before, err := os.ReadDir("/proc/self/task")
 	require.NoError(t, err)
-	e, err := loadModel(t.Context(), dir, library)
+	e, err := loadNativeModel(t.Context(), dir, library)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, e.Close()) }()
 	after, err := os.ReadDir("/proc/self/task")
