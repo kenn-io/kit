@@ -235,7 +235,7 @@ func (m *models) embedAllFor(ctx context.Context, name string, dims int, inputs 
 	if r, ok := t.runtime.(interface{ shorteningRecipe() shorteningRecipe }); ok {
 		recipe = r.shorteningRecipe()
 	}
-	if canonicalTextSlotKey(name) == embedassets.ArcticXSModel && dims != 0 && dims != modelDims {
+	if canonicalTextSlotKey(m.textModelName(name)) == embedassets.ArcticXSModel && dims != 0 && dims != modelDims {
 		return nil, nil, modelDims, &invalidDimensionsError{min: modelDims, max: modelDims}
 	}
 	if dims < 0 || dims > modelDims || (dims > 0 && dims < recipe.minDims) {

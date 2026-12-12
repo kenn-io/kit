@@ -648,6 +648,17 @@ func TestArcticAliasesShareSlotAndRequireFullWidth(t *testing.T) {
 	assert.Equal(t, 1, loads)
 }
 
+func TestDefaultArcticRequiresFullWidth(t *testing.T) {
+	m := openTestModels(t)
+	m.defaultModel = embedassets.ArcticXSModel
+	m.openText = func(context.Context, string, string, string) (*model, error) {
+		return newModel(&closeCounter{dims: 384, cpu: true}), nil
+	}
+	defer func() { require.NoError(t, m.Close()) }()
+	_, _, _, err := m.embedAllFor(t.Context(), "", 128, []string{"one"})
+	require.ErrorContains(t, err, "dimensions must be 0 or 384")
+}
+
 func TestArcticCPUDoesNotLowerProcessPriority(t *testing.T) {
 	m := openTestModels(t)
 	m.openText = func(context.Context, string, string, string) (*model, error) {
