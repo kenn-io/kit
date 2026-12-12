@@ -24,6 +24,12 @@ func TestNestedHelperCall(t *testing.T) {
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
+func TestHelperInDeferredArgument(t *testing.T) {
+	db := &database{}
+	defer func(error) {}(startWithError(t, db))
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
+}
+
 func TestUncalledNestedHelper(t *testing.T) {
 	db := &database{}
 	_ = func() { startWorker(t, db) }
