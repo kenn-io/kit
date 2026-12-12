@@ -169,6 +169,11 @@ func localModelHandler(local *Local) http.Handler {
 		var selectedModel string
 		adapter := localModelBackend{local: local, model: &selectedModel}
 		serveKit(w, r, adapter, maxRequestBody, func(model string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
+			name, _, _ := strings.Cut(model, "@")
+			if p, ok := local.h.pairs[name]; ok {
+				selectedModel = model
+				return p.admit(model, dims, inputs)
+			}
 			if _, local, err := embedassets.LocalModelPath(model); local && err != nil {
 				return 0, &admissionFailure{400, "invalid_request", err.Error()}
 			}
@@ -190,6 +195,10 @@ type localModelBackend struct {
 }
 
 func (b localModelBackend) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
+	name, _, _ := strings.Cut(*b.model, "@")
+	if p, ok := b.local.h.pairs[name]; ok {
+		return b.local.h.encodePair(ctx, p, inputs)
+	}
 	return b.local.encodeModel(ctx, *b.model, dims, inputs)
 }
 
@@ -318,16 +327,12 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		if r.Context().Err() != nil {
 			return
 		}
+		if errors.Is(err, errPairJPEG) {
+			writeError(w, 400, "invalid_request", "invalid JPEG preview")
+			return
+		}
 		if errors.Is(err, embedclient.ErrInvalidDimensions) {
 			writeError(w, 400, "invalid_request", "invalid dimensions")
-			return
-		}
-		if errors.Is(err, errNotEmbeddingModel) {
-			writeError(w, 400, "invalid_request", err.Error())
-			return
-		}
-		if errors.Is(err, embedmodel.ErrUnsupportedContent) {
-			writeError(w, 415, "unsupported_content", "content is unsupported")
 			return
 		}
 		if _, ok := errors.AsType[*modelLoadError](err); ok {
@@ -337,6 +342,14 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 				_, _ = fmt.Fprintf(adapter.local.h.log, "inference failed: %v\n", err)
 			}
 			writeError(w, 424, "model_unavailable", "model could not be loaded")
+			return
+		}
+		if errors.Is(err, errNotEmbeddingModel) {
+			writeError(w, 400, "invalid_request", err.Error())
+			return
+		}
+		if errors.Is(err, embedmodel.ErrUnsupportedContent) {
+			writeError(w, 415, "unsupported_content", "content is unsupported")
 			return
 		}
 		if api, ok := errors.AsType[*embedclient.APIError](err); ok {

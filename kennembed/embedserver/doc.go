@@ -1,6 +1,6 @@
 // Package embedserver serves text embeddings from any llama.cpp GGUF embedding
-// model, and AuraFace-v1 face embeddings, on loopback. Text callers supply role
-// prefixes. Each text model's GGUF supplies its tokenizer, pooling and vector
+// model, paired text and JPEG retrieval, and AuraFace-v1 face embeddings
+// on loopback. Text callers supply role prefixes. Each text model's GGUF supplies its tokenizer, pooling and vector
 // width; inputs are truncated to the model's training context (capped at
 // 32,768 tokens, and at 2,048 for decoder models with non-causal attention). Handler serves the Kit
 // request at paths ending in /embed and OpenAI text requests at paths ending in
@@ -30,7 +30,7 @@
 //
 // llama.cpp runs text: on Metal on Apple silicon, on CUDA on NVIDIA GPUs with
 // a verified llama.cpp CUDA pack, on Vulkan on other Linux and Windows
-// GPUs, and on the CPU otherwise. ONNX Runtime 1.32.0 runs the face models:
+// GPUs, and on the CPU otherwise. ONNX Runtime 1.32.0 runs image models
 // through CoreML on macOS, through a verified TensorRT RTX pack on bare-metal
 // NVIDIA RTX GPUs (CC 8.6, 8.9, 12+), and on the CPU otherwise. The caller
 // installs ONNX Runtime beside the executable or supplies Options.Library.

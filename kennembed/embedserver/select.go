@@ -144,7 +144,7 @@ var defaultTextEngines = []textEngineSpec{
 	},
 }
 
-// Ordered face engine selection table. ONNX Runtime runs faces only.
+// Face and retrieval image models share the ONNX provider order.
 var defaultFaceEngines = []faceEngineSpec{
 	{
 		name:  "coreml",

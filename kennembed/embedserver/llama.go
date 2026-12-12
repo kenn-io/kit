@@ -895,6 +895,8 @@ func (t *llamaText) isCPU() bool {
 	return t.device.isCPU
 }
 
+func (t *llamaText) meanPooled() bool { return t.pooling == llamaPoolingMean }
+
 func (t *llamaText) dimensions() int {
 	return t.dims
 }

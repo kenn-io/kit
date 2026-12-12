@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T15:59:38Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T16:07:18Z" }
 ---
 
 # Installing the local embedding server
@@ -35,6 +35,27 @@ Repeat the table for each pair, then restart Kennembed. Built-in names are reser
 
 Only `nomic-768-v1` is supported. The operator must confirm that the encoders were trained together and use this recipe. Equal widths and Hub metadata alone cannot establish compatibility. Changing a hash or the recipe changes the ID. Moving the files preserves it. The default text model stays independent.
 
+### Search text and JPEG previews together
+
+1. Prepare the pair with `--resolve-model`. To reach the local server from Go, use `embedlocal.Endpoint` with `SkipOllama: true` and the usual text service settings. Pair names belong in the HTTP API.
+2. Call `GET /v1/models/nomic-embed-multimodal-v1.5` or substitute a configured name. This describes the recipe even when files are missing. Discovery performs no downloads. A 404 means this server does not offer that pair. The compact `/v1/models` list stays unchanged.
+3. Store the returned `model` value with the index. Use that exact value for every document and query on `POST /v1/embed`. Kennembed rejects a bare name with 400 and a stale ID with 409 `vector_space_mismatch`. Rebuild the index to adopt a changed pair. Missing or corrupt files give 424 `model_unavailable` on load.
+
+For example, replace the placeholders with the full ID and base64 JPEG bytes. The returned vectors follow input order. Separate requests work the same way.
+
+```json
+{
+  "model": "<model from discovery>",
+  "inputs": [
+    {"role": "document", "media_type": "image/jpeg", "data": "<base64>"},
+    {"role": "document", "text": "search_document: A beach in winter"},
+    {"role": "query", "text": "search_query: a red umbrella by the sea"}
+  ]
+}
+```
+
+Use the role prefixes from discovery exactly once. For `embedclient.Client.EmbedInputs`, configure the prefixes in `Roles` and supply plain text. Send JPEG previews as documents, up to 20 MiB, 1,048,576 pixels and 4,096 pixels per edge. The server resizes RGB to 224 × 224 and normalizes the first vision token. Text uses mean pooling. Both return 768 L2-normalized values for cosine search. The OpenAI text and face endpoints keep their existing inputs.
+
 ## Any-GGUF text models
 
 Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulkan, and CPU). Any GGUF embedding model that `llama.cpp` supports works as-is with no catalog entry or code change:
@@ -63,6 +84,7 @@ A request to `/v1/embeddings` with no `model`, and `embedserver.Local.Encode`, u
 | Key | Flag | Environment | Meaning |
 |---|---|---|---|
 | `model` | `--model` | `KENNEMBED_MODEL` | Default text model: any model reference above |
+| `model_pairs` | — | — | Additional known text and vision pairs, read from TOML |
 | `listen` | `--listen` | `KENNEMBED_LISTEN` | Loopback address, default `127.0.0.1:0` |
 | `data_dir` | `--data-dir` | `KENNEMBED_DATA_DIR` | Data directory, default `~/.kenn/embeddings` |
 | `library` | `--library` | `KENNEMBED_LIBRARY` | ONNX Runtime library, default beside the executable |
@@ -100,9 +122,9 @@ The server probes host GPU hardware in a short-lived `--probe-gpu` subprocess an
   - **Text (`llama-cuda`):** `embedlocal.Install` offers an on-demand `llama.cpp` CUDA backend pack (`packs/llama-cuda/`) downloaded from the pinned official `ggml-org/llama.cpp` `b13171` GitHub release (only `libggml-cuda.so`/`ggml-cuda.dll` and the three CUDA runtime/cuBLAS libraries are extracted and loaded into the base `llama.cpp`). If the pack is absent or fails, text falls back to `llama.cpp` Vulkan where a Vulkan driver exists (not on WSL2) and then `llama.cpp` CPU.
     - CUDA minor-version compatibility covers precompiled cubins (SASS) down to the toolkit's major driver floor, while PTX JIT requires a driver matching the toolkit that generated the PTX. Linux x64 pins CUDA 12.8 (cubins for 8.6, 8.9, 12.0 need driver 525+; PTX for T4, RTX 20, A100, H100, B200, B300 needs driver 570+). Linux arm64 and Windows x64 pin CUDA 13.5 (cubins for 8.6, 8.9, 10.3, 12.0, 12.1 need driver 580+; PTX for T4, RTX 20, A100, H100, GH200, B200 needs driver 620+).
     - Linux `libggml-cuda.so` needs `GLIBCXX_3.4.30` (GCC 12) and `GLIBC_2.38` (Ubuntu 24.04 or equivalent); older distros fail `dlopen` cleanly and fall back to Vulkan or CPU.
-  - **Faces (`tensorrt-rtx` on bare-metal RTX CC 8.6, 8.9, or 12.0+ with driver 580+):** `embedlocal.Install` offers the on-demand TensorRT RTX execution provider plugin (`packs/nvidia-trtrtx/`) downloaded from official NVIDIA PyPI wheels. TensorRT RTX runs face models only. Other NVIDIA cards and WSL2 run faces on ONNX Runtime CPU.
-- **AMD and Intel on Linux and Windows:** text runs through the `llama.cpp` Vulkan build bundled beside `kennembed` (with GCC's OpenMP runtime on Linux). Users install nothing beyond their graphics driver and Vulkan support. The server prefers a discrete GPU and uses an integrated one when there is none; software drivers such as lavapipe do not count. Faces run on ONNX Runtime CPU.
-- **Apple silicon Macs:** text runs through `llama.cpp`'s bundled Metal build and faces through CoreML. On an M5 Max it embedded 2,048-token chunks at 15 to 22 per second, against under 1 per second on the CPU, and short inputs at about 310 per second, using a quarter of a CPU core.
+  - **Faces and image retrieval (`tensorrt-rtx` on bare-metal RTX CC 8.6, 8.9, or 12.0+ with driver 580+):** `embedlocal.Install` offers the on-demand TensorRT RTX execution provider plugin (`packs/nvidia-trtrtx/`) downloaded from official NVIDIA PyPI wheels. Other NVIDIA cards and WSL2 run image models on ONNX Runtime CPU.
+- **AMD and Intel on Linux and Windows:** text runs through the `llama.cpp` Vulkan build bundled beside `kennembed` (with GCC's OpenMP runtime on Linux). Users install nothing beyond their graphics driver and Vulkan support. The server prefers a discrete GPU and uses an integrated one when there is none; software drivers such as lavapipe do not count. Faces and image retrieval run on ONNX Runtime CPU.
+- **Apple silicon Macs:** text runs through `llama.cpp`'s bundled Metal build and image models use CoreML with CPU fallback for unsupported operations. On an M5 Max it embedded 2,048-token chunks at 15 to 22 per second, against under 1 per second on the CPU, and short inputs at about 310 per second, using a quarter of a CPU core.
 - **CPU fallback everywhere:** When no accelerated backend is installed or can open the model, text falls back to `llama.cpp`'s bundled CPU backend (`ggml-cpu`). The text engine name remains `"cpu"` (placement `"CPU (llama.cpp)..."`) and `Local.IsCPU()` reports `true` so callers can lower process priority when text runs on CPU. Base `llama.cpp` Vulkan on Linux x64 needs glibc 2.34 and libstdc++ from GCC 12, as in Ubuntu 22.04, Debian 12, and Fedora 36 or later. The server logs once which device runs each loaded model and, on the CPU, why no GPU could.
 
 On a GPU each loaded text model batches requests through its own cross-request queue. Each call to `llama.cpp` packs inputs from all waiting requests up to the runtime's token budget (1,024 on Apple silicon Metal and 1,536 on Linux/Windows Vulkan and CUDA, clamped to the model's context length), taking the first input of each new request before continuing with requests already underway. Two `llama.cpp` contexts run at once on GPU, so the CPU prepares one batch while the GPU runs the other. A new query therefore waits behind other new requests but not behind large indexing requests already running. Batched vectors stay within 0.9999 cosine of single-input vectors, and GPU vectors stay within 0.9999 cosine of the CPU path.
