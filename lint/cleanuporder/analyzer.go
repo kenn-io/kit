@@ -1,5 +1,6 @@
 // Package cleanuporder reports resources released before helper-started test components stop.
 // Resource arguments are not traced through fields, aliases, or joined-path variables.
+// For filepath.Join and path.Join, only the first operand is treated as the released resource, so Join("", dir) is not followed.
 // A variable reassigned between a release and a helper call is treated as one resource; use a separate variable for the second.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
