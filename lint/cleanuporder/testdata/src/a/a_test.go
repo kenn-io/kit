@@ -40,6 +40,54 @@ func TestPathPassedThroughJoin(t *testing.T) {
 	defer os.RemoveAll(other) // want "register resource release with t.Cleanup before calling the helper"
 }
 
+func consumeLength(int) {}
+func consumePath(string) {}
+
+func startLengthDirect(t *testing.T, dir string) {
+	go consumeLength(len(dir))
+	t.Cleanup(func() {})
+}
+
+func startLengthAssigned(t *testing.T, dir string) {
+	n := len(dir)
+	go consumeLength(n)
+	t.Cleanup(func() {})
+}
+
+func startLengthAndPath(t *testing.T, dir string) {
+	go func() { consumeLength(len(dir)); consumePath(dir) }()
+	t.Cleanup(func() {})
+}
+
+func startComplexLength(t *testing.T, dir string) {
+	go consumeLength(len(filepath.Join(dir, "x")))
+	t.Cleanup(func() {})
+}
+
+func startShadowedLength(t *testing.T, dir string) {
+	len := func(s string) int { consumePath(s); return 0 }
+	go consumeLength(len(dir))
+	t.Cleanup(func() {})
+}
+
+func TestBackgroundStringLength(t *testing.T) {
+	direct := t.TempDir()
+	startLengthDirect(t, direct)
+	defer os.RemoveAll(direct)
+	assigned := t.TempDir()
+	startLengthAssigned(t, assigned)
+	defer os.RemoveAll(assigned)
+	both := t.TempDir()
+	startLengthAndPath(t, both)
+	defer os.RemoveAll(both) // want "register resource release with t.Cleanup before calling the helper"
+	complex := t.TempDir()
+	startComplexLength(t, complex)
+	defer os.RemoveAll(complex) // want "register resource release with t.Cleanup before calling the helper"
+	shadowed := t.TempDir()
+	startShadowedLength(t, shadowed)
+	defer os.RemoveAll(shadowed) // want "register resource release with t.Cleanup before calling the helper"
+}
+
 type simpleDB struct{}
 
 func (*simpleDB) Close()                     {}
