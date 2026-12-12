@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -220,15 +219,13 @@ func TestFaceCatalogDiscoveryAndLoading(t *testing.T) {
 	require.True(t, ok)
 	dir := spec.Dir(root)
 
-	faceIndex := slices.IndexFunc(modelCatalog, func(m ModelSpec) bool { return m.Name == FaceModel })
-	require.GreaterOrEqual(t, faceIndex, 0)
-	previousAssets := modelCatalog[faceIndex].Assets
+	previousAssets := modelCatalog[0].Assets
 	digest := sha256.Sum256([]byte("valid"))
-	modelCatalog[faceIndex].Assets = []Asset{
+	modelCatalog[0].Assets = []Asset{
 		{Name: "glintr100.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5, Engine: "ort"},
 		{Name: "yunet.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5, Engine: "ort"},
 	}
-	t.Cleanup(func() { modelCatalog[faceIndex].Assets = previousAssets })
+	t.Cleanup(func() { modelCatalog[0].Assets = previousAssets })
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	recPath := filepath.Join(dir, "glintr100.onnx")
 	detPath := filepath.Join(dir, "yunet.onnx")

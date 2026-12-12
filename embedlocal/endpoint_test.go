@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/internal/embedassets"
 )
 
 func TestEndpointOllamaFallback(t *testing.T) {
@@ -111,6 +110,7 @@ func TestEndpointNotFound(t *testing.T) {
 		skipOllama bool
 	}{
 		{"missing", http.StatusNotFound, "", false},
+		{"v1 server not reused", http.StatusNotFound, "1", false},
 		{"incompatible future version", http.StatusNotFound, "3", false},
 		{"skip Ollama", http.StatusOK, "", true},
 	} {
@@ -129,11 +129,11 @@ func TestEndpointNotFound(t *testing.T) {
 	}
 }
 
-func TestEndpointReportsRunningIncompatibleProtocolServer(t *testing.T) {
+func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
 	ollama := httptest.NewServer(http.NotFoundHandler())
 	defer ollama.Close()
 	dir := t.TempDir()
-	localServer(t, dir, "3")
+	localServer(t, dir, "1")
 	// A running server holds the owner lock for its whole lifetime.
 	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: Service}).AcquireOwnerLock(t.Context())
 	require.NoError(t, err)
@@ -143,39 +143,12 @@ func TestEndpointReportsRunningIncompatibleProtocolServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	_, err = endpoint(ctx, Options{DataDir: dir, Executable: executable}, ollama.URL, 2*time.Minute)
-	require.ErrorContains(t, err, `kennembed protocol "3"`)
-	require.ErrorContains(t, err, "incompatible")
+	require.ErrorContains(t, err, `kennembed protocol "1"`)
 	require.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()))
 	require.NotErrorIs(t, err, context.DeadlineExceeded, "an incompatible running server must fail at once, not wait for readiness")
 	launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
 	require.NoError(t, err)
 	assert.Empty(t, launches, "kit must not start a second server beside the running one")
-}
-
-func TestEndpointJoinsBaseServerForNomic(t *testing.T) {
-	for _, version := range []string{"1"} {
-		for _, startAllowed := range []bool{false, true} {
-			t.Run(fmt.Sprintf("version=%s/start=%t", version, startAllowed), func(t *testing.T) {
-				dir := t.TempDir()
-				server := localServer(t, dir, version)
-				store := daemon.RuntimeStore{Dir: dir, Prefix: Service}
-				release, err := store.AcquireOwnerLock(t.Context())
-				require.NoError(t, err)
-				defer release()
-				opts := Options{DataDir: dir, SkipOllama: true}
-				if startAllowed {
-					opts.Executable, err = os.Executable()
-					require.NoError(t, err)
-				}
-				got, err := endpoint(t.Context(), opts, "", time.Second)
-				require.NoError(t, err)
-				assert.Equal(t, server.URL+"/v1", got)
-				launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
-				require.NoError(t, err)
-				assert.Empty(t, launches)
-			})
-		}
-	}
 }
 
 func localServer(t *testing.T, dir, version string) *httptest.Server {
@@ -448,8 +421,6 @@ func TestEndpointRequestedModel(t *testing.T) {
 		{name: "text on current server", models: []string{FaceModel, TextModel}, found: true},
 		{name: "face missing from text server", model: FaceModel, models: []string{TextModel}},
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
-		{name: "Arctic alias on current server", model: "snowflake-arctic-embed:xs", models: []string{ArcticXSModel}, found: true},
-		{name: "Arctic missing", model: ArcticXSModel, models: []string{TextModel}},
 		{name: "face on old server", model: FaceModel, restart: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},
 		{name: "invalid response", model: FaceModel, body: `{"models":`, problem: "model discovery:"},
@@ -502,100 +473,6 @@ func TestEndpointRequestedModel(t *testing.T) {
 				assert.Equal(t, server.URL+"/v1", result)
 			} else {
 				require.ErrorIs(t, err, ErrNotFound)
-			}
-		})
-	}
-}
-
-func TestArcticOlderServerRequiresRestart(t *testing.T) {
-	dir := t.TempDir()
-	modelDir, assets, err := embedassets.SelectedModel(dir, ArcticXSModel)
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(modelDir, 0o700))
-	for _, asset := range embedassets.RequiredAssets(assets) {
-		file, err := os.Create(filepath.Join(modelDir, asset.Name))
-		require.NoError(t, err)
-		require.NoError(t, file.Truncate(asset.Size))
-		require.NoError(t, file.Close())
-	}
-	localServer(t, dir, "1")
-	_, err = endpoint(t.Context(), Options{DataDir: dir, Model: ArcticXSModel, SkipOllama: true}, "", time.Second)
-	var restart *RestartRequiredError
-	require.ErrorAs(t, err, &restart)
-	assert.Equal(t, os.Getpid(), restart.PID)
-	assert.ErrorContains(t, err, ArcticXSModel)
-}
-
-func TestLegacyAndDefaultDiscovery(t *testing.T) {
-	t.Run("generic model on new protocol one server", func(t *testing.T) {
-		dir := t.TempDir()
-		mux := http.NewServeMux()
-		mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: "1"}))
-		mux.HandleFunc("/v1/models", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"models":["nomic-embed-text"],"default":"` + embedassets.DefaultTextHFRef + `"}`))
-		})
-		server := httptest.NewServer(mux)
-		defer server.Close()
-		ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
-		require.NoError(t, err)
-		_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(daemon.NewRuntimeRecord(Service, "1", ep))
-		require.NoError(t, err)
-		got, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, Model: "example/model:Q8_0"}, "", time.Second)
-		require.NoError(t, err)
-		assert.Equal(t, server.URL+"/v1", got)
-	})
-	t.Run("generic model on newer protocol", func(t *testing.T) {
-		dir := t.TempDir()
-		localServer(t, dir, "3")
-		_, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, Model: "example/model:Q8_0"}, "", time.Second)
-		var restart *RestartRequiredError
-		require.ErrorAs(t, err, &restart)
-	})
-	t.Run("generic model on old server", func(t *testing.T) {
-		dir := t.TempDir()
-		localServer(t, dir, "1")
-		_, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, Model: "example/model:Q8_0"}, "", time.Second)
-		var restart *RestartRequiredError
-		require.ErrorAs(t, err, &restart)
-	})
-	t.Run("generic model on old model listing", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"models":["nomic-embed-text"]}`))
-		}))
-		defer server.Close()
-		ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
-		require.NoError(t, err)
-		rec := daemon.NewRuntimeRecord(Service, "1", ep)
-		_, err = modelEndpoint(t.Context(), rec, t.TempDir(), TextModel, "", true)
-		var restart *RestartRequiredError
-		require.ErrorAs(t, err, &restart)
-	})
-	t.Run("custom default on old server", func(t *testing.T) {
-		dir := t.TempDir()
-		localServer(t, dir, "1")
-		_, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, DefaultModel: "example/model:Q8_0"}, "", time.Second)
-		var restart *RestartRequiredError
-		require.ErrorAs(t, err, &restart)
-	})
-	for _, tc := range []struct {
-		name, model, wantDefault, body string
-		mismatch                       bool
-	}{
-		{"old server omitted default", TextModel, embedassets.DefaultTextHFRef, `{"models":["nomic-embed-text"]}`, false},
-		{"Arctic default mismatch", ArcticXSModel, "example/model:Q8_0", `{"models":["snowflake-arctic-embed-xs"],"default":"` + embedassets.DefaultTextHFRef + `"}`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
-			defer server.Close()
-			ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
-			require.NoError(t, err)
-			rec := daemon.NewRuntimeRecord(Service, "1", ep)
-			_, err = modelEndpoint(t.Context(), rec, t.TempDir(), tc.model, tc.wantDefault, false)
-			if tc.mismatch {
-				var mismatch *DefaultModelError
-				require.ErrorAs(t, err, &mismatch)
-			} else {
-				require.NoError(t, err)
 			}
 		})
 	}

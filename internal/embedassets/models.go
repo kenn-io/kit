@@ -12,13 +12,15 @@ import (
 type ModelKind string
 
 const (
-	ModelKindText ModelKind = "text"
 	ModelKindFace ModelKind = "face"
 )
 
 // DefaultTextHFRef is the Hugging Face reference that the Ollama-compatible
 // default text model aliases resolve to.
 const DefaultTextHFRef = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"
+
+// Granite30MModel is a compact English text embedding model.
+const Granite30MModel = "bartowski/granite-embedding-30m-english-GGUF:F16"
 
 var defaultTextAliases = []string{
 	TextModel,
@@ -43,8 +45,8 @@ type FaceSpec struct {
 }
 
 // ModelSpec is the closed, SHA-256-pinned specification of one catalog model.
-// Other text models load any GGUF supported by llama.cpp via Hugging Face
-// references or local paths.
+// Only face models live in the pinned catalog; text models load any GGUF
+// supported by llama.cpp via Hugging Face references or local paths.
 type ModelSpec struct {
 	Name     string
 	Aliases  []string
@@ -73,20 +75,6 @@ func (m ModelSpec) MatchesName(name string) bool {
 }
 
 var modelCatalog = []ModelSpec{
-	{
-		Name:     ArcticXSModel,
-		Aliases:  []string{"snowflake-arctic-embed:xs"},
-		Kind:     ModelKindText,
-		Revision: "3c8704efce22654b4e4e4be30bbc67b0dabd34ec",
-		DirName:  ArcticXSModel,
-		Engines:  []string{"cpu"},
-		Assets: []Asset{{
-			Name:   "snowflake-arctic-embed-xs-f16.GGUF",
-			URL:    "https://huggingface.co/ChristianAzinn/snowflake-arctic-embed-xs-gguf/resolve/3c8704efce22654b4e4e4be30bbc67b0dabd34ec/snowflake-arctic-embed-xs-f16.GGUF",
-			Digest: "1c50492dd7d614117c58e6cbb3f93e9f1cf7bc8346b41a5092aa3ced9e9d4e37",
-			Size:   45949216,
-		}},
-	},
 	{
 		Name:     FaceModel,
 		Kind:     ModelKindFace,
@@ -184,9 +172,6 @@ func CanonicalTextModel(name string) (string, error) {
 	if IsDefaultTextAlias(trimmed) {
 		return DefaultTextHFRef, nil
 	}
-	if spec, ok := LookupModel(trimmed); ok && spec.Kind == ModelKindText {
-		return spec.Name, nil
-	}
 	if IsOllamaRef(trimmed) {
 		// Spell out Ollama's implicit host, namespace and tag, so
 		// ollama:nomic-embed-text and its full name compare equal.
@@ -259,9 +244,6 @@ func ValidTextModelName(name string) bool {
 		return false
 	}
 	if slices.Contains(defaultTextAliases, name) {
-		return true
-	}
-	if spec, ok := LookupModel(name); ok && spec.Kind == ModelKindText {
 		return true
 	}
 	if IsOllamaRef(name) {

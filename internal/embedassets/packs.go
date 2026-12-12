@@ -386,9 +386,6 @@ func PacksForProbe(report embedgpu.Report) []GPUPack {
 // host hardware in report. Face models use only TensorRT RTX on bare-metal RTX;
 // text models use llama-cuda on all eligible NVIDIA GPUs (RTX included).
 func PacksForModel(model string, report embedgpu.Report) []GPUPack {
-	if spec, ok := LookupModel(model); ok && spec.Kind == ModelKindText && !slices.Contains(spec.Engines, "llama-cuda") {
-		return nil
-	}
 	if IsFaceModel(model) {
 		if SupportsTensorRTRTX(report) {
 			if p, ok := GPUPackByName(PackTensorRTRTX, report.GOOS, report.GOARCH); ok {

@@ -10,9 +10,10 @@ import (
 
 func TestModelCatalogContracts(t *testing.T) {
 	catalog := Catalog()
-	require.Len(t, catalog, 2)
+	require.Len(t, catalog, 1)
 
-	// Nomic aliases map to the default Hugging Face GGUF reference.
+	// Text models are no longer in the pinned catalog; Ollama-style aliases
+	// map to the default Hugging Face GGUF reference.
 	for _, alias := range []string{"", "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
 		_, ok := LookupModel(alias)
 		assert.False(t, ok, alias)
@@ -22,11 +23,6 @@ func TestModelCatalogContracts(t *testing.T) {
 		assert.Equal(t, DefaultTextHFRef, ref, alias)
 	}
 	assert.Equal(t, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"}, TextAliases())
-	arctic, ok := LookupModel("snowflake-arctic-embed:xs")
-	require.True(t, ok)
-	assert.Equal(t, ArcticXSModel, arctic.Name)
-	assert.True(t, ValidTextModelName(arctic.Name))
-	assert.True(t, ValidTextModelName("snowflake-arctic-embed:xs"))
 
 	// Pin AuraFace-v1 model, revision, recipe, and detector/recognizer specs.
 	face, ok := LookupModel(FaceModel)

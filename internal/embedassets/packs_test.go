@@ -77,14 +77,6 @@ func TestPacksForProbeAndModel(t *testing.T) {
 			wantPacks: []string{PackLlamaCUDA},
 		},
 		{
-			name:  "Arctic runs on the CPU even with an RTX GPU",
-			model: ArcticXSModel,
-			report: embedgpu.Report{
-				GOOS: "linux", GOARCH: "amd64",
-				NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13040, Devices: []embedgpu.Device{rtx5070}},
-			},
-		},
-		{
 			name:  "RTX bare metal Linux x64 face model selects TensorRT RTX",
 			model: FaceModel,
 			report: embedgpu.Report{

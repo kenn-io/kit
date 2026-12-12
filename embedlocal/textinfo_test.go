@@ -7,13 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTextInfoFor(t *testing.T) {
-	nomic, ok := TextInfoFor("")
+func TestTextInfoForGranite(t *testing.T) {
+	info, ok := TextInfoFor(Granite30MModel)
 	require.True(t, ok)
-	assert.Equal(t, TextModel, nomic.Name)
-	arctic, ok := TextInfoFor("snowflake-arctic-embed:xs")
-	require.True(t, ok)
-	assert.Equal(t, ArcticXSModel, arctic.Name)
-	_, ok = TextInfoFor(FaceModel)
-	assert.False(t, ok)
+	assert.Equal(t, TextInfo{Name: Granite30MModel, Dimensions: 384, MaxTokens: 512}, info)
 }

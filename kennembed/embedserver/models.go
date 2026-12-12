@@ -206,7 +206,7 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		slot.model = loaded
 		if loaded.isCPU() {
 			loaded.serial = m.cpuSlot
-			if spec, pinned := embedassets.LookupModel(name); m.onCPUText != nil && (!pinned || slices.ContainsFunc(spec.Engines, func(engine string) bool { return engine != "cpu" })) {
+			if m.onCPUText != nil {
 				m.onCPUTextOnce.Do(m.onCPUText)
 			}
 		}
@@ -234,9 +234,6 @@ func (m *models) embedAllFor(ctx context.Context, name string, dims int, inputs 
 	var recipe shorteningRecipe
 	if r, ok := t.runtime.(interface{ shorteningRecipe() shorteningRecipe }); ok {
 		recipe = r.shorteningRecipe()
-	}
-	if canonicalTextSlotKey(m.textModelName(name)) == embedassets.ArcticXSModel && dims != 0 && dims != modelDims {
-		return nil, nil, modelDims, &invalidDimensionsError{min: modelDims, max: modelDims}
 	}
 	if dims < 0 || dims > modelDims || (dims > 0 && dims < recipe.minDims) {
 		return nil, nil, modelDims, &invalidDimensionsError{min: recipe.minDims, max: modelDims}
@@ -453,9 +450,6 @@ func (e *modelLoadError) Unwrap() error { return e.error }
 type invalidDimensionsError struct{ min, max int }
 
 func (e *invalidDimensionsError) Error() string {
-	if e.min == e.max && e.min > 0 {
-		return fmt.Sprintf("dimensions must be 0 or %d", e.max)
-	}
 	if e.min > 0 {
 		return fmt.Sprintf("dimensions must be 0 or between %d and %d", e.min, e.max)
 	}

@@ -1060,6 +1060,23 @@ func stageSelfBundle(t *testing.T, dataDir string) {
 }
 
 func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
+	t.Run("Granite is prefetched with its download size", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		dataDir := t.TempDir()
+		stageSelfBundle(t, dataDir)
+		var confirmed int64
+		_, err := Install(t.Context(), InstallOptions{DataDir: dataDir, Model: Granite30MModel, Confirm: func(_ context.Context, size int64) (bool, error) {
+			confirmed = size
+			return true, nil
+		}})
+		require.NoError(t, err)
+		assert.Equal(t, int64(62_523_136), confirmed)
+		calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+		require.NoError(t, err)
+		assert.Equal(t, Granite30MModel+" offline=true\n"+Granite30MModel+" offline=false\n", string(calls))
+	})
 	t.Run("default install fetches nomic via subprocess then reuses offline", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
@@ -1329,26 +1346,4 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 			})
 		}
 	})
-}
-
-func TestArcticInstallSelectsPinnedModel(t *testing.T) {
-	dir := t.TempDir()
-	modelDir, assets, err := pinnedAssetsForInstall(dir, "snowflake-arctic-embed:xs")
-	require.NoError(t, err)
-	require.Len(t, assets, 1)
-	assert.Contains(t, modelDir, ArcticXSModel)
-}
-
-func TestArcticInstallPublishesSelectedAssets(t *testing.T) {
-	client, bundle, assets, _, _ := installFixture(t, "", nil)
-	dir := t.TempDir()
-	_, err := install(t.Context(), InstallOptions{DataDir: dir, Model: ArcticXSModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}, client, bundle, assets)
-	require.NoError(t, err)
-	modelDir, _, err := embedassets.SelectedModel(dir, ArcticXSModel)
-	require.NoError(t, err)
-	for _, asset := range assets {
-		got, err := os.ReadFile(filepath.Join(modelDir, asset.Name))
-		require.NoError(t, err)
-		assert.Equal(t, modelFixture, got)
-	}
 }
