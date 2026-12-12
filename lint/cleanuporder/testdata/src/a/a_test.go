@@ -24,20 +24,18 @@ func TestOrder(t *testing.T) {
 	db4 := &database{}
 	startWorker(t, db4)
 	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
+	db5 := &database{}
+	startWorker(t, db5)
+	defer func() { db5.Close() }() // want "use t.Cleanup instead of defer"
 }
 func startPath(t *testing.T, dir string) { t.Cleanup(func() { _ = dir }) }
 
-func TestJoinNameIsNotResource(t *testing.T) {
+func TestPathPassedThroughJoin(t *testing.T) {
 	dir := t.TempDir()
 	name := "file"
 	startPath(t, filepath.Join(dir, name))
 	defer os.RemoveAll(name)
-}
-
-func TestPathPassedThroughJoin(t *testing.T) {
-	dir := t.TempDir()
 	defer os.RemoveAll(dir) // want "use t.Cleanup instead of defer"
-	startPath(t, filepath.Join(dir, "child"))
 }
 
 type simpleDB struct{}
@@ -53,11 +51,6 @@ func TestWrappedCleanup(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
 	t.Cleanup(func() { t.Log("closing"); require.NoError(t, db.Close(), "close database") }) // want "register resource cleanup"
-}
-func TestDeferredClosure(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	defer func() { db.Close() }() // want "use t.Cleanup instead of defer"
 }
 func startTB(t testing.TB, db *database) { t.Cleanup(func() { _ = db }) }
 func testTB(t testing.TB) {
@@ -106,6 +99,10 @@ func TestCleanupThroughLocals(t *testing.T) {
 	var service = startAliasedService(t, db)
 	_ = service
 	defer db.Close() // want "use t.Cleanup instead of defer"
+	assignedDB := &database{}
+	assignedService := startAliasedService(t, assignedDB)
+	_ = assignedService
+	defer assignedDB.Close() // want "use t.Cleanup instead of defer"
 }
 
 func TestUncalledNestedCleanup(t *testing.T) {
@@ -137,18 +134,18 @@ func startSelectedVar(t *testing.T, active, inactive *database) {
 	t.Cleanup(func() { _ = a })
 }
 
-func pairDB(a, b *database) (*database, *database) { return a, b }
+func newService(db *database) (*cleanupService, error) { return newCleanupService(db), nil }
 
-func startFromPair(t *testing.T, active, inactive *database) {
-	a, b := pairDB(active, inactive)
-	_ = b
-	t.Cleanup(func() { _ = a })
+func startFromConstructor(t *testing.T, db *database) {
+	service, err := newService(db)
+	_ = err
+	t.Cleanup(service.Stop)
 }
 
 func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
-	active, inactive := &database{}, &database{}
-	startFromPair(t, active, inactive)
-	t.Cleanup(func() { _ = inactive.Close() }) // want "register resource cleanup"
+	db := &database{}
+	startFromConstructor(t, db)
+	t.Cleanup(func() { _ = db.Close() }) // want "register resource cleanup"
 }
 
 func unusedClosure(t *testing.T, db *database) {

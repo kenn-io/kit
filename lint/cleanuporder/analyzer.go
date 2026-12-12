@@ -174,7 +174,7 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 			i = h.params - 1
 		}
 		if h.used[i] {
-			if obj := resourceObject(pass, arg); obj != nil && !tests[obj] {
+			if obj := resourceObject(pass, arg); obj != nil {
 				c.objects[obj] = true
 			}
 		}
@@ -301,17 +301,11 @@ func released(pass *analysis.Pass, call *ast.CallExpr) types.Object {
 }
 
 func resourceObject(pass *analysis.Pass, expr ast.Expr) types.Object {
-	if obj := astutil.IdentObject(pass, expr); obj != nil {
-		if _, ok := obj.(*types.Var); ok {
-			return obj
-		}
-		return nil
-	}
 	call, ok := ast.Unparen(expr).(*ast.CallExpr)
 	if ok && len(call.Args) > 0 && (astutil.IsPackageFunc(pass, call, "path/filepath", "Join") || astutil.IsPackageFunc(pass, call, "path", "Join")) {
 		return resourceObject(pass, call.Args[0])
 	}
-	return nil
+	return astutil.IdentObject(pass, expr)
 }
 
 func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
