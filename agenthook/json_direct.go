@@ -53,7 +53,7 @@ func planDirectJSONConfig(
 		} else {
 			entry["command"] = command
 		}
-		owner.want(hook.name, hook.matcher, directText(entry).print())
+		owner.want(hook.name, hook.matcher, directText(entry))
 		entries[i] = entry
 	}
 	hooksObject, err := jsonHooksObject(root, path, !uninstall)
@@ -143,7 +143,13 @@ func directText(entry map[string]any) hookText {
 			fields = append(fields, value)
 		}
 	}
+	variants := []func() ([]string, error){
+		commandVariant(entry, "command", posixHookWords),
+		commandVariant(entry, "bash", posixHookWords),
+		commandVariant(entry, "powershell", powerShellHookWords),
+	}
 	return hookText{
+		variants: variants,
 		command:  strings.Join(fields, " "),
 		printKey: "command\x00" + command + "\x00bash\x00" + bash + "\x00powershell\x00" + powershell,
 		markers:  fields,

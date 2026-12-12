@@ -91,7 +91,7 @@ func planHermesConfig(
 		return nil, false, fmt.Errorf("encode existing Hermes config %s: %w", path, err)
 	}
 	for _, hook := range hooks {
-		owner.want(hook.name, hook.matcher, command)
+		owner.want(hook.name, hook.matcher, shellText(command))
 	}
 	root := document.Content[0]
 	hooksNode, err := yamlMappingField(root, "hooks", path, !uninstall)
