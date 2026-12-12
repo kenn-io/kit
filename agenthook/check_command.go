@@ -147,6 +147,14 @@ func powerShellLiteralText(command string) (string, error) {
 			}
 			dynamic = dynamic || strings.ContainsAny(command[i+1:end], "$`")
 			i = end
+		case char == '<' && strings.HasPrefix(command[i:], "<#"):
+			end := strings.Index(command[i+2:], "#>")
+			if end < 0 {
+				return "", errors.New("hook command has an unterminated block comment")
+			}
+			flush()
+			out.WriteByte(0)
+			i += end + 3
 		case char == '#' && !started:
 			for i < len(command) && command[i] != '\n' {
 				i++

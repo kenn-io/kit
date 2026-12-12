@@ -258,3 +258,17 @@ func TestPowerShellBacktickEscapesQuotes(t *testing.T) {
 		})
 	}
 }
+
+func TestPowerShellBlockComment(t *testing.T) {
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":`+strconv.Quote(`other <# don't #> & 'tool.exe' --source 'shared-agent-hook-test'`)+`}`)
+	opts := claudeOptions(path)
+	opts.AdoptMatchingArguments = true
+	_, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+
+	text, err := powerShellLiteralText("a <# --source shared-agent-hook-test #>b")
+	require.NoError(t, err)
+	assert.Equal(t, "a \x00b", text)
+	_, err = powerShellLiteralText("a <# open")
+	require.Error(t, err)
+}
