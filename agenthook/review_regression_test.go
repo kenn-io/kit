@@ -1,8 +1,10 @@
 package agenthook
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -75,4 +77,55 @@ func TestAdoptionWindowsExecutableIdentity(t *testing.T) {
 			assert.Equal(t, tc.match, owner.previouslyOwned("event", "", nestedText(old), old, nil))
 		})
 	}
+}
+
+func TestAdoptionKeepsExpansionBoundaries(t *testing.T) {
+	for _, command := range []string{
+		`other --source "$HOME" shared-agent-hook-test`,
+		`other --source; shared-agent-hook-test`,
+	} {
+		for _, replace := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s replace=%t", command, replace), func(t *testing.T) {
+				path := writeForeignClaudeConfig(t, `{"type":"command","command":`+strconv.Quote(command)+`}`)
+				opts := InstallOptions{ConfigPath: path, Command: "/new/tool " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true, ReplaceForeign: replace}
+				_, err := Install(AgentClaude, opts)
+				require.NoError(t, err)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), "other --source")
+				assert.Contains(t, string(data), "/new/tool")
+			})
+		}
+	}
+}
+
+func TestWindowsHookWords(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		words   []string
+	}{
+		{`C:\old\tool.exe marker`, []string{`C:\old\tool.exe`, "marker"}},
+		{`"C:\Program Files\tool.exe" --a "b c"`, []string{`C:\Program Files\tool.exe`, "--a", "b c"}},
+		{`tool.exe a\"b c\\`, []string{"tool.exe", `a"b`, `c\\`}},
+	} {
+		words, err := windowsHookWords(tc.command)
+		require.NoError(t, err, tc.command)
+		assert.Equal(t, tc.words, words, tc.command)
+	}
+	_, err := windowsHookWords(`tool.exe a & b`)
+	require.Error(t, err)
+}
+
+func TestCursorAdoptionMovesWindowsPaths(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Cursor runs command through the Windows command line")
+	}
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"hooks":{"sessionStart":[{"command":"C:\\old\\tool.exe marker"}]}}`), 0o600))
+	opts := InstallOptions{ConfigPath: path, Command: `C:\new\tool.exe marker`, Marker: "marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true}
+	_, err := Install(AgentCursor, opts)
+	require.NoError(t, err)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "old")
 }

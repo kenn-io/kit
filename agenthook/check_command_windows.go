@@ -1,10 +1,7 @@
 package agenthook
 
 import (
-	"errors"
 	"strings"
-
-	"golang.org/x/sys/windows"
 )
 
 func rawHookWords(command, commandWindows string) ([]string, error) {
@@ -17,10 +14,16 @@ func rawHookWords(command, commandWindows string) ([]string, error) {
 // agy passes hook commands to cmd.exe on Windows.
 // https://antigravity.google/releases?tab=cli&version=1.5.8
 func agyHookWords(command string) ([]string, error) {
-	for i, part := range strings.Split(command, `"`) {
-		if strings.ContainsAny(part, "%!\r\n") || (i%2 == 0 && strings.ContainsAny(part, "&|<>^()")) {
-			return nil, errors.New("hook command requires shell interpretation")
-		}
-	}
-	return windows.DecomposeCommandLine(strings.TrimSpace(command))
+	return windowsHookWords(strings.TrimSpace(command))
+}
+
+// nativeHookWords splits a direct entry's command field, which Windows runs
+// as a command line.
+func nativeHookWords(command string) ([]string, error) {
+	return windowsHookWords(command)
+}
+
+func nativeLiteralText(command string) (string, error) {
+	words, err := windowsHookWords(command)
+	return strings.Join(words, " "), err
 }

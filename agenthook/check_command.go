@@ -43,36 +43,90 @@ func posixHookWords(command string) ([]string, error) {
 }
 
 // posixLiteralText returns the quote-resolved literal words of every simple
-// command in command, joined by spaces, for compound commands that
-// posixHookWords leaves to the shell.
+// command in command, for compound commands that posixHookWords leaves to the
+// shell. A word the shell expands becomes a NUL and each command starts after
+// one, so no marker spans them.
 func posixLiteralText(command string) (string, error) {
 	parsed, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
 		return "", fmt.Errorf("parse hook command: %w", err)
 	}
-	var words []string
+	var calls []string
 	syntax.Walk(parsed, func(node syntax.Node) bool {
 		if call, ok := node.(*syntax.CallExpr); ok {
-			for _, word := range call.Args {
-				if value, ok := posixLiteral(word); ok {
-					words = append(words, value)
+			words := make([]string, len(call.Args))
+			for i, word := range call.Args {
+				if words[i], ok = posixLiteral(word); !ok {
+					words[i] = "\x00"
 				}
 			}
+			calls = append(calls, strings.Join(words, " "))
 		}
 		return true
 	})
-	return strings.Join(words, " "), nil
+	return strings.Join(calls, "\x00"), nil
 }
 
-// posixLiteralFields joins posixLiteralText of each parseable command.
-func posixLiteralFields(commands ...string) string {
+// literalFields joins parse of each command that parses.
+func literalFields(parse func(string) (string, error), commands ...string) string {
 	var parts []string
 	for _, command := range commands {
-		if text, err := posixLiteralText(command); err == nil && text != "" {
+		if text, err := parse(command); err == nil && text != "" {
 			parts = append(parts, text)
 		}
 	}
 	return strings.Join(parts, "\x00")
+}
+
+// windowsHookWords splits a Windows command line by the CommandLineToArgvW
+// rules, refusing cmd.exe syntax. The first word ends at a space unless quoted
+// and keeps backslashes literal.
+func windowsHookWords(command string) ([]string, error) {
+	for i, part := range strings.Split(command, `"`) {
+		if strings.ContainsAny(part, "%!\r\n") || (i%2 == 0 && strings.ContainsAny(part, "&|<>^()")) {
+			return nil, errors.New("hook command requires shell interpretation")
+		}
+	}
+	var words []string
+	var word strings.Builder
+	started, quoted := false, false
+	for i := 0; i < len(command); i++ {
+		switch char := command[i]; {
+		case char == '\\' && len(words) > 0:
+			end := i
+			for end < len(command) && command[end] == '\\' {
+				end++
+			}
+			if end < len(command) && command[end] == '"' {
+				word.WriteString(strings.Repeat(`\`, (end-i)/2))
+				if (end-i)%2 == 1 {
+					word.WriteByte('"')
+					end++
+				}
+			} else {
+				word.WriteString(command[i:end])
+			}
+			i, started = end-1, true
+		case char == '"':
+			quoted, started = !quoted, true
+		case (char == ' ' || char == '\t') && !quoted:
+			if started {
+				words = append(words, word.String())
+				word.Reset()
+				started = false
+			}
+		default:
+			word.WriteByte(char)
+			started = true
+		}
+	}
+	if quoted {
+		return nil, errors.New("hook command has an unterminated quote")
+	}
+	if started {
+		words = append(words, word.String())
+	}
+	return words, nil
 }
 
 // executableName returns an executable's file name without its directory.

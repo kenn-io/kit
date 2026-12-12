@@ -139,13 +139,15 @@ func directText(entry map[string]any) hookText {
 	powershell, _ := entry["powershell"].(string)
 	fields := slices.DeleteFunc([]string{command, bash, powershell}, func(value string) bool { return value == "" })
 	variants := []func() ([]string, error){
-		commandVariant(entry, "command", posixHookWords),
+		commandVariant(entry, "command", nativeHookWords),
 		commandVariant(entry, "bash", posixHookWords),
 		commandVariant(entry, "powershell", powerShellHookWords),
 	}
 	return hookText{
 		variants: variants,
-		literal:  func() (string, error) { return posixLiteralFields(command, bash), nil },
+		literal: func() (string, error) {
+			return literalFields(nativeLiteralText, command) + " " + literalFields(posixLiteralText, bash), nil
+		},
 		command:  strings.Join(fields, " "),
 		printKey: "command\x00" + command + "\x00bash\x00" + bash + "\x00powershell\x00" + powershell,
 		markers:  fields,

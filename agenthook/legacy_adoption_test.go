@@ -122,8 +122,8 @@ func TestAdoptionArgumentSafety(t *testing.T) {
 		name, old, desired string
 		adopted            bool
 	}{
-		{"same dynamic argument", `old marker "$HOME"`, `new marker "$HOME"`, false},
-		{"both malformed", `old marker '`, `new marker '`, false},
+		{"same dynamic argument", `/old/tool marker "$HOME"`, `/new/tool marker "$HOME"`, false},
+		{"both malformed", `/old/tool marker '`, `/new/tool marker '`, false},
 		{"identical malformed", `old marker '`, `old marker '`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,8 +218,8 @@ func TestAdoptionPreservedQuotedHookUninstalls(t *testing.T) {
 }
 
 func TestAdoptionLeavesUnmarkedSameArguments(t *testing.T) {
-	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/other/tool --start"},{"type":"command","command":"unrelated '"},{"type":"command","command":"/old/my-marker --start"}`)
-	opts := InstallOptions{ConfigPath: path, Command: "/new/my-marker --start", Marker: "my-marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true, ReplaceMoved: true}
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/other/tool --start"},{"type":"command","command":"unrelated '"},{"type":"command","command":"/old/my-marker/tool --start"}`)
+	opts := InstallOptions{ConfigPath: path, Command: "/new/my-marker/tool --start", Marker: "my-marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true, ReplaceMoved: true}
 	_, err := Install(AgentClaude, opts)
 	require.NoError(t, err)
 	_, err = Uninstall(AgentClaude, opts)
@@ -228,8 +228,8 @@ func TestAdoptionLeavesUnmarkedSameArguments(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "/other/tool --start")
 	assert.Contains(t, string(data), "unrelated '")
-	assert.NotContains(t, string(data), "/old/my-marker")
-	assert.NotContains(t, string(data), "/new/my-marker")
+	assert.NotContains(t, string(data), "/old/my-marker/")
+	assert.NotContains(t, string(data), "/new/my-marker/")
 }
 
 func TestAdoptLegacyHookAlongsideRecordedHook(t *testing.T) {
