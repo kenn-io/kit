@@ -220,10 +220,19 @@ func validateInputs(inputs []embedclient.Input) *admissionFailure {
 	return nil
 }
 
+type kitError struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, map[string]any{"error": map[string]string{"code": code, "message": message}})
+	var body kitError
+	body.Error.Code, body.Error.Message = code, message
+	_ = json.MarshalWrite(w, body)
 }
 
 func checkKitRoute(w http.ResponseWriter, r *http.Request, lookup bool) bool {
@@ -240,20 +249,28 @@ func checkKitRoute(w http.ResponseWriter, r *http.Request, lookup bool) bool {
 	return true
 }
 
+type kitRequest struct {
+	Model      string              `json:"model"`
+	Dimensions int                 `json:"dimensions"`
+	Encoding   string              `json:"encoding_format"`
+	Inputs     []embedclient.Input `json:"inputs"`
+	Input      jsonv1.RawMessage   `json:"input"`
+	InputType  string              `json:"input_type"`
+}
+
+type kitResponse struct {
+	Model  string `json:"model"`
+	Data   []item `json:"data"`
+	Object string `json:"object,omitempty"`
+}
+
 func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure), store func([]embedclient.Input, [][]float32)) {
 	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
 	body, ok := readBody(w, r, maxBody)
 	if !ok {
 		return
 	}
-	var req struct {
-		Model      string              `json:"model"`
-		Dimensions int                 `json:"dimensions"`
-		Encoding   string              `json:"encoding_format"`
-		Inputs     []embedclient.Input `json:"inputs"`
-		Input      jsonv1.RawMessage   `json:"input"`
-		InputType  string              `json:"input_type"`
-	}
+	var req kitRequest
 	if err := json.Unmarshal(body, &req, decodeOptions); err != nil {
 		writeError(w, 400, "invalid_request", "invalid request")
 		return
@@ -371,9 +388,9 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	out := map[string]any{"model": req.Model, "data": data}
+	out := kitResponse{Model: req.Model, Data: data}
 	if openai {
-		out["object"] = "list"
+		out.Object = "list"
 	}
 	_ = json.MarshalWrite(w, out)
 }

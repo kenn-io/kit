@@ -67,9 +67,6 @@ func (p *downloadProgress) Write(b []byte) (int, error) {
 // Installation contains absolute paths to pass to the server launcher.
 type Installation struct{ Executable, DataDir string }
 
-// Bundle downloads include a platform-dependent native runtime and executable.
-const bundleDownloadBytes = 20_000_000
-
 // defaultModelDownloadBytes approximates the default nomic GGUF model download
 // size for confirmation prompts before running kennembed -resolve-model.
 const defaultModelDownloadBytes = 274_290_560
@@ -253,7 +250,7 @@ func installWithHooks(
 	} else {
 		size := modelBytes + packs.bytes
 		if !ready || older {
-			size += bundleDownloadBytes
+			size += pinnedBundle.Asset.Size
 		}
 		if needPrefetch {
 			size += defaultModelDownloadBytes

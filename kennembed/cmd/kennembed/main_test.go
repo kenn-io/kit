@@ -12,9 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/embedserver"
 	"go.kenn.io/kit/hometest"
 	"go.kenn.io/kit/internal/embedgpu"
+	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 // execute runs kennembed with args in an isolated home and environment, so

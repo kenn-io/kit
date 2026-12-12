@@ -73,7 +73,11 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 		return Status{}, err
 	}
 	if !ready || older {
-		status.DownloadBytes += bundleDownloadBytes
+		asset, err := embedassets.CurrentBundleAsset()
+		if err != nil {
+			return Status{}, err
+		}
+		status.DownloadBytes += asset.Size
 	}
 	if len(assets) > 0 {
 		missing, err := embedassets.MissingModel(modelDir, assets, false)

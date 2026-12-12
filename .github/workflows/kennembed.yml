@@ -1,13 +1,12 @@
 name: kennembed release bundles
 on:
   workflow_call:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing release tag to receive kennembed bundles
-        required: true
+  push:
+    tags: ['kennembed/v*']
 permissions:
   contents: read
+env:
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || 'kennembed/v0.1.0' }}
 jobs:
   bundle:
     strategy:
@@ -23,7 +22,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 13
     env:
-      RELEASE_TAG: ${{ inputs.tag }}
       TARGET_OS: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -31,7 +29,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: kennembed/go.mod
+          cache-dependency-path: kennembed/go.sum
       - name: Install Linux arm64 cross-compiler for HF shim
         if: matrix.os == 'linux'
         run: |
@@ -40,35 +39,22 @@ jobs:
       - name: Build both architectures and package runtime dependencies
         shell: python
         run: |
-          import os, pathlib, platform, re, shutil, subprocess
-          tag = os.environ['RELEASE_TAG'] or re.search(r'const BundleTag = "([^"]+)"', pathlib.Path('internal/embedassets/bundle.go').read_text()).group(1)
-          version = tag.removeprefix('v')
+          import os, pathlib, platform, shutil, subprocess
+          version = os.environ['RELEASE_TAG'].removeprefix('kennembed/v')
           target = os.environ['TARGET_OS']
-          source_rel = '.'
-          release = bool(os.environ['RELEASE_TAG'])
-          if release:
-              subprocess.run(['git', 'fetch', '--depth=1', 'origin', 'tag', tag], check=True)
-              subprocess.run(['git', 'worktree', 'add', '--detach', 'release-source', tag], check=True)
-              source_rel = 'release-source'
-          source = pathlib.Path(source_rel).resolve()
-          revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+          revision = os.environ['GITHUB_SHA']
           native_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'amd64'
-          output = pathlib.Path('dist')
+          # Keep the checkout clean for VCS metadata on the second build.
+          output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'dist'
           output.mkdir()
-          # Run the selected tag's staging script so releasing an older tag
-          # packages that tag's runtime dependencies instead of the current branch's.
-          stage_script = source / '.github/scripts/stage-onnx.py'
-          stage_text = stage_script.read_text()
-          stage_help = subprocess.check_output(['python', str(stage_script), '--help'], cwd=source, text=True)
-          arches = ('arm64',) if target == 'darwin' and "('darwin', 'amd64')" not in stage_text else ('amd64', 'arm64')
-          stage_args = ['--cache-dir', os.environ['RUNNER_TEMP']] if '--cache-dir' in stage_help else []
+          arches = ('arm64',) if target == 'darwin' else ('amd64', 'arm64')
           for arch in arches:
               bundle = pathlib.Path(os.environ['RUNNER_TEMP']) / ('kennembed-' + arch) / 'bundle'
-              staged_library = subprocess.check_output(['python', str(stage_script), '--os', target, '--arch', arch, '--output', str(bundle)] + stage_args, cwd=source, text=True).strip()
+              staged_library = subprocess.check_output(['python', '.github/scripts/stage-onnx.py', '--os', target, '--arch', arch, '--output', str(bundle), '--cache-dir', os.environ['RUNNER_TEMP']], text=True).strip()
               executable = bundle / ('kennembed.exe' if target == 'windows' else 'kennembed')
-              subprocess.run(['go', 'build', '-trimpath', '-buildvcs=true', '-o', str(executable), './cmd/kennembed'], env=dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0'), cwd=source, check=True)
+              subprocess.run(['go', 'build', '-trimpath', '-buildvcs=true', '-o', str(executable), './cmd/kennembed'], env=dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0', GOWORK='off'), cwd='kennembed', check=True)
               metadata = subprocess.check_output(['go', 'version', '-m', str(executable)], text=True)
-              if release and ('vcs.revision=' + revision not in metadata or 'vcs.modified=false' not in metadata):
+              if ('vcs.revision=' + revision not in metadata or 'vcs.modified=false' not in metadata):
                   raise RuntimeError('bundle source does not match the selected tag')
               # selfupdate.ExtractTarGz and ExtractZip require these archive formats.
               name = output / ('kennembed_' + version + '_' + target + '_' + arch)
@@ -79,36 +65,60 @@ jobs:
                       env.write('KIT_EMBED_TEST_ARCHIVE=' + str(pathlib.Path(archive).resolve()) + '\n')
                       env.write('KIT_EMBED_TEST_LIBRARY=' + staged_library + '\n')
                       env.write('KIT_EMBED_TEST_DIR=' + str(bundle.parent / 'model') + '\n')
-                      env.write('KIT_EMBED_TEST_SOURCE=' + source_rel + '\n')
       - name: Cache verified model and photograph fixtures
         uses: actions/cache@v6.1.0
         with:
           path: ${{ env.KIT_EMBED_TEST_DIR }}
-          key: kennembed-models-${{ runner.os }}-${{ runner.arch }}-nomic-cf5b5a86-d241a60d-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ inputs.tag != '' && hashFiles('release-source/embedserver/testdata/faces/*') || hashFiles('embedserver/testdata/faces/*') }}
+          key: kennembed-models-${{ runner.os }}-${{ runner.arch }}-nomic-cf5b5a86-d241a60d-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ hashFiles('kennembed/embedserver/testdata/faces/*') }}
       - name: Stage verified model and photograph fixtures
-        working-directory: ${{ env.KIT_EMBED_TEST_SOURCE }}
         shell: bash
         run: .github/actions/kit-retry/kit-retry 3 5 go run .github/scripts/stage-embed-test.go
       - name: Exercise the native server and models
-        working-directory: ${{ env.KIT_EMBED_TEST_SOURCE }}
         env:
           KIT_EMBED_TEST_REQUIRE_HF_SHIM: "1"
         run: make test-embedserver GOTESTSUM_SUITE=kennembed-${{ matrix.os }}
       - name: Upload gotestsum results
-        if: failure() || github.run_attempt > 1 || hashFiles(format('{0}gotestsum/kennembed-{1}-reruns.txt', inputs.tag != '' && 'release-source/' || '', matrix.os)) != ''
+        if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/kennembed-{0}-reruns.txt', matrix.os)) != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-kennembed-${{ matrix.os }}-attempt-${{ github.run_attempt }}
-          path: ${{ inputs.tag != '' && 'release-source/gotestsum/*.json' || 'gotestsum/*.json' }}
+          path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: kennembed-${{ matrix.os }}
+          name: bundle-kennembed-${{ matrix.os }}
+          path: ${{ runner.temp }}/dist/*
+  manifest:
+    needs: bundle
+    runs-on: namespace-profile-linux-4cpu
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: bundle-kennembed-*
+          merge-multiple: true
+          path: dist
+      - name: Generate and test the Kit bundle pins
+        run: |
+          go run .github/scripts/kennembed-pins.go "$RELEASE_TAG" dist > dist/bundles.go
+          cp dist/bundles.go internal/embedassets/bundles.go
+          go test ./internal/embedassets ./embedlocal
+          cd dist
+          sha256sum kennembed_* > SHA256SUMS
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release
           path: dist/*
   publish:
-    if: github.event_name == 'workflow_dispatch'
-    needs: bundle
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/kennembed/v')
+    needs: manifest
     runs-on: namespace-profile-linux-4cpu
     timeout-minutes: 10
     permissions:
@@ -116,15 +126,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
-          pattern: kennembed-*
-          merge-multiple: true
+          name: release
           path: dist
-      - name: Attach verified bundles to the existing release
+      - name: Publish kennembed separately from Kit
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          sha256sum kennembed_* > SHA256SUMS
-          gh release upload "$RELEASE_TAG" kennembed_* SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --title "$GITHUB_REF_NAME" kennembed_* SHA256SUMS bundles.go
