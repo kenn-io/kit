@@ -1,17 +1,13 @@
 // Package cleanuporder reports resources released before helper-started test components stop.
 // Resource arguments are not traced through fields, aliases, or joined-path variables.
-// A direct release before the helper call warns unless the variable is reassigned between them.
-// Reassigning a resource variable after a helper call can cause a false warning.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
 // Any field of a returned component can trigger a TempDir warning; call
 // TempDir before the helper to register its cleanup first. Review functions with
 // several test parameters, closures invoked in place, conditional registrations,
 // helper calls and releases in nested blocks, subtest closures using the outer test,
-// cross-package helpers, and TempDir calls in short-circuit operands by hand. A returned stop function
-// counts as a join when its body calls Wait or receives from a channel, even on
-// something unrelated; stop functions that are aliased, called conditionally, or
-// called inside closures are not followed.
+// cross-package helpers, direct releases, stop functions, and TempDir calls in
+// short-circuit operands by hand.
 package cleanuporder
 
 import (
@@ -42,7 +38,7 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		obj, _ := pass.TypesInfo.Defs[fn.Name].(*types.Func)
-		indexes, temp := map[int]bool{}, map[int]bool{}
+		indexes, temp, tempAfter := map[int]bool{}, map[int]bool{}, map[int]bool{}
 		used := backgroundObjects(pass, fn.Body)
 		arguments, results := map[int]bool{}, map[int]bool{}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
@@ -68,12 +64,13 @@ func run(pass *analysis.Pass) (any, error) {
 				if i := cleanupIndex(pass, fn.Body, target); i >= 0 {
 					indexes[idx] = true
 					temp[idx] = firstTempDir(pass, map[types.Object]bool{target: true}, fn.Body.List[:i]) != 0
+					tempAfter[idx] = firstTempDir(pass, map[types.Object]bool{target: true}, fn.Body.List) != 0
 				}
 				idx++
 			}
 		}
 		if obj != nil && len(indexes) > 0 {
-			helpers[obj] = helper{tests: indexes, temp: temp, used: arguments, results: results, joins: returnJoins(pass, fn.Body), params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
+			helpers[obj] = helper{tests: indexes, temp: temp, tempAfter: tempAfter, used: arguments, results: results, params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
 		}
 	}
 	for c := range root.Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
@@ -105,18 +102,17 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 type helper struct {
-	tests, temp, used, results, joins map[int]bool
-	params                            int
-	variadic                          bool
+	tests, temp, tempAfter, used, results map[int]bool
+	params                                int
+	variadic                              bool
 }
 
 type component struct {
-	pos     token.Pos
-	objects map[types.Object]bool
-	results map[types.Object]bool
-	stops   map[types.Object]bool
-	stopped token.Pos
-	temp    bool
+	pos       token.Pos
+	objects   map[types.Object]bool
+	results   map[types.Object]bool
+	temp      bool
+	tempAfter bool
 }
 type release struct {
 	pos      token.Pos
@@ -131,7 +127,6 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	temps := map[types.Object]*ast.CallExpr{}
 	firstTemp := firstTempDir(pass, tests, body.List)
 	for _, stmt := range body.List {
-		markStopped(pass, components, stmt)
 		if d, ok := stmt.(*ast.DeferStmt); ok {
 			if lit, ok := d.Call.Fun.(*ast.FuncLit); ok {
 				for _, obj := range cleanupReleases(pass, lit) {
@@ -153,8 +148,11 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				}
 				if c := startedComponent(pass, resolver, helpers, tests, call, lhs); c != nil {
 					components = append(components, *c)
-					if c.temp && (firstTemp == 0 || call.Pos() < firstTemp) {
-						firstTemp = call.Pos()
+					if c.tempAfter && (firstTemp == 0 || call.Pos() < firstTemp) {
+						firstTemp = call.End()
+						if c.temp {
+							firstTemp = call.Pos()
+						}
 					}
 				}
 				if astutil.IsTestingMethod(pass, call, "Cleanup") {
@@ -164,9 +162,6 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 							releases = append(releases, release{pos: call.Pos(), object: obj, cleanup: true})
 						}
 					}
-				}
-				if obj := released(pass, call); obj != nil {
-					releases = append(releases, release{pos: call.Pos(), object: obj})
 				}
 			}
 			if len(a.Lhs) != len(a.Rhs) {
@@ -193,22 +188,19 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			}
 		}
 	}
-	reportReleases(pass, components, releases, assignmentPositions(pass, body))
+	reportReleases(pass, components, releases)
 }
 
 // reportReleases warns about releases that run before the component they feed stops.
-// A direct release ahead of the helper call counts unless the resource was reassigned in between.
-func reportReleases(pass *analysis.Pass, components []component, releases []release, assigns map[types.Object][]token.Pos) {
+func reportReleases(pass *analysis.Pass, components []component, releases []release) {
 	for _, r := range releases {
 		for _, c := range components {
 			if !c.objects[r.object] {
 				continue
 			}
-			after := r.pos > c.pos && !c.joinedBefore(r.pos)
-			before := r.pos < c.pos && !r.cleanup && !reassignedBetween(assigns[r.object], r.pos, c.pos)
 			if r.deferred {
 				pass.Reportf(r.pos, "use t.Cleanup instead of defer, registered before starting the component")
-			} else if after || before {
+			} else if r.cleanup && r.pos > c.pos {
 				pass.Reportf(r.pos, "register resource cleanup before starting the component")
 			} else {
 				continue
@@ -218,40 +210,21 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 	}
 }
 
-// assignmentPositions returns where each variable is assigned in body, closures included.
-func assignmentPositions(pass *analysis.Pass, body *ast.BlockStmt) map[types.Object][]token.Pos {
-	assigns := map[types.Object][]token.Pos{}
-	ast.Inspect(body, func(n ast.Node) bool {
-		if a, ok := n.(*ast.AssignStmt); ok {
-			for _, l := range a.Lhs {
-				if obj := astutil.IdentObject(pass, l); obj != nil {
-					assigns[obj] = append(assigns[obj], a.Pos())
-				}
-			}
-		}
-		return true
-	})
-	return assigns
-}
-
-func reassignedBetween(positions []token.Pos, from, to token.Pos) bool {
-	return slices.ContainsFunc(positions, func(p token.Pos) bool { return p > from && p < to })
-}
-
 // startedComponent describes the component a helper call starts, if the call
 // hands one of the tests to a helper that registers cleanup on it.
 func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, call *ast.CallExpr, lhs []ast.Expr) *component {
 	h := helpers[resolver.Func(pass.TypesInfo, call)]
-	matches, temp := false, false
+	matches, temp, tempAfter := false, false, false
 	for i := range h.tests {
 		if i < len(call.Args) && tests[astutil.IdentObject(pass, call.Args[i])] {
 			matches, temp = true, temp || h.temp[i]
+			tempAfter = tempAfter || h.tempAfter[i]
 		}
 	}
 	if !matches {
 		return nil
 	}
-	c := &component{pos: call.End(), temp: temp, objects: map[types.Object]bool{}, results: resultObjects(pass, lhs, h.results), stops: resultObjects(pass, lhs, h.joins)}
+	c := &component{pos: call.End(), temp: temp, tempAfter: tempAfter, objects: map[types.Object]bool{}, results: resultObjects(pass, lhs, h.results)}
 	for i, arg := range call.Args {
 		if h.variadic && i >= h.params {
 			i = h.params - 1
@@ -464,26 +437,6 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 	return slices.Collect(maps.Keys(seen))
 }
 
-// joinedBefore reports whether a stop function that joins the component ran before pos.
-func (c component) joinedBefore(pos token.Pos) bool { return c.stopped != 0 && pos > c.stopped }
-
-// markStopped records when a top-level call to a joining stop function returns.
-func markStopped(pass *analysis.Pass, components []component, stmt ast.Stmt) {
-	expr, ok := stmt.(*ast.ExprStmt)
-	if !ok {
-		return
-	}
-	call, ok := expr.X.(*ast.CallExpr)
-	if !ok {
-		return
-	}
-	for i := range components {
-		if c := &components[i]; c.stopped == 0 && c.stops[astutil.IdentObject(pass, call.Fun)] {
-			c.stopped = call.End()
-		}
-	}
-}
-
 // resultObjects returns the variables receiving the call results flagged in want.
 func resultObjects(pass *analysis.Pass, lhs []ast.Expr, want map[int]bool) map[types.Object]bool {
 	objects := map[types.Object]bool{}
@@ -493,51 +446,4 @@ func resultObjects(pass *analysis.Pass, lhs []ast.Expr, want map[int]bool) map[t
 		}
 	}
 	return objects
-}
-
-// returnJoins flags the results of a helper that are stop functions joining background work.
-func returnJoins(pass *analysis.Pass, body *ast.BlockStmt) map[int]bool {
-	joins := map[int]bool{}
-	ast.Inspect(body, func(n ast.Node) bool {
-		if ret, ok := n.(*ast.ReturnStmt); ok {
-			for i, expr := range ret.Results {
-				joins[i] = joins[i] || joinsOnReturn(pass, body, expr)
-			}
-		}
-		_, nested := n.(*ast.FuncLit)
-		return !nested
-	})
-	return joins
-}
-
-// joinsOnReturn reports whether a returned function, or a local variable holding
-// a function literal, waits on a WaitGroup-style Wait call or a channel receive.
-func joinsOnReturn(pass *analysis.Pass, body *ast.BlockStmt, expr ast.Expr) bool {
-	lit, _ := ast.Unparen(expr).(*ast.FuncLit)
-	if obj := astutil.IdentObject(pass, expr); lit == nil && obj != nil {
-		ast.Inspect(body, func(n ast.Node) bool {
-			if a, ok := n.(*ast.AssignStmt); ok && len(a.Lhs) == len(a.Rhs) {
-				for i, l := range a.Lhs {
-					if f, ok := a.Rhs[i].(*ast.FuncLit); ok && astutil.IdentObject(pass, l) == obj {
-						lit = f
-					}
-				}
-			}
-			return true
-		})
-	}
-	joined := false
-	if lit != nil {
-		ast.Inspect(lit.Body, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.UnaryExpr:
-				joined = joined || x.Op == token.ARROW
-			case *ast.CallExpr:
-				sel, ok := x.Fun.(*ast.SelectorExpr)
-				joined = joined || ok && sel.Sel.Name == "Wait" && len(x.Args) == 0
-			}
-			return !joined
-		})
-	}
-	return joined
 }

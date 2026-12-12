@@ -141,7 +141,7 @@ func TestCancelOnlyBeforeClose(t *testing.T) {
 	db := &database{}
 	stop := startCancelOnly(t, db)
 	stop()
-	db.Close() // want "register resource cleanup"
+	db.Close()
 }
 
 type cleanupService struct{ db *database }
@@ -169,19 +169,19 @@ func TestUncalledNestedCleanup(t *testing.T) {
 func TestDirectReleases(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
-	db.Close()     // want "register resource cleanup"
-	_ = db.Close() // want "register resource cleanup"
+	db.Close()
+	_ = db.Close()
 	dir := t.TempDir()
 	startPath(t, dir)
-	err := os.RemoveAll(dir) // want "register resource cleanup"
+	err := os.RemoveAll(dir)
 	_ = err
-	var err2 = os.RemoveAll(dir) // want "register resource cleanup"
+	var err2 = os.RemoveAll(dir)
 	_ = err2
 }
 
 func TestDirectReleaseBeforeStart(t *testing.T) {
 	db := &database{}
-	db.Close() // want "register resource cleanup"
+	db.Close()
 	startWorker(t, db)
 }
 
@@ -217,8 +217,8 @@ func startSelected(t *testing.T, active, inactive *database) {
 func TestIndependentResources(t *testing.T) {
 	active, inactive := &database{}, &database{}
 	startSelected(t, active, inactive)
-	inactive.Close()
-	active.Close() // want "register resource cleanup"
+	t.Cleanup(func() { _ = inactive.Close() })
+	t.Cleanup(func() { _ = active.Close() }) // want "register resource cleanup"
 }
 
 func TestTempDirAlreadyRegistered(t *testing.T) {
@@ -274,8 +274,8 @@ func startSelectedVar(t *testing.T, active, inactive *database) {
 func TestIndependentDeclaredResources(t *testing.T) {
 	active, inactive := &database{}, &database{}
 	startSelectedVar(t, active, inactive)
-	inactive.Close()
-	active.Close() // want "register resource cleanup"
+	t.Cleanup(func() { _ = inactive.Close() })
+	t.Cleanup(func() { _ = active.Close() }) // want "register resource cleanup"
 }
 
 func pairDB(a, b *database) (*database, *database) { return a, b }
@@ -289,7 +289,7 @@ func startFromPair(t *testing.T, active, inactive *database) {
 func TestMultiValueCallConservativelyLinksArguments(t *testing.T) {
 	active, inactive := &database{}, &database{}
 	startFromPair(t, active, inactive)
-	inactive.Close() // want "register resource cleanup"
+	t.Cleanup(func() { _ = inactive.Close() }) // want "register resource cleanup"
 }
 
 func newAgentWithPath(t *testing.T, path string) *agent {
@@ -315,7 +315,7 @@ func startMany(t *testing.T, dbs ...*database) { t.Cleanup(func() { _ = dbs }) }
 func TestVariadic(t *testing.T) {
 	a, b := &database{}, &database{}
 	startMany(t, a, b)
-	b.Close() // want "register resource cleanup"
+	t.Cleanup(func() { _ = b.Close() }) // want "register resource cleanup"
 }
 
 func multipleTests(parent, child *testing.T) {
@@ -337,7 +337,7 @@ func TestUnfollowedShapes(t *testing.T) {
 	if true {
 		db.Close()
 	}
-	db.Close() // want "register resource cleanup"
+	db.Close()
 	nested := &database{}
 	{
 		startWorker(t, nested)
@@ -352,7 +352,7 @@ func TestOuterTestInSubtest(t *testing.T) {
 		db.Close()
 		active := &database{}
 		startWorker(child, active)
-		active.Close() // want "register resource cleanup"
+		active.Close()
 	})
 }
 
@@ -362,5 +362,26 @@ func TestCrossPackageHelper(t *testing.T) {
 	db.Close()
 	active := &database{}
 	startWorker(t, active)
-	active.Close() // want "register resource cleanup"
+	active.Close()
+}
+
+func TestVarStart(t *testing.T) {
+	db := &database{}
+	var worker = startJoin(t, db)
+	_ = worker
+	defer db.Close() // want "use t.Cleanup instead of defer"
+}
+
+func TestTempFromEarlierHelper(t *testing.T) {
+	first := newAgentWithLateTemp(t)
+	_ = first
+	second := newAgent(t)
+	second.path = t.TempDir()
+}
+
+func TestStoppedBeforeDefer(t *testing.T) {
+	db := &database{}
+	stop := startJoin(t, db)
+	stop()
+	defer db.Close() // want "use t.Cleanup instead of defer"
 }
