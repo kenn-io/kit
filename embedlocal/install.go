@@ -510,7 +510,7 @@ func prefetchModelRef(opts InstallOptions) string {
 		if embedassets.IsOllamaRef(def) || embedassets.LooksLikeLocalPath(def) || embedassets.IsExistingLocalFile(def) {
 			return ""
 		}
-		if embedassets.IsDefaultTextAlias(def) {
+		if embedassets.IsDefaultTextAlias(def) || def == embedassets.DefaultTextHFRef {
 			return embedassets.DefaultTextHFRef
 		}
 		// llama.cpp's download plan carries no file sizes, so Confirm could

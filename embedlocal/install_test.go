@@ -1104,6 +1104,32 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		assert.Equal(t, inst, again)
 	})
 
+	t.Run("DefaultModel naming nomic's HF ref prefetches it", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		dataDir := t.TempDir()
+		stageSelfBundle(t, dataDir)
+
+		var confirmed int64
+		_, err := Install(t.Context(), InstallOptions{
+			DataDir:      dataDir,
+			DefaultModel: embedassets.DefaultTextHFRef,
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				confirmed = size
+				return true, nil
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int64(defaultModelDownloadBytes), confirmed)
+		calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+		require.NoError(t, err)
+		assert.Equal(t,
+			embedassets.DefaultTextHFRef+" offline=true\n"+embedassets.DefaultTextHFRef+" offline=false\n",
+			string(calls),
+		)
+	})
+
 	t.Run("DefaultModel HF ref downloads on first use, not at install", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
