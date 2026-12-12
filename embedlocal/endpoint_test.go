@@ -144,6 +144,7 @@ func TestEndpointReportsRunningIncompatibleProtocolServer(t *testing.T) {
 	defer cancel()
 	_, err = endpoint(ctx, Options{DataDir: dir, Executable: executable}, ollama.URL, 2*time.Minute)
 	require.ErrorContains(t, err, `kennembed protocol "3"`)
+	require.ErrorContains(t, err, "incompatible")
 	require.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()))
 	require.NotErrorIs(t, err, context.DeadlineExceeded, "an incompatible running server must fail at once, not wait for readiness")
 	launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
@@ -523,4 +524,79 @@ func TestArcticOlderServerRequiresRestart(t *testing.T) {
 	require.ErrorAs(t, err, &restart)
 	assert.Equal(t, os.Getpid(), restart.PID)
 	assert.ErrorContains(t, err, ArcticXSModel)
+}
+
+func TestLegacyAndDefaultDiscovery(t *testing.T) {
+	t.Run("generic model on new protocol one server", func(t *testing.T) {
+		dir := t.TempDir()
+		mux := http.NewServeMux()
+		mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: "1"}))
+		mux.HandleFunc("/v1/models", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"models":["nomic-embed-text"],"default":"` + embedassets.DefaultTextHFRef + `"}`))
+		})
+		server := httptest.NewServer(mux)
+		defer server.Close()
+		ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+		require.NoError(t, err)
+		_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(daemon.NewRuntimeRecord(Service, "1", ep))
+		require.NoError(t, err)
+		got, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, Model: "example/model:Q8_0"}, "", time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, server.URL+"/v1", got)
+	})
+	t.Run("generic model on newer protocol", func(t *testing.T) {
+		dir := t.TempDir()
+		localServer(t, dir, "3")
+		_, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, Model: "example/model:Q8_0"}, "", time.Second)
+		var restart *RestartRequiredError
+		require.ErrorAs(t, err, &restart)
+	})
+	t.Run("generic model on old server", func(t *testing.T) {
+		dir := t.TempDir()
+		localServer(t, dir, "1")
+		_, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, Model: "example/model:Q8_0"}, "", time.Second)
+		var restart *RestartRequiredError
+		require.ErrorAs(t, err, &restart)
+	})
+	t.Run("generic model on old model listing", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"models":["nomic-embed-text"]}`))
+		}))
+		defer server.Close()
+		ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+		require.NoError(t, err)
+		rec := daemon.NewRuntimeRecord(Service, "1", ep)
+		_, err = modelEndpoint(t.Context(), rec, t.TempDir(), TextModel, "", true)
+		var restart *RestartRequiredError
+		require.ErrorAs(t, err, &restart)
+	})
+	t.Run("custom default on old server", func(t *testing.T) {
+		dir := t.TempDir()
+		localServer(t, dir, "1")
+		_, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true, DefaultModel: "example/model:Q8_0"}, "", time.Second)
+		var restart *RestartRequiredError
+		require.ErrorAs(t, err, &restart)
+	})
+	for _, tc := range []struct {
+		name, model, wantDefault, body string
+		mismatch                       bool
+	}{
+		{"old server omitted default", TextModel, embedassets.DefaultTextHFRef, `{"models":["nomic-embed-text"]}`, false},
+		{"Arctic default mismatch", ArcticXSModel, "example/model:Q8_0", `{"models":["snowflake-arctic-embed-xs"],"default":"` + embedassets.DefaultTextHFRef + `"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+			defer server.Close()
+			ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+			require.NoError(t, err)
+			rec := daemon.NewRuntimeRecord(Service, "1", ep)
+			_, err = modelEndpoint(t.Context(), rec, t.TempDir(), tc.model, tc.wantDefault, false)
+			if tc.mismatch {
+				var mismatch *DefaultModelError
+				require.ErrorAs(t, err, &mismatch)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

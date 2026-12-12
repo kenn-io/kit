@@ -121,6 +121,7 @@ func TestServeProtocolDiscovery(t *testing.T) {
 	}{
 		{name: "built-in Nomic", pingVersion: "1"},
 		{name: "explicit Nomic", configured: embedassets.DefaultTextHFRef, pingVersion: "1"},
+		{name: "Nomic alias", configured: "nomic-embed-text", pingVersion: "1"},
 		{name: "custom model", configured: "example/custom:Q8_0", pingVersion: "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

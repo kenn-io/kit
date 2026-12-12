@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"go.kenn.io/kit/daemon"
@@ -113,9 +112,12 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	}
 	defer listener.Close()
 	ep.Address = listener.Addr().String()
-	defaultModel := strings.TrimSpace(opts.DefaultModel)
+	defaultModel, err := embedassets.CanonicalTextModel(opts.DefaultModel)
+	if err != nil {
+		return err
+	}
 	version := embedlocal.Version
-	if defaultModel == "" || defaultModel == embedassets.DefaultTextHFRef {
+	if defaultModel == embedassets.DefaultTextHFRef {
 		version = "1"
 	}
 	record := daemon.NewRuntimeRecord(embedlocal.Service, version, ep)

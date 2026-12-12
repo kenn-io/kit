@@ -106,11 +106,13 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		return "", err
 	}
 	isFace := embedassets.IsFaceModel(opts.Model)
+	genericModel := !isFace && !embedassets.IsDefaultTextAlias(opts.Model)
 	discoveryModel := TextModel
 	if isFace {
 		discoveryModel = FaceModel
 	} else if spec, ok := embedassets.LookupModel(opts.Model); ok && spec.Kind == embedassets.ModelKindText {
 		discoveryModel = spec.Name
+		genericModel = false
 	}
 	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, opts.Model) {
 		return ollama + "/v1", nil
@@ -139,14 +141,14 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			return "", err
 		}
 		if !ok {
-			if discoveryModel == ArcticXSModel {
+			if discoveryModel == ArcticXSModel || genericModel {
 				if err := incompatibleServer(ctx, manager, discoveryModel); err != nil {
 					return "", err
 				}
 			}
 			return "", ErrNotFound
 		}
-		return modelEndpoint(ctx, rec, opts.DataDir, discoveryModel, wantDefault)
+		return modelEndpoint(ctx, rec, opts.DataDir, discoveryModel, wantDefault, genericModel)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -207,7 +209,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		}
 		return "", startupError(path, err, current)
 	}
-	return modelEndpoint(ctx, rec, opts.DataDir, discoveryModel, wantDefault)
+	return modelEndpoint(ctx, rec, opts.DataDir, discoveryModel, wantDefault, genericModel)
 }
 
 func probeOllama(ctx context.Context, origin, model string) bool {
@@ -259,7 +261,7 @@ func incompatibleServer(ctx context.Context, m daemon.Manager, model string) err
 	if !ok || compatible(rec, info) {
 		return ctx.Err()
 	}
-	return fmt.Errorf("kennembed protocol %q (pid %d), model %s: %w", info.Version, rec.PID, model, &RestartRequiredError{PID: rec.PID})
+	return fmt.Errorf("incompatible kennembed protocol %q (pid %d), model %s: %w", info.Version, rec.PID, model, &RestartRequiredError{PID: rec.PID})
 }
 
 func startupFailure(joining bool, exited <-chan error) error {
@@ -296,7 +298,7 @@ func startupError(path string, cause error, current bool) error {
 }
 
 // Old text servers retain their existing contract; faces require capability discovery.
-func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model, wantDefault string) (string, error) {
+func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model, wantDefault string, genericModel bool) (string, error) {
 	base := rec.Endpoint().BaseURL() + "/v1"
 	ctx, cancel := context.WithTimeout(ctx, time.Second*5)
 	defer cancel()
@@ -310,7 +312,7 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model, wa
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		if model == TextModel {
+		if model == TextModel && !genericModel && nomicDefault(wantDefault) {
 			return base, nil
 		}
 		if model == ArcticXSModel && !embedassets.ModelAvailable(dir, model) {
@@ -328,13 +330,20 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model, wa
 	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &available); err != nil {
 		return "", fmt.Errorf("model discovery: %w", err)
 	}
+	// Older protocol 1 servers omit the default and support only Nomic.
+	if genericModel && available.Default == "" {
+		return "", fmt.Errorf("model %s: %w", model, &RestartRequiredError{PID: rec.PID})
+	}
 	if !slices.Contains(available.Models, model) {
 		if model == ArcticXSModel && embedassets.ModelAvailable(dir, model) {
 			return "", fmt.Errorf("model %s: %w", model, &RestartRequiredError{PID: rec.PID})
 		}
 		return "", ErrNotFound
 	}
-	if model == TextModel && wantDefault != "" && available.Default != wantDefault {
+	if available.Default == "" {
+		available.Default = embedassets.DefaultTextHFRef
+	}
+	if model != FaceModel && wantDefault != "" && available.Default != wantDefault {
 		return "", &DefaultModelError{PID: rec.PID, Running: available.Default, Want: wantDefault}
 	}
 	return base, nil
