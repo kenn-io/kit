@@ -8,22 +8,23 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 )
 
-func TestTextInfoForGranite(t *testing.T) {
-	info, ok := TextInfoFor(Granite30MModel)
-	require.True(t, ok)
-	assert.Equal(t, TextInfo{Name: Granite30MModel, Dimensions: 384, MaxTokens: 512}, info)
-}
-
-func TestTextInfoForNomic(t *testing.T) {
-	want := TextInfo{Name: TextModel, Dimensions: 768, MaxTokens: 2048, QueryPrefix: "search_query: ", DocumentPrefix: "search_document: "}
-	for _, name := range []string{"", "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", embedassets.DefaultTextHFRef} {
-		t.Run(name, func(t *testing.T) {
-			info, ok := TextInfoFor(" " + name + " ")
+func TestTextInfoFor(t *testing.T) {
+	nomic := TextInfo{Name: TextModel, Dimensions: 768, MaxTokens: 2048, QueryPrefix: "search_query: ", DocumentPrefix: "search_document: "}
+	for _, tc := range []struct {
+		name string
+		want TextInfo
+	}{
+		{"", nomic},
+		{"nomic-embed-text", nomic},
+		{"nomic-embed-text:latest", nomic},
+		{"nomic-embed-text:v1.5", nomic},
+		{embedassets.DefaultTextHFRef, nomic},
+		{Granite30MModel, TextInfo{Name: Granite30MModel, Dimensions: 384, MaxTokens: 512}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, ok := TextInfoFor(" " + tc.name + " ")
 			require.True(t, ok)
-			assert.Equal(t, want, info)
+			assert.Equal(t, tc.want, info)
 		})
 	}
-	info, ok := TextInfoFor(" " + Granite30MModel + " ")
-	require.True(t, ok)
-	assert.Equal(t, 384, info.Dimensions)
 }
