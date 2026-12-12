@@ -2,15 +2,12 @@ package embedlocal
 
 import (
 	"context"
-	"encoding/json/v2"
-	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
-	"runtime"
 	"time"
 
-	"go.kenn.io/kit/consolewindow"
+	"go.kenn.io/kit/internal/binaryprobe"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
 )
@@ -25,23 +22,14 @@ type packPlan struct {
 func probeBundleGPU(ctx context.Context, bundle string) (embedgpu.Report, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := consolewindow.CommandContext(probeCtx, filepath.Join(bundle, embedassets.ExecutableName()), "--probe-gpu")
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := binaryprobe.Run(probeCtx, filepath.Join(bundle, embedassets.ExecutableName()), []string{"--probe-gpu"})
 	if err != nil {
 		if ctx.Err() != nil {
 			return embedgpu.Report{}, ctx.Err()
 		}
 		return embedgpu.Report{}, err
 	}
-	var report embedgpu.Report
-	if err := json.Unmarshal(out, &report); err != nil {
-		return embedgpu.Report{}, err
-	}
-	if report.Schema != embedgpu.Schema || report.GOOS != runtime.GOOS || report.GOARCH != runtime.GOARCH {
-		return embedgpu.Report{}, errors.New("GPU probe platform or schema mismatch")
-	}
-	return report, nil
+	return embedgpu.DecodeReport(out)
 }
 
 func planPacksFromList(bundle string, packs []embedassets.GPUPack) packPlan {

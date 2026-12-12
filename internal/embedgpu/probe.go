@@ -6,6 +6,8 @@ package embedgpu
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -316,4 +318,21 @@ func probeNVIDIA(ctx context.Context, wsl bool, api cudaAPI) NVIDIA {
 
 func formatGPUUUID(uuid [16]byte) string {
 	return fmt.Sprintf("GPU-%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
+}
+
+// DecodeReport parses the JSON that kennembed --probe-gpu prints. It rejects
+// another schema and a report for another platform, and returns an empty
+// device list rather than nil.
+func DecodeReport(data []byte) (Report, error) {
+	var report Report
+	if err := json.Unmarshal(data, &report); err != nil {
+		return Report{}, err
+	}
+	if report.Schema != Schema || report.GOOS != runtime.GOOS || report.GOARCH != runtime.GOARCH {
+		return Report{}, errors.New("GPU probe platform or schema mismatch")
+	}
+	if report.NVIDIA.Devices == nil {
+		report.NVIDIA.Devices = []Device{}
+	}
+	return report, nil
 }

@@ -11,6 +11,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"go.kenn.io/kit/fsname"
+	"go.kenn.io/kit/pathresolve"
 )
 
 const (
@@ -141,10 +144,14 @@ func ollamaCutPromised(s, sep string) (before, after string, ok bool) {
 }
 
 func (n OllamaName) isValid() bool {
+	// Namespace, model and tag become path elements of the manifest path, so
+	// they must also be portable names: no device names such as CON and no
+	// trailing dots. The host is excluded because legacy stores keep
+	// "localhost:5000" as a directory name on Unix.
 	return isValidOllamaPart("host", n.Host) &&
-		isValidOllamaPart("namespace", n.Namespace) &&
-		isValidOllamaPart("model", n.Model) &&
-		isValidOllamaPart("tag", n.Tag)
+		isValidOllamaPart("namespace", n.Namespace) && fsname.Check(n.Namespace) == nil &&
+		isValidOllamaPart("model", n.Model) && fsname.Check(n.Model) == nil &&
+		isValidOllamaPart("tag", n.Tag) && fsname.Check(n.Tag) == nil
 }
 
 func isValidOllamaPart(kind, s string) bool {
@@ -339,7 +346,7 @@ func findOllamaManifestPath(modelsDir string, name OllamaName) (string, error) {
 	v2Path := filepath.Join(modelsDir, "manifests-v2", name.v2Filepath())
 	var err error
 	if runtime.GOOS == "windows" {
-		_, err = filepath.EvalSymlinks(v2Path)
+		_, err = pathresolve.EvalSymlinks(v2Path)
 	} else {
 		_, err = os.Stat(v2Path)
 	}

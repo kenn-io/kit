@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
@@ -994,7 +994,7 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 }
 
 func runResolveModelHelper(args []string) int {
-	flags := flag.NewFlagSet("kennembed", flag.ContinueOnError)
+	flags := pflag.NewFlagSet("kennembed", pflag.ContinueOnError)
 	ref := flags.String("resolve-model", "", "")
 	offline := flags.Bool("offline", false, "")
 	if flags.Parse(args) != nil || *ref == "" {
@@ -1265,18 +1265,6 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 	t.Run("skips prefetch for local path, ollama, face, offline env, and SourceDir", func(t *testing.T) {
 		localGGUF := filepath.Join(t.TempDir(), "custom.gguf")
 		require.NoError(t, os.WriteFile(localGGUF, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
-
-		ollamaDir := t.TempDir()
-		t.Setenv("OLLAMA_MODELS", ollamaDir)
-		blobBytes := append([]byte{'G', 'G', 'U', 'F', 3, 0, 0, 0}, make([]byte, 32)...)
-		blobSum := sha256.Sum256(blobBytes)
-		digest := "sha256:" + hex.EncodeToString(blobSum[:])
-		blobPath := filepath.Join(ollamaDir, "blobs", "sha256-"+hex.EncodeToString(blobSum[:]))
-		require.NoError(t, os.MkdirAll(filepath.Dir(blobPath), 0o700))
-		require.NoError(t, os.WriteFile(blobPath, blobBytes, 0o600))
-		manifestPath := filepath.Join(ollamaDir, "manifests", "registry.ollama.ai", "library", "demo", "latest")
-		require.NoError(t, os.MkdirAll(filepath.Dir(manifestPath), 0o700))
-		require.NoError(t, os.WriteFile(manifestPath, []byte(`{"schemaVersion":2,"layers":[{"mediaType":"application/vnd.ollama.image.model","digest":"`+digest+`","size":40}]}`), 0o600))
 
 		for _, tc := range []struct {
 			name       string

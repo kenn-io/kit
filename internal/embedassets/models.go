@@ -1,6 +1,7 @@
 package embedassets
 
 import (
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -156,6 +157,34 @@ func ResolveTextModelRef(name string) (ref string, isDefault bool) {
 		return DefaultTextHFRef, true
 	}
 	return name, false
+}
+
+// CanonicalTextModel returns the single name a text model selector stands for,
+// so two spellings of one model compare equal. An empty name or a built-in
+// alias becomes DefaultTextHFRef and a local path becomes its absolute path.
+// Ollama and Hugging Face references are returned trimmed. It reports an
+// error for a name that is not a valid text model selector.
+func CanonicalTextModel(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if IsDefaultTextAlias(trimmed) {
+		return DefaultTextHFRef, nil
+	}
+	if IsOllamaRef(trimmed) {
+		// Spell out Ollama's implicit host, namespace and tag, so
+		// ollama:nomic-embed-text and its full name compare equal.
+		n, err := ParseOllamaName(trimmed)
+		if err != nil {
+			return "", err
+		}
+		return OllamaPrefix + n.Host + "/" + n.Namespace + "/" + n.Model + ":" + n.Tag, nil
+	}
+	if path, local, err := LocalModelPath(trimmed); local {
+		return path, err
+	}
+	if !ValidTextModelName(trimmed) {
+		return "", fmt.Errorf("invalid text model %q", name)
+	}
+	return trimmed, nil
 }
 
 // IsLocalGGUFPath reports whether ref names a local .gguf file path rather

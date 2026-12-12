@@ -20,12 +20,12 @@ import (
 )
 
 // The child takes its core count from the cpu-cores file in the shared
-// embeddings directory, whatever -data-dir says, never above the machine's
+// embeddings directory, whatever --data-dir says, never above the machine's
 // CPUs. Startup keeps normal OS priority; invoking Options.OnCPUText lowers
 // OS priority while preserving GOMAXPROCS.
 func TestBackgroundAndCores(t *testing.T) {
 	if os.Getenv("KIT_KENNEMBED_CHILD") != "" {
-		start([]string{"-data-dir", os.Getenv("KIT_KENNEMBED_CORES_DIR")}, func(_ context.Context, opts embedserver.Options) error {
+		start([]string{"--data-dir", os.Getenv("KIT_KENNEMBED_CORES_DIR")}, func(_ context.Context, opts embedserver.Options) error {
 			assertNotBackground(t)
 			before := runtime.GOMAXPROCS(0)
 			require.NotNil(t, opts.OnCPUText)

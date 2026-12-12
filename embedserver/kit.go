@@ -72,9 +72,9 @@ func (l *Local) IsCPU() bool {
 	return false
 }
 
-// Encode encodes text as given using the default text model.
+// Encode encodes text as given using the server's default text model.
 func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
-	return l.encodeModel(ctx, embedassets.TextModel, dims, inputs)
+	return l.encodeModel(ctx, "", dims, inputs)
 }
 
 func (l *Local) encodeModel(ctx context.Context, modelName string, dims int, inputs []embedclient.Input) ([][]float32, error) {

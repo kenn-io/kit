@@ -56,7 +56,7 @@ func loadNativeModel(ctx context.Context, dir, library string) (engine, error) {
 // newNativeLocal is NewLocal with the staged nomic GGUF.
 func newNativeLocal(t *testing.T, dir, library string) *Local {
 	t.Helper()
-	m, err := openModelsContext(t.Context(), dir, library, io.Discard)
+	m, err := openModelsContext(t.Context(), dir, library, "", io.Discard)
 	require.NoError(t, err)
 	m.env.resolveHF = stagedNomicResolver(dir)
 	return newLocal(m)

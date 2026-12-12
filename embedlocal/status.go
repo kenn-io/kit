@@ -84,7 +84,11 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 			status.DownloadBytes += asset.Size
 		}
 	}
-	if embedassets.IsDefaultTextAlias(opts.Model) && !opts.SkipOllama {
+	wantDefault, err := canonicalDefault(opts.DefaultModel)
+	if err != nil {
+		return Status{}, err
+	}
+	if embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama {
 		status.OllamaAvailable = probeOllama(ctx, ollama, TextModel)
 	}
 	if err := ctx.Err(); err != nil {
