@@ -40,6 +40,28 @@ func posixHookWords(command string) ([]string, error) {
 	return words, nil
 }
 
+// posixLiteralText returns the quote-resolved literal words of every simple
+// command in command, joined by spaces, for compound commands that
+// posixHookWords leaves to the shell.
+func posixLiteralText(command string) (string, error) {
+	parsed, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return "", fmt.Errorf("parse hook command: %w", err)
+	}
+	var words []string
+	syntax.Walk(parsed, func(node syntax.Node) bool {
+		if call, ok := node.(*syntax.CallExpr); ok {
+			for _, word := range call.Args {
+				if value, ok := posixLiteral(word); ok {
+					words = append(words, value)
+				}
+			}
+		}
+		return true
+	})
+	return strings.Join(words, " "), nil
+}
+
 func posixLiteral(word *syntax.Word) (string, bool) {
 	literal := true
 	syntax.SplitBraces(word)

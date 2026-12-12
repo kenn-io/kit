@@ -120,15 +120,16 @@ func (o *ownership) want(event, matcher string, text hookText) {
 // hookText is an entry's command text in the forms ownership reads.
 type hookText struct {
 	variants []func() ([]string, error)
-	command  string   // shown to callers in ForeignHook.Command
-	printKey string   // typed fingerprint text; falls back to command + windows
-	windows  string   // a nested handler's commandWindows
-	markers  []string // each tested for the marker on its own
-	shell    []string // POSIX/PowerShell commands, whose trailing comment may name a manager
+	literal  func() (string, error) // quote-resolved text of a shell command
+	command  string                 // shown to callers in ForeignHook.Command
+	printKey string                 // typed fingerprint text; falls back to command + windows
+	windows  string                 // a nested handler's commandWindows
+	markers  []string               // each tested for the marker on its own
+	shell    []string               // POSIX/PowerShell commands, whose trailing comment may name a manager
 }
 
 func shellText(command string) hookText {
-	return hookText{command: command, markers: []string{command}, shell: []string{command}, variants: []func() ([]string, error){func() ([]string, error) { return posixHookWords(command) }}}
+	return hookText{command: command, markers: []string{command}, shell: []string{command}, variants: []func() ([]string, error){func() ([]string, error) { return posixHookWords(command) }}, literal: func() (string, error) { return posixLiteralText(command) }}
 }
 
 // print returns the text an entry's fingerprint covers.
@@ -181,18 +182,23 @@ func (t hookText) argsKey() (string, bool) {
 }
 
 func (o *ownership) marked(text hookText) bool {
-	if text.contains(o.marker) {
-		return true
+	return text.contains(o.marker) || o.matchArgs && text.parsedContains(o.marker)
+}
+
+// parsedContains tests marker against the entry's parsed words, and against
+// the quote-resolved text of a compound shell command.
+func (t hookText) parsedContains(marker string) bool {
+	if t.literal != nil {
+		if literal, err := t.literal(); err == nil && strings.Contains(literal, marker) {
+			return true
+		}
 	}
-	if !o.matchArgs {
-		return false
-	}
-	for _, parse := range text.variants {
+	for _, parse := range t.variants {
 		if parse == nil {
 			continue
 		}
 		words, err := parse()
-		if err == nil && strings.Contains(strings.Join(words, " "), o.marker) {
+		if err == nil && strings.Contains(strings.Join(words, " "), marker) {
 			return true
 		}
 	}
