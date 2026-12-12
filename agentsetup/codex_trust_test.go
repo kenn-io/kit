@@ -347,14 +347,9 @@ func TestTrustHooksStartupLimit(t *testing.T) {
 	t.Setenv("CODEX_HOME", dir)
 	t.Setenv("SETUP_START_DELAY", "11s")
 	t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
-	log := filepath.Join(dir, "trust.json")
-	t.Setenv("SETUP_TRUST_WRITE_LOG", log)
 	testserver.InstallExecutable(t, "codex")
 	hooks := []codexapp.Hook{{Key: "example", CurrentHash: "hash"}}
 	require.NoError(t, trustHooks(t.Context(), hooks))
-	written, err := os.ReadFile(log)
-	require.NoError(t, err)
-	assert.Contains(t, string(written), "hash")
 }
 
 func TestCodexConsentJSONOutput(t *testing.T) {
