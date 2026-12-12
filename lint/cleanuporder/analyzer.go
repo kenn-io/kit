@@ -131,12 +131,12 @@ func callReleases(pass *analysis.Pass, tests map[types.Object]bool, call *ast.Ca
 	if !astutil.IsTestingMethod(pass, call, "Cleanup") {
 		return nil
 	}
-	recv, offset := astutil.TestingCallReceiver(pass, call)
-	if !tests[astutil.IdentObject(pass, recv)] || len(call.Args) != offset+1 {
+	recv := astutil.MethodReceiver(pass, call)
+	if !tests[astutil.IdentObject(pass, recv)] || len(call.Args) != 1 {
 		return nil
 	}
 	var out []release
-	for _, obj := range cleanupReleases(pass, call.Args[offset]) {
+	for _, obj := range cleanupReleases(pass, call.Args[0]) {
 		out = append(out, release{pos: call.Pos(), object: obj})
 	}
 	return out
@@ -276,7 +276,7 @@ func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Obj
 		}
 		call, ok := expr.X.(*ast.CallExpr)
 		if ok && astutil.IsTestingMethod(pass, call, "Cleanup") {
-			recv, _ := astutil.TestingCallReceiver(pass, call)
+			recv := astutil.MethodReceiver(pass, call)
 			if astutil.IdentObject(pass, recv) == target {
 				return true
 			}

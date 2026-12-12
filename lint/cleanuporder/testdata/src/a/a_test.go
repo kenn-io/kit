@@ -26,23 +26,6 @@ func TestAssignedHelperCall(t *testing.T) {
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
-func TestOrder(t *testing.T) {
-	db := &database{}
-	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
-	startWorker(t, db)
-	db2 := &database{}
-	(startWorker(t, db2))
-	defer db2.Close() // want "register resource release with t.Cleanup before calling the helper"
-	db3 := &database{}
-	t.Cleanup(func() { db3.Close() })
-	startWorker(t, db3)
-	db4 := &database{}
-	startWorker(t, db4)
-	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
-	db5 := &database{}
-	startWorker(t, db5)
-	defer func() { db5.Close() }() // want "register resource release with t.Cleanup before calling the helper"
-}
 func startPath(t *testing.T, dir string) { t.Cleanup(func() { _ = dir }) }
 
 func TestPathPassedThroughJoin(t *testing.T) {
@@ -129,12 +112,6 @@ func TestCleanupThroughLocals(t *testing.T) {
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
-func TestUncalledNestedCleanup(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	t.Cleanup(func() { callback := func() { _ = db.Close() }; _ = callback })
-}
-
 func startSelected(t *testing.T, active, inactive *database) {
 	a, b := active, inactive
 	_ = b
@@ -201,116 +178,98 @@ func TestBoundMethodValue(t *testing.T) {
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
-func TestParenthesizedRelease(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	defer (db.Close)() // want "register resource release with t.Cleanup before calling the helper"
-}
+func (*cleanupService) Shutdown() error { return nil }
 
-func TestStoppedBeforeRelease(t *testing.T) {
+func TestOrder(t *testing.T) {
 	db := &database{}
-	svc := startAliasedService(t, db)
-	svc.Stop()
-	defer db.Close()
-}
-
-func TestStopAfterDirectRelease(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	db.Close() // want "register resource cleanup"
-	svc.Stop()
-}
-
-func TestStopInDeferredRelease(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	defer func() { svc.Stop(); db.Close() }()
-}
-
-func TestStopAfterDeferredRelease(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	defer func() { db.Close(); svc.Stop() }() // want "register resource release with t.Cleanup before calling the helper"
-}
-
-func TestBodyStopAfterDeferredClosure(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	defer func() { db.Close() }()
-	svc.Stop()
-}
-
-func TestParenthesizedClosure(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	defer (func() { db.Close() })() // want "register resource release with t.Cleanup before calling the helper"
-}
-
-func TestUnrelatedClose(t *testing.T) {
-	db, other := &database{}, &database{}
-	startWorker(t, db)
-	other.Close()
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
+	startWorker(t, db)
+	db2 := &database{}
+	(startWorker(t, db2))
+	defer db2.Close() // want "register resource release with t.Cleanup before calling the helper"
+	db3 := &database{}
+	t.Cleanup(func() { db3.Close() })
+	startWorker(t, db3)
+	db4 := &database{}
+	startWorker(t, db4)
+	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
+	db5 := &database{}
+	startWorker(t, db5)
+	defer func() { db5.Close() }() // want "register resource release with t.Cleanup before calling the helper"
+	db6 := &database{}
+	startWorker(t, db6)
+	defer (db6.Close)() // want "register resource release with t.Cleanup before calling the helper"
+	db7 := &database{}
+	startWorker(t, db7)
+	defer (func() { db7.Close() })() // want "register resource release with t.Cleanup before calling the helper"
+	db8, other8 := &database{}, &database{}
+	startWorker(t, db8)
+	other8.Close()
+	defer db8.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
-func TestDirectRelease(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	db.Close() // want "register resource cleanup"
+func TestStoppedBeforeDeferredRelease(t *testing.T) {
+	db1 := &database{}
+	svc1 := startAliasedService(t, db1)
+	svc1.Stop()
+	defer db1.Close()
+	db2 := &database{}
+	svc2 := startAliasedService(t, db2)
+	defer func() { db2.Close() }()
+	svc2.Stop()
+	db3 := &database{}
+	svc3 := startAliasedService(t, db3)
+	require.NoError(t, svc3.Shutdown())
+	defer db3.Close()
 }
 
-func TestReleaseInIfInit(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	if err := db.Close(); err != nil { // want "register resource cleanup"
-		t.Log(err)
-	}
+func TestStopInReleaseClosure(t *testing.T) {
+	db1 := &database{}
+	svc1 := startAliasedService(t, db1)
+	defer func() { svc1.Stop(); db1.Close() }()
+	db2 := &database{}
+	svc2 := startAliasedService(t, db2)
+	defer func() { db2.Close(); svc2.Stop() }() // want "register resource release with t.Cleanup before calling the helper"
+	db3 := &database{}
+	svc3 := startAliasedService(t, db3)
+	t.Cleanup(func() { require.NoError(t, svc3.Shutdown()); db3.Close() })
 }
 
-func TestReleaseInCleanupIf(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
+func TestCleanupRelease(t *testing.T) {
+	db1 := &database{}
+	startWorker(t, db1)
+	t.Cleanup(func() { callback := func() { _ = db1.Close() }; _ = callback })
+	db2 := &database{}
+	startWorker(t, db2)
+	t.Cleanup(func() {
+		if db2 != nil {
+			db2.Close()
+		}
+	})
+	db3 := &database{}
+	startWorker(t, db3)
 	t.Cleanup(func() { // want "register resource cleanup"
-		if err := db.Close(); err != nil {
+		if err := db3.Close(); err != nil {
 			t.Log(err)
 		}
 	})
 }
 
-func TestDirectReleaseBeforeStart(t *testing.T) {
-	db := &database{}
-	db.Close()
-	startWorker(t, db)
-}
-
-func TestDirectReleaseAfterStop(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	svc.Stop()
-	db.Close()
-}
-
-func (*cleanupService) Shutdown() error { return nil }
-
-func TestWrappedStopBeforeRelease(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	require.NoError(t, svc.Shutdown())
-	defer db.Close()
-}
-
-func TestWrappedStopInCleanup(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	t.Cleanup(func() { require.NoError(t, svc.Shutdown()); db.Close() })
-}
-
-func TestUnreachableCleanupRelease(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	t.Cleanup(func() {
-		if false {
-			db.Close()
-		}
-	})
+func TestDirectReleases(t *testing.T) {
+	db1 := &database{}
+	startWorker(t, db1)
+	if err := db1.Close(); err != nil { // want "register resource cleanup"
+		t.Log(err)
+	}
+	db2 := &database{}
+	db2.Close()
+	startWorker(t, db2)
+	db3 := &database{}
+	svc3 := startAliasedService(t, db3)
+	svc3.Stop()
+	db3.Close()
+	db4 := &database{}
+	svc4 := startAliasedService(t, db4)
+	db4.Close() // want "register resource cleanup"
+	svc4.Stop()
 }

@@ -62,17 +62,6 @@ func ArgAt(call *ast.CallExpr, i int) ast.Expr {
 	return call.Args[i]
 }
 
-// TestingCallReceiver returns the receiver and argument offset for a method call.
-func TestingCallReceiver(pass *analysis.Pass, call *ast.CallExpr) (recv ast.Expr, argOffset int) {
-	if recv := MethodReceiver(pass, call); recv != nil {
-		return recv, 0
-	}
-	if len(call.Args) > 0 {
-		return call.Args[0], 1
-	}
-	return nil, 0
-}
-
 // IsTestingMethod reports whether a call invokes a named testing method.
 func IsTestingMethod(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
