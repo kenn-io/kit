@@ -163,6 +163,8 @@ func TestUnusedClosure(t *testing.T) {
 	unusedClosure(t, db)
 	defer db.Close()
 }
+
+// Multiple test parameters are ambiguous, so the analyzer skips this function.
 func multipleTests(parent, child *testing.T) {
 	db := &database{}
 	startWorker(child, db)
@@ -224,10 +226,16 @@ func TestStoppedBeforeDeferredRelease(t *testing.T) {
 	svc1 := startAliasedService(t, db1)
 	svc1.Stop()
 	defer db1.Close()
+}
+
+func TestStoppedAfterDeferredRelease(t *testing.T) {
 	db2 := &database{}
 	svc2 := startAliasedService(t, db2)
 	defer func() { db2.Close() }()
 	svc2.Stop()
+}
+
+func TestShutdownBeforeDeferredRelease(t *testing.T) {
 	db3 := &database{}
 	svc3 := startAliasedService(t, db3)
 	require.NoError(t, svc3.Shutdown())
