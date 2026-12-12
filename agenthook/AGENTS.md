@@ -91,7 +91,6 @@
   profiles keep none, and applications should have version control ignore a
   workspace config's sidecar.
 - With `AdoptMatchingArguments`, treat an unrecorded marker command as owned when its event, scope, and every command variant's executable file name and argument words match the registration, whatever its directory. In a Windows command variant, ignore case and a command extension (`.exe`, `.cmd`, `.bat`, `.com`); compare POSIX names exactly.
-- With `AdoptMatchingArguments`, find the marker in the quote-resolved literals of compound POSIX and PowerShell commands, so a duplicate registers as foreign, but never adopt a compound command.
 - Ignore `AdoptMatchingArguments` in script profiles.
 - Add adopted old commands to the interim record before the config write.
 - Claude exec-form hooks store the executable in `command` and its arguments

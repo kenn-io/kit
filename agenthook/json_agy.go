@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"runtime"
 )
 
 type agyHookPlan struct {
@@ -179,9 +180,9 @@ func agyText(raw any) hookText {
 	handler, _ := raw.(map[string]any)
 	command, _ := handler["command"].(string)
 	text.variants = []func() ([]string, error){func() ([]string, error) { return agyHookWords(command) }}
-	if windowsHost {
-		text.shell, text.literal = nil, nil
+	if runtime.GOOS == "windows" {
+		text.shell = nil
 	}
-	text.fold = []bool{windowsHost}
+	text.fold = []bool{runtime.GOOS == "windows"}
 	return text
 }

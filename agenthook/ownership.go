@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -22,7 +23,7 @@ var ErrForeignHook = errors.New("agent hook config holds hooks this application 
 
 // ForeignHook is a marker registration the application did not write. Event
 // is the agent's native event name. CommandWindows is the handler's Windows
-// command when present. ManagedBy names the manager a trailing
+// command when it holds the marker. ManagedBy names the manager a trailing
 // " # <manager>:<entry>" command comment or "_managedBy" field declares.
 type ForeignHook struct {
 	Event          string
@@ -121,17 +122,16 @@ func (o *ownership) want(event, matcher string, text hookText) {
 // hookText is an entry's command text in the forms ownership reads.
 type hookText struct {
 	variants []func() ([]string, error)
-	fold     []bool                 // fold[i] marks variant i a Windows command, whose executable names ignore case and extension
-	literal  func() (string, error) // quote-resolved text of a shell command
-	command  string                 // shown to callers in ForeignHook.Command
-	printKey string                 // typed fingerprint text; falls back to command + windows
-	windows  string                 // a nested handler's commandWindows
-	markers  []string               // each tested for the marker on its own
-	shell    []string               // POSIX/PowerShell commands, whose trailing comment may name a manager
+	fold     []bool   // fold[i] marks variant i a Windows command, whose executable names ignore case and extension
+	command  string   // shown to callers in ForeignHook.Command
+	printKey string   // typed fingerprint text; falls back to command + windows
+	windows  string   // a nested handler's commandWindows
+	markers  []string // each tested for the marker on its own
+	shell    []string // POSIX/PowerShell commands, whose trailing comment may name a manager
 }
 
 func shellText(command string) hookText {
-	return hookText{command: command, markers: []string{command}, shell: []string{command}, fold: []bool{windowsHost}, variants: []func() ([]string, error){func() ([]string, error) { return nativeHookWords(command) }}, literal: func() (string, error) { return nativeLiteralText(command) }}
+	return hookText{command: command, markers: []string{command}, shell: []string{command}, fold: []bool{runtime.GOOS == "windows"}, variants: []func() ([]string, error){func() ([]string, error) { return nativeHookWords(command) }}}
 }
 
 // print returns the text an entry's fingerprint covers.
@@ -194,14 +194,8 @@ func (o *ownership) recorded(event, scope string, text hookText) bool {
 	return slices.Contains(o.owned[o.marker], entryHash(event, scope, text.print()))
 }
 
-// parsedContains tests marker against the entry's parsed words, and against
-// the quote-resolved text of a compound shell command.
+// parsedContains tests marker against the entry's parsed words.
 func (t hookText) parsedContains(marker string) bool {
-	if t.literal != nil {
-		if literal, err := t.literal(); err == nil && strings.Contains(literal, marker) {
-			return true
-		}
-	}
 	for _, parse := range t.variants {
 		if parse == nil {
 			continue
@@ -230,10 +224,10 @@ func expansionBoundaries(words []string) iter.Seq[string] {
 }
 
 // foreign names the entry as a ForeignHook, showing its Windows command when
-// present and showWindows.
-func (t hookText) foreign(event, matcher, manager string, showWindows bool) ForeignHook {
+// that command holds marker.
+func (t hookText) foreign(event, matcher, marker, manager string) ForeignHook {
 	h := ForeignHook{Event: event, Matcher: matcher, Command: t.command, ManagedBy: manager}
-	if showWindows && t.windows != "" {
+	if strings.Contains(t.windows, marker) {
 		h.CommandWindows = t.windows
 	}
 	return h
@@ -285,7 +279,7 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 		return true
 	}
 	if o.marked(event, scope, text) {
-		o.foreign = append(o.foreign, text.foreign(event, matcher, managedBy(text, hook, group), o.matchArgs || strings.Contains(text.windows, o.marker)))
+		o.foreign = append(o.foreign, text.foreign(event, matcher, o.marker, managedBy(text, hook, group)))
 	}
 	return false
 }

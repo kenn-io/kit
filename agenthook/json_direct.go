@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -137,7 +138,12 @@ func directText(entry map[string]any) hookText {
 	command, _ := entry["command"].(string)
 	bash, _ := entry["bash"].(string)
 	powershell, _ := entry["powershell"].(string)
-	fields := slices.DeleteFunc([]string{command, bash, powershell}, func(value string) bool { return value == "" })
+	var fields []string
+	for _, value := range []string{command, bash, powershell} {
+		if value != "" {
+			fields = append(fields, value)
+		}
+	}
 	variants := []func() ([]string, error){
 		commandVariant(entry, "command", nativeHookWords),
 		commandVariant(entry, "bash", posixHookWords),
@@ -145,10 +151,7 @@ func directText(entry map[string]any) hookText {
 	}
 	return hookText{
 		variants: variants,
-		fold:     []bool{windowsHost, false, true},
-		literal: func() (string, error) {
-			return literalFields(literalField{nativeLiteralText, command}, literalField{posixLiteralText, bash}, literalField{powerShellLiteralText, powershell}), nil
-		},
+		fold:     []bool{runtime.GOOS == "windows", false, true},
 		command:  strings.Join(fields, " "),
 		printKey: "command\x00" + command + "\x00bash\x00" + bash + "\x00powershell\x00" + powershell,
 		markers:  fields,
