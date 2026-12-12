@@ -371,8 +371,7 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 	return bg
 }
 
-// backgroundNodes returns the identifiers a go statement or t.Cleanup call uses in the background.
-// Arguments to reporting calls such as t.Log(db) inside a cleanup do not count, unless they call something, as in t.Log(db.Ping()).
+// backgroundNodes returns the nodes a go statement or t.Cleanup call uses in the background.
 func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
 	if g, ok := n.(*ast.GoStmt); ok {
 		return []ast.Node{g}
@@ -381,9 +380,20 @@ func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
 	if !ok || !astutil.IsTestingMethod(pass, call, "Cleanup") {
 		return nil
 	}
+	return cleanupUses(pass, call)
+}
+
+// cleanupUses returns the identifiers a t.Cleanup call uses.
+// A reporting call such as t.Log(db, t.Name()) counts only the arguments that call something, as in t.Log(db.Ping()).
+func cleanupUses(pass *analysis.Pass, call *ast.CallExpr) []ast.Node {
 	nodes := []ast.Node{}
 	ast.Inspect(call, func(n ast.Node) bool {
-		if c, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") && !slices.ContainsFunc(c.Args, hasCall) {
+		if c, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") {
+			for _, arg := range c.Args {
+				if hasCall(arg) {
+					nodes = append(nodes, arg)
+				}
+			}
 			return false
 		}
 		if id, ok := n.(*ast.Ident); ok {
