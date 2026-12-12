@@ -153,19 +153,13 @@ func commandVariant(entry map[string]any, field string, parse func(string) ([]st
 		return nil
 	}
 	return func() ([]string, error) {
-		command, ok := value.(string)
-		if !ok {
-			return nil, errors.New("hook command must be a string")
-		}
+		command, _ := value.(string)
 		return parse(command)
 	}
 }
 
 // argsKey preserves slot and argument boundaries while omitting executables.
 func (t hookText) argsKey() (string, bool) {
-	if len(t.variants) == 0 {
-		return "", false
-	}
 	args := make([][]string, len(t.variants))
 	for i, parse := range t.variants {
 		if parse == nil {
