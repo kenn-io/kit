@@ -22,6 +22,7 @@ import (
 // nomic-embed-text names mean.
 // Runtime records use the kit-embed prefix in DataDir.
 type Options struct {
+	pairs                                  map[string]modelPair
 	DataDir, Listen, Library, DefaultModel string
 	// OnCPUText, if non-nil, runs once when a text model loads on the CPU
 	// rather than a GPU.
