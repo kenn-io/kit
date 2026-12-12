@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -407,6 +408,21 @@ func TestKitLocalLongNative(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY")
 	}
+	// A native crash can stop the entire package with no exit status in
+	// go test -json. Run the same test binary as a child to retain that
+	// status and the last request reached, even on a Windows exception.
+	if os.Getenv("KIT_EMBED_TEST_LONG_CHILD") == "" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		cmd := exec.CommandContext(t.Context(), exe, "-test.v", "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), "KIT_EMBED_TEST_LONG_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+	if cpu := os.Getenv("PROCESSOR_IDENTIFIER"); cpu != "" {
+		t.Logf("CPU %s", cpu)
+	}
 	local := newNativeLocal(t, dir, library)
 	t.Cleanup(func() { assert.NoError(t, local.Close()) })
 	input := embedclient.Input{Role: embedconfig.RoleDocument, Text: strings.Repeat("hello ", 2047)}
@@ -414,11 +430,13 @@ func TestKitLocalLongNative(t *testing.T) {
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	handler := Handler(local, []string{"example"})
+	t.Log("POST /v1/embed")
 	handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embed", bytes.NewReader(body)))
 	require.Equal(t, 200, w.Code)
 	oldBody, err := json.Marshal(map[string]any{"model": "example", "input": input.Text, "dimensions": 2})
 	require.NoError(t, err)
 	old := httptest.NewRecorder()
+	t.Log("POST /v1/embeddings")
 	handler.ServeHTTP(old, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", bytes.NewReader(oldBody)))
 	require.Equal(t, 200, old.Code)
 	var kitResult, openaiResult struct {
