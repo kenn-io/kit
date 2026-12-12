@@ -30,14 +30,14 @@ func writeFakeGGUF(t *testing.T, path string) {
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 }
 
-func TestResolveTextModelPathAliasesAndOverrides(t *testing.T) {
+func TestResolveTextModelPathAliases(t *testing.T) {
 	gguf := filepath.Join(t.TempDir(), "cached.gguf")
 	writeFakeGGUF(t, gguf)
 
 	t.Run("default aliases map to nomic HF reference", func(t *testing.T) {
 		for _, alias := range []string{"", "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
 			var gotRef string
-			got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", alias, false, func(_ context.Context, ref string, offline bool) (string, error) {
+			got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", alias, false, func(_ context.Context, ref string, offline bool) (string, error) {
 				gotRef = ref
 				if offline {
 					return gguf, nil
@@ -50,22 +50,9 @@ func TestResolveTextModelPathAliasesAndOverrides(t *testing.T) {
 		}
 	})
 
-	t.Run("default override redirects aliases to local file without invoking shim", func(t *testing.T) {
-		localGGUF := filepath.Join(t.TempDir(), "custom-model.gguf")
-		writeFakeGGUF(t, localGGUF)
-		called := false
-		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", localGGUF, "nomic-embed-text:latest", true, func(context.Context, string, bool) (string, error) {
-			called = true
-			return "", errors.New("shim must not be called")
-		})
-		require.NoError(t, err)
-		assert.False(t, called)
-		assert.Equal(t, localGGUF, got)
-	})
-
-	t.Run("explicit HF ref ignores default override", func(t *testing.T) {
+	t.Run("explicit HF ref passes through", func(t *testing.T) {
 		var gotRef string
-		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "/some/override.gguf", "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0", false, func(_ context.Context, ref string, _ bool) (string, error) {
+		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0", false, func(_ context.Context, ref string, _ bool) (string, error) {
 			gotRef = ref
 			return gguf, nil
 		})
@@ -84,7 +71,7 @@ func TestResolveTextModelPathLocalBypass(t *testing.T) {
 	t.Run("accepts .gguf file", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "model.gguf")
 		writeFakeGGUF(t, p)
-		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", p, true, failShim)
+		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", p, true, failShim)
 		require.NoError(t, err)
 		assert.Equal(t, p, got)
 	})
@@ -92,7 +79,7 @@ func TestResolveTextModelPathLocalBypass(t *testing.T) {
 	t.Run("accepts extensionless GGUF blob such as Ollama blob path", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "blobs", "sha256-deadbeef")
 		writeFakeGGUF(t, p)
-		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", p, true, failShim)
+		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", p, true, failShim)
 		require.NoError(t, err)
 		assert.Equal(t, p, got)
 	})
@@ -103,7 +90,7 @@ func TestResolveTextModelPathLocalBypass(t *testing.T) {
 		p2 := filepath.Join(dir, "big-00002-of-00002.gguf")
 		writeFakeGGUF(t, p1)
 		writeFakeGGUF(t, p2)
-		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", p1, true, failShim)
+		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", p1, true, failShim)
 		require.NoError(t, err)
 		assert.Equal(t, p1, got)
 	})
@@ -111,7 +98,7 @@ func TestResolveTextModelPathLocalBypass(t *testing.T) {
 	t.Run("rejects non-GGUF local file", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "not-a-model.bin")
 		require.NoError(t, os.WriteFile(p, []byte("plain text not gguf"), 0o600))
-		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", p, true, failShim)
+		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", p, true, failShim)
 		require.ErrorContains(t, err, "not a GGUF file")
 	})
 
@@ -130,7 +117,7 @@ func TestResolveTextModelPathLocalBypass(t *testing.T) {
 		manifest := `{"schemaVersion":2,"layers":[{"mediaType":"application/vnd.ollama.image.model","digest":"` + digest + `","size":40}]}`
 		require.NoError(t, os.WriteFile(manifestPath, []byte(manifest), 0o600))
 
-		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", "ollama:demo", true, failShim)
+		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "ollama:demo", true, failShim)
 		require.NoError(t, err)
 		assert.Equal(t, blobPath, got)
 	})
@@ -142,7 +129,7 @@ func TestResolveTextModelPathOfflineAndErrorPropagation(t *testing.T) {
 
 	t.Run("offline mode does not attempt online download", func(t *testing.T) {
 		var calls []bool
-		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", "org/repo:Q8_0", true, func(_ context.Context, _ string, offline bool) (string, error) {
+		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "org/repo:Q8_0", true, func(_ context.Context, _ string, offline bool) (string, error) {
 			calls = append(calls, offline)
 			return "", errors.New("model not found in cache (offline)")
 		})
@@ -152,7 +139,7 @@ func TestResolveTextModelPathOfflineAndErrorPropagation(t *testing.T) {
 
 	t.Run("online mode tries offline cache first, then downloads on miss", func(t *testing.T) {
 		var calls []bool
-		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", "org/repo:Q8_0", false, func(_ context.Context, _ string, offline bool) (string, error) {
+		got, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "org/repo:Q8_0", false, func(_ context.Context, _ string, offline bool) (string, error) {
 			calls = append(calls, offline)
 			if offline {
 				return "", errors.New("cache miss")
@@ -165,14 +152,14 @@ func TestResolveTextModelPathOfflineAndErrorPropagation(t *testing.T) {
 	})
 
 	t.Run("propagates download error", func(t *testing.T) {
-		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", "org/repo:Q8_0", false, func(_ context.Context, _ string, _ bool) (string, error) {
+		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "org/repo:Q8_0", false, func(_ context.Context, _ string, _ bool) (string, error) {
 			return "", errors.New("404 repository not found")
 		})
 		require.ErrorContains(t, err, "404 repository not found")
 	})
 
 	t.Run("rejects invalid model reference", func(t *testing.T) {
-		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "", "bare-unknown-name", false, nil)
+		_, err := resolveTextModelPath(t.Context(), "/unused/lib.so", "bare-unknown-name", false, nil)
 		require.ErrorContains(t, err, "invalid model reference")
 	})
 }

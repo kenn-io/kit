@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedtest"
 )
 
@@ -993,26 +992,12 @@ func nativeTextFixture(t *testing.T) (dir, library string) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
 	}
-	if os.Getenv(embedassets.EnvDefaultModel) == "" {
-		staged := filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf")
-		if _, err := os.Stat(staged); err == nil {
-			t.Setenv(embedassets.EnvDefaultModel, staged)
-		}
-	}
 	return dir, library
-}
-
-func nativeTextModelPath(t *testing.T, dir string) string {
-	t.Helper()
-	if p := os.Getenv(embedassets.EnvDefaultModel); p != "" {
-		return p
-	}
-	return filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf")
 }
 
 func openNativeGPUText(t *testing.T, dir, library string) *llamaText {
 	t.Helper()
-	gguf := nativeTextModelPath(t, dir)
+	gguf := nativeTextModelPath(dir)
 	rt, err := openLlamaTextRuntime(gguf, library, 0)
 	// Skip hosts without a GPU or the GGUF model; fail anything else.
 	if errors.Is(err, errLlamaUnavailable) && os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") == "" {
@@ -1030,7 +1015,7 @@ func openNativeGPUText(t *testing.T, dir, library string) *llamaText {
 // KIT_EMBED_TEST_REQUIRE_GPU to fail instead.
 func TestNativeGPUParity(t *testing.T) {
 	dir, library := nativeTextFixture(t)
-	gguf := nativeTextModelPath(t, dir)
+	gguf := nativeTextModelPath(dir)
 	gpu := openNativeGPUText(t, dir, library)
 	t.Log("nomic-embed-text runs on " + gpu.placement())
 	cpu, err := openLlamaCPUTextRuntime(gguf, library, nil)

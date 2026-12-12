@@ -23,7 +23,7 @@ func TestMissingRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		load func(context.Context, string, string) (engine, error)
-	}{{"text", loadModel}, {"server", loadModels}} {
+	}{{"text", loadNativeModel}, {"server", loadModels}} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := tc.load(t.Context(), t.TempDir(), filepath.Join(t.TempDir(), "missing-library"))
 			require.ErrorIs(t, err, os.ErrNotExist)

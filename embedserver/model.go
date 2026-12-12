@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sync"
-
-	"go.kenn.io/kit/internal/embedassets"
 )
 
 type engine interface {
@@ -145,16 +142,6 @@ func (a modelBatchAdapter) embedBatch(ctx context.Context, ids [][]int) ([][]flo
 func (a modelBatchAdapter) batchTokens() int { return a.m.batchTokens() }
 func (a modelBatchAdapter) Close() error     { return a.m.Close() }
 
-func loadModel(ctx context.Context, dir, library string) (engine, error) {
-	probe, err := probeHostGPU(ctx, library)
-	if err != nil {
-		return nil, err
-	}
-	env := defaultEngineEnv(dir, library, probe, io.Discard)
-	env.defaultModel = os.Getenv(embedassets.EnvDefaultModel)
-	return openTextModelWithEnv(ctx, env)
-}
-
 func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	library, err := filepath.Abs(env.library)
 	if err != nil {
@@ -165,7 +152,7 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	}
 	env.library = library
 	if env.modelFile == "" {
-		resolved, err := resolveTextModelPath(ctx, library, env.defaultModel, env.modelName, env.offline, env.resolveHF)
+		resolved, err := resolveTextModelPath(ctx, library, env.modelName, env.offline, env.resolveHF)
 		if err != nil {
 			return nil, err
 		}

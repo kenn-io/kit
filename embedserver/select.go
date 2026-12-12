@@ -30,7 +30,6 @@ type engineEnv struct {
 	dir            string
 	modelName      string
 	modelFile      string
-	defaultModel   string
 	library        string
 	llamaCUDALib   string
 	trtrtxDir      string

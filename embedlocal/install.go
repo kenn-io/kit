@@ -38,13 +38,6 @@ type InstallOptions struct {
 	// Model selects TextModel (the default), FaceModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
-	// DefaultModel selects the default text model to verify locally (for a local
-	// GGUF file path or ollama:<name>[:tag]) instead of the built-in nomic
-	// default, which Install prefetches. A Hugging Face reference other than
-	// nomic is not prefetched: its size is unknown before download, so it
-	// downloads on first use. DefaultModel does not configure the served model
-	// at runtime; pass Options.DefaultModel when starting the server.
-	DefaultModel string
 	// SourceDir installs completely offline from a local directory holding the
 	// pinned bundle, face model, and GPU pack files under their upstream file
 	// names. Every file is verified against its pinned size and SHA-256 digest.
@@ -159,9 +152,6 @@ func installWithHooks(
 		return Installation{}, errors.New("install embeddings: DataDir is required")
 	}
 	if err := validateModelSelector(opts.Model); err != nil {
-		return Installation{}, err
-	}
-	if err := validateLocalOverride(opts.DefaultModel); err != nil {
 		return Installation{}, err
 	}
 	dir, err := filepath.Abs(opts.DataDir)
@@ -497,32 +487,18 @@ func isOfflineEnv() bool {
 }
 
 // prefetchModelRef returns the Hugging Face reference Install should prefetch
-// into llama.cpp's cache, or "" when no network prefetch applies (face installs,
-// offline/SourceDir installs, local GGUF paths, or ollama: names).
+// into llama.cpp's cache, or "" when none applies. Only the built-in nomic
+// model is prefetched: llama.cpp's download plan carries no file sizes, so
+// Confirm could not be told what another model costs. Other models download
+// on first use.
 func prefetchModelRef(opts InstallOptions) string {
 	if strings.TrimSpace(opts.SourceDir) != "" || isOfflineEnv() {
 		return ""
 	}
-	if embedassets.IsFaceModel(opts.Model) {
-		return ""
+	if mod := strings.TrimSpace(opts.Model); embedassets.IsDefaultTextAlias(mod) || mod == embedassets.DefaultTextHFRef {
+		return embedassets.DefaultTextHFRef
 	}
-	if def := strings.TrimSpace(opts.DefaultModel); def != "" {
-		if embedassets.IsOllamaRef(def) || embedassets.LooksLikeLocalPath(def) || embedassets.IsExistingLocalFile(def) {
-			return ""
-		}
-		if embedassets.IsDefaultTextAlias(def) || def == embedassets.DefaultTextHFRef {
-			return embedassets.DefaultTextHFRef
-		}
-		// llama.cpp's download plan carries no file sizes, so Confirm could
-		// not be told what a custom model costs. It downloads on first use.
-		return ""
-	}
-	if mod := strings.TrimSpace(opts.Model); mod != "" {
-		if embedassets.IsOllamaRef(mod) || embedassets.LooksLikeLocalPath(mod) || embedassets.IsExistingLocalFile(mod) {
-			return ""
-		}
-	}
-	return embedassets.DefaultTextHFRef
+	return ""
 }
 
 func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {
@@ -544,24 +520,6 @@ func resolveModelSubprocess(ctx context.Context, executable, ref string, offline
 		return fmt.Errorf("resolve model %s: %w", ref, err)
 	}
 	return nil
-}
-
-func validateLocalOverride(defaultModel string) error {
-	trimmed := strings.TrimSpace(defaultModel)
-	if trimmed == "" {
-		return nil
-	}
-	if embedassets.IsOllamaRef(trimmed) {
-		_, err := embedassets.ResolveOllamaModel("", trimmed)
-		return err
-	}
-	if embedassets.LooksLikeLocalPath(trimmed) || embedassets.IsExistingLocalFile(trimmed) {
-		return embedassets.ValidateGGUFFile(trimmed)
-	}
-	if embedassets.IsValidHFRef(trimmed) {
-		return nil
-	}
-	return fmt.Errorf("invalid DefaultModel %q", defaultModel)
 }
 
 func checkSourceDirAssets(sourceDir string, needBundle bool, pinnedBundle embedassets.Bundle, bundleErr error, missingModels []embedassets.Asset, missingPacks []embedassets.GPUPack) error {

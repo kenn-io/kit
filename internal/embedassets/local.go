@@ -12,21 +12,52 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/fsname"
 )
 
-// EnvDefaultModel names the environment variable that overrides the default
-// text embedding model (with a local GGUF file path, ollama:<name>, or HF ref).
-const EnvDefaultModel = "KENNEMBED_MODEL"
-
-// LooksLikeLocalPath reports whether ref is syntactically a filesystem path
-// (absolute path, relative ./ or ../ or ~/ prefix, Windows drive/backslash, or
-// .gguf suffix). For bare relative paths without those markers, callers should
-// also check IsExistingLocalFile.
-func LooksLikeLocalPath(ref string) bool {
+// LocalModelPath reports whether ref names a local model file and returns its
+// absolute path. A ref is local when it reads as a file system path (absolute,
+// ./ or ../ or ~/ prefix, a backslash, a drive letter, or a .gguf suffix) or
+// names an existing regular file, such as an extensionless Ollama blob.
+//
+// A local ref must pass fsname.CheckPath before any file system call. On
+// Windows that refuses network shares (\\server\share\x.gguf), so a request
+// cannot make the server open a share and send the user's NTLM credentials to
+// it. Long-path (\\?\C:\) and 8.3 short-name forms still name local files and
+// are allowed: kennembed only opens the file and decides nothing from its name.
+func LocalModelPath(ref string) (string, bool, error) {
 	trimmed := strings.TrimSpace(ref)
 	if trimmed == "" || IsOllamaRef(trimmed) {
+		return "", false, nil
+	}
+	if looksLikeLocalPath(trimmed) {
+		if err := checkModelPath(trimmed); err != nil {
+			return "", true, fmt.Errorf("model path: %w", err)
+		}
+	} else if !isRegularFile(trimmed) {
+		return "", false, nil
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", true, err
+	}
+	return abs, true, nil
+}
+
+func checkModelPath(path string) error {
+	return fsname.CheckPath(path, fsname.AllowLongPath(), fsname.AllowShortName())
+}
+
+// isRegularFile checks path with checkModelPath before it stats it.
+func isRegularFile(path string) bool {
+	if checkModelPath(path) != nil {
 		return false
 	}
+	info, err := os.Stat(path)
+	return err == nil && info != nil && info.Mode().IsRegular()
+}
+
+func looksLikeLocalPath(trimmed string) bool {
 	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "./") ||
 		strings.HasPrefix(trimmed, "../") || strings.HasPrefix(trimmed, ".\\") || strings.HasPrefix(trimmed, "..\\") ||
 		strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, "~\\") || strings.Contains(trimmed, "\\") {
@@ -38,17 +69,6 @@ func LooksLikeLocalPath(ref string) bool {
 		return true
 	}
 	return IsLocalGGUFPath(trimmed)
-}
-
-// IsExistingLocalFile reports whether ref refers to an existing regular file
-// on disk (including extensionless blobs like Ollama's blobs/sha256-<hex>).
-func IsExistingLocalFile(ref string) bool {
-	trimmed := strings.TrimSpace(ref)
-	if trimmed == "" || IsOllamaRef(trimmed) {
-		return false
-	}
-	info, err := os.Stat(trimmed)
-	return err == nil && info != nil && info.Mode().IsRegular()
 }
 
 // UpstreamFileName returns the upstream download filename for asset a (the

@@ -47,9 +47,6 @@ type Options struct {
 	// Model selects TextModel (the default), FaceModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
-	// DefaultModel overrides kennembed's default text model (passed via -model
-	// when starting the server), such as a local GGUF file path or ollama:<name>.
-	DefaultModel string
 	// SkipOllama skips Ollama and discovers kennembed, starting it only when
 	// Executable is supplied.
 	SkipOllama bool
@@ -65,7 +62,7 @@ func DefaultDir() (string, error) {
 }
 
 // Endpoint returns a /v1 base URL, preferring a running Ollama to kennembed
-// for the default text model unless SkipOllama or DefaultModel is set.
+// for the default text model unless SkipOllama is set.
 // With SkipOllama set, an empty Executable and no running kennembed return
 // ErrNotFound.
 // Startup follows ctx's deadline, or waits at most two minutes without one.
@@ -83,7 +80,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	if isFace {
 		discoveryModel = FaceModel
 	}
-	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && opts.DefaultModel == "" && !opts.SkipOllama && probeOllama(ctx, ollama, TextModel) {
+	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && !opts.SkipOllama && probeOllama(ctx, ollama, TextModel) {
 		return ollama + "/v1", nil
 	}
 	var err error
@@ -152,9 +149,6 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
 		args := []string{"-data-dir", opts.DataDir, "-listen", "127.0.0.1:0"}
-		if opts.DefaultModel != "" {
-			args = append(args, "-model", opts.DefaultModel)
-		}
 		err = daemon.StartDetached(ctx, daemon.StartDetachedOptions{
 			Executable: opts.Executable,
 			Args:       args,

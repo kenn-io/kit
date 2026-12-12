@@ -938,7 +938,7 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 		return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
 	}
 
-	t.Run("succeeds with network blocked for bundle, face models, GPU pack, and local GGUF", func(t *testing.T) {
+	t.Run("succeeds with network blocked for bundle, face models, and GPU pack", func(t *testing.T) {
 		srcDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(srcDir, bundleName), bundleBytes, 0o600))
 		for _, a := range faceAssets {
@@ -946,15 +946,11 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "ort-rtx.whl"), wheelBytes, 0o600))
 
-		localGGUF := filepath.Join(srcDir, "local-model.gguf")
-		require.NoError(t, os.WriteFile(localGGUF, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
-
 		dataDir := t.TempDir()
 		inst, err := installWithPackPlanner(t.Context(), InstallOptions{
-			DataDir:      dataDir,
-			Model:        FaceModel,
-			DefaultModel: localGGUF,
-			SourceDir:    srcDir,
+			DataDir:   dataDir,
+			Model:     FaceModel,
+			SourceDir: srcDir,
 		}, blockedClient, resolveBundle, faceAssets, planner)
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(dataDir, "bin", embedassets.BundleTag, embedassets.ExecutableName()), inst.Executable)
@@ -994,17 +990,6 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 		assert.Contains(t, err.Error(), "https://example.invalid/models/glintr100.onnx")
 		assert.Contains(t, err.Error(), "yunet.onnx")
 		assert.Contains(t, err.Error(), "https://example.invalid/models/yunet.onnx")
-	})
-
-	t.Run("rejects non-GGUF local DefaultModel", func(t *testing.T) {
-		bad := filepath.Join(t.TempDir(), "not-gguf.bin")
-		require.NoError(t, os.WriteFile(bad, []byte("plain text"), 0o600))
-		_, err := installWithPackPlanner(t.Context(), InstallOptions{
-			DataDir:      t.TempDir(),
-			DefaultModel: bad,
-			SourceDir:    t.TempDir(),
-		}, blockedClient, resolveBundle, nil, nil)
-		require.ErrorContains(t, err, "not a GGUF file")
 	})
 }
 
@@ -1104,7 +1089,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		assert.Equal(t, inst, again)
 	})
 
-	t.Run("DefaultModel naming nomic's HF ref prefetches it", func(t *testing.T) {
+	t.Run("Model naming nomic's HF ref prefetches it", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
 		t.Setenv("LLAMA_ARG_OFFLINE", "")
@@ -1113,8 +1098,8 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 
 		var confirmed int64
 		_, err := Install(t.Context(), InstallOptions{
-			DataDir:      dataDir,
-			DefaultModel: embedassets.DefaultTextHFRef,
+			DataDir: dataDir,
+			Model:   embedassets.DefaultTextHFRef,
 			Confirm: func(_ context.Context, size int64) (bool, error) {
 				confirmed = size
 				return true, nil
@@ -1130,7 +1115,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		)
 	})
 
-	t.Run("DefaultModel HF ref downloads on first use, not at install", func(t *testing.T) {
+	t.Run("another HF model downloads on first use, not at install", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
 		t.Setenv("LLAMA_ARG_OFFLINE", "")
@@ -1139,8 +1124,8 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 
 		const customRef = "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
 		_, err := Install(t.Context(), InstallOptions{
-			DataDir:      dataDir,
-			DefaultModel: customRef,
+			DataDir: dataDir,
+			Model:   customRef,
 			Confirm: func(_ context.Context, size int64) (bool, error) {
 				assert.NotEqual(t, int64(defaultModelDownloadBytes), size, "Confirm must not quote nomic's size for another model")
 				return true, nil
@@ -1215,12 +1200,12 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		require.ErrorContains(t, err, "declined")
 		assert.Equal(t, int64(bundleDownloadBytes+defaultModelDownloadBytes), asked)
 
-		// Local DefaultModel skips HF prefetch, so Confirm asks only for the bundle.
+		// A local Model skips HF prefetch, so Confirm asks only for the bundle.
 		localGGUF := filepath.Join(t.TempDir(), "local.gguf")
 		require.NoError(t, os.WriteFile(localGGUF, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
 		_, err = Install(t.Context(), InstallOptions{
-			DataDir:      t.TempDir(),
-			DefaultModel: localGGUF,
+			DataDir: t.TempDir(),
+			Model:   localGGUF,
 			Confirm: func(_ context.Context, size int64) (bool, error) {
 				asked = size
 				return false, nil
@@ -1299,8 +1284,6 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 			offlineEnv string
 			sourceDir  bool
 		}{
-			{name: "local DefaultModel", opts: InstallOptions{DefaultModel: localGGUF}},
-			{name: "ollama DefaultModel", opts: InstallOptions{DefaultModel: "ollama:demo"}},
 			{name: "local Model", opts: InstallOptions{Model: localGGUF}},
 			{name: "ollama Model", opts: InstallOptions{Model: "ollama:demo"}},
 			{name: "FaceModel", opts: InstallOptions{Model: FaceModel}},

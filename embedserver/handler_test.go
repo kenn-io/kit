@@ -170,6 +170,28 @@ func TestHandlerRejectsBeforeInference(t *testing.T) {
 	assert.Empty(t, e.inputs)
 }
 
+func TestHandlerRejectsNetworkShareModelPath(t *testing.T) {
+	const share = `\\\\server\\share\\m.gguf`
+	e := new(fakeEngine)
+	for _, tc := range []struct {
+		name    string
+		handler http.Handler
+		path    string
+		body    string
+	}{
+		{"openai", &handler{engine: e, gate: make(chan struct{}, 1)}, "/v1/embeddings", `{"model":"` + share + `","input":"x"}`},
+		{"kit", localModelHandler(newLocal(e)), "/v1/embed", `{"model":"` + share + `","inputs":[{"role":"query","text":"x"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			tc.handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body)))
+			assert.Equal(t, http.StatusBadRequest, recorder.Code)
+			assert.Contains(t, recorder.Body.String(), "model path")
+		})
+	}
+	assert.Empty(t, e.inputs)
+}
+
 func TestHandlerAcceptsOllamaRequestBodies(t *testing.T) {
 	for _, tc := range []struct{ name, body, text string }{
 		{"lone surrogate", `{"model":"nomic-embed-text","input":"cut \ud83d"}`, "cut \ufffd"},

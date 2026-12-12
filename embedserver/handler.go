@@ -85,6 +85,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	if _, local, err := embedassets.LocalModelPath(req.Model); local && err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if !embedassets.ValidTextModelName(req.Model) {
 		http.Error(w, "model not found", http.StatusNotFound)
 		return

@@ -148,7 +148,7 @@ func TestServeEngineDependentHintAndPriority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			lib := filepath.Join(t.TempDir(), "runtime")
 			require.NoError(t, os.WriteFile(lib, nil, 0o600))
-			m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, "", embedgpu.Report{}, io.Discard)
+			m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
 			require.NoError(t, err)
 			m.openText = func(context.Context, string, string, string) (*model, error) {
 				if tc.cpu {
@@ -228,7 +228,7 @@ func (c *countingCPURT) infer(ctx context.Context, ids []int) ([]float32, error)
 func TestCPUTextModelsShareOneSlot(t *testing.T) {
 	lib := filepath.Join(t.TempDir(), "runtime")
 	require.NoError(t, os.WriteFile(lib, nil, 0o600))
-	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, "", embedgpu.Report{}, io.Discard)
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, m.Close()) }()
 	var active, peak atomic.Int32
@@ -261,7 +261,7 @@ func TestServeBatchHintFollowsRequestedModel(t *testing.T) {
 	const gpuModel = "acme/gpu-embed-GGUF:Q8_0"
 	lib := filepath.Join(t.TempDir(), "runtime")
 	require.NoError(t, os.WriteFile(lib, nil, 0o600))
-	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, "", embedgpu.Report{}, io.Discard)
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
 	require.NoError(t, err)
 	m.openText = func(_ context.Context, _, _, name string) (*model, error) {
 		if name == gpuModel {
