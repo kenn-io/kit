@@ -1266,18 +1266,6 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 		localGGUF := filepath.Join(t.TempDir(), "custom.gguf")
 		require.NoError(t, os.WriteFile(localGGUF, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
 
-		ollamaDir := t.TempDir()
-		t.Setenv("OLLAMA_MODELS", ollamaDir)
-		blobBytes := append([]byte{'G', 'G', 'U', 'F', 3, 0, 0, 0}, make([]byte, 32)...)
-		blobSum := sha256.Sum256(blobBytes)
-		digest := "sha256:" + hex.EncodeToString(blobSum[:])
-		blobPath := filepath.Join(ollamaDir, "blobs", "sha256-"+hex.EncodeToString(blobSum[:]))
-		require.NoError(t, os.MkdirAll(filepath.Dir(blobPath), 0o700))
-		require.NoError(t, os.WriteFile(blobPath, blobBytes, 0o600))
-		manifestPath := filepath.Join(ollamaDir, "manifests", "registry.ollama.ai", "library", "demo", "latest")
-		require.NoError(t, os.MkdirAll(filepath.Dir(manifestPath), 0o700))
-		require.NoError(t, os.WriteFile(manifestPath, []byte(`{"schemaVersion":2,"layers":[{"mediaType":"application/vnd.ollama.image.model","digest":"`+digest+`","size":40}]}`), 0o600))
-
 		for _, tc := range []struct {
 			name       string
 			opts       InstallOptions

@@ -49,7 +49,7 @@ For Hugging Face references resolved through `libllama-common` (`b13171`), `kenn
 
 1. **Pre-stage pinned binaries, face models, and GPU packs into a local directory.** Download the required upstream files onto a machine with internet access and place them under their upstream filenames in a single directory (for example `/srv/kennembed-mirror/`).
 2. **Install from `SourceDir`.** Call `embedlocal.Install` with `InstallOptions.SourceDir` pointing at that directory. `Install` reads every required bundle archive, face model file, and eligible GPU pack archive from `SourceDir` with no network requests, verifying every file against its pinned byte size and SHA-256 digest. Wrong digests are rejected immediately. If any required file for this host is absent from `SourceDir`, `Install` fails with `*embedassets.MissingSourceAssetsError` listing the exact filenames and upstream URLs to fetch.
-3. **Supply local text GGUF weights.** Name a local GGUF file path in the request\x27s `model` field (single, split, or extensionless blob), an `ollama:<name>[:tag]` model already pulled into `OLLAMA_MODELS`, or a Hugging Face reference already populated in `LLAMA_CACHE` / `HF_HUB_CACHE` with `LLAMA_ARG_OFFLINE=1`.
+3. **Supply local text GGUF weights.** Name a local GGUF file path in the request's `model` field (single, split, or extensionless blob), an `ollama:<name>[:tag]` model already pulled into `OLLAMA_MODELS`, or a Hugging Face reference already populated in `LLAMA_CACHE` / `HF_HUB_CACHE` with `LLAMA_ARG_OFFLINE=1`.
 
 ## GPU inference
 

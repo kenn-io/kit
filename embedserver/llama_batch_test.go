@@ -21,6 +21,7 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	dir, library := nativeTextFixture(t)
 	m, err := openModels(dir, library, os.Stderr)
 	require.NoError(t, err)
+	m.env.resolveHF = stagedNomicResolver(dir)
 	local := newLocal(m)
 	defer func() { require.NoError(t, local.Close()) }()
 	tm, err := m.textModel(t.Context())
