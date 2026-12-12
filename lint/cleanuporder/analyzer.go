@@ -116,17 +116,29 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			if c := startedComponent(pass, resolver, helpers, tests, call); c != nil {
 				components = append(components, *c)
 			}
-			if astutil.IsTestingMethod(pass, call, "Cleanup") {
-				recv, offset := astutil.TestingCallReceiver(pass, call)
-				if tests[astutil.IdentObject(pass, recv)] && len(call.Args) == offset+1 {
-					for _, obj := range cleanupReleases(pass, call.Args[offset]) {
-						releases = append(releases, release{pos: call.Pos(), object: obj})
-					}
-				}
-			}
+			releases = append(releases, callReleases(pass, tests, call)...)
 		}
 	}
 	reportReleases(pass, components, releases, body)
+}
+
+// callReleases returns the releases a top-level call performs directly or registers with t.Cleanup.
+func callReleases(pass *analysis.Pass, tests map[types.Object]bool, call *ast.CallExpr) []release {
+	if obj := released(pass, call); obj != nil {
+		return []release{{pos: call.Pos(), object: obj}}
+	}
+	if !astutil.IsTestingMethod(pass, call, "Cleanup") {
+		return nil
+	}
+	recv, offset := astutil.TestingCallReceiver(pass, call)
+	if !tests[astutil.IdentObject(pass, recv)] || len(call.Args) != offset+1 {
+		return nil
+	}
+	var out []release
+	for _, obj := range cleanupReleases(pass, call.Args[offset]) {
+		out = append(out, release{pos: call.Pos(), object: obj})
+	}
+	return out
 }
 
 // reportReleases warns about releases that run before the component they feed stops.
@@ -363,13 +375,11 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 			seen[astutil.IdentObject(pass, x.X)] = true
 		}
 	case *ast.FuncLit:
-		ast.Inspect(x.Body, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
+		for _, s := range x.Body.List {
+			for _, call := range nestedStatementCalls(s) {
 				seen[released(pass, call)] = true
 			}
-			_, nested := n.(*ast.FuncLit)
-			return !nested
-		})
+		}
 	}
 	delete(seen, nil)
 	return slices.Collect(maps.Keys(seen))

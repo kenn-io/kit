@@ -232,7 +232,7 @@ func TestBodyStopAfterDeferredClosure(t *testing.T) {
 func TestResourceCloseIsNotStop(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
-	db.Close()
+	db.Close() // want "register resource cleanup"
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
