@@ -175,7 +175,7 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		return false
 	}
 	for _, stmt := range body.List {
-		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt, true), func(call *ast.CallExpr) bool {
+		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt), func(call *ast.CallExpr) bool {
 			return stops(call) && (!r.direct || call.Pos() < r.pos)
 		}) {
 			return true
@@ -198,11 +198,11 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 			continue
 		}
 		for _, s := range lit.Body.List {
-			for _, call := range nestedStatementCalls(s, false) {
+			for _, call := range nestedStatementCalls(s) {
 				if released(pass, call) == r.object {
 					return false
 				}
-				if stops(call) && slices.Contains(nestedStatementCalls(s, true), call) {
+				if stops(call) {
 					return true
 				}
 			}
@@ -219,9 +219,9 @@ func ifInit(stmt ast.Stmt) ast.Stmt {
 	return stmt
 }
 
-// nestedStatementCalls returns the calls in a statement. With always, it skips
-// the right operand of && and ||, which may not run.
-func nestedStatementCalls(stmt ast.Stmt, always bool) []*ast.CallExpr {
+// nestedStatementCalls returns the calls in a statement that always run,
+// skipping the right operand of && and ||.
+func nestedStatementCalls(stmt ast.Stmt) []*ast.CallExpr {
 	switch stmt = ifInit(stmt); stmt.(type) {
 	case *ast.ExprStmt, *ast.AssignStmt:
 	default:
@@ -233,7 +233,7 @@ func nestedStatementCalls(stmt ast.Stmt, always bool) []*ast.CallExpr {
 		if _, ok := n.(*ast.FuncLit); ok || skip[n] {
 			return false
 		}
-		if b, ok := n.(*ast.BinaryExpr); ok && always && (b.Op == token.LAND || b.Op == token.LOR) {
+		if b, ok := n.(*ast.BinaryExpr); ok && (b.Op == token.LAND || b.Op == token.LOR) {
 			skip[b.Y] = true
 		}
 		if call, ok := n.(*ast.CallExpr); ok {
@@ -422,7 +422,7 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 		}
 	case *ast.FuncLit:
 		for _, s := range x.Body.List {
-			for _, call := range nestedStatementCalls(s, false) {
+			for _, call := range nestedStatementCalls(s) {
 				seen[released(pass, call)] = true
 			}
 		}
