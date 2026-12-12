@@ -16,7 +16,7 @@ func (*database) Close() error               { return nil }
 func startWorker(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
 func TestOrder(t *testing.T) {
 	db := &database{}
-	defer db.Close() // want "use t.Cleanup instead of defer so the release runs after the helper.s cleanup"
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 	startWorker(t, db)
 	db3 := &database{}
 	t.Cleanup(func() { db3.Close() })
@@ -26,7 +26,7 @@ func TestOrder(t *testing.T) {
 	t.Cleanup(func() { db4.Close() }) // want "register resource cleanup"
 	db5 := &database{}
 	startWorker(t, db5)
-	defer func() { db5.Close() }() // want "use t.Cleanup instead of defer"
+	defer func() { db5.Close() }() // want "register resource release with t.Cleanup before calling the helper"
 }
 func startPath(t *testing.T, dir string) { t.Cleanup(func() { _ = dir }) }
 
@@ -35,7 +35,7 @@ func TestPathPassedThroughJoin(t *testing.T) {
 	name := "file"
 	startPath(t, filepath.Join(dir, name))
 	defer os.RemoveAll(name)
-	defer os.RemoveAll(dir) // want "use t.Cleanup instead of defer"
+	defer os.RemoveAll(dir) // want "register resource release with t.Cleanup before calling the helper"
 }
 
 type simpleDB struct{}
@@ -80,7 +80,7 @@ func startBackground(t *testing.T, db *database) {
 func TestBackgroundResourceUse(t *testing.T) {
 	db := &database{}
 	startBackground(t, db)
-	defer db.Close() // want "use t.Cleanup instead of defer"
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 type cleanupService struct{ db *database }
@@ -98,11 +98,11 @@ func TestCleanupThroughLocals(t *testing.T) {
 	db := &database{}
 	var service = startAliasedService(t, db)
 	_ = service
-	defer db.Close() // want "use t.Cleanup instead of defer"
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 	assignedDB := &database{}
 	assignedService := startAliasedService(t, assignedDB)
 	_ = assignedService
-	defer assignedDB.Close() // want "use t.Cleanup instead of defer"
+	defer assignedDB.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func TestUncalledNestedCleanup(t *testing.T) {
@@ -196,7 +196,7 @@ func TestOuterTestInSubtest(t *testing.T) {
 		defer db.Close()
 		active := &database{}
 		startWorker(child, active)
-		defer active.Close() // want "use t.Cleanup instead of defer"
+		defer active.Close() // want "register resource release with t.Cleanup before calling the helper"
 	})
 }
 
@@ -214,7 +214,7 @@ func TestMethodExpression(t *testing.T) {
 	var h harness
 	db := &database{}
 	(*harness).start(&h, t, db)
-	defer db.Close() // want "use t.Cleanup instead of defer"
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func (*harness) startMany(t *testing.T, dbs ...*database) { t.Cleanup(func() { _ = dbs }) }
@@ -223,7 +223,7 @@ func TestMethodExpressionVariadic(t *testing.T) {
 	var h harness
 	first, second := &database{}, &database{}
 	(*harness).startMany(&h, t, first, second)
-	defer second.Close() // want "use t.Cleanup instead of defer"
+	defer second.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func TestBoundMethodValue(t *testing.T) {
@@ -231,5 +231,5 @@ func TestBoundMethodValue(t *testing.T) {
 	db := &database{}
 	start := h.start
 	start(t, db)
-	defer db.Close() // want "use t.Cleanup instead of defer"
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }

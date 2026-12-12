@@ -138,7 +138,7 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 				continue
 			}
 			if r.deferred {
-				pass.Reportf(r.pos, "use t.Cleanup instead of defer so the release runs after the helper's cleanup")
+				pass.Reportf(r.pos, "register resource release with t.Cleanup before calling the helper")
 			} else if r.pos > c.pos {
 				pass.Reportf(r.pos, "register resource cleanup before starting the component")
 			} else {
