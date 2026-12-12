@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T17:42:42Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T18:47:19Z" }
 ---
 
 # Installing the local embedding server
@@ -90,7 +90,9 @@ The server probes hardware once at startup and verifies each optional pack when 
 - **Apple silicon Macs:** text runs through `llama.cpp`'s bundled Metal build and faces through CoreML. On an M5 Max it embedded 2,048-token chunks at 15 to 22 per second, against under 1 per second on the CPU, and short inputs at about 310 per second, using a quarter of a CPU core.
 - **CPU fallback everywhere:** When no accelerated backend is installed or can open the model, text falls back to `llama.cpp`'s bundled CPU backend (`ggml-cpu`). The text engine name remains `"cpu"` (placement `"CPU (llama.cpp)..."`) and `Local.IsCPU()` reports `true` so callers can lower process priority when text runs on CPU. Base `llama.cpp` Vulkan on Linux x64 needs glibc 2.34 and libstdc++ from GCC 12, as in Ubuntu 22.04, Debian 12, and Fedora 36 or later. The server logs once which device runs each loaded model and, on the CPU, why no GPU could.
 
-On a GPU each loaded text model batches requests through its own cross-request queue. Each call to `llama.cpp` packs inputs from all waiting requests up to the runtime's token budget (1,024 on Apple silicon Metal and 1,536 on Linux/Windows Vulkan and CUDA, clamped to the model's context length), taking the first input of each new request before continuing with requests already underway. Two `llama.cpp` contexts run at once on GPU, so the CPU prepares one batch while the GPU runs the other. A new query therefore waits behind other new requests but not behind large indexing requests already running. Batched vectors stay within 0.9999 cosine of single-input vectors, and GPU vectors stay within 0.9999 cosine of the CPU path.
+On a GPU each loaded text model batches requests through its own cross-request queue. Each call to `llama.cpp` packs inputs from all waiting requests up to the runtime's token budget (1,024 on Apple silicon Metal and 1,536 on Linux/Windows Vulkan and CUDA, clamped to the model's context length), taking the first input of each new request before continuing with requests already underway. Two `llama.cpp` contexts run at once on GPU, so the CPU prepares one batch while the GPU runs the other. A new query therefore waits behind other new requests but not behind large indexing requests already running.
+
+For the same input and GGUF, aim for at least 0.999 cosine similarity across CPU and GPU backends. Results vary with the model, input length and GPU kernels. For example, a 5,001-token input with Qwen3 Embedding 0.6B Q8_0 measured 0.998924 between CPU and AMD Vulkan on Linux. The default Nomic Embed Text v1.5 F16 tests require at least 0.9999 for both CPU versus GPU and batched versus single-input GPU runs.
 
 ## Face vectors
 

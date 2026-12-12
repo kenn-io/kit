@@ -1102,7 +1102,7 @@ func TestNativeGPUParity(t *testing.T) {
 		sample.AssertParity(t, left)
 		cosine, difference := compareUnit(left, right)
 		worst, deviation = min(worst, cosine), max(deviation, difference)
-		// docs/kennembed.md promises this bound for index compatibility.
+		// The default Nomic fixture has a stricter bound than the general CPU/GPU target.
 		assert.GreaterOrEqual(t, cosine, 0.9999, "%.60s", sample.Input)
 	}
 	t.Logf("GPU against CPU: minimum cosine %.7f, maximum normalized component difference %.6f", worst, deviation)
