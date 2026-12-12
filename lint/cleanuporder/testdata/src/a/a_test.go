@@ -75,7 +75,7 @@ func TestMethodValue(t *testing.T) {
 func TestWrappedCleanup(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
-	t.Cleanup(func() { t.Log("closing"); require.NoError(t, db.Close()) }) // want "register resource cleanup"
+	t.Cleanup(func() { t.Log("closing"); require.NoError(t, db.Close(), "close database") }) // want "register resource cleanup"
 }
 func TestDeferredClosure(t *testing.T) {
 	db := &database{}
@@ -383,5 +383,33 @@ func TestStoppedBeforeDefer(t *testing.T) {
 	db := &database{}
 	stop := startJoin(t, db)
 	stop()
+	defer db.Close() // want "use t.Cleanup instead of defer"
+}
+
+type harness struct{}
+
+func (*harness) start(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
+
+func TestMethodExpression(t *testing.T) {
+	var h harness
+	db := &database{}
+	(*harness).start(&h, t, db)
+	defer db.Close() // want "use t.Cleanup instead of defer"
+}
+
+func (*harness) startMany(t *testing.T, dbs ...*database) { t.Cleanup(func() { _ = dbs }) }
+
+func TestMethodExpressionVariadic(t *testing.T) {
+	var h harness
+	first, second := &database{}, &database{}
+	(*harness).startMany(&h, t, first, second)
+	defer second.Close() // want "use t.Cleanup instead of defer"
+}
+
+func TestBoundMethodValue(t *testing.T) {
+	var h harness
+	db := &database{}
+	start := h.start
+	start(t, db)
 	defer db.Close() // want "use t.Cleanup instead of defer"
 }

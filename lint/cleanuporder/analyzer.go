@@ -1,5 +1,6 @@
 // Package cleanuporder reports resources released before helper-started test components stop.
 // Resource arguments are not traced through fields, aliases, or joined-path variables.
+// A variable reassigned between a release and a helper call is treated as one resource; use a separate variable for the second.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
 // Any field of a returned component can trigger a TempDir warning; call
@@ -214,9 +215,15 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 // hands one of the tests to a helper that registers cleanup on it.
 func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, call *ast.CallExpr, lhs []ast.Expr) *component {
 	h := helpers[resolver.Func(pass.TypesInfo, call)]
+	args := call.Args
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr && len(args) > 0 {
+			args = args[1:]
+		}
+	}
 	matches, temp, tempAfter := false, false, false
 	for i := range h.tests {
-		if i < len(call.Args) && tests[astutil.IdentObject(pass, call.Args[i])] {
+		if i < len(args) && tests[astutil.IdentObject(pass, args[i])] {
 			matches, temp = true, temp || h.temp[i]
 			tempAfter = tempAfter || h.tempAfter[i]
 		}
@@ -225,7 +232,7 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 		return nil
 	}
 	c := &component{pos: call.End(), temp: temp, tempAfter: tempAfter, objects: map[types.Object]bool{}, results: resultObjects(pass, lhs, h.results)}
-	for i, arg := range call.Args {
+	for i, arg := range args {
 		if h.variadic && i >= h.params {
 			i = h.params - 1
 		}
