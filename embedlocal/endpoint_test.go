@@ -109,6 +109,28 @@ func TestEndpointNotFound(t *testing.T) {
 	}
 }
 
+func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
+	ollama := httptest.NewServer(http.NotFoundHandler())
+	defer ollama.Close()
+	dir := t.TempDir()
+	localServer(t, dir, "1")
+	// A running server holds the owner lock for its whole lifetime.
+	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: Service}).AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	defer release()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = endpoint(ctx, Options{DataDir: dir, Executable: executable}, ollama.URL, 2*time.Minute)
+	require.ErrorContains(t, err, `kennembed protocol "1"`)
+	require.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()))
+	require.NotErrorIs(t, err, context.DeadlineExceeded, "an incompatible running server must fail at once, not wait for readiness")
+	launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
+	require.NoError(t, err)
+	assert.Empty(t, launches, "kit must not start a second server beside the running one")
+}
+
 func localServer(t *testing.T, dir, version string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()

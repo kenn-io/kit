@@ -201,12 +201,20 @@ func selectTextEngine(ctx context.Context, env engineEnv, specs []textEngineSpec
 		if !spec.match(env.probe) {
 			continue
 		}
+		// Each attempt loads the model natively, so a canceled caller must
+		// not start the next fallback.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		rt, err := spec.open(ctx, env, failures)
 		if err == nil {
 			return rt, nil
 		}
 		if errors.Is(err, errNotEmbeddingModel) {
 			return nil, err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 		failures = errors.Join(failures, err)
 	}

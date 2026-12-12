@@ -39,10 +39,11 @@ type InstallOptions struct {
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
 	// DefaultModel selects the default text model to verify locally (for a local
-	// GGUF file path or ollama:<name>[:tag]) or prefetch into llama.cpp's Hugging
-	// Face cache via kennembed -resolve-model (for an HF reference) instead of the
-	// built-in nomic default. It does not configure the served model at runtime;
-	// pass Options.DefaultModel when starting the server.
+	// GGUF file path or ollama:<name>[:tag]) instead of the built-in nomic
+	// default, which Install prefetches. A Hugging Face reference other than
+	// nomic is not prefetched: its size is unknown before download, so it
+	// downloads on first use. DefaultModel does not configure the served model
+	// at runtime; pass Options.DefaultModel when starting the server.
 	DefaultModel string
 	// SourceDir installs completely offline from a local directory holding the
 	// pinned bundle, face model, and GPU pack files under their upstream file
@@ -512,7 +513,9 @@ func prefetchModelRef(opts InstallOptions) string {
 		if embedassets.IsDefaultTextAlias(def) {
 			return embedassets.DefaultTextHFRef
 		}
-		return def
+		// llama.cpp's download plan carries no file sizes, so Confirm could
+		// not be told what a custom model costs. It downloads on first use.
+		return ""
 	}
 	if mod := strings.TrimSpace(opts.Model); mod != "" {
 		if embedassets.IsOllamaRef(mod) || embedassets.LooksLikeLocalPath(mod) || embedassets.IsExistingLocalFile(mod) {

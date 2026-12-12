@@ -206,6 +206,27 @@ func TestSelectTextEngineOrder(t *testing.T) {
 	}
 }
 
+func TestSelectTextEngineStopsFallbackAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var tried []string
+	always := func(embedgpu.Report) bool { return true }
+	specs := []textEngineSpec{
+		{name: "llama-metal", match: always, open: func(context.Context, engineEnv, error) (textRuntime, error) {
+			tried = append(tried, "llama-metal")
+			cancel() // the caller gives up while the GPU load is failing
+			return nil, errors.New("GPU load failed")
+		}},
+		{name: "cpu", match: always, open: func(context.Context, engineEnv, error) (textRuntime, error) {
+			tried = append(tried, "cpu")
+			return nil, errors.New("must not load after cancellation")
+		}},
+	}
+	_, err := selectTextEngine(ctx, engineEnv{}, specs)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{"llama-metal"}, tried)
+}
+
 func TestSelectFaceEngineOrderAndFallbackLog(t *testing.T) {
 	rtx5070 := embedgpu.Device{Index: 0, Name: "RTX 5070", CC: "12.0"}
 	a100 := embedgpu.Device{Index: 0, Name: "A100", CC: "8.0"}

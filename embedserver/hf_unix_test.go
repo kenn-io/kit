@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -22,6 +23,11 @@ func TestHFShimLoadResolveAndErrorPropagation(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "stub_hf.c")
 	lib := filepath.Join(dir, hfShimLibraryName())
+	// The ready path is compiled in rather than passed through the
+	// environment: without cgo on Linux, os.Setenv does not reach the C
+	// library's getenv. strconv.Quote's escapes are valid in a C string
+	// literal for this ASCII temporary path.
+	readyFile := filepath.Join(dir, "stub.ready")
 	code := `
 #include <stdint.h>
 #include <stdio.h>
@@ -40,11 +46,8 @@ int kenn_hf_resolve(const char *hf_repo, int offline, const int32_t *cancel_flag
     if (out_path) *out_path = NULL;
     if (out_err) *out_err = NULL;
     if (strcmp(hf_repo, "slow/repo:Q8_0") == 0) {
-        const char *ready = getenv("KIT_HF_STUB_READY");
-        if (ready && *ready) {
-            FILE *f = fopen(ready, "wb");
-            if (f) fclose(f);
-        }
+        FILE *f = fopen(` + strconv.Quote(readyFile) + `, "wb");
+        if (f) fclose(f);
         struct timespec ts = {0, 5000000};
         for (int i = 0; i < 4000; i++) {
             if (cancel_flag && __atomic_load_n(cancel_flag, __ATOMIC_ACQUIRE) != 0) {
@@ -98,8 +101,6 @@ void kenn_hf_free(char *p) {
 	require.EqualError(t, err, "upstream 404")
 
 	// Cancellation sets the atomic flag while the stub is running and returns context.Canceled.
-	readyFile := filepath.Join(dir, "stub.ready")
-	t.Setenv("KIT_HF_STUB_READY", readyFile)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)

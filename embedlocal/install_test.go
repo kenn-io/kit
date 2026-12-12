@@ -1104,7 +1104,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		assert.Equal(t, inst, again)
 	})
 
-	t.Run("DefaultModel HF ref prefetches that model instead of nomic", func(t *testing.T) {
+	t.Run("DefaultModel HF ref downloads on first use, not at install", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
 		t.Setenv("LLAMA_ARG_OFFLINE", "")
@@ -1115,16 +1115,13 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		_, err := Install(t.Context(), InstallOptions{
 			DataDir:      dataDir,
 			DefaultModel: customRef,
-			Confirm:      func(context.Context, int64) (bool, error) { return true, nil },
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				assert.NotEqual(t, int64(defaultModelDownloadBytes), size, "Confirm must not quote nomic's size for another model")
+				return true, nil
+			},
 		})
 		require.NoError(t, err)
-
-		calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
-		require.NoError(t, err)
-		assert.Equal(t,
-			customRef+" offline=true\n"+customRef+" offline=false\n",
-			string(calls),
-		)
+		assert.NoFileExists(t, filepath.Join(cacheDir, "calls.log"), "a model of unknown size must not download at install")
 	})
 
 	t.Run("uncached default model requires confirmation before download", func(t *testing.T) {

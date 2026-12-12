@@ -130,6 +130,12 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			if probeErr != nil {
 				err = probeErr
 			} else if held {
+				// A held owner lock means startup is in progress, unless a
+				// server of another protocol already holds it for its lifetime.
+				if err = incompatibleServer(ctx, discovery); err != nil {
+					cancel(err)
+					return rec, info, ok, err
+				}
 				joining, current = true, true
 			} else if err = startupFailure(joining, exited); err != nil {
 				cancel(err)
@@ -208,6 +214,21 @@ func ownerHeld(ctx context.Context, store daemon.RuntimeStore) (bool, error) {
 		return true, nil
 	}
 	return false, err
+}
+
+// incompatibleServer reports a running kennembed that answers pings with
+// another protocol version. It owns the data directory until it stops, so
+// waiting for it to become compatible would only time out.
+func incompatibleServer(ctx context.Context, m daemon.Manager) error {
+	// An unreachable record belongs to a server still starting, which is the
+	// joining case, so only a live answer counts.
+	// A compatible server that became ready after the first lookup is found
+	// on the next poll.
+	rec, info, ok, _ := daemon.Discover(ctx, m.Store, m.Discover)
+	if !ok || info.Version == Version {
+		return ctx.Err()
+	}
+	return fmt.Errorf("kennembed protocol %q (pid %d) is running at %v; stop it so protocol %q can start", info.Version, info.PID, rec.Endpoint(), Version)
 }
 
 func startupFailure(joining bool, exited <-chan error) error {
