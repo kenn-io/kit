@@ -370,12 +370,7 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 	bg := map[types.Object]bool{}
 	add := func(n ast.Node) bool {
 		before := len(bg)
-		ast.Inspect(n, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok {
-				bg[astutil.IdentObject(pass, id)] = true
-			}
-			return true
-		})
+		markIdents(pass, n, bg)
 		return len(bg) != before
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -415,6 +410,37 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 		})
 	}
 	return bg
+}
+
+// markIdents records the objects under n, skipping len of a plain string
+// identifier, whose result is a number that cannot use the resource.
+func markIdents(pass *analysis.Pass, n ast.Node, bg map[types.Object]bool) {
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			return !isStringLen(pass, x)
+		case *ast.Ident:
+			bg[astutil.IdentObject(pass, x)] = true
+		}
+		return true
+	})
+}
+
+// isStringLen reports a call of the built-in len on a plain string identifier.
+func isStringLen(pass *analysis.Pass, call *ast.CallExpr) bool {
+	fn, ok := call.Fun.(*ast.Ident)
+	if !ok || len(call.Args) != 1 {
+		return false
+	}
+	if b, ok := pass.TypesInfo.Uses[fn].(*types.Builtin); !ok || b.Name() != "len" {
+		return false
+	}
+	arg, ok := call.Args[0].(*ast.Ident)
+	if !ok {
+		return false
+	}
+	basic, ok := pass.TypesInfo.TypeOf(arg).Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsString != 0
 }
 
 // backgroundNodes returns the nodes a go statement or t.Cleanup call uses in the background.
