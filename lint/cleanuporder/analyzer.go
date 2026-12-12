@@ -175,10 +175,8 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 	}
 	for _, stmt := range body.List {
 		if stmt.Pos() > c.pos && (!r.direct || stmt.Pos() < r.pos) {
-			for _, call := range nestedStatementCalls(stmt) {
-				if stops(call) {
-					return true
-				}
+			if slices.ContainsFunc(nestedStatementCalls(stmt), stops) {
+				return true
 			}
 		}
 	}
