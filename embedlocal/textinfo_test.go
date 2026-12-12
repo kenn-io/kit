@@ -9,18 +9,19 @@ import (
 
 func TestTextInfoFor(t *testing.T) {
 	for _, tc := range []struct {
-		input, name string
-		found       bool
+		input string
+		want  TextInfo
+		found bool
 	}{
-		{"", TextModel, true},
-		{"  " + embedassets.DefaultTextHFRef + "  ", TextModel, true},
-		{ArcticXSModel, ArcticXSModel, true},
-		{FaceModel, "", false},
+		{"", TextInfo{Name: TextModel, Dimensions: 768, MaxTokens: 2048, QueryPrefix: "search_query: ", DocumentPrefix: "search_document: "}, true},
+		{"  " + embedassets.DefaultTextHFRef + "  ", TextInfo{Name: TextModel, Dimensions: 768, MaxTokens: 2048, QueryPrefix: "search_query: ", DocumentPrefix: "search_document: "}, true},
+		{ArcticXSModel, TextInfo{Name: ArcticXSModel, Dimensions: 384, MaxTokens: 512, QueryPrefix: "Represent this sentence for searching relevant passages: "}, true},
+		{FaceModel, TextInfo{}, false},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			info, ok := TextInfoFor(tc.input)
 			assert.Equal(t, tc.found, ok)
-			assert.Equal(t, tc.name, info.Name)
+			assert.Equal(t, tc.want, info)
 		})
 	}
 }

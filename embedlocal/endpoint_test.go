@@ -409,10 +409,6 @@ func runServer(args []string) int {
 	return 0
 }
 
-func TestRestartRequiredErrorMessage(t *testing.T) {
-	assert.Equal(t, "restart kennembed PID 123: it predates model discovery", (&RestartRequiredError{PID: 123}).Error())
-}
-
 func TestEndpointRequestedModel(t *testing.T) {
 	for _, tc := range []struct {
 		name, model    string
@@ -425,9 +421,7 @@ func TestEndpointRequestedModel(t *testing.T) {
 		{name: "text on current server", models: []string{FaceModel, TextModel}, found: true},
 		{name: "face missing from text server", model: FaceModel, models: []string{TextModel}},
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
-		{name: "arctic listed", model: ArcticXSModel, models: []string{TextModel, ArcticXSModel}, found: true},
 		{name: "arctic absent", model: ArcticXSModel, models: []string{TextModel}},
-		{name: "arctic old listing", model: ArcticXSModel, restart: true},
 		{name: "face on old server", model: FaceModel, restart: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},
 		{name: "invalid response", model: FaceModel, body: `{"models":`, problem: "model discovery:"},

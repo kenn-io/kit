@@ -56,7 +56,11 @@ func TestEndpointRefusesServerWithOtherDefault(t *testing.T) {
 				case "/api/ping":
 					ping.ServeHTTP(w, r)
 				case "/v1/models":
-					assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{TextModel, ArcticXSModel}, "default": tc.running}))
+					models := []string{TextModel}
+					if tc.model == ArcticXSModel {
+						models = append(models, ArcticXSModel)
+					}
+					assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": models, "default": tc.running}))
 				default:
 					http.NotFound(w, r)
 				}

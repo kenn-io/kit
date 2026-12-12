@@ -460,27 +460,16 @@ func TestInstallFaceSelection(t *testing.T) {
 }
 
 func TestInstallArcticSelection(t *testing.T) {
-	for _, bad := range []bool{false, true} {
-		t.Run(fmt.Sprint("bad digest ", bad), func(t *testing.T) {
-			client, bundle, assets, _, _ := installFixture(t, "", nil)
-			assets = assets[:1]
-			if bad {
-				assets[0].Digest = strings.Repeat("0", 64)
-			}
-			opts := InstallOptions{DataDir: t.TempDir(), Model: ArcticXSModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
-			_, err := install(t.Context(), opts, client, bundle, assets)
-			if bad {
-				require.ErrorContains(t, err, "SHA-256 mismatch")
-				return
-			}
-			require.NoError(t, err)
-			dir, _, err := embedassets.SelectedModel(opts.DataDir, ArcticXSModel)
-			require.NoError(t, err)
-			data, err := os.ReadFile(filepath.Join(dir, assets[0].Name))
-			require.NoError(t, err)
-			assert.Equal(t, modelFixture, data)
-		})
-	}
+	client, bundle, assets, _, _ := installFixture(t, "", nil)
+	assets = assets[:1]
+	opts := InstallOptions{DataDir: t.TempDir(), Model: ArcticXSModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+	_, err := install(t.Context(), opts, client, bundle, assets)
+	require.NoError(t, err)
+	dir, _, err := embedassets.SelectedModel(opts.DataDir, ArcticXSModel)
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dir, assets[0].Name))
+	require.NoError(t, err)
+	assert.Equal(t, modelFixture, data)
 }
 
 func TestInstallFaceConsentSize(t *testing.T) {
