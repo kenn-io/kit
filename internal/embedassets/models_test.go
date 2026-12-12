@@ -1,6 +1,7 @@
 package embedassets
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,6 +44,8 @@ func TestModelCatalogContracts(t *testing.T) {
 }
 
 func TestTextModelRefClassification(t *testing.T) {
+	// A host absolute path: Windows refuses a rooted path without a drive.
+	absGGUF := filepath.Join(t.TempDir(), "embed.gguf")
 	for _, tc := range []struct {
 		name      string
 		input     string
@@ -57,7 +60,7 @@ func TestTextModelRefClassification(t *testing.T) {
 		{name: "v1.5 alias", input: "nomic-embed-text:v1.5", wantValid: true, wantRef: DefaultTextHFRef, wantDef: true},
 		{name: "hf repo without tag", input: "Qwen/Qwen3-Embedding-0.6B-GGUF", wantValid: true, wantHF: true, wantRef: "Qwen/Qwen3-Embedding-0.6B-GGUF"},
 		{name: "hf repo with quant tag", input: "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0", wantValid: true, wantHF: true, wantRef: "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"},
-		{name: "local absolute path", input: "/models/embed.gguf", wantValid: true, wantLocal: true, wantRef: "/models/embed.gguf"},
+		{name: "local absolute path", input: absGGUF, wantValid: true, wantLocal: true, wantRef: absGGUF},
 		{name: "local relative path", input: "./embed.GGUF", wantValid: true, wantLocal: true, wantRef: "./embed.GGUF"},
 		{name: "face model rejected as text", input: FaceModel, wantValid: false, wantRef: FaceModel},
 		{name: "bare unknown name", input: "other", wantValid: false, wantRef: "other"},

@@ -164,6 +164,9 @@ func localModelHandler(local *Local) http.Handler {
 		var selectedModel string
 		adapter := localModelBackend{local: local, model: &selectedModel}
 		serveKit(w, r, adapter, maxRequestBody, func(model string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
+			if _, local, err := embedassets.LocalModelPath(model); local && err != nil {
+				return 0, &admissionFailure{400, "invalid_request", err.Error()}
+			}
 			if !embedassets.ValidTextModelName(model) {
 				return 0, &admissionFailure{404, "model_not_found", "model not found"}
 			}
