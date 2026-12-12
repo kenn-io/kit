@@ -145,7 +145,13 @@ func encodeEmbedding(v []float32, format string) any {
 
 // Handler serves the Kit embedding HTTP contract for the named models.
 func Handler(backend embedclient.Backend, models []string) http.Handler {
-	return handlerForModels(func(string) embedclient.Backend { return backend }, models)
+	return handlerForModels(func(name string) embedclient.Backend {
+		if local, ok := backend.(*Local); ok {
+			spec, _ := embedassets.LookupModel(name)
+			return modelBackend{local: local, name: spec.Name}
+		}
+		return backend
+	}, models)
 }
 
 func handlerForModels(backend func(string) embedclient.Backend, models []string) http.Handler {

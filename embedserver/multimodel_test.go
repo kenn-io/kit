@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,6 +183,25 @@ func TestServeRoutesTextModels(t *testing.T) {
 	view := modelBackend{local: newLocal(m), name: embedassets.ArcticXSModel}
 	_, err = view.Encode(t.Context(), 768, []embedclient.Input{{Role: "document", Text: "x"}})
 	assert.ErrorIs(t, err, embedclient.ErrInvalidDimensions)
+}
+
+func TestPublicHandlerRoutesLocalModel(t *testing.T) {
+	lib := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(lib, nil, 0o600))
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
+	require.NoError(t, err)
+	var loaded []string
+	m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
+		loaded = append(loaded, spec.Name)
+		return &model{runtime: widthRuntime(spec.Text.Dimensions), tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: true}, nil
+	}
+	local := newLocal(m)
+	defer func() { require.NoError(t, local.Close()) }()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embed", strings.NewReader(`{"model":"snowflake-arctic-embed:xs","inputs":[{"role":"document","text":"hello"}]}`))
+	Handler(local, []string{embedassets.TextModel, "snowflake-arctic-embed:xs"}).ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, []string{embedassets.ArcticXSModel}, loaded)
 }
 
 func TestTextPriorityByPlacement(t *testing.T) {
