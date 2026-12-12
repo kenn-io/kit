@@ -78,7 +78,7 @@ func TestMethodValue(t *testing.T) {
 func TestWrappedCleanup(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
-	t.Cleanup(func() { t.Log("closing"); require.NoError(t, db.Close(), "close database") }) // want "register resource cleanup"
+	t.Cleanup(func() { require.NoError(t, db.Close(), "close database") }) // want "register resource cleanup"
 }
 func startTB(t testing.TB, db *database) { t.Cleanup(func() { _ = db }) }
 func testTB(t testing.TB) {
