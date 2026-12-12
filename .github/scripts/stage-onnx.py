@@ -125,7 +125,10 @@ def build_hf_shim(target_os: str, target_arch: str, root: pathlib.Path, cache: p
         try:
             def run_msvc(command: str) -> str:
                 full = f'call "{vcvars}" {vcvars_arch} >nul && {command}'
-                return subprocess.check_output(['cmd', '/d', '/s', '/c', full], cwd=str(work), text=True)
+                # A list argument makes Python escape the inner quotes as \",
+                # which cmd.exe does not understand. Pass one command line:
+                # with /s, cmd strips only the outer quotes.
+                return subprocess.check_output(f'cmd /d /s /c "{full}"', cwd=str(work), text=True)
 
             libs = []
             for dll_name in ('llama-common.dll', 'llama.dll'):
