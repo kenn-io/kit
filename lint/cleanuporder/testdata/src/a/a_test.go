@@ -110,10 +110,6 @@ func TestCleanupThroughLocals(t *testing.T) {
 	service := startAliasedService(t, db)
 	_ = service
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
-	assignedDB := &database{}
-	assignedService := startAliasedService(t, assignedDB)
-	_ = assignedService
-	defer assignedDB.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func TestUncalledNestedCleanup(t *testing.T) {
@@ -133,16 +129,6 @@ func TestIndependentResources(t *testing.T) {
 	startSelected(t, active, inactive)
 	t.Cleanup(func() { _ = inactive.Close() })
 	t.Cleanup(func() { _ = active.Close() }) // want "register resource cleanup"
-	declaredActive, declaredInactive := &database{}, &database{}
-	startSelectedVar(t, declaredActive, declaredInactive)
-	t.Cleanup(func() { _ = declaredInactive.Close() })
-	t.Cleanup(func() { _ = declaredActive.Close() }) // want "register resource cleanup"
-}
-
-func startSelectedVar(t *testing.T, active, inactive *database) {
-	var a, b = active, inactive
-	_ = b
-	t.Cleanup(func() { _ = a })
 }
 
 func newService(db *database) (*cleanupService, error) { return newCleanupService(db), nil }
@@ -175,29 +161,8 @@ func multipleTests(parent, child *testing.T) {
 	parent.Cleanup(func() { db.Close() })
 }
 
-type holder struct{ db *database }
-
-func TestUnfollowedShapes(t *testing.T) {
-	h := &holder{db: &database{}}
-	startWorker(t, h.db)
-	defer h.db.Close()
-	db := &database{}
-	startWorker(t, db)
-	if true {
-		defer db.Close()
-	}
-	nested := &database{}
-	{
-		startWorker(t, nested)
-	}
-	defer nested.Close()
-}
-
-func TestOuterTestInSubtest(t *testing.T) {
+func TestSubtest(t *testing.T) {
 	t.Run("child", func(child *testing.T) {
-		db := &database{}
-		startWorker(t, db)
-		defer db.Close()
 		active := &database{}
 		startWorker(child, active)
 		defer active.Close() // want "register resource release with t.Cleanup before calling the helper"

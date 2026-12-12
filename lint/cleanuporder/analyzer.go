@@ -112,7 +112,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				releases = append(releases, release{pos: d.Pos(), object: obj, deferred: true})
 			}
 		}
-		for _, call := range statementCalls(pass, stmt) {
+		for _, call := range statementCalls(stmt) {
 			if c := startedComponent(pass, resolver, helpers, tests, call); c != nil {
 				components = append(components, *c)
 			}
@@ -195,7 +195,7 @@ func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Obj
 }
 
 // statementCalls returns top-level calls in expression and assignment statements.
-func statementCalls(_ *analysis.Pass, stmt ast.Stmt) []*ast.CallExpr {
+func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
 	var exprs []ast.Expr
 	switch x := stmt.(type) {
 	case *ast.ExprStmt:
@@ -245,22 +245,16 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 			if _, ok := n.(*ast.FuncLit); ok {
 				return false
 			}
-			var lhs, rhs []ast.Expr
-			switch x := n.(type) {
-			case *ast.AssignStmt:
-				lhs, rhs = x.Lhs, x.Rhs
-			case *ast.ValueSpec:
-				for _, id := range x.Names {
-					lhs = append(lhs, id)
-				}
-				rhs = x.Values
+			x, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
 			}
-			for i, l := range lhs {
+			for i, l := range x.Lhs {
 				if obj := astutil.IdentObject(pass, l); obj != nil && bg[obj] {
-					if len(lhs) == len(rhs) {
-						changed = add(rhs[i]) || changed
+					if len(x.Lhs) == len(x.Rhs) {
+						changed = add(x.Rhs[i]) || changed
 					} else {
-						for _, r := range rhs {
+						for _, r := range x.Rhs {
 							changed = add(r) || changed
 						}
 					}
