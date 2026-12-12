@@ -100,6 +100,9 @@ func checkAgy(ctx context.Context, path string, opts InstallOptions, hooks []nat
 		if err != nil {
 			return set(CheckUnknown, err.Error(), "Use a literal executable for the hook")
 		}
+		if len(words) == 0 {
+			return set(CheckUnknown, "Hook command is empty", "Use a literal executable for the hook")
+		}
 		executable = words[0]
 	}
 	if err := lookupHookExecutable(cwd, executable); err != nil {
