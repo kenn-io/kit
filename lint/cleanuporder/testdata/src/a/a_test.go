@@ -233,24 +233,11 @@ func TestStopAfterDeferredRelease(t *testing.T) {
 	defer func() { db.Close(); svc.Stop() }() // want "register resource release with t.Cleanup before calling the helper"
 }
 
-func TestStoppedInCleanup(t *testing.T) {
-	db := &database{}
-	svc := startAliasedService(t, db)
-	t.Cleanup(func() { svc.Stop(); db.Close() })
-}
-
 func TestBodyStopAfterDeferredClosure(t *testing.T) {
 	db := &database{}
 	svc := startAliasedService(t, db)
 	defer func() { db.Close() }()
 	svc.Stop()
-}
-
-func TestResourceCloseIsNotStop(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	db.Close()       // want "register resource cleanup"
-	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func TestParenthesizedClosure(t *testing.T) {

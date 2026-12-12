@@ -6,7 +6,6 @@
 // register cleanup directly; wrappers that delegate are not followed.
 // A helper using one result from a multi-result call can cause a false warning for another argument.
 // Components started with a captured parent test inside a subtest are not followed.
-// Arguments to t.Log and similar reporting calls inside a cleanup are not background use.
 // Any other object's Stop, Shutdown, or Wait after the helper call counts as stopping the component, so unrelated stops can hide a warning.
 package cleanuporder
 
