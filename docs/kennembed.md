@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-12T01:51:45Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T02:13:33Z" }
 ---
 
 # Installing the local embedding server
