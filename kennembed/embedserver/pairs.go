@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -170,27 +171,41 @@ func (p modelPair) resolve(ctx context.Context, dir, library string, offline boo
 	}
 	vision := p.Vision
 	if p.Name == nomicPair {
-		cache := filepath.Join(dir, nomicPair)
-		vision = filepath.Join(cache, nomicVision.Name)
-		switch strings.ToLower(strings.TrimSpace(os.Getenv("LLAMA_ARG_OFFLINE"))) {
-		case "1", "true", "yes", "y", "on":
-			offline = true
-		}
-		if !offline {
-			if err := os.MkdirAll(cache, 0o700); err != nil {
-				return "", "", err
-			}
-			if err := embedassets.CacheAsset(ctx, embedassets.DownloadClient(), cache, nomicVision); err != nil {
-				return "", "", err
-			}
-			return text, vision, nil
-		}
+		vision, err = resolveBuiltinVision(ctx, dir, nomicVision, offline)
+	} else {
+		err = verifyEncoder(ctx, vision, p.VisionSHA256)
 	}
-	if err := verifyEncoder(ctx, vision, p.VisionSHA256); err != nil {
+	if err != nil {
 		return "", "", fmt.Errorf("%s vision: %w", p.Name, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
 	}
 	return text, vision, nil
 }
+
+func resolveBuiltinVision(ctx context.Context, dir string, asset embedassets.Asset, offline bool) (string, error) {
+	cache := filepath.Join(dir, nomicPair)
+	path := filepath.Join(cache, asset.Name)
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LLAMA_ARG_OFFLINE"))) {
+	case "1", "true", "yes", "y", "on":
+		offline = true
+	}
+	err := verifyEncoder(ctx, path, asset.Digest)
+	if err == nil {
+		return path, nil
+	}
+	repairable := errors.Is(err, os.ErrNotExist) || errors.Is(err, errEncoderMismatch)
+	if offline || !repairable {
+		return "", err
+	}
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		return "", err
+	}
+	return path, embedassets.DownloadAsset(ctx, embedassets.DownloadClient(), cache, asset, nil)
+}
+
+var errEncoderMismatch = errors.New("does not match configured SHA-256")
 
 func verifyEncoder(ctx context.Context, path, digest string) error {
 	if err := fsname.CheckPath(path, fsname.AllowLongPath(), fsname.AllowShortName()); err != nil {
@@ -213,7 +228,7 @@ func verifyEncoder(ctx context.Context, path, digest string) error {
 		return err
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != digest {
-		return fmt.Errorf("%s does not match configured SHA-256", path)
+		return fmt.Errorf("%s %w", path, errEncoderMismatch)
 	}
 	return nil
 }
