@@ -1033,7 +1033,10 @@ func runResolveModelHelper(args []string) int {
 	}
 	if hangFile := os.Getenv("KIT_EMBEDLOCAL_TEST_HANG"); hangFile != "" {
 		_ = os.WriteFile(hangFile, []byte("started"), 0o600)
-		select {}
+		// Keep a timer pending so the runtime cannot report a deadlock
+		// before the parent cancels the subprocess.
+		<-time.After(30 * time.Second)
+		return 5
 	}
 	if err := os.WriteFile(marker, append([]byte("GGUF"), make([]byte, 16)...), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
