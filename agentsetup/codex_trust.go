@@ -19,6 +19,7 @@ import (
 var (
 	isTerminal    = term.IsTerminal
 	snapshotLimit = codexapp.ColdStartLimit
+	trustLimit    = codexapp.ColdStartLimit
 )
 
 func terminal(v any) bool {
@@ -268,7 +269,7 @@ func trustHooks(ctx context.Context, hooks []codexapp.Hook) error {
 	if err != nil {
 		return err
 	}
-	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, codexapp.ColdStartLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, trustLimit)
 	if err != nil {
 		return err
 	}
