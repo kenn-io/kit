@@ -3,8 +3,8 @@
 // Call Install with the shared directory chosen by server discovery and startup
 // and an app-owned Confirm callback. Text models are fetched through llama.cpp's
 // Hugging Face cache (at install for the default model, or on first use for
-// other models) or loaded directly from a local GGUF file or Ollama store. Face
-// models use pinned ONNX downloads. Set SourceDir to install completely offline
+// other models) or loaded directly from a local GGUF file or Ollama store. Arctic
+// and face models use pinned downloads. Set SourceDir to install completely offline
 // from a local directory containing the pinned upstream files.
 package embedlocal
 
@@ -35,7 +35,7 @@ import (
 // conventionally ~/.kenn/embeddings, and own the confirmation prompt.
 type InstallOptions struct {
 	DataDir string
-	// Model selects TextModel (the default), FaceModel, or any valid text model
+	// Model selects TextModel (the default), ArcticXSModel, FaceModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
 	// SourceDir installs completely offline from a local directory holding the
@@ -111,7 +111,7 @@ func pinnedAssetsForInstall(dir, model string) (modelDir string, assets []embeda
 	if err := validateModelSelector(model); err != nil {
 		return "", nil, err
 	}
-	if embedassets.IsFaceModel(model) {
+	if _, ok := embedassets.LookupModel(model); ok {
 		return embedassets.SelectedModel(dir, model)
 	}
 	return "", nil, nil
@@ -199,7 +199,7 @@ func installWithHooks(
 	result := Installation{Executable: filepath.Join(bundle, embedassets.ExecutableName()), DataDir: dir}
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
 	var modelDir string
-	if embedassets.IsFaceModel(opts.Model) {
+	if _, ok := embedassets.LookupModel(opts.Model); ok {
 		modelDir, _, err = embedassets.SelectedModel(dir, opts.Model)
 		if err != nil {
 			return Installation{}, err
@@ -599,14 +599,14 @@ func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
 }
 
 // selectBundle prefers the pinned server, reusing the highest complete cached bundle
-// for text only when the pinned directory is absent. It also reports whether a cached
+// for unpinned text only when the pinned directory is absent. It also reports whether a cached
 // bundle older than the pinned one makes an upgrade worth offering. An incomplete
 // pinned bundle needs repair.
 func selectBundle(dir, model string) (string, bool, bool, error) {
-	isFace := embedassets.IsFaceModel(model)
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
 	bundle, older := pinned, false
-	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && !isFace {
+	_, catalogModel := embedassets.LookupModel(model)
+	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && !catalogModel {
 		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false, false, err

@@ -1330,3 +1330,27 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestArcticInstallSelectsPinnedModel(t *testing.T) {
+	dir := t.TempDir()
+	modelDir, assets, err := pinnedAssetsForInstall(dir, "snowflake-arctic-embed:xs")
+	require.NoError(t, err)
+	require.Len(t, assets, 1)
+	assert.Contains(t, modelDir, ArcticXSModel)
+	assert.Equal(t, int64(45949216), assets[0].Size)
+	assert.Empty(t, prefetchModelRef(InstallOptions{Model: ArcticXSModel}))
+}
+
+func TestArcticInstallPublishesSelectedAssets(t *testing.T) {
+	client, bundle, assets, _, _ := installFixture(t, "", nil)
+	dir := t.TempDir()
+	_, err := install(t.Context(), InstallOptions{DataDir: dir, Model: ArcticXSModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}, client, bundle, assets)
+	require.NoError(t, err)
+	modelDir, _, err := embedassets.SelectedModel(dir, ArcticXSModel)
+	require.NoError(t, err)
+	for _, asset := range assets {
+		got, err := os.ReadFile(filepath.Join(modelDir, asset.Name))
+		require.NoError(t, err)
+		assert.Equal(t, modelFixture, got)
+	}
+}

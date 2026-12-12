@@ -421,6 +421,8 @@ func TestEndpointRequestedModel(t *testing.T) {
 		{name: "text on current server", models: []string{FaceModel, TextModel}, found: true},
 		{name: "face missing from text server", model: FaceModel, models: []string{TextModel}},
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
+		{name: "Arctic alias on current server", model: "snowflake-arctic-embed:xs", models: []string{TextModel, ArcticXSModel}, found: true},
+		{name: "Arctic missing", model: ArcticXSModel, models: []string{TextModel}},
 		{name: "face on old server", model: FaceModel, restart: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},
 		{name: "invalid response", model: FaceModel, body: `{"models":`, problem: "model discovery:"},
@@ -476,4 +478,36 @@ func TestEndpointRequestedModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEndpointPassesDefaultModelFlag(t *testing.T) {
+	ollama := httptest.NewServer(http.NotFoundHandler())
+	defer ollama.Close()
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	t.Cleanup(func() { waitForChildren(t, dir) })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	localGGUF := filepath.Join(dir, "custom.gguf")
+	_, err = endpoint(ctx, Options{
+		DataDir:      dir,
+		Executable:   executable,
+		DefaultModel: localGGUF,
+		SkipOllama:   true,
+	}, ollama.URL, 0)
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dir, "model.arg"))
+	require.NoError(t, err)
+	assert.Equal(t, localGGUF, string(got))
+}
+
+func TestArcticOlderServerRequiresRestart(t *testing.T) {
+	dir := t.TempDir()
+	localServer(t, dir, "1")
+	_, err := endpoint(t.Context(), Options{DataDir: dir, Model: ArcticXSModel, SkipOllama: true}, "", time.Second)
+	var restart *RestartRequiredError
+	require.ErrorAs(t, err, &restart)
+	assert.Equal(t, os.Getpid(), restart.PID)
+	assert.ErrorContains(t, err, ArcticXSModel)
 }

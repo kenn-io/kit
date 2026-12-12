@@ -151,6 +151,18 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 		return nil, fmt.Errorf("native runtime library: %w", err)
 	}
 	env.library = library
+	name := env.modelName
+	if embedassets.IsDefaultTextAlias(name) && env.defaultModel != "" {
+		name = env.defaultModel
+	}
+	if spec, ok := embedassets.LookupModel(name); ok && spec.Kind == embedassets.ModelKindText {
+		dir, err := embedassets.InstalledModel(env.dir, spec.Name)
+		if err != nil {
+			return nil, err
+		}
+		env.modelFile = filepath.Join(dir, spec.Assets[0].Name)
+		env.allowedEngines = spec.Engines
+	}
 	if env.modelFile == "" {
 		resolved, err := resolveTextModelPath(ctx, library, env.modelName, env.offline, env.resolveHF)
 		if err != nil {

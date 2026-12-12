@@ -25,17 +25,18 @@ const Service = "kit-embed"
 // Version identifies the server runtime protocol.
 const Version = "2"
 
-// TextModel and FaceModel select installed model assets and server capabilities.
+// TextModel, ArcticXSModel, and FaceModel select model assets and capabilities.
 const (
-	TextModel = embedassets.TextModel
-	FaceModel = embedassets.FaceModel
+	TextModel     = embedassets.TextModel
+	FaceModel     = embedassets.FaceModel
+	ArcticXSModel = embedassets.ArcticXSModel
 )
 
-// RestartRequiredError identifies a running server predating face support.
+// RestartRequiredError identifies a running server that needs replacement.
 type RestartRequiredError struct{ PID int }
 
 func (e *RestartRequiredError) Error() string {
-	return fmt.Sprintf("restart kennembed PID %d to enable face embeddings", e.PID)
+	return fmt.Sprintf("restart kennembed PID %d to enable the model", e.PID)
 }
 
 // DefaultModelError identifies a running kennembed whose default text model
@@ -104,6 +105,8 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	discoveryModel := TextModel
 	if isFace {
 		discoveryModel = FaceModel
+	} else if spec, ok := embedassets.LookupModel(opts.Model); ok && spec.Kind == embedassets.ModelKindText {
+		discoveryModel = spec.Name
 	}
 	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, opts.Model) {
 		return ollama + "/v1", nil
@@ -134,9 +137,14 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			return "", err
 		}
 		if !ok {
+			if discoveryModel == ArcticXSModel {
+				if err := incompatibleServer(ctx, manager, discoveryModel); err != nil {
+					return "", err
+				}
+			}
 			return "", ErrNotFound
 		}
-		return modelEndpoint(ctx, rec, discoveryModel, wantDefault)
+		return modelEndpoint(ctx, rec, opts.DataDir, discoveryModel, wantDefault)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -153,7 +161,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			} else if held {
 				// A held owner lock means startup is in progress, unless a
 				// server of another protocol already holds it for its lifetime.
-				if err = incompatibleServer(ctx, discovery); err != nil {
+				if err = incompatibleServer(ctx, discovery, discoveryModel); err != nil {
 					cancel(err)
 					return rec, info, ok, err
 				}
@@ -197,7 +205,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		}
 		return "", startupError(path, err, current)
 	}
-	return modelEndpoint(ctx, rec, discoveryModel, wantDefault)
+	return modelEndpoint(ctx, rec, opts.DataDir, discoveryModel, wantDefault)
 }
 
 func probeOllama(ctx context.Context, origin, model string) bool {
@@ -240,7 +248,7 @@ func ownerHeld(ctx context.Context, store daemon.RuntimeStore) (bool, error) {
 // incompatibleServer reports a running kennembed that answers pings with
 // another protocol version. It owns the data directory until it stops, so
 // waiting for it to become compatible would only time out.
-func incompatibleServer(ctx context.Context, m daemon.Manager) error {
+func incompatibleServer(ctx context.Context, m daemon.Manager, model string) error {
 	// An unreachable record belongs to a server still starting, which is the
 	// joining case, so only a live answer counts.
 	// A compatible server that became ready after the first lookup is found
@@ -249,7 +257,7 @@ func incompatibleServer(ctx context.Context, m daemon.Manager) error {
 	if !ok || info.Version == Version {
 		return ctx.Err()
 	}
-	return fmt.Errorf("kennembed protocol %q (pid %d) is running at %v; stop it so protocol %q can start", info.Version, info.PID, rec.Endpoint(), Version)
+	return fmt.Errorf("kennembed protocol %q (pid %d), model %s: %w", info.Version, rec.PID, model, &RestartRequiredError{PID: rec.PID})
 }
 
 func startupFailure(joining bool, exited <-chan error) error {
@@ -286,7 +294,7 @@ func startupError(path string, cause error, current bool) error {
 }
 
 // Old text servers retain their existing contract; faces require capability discovery.
-func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDefault string) (string, error) {
+func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model, wantDefault string) (string, error) {
 	base := rec.Endpoint().BaseURL() + "/v1"
 	ctx, cancel := context.WithTimeout(ctx, time.Second*5)
 	defer cancel()
@@ -303,7 +311,10 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDef
 		if model == TextModel {
 			return base, nil
 		}
-		return "", &RestartRequiredError{PID: rec.PID}
+		if model == ArcticXSModel && !embedassets.ModelAvailable(dir, model) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("model %s: %w", model, &RestartRequiredError{PID: rec.PID})
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("model discovery: HTTP %d", resp.StatusCode)
@@ -316,6 +327,9 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDef
 		return "", fmt.Errorf("model discovery: %w", err)
 	}
 	if !slices.Contains(available.Models, model) {
+		if model == ArcticXSModel && embedassets.ModelAvailable(dir, model) {
+			return "", fmt.Errorf("model %s: %w", model, &RestartRequiredError{PID: rec.PID})
+		}
 		return "", ErrNotFound
 	}
 	if model == TextModel && wantDefault != "" && available.Default != wantDefault {

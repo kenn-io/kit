@@ -632,3 +632,18 @@ func TestModelsCancelDownloadSkipsLoadAndReleasesSlotLock(t *testing.T) {
 		assert.Equal(t, 2, loadAttempts)
 	})
 }
+
+func TestArcticAliasesShareSlotAndRequireFullWidth(t *testing.T) {
+	m := openTestModels(t)
+	loads := 0
+	m.openText = func(context.Context, string, string, string) (*model, error) {
+		loads++
+		return newModel(&closeCounter{dims: 384, cpu: true}), nil
+	}
+	defer func() { require.NoError(t, m.Close()) }()
+	_, _, _, err := m.embedAllFor(t.Context(), embedassets.ArcticXSModel, 384, []string{"one"})
+	require.NoError(t, err)
+	_, _, _, err = m.embedAllFor(t.Context(), "snowflake-arctic-embed:xs", 128, []string{"two"})
+	require.ErrorContains(t, err, "dimensions must be 0 or 384")
+	assert.Equal(t, 1, loads)
+}
