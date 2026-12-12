@@ -88,6 +88,16 @@ func TestSynchronousResourceUse(t *testing.T) {
 	defer db.Close()
 }
 
+func logDuringCleanup(t *testing.T, db *database) {
+	t.Cleanup(func() { t.Log(db) })
+}
+
+func TestCleanupArgumentIsNotBackgroundUse(t *testing.T) {
+	db := &database{}
+	logDuringCleanup(t, db)
+	defer db.Close()
+}
+
 func startBackground(t *testing.T, db *database) {
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -202,6 +212,13 @@ func TestStoppedBeforeRelease(t *testing.T) {
 	svc := startAliasedService(t, db)
 	svc.Stop()
 	defer db.Close()
+}
+
+func TestStopAfterDirectRelease(t *testing.T) {
+	db := &database{}
+	svc := startAliasedService(t, db)
+	db.Close() // want "register resource cleanup"
+	svc.Stop()
 }
 
 func TestStopInDeferredRelease(t *testing.T) {
