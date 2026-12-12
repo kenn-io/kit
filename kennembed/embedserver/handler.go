@@ -167,15 +167,11 @@ func (h *handler) embeddings(ctx context.Context, req request, inputs []string) 
 		model = m.defaultModel
 	}
 	out := response{Object: "list", Model: model, Data: make([]item, len(inputs))}
-	vectors, tokens, dims, err := h.embedAllFor(ctx, req.Model, req.Dimensions, inputs)
+	vectors, tokens, _, err := h.embedAllFor(ctx, req.Model, req.Dimensions, inputs)
 	if err != nil {
 		return out, err
 	}
 	for i, vector := range vectors {
-		if dims > len(vector) {
-			return out, &invalidDimensionsError{max: len(vector)}
-		}
-		vector = normalizeDimensions(vector, dims)
 		embedding := encodeEmbedding(vector, req.Encoding)
 		out.Data[i] = item{Object: "embedding", Index: i, Embedding: embedding}
 		out.Usage.Prompt += tokens[i]
@@ -208,6 +204,9 @@ func (h *handler) embedAllFor(ctx context.Context, modelName string, dims int, i
 		} else if dims > maxDims {
 			return nil, nil, maxDims, &invalidDimensionsError{max: maxDims}
 		}
+	}
+	if err := normalizeVectors(vectors, dims, false); err != nil {
+		return nil, nil, 0, err
 	}
 	return vectors, tokens, dims, nil
 }

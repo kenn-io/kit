@@ -236,8 +236,11 @@ func (h *handler) encodePair(ctx context.Context, p modelPair, inputs []embedcli
 			if len(vec) != pairWidth {
 				return nil, fmt.Errorf("unexpected text vector width %d", len(vec))
 			}
-			out[positions[i]] = normalizeDimensions(vec, pairWidth)
+			out[positions[i]] = vec
 		}
+	}
+	if err := normalizeVectors(out, pairWidth, false); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -256,7 +259,7 @@ func (h *handler) encodePreview(ctx context.Context, v *ort, img image.Image) ([
 	if err != nil {
 		return nil, &modelLoadError{err}
 	}
-	return normalizeDimensions(out[0], pairWidth), nil
+	return out[0], nil
 }
 
 // Nomic Vision v1.5 preprocessor_config.json specifies a square bicubic

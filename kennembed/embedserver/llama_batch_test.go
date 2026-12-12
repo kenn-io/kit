@@ -63,8 +63,7 @@ func TestNativeGPUBatchParity(t *testing.T) {
 			sample.AssertParity(t, results[c][i])
 			cosine, _ := compareUnit(results[c][i], alone[i])
 			worst = min(worst, cosine)
-			// Batching changes GPU kernel choices, not the model; docs/kennembed.md
-			// promises this bound for index compatibility.
+			// Keep the Nomic bound even when batching changes the GPU kernel.
 			assert.GreaterOrEqual(t, cosine, 0.9999, "%.60s", sample.Input)
 		}
 	}

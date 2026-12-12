@@ -165,7 +165,7 @@ func TestResolveTextModelPathOfflineAndErrorPropagation(t *testing.T) {
 }
 
 func TestHandlerDynamicDimensionsAndNotEmbeddingError(t *testing.T) {
-	t.Run("non-768 model defaults to n_embd, truncates and renormalizes, rejects > n_embd", func(t *testing.T) {
+	t.Run("non-768 model defaults to output width and rejects larger dimensions", func(t *testing.T) {
 		const modelDims = 1024
 		e := &fakeEngine{
 			dims: modelDims,
@@ -179,7 +179,7 @@ func TestHandlerDynamicDimensionsAndNotEmbeddingError(t *testing.T) {
 
 		// Default dimensions returns full 1024-dim unit vector.
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0","input":"hello"}`)))
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"org/example-GGUF:Q8_0","input":"hello"}`)))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var full struct {
 			Data []struct {
@@ -193,7 +193,7 @@ func TestHandlerDynamicDimensionsAndNotEmbeddingError(t *testing.T) {
 
 		// Requested dimensions=2 truncates to (3, 4) and re-normalizes to (0.6, 0.8).
 		rec = httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0","input":"hello","dimensions":2}`)))
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"org/example-GGUF:Q8_0","input":"hello","dimensions":2}`)))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		var trunc struct {
 			Data []struct {
@@ -207,9 +207,9 @@ func TestHandlerDynamicDimensionsAndNotEmbeddingError(t *testing.T) {
 		norm := math.Hypot(float64(trunc.Data[0].Embedding[0]), float64(trunc.Data[0].Embedding[1]))
 		assert.InDelta(t, 1.0, norm, 1e-6)
 
-		// Requested dimensions > n_embd is rejected with HTTP 400.
+		// Requests above the model output width fail with HTTP 400.
 		rec = httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0","input":"hello","dimensions":1025}`)))
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"org/example-GGUF:Q8_0","input":"hello","dimensions":1025}`)))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.Contains(t, rec.Body.String(), "between 0 and 1024")
 	})

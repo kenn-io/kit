@@ -45,6 +45,7 @@ var nomicVision = embedassets.Asset{
 var (
 	pairName   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 	pairDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	splitGGUF  = regexp.MustCompile(`(?i)-[0-9]{5}-of-[0-9]{5}\.gguf$`)
 )
 
 type modelPair struct {
@@ -158,6 +159,11 @@ func (p modelPair) resolve(ctx context.Context, dir, library string, offline boo
 	text, err := ResolveModel(ctx, library, p.Text, offline)
 	if err != nil {
 		return "", "", err
+	}
+	// llama.cpp loads the other shards by filename. The pair ID covers
+	// only one text file, so check the resolved path for every selector.
+	if splitGGUF.MatchString(text) {
+		return "", "", fmt.Errorf("%s text: model pairs require a single-file GGUF", p.Name)
 	}
 	if err := verifyEncoder(ctx, text, p.TextSHA256); err != nil {
 		return "", "", fmt.Errorf("%s text: %w", p.Name, err)

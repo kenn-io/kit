@@ -88,18 +88,12 @@ func (l *Local) encodeModel(ctx context.Context, modelName string, dims int, inp
 	for i, input := range inputs {
 		texts[i] = input.Text
 	}
-	out, _, resolvedDims, err := l.h.embedAllFor(ctx, modelName, dims, texts)
+	out, _, _, err := l.h.embedAllFor(ctx, modelName, dims, texts)
 	if err != nil {
 		if _, ok := errors.AsType[*invalidDimensionsError](err); ok {
 			return nil, embedclient.ErrInvalidDimensions
 		}
 		return nil, err
-	}
-	for i, v := range out {
-		if resolvedDims < 1 || resolvedDims > len(v) {
-			return nil, embedclient.ErrInvalidDimensions
-		}
-		out[i] = normalizeDimensions(v, resolvedDims)
 	}
 	return out, nil
 }
@@ -116,18 +110,59 @@ func validateLocalInputs(inputs []embedclient.Input) error {
 	return nil
 }
 
-func normalizeDimensions(v []float32, dims int) []float32 {
-	v = v[:dims]
-	var squared float64
-	for _, x := range v {
-		squared += float64(x) * float64(x)
-	}
-	if norm := math.Sqrt(squared); norm > 0 {
-		for i, x := range v {
-			v[i] = float32(float64(x) / norm)
+// Match the model cards for Nomic Embed Text v1.5 and Qwen3 Embedding.
+// Unrecognized GGUFs keep generic prefix truncation without a quality guarantee.
+type shorteningRecipe struct {
+	minDims int
+	center  bool
+}
+
+func modelShortening(name string, width int) shorteningRecipe {
+	switch strings.ToLower(name) {
+	case "nomic-embed-text-v1.5":
+		if width == 768 {
+			return shorteningRecipe{center: true}
+		}
+	case "qwen3 embedding 0.6b", "qwen3 embedding 4b", "qwen3 embedding 8b":
+		if width >= 32 {
+			return shorteningRecipe{minDims: 32}
 		}
 	}
-	return v
+	return shorteningRecipe{}
+}
+
+var errInvalidEmbedding = errors.New("invalid embedding")
+
+func normalizeVectors(vectors [][]float32, dims int, center bool) error {
+	for i, v := range vectors {
+		if dims < 1 || dims > len(v) {
+			return &invalidDimensionsError{max: len(v)}
+		}
+		var mean float64
+		if center {
+			// Nomic applies LayerNorm before slicing. Its positive scale
+			// cancels in the final L2 normalization, leaving just the mean.
+			for _, x := range v {
+				mean += float64(x)
+			}
+			mean /= float64(len(v))
+		}
+		v = v[:dims]
+		var squared float64
+		for _, x := range v {
+			y := float64(x) - mean
+			squared += y * y
+		}
+		if squared == 0 || math.IsNaN(squared) || math.IsInf(squared, 0) {
+			return fmt.Errorf("%w for input %d", errInvalidEmbedding, i)
+		}
+		norm := math.Sqrt(squared)
+		for j, x := range v {
+			v[j] = float32((float64(x) - mean) / norm)
+		}
+		vectors[i] = v
+	}
+	return nil
 }
 
 func encodeEmbedding(v []float32, format string) any {
@@ -329,6 +364,10 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		}
 		if errors.Is(err, errPairJPEG) {
 			writeError(w, 400, "invalid_request", "invalid JPEG preview")
+			return
+		}
+		if errors.Is(err, errInvalidEmbedding) {
+			writeError(w, 500, "internal_error", "invalid backend response")
 			return
 		}
 		if errors.Is(err, embedclient.ErrInvalidDimensions) {

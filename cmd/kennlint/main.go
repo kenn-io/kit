@@ -7,6 +7,7 @@
 //	kennlint sql [path ...]
 //	kennlint benchfiles [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
+//	kennlint stress -base REF [-cap 10m]
 //	kennlint config [-overlay FILE] [-out FILE] [-check]
 //	kennlint baseline {generate|check} [flags] REPORT...
 //	kennlint profile [-tags LIST] [-disable LIST] [-parallel] [-cpuprofile FILE] [packages]
@@ -45,6 +46,7 @@ const usage = `usage:
                                              target, .build, vendor, dist, build, and __pycache__. Name one
                                              as a path to scan it.
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
+  kennlint stress -base REF [flags]          repeat tests added or edited since REF under the race detector
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
   kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings
   kennlint profile [flags] [packages]        time each analyzer, split between packages and dependencies
@@ -116,6 +118,17 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		stop()
 		if err != nil {
 			fmt.Fprintf(stderr, "kennlint frontmatter: %v\n", err)
+			return 2
+		}
+		if n > 0 {
+			return 1
+		}
+	case "stress":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		n, err := runStress(ctx, args[1:], stdout, stderr)
+		stop()
+		if err != nil {
+			fmt.Fprintf(stderr, "kennlint stress: %v\n", err)
 			return 2
 		}
 		if n > 0 {

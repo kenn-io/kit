@@ -100,7 +100,7 @@
   it rejects Claude's exec form, so its Windows commands use `commandWindows`.
 - Do not silently enable an agent's hook auto-approval setting. Setup may record
   Codex trust only for hooks it wrote in that run, after a terminal prompt lists
-  their commands and gets an explicit yes. Check never writes trust.
+  their commands and gets an explicit yes, or through `agentsetup.ApproveNewCodexHooks` after an app consent screen. Check never writes trust.
 - Codex Check reports its validated workspace through setup's internal hook
   callback before returning Missing, even when no hooks are installed.
 - Antigravity CLI Check inspects the selected user or workspace hooks file

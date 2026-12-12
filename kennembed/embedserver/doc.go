@@ -1,8 +1,8 @@
 // Package embedserver serves text embeddings from any llama.cpp GGUF embedding
-// model, paired text and JPEG retrieval, and AuraFace-v1 face embeddings
-// on loopback. Text callers supply role prefixes. Each text model's GGUF supplies its tokenizer, pooling and vector
-// width; inputs are truncated to the model's training context (capped at
-// 32,768 tokens, and at 2,048 for decoder models with non-causal attention). Handler serves the Kit
+// model, paired text and JPEG retrieval, and AuraFace-v1 face embeddings on
+// loopback. Text callers supply role prefixes. Each GGUF supplies its tokenizer,
+// pooling and vector width. Workers grow on demand up to the GGUF training context length.
+// Inputs beyond that length are truncated. Handler serves the Kit
 // request at paths ending in /embed and OpenAI text requests at paths ending in
 // /embeddings, both from one embedclient.Backend. Proxy serves the same
 // contract on an application listener for authorized callers pinned to one

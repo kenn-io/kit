@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
@@ -31,8 +32,7 @@ type engineEnv struct {
 	modelName      string
 	modelFile      string
 	library        string
-	llamaCUDALib   string
-	trtrtxDir      string
+	packLibrary    func(string) (string, error)
 	batchCap       int
 	offline        bool
 	resolveHF      hfResolver
@@ -45,37 +45,43 @@ type engineEnv struct {
 
 type textEngineSpec struct {
 	name  string
-	pack  string
 	match func(embedgpu.Report) bool
 	open  func(context.Context, engineEnv, error) (textRuntime, error)
 }
 
 type faceEngineSpec struct {
 	name  string
-	pack  string
 	match func(embedgpu.Report) bool
 	open  func(context.Context, engineEnv) (*ort, error)
 }
 
 func defaultEngineEnv(dir, library string, probe embedgpu.Report, log io.Writer) engineEnv {
 	bundleDir := filepath.Dir(library)
-	env := engineEnv{
-		dir:     dir,
-		library: library,
-		probe:   probe,
-		log:     log,
+	// A second app can install a pack while this server is running. Verify
+	// on first use and share only successes across model loads. Verification
+	// hashes every library, including the large CUDA and TensorRT binaries.
+	var mu sync.Mutex
+	verified := make(map[string]string)
+	return engineEnv{
+		dir: dir, library: library, probe: probe, log: log,
+		packLibrary: func(name string) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if path := verified[name]; path != "" {
+				return path, nil
+			}
+			pack, ok := embedassets.GPUPackByName(name, probe.GOOS, probe.GOARCH)
+			if !ok {
+				return "", fmt.Errorf("no pack %s for %s/%s", name, probe.GOOS, probe.GOARCH)
+			}
+			path, err := embedassets.VerifyPack(bundleDir, pack)
+			if err != nil {
+				return "", fmt.Errorf("verify %s: %w", name, err)
+			}
+			verified[name] = path
+			return path, nil
+		},
 	}
-	if pack, ok := embedassets.GPUPackByName(packTensorRTRTX, probe.GOOS, probe.GOARCH); ok {
-		if _, err := embedassets.VerifyPack(bundleDir, pack); err == nil {
-			env.trtrtxDir = embedassets.GPUPackDir(bundleDir, pack.Name)
-		}
-	}
-	if pack, ok := embedassets.GPUPackByName(packLlamaCUDA, probe.GOOS, probe.GOARCH); ok {
-		if libPath, err := embedassets.VerifyPack(bundleDir, pack); err == nil {
-			env.llamaCUDALib = libPath
-		}
-	}
-	return env
 }
 
 // Hardware matchers driven strictly by factual embedgpu.Report fields.
@@ -112,13 +118,13 @@ func matchAlways(embedgpu.Report) bool { return true }
 var defaultTextEngines = []textEngineSpec{
 	{
 		name:  "llama-cuda",
-		pack:  packLlamaCUDA,
 		match: matchLlamaCUDA,
 		open: func(_ context.Context, env engineEnv, _ error) (textRuntime, error) {
-			if env.llamaCUDALib == "" {
-				return nil, fmt.Errorf("pack %s is not installed", packLlamaCUDA)
+			library, err := env.packLibrary(packLlamaCUDA)
+			if err != nil {
+				return nil, err
 			}
-			return openLlamaCUDATextRuntime(env.modelFile, env.library, env.llamaCUDALib, env.batchCap)
+			return openLlamaCUDATextRuntime(env.modelFile, env.library, library, env.batchCap)
 		},
 	},
 	{
@@ -162,13 +168,13 @@ var defaultFaceEngines = []faceEngineSpec{
 	},
 	{
 		name:  "tensorrt-rtx",
-		pack:  packTensorRTRTX,
 		match: matchTensorRTRTX,
 		open: func(_ context.Context, env engineEnv) (*ort, error) {
-			if env.trtrtxDir == "" {
-				return nil, fmt.Errorf("pack %s is not installed", packTensorRTRTX)
+			library, err := env.packLibrary(packTensorRTRTX)
+			if err != nil {
+				return nil, err
 			}
-			return openORTTensorRTRTX(env.library, env.modelFile, env.trtrtxDir, env.log)
+			return openORTTensorRTRTX(env.library, env.modelFile, filepath.Dir(library), env.log)
 		},
 	},
 	{

@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T16:07:18Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T20:05:48Z" }
 ---
 
 # Installing the local embedding server
@@ -31,7 +31,7 @@ vision = "./models/vision.onnx"
 vision_sha256 = "53b4287e459193019bed6e094014344d4f3c892bd22b7159bf398d71eb82d750"
 ```
 
-Repeat the table for each pair, then restart Kennembed. Built-in names are reserved. The text selector accepts a Hugging Face reference, an Ollama reference or a local GGUF. Use explicit relative paths such as `./models/text.gguf` for files beside the configuration. Vision uses a local ONNX file. Use trusted, self-contained exports. Each hash covers one file.
+Repeat the table for each pair, then restart Kennembed. Built-in names are reserved. The text selector accepts a Hugging Face reference, an Ollama reference or a local GGUF. Use explicit relative paths such as `./models/text.gguf` for files beside the configuration. Vision uses a local ONNX file. Use trusted, self-contained exports. Each hash covers one file. Split GGUFs work for standalone text only.
 
 Only `nomic-768-v1` is supported. The operator must confirm that the encoders were trained together and use this recipe. Equal widths and Hub metadata alone cannot establish compatibility. Changing a hash or the recipe changes the ID. Moving the files preserves it. The default text model stays independent.
 
@@ -60,10 +60,13 @@ Use the role prefixes from discovery exactly once. For `embedclient.Client.Embed
 
 Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulkan, and CPU). Any GGUF embedding model that `llama.cpp` supports works as-is with no catalog entry or code change:
 
-- **Tokenization:** Uses the GGUF's own vocabulary and special-token configuration (`llama_model_get_vocab` and `llama_tokenize`), truncating inputs to the model's training context length (`n_ctx_train`, capped at 32,768 tokens; non-causal decoders are additionally capped at `n_ubatch`) while preserving trailing SEP/EOS tokens.
+- **Tokenization:** Uses the GGUF's own vocabulary and special-token configuration (`llama_model_get_vocab` and `llama_tokenize`), preserving trailing SEP/EOS tokens when truncating at the GGUF training context length (`n_ctx_train`). Each worker starts with space for up to 2,048 tokens and grows as needed. It retains that memory until the model closes. A failed context allocation returns an error and leaves the previous context available for shorter requests. Long inputs can require substantially more memory. Check the publisher's recommended input length, which can be shorter than the GGUF limit.
 - **Pooling:** Leaves pooling to the GGUF metadata (`LLAMA_POOLING_TYPE_UNSPECIFIED`), supporting MEAN, CLS, and LAST pooling. Models whose effective pooling type is NONE or RANK, or encoder-decoder models, are rejected with HTTP 400 (`not an embedding model`).
 - **Encode/decode and memory:** Selects `llama_encode` or `llama_decode` from the model architecture (`llama_model_has_encoder` / `llama_model_has_decoder`) and clears context memory (`llama_memory_clear`) before each batch, matching `llama.cpp`'s `examples/embedding/embedding.cpp`.
-- **Dimensions:** Derives vector width from `llama_model_n_embd`. Any requested `dimensions` from `1` up to `n_embd` truncates and L2-normalizes the output; requests larger than `n_embd` fail with HTTP 400.
+- **Dimensions:** Omit `dimensions` or send zero for the model’s full output width, including any learned projection (`llama_model_n_embd_out`). To save index space, request a shorter vector on both documents and queries. Both HTTP routes L2-normalize the result. Requests above the output width fail with HTTP 400.
+  - Kennembed recognizes shortening recipes by the GGUF’s `general.name`. [Qwen3 Embedding](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) accepts 32 through the model’s output width. For example, use `"dimensions": 768` with the 1,024-dimensional 0.6B model.
+  - For [Nomic Embed Text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5#adjusting-dimensionality), shortening centers all 768 values before taking the prefix. This gives the same direction as LayerNorm followed by truncation and L2 normalization. Rebuild shortened Nomic indexes created with plain prefix truncation before querying them with this version. Full-width Nomic vectors are unchanged.
+  - Other GGUFs, including files with unrecognized metadata, use prefix truncation. Check the model card for Matryoshka training before relying on shorter vectors for retrieval.
 - **Multiple models:** The server maintains a lazy slot and cross-request batcher per canonical model key, so several GGUF models can stay loaded concurrently.
 
 ### Model references
@@ -116,7 +119,9 @@ For Hugging Face references resolved through `libllama-common` (`b13171`), `kenn
 
 ## GPU inference
 
-The server probes host GPU hardware in a short-lived `--probe-gpu` subprocess and selects the highest-priority verified engine for each workload:
+Check `Installation.GPUPack` after `embedlocal.Install`. Its `Status` distinguishes a cached or newly installed pack, a missing approval callback, a declined download and a failure. On failure, `Err` explains what happened even when the base installation is usable. An empty status means no separate pack was selected.
+
+The server probes hardware once at startup and verifies each optional pack when it first needs the engine. A second application can install a pack before a model’s first load. Already loaded models keep their engine until the server restarts. The server log reports the engine each model actually uses.
 
 - **NVIDIA GPUs (all cards, RTX included, compute capability 7.5+ on Linux x64, Linux arm64, Windows x64, and WSL2):**
   - **Text (`llama-cuda`):** `embedlocal.Install` offers an on-demand `llama.cpp` CUDA backend pack (`packs/llama-cuda/`) downloaded from the pinned official `ggml-org/llama.cpp` `b13171` GitHub release (only `libggml-cuda.so`/`ggml-cuda.dll` and the three CUDA runtime/cuBLAS libraries are extracted and loaded into the base `llama.cpp`). If the pack is absent or fails, text falls back to `llama.cpp` Vulkan where a Vulkan driver exists (not on WSL2) and then `llama.cpp` CPU.
@@ -127,7 +132,9 @@ The server probes host GPU hardware in a short-lived `--probe-gpu` subprocess an
 - **Apple silicon Macs:** text runs through `llama.cpp`'s bundled Metal build and image models use CoreML with CPU fallback for unsupported operations. On an M5 Max it embedded 2,048-token chunks at 15 to 22 per second, against under 1 per second on the CPU, and short inputs at about 310 per second, using a quarter of a CPU core.
 - **CPU fallback everywhere:** When no accelerated backend is installed or can open the model, text falls back to `llama.cpp`'s bundled CPU backend (`ggml-cpu`). The text engine name remains `"cpu"` (placement `"CPU (llama.cpp)..."`) and `Local.IsCPU()` reports `true` so callers can lower process priority when text runs on CPU. Base `llama.cpp` Vulkan on Linux x64 needs glibc 2.34 and libstdc++ from GCC 12, as in Ubuntu 22.04, Debian 12, and Fedora 36 or later. The server logs once which device runs each loaded model and, on the CPU, why no GPU could.
 
-On a GPU each loaded text model batches requests through its own cross-request queue. Each call to `llama.cpp` packs inputs from all waiting requests up to the runtime's token budget (1,024 on Apple silicon Metal and 1,536 on Linux/Windows Vulkan and CUDA, clamped to the model's context length), taking the first input of each new request before continuing with requests already underway. Two `llama.cpp` contexts run at once on GPU, so the CPU prepares one batch while the GPU runs the other. A new query therefore waits behind other new requests but not behind large indexing requests already running. Batched vectors stay within 0.9999 cosine of single-input vectors, and GPU vectors stay within 0.9999 cosine of the CPU path.
+On a GPU each loaded text model batches requests through its own cross-request queue. Each call to `llama.cpp` packs inputs from all waiting requests up to the runtime's token budget (1,024 on Apple silicon Metal and 1,536 on Linux/Windows Vulkan and CUDA, clamped to the model's context length), taking the first input of each new request before continuing with requests already underway. Two `llama.cpp` contexts run at once on GPU, so the CPU prepares one batch while the GPU runs the other. A new query therefore waits behind other new requests but not behind large indexing requests already running.
+
+For the same input and GGUF, aim for at least 0.999 cosine similarity across CPU and GPU backends. Results vary with the model, input length and GPU kernels. For example, a 5,001-token input with Qwen3 Embedding 0.6B Q8_0 measured 0.998924 between CPU and AMD Vulkan on Linux. The default Nomic Embed Text v1.5 F16 tests require at least 0.9999 for both CPU versus GPU and batched versus single-input GPU runs.
 
 ## Face vectors
 

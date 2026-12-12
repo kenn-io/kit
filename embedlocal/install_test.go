@@ -1032,7 +1032,10 @@ func runResolveModelHelper(args []string) int {
 	}
 	if hangFile := os.Getenv("KIT_EMBEDLOCAL_TEST_HANG"); hangFile != "" {
 		_ = os.WriteFile(hangFile, []byte("started"), 0o600)
-		select {}
+		// Keep a timer pending so the runtime cannot report a deadlock
+		// before the parent cancels the subprocess.
+		<-time.After(30 * time.Second)
+		return 5
 	}
 	if err := os.WriteFile(marker, append([]byte("GGUF"), make([]byte, 16)...), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -1092,7 +1095,11 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, inst, again)
+		assert.Equal(t, inst.Executable, again.Executable)
+		assert.Equal(t, inst.DataDir, again.DataDir)
+		// The subprocess fixture exits with an error for each GPU probe.
+		assert.Equal(t, GPUPackFailed, again.GPUPack.Status)
+		require.ErrorContains(t, again.GPUPack.Err, "probe GPU")
 	})
 
 	t.Run("Model naming nomic's HF ref prefetches it", func(t *testing.T) {

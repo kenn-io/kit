@@ -63,16 +63,9 @@ const (
 	llamaCUDABackend     = "CUDA"
 	llamaCUDABatchTokens = 1536
 
-	// llamaMaxContextCap bounds per-context KV and attention scratch allocation
-	// for ultra-long-context models (such as 262k-token models) whose full
-	// n_ctx_train would exceed host memory. Models with n_ctx_train <= this cap
-	// use their exact n_ctx_train.
-	llamaMaxContextCap = 32768
-
-	// llamaCausalUBatchCap bounds micro-batch size for causal decoder models so
-	// large contexts (e.g. 32k) do not reserve a giant compute graph when
-	// llama_decode can process them in micro-batches.
-	llamaCausalUBatchCap = 2048
+	// Start small even when a GGUF declares hundreds of thousands of tokens.
+	// Workers grow independently as longer inputs arrive.
+	llamaInitialTokens = 2048
 )
 
 // llamaModelParams is an opaque value-passed struct llama_model_params.
@@ -179,7 +172,8 @@ type llamaAPI struct {
 	initContext     func(uintptr, llamaContextParams) uintptr                    // struct llama_context *llama_init_from_model(struct llama_model *, struct llama_context_params)
 	modelVocab      func(uintptr) uintptr                                        // const struct llama_vocab *llama_model_get_vocab(const struct llama_model *)
 	ctxTrain        func(uintptr) int32                                          // int32_t llama_model_n_ctx_train(const struct llama_model *)
-	embeddingSize   func(uintptr) int32                                          // int32_t llama_model_n_embd(const struct llama_model *)
+	outputWidth     func(uintptr) int32                                          // int32_t llama_model_n_embd_out(const struct llama_model *)
+	modelMeta       func(uintptr, string, *byte, uintptr) int32                  // int32_t llama_model_meta_val_str(const struct llama_model *, const char *, char *, size_t)
 	hasEncoder      func(uintptr) bool                                           // bool llama_model_has_encoder(const struct llama_model *)
 	hasDecoder      func(uintptr) bool                                           // bool llama_model_has_decoder(const struct llama_model *)
 	poolingType     func(uintptr) int32                                          // enum llama_pooling_type llama_pooling_type(const struct llama_context *)
@@ -293,7 +287,8 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		{&l.initContext, "llama_init_from_model"},
 		{&l.modelVocab, "llama_model_get_vocab"},
 		{&l.ctxTrain, "llama_model_n_ctx_train"},
-		{&l.embeddingSize, "llama_model_n_embd"},
+		{&l.outputWidth, "llama_model_n_embd_out"},
+		{&l.modelMeta, "llama_model_meta_val_str"},
 		{&l.hasEncoder, "llama_model_has_encoder"},
 		{&l.hasDecoder, "llama_model_has_decoder"},
 		{&l.poolingType, "llama_pooling_type"},
@@ -597,18 +592,20 @@ func llamaPoolingName(p int32) string {
 
 // llamaText runs any GGUF text embedding model with llama.cpp on a GPU or CPU.
 type llamaText struct {
-	api       *llamaAPI
-	device    llamaDevice
-	model     uintptr
-	vocab     uintptr
-	dims      int
-	maxTokens int
-	batchCap  int
-	pooling   int32
-	useEncode bool
-	bosToken  int32
-	eosToken  int32
-	sepToken  int32
+	api        *llamaAPI
+	device     llamaDevice
+	model      uintptr
+	vocab      uintptr
+	dims       int
+	shortening shorteningRecipe
+	maxTokens  int
+	params     llamaContextParams
+	batchCap   int
+	pooling    int32
+	useEncode  bool
+	bosToken   int32
+	eosToken   int32
+	sepToken   int32
 	// idle holds the contexts not running a batch. Two on GPU let the CPU
 	// prepare one batch while the GPU runs the other; CPU uses one context so
 	// thread pools do not oversubscribe cores.
@@ -632,15 +629,18 @@ type llamaContext struct {
 }
 
 func newLlamaContext(handle uintptr, capacity int) *llamaContext {
-	c := &llamaContext{
-		handle:    handle,
-		tokens:    make([]int32, capacity),
-		positions: make([]int32, capacity),
-		seqIDs:    make([]int32, capacity),
-		seqIDPtrs: make([]*int32, capacity),
-		seqCounts: make([]int32, capacity),
-		outputs:   make([]int8, capacity),
-	}
+	c := &llamaContext{handle: handle}
+	c.allocateBuffers(capacity)
+	return c
+}
+
+func (c *llamaContext) allocateBuffers(capacity int) {
+	c.tokens = make([]int32, capacity)
+	c.positions = make([]int32, capacity)
+	c.seqIDs = make([]int32, capacity)
+	c.seqIDPtrs = make([]*int32, capacity)
+	c.seqCounts = make([]int32, capacity)
+	c.outputs = make([]int8, capacity)
 	for i := range capacity {
 		c.seqIDPtrs[i] = &c.seqIDs[i]
 		c.seqCounts[i] = 1
@@ -654,7 +654,6 @@ func newLlamaContext(handle uintptr, capacity int) *llamaContext {
 	c.pinner.Pin(&c.seqIDPtrs[0])
 	c.pinner.Pin(&c.seqCounts[0])
 	c.pinner.Pin(&c.outputs[0])
-	return c
 }
 
 func (c *llamaContext) prepareBatch(ids [][]int) llamaBatch {
@@ -792,11 +791,17 @@ func newLlamaText(api *llamaAPI, dev llamaDevice, modelPath string, batchCap int
 	if nCtxTrain <= 0 {
 		return nil, fmt.Errorf("llama.cpp reported invalid context length %d", nCtxTrain)
 	}
-	t.maxTokens = min(nCtxTrain, llamaMaxContextCap)
+	t.maxTokens = nCtxTrain
 
-	t.dims = int(api.embeddingSize(t.model))
+	t.dims = int(api.outputWidth(t.model))
 	if t.dims <= 0 {
 		return nil, fmt.Errorf("llama.cpp reported invalid embedding size %d", t.dims)
+	}
+	// Match the actual GGUF, including local files and Ollama blobs. A
+	// filename, repository alias or width alone does not identify a recipe.
+	var name [128]byte
+	if n := api.modelMeta(t.model, "general.name", &name[0], uintptr(len(name))); n > 0 && int(n) < len(name) {
+		t.shortening = modelShortening(string(name[:n]), t.dims)
 	}
 	if err := t.initContexts(modelPath, numContexts); err != nil {
 		return nil, err
@@ -839,18 +844,12 @@ func loadLlamaModel(api *llamaAPI, dev llamaDevice, modelPath string) (uintptr, 
 
 func (t *llamaText) initContexts(modelPath string, numContexts int) error {
 	params := t.api.contextDefaults()
-	nCtx := uint32(t.maxTokens)
-	nBatch := nCtx
-	nUBatch := nBatch
-	if !t.useEncode && nUBatch > llamaCausalUBatchCap {
-		// Causal decoders support micro-batching through the KV cache, so cap
-		// n_ubatch to bound compute scratch memory for long-context models.
-		nUBatch = llamaCausalUBatchCap
-	}
-	params.setUint32(contextNCtx, nCtx)
-	params.setUint32(contextNBatch, nBatch)
-	params.setUint32(contextNUBatch, nUBatch)
-	params.setUint32(contextNSeqMax, maxBatchInputs)
+	initial := min(t.maxTokens, llamaInitialTokens)
+	params.setUint32(contextNCtx, uint32(initial))
+	params.setUint32(contextNBatch, uint32(initial))
+	params.setUint32(contextNUBatch, uint32(initial))
+	// llama.cpp reserves at least one output per sequence, bounded by n_batch.
+	params.setUint32(contextNSeqMax, uint32(min(initial, maxBatchInputs)))
 	// Let the GGUF metadata choose the model's pooling type (MEAN, CLS, LAST).
 	params.setInt32(contextPoolingType, llamaPoolingUnspecified)
 	params.setBool(contextEmbeddings, true)
@@ -868,6 +867,7 @@ func (t *llamaText) initContexts(modelPath string, numContexts int) error {
 		params.setInt32(contextNThreads, int32(threads))
 		params.setInt32(contextNThreadsBatch, int32(threads))
 	}
+	t.params = params
 	for i := range numContexts {
 		handle := t.api.initContext(t.model, params)
 		if handle == 0 {
@@ -880,14 +880,35 @@ func (t *llamaText) initContexts(modelPath string, numContexts int) error {
 				return fmt.Errorf("%w: %s has pooling type %s", errNotEmbeddingModel, filepath.Base(modelPath), llamaPoolingName(t.pooling))
 			}
 		}
-		if i == 0 && t.api.getCausalAttn != nil && !t.api.getCausalAttn(handle) && int(nUBatch) < t.maxTokens {
-			// Non-causal attention requires the whole batch to fit inside n_ubatch.
-			t.maxTokens = int(nUBatch)
-		}
-		c := newLlamaContext(handle, t.maxTokens)
+		c := newLlamaContext(handle, initial)
 		t.contexts = append(t.contexts, c)
 		t.idle <- c
 	}
+	return nil
+}
+
+// growContext runs while the caller exclusively owns c. Keep the previous
+// context usable if llama.cpp cannot allocate the larger one.
+func (t *llamaText) growContext(c *llamaContext, tokens int) error {
+	// Round up in small steps. Attention scratch can grow quadratically.
+	capacity := min(t.maxTokens, (tokens+llamaInitialTokens-1)/llamaInitialTokens*llamaInitialTokens)
+	params := t.params
+	params.setUint32(contextNCtx, uint32(capacity))
+	params.setUint32(contextNBatch, uint32(capacity))
+	// Only causal LAST pooling can reuse the KV cache across micro-batches.
+	// Encoders and bidirectional attention need the entire sequence at once.
+	// For MEAN and CLS llama.cpp would return only the final micro-batch's pool.
+	if t.useEncode || t.pooling != llamaPoolingLast || !t.api.getCausalAttn(c.handle) {
+		params.setUint32(contextNUBatch, uint32(capacity))
+	}
+	handle := t.api.initContext(t.model, params)
+	if handle == 0 {
+		return t.api.errorWithLog("llama.cpp could not grow context for %d tokens", tokens)
+	}
+	t.api.freeContext(c.handle)
+	c.pinner.Unpin()
+	c.handle = handle
+	c.allocateBuffers(capacity)
 	return nil
 }
 
@@ -900,6 +921,8 @@ func (t *llamaText) meanPooled() bool { return t.pooling == llamaPoolingMean }
 func (t *llamaText) dimensions() int {
 	return t.dims
 }
+
+func (t *llamaText) shorteningRecipe() shorteningRecipe { return t.shortening }
 
 func (t *llamaText) placement() string {
 	if t.device.isCPU {
@@ -1026,6 +1049,14 @@ func (t *llamaText) inferBatch(ctx context.Context, ids [][]int) ([][]float32, e
 		return nil, ctx.Err()
 	}
 	defer func() { t.idle <- c }()
+	if total > len(c.tokens) {
+		if err := t.growContext(c, total); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if t.api.getMemory != nil && t.api.memoryClear != nil {
 		if mem := t.api.getMemory(c.handle); mem != 0 {
 			t.api.memoryClear(mem, true)

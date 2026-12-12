@@ -37,6 +37,16 @@ vision_sha256="%x"
 		return out
 	}
 	first := resolve(file)
+	t.Run("split GGUF is only valid for standalone text", func(t *testing.T) {
+		shard := "Text-00001-of-00002.gguf"
+		writeConfig(t, filepath.Join(dir, shard), text)
+		config := filepath.Join(dir, "split.toml")
+		writeConfig(t, config, strings.Replace(body, "Text.GGUF", shard, 1))
+		code, out, stderr := execute(t, []string{"--config", config, "--offline", "--resolve-model", "photos.v1"}, nil)
+		require.Equal(t, 1, code, stderr)
+		require.Empty(t, out)
+		require.Contains(t, stderr, "single-file GGUF")
+	})
 	v := viper.New()
 	v.SetConfigFile(file)
 	require.NoError(t, v.ReadInConfig())

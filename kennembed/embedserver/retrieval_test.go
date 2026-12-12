@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -86,13 +86,8 @@ func TestPairAdmission(t *testing.T) {
 }
 
 func TestNativePairRetrieval(t *testing.T) {
-	dir, library := os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
-	vision := os.Getenv("KIT_EMBED_TEST_VISION")
-	if vision == "" {
-		t.Skip("set KIT_EMBED_TEST_VISION to the Nomic v1.5 ONNX file alongside the native text test settings")
-	}
-	require.NotEmpty(t, dir)
-	require.NotEmpty(t, library)
+	dir, library := nativeTextFixture(t)
+	vision := filepath.Join(dir, "nomic-embed-vision-v1.5.onnx")
 	var opts Options
 	require.NoError(t, opts.SetModelPairs(nil, ""))
 	custom := opts.pairs[nomicPair].ModelPair

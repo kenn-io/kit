@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -17,6 +18,35 @@
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
+
+// The purego bindings in llama.go pass these structures by value. Fail the
+// native build on each target if the pinned llama.h changes their layout.
+static_assert(sizeof(llama_model_params) == 80);
+static_assert(offsetof(llama_model_params, devices) == 0);
+static_assert(offsetof(llama_model_params, tensor_buft_overrides) == 8);
+static_assert(offsetof(llama_model_params, n_gpu_layers) == 16);
+static_assert(sizeof(llama_context_params) == 176);
+static_assert(offsetof(llama_context_params, n_ctx) == 0);
+static_assert(offsetof(llama_context_params, n_batch) == 4);
+static_assert(offsetof(llama_context_params, n_ubatch) == 8);
+static_assert(offsetof(llama_context_params, n_seq_max) == 12);
+static_assert(offsetof(llama_context_params, n_threads) == 28);
+static_assert(offsetof(llama_context_params, n_threads_batch) == 32);
+static_assert(offsetof(llama_context_params, pooling_type) == 44);
+static_assert(offsetof(llama_context_params, embeddings) == 144);
+static_assert(offsetof(llama_context_params, offload_kqv) == 145);
+static_assert(offsetof(llama_context_params, kv_unified) == 149);
+static_assert(sizeof(llama_batch) == 56);
+static_assert(offsetof(llama_batch, n_tokens) == 0);
+static_assert(offsetof(llama_batch, token) == 8);
+static_assert(offsetof(llama_batch, embd) == 16);
+static_assert(offsetof(llama_batch, pos) == 24);
+static_assert(offsetof(llama_batch, n_seq_id) == 32);
+static_assert(offsetof(llama_batch, seq_id) == 40);
+static_assert(offsetof(llama_batch, logits) == 48);
+static_assert(sizeof(llama_model_tensor_buft_override) == 16);
+static_assert(offsetof(llama_model_tensor_buft_override, pattern) == 0);
+static_assert(offsetof(llama_model_tensor_buft_override, buft) == 8);
 
 namespace {
 

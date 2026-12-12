@@ -61,6 +61,15 @@ func stage() error {
 	if err := embedassets.CacheAsset(context.Background(), &client, dir, nomicFixture); err != nil {
 		return fmt.Errorf("stage %s: %w", nomicFixture.Name, err)
 	}
+	visionFixture := embedassets.Asset{
+		Name:   "nomic-embed-vision-v1.5.onnx",
+		URL:    "https://huggingface.co/nomic-ai/nomic-embed-vision-v1.5/resolve/e3a725bce72db07ca4adb1d83da08903f3ee02f8/onnx/model.onnx",
+		Digest: "53b4287e459193019bed6e094014344d4f3c892bd22b7159bf398d71eb82d750",
+		Size:   374487555,
+	}
+	if err := embedassets.CacheAsset(context.Background(), &client, dir, visionFixture); err != nil {
+		return fmt.Errorf("stage %s: %w", visionFixture.Name, err)
+	}
 	manifest, err := os.Open("kennembed/embedserver/testdata/faces/sources.tsv")
 	if err != nil {
 		return err
