@@ -48,7 +48,9 @@ func wireSchema(t *testing.T, value any) *jsonschema.Schema {
 	}
 	if dims := s.Properties["dimensions"]; dims != nil {
 		dims.Minimum = new(0.0)
-		s.Properties["encoding_format"].Enum = []any{"", "float", "base64"}
+	}
+	if format := s.Properties["encoding_format"]; format != nil {
+		format.Enum = []any{"", "float", "base64"}
 	}
 	switch value.(type) {
 	case request:
@@ -61,9 +63,11 @@ func wireSchema(t *testing.T, value any) *jsonschema.Schema {
 		s.Properties["inputs"].MinItems = new(1)
 		input := s.Properties["inputs"].Items
 		input.Properties["role"].Enum = []any{"query", "document"}
-		input.Required = []string{"role", "text"}
-		delete(input.Properties, "media_type")
-		delete(input.Properties, "data")
+		input.Required = []string{"role"}
+		input.OneOf = []*schema{
+			{Required: []string{"text"}, Not: &schema{AnyOf: []*schema{{Required: []string{"media_type"}}, {Required: []string{"data"}}}}},
+			{Required: []string{"media_type", "data"}, Not: &schema{Required: []string{"text"}}},
+		}
 	case embedclient.FaceRequest:
 		s.Properties["boxes"].MinItems = new(1)
 		s.Properties["boxes"].MaxItems = new(embedclient.MaxFaceBoxes)
@@ -105,6 +109,7 @@ func TestKennembedOpenAPI(t *testing.T) {
 	}{
 		{"/api/ping", nil, daemon.PingInfo{}, ""},
 		{"/v1/models", nil, modelsResponse{}, ""},
+		{"/v1/models/{id}", nil, pairResponse{}, ""},
 		{"/v1/embed", kitRequest{}, kitResponse{}, `{"model":"nomic-embed-text","inputs":[{"role":"query","text":"hello"}]}`},
 		{"/v1/embeddings", request{}, response{}, `{"input":"hello"}`},
 		{"/v1/faces", face, embedclient.FaceResponse{}, string(faceJSON)},
@@ -123,6 +128,8 @@ func TestKennembedOpenAPI(t *testing.T) {
 			failure := object{"text/plain": object{"schema": object{"type": "string"}}}
 			if _, ok := tc.in.(kitRequest); ok {
 				failure = content(wireSchema(t, kitError{}))
+				responses["409"] = object{"description": "The requested vector space no longer matches the configured pair", "content": failure}
+				responses["424"] = object{"description": "Model unavailable", "content": failure}
 			}
 			responses["default"] = object{"description": "Request or inference error", "content": failure}
 			in := wireSchema(t, tc.in)
@@ -131,8 +138,12 @@ func TestKennembedOpenAPI(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(tc.body), &body))
 			validateWire(t, in, body)
 		}
+		if tc.path == "/v1/models/{id}" {
+			op["parameters"] = []object{{"in": "path", "name": "id", "required": true, "schema": object{"type": "string"}}}
+			responses["404"] = object{"description": "Unknown model pair", "content": content(wireSchema(t, kitError{}))}
+		}
 		paths[tc.path] = object{strings.ToLower(method): op}
-		req, err := http.NewRequestWithContext(ctx, method, record.Endpoint().BaseURL()+tc.path, strings.NewReader(tc.body))
+		req, err := http.NewRequestWithContext(ctx, method, record.Endpoint().BaseURL()+strings.Replace(tc.path, "{id}", nomicPair, 1), strings.NewReader(tc.body))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		res, err := client.Do(req)

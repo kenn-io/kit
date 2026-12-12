@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.kenn.io/kit/daemon"
@@ -120,10 +121,20 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	local := newLocal(engine)
 	embeddings := local.h
 	embeddings.log = os.Stderr
+	if opts.pairs == nil {
+		if err := opts.SetModelPairs(nil, ""); err != nil {
+			return err
+		}
+	}
+	embeddings.pairs = opts.pairs
 	kitHandler := localModelHandler(local)
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/v1/models/") {
+				embeddings.describePair(w, r)
+				return
+			}
 			switch r.URL.Path {
 			case "/api/ping":
 				ping.ServeHTTP(w, r)

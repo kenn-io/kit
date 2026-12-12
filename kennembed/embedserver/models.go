@@ -23,8 +23,9 @@ type textSlot struct {
 	// lock guards model and m.closed for this slot, and is held across the load
 	// so Close waits for a load in progress and frees what it produced.
 	// It is a one-slot channel so tests can observe cancellation while waiting.
-	lock  chan struct{}
-	model *model
+	lock   chan struct{}
+	model  *model
+	vision *ort // non-nil only for a bound model pair
 }
 
 type faceSlot struct {
@@ -202,19 +203,23 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 			}
 			return nil, &modelLoadError{err}
 		}
-		_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
-		slot.model = loaded
-		if loaded.isCPU() {
-			loaded.serial = m.cpuSlot
-			if m.onCPUText != nil {
-				m.onCPUTextOnce.Do(m.onCPUText)
-			}
-		}
+		m.installText(slot, name, loaded)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return slot.model, nil
+}
+
+func (m *models) installText(slot *textSlot, name string, loaded *model) {
+	_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
+	slot.model = loaded
+	if loaded.isCPU() {
+		loaded.serial = m.cpuSlot
+		if m.onCPUText != nil {
+			m.onCPUTextOnce.Do(m.onCPUText)
+		}
+	}
 }
 
 func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {
@@ -401,9 +406,14 @@ func (m *models) Close() error {
 		slot.lock <- struct{}{}
 	}
 	var loadedText []*model
+	var err error
 	for _, slot := range textSlots {
 		if slot.model != nil {
 			loadedText = append(loadedText, slot.model)
+			if slot.vision != nil {
+				err = errors.Join(err, slot.vision.Close())
+				slot.vision = nil
+			}
 			slot.model = nil
 		}
 		<-slot.lock
@@ -416,7 +426,6 @@ func (m *models) Close() error {
 		}
 		<-slot.lock
 	}
-	var err error
 	for _, t := range loadedText {
 		err = errors.Join(err, t.Close())
 	}
