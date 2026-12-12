@@ -243,3 +243,18 @@ func TestPowerShellLiteralTextEmptyArguments(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, text, testMarker)
 }
+
+func TestPowerShellBacktickEscapesQuotes(t *testing.T) {
+	for _, tc := range []struct{ name, windows string }{
+		{"inside double quotes", "other \"a`\" b\"; & 'tool.exe' --source 'shared-agent-hook-test'"},
+		{"outside quotes", "other `'; & 'tool.exe' --source 'shared-agent-hook-test'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":`+strconv.Quote(tc.windows)+`}`)
+			opts := claudeOptions(path)
+			opts.AdoptMatchingArguments = true
+			_, err := Install(AgentClaude, opts)
+			require.ErrorIs(t, err, ErrForeignHook)
+		})
+	}
+}

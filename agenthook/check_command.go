@@ -127,7 +127,13 @@ func powerShellLiteralText(command string) (string, error) {
 			started = true
 			end := i + 1
 			for ; end < len(command); end++ {
-				if command[end] != '"' {
+				if command[end] == '`' {
+					word.WriteByte('`')
+					end++
+					if end < len(command) {
+						word.WriteByte(command[end])
+					}
+				} else if command[end] != '"' {
 					word.WriteByte(command[end])
 				} else if end+1 < len(command) && command[end+1] == '"' {
 					word.WriteByte('"')
@@ -151,7 +157,10 @@ func powerShellLiteralText(command string) (string, error) {
 				flush()
 				out.WriteByte(' ')
 			}
-		case strings.IndexByte("$`", char) >= 0:
+		case char == '`':
+			started, dynamic = true, true
+			i++
+		case char == '$':
 			started, dynamic = true, true
 		case strings.IndexByte(";|&<>(){},@\r\n", char) >= 0:
 			flush()
