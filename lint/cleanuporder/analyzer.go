@@ -372,10 +372,8 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 		return len(bg) != before
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
-		if nodes := backgroundNodes(pass, n); nodes != nil {
-			for _, x := range nodes {
-				add(x)
-			}
+		if isBackground(pass, n) {
+			markIdents(pass, n, bg)
 			return false
 		}
 		if _, ok := n.(*ast.FuncLit); ok {
@@ -443,16 +441,13 @@ func isPlainLen(pass *analysis.Pass, call *ast.CallExpr) bool {
 	return ok
 }
 
-// backgroundNodes returns the nodes a go statement or t.Cleanup call uses in the background.
-func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
-	if g, ok := n.(*ast.GoStmt); ok {
-		return []ast.Node{g}
+// isBackground reports a go statement or t.Cleanup call, whose uses run in the background.
+func isBackground(pass *analysis.Pass, n ast.Node) bool {
+	if _, ok := n.(*ast.GoStmt); ok {
+		return true
 	}
 	call, ok := n.(*ast.CallExpr)
-	if !ok || !astutil.IsTestingMethod(pass, call, "Cleanup") {
-		return nil
-	}
-	return []ast.Node{call}
+	return ok && astutil.IsTestingMethod(pass, call, "Cleanup")
 }
 
 func hasCall(expr ast.Expr) bool {
