@@ -51,6 +51,10 @@ type models struct {
 	// onCPUText runs once when a text model loads on the CPU rather than a GPU.
 	onCPUText     func()
 	onCPUTextOnce sync.Once
+	// cpuSlot lets one CPU inference run at a time across all CPU text
+	// models and face inference, so the cpu-cores budget holds when several
+	// models run on the CPU. The handler uses it as its face gate.
+	cpuSlot chan struct{}
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -108,6 +112,7 @@ func openModelsWithProbe(ctx context.Context, dir, library, defaultModel string,
 		env:          env,
 		log:          log,
 		textSlots:    make(map[string]*textSlot),
+		cpuSlot:      make(chan struct{}, 1),
 		faceSlots:    make(map[string]*faceSlot),
 	}
 	for _, spec := range embedassets.Catalog() {
@@ -203,6 +208,7 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
 		if loaded.isCPU() {
+			loaded.serial = m.cpuSlot
 			if m.onCPUText != nil {
 				m.onCPUTextOnce.Do(m.onCPUText)
 			}

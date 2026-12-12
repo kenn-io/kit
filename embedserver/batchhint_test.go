@@ -202,6 +202,59 @@ func TestServeEngineDependentHintAndPriority(t *testing.T) {
 	}
 }
 
+// countingCPURT records how many CPU inferences run at once. Each inference
+// waits for release, so overlapping inferences stay visible to the test.
+type countingCPURT struct {
+	fakeTextRT
+	active, peak *atomic.Int32
+	release      chan struct{}
+}
+
+func (c *countingCPURT) infer(ctx context.Context, ids []int) ([]float32, error) {
+	n := c.active.Add(1)
+	defer c.active.Add(-1)
+	for {
+		p := c.peak.Load()
+		if n <= p || c.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	<-c.release
+	return c.fakeTextRT.infer(ctx, ids)
+}
+
+// The cpu-cores budget covers the whole process, so two models on the CPU
+// must not run inference at the same time.
+func TestCPUTextModelsShareOneSlot(t *testing.T) {
+	lib := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(lib, nil, 0o600))
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, "", embedgpu.Report{}, io.Discard)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, m.Close()) }()
+	var active, peak atomic.Int32
+	release := make(chan struct{})
+	// Deferred calls run last-first: free blocked inferences before Close
+	// waits for them, even when an assertion stops the test early.
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	m.openText = func(context.Context, string, string, string) (*model, error) {
+		return newModel(&countingCPURT{place: "CPU (llama.cpp)", active: &active, peak: &peak, release: release}), nil
+	}
+	var wg sync.WaitGroup
+	for _, name := range []string{"acme/a-GGUF:Q8_0", "acme/b-GGUF:Q8_0"} {
+		wg.Go(func() {
+			_, _, _, err := m.embedAllFor(t.Context(), name, 0, []string{"a"})
+			assert.NoError(t, err)
+		})
+	}
+	require.Eventually(t, func() bool { return active.Load() >= 1 }, 5*time.Second, time.Millisecond)
+	assert.Never(t, func() bool { return peak.Load() > 1 }, 100*time.Millisecond, time.Millisecond,
+		"CPU text models must share one inference slot")
+	unblock()
+	wg.Wait()
+}
+
 // A model that falls back to the CPU must not shrink batches for a GPU model
 // served by the same process.
 func TestServeBatchHintFollowsRequestedModel(t *testing.T) {

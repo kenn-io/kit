@@ -37,7 +37,12 @@ func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
 }
 
 func newLocal(e engine) *Local {
-	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
+	gate := make(chan struct{}, 1)
+	if m, ok := e.(*models); ok {
+		// Face inference and CPU text share one slot; see models.cpuSlot.
+		gate = m.cpuSlot
+	}
+	h := &handler{engine: e, gate: gate, previews: make(chan struct{}, 1), log: io.Discard}
 	// Multi-model *models owns a per-model batcher inside each textSlot.
 	if _, multi := e.(multiModelEngine); !multi {
 		if b, ok := e.(batchEngine); ok {
