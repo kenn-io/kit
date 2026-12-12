@@ -30,12 +30,14 @@ type handler struct {
 }
 
 type batchHintEngine interface {
-	batchItemsHint() int
+	// batchItemsHint returns the batch size to advertise for requests to the
+	// named model, or zero for no hint.
+	batchItemsHint(model string) int
 }
 
-func (h *handler) batchItemsHint() int {
+func (h *handler) batchItemsHint(model string) int {
 	if hint, ok := h.engine.(batchHintEngine); ok {
-		return hint.batchItemsHint()
+		return hint.batchItemsHint(model)
 	}
 	return 0
 }
@@ -145,7 +147,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "encode failed", http.StatusInternalServerError)
 		return
 	}
-	if hint := h.batchItemsHint(); hint > 0 {
+	if hint := h.batchItemsHint(req.Model); hint > 0 {
 		w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
 	}
 	w.Header().Set("Content-Type", "application/json")

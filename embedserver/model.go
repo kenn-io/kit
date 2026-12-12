@@ -226,7 +226,7 @@ func (m *model) tokenize(ctx context.Context, text string) ([]int, error) {
 	return m.runtime.tokenize(text)
 }
 
-func (m *model) batchItemsHint() int {
+func (m *model) batchItemsHint(string) int {
 	if m.isCPU() {
 		return 1
 	}

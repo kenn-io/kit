@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
@@ -52,7 +51,6 @@ type models struct {
 	// onCPUText runs once when a text model loads on the CPU rather than a GPU.
 	onCPUText     func()
 	onCPUTextOnce sync.Once
-	textBatchHint atomic.Int32
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -205,7 +203,6 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
 		if loaded.isCPU() {
-			m.textBatchHint.Store(1)
 			if m.onCPUText != nil {
 				m.onCPUTextOnce.Do(m.onCPUText)
 			}
@@ -277,8 +274,13 @@ func (m *models) batchTokens() int {
 	return t.batchTokens()
 }
 
-func (m *models) batchItemsHint() int {
-	return int(m.textBatchHint.Load())
+// batchItemsHint asks clients to send one input per request to a model that
+// runs on the CPU. GPU models in the same server keep full batches.
+func (m *models) batchItemsHint(name string) int {
+	if m.isCPUFor(name) {
+		return 1
+	}
+	return 0
 }
 
 // isCPU reports whether any loaded text model is running on the CPU engine.

@@ -202,6 +202,50 @@ func TestServeEngineDependentHintAndPriority(t *testing.T) {
 	}
 }
 
+// A model that falls back to the CPU must not shrink batches for a GPU model
+// served by the same process.
+func TestServeBatchHintFollowsRequestedModel(t *testing.T) {
+	const gpuModel = "acme/gpu-embed-GGUF:Q8_0"
+	lib := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(lib, nil, 0o600))
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, "", embedgpu.Report{}, io.Discard)
+	require.NoError(t, err)
+	m.openText = func(_ context.Context, _, _, name string) (*model, error) {
+		if name == gpuModel {
+			return newModel(&fakeGPUTextRT{place: "GPU test"}), nil
+		}
+		return newModel(&fakeTextRT{place: "CPU (llama.cpp)"}), nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	record, done := startServeWithModels(t, ctx, m, func() {})
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+	base := record.Endpoint().BaseURL() + "/v1"
+	post := func(path, body string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode, path)
+		return resp.Header.Get(embedclient.BatchItemsHeader)
+	}
+	// The default model loads on the CPU first.
+	assert.Equal(t, "1", post("/embeddings", `{"model":"nomic-embed-text","input":["a"]}`))
+	for _, route := range []struct{ path, body string }{
+		{"/embeddings", `{"model":"` + gpuModel + `","input":["a"]}`},
+		{"/embed", `{"model":"` + gpuModel + `","dimensions":8,"inputs":[{"role":"document","text":"a"}]}`},
+	} {
+		assert.Empty(t, post(route.path, route.body), "GPU model on %s must not get the CPU model's hint", route.path)
+	}
+	assert.Equal(t, "1", post("/embed", `{"model":"nomic-embed-text","dimensions":8,"inputs":[{"role":"document","text":"a"}]}`))
+}
+
 // Faces never trigger OnCPUText or advertise Kit-Batch-Items, even when text
 // runs on the CPU or has not loaded yet.
 func TestServeFacesNeverSendBatchHintOrLowerPriority(t *testing.T) {
