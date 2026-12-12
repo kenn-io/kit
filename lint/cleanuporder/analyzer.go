@@ -5,6 +5,8 @@
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
 // A helper using one result from a multi-result call can cause a false warning for another argument.
+// Components started with a captured parent test inside a subtest are not followed.
+// Any other object's Stop, Shutdown, or Wait after the helper call counts as stopping the component, so unrelated stops can hide a warning.
 package cleanuporder
 
 import (
@@ -153,14 +155,14 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 			return false
 		}
 		switch sel.Sel.Name {
-		case "Stop", "Shutdown", "Wait", "Close":
+		case "Stop", "Shutdown", "Wait":
 			return true
 		}
 		return false
 	}
 	for _, stmt := range body.List {
 		if stmt.Pos() > c.pos {
-			for _, call := range statementCalls(stmt) {
+			for _, call := range nestedStatementCalls(stmt) {
 				if stops(call) {
 					return true
 				}
@@ -184,7 +186,7 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 			continue
 		}
 		for _, s := range lit.Body.List {
-			for _, call := range statementCalls(s) {
+			for _, call := range nestedStatementCalls(s) {
 				if released(pass, call) == r.object {
 					return false
 				}
@@ -195,6 +197,25 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		}
 	}
 	return false
+}
+
+func nestedStatementCalls(stmt ast.Stmt) []*ast.CallExpr {
+	switch stmt.(type) {
+	case *ast.ExprStmt, *ast.AssignStmt:
+	default:
+		return nil
+	}
+	var calls []*ast.CallExpr
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			calls = append(calls, call)
+		}
+		return true
+	})
+	return calls
 }
 
 // startedComponent describes the component a helper call starts, if the call
