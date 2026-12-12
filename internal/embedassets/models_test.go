@@ -10,9 +10,14 @@ import (
 
 func TestModelCatalogContracts(t *testing.T) {
 	catalog := Catalog()
-	require.Len(t, catalog, 1)
+	require.Len(t, catalog, 2)
+	arctic, ok := LookupModel(ArcticXSModel)
+	require.True(t, ok)
+	assert.Equal(t, ModelKindText, arctic.Kind)
+	require.Len(t, arctic.Assets, 1)
+	assert.Equal(t, int64(45949216), arctic.Assets[0].Size)
 
-	// Text models are no longer in the pinned catalog; Ollama-style aliases
+	// Nomic is resolved through Ollama-style aliases, which
 	// map to the default Hugging Face GGUF reference.
 	for _, alias := range []string{"", "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
 		_, ok := LookupModel(alias)

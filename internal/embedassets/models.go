@@ -12,6 +12,7 @@ import (
 type ModelKind string
 
 const (
+	ModelKindText ModelKind = "text"
 	ModelKindFace ModelKind = "face"
 )
 
@@ -72,6 +73,18 @@ func (m ModelSpec) MatchesName(name string) bool {
 }
 
 var modelCatalog = []ModelSpec{
+	{
+		Name:     ArcticXSModel,
+		Kind:     ModelKindText,
+		Revision: "3c8704efce22654b4e4e4be30bbc67b0dabd34ec",
+		DirName:  ArcticXSModel,
+		Assets: []Asset{{
+			Name:   "snowflake-arctic-embed-xs-f16.GGUF",
+			URL:    "https://huggingface.co/ChristianAzinn/snowflake-arctic-embed-xs-gguf/resolve/3c8704efce22654b4e4e4be30bbc67b0dabd34ec/snowflake-arctic-embed-xs-f16.GGUF",
+			Digest: "1c50492dd7d614117c58e6cbb3f93e9f1cf7bc8346b41a5092aa3ced9e9d4e37",
+			Size:   45949216,
+		}},
+	},
 	{
 		Name:     FaceModel,
 		Kind:     ModelKindFace,

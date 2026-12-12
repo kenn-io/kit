@@ -27,8 +27,9 @@ const Version = "2"
 
 // TextModel and FaceModel select installed model assets and server capabilities.
 const (
-	TextModel = embedassets.TextModel
-	FaceModel = embedassets.FaceModel
+	TextModel     = embedassets.TextModel
+	ArcticXSModel = embedassets.ArcticXSModel
+	FaceModel     = embedassets.FaceModel
 )
 
 // RestartRequiredError identifies a running server predating face support.
@@ -104,6 +105,8 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	discoveryModel := TextModel
 	if isFace {
 		discoveryModel = FaceModel
+	} else if spec, ok := embedassets.LookupModel(opts.Model); ok && spec.Kind == embedassets.ModelKindText {
+		discoveryModel = spec.Name
 	}
 	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, opts.Model) {
 		return ollama + "/v1", nil
@@ -318,7 +321,7 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDef
 	if !slices.Contains(available.Models, model) {
 		return "", ErrNotFound
 	}
-	if model == TextModel && wantDefault != "" && available.Default != wantDefault {
+	if model != FaceModel && wantDefault != "" && available.Default != wantDefault {
 		return "", &DefaultModelError{PID: rec.PID, Running: available.Default, Want: wantDefault}
 	}
 	return base, nil

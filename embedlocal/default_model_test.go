@@ -38,12 +38,13 @@ func TestEndpointPassesDefaultModelFlag(t *testing.T) {
 
 func TestEndpointRefusesServerWithOtherDefault(t *testing.T) {
 	for _, tc := range []struct {
-		name, want, running string
-		refused             bool
+		name, want, running, model string
+		refused                    bool
 	}{
 		{name: "same default", want: "org/a:Q8_0", running: "org/a:Q8_0"},
 		{name: "alias matches nomic", want: "nomic-embed-text", running: embedassets.DefaultTextHFRef},
 		{name: "other default", want: "org/a:Q8_0", running: "org/b:Q8_0", refused: true},
+		{name: "arctic other default", model: ArcticXSModel, want: "org/a:Q8_0", running: "org/b:Q8_0", refused: true},
 		{name: "unset accepts any", want: "", running: "org/b:Q8_0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,7 +55,7 @@ func TestEndpointRefusesServerWithOtherDefault(t *testing.T) {
 				case "/api/ping":
 					ping.ServeHTTP(w, r)
 				case "/v1/models":
-					assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{TextModel}, "default": tc.running}))
+					assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{TextModel, ArcticXSModel}, "default": tc.running}))
 				default:
 					http.NotFound(w, r)
 				}
@@ -65,7 +66,7 @@ func TestEndpointRefusesServerWithOtherDefault(t *testing.T) {
 			record := daemon.NewRuntimeRecord(Service, Version, ep)
 			_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(record)
 			require.NoError(t, err)
-			got, err := endpoint(t.Context(), Options{DataDir: dir, DefaultModel: tc.want, SkipOllama: true}, "", time.Second)
+			got, err := endpoint(t.Context(), Options{DataDir: dir, Model: tc.model, DefaultModel: tc.want, SkipOllama: true}, "", time.Second)
 			if !tc.refused {
 				require.NoError(t, err)
 				assert.Equal(t, server.URL+"/v1", got)

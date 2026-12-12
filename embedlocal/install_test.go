@@ -459,6 +459,40 @@ func TestInstallFaceSelection(t *testing.T) {
 	assert.NoDirExists(t, testModelDir(opts.DataDir))
 }
 
+func TestInstallArcticSelection(t *testing.T) {
+	for _, bad := range []bool{false, true} {
+		t.Run(fmt.Sprint("bad digest ", bad), func(t *testing.T) {
+			client, bundle, assets, _, _ := installFixture(t, "", nil)
+			assets = assets[:1]
+			if bad {
+				assets[0].Digest = strings.Repeat("0", 64)
+			}
+			opts := InstallOptions{DataDir: t.TempDir(), Model: ArcticXSModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+			_, err := install(t.Context(), opts, client, bundle, assets)
+			if bad {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			dir, _, err := embedassets.SelectedModel(opts.DataDir, ArcticXSModel)
+			require.NoError(t, err)
+			data, err := os.ReadFile(filepath.Join(dir, assets[0].Name))
+			require.NoError(t, err)
+			assert.Equal(t, modelFixture, data)
+		})
+	}
+}
+
+func TestInstallArcticConsentSize(t *testing.T) {
+	_, assets, err := embedassets.SelectedModel(t.TempDir(), ArcticXSModel)
+	require.NoError(t, err)
+	_, err = Install(t.Context(), InstallOptions{DataDir: t.TempDir(), Model: ArcticXSModel, Confirm: func(_ context.Context, size int64) (bool, error) {
+		assert.Equal(t, assets[0].Size+bundleSize(t, embedassets.CurrentBundle), size)
+		return false, nil
+	}})
+	require.ErrorContains(t, err, "declined")
+}
+
 func TestInstallFaceConsentSize(t *testing.T) {
 	_, assets, err := embedassets.SelectedModel(t.TempDir(), FaceModel)
 	require.NoError(t, err)

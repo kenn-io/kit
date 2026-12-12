@@ -119,7 +119,7 @@ func (h *handler) availableModels(w http.ResponseWriter, r *http.Request) {
 		available = append(available, embedassets.TextModel)
 		defaultModel = m.defaultModel
 		for _, spec := range embedassets.Catalog() {
-			if embedassets.ModelAvailable(m.dir, spec.Name) {
+			if spec.Kind == embedassets.ModelKindFace && embedassets.ModelAvailable(m.dir, spec.Name) {
 				available = append(available, spec.Name)
 			}
 		}

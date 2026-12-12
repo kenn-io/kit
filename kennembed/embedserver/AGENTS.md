@@ -2,7 +2,7 @@
 
 - Keep the local HTTP routes and their wire types covered by `TestKennembedOpenAPI`. Regenerate `kennembed/openapi.json` with `make openapi` when the contract changes. The standalone module must build and test with `GOWORK=off`.
 
-- Keep the pinned face assets and Ollama parity fixture in sync. Text models are not pinned in a catalog: any embedding GGUF supported by the pinned llama.cpp release (`b13171`) must work as-is with no code change.
+- Keep the pinned face assets and Ollama parity fixture in sync. Any embedding GGUF supported by the pinned llama.cpp release (`b13171`) must work as-is with no code change.
 - All text models run on llama.cpp using the model's own metadata and vocabulary:
   - Tokenize with `llama_model_get_vocab` and `llama_tokenize` (`add_special=true, parse_special=true`), truncating to the model's context cap while preserving any trailing SEP/EOS token.
   - Request `LLAMA_POOLING_TYPE_UNSPECIFIED` so the GGUF chooses pooling (MEAN, CLS, LAST); reject models whose effective `llama_pooling_type` is NONE, RANK, or UNSPECIFIED with `errNotEmbeddingModel`.

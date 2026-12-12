@@ -7,6 +7,7 @@ import (
 
 const (
 	TextModel        = "nomic-embed-text"
+	ArcticXSModel    = "snowflake-arctic-embed-xs"
 	FaceModel        = "auraface-v1"
 	FaceRevision     = "af6d057c9b0ec4071d4c49c80e3539258798b609"
 	DetectorRevision = "f12e12798e8314f7c074a6656816c048dcc95b7a"
@@ -14,8 +15,7 @@ const (
 )
 
 // SelectedModel returns the installed directory and exact downloads for a
-// pinned catalog model (such as FaceModel). Text models are not pinned in the
-// catalog; callers resolve them via llama.cpp's Hugging Face cache.
+// pinned catalog model, including the Arctic text and face models.
 func SelectedModel(dir, model string) (string, []Asset, error) {
 	spec, ok := LookupModel(model)
 	if !ok {

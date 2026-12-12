@@ -80,6 +80,7 @@ func TestModelsDiscoverCompleteFiles(t *testing.T) {
 		model, response string
 	}{
 		{"", `{"models":["nomic-embed-text"],"default":"` + embedassets.DefaultTextHFRef + `"}`},
+		{embedassets.ArcticXSModel, `{"models":["nomic-embed-text"],"default":"` + embedassets.DefaultTextHFRef + `"}`},
 		{embedassets.FaceModel, `{"models":["nomic-embed-text","auraface-v1"],"default":"` + embedassets.DefaultTextHFRef + `"}`},
 	} {
 		if tc.model != "" {
