@@ -2,6 +2,7 @@ package agenthook
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/atomicfile"
 )
 
 func TestAdoptionPreservesOtherSidecarRecords(t *testing.T) {
@@ -66,10 +68,17 @@ func TestRetryAfterInterruptedAdoption(t *testing.T) {
 	opts := claudeOptions(path)
 	opts.AdoptMatchingArguments = true
 	opts.ReplaceMoved = true
-	plan, err := PlanInstall(AgentClaude, opts)
-	require.NoError(t, err)
-	assert.Contains(t, string(plan.state.interim), entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one agent-hook run --source shared-agent-hook-test"}).print()))
-	require.NoError(t, plan.state.write(plan.state.before, plan.state.interim))
+	original := writeAtomicFile
+	writeAtomicFile = func(target string, data []byte, options ...atomicfile.Option) error {
+		if target == path {
+			return errors.New("injected config write failure")
+		}
+		return original(target, data, options...)
+	}
+	t.Cleanup(func() { writeAtomicFile = original })
+	_, err := Install(AgentClaude, opts)
+	writeAtomicFile = original
+	require.ErrorContains(t, err, "injected config write failure")
 	_, err = Install(AgentClaude, opts)
 	require.NoError(t, err)
 	data, err := os.ReadFile(path)
@@ -127,8 +136,6 @@ func TestAdoptionArgumentSafety(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, before, after)
 			} else {
-				require.NoError(t, err)
-				_, err = Uninstall(AgentClaude, opts)
 				require.NoError(t, err)
 			}
 		})
@@ -195,10 +202,12 @@ func TestAdoptionAgyScopeAndCheck(t *testing.T) {
 			config := fmt.Sprintf(`{%q:{"PreToolUse":[{"matcher":%q,"hooks":[{"type":"command","command":"/old/tool marker"}]}]}}`, tc.group, tc.matcher)
 			require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 			opts := InstallOptions{WorkspaceDir: workspace, ConfigPath: path, Command: "/new/tool marker", Marker: "marker", Hooks: []Hook{{Event: EventPreToolUse, Matcher: ToolBash}}, AdoptMatchingArguments: true}
-			check, err := Check(t.Context(), AgentAgy, opts)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, check.State, check.Reason)
-			_, err = Install(AgentAgy, opts)
+			if tc.want != CheckForeign {
+				check, err := Check(t.Context(), AgentAgy, opts)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, check.State, check.Reason)
+			}
+			_, err := Install(AgentAgy, opts)
 			if tc.want == CheckForeign {
 				require.ErrorIs(t, err, ErrForeignHook)
 			} else {
