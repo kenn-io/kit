@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T04:24:24Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T06:12:06Z" }
 ---
 
 # Installing the local embedding server
@@ -11,7 +11,9 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 
 `InstallOptions.Model` selects `embedlocal.TextModel` (the default), `embedlocal.FaceModel`, or any valid text model reference. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text models are not pinned in a catalog: after installing the server bundle and any eligible GPU pack, `Install` prefetches the built-in default text model (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) into llama.cpp's Hugging Face cache via `kennembed --resolve-model` when `Model` names it or is empty, so it is available offline afterwards. It skips the fetch for `LLAMA_ARG_OFFLINE` offline installs and `SourceDir` installs. Other text models are fetched on first use through llama.cpp's Hugging Face cache or loaded directly from disk. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. Face installations require the current bundle. Call `Install` before requesting inference.
 
-Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
+Use the same model selector in `embedlocal.Options` when calling `Endpoint`. For nomic, discovery checks whether Ollama has the requested tag (`latest` by default). Face discovery selects kennembed directly. The server lists its text capability and installed face models at `/v1/models`. It resolves individual GGUF references on demand.
+
+This version of Kit requires kennembed protocol 2. Apps built with Kit v0.66.0 require protocol 1, so update apps that share a server together. If a protocol 1 server owns the data directory, discovery alone returns `ErrNotFound`. When given an executable, `Endpoint` reports the incompatible server's PID so you can stop it before starting the new server.
 
 ## Any-GGUF text models
 
@@ -105,6 +107,6 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 ## Publishing bundles
 
-`internal/embedassets.BundleTag` pins the server independently of ordinary kit updates, alongside the platform archive names, sizes, and SHA-256 digests in `internal/embedassets/bundle.go`. `embedlocal.Install` downloads the pinned release archive directly from the release download URL without calling `api.github.com`. The current pin is [v0.48.2-face.7](https://github.com/kenn-io/kit/releases/tag/v0.48.2-face.7). For future updates, dispatch `kennembed.yml` with the reviewed release tag, then update `BundleTag` and all archive sizes and SHA-256 digests in `internal/embedassets/bundle.go` from the release assets and `SHA256SUMS` after all archives and checksums are attached. The following ordinary kit release carries that pin for consumers.
+`internal/embedassets.BundleTag` pins the server independently of ordinary kit updates, alongside the platform archive names, sizes, and SHA-256 digests in `internal/embedassets/bundle.go`. `embedlocal.Install` downloads the pinned release archive directly from the release download URL without calling `api.github.com`. The current pin, [v0.48.2-face.7](https://github.com/kenn-io/kit/releases/tag/v0.48.2-face.7), only serves protocol 1 and lacks `--resolve-model`. Installing the multi-model server requires a new release and pin. For future updates, dispatch `kennembed.yml` with the reviewed release tag, then update `BundleTag` and all archive sizes and SHA-256 digests in `internal/embedassets/bundle.go` from the release assets and `SHA256SUMS` after all archives and checksums are attached. The following ordinary kit release carries that pin for consumers.
 
 The workflow builds the selected tag's exact source, checks its embedded source revision, and exercises its native executable. It packages Linux (`amd64`, `arm64`), macOS (`arm64`), and Windows (`amd64`, `arm64`) with ONNX Runtime (for faces), the pinned `llama.cpp` `b13171` libraries (`libllama`, `libllama-common`, `libggml`, `libggml-cpu`, and Metal or Vulkan backends), the compiled `libkennembed-hf` C shim library, and distribution notices. Optional NVIDIA GPU packs (`nvidia-trtrtx` for faces and `llama-cuda` for text) download on demand and are not staged into release archives. Pull requests build and exercise their checked-out candidate as workflow artifacts. No bundle workflow is required for unrelated kit releases.
