@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"image"
 	"image/png"
 	"net/http"
@@ -98,4 +99,24 @@ func TestModelsDiscoverCompleteFiles(t *testing.T) {
 		h.availableModels(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil))
 		assert.JSONEq(t, tc.response, recorder.Body.String())
 	}
+}
+
+func TestCPUTextPlacement(t *testing.T) {
+	assert.Equal(t, "CPU (ONNX Runtime)", (&cpuText{}).placement())
+	reason := errors.Join(errors.New("missing symbol a"), errors.New("missing symbol b"))
+	got := (&cpuText{reason: reason}).placement()
+	assert.Equal(t, "CPU (ONNX Runtime) because no GPU could run it: missing symbol a missing symbol b", got)
+}
+
+func TestOpenModelsAllowsNilLog(t *testing.T) {
+	library := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(library, nil, 0o600))
+	m, err := openModels(t.TempDir(), library, nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, m.Close()) }()
+	m.openText = func(string, string) (*model, error) {
+		return &model{runtime: &closeCounter{}}, nil
+	}
+	_, err = m.textModel(t.Context())
+	require.NoError(t, err)
 }

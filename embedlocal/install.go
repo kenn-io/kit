@@ -6,8 +6,8 @@
 // a 20 MB bundle allowance. When only an older complete bundle is cached, an
 // approved install downloads the pinned bundle. If the model files are complete,
 // Install returns the older bundle when approval is absent or the bundle
-// download fails. Optional model files, such as the GGUF model Linux runs on a
-// GPU, need approval too, but declining them or a failed download of only
+// download fails. Optional model files, such as the GGUF model Linux and Apple
+// silicon run on a GPU, need approval too, but declining them or a failed download of only
 // those keeps a usable installation. Failed confirmation or bundle download
 // returns an error if the context is canceled. Missing model files need approval. Set Progress to
 // draw a progress bar while files download. Launch
@@ -25,7 +25,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -52,8 +51,10 @@ type InstallOptions struct {
 	// total across the bundle and every missing model file. The first call
 	// reports zero with the total download size, and later calls follow each
 	// chunk read from the network. If an optional bundle upgrade fails, the
-	// total changes to bytes already downloaded plus remaining model bytes.
-	// Progress runs on the installing goroutine and should return quickly.
+	// total changes to bytes already downloaded plus remaining model bytes; if
+	// an optional model file fails, the total changes to bytes already
+	// downloaded. Progress runs on the installing goroutine and should return
+	// quickly.
 	Progress func(downloaded, total int64)
 }
 
@@ -138,7 +139,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		modelBytes += a.Size
 	}
 	// A complete bundle with every required model file runs without the
-	// optional ones, such as Linux's GPU model, or an upgraded bundle.
+	// optional ones, such as the GGUF GPU model, or an upgraded bundle.
 	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0
 	if ready && !older && len(missing) == 0 {
 		return result, nil
@@ -246,8 +247,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		}
 		// Required files first, so a failed optional download leaves a
 		// usable installation.
-		missing = append(embedassets.RequiredAssets(missing), slices.DeleteFunc(missing, func(a embedassets.Asset) bool { return !a.Optional })...)
-		for _, a := range missing {
+		for _, a := range orderRequiredFirst(missing) {
 			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
 				if a.Optional && ctx.Err() == nil {
 					// Optional files come last; drop their bytes from the total.
@@ -262,6 +262,23 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 		}
 	}
 	return result, nil
+}
+
+// orderRequiredFirst returns a copy of assets with required entries before
+// optional ones, preserving relative order within each group.
+func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
+	ordered := make([]embedassets.Asset, 0, len(assets))
+	for _, a := range assets {
+		if !a.Optional {
+			ordered = append(ordered, a)
+		}
+	}
+	for _, a := range assets {
+		if a.Optional {
+			ordered = append(ordered, a)
+		}
+	}
+	return ordered
 }
 
 // selectBundle prefers the pinned server, reusing the highest complete cached bundle

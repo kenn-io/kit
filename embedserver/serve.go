@@ -163,5 +163,8 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	// through cleanup.
 	embeddings.previews <- struct{}{}
 	embeddings.gate <- struct{}{}
+	if embeddings.batches != nil {
+		embeddings.batches.close()
+	}
 	return err
 }

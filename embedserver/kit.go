@@ -36,13 +36,22 @@ func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
 }
 
 func newLocal(e engine) *Local {
-	return &Local{h: &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}}
+	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
+	if b, ok := e.(batchEngine); ok {
+		// Batches hold inputs from several requests, so no one request's
+		// cancellation may stop them; close waits for them instead.
+		h.batches = newBatcher(context.Background(), b)
+	}
+	return &Local{h: h}
 }
 
 // Close releases the model engine after active calls finish.
 func (l *Local) Close() error {
 	l.h.gate <- struct{}{}
 	defer func() { <-l.h.gate }()
+	if l.h.batches != nil {
+		l.h.batches.close()
+	}
 	return l.h.engine.Close()
 }
 
@@ -57,12 +66,15 @@ func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input
 	if err := validateLocalInputs(inputs); err != nil {
 		return nil, err
 	}
-	out := make([][]float32, len(inputs))
+	texts := make([]string, len(inputs))
 	for i, input := range inputs {
-		v, _, err := l.h.embed(ctx, input.Text)
-		if err != nil {
-			return nil, err
-		}
+		texts[i] = input.Text
+	}
+	out, _, err := l.h.embedAll(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range out {
 		out[i] = normalizeDimensions(v, dims)
 	}
 	return out, nil

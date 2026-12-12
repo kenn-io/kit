@@ -52,11 +52,14 @@ with zipfile.ZipFile(archive) as source:
         (root / name).write_bytes(data)
 # Linux runs the text model on a GPU through llama.cpp's Vulkan build. ggml
 # loads libggml-vulkan.so and the best libggml-cpu-*.so for the host at runtime.
-# The installer skips archive symlinks, so stage each library under its soname.
+# Apple silicon uses the macOS build, which links its Metal backend directly.
+# The installer skips archive symlinks, so stage each library under the name
+# its dependents load it by.
 llama_release = 'b13146'
 llama = {
     ('linux', 'amd64'): ('ubuntu-vulkan-x64', 'fddf8052d740f6c072e2deff3a9e8d8194a7f6a51ef57330d97eb7f51c3db331'),
     ('linux', 'arm64'): ('ubuntu-vulkan-arm64', '7b801007e62dfe3bf4849838155e053adde77183c9f53cf0df4b6ece77999c17'),
+    ('darwin', 'arm64'): ('macos-arm64', 'e00958feecabd205a904fe6a3bab7083ec39bd47ee2915cb926d810cda1f8c32'),
 }
 if (args.os, args.arch) in llama:
     flavor, expected = llama[(args.os, args.arch)]
@@ -65,7 +68,11 @@ if (args.os, args.arch) in llama:
         subprocess.run(curl + ['--output', str(archive), 'https://github.com/ggml-org/llama.cpp/releases/download/' + llama_release + '/' + archive.name], check=True)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
         raise RuntimeError('llama.cpp SHA-256 mismatch: ' + archive.name)
-    renames = {'libllama.so.1.1.1': 'libllama.so.1', 'libggml.so.1.2.0': 'libggml.so.1', 'libggml-base.so.1.2.0': 'libggml-base.so.1', 'libggml-vulkan.so': 'libggml-vulkan.so', 'LICENSE': 'llama.cpp-LICENSE'}
+    if args.os == 'darwin':
+        renames = {name + '.' + version + '.dylib': name + '.1.dylib' for name, version in [('libllama', '1.1.1'), ('libggml', '1.2.0'), ('libggml-base', '1.2.0'), ('libggml-cpu', '1.2.0'), ('libggml-blas', '1.2.0'), ('libggml-metal', '1.2.0'), ('libggml-rpc', '1.2.0')]}
+        renames['LICENSE'] = 'llama.cpp-LICENSE'
+    else:
+        renames = {'libllama.so.1.1.1': 'libllama.so.1', 'libggml.so.1.2.0': 'libggml.so.1', 'libggml-base.so.1.2.0': 'libggml-base.so.1', 'libggml-vulkan.so': 'libggml-vulkan.so', 'LICENSE': 'llama.cpp-LICENSE'}
     staged = set()
     with tarfile.open(archive) as source:
         for member in source.getmembers():
@@ -74,24 +81,25 @@ if (args.os, args.arch) in llama:
             if target and member.isfile():
                 (root / target).write_bytes(source.extractfile(member).read())
                 staged.add(target)
-    if not set(renames.values()) <= staged or not any(name.startswith('libggml-cpu-') for name in staged):
+    if not set(renames.values()) <= staged or args.os == 'linux' and not any(name.startswith('libggml-cpu-') for name in staged):
         raise RuntimeError('llama.cpp archive is missing libraries: ' + archive.name)
-    # ggml needs GCC's OpenMP runtime, which minimal systems lack. conda-forge
-    # builds it against glibc 2.17; zstd decompresses the .conda payload.
-    gomp_subdir, gomp_package, gomp_digest = {
-        'amd64': ('linux-64', 'libgomp-16.2.0-he0feb66_7', '92a0bb350c7be6a4eedcb4e111c60aefd176018e6b1c009a6e025dbe9bbcd758'),
-        'arm64': ('linux-aarch64', 'libgomp-16.2.0-h8acb6b2_7', '4406fd67c5beeb99b9372f9bf07aa3e40ca141e337eceebac3ff64aa72799494'),
-    }[args.arch]
-    gomp = cache / (gomp_subdir + '-' + gomp_package + '.conda')
-    if not gomp.exists():
-        subprocess.run(curl + ['--output', str(gomp), 'https://conda.anaconda.org/conda-forge/' + gomp_subdir + '/' + gomp_package + '.conda'], check=True)
-    if hashlib.sha256(gomp.read_bytes()).hexdigest() != gomp_digest:
-        raise RuntimeError('libgomp SHA-256 mismatch: ' + gomp.name)
-    with zipfile.ZipFile(gomp) as source:
-        payload = subprocess.run(['zstd', '--decompress', '--stdout'], input=source.read('pkg-' + gomp_package + '.tar.zst'), stdout=subprocess.PIPE, check=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(payload)) as source:
-        (root / 'libgomp.so.1').write_bytes(source.extractfile('lib/libgomp.so.1.0.0').read())
-    shutil.copy2(pathlib.Path('.github/licenses') / 'libgomp-LICENSE', root / 'libgomp-LICENSE')
+    if args.os == 'linux':
+        # ggml needs GCC's OpenMP runtime, which minimal systems lack. conda-forge
+        # builds it against glibc 2.17; zstd decompresses the .conda payload.
+        gomp_subdir, gomp_package, gomp_digest = {
+            'amd64': ('linux-64', 'libgomp-16.2.0-he0feb66_7', '92a0bb350c7be6a4eedcb4e111c60aefd176018e6b1c009a6e025dbe9bbcd758'),
+            'arm64': ('linux-aarch64', 'libgomp-16.2.0-h8acb6b2_7', '4406fd67c5beeb99b9372f9bf07aa3e40ca141e337eceebac3ff64aa72799494'),
+        }[args.arch]
+        gomp = cache / (gomp_subdir + '-' + gomp_package + '.conda')
+        if not gomp.exists():
+            subprocess.run(curl + ['--output', str(gomp), 'https://conda.anaconda.org/conda-forge/' + gomp_subdir + '/' + gomp_package + '.conda'], check=True)
+        if hashlib.sha256(gomp.read_bytes()).hexdigest() != gomp_digest:
+            raise RuntimeError('libgomp SHA-256 mismatch: ' + gomp.name)
+        with zipfile.ZipFile(gomp) as source:
+            payload = subprocess.run(['zstd', '--decompress', '--stdout'], input=source.read('pkg-' + gomp_package + '.tar.zst'), stdout=subprocess.PIPE, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(payload)) as source:
+            (root / 'libgomp.so.1').write_bytes(source.extractfile('lib/libgomp.so.1.0.0').read())
+        shutil.copy2(pathlib.Path('.github/licenses') / 'libgomp-LICENSE', root / 'libgomp-LICENSE')
 if args.os == 'windows':
     # Use the licensed Visual Studio redistribution files, never System32 copies.
     vswhere = pathlib.Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
