@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,11 +22,9 @@ import (
 	"go.kenn.io/kit/atomicfile"
 )
 
-const revision = "e9b6763023c676ca8431644204f50c2b100d9aab"
-
 // Asset describes a download with an exact size and SHA-256 digest. Install
 // downloads optional assets, but a model is usable without them. Engine names
-// the backend that consumes the asset ("ort", "llama", or "" when shared).
+// the backend that consumes the asset ("ort" or "" when shared).
 type Asset struct {
 	Name, URL, Digest string
 	Size              int64
@@ -266,28 +263,6 @@ func retrySeconds(header string) (time.Duration, bool) {
 		return time.Duration(math.MaxInt64), true
 	}
 	return time.Duration(seconds) * time.Second, true
-}
-
-// ModelDir is the revision-specific cache directory shared with the server.
-func ModelDir(dir string) string { return modelCatalog[0].Dir(dir) }
-
-// ggufRevision pins the llama.cpp conversion of the same weights, which Linux,
-// Windows x64, and Apple silicon servers run on a GPU.
-const ggufRevision = "0188c9bf409793f810680a5a431e7b899c46104c"
-
-// ModelAssets returns the pinned downloads with their absolute URLs. Linux,
-// Windows x64, and Apple silicon add the optional GGUF model for GPU inference
-// and keep the ONNX model for the CPU.
-func ModelAssets() []Asset {
-	return modelAssetsFor(runtime.GOOS, runtime.GOARCH)
-}
-
-func supportsGGUF(goos, goarch string) bool {
-	return goos == "linux" || (goos == "darwin" && goarch == "arm64") || (goos == "windows" && goarch == "amd64")
-}
-
-func modelAssetsFor(goos, goarch string) []Asset {
-	return modelCatalog[0].AssetsFor(goos, goarch)
 }
 
 // RequiredAssets returns the assets a model cannot run without.

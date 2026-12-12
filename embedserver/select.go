@@ -28,11 +28,15 @@ const (
 // data-driven engine selection tables.
 type engineEnv struct {
 	dir            string
-	modelDir       string
+	modelName      string
 	modelFile      string
+	defaultModel   string
 	library        string
 	llamaCUDALib   string
 	trtrtxDir      string
+	batchCap       int
+	offline        bool
+	resolveHF      hfResolver
 	probe          embedgpu.Report
 	log            io.Writer
 	allowedEngines []string
@@ -93,7 +97,7 @@ func matchLlamaVulkan(r embedgpu.Report) bool {
 	if r.NVIDIA.WSL {
 		return false
 	}
-	return r.GOOS == "linux" || (r.GOOS == "windows" && r.GOARCH == "amd64")
+	return r.GOOS == "linux" || r.GOOS == "windows"
 }
 
 func matchCoreML(r embedgpu.Report) bool {
@@ -102,19 +106,11 @@ func matchCoreML(r embedgpu.Report) bool {
 
 func matchAlways(embedgpu.Report) bool { return true }
 
-// Ordered text engine selection table.
+// Ordered text engine selection table. All text inference runs on llama.cpp:
+// CUDA on all eligible NVIDIA GPUs (RTX included), Metal on Apple silicon,
+// Vulkan on bare-metal Linux/Windows (AMD, Intel, or CUDA fallback), and
+// ggml-cpu as the last resort everywhere.
 var defaultTextEngines = []textEngineSpec{
-	{
-		name:  "tensorrt-rtx",
-		pack:  packTensorRTRTX,
-		match: matchTensorRTRTX,
-		open: func(_ context.Context, env engineEnv, _ error) (textRuntime, error) {
-			if env.trtrtxDir == "" {
-				return nil, fmt.Errorf("pack %s is not installed", packTensorRTRTX)
-			}
-			return openORTTensorRTRTX(env.library, filepath.Join(env.modelDir, "model.onnx"), env.trtrtxDir, true, env.log)
-		},
-	},
 	{
 		name:  "llama-cuda",
 		pack:  packLlamaCUDA,
@@ -123,33 +119,33 @@ var defaultTextEngines = []textEngineSpec{
 			if env.llamaCUDALib == "" {
 				return nil, fmt.Errorf("pack %s is not installed", packLlamaCUDA)
 			}
-			return openLlamaCUDATextRuntime(env.dir, env.library, env.llamaCUDALib)
+			return openLlamaCUDATextRuntime(env.modelFile, env.library, env.llamaCUDALib, env.batchCap)
 		},
 	},
 	{
 		name:  "llama-metal",
 		match: matchLlamaMetal,
 		open: func(_ context.Context, env engineEnv, _ error) (textRuntime, error) {
-			return openLlamaTextRuntime(env.dir, env.library)
+			return openLlamaTextRuntime(env.modelFile, env.library, env.batchCap)
 		},
 	},
 	{
 		name:  "llama-vulkan",
 		match: matchLlamaVulkan,
 		open: func(_ context.Context, env engineEnv, _ error) (textRuntime, error) {
-			return openLlamaTextRuntime(env.dir, env.library)
+			return openLlamaTextRuntime(env.modelFile, env.library, env.batchCap)
 		},
 	},
 	{
 		name:  "cpu",
 		match: matchAlways,
 		open: func(_ context.Context, env engineEnv, priorErr error) (textRuntime, error) {
-			return openCPUText(env.modelDir, env.library, priorErr)
+			return openLlamaCPUTextRuntime(env.modelFile, env.library, priorErr)
 		},
 	},
 }
 
-// Ordered face engine selection table.
+// Ordered face engine selection table. ONNX Runtime runs faces only.
 var defaultFaceEngines = []faceEngineSpec{
 	{
 		name:  "coreml",
@@ -173,7 +169,7 @@ var defaultFaceEngines = []faceEngineSpec{
 			if env.trtrtxDir == "" {
 				return nil, fmt.Errorf("pack %s is not installed", packTensorRTRTX)
 			}
-			return openORTTensorRTRTX(env.library, env.modelFile, env.trtrtxDir, false, env.log)
+			return openORTTensorRTRTX(env.library, env.modelFile, env.trtrtxDir, env.log)
 		},
 	},
 	{
@@ -194,6 +190,8 @@ func coreML(units string) *provider {
 
 // selectTextEngine walks specs in order, trying each engine matching env.probe
 // until one opens, passing joined prior failures into the CPU fallback.
+// Model-level rejections (such as errNotEmbeddingModel) stop immediately
+// instead of retrying the same incompatible GGUF on fallback engines.
 func selectTextEngine(ctx context.Context, env engineEnv, specs []textEngineSpec) (textRuntime, error) {
 	var failures error
 	for _, spec := range specs {
@@ -203,9 +201,20 @@ func selectTextEngine(ctx context.Context, env engineEnv, specs []textEngineSpec
 		if !spec.match(env.probe) {
 			continue
 		}
+		// Each attempt loads the model natively, so a canceled caller must
+		// not start the next fallback.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		rt, err := spec.open(ctx, env, failures)
 		if err == nil {
 			return rt, nil
+		}
+		if errors.Is(err, errNotEmbeddingModel) {
+			return nil, err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
 		failures = errors.Join(failures, err)
 	}

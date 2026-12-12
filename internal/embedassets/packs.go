@@ -35,7 +35,7 @@ const (
 	// llamaRelease must match llama_release in .github/scripts/stage-onnx.py so
 	// the on-demand ggml-cuda backend stays ABI-compatible with the base
 	// archive's libggml-base.
-	llamaRelease = "b13146"
+	llamaRelease = "b13171"
 	llamaURLBase = "https://github.com/ggml-org/llama.cpp/releases/download/" + llamaRelease + "/"
 
 	packManifestSchema = 1
@@ -136,12 +136,12 @@ func GPUPackDir(bundle, name string) string {
 
 // Pinned official upstream GPU runtime packs.
 // Sources: NVIDIA PyPI (TensorRT RTX 0.5.1 plugin for ONNX Runtime 1.32.0) and
-// ggml-org/llama.cpp release b13146 (ggml-cuda backend plus CUDA runtime).
+// ggml-org/llama.cpp release b13171 (ggml-cuda backend plus CUDA runtime).
 //
 // Linux x64 pins CUDA 12.8 so PTX-only datacenter and Turing cards (T4, RTX 20,
 // A100, H100, B200, B300) run on R570+ drivers instead of requiring R620, while
 // retaining native cubins for RTX 30/40/50 (including WSL2). Linux arm64 and
-// Windows x64 pin CUDA 13.5 (the only arm64 CUDA build in b13146, and on
+// Windows x64 pin CUDA 13.5 (the only arm64 CUDA build in b13171, and on
 // Windows avoiding the March 2024 CUDA 12.4 build that predates Blackwell).
 var gpuPacks = []GPUPack{
 	{
@@ -200,14 +200,14 @@ var gpuPacks = []GPUPack{
 			{
 				Name:   "llama-" + llamaRelease + "-bin-ubuntu-cuda-12.8-x64.tar.gz",
 				URL:    llamaURLBase + "llama-" + llamaRelease + "-bin-ubuntu-cuda-12.8-x64.tar.gz",
-				Digest: "70791e56bc2887a4d1639b2080a86dfd4e47e153d3e7566e84cc75e0105594c0",
-				Size:   230880028,
+				Digest: "cf3216ad10c759152cefae78fd99ed06c3463a0fbe0ca90d03acf237cf666742",
+				Size:   231041958,
 			},
 			{
 				Name:   "cudart-llama-" + llamaRelease + "-bin-ubuntu-cuda-12.8-x64.tar.gz",
 				URL:    llamaURLBase + "cudart-llama-" + llamaRelease + "-bin-ubuntu-cuda-12.8-x64.tar.gz",
-				Digest: "413ff751602f8c267e48c8836a08092123f1173ef3d1d93e52b673f029908d23",
-				Size:   594373579,
+				Digest: "ae71fc04fd352174d58f64280ffec8fef0b082e78abab54cf32b711581878699",
+				Size:   594373580,
 			},
 		},
 	},
@@ -222,14 +222,14 @@ var gpuPacks = []GPUPack{
 			{
 				Name:   "llama-" + llamaRelease + "-bin-ubuntu-cuda-13.5-arm64.tar.gz",
 				URL:    llamaURLBase + "llama-" + llamaRelease + "-bin-ubuntu-cuda-13.5-arm64.tar.gz",
-				Digest: "456f83514d4647fb365d648ae0327a7d289de5c0bfe0c0d71467722bddf93bba",
-				Size:   229750761,
+				Digest: "8d541a7fdb7d6fc4eda2a460a8b0caadf6739deabe4e6e7b949bdb6127404932",
+				Size:   229930218,
 			},
 			{
 				Name:   "cudart-llama-" + llamaRelease + "-bin-ubuntu-cuda-13.5-arm64.tar.gz",
 				URL:    llamaURLBase + "cudart-llama-" + llamaRelease + "-bin-ubuntu-cuda-13.5-arm64.tar.gz",
-				Digest: "fc249884633aa56707bd6ca5b962fa55c0a40c7d3f00aef699bb695976abe2e1",
-				Size:   559873937,
+				Digest: "ec5da12a4374a722bf03e002b48301eee1c59d754bf90e0493ffd70049a89101",
+				Size:   559873939,
 			},
 		},
 	},
@@ -244,8 +244,8 @@ var gpuPacks = []GPUPack{
 			{
 				Name:   "llama-" + llamaRelease + "-bin-win-cuda-13.5-x64.zip",
 				URL:    llamaURLBase + "llama-" + llamaRelease + "-bin-win-cuda-13.5-x64.zip",
-				Digest: "131525629ffb25a675002e8a106d2e7f5225c74eae80a2e696d8fde6991e8b3b",
-				Size:   235825454,
+				Digest: "a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a",
+				Size:   236039904,
 			},
 			{
 				Name:   "cudart-llama-bin-win-cuda-13.5-x64.zip",
@@ -360,15 +360,35 @@ func llamaCUDADeviceSupported(goos, goarch string, nvidia embedgpu.NVIDIA, cc in
 	return nvidiaDriverAtLeast(nvidia, 13050, "620")
 }
 
-// PacksForProbe selects the on-demand GPU pack needed for the factual host
-// hardware in report. Bare-metal RTX (CC 8.6, 8.9, 12+) downloads only the
-// TensorRT RTX plugin pack; datacenter/older NVIDIA cards and WSL2 download the
-// llama.cpp CUDA backend pack.
+// PacksForProbe selects the on-demand GPU packs supported by the factual host
+// hardware in report. Every eligible NVIDIA GPU (RTX included) uses llama-cuda
+// for text; bare-metal RTX (CC 8.6, 8.9, 12+) also uses TensorRT RTX for faces.
 func PacksForProbe(report embedgpu.Report) []GPUPack {
+	var packs []GPUPack
+	if SupportsLlamaCUDA(report) {
+		if p, ok := GPUPackByName(PackLlamaCUDA, report.GOOS, report.GOARCH); ok {
+			packs = append(packs, p)
+		}
+	}
 	if SupportsTensorRTRTX(report) {
 		if p, ok := GPUPackByName(PackTensorRTRTX, report.GOOS, report.GOARCH); ok {
-			return []GPUPack{p}
+			packs = append(packs, p)
 		}
+	}
+	return packs
+}
+
+// PacksForModel selects the on-demand GPU packs useful to model on the factual
+// host hardware in report. Face models use only TensorRT RTX on bare-metal RTX;
+// text models use llama-cuda on all eligible NVIDIA GPUs (RTX included).
+func PacksForModel(model string, report embedgpu.Report) []GPUPack {
+	if IsFaceModel(model) {
+		if SupportsTensorRTRTX(report) {
+			if p, ok := GPUPackByName(PackTensorRTRTX, report.GOOS, report.GOARCH); ok {
+				return []GPUPack{p}
+			}
+		}
+		return nil
 	}
 	if SupportsLlamaCUDA(report) {
 		if p, ok := GPUPackByName(PackLlamaCUDA, report.GOOS, report.GOARCH); ok {
@@ -376,23 +396,6 @@ func PacksForProbe(report embedgpu.Report) []GPUPack {
 		}
 	}
 	return nil
-}
-
-// PacksForModel selects the on-demand GPU packs useful to model on the factual
-// host hardware in report. Face models use only TensorRT RTX on NVIDIA and run
-// on CPU elsewhere, so face-only installs skip the text-only llama-cuda pack.
-func PacksForModel(model string, report embedgpu.Report) []GPUPack {
-	if model != "" {
-		if spec, ok := LookupModel(model); ok && spec.Kind == ModelKindFace {
-			if SupportsTensorRTRTX(report) {
-				if p, ok := GPUPackByName(PackTensorRTRTX, report.GOOS, report.GOARCH); ok {
-					return []GPUPack{p}
-				}
-			}
-			return nil
-		}
-	}
-	return PacksForProbe(report)
 }
 
 // PackInstalled reports whether pack is already extracted beside bundle with
@@ -466,13 +469,19 @@ func verifyPack(bundle string, pack GPUPack, verifyContent bool) (string, error)
 // needed native shared libraries into a staging directory, writes a verified
 // manifest.json, and atomically publishes into packs/<name>/ beside bundle.
 func DownloadAndExtractPack(ctx context.Context, client *http.Client, bundle, stage string, pack GPUPack, progress io.Writer) error {
-	return downloadAndExtractPack(ctx, client, bundle, stage, pack, progress, nil)
+	return downloadAndExtractPack(ctx, client, "", bundle, stage, pack, progress, nil)
+}
+
+// ExtractPackFromDir installs pack without network access by reading and
+// verifying its pinned archives from sourceDir under their upstream file names.
+func ExtractPackFromDir(ctx context.Context, sourceDir, bundle, stage string, pack GPUPack, progress io.Writer) error {
+	return downloadAndExtractPack(ctx, nil, sourceDir, bundle, stage, pack, progress, nil)
 }
 
 func downloadAndExtractPack(
 	ctx context.Context,
 	client *http.Client,
-	bundle, stage string,
+	sourceDir, bundle, stage string,
 	pack GPUPack,
 	progress io.Writer,
 	wrapExtract func(io.Reader) io.Reader,
@@ -485,6 +494,21 @@ func downloadAndExtractPack(
 	}
 	if _, err := VerifyPack(bundle, pack); err == nil {
 		return nil
+	}
+	if sourceDir != "" {
+		var missing []Asset
+		for _, archive := range pack.Archives {
+			_, ok, err := FindSourceAsset(sourceDir, archive)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				missing = append(missing, archive)
+			}
+		}
+		if len(missing) > 0 {
+			return &MissingSourceAssetsError{SourceDir: sourceDir, Missing: missing}
+		}
 	}
 	downloadDir := filepath.Join(stage, "pack-dl-"+pack.Name)
 	if err := os.MkdirAll(downloadDir, 0o700); err != nil {
@@ -499,8 +523,14 @@ func downloadAndExtractPack(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := DownloadAsset(ctx, client, downloadDir, archive, progress, atomicfile.WithStagingDir(stage)); err != nil {
-			return fmt.Errorf("download pack %s: %w", pack.Name, err)
+		if sourceDir != "" {
+			if err := CopyVerifiedAsset(ctx, sourceDir, downloadDir, archive, progress, atomicfile.WithStagingDir(stage)); err != nil {
+				return fmt.Errorf("stage pack %s: %w", pack.Name, err)
+			}
+		} else {
+			if err := DownloadAsset(ctx, client, downloadDir, archive, progress, atomicfile.WithStagingDir(stage)); err != nil {
+				return fmt.Errorf("download pack %s: %w", pack.Name, err)
+			}
 		}
 		archivePath := filepath.Join(downloadDir, archive.Name)
 		if err := extractPackArchive(ctx, archivePath, extractDir, pack, extracted, wrapExtract); err != nil {

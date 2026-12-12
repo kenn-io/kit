@@ -34,8 +34,11 @@ func (f *fakeTextRT) infer(context.Context, []int) ([]float32, error) {
 	v[0] = 1
 	return v, nil
 }
-func (f *fakeTextRT) placement() string { return f.place }
-func (f *fakeTextRT) Close() error      { return nil }
+func (f *fakeTextRT) placement() string              { return f.place }
+func (f *fakeTextRT) tokenize(string) ([]int, error) { return []int{1}, nil }
+func (f *fakeTextRT) dimensions() int                { return 768 }
+func (f *fakeTextRT) isCPU() bool                    { return true }
+func (f *fakeTextRT) Close() error                   { return nil }
 
 type fakeGPUTextRT struct {
 	place string
@@ -46,8 +49,11 @@ func (f *fakeGPUTextRT) infer(context.Context, []int) ([]float32, error) {
 	v[0] = 1
 	return v, nil
 }
-func (f *fakeGPUTextRT) placement() string { return f.place }
-func (f *fakeGPUTextRT) Close() error      { return nil }
+func (f *fakeGPUTextRT) placement() string              { return f.place }
+func (f *fakeGPUTextRT) tokenize(string) ([]int, error) { return []int{1}, nil }
+func (f *fakeGPUTextRT) dimensions() int                { return 768 }
+func (f *fakeGPUTextRT) isCPU() bool                    { return false }
+func (f *fakeGPUTextRT) Close() error                   { return nil }
 
 func (f *fakeGPUTextRT) inferBatch(_ context.Context, ids [][]int) ([][]float32, error) {
 	out := make([][]float32, len(ids))
@@ -84,12 +90,6 @@ func (c *inputCounter) RoundTrip(req *http.Request) (*http.Response, error) {
 		c.mu.Unlock()
 	}
 	return http.DefaultTransport.RoundTrip(req)
-}
-
-func TestIsCPUTextRuntime(t *testing.T) {
-	assert.True(t, isCPUTextRuntime(&cpuText{}))
-	assert.False(t, isCPUTextRuntime(&fakeGPUTextRT{}))
-	assert.False(t, isCPUTextRuntime(&ort{providerName: tensorRTRTXProvider}))
 }
 
 func startServeWithModels(t *testing.T, ctx context.Context, m *models, onCPUText func()) (daemon.RuntimeRecord, <-chan error) {
@@ -148,13 +148,13 @@ func TestServeEngineDependentHintAndPriority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			lib := filepath.Join(t.TempDir(), "runtime")
 			require.NoError(t, os.WriteFile(lib, nil, 0o600))
-			m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
+			m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, "", embedgpu.Report{}, io.Discard)
 			require.NoError(t, err)
-			m.openText = func(string, string) (*model, error) {
+			m.openText = func(context.Context, string, string, string) (*model, error) {
 				if tc.cpu {
-					return &model{runtime: &fakeTextRT{place: "CPU (ONNX Runtime)"}, tokenizer: &tokenizer{}, cpu: true}, nil
+					return newModel(&fakeTextRT{place: "CPU (llama.cpp)"}), nil
 				}
-				return &model{runtime: &fakeGPUTextRT{place: "GPU test"}, tokenizer: &tokenizer{}, cpu: false}, nil
+				return newModel(&fakeGPUTextRT{place: "GPU test"}), nil
 			}
 
 			var lowered atomic.Int32

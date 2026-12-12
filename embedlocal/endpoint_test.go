@@ -90,7 +90,8 @@ func TestEndpointNotFound(t *testing.T) {
 		skipOllama bool
 	}{
 		{"missing", http.StatusNotFound, "", false},
-		{"incompatible", http.StatusNotFound, "2", false},
+		{"v1 server not reused", http.StatusNotFound, "1", false},
+		{"incompatible future version", http.StatusNotFound, "3", false},
 		{"skip Ollama", http.StatusOK, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +107,28 @@ func TestEndpointNotFound(t *testing.T) {
 			require.ErrorIs(t, err, ErrNotFound)
 		})
 	}
+}
+
+func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
+	ollama := httptest.NewServer(http.NotFoundHandler())
+	defer ollama.Close()
+	dir := t.TempDir()
+	localServer(t, dir, "1")
+	// A running server holds the owner lock for its whole lifetime.
+	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: Service}).AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	defer release()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = endpoint(ctx, Options{DataDir: dir, Executable: executable}, ollama.URL, 2*time.Minute)
+	require.ErrorContains(t, err, `kennembed protocol "1"`)
+	require.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()))
+	require.NotErrorIs(t, err, context.DeadlineExceeded, "an incompatible running server must fail at once, not wait for readiness")
+	launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
+	require.NoError(t, err)
+	assert.Empty(t, launches, "kit must not start a second server beside the running one")
 }
 
 func localServer(t *testing.T, dir, version string) *httptest.Server {
@@ -286,8 +309,15 @@ func waitForStartup(t *testing.T, store daemon.RuntimeStore) {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "-data-dir" {
-		os.Exit(runServer(os.Args[1:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-data-dir":
+			os.Exit(runServer(os.Args[1:]))
+		case "-resolve-model":
+			os.Exit(runResolveModelHelper(os.Args[1:]))
+		case "--probe-gpu":
+			os.Exit(1)
+		}
 	}
 	os.Exit(m.Run())
 }
@@ -296,8 +326,14 @@ func runServer(args []string) int {
 	flags := flag.NewFlagSet("server", flag.ContinueOnError)
 	dir := flags.String("data-dir", "", "")
 	listen := flags.String("listen", "", "")
+	modelFlag := flags.String("model", "", "")
 	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) || *listen != "127.0.0.1:0" {
 		return 2
+	}
+	if *modelFlag != "" {
+		if err := os.WriteFile(filepath.Join(*dir, "model.arg"), []byte(*modelFlag), 0o600); err != nil {
+			return 3
+		}
 	}
 	if err := os.WriteFile(filepath.Join(*dir, fmt.Sprintf("launch.%d", os.Getpid())), nil, 0o600); err != nil {
 		return 3
@@ -420,4 +456,26 @@ func TestEndpointRequestedModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEndpointPassesDefaultModelFlag(t *testing.T) {
+	ollama := httptest.NewServer(http.NotFoundHandler())
+	defer ollama.Close()
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	t.Cleanup(func() { waitForChildren(t, dir) })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	localGGUF := filepath.Join(dir, "custom.gguf")
+	_, err = endpoint(ctx, Options{
+		DataDir:      dir,
+		Executable:   executable,
+		DefaultModel: localGGUF,
+		SkipOllama:   true,
+	}, ollama.URL, 0)
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dir, "model.arg"))
+	require.NoError(t, err)
+	assert.Equal(t, localGGUF, string(got))
 }

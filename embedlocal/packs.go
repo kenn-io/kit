@@ -67,3 +67,12 @@ func installPacks(ctx context.Context, client *http.Client, bundle, stage string
 	}
 	return nil
 }
+
+func installPacksFromDir(ctx context.Context, sourceDir, bundle, stage string, plan packPlan, progress io.Writer) error {
+	for _, pack := range plan.missing {
+		if err := embedassets.ExtractPackFromDir(ctx, sourceDir, bundle, stage, pack, progress); err != nil {
+			return err
+		}
+	}
+	return nil
+}

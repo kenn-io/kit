@@ -24,7 +24,8 @@ type handler struct {
 	gate     chan struct{}
 	previews chan struct{}
 	log      io.Writer
-	// batches runs text for engines that batch; it is nil for the others.
+	// batches runs text for single-model test engines that implement batchEngine;
+	// multi-model *models manages a per-model batcher inside each textSlot.
 	batches *batcher
 }
 
@@ -61,6 +62,12 @@ type response struct {
 	Usage  usage  `json:"usage"`
 }
 
+// multiModelEngine is implemented by *models to load and embed arbitrary GGUF
+// models by name with model-derived dimensions.
+type multiModelEngine interface {
+	embedAllFor(ctx context.Context, name string, dims int, inputs []string) ([][]float32, []int, int, error)
+}
+
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
 	if err != nil {
@@ -76,8 +83,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	spec, ok := embedassets.LookupModel(req.Model)
-	if !ok || spec.Kind != embedassets.ModelKindText || spec.Text == nil {
+	if !embedassets.ValidTextModelName(req.Model) {
 		http.Error(w, "model not found", http.StatusNotFound)
 		return
 	}
@@ -103,23 +109,30 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "input must contain at least one string", http.StatusBadRequest)
 		return
 	}
-	if !spec.Text.ValidDimensions(req.Dimensions) {
-		http.Error(w, fmt.Sprintf("dimensions must be between 0 and %d", spec.Text.Dimensions), http.StatusBadRequest)
+	if req.Dimensions < 0 {
+		http.Error(w, "dimensions must be non-negative", http.StatusBadRequest)
 		return
 	}
 	if req.Encoding != "" && req.Encoding != "float" && req.Encoding != "base64" {
 		http.Error(w, "encoding_format must be float or base64", http.StatusBadRequest)
 		return
 	}
-	if req.Dimensions == 0 {
-		req.Dimensions = spec.Text.Dimensions
-	}
 	out, err := h.embeddings(r.Context(), req, inputs)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
 		}
-		_, _ = fmt.Fprintf(h.log, "inference failed: %v\n", err)
+		if dimErr, ok := errors.AsType[*invalidDimensionsError](err); ok {
+			http.Error(w, dimErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if errors.Is(err, errNotEmbeddingModel) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if h.log != nil {
+			_, _ = fmt.Fprintf(h.log, "inference failed: %v\n", err)
+		}
 		if load, ok := errors.AsType[*modelLoadError](err); ok {
 			http.Error(w, load.Error(), http.StatusFailedDependency)
 		} else {
@@ -141,12 +154,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) embeddings(ctx context.Context, req request, inputs []string) (response, error) {
 	out := response{Object: "list", Model: req.Model, Data: make([]item, len(inputs))}
-	vectors, tokens, err := h.embedAll(ctx, inputs)
+	vectors, tokens, dims, err := h.embedAllFor(ctx, req.Model, req.Dimensions, inputs)
 	if err != nil {
 		return out, err
 	}
 	for i, vector := range vectors {
-		vector = normalizeDimensions(vector, req.Dimensions)
+		if dims > len(vector) {
+			return out, &invalidDimensionsError{max: len(vector)}
+		}
+		vector = normalizeDimensions(vector, dims)
 		embedding := encodeEmbedding(vector, req.Encoding)
 		out.Data[i] = item{Object: "embedding", Index: i, Embedding: embedding}
 		out.Usage.Prompt += tokens[i]
@@ -155,9 +171,36 @@ func (h *handler) embeddings(ctx context.Context, req request, inputs []string) 
 	return out, nil
 }
 
-// embedAll returns one vector and token count per input. Batching engines
-// share one queue across requests; other engines take the gate per input,
-// so other requests run between batch items.
+func (h *handler) embedAllFor(ctx context.Context, modelName string, dims int, inputs []string) ([][]float32, []int, int, error) {
+	if multi, ok := h.engine.(multiModelEngine); ok {
+		return multi.embedAllFor(ctx, modelName, dims, inputs)
+	}
+	if sized, ok := h.engine.(interface{ dimensions() int }); ok {
+		maxDims := sized.dimensions()
+		if dims > maxDims {
+			return nil, nil, maxDims, &invalidDimensionsError{max: maxDims}
+		}
+		if dims == 0 {
+			dims = maxDims
+		}
+	}
+	vectors, tokens, err := h.embedAll(ctx, inputs)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if len(vectors) > 0 {
+		maxDims := len(vectors[0])
+		if dims == 0 {
+			dims = maxDims
+		} else if dims > maxDims {
+			return nil, nil, maxDims, &invalidDimensionsError{max: maxDims}
+		}
+	}
+	return vectors, tokens, dims, nil
+}
+
+// embedAll returns one vector and token count per input for single-model
+// engines. Multi-model *models runs through embedAllFor and per-model batchers.
 func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, []int, error) {
 	tokens := make([]int, len(inputs))
 	if h.batches == nil {

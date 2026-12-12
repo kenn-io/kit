@@ -8,29 +8,19 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"unsafe"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// ort owns one ONNX Runtime model session (and, for GPU text sessions, its
-// fixed-shape batch sessions) backed by the process-wide shared ortRuntime.
+// ort owns one ONNX Runtime face model session backed by the process-wide
+// shared ortRuntime. Text models run through llama.cpp instead.
 type ort struct {
 	rt           *ortRuntime
 	session      uintptr
 	providerName string
 	assignment   string
-
-	// Fixed-shape GPU text batching state (TensorRT RTX).
-	batched       bool
-	batchMu       sync.Mutex
-	batchOpts     uintptr
-	modelPathPtr  unsafe.Pointer
-	modelPathHold any // keeps the backing slice alive while batchOpts is live
-	batchSessions map[int]uintptr
-	querySession  uintptr
-	log           io.Writer
+	log          io.Writer
 }
 
 // provider names an execution provider placed ahead of the CPU, as
@@ -109,9 +99,9 @@ func openORTWith(library, model string, accel *provider) (_ *ort, err error) {
 	return o, nil
 }
 
-// openORTTensorRTRTX opens a model on NVIDIA's TensorRT RTX execution provider
-// plugin loaded into the shared ONNX Runtime 1.32.0 runtime.
-func openORTTensorRTRTX(library, model, packDir string, text bool, log io.Writer) (_ *ort, err error) {
+// openORTTensorRTRTX opens a face model on NVIDIA's TensorRT RTX execution
+// provider plugin loaded into the shared ONNX Runtime 1.32.0 runtime.
+func openORTTensorRTRTX(library, model, packDir string, log io.Writer) (_ *ort, err error) {
 	plugin, sysDeps, localDeps, err := tensorRTRTXLibraries(packDir)
 	if err != nil {
 		return nil, err
@@ -167,7 +157,7 @@ func openORTTensorRTRTX(library, model, packDir string, text bool, log io.Writer
 			if err := rt.check(rt.appendProviderV2(opts, rt.env, devices, 1, keys, values, 1)); err != nil {
 				return err
 			}
-			return o.initGPUSession(model, opts, fmt.Sprintf("%s (%s)", tensorRTRTXProvider, dev.name), text)
+			return o.initGPUSession(model, opts, fmt.Sprintf("%s (%s)", tensorRTRTXProvider, dev.name))
 		}()
 		if tryErr == nil {
 			return o, nil
@@ -196,67 +186,35 @@ func (o *ort) configureGPUOptions(opts uintptr) error {
 	return nil
 }
 
-func (o *ort) initGPUSession(model string, opts uintptr, providerName string, text bool) error {
+func (o *ort) initGPUSession(model string, opts uintptr, providerName string) error {
 	pathPtr, hold, err := modelPath(model)
 	if err != nil {
 		return err
-	}
-	var retainedOpts uintptr
-	if text {
-		if err := o.rt.check(o.rt.cloneOptions(opts, &retainedOpts)); err != nil {
-			return err
-		}
-		for _, dim := range []struct {
-			name  string
-			value int64
-		}{{"batch_size", 1}, {"sequence_length", 128}} {
-			if err := o.rt.check(o.rt.addFreeDimOverride(opts, dim.name, dim.value)); err != nil {
-				o.rt.releaseOptions(retainedOpts)
-				return err
-			}
-		}
 	}
 	var pin runtime.Pinner
 	pin.Pin(pathPtr)
 	var session uintptr
 	createErr := o.rt.check(o.rt.createSession(o.rt.env, pathPtr, opts, &session))
 	pin.Unpin()
+	runtime.KeepAlive(hold)
 	if createErr != nil {
 		if session != 0 {
 			o.rt.releaseSession(session)
 		}
-		if retainedOpts != 0 {
-			o.rt.releaseOptions(retainedOpts)
-		}
 		return createErr
 	}
-	gpu, cpu, err := o.rt.assignmentCounts(session)
+	gpu, cpuCount, err := o.rt.assignmentCounts(session)
 	if err != nil {
 		o.rt.releaseSession(session)
-		if retainedOpts != 0 {
-			o.rt.releaseOptions(retainedOpts)
-		}
 		return err
 	}
 	if gpu == 0 {
 		o.rt.releaseSession(session)
-		if retainedOpts != 0 {
-			o.rt.releaseOptions(retainedOpts)
-		}
 		return fmt.Errorf("%s accepted no GPU nodes", providerName)
 	}
 	o.providerName = providerName
-	o.assignment = fmt.Sprintf("nodes GPU=%d CPU=%d", gpu, cpu)
-	if text {
-		o.batched = true
-		o.batchOpts = retainedOpts
-		o.modelPathPtr = pathPtr
-		o.modelPathHold = hold
-		o.querySession = session
-		o.batchSessions = make(map[int]uintptr)
-	} else {
-		o.session = session
-	}
+	o.assignment = fmt.Sprintf("nodes GPU=%d CPU=%d", gpu, cpuCount)
+	o.session = session
 	return nil
 }
 
@@ -348,30 +306,9 @@ func intraOpThreads(allowed, quota, physical int) int {
 	return 0
 }
 
-func (o *ort) placement() string {
-	if o.assignment != "" {
-		return o.providerName + " (" + o.assignment + ")"
-	}
-	return o.providerName
-}
-
 func (o *ort) Close() error {
 	if o.rt == nil {
 		return nil
-	}
-	if o.querySession != 0 {
-		o.rt.releaseSession(o.querySession)
-		o.querySession = 0
-	}
-	for length, session := range o.batchSessions {
-		if session != 0 {
-			o.rt.releaseSession(session)
-		}
-		delete(o.batchSessions, length)
-	}
-	if o.batchOpts != 0 {
-		o.rt.releaseOptions(o.batchOpts)
-		o.batchOpts = 0
 	}
 	if o.session != 0 {
 		o.rt.releaseSession(o.session)
@@ -382,83 +319,7 @@ func (o *ort) Close() error {
 	return rt.release()
 }
 
-func (o *ort) tensor(values []int) (uintptr, error) {
-	var value uintptr
-	if err := o.rt.check(o.rt.createTensor(o.rt.allocator, []int64{1, int64(len(values))}, 2, 7, &value)); err != nil {
-		return 0, err
-	}
-	var data unsafe.Pointer
-	if err := o.rt.check(o.rt.tensorData(value, &data)); err != nil {
-		o.rt.releaseValue(value)
-		return 0, err
-	}
-	tensor := unsafe.Slice((*int64)(data), len(values))
-	for i := range values {
-		tensor[i] = int64(values[i])
-	}
-	return value, nil
-}
-
-func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
-	if o.batched {
-		out, err := o.inferBatch(ctx, [][]int{ids})
-		if err != nil {
-			return nil, err
-		}
-		return out[0], nil
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	values := make([]uintptr, 0, 3)
-	defer func() {
-		for _, v := range values {
-			o.rt.releaseValue(v)
-		}
-	}()
-	mask := make([]int, len(ids))
-	for i := range mask {
-		mask[i] = 1
-	}
-	for _, input := range [][]int{ids, mask, make([]int, len(ids))} {
-		value, err := o.tensor(input)
-		if err != nil {
-			return nil, err
-		}
-		values = append(values, value)
-	}
-	names := [][]byte{[]byte("input_ids\x00"), []byte("attention_mask\x00"), []byte("token_type_ids\x00"), []byte("last_hidden_state\x00")}
-	var pin runtime.Pinner
-	defer pin.Unpin()
-	pointers := make([]*byte, len(names))
-	for i := range names {
-		pin.Pin(&names[i][0])
-		pointers[i] = &names[i][0]
-	}
-	pin.Pin(&pointers[0])
-	var output uintptr
-	status := o.rt.run(o.session, 0, pointers[:3], values, 3, pointers[3:], 1, &output)
-	if output != 0 {
-		defer o.rt.releaseValue(output)
-	}
-	if err := o.rt.check(status); err != nil {
-		return nil, err
-	}
-	var data unsafe.Pointer
-	if err := o.rt.check(o.rt.tensorData(output, &data)); err != nil {
-		return nil, err
-	}
-	hidden := unsafe.Slice((*float32)(data), len(ids)*768)
-	pooled := make([]float32, 768)
-	for i := range ids {
-		for j := range pooled {
-			pooled[j] += hidden[i*768+j] / float32(len(ids))
-		}
-	}
-	return pooled, nil
-}
-
-// inferFloat reuses the runtime for image tensors and named detector outputs.
+// inferFloat runs image tensors and returns named detector/recognizer outputs.
 func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixels []float32, names []string, lengths []int) ([][]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -9,26 +9,17 @@ import (
 
 func TestModelCatalogContracts(t *testing.T) {
 	catalog := Catalog()
-	require.Len(t, catalog, 2)
+	require.Len(t, catalog, 1)
 
-	// Pin nomic-embed-text aliases, dimensions, MRL, tokenizer, and pooling.
-	for _, alias := range []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
-		spec, ok := LookupModel(alias)
-		require.True(t, ok, alias)
-		assert.Equal(t, TextModel, spec.Name)
-		assert.Equal(t, ModelKindText, spec.Kind)
-		assert.Equal(t, TextModel, spec.OllamaName)
-		require.NotNil(t, spec.Text)
-		assert.Equal(t, 768, spec.Text.Dimensions)
-		assert.Equal(t, 2048, spec.Text.MaxTokens)
-		assert.Equal(t, TokenizerWordPiece, spec.Text.Tokenizer)
-		assert.Equal(t, PoolingMean, spec.Text.Pooling)
-		assert.True(t, spec.Text.ValidDimensions(0))
-		assert.True(t, spec.Text.ValidDimensions(1))
-		assert.True(t, spec.Text.ValidDimensions(256))
-		assert.True(t, spec.Text.ValidDimensions(768))
-		assert.False(t, spec.Text.ValidDimensions(-1))
-		assert.False(t, spec.Text.ValidDimensions(769))
+	// Text models are no longer in the pinned catalog; Ollama-style aliases
+	// map to the default Hugging Face GGUF reference.
+	for _, alias := range []string{"", "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
+		_, ok := LookupModel(alias)
+		assert.False(t, ok, alias)
+		assert.True(t, IsDefaultTextAlias(alias), alias)
+		ref, isDefault := ResolveTextModelRef(alias)
+		assert.True(t, isDefault, alias)
+		assert.Equal(t, DefaultTextHFRef, ref, alias)
 	}
 	assert.Equal(t, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"}, TextAliases())
 
@@ -39,7 +30,7 @@ func TestModelCatalogContracts(t *testing.T) {
 	assert.Equal(t, ModelKindFace, face.Kind)
 	assert.Equal(t, FaceRevision, face.Revision)
 	assert.Equal(t, FaceRecipe, face.Recipe)
-	assert.Empty(t, face.OllamaName)
+	assert.True(t, IsFaceModel(FaceModel))
 	require.NotNil(t, face.Face)
 	assert.Equal(t, "yunet.onnx", face.Face.Detector.File)
 	assert.False(t, face.Face.Detector.DynamicBatch)
@@ -51,14 +42,38 @@ func TestModelCatalogContracts(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestTextSpecDiscreteAndExactDimensions(t *testing.T) {
-	exact := TextSpec{Dimensions: 1024}
-	assert.True(t, exact.ValidDimensions(0))
-	assert.True(t, exact.ValidDimensions(1024))
-	assert.False(t, exact.ValidDimensions(512))
-
-	discrete := TextSpec{Dimensions: 768, MRL: []int{128, 256, 512, 768}}
-	assert.True(t, discrete.ValidDimensions(128))
-	assert.True(t, discrete.ValidDimensions(512))
-	assert.False(t, discrete.ValidDimensions(300))
+func TestTextModelRefClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		input     string
+		wantValid bool
+		wantLocal bool
+		wantHF    bool
+		wantRef   string
+		wantDef   bool
+	}{
+		{name: "default alias", input: "nomic-embed-text", wantValid: true, wantRef: DefaultTextHFRef, wantDef: true},
+		{name: "latest alias", input: "nomic-embed-text:latest", wantValid: true, wantRef: DefaultTextHFRef, wantDef: true},
+		{name: "v1.5 alias", input: "nomic-embed-text:v1.5", wantValid: true, wantRef: DefaultTextHFRef, wantDef: true},
+		{name: "hf repo without tag", input: "Qwen/Qwen3-Embedding-0.6B-GGUF", wantValid: true, wantHF: true, wantRef: "Qwen/Qwen3-Embedding-0.6B-GGUF"},
+		{name: "hf repo with quant tag", input: "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0", wantValid: true, wantHF: true, wantRef: "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"},
+		{name: "local absolute path", input: "/models/embed.gguf", wantValid: true, wantLocal: true, wantRef: "/models/embed.gguf"},
+		{name: "local relative path", input: "./embed.GGUF", wantValid: true, wantLocal: true, wantRef: "./embed.GGUF"},
+		{name: "face model rejected as text", input: FaceModel, wantValid: false, wantRef: FaceModel},
+		{name: "bare unknown name", input: "other", wantValid: false, wantRef: "other"},
+		{name: "empty name", input: "", wantValid: false, wantRef: DefaultTextHFRef, wantDef: true},
+		{name: "hf empty tag", input: "org/model:", wantValid: false, wantRef: "org/model:"},
+		{name: "hf double slash", input: "org/sub/model", wantValid: false, wantRef: "org/sub/model"},
+		{name: "hf leading dash", input: "-org/model", wantValid: false, wantRef: "-org/model"},
+		{name: "bare .gguf extension", input: ".gguf", wantValid: false, wantRef: ".gguf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.wantValid, ValidTextModelName(tc.input))
+			assert.Equal(t, tc.wantLocal, IsLocalGGUFPath(tc.input))
+			assert.Equal(t, tc.wantHF, IsValidHFRef(tc.input))
+			ref, isDef := ResolveTextModelRef(tc.input)
+			assert.Equal(t, tc.wantRef, ref)
+			assert.Equal(t, tc.wantDef, isDef)
+		})
+	}
 }

@@ -21,7 +21,7 @@ import (
 const Service = "kit-embed"
 
 // Version identifies the server runtime protocol.
-const Version = "1"
+const Version = "2"
 
 // TextModel and FaceModel select installed model assets and server capabilities.
 const (
@@ -44,8 +44,12 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects TextModel (the default) or FaceModel.
+	// Model selects TextModel (the default), FaceModel, or any valid text model
+	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
+	// DefaultModel overrides kennembed's default text model (passed via -model
+	// when starting the server), such as a local GGUF file path or ollama:<name>.
+	DefaultModel string
 	// SkipOllama skips Ollama and discovers kennembed, starting it only when
 	// Executable is supplied.
 	SkipOllama bool
@@ -61,7 +65,7 @@ func DefaultDir() (string, error) {
 }
 
 // Endpoint returns a /v1 base URL, preferring a running Ollama to kennembed
-// unless SkipOllama is set.
+// for the default text model unless SkipOllama or DefaultModel is set.
 // With SkipOllama set, an empty Executable and no running kennembed return
 // ErrNotFound.
 // Startup follows ctx's deadline, or waits at most two minutes without one.
@@ -71,15 +75,15 @@ func Endpoint(ctx context.Context, opts Options) (string, error) {
 }
 
 func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Duration) (string, error) {
-	if opts.Model == "" {
-		opts.Model = TextModel
+	if err := validateModelSelector(opts.Model); err != nil {
+		return "", err
 	}
-	spec, ok := embedassets.LookupModel(opts.Model)
-	if !ok {
-		return "", fmt.Errorf("unknown embedding model %q", opts.Model)
+	isFace := embedassets.IsFaceModel(opts.Model)
+	discoveryModel := TextModel
+	if isFace {
+		discoveryModel = FaceModel
 	}
-	opts.Model = spec.Name
-	if spec.OllamaName != "" && !opts.SkipOllama && probeOllama(ctx, ollama, spec.OllamaName) {
+	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && opts.DefaultModel == "" && !opts.SkipOllama && probeOllama(ctx, ollama, TextModel) {
 		return ollama + "/v1", nil
 	}
 	var err error
@@ -111,7 +115,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if !ok {
 			return "", ErrNotFound
 		}
-		return modelEndpoint(ctx, rec, opts.Model)
+		return modelEndpoint(ctx, rec, discoveryModel)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -126,6 +130,12 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			if probeErr != nil {
 				err = probeErr
 			} else if held {
+				// A held owner lock means startup is in progress, unless a
+				// server of another protocol already holds it for its lifetime.
+				if err = incompatibleServer(ctx, discovery); err != nil {
+					cancel(err)
+					return rec, info, ok, err
+				}
 				joining, current = true, true
 			} else if err = startupFailure(joining, exited); err != nil {
 				cancel(err)
@@ -141,9 +151,13 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
+		args := []string{"-data-dir", opts.DataDir, "-listen", "127.0.0.1:0"}
+		if opts.DefaultModel != "" {
+			args = append(args, "-model", opts.DefaultModel)
+		}
 		err = daemon.StartDetached(ctx, daemon.StartDetachedOptions{
 			Executable: opts.Executable,
-			Args:       []string{"-data-dir", opts.DataDir, "-listen", "127.0.0.1:0"},
+			Args:       args,
 			Stderr:     log,
 			Exited:     func(err error) { exited <- err },
 		})
@@ -162,7 +176,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		}
 		return "", startupError(path, err, current)
 	}
-	return modelEndpoint(ctx, rec, opts.Model)
+	return modelEndpoint(ctx, rec, discoveryModel)
 }
 
 func probeOllama(ctx context.Context, origin, model string) bool {
@@ -200,6 +214,21 @@ func ownerHeld(ctx context.Context, store daemon.RuntimeStore) (bool, error) {
 		return true, nil
 	}
 	return false, err
+}
+
+// incompatibleServer reports a running kennembed that answers pings with
+// another protocol version. It owns the data directory until it stops, so
+// waiting for it to become compatible would only time out.
+func incompatibleServer(ctx context.Context, m daemon.Manager) error {
+	// An unreachable record belongs to a server still starting, which is the
+	// joining case, so only a live answer counts.
+	// A compatible server that became ready after the first lookup is found
+	// on the next poll.
+	rec, info, ok, _ := daemon.Discover(ctx, m.Store, m.Discover)
+	if !ok || info.Version == Version {
+		return ctx.Err()
+	}
+	return fmt.Errorf("kennembed protocol %q (pid %d) is running at %v; stop it so protocol %q can start", info.Version, info.PID, rec.Endpoint(), Version)
 }
 
 func startupFailure(joining bool, exited <-chan error) error {

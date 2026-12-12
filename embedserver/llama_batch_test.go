@@ -3,6 +3,7 @@
 package embedserver
 
 import (
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -49,7 +50,7 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	var wg sync.WaitGroup
 	for c := range callers {
 		wg.Go(func() {
-			results[c], _, errs[c] = local.h.embedAll(t.Context(), texts)
+			results[c], _, _, errs[c] = local.h.embedAllFor(t.Context(), "nomic-embed-text", 0, texts)
 		})
 	}
 	wg.Wait()
@@ -72,8 +73,8 @@ func TestNativeGPUBatchParity(t *testing.T) {
 func TestLlamaBatchRejectsOversizedCalls(t *testing.T) {
 	dir, library := nativeTextFixture(t)
 	gpu := openNativeGPUText(t, dir, library)
-	_, err := gpu.inferBatch(t.Context(), [][]int{make([]int, maxTokens), {101, 102}})
-	require.ErrorContains(t, err, "at most 2048 tokens")
+	_, err := gpu.inferBatch(t.Context(), [][]int{make([]int, gpu.maxTokens), {101, 102}})
+	require.ErrorContains(t, err, fmt.Sprintf("at most %d tokens", gpu.maxTokens))
 	_, err = gpu.inferBatch(t.Context(), make([][]int, maxBatchInputs+1))
 	require.ErrorContains(t, err, "inputs per call")
 }

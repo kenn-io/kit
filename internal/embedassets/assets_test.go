@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -214,71 +213,33 @@ func TestMissingModel(t *testing.T) {
 	}
 }
 
-func TestModelPinsDiscoveryAndLoading(t *testing.T) {
+func TestFaceCatalogDiscoveryAndLoading(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "nomic-embed-text-v1.5", revision)
-	assert.Equal(t, dir, ModelDir(root))
-	for _, platform := range []struct {
-		goos, goarch string
-		gguf         bool
-	}{
-		{"darwin", "amd64", false},
-		{"darwin", "arm64", true},
-		{"linux", "amd64", true},
-		{"linux", "arm64", true},
-		{"windows", "amd64", true},
-		{"windows", "arm64", false},
-	} {
-		goos := platform.goos + "/" + platform.goarch
-		assets := modelAssetsFor(platform.goos, platform.goarch)
-		assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/onnx/model_fp16.onnx", assets[0].URL)
-		assert.Equal(t, "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/"+revision+"/tokenizer.json", assets[1].URL)
-		if !platform.gguf {
-			assert.Len(t, assets, 2, goos)
-			continue
-		}
-		require.Len(t, assets, 3, goos)
-		assert.Equal(t, Asset{Name: "model.gguf", URL: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf", Digest: "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb", Size: 274290560, Optional: true, Engine: "llama"}, assets[2])
-	}
+	spec, ok := LookupModel(FaceModel)
+	require.True(t, ok)
+	dir := spec.Dir(root)
 
 	previousAssets := modelCatalog[0].Assets
 	digest := sha256.Sum256([]byte("valid"))
 	modelCatalog[0].Assets = []Asset{
-		{Name: "model.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5, Engine: "ort"},
-		{Name: "model.gguf", Digest: hex.EncodeToString(digest[:]), Size: 5, Optional: true, Engine: "llama"},
+		{Name: "glintr100.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5, Engine: "ort"},
+		{Name: "yunet.onnx", Digest: hex.EncodeToString(digest[:]), Size: 5, Engine: "ort"},
 	}
 	t.Cleanup(func() { modelCatalog[0].Assets = previousAssets })
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	path := filepath.Join(dir, "model.onnx")
-	require.NoError(t, os.WriteFile(path, []byte("bad"), 0o600))
-	assert.False(t, ModelAvailable(root, TextModel))
-	require.NoError(t, os.WriteFile(path, []byte("wrong"), 0o600))
-	assert.True(t, ModelAvailable(root, TextModel), "discovery checks completeness without hashing")
-	_, err := InstalledModel(root, TextModel)
-	require.ErrorContains(t, err, "missing or corrupt model.onnx")
-	require.NoError(t, os.WriteFile(path, []byte("valid"), 0o600))
-	loaded, err := InstalledModel(root, TextModel)
-	require.NoError(t, err, "the optional GGUF model is not required")
-	assert.Equal(t, dir, loaded)
-
-	_, err = InstalledAsset(root, "", "unknown.bin")
-	require.ErrorContains(t, err, TextModel+" pins no unknown.bin")
-
-	gguf := filepath.Join(dir, "model.gguf")
-	if !supportsGGUF(runtime.GOOS, runtime.GOARCH) {
-		_, err = InstalledAsset(root, TextModel, "model.gguf")
-		require.ErrorContains(t, err, "pins no model.gguf")
-		return
-	}
-	_, err = InstalledAsset(root, TextModel, "model.gguf")
-	require.ErrorContains(t, err, "model.gguf is missing or corrupt")
-	require.NoError(t, os.WriteFile(gguf, []byte("wrong"), 0o600))
-	_, err = InstalledAsset(root, TextModel, "model.gguf")
-	require.ErrorContains(t, err, "model.gguf is missing or corrupt")
-	require.NoError(t, os.WriteFile(gguf, []byte("valid"), 0o600))
-	verified, err := InstalledAsset(root, TextModel, "model.gguf")
+	recPath := filepath.Join(dir, "glintr100.onnx")
+	detPath := filepath.Join(dir, "yunet.onnx")
+	require.NoError(t, os.WriteFile(recPath, []byte("bad"), 0o600))
+	require.NoError(t, os.WriteFile(detPath, []byte("valid"), 0o600))
+	assert.False(t, ModelAvailable(root, FaceModel))
+	require.NoError(t, os.WriteFile(recPath, []byte("wrong"), 0o600))
+	assert.True(t, ModelAvailable(root, FaceModel), "discovery checks completeness without hashing")
+	_, err := InstalledModel(root, FaceModel)
+	require.ErrorContains(t, err, "missing or corrupt glintr100.onnx")
+	require.NoError(t, os.WriteFile(recPath, []byte("valid"), 0o600))
+	loaded, err := InstalledModel(root, FaceModel)
 	require.NoError(t, err)
-	assert.Equal(t, gguf, verified)
+	assert.Equal(t, dir, loaded)
 }
 
 func TestDownloadRetryAfter(t *testing.T) {

@@ -1,4 +1,4 @@
-//go:build linux || (darwin && arm64) || (windows && amd64)
+//go:build linux || (darwin && arm64) || windows
 
 package embedserver
 
@@ -51,6 +51,8 @@ func TestLlamaABIAssumptions(t *testing.T) {
 		{"contextNThreadsBatch", contextNThreadsBatch, 4, llamaContextParamsSize},
 		{"contextPoolingType", contextPoolingType, 4, llamaContextParamsSize},
 		{"contextEmbeddings", contextEmbeddings, 1, llamaContextParamsSize},
+		{"contextOffloadKQV", contextOffloadKQV, 1, llamaContextParamsSize},
+		{"contextKVUnified", contextKVUnified, 1, llamaContextParamsSize},
 	} {
 		assert.Zero(t, field.offset%field.size, "%s alignment", field.name)
 		assert.LessOrEqual(t, field.offset+field.size, field.maxS, "%s bounds", field.name)
@@ -58,7 +60,7 @@ func TestLlamaABIAssumptions(t *testing.T) {
 }
 
 func TestLlamaContextPrepareBatch(t *testing.T) {
-	c := newLlamaContext(0)
+	c := newLlamaContext(0, 16)
 	defer c.pinner.Unpin()
 	batch := c.prepareBatch([][]int{{101, 200, 102}, {101, 300}})
 	require.Equal(t, int32(5), batch.tokenCount)
@@ -86,7 +88,7 @@ func BenchmarkLlamaContextPrepareBatch(b *testing.B) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			ids := inputs(1, tc.seqs, tc.len)
-			c := newLlamaContext(0)
+			c := newLlamaContext(0, 2048)
 			defer c.pinner.Unpin()
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -273,10 +275,32 @@ func fakeLlamaAPI() (*llamaAPI, llamaDevice) {
 			nextCtx++
 			return nextCtx
 		},
+		modelVocab:    func(uintptr) uintptr { return 77 },
+		ctxTrain:      func(uintptr) int32 { return 2048 },
 		embeddingSize: func(uintptr) int32 { return 3 },
+		hasEncoder:    func(uintptr) bool { return true },
+		hasDecoder:    func(uintptr) bool { return false },
+		poolingType:   func(uintptr) int32 { return llamaPoolingMean },
+		getMemory:     func(uintptr) uintptr { return 0x88 },
+		memoryClear:   func(uintptr, bool) {},
 		freeContext:   func(uintptr) {},
 		freeModel:     func(uintptr) {},
 		encode:        func(uintptr, llamaBatch) int32 { return 0 },
+		decode:        func(uintptr, llamaBatch) int32 { return 0 },
+		vocabBOS:      func(uintptr) int32 { return 101 },
+		vocabEOS:      func(uintptr) int32 { return 102 },
+		vocabSEP:      func(uintptr) int32 { return 102 },
+		tokenize: func(_ uintptr, _ *byte, textLen int32, out *int32, maxOut int32, _ bool, _ bool) int32 {
+			n := max(textLen, 1)
+			if maxOut < n {
+				return -n
+			}
+			slice := unsafe.Slice(out, n)
+			for i := range slice {
+				slice[i] = int32(100 + i)
+			}
+			return n
+		},
 	}
 	dev := llamaDevice{handle: 0xcafe, name: "Fake GPU", backend: llamaBackend, buffer: 0xbeef}
 	return api, dev
@@ -290,7 +314,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 			require.Fail(t, "loadModel must not run without a GPU")
 			return 0
 		}
-		_, err := newLlamaText(api, dev, "model.gguf")
+		_, err := newLlamaText(api, dev, "model.gguf", 0)
 		require.ErrorIs(t, err, errLlamaUnavailable)
 		require.ErrorContains(t, err, "ggml found no "+llamaBackend+" GPU")
 	})
@@ -299,11 +323,11 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		api, dev := fakeLlamaAPI()
 		api.loadModel = func(string, llamaModelParams) uintptr { return 0 }
 		api.freeModel = func(uintptr) { assert.Fail(t, "freeModel must not run on null handle") }
-		_, err := newLlamaText(api, dev, "/tmp/model.gguf")
+		_, err := newLlamaText(api, dev, "/tmp/model.gguf", 0)
 		require.EqualError(t, err, "llama.cpp could not load model.gguf")
 
 		api.logTail = []string{"out of VRAM"}
-		_, err = newLlamaText(api, dev, "/tmp/model.gguf")
+		_, err = newLlamaText(api, dev, "/tmp/model.gguf", 0)
 		require.EqualError(t, err, "llama.cpp could not load model.gguf: out of VRAM")
 	})
 
@@ -322,22 +346,20 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		api.freeContext = func(h uintptr) { freedContexts = append(freedContexts, h) }
 		api.freeModel = func(h uintptr) { freedModels = append(freedModels, h) }
 
-		_, err := newLlamaText(api, dev, "model.gguf")
+		_, err := newLlamaText(api, dev, "model.gguf", 0)
 		require.ErrorContains(t, err, "llama.cpp could not create a context")
 		assert.Equal(t, []uintptr{1}, freedContexts)
 		assert.Equal(t, []uintptr{42}, freedModels)
 	})
 
-	t.Run("invalid embedding size fails and frees contexts and model", func(t *testing.T) {
+	t.Run("invalid embedding size fails and frees model", func(t *testing.T) {
 		for _, size := range []int32{0, -1} {
 			api, dev := fakeLlamaAPI()
-			var freedContexts, freedModels int
+			var freedModels int
 			api.embeddingSize = func(uintptr) int32 { return size }
-			api.freeContext = func(uintptr) { freedContexts++ }
 			api.freeModel = func(uintptr) { freedModels++ }
-			_, err := newLlamaText(api, dev, "model.gguf")
+			_, err := newLlamaText(api, dev, "model.gguf", 0)
 			require.ErrorContains(t, err, "invalid embedding size")
-			assert.Equal(t, llamaContexts, freedContexts)
 			assert.Equal(t, 1, freedModels)
 		}
 	})
@@ -372,7 +394,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 				}
 				return 42
 			}
-			text, err := newLlamaText(api, dev, "model.gguf")
+			text, err := newLlamaText(api, dev, "model.gguf", 0)
 			require.NoError(t, err)
 			require.NoError(t, text.Close())
 			if tc.handle == 0 {
@@ -388,11 +410,38 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		api, dev := fakeLlamaAPI()
 		dev.name = "NVIDIA A100"
 		dev.backend = llamaCUDABackend
-		text, err := newLlamaText(api, dev, "model.gguf")
+		text, err := newLlamaText(api, dev, "model.gguf", 0)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, text.Close()) }()
 		assert.Equal(t, "GPU NVIDIA A100 (llama.cpp CUDA)", text.placement())
 		assert.Equal(t, llamaCUDABatchTokens, text.batchTokens())
+		assert.False(t, text.isCPU())
+	})
+
+	t.Run("CPU backend placement, zero GPU layers, and single context", func(t *testing.T) {
+		api, _ := fakeLlamaAPI()
+		var gotNGPULayers int32 = -99
+		gotOffloadKQV := true
+		var ctxCalls int
+		api.loadModel = func(_ string, p llamaModelParams) uintptr {
+			gotNGPULayers = *(*int32)(unsafe.Add(unsafe.Pointer(&p.raw), modelNGPULayers))
+			return 42
+		}
+		api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
+			ctxCalls++
+			gotOffloadKQV = p.getBool(contextOffloadKQV)
+			return uintptr(100 + ctxCalls)
+		}
+		dev := llamaDevice{handle: 0x1, name: "CPU", backend: "CPU", isCPU: true, reason: errors.New("no GPU")}
+		text, err := newLlamaText(api, dev, "model.gguf", 0)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+		assert.True(t, text.isCPU())
+		assert.Equal(t, 0, text.batchTokens())
+		assert.Equal(t, int32(0), gotNGPULayers)
+		assert.False(t, gotOffloadKQV)
+		assert.Equal(t, 1, ctxCalls)
+		assert.Equal(t, "CPU (llama.cpp) because no GPU could run it: no GPU", text.placement())
 	})
 
 	t.Run("loadBackendLibrary is idempotent and reports failure", func(t *testing.T) {
@@ -426,10 +475,11 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 			return unsafe.Pointer(&vectors[seq][0])
 		}
 
-		text, err := newLlamaText(api, dev, "model.gguf")
+		text, err := newLlamaText(api, dev, "model.gguf", 0)
 		require.NoError(t, err)
 		assert.Equal(t, "GPU Fake GPU (llama.cpp "+llamaBackend+")", text.placement())
-		assert.False(t, isCPUTextRuntime(text))
+		assert.False(t, text.isCPU())
+		assert.Equal(t, 3, text.dimensions())
 
 		_, err = text.inferBatch(t.Context(), nil)
 		require.ErrorContains(t, err, "1 to")
@@ -437,7 +487,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		require.ErrorContains(t, err, "1 to")
 		_, err = text.inferBatch(t.Context(), [][]int{{}})
 		require.ErrorContains(t, err, "empty input")
-		_, err = text.inferBatch(t.Context(), [][]int{make([]int, maxTokens+1)})
+		_, err = text.inferBatch(t.Context(), [][]int{make([]int, text.maxTokens+1)})
 		require.ErrorContains(t, err, "at most 2048 tokens")
 
 		got, err := text.inferBatch(t.Context(), [][]int{{101, 102}, {101, 200}})
@@ -463,6 +513,199 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		require.NoError(t, text.Close())
 		assert.Equal(t, llamaContexts, freedContexts)
 		assert.Equal(t, 1, freedModels)
+	})
+}
+
+func TestLlamaPoolingFromGGUF(t *testing.T) {
+	t.Run("passes LLAMA_POOLING_TYPE_UNSPECIFIED and accepts MEAN, CLS, LAST", func(t *testing.T) {
+		for _, pt := range []int32{llamaPoolingMean, llamaPoolingCLS, llamaPoolingLast} {
+			api, dev := fakeLlamaAPI()
+			var gotPoolingParam int32 = 99
+			var gotKVUnified bool
+			api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
+				gotPoolingParam = p.getInt32(contextPoolingType)
+				gotKVUnified = p.getBool(contextKVUnified)
+				return 101
+			}
+			api.poolingType = func(uintptr) int32 { return pt }
+			text, err := newLlamaText(api, dev, "model.gguf", 0)
+			require.NoError(t, err)
+			assert.Equal(t, int32(llamaPoolingUnspecified), gotPoolingParam)
+			assert.True(t, gotKVUnified)
+			assert.Equal(t, pt, text.pooling)
+			require.NoError(t, text.Close())
+		}
+	})
+
+	t.Run("rejects NONE, RANK, and UNSPECIFIED pooling with not an embedding model", func(t *testing.T) {
+		for _, pt := range []int32{llamaPoolingNone, llamaPoolingRank, llamaPoolingUnspecified} {
+			api, dev := fakeLlamaAPI()
+			var freedCtx, freedModel int
+			api.poolingType = func(uintptr) int32 { return pt }
+			api.freeContext = func(uintptr) { freedCtx++ }
+			api.freeModel = func(uintptr) { freedModel++ }
+			_, err := newLlamaText(api, dev, "chat.gguf", 0)
+			require.ErrorIs(t, err, errNotEmbeddingModel)
+			require.ErrorContains(t, err, "not an embedding model")
+			assert.Equal(t, 1, freedCtx)
+			assert.Equal(t, 1, freedModel)
+		}
+	})
+}
+
+func TestLlamaEncodeDecodeAndMemoryClear(t *testing.T) {
+	t.Run("encoder-only calls encode and clears memory before each batch", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		api.hasEncoder = func(uintptr) bool { return true }
+		api.hasDecoder = func(uintptr) bool { return false }
+		var events []string
+		api.getMemory = func(h uintptr) uintptr { return h + 1000 }
+		api.memoryClear = func(mem uintptr, data bool) {
+			assert.True(t, data)
+			assert.NotZero(t, mem)
+			events = append(events, "clear")
+		}
+		api.encode = func(uintptr, llamaBatch) int32 {
+			events = append(events, "encode")
+			return 0
+		}
+		api.decode = func(uintptr, llamaBatch) int32 {
+			assert.Fail(t, "encoder-only model must not call decode")
+			return 0
+		}
+		vec := [3]float32{1, 0, 0}
+		api.sequenceEmbed = func(uintptr, int32) unsafe.Pointer { return unsafe.Pointer(&vec[0]) }
+
+		text, err := newLlamaText(api, dev, "bert.gguf", 0)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+		_, err = text.infer(t.Context(), []int{101, 200, 102})
+		require.NoError(t, err)
+		_, err = text.infer(t.Context(), []int{101, 300, 102})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"clear", "encode", "clear", "encode"}, events)
+	})
+
+	t.Run("decoder-only calls decode and clears memory before each batch", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		api.hasEncoder = func(uintptr) bool { return false }
+		api.hasDecoder = func(uintptr) bool { return true }
+		api.poolingType = func(uintptr) int32 { return llamaPoolingLast }
+		var events []string
+		api.getMemory = func(h uintptr) uintptr { return h + 2000 }
+		api.memoryClear = func(mem uintptr, data bool) {
+			assert.True(t, data)
+			assert.NotZero(t, mem)
+			events = append(events, "clear")
+		}
+		api.encode = func(uintptr, llamaBatch) int32 {
+			assert.Fail(t, "decoder-only model must not call encode")
+			return 0
+		}
+		api.decode = func(uintptr, llamaBatch) int32 {
+			events = append(events, "decode")
+			return 0
+		}
+		vec := [3]float32{0, 1, 0}
+		api.sequenceEmbed = func(uintptr, int32) unsafe.Pointer { return unsafe.Pointer(&vec[0]) }
+
+		text, err := newLlamaText(api, dev, "qwen3.gguf", 0)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+		_, err = text.infer(t.Context(), []int{10, 20, 30})
+		require.NoError(t, err)
+		_, err = text.infer(t.Context(), []int{40, 50})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"clear", "decode", "clear", "decode"}, events)
+	})
+
+	t.Run("encoder-decoder model is rejected", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		api.hasEncoder = func(uintptr) bool { return true }
+		api.hasDecoder = func(uintptr) bool { return true }
+		_, err := newLlamaText(api, dev, "t5.gguf", 0)
+		require.ErrorIs(t, err, errNotEmbeddingModel)
+		require.ErrorContains(t, err, "encoder-decoder")
+	})
+}
+
+func TestLlamaTokenizeFromGGUF(t *testing.T) {
+	t.Run("uses GGUF vocab, handles negative resize, truncates preserving trailing SEP/EOS", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		api.ctxTrain = func(uintptr) int32 { return 5 }
+		api.vocabSEP = func(uintptr) int32 { return 999 }
+		api.vocabEOS = func(uintptr) int32 { return 888 }
+		var calls int
+		api.tokenize = func(vocab uintptr, text *byte, textLen int32, out *int32, maxOut int32, addSpecial bool, parseSpecial bool) int32 {
+			assert.Equal(t, uintptr(77), vocab)
+			assert.True(t, addSpecial)
+			assert.True(t, parseSpecial)
+			calls++
+			// Simulate needing more space than the initial buffer on call 1.
+			want := []int32{1, 2, 3, 4, 5, 6, 7, 999}
+			if calls == 1 {
+				return -int32(len(want))
+			}
+			require.GreaterOrEqual(t, int(maxOut), len(want))
+			copy(unsafe.Slice(out, len(want)), want)
+			return int32(len(want))
+		}
+
+		text, err := newLlamaText(api, dev, "model.gguf", 0)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+
+		ids, err := text.tokenize("long input")
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls)
+		assert.Equal(t, []int{1, 2, 3, 4, 999}, ids)
+	})
+
+	t.Run("empty tokenization falls back to EOS or BOS", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		api.vocabEOS = func(uintptr) int32 { return 2 }
+		api.tokenize = func(uintptr, *byte, int32, *int32, int32, bool, bool) int32 { return 0 }
+
+		text, err := newLlamaText(api, dev, "model.gguf", 0)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+
+		ids, err := text.tokenize("")
+		require.NoError(t, err)
+		assert.Equal(t, []int{2}, ids)
+	})
+
+	t.Run("long n_ctx_train is capped to llamaMaxContextCap and batchTokens respects tunable cap", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		api.ctxTrain = func(uintptr) int32 { return 262144 }
+		api.hasEncoder = func(uintptr) bool { return false }
+		api.hasDecoder = func(uintptr) bool { return true }
+		api.poolingType = func(uintptr) int32 { return llamaPoolingLast }
+		var gotNCtx, gotNUBatch uint32
+		api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
+			gotNCtx = p.getUint32(contextNCtx)
+			gotNUBatch = p.getUint32(contextNUBatch)
+			return 101
+		}
+		text, err := newLlamaText(api, dev, "long.gguf", 1024)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+		assert.Equal(t, uint32(llamaMaxContextCap), gotNCtx)
+		assert.Equal(t, uint32(llamaCausalUBatchCap), gotNUBatch)
+		assert.Equal(t, 1024, text.batchTokens())
+	})
+
+	t.Run("non-causal decoder clamps maxTokens to n_ubatch", func(t *testing.T) {
+		api, dev := fakeLlamaAPI()
+		api.ctxTrain = func(uintptr) int32 { return 262144 }
+		api.hasEncoder = func(uintptr) bool { return false }
+		api.hasDecoder = func(uintptr) bool { return true }
+		api.poolingType = func(uintptr) int32 { return llamaPoolingMean }
+		api.getCausalAttn = func(uintptr) bool { return false }
+		text, err := newLlamaText(api, dev, "nemotron.gguf", 0)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, text.Close()) }()
+		assert.Equal(t, llamaCausalUBatchCap, text.maxTokens)
 	})
 }
 
@@ -510,25 +753,16 @@ func TestOpenTextRuntimeFallback(t *testing.T) {
 		require.ErrorIs(t, err, cpuErr)
 	})
 
-	t.Run("openGPUText marks missing or corrupt GGUF unavailable", func(t *testing.T) {
-		dir := t.TempDir()
-		_, err := openGPUText(dir, filepath.Join(t.TempDir(), "runtime"))
+	t.Run("openLlamaTextRuntime fails when llama library is missing", func(t *testing.T) {
+		_, err := openLlamaTextRuntime("missing.gguf", filepath.Join(t.TempDir(), "runtime"), 0)
 		require.ErrorIs(t, err, errLlamaUnavailable)
-		require.ErrorContains(t, err, "model.gguf is missing or corrupt")
-
-		modelDir := embedassets.ModelDir(dir)
-		require.NoError(t, os.MkdirAll(modelDir, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(modelDir, "model.gguf"), []byte("corrupt"), 0o600))
-		_, err = openGPUText(dir, filepath.Join(t.TempDir(), "runtime"))
-		require.ErrorIs(t, err, errLlamaUnavailable)
-		require.ErrorContains(t, err, "model.gguf is missing or corrupt")
 	})
 }
 
 func TestLlamaInferBatchHonorsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	c := newLlamaContext(1)
+	c := newLlamaContext(1, 16)
 	defer c.pinner.Unpin()
 	idle := make(chan *llamaContext, 1)
 	idle <- c
@@ -539,7 +773,9 @@ func TestLlamaInferBatchHonorsCanceledContext(t *testing.T) {
 				return 0
 			},
 		},
-		idle: idle,
+		maxTokens: 16,
+		useEncode: true,
+		idle:      idle,
 	}
 	for range 32 {
 		_, err := text.inferBatch(ctx, [][]int{{101, 102}})
@@ -757,38 +993,55 @@ func nativeTextFixture(t *testing.T) (dir, library string) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
 	}
+	if os.Getenv(embedassets.EnvDefaultModel) == "" {
+		staged := filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf")
+		if _, err := os.Stat(staged); err == nil {
+			t.Setenv(embedassets.EnvDefaultModel, staged)
+		}
+	}
 	return dir, library
+}
+
+func nativeTextModelPath(t *testing.T, dir string) string {
+	t.Helper()
+	if p := os.Getenv(embedassets.EnvDefaultModel); p != "" {
+		return p
+	}
+	return filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf")
 }
 
 func openNativeGPUText(t *testing.T, dir, library string) *llamaText {
 	t.Helper()
-	gpu, err := openGPUText(dir, library)
+	gguf := nativeTextModelPath(t, dir)
+	rt, err := openLlamaTextRuntime(gguf, library, 0)
 	// Skip hosts without a GPU or the GGUF model; fail anything else.
 	if errors.Is(err, errLlamaUnavailable) && os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") == "" {
 		t.Skip(err)
 	}
 	require.NoError(t, err)
+	gpu, ok := rt.(*llamaText)
+	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, gpu.Close()) })
 	return gpu
 }
 
-// TestNativeGPUParity compares llama.cpp on the GPU with ONNX Runtime on the
-// CPU and with Ollama. It skips where llama.cpp finds no GPU; set
+// TestNativeGPUParity compares llama.cpp on the GPU with llama.cpp on the CPU
+// and with Ollama. It skips where llama.cpp finds no GPU; set
 // KIT_EMBED_TEST_REQUIRE_GPU to fail instead.
 func TestNativeGPUParity(t *testing.T) {
 	dir, library := nativeTextFixture(t)
-	cached, err := embedassets.InstalledModel(dir, embedassets.TextModel)
-	require.NoError(t, err)
-	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
-	require.NoError(t, err)
+	gguf := nativeTextModelPath(t, dir)
 	gpu := openNativeGPUText(t, dir, library)
 	t.Log("nomic-embed-text runs on " + gpu.placement())
-	cpu, err := openCPUText(cached, library, nil)
+	cpu, err := openLlamaCPUTextRuntime(gguf, library, nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, cpu.Close()) }()
+	assert.True(t, cpu.isCPU())
+	assert.False(t, gpu.isCPU())
 	worst, deviation := 1.0, 0.0
 	for _, sample := range embedtest.Load(t, "testdata/ollama.json") {
-		ids := tokens.encode(sample.Input)
+		ids, err := gpu.tokenize(sample.Input)
+		require.NoError(t, err)
 		left, err := gpu.infer(t.Context(), ids)
 		require.NoError(t, err)
 		right, err := cpu.infer(t.Context(), ids)

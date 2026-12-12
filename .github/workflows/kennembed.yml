@@ -32,6 +32,11 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+      - name: Install Linux arm64 cross-compiler for HF shim
+        if: matrix.os == 'linux'
+        run: |
+          .github/actions/kit-retry/kit-retry 3 5 sudo apt-get update
+          .github/actions/kit-retry/kit-retry 3 5 sudo apt-get install -y --no-install-recommends g++-aarch64-linux-gnu
       - name: Build both architectures and package runtime dependencies
         shell: python
         run: |
@@ -86,6 +91,8 @@ jobs:
         run: .github/actions/kit-retry/kit-retry 3 5 go run .github/scripts/stage-embed-test.go
       - name: Exercise the native server and models
         working-directory: ${{ env.KIT_EMBED_TEST_SOURCE }}
+        env:
+          KIT_EMBED_TEST_REQUIRE_HF_SHIM: "1"
         run: make test-embedserver GOTESTSUM_SUITE=kennembed-${{ matrix.os }}
       - name: Upload gotestsum results
         if: failure() || github.run_attempt > 1 || hashFiles(format('{0}gotestsum/kennembed-{1}-reruns.txt', inputs.tag != '' && 'release-source/' || '', matrix.os)) != ''
