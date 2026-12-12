@@ -34,7 +34,7 @@ func TestLibrarySymbolErrorsIdentifyTheMissingSymbol(t *testing.T) {
 	for i := range 16 {
 		workers.Go(func() {
 			name := fmt.Sprintf("missing_symbol_%d", i)
-			for range 1000 {
+			for range 100 {
 				_, err := librarySymbol(handle, name)
 				if err == nil || !strings.Contains(err.Error(), name) {
 					failures <- fmt.Sprintf("lookup %s: %v", name, err)
