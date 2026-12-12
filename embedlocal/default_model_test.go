@@ -45,6 +45,7 @@ func TestEndpointRefusesServerWithOtherDefault(t *testing.T) {
 		{name: "alias matches nomic", want: "nomic-embed-text", running: embedassets.DefaultTextHFRef},
 		{name: "other default", want: "org/a:Q8_0", running: "org/b:Q8_0", refused: true},
 		{name: "arctic other default", model: ArcticXSModel, want: "org/a:Q8_0", running: "org/b:Q8_0", refused: true},
+		{name: "arctic default", model: ArcticXSModel, want: ArcticXSModel, running: ArcticXSModel},
 		{name: "unset accepts any", want: "", running: "org/b:Q8_0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

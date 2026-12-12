@@ -333,6 +333,9 @@ func canonicalDefault(model string) (string, error) {
 	if strings.TrimSpace(model) == "" {
 		return "", nil
 	}
+	if spec, ok := embedassets.LookupModel(model); ok && spec.Kind == embedassets.ModelKindText {
+		return spec.Name, nil
+	}
 	canonical, err := embedassets.CanonicalTextModel(model)
 	if err != nil {
 		return "", fmt.Errorf("DefaultModel: %w", err)
