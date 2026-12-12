@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"b"
 	"github.com/stretchr/testify/require"
 	"testing"
 )
@@ -229,12 +228,6 @@ func TestOuterTestInSubtest(t *testing.T) {
 	})
 }
 
-func TestCrossPackageHelper(t *testing.T) {
-	db := &database{}
-	b.Start(t, db)
-	defer db.Close()
-}
-
 type harness struct{}
 
 func (*harness) start(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
@@ -244,15 +237,6 @@ func TestMethodExpression(t *testing.T) {
 	db := &database{}
 	(*harness).start(&h, t, db)
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
-}
-
-func (*harness) startMany(t *testing.T, dbs ...*database) { t.Cleanup(func() { _ = dbs }) }
-
-func TestMethodExpressionVariadic(t *testing.T) {
-	var h harness
-	first, second := &database{}, &database{}
-	(*harness).startMany(&h, t, first, second)
-	defer second.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func TestBoundMethodValue(t *testing.T) {

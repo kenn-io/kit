@@ -78,7 +78,6 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   defined row type can add any method.
 - Diagnostic strings are asserted in fixture `// want` comments; change both
   together.
-- Keep `cleanuporder` opt-in, and check releases of resources passed to same-package helpers that register cleanup directly.
 - `errcollapse` and `logdrop` report only an error the function really
   drops. `errcollapse` leaves nil error results to `nilerr`. `logdrop` covers
   the logged errors `nilerr` skips, and only in a function that has an error
