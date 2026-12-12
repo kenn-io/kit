@@ -33,7 +33,7 @@ func LocalModelPath(ref string) (string, bool, error) {
 		return "", false, nil
 	}
 	if looksLikeLocalPath(trimmed) {
-		expanded, err := expandHome(trimmed)
+		expanded, err := ExpandHome(trimmed)
 		if err != nil {
 			return "", true, fmt.Errorf("model path: %w", err)
 		}
@@ -51,9 +51,10 @@ func LocalModelPath(ref string) (string, bool, error) {
 	return abs, true, nil
 }
 
-// expandHome replaces a leading ~ with the user's home directory. A model
-// path in a config file never passes through a shell that would expand it.
-func expandHome(path string) (string, error) {
+// ExpandHome replaces a leading ~, ~/ or (on Windows) ~\ with the user's home
+// directory and returns any other path unchanged. A model path in a config
+// file never passes through a shell that would expand it.
+func ExpandHome(path string) (string, error) {
 	if path != "~" && !strings.HasPrefix(path, "~/") && (runtime.GOOS != "windows" || !strings.HasPrefix(path, `~\`)) {
 		return path, nil
 	}

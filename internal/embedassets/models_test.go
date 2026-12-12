@@ -80,3 +80,15 @@ func TestTextModelRefClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalTextModelSpellsOutOllamaNames(t *testing.T) {
+	const full = "ollama:registry.ollama.ai/library/nomic-embed-text:latest"
+	for _, name := range []string{"ollama:nomic-embed-text", "ollama:library/nomic-embed-text:latest", full} {
+		got, err := CanonicalTextModel(name)
+		require.NoError(t, err)
+		assert.Equal(t, full, got, name)
+	}
+	other, err := CanonicalTextModel("ollama:nomic-embed-text:v1.5")
+	require.NoError(t, err)
+	assert.NotEqual(t, full, other)
+}

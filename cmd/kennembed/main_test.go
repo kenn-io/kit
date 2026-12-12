@@ -69,11 +69,27 @@ func TestConfigFileRelativePathsFollowTheFile(t *testing.T) {
 		DefaultModel: filepath.Join(kenn, "models", "custom.gguf"),
 	}, got)
 
-	// A ~ path is left for the server to expand.
-	writeConfig(t, filepath.Join(kenn, "kennembed.toml"), "model = \"~/models/custom.gguf\"\n")
+	// A file beside the config counts without a path-like name, from any
+	// working directory.
+	blob := filepath.Join(kenn, "blobs", "sha256-0123")
+	writeConfig(t, blob, "GGUF")
+	writeConfig(t, filepath.Join(kenn, "kennembed.toml"), "model = \"blobs/sha256-0123\"\n")
+	t.Chdir(t.TempDir())
 	code, _, _ = execute(t, nil, capture(&got))
 	require.Equal(t, 0, code)
-	assert.Equal(t, "~/models/custom.gguf", got.DefaultModel)
+	assert.Equal(t, blob, got.DefaultModel)
+
+	// A home path expands; a file whose name merely starts with ~ is beside
+	// the config like any other relative name.
+	for model, want := range map[string]string{
+		"~/models/custom.gguf": filepath.Join(home, "models", "custom.gguf"),
+		"~custom.gguf":         filepath.Join(kenn, "~custom.gguf"),
+	} {
+		writeConfig(t, filepath.Join(kenn, "kennembed.toml"), "model = \""+model+"\"\n")
+		code, _, _ = execute(t, nil, capture(&got))
+		require.Equal(t, 0, code)
+		assert.Equal(t, want, got.DefaultModel, model)
+	}
 
 	// A relative flag value is not anchored to the config file.
 	code, _, _ = execute(t, []string{"--model", "./other.gguf"}, capture(&got))
@@ -124,7 +140,9 @@ func TestServeErrorExitsOneWithoutReprinting(t *testing.T) {
 }
 
 func TestProbeGPU(t *testing.T) {
-	isolate(t)
+	// A broken config file must not stop the probe, which needs no settings.
+	home := isolate(t)
+	writeConfig(t, filepath.Join(home, ".kenn", "kennembed.toml"), "not toml [")
 	code, stdout, _ := execute(t, []string{"--probe-gpu"}, func(context.Context, embedserver.Options) error {
 		require.Fail(t, "--probe-gpu must not serve")
 		return nil

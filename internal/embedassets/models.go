@@ -169,6 +169,15 @@ func CanonicalTextModel(name string) (string, error) {
 	if IsDefaultTextAlias(trimmed) {
 		return DefaultTextHFRef, nil
 	}
+	if IsOllamaRef(trimmed) {
+		// Spell out Ollama's implicit host, namespace and tag, so
+		// ollama:nomic-embed-text and its full name compare equal.
+		n, err := ParseOllamaName(trimmed)
+		if err != nil {
+			return "", err
+		}
+		return OllamaPrefix + n.Host + "/" + n.Namespace + "/" + n.Model + ":" + n.Tag, nil
+	}
 	if path, local, err := LocalModelPath(trimmed); local {
 		return path, err
 	}

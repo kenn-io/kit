@@ -28,29 +28,43 @@ func TestDefaultModelAppliesOnlyToEmptyName(t *testing.T) {
 	require.NoError(t, os.WriteFile(custom, []byte("GGUF"), 0o600))
 	m, err := openModelsWithProbe(t.Context(), t.TempDir(), library, custom, embedgpu.Report{}, io.Discard)
 	require.NoError(t, err)
-	var loaded []string
+	// The two models return vectors of different widths, so each result
+	// shows which model served it.
 	m.openText = func(_ context.Context, _, _, name string) (*model, error) {
-		loaded = append(loaded, name)
-		return newModel(&closeCounter{dims: 768}), nil
+		if name == custom {
+			return newModel(&closeCounter{dims: 4}), nil
+		}
+		return newModel(&closeCounter{dims: 8}), nil
 	}
 	local := newLocal(m)
 	t.Cleanup(func() { assert.NoError(t, local.Close()) })
 
-	_, err = m.textModelFor(t.Context(), "")
-	require.NoError(t, err)
-	_, err = m.textModelFor(t.Context(), "nomic-embed-text")
-	require.NoError(t, err)
-	assert.Equal(t, []string{custom, "nomic-embed-text"}, loaded)
-
-	for _, body := range []string{`{"input":"x"}`, `{"model":"","input":"x"}`} {
+	for _, tc := range []struct {
+		body, model string
+		width       int
+	}{
+		{`{"input":"x"}`, custom, 4},
+		{`{"model":"","input":"x"}`, custom, 4},
+		{`{"model":"nomic-embed-text","input":"x"}`, "nomic-embed-text", 8},
+	} {
 		recorder := httptest.NewRecorder()
-		local.h.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(body)))
-		assert.Equal(t, http.StatusOK, recorder.Code, body+" "+recorder.Body.String())
+		local.h.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(tc.body)))
+		require.Equal(t, http.StatusOK, recorder.Code, tc.body+" "+recorder.Body.String())
+		var resp struct {
+			Model string `json:"model"`
+			Data  []struct {
+				Embedding []float32 `json:"embedding"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+		assert.Equal(t, tc.model, resp.Model, tc.body)
+		require.Len(t, resp.Data, 1)
+		assert.Len(t, resp.Data[0].Embedding, tc.width, tc.body)
 	}
 	vectors, err := local.Encode(t.Context(), 0, []embedclient.Input{{Role: embedconfig.RoleQuery, Text: "x"}})
 	require.NoError(t, err)
 	require.Len(t, vectors, 1)
-	assert.Equal(t, []string{custom, "nomic-embed-text"}, loaded, "Local.Encode and requests without a model reuse the loaded default")
+	assert.Len(t, vectors[0], 4, "Local.Encode uses the default")
 
 	models := httptest.NewRecorder()
 	local.h.availableModels(models, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil))

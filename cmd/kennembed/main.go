@@ -75,17 +75,19 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts, err := loadOptions(cmd)
-			if err != nil {
-				return usageError{err}
-			}
 			ctx := cmd.Context()
+			// The probe needs no settings, so a broken config file must not
+			// make it fail and silently disable GPU acceleration.
 			if probeGPU {
 				if err := json.MarshalWrite(cmd.OutOrStdout(), embedgpu.Probe(ctx)); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), err)
 					return err
 				}
 				return nil
+			}
+			opts, err := loadOptions(cmd)
+			if err != nil {
+				return usageError{err}
 			}
 			if resolveModel != "" {
 				return runResolveModel(cmd, opts.Library, resolveModel, offline)
@@ -184,11 +186,35 @@ func loadOptions(cmd *cobra.Command) (embedserver.Options, error) {
 	if fromFile("library", "library") && cfg.Library != "" && !filepath.IsAbs(cfg.Library) {
 		cfg.Library = filepath.Join(dir, cfg.Library)
 	}
-	// A ~ path is the server's to expand, not relative to the file.
-	if fromFile("model", "model") && !filepath.IsAbs(cfg.Model) && !strings.HasPrefix(cfg.Model, "~") {
-		if _, local, _ := embedassets.LocalModelPath(cfg.Model); local {
-			cfg.Model = filepath.Join(dir, cfg.Model)
+	if fromFile("model", "model") && cfg.Model != "" {
+		if err := anchorModel(&cfg.Model, dir); err != nil {
+			return embedserver.Options{}, fmt.Errorf("config %s: model: %w", path, err)
 		}
 	}
 	return embedserver.Options{Listen: cfg.Listen, DataDir: cfg.DataDir, Library: cfg.Library, DefaultModel: cfg.Model}, nil
+}
+
+// anchorModel resolves a model named in the config file. A home path expands;
+// another relative path is relative to the file when it reads as a path or
+// names a file there, such as an extensionless blobs/sha256-<hex>. Hugging
+// Face and Ollama references stay as they are.
+func anchorModel(model *string, dir string) error {
+	expanded, err := embedassets.ExpandHome(*model)
+	if err != nil {
+		return err
+	}
+	if expanded != *model || filepath.IsAbs(expanded) {
+		*model = expanded
+		return nil
+	}
+	anchored := filepath.Join(dir, *model)
+	if _, local, _ := embedassets.LocalModelPath(*model); local || regularFile(anchored) {
+		*model = anchored
+	}
+	return nil
+}
+
+func regularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info != nil && info.Mode().IsRegular()
 }
