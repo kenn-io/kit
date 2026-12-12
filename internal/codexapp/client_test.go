@@ -186,6 +186,24 @@ func TestClientCancellationAndEOF(t *testing.T) {
 	}
 }
 
+func TestStartRelativeExecutable(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(executable)
+	require.NoError(t, err)
+	processDir := t.TempDir()
+	name := "codex"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(processDir, name), data, 0o700))
+	t.Chdir(processDir)
+	t.Setenv("KIT_CODEXAPP_TEST_HELPER", "normal")
+	client, err := Start(t.Context(), "."+string(filepath.Separator)+name, t.TempDir(), DefaultLimit)
+	require.NoError(t, err)
+	client.Close()
+}
+
 func TestClientCallResult(t *testing.T) {
 	for _, tc := range []struct {
 		name, frame        string

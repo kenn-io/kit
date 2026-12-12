@@ -27,7 +27,7 @@ func terminal(v any) bool {
 }
 
 func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd, snapshotLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, snapshotLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +40,70 @@ func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
 		return nil, fmt.Errorf("discover Codex hooks: %s", loadErrors)
 	}
 	return hooks, nil
+}
+
+// WithCodexExecutable selects the Codex executable used for hook checks and approval.
+// An empty path uses codex on PATH. Relative paths are resolved from the process
+// directory when Codex starts.
+func WithCodexExecutable(ctx context.Context, path string) context.Context {
+	return codexapp.WithExecutable(ctx, path)
+}
+
+// ApproveNewCodexHooks records trust for newly installed, owned hooks after the
+// application has obtained consent. Callers must serialize hook config edits.
+// The check must report the same workspace as workspace. For Hooks items, set
+// InstallOptions.WorkspaceDir to workspace.
+// The check must run in this process; a subprocess check cannot report, so
+// approval returns an error and the hooks stay for review in /hooks.
+// The returned status reports any hooks that still need review in /hooks.
+// If the check or trust write fails after installation, a retry treats those
+// hooks as pre-existing; review them in Codex with /hooks.
+func ApproveNewCodexHooks(ctx context.Context, workspace string, install func(context.Context) error, check func(context.Context) (Status, error)) (Status, error) {
+	cwd, err := filepath.Abs(workspace)
+	if err != nil {
+		return Status{}, fmt.Errorf("resolve workspace: %w", err)
+	}
+	before, err := snapshot(ctx, cwd)
+	if err != nil {
+		return Status{}, fmt.Errorf("snapshot Codex hooks: %w", err)
+	}
+	if err := install(ctx); err != nil {
+		return Status{}, err
+	}
+	var reported []codexapp.Hook
+	saw := false
+	status, err := check(codexapp.WithHookReport(ctx, func(path string, hooks []codexapp.Hook) {
+		if path == cwd {
+			saw = true
+			reported = append(reported, hooks...)
+		}
+	}))
+	if err != nil {
+		return status, err
+	}
+	if !saw {
+		return status, fmt.Errorf("check did not report workspace %q", cwd)
+	}
+	type identity struct{ path, hash string }
+	// An identical pre-existing hook may have moved, so a count alone cannot
+	// distinguish it from a new duplicate. Leave both for review in /hooks.
+	existing := make(map[identity]bool, len(before))
+	for _, hook := range before {
+		existing[identity{hook.SourcePath, hook.CurrentHash}] = true
+	}
+	var fresh []codexapp.Hook
+	for _, hook := range newHooks(before, reported) {
+		if !existing[identity{hook.SourcePath, hook.CurrentHash}] {
+			fresh = append(fresh, hook)
+		}
+	}
+	if len(fresh) == 0 {
+		return status, nil
+	}
+	if err := trustHooks(ctx, fresh); err != nil {
+		return status, fmt.Errorf("trust Codex hooks: %w", err)
+	}
+	return check(ctx)
 }
 
 // checkWorkspaces returns the workspaces an item's Codex check reports hooks from. A
@@ -204,7 +268,7 @@ func trustHooks(ctx context.Context, hooks []codexapp.Hook) error {
 	if err != nil {
 		return err
 	}
-	client, err := codexapp.Start(ctx, "codex", cwd, codexapp.DefaultLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, codexapp.DefaultLimit)
 	if err != nil {
 		return err
 	}

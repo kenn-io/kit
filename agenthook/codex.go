@@ -81,7 +81,7 @@ func transientCodexError(err error) bool {
 }
 
 func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string, error) {
-	client, err := codexapp.Start(ctx, "codex", cwd, codexAttemptLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, codexAttemptLimit)
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check Codex app-server startup and retry")
 		return state, reason, step, err
@@ -162,7 +162,7 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 
 func codexFailure(err error, step string) (CheckState, string, string) {
 	if errors.Is(err, exec.ErrNotFound) {
-		step = "Install Codex and make it available on PATH"
+		step = "Check the Codex executable path or PATH"
 	}
 	return CheckUnknown, err.Error(), step
 }
