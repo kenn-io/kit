@@ -119,8 +119,7 @@ type component struct {
 type release struct {
 	pos      token.Pos
 	object   types.Object
-	deferred bool
-	cleanup  bool // registered with t.Cleanup, which runs after the helper's cleanup when registered first
+	deferred bool // otherwise registered with t.Cleanup, which runs after the helper's cleanup when registered first
 }
 
 func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, body *ast.BlockStmt) {
@@ -161,7 +160,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 					recv, offset := astutil.TestingCallReceiver(pass, call)
 					if tests[astutil.IdentObject(pass, recv)] && len(call.Args) == offset+1 {
 						for _, obj := range cleanupReleases(pass, call.Args[offset]) {
-							releases = append(releases, release{pos: call.Pos(), object: obj, cleanup: true})
+							releases = append(releases, release{pos: call.Pos(), object: obj})
 						}
 					}
 				}
@@ -202,7 +201,7 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 			}
 			if r.deferred {
 				pass.Reportf(r.pos, "use t.Cleanup instead of defer, registered before starting the component")
-			} else if r.cleanup && r.pos > c.pos {
+			} else if r.pos > c.pos {
 				pass.Reportf(r.pos, "register resource cleanup before starting the component")
 			} else {
 				continue

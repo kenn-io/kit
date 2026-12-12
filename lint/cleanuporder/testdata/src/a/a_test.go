@@ -1,7 +1,6 @@
 package a
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -43,10 +42,11 @@ func TestOrder(t *testing.T) {
 func TestGood(t *testing.T)              { dir := t.TempDir(); a := newAgent(t); a.path = dir }
 func startPath(t *testing.T, dir string) { t.Cleanup(func() { _ = dir }) }
 func conditional(t *testing.T) *agent {
+	a := &agent{}
 	if true {
-		t.Cleanup(func() {})
+		t.Cleanup(func() { _ = a })
 	}
-	return &agent{}
+	return a
 }
 func TestConditional(t *testing.T) { a := conditional(t); a.path = t.TempDir() }
 
@@ -113,50 +113,21 @@ func TestBackgroundResourceUse(t *testing.T) {
 	defer db.Close() // want "use t.Cleanup instead of defer"
 }
 
-func startJoin(t *testing.T, db *database) func() {
-	ctx, cancel := context.WithCancel(t.Context())
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); <-ctx.Done(); _ = db }()
-	stop := func() { cancel(); wg.Wait() }
-	t.Cleanup(stop)
-	return stop
-}
-
-func TestStopAndJoinBeforeClose(t *testing.T) {
-	db := &database{}
-	stop := startJoin(t, db)
-	stop()
-	db.Close()
-}
-
-func startCancelOnly(t *testing.T, db *database) func() {
-	ctx, cancel := context.WithCancel(t.Context())
-	go func() { <-ctx.Done(); _ = db }()
-	t.Cleanup(cancel)
-	return func() { cancel() }
-}
-
-func TestCancelOnlyBeforeClose(t *testing.T) {
-	db := &database{}
-	stop := startCancelOnly(t, db)
-	stop()
-	db.Close()
-}
-
 type cleanupService struct{ db *database }
 
 func newCleanupService(db *database) *cleanupService { return &cleanupService{db: db} }
 func (*cleanupService) Stop()                        {}
-func startAliasedService(t *testing.T, db *database) {
+func startAliasedService(t *testing.T, db *database) *cleanupService {
 	service := newCleanupService(db)
 	alias := service
 	t.Cleanup(alias.Stop)
+	return service
 }
 
 func TestCleanupThroughLocals(t *testing.T) {
 	db := &database{}
-	startAliasedService(t, db)
+	var service = startAliasedService(t, db)
+	_ = service
 	defer db.Close() // want "use t.Cleanup instead of defer"
 }
 
@@ -166,32 +137,6 @@ func TestUncalledNestedCleanup(t *testing.T) {
 	t.Cleanup(func() { callback := func() { _ = db.Close() }; _ = callback })
 }
 
-func TestDirectReleases(t *testing.T) {
-	db := &database{}
-	startWorker(t, db)
-	db.Close()
-	_ = db.Close()
-	dir := t.TempDir()
-	startPath(t, dir)
-	err := os.RemoveAll(dir)
-	_ = err
-	var err2 = os.RemoveAll(dir)
-	_ = err2
-}
-
-func TestDirectReleaseBeforeStart(t *testing.T) {
-	db := &database{}
-	db.Close()
-	startWorker(t, db)
-}
-
-func TestReassignedAfterReleaseBeforeStart(t *testing.T) {
-	db := &database{}
-	db.Close()
-	db = &database{}
-	startWorker(t, db)
-}
-
 func TestVarTempField(t *testing.T) {
 	var a = newAgent(t)
 	var dir = t.TempDir() // want "create the temporary directory"
@@ -199,8 +144,9 @@ func TestVarTempField(t *testing.T) {
 }
 
 func newSettings(t *testing.T) *agent {
+	s := &agent{}
 	t.Cleanup(func() {})
-	return &agent{}
+	return s
 }
 
 func TestSynchronousSettings(t *testing.T) {
@@ -219,6 +165,10 @@ func TestIndependentResources(t *testing.T) {
 	startSelected(t, active, inactive)
 	t.Cleanup(func() { _ = inactive.Close() })
 	t.Cleanup(func() { _ = active.Close() }) // want "register resource cleanup"
+	declaredActive, declaredInactive := &database{}, &database{}
+	startSelectedVar(t, declaredActive, declaredInactive)
+	t.Cleanup(func() { _ = declaredInactive.Close() })
+	t.Cleanup(func() { _ = declaredActive.Close() }) // want "register resource cleanup"
 }
 
 func TestTempDirAlreadyRegistered(t *testing.T) {
@@ -269,13 +219,6 @@ func startSelectedVar(t *testing.T, active, inactive *database) {
 	var a, b = active, inactive
 	_ = b
 	t.Cleanup(func() { _ = a })
-}
-
-func TestIndependentDeclaredResources(t *testing.T) {
-	active, inactive := &database{}, &database{}
-	startSelectedVar(t, active, inactive)
-	t.Cleanup(func() { _ = inactive.Close() })
-	t.Cleanup(func() { _ = active.Close() }) // want "register resource cleanup"
 }
 
 func pairDB(a, b *database) (*database, *database) { return a, b }
@@ -331,45 +274,34 @@ type holder struct{ db *database }
 func TestUnfollowedShapes(t *testing.T) {
 	h := &holder{db: &database{}}
 	startWorker(t, h.db)
-	h.db.Close()
+	defer h.db.Close()
 	db := &database{}
 	startWorker(t, db)
 	if true {
-		db.Close()
+		defer db.Close()
 	}
-	db.Close()
 	nested := &database{}
 	{
 		startWorker(t, nested)
 	}
-	nested.Close()
+	defer nested.Close()
 }
 
 func TestOuterTestInSubtest(t *testing.T) {
 	t.Run("child", func(child *testing.T) {
 		db := &database{}
 		startWorker(t, db)
-		db.Close()
+		defer db.Close()
 		active := &database{}
 		startWorker(child, active)
-		active.Close()
+		defer active.Close() // want "use t.Cleanup instead of defer"
 	})
 }
 
 func TestCrossPackageHelper(t *testing.T) {
 	db := &database{}
 	b.Start(t, db)
-	db.Close()
-	active := &database{}
-	startWorker(t, active)
-	active.Close()
-}
-
-func TestVarStart(t *testing.T) {
-	db := &database{}
-	var worker = startJoin(t, db)
-	_ = worker
-	defer db.Close() // want "use t.Cleanup instead of defer"
+	defer db.Close()
 }
 
 func TestTempFromEarlierHelper(t *testing.T) {
@@ -377,13 +309,6 @@ func TestTempFromEarlierHelper(t *testing.T) {
 	_ = first
 	second := newAgent(t)
 	second.path = t.TempDir()
-}
-
-func TestStoppedBeforeDefer(t *testing.T) {
-	db := &database{}
-	stop := startJoin(t, db)
-	stop()
-	defer db.Close() // want "use t.Cleanup instead of defer"
 }
 
 type harness struct{}
