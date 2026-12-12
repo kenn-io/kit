@@ -251,18 +251,31 @@ func litCalls(lit *ast.FuncLit) []*ast.CallExpr {
 // stopsBeforeRelease reports whether a stop that always runs precedes the
 // release of obj in a closure. A release that may not run still counts as one.
 func stopsBeforeRelease(pass *analysis.Pass, lit *ast.FuncLit, obj types.Object, stops func(*ast.CallExpr) bool) bool {
-	for _, s := range lit.Body.List {
-		always := nestedStatementCalls(s, false)
-		for _, call := range nestedStatementCalls(s, true) {
-			if released(pass, call) == obj {
-				return false
-			}
-			if stops(call) && slices.Contains(always, call) {
-				return true
-			}
+	calls, always := executionOrder(lit)
+	for _, call := range calls {
+		if released(pass, call) == obj {
+			return false
+		}
+		if stops(call) && slices.Contains(always, call) {
+			return true
 		}
 	}
 	return false
+}
+
+// executionOrder returns a closure's calls in the order they run, with deferred calls last in reverse, and the calls that always run.
+func executionOrder(lit *ast.FuncLit) (calls, always []*ast.CallExpr) {
+	var deferred []*ast.CallExpr
+	for _, s := range lit.Body.List {
+		if d, ok := s.(*ast.DeferStmt); ok {
+			deferred = append(deferred, d.Call)
+			continue
+		}
+		calls = append(calls, nestedStatementCalls(s, true)...)
+		always = append(always, nestedStatementCalls(s, false)...)
+	}
+	slices.Reverse(deferred)
+	return append(calls, deferred...), append(always, deferred...)
 }
 
 // ifInit returns an if statement's init statement, which always runs, in place of the branches, which may not.
@@ -281,7 +294,7 @@ func nestedStatementCalls(stmt ast.Stmt, all bool) []*ast.CallExpr {
 	}
 	switch stmt.(type) {
 	case *ast.ExprStmt, *ast.AssignStmt:
-	case *ast.IfStmt:
+	case *ast.IfStmt, *ast.DeferStmt:
 		if !all {
 			return nil
 		}
