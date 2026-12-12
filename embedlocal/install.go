@@ -94,8 +94,10 @@ const (
 
 // defaultModelDownloadBytes approximates the default nomic GGUF model download
 // size for confirmation prompts before running kennembed -resolve-model.
-const defaultModelDownloadBytes = 274_290_560
-const granite30MDownloadBytes = 62_523_136
+const (
+	defaultModelDownloadBytes = 274_290_560
+	granite30MDownloadBytes   = 62_523_136
+)
 
 const (
 	installLockPrefix  = "kit-embed-install"
