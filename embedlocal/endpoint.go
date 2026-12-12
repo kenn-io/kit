@@ -25,6 +25,13 @@ const Service = "kit-embed"
 // Version identifies the server runtime protocol.
 const Version = "2"
 
+// ProtocolMetadataKey identifies the multi-model protocol in runtime records.
+const ProtocolMetadataKey = "embed_protocol"
+
+func compatible(rec daemon.RuntimeRecord, info daemon.PingInfo) bool {
+	return rec.Metadata[ProtocolMetadataKey] == Version && (info.Version == "1" || info.Version == Version)
+}
+
 // TextModel, ArcticXSModel, and FaceModel select model assets and capabilities.
 const (
 	TextModel     = embedassets.TextModel
@@ -127,9 +134,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			RequirePIDAlive: true,
 			Probe:           daemon.ProbeOptions{ExpectedService: Service},
 		},
-		Compatible: func(_ daemon.RuntimeRecord, info daemon.PingInfo) bool {
-			return info.Version == Version
-		},
+		Compatible: compatible,
 	}
 	if opts.Executable == "" {
 		rec, _, ok, err := manager.Find(ctx)
@@ -246,7 +251,7 @@ func ownerHeld(ctx context.Context, store daemon.RuntimeStore) (bool, error) {
 }
 
 // incompatibleServer reports a running kennembed that answers pings with
-// another protocol version. It owns the data directory until it stops, so
+// an incompatible protocol. It owns the data directory until it stops, so
 // waiting for it to become compatible would only time out.
 func incompatibleServer(ctx context.Context, m daemon.Manager, model string) error {
 	// An unreachable record belongs to a server still starting, which is the
@@ -254,7 +259,7 @@ func incompatibleServer(ctx context.Context, m daemon.Manager, model string) err
 	// A compatible server that became ready after the first lookup is found
 	// on the next poll.
 	rec, info, ok, _ := daemon.Discover(ctx, m.Store, m.Discover)
-	if !ok || info.Version == Version {
+	if !ok || compatible(rec, info) {
 		return ctx.Err()
 	}
 	return fmt.Errorf("kennembed protocol %q (pid %d), model %s: %w", info.Version, rec.PID, model, &RestartRequiredError{PID: rec.PID})

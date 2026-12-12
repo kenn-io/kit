@@ -151,6 +151,26 @@ func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
 	assert.Empty(t, launches, "kit must not start a second server beside the running one")
 }
 
+func TestEndpointRejectsVersionTwoWithoutMetadata(t *testing.T) {
+	dir := t.TempDir()
+	server := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: Version}))
+	defer server.Close()
+	ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	require.NoError(t, err)
+	store := daemon.RuntimeStore{Dir: dir, Prefix: Service}
+	_, err = store.Write(daemon.NewRuntimeRecord(Service, Version, ep))
+	require.NoError(t, err)
+	release, err := store.AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	defer release()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	_, err = endpoint(t.Context(), Options{DataDir: dir, Executable: executable, SkipOllama: true}, "", time.Second)
+	var restart *RestartRequiredError
+	require.ErrorAs(t, err, &restart)
+	assert.Equal(t, os.Getpid(), restart.PID)
+}
+
 func localServer(t *testing.T, dir, version string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -159,7 +179,11 @@ func localServer(t *testing.T, dir, version string) *httptest.Server {
 	t.Cleanup(server.Close)
 	ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
 	require.NoError(t, err)
-	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(daemon.NewRuntimeRecord(Service, version, ep))
+	record := daemon.NewRuntimeRecord(Service, version, ep)
+	if version == Version {
+		record.Metadata = map[string]string{ProtocolMetadataKey: Version}
+	}
+	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(record)
 	require.NoError(t, err)
 	return server
 }
@@ -401,7 +425,9 @@ func runServer(args []string) int {
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	defer func() { server.Close(); <-done }()
-	_, err = (daemon.RuntimeStore{Dir: *dir, Prefix: Service}).Write(daemon.NewRuntimeRecord(Service, Version, daemon.Endpoint{Network: daemon.NetworkTCP, Address: listener.Addr().String()}))
+	record := daemon.NewRuntimeRecord(Service, Version, daemon.Endpoint{Network: daemon.NetworkTCP, Address: listener.Addr().String()})
+	record.Metadata = map[string]string{ProtocolMetadataKey: Version}
+	_, err = (daemon.RuntimeStore{Dir: *dir, Prefix: Service}).Write(record)
 	if err != nil {
 		return 6
 	}
@@ -460,6 +486,7 @@ func TestEndpointRequestedModel(t *testing.T) {
 			ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
 			require.NoError(t, err)
 			record := daemon.NewRuntimeRecord(Service, Version, ep)
+			record.Metadata = map[string]string{ProtocolMetadataKey: Version}
 			_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(record)
 			require.NoError(t, err)
 			result, err := endpoint(t.Context(), Options{DataDir: dir, Model: tc.model, SkipOllama: true}, "", time.Second)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.kenn.io/kit/daemon"
@@ -112,7 +113,16 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	}
 	defer listener.Close()
 	ep.Address = listener.Addr().String()
-	record := daemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, ep)
+	defaultModel := strings.TrimSpace(opts.DefaultModel)
+	if defaultModel == "" {
+		defaultModel = strings.TrimSpace(os.Getenv(embedassets.EnvDefaultModel))
+	}
+	version := embedlocal.Version
+	if defaultModel == "" || defaultModel == embedassets.DefaultTextHFRef {
+		version = "1"
+	}
+	record := daemon.NewRuntimeRecord(embedlocal.Service, version, ep)
+	record.Metadata = map[string]string{embedlocal.ProtocolMetadataKey: embedlocal.Version}
 	ping := daemon.NewPingHandler(daemon.PingHandlerOptions{Service: record.Service, Version: record.Version, PID: record.PID})
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
