@@ -8,6 +8,8 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"go.kenn.io/kit/consolewindow"
@@ -32,6 +34,13 @@ type Client struct {
 // Start launches Codex and completes its initialization handshake.
 // The caller context and limit bound the whole client lifetime.
 func Start(ctx context.Context, executable, cwd string, limit time.Duration) (*Client, error) {
+	if !filepath.IsAbs(executable) && strings.ContainsAny(executable, string(filepath.Separator)+"/") {
+		path, err := filepath.Abs(executable)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Codex executable: %w", err)
+		}
+		executable = path
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	cmd := consolewindow.CommandContext(ctx, executable, "app-server", "--stdio")
 	cmd.Dir = cwd

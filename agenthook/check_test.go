@@ -474,7 +474,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				assert.Contains(t, result.NextStep, "app-server startup")
 			}
 			if tc.mode == "missing-cli" {
-				assert.Contains(t, result.NextStep, "Install Codex")
+				assert.Equal(t, "Check the Codex executable path or PATH", result.NextStep)
 			}
 			if tc.want == CheckOK {
 				assert.Contains(t, result.Reason, "this process can find their command")
