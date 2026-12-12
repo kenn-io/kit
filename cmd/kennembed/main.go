@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"go.kenn.io/kit/embedserver"
+	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
 )
 
@@ -23,10 +25,15 @@ func run(args []string, serve func(context.Context, embedserver.Options) error) 
 	flags.SetOutput(os.Stderr)
 	var opts embedserver.Options
 	var probeGPU bool
+	var resolveModel string
+	var offline bool
 	flags.StringVar(&opts.Listen, "listen", "", "loopback listen address (default 127.0.0.1:0)")
 	flags.StringVar(&opts.DataDir, "data-dir", "", "data directory (default embedserver.DefaultDir)")
 	flags.StringVar(&opts.Library, "library", "", "ONNX Runtime library path (default beside the executable)")
+	flags.StringVar(&opts.DefaultModel, "model", "", "default text model (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]; default $KENNEMBED_MODEL)")
 	flags.BoolVar(&probeGPU, "probe-gpu", false, "print host GPU facts as JSON and exit")
+	flags.StringVar(&resolveModel, "resolve-model", "", "resolve (and download unless -offline) a text model to its local GGUF path and exit")
+	flags.BoolVar(&offline, "offline", false, "disable network access during -resolve-model")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -43,6 +50,28 @@ func run(args []string, serve func(context.Context, embedserver.Options) error) 
 
 	if probeGPU {
 		if err := json.MarshalWrite(os.Stdout, embedgpu.Probe(ctx)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+
+	if resolveModel != "" {
+		library := opts.Library
+		if library == "" {
+			exe, err := os.Executable()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			library = filepath.Join(filepath.Dir(exe), embedassets.LibraryName())
+		}
+		resolved, err := embedserver.ResolveModel(ctx, library, resolveModel, offline)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if _, err := fmt.Fprintln(os.Stdout, resolved); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}

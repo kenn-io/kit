@@ -59,18 +59,14 @@ type ortRuntime struct {
 	setIntraOp               func(uintptr, int32) uintptr                                                            // 24
 	createTensor             func(uintptr, []int64, uintptr, int32, *uintptr) uintptr                                // 48
 	tensorData               func(uintptr, *unsafe.Pointer) uintptr                                                  // 51
-	tensorShapeElementCount  func(uintptr, *uintptr) uintptr                                                         // 64
-	tensorTypeAndShape       func(uintptr, *uintptr) uintptr                                                         // 65
 	allocatorFree            func(uintptr, unsafe.Pointer) uintptr                                                   // 76
 	getAllocator             func(*uintptr) uintptr                                                                  // 78
 	releaseEnv               func(uintptr)                                                                           // 92
 	releaseStatus            func(uintptr)                                                                           // 93
 	releaseSession           func(uintptr)                                                                           // 95
 	releaseValue             func(uintptr)                                                                           // 96
-	releaseTensorShapeInfo   func(uintptr)                                                                           // 99
 	releaseOptions           func(uintptr)                                                                           // 100
 	endProfiling             func(uintptr, uintptr, **byte) uintptr                                                  // 110
-	addFreeDimOverride       func(uintptr, string, int64) uintptr                                                    // 124
 	addSessionConfig         func(uintptr, string, string) uintptr                                                   // 130
 	appendProvider           func(uintptr, string, []*byte, []*byte, uintptr) uintptr                                // 216
 	getKeyValue              func(uintptr, string) string                                                            // 297
@@ -154,18 +150,14 @@ func openORTRuntime(library string) (_ *ortRuntime, err error) {
 	purego.RegisterFunc(&rt.setIntraOp, api[24])
 	purego.RegisterFunc(&rt.createTensor, api[48])
 	purego.RegisterFunc(&rt.tensorData, api[51])
-	purego.RegisterFunc(&rt.tensorShapeElementCount, api[64])
-	purego.RegisterFunc(&rt.tensorTypeAndShape, api[65])
 	purego.RegisterFunc(&rt.allocatorFree, api[76])
 	purego.RegisterFunc(&rt.getAllocator, api[78])
 	purego.RegisterFunc(&rt.releaseEnv, api[92])
 	purego.RegisterFunc(&rt.releaseStatus, api[93])
 	purego.RegisterFunc(&rt.releaseSession, api[95])
 	purego.RegisterFunc(&rt.releaseValue, api[96])
-	purego.RegisterFunc(&rt.releaseTensorShapeInfo, api[99])
 	purego.RegisterFunc(&rt.releaseOptions, api[100])
 	purego.RegisterFunc(&rt.endProfiling, api[110])
-	purego.RegisterFunc(&rt.addFreeDimOverride, api[124])
 	purego.RegisterFunc(&rt.addSessionConfig, api[130])
 	purego.RegisterFunc(&rt.appendProvider, api[216])
 	purego.RegisterFunc(&rt.getKeyValue, api[297])

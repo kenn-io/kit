@@ -16,16 +16,17 @@ type Status struct {
 	OllamaAvailable bool
 	// Installing means an installer holds the lock and has staged approved work.
 	Installing bool
-	// DownloadBytes estimates downloads for missing files and a pinned bundle
-	// upgrade. Zero means a suitable bundle and selected model files are present;
-	// Install still verifies model contents before reuse.
+	// DownloadBytes estimates downloads for missing pinned files and a pinned
+	// bundle upgrade. Zero means a suitable bundle and any pinned model files
+	// are present; Install still verifies contents before reuse. Text GGUF
+	// models are resolved through llama.cpp's Hugging Face cache on demand.
 	DownloadBytes int64
 }
 
 // Inspect checks the selected model without waiting for an installer or downloading.
-// For text, it probes local Ollama for at most 500 milliseconds unless SkipOllama
-// is set. The snapshot is advisory; another installer can publish files later.
-// DataDir defaults to DefaultDir. Executable is ignored.
+// For the default text model, it probes local Ollama for at most 500 milliseconds
+// unless SkipOllama is set. The snapshot is advisory; another installer can
+// publish files later. DataDir defaults to DefaultDir. Executable is ignored.
 func Inspect(ctx context.Context, opts Options) (Status, error) {
 	return inspect(ctx, opts, "http://127.0.0.1:11434")
 }
@@ -46,7 +47,7 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	modelDir, assets, err := embedassets.SelectedModel(dir, opts.Model)
+	modelDir, assets, err := pinnedAssetsForInstall(dir, opts.Model)
 	if err != nil {
 		return Status{}, err
 	}
@@ -74,19 +75,17 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 	if !ready || older {
 		status.DownloadBytes += bundleDownloadBytes
 	}
-	missing, err := embedassets.MissingModel(modelDir, assets, false)
-	if err != nil {
-		return Status{}, err
+	if len(assets) > 0 {
+		missing, err := embedassets.MissingModel(modelDir, assets, false)
+		if err != nil {
+			return Status{}, err
+		}
+		for _, asset := range missing {
+			status.DownloadBytes += asset.Size
+		}
 	}
-	for _, asset := range missing {
-		status.DownloadBytes += asset.Size
-	}
-	modelName := opts.Model
-	if modelName == "" {
-		modelName = TextModel
-	}
-	if spec, ok := embedassets.LookupModel(modelName); ok && spec.OllamaName != "" && !opts.SkipOllama {
-		status.OllamaAvailable = probeOllama(ctx, ollama, spec.OllamaName)
+	if embedassets.IsDefaultTextAlias(opts.Model) && opts.DefaultModel == "" && !opts.SkipOllama {
+		status.OllamaAvailable = probeOllama(ctx, ollama, TextModel)
 	}
 	if err := ctx.Err(); err != nil {
 		return Status{}, err

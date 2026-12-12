@@ -296,8 +296,14 @@ func runServer(args []string) int {
 	flags := flag.NewFlagSet("server", flag.ContinueOnError)
 	dir := flags.String("data-dir", "", "")
 	listen := flags.String("listen", "", "")
+	modelFlag := flags.String("model", "", "")
 	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) || *listen != "127.0.0.1:0" {
 		return 2
+	}
+	if *modelFlag != "" {
+		if err := os.WriteFile(filepath.Join(*dir, "model.arg"), []byte(*modelFlag), 0o600); err != nil {
+			return 3
+		}
 	}
 	if err := os.WriteFile(filepath.Join(*dir, fmt.Sprintf("launch.%d", os.Getpid())), nil, 0o600); err != nil {
 		return 3
@@ -420,4 +426,26 @@ func TestEndpointRequestedModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEndpointPassesDefaultModelFlag(t *testing.T) {
+	ollama := httptest.NewServer(http.NotFoundHandler())
+	defer ollama.Close()
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	t.Cleanup(func() { waitForChildren(t, dir) })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	localGGUF := filepath.Join(dir, "custom.gguf")
+	_, err = endpoint(ctx, Options{
+		DataDir:      dir,
+		Executable:   executable,
+		DefaultModel: localGGUF,
+		SkipOllama:   true,
+	}, ollama.URL, 0)
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dir, "model.arg"))
+	require.NoError(t, err)
+	assert.Equal(t, localGGUF, string(got))
 }

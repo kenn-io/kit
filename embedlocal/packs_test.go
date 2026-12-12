@@ -29,8 +29,7 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(pinned, name), []byte("stub"), mode))
 	}
-	modelDir, _, err := embedassets.SelectedModel(dir, TextModel)
-	require.NoError(t, err)
+	modelDir := testModelDir(dir)
 	require.NoError(t, os.MkdirAll(modelDir, 0o700))
 	modelBytes := []byte("verified-model")
 	modelSum := sha256.Sum256(modelBytes)
@@ -144,8 +143,7 @@ func TestInstallUnreadableOptionalPackReusesBaseInstall(t *testing.T) {
 	for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
 		require.NoError(t, os.WriteFile(filepath.Join(pinned, name), []byte("stub"), 0o700))
 	}
-	modelDir, _, err := embedassets.SelectedModel(dir, TextModel)
-	require.NoError(t, err)
+	modelDir := testModelDir(dir)
 	require.NoError(t, os.MkdirAll(modelDir, 0o700))
 	modelBytes := []byte("verified-model")
 	modelSum := sha256.Sum256(modelBytes)
@@ -184,7 +182,7 @@ func TestInstallUnreadableOptionalPackReusesBaseInstall(t *testing.T) {
 	}
 
 	// VerifyPack must still reject the unreadable pack before GPU use.
-	_, err = embedassets.VerifyPack(pinned, pack)
+	_, err := embedassets.VerifyPack(pinned, pack)
 	require.Error(t, err)
 
 	planner := func(ctx context.Context, bundle string) (packPlan, error) {

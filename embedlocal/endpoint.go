@@ -44,8 +44,12 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects TextModel (the default) or FaceModel.
+	// Model selects TextModel (the default), FaceModel, or any valid text model
+	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
+	// DefaultModel overrides kennembed's default text model (passed via -model
+	// when starting the server), such as a local GGUF file path or ollama:<name>.
+	DefaultModel string
 	// SkipOllama skips Ollama and discovers kennembed, starting it only when
 	// Executable is supplied.
 	SkipOllama bool
@@ -61,7 +65,7 @@ func DefaultDir() (string, error) {
 }
 
 // Endpoint returns a /v1 base URL, preferring a running Ollama to kennembed
-// unless SkipOllama is set.
+// for the default text model unless SkipOllama or DefaultModel is set.
 // With SkipOllama set, an empty Executable and no running kennembed return
 // ErrNotFound.
 // Startup follows ctx's deadline, or waits at most two minutes without one.
@@ -71,15 +75,15 @@ func Endpoint(ctx context.Context, opts Options) (string, error) {
 }
 
 func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Duration) (string, error) {
-	if opts.Model == "" {
-		opts.Model = TextModel
+	if err := validateModelSelector(opts.Model); err != nil {
+		return "", err
 	}
-	spec, ok := embedassets.LookupModel(opts.Model)
-	if !ok {
-		return "", fmt.Errorf("unknown embedding model %q", opts.Model)
+	isFace := embedassets.IsFaceModel(opts.Model)
+	discoveryModel := TextModel
+	if isFace {
+		discoveryModel = FaceModel
 	}
-	opts.Model = spec.Name
-	if spec.OllamaName != "" && !opts.SkipOllama && probeOllama(ctx, ollama, spec.OllamaName) {
+	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && opts.DefaultModel == "" && !opts.SkipOllama && probeOllama(ctx, ollama, TextModel) {
 		return ollama + "/v1", nil
 	}
 	var err error
@@ -111,7 +115,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if !ok {
 			return "", ErrNotFound
 		}
-		return modelEndpoint(ctx, rec, opts.Model)
+		return modelEndpoint(ctx, rec, discoveryModel)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -141,9 +145,13 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
+		args := []string{"-data-dir", opts.DataDir, "-listen", "127.0.0.1:0"}
+		if opts.DefaultModel != "" {
+			args = append(args, "-model", opts.DefaultModel)
+		}
 		err = daemon.StartDetached(ctx, daemon.StartDetachedOptions{
 			Executable: opts.Executable,
-			Args:       []string{"-data-dir", opts.DataDir, "-listen", "127.0.0.1:0"},
+			Args:       args,
 			Stderr:     log,
 			Exited:     func(err error) { exited <- err },
 		})
@@ -162,7 +170,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		}
 		return "", startupError(path, err, current)
 	}
-	return modelEndpoint(ctx, rec, opts.Model)
+	return modelEndpoint(ctx, rec, discoveryModel)
 }
 
 func probeOllama(ctx context.Context, origin, model string) bool {

@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,9 +29,9 @@ func TestRun(t *testing.T) {
 		{name: "positional argument", args: []string{"model"}, wantCode: 2},
 		{
 			name:      "configured options",
-			args:      []string{"-listen", "127.0.0.1:8080", "-data-dir", "data", "-library", "runtime.so"},
+			args:      []string{"-listen", "127.0.0.1:8080", "-data-dir", "data", "-library", "runtime.so", "-model", "/models/custom.gguf"},
 			wantCalls: 1,
-			wantOpts:  embedserver.Options{Listen: "127.0.0.1:8080", DataDir: "data", Library: "runtime.so"},
+			wantOpts:  embedserver.Options{Listen: "127.0.0.1:8080", DataDir: "data", Library: "runtime.so", DefaultModel: "/models/custom.gguf"},
 		},
 		{name: "defaults", wantCalls: 1},
 		{name: "serve error", serveErr: errors.New("serve failed"), wantCode: 1, wantCalls: 1},
@@ -83,4 +85,28 @@ func TestRunProbeGPU(t *testing.T) {
 	var report embedgpu.Report
 	require.NoError(t, json.Unmarshal(data, &report))
 	assert.Equal(t, embedgpu.Schema, report.Schema)
+}
+
+func TestRunResolveLocalModel(t *testing.T) {
+	gguf := filepath.Join(t.TempDir(), "local-blob")
+	require.NoError(t, os.WriteFile(gguf, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
+
+	output, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	defer output.Close()
+	stdout := os.Stdout
+	os.Stdout = output
+	defer func() { os.Stdout = stdout }()
+
+	calls := 0
+	code := run([]string{"-resolve-model", gguf, "-offline"}, func(context.Context, embedserver.Options) error {
+		calls++
+		return nil
+	})
+	assert.Equal(t, 0, code)
+	assert.Equal(t, 0, calls)
+
+	data, err := os.ReadFile(output.Name())
+	require.NoError(t, err)
+	assert.Equal(t, gguf, strings.TrimSpace(string(data)))
 }

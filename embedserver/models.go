@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
@@ -17,7 +19,7 @@ import (
 )
 
 type textSlot struct {
-	spec embedassets.ModelSpec
+	key string
 	// lock guards model and m.closed for this slot, and is held across the load
 	// so Close waits for a load in progress and frees what it produced.
 	// It is a one-slot channel so tests can observe cancellation while waiting.
@@ -31,33 +33,35 @@ type faceSlot struct {
 	model *faceModel
 }
 
-// models owns per-model lazy state keyed by canonical catalog model name.
-// Faces run behind the handler's shared inference gate; text runs in batches
-// loading each model once under its slot lock.
+// models owns per-model lazy state. Text models are keyed dynamically by
+// canonical reference so any number of GGUF models can be loaded side by side;
+// face models are keyed by pinned catalog name.
 type models struct {
 	dir, library string
+	defaultModel string
 	env          engineEnv
 	// log receives one line naming the device that runs each loaded model.
 	log       io.Writer
+	slotsMu   sync.Mutex
 	closed    bool
 	textSlots map[string]*textSlot
 	faceSlots map[string]*faceSlot
-	// openText loads a text model; tests replace it.
-	openText func(dir, library string) (*model, error)
+	// openText loads a named text model; tests replace it.
+	openText func(ctx context.Context, dir, library, name string) (*model, error)
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
 
 func loadModels(ctx context.Context, dir, library string) (engine, error) {
-	return openModelsContext(ctx, dir, library, io.Discard)
+	return openModelsContext(ctx, dir, library, "", io.Discard)
 }
 
 func openModels(dir, library string, log io.Writer) (*models, error) {
 	// Compatibility entry point for callers without a context.
-	return openModelsContext(context.Background(), dir, library, log)
+	return openModelsContext(context.Background(), dir, library, "", log)
 }
 
-func openModelsContext(ctx context.Context, dir, library string, log io.Writer) (*models, error) {
+func openModelsContext(ctx context.Context, dir, library, defaultModel string, log io.Writer) (*models, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -72,10 +76,10 @@ func openModelsContext(ctx context.Context, dir, library string, log io.Writer) 
 	if err != nil {
 		return nil, err
 	}
-	return openModelsWithProbe(ctx, dir, path, probe, log)
+	return openModelsWithProbe(ctx, dir, path, defaultModel, probe, log)
 }
 
-func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgpu.Report, log io.Writer) (*models, error) {
+func openModelsWithProbe(ctx context.Context, dir, library, defaultModel string, probe embedgpu.Report, log io.Writer) (*models, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -90,32 +94,62 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 		return nil, err
 	}
 	env := defaultEngineEnv(dir, path, probe, log)
+	if strings.TrimSpace(defaultModel) == "" {
+		defaultModel = os.Getenv(embedassets.EnvDefaultModel)
+	}
+	env.defaultModel = strings.TrimSpace(defaultModel)
 	m := &models{
-		dir:       dir,
-		library:   path,
-		env:       env,
-		log:       log,
-		textSlots: make(map[string]*textSlot),
-		faceSlots: make(map[string]*faceSlot),
+		dir:          dir,
+		library:      path,
+		defaultModel: env.defaultModel,
+		env:          env,
+		log:          log,
+		textSlots:    make(map[string]*textSlot),
+		faceSlots:    make(map[string]*faceSlot),
 	}
 	for _, spec := range embedassets.Catalog() {
-		switch spec.Kind {
-		case embedassets.ModelKindText:
-			m.textSlots[spec.Name] = &textSlot{spec: spec, lock: make(chan struct{}, 1)}
-		case embedassets.ModelKindFace:
+		if spec.Kind == embedassets.ModelKindFace {
 			m.faceSlots[spec.Name] = &faceSlot{spec: spec, lock: make(chan struct{}, 1)}
 		}
 	}
-	m.openText = func(d, lib string) (*model, error) {
+	m.openText = func(loadCtx context.Context, d, lib, name string) (*model, error) {
 		e := m.env
-		e.dir, e.library = d, lib
-		if spec, ok := embedassets.LookupModel(embedassets.TextModel); ok {
-			e.allowedEngines = spec.Engines
-		}
-		// Model load outlives any single request; textModelFor checks ctx before and after.
-		return openTextModelWithEnv(context.Background(), e)
+		e.dir, e.library, e.modelName = d, lib, name
+		return openTextModelWithEnv(loadCtx, e)
 	}
 	return m, nil
+}
+
+func canonicalTextSlotKey(name, defaultOverride string) string {
+	trimmed := strings.TrimSpace(name)
+	if embedassets.IsDefaultTextAlias(trimmed) {
+		if ov := strings.TrimSpace(defaultOverride); ov != "" {
+			trimmed = ov
+		} else {
+			return embedassets.DefaultTextHFRef
+		}
+	}
+	if embedassets.LooksLikeLocalPath(trimmed) || embedassets.IsExistingLocalFile(trimmed) {
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			return filepath.Clean(abs)
+		}
+		return filepath.Clean(trimmed)
+	}
+	return trimmed
+}
+
+func (m *models) getOrCreateTextSlot(key string) (*textSlot, error) {
+	m.slotsMu.Lock()
+	defer m.slotsMu.Unlock()
+	if m.closed {
+		return nil, errModelsClosed
+	}
+	slot := m.textSlots[key]
+	if slot == nil {
+		slot = &textSlot{key: key, lock: make(chan struct{}, 1)}
+		m.textSlots[key] = slot
+	}
+	return slot, nil
 }
 
 func (m *models) textModel(ctx context.Context) (*model, error) {
@@ -126,13 +160,16 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	spec, ok := embedassets.LookupModel(name)
-	if !ok || spec.Kind != embedassets.ModelKindText {
+	if name == "" {
+		name = embedassets.TextModel
+	}
+	if !embedassets.ValidTextModelName(name) {
 		return nil, fmt.Errorf("unknown text model %q", name)
 	}
-	slot := m.textSlots[spec.Name]
-	if slot == nil {
-		return nil, fmt.Errorf("unknown text model %q", name)
+	key := canonicalTextSlotKey(name, m.defaultModel)
+	slot, err := m.getOrCreateTextSlot(key)
+	if err != nil {
+		return nil, err
 	}
 	select {
 	case slot.lock <- struct{}{}:
@@ -140,15 +177,27 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		return nil, ctx.Err()
 	}
 	defer func() { <-slot.lock }()
-	if m.closed {
+	m.slotsMu.Lock()
+	closed := m.closed
+	m.slotsMu.Unlock()
+	if closed {
 		return nil, errModelsClosed
 	}
 	if slot.model == nil {
-		loaded, err := m.openText(m.dir, m.library)
+		// Model load outlives any single request cancellation once started if
+		// downloading/loading is shared, while still honoring cancellation before
+		// and after. Pass ctx so a canceled caller interrupts HF downloads.
+		loaded, err := m.openText(ctx, m.dir, m.library, name)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			if errors.Is(err, errNotEmbeddingModel) {
+				return nil, err
+			}
 			return nil, &modelLoadError{err}
 		}
-		_, _ = fmt.Fprintln(m.log, spec.Name+" runs on "+loaded.runtime.placement())
+		_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
 	}
 	if err := ctx.Err(); err != nil {
@@ -165,12 +214,31 @@ func (m *models) embed(ctx context.Context, text string) ([]float32, int, error)
 	return t.embed(ctx, text)
 }
 
+func (m *models) embedAllFor(ctx context.Context, name string, dims int, inputs []string) ([][]float32, []int, int, error) {
+	t, err := m.textModelFor(ctx, name)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	modelDims := t.dimensions()
+	if dims < 0 || dims > modelDims {
+		return nil, nil, modelDims, &invalidDimensionsError{max: modelDims}
+	}
+	if dims == 0 {
+		dims = modelDims
+	}
+	vectors, tokens, err := t.embedAll(ctx, inputs)
+	if err != nil {
+		return nil, nil, modelDims, err
+	}
+	return vectors, tokens, dims, nil
+}
+
 func (m *models) tokenize(ctx context.Context, text string) ([]int, error) {
 	t, err := m.textModel(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return t.tokenizer.encode(text), nil
+	return t.tokenize(ctx, text)
 }
 
 func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
@@ -182,7 +250,10 @@ func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, erro
 }
 
 func (m *models) batchTokens() int {
-	slot := m.textSlots[embedassets.TextModel]
+	key := canonicalTextSlotKey(embedassets.TextModel, m.defaultModel)
+	m.slotsMu.Lock()
+	slot := m.textSlots[key]
+	m.slotsMu.Unlock()
 	if slot == nil {
 		return 0
 	}
@@ -193,6 +264,40 @@ func (m *models) batchTokens() int {
 		return 0
 	}
 	return t.batchTokens()
+}
+
+// isCPU reports whether any loaded text model is running on the CPU engine.
+func (m *models) isCPU() bool {
+	m.slotsMu.Lock()
+	slots := make([]*textSlot, 0, len(m.textSlots))
+	for _, slot := range m.textSlots {
+		slots = append(slots, slot)
+	}
+	m.slotsMu.Unlock()
+	for _, slot := range slots {
+		slot.lock <- struct{}{}
+		t := slot.model
+		<-slot.lock
+		if t != nil && t.isCPU() {
+			return true
+		}
+	}
+	return false
+}
+
+// isCPUFor reports whether the named loaded text model is running on CPU.
+func (m *models) isCPUFor(name string) bool {
+	key := canonicalTextSlotKey(name, m.defaultModel)
+	m.slotsMu.Lock()
+	slot := m.textSlots[key]
+	m.slotsMu.Unlock()
+	if slot == nil {
+		return false
+	}
+	slot.lock <- struct{}{}
+	t := slot.model
+	<-slot.lock
+	return t != nil && t.isCPU()
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {
@@ -217,7 +322,10 @@ func (m *models) faceModelFor(ctx context.Context, name string) (*faceModel, err
 		return nil, ctx.Err()
 	}
 	defer func() { <-slot.lock }()
-	if m.closed {
+	m.slotsMu.Lock()
+	closed := m.closed
+	m.slotsMu.Unlock()
+	if closed {
 		return nil, errModelsClosed
 	}
 	if slot.model == nil {
@@ -247,19 +355,23 @@ func (m *models) faceModelFor(ctx context.Context, name string) (*faceModel, err
 }
 
 func (m *models) Close() error {
+	m.slotsMu.Lock()
+	m.closed = true
 	textSlots := make([]*textSlot, 0, len(m.textSlots))
 	for _, slot := range m.textSlots {
 		if slot != nil {
 			textSlots = append(textSlots, slot)
 		}
 	}
-	slices.SortFunc(textSlots, func(a, b *textSlot) int { return cmp.Compare(a.spec.Name, b.spec.Name) })
 	faceSlots := make([]*faceSlot, 0, len(m.faceSlots))
 	for _, slot := range m.faceSlots {
 		if slot != nil {
 			faceSlots = append(faceSlots, slot)
 		}
 	}
+	m.slotsMu.Unlock()
+
+	slices.SortFunc(textSlots, func(a, b *textSlot) int { return cmp.Compare(a.key, b.key) })
 	slices.SortFunc(faceSlots, func(a, b *faceSlot) int { return cmp.Compare(a.spec.Name, b.spec.Name) })
 
 	for _, slot := range textSlots {
@@ -268,7 +380,6 @@ func (m *models) Close() error {
 	for _, slot := range faceSlots {
 		slot.lock <- struct{}{}
 	}
-	m.closed = true
 	var loadedText []*model
 	for _, slot := range textSlots {
 		if slot.model != nil {
@@ -303,7 +414,14 @@ func (m *models) embedFace(ctx context.Context, preview image.Image, box embedcl
 	return face.embed(ctx, preview, box)
 }
 
-// modelLoadError requires an installation or runtime repair before retrying.
+// modelLoadError requires an installation, download, or runtime repair before retrying.
 type modelLoadError struct{ error }
 
 func (e *modelLoadError) Unwrap() error { return e.error }
+
+// invalidDimensionsError reports that requested dimensions exceed the model's n_embd.
+type invalidDimensionsError struct{ max int }
+
+func (e *invalidDimensionsError) Error() string {
+	return fmt.Sprintf("dimensions must be between 0 and %d", e.max)
+}

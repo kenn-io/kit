@@ -401,6 +401,7 @@ func TestKitLocalLongNative(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY")
 	}
+	stageNativeModelEnv(t, dir)
 	local, err := NewLocal(t.Context(), dir, library)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, local.Close()) })

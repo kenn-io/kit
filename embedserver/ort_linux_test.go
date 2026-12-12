@@ -14,6 +14,7 @@ func TestNativeThreadLimit(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native test")
 	}
+	stageNativeModelEnv(t, dir)
 	host, err := cpu.Counts(false)
 	require.NoError(t, err)
 	if host < 8 {

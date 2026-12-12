@@ -41,7 +41,13 @@ func TestBundleNativeParity(t *testing.T) {
 	executable := filepath.Join(bundle, embedassets.ExecutableName())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, executable, "--data-dir", dir)
+	args := []string{"--data-dir", dir}
+	if staged := filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf"); os.Getenv(embedassets.EnvDefaultModel) == "" {
+		if _, err := os.Stat(staged); err == nil {
+			args = append(args, "--model", staged)
+		}
+	}
+	command := exec.CommandContext(ctx, executable, args...)
 	command.Dir = t.TempDir()
 	stderr, err := command.StderrPipe()
 	require.NoError(t, err)

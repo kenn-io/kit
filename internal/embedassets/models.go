@@ -4,63 +4,24 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 )
 
-// ModelKind identifies whether a catalog entry embeds text or faces.
+// ModelKind identifies a pinned catalog model's workload.
 type ModelKind string
 
 const (
-	ModelKindText ModelKind = "text"
 	ModelKindFace ModelKind = "face"
 )
 
-// TokenizerKind identifies the text tokenization algorithm a model requires.
-type TokenizerKind string
+// DefaultTextHFRef is the Hugging Face reference that the Ollama-compatible
+// default text model aliases resolve to.
+const DefaultTextHFRef = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"
 
-const (
-	TokenizerWordPiece TokenizerKind = "wordpiece"
-	TokenizerUnigram   TokenizerKind = "unigram"
-	TokenizerBPE       TokenizerKind = "bpe"
-)
-
-// PoolingKind identifies how a text model pools token states into one vector.
-type PoolingKind string
-
-const (
-	PoolingMean  PoolingKind = "mean"
-	PoolingCLS   PoolingKind = "cls"
-	PoolingLast  PoolingKind = "last"
-	PoolingGraph PoolingKind = "graph"
-)
-
-// TextSpec captures text-model parameters independent of any inference engine.
-type TextSpec struct {
-	Dimensions int
-	// MRL lists discrete Matryoshka widths when non-empty. When MRLRange is
-	// true, any width in [1, Dimensions] is valid; when both are unset, only
-	// exact Dimensions is accepted.
-	MRL       []int
-	MRLRange  bool
-	MaxTokens int
-	Tokenizer TokenizerKind
-	Pooling   PoolingKind
-	Causal    bool
-	ORTInputs []string
-	ORTOutput string
-}
-
-// ValidDimensions reports whether dims (0 meaning default) is accepted by t.
-func (t TextSpec) ValidDimensions(dims int) bool {
-	if dims == 0 || dims == t.Dimensions {
-		return true
-	}
-	if dims < 1 || dims > t.Dimensions {
-		return false
-	}
-	if t.MRLRange {
-		return true
-	}
-	return slices.Contains(t.MRL, dims)
+var defaultTextAliases = []string{
+	TextModel,
+	"nomic-embed-text:latest",
+	"nomic-embed-text:v1.5",
 }
 
 // FaceStageSpec describes one ONNX model in a face detection/recognition pipeline.
@@ -79,19 +40,19 @@ type FaceSpec struct {
 	Recognizer FaceStageSpec
 }
 
-// ModelSpec is the closed, SHA-256-pinned specification of one supported model.
+// ModelSpec is the closed, SHA-256-pinned specification of one catalog model.
+// Only face models live in the pinned catalog; text models load any GGUF
+// supported by llama.cpp via Hugging Face references or local paths.
 type ModelSpec struct {
-	Name       string
-	Aliases    []string
-	Kind       ModelKind
-	Revision   string
-	Recipe     string
-	OllamaName string
-	DirName    string
-	Assets     []Asset
-	Engines    []string
-	Text       *TextSpec
-	Face       *FaceSpec
+	Name     string
+	Aliases  []string
+	Kind     ModelKind
+	Revision string
+	Recipe   string
+	DirName  string
+	Assets   []Asset
+	Engines  []string
+	Face     *FaceSpec
 }
 
 // Dir returns the revision-specific cache directory for m under root.
@@ -99,17 +60,9 @@ func (m ModelSpec) Dir(root string) string {
 	return filepath.Join(root, m.DirName, m.Revision)
 }
 
-// AssetsFor returns m's assets applicable to goos/goarch. Optional llama.cpp
-// GGUF weights are included only on platforms that run llama.cpp.
-func (m ModelSpec) AssetsFor(goos, goarch string) []Asset {
-	out := make([]Asset, 0, len(m.Assets))
-	for _, a := range m.Assets {
-		if a.Engine == "llama" && !supportsGGUF(goos, goarch) {
-			continue
-		}
-		out = append(out, a)
-	}
-	return out
+// AssetsFor returns m's assets applicable to goos/goarch.
+func (m ModelSpec) AssetsFor(_, _ string) []Asset {
+	return slices.Clone(m.Assets)
 }
 
 // MatchesName reports whether name matches m's canonical Name or any Alias.
@@ -117,52 +70,7 @@ func (m ModelSpec) MatchesName(name string) bool {
 	return name == m.Name || slices.Contains(m.Aliases, name)
 }
 
-const (
-	nomicBaseURL = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/" + revision + "/"
-)
-
 var modelCatalog = []ModelSpec{
-	{
-		Name:       TextModel,
-		Aliases:    []string{"nomic-embed-text:latest", "nomic-embed-text:v1.5"},
-		Kind:       ModelKindText,
-		Revision:   revision,
-		OllamaName: TextModel,
-		DirName:    "nomic-embed-text-v1.5",
-		Engines:    []string{"tensorrt-rtx", "llama-cuda", "llama-metal", "llama-vulkan", "cpu"},
-		Assets: []Asset{
-			{
-				Name:   "model.onnx",
-				URL:    nomicBaseURL + "onnx/model_fp16.onnx",
-				Digest: "cf5b5a86edb00f895561803cfc04729090a958340b8ca2ad76c143f565f6bb04",
-				Size:   273859028,
-				Engine: "ort",
-			},
-			{
-				Name:   "tokenizer.json",
-				URL:    nomicBaseURL + "tokenizer.json",
-				Digest: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
-				Size:   711396,
-			},
-			{
-				Name:     "model.gguf",
-				URL:      "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/" + ggufRevision + "/nomic-embed-text-v1.5.f16.gguf",
-				Digest:   "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb",
-				Size:     274290560,
-				Optional: true,
-				Engine:   "llama",
-			},
-		},
-		Text: &TextSpec{
-			Dimensions: 768,
-			MRLRange:   true,
-			MaxTokens:  2048,
-			Tokenizer:  TokenizerWordPiece,
-			Pooling:    PoolingMean,
-			ORTInputs:  []string{"input_ids", "attention_mask", "token_type_ids"},
-			ORTOutput:  "last_hidden_state",
-		},
-	},
 	{
 		Name:     FaceModel,
 		Kind:     ModelKindFace,
@@ -205,7 +113,7 @@ var modelCatalog = []ModelSpec{
 	},
 }
 
-// Catalog returns copies of all pinned model specifications.
+// Catalog returns copies of all pinned catalog model specifications.
 func Catalog() []ModelSpec {
 	out := make([]ModelSpec, len(modelCatalog))
 	for i, m := range modelCatalog {
@@ -214,7 +122,7 @@ func Catalog() []ModelSpec {
 	return out
 }
 
-// LookupModel resolves a canonical model name or alias in the catalog.
+// LookupModel resolves a canonical model name or alias in the pinned catalog.
 func LookupModel(name string) (ModelSpec, bool) {
 	for _, m := range modelCatalog {
 		if m.MatchesName(name) {
@@ -224,20 +132,96 @@ func LookupModel(name string) (ModelSpec, bool) {
 	return ModelSpec{}, false
 }
 
-// TextAliases returns all canonical names and aliases of catalog text models.
-func TextAliases() []string {
-	var names []string
-	for _, m := range modelCatalog {
-		if m.Kind != ModelKindText {
-			continue
-		}
-		names = append(names, m.Name)
-		names = append(names, m.Aliases...)
-	}
-	return names
+// IsFaceModel reports whether name selects a pinned face model.
+func IsFaceModel(name string) bool {
+	spec, ok := LookupModel(name)
+	return ok && spec.Kind == ModelKindFace
 }
 
-// CurrentModelAssets returns the catalog assets for name on the running platform.
+// TextAliases returns the Ollama-compatible aliases for the default text model.
+func TextAliases() []string {
+	return slices.Clone(defaultTextAliases)
+}
+
+// IsDefaultTextAlias reports whether name is empty or one of the built-in
+// default text model aliases.
+func IsDefaultTextAlias(name string) bool {
+	return name == "" || slices.Contains(defaultTextAliases, name)
+}
+
+// ResolveTextModelRef maps built-in default text aliases to DefaultTextHFRef
+// and returns any other reference unchanged.
+func ResolveTextModelRef(name string) (ref string, isDefault bool) {
+	if IsDefaultTextAlias(name) {
+		return DefaultTextHFRef, true
+	}
+	return name, false
+}
+
+// IsLocalGGUFPath reports whether ref names a local .gguf file path rather
+// than a Hugging Face repository reference.
+func IsLocalGGUFPath(ref string) bool {
+	trimmed := strings.TrimSpace(ref)
+	return len(trimmed) > len(".gguf") && strings.HasSuffix(strings.ToLower(trimmed), ".gguf")
+}
+
+// IsValidHFRef reports whether ref has llama.cpp's "<user>/<repo>[:quant]"
+// Hugging Face repository format (matching hf_cache::is_valid_repo_id).
+func IsValidHFRef(ref string) bool {
+	repo, tag, hasColon := strings.Cut(ref, ":")
+	if hasColon {
+		if tag == "" || strings.ContainsAny(tag, ":/\\ \t\r\n") {
+			return false
+		}
+	}
+	return isValidHFRepoID(repo)
+}
+
+func isValidHFRepoID(repo string) bool {
+	if len(repo) == 0 || len(repo) > 256 {
+		return false
+	}
+	slashes := 0
+	special := true
+	for i := range len(repo) {
+		c := repo[i]
+		switch {
+		case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_':
+			special = false
+		case c == '/' || c == '.' || c == '-':
+			if special {
+				return false
+			}
+			if c == '/' {
+				slashes++
+			}
+			special = true
+		default:
+			return false
+		}
+	}
+	return !special && slashes == 1
+}
+
+// ValidTextModelName reports whether name is a supported text model selector:
+// a default text alias, an Ollama model reference ("ollama:<name>[:tag]"), a
+// local file path (any extension or extensionless blob), or a valid Hugging
+// Face reference ("<user>/<repo>[:quant]").
+func ValidTextModelName(name string) bool {
+	if name == "" || IsFaceModel(name) {
+		return false
+	}
+	if slices.Contains(defaultTextAliases, name) {
+		return true
+	}
+	if IsOllamaRef(name) {
+		_, err := ParseOllamaName(name)
+		return err == nil
+	}
+	return LooksLikeLocalPath(name) || IsExistingLocalFile(name) || IsValidHFRef(name)
+}
+
+// CurrentModelAssets returns the pinned catalog assets for name on the running platform.
 func CurrentModelAssets(name string) ([]Asset, bool) {
 	spec, ok := LookupModel(name)
 	if !ok {
@@ -250,12 +234,6 @@ func cloneModelSpec(m ModelSpec) ModelSpec {
 	m.Aliases = slices.Clone(m.Aliases)
 	m.Assets = slices.Clone(m.Assets)
 	m.Engines = slices.Clone(m.Engines)
-	if m.Text != nil {
-		t := *m.Text
-		t.MRL = slices.Clone(t.MRL)
-		t.ORTInputs = slices.Clone(t.ORTInputs)
-		m.Text = &t
-	}
 	if m.Face != nil {
 		f := *m.Face
 		f.Detector.Shape = slices.Clone(f.Detector.Shape)

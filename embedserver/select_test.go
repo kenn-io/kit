@@ -37,28 +37,28 @@ func TestSelectTextEngineOrder(t *testing.T) {
 			want:  []string{"cpu"},
 		},
 		{
-			name: "NVIDIA RTX 5070 Windows bare metal",
+			name: "NVIDIA RTX 5070 Windows bare metal uses llama-cuda for text (not TensorRT RTX)",
 			probe: embedgpu.Report{
 				GOOS: "windows", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{rtx5070}},
 			},
-			want: []string{"tensorrt-rtx", "llama-cuda", "llama-vulkan", "cpu"},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
-			name: "NVIDIA RTX 4090 Linux x64 bare metal",
+			name: "NVIDIA RTX 4090 Linux x64 bare metal uses llama-cuda for text",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95.05", CUDADriver: 13040, Devices: []embedgpu.Device{rtx4090}},
 			},
-			want: []string{"tensorrt-rtx", "llama-cuda", "llama-vulkan", "cpu"},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
-			name: "NVIDIA RTX 3090 Linux arm64 bare metal",
+			name: "NVIDIA RTX 3090 Linux arm64 bare metal uses llama-cuda for text",
 			probe: embedgpu.Report{
 				GOOS: "linux", GOARCH: "arm64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95.05", CUDADriver: 13040, Devices: []embedgpu.Device{rtx3090}},
 			},
-			want: []string{"tensorrt-rtx", "llama-cuda", "llama-vulkan", "cpu"},
+			want: []string{"llama-cuda", "llama-vulkan", "cpu"},
 		},
 		{
 			name: "NVIDIA A100 Linux x64 datacenter skips TensorRT RTX and uses llama-cuda on driver 570+",
@@ -171,9 +171,9 @@ func TestSelectTextEngineOrder(t *testing.T) {
 			want: []string{"llama-vulkan", "cpu"},
 		},
 		{
-			name:  "Windows arm64 CPU only",
+			name:  "Windows arm64 Vulkan then CPU",
 			probe: embedgpu.Report{GOOS: "windows", GOARCH: "arm64"},
-			want:  []string{"cpu"},
+			want:  []string{"llama-vulkan", "cpu"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

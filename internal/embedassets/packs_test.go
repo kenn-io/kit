@@ -60,12 +60,21 @@ func TestPacksForProbeAndModel(t *testing.T) {
 		wantPacks []string
 	}{
 		{
-			name: "RTX bare metal Linux x64 selects TensorRT RTX only",
+			name: "RTX bare metal Linux x64 probe selects llama-cuda and TensorRT RTX",
 			report: embedgpu.Report{
 				GOOS: "linux", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13040, Devices: []embedgpu.Device{rtx5070}},
 			},
-			wantPacks: []string{PackTensorRTRTX},
+			wantPacks: []string{PackLlamaCUDA, PackTensorRTRTX},
+		},
+		{
+			name:  "RTX bare metal Linux x64 text model selects llama-cuda",
+			model: TextModel,
+			report: embedgpu.Report{
+				GOOS: "linux", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13040, Devices: []embedgpu.Device{rtx5070}},
+			},
+			wantPacks: []string{PackLlamaCUDA},
 		},
 		{
 			name:  "RTX bare metal Linux x64 face model selects TensorRT RTX",
@@ -77,12 +86,21 @@ func TestPacksForProbeAndModel(t *testing.T) {
 			wantPacks: []string{PackTensorRTRTX},
 		},
 		{
-			name: "RTX bare metal Windows x64 selects TensorRT RTX only",
+			name: "RTX bare metal Windows x64 probe selects llama-cuda and TensorRT RTX",
 			report: embedgpu.Report{
 				GOOS: "windows", GOARCH: "amd64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{rtx5070}},
 			},
-			wantPacks: []string{PackTensorRTRTX},
+			wantPacks: []string{PackLlamaCUDA, PackTensorRTRTX},
+		},
+		{
+			name:  "RTX bare metal Windows x64 text model selects llama-cuda",
+			model: TextModel,
+			report: embedgpu.Report{
+				GOOS: "windows", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{rtx5070}},
+			},
+			wantPacks: []string{PackLlamaCUDA},
 		},
 		{
 			name: "RTX under WSL2 selects llama-cuda with driver 580",
@@ -148,12 +166,12 @@ func TestPacksForProbeAndModel(t *testing.T) {
 			wantPacks: []string{PackLlamaCUDA},
 		},
 		{
-			name: "GB10 bare metal Linux arm64 selects TensorRT RTX",
+			name: "GB10 bare metal Linux arm64 selects llama-cuda and TensorRT RTX",
 			report: embedgpu.Report{
 				GOOS: "linux", GOARCH: "arm64",
 				NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13000, Devices: []embedgpu.Device{gb10}},
 			},
-			wantPacks: []string{PackTensorRTRTX},
+			wantPacks: []string{PackLlamaCUDA, PackTensorRTRTX},
 		},
 		{
 			name: "GH200 Linux arm64 PTX rejected on CUDA 13.4 driver 615",
@@ -834,7 +852,7 @@ func TestDownloadAndExtractPackCancelDuringExtraction(t *testing.T) {
 				wrap := func(r io.Reader) io.Reader {
 					return &cancelAfterFirstReadReader{r: r, cancel: cancel, reads: &reads}
 				}
-				err := downloadAndExtractPack(ctx, client, bundle, stage, pack, nil, wrap)
+				err := downloadAndExtractPack(ctx, client, "", bundle, stage, pack, nil, wrap)
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Positive(t, reads, "cancellation must trigger during extraction reads")
 				assert.NoDirExists(t, GPUPackDir(bundle, pack.Name), "canceled mid-extraction must not publish pack")

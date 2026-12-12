@@ -23,9 +23,17 @@ import (
 
 type fakeEngine struct {
 	mu      sync.Mutex
+	dims    int
 	inputs  []string
 	run     func(context.Context, string) ([]float32, int, error)
 	onClose func()
+}
+
+func (e *fakeEngine) dimensions() int {
+	if e.dims > 0 {
+		return e.dims
+	}
+	return 768
 }
 
 func (e *fakeEngine) embed(ctx context.Context, text string) ([]float32, int, error) {
@@ -35,7 +43,7 @@ func (e *fakeEngine) embed(ctx context.Context, text string) ([]float32, int, er
 	if e.run != nil {
 		return e.run(ctx, text)
 	}
-	v := make([]float32, 768)
+	v := make([]float32, e.dimensions())
 	v[0] = 3
 	v[1] = 4
 	return v, 7, nil
@@ -145,7 +153,7 @@ func TestHandlerRejectsBeforeInference(t *testing.T) {
 		{"empty input", `{"model":"nomic-embed-text","input":[]}`, "input must contain at least one string", 400},
 		{"null input", `{"model":"nomic-embed-text","input":null}`, "input must contain at least one string", 400},
 		{"null array item", `{"model":"nomic-embed-text","input":[null]}`, "input must contain strings", 400},
-		{"negative dimensions", `{"model":"nomic-embed-text","input":"x","dimensions":-1}`, "dimensions must be between 0 and 768", 400},
+		{"negative dimensions", `{"model":"nomic-embed-text","input":"x","dimensions":-1}`, "dimensions must be non-negative", 400},
 		{"dimensions too large", `{"model":"nomic-embed-text","input":"x","dimensions":769}`, "dimensions must be between 0 and 768", 400},
 		{"unsupported encoding", `{"model":"nomic-embed-text","input":"x","encoding_format":"int8"}`, "encoding_format must be float or base64", 400},
 	}

@@ -19,11 +19,12 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 const maxRequestBody = 64 << 20
 
-// Local runs the built-in text model without starting an HTTP service.
+// Local runs text embedding models without starting an HTTP service.
 type Local struct{ h *handler }
 
 // NewLocal opens the model engine. The caller must close it after calls finish.
@@ -37,10 +38,13 @@ func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
 
 func newLocal(e engine) *Local {
 	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
-	if b, ok := e.(batchEngine); ok {
-		// Batches hold inputs from several requests, so no one request's
-		// cancellation may stop them; close waits for them instead.
-		h.batches = newBatcher(context.Background(), b)
+	// Multi-model *models owns a per-model batcher inside each textSlot.
+	if _, multi := e.(multiModelEngine); !multi {
+		if b, ok := e.(batchEngine); ok {
+			// Batches hold inputs from several requests, so no one request's
+			// cancellation may stop them; close waits for them instead.
+			h.batches = newBatcher(context.Background(), b)
+		}
 	}
 	return &Local{h: h}
 }
@@ -55,12 +59,21 @@ func (l *Local) Close() error {
 	return l.h.engine.Close()
 }
 
-// Encode encodes text as given. The built-in model does not support media.
-func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
-	if dims == 0 {
-		dims = 768
+// IsCPU reports whether the active text engine is running on the CPU.
+func (l *Local) IsCPU() bool {
+	if c, ok := l.h.engine.(interface{ isCPU() bool }); ok {
+		return c.isCPU()
 	}
-	if dims < 1 || dims > 768 {
+	return false
+}
+
+// Encode encodes text as given using the default text model.
+func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
+	return l.encodeModel(ctx, embedassets.TextModel, dims, inputs)
+}
+
+func (l *Local) encodeModel(ctx context.Context, modelName string, dims int, inputs []embedclient.Input) ([][]float32, error) {
+	if dims < 0 {
 		return nil, embedclient.ErrInvalidDimensions
 	}
 	if err := validateLocalInputs(inputs); err != nil {
@@ -70,12 +83,18 @@ func (l *Local) Encode(ctx context.Context, dims int, inputs []embedclient.Input
 	for i, input := range inputs {
 		texts[i] = input.Text
 	}
-	out, _, err := l.h.embedAll(ctx, texts)
+	out, _, resolvedDims, err := l.h.embedAllFor(ctx, modelName, dims, texts)
 	if err != nil {
+		if _, ok := errors.AsType[*invalidDimensionsError](err); ok {
+			return nil, embedclient.ErrInvalidDimensions
+		}
 		return nil, err
 	}
 	for i, v := range out {
-		out[i] = normalizeDimensions(v, dims)
+		if resolvedDims < 1 || resolvedDims > len(v) {
+			return nil, embedclient.ErrInvalidDimensions
+		}
+		out[i] = normalizeDimensions(v, resolvedDims)
 	}
 	return out, nil
 }
@@ -133,6 +152,37 @@ func Handler(backend embedclient.Backend, models []string) http.Handler {
 			return dims, nil
 		}, nil)
 	})
+}
+
+// localModelHandler serves /v1/embed for a Local server, accepting any valid
+// text model (built-in aliases, ollama:<name>, local GGUF paths, or HF refs).
+func localModelHandler(local *Local) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !checkKitRoute(w, r, false) {
+			return
+		}
+		var selectedModel string
+		adapter := localModelBackend{local: local, model: &selectedModel}
+		serveKit(w, r, adapter, maxRequestBody, func(model string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
+			if !embedassets.ValidTextModelName(model) {
+				return 0, &admissionFailure{404, "model_not_found", "model not found"}
+			}
+			if failure := validateInputs(inputs); failure != nil {
+				return 0, failure
+			}
+			selectedModel = model
+			return dims, nil
+		}, nil)
+	})
+}
+
+type localModelBackend struct {
+	local *Local
+	model *string
+}
+
+func (b localModelBackend) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
+	return b.local.encodeModel(ctx, *b.model, dims, inputs)
 }
 
 type admissionFailure struct {
@@ -234,6 +284,10 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 			writeError(w, 400, "invalid_request", "invalid dimensions")
 			return
 		}
+		if errors.Is(err, errNotEmbeddingModel) {
+			writeError(w, 400, "invalid_request", err.Error())
+			return
+		}
 		if errors.Is(err, embedmodel.ErrUnsupportedContent) {
 			writeError(w, 415, "unsupported_content", "content is unsupported")
 			return
@@ -241,6 +295,8 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		if _, ok := errors.AsType[*modelLoadError](err); ok {
 			if local, ok := backend.(*Local); ok {
 				_, _ = fmt.Fprintf(local.h.log, "inference failed: %v\n", err)
+			} else if adapter, ok := backend.(localModelBackend); ok && adapter.local != nil {
+				_, _ = fmt.Fprintf(adapter.local.h.log, "inference failed: %v\n", err)
 			}
 			writeError(w, 424, "model_unavailable", "model could not be loaded")
 			return

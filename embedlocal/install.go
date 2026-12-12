@@ -1,20 +1,11 @@
-// Package embedlocal installs a shared local embedding server without loading ONNX Runtime.
+// Package embedlocal installs a shared local embedding server without loading native inference libraries.
 //
 // Call Install with the shared directory chosen by server discovery and startup
-// and an app-owned Confirm callback. The callback receives approximate missing bytes
-// before network access. A fresh install needs about 275 MB of model files plus
-// a 20 MB bundle allowance. When only an older complete bundle is cached, an
-// approved install downloads the pinned bundle. If the model files are complete,
-// Install returns the older bundle when approval is absent or the bundle
-// download fails. Optional model files (such as the GGUF model Linux, Windows
-// x64, and Apple silicon run on a GPU) and optional NVIDIA GPU runtime packs
-// (TensorRT RTX on bare-metal RTX, or llama.cpp CUDA for text on other NVIDIA
-// GPUs and WSL2) need approval too, but declining them or a failed download of
-// only those keeps a usable installation. Failed confirmation or bundle download
-// returns an error if the context is canceled. Missing model files need approval. Set Progress to
-// draw a progress bar while files download. Launch
-// Installation.Executable with --data-dir Installation.DataDir; both paths are
-// absolute.
+// and an app-owned Confirm callback. Text models are fetched through llama.cpp's
+// Hugging Face cache (at install for the default model, or on first use for
+// other models) or loaded directly from a local GGUF file or Ollama store. Face
+// models use pinned ONNX downloads. Set SourceDir to install completely offline
+// from a local directory containing the pinned upstream files.
 package embedlocal
 
 import (
@@ -42,32 +33,24 @@ import (
 // conventionally ~/.kenn/embeddings, and own the confirmation prompt.
 type InstallOptions struct {
 	DataDir string
-	// Model selects TextModel (the default) or FaceModel.
+	// Model selects TextModel (the default), FaceModel, or any valid text model
+	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
-	// Confirm runs before base network downloads with the approximate missing
-	// bytes, including missing model files, the bundle allowance when
-	// installing or upgrading a bundle, and missing optional GPU runtime packs
-	// when the pinned bundle is already installed. A missing callback, refusal,
-	// or error prevents downloads; Install then returns the complete cached
-	// bundle, older or current, when no required model files are missing (even
-	// if optional ones are), and an error otherwise.
-	//
-	// On a fresh installation or bundle upgrade, once the bundle is extracted,
-	// Install probes host GPU hardware and may call Confirm a second time with
-	// the exact byte count of any missing optional GPU runtime packs. Declining
-	// that second request, or returning a non-cancellation error, skips GPU
-	// packs and returns the usable base installation without error.
+	// DefaultModel overrides the default text model with a local GGUF file path
+	// (any extension), ollama:<name>[:tag], or HF reference. When set to a local
+	// file or Ollama model, Install verifies it locally without network access.
+	DefaultModel string
+	// SourceDir installs completely offline from a local directory holding the
+	// pinned bundle, face model, and GPU pack files under their upstream file
+	// names. Every file is verified against its pinned size and SHA-256 digest.
+	// If required files are missing, Install returns an error listing the exact
+	// file names and URLs to fetch.
+	SourceDir string
+	// Confirm runs before network downloads with the approximate missing bytes.
+	// Not required for offline SourceDir installs.
 	Confirm func(context.Context, int64) (bool, error)
-	// Progress, when set, receives the bytes downloaded so far and the exact
-	// total across the bundle and every missing model file (plus missing GPU
-	// packs when the pinned bundle is already cached). The first call reports
-	// zero with the total download size, and later calls follow each chunk read
-	// from the network. When GPU packs are approved after a fresh install or
-	// upgrade, total increases by the approved pack bytes before pack downloads
-	// start. If an optional bundle upgrade, optional model file, or optional GPU
-	// pack fails, its abandoned bytes are removed from total so a successful
-	// install ends with downloaded equal to total. Progress runs on the
-	// installing goroutine and should return quickly.
+	// Progress, when set, receives bytes transferred so far and the total across
+	// bundle, face model files, and GPU packs.
 	Progress func(downloaded, total int64)
 }
 
@@ -94,15 +77,28 @@ const (
 	installStagePrefix = ".install-"
 )
 
+func validateModelSelector(model string) error {
+	if model == "" || embedassets.IsFaceModel(model) || embedassets.ValidTextModelName(model) {
+		return nil
+	}
+	return fmt.Errorf("unknown embedding model %q", model)
+}
+
+func pinnedAssetsForInstall(dir, model string) (modelDir string, assets []embedassets.Asset, err error) {
+	if err := validateModelSelector(model); err != nil {
+		return "", nil, err
+	}
+	if embedassets.IsFaceModel(model) {
+		return embedassets.SelectedModel(dir, model)
+	}
+	return "", nil, nil
+}
+
 // Install reuses the pinned server offline or confirms before downloading missing
-// model files or the pinned bundle. When an older complete bundle is cached and
-// the model files are complete, Install returns the older bundle if the upgrade
-// isn't approved or fails.
-// Concurrent callers share one installation. Use the shared DataDir from the
-// caller's server discovery and startup integration. Pass the returned paths to
-// the launcher; the installation lock is released before return.
+// files or the pinned bundle. When SourceDir is set, Install reads and verifies
+// all required files from SourceDir with no network access.
 func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
-	_, assets, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
+	_, assets, err := pinnedAssetsForInstall(opts.DataDir, opts.Model)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -110,7 +106,7 @@ func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 }
 
 func install(ctx context.Context, opts InstallOptions, client *http.Client, resolveBundle func() (embedassets.Bundle, error), assets []embedassets.Asset) (Installation, error) {
-	return installWithPackPlanner(ctx, opts, client, resolveBundle, assets, func(ctx context.Context, bundle string) (packPlan, error) {
+	return installWithHooks(ctx, opts, client, resolveBundle, assets, func(ctx context.Context, bundle string) (packPlan, error) {
 		report, err := probeBundleGPU(ctx, bundle)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -123,7 +119,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 			return packPlan{}, nil
 		}
 		return planPacksFromList(bundle, embedassets.PacksForModel(opts.Model, report)), nil
-	})
+	}, nil)
 }
 
 func installWithPackPlanner(
@@ -134,8 +130,26 @@ func installWithPackPlanner(
 	assets []embedassets.Asset,
 	planPacks func(context.Context, string) (packPlan, error),
 ) (Installation, error) {
+	return installWithHooks(ctx, opts, client, resolveBundle, assets, planPacks, nil)
+}
+
+func installWithHooks(
+	ctx context.Context,
+	opts InstallOptions,
+	client *http.Client,
+	resolveBundle func() (embedassets.Bundle, error),
+	assets []embedassets.Asset,
+	planPacks func(context.Context, string) (packPlan, error),
+	prefetchModel func(context.Context, string, string) error,
+) (Installation, error) {
 	if opts.DataDir == "" {
 		return Installation{}, errors.New("install embeddings: DataDir is required")
+	}
+	if err := validateModelSelector(opts.Model); err != nil {
+		return Installation{}, err
+	}
+	if err := validateLocalOverride(opts.DefaultModel); err != nil {
+		return Installation{}, err
 	}
 	dir, err := filepath.Abs(opts.DataDir)
 	if err != nil {
@@ -163,13 +177,22 @@ func installWithPackPlanner(
 	}
 	result := Installation{filepath.Join(bundle, embedassets.ExecutableName()), dir}
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
-	modelDir, _, err := embedassets.SelectedModel(dir, opts.Model)
-	if err != nil {
-		return Installation{}, err
+	var modelDir string
+	if embedassets.IsFaceModel(opts.Model) {
+		modelDir, _, err = embedassets.SelectedModel(dir, opts.Model)
+		if err != nil {
+			return Installation{}, err
+		}
+	} else if len(assets) > 0 {
+		// Internal tests may supply synthetic assets for non-face installs.
+		modelDir = filepath.Join(dir, "models")
 	}
-	missing, err := embedassets.MissingModel(modelDir, assets, true)
-	if err != nil {
-		return Installation{}, err
+	var missing []embedassets.Asset
+	if len(assets) > 0 {
+		missing, err = embedassets.MissingModel(modelDir, assets, true)
+		if err != nil {
+			return Installation{}, err
+		}
 	}
 	var modelBytes int64
 	for _, a := range missing {
@@ -182,10 +205,22 @@ func installWithPackPlanner(
 			return Installation{}, err
 		}
 	}
+	offlineSource := strings.TrimSpace(opts.SourceDir)
+	if offlineSource != "" {
+		offlineSource, err = filepath.Abs(offlineSource)
+		if err != nil {
+			return Installation{}, err
+		}
+	}
 	// A complete bundle with every required model file runs without the
-	// optional ones, such as the GGUF GPU model, GPU packs, or an upgraded bundle.
+	// optional ones, such as GPU packs or an upgraded bundle.
 	canFallback := ready && len(embedassets.RequiredAssets(missing)) == 0
 	if ready && !older && len(missing) == 0 && len(packs.missing) == 0 {
+		if prefetchModel != nil && offlineSource == "" && !embedassets.IsFaceModel(opts.Model) && opts.DefaultModel == "" {
+			if err := prefetchModel(ctx, result.Executable, opts.Model); err != nil {
+				return Installation{}, err
+			}
+		}
 		return result, nil
 	}
 	var pinnedBundle embedassets.Bundle
@@ -199,28 +234,34 @@ func installWithPackPlanner(
 			return Installation{}, bundleErr
 		}
 	}
-	size := modelBytes + packs.bytes
-	if !ready || older {
-		size += bundleDownloadBytes
-	}
-	if opts.Confirm == nil {
-		if canFallback {
-			return result, nil
+	if offlineSource != "" {
+		if err := checkSourceDirAssets(offlineSource, !ready || older, pinnedBundle, bundleErr, missing, packs.missing); err != nil {
+			return Installation{}, err
 		}
-		return Installation{}, fmt.Errorf("install embeddings: provide Confirm to approve approximately %d download bytes", size)
-	}
-	approved, err := opts.Confirm(ctx, size)
-	if err != nil {
-		if canFallback && ctx.Err() == nil {
-			return result, nil
+	} else {
+		size := modelBytes + packs.bytes
+		if !ready || older {
+			size += bundleDownloadBytes
 		}
-		return Installation{}, err
-	}
-	if !approved {
-		if canFallback && ctx.Err() == nil {
-			return result, nil
+		if opts.Confirm == nil {
+			if canFallback {
+				return result, nil
+			}
+			return Installation{}, fmt.Errorf("install embeddings: provide Confirm to approve approximately %d download bytes", size)
 		}
-		return Installation{}, errors.New("embedding download declined; approve installation to use local embeddings")
+		approved, err := opts.Confirm(ctx, size)
+		if err != nil {
+			if canFallback && ctx.Err() == nil {
+				return result, nil
+			}
+			return Installation{}, err
+		}
+		if !approved {
+			if canFallback && ctx.Err() == nil {
+				return result, nil
+			}
+			return Installation{}, errors.New("embedding download declined; approve installation to use local embeddings")
+		}
 	}
 	if !ready {
 		if err := os.RemoveAll(bundle); err != nil {
@@ -232,12 +273,15 @@ func installWithPackPlanner(
 		return Installation{}, err
 	}
 	defer os.RemoveAll(stage)
-	httpClient := cmp.Or(client, embedassets.DownloadClient())
-	defer httpClient.CloseIdleConnections()
+	var httpClient *http.Client
+	if offlineSource == "" {
+		httpClient = cmp.Or(client, embedassets.DownloadClient())
+		defer httpClient.CloseIdleConnections()
+	}
 	var progress io.Writer
 	var counter *downloadProgress
 	var packsCounted bool
-	downloadBundle := func() error {
+	installBundle := func() error {
 		if bundleErr != nil {
 			return bundleErr
 		}
@@ -247,8 +291,14 @@ func installWithPackPlanner(
 			opts.Progress(0, counter.total)
 			progress = counter
 		}
-		if err := embedassets.DownloadAsset(ctx, httpClient, stage, bundleAsset, progress); err != nil {
-			return fmt.Errorf("download kennembed: %w", err)
+		if offlineSource != "" {
+			if err := embedassets.CopyVerifiedAsset(ctx, offlineSource, stage, bundleAsset, progress, atomicfile.WithStagingDir(stage)); err != nil {
+				return fmt.Errorf("stage kennembed: %w", err)
+			}
+		} else {
+			if err := embedassets.DownloadAsset(ctx, httpClient, stage, bundleAsset, progress); err != nil {
+				return fmt.Errorf("download kennembed: %w", err)
+			}
 		}
 		archive := filepath.Join(stage, bundleAsset.Name)
 		stagedBundle := filepath.Join(stage, "bin")
@@ -277,8 +327,8 @@ func installWithPackPlanner(
 		return nil
 	}
 	if !ready || older {
-		if err := downloadBundle(); err != nil {
-			if !older || ctx.Err() != nil {
+		if err := installBundle(); err != nil {
+			if !older || ctx.Err() != nil || offlineSource != "" {
 				return Installation{}, err
 			}
 			if counter != nil && counter.downloaded+modelBytes > 0 {
@@ -304,8 +354,14 @@ func installWithPackPlanner(
 			if counter != nil {
 				before = counter.downloaded
 			}
-			if err := embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage)); err != nil {
-				if a.Optional && ctx.Err() == nil {
+			var assetErr error
+			if offlineSource != "" {
+				assetErr = embedassets.CopyVerifiedAsset(ctx, offlineSource, modelDir, a, progress, atomicfile.WithStagingDir(stage))
+			} else {
+				assetErr = embedassets.DownloadAsset(ctx, httpClient, modelDir, a, progress, atomicfile.WithStagingDir(stage))
+			}
+			if assetErr != nil {
+				if a.Optional && ctx.Err() == nil && offlineSource == "" {
 					if counter != nil {
 						abandoned := a.Size - (counter.downloaded - before)
 						if abandoned > 0 {
@@ -315,7 +371,7 @@ func installWithPackPlanner(
 					}
 					continue
 				}
-				return Installation{}, err
+				return Installation{}, assetErr
 			}
 		}
 	}
@@ -327,7 +383,7 @@ func installWithPackPlanner(
 		if err != nil {
 			return Installation{}, err
 		}
-		if len(packs.missing) > 0 {
+		if len(packs.missing) > 0 && offlineSource == "" {
 			if opts.Confirm == nil {
 				return result, nil
 			}
@@ -344,6 +400,11 @@ func installWithPackPlanner(
 		}
 	}
 	if len(packs.missing) > 0 {
+		if offlineSource != "" {
+			if err := checkSourceDirAssets(offlineSource, false, embedassets.Bundle{}, nil, nil, packs.missing); err != nil {
+				return Installation{}, err
+			}
+		}
 		if opts.Progress != nil {
 			if counter == nil {
 				counter = &downloadProgress{report: opts.Progress, total: packs.bytes}
@@ -358,9 +419,15 @@ func installWithPackPlanner(
 		if counter != nil {
 			before = counter.downloaded
 		}
-		if err := installPacks(ctx, httpClient, activeBundle, stage, packs, progress); err != nil {
-			if ctx.Err() != nil {
-				return Installation{}, err
+		var packErr error
+		if offlineSource != "" {
+			packErr = installPacksFromDir(ctx, offlineSource, activeBundle, stage, packs, progress)
+		} else {
+			packErr = installPacks(ctx, httpClient, activeBundle, stage, packs, progress)
+		}
+		if packErr != nil {
+			if ctx.Err() != nil || offlineSource != "" {
+				return Installation{}, packErr
 			}
 			// GPU packs are optional; drop abandoned pack bytes and keep the
 			// base CPU/Vulkan installation usable.
@@ -374,7 +441,58 @@ func installWithPackPlanner(
 			return result, nil
 		}
 	}
+	if prefetchModel != nil && offlineSource == "" && !embedassets.IsFaceModel(opts.Model) && opts.DefaultModel == "" {
+		if err := prefetchModel(ctx, result.Executable, opts.Model); err != nil {
+			return Installation{}, err
+		}
+	}
 	return result, nil
+}
+
+func validateLocalOverride(defaultModel string) error {
+	trimmed := strings.TrimSpace(defaultModel)
+	if trimmed == "" {
+		return nil
+	}
+	if embedassets.IsOllamaRef(trimmed) {
+		_, err := embedassets.ResolveOllamaModel("", trimmed)
+		return err
+	}
+	if embedassets.LooksLikeLocalPath(trimmed) || embedassets.IsExistingLocalFile(trimmed) {
+		return embedassets.ValidateGGUFFile(trimmed)
+	}
+	if embedassets.IsValidHFRef(trimmed) {
+		return nil
+	}
+	return fmt.Errorf("invalid DefaultModel %q", defaultModel)
+}
+
+func checkSourceDirAssets(sourceDir string, needBundle bool, pinnedBundle embedassets.Bundle, bundleErr error, missingModels []embedassets.Asset, missingPacks []embedassets.GPUPack) error {
+	var needed []embedassets.Asset
+	if needBundle {
+		if bundleErr != nil {
+			return bundleErr
+		}
+		needed = append(needed, pinnedBundle.Asset)
+	}
+	needed = append(needed, missingModels...)
+	for _, pack := range missingPacks {
+		needed = append(needed, pack.Archives...)
+	}
+	var absent []embedassets.Asset
+	for _, a := range needed {
+		_, ok, err := embedassets.FindSourceAsset(sourceDir, a)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			absent = append(absent, a)
+		}
+	}
+	if len(absent) > 0 {
+		return &embedassets.MissingSourceAssetsError{SourceDir: sourceDir, Missing: absent}
+	}
+	return nil
 }
 
 // orderRequiredFirst returns a copy of assets with required entries before
@@ -399,14 +517,10 @@ func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
 // bundle older than the pinned one makes an upgrade worth offering. An incomplete
 // pinned bundle needs repair.
 func selectBundle(dir, model string) (string, bool, bool, error) {
-	if model == "" {
-		model = TextModel
-	} else if spec, ok := embedassets.LookupModel(model); ok {
-		model = spec.Name
-	}
+	isFace := embedassets.IsFaceModel(model)
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
 	bundle, older := pinned, false
-	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && model == TextModel {
+	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && !isFace {
 		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", false, false, err

@@ -109,6 +109,7 @@ func (h *handler) embedFace(ctx context.Context, preview image.Image, box embedc
 func (h *handler) availableModels(w http.ResponseWriter, r *http.Request) {
 	available := []string{}
 	if m, ok := h.engine.(*models); ok {
+		available = append(available, embedassets.TextModel)
 		for _, spec := range embedassets.Catalog() {
 			if embedassets.ModelAvailable(m.dir, spec.Name) {
 				available = append(available, spec.Name)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"image"
 	"image/png"
 	"net/http"
@@ -35,35 +34,37 @@ func TestMissingRuntime(t *testing.T) {
 func TestModelsReportInstallation(t *testing.T) {
 	var preview bytes.Buffer
 	require.NoError(t, png.Encode(&preview, image.NewRGBA(image.Rect(0, 0, 2, 1))))
-	for _, scenario := range []struct {
-		name  string
-		faces bool
-	}{
-		{name: "text"},
-		{name: "faces", faces: true},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			root := t.TempDir()
-			library := filepath.Join(root, "runtime")
-			require.NoError(t, os.WriteFile(library, []byte("unused until models are installed"), 0o600))
-			e, err := loadModels(t.Context(), root, library)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, e.Close()) }()
-			var log bytes.Buffer
-			h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: &log}
-			recorder := httptest.NewRecorder()
-			if scenario.faces {
-				body, err := json.Marshal(embedclient.FaceRequest{Image: preview.Bytes(), Boxes: []embedclient.FaceBox{{Width: 1, Height: 1}}})
-				require.NoError(t, err)
-				h.faces(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/faces", bytes.NewReader(body)))
-			} else {
-				h.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"nomic-embed-text","input":"hello"}`)))
-			}
-			require.Equal(t, http.StatusFailedDependency, recorder.Code)
-			require.Contains(t, recorder.Body.String(), "install ")
-			require.Contains(t, recorder.Body.String(), "missing or corrupt")
-		})
-	}
+	t.Run("faces", func(t *testing.T) {
+		root := t.TempDir()
+		library := filepath.Join(root, "runtime")
+		require.NoError(t, os.WriteFile(library, []byte("unused until models are installed"), 0o600))
+		e, err := loadModels(t.Context(), root, library)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, e.Close()) }()
+		var log bytes.Buffer
+		h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: &log}
+		recorder := httptest.NewRecorder()
+		body, err := json.Marshal(embedclient.FaceRequest{Image: preview.Bytes(), Boxes: []embedclient.FaceBox{{Width: 1, Height: 1}}})
+		require.NoError(t, err)
+		h.faces(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/faces", bytes.NewReader(body)))
+		require.Equal(t, http.StatusFailedDependency, recorder.Code)
+		require.Contains(t, recorder.Body.String(), "install ")
+		require.Contains(t, recorder.Body.String(), "missing or corrupt")
+	})
+
+	t.Run("text missing runtime reports failed dependency", func(t *testing.T) {
+		root := t.TempDir()
+		library := filepath.Join(root, "runtime")
+		require.NoError(t, os.WriteFile(library, []byte("unused"), 0o600))
+		e, err := loadModels(t.Context(), root, library)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, e.Close()) }()
+		var log bytes.Buffer
+		h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: &log}
+		recorder := httptest.NewRecorder()
+		h.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"nomic-embed-text","input":"hello"}`)))
+		require.Equal(t, http.StatusFailedDependency, recorder.Code)
+	})
 }
 
 func TestModelsDiscoverCompleteFiles(t *testing.T) {
@@ -78,8 +79,7 @@ func TestModelsDiscoverCompleteFiles(t *testing.T) {
 	for _, tc := range []struct {
 		model, response string
 	}{
-		{"", `{"models":[]}`},
-		{embedassets.TextModel, `{"models":["nomic-embed-text"]}`},
+		{"", `{"models":["nomic-embed-text"]}`},
 		{embedassets.FaceModel, `{"models":["nomic-embed-text","auraface-v1"]}`},
 	} {
 		if tc.model != "" {
@@ -101,21 +101,14 @@ func TestModelsDiscoverCompleteFiles(t *testing.T) {
 	}
 }
 
-func TestCPUTextPlacement(t *testing.T) {
-	assert.Equal(t, "CPU (ONNX Runtime)", (&cpuText{}).placement())
-	reason := errors.Join(errors.New("missing symbol a"), errors.New("missing symbol b"))
-	got := (&cpuText{reason: reason}).placement()
-	assert.Equal(t, "CPU (ONNX Runtime) because no GPU could run it: missing symbol a missing symbol b", got)
-}
-
 func TestOpenModelsAllowsNilLog(t *testing.T) {
 	library := filepath.Join(t.TempDir(), "runtime")
 	require.NoError(t, os.WriteFile(library, nil, 0o600))
 	m, err := openModels(t.TempDir(), library, nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, m.Close()) }()
-	m.openText = func(string, string) (*model, error) {
-		return &model{runtime: &closeCounter{}}, nil
+	m.openText = func(context.Context, string, string, string) (*model, error) {
+		return newModel(&closeCounter{}), nil
 	}
 	_, err = m.textModel(t.Context())
 	require.NoError(t, err)

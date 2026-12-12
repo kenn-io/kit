@@ -15,8 +15,20 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedtest"
 )
+
+func stageNativeModelEnv(t *testing.T, dir string) {
+	t.Helper()
+	if os.Getenv(embedassets.EnvDefaultModel) != "" {
+		return
+	}
+	staged := filepath.Join(dir, "nomic-embed-text-v1.5.f16.gguf")
+	if _, err := os.Stat(staged); err == nil {
+		t.Setenv(embedassets.EnvDefaultModel, staged)
+	}
+}
 
 // TestNativeParity uses public, synthetic Ollama outputs. Ordinary unit tests
 // need no native runtime or network. CI sets both paths and runs this test on
@@ -26,6 +38,7 @@ func TestNativeParity(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
 	}
+	stageNativeModelEnv(t, dir)
 	samples := embedtest.Load(t, "testdata/ollama.json")
 	e, err := loadModel(t.Context(), dir, library)
 	require.NoError(t, err)

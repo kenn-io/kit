@@ -40,6 +40,10 @@ func pinnedNativeFiles(t *testing.T) []string {
 	return files
 }
 
+func testModelDir(dir string) string {
+	return filepath.Join(dir, "models")
+}
+
 func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http.Client, func() (embedassets.Bundle, error), []embedassets.Asset, *sync.Map, func()) {
 	t.Helper()
 	var archive bytes.Buffer
@@ -191,7 +195,7 @@ func TestInstallRepairsSharedCopy(t *testing.T) {
 			case "missing runtime":
 				require.NoError(t, os.Remove(filepath.Join(filepath.Dir(result.Executable), pinnedNativeFiles(t)[0])))
 			case "model only":
-				require.NoError(t, os.Remove(filepath.Join(embedassets.ModelDir(opts.DataDir), "tokenizer.json")))
+				require.NoError(t, os.Remove(filepath.Join(testModelDir(opts.DataDir), "tokenizer.json")))
 			case "offline":
 				closeServer()
 			}
@@ -219,7 +223,7 @@ func TestInstallRepairsSharedCopy(t *testing.T) {
 			assert.Equal(t, expectedConfirmations, confirmations.Load())
 			if repair == "model only" {
 				assert.Equal(t, before, requestCount(calls, "/archive"))
-				assert.FileExists(t, filepath.Join(embedassets.ModelDir(opts.DataDir), "tokenizer.json"))
+				assert.FileExists(t, filepath.Join(testModelDir(opts.DataDir), "tokenizer.json"))
 				assert.Equal(t, int64(2), requestCount(calls, "/tokenizer.json"))
 			}
 			if repair == "missing runtime" {
@@ -289,7 +293,7 @@ func TestInstallOptionalModelFile(t *testing.T) {
 			if tc.confirm != nil {
 				assert.Equal(t, optional.Size, asked)
 			}
-			path := filepath.Join(embedassets.ModelDir(opts.DataDir), "model.gguf")
+			path := filepath.Join(testModelDir(opts.DataDir), "model.gguf")
 			if len(reports) > 0 {
 				last := reports[len(reports)-1]
 				assert.Equal(t, last[0], last[1], "progress ends complete: %v", reports)
@@ -321,7 +325,7 @@ func TestInstallOptionalModelEdgeCases(t *testing.T) {
 		got, err := install(t.Context(), opts, client, bundle, all)
 		require.NoError(t, err)
 		require.NoError(t, checkBundle(filepath.Dir(got.Executable)))
-		modelDir := embedassets.ModelDir(opts.DataDir)
+		modelDir := testModelDir(opts.DataDir)
 		assert.FileExists(t, filepath.Join(modelDir, "model.onnx"))
 		assert.FileExists(t, filepath.Join(modelDir, "tokenizer.json"))
 		assert.NoFileExists(t, filepath.Join(modelDir, "model.gguf"))
@@ -363,7 +367,7 @@ func TestInstallOptionalModelEdgeCases(t *testing.T) {
 		optional.URL = strings.TrimSuffix(optional.URL, "/"+assets[0].Name) + "/model.gguf"
 		_, err = install(ctx, opts, client, bundle, append(assets, optional))
 		require.ErrorIs(t, err, context.Canceled)
-		assert.NoFileExists(t, filepath.Join(embedassets.ModelDir(opts.DataDir), "model.gguf"))
+		assert.NoFileExists(t, filepath.Join(testModelDir(opts.DataDir), "model.gguf"))
 	})
 }
 
@@ -394,7 +398,7 @@ func TestInstallReportsProgress(t *testing.T) {
 			if kind == "model only" {
 				_, err := install(t.Context(), opts, client, bundle, assets)
 				require.NoError(t, err)
-				require.NoError(t, os.Remove(filepath.Join(embedassets.ModelDir(opts.DataDir), "tokenizer.json")))
+				require.NoError(t, os.Remove(filepath.Join(testModelDir(opts.DataDir), "tokenizer.json")))
 			}
 			type update struct{ downloaded, total int64 }
 			var updates []update
@@ -435,7 +439,7 @@ func TestInstallFaceSelection(t *testing.T) {
 		names = append(names, entry.Name())
 	}
 	assert.Equal(t, []string{"glintr100.onnx", "yunet.onnx"}, names)
-	assert.NoDirExists(t, embedassets.ModelDir(opts.DataDir))
+	assert.NoDirExists(t, testModelDir(opts.DataDir))
 }
 
 func TestInstallFaceConsentSize(t *testing.T) {
@@ -529,8 +533,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 				}
 			}
 			if tc.name == "symlinked model" {
-				modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
-				require.NoError(t, err)
+				modelDir := testModelDir(opts.DataDir)
 				actual := modelDir + "-actual"
 				require.NoError(t, os.Rename(modelDir, actual))
 				if err := os.Symlink(actual, modelDir); err != nil && runtime.GOOS == "windows" {
@@ -603,8 +606,7 @@ func TestInstallUpgradeFailureReportsProgress(t *testing.T) {
 	require.NoError(t, err)
 	older := filepath.Join(opts.DataDir, "bin", "v0.47.0")
 	require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
-	modelDir, _, err := embedassets.SelectedModel(opts.DataDir, opts.Model)
-	require.NoError(t, err)
+	modelDir := testModelDir(opts.DataDir)
 	require.NoError(t, os.Remove(filepath.Join(modelDir, assets[0].Name)))
 	type update struct{ downloaded, total int64 }
 	var updates []update
@@ -843,4 +845,162 @@ func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
 			})
 		}
 	}
+}
+
+func makeBundleArchiveBytes(t *testing.T, nativeFiles []string) (name string, data []byte, digest string) {
+	t.Helper()
+	var archive bytes.Buffer
+	names := append(slices.Clone(nativeFiles), embedassets.ExecutableName())
+	suffix := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		suffix = ".zip"
+		writer := zip.NewWriter(&archive)
+		for _, n := range names {
+			out, err := writer.Create(n)
+			require.NoError(t, err)
+			_, err = out.Write([]byte("fixture"))
+			require.NoError(t, err)
+		}
+		require.NoError(t, writer.Close())
+	} else {
+		compressor := gzip.NewWriter(&archive)
+		writer := tar.NewWriter(compressor)
+		for _, n := range names {
+			require.NoError(t, writer.WriteHeader(&tar.Header{Name: n, Size: 7, Mode: 0o755}))
+			_, err := writer.Write([]byte("fixture"))
+			require.NoError(t, err)
+		}
+		require.NoError(t, writer.Close())
+		require.NoError(t, compressor.Close())
+	}
+	name = "kennembed_" + strings.TrimPrefix(embedassets.BundleTag, "v") + "_" + runtime.GOOS + "_" + runtime.GOARCH + suffix
+	sum := sha256.Sum256(archive.Bytes())
+	return name, archive.Bytes(), hex.EncodeToString(sum[:])
+}
+
+func TestInstallFromSourceDirOffline(t *testing.T) {
+	blockedClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			require.Failf(t, "offline SourceDir install must not access the network", "request %s", r.URL)
+			return nil, errors.New("network disabled")
+		}),
+	}
+
+	nativeFiles := pinnedNativeFiles(t)
+	bundleName, bundleBytes, bundleDigest := makeBundleArchiveBytes(t, nativeFiles)
+	resolveBundle := func() (embedassets.Bundle, error) {
+		return embedassets.Bundle{
+			Asset: embedassets.Asset{
+				Name:   bundleName,
+				URL:    "https://example.invalid/releases/" + bundleName,
+				Digest: bundleDigest,
+				Size:   int64(len(bundleBytes)),
+			},
+			NativeFiles: slices.Clone(nativeFiles),
+		}, nil
+	}
+
+	faceData := []byte("verified-face-onnx-bytes")
+	faceSum := sha256.Sum256(faceData)
+	faceAssets := []embedassets.Asset{
+		{
+			Name:   "glintr100.onnx",
+			URL:    "https://example.invalid/models/glintr100.onnx",
+			Digest: hex.EncodeToString(faceSum[:]),
+			Size:   int64(len(faceData)),
+		},
+		{
+			Name:   "yunet.onnx",
+			URL:    "https://example.invalid/models/yunet.onnx",
+			Digest: hex.EncodeToString(faceSum[:]),
+			Size:   int64(len(faceData)),
+		},
+	}
+
+	libName, wheelBytes, wheelDigest := makePackWheelFixture(t)
+	pack := embedassets.GPUPack{
+		Name:    embedassets.PackTensorRTRTX,
+		Kind:    embedassets.PackKindORTPlugin,
+		GOOS:    runtime.GOOS,
+		GOARCH:  runtime.GOARCH,
+		Library: libName,
+		Archives: []embedassets.Asset{{
+			Name:   "ort-rtx.whl",
+			URL:    "https://example.invalid/packs/ort-rtx.whl",
+			Digest: wheelDigest,
+			Size:   int64(len(wheelBytes)),
+		}},
+	}
+	planner := func(_ context.Context, b string) (packPlan, error) {
+		return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
+	}
+
+	t.Run("succeeds with network blocked for bundle, face models, GPU pack, and local GGUF", func(t *testing.T) {
+		srcDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, bundleName), bundleBytes, 0o600))
+		for _, a := range faceAssets {
+			require.NoError(t, os.WriteFile(filepath.Join(srcDir, a.Name), faceData, 0o600))
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "ort-rtx.whl"), wheelBytes, 0o600))
+
+		localGGUF := filepath.Join(srcDir, "local-model.gguf")
+		require.NoError(t, os.WriteFile(localGGUF, append([]byte("GGUF"), make([]byte, 16)...), 0o600))
+
+		dataDir := t.TempDir()
+		inst, err := installWithPackPlanner(t.Context(), InstallOptions{
+			DataDir:      dataDir,
+			Model:        FaceModel,
+			DefaultModel: localGGUF,
+			SourceDir:    srcDir,
+		}, blockedClient, resolveBundle, faceAssets, planner)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dataDir, "bin", embedassets.BundleTag, embedassets.ExecutableName()), inst.Executable)
+		require.NoError(t, checkBundle(filepath.Dir(inst.Executable)))
+		faceDir, _, err := embedassets.SelectedModel(dataDir, FaceModel)
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(faceDir, "glintr100.onnx"))
+		assert.FileExists(t, filepath.Join(faceDir, "yunet.onnx"))
+		_, err = embedassets.VerifyPack(filepath.Dir(inst.Executable), pack)
+		require.NoError(t, err)
+	})
+
+	t.Run("wrong digest in SourceDir is rejected", func(t *testing.T) {
+		srcDir := t.TempDir()
+		corrupt := bytes.Clone(bundleBytes)
+		corrupt[0] ^= 0xff
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, bundleName), corrupt, 0o600))
+		_, err := installWithPackPlanner(t.Context(), InstallOptions{
+			DataDir:   t.TempDir(),
+			SourceDir: srcDir,
+		}, blockedClient, resolveBundle, nil, nil)
+		require.ErrorContains(t, err, "SHA-256 mismatch")
+	})
+
+	t.Run("missing files return error listing exact filenames and URLs to fetch", func(t *testing.T) {
+		srcDir := t.TempDir()
+		_, err := installWithPackPlanner(t.Context(), InstallOptions{
+			DataDir:   t.TempDir(),
+			Model:     FaceModel,
+			SourceDir: srcDir,
+		}, blockedClient, resolveBundle, faceAssets, nil)
+		var missing *embedassets.MissingSourceAssetsError
+		require.ErrorAs(t, err, &missing)
+		assert.Contains(t, err.Error(), bundleName)
+		assert.Contains(t, err.Error(), "https://example.invalid/releases/"+bundleName)
+		assert.Contains(t, err.Error(), "glintr100.onnx")
+		assert.Contains(t, err.Error(), "https://example.invalid/models/glintr100.onnx")
+		assert.Contains(t, err.Error(), "yunet.onnx")
+		assert.Contains(t, err.Error(), "https://example.invalid/models/yunet.onnx")
+	})
+
+	t.Run("rejects non-GGUF local DefaultModel", func(t *testing.T) {
+		bad := filepath.Join(t.TempDir(), "not-gguf.bin")
+		require.NoError(t, os.WriteFile(bad, []byte("plain text"), 0o600))
+		_, err := installWithPackPlanner(t.Context(), InstallOptions{
+			DataDir:      t.TempDir(),
+			DefaultModel: bad,
+			SourceDir:    t.TempDir(),
+		}, blockedClient, resolveBundle, nil, nil)
+		require.ErrorContains(t, err, "not a GGUF file")
+	})
 }
