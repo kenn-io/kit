@@ -37,7 +37,12 @@ func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
 }
 
 func newLocal(e engine) *Local {
-	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
+	gate := make(chan struct{}, 1)
+	if m, ok := e.(*models); ok {
+		// Face inference and CPU text share one slot; see models.cpuSlot.
+		gate = m.cpuSlot
+	}
+	h := &handler{engine: e, gate: gate, previews: make(chan struct{}, 1), log: io.Discard}
 	// Multi-model *models owns a per-model batcher inside each textSlot.
 	if _, multi := e.(multiModelEngine); !multi {
 		if b, ok := e.(batchEngine); ok {
@@ -186,6 +191,19 @@ type localModelBackend struct {
 
 func (b localModelBackend) Encode(ctx context.Context, dims int, inputs []embedclient.Input) ([][]float32, error) {
 	return b.local.encodeModel(ctx, *b.model, dims, inputs)
+}
+
+// localBackend returns the local server behind backend and the text model the
+// request used, or nil for a remote provider, so responses can carry the
+// batch hint for that model.
+func localBackend(backend any) (*Local, string) {
+	switch b := backend.(type) {
+	case *Local:
+		return b, "" // Local.Encode uses the configured default.
+	case localModelBackend:
+		return b.local, *b.model
+	}
+	return nil, ""
 }
 
 type admissionFailure struct {
@@ -345,6 +363,11 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		data[i] = item{Index: i, Embedding: encodeEmbedding(v, req.Encoding)}
 		if openai {
 			data[i].Object = "embedding"
+		}
+	}
+	if local, model := localBackend(backend); local != nil {
+		if hint := local.h.batchItemsHint(model); hint > 0 {
+			w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

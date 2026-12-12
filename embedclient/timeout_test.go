@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,6 +156,39 @@ func TestTimeoutSplitMapsBadVectorIndex(t *testing.T) {
 	var vectorErr *embedclient.VectorError
 	require.ErrorAs(t, err, &vectorErr)
 	assert.Equal(t, 7, vectorErr.Index)
+}
+
+// A limit learned from the left half of a split applies to the right half too,
+// so the right half is not sent whole.
+func TestSplitHalvesFollowALimitLearnedMidSplit(t *testing.T) {
+	var mu sync.Mutex
+	var sizes []int
+	client := timeoutClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input []string `json:"input"`
+		}
+		if !assert.NoError(t, jsonv2.UnmarshalRead(r.Body, &body)) {
+			return
+		}
+		mu.Lock()
+		sizes = append(sizes, len(body.Input))
+		mu.Unlock()
+		if len(body.Input) > 4 {
+			http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.Header().Set(embedclient.BatchItemsHeader, "1")
+		data := make([]map[string]any, len(body.Input))
+		for i := range body.Input {
+			data[i] = map[string]any{"index": i, "embedding": []float32{1, 0}}
+		}
+		writeJSON(t, w, map[string]any{"data": data})
+	}, embedclient.Retry{})
+	_, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, eight)
+	require.NoError(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []int{8, 4, 1, 1, 1, 1}, sizes)
 }
 
 func TestOllamaRecoveryTimeoutDoesNotSplitTheBatch(t *testing.T) {

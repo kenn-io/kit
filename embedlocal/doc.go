@@ -11,7 +11,10 @@
 // startup continues loading after cancellation, and later callers can join it.
 // Startup diagnostics live in kennembed.log in the shared data directory.
 // For a built-in server endpoint, use BatchItems and RequestTimeout when the
-// user has not set their own values, and send one request at a time.
+// user has not set their own values. When kennembed runs text on the CPU, it
+// sends Kit-Batch-Items: 1 and Kit's client lowers its batch size to one input
+// after the first successful reply; on a GPU it keeps BatchItems and batches
+// across requests.
 //
 // Call Inspect to check the shared installation and Ollama before presenting
 // download choices. Its approximate DownloadBytes uses file types and sizes,
@@ -30,4 +33,10 @@
 // apps. An app uses its own provider first, then its named server, then the
 // built-in choice. On a server choice read error, leave that server off.
 // RecordServer leaves kit-embed-server-choice.lock beside the record; keep it.
+//
+// kennembed caps GOMAXPROCS (and ONNX Runtime CPU threads, including faces on
+// the CPU while text runs on a GPU) to one core unless the cpu-cores file under
+// `~/.kenn/embeddings` holds a larger whole number, regardless of
+// `Options.DataDir`. RecordCores writes that file; kennembed reads it at
+// startup, so a running server needs a restart.
 package embedlocal

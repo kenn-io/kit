@@ -477,6 +477,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		text, err := newLlamaText(api, dev, "model.gguf", 0)
 		require.NoError(t, err)
 		assert.Equal(t, "GPU Fake GPU (llama.cpp "+llamaBackend+")", text.placement())
+		assert.False(t, text.isCPU())
 		assert.Equal(t, 3, text.dimensions())
 
 		_, err = text.inferBatch(t.Context(), nil)
