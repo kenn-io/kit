@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T14:35:10Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T15:59:38Z" }
 ---
 
 # Installing the local embedding server
@@ -14,6 +14,26 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. For nomic, discovery checks whether Ollama has the requested tag (`latest` by default). Face discovery selects kennembed directly. The server lists its text capability and installed face models at `/v1/models`. It resolves individual GGUF references on demand.
 
 This version of Kit requires kennembed protocol 2. Apps built with Kit v0.66.0 require protocol 1, so update apps that share a server together. If a protocol 1 server owns the data directory, discovery alone returns `ErrNotFound`. When given an executable, `Endpoint` reports the incompatible server's PID so you can stop it before starting the new server.
+
+## Paired text and image models
+
+Run `kennembed --resolve-model nomic-embed-multimodal-v1.5` to prepare [Nomic Text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/tree/0188c9bf409793f810680a5a431e7b899c46104c) and its [vision partner](https://huggingface.co/nomic-ai/nomic-embed-vision-v1.5/tree/e3a725bce72db07ca4adb1d83da08903f3ee02f8). The command reuses the F16 GGUF cache, downloads the 374,487,555-byte vision model under the data directory if needed, verifies both hashes and prints an immutable pair ID. Add `--offline` to require both files locally. Starting the server does not download pairs.
+
+To register another known pair, add a table to `~/.kenn/kennembed.toml` or the file selected by `--config`. The example gives the same exports a local name.
+
+```toml
+[[model_pairs]]
+name = "my-photos-v1.5"
+recipe = "nomic-768-v1"
+text = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"
+text_sha256 = "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb"
+vision = "./models/vision.onnx"
+vision_sha256 = "53b4287e459193019bed6e094014344d4f3c892bd22b7159bf398d71eb82d750"
+```
+
+Repeat the table for each pair, then restart Kennembed. Built-in names are reserved. The text selector accepts a Hugging Face reference, an Ollama reference or a local GGUF. Use explicit relative paths such as `./models/text.gguf` for files beside the configuration. Vision uses a local ONNX file. Use trusted, self-contained exports. Each hash covers one file.
+
+Only `nomic-768-v1` is supported. The operator must confirm that the encoders were trained together and use this recipe. Equal widths and Hub metadata alone cannot establish compatibility. Changing a hash or the recipe changes the ID. Moving the files preserves it. The default text model stays independent.
 
 ## Any-GGUF text models
 
