@@ -224,6 +224,69 @@ func startService(t *testing.T, db *database) *cleanupService {
 	return &cleanupService{}
 }
 
+func TestScheduledStops(t *testing.T) {
+	t.Run("cleanup after cleanup release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(func() { db.Close() })
+		t.Cleanup(svc.Stop)
+	})
+	t.Run("cleanup closure after cleanup release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(func() { db.Close() })
+		t.Cleanup(func() { svc.Stop() })
+	})
+	t.Run("defer after deferred release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		defer db.Close()
+		defer svc.Stop()
+	})
+	t.Run("defer closure after deferred release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		defer db.Close()
+		defer func() { svc.Stop() }()
+	})
+	t.Run("defer before cleanup release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		defer svc.Stop()
+		t.Cleanup(func() { db.Close() })
+	})
+	t.Run("cleanup before cleanup release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(svc.Stop)
+		t.Cleanup(func() { db.Close() }) // want "register resource cleanup"
+	})
+	t.Run("defer before deferred release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		defer svc.Stop()
+		defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
+	})
+	t.Run("cleanup after deferred release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
+		t.Cleanup(svc.Stop)
+	})
+	t.Run("defer before direct release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		defer svc.Stop()
+		db.Close() // want "register resource cleanup"
+	})
+	t.Run("cleanup before direct release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(svc.Stop)
+		db.Close() // want "register resource cleanup"
+	})
+}
+
 func TestStoppedAfterDeferredRelease(t *testing.T) {
 	db2 := &database{}
 	svc2 := startService(t, db2)
