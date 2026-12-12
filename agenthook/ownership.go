@@ -223,11 +223,10 @@ func expansionBoundaries(words []string) iter.Seq[string] {
 	}
 }
 
-// foreign names the entry as a ForeignHook, showing its Windows command when
-// that command holds marker.
-func (t hookText) foreign(event, matcher, marker, manager string) ForeignHook {
+// foreign names the entry as a ForeignHook, showing its Windows command when selected.
+func (t hookText) foreign(event, matcher, manager string, showWindows bool) ForeignHook {
 	h := ForeignHook{Event: event, Matcher: matcher, Command: t.command, ManagedBy: manager}
-	if strings.Contains(t.windows, marker) {
+	if showWindows && t.windows != "" {
 		h.CommandWindows = t.windows
 	}
 	return h
@@ -279,7 +278,7 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 		return true
 	}
 	if o.marked(event, scope, text) {
-		o.foreign = append(o.foreign, text.foreign(event, matcher, o.marker, managedBy(text, hook, group)))
+		o.foreign = append(o.foreign, text.foreign(event, matcher, managedBy(text, hook, group), o.matchArgs || strings.Contains(text.windows, o.marker)))
 	}
 	return false
 }

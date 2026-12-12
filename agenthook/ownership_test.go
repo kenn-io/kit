@@ -861,6 +861,16 @@ func TestLiteralPreSidecarClaudeFixtureAdoption(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestForeignHookNamesWindowsCommandWithQuotedMarker(t *testing.T) {
+	windows := `& 'C:\other.exe' --source 'shared-agent-hook-test' --different`
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":`+strconv.Quote(windows)+`}`)
+	opts := claudeOptions(path)
+	opts.AdoptMatchingArguments = true
+	result, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.Equal(t, []ForeignHook{{Event: "SessionStart", Command: "/opt/other", CommandWindows: windows}}, result.Foreign)
+}
+
 func TestForeignHookNamesWindowsCommandHoldingMarker(t *testing.T) {
 	windows := "& 'other.exe' " + testMarker
 	path := filepath.Join(t.TempDir(), "settings.json")
