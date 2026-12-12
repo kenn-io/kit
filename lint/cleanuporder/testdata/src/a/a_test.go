@@ -13,6 +13,7 @@ import (
 type database struct{}
 
 func (*database) Close() error               { return nil }
+func (*database) Ping() error                { return nil }
 func startWorker(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
 func startWithError(t *testing.T, db *database) error {
 	t.Cleanup(func() { _ = db })
@@ -79,6 +80,16 @@ func TestCleanupArgumentIsNotBackgroundUse(t *testing.T) {
 	db := &database{}
 	logDuringCleanup(t, db)
 	defer db.Close()
+}
+
+func logPingDuringCleanup(t *testing.T, db *database) {
+	t.Cleanup(func() { t.Log(db.Ping()) })
+}
+
+func TestCleanupLoggedMethodUsesResource(t *testing.T) {
+	db := &database{}
+	logPingDuringCleanup(t, db)
+	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func startBackground(t *testing.T, db *database) {
@@ -272,4 +283,8 @@ func TestDirectReleases(t *testing.T) {
 	svc4 := startAliasedService(t, db4)
 	db4.Close() // want "register resource cleanup"
 	svc4.Stop()
+	db5 := &database{}
+	svc5 := startAliasedService(t, db5)
+	closeErr, stopErr := db5.Close(), svc5.Shutdown() // want "register resource cleanup"
+	_, _ = closeErr, stopErr
 }
