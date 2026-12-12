@@ -6,6 +6,7 @@
 // register cleanup directly; wrappers that delegate are not followed.
 // A helper using one result from a multi-result call can cause a false warning for another argument.
 // Components started with a captured parent test inside a subtest are not followed.
+// Arguments to t.Log and similar reporting calls inside a cleanup are not background use.
 // Any other object's Stop, Shutdown, or Wait after the helper call counts as stopping the component, so unrelated stops can hide a warning.
 package cleanuporder
 
@@ -96,6 +97,7 @@ type component struct {
 type release struct {
 	pos      token.Pos
 	object   types.Object
+	direct   bool // runs at its own position, so only stops before it count
 	deferred bool // otherwise registered with t.Cleanup, which runs after the helper's cleanup when registered first
 }
 
@@ -125,7 +127,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 // callReleases returns the releases a top-level call performs directly or registers with t.Cleanup.
 func callReleases(pass *analysis.Pass, tests map[types.Object]bool, call *ast.CallExpr) []release {
 	if obj := released(pass, call); obj != nil {
-		return []release{{pos: call.Pos(), object: obj}}
+		return []release{{pos: call.Pos(), object: obj, direct: true}}
 	}
 	if !astutil.IsTestingMethod(pass, call, "Cleanup") {
 		return nil
@@ -173,7 +175,7 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		return false
 	}
 	for _, stmt := range body.List {
-		if stmt.Pos() > c.pos {
+		if stmt.Pos() > c.pos && (!r.direct || stmt.Pos() < r.pos) {
 			for _, call := range nestedStatementCalls(stmt) {
 				if stops(call) {
 					return true
@@ -309,11 +311,10 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 		return len(bg) != before
 	}
 	ast.Inspect(body, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") {
-			add(call)
-			return false
-		} else if g, ok := n.(*ast.GoStmt); ok {
-			add(g)
+		if nodes := backgroundNodes(pass, n); nodes != nil {
+			for _, x := range nodes {
+				add(x)
+			}
 			return false
 		}
 		if _, ok := n.(*ast.FuncLit); ok {
@@ -346,6 +347,29 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 		})
 	}
 	return bg
+}
+
+// backgroundNodes returns the identifiers a go statement or t.Cleanup call uses in the background.
+// Arguments to reporting calls such as t.Log(db) inside a cleanup do not count.
+func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
+	if g, ok := n.(*ast.GoStmt); ok {
+		return []ast.Node{g}
+	}
+	call, ok := n.(*ast.CallExpr)
+	if !ok || !astutil.IsTestingMethod(pass, call, "Cleanup") {
+		return nil
+	}
+	nodes := []ast.Node{}
+	ast.Inspect(call, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && c != call && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok {
+			nodes = append(nodes, id)
+		}
+		return true
+	})
+	return nodes
 }
 
 func released(pass *analysis.Pass, call *ast.CallExpr) types.Object {
