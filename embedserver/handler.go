@@ -73,7 +73,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !embedassets.ValidTextModelName(req.Model) {
+	// An empty model means the server's default text model.
+	if req.Model != "" && !embedassets.ValidTextModelName(req.Model) {
 		http.Error(w, "model not found", http.StatusNotFound)
 		return
 	}

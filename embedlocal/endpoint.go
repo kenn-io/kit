@@ -36,6 +36,18 @@ func (e *RestartRequiredError) Error() string {
 	return fmt.Sprintf("restart kennembed PID %d to enable face embeddings", e.PID)
 }
 
+// DefaultModelError identifies a running kennembed whose default text model
+// differs from Options.DefaultModel. A request that names no model would get
+// the running server's default, so Endpoint does not reuse it.
+type DefaultModelError struct {
+	PID           int
+	Running, Want string
+}
+
+func (e *DefaultModelError) Error() string {
+	return fmt.Sprintf("kennembed PID %d uses default model %q, not %q; stop it or name the model in each request", e.PID, e.Running, e.Want)
+}
+
 // ErrNotFound means no local server was found and no executable was supplied.
 var ErrNotFound = errors.New("local embeddings server not found")
 
@@ -47,6 +59,13 @@ type Options struct {
 	// Model selects TextModel (the default), FaceModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	Model string
+	// DefaultModel is the text model a request that names no model gets from
+	// a kennembed this call starts (passed as --model). Empty leaves the
+	// server's own configuration in charge. When set, Endpoint refuses a
+	// running server with another default (DefaultModelError) and does not
+	// use Ollama unless it names the built-in nomic model. The
+	// nomic-embed-text names always mean nomic either way.
+	DefaultModel string
 	// SkipOllama skips Ollama and discovers kennembed, starting it only when
 	// Executable is supplied.
 	SkipOllama bool
@@ -75,15 +94,18 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	if err := validateModelSelector(opts.Model); err != nil {
 		return "", err
 	}
+	wantDefault, err := canonicalDefault(opts.DefaultModel)
+	if err != nil {
+		return "", err
+	}
 	isFace := embedassets.IsFaceModel(opts.Model)
 	discoveryModel := TextModel
 	if isFace {
 		discoveryModel = FaceModel
 	}
-	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && !opts.SkipOllama && probeOllama(ctx, ollama, TextModel) {
+	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, TextModel) {
 		return ollama + "/v1", nil
 	}
-	var err error
 	if opts.DataDir == "" {
 		opts.DataDir, err = DefaultDir()
 		if err != nil {
@@ -112,7 +134,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if !ok {
 			return "", ErrNotFound
 		}
-		return modelEndpoint(ctx, rec, discoveryModel)
+		return modelEndpoint(ctx, rec, discoveryModel, wantDefault)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -148,7 +170,10 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
-		args := []string{"-data-dir", opts.DataDir, "-listen", "127.0.0.1:0"}
+		args := []string{"--data-dir", opts.DataDir, "--listen", "127.0.0.1:0"}
+		if wantDefault != "" {
+			args = append(args, "--model", wantDefault)
+		}
 		err = daemon.StartDetached(ctx, daemon.StartDetachedOptions{
 			Executable: opts.Executable,
 			Args:       args,
@@ -170,7 +195,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		}
 		return "", startupError(path, err, current)
 	}
-	return modelEndpoint(ctx, rec, discoveryModel)
+	return modelEndpoint(ctx, rec, discoveryModel, wantDefault)
 }
 
 func probeOllama(ctx context.Context, origin, model string) bool {
@@ -259,7 +284,7 @@ func startupError(path string, cause error, current bool) error {
 }
 
 // Old text servers retain their existing contract; faces require capability discovery.
-func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) (string, error) {
+func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDefault string) (string, error) {
 	base := rec.Endpoint().BaseURL() + "/v1"
 	ctx, cancel := context.WithTimeout(ctx, time.Second*5)
 	defer cancel()
@@ -282,7 +307,8 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) 
 		return "", fmt.Errorf("model discovery: HTTP %d", resp.StatusCode)
 	}
 	var available struct {
-		Models []string `json:"models"`
+		Models  []string `json:"models"`
+		Default string   `json:"default"`
 	}
 	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &available); err != nil {
 		return "", fmt.Errorf("model discovery: %w", err)
@@ -290,5 +316,27 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) 
 	if !slices.Contains(available.Models, model) {
 		return "", ErrNotFound
 	}
+	if model == TextModel && wantDefault != "" && available.Default != wantDefault {
+		return "", &DefaultModelError{PID: rec.PID, Running: available.Default, Want: wantDefault}
+	}
 	return base, nil
+}
+
+// canonicalDefault returns the canonical form of a DefaultModel option, or ""
+// when none is set.
+func canonicalDefault(model string) (string, error) {
+	if strings.TrimSpace(model) == "" {
+		return "", nil
+	}
+	canonical, err := embedassets.CanonicalTextModel(model)
+	if err != nil {
+		return "", fmt.Errorf("DefaultModel: %w", err)
+	}
+	return canonical, nil
+}
+
+// nomicDefault reports whether a canonical DefaultModel leaves requests
+// without a model name on the built-in nomic model, which Ollama also serves.
+func nomicDefault(canonical string) bool {
+	return canonical == "" || canonical == embedassets.DefaultTextHFRef
 }

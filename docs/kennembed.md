@@ -2,14 +2,14 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T03:58:36Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T04:24:24Z" }
 ---
 
 # Installing the local embedding server
 
 Apps share a verified server and installed models under `~/.kenn/embeddings` while retaining their own provider and enabled settings. See [embedlocal](https://pkg.go.dev/go.kenn.io/kit/embedlocal) for when to record and read the shared choice and how to handle errors. Completed installations work offline. Downloading missing files asks for their remaining download size. An optional `Progress` callback reports bytes downloaded against the exact total as data arrives, so apps can draw a progress bar. The installer serializes callers and reserves `.install-*` directories for temporary downloads.
 
-`InstallOptions.Model` selects `embedlocal.TextModel` (the default), `embedlocal.FaceModel`, or any valid text model reference. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text models are not pinned in a catalog: after installing the server bundle and any eligible GPU pack, `Install` prefetches the built-in default text model (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) into llama.cpp's Hugging Face cache via `kennembed -resolve-model` when `Model` names it or is empty, so it is available offline afterwards. It skips the fetch for `LLAMA_ARG_OFFLINE` offline installs and `SourceDir` installs. Other text models are fetched on first use through llama.cpp's Hugging Face cache or loaded directly from disk. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. Face installations require the current bundle. Call `Install` before requesting inference.
+`InstallOptions.Model` selects `embedlocal.TextModel` (the default), `embedlocal.FaceModel`, or any valid text model reference. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the 20 MB server bundle allowance when needed. Text models are not pinned in a catalog: after installing the server bundle and any eligible GPU pack, `Install` prefetches the built-in default text model (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) into llama.cpp's Hugging Face cache via `kennembed --resolve-model` when `Model` names it or is empty, so it is available offline afterwards. It skips the fetch for `LLAMA_ARG_OFFLINE` offline installs and `SourceDir` installs. Other text models are fetched on first use through llama.cpp's Hugging Face cache or loaded directly from disk. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. Face installations require the current bundle. Call `Install` before requesting inference.
 
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. Face discovery selects kennembed directly. Discovery returns `ErrNotFound` when the running server lacks the requested model, so the caller can offer installation. An older text server still serves text; face discovery returns `RestartRequiredError` with its PID. Restart that process using the newly installed executable.
 
@@ -27,12 +27,31 @@ Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulk
 
 Clients name a text model in the `model` field of `/v1/embeddings` or `/v1/embed`, in one of four ways:
 
-1. **Default aliases:** `nomic-embed-text`, `nomic-embed-text:latest`, and `nomic-embed-text:v1.5` always resolve to `nomic-ai/nomic-embed-text-v1.5-GGUF:F16`. A server has no setting that changes what they mean, so two clients that send the same name get vectors from the same model. To use another model, name it in the request.
+1. **Default aliases:** `nomic-embed-text`, `nomic-embed-text:latest`, and `nomic-embed-text:v1.5` always resolve to `nomic-ai/nomic-embed-text-v1.5-GGUF:F16`. No setting changes what they mean, so two clients that send the same name get vectors from the same model. To use another model, name it in the request, or set a default model (below).
 2. **Hugging Face reference (`<user>/<repo>[:quant]`):** Resolved and downloaded through `llama.cpp`'s own `libllama-common` downloader (`common/download.h` and `common/hf-cache.h` at `b13171`) via a small C shim library (`libkennembed-hf`) shipped beside `libllama`. Behavior—quant tag resolution, default quant selection, split GGUFs, SHA-256 verification, and cache layout—matches `llama-server -hf` identically. A model fetched by `llama-server -hf X` is found offline by `kennembed`, and vice versa.
 3. **Local file path (any extension or extensionless):** Any file path on disk (for example `/models/model.gguf`, a split GGUF first shard `model-00001-of-00002.gguf`, or an extensionless Ollama blob `blobs/sha256-<hex>`). Files are identified by the 4-byte `GGUF` magic header rather than by filename extension; non-GGUF files are rejected with a clear error. On Windows, network share paths (`\\server\share\...`, `//server/share/...`) are refused with HTTP 400 before any file access, so a request cannot make the server send your Windows credentials to another machine; copy the model to a local disk instead. Local paths bypass the Hugging Face shim completely and require no network.
 4. **Ollama local store (`ollama:<name>[:tag]`):** Resolves models straight from Ollama's local store, read-only and in place, with no running Ollama server required. Follows Ollama's manifest and name parsing rules (default registry `registry.ollama.ai`, default namespace `library`, implicit `:latest` tag, `hf.co/...` names, `manifests-v2` and legacy `manifests`, `application/vnd.ollama.image.model` layer, and `blobs/sha256-<hex>`). Reads `OLLAMA_MODELS` and defaults to `~/.ollama/models`. `kennembed` never writes to, locks, or copies into Ollama's store. Non-GGUF model layers (such as safetensors or MLX weights) are rejected with a clear error.
 
-To pre-resolve or verify a model reference from the command line without starting the HTTP server, run `kennembed -resolve-model <ref-or-path>` (add `-offline` to require a local or cached hit).
+### Default model and configuration
+
+A request to `/v1/embeddings` with no `model`, and `embedserver.Local.Encode`, use the server's default text model. It is nomic unless configured. The default never changes what the `nomic-embed-text` names mean. The Kit `/v1/embed` route requires `model`, as the [Kit HTTP contract](embedding-http.md) says.
+
+`kennembed` reads its settings from flags, then `KENNEMBED_<KEY>` environment variables, then a TOML config file, `~/.kenn/kennembed.toml` by default (`--config` names another; a missing default file is fine, an unknown key is an error). A relative path in the file is relative to the file.
+
+| Key | Flag | Environment | Meaning |
+|---|---|---|---|
+| `model` | `--model` | `KENNEMBED_MODEL` | Default text model: any model reference above |
+| `listen` | `--listen` | `KENNEMBED_LISTEN` | Loopback address, default `127.0.0.1:0` |
+| `data_dir` | `--data-dir` | `KENNEMBED_DATA_DIR` | Data directory, default `~/.kenn/embeddings` |
+| `library` | `--library` | `KENNEMBED_LIBRARY` | ONNX Runtime library, default beside the executable |
+
+```toml
+model = "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
+```
+
+`embedlocal.Options.DefaultModel` passes `--model` when `Endpoint` starts `kennembed`. When it is set, `Endpoint` refuses a running server with another default (`*embedlocal.DefaultModelError`), because a request with no model would get that server's model, and it uses Ollama only when the default is nomic. `GET /v1/models` reports the server's canonical default as `default`.
+
+To pre-resolve or verify a model reference from the command line without starting the HTTP server, run `kennembed --resolve-model <ref-or-path>` (add `--offline` to require a local or cached hit).
 
 ### Hugging Face environment variables
 
@@ -49,7 +68,7 @@ For Hugging Face references resolved through `libllama-common` (`b13171`), `kenn
 
 1. **Pre-stage pinned binaries, face models, and GPU packs into a local directory.** Download the required upstream files onto a machine with internet access and place them under their upstream filenames in a single directory (for example `/srv/kennembed-mirror/`).
 2. **Install from `SourceDir`.** Call `embedlocal.Install` with `InstallOptions.SourceDir` pointing at that directory. `Install` reads every required bundle archive, face model file, and eligible GPU pack archive from `SourceDir` with no network requests, verifying every file against its pinned byte size and SHA-256 digest. Wrong digests are rejected immediately. If any required file for this host is absent from `SourceDir`, `Install` fails with `*embedassets.MissingSourceAssetsError` listing the exact filenames and upstream URLs to fetch.
-3. **Supply local text GGUF weights.** Name a local GGUF file path in the request's `model` field (single, split, or extensionless blob), an `ollama:<name>[:tag]` model already pulled into `OLLAMA_MODELS`, or a Hugging Face reference already populated in `LLAMA_CACHE` / `HF_HUB_CACHE` with `LLAMA_ARG_OFFLINE=1`.
+3. **Supply local text GGUF weights.** Set the default model or name a local GGUF file path in the request's `model` field (single, split, or extensionless blob), an `ollama:<name>[:tag]` model already pulled into `OLLAMA_MODELS`, or a Hugging Face reference already populated in `LLAMA_CACHE` / `HF_HUB_CACHE` with `LLAMA_ARG_OFFLINE=1`.
 
 ## GPU inference
 

@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
@@ -994,7 +994,7 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 }
 
 func runResolveModelHelper(args []string) int {
-	flags := flag.NewFlagSet("kennembed", flag.ContinueOnError)
+	flags := pflag.NewFlagSet("kennembed", pflag.ContinueOnError)
 	ref := flags.String("resolve-model", "", "")
 	offline := flags.Bool("offline", false, "")
 	if flags.Parse(args) != nil || *ref == "" {

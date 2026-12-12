@@ -3,7 +3,6 @@ package embedlocal
 import (
 	"context"
 	"encoding/json/v2"
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
@@ -311,9 +311,9 @@ func waitForStartup(t *testing.T, store daemon.RuntimeStore) {
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "-data-dir":
+		case "--data-dir":
 			os.Exit(runServer(os.Args[1:]))
-		case "-resolve-model":
+		case "--resolve-model":
 			os.Exit(runResolveModelHelper(os.Args[1:]))
 		case "--probe-gpu":
 			os.Exit(1)
@@ -323,11 +323,17 @@ func TestMain(m *testing.M) {
 }
 
 func runServer(args []string) int {
-	flags := flag.NewFlagSet("server", flag.ContinueOnError)
+	flags := pflag.NewFlagSet("server", pflag.ContinueOnError)
 	dir := flags.String("data-dir", "", "")
 	listen := flags.String("listen", "", "")
+	modelFlag := flags.String("model", "", "")
 	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) || *listen != "127.0.0.1:0" {
 		return 2
+	}
+	if *modelFlag != "" {
+		if err := os.WriteFile(filepath.Join(*dir, "model.arg"), []byte(*modelFlag), 0o600); err != nil {
+			return 3
+		}
 	}
 	if err := os.WriteFile(filepath.Join(*dir, fmt.Sprintf("launch.%d", os.Getpid())), nil, 0o600); err != nil {
 		return 3

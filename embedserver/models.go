@@ -38,6 +38,8 @@ type faceSlot struct {
 // face models are keyed by pinned catalog name.
 type models struct {
 	dir, library string
+	// defaultModel is the canonical model a request with no model name gets.
+	defaultModel string
 	env          engineEnv
 	// log receives one line naming the device that runs each loaded model.
 	log       io.Writer
@@ -52,15 +54,15 @@ type models struct {
 var errModelsClosed = errors.New("embedding models are closed")
 
 func loadModels(ctx context.Context, dir, library string) (engine, error) {
-	return openModelsContext(ctx, dir, library, io.Discard)
+	return openModelsContext(ctx, dir, library, "", io.Discard)
 }
 
 func openModels(dir, library string, log io.Writer) (*models, error) {
 	// Compatibility entry point for callers without a context.
-	return openModelsContext(context.Background(), dir, library, log)
+	return openModelsContext(context.Background(), dir, library, "", log)
 }
 
-func openModelsContext(ctx context.Context, dir, library string, log io.Writer) (*models, error) {
+func openModelsContext(ctx context.Context, dir, library, defaultModel string, log io.Writer) (*models, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -75,10 +77,10 @@ func openModelsContext(ctx context.Context, dir, library string, log io.Writer) 
 	if err != nil {
 		return nil, err
 	}
-	return openModelsWithProbe(ctx, dir, path, probe, log)
+	return openModelsWithProbe(ctx, dir, path, defaultModel, probe, log)
 }
 
-func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgpu.Report, log io.Writer) (*models, error) {
+func openModelsWithProbe(ctx context.Context, dir, library, defaultModel string, probe embedgpu.Report, log io.Writer) (*models, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -92,14 +94,19 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
+	defaultModel, err = embedassets.CanonicalTextModel(defaultModel)
+	if err != nil {
+		return nil, fmt.Errorf("default model: %w", err)
+	}
 	env := defaultEngineEnv(dir, path, probe, log)
 	m := &models{
-		dir:       dir,
-		library:   path,
-		env:       env,
-		log:       log,
-		textSlots: make(map[string]*textSlot),
-		faceSlots: make(map[string]*faceSlot),
+		dir:          dir,
+		library:      path,
+		defaultModel: defaultModel,
+		env:          env,
+		log:          log,
+		textSlots:    make(map[string]*textSlot),
+		faceSlots:    make(map[string]*faceSlot),
 	}
 	for _, spec := range embedassets.Catalog() {
 		if spec.Kind == embedassets.ModelKindFace {
@@ -115,14 +122,10 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 }
 
 func canonicalTextSlotKey(name string) string {
-	trimmed := strings.TrimSpace(name)
-	if embedassets.IsDefaultTextAlias(trimmed) {
-		return embedassets.DefaultTextHFRef
+	if key, err := embedassets.CanonicalTextModel(name); err == nil {
+		return key
 	}
-	if path, ok, err := embedassets.LocalModelPath(trimmed); ok && err == nil {
-		return path
-	}
-	return trimmed
+	return strings.TrimSpace(name)
 }
 
 func (m *models) getOrCreateTextSlot(key string) (*textSlot, error) {
@@ -140,15 +143,17 @@ func (m *models) getOrCreateTextSlot(key string) (*textSlot, error) {
 }
 
 func (m *models) textModel(ctx context.Context) (*model, error) {
-	return m.textModelFor(ctx, embedassets.TextModel)
+	return m.textModelFor(ctx, "")
 }
 
 func (m *models) textModelFor(ctx context.Context, name string) (*model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if name == "" {
-		name = embedassets.TextModel
+	// Only an empty name means the server's default. The nomic-embed-text
+	// aliases always mean nomic, whatever the default is.
+	if strings.TrimSpace(name) == "" {
+		name = m.defaultModel
 	}
 	if !embedassets.ValidTextModelName(name) {
 		return nil, fmt.Errorf("unknown text model %q", name)
@@ -237,7 +242,7 @@ func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, erro
 }
 
 func (m *models) batchTokens() int {
-	key := canonicalTextSlotKey(embedassets.TextModel)
+	key := canonicalTextSlotKey(m.defaultModel)
 	m.slotsMu.Lock()
 	slot := m.textSlots[key]
 	m.slotsMu.Unlock()

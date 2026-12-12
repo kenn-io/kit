@@ -502,9 +502,9 @@ func prefetchModelRef(opts InstallOptions) string {
 }
 
 func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {
-	args := []string{"-resolve-model", ref}
+	args := []string{"--resolve-model", ref}
 	if offline {
-		args = append(args, "-offline")
+		args = append(args, "--offline")
 	}
 	cmd := consolewindow.CommandContext(ctx, executable, args...)
 	cmd.WaitDelay = time.Second

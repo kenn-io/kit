@@ -16,9 +16,12 @@ import (
 )
 
 // Options configures the foreground server. DataDir defaults to DefaultDir,
-// Listen defaults to 127.0.0.1:0, and Library defaults beside the executable.
+// Listen defaults to 127.0.0.1:0, Library defaults beside the executable, and
+// DefaultModel names the text model a request with an empty model gets. It
+// defaults to the built-in nomic model and never changes what the
+// nomic-embed-text names mean.
 // Runtime records use the kit-embed prefix in DataDir.
-type Options struct{ DataDir, Listen, Library string }
+type Options struct{ DataDir, Listen, Library, DefaultModel string }
 
 // DefaultDir returns the shared per-user embeddings data directory.
 func DefaultDir() (string, error) {
@@ -31,7 +34,7 @@ func DefaultDir() (string, error) {
 // returned error to stderr.
 func Serve(ctx context.Context, opts Options) error {
 	load := func(ctx context.Context, dir, library string) (engine, error) {
-		return openModelsContext(ctx, dir, library, os.Stderr)
+		return openModelsContext(ctx, dir, library, opts.DefaultModel, os.Stderr)
 	}
 	return serve(ctx, opts, load, daemon.Endpoint.ListenContext)
 }
