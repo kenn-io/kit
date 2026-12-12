@@ -70,7 +70,7 @@ func posixLiteralFields(commands ...string) string {
 			parts = append(parts, text)
 		}
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, "\x00")
 }
 
 func posixLiteral(word *syntax.Word) (string, bool) {
