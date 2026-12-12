@@ -23,14 +23,13 @@
 // At startup kennembed caps GOMAXPROCS to one core, or to the count in the
 // cpu-cores file in the shared embeddings directory whatever --data-dir says,
 // bounding CPU threads (including faces on the CPU while text runs on a GPU).
-// When a text model loads on the CPU rather than a GPU, kennembed lowers its OS
-// priority to the background band, and responses for that model send
-// Kit-Batch-Items: 1 on /v1/embed and /v1/embeddings, so Kit clients send one
-// input per request after the first reply. Models on a GPU keep normal
-// priority and send no batch hint.
+// Loading a CPU text model lowers the whole process to background priority.
+// Responses for CPU text models send Kit-Batch-Items: 1 on /v1/embed and
+// /v1/embeddings, so Kit clients send one input per request after the first
+// reply. GPU models in the same process send no batch hint.
 //
 // llama.cpp runs text: on Metal on Apple silicon, on CUDA on NVIDIA GPUs with
-// a verified llama.cpp CUDA pack, on Vulkan on other Linux and Windows x64
+// a verified llama.cpp CUDA pack, on Vulkan on other Linux and Windows
 // GPUs, and on the CPU otherwise. ONNX Runtime 1.32.0 runs the face models:
 // through CoreML on macOS, through a verified TensorRT RTX pack on bare-metal
 // NVIDIA RTX GPUs (CC 8.6, 8.9, 12+), and on the CPU otherwise. The caller
