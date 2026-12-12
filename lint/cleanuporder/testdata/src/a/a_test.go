@@ -326,3 +326,13 @@ func TestStopInLeftOperand(t *testing.T) {
 	_ = svc.Shutdown() == nil && ready
 	defer db.Close()
 }
+
+func TestConditionalReleaseInCleanup(t *testing.T) {
+	db := &database{}
+	ready := t.Name() != ""
+	startWorker(t, db)
+	t.Cleanup(func() { _ = ready && db.Close() == nil }) // want "register resource cleanup"
+	db2 := &database{}
+	svc := startService(t, db2)
+	defer func() { _ = ready && db2.Close() == nil; svc.Stop() }() // want "register resource release with t.Cleanup before calling the helper"
+}
