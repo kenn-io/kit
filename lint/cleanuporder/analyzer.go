@@ -164,21 +164,11 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 }
 
 func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component, r release) bool {
-	stops := func(call *ast.CallExpr) bool {
-		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-		if !ok || pass.TypesInfo.Selections[sel] == nil || astutil.IdentObject(pass, sel.X) == r.object {
-			return false
-		}
-		switch sel.Sel.Name {
-		case "Stop", "Shutdown", "Wait":
-			return true
-		}
-		return false
-	}
+	stops := func(call *ast.CallExpr) bool { return stopCall(pass, r.object, call) }
 	for _, stmt := range body.List {
-		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt, false), func(call *ast.CallExpr) bool {
+		if stmt.Pos() > c.pos && (scheduledStop(pass, stmt, r, stops) || slices.ContainsFunc(nestedStatementCalls(stmt, false), func(call *ast.CallExpr) bool {
 			return stops(call) && (!r.direct || call.Pos() < r.pos)
-		}) {
+		})) {
 			return true
 		}
 	}
@@ -203,6 +193,61 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		}
 	}
 	return false
+}
+
+// stopCall reports whether call stops something other than the released resource.
+func stopCall(pass *analysis.Pass, released types.Object, call *ast.CallExpr) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || pass.TypesInfo.Selections[sel] == nil || astutil.IdentObject(pass, sel.X) == released {
+		return false
+	}
+	switch sel.Sel.Name {
+	case "Stop", "Shutdown", "Wait":
+		return true
+	}
+	return false
+}
+
+// scheduledStop reports whether a defer or t.Cleanup statement stops a component before release r runs.
+// Defers run before cleanups, last registered first within each kind.
+func scheduledStop(pass *analysis.Pass, stmt ast.Stmt, r release, stops func(*ast.CallExpr) bool) bool {
+	calls, deferred := scheduledCalls(pass, stmt)
+	if r.direct || !slices.ContainsFunc(calls, stops) {
+		return false
+	}
+	return deferred && !r.deferred || deferred == r.deferred && stmt.Pos() > r.pos
+}
+
+// scheduledCalls returns the calls a defer or t.Cleanup statement schedules, and whether it is a defer.
+func scheduledCalls(pass *analysis.Pass, stmt ast.Stmt) ([]*ast.CallExpr, bool) {
+	var body ast.Expr
+	switch x := stmt.(type) {
+	case *ast.DeferStmt:
+		if lit, ok := ast.Unparen(x.Call.Fun).(*ast.FuncLit); ok {
+			return litCalls(lit), true
+		}
+		return []*ast.CallExpr{x.Call}, true
+	case *ast.ExprStmt:
+		if call, ok := x.X.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") && len(call.Args) == 1 {
+			body = ast.Unparen(call.Args[0])
+		}
+	}
+	switch x := body.(type) {
+	case *ast.FuncLit:
+		return litCalls(x), false
+	case *ast.SelectorExpr:
+		return []*ast.CallExpr{{Fun: x}}, false
+	}
+	return nil, false
+}
+
+// litCalls returns the calls in a closure that always run.
+func litCalls(lit *ast.FuncLit) []*ast.CallExpr {
+	var calls []*ast.CallExpr
+	for _, s := range lit.Body.List {
+		calls = append(calls, nestedStatementCalls(s, false)...)
+	}
+	return calls
 }
 
 // stopsBeforeRelease reports whether a stop that always runs precedes the

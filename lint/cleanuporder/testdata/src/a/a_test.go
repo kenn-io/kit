@@ -378,6 +378,10 @@ func TestConditionalReleaseInCleanup(t *testing.T) {
 	ready := t.Name() != ""
 	startWorker(t, db)
 	t.Cleanup(func() { _ = ready && db.Close() == nil }) // want "register resource cleanup"
+}
+
+func TestConditionalReleaseInDefer(t *testing.T) {
+	ready := t.Name() != ""
 	db2 := &database{}
 	svc := startService(t, db2)
 	defer func() { _ = ready && db2.Close() == nil; svc.Stop() }() // want "register resource release with t.Cleanup before calling the helper"
