@@ -319,6 +319,34 @@ func TestCleanupRelease(t *testing.T) {
 	})
 }
 
+func TestDeferredReleaseInCleanup(t *testing.T) {
+	t.Run("release without stop", func(t *testing.T) {
+		db := &database{}
+		startService(t, db)
+		t.Cleanup(func() { defer db.Close() }) // want "register resource cleanup"
+	})
+	t.Run("immediate stop before deferred release", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(func() { defer db.Close(); svc.Stop() })
+	})
+	t.Run("deferred stop before deferred release executes", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(func() { defer db.Close(); defer svc.Stop() })
+	})
+	t.Run("deferred release before deferred stop executes", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(func() { defer svc.Stop(); defer db.Close() }) // want "register resource cleanup"
+	})
+	t.Run("immediate release before deferred stop", func(t *testing.T) {
+		db := &database{}
+		svc := startService(t, db)
+		t.Cleanup(func() { defer svc.Stop(); db.Close() }) // want "register resource cleanup"
+	})
+}
+
 func TestDirectReleases(t *testing.T) {
 	db1 := &database{}
 	startWorker(t, db1)
