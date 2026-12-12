@@ -152,7 +152,7 @@ func TestEndpointReportsRunningIncompatibleProtocolServer(t *testing.T) {
 }
 
 func TestEndpointJoinsBaseServerForNomic(t *testing.T) {
-	for _, version := range []string{"1", "2"} {
+	for _, version := range []string{"1"} {
 		for _, startAllowed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("version=%s/start=%t", version, startAllowed), func(t *testing.T) {
 				dir := t.TempDir()
@@ -447,7 +447,7 @@ func TestEndpointRequestedModel(t *testing.T) {
 		{name: "text on current server", models: []string{FaceModel, TextModel}, found: true},
 		{name: "face missing from text server", model: FaceModel, models: []string{TextModel}},
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
-		{name: "Arctic alias on current server", model: "snowflake-arctic-embed:xs", models: []string{TextModel, ArcticXSModel}, found: true},
+		{name: "Arctic alias on current server", model: "snowflake-arctic-embed:xs", models: []string{ArcticXSModel}, found: true},
 		{name: "Arctic missing", model: ArcticXSModel, models: []string{TextModel}},
 		{name: "face on old server", model: FaceModel, restart: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},

@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
-	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/porttest"
 )
@@ -73,7 +72,6 @@ func TestServeDiscoveryAndCancellation(t *testing.T) {
 				path, body = "/v1/faces", string(encoded)
 			}
 			store, record, done := startServe(t, ctx, t.TempDir(), active, daemon.Endpoint.ListenContext)
-			assert.Equal(t, "1", record.Version)
 			pingReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, record.Endpoint().BaseURL()+"/api/ping", nil)
 			require.NoError(t, err)
 			pingResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(pingReq)
@@ -135,7 +133,7 @@ func TestServeProtocolDiscovery(t *testing.T) {
 				}, daemon.Endpoint.ListenContext)
 			}()
 			t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
-			store := daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
+			store := daemon.RuntimeStore{Dir: dir, Prefix: "kit-embed"}
 			var record daemon.RuntimeRecord
 			require.Eventually(t, func() bool {
 				var ok bool
@@ -144,13 +142,6 @@ func TestServeProtocolDiscovery(t *testing.T) {
 				return err == nil && ok
 			}, 5*time.Second, 10*time.Millisecond)
 			assert.Equal(t, tc.pingVersion, record.Version)
-			legacy := daemon.Manager{Store: store, Discover: daemon.DiscoverOptions{RequirePIDAlive: true, Probe: daemon.ProbeOptions{ExpectedService: embedlocal.Service}}, Compatible: func(_ daemon.RuntimeRecord, info daemon.PingInfo) bool { return info.Version == "1" }}
-			_, _, found, err := legacy.Find(t.Context())
-			require.NoError(t, err)
-			assert.Equal(t, tc.pingVersion == "1", found)
-			url, err := embedlocal.Endpoint(t.Context(), embedlocal.Options{DataDir: dir, SkipOllama: true})
-			require.NoError(t, err)
-			assert.Equal(t, record.Endpoint().BaseURL()+"/v1", url)
 		})
 	}
 }

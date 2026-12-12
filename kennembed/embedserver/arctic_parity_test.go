@@ -23,6 +23,8 @@ func TestNativeArcticAndNomicParity(t *testing.T) {
 		t.Run(order[0], func(t *testing.T) {
 			m, err := openModels(dir, library, nil)
 			require.NoError(t, err)
+			m.env.resolveHF = stagedNomicResolver(dir)
+			require.NotNil(t, m.env.resolveHF, "stage the Nomic model for offline parity")
 			ctx, cancel := context.WithCancel(t.Context())
 			rec, done := startServeWithModels(t, ctx, m, nil)
 			defer func() { cancel(); require.NoError(t, <-done) }()

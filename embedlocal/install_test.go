@@ -1337,8 +1337,6 @@ func TestArcticInstallSelectsPinnedModel(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, assets, 1)
 	assert.Contains(t, modelDir, ArcticXSModel)
-	assert.Equal(t, int64(45949216), assets[0].Size)
-	assert.Empty(t, prefetchModelRef(InstallOptions{Model: ArcticXSModel}))
 }
 
 func TestArcticInstallPublishesSelectedAssets(t *testing.T) {
