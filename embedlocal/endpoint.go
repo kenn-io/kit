@@ -105,7 +105,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	discoveryModel := TextModel
 	if isFace {
 		discoveryModel = FaceModel
-	} else if spec, ok := embedassets.LookupModel(opts.Model); ok && spec.Kind == embedassets.ModelKindText {
+	} else if spec, ok := embedassets.LookupModel(opts.Model); ok {
 		discoveryModel = spec.Name
 	}
 	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, opts.Model) {
