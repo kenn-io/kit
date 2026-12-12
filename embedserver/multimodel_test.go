@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,47 +86,62 @@ func TestCPUTextModelsSerializeInference(t *testing.T) {
 		go func() { _, err := m.embedBatch(ctx, embedassets.ArcticXSModel, [][]int{{1}}); canceled <- err }()
 		synctest.Wait()
 		cancel()
-		assert.ErrorIs(t, <-canceled, context.Canceled)
+		cancelErr := <-canceled
 		close(rt.release)
 		require.NoError(t, <-done)
 		require.NoError(t, <-done)
+		require.ErrorIs(t, cancelErr, context.Canceled)
 		assert.EqualValues(t, 1, rt.peak.Load())
 	})
 }
 
 func TestTextModelsHaveIndependentQueues(t *testing.T) {
 	lib := filepath.Join(t.TempDir(), "runtime")
+	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(lib, nil, 0o600))
-	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, embedgpu.Report{}, io.Discard)
-	require.NoError(t, err)
-	blocked := blockedRuntime{started: make(chan struct{}), release: make(chan struct{})}
-	m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
-		var rt textRuntime = widthRuntime(spec.Text.Dimensions)
-		if spec.Name == embedassets.ArcticXSModel {
-			rt = blocked
+	synctest.Test(t, func(t *testing.T) {
+		m, err := openModelsWithProbe(t.Context(), dir, lib, embedgpu.Report{}, io.Discard)
+		require.NoError(t, err)
+		blocked := blockedRuntime{started: make(chan struct{}), release: make(chan struct{})}
+		m.openText = func(_, _ string, spec embedassets.ModelSpec) (*model, error) {
+			var rt textRuntime = widthRuntime(spec.Text.Dimensions)
+			if spec.Name == embedassets.ArcticXSModel {
+				rt = blocked
+			}
+			return &model{runtime: rt, tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: spec.Name == embedassets.ArcticXSModel}, nil
 		}
-		return &model{runtime: rt, tokenizer: &tokenizer{maxTokens: spec.Text.MaxTokens}, cpu: spec.Name == embedassets.ArcticXSModel}, nil
-	}
-	local := newLocal(m)
-	arctic := modelBackend{local: local, name: embedassets.ArcticXSModel}
-	done := make(chan error, 1)
-	go func() {
-		_, err := arctic.Encode(t.Context(), 0, []embedclient.Input{{Role: "document", Text: "arctic"}})
-		done <- err
-	}()
-	defer func() { close(blocked.release); <-done; require.NoError(t, local.Close()) }()
-	started := false
-	select {
-	case <-blocked.started:
-		started = true
-	case <-time.After(5 * time.Second):
-	}
-	require.True(t, started, "arctic did not start")
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	vec, err := local.Encode(ctx, 0, []embedclient.Input{{Role: "document", Text: "nomic"}})
-	require.NoError(t, err)
-	require.Len(t, vec[0], 768)
+		local := newLocal(m)
+		arctic := modelBackend{local: local, name: embedassets.ArcticXSModel}
+		done := make(chan error, 1)
+		go func() {
+			_, err := arctic.Encode(t.Context(), 0, []embedclient.Input{{Role: "document", Text: "arctic"}})
+			done <- err
+		}()
+		defer func() { close(blocked.release); <-done; require.NoError(t, local.Close()) }()
+		<-blocked.started
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		type result struct {
+			vec [][]float32
+			err error
+		}
+		resultCh := make(chan result, 1)
+		go func() {
+			vec, err := local.Encode(ctx, 0, []embedclient.Input{{Role: "document", Text: "nomic"}})
+			resultCh <- result{vec, err}
+		}()
+		synctest.Wait()
+		select {
+		case got := <-resultCh:
+			require.NoError(t, got.err)
+			require.Len(t, got.vec, 1)
+			require.Len(t, got.vec[0], 768)
+		default:
+			cancel()
+			<-resultCh
+			require.Fail(t, "nomic did not finish while arctic was blocked")
+		}
+	})
 }
 
 func TestServeRoutesTextModels(t *testing.T) {

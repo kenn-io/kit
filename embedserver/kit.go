@@ -140,8 +140,9 @@ func encodeEmbedding(v []float32, format string) any {
 func Handler(backend embedclient.Backend, models []string) http.Handler {
 	return handlerForModels(func(name string) embedclient.Backend {
 		if local, ok := backend.(*Local); ok {
-			spec, _ := embedassets.LookupModel(name)
-			return modelBackend{local: local, name: spec.Name}
+			if spec, found := embedassets.LookupModel(name); found {
+				return modelBackend{local: local, name: spec.Name}
+			}
 		}
 		return backend
 	}, models)
