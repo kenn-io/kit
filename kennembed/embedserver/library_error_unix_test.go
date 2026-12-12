@@ -16,9 +16,7 @@ import (
 
 func TestLibrarySymbolErrorsIdentifyTheMissingSymbol(t *testing.T) {
 	compiler, err := exec.LookPath("cc")
-	if err != nil {
-		t.Skip("C compiler required for the library fixture")
-	}
+	require.NoError(t, err, "C compiler required for the library fixture")
 	dir := t.TempDir()
 	source := filepath.Join(dir, "empty.c")
 	library := filepath.Join(dir, "empty.so")
