@@ -212,8 +212,16 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 	return false
 }
 
+// ifInit returns an if statement's init statement, which always runs, in place of the branches, which may not.
+func ifInit(stmt ast.Stmt) ast.Stmt {
+	if x, ok := stmt.(*ast.IfStmt); ok && x.Init != nil {
+		return x.Init
+	}
+	return stmt
+}
+
 func nestedStatementCalls(stmt ast.Stmt) []*ast.CallExpr {
-	switch stmt.(type) {
+	switch stmt = ifInit(stmt); stmt.(type) {
 	case *ast.ExprStmt, *ast.AssignStmt:
 	default:
 		return nil
@@ -280,7 +288,7 @@ func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Obj
 // statementCalls returns top-level calls in expression and assignment statements.
 func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
 	var exprs []ast.Expr
-	switch x := stmt.(type) {
+	switch x := ifInit(stmt).(type) {
 	case *ast.ExprStmt:
 		exprs = []ast.Expr{x.X}
 	case *ast.AssignStmt:
