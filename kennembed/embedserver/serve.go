@@ -122,7 +122,6 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 		version = "1"
 	}
 	record := daemon.NewRuntimeRecord(embedlocal.Service, version, ep)
-	record.Metadata = map[string]string{embedlocal.ProtocolMetadataKey: embedlocal.Version}
 	ping := daemon.NewPingHandler(daemon.PingHandlerOptions{Service: record.Service, Version: record.Version, PID: record.PID})
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

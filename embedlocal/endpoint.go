@@ -25,11 +25,8 @@ const Service = "kit-embed"
 // Version identifies the server runtime protocol.
 const Version = "2"
 
-// ProtocolMetadataKey identifies the multi-model protocol in runtime records.
-const ProtocolMetadataKey = "embed_protocol"
-
-func compatible(rec daemon.RuntimeRecord, info daemon.PingInfo) bool {
-	return rec.Metadata[ProtocolMetadataKey] == Version && (info.Version == "1" || info.Version == Version)
+func compatible(_ daemon.RuntimeRecord, info daemon.PingInfo) bool {
+	return info.Version == "1" || info.Version == Version
 }
 
 // TextModel, ArcticXSModel, and FaceModel select model assets and capabilities.

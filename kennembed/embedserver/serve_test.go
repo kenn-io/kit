@@ -75,7 +75,6 @@ func TestServeDiscoveryAndCancellation(t *testing.T) {
 			}
 			store, record, done := startServe(t, ctx, t.TempDir(), active, daemon.Endpoint.ListenContext)
 			assert.Equal(t, "1", record.Version)
-			assert.Equal(t, embedlocal.Version, record.Metadata[embedlocal.ProtocolMetadataKey])
 			pingReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, record.Endpoint().BaseURL()+"/api/ping", nil)
 			require.NoError(t, err)
 			pingResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(pingReq)
@@ -150,7 +149,6 @@ func TestServeProtocolDiscovery(t *testing.T) {
 				return err == nil && ok
 			}, 5*time.Second, 10*time.Millisecond)
 			assert.Equal(t, tc.pingVersion, record.Version)
-			assert.Equal(t, embedlocal.Version, record.Metadata[embedlocal.ProtocolMetadataKey])
 			legacy := daemon.Manager{Store: store, Discover: daemon.DiscoverOptions{RequirePIDAlive: true, Probe: daemon.ProbeOptions{ExpectedService: embedlocal.Service}}, Compatible: func(_ daemon.RuntimeRecord, info daemon.PingInfo) bool { return info.Version == "1" }}
 			_, _, found, err := legacy.Find(t.Context())
 			require.NoError(t, err)

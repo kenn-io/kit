@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 func TestEndpointOllamaFallback(t *testing.T) {
@@ -110,7 +111,6 @@ func TestEndpointNotFound(t *testing.T) {
 		skipOllama bool
 	}{
 		{"missing", http.StatusNotFound, "", false},
-		{"v1 server not reused", http.StatusNotFound, "1", false},
 		{"incompatible future version", http.StatusNotFound, "3", false},
 		{"skip Ollama", http.StatusOK, "", true},
 	} {
@@ -129,11 +129,11 @@ func TestEndpointNotFound(t *testing.T) {
 	}
 }
 
-func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
+func TestEndpointReportsRunningIncompatibleProtocolServer(t *testing.T) {
 	ollama := httptest.NewServer(http.NotFoundHandler())
 	defer ollama.Close()
 	dir := t.TempDir()
-	localServer(t, dir, "1")
+	localServer(t, dir, "3")
 	// A running server holds the owner lock for its whole lifetime.
 	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: Service}).AcquireOwnerLock(t.Context())
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	_, err = endpoint(ctx, Options{DataDir: dir, Executable: executable}, ollama.URL, 2*time.Minute)
-	require.ErrorContains(t, err, `kennembed protocol "1"`)
+	require.ErrorContains(t, err, `kennembed protocol "3"`)
 	require.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()))
 	require.NotErrorIs(t, err, context.DeadlineExceeded, "an incompatible running server must fail at once, not wait for readiness")
 	launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
@@ -151,24 +151,30 @@ func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
 	assert.Empty(t, launches, "kit must not start a second server beside the running one")
 }
 
-func TestEndpointRejectsVersionTwoWithoutMetadata(t *testing.T) {
-	dir := t.TempDir()
-	server := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: Version}))
-	defer server.Close()
-	ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
-	require.NoError(t, err)
-	store := daemon.RuntimeStore{Dir: dir, Prefix: Service}
-	_, err = store.Write(daemon.NewRuntimeRecord(Service, Version, ep))
-	require.NoError(t, err)
-	release, err := store.AcquireOwnerLock(t.Context())
-	require.NoError(t, err)
-	defer release()
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	_, err = endpoint(t.Context(), Options{DataDir: dir, Executable: executable, SkipOllama: true}, "", time.Second)
-	var restart *RestartRequiredError
-	require.ErrorAs(t, err, &restart)
-	assert.Equal(t, os.Getpid(), restart.PID)
+func TestEndpointJoinsBaseServerForNomic(t *testing.T) {
+	for _, version := range []string{"1", "2"} {
+		for _, startAllowed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("version=%s/start=%t", version, startAllowed), func(t *testing.T) {
+				dir := t.TempDir()
+				server := localServer(t, dir, version)
+				store := daemon.RuntimeStore{Dir: dir, Prefix: Service}
+				release, err := store.AcquireOwnerLock(t.Context())
+				require.NoError(t, err)
+				defer release()
+				opts := Options{DataDir: dir, SkipOllama: true}
+				if startAllowed {
+					opts.Executable, err = os.Executable()
+					require.NoError(t, err)
+				}
+				got, err := endpoint(t.Context(), opts, "", time.Second)
+				require.NoError(t, err)
+				assert.Equal(t, server.URL+"/v1", got)
+				launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
+				require.NoError(t, err)
+				assert.Empty(t, launches)
+			})
+		}
+	}
 }
 
 func localServer(t *testing.T, dir, version string) *httptest.Server {
@@ -179,11 +185,7 @@ func localServer(t *testing.T, dir, version string) *httptest.Server {
 	t.Cleanup(server.Close)
 	ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
 	require.NoError(t, err)
-	record := daemon.NewRuntimeRecord(Service, version, ep)
-	if version == Version {
-		record.Metadata = map[string]string{ProtocolMetadataKey: Version}
-	}
-	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(record)
+	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(daemon.NewRuntimeRecord(Service, version, ep))
 	require.NoError(t, err)
 	return server
 }
@@ -426,7 +428,6 @@ func runServer(args []string) int {
 	go func() { done <- server.Serve(listener) }()
 	defer func() { server.Close(); <-done }()
 	record := daemon.NewRuntimeRecord(Service, Version, daemon.Endpoint{Network: daemon.NetworkTCP, Address: listener.Addr().String()})
-	record.Metadata = map[string]string{ProtocolMetadataKey: Version}
 	_, err = (daemon.RuntimeStore{Dir: *dir, Prefix: Service}).Write(record)
 	if err != nil {
 		return 6
@@ -486,7 +487,6 @@ func TestEndpointRequestedModel(t *testing.T) {
 			ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
 			require.NoError(t, err)
 			record := daemon.NewRuntimeRecord(Service, Version, ep)
-			record.Metadata = map[string]string{ProtocolMetadataKey: Version}
 			_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(record)
 			require.NoError(t, err)
 			result, err := endpoint(t.Context(), Options{DataDir: dir, Model: tc.model, SkipOllama: true}, "", time.Second)
@@ -531,8 +531,17 @@ func TestEndpointPassesDefaultModelFlag(t *testing.T) {
 
 func TestArcticOlderServerRequiresRestart(t *testing.T) {
 	dir := t.TempDir()
+	modelDir, assets, err := embedassets.SelectedModel(dir, ArcticXSModel)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(modelDir, 0o700))
+	for _, asset := range embedassets.RequiredAssets(assets) {
+		file, err := os.Create(filepath.Join(modelDir, asset.Name))
+		require.NoError(t, err)
+		require.NoError(t, file.Truncate(asset.Size))
+		require.NoError(t, file.Close())
+	}
 	localServer(t, dir, "1")
-	_, err := endpoint(t.Context(), Options{DataDir: dir, Model: ArcticXSModel, SkipOllama: true}, "", time.Second)
+	_, err = endpoint(t.Context(), Options{DataDir: dir, Model: ArcticXSModel, SkipOllama: true}, "", time.Second)
 	var restart *RestartRequiredError
 	require.ErrorAs(t, err, &restart)
 	assert.Equal(t, os.Getpid(), restart.PID)
