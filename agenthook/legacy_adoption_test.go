@@ -123,6 +123,19 @@ func TestAdoptionRefusesForeignAndRecordedHooks(t *testing.T) {
 	}
 }
 
+func TestUninstallRetainsUnrecordedIdenticalHookWithoutAdoption(t *testing.T) {
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/example agent-hook run --source shared-agent-hook-test"}`)
+	require.NoError(t, os.WriteFile(ownershipPath(path), []byte(`{"version":1,"owned":{"--source shared-agent-hook-test":["another-hash"]}}`), 0o600))
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	_, err = Uninstall(AgentClaude, claudeOptions(path))
+	require.ErrorIs(t, err, ErrForeignHook)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 func TestRetryAfterInterruptedAdoption(t *testing.T) {
 	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/old/one agent-hook run --source shared-agent-hook-test"},{"type":"command","command":"/old/two agent-hook run --source shared-agent-hook-test"}`)
 	opts := claudeOptions(path)
