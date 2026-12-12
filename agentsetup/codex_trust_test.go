@@ -345,10 +345,15 @@ func TestTrustHooksStartupLimit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SETUP_HELPER", "1")
 	t.Setenv("CODEX_HOME", dir)
-	t.Setenv("SETUP_START_DELAY", "11s")
+	t.Setenv("SETUP_START_DELAY", "100ms")
 	t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
 	testserver.InstallExecutable(t, "codex")
 	hooks := []codexapp.Hook{{Key: "example", CurrentHash: "hash"}}
+	previous := snapshotLimit
+	t.Cleanup(func() { snapshotLimit = previous })
+	snapshotLimit = 25 * time.Millisecond
+	require.Error(t, trustHooks(t.Context(), hooks))
+	snapshotLimit = 5 * time.Second
 	require.NoError(t, trustHooks(t.Context(), hooks))
 }
 

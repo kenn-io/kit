@@ -268,7 +268,7 @@ func trustHooks(ctx context.Context, hooks []codexapp.Hook) error {
 	if err != nil {
 		return err
 	}
-	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, codexapp.ColdStartLimit)
+	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, snapshotLimit)
 	if err != nil {
 		return err
 	}
