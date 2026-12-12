@@ -20,7 +20,7 @@ export GOFLAGS
 
 # lint is the repository lint gate: shared config drift, golangci-lint with the
 # kit analyzers, nilaway, workflow checks, and Markdown metadata.
-lint: lint-config-check lint-golangci nilaway lint-workflows lint-frontmatter
+lint: openapi-check lint-config-check lint-golangci nilaway lint-workflows lint-frontmatter
 
 # custom-gcl builds golangci-lint with the plugins in .custom-gcl.yml
 # (the kit analyzers from ./lint/gclplugin and nilaway). golangci-lint keeps
@@ -30,10 +30,10 @@ custom-gcl:
 		--destination $(CUSTOM_GCL_DIR) --name custom-gcl --version $(GOLANGCI_LINT_VERSION)
 
 lint-golangci: custom-gcl
-	$(CUSTOM_GCL) run ./...
+	$(CUSTOM_GCL) run ./... ./kennembed/...
 
 nilaway: custom-gcl
-	$(CUSTOM_GCL) run --config .golangci.nilaway.yml ./...
+	$(CUSTOM_GCL) run --config .golangci.nilaway.yml ./... ./kennembed/...
 
 # lint-config regenerates .golangci.yml from the canonical config in
 # lint/config plus the repository overlay in .golangci.overlay.yml.
@@ -53,12 +53,31 @@ test-embedclient-vertex:
 	go test ./embedconfig -run '^(TestVertex.*|TestEmbedderDecodesTheStandardKeys)$$'
 	go test ./embedmodel -run '^(TestVertexIdentity|TestVectorIdentityPinsTheEndpointOnlyOnRequest)$$'
 
+# The committed contract is generated from the kennembed handlers' wire types.
+.PHONY: openapi openapi-check openapi-breaking
+openapi:
+	go test ./kennembed/embedserver -run '^TestKennembedOpenAPI$$' -update-openapi
+
+openapi-check:
+	go test ./kennembed/embedserver -run '^TestKennembedOpenAPI$$' -count=1
+
+BASE_REF ?= origin/main
+openapi-breaking:
+	@set -eu; spec=kennembed/openapi.json; \
+	base=$$(git rev-parse --verify "$(BASE_REF)^{commit}"); \
+	if ! git cat-file -e "$$base:$$spec" 2>/dev/null; then \
+		echo "First kennembed contract, no baseline at $$base"; exit 0; \
+	fi; \
+	tmp=$$(mktemp -d); trap 'rm -f "$$tmp/base.json"; rmdir "$$tmp"' EXIT; \
+	git show "$$base:$$spec" > "$$tmp/base.json"; \
+	go run github.com/oasdiff/oasdiff@v1.31.0 breaking --fail-on ERR "$$tmp/base.json" "$$spec"
+
 .PHONY: test-embedserver
 # Set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY to include native parity.
 # CI sets GOTESTSUM_SUITE so each job writes its own gotestsum/<suite>.json.
 GOTESTSUM_SUITE ?= embedserver
 test-embedserver:
-	go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/$(GOTESTSUM_SUITE).json --rerun-fails=2 --rerun-fails-report gotestsum/$(GOTESTSUM_SUITE)-reruns.txt --packages "./embedserver ./cmd/kennembed ./internal/embedassets ./embedlocal ./embedclient" -- -race
+	go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/$(GOTESTSUM_SUITE).json --rerun-fails=2 --rerun-fails-report gotestsum/$(GOTESTSUM_SUITE)-reruns.txt --packages "./kennembed/... ./internal/embedassets ./embedlocal ./embedclient" -- -race
 
 .PHONY: test-vector-postgres
 # KIT_POSTGRES_TEST_DSN must point to a disposable PostgreSQL cluster.

@@ -24,6 +24,61 @@ env:
   GOFLAGS: -trimpath
 
 jobs:
+  changes:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: namespace-profile-linux-4cpu
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      groups: ${{ steps.pr.outputs.groups || steps.push.outputs.changes }}
+      all: ${{ steps.pr.outputs.all }}
+    env:
+      # Keep in sync with the release bundle paths in kennembed-pr.yml.
+      FILTERS: |
+        kennembed:
+          - '.github/workflows/kennembed-pr.yml'
+          - '.github/workflows/kennembed.yml'
+          - '.github/workflows/ci-pr.yml'
+          - '.github/workflows/ci.yml'
+          - '.github/scripts/stage-onnx.py'
+          - '.github/scripts/stage-embed-test.go'
+          - '.github/licenses/**'
+          - 'kennembed/**'
+          - 'go.work*'
+          - '.github/scripts/kennembed-pins.go'
+          - 'embedlocal/**'
+          - 'embedclient/**'
+          - 'embedconfig/**'
+          - 'embedmodel/**'
+          - 'internal/embedassets/**'
+          - 'internal/embedgpu/**'
+          - 'internal/embedtest/**'
+          - 'internal/binaryprobe/**'
+          - 'go.mod'
+          - 'go.sum'
+          - 'Makefile'
+    steps:
+      - uses: kenn-io/actions/changes@main
+        if: github.event_name == 'pull_request'
+        id: pr
+        with:
+          filters: ${{ env.FILTERS }}
+      # The shared action runs all jobs on pushes. Compare the full push
+      # against its previous tip with the same underlying filter instead.
+      - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: step-security/paths-filter@v4.0.3
+        if: github.event_name == 'push'
+        id: push
+        with:
+          base: ${{ github.ref }}
+          filters: ${{ env.FILTERS }}
+
   hygiene:
     name: Go hygiene
     runs-on: namespace-profile-linux-4cpu
@@ -49,11 +104,18 @@ jobs:
 
       - name: Check go.mod is tidy
         run: |
-          go mod tidy
-          git diff --exit-code -- go.mod go.sum
+          GOWORK=off go mod tidy -diff
+          GOWORK=off go -C kennembed mod tidy -diff
+          GOWORK=off go -C kennembed test ./...
 
       - name: Run golangci-lint
         run: make lint
+
+      - name: Check for breaking kennembed HTTP changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: make openapi-breaking
 
       - name: Check Markdown metadata
         if: github.event_name == 'pull_request'
@@ -65,9 +127,9 @@ jobs:
         env:
           GOOS: windows
         run: |
-          ./custom-gcl run ./...
-          go build ./...
-          go vet ./...
+          ./custom-gcl run ./... ./kennembed/...
+          go build ./... ./kennembed/...
+          go vet ./... ./kennembed/...
 
   test:
     name: Go tests (${{ matrix.os }}${{ matrix.shard == 'managed' && format(', git/managed {0}/{1}', matrix.part, matrix.parts) || '' }})
@@ -160,11 +222,11 @@ jobs:
 
       - name: Build
         if: matrix.os != 'windows-latest'
-        run: go build ./...
+        run: go build ./... ./kennembed/...
 
       - name: Run tests
         if: matrix.os != 'windows-latest'
-        run: go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "gotestsum/${GOTESTSUM_SUITE}.json" --rerun-fails=2 --rerun-fails-report "gotestsum/${GOTESTSUM_SUITE}-reruns.txt" --packages "./..."
+        run: go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "gotestsum/${GOTESTSUM_SUITE}.json" --rerun-fails=2 --rerun-fails-report "gotestsum/${GOTESTSUM_SUITE}-reruns.txt" --packages "./... ./kennembed/..."
 
       - name: Run Windows tests (${{ matrix.shard }})
         if: matrix.os == 'windows-latest'
@@ -188,7 +250,7 @@ jobs:
             $packages = $env:MANAGED_PACKAGE
             $testArgs = @('-count=1', '-timeout=20m', '-run', $pattern)
           } else {
-            $allPackages = @(go list ./...)
+            $allPackages = @(go list ./... ./kennembed/...)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $packages = @($allPackages | Where-Object { $_ -ne $env:MANAGED_PACKAGE }) -join ' '
             $testArgs = @('-count=1')
@@ -226,7 +288,7 @@ jobs:
 
       - name: Run go vet
         if: matrix.os != 'windows-latest'
-        run: go vet ./...
+        run: go vet ./... ./kennembed/...
 
   streaming-gates:
     name: Streaming race and portability gates
@@ -429,6 +491,8 @@ jobs:
           if-no-files-found: ignore
 
   embedserver:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'kennembed')) }}
     name: Local embedding parity (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 14
@@ -454,7 +518,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/embedserver
-          key: embedserver-${{ runner.os }}-${{ runner.arch }}-ort-1.32.0-llama-b13171-libgomp-16.2.0-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ hashFiles('.github/scripts/stage-onnx.py', 'embedserver/hfshim/*', 'embedserver/testdata/faces/*') }}-nuget
+          key: embedserver-${{ runner.os }}-${{ runner.arch }}-ort-1.32.0-llama-b13171-libgomp-16.2.0-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ hashFiles('.github/scripts/stage-onnx.py', 'kennembed/embedserver/hfshim/*', 'kennembed/embedserver/testdata/faces/*') }}-nuget
       - name: Stage ONNX Runtime 1.32.0
         shell: python
         run: |
@@ -488,4 +552,4 @@ jobs:
           for target in ('linux', 'darwin', 'windows'):
               for arch in ('amd64', 'arm64'):
                   env = dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0')
-                  subprocess.run(['go', 'build', '-o', str(output), './cmd/kennembed'], env=env, check=True)
+                  subprocess.run(['go', 'build', '-o', str(output), './kennembed/cmd/kennembed'], env=env, check=True)

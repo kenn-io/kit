@@ -106,6 +106,12 @@ func (h *handler) embedFace(ctx context.Context, preview image.Image, box embedc
 	return m.embedFace(ctx, preview, box)
 }
 
+type modelsResponse struct {
+	Models []string `json:"models"`
+	// Default is the canonical model a request with no model name gets.
+	Default string `json:"default,omitempty"`
+}
+
 func (h *handler) availableModels(w http.ResponseWriter, r *http.Request) {
 	available := []string{}
 	defaultModel := ""
@@ -119,11 +125,7 @@ func (h *handler) availableModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.MarshalWrite(w, struct {
-		Models []string `json:"models"`
-		// Default is the canonical model a request with no model name gets.
-		Default string `json:"default,omitempty"`
-	}{available, defaultModel}); err != nil {
+	if err := json.MarshalWrite(w, modelsResponse{available, defaultModel}); err != nil {
 		_, _ = fmt.Fprintf(h.log, "encode models: %v\n", err)
 	}
 }

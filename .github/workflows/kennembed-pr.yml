@@ -1,18 +1,26 @@
 name: kennembed release bundles
 on:
   pull_request:
+    # Keep in sync with the kennembed filter in ci.yml.
     paths:
       - '.github/workflows/kennembed-pr.yml'
       - '.github/workflows/kennembed.yml'
+      - '.github/workflows/ci-pr.yml'
       - '.github/workflows/ci.yml'
       - '.github/scripts/stage-onnx.py'
       - '.github/scripts/stage-embed-test.go'
       - '.github/licenses/**'
-      - 'cmd/kennembed/**'
-      - 'embedserver/**'
+      - 'kennembed/**'
+      - 'go.work*'
+      - '.github/scripts/kennembed-pins.go'
       - 'embedlocal/**'
       - 'embedclient/**'
+      - 'embedconfig/**'
+      - 'embedmodel/**'
       - 'internal/embedassets/**'
+      - 'internal/embedgpu/**'
+      - 'internal/embedtest/**'
+      - 'internal/binaryprobe/**'
       - 'go.mod'
       - 'go.sum'
       - 'Makefile'
