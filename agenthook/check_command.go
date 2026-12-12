@@ -129,16 +129,19 @@ func windowsHookWords(command string) ([]string, error) {
 	return words, nil
 }
 
-// executableName returns an executable's file name without its directory.
-// A Windows command extension is dropped and the name folded to lower case,
-// since Windows runs "Tool.EXE" and "tool" as one command.
-func executableName(path string) string {
+// executableName returns an executable's file name without its directory. A
+// Windows command also drops its extension and folds case, since Windows runs
+// "Tool.EXE" and "tool" as one command.
+func executableName(path string, windows bool) string {
 	name := path[strings.LastIndexAny(path, `/\`)+1:]
+	if !windows {
+		return name
+	}
 	ext := filepath.Ext(name)
 	if slices.Contains([]string{".exe", ".cmd", ".bat", ".com"}, strings.ToLower(ext)) {
-		return strings.ToLower(strings.TrimSuffix(name, ext))
+		name = strings.TrimSuffix(name, ext)
 	}
-	return name
+	return strings.ToLower(name)
 }
 
 func posixLiteral(word *syntax.Word) (string, bool) {

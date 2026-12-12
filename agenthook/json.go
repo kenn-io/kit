@@ -337,6 +337,7 @@ func nestedText(raw any) hookText {
 		variants := []func() ([]string, error){func() ([]string, error) { return execWords(command, args) }, commandVariant(handler, "commandWindows", powerShellHookWords)}
 		return hookText{
 			variants: variants,
+			fold:     []bool{false, true},
 			command:  joined,
 			printKey: "exec\x00" + strings.Join(words, "\x00") + "\x00win\x00" + windows,
 			windows:  windows,
@@ -346,6 +347,7 @@ func nestedText(raw any) hookText {
 	}
 	text := shellText(command)
 	text.variants = []func() ([]string, error){commandVariant(handler, "command", posixHookWords), commandVariant(handler, "commandWindows", powerShellHookWords)}
+	text.fold = []bool{false, true}
 	text.printKey = "shell\x00" + command + "\x00win\x00" + windows
 	text.windows = windows
 	if windows != "" {

@@ -62,7 +62,7 @@ type InstallOptions struct {
 	// AdoptMatchingArguments adopts unrecorded marker hooks with the same
 	// executable file name and matching literal arguments in every command
 	// variant for the same event and scope, despite changes to the executable's
-	// directory, a Windows command extension, or quoting. It applies to install, check, and
+	// directory, quoting, or, in a Windows command, case and extension. It applies to install, check, and
 	// uninstall. Script profiles ignore this option.
 	AdoptMatchingArguments bool
 }

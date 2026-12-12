@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -145,6 +146,7 @@ func directText(entry map[string]any) hookText {
 	}
 	return hookText{
 		variants: variants,
+		fold:     []bool{runtime.GOOS == "windows", false, true},
 		literal: func() (string, error) {
 			return literalFields(nativeLiteralText, command) + " " + literalFields(posixLiteralText, bash), nil
 		},

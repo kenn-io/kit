@@ -120,6 +120,7 @@ func (o *ownership) want(event, matcher string, text hookText) {
 // hookText is an entry's command text in the forms ownership reads.
 type hookText struct {
 	variants []func() ([]string, error)
+	fold     []bool                 // fold[i] marks variant i a Windows command, whose executable names ignore case and extension
 	literal  func() (string, error) // quote-resolved text of a shell command
 	command  string                 // shown to callers in ForeignHook.Command
 	printKey string                 // typed fingerprint text; falls back to command + windows
@@ -176,7 +177,7 @@ func (t hookText) argsKey() (string, bool) {
 				return "", false
 			}
 		}
-		args[i] = append([]string{executableName(words[0])}, words[1:]...)
+		args[i] = append([]string{executableName(words[0], i < len(t.fold) && t.fold[i])}, words[1:]...)
 	}
 	key, err := json.Marshal(args)
 	return string(key), err == nil

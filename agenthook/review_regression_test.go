@@ -61,17 +61,20 @@ func TestAdoptionRequiresSameExecutable(t *testing.T) {
 	}
 }
 
-func TestAdoptionWindowsExecutableIdentity(t *testing.T) {
+func TestAdoptionExecutableCase(t *testing.T) {
 	for _, tc := range []struct {
-		name, old, desired string
-		match              bool
+		name, oldPOSIX, oldWindows, newPOSIX, newWindows string
+		match                                            bool
 	}{
-		{"directory and extension", `& 'C:\old\Tool.EXE' marker`, `& 'D:\new\tool' marker`, true},
-		{"other executable", `& 'C:\old\other.exe' marker`, `& 'D:\new\tool.exe' marker`, false},
+		{"directory and extension", "/old/tool", `& 'C:\old\Tool.EXE'`, "/new/tool", `& 'D:\new\tool'`, true},
+		{"extensionless case", "/old/tool", `& 'C:\old\TOOL'`, "/new/tool", `& 'D:\new\tool.exe'`, true},
+		{"extension only", "/old/tool", `& 'C:\old\Tool.EXE'`, "/new/tool", `& 'D:\new\Tool'`, true},
+		{"other windows executable", "/old/tool", `& 'C:\old\other.exe'`, "/new/tool", `& 'D:\new\tool.exe'`, false},
+		{"posix case", "/old/Tool", `& 'C:\old\tool'`, "/new/tool", `& 'D:\new\tool'`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			old := map[string]any{"command": "/old/tool marker", "commandWindows": tc.old}
-			desired := map[string]any{"command": "/new/tool marker", "commandWindows": tc.desired}
+			old := map[string]any{"command": tc.oldPOSIX + " marker", "commandWindows": tc.oldWindows + " marker"}
+			desired := map[string]any{"command": tc.newPOSIX + " marker", "commandWindows": tc.newWindows + " marker"}
 			owner := &ownership{marker: "marker", matchArgs: true}
 			owner.adopt("event", "", nestedText(desired))
 			assert.Equal(t, tc.match, owner.previouslyOwned("event", "", nestedText(old), old, nil))

@@ -183,5 +183,6 @@ func agyText(raw any) hookText {
 	if runtime.GOOS == "windows" {
 		text.shell = nil
 	}
+	text.fold = []bool{runtime.GOOS == "windows"}
 	return text
 }
