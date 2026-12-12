@@ -412,10 +412,19 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 
 // markIdents records the objects under n, skipping len of a plain
 // identifier, whose result is a number that cannot use the resource.
+// A reporting call such as t.Log(db, t.Name()) counts only the arguments that call something, as in t.Log(db.Ping()).
 func markIdents(pass *analysis.Pass, n ast.Node, bg map[types.Object]bool) {
 	ast.Inspect(n, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
+			if astutil.IsTestingMethod(pass, x, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") {
+				for _, arg := range x.Args {
+					if hasCall(arg) {
+						markIdents(pass, arg, bg)
+					}
+				}
+				return false
+			}
 			return !isPlainLen(pass, x)
 		case *ast.Ident:
 			bg[astutil.IdentObject(pass, x)] = true
@@ -443,28 +452,7 @@ func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
 	if !ok || !astutil.IsTestingMethod(pass, call, "Cleanup") {
 		return nil
 	}
-	return cleanupUses(pass, call)
-}
-
-// cleanupUses returns the identifiers a t.Cleanup call uses.
-// A reporting call such as t.Log(db, t.Name()) counts only the arguments that call something, as in t.Log(db.Ping()).
-func cleanupUses(pass *analysis.Pass, call *ast.CallExpr) []ast.Node {
-	nodes := []ast.Node{}
-	ast.Inspect(call, func(n ast.Node) bool {
-		if c, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") {
-			for _, arg := range c.Args {
-				if hasCall(arg) {
-					nodes = append(nodes, arg)
-				}
-			}
-			return false
-		}
-		if id, ok := n.(*ast.Ident); ok {
-			nodes = append(nodes, id)
-		}
-		return true
-	})
-	return nodes
+	return []ast.Node{call}
 }
 
 func hasCall(expr ast.Expr) bool {
