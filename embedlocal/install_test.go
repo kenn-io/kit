@@ -1092,7 +1092,11 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, inst, again)
+		assert.Equal(t, inst.Executable, again.Executable)
+		assert.Equal(t, inst.DataDir, again.DataDir)
+		// The subprocess fixture exits with an error for each GPU probe.
+		assert.Equal(t, GPUPackFailed, again.GPUPack.Status)
+		require.ErrorContains(t, again.GPUPack.Err, "probe GPU")
 	})
 
 	t.Run("Model naming nomic's HF ref prefetches it", func(t *testing.T) {

@@ -179,7 +179,8 @@ type llamaAPI struct {
 	initContext     func(uintptr, llamaContextParams) uintptr                    // struct llama_context *llama_init_from_model(struct llama_model *, struct llama_context_params)
 	modelVocab      func(uintptr) uintptr                                        // const struct llama_vocab *llama_model_get_vocab(const struct llama_model *)
 	ctxTrain        func(uintptr) int32                                          // int32_t llama_model_n_ctx_train(const struct llama_model *)
-	embeddingSize   func(uintptr) int32                                          // int32_t llama_model_n_embd(const struct llama_model *)
+	outputWidth     func(uintptr) int32                                          // int32_t llama_model_n_embd_out(const struct llama_model *)
+	modelMeta       func(uintptr, string, *byte, uintptr) int32                  // int32_t llama_model_meta_val_str(const struct llama_model *, const char *, char *, size_t)
 	hasEncoder      func(uintptr) bool                                           // bool llama_model_has_encoder(const struct llama_model *)
 	hasDecoder      func(uintptr) bool                                           // bool llama_model_has_decoder(const struct llama_model *)
 	poolingType     func(uintptr) int32                                          // enum llama_pooling_type llama_pooling_type(const struct llama_context *)
@@ -293,7 +294,8 @@ func openLlamaAPI(dir string) (*llamaAPI, error) {
 		{&l.initContext, "llama_init_from_model"},
 		{&l.modelVocab, "llama_model_get_vocab"},
 		{&l.ctxTrain, "llama_model_n_ctx_train"},
-		{&l.embeddingSize, "llama_model_n_embd"},
+		{&l.outputWidth, "llama_model_n_embd_out"},
+		{&l.modelMeta, "llama_model_meta_val_str"},
 		{&l.hasEncoder, "llama_model_has_encoder"},
 		{&l.hasDecoder, "llama_model_has_decoder"},
 		{&l.poolingType, "llama_pooling_type"},
@@ -597,18 +599,19 @@ func llamaPoolingName(p int32) string {
 
 // llamaText runs any GGUF text embedding model with llama.cpp on a GPU or CPU.
 type llamaText struct {
-	api       *llamaAPI
-	device    llamaDevice
-	model     uintptr
-	vocab     uintptr
-	dims      int
-	maxTokens int
-	batchCap  int
-	pooling   int32
-	useEncode bool
-	bosToken  int32
-	eosToken  int32
-	sepToken  int32
+	api        *llamaAPI
+	device     llamaDevice
+	model      uintptr
+	vocab      uintptr
+	dims       int
+	shortening shorteningRecipe
+	maxTokens  int
+	batchCap   int
+	pooling    int32
+	useEncode  bool
+	bosToken   int32
+	eosToken   int32
+	sepToken   int32
 	// idle holds the contexts not running a batch. Two on GPU let the CPU
 	// prepare one batch while the GPU runs the other; CPU uses one context so
 	// thread pools do not oversubscribe cores.
@@ -794,9 +797,15 @@ func newLlamaText(api *llamaAPI, dev llamaDevice, modelPath string, batchCap int
 	}
 	t.maxTokens = min(nCtxTrain, llamaMaxContextCap)
 
-	t.dims = int(api.embeddingSize(t.model))
+	t.dims = int(api.outputWidth(t.model))
 	if t.dims <= 0 {
 		return nil, fmt.Errorf("llama.cpp reported invalid embedding size %d", t.dims)
+	}
+	// Match the actual GGUF, including local files and Ollama blobs. A
+	// filename, repository alias or width alone does not identify a recipe.
+	var name [128]byte
+	if n := api.modelMeta(t.model, "general.name", &name[0], uintptr(len(name))); n > 0 && int(n) < len(name) {
+		t.shortening = modelShortening(string(name[:n]), t.dims)
 	}
 	if err := t.initContexts(modelPath, numContexts); err != nil {
 		return nil, err
@@ -850,7 +859,8 @@ func (t *llamaText) initContexts(modelPath string, numContexts int) error {
 	params.setUint32(contextNCtx, nCtx)
 	params.setUint32(contextNBatch, nBatch)
 	params.setUint32(contextNUBatch, nUBatch)
-	params.setUint32(contextNSeqMax, maxBatchInputs)
+	// llama.cpp reserves at least one output per sequence, bounded by n_batch.
+	params.setUint32(contextNSeqMax, min(nBatch, maxBatchInputs))
 	// Let the GGUF metadata choose the model's pooling type (MEAN, CLS, LAST).
 	params.setInt32(contextPoolingType, llamaPoolingUnspecified)
 	params.setBool(contextEmbeddings, true)
@@ -898,6 +908,8 @@ func (t *llamaText) isCPU() bool {
 func (t *llamaText) dimensions() int {
 	return t.dims
 }
+
+func (t *llamaText) shorteningRecipe() shorteningRecipe { return t.shortening }
 
 func (t *llamaText) placement() string {
 	if t.device.isCPU {
