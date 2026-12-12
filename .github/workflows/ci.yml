@@ -24,6 +24,61 @@ env:
   GOFLAGS: -trimpath
 
 jobs:
+  changes:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: namespace-profile-linux-4cpu
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      groups: ${{ steps.pr.outputs.groups || steps.push.outputs.changes }}
+      all: ${{ steps.pr.outputs.all }}
+    env:
+      # Keep in sync with the release bundle paths in kennembed-pr.yml.
+      FILTERS: |
+        kennembed:
+          - '.github/workflows/kennembed-pr.yml'
+          - '.github/workflows/kennembed.yml'
+          - '.github/workflows/ci-pr.yml'
+          - '.github/workflows/ci.yml'
+          - '.github/scripts/stage-onnx.py'
+          - '.github/scripts/stage-embed-test.go'
+          - '.github/licenses/**'
+          - 'kennembed/**'
+          - 'go.work*'
+          - '.github/scripts/kennembed-pins.go'
+          - 'embedlocal/**'
+          - 'embedclient/**'
+          - 'embedconfig/**'
+          - 'embedmodel/**'
+          - 'internal/embedassets/**'
+          - 'internal/embedgpu/**'
+          - 'internal/embedtest/**'
+          - 'internal/binaryprobe/**'
+          - 'go.mod'
+          - 'go.sum'
+          - 'Makefile'
+    steps:
+      - uses: kenn-io/actions/changes@main
+        if: github.event_name == 'pull_request'
+        id: pr
+        with:
+          filters: ${{ env.FILTERS }}
+      # The shared action runs all jobs on pushes. Compare the full push
+      # against its previous tip with the same underlying filter instead.
+      - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: step-security/paths-filter@v4.0.3
+        if: github.event_name == 'push'
+        id: push
+        with:
+          base: ${{ github.ref }}
+          filters: ${{ env.FILTERS }}
+
   hygiene:
     name: Go hygiene
     runs-on: namespace-profile-linux-4cpu
@@ -436,6 +491,8 @@ jobs:
           if-no-files-found: ignore
 
   embedserver:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'kennembed')) }}
     name: Local embedding parity (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 14
