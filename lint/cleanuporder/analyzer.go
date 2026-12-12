@@ -175,7 +175,7 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		return false
 	}
 	for _, stmt := range body.List {
-		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt), func(call *ast.CallExpr) bool {
+		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt, false), func(call *ast.CallExpr) bool {
 			return stops(call) && (!r.direct || call.Pos() < r.pos)
 		}) {
 			return true
@@ -197,14 +197,24 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		if lit == nil {
 			continue
 		}
-		for _, s := range lit.Body.List {
-			for _, call := range nestedStatementCalls(s) {
-				if released(pass, call) == r.object {
-					return false
-				}
-				if stops(call) {
-					return true
-				}
+		if stopsBeforeRelease(pass, lit, r.object, stops) {
+			return true
+		}
+	}
+	return false
+}
+
+// stopsBeforeRelease reports whether a stop that always runs precedes the
+// release of obj in a closure. A release that may not run still counts as one.
+func stopsBeforeRelease(pass *analysis.Pass, lit *ast.FuncLit, obj types.Object, stops func(*ast.CallExpr) bool) bool {
+	for _, s := range lit.Body.List {
+		always := nestedStatementCalls(s, false)
+		for _, call := range nestedStatementCalls(s, true) {
+			if released(pass, call) == obj {
+				return false
+			}
+			if stops(call) && slices.Contains(always, call) {
+				return true
 			}
 		}
 	}
@@ -219,9 +229,9 @@ func ifInit(stmt ast.Stmt) ast.Stmt {
 	return stmt
 }
 
-// nestedStatementCalls returns the calls in a statement that always run,
-// skipping the right operand of && and ||.
-func nestedStatementCalls(stmt ast.Stmt) []*ast.CallExpr {
+// nestedStatementCalls returns the calls in a statement, skipping the right
+// operand of && and || unless all is set.
+func nestedStatementCalls(stmt ast.Stmt, all bool) []*ast.CallExpr {
 	switch stmt = ifInit(stmt); stmt.(type) {
 	case *ast.ExprStmt, *ast.AssignStmt:
 	default:
@@ -233,7 +243,7 @@ func nestedStatementCalls(stmt ast.Stmt) []*ast.CallExpr {
 		if _, ok := n.(*ast.FuncLit); ok || skip[n] {
 			return false
 		}
-		if b, ok := n.(*ast.BinaryExpr); ok && (b.Op == token.LAND || b.Op == token.LOR) {
+		if b, ok := n.(*ast.BinaryExpr); ok && (b.Op == token.LAND || b.Op == token.LOR) && !all {
 			skip[b.Y] = true
 		}
 		if call, ok := n.(*ast.CallExpr); ok {
@@ -422,7 +432,7 @@ func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
 		}
 	case *ast.FuncLit:
 		for _, s := range x.Body.List {
-			for _, call := range nestedStatementCalls(s) {
+			for _, call := range nestedStatementCalls(s, true) {
 				seen[released(pass, call)] = true
 			}
 		}
