@@ -132,3 +132,57 @@ func TestCursorAdoptionMovesWindowsPaths(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "old")
 }
+
+func setWindowsHost(t *testing.T) {
+	t.Helper()
+	previous := windowsHost
+	windowsHost = true
+	t.Cleanup(func() { windowsHost = previous })
+}
+
+func TestWindowsHostExecutableFolding(t *testing.T) {
+	setWindowsHost(t)
+	old := map[string]any{"command": `C:\old\Tool.EXE`, "args": []any{"marker"}}
+	desired := map[string]any{"command": `D:\new\tool`, "args": []any{"marker"}}
+	owner := &ownership{marker: "marker", matchArgs: true}
+	owner.adopt("event", "", nestedText(desired))
+	assert.True(t, owner.previouslyOwned("event", "", nestedText(old), old, nil))
+}
+
+func TestDirectFieldLiteralsStaySeparate(t *testing.T) {
+	text := directText(map[string]any{"command": "x a", "bash": "b y"})
+	assert.False(t, text.parsedContains("a b"))
+}
+
+func TestAgyOmitsPOSIXLiteralOnWindows(t *testing.T) {
+	setWindowsHost(t)
+	text := agyText(map[string]any{"command": `other 'marker' x`})
+	text.variants = nil
+	assert.False(t, text.parsedContains("marker x"))
+}
+
+func TestExecutableNameBackslash(t *testing.T) {
+	assert.Equal(t, `a\b`, executableName(`/old/a\b`, false))
+	assert.Equal(t, "b", executableName(`C:\old\a\B`, true))
+}
+
+func TestPowerShellCompoundMarkerIsForeign(t *testing.T) {
+	windows := `& 'C:\old\tool.exe' run; & 'C:\old\tool.exe' --source 'shared-agent-hook-test'`
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":`+strconv.Quote(windows)+`}`)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	opts := claudeOptions(path)
+	opts.AdoptMatchingArguments = true
+	_, err = Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestPowerShellLiteralKeepsExpansionBoundaries(t *testing.T) {
+	text, err := powerShellLiteralText(`& 'x' --source $env:A shared-agent-hook-test; --source 'a''b' "c d"`)
+	require.NoError(t, err)
+	assert.NotContains(t, text, testMarker)
+	assert.Contains(t, text, "--source a'b c d")
+}

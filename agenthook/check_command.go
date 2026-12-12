@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -67,16 +68,84 @@ func posixLiteralText(command string) (string, error) {
 	return strings.Join(calls, "\x00"), nil
 }
 
-// literalFields joins parse of each command that parses.
-func literalFields(parse func(string) (string, error), commands ...string) string {
-	var parts []string
-	for _, command := range commands {
-		if text, err := parse(command); err == nil && text != "" {
-			parts = append(parts, text)
+// literalField is a command and the parser that resolves its quoting.
+type literalField struct {
+	parse   func(string) (string, error)
+	command string
+}
+
+// literalFields joins each field's literal text, which is separated by NULs so
+// no marker spans two commands.
+func literalFields(fields ...literalField) string {
+	parts := make([]string, len(fields))
+	for i, field := range fields {
+		if text, err := field.parse(field.command); field.command != "" && err == nil {
+			parts[i] = text
 		}
 	}
 	return strings.Join(parts, "\x00")
 }
+
+// powerShellLiteralText resolves the quoting of a PowerShell command line. A
+// word PowerShell expands becomes a NUL, and so does each separator, so no
+// marker spans them.
+func powerShellLiteralText(command string) (string, error) {
+	var out, word strings.Builder
+	dynamic := false
+	flush := func() {
+		if dynamic {
+			out.WriteByte(0)
+		} else {
+			out.WriteString(word.String())
+		}
+		word.Reset()
+		dynamic = false
+	}
+	for i := 0; i < len(command); i++ {
+		switch char := command[i]; {
+		case char == '\'':
+			end := i + 1
+			for ; end < len(command); end++ {
+				if command[end] != '\'' {
+					word.WriteByte(command[end])
+				} else if end+1 < len(command) && command[end+1] == '\'' {
+					word.WriteByte('\'')
+					end++
+				} else {
+					break
+				}
+			}
+			if end >= len(command) {
+				return "", errors.New("hook command has an unterminated quote")
+			}
+			i = end
+		case char == '"':
+			end := strings.IndexByte(command[i+1:], '"')
+			if end < 0 {
+				return "", errors.New("hook command has an unterminated quote")
+			}
+			quoted := command[i+1 : i+1+end]
+			dynamic = dynamic || strings.ContainsAny(quoted, "$`")
+			word.WriteString(quoted)
+			i += end + 1
+		case char == ' ' || char == '\t':
+			flush()
+			out.WriteByte(' ')
+		case strings.IndexByte("$`", char) >= 0:
+			dynamic = true
+		case strings.IndexByte(";|&<>(){},@#\r\n", char) >= 0:
+			flush()
+			out.WriteByte(0)
+		default:
+			word.WriteByte(char)
+		}
+	}
+	flush()
+	return out.String(), nil
+}
+
+// windowsHost reports whether commands run on Windows; tests override it.
+var windowsHost = runtime.GOOS == "windows"
 
 // windowsHookWords splits a Windows command line by the CommandLineToArgvW
 // rules, refusing cmd.exe syntax. The first word ends at a space unless quoted
@@ -133,10 +202,10 @@ func windowsHookWords(command string) ([]string, error) {
 // Windows command also drops its extension and folds case, since Windows runs
 // "Tool.EXE" and "tool" as one command.
 func executableName(path string, windows bool) string {
-	name := path[strings.LastIndexAny(path, `/\`)+1:]
 	if !windows {
-		return name
+		return path[strings.LastIndexByte(path, '/')+1:]
 	}
+	name := path[strings.LastIndexAny(path, `/\`)+1:]
 	ext := filepath.Ext(name)
 	if slices.Contains([]string{".exe", ".cmd", ".bat", ".com"}, strings.ToLower(ext)) {
 		name = strings.TrimSuffix(name, ext)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"runtime"
 	"slices"
 	"strings"
 )
@@ -146,9 +145,9 @@ func directText(entry map[string]any) hookText {
 	}
 	return hookText{
 		variants: variants,
-		fold:     []bool{runtime.GOOS == "windows", false, true},
+		fold:     []bool{windowsHost, false, true},
 		literal: func() (string, error) {
-			return literalFields(nativeLiteralText, command) + " " + literalFields(posixLiteralText, bash), nil
+			return literalFields(literalField{nativeLiteralText, command}, literalField{posixLiteralText, bash}, literalField{powerShellLiteralText, powershell}), nil
 		},
 		command:  strings.Join(fields, " "),
 		printKey: "command\x00" + command + "\x00bash\x00" + bash + "\x00powershell\x00" + powershell,
