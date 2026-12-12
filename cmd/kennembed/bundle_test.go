@@ -38,6 +38,9 @@ func TestBundleNativeParity(t *testing.T) {
 	} else {
 		require.NoError(t, selfupdate.ExtractTarGz(archive, bundle))
 	}
+	for _, name := range embedassets.NativeFiles() {
+		require.FileExists(t, filepath.Join(bundle, name))
+	}
 	executable := filepath.Join(bundle, embedassets.ExecutableName())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -93,7 +96,7 @@ func TestBundleNativeParity(t *testing.T) {
 		script := fmt.Sprintf("(Get-Process -Id %d).Modules | ForEach-Object { $_.FileName }", command.Process.Pid)
 		output, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command", script).CombinedOutput()
 		require.NoError(t, err, string(output))
-		for _, name := range embedassets.NativeFiles() {
+		for _, name := range embedassets.ORTNativeFiles() {
 			assert.Contains(t, strings.ToLower(string(output)), strings.ToLower(filepath.Join(filepath.Dir(executable), name)))
 		}
 	}

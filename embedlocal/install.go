@@ -582,8 +582,11 @@ func selectBundle(dir, model string) (string, bool, bool, error) {
 		}
 		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			older = older || entry.IsDir() && selfupdate.IsNewer(embedassets.BundleTag, entry.Name()) && checkCachedBundle(candidate) == nil
-			if entry.IsDir() && (bundle == pinned || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle))) && checkCachedBundle(candidate) == nil {
+			if !entry.IsDir() || checkBundleFiles(candidate, embedassets.NativeFiles()) != nil {
+				continue
+			}
+			older = older || selfupdate.IsNewer(embedassets.BundleTag, entry.Name())
+			if bundle == pinned || selfupdate.IsNewer(entry.Name(), filepath.Base(bundle)) {
 				bundle = candidate
 			}
 		}
@@ -591,7 +594,7 @@ func selectBundle(dir, model string) (string, bool, bool, error) {
 	if bundle == pinned {
 		return bundle, checkBundle(bundle) == nil, older, nil
 	}
-	return bundle, checkCachedBundle(bundle) == nil, older, nil
+	return bundle, true, older, nil
 }
 
 func checkBundle(dir string) error {
@@ -600,21 +603,6 @@ func checkBundle(dir string) error {
 		return err
 	}
 	return checkBundleFiles(dir, nativeFiles)
-}
-
-func checkCachedBundle(dir string) error {
-	var lastErr error
-	for _, nativeFiles := range embedassets.CachedBundleNativeFiles(runtime.GOOS, runtime.GOARCH) {
-		if err := checkBundleFiles(dir, nativeFiles); err == nil {
-			return nil
-		} else {
-			lastErr = err
-		}
-	}
-	if lastErr == nil {
-		return checkBundle(dir)
-	}
-	return lastErr
 }
 
 func checkBundleFiles(dir string, nativeFiles []string) error {

@@ -88,37 +88,6 @@ func CurrentBundleNativeFiles() ([]string, error) {
 	return bundle.NativeFiles, nil
 }
 
-// CachedBundleNativeFiles returns the sets of native runtime files accepted for
-// complete cached bundles on goos/goarch, covering the currently pinned bundle,
-// the current server runtime, and legacy 1.23.2 bundles.
-func CachedBundleNativeFiles(goos, goarch string) [][]string {
-	var sets [][]string
-	add := func(files []string) {
-		if len(files) == 0 {
-			return
-		}
-		for _, existing := range sets {
-			if slices.Equal(existing, files) {
-				return
-			}
-		}
-		sets = append(sets, slices.Clone(files))
-	}
-	if bundle, err := PinnedBundle(goos, goarch); err == nil {
-		add(bundle.NativeFiles)
-	}
-	add(nativeFilesFor(goos))
-	switch goos {
-	case "windows":
-		add(ortWindowsCRTFiles)
-	case "darwin":
-		add(ort1232DarwinFiles)
-	default:
-		add(ort1232LinuxFiles)
-	}
-	return sets
-}
-
 // ExecutableName is the bundle's platform executable.
 func ExecutableName() string {
 	if runtime.GOOS == "windows" {
@@ -143,16 +112,37 @@ func libraryNameFor(goos string) string {
 	}
 }
 
-// NativeFiles lists required libraries for the current server binary, including
-// Windows runtime dependencies.
-func NativeFiles() []string {
-	return nativeFilesFor(runtime.GOOS)
+// ORTNativeFiles lists the libraries loaded for CPU face inference.
+func ORTNativeFiles() []string {
+	if runtime.GOOS == "windows" {
+		return slices.Clone(ortWindowsCRTFiles)
+	}
+	return []string{LibraryName()}
 }
 
-func nativeFilesFor(goos string) []string {
-	names := []string{libraryNameFor(goos)}
-	if goos == "windows" {
-		names = append(names, "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+// NativeFiles lists the required files staged by stage-onnx.py for this
+// server. Require the baseline CPU backend for each architecture. Additional
+// optimized variants depend on the host's instruction set.
+func NativeFiles() []string {
+	names := ORTNativeFiles()
+	switch runtime.GOOS {
+	case "darwin":
+		return append(names, "libkennembed-hf.dylib", "libllama-common.1.dylib", "libllama.1.dylib",
+			"libggml.1.dylib", "libggml-base.1.dylib", "libggml-cpu.1.dylib",
+			"libggml-blas.1.dylib", "libggml-metal.1.dylib", "libggml-rpc.1.dylib")
+	case "windows":
+		cpu := "ggml-cpu-x64.dll"
+		if runtime.GOARCH == "arm64" {
+			cpu = "ggml-cpu.dll"
+		}
+		return append(names, "onnxruntime_providers_shared.dll", "kennembed-hf.dll", "llama-common.dll",
+			"llama.dll", "ggml.dll", "ggml-base.dll", cpu, "ggml-vulkan.dll", "libomp.dll")
+	default:
+		cpu := "libggml-cpu-x64.so"
+		if runtime.GOARCH == "arm64" {
+			cpu = "libggml-cpu-armv8.0_1.so"
+		}
+		return append(names, "libonnxruntime_providers_shared.so", "libkennembed-hf.so", "libllama-common.so.1",
+			"libllama.so.1", "libggml.so.1", "libggml-base.so.1", cpu, "libggml-vulkan.so", "libgomp.so.1")
 	}
-	return names
 }

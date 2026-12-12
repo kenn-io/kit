@@ -382,9 +382,6 @@ func TestBundleAsset(t *testing.T) {
 			case "windows":
 				assert.Equal(t, []string{"onnxruntime.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"}, bundle.NativeFiles)
 			}
-			cachedSets := CachedBundleNativeFiles(tc.goos, tc.goarch)
-			assert.Contains(t, cachedSets, bundle.NativeFiles)
-			assert.Contains(t, cachedSets, nativeFilesFor(tc.goos))
 			decoded, err := hex.DecodeString(asset.Digest)
 			require.NoError(t, err)
 			assert.Len(t, decoded, sha256.Size)

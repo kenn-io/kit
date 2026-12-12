@@ -854,7 +854,7 @@ func TestDownloadAndExtractPackCancelDuringExtraction(t *testing.T) {
 				}
 				err := downloadAndExtractPack(ctx, client, "", bundle, stage, pack, nil, wrap)
 				require.ErrorIs(t, err, context.Canceled)
-				assert.Positive(t, reads, "cancellation must trigger during extraction reads")
+				assert.Equal(t, 1, reads, "copy must stop after the first partial library read cancels the context")
 				assert.NoDirExists(t, GPUPackDir(bundle, pack.Name), "canceled mid-extraction must not publish pack")
 			})
 		}

@@ -1,6 +1,7 @@
 package embedlocal
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -104,7 +105,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	if isFace {
 		discoveryModel = FaceModel
 	}
-	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, TextModel) {
+	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, opts.Model) {
 		return ollama + "/v1", nil
 	}
 	if opts.DataDir == "" {
@@ -204,7 +205,7 @@ func probeOllama(ctx context.Context, origin, model string) bool {
 	defer cancel()
 	payload, err := json.Marshal(struct {
 		Model string `json:"model"`
-	}{Model: model})
+	}{Model: cmp.Or(model, TextModel)})
 	if err != nil {
 		return false
 	}

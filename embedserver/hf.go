@@ -43,7 +43,10 @@ var (
 )
 
 func loadHFShim(dir string) (*hfShim, error) {
-	dir = filepath.Clean(dir)
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
 	hfShimMu.Lock()
 	defer hfShimMu.Unlock()
 	if hfShimLoaded == nil {

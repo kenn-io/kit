@@ -51,6 +51,13 @@ func installFixture(t *testing.T, mode string, cancel context.CancelFunc) (*http
 	t.Helper()
 	var archive bytes.Buffer
 	nativeFiles := pinnedNativeFiles(t)
+	// This fixture also stands in for a cached multi-model server after
+	// tests move it out of the pinned directory.
+	for _, name := range embedassets.NativeFiles() {
+		if !slices.Contains(nativeFiles, name) {
+			nativeFiles = append(nativeFiles, name)
+		}
+	}
 	names := append(slices.Clone(nativeFiles), embedassets.ExecutableName())
 	suffix := ".tar.gz"
 	if runtime.GOOS == "windows" {
@@ -482,7 +489,7 @@ func TestInstallReusesNewestTextBundle(t *testing.T) {
 			require.NoError(t, os.Rename(filepath.Dir(current.Executable), filepath.Join(opts.DataDir, "bin", tc.versions[0])))
 			bundleDir := filepath.Join(opts.DataDir, "bin", tc.versions[1])
 			require.NoError(t, os.MkdirAll(bundleDir, 0o700))
-			nativeFiles := pinnedNativeFiles(t)
+			nativeFiles := embedassets.NativeFiles()
 			for _, name := range append(slices.Clone(nativeFiles), embedassets.ExecutableName()) {
 				if tc.broken && name == nativeFiles[0] {
 					continue
@@ -531,7 +538,7 @@ func TestInstallUpgradesOlderBundle(t *testing.T) {
 			if tc.name == "older and newer bundles" {
 				newer := filepath.Join(opts.DataDir, "bin", "v0.99.0")
 				require.NoError(t, os.MkdirAll(newer, 0o700))
-				for _, name := range append(slices.Clone(pinnedNativeFiles(t)), embedassets.ExecutableName()) {
+				for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
 					require.NoError(t, os.WriteFile(filepath.Join(newer, name), []byte("fixture"), 0o755))
 				}
 			}
@@ -800,24 +807,24 @@ func TestInstallPinnedBundleMetadataAndOfflineReuse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, inst, reused)
 
-	// A cached newer bundle containing the 1.32.0 runtime is also reusable offline.
-	if runtime.GOOS != "windows" {
-		newerDir := filepath.Join(dir, "bin", "v0.99.0")
-		require.NoError(t, os.MkdirAll(newerDir, 0o700))
-		for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
-			require.NoError(t, os.WriteFile(filepath.Join(newerDir, name), []byte("fixture"), 0o755))
-		}
-		require.NoError(t, os.RemoveAll(filepath.Join(dir, "bin", embedassets.BundleTag)))
-		reusedNewer, err := install(t.Context(), InstallOptions{
-			DataDir: dir,
-			Confirm: func(context.Context, int64) (bool, error) {
-				require.FailNow(t, "complete newer cached bundle must reuse offline")
-				return false, nil
-			},
-		}, server.Client(), resolve, assets)
-		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(newerDir, embedassets.ExecutableName()), reusedNewer.Executable)
+	// A cached multi-model server must include its model resolver.
+	newerDir := filepath.Join(dir, "bin", "v0.99.0")
+	require.NoError(t, os.MkdirAll(newerDir, 0o700))
+	for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+		require.NoError(t, os.WriteFile(filepath.Join(newerDir, name), []byte("fixture"), 0o755))
 	}
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "bin", embedassets.BundleTag)))
+	opts := InstallOptions{DataDir: dir}
+	reusedNewer, err := install(t.Context(), opts, server.Client(), resolve, assets)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(newerDir, embedassets.ExecutableName()), reusedNewer.Executable)
+
+	shim, err := filepath.Glob(filepath.Join(newerDir, "*kennembed-hf.*"))
+	require.NoError(t, err)
+	require.Len(t, shim, 1)
+	require.NoError(t, os.Remove(shim[0]))
+	_, err = install(t.Context(), opts, server.Client(), resolve, assets)
+	require.ErrorContains(t, err, "provide Confirm")
 }
 
 func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
