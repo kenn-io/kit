@@ -40,7 +40,7 @@ func TestPathPassedThroughJoin(t *testing.T) {
 	defer os.RemoveAll(other) // want "register resource release with t.Cleanup before calling the helper"
 }
 
-func consumeLength(int) {}
+func consumeLength(int)  {}
 func consumePath(string) {}
 
 func startLengthDirect(t *testing.T, dir string) {
