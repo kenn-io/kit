@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -552,4 +553,109 @@ func TestHookConsentFlow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setupCodexApproval(t *testing.T) (string, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("SETUP_HELPER", "1")
+	marker, log := filepath.Join(dir, "marker"), filepath.Join(dir, "trust.json")
+	t.Setenv("SETUP_CONSENT_MARKER", marker)
+	t.Setenv("SETUP_TRUST_WRITE_LOG", log)
+	t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "1")
+	return dir, marker, log
+}
+
+func TestApproveNewCodexHooks(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		newHash string
+		outcome string
+	}{
+		{"duplicate", "new", "no write"},
+		{"different", "fresh", "write"},
+		{"write failure", "fresh", "write failure"},
+		{"check did not report workspace", "", "missing workspace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, marker, log := setupCodexApproval(t)
+			path := filepath.Join(dir, "hooks.json")
+			if tc.outcome == "write failure" {
+				t.Setenv("SETUP_TRUST_WRITE_SUCCESS", "")
+			}
+			testserver.InstallExecutable(t, "codex")
+			if tc.outcome == "missing workspace" {
+				_, err := ApproveNewCodexHooks(t.Context(), dir, func(context.Context) error { return nil }, func(ctx context.Context) (Status, error) {
+					codexapp.ReportHooks(ctx, filepath.Join(dir, "other"), nil)
+					return Status{State: StateOK}, nil
+				})
+				require.ErrorContains(t, err, "did not report workspace")
+				return
+			}
+			require.NoError(t, os.WriteFile(marker, []byte("present"), 0o600))
+			require.NoError(t, os.WriteFile(path, []byte(`{"hooks":{"Stop":[{"hooks":[{"command":"old"}]}]}}`), 0o600))
+			old := codexapp.Hook{SourcePath: path, Key: path + ":stop:1:0", CurrentHash: "new", Enabled: true, TrustStatus: "untrusted"}
+			fresh := codexapp.Hook{SourcePath: path, Key: path + ":stop:0:0", CurrentHash: tc.newHash, Enabled: true, TrustStatus: "untrusted"}
+			calls := 0
+			status, err := ApproveNewCodexHooks(t.Context(), dir, func(context.Context) error { return nil }, func(ctx context.Context) (Status, error) {
+				calls++
+				codexapp.ReportHooks(ctx, dir, []codexapp.Hook{fresh, old})
+				return Status{State: StateUntrusted}, nil
+			})
+			if tc.outcome == "write failure" {
+				require.ErrorContains(t, err, "trust Codex hooks:")
+				require.ErrorContains(t, err, "write failed")
+				assert.Equal(t, 1, calls)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, StateUntrusted, status.State)
+			data, err := os.ReadFile(log)
+			if tc.outcome == "write" {
+				require.NoError(t, err)
+				var request struct {
+					Edits []struct {
+						KeyPath string `json:"keyPath"`
+					} `json:"edits"`
+				}
+				require.NoError(t, json.Unmarshal(data, &request))
+				require.Len(t, request.Edits, 1)
+				assert.Contains(t, request.Edits[0].KeyPath, strings.Trim(strconv.Quote(fresh.Key), `"`))
+				assert.Equal(t, 2, calls)
+			} else {
+				require.ErrorIs(t, err, os.ErrNotExist)
+				assert.Equal(t, 1, calls)
+			}
+		})
+	}
+}
+
+func TestApproveNewCodexHooksExecutable(t *testing.T) {
+	dir, marker, log := setupCodexApproval(t)
+	t.Setenv("PATH", t.TempDir())
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	item := Hooks("codex", agenthook.InstallOptions{WorkspaceDir: dir, Executable: executable, Arguments: []string{"example hook"}, Marker: "example hook", Hooks: []agenthook.Hook{{Event: agenthook.EventStop}}})
+	processDir := t.TempDir()
+	data, err := os.ReadFile(executable)
+	require.NoError(t, err)
+	name := "codex"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	codexExecutable := filepath.Join(processDir, name)
+	require.NoError(t, os.WriteFile(codexExecutable, data, 0o700))
+	ctx := WithCodexExecutable(t.Context(), codexExecutable)
+	status, err := ApproveNewCodexHooks(ctx, dir, func(ctx context.Context) error {
+		if err := item.Install(ctx); err != nil {
+			return err
+		}
+		return os.WriteFile(marker, []byte("installed"), 0o600)
+	}, item.Check)
+	require.NoError(t, err)
+	assert.Equal(t, StateUntrusted, status.State)
+	data, err = os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "trusted_hash")
 }

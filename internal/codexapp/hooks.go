@@ -42,6 +42,21 @@ func ListHooks(client *Client, cwd string) ([]Hook, []jsontext.Value, error) {
 
 type hookReportKey struct{}
 
+type executableKey struct{}
+
+// WithExecutable selects the Codex executable for this operation.
+func WithExecutable(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, executableKey{}, path)
+}
+
+// Executable returns the selected executable or the default on PATH.
+func Executable(ctx context.Context) string {
+	if path, ok := ctx.Value(executableKey{}).(string); ok && path != "" {
+		return path
+	}
+	return "codex"
+}
+
 // WithHookReport attaches a callback for hooks matched by a check.
 func WithHookReport(ctx context.Context, report func(string, []Hook)) context.Context {
 	return context.WithValue(ctx, hookReportKey{}, report)
