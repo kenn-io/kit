@@ -10,7 +10,6 @@ package cleanuporder
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -54,7 +53,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 		if obj != nil && len(indexes) > 0 {
-			helpers[obj] = helper{tests: indexes, used: arguments, params: idx, variadic: obj.Type().(*types.Signature).Variadic()}
+			helpers[obj] = helper{tests: indexes, used: arguments}
 		}
 	}
 	for c := range root.Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
@@ -87,8 +86,6 @@ func run(pass *analysis.Pass) (any, error) {
 
 type helper struct {
 	tests, used map[int]bool
-	params      int
-	variadic    bool
 }
 
 type component struct {
@@ -155,11 +152,6 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, call *ast.CallExpr) *component {
 	h := helpers[resolver.Func(pass.TypesInfo, call)]
 	args := call.Args
-	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-		if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr && len(args) > 0 {
-			args = args[1:]
-		}
-	}
 	matches := false
 	for i := range h.tests {
 		if i < len(args) && tests[astutil.IdentObject(pass, args[i])] {
@@ -171,9 +163,6 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 	}
 	c := &component{pos: call.End(), objects: map[types.Object]bool{}}
 	for i, arg := range args {
-		if h.variadic && i >= h.params {
-			i = h.params - 1
-		}
 		if h.used[i] {
 			if obj := resourceObject(pass, arg); obj != nil {
 				c.objects[obj] = true
@@ -204,47 +193,21 @@ func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Obj
 	return false
 }
 
-// statementCalls returns calls in top-level statement expressions, excluding function bodies.
-func statementCalls(pass *analysis.Pass, stmt ast.Stmt) []*ast.CallExpr {
+// statementCalls returns top-level calls in expression and assignment statements.
+func statementCalls(_ *analysis.Pass, stmt ast.Stmt) []*ast.CallExpr {
 	var exprs []ast.Expr
 	switch x := stmt.(type) {
 	case *ast.ExprStmt:
 		exprs = []ast.Expr{x.X}
 	case *ast.AssignStmt:
 		exprs = x.Rhs
-	case *ast.DeferStmt: // the delayed call itself is skipped
-		exprs = append(slices.Clone(x.Call.Args), x.Call.Fun)
-	case *ast.DeclStmt: // a statement-level declaration is always a GenDecl
-		for _, spec := range x.Decl.(*ast.GenDecl).Specs {
-			if v, ok := spec.(*ast.ValueSpec); ok {
-				exprs = append(exprs, v.Values...)
-			}
-		}
 	}
 	var calls []*ast.CallExpr
 	for _, expr := range exprs {
-		calls = append(calls, exprCalls(pass, expr)...)
-	}
-	return calls
-}
-
-// exprCalls returns calls that can run, skipping function bodies and the right operand
-// of a short circuit decided by a constant left operand.
-func exprCalls(pass *analysis.Pass, expr ast.Expr) (calls []*ast.CallExpr) {
-	ast.Inspect(expr, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.CallExpr:
-			calls = append(calls, n)
-		case *ast.BinaryExpr:
-			if v := pass.TypesInfo.Types[n.X].Value; v != nil && (n.Op == token.LAND || n.Op == token.LOR) && constant.BoolVal(v) == (n.Op == token.LOR) {
-				calls = append(calls, exprCalls(pass, n.X)...)
-				return false
-			}
+		if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok {
+			calls = append(calls, call)
 		}
-		return true
-	})
+	}
 	return calls
 }
 

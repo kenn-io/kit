@@ -18,34 +18,11 @@ func startWithError(t *testing.T, db *database) error {
 	return nil
 }
 
-func TestNestedHelperCall(t *testing.T) {
+func TestAssignedHelperCall(t *testing.T) {
 	db := &database{}
-	require.NoError(t, startWithError(t, db))
+	err := startWithError(t, db)
+	_ = err
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
-}
-
-func TestHelperInDeferredArgument(t *testing.T) {
-	db := &database{}
-	defer func(error) {}(startWithError(t, db))
-	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
-}
-
-func TestUncalledNestedHelper(t *testing.T) {
-	db := &database{}
-	_ = func() { startWorker(t, db) }
-	defer db.Close()
-}
-
-func startWithBool(t *testing.T, db *database) bool {
-	t.Cleanup(func() { _ = db })
-	return true
-}
-
-func TestShortCircuitedHelper(t *testing.T) {
-	db := &database{}
-	_ = false && startWithBool(t, db)
-	_ = true || startWithBool(t, db)
-	defer db.Close()
 }
 
 func TestOrder(t *testing.T) {
@@ -130,7 +107,7 @@ func startAliasedService(t *testing.T, db *database) *cleanupService {
 
 func TestCleanupThroughLocals(t *testing.T) {
 	db := &database{}
-	var service = startAliasedService(t, db)
+	service := startAliasedService(t, db)
 	_ = service
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 	assignedDB := &database{}
@@ -192,13 +169,6 @@ func TestUnusedClosure(t *testing.T) {
 	unusedClosure(t, db)
 	defer db.Close()
 }
-func startMany(t *testing.T, dbs ...*database) { t.Cleanup(func() { _ = dbs }) }
-func TestVariadic(t *testing.T) {
-	a, b := &database{}, &database{}
-	startMany(t, a, b)
-	t.Cleanup(func() { _ = b.Close() }) // want "register resource cleanup"
-}
-
 func multipleTests(parent, child *testing.T) {
 	db := &database{}
 	startWorker(child, db)
@@ -237,13 +207,6 @@ func TestOuterTestInSubtest(t *testing.T) {
 type harness struct{}
 
 func (*harness) start(t *testing.T, db *database) { t.Cleanup(func() { _ = db }) }
-
-func TestMethodExpression(t *testing.T) {
-	var h harness
-	db := &database{}
-	(*harness).start(&h, t, db)
-	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
-}
 
 func TestBoundMethodValue(t *testing.T) {
 	var h harness

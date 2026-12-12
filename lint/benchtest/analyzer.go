@@ -1148,7 +1148,7 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 		fallsThrough := fc.walkLoop(label, false, nonEmpty, singleIter, nil, func(st *wallState) bool {
 			fc.clearIdent(s.Key, st)
 			fc.clearIdent(s.Value, st)
-			if obj := astutil.IdentObject(fc.pass, s.Value); obj != nil && isFuncOrFuncSliceType(obj.Type()) && len(rangeCallables) > 0 {
+			if obj := fc.identObj(s.Value); obj != nil && isFuncOrFuncSliceType(obj.Type()) && len(rangeCallables) > 0 {
 				st.callables[obj] = cloneCallables(rangeCallables)
 			}
 			return fc.walkBlock(s.Body, st)
@@ -1860,7 +1860,7 @@ func (fc *funcChecker) currentFuncLit() *ast.FuncLit {
 }
 
 func (fc *funcChecker) resolveTestObj(expr ast.Expr, state *wallState) types.Object {
-	obj := astutil.IdentObject(fc.pass, expr)
+	obj := fc.identObj(expr)
 	if obj == nil {
 		return nil
 	}
@@ -1916,12 +1916,12 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 		}
 	}
 	isBubbleCall := astutil.IsPackageFunc(fc.pass, e, "testing/synctest", "Test", "Run")
-	isSubtestCall := astutil.IsTestingMethod(fc.pass, e, "Run")
-	isCleanupCall := astutil.IsTestingMethod(fc.pass, e, "Cleanup")
+	isSubtestCall := isTestingMethod(fc.pass, e, "Run")
+	isCleanupCall := isTestingMethod(fc.pass, e, "Cleanup")
 	isPollingCall := astutil.IsTestifyFunc(fc.pass, e, astutil.TestifyPollingFuncs...)
 
-	if !fc.inUncalled && astutil.IsTestingMethod(fc.pass, e, "Parallel") {
-		if recv, _ := astutil.TestingCallReceiver(fc.pass, e); recv != nil {
+	if !fc.inUncalled && isTestingMethod(fc.pass, e, "Parallel") {
+		if recv, _ := testingCallReceiver(fc.pass, e); recv != nil {
 			if sc, scIdx, _ := fc.findTestScope(recv, state, true); sc != nil {
 				sc.parallelSyncState = joinState(sc.parallelSyncState, state)
 				if !fc.isConditionalTo(scIdx) && !fc.hasReturnFrom(scIdx) {
@@ -1956,7 +1956,7 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 		var cleanupRecv ast.Expr
 		var cleanupArgIdx int
 		if isCleanupCall {
-			cleanupRecv, cleanupArgIdx = astutil.TestingCallReceiver(fc.pass, e)
+			cleanupRecv, cleanupArgIdx = testingCallReceiver(fc.pass, e)
 		}
 		var argOrigins []argOrigin
 		if len(called) > 0 {
@@ -2264,7 +2264,7 @@ func (fc *funcChecker) applyValueSpec(vs *ast.ValueSpec, state *wallState) {
 func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 	if s.Tok != token.ASSIGN && s.Tok != token.DEFINE {
 		if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
-			if obj := astutil.IdentObject(fc.pass, s.Lhs[0]); obj != nil {
+			if obj := fc.identObj(s.Lhs[0]); obj != nil {
 				flags := fc.exprFlags(s.Rhs[0], state) &^ flagWallTime
 				if flags != 0 {
 					state.origins[obj] |= flags
@@ -2277,7 +2277,7 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 	objs := make([]types.Object, len(s.Lhs))
 	discard := make([]bool, len(s.Lhs))
 	for i, lhs := range s.Lhs {
-		objs[i] = astutil.IdentObject(fc.pass, lhs)
+		objs[i] = fc.identObj(lhs)
 		id, ok := ast.Unparen(lhs).(*ast.Ident)
 		discard[i] = ok && id.Name == "_"
 	}
@@ -2304,7 +2304,7 @@ func (fc *funcChecker) applyTargets(objs []types.Object, discard []bool, rhs []a
 			if len(slot) > 0 {
 				fc.markReturnedCallables(slot, true)
 			}
-			if astutil.IsTestingType(obj.Type(), "T", "TB") {
+			if isTestingType(obj.Type(), "T", "TB") {
 				state.testAliases[obj] = nil
 			}
 			setWallOrigin(state, obj, flags)
@@ -2389,7 +2389,7 @@ func (fc *funcChecker) applyArgOrigins(objs []types.Object, origins []argOrigin,
 		}
 		orig := origins[i]
 		state.assignCallables(obj, orig.callables)
-		if astutil.IsTestingType(obj.Type(), "T", "TB") {
+		if isTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = orig.testTarget
 		}
 		setWallOrigin(state, obj, orig.flags)
@@ -2404,11 +2404,19 @@ func setWallOrigin(state *wallState, obj types.Object, flags originFlags) {
 	}
 }
 
+func (fc *funcChecker) identObj(expr ast.Expr) types.Object {
+	id, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok || id.Name == "_" {
+		return nil
+	}
+	return fc.pass.TypesInfo.ObjectOf(id)
+}
+
 func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
-	if obj := astutil.IdentObject(fc.pass, expr); obj != nil {
+	if obj := fc.identObj(expr); obj != nil {
 		delete(state.origins, obj)
 		state.assignCallables(obj, nil)
-		if astutil.IsTestingType(obj.Type(), "T", "TB") {
+		if isTestingType(obj.Type(), "T", "TB") {
 			state.testAliases[obj] = nil
 		}
 		fc.markPostWritten(obj)
@@ -2752,7 +2760,7 @@ func blockHasSkip(pass *analysis.Pass, body *ast.BlockStmt) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false
 		}
-		if call, ok := n.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Skip", "Skipf", "SkipNow") {
+		if call, ok := n.(*ast.CallExpr); ok && isTestingMethod(pass, call, "Skip", "Skipf", "SkipNow") {
 			found = true
 			return false
 		}
@@ -2773,7 +2781,7 @@ func (fc *funcChecker) isWallTime(expr ast.Expr, state *wallState) bool {
 			return !fc.inBubbleContext(e)
 		}
 		if isNamedTypeMethod(fc.pass, e, "time", "Time", "UTC", "Local", "In") {
-			recv, _ := astutil.TestingCallReceiver(fc.pass, e)
+			recv, _ := testingCallReceiver(fc.pass, e)
 			return fc.isWallTime(recv, state)
 		}
 	}
@@ -2784,7 +2792,7 @@ func (fc *funcChecker) isWallSubCall(call *ast.CallExpr, state *wallState) bool 
 	if !isNamedTypeMethod(fc.pass, call, "time", "Time", "Sub") {
 		return false
 	}
-	recv, argOff := astutil.TestingCallReceiver(fc.pass, call)
+	recv, argOff := testingCallReceiver(fc.pass, call)
 	return fc.isWallTime(recv, state) || fc.isWallTime(astutil.ArgAt(call, argOff), state)
 }
 
@@ -2811,7 +2819,7 @@ func (fc *funcChecker) isWallDur(expr ast.Expr, state *wallState) bool {
 			return true
 		}
 		if isNamedTypeMethod(fc.pass, e, "time", "Duration", "Abs", "Round", "Truncate", "Seconds", "Milliseconds", "Microseconds", "Nanoseconds", "Minutes", "Hours") {
-			recv, _ := astutil.TestingCallReceiver(fc.pass, e)
+			recv, _ := testingCallReceiver(fc.pass, e)
 			return fc.isWallDur(recv, state)
 		}
 		if tv, ok := fc.pass.TypesInfo.Types[e.Fun]; ok && tv.IsType() && len(e.Args) == 1 {
@@ -2872,7 +2880,7 @@ func isTerminatingCall(pass *analysis.Pass, call *ast.CallExpr) bool {
 			return true
 		}
 	}
-	if astutil.IsTestingMethod(pass, call, "Fatal", "Fatalf", "FailNow", "Skip", "Skipf", "SkipNow") {
+	if isTestingMethod(pass, call, "Fatal", "Fatalf", "FailNow", "Skip", "Skipf", "SkipNow") {
 		return true
 	}
 	return astutil.IsPackageFunc(pass, call, "github.com/stretchr/testify/require", "Fail", "Failf", "FailNow", "FailNowf")
@@ -3370,7 +3378,7 @@ func bodyWritesBytes(pass *analysis.Pass, body *ast.BlockStmt) bool {
 			if sel, ok := ast.Unparen(node.Fun).(*ast.SelectorExpr); ok {
 				switch sel.Sel.Name {
 				case "Write", "WriteByte", "WriteRune", "WriteString":
-					if pkg, name, _, ok := astutil.NamedTypeInfo(pass.TypesInfo.TypeOf(sel.X)); ok &&
+					if pkg, name, _, ok := namedTypeInfo(pass.TypesInfo.TypeOf(sel.X)); ok &&
 						(pkg+"."+name == "bytes.Buffer" || pkg+"."+name == "strings.Builder" || pkg+"."+name == "bufio.Writer") {
 						found = true
 						return false
@@ -4008,7 +4016,31 @@ func isTestFunc(pass *analysis.Pass, fn *ast.FuncDecl) bool {
 		return false
 	}
 	sig, ok := obj.Type().(*types.Signature)
-	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 0 && astutil.IsTestingType(sig.Params().At(0).Type(), "T")
+	return ok && sig.Params().Len() == 1 && sig.Results().Len() == 0 && isTestingType(sig.Params().At(0).Type(), "T")
+}
+
+func namedTypeInfo(typ types.Type) (pkgPath, name string, isPtr, ok bool) {
+	if typ == nil {
+		return "", "", false, false
+	}
+	typ = types.Unalias(typ)
+	if ptr, pOK := typ.(*types.Pointer); pOK {
+		isPtr = true
+		typ = types.Unalias(ptr.Elem())
+	}
+	named, nOK := typ.(*types.Named)
+	if !nOK || named.Obj().Pkg() == nil {
+		return "", "", false, false
+	}
+	return named.Obj().Pkg().Path(), named.Obj().Name(), isPtr, true
+}
+
+func isTestingType(typ types.Type, names ...string) bool {
+	pkg, name, isPtr, ok := namedTypeInfo(typ)
+	if !ok || pkg != "testing" || !slices.Contains(names, name) {
+		return false
+	}
+	return (name == "T") == isPtr
 }
 
 func testingParamObj(pass *analysis.Pass, params *ast.FieldList) types.Object {
@@ -4017,12 +4049,35 @@ func testingParamObj(pass *analysis.Pass, params *ast.FieldList) types.Object {
 	}
 	for _, field := range params.List {
 		for _, name := range field.Names {
-			if obj := pass.TypesInfo.Defs[name]; name.Name != "_" && obj != nil && astutil.IsTestingType(obj.Type(), "T", "TB") {
+			if obj := pass.TypesInfo.Defs[name]; name.Name != "_" && obj != nil && isTestingType(obj.Type(), "T", "TB") {
 				return obj
 			}
 		}
 	}
 	return nil
+}
+
+func testingCallReceiver(pass *analysis.Pass, call *ast.CallExpr) (recv ast.Expr, argOffset int) {
+	if recv := methodReceiver(pass, call); recv != nil {
+		return recv, 0
+	}
+	if len(call.Args) > 0 {
+		return call.Args[0], 1
+	}
+	return nil, 0
+}
+
+func isTestingMethod(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection := pass.TypesInfo.Selections[sel]
+	if selection == nil {
+		return false
+	}
+	m, ok := selection.Obj().(*types.Func)
+	return ok && m.Pkg() != nil && m.Pkg().Path() == "testing" && slices.Contains(names, m.Name())
 }
 
 func isOrderOp(op token.Token) bool {
@@ -4038,8 +4093,19 @@ func isNamedTypeMethod(pass *analysis.Pass, call *ast.CallExpr, pkgPath, typeNam
 	if !ok || sig.Recv() == nil {
 		return false
 	}
-	pkg, name, _, ok := astutil.NamedTypeInfo(sig.Recv().Type())
+	pkg, name, _, ok := namedTypeInfo(sig.Recv().Type())
 	return ok && pkg == pkgPath && name == typeName
+}
+
+func methodReceiver(pass *analysis.Pass, call *ast.CallExpr) ast.Expr {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if tv, ok := pass.TypesInfo.Types[sel.X]; ok && tv.IsType() {
+		return nil
+	}
+	return sel.X
 }
 
 func constantInt64(pass *analysis.Pass, expr ast.Expr) (int64, bool) {
