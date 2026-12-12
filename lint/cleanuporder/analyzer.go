@@ -212,12 +212,12 @@ func statementCalls(pass *analysis.Pass, stmt ast.Stmt) []*ast.CallExpr {
 		exprs = []ast.Expr{x.X}
 	case *ast.AssignStmt:
 		exprs = x.Rhs
-	case *ast.DeclStmt:
-		if d, ok := x.Decl.(*ast.GenDecl); ok {
-			for _, spec := range d.Specs {
-				if v, ok := spec.(*ast.ValueSpec); ok {
-					exprs = append(exprs, v.Values...)
-				}
+	case *ast.DeferStmt: // the delayed call itself is skipped
+		exprs = append(slices.Clone(x.Call.Args), x.Call.Fun)
+	case *ast.DeclStmt: // a statement-level declaration is always a GenDecl
+		for _, spec := range x.Decl.(*ast.GenDecl).Specs {
+			if v, ok := spec.(*ast.ValueSpec); ok {
+				exprs = append(exprs, v.Values...)
 			}
 		}
 	}
