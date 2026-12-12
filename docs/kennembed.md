@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T17:21:34Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-12T17:42:42Z" }
 ---
 
 # Installing the local embedding server
@@ -19,7 +19,7 @@ This version of Kit requires kennembed protocol 2. Apps built with Kit v0.66.0 r
 
 Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulkan, and CPU). Any GGUF embedding model that `llama.cpp` supports works as-is with no catalog entry or code change:
 
-- **Tokenization:** Uses the GGUF's own vocabulary and special-token configuration (`llama_model_get_vocab` and `llama_tokenize`), truncating inputs to the model's training context length (`n_ctx_train`, capped at 32,768 tokens; non-causal decoders are additionally capped at `n_ubatch`) while preserving trailing SEP/EOS tokens.
+- **Tokenization:** Uses the GGUF's own vocabulary and special-token configuration (`llama_model_get_vocab` and `llama_tokenize`), preserving trailing SEP/EOS tokens when truncating at the GGUF training context length (`n_ctx_train`). Each worker starts with space for up to 2,048 tokens and grows as needed. It retains that memory until the model closes. A failed context allocation returns an error and leaves the previous context available for shorter requests. Long inputs can require substantially more memory. Check the publisher's recommended input length, which can be shorter than the GGUF limit.
 - **Pooling:** Leaves pooling to the GGUF metadata (`LLAMA_POOLING_TYPE_UNSPECIFIED`), supporting MEAN, CLS, and LAST pooling. Models whose effective pooling type is NONE or RANK, or encoder-decoder models, are rejected with HTTP 400 (`not an embedding model`).
 - **Encode/decode and memory:** Selects `llama_encode` or `llama_decode` from the model architecture (`llama_model_has_encoder` / `llama_model_has_decoder`) and clears context memory (`llama_memory_clear`) before each batch, matching `llama.cpp`'s `examples/embedding/embedding.cpp`.
 - **Dimensions:** Omit `dimensions` or send zero for the model’s full output width, including any learned projection (`llama_model_n_embd_out`). To save index space, request a shorter vector on both documents and queries. Both HTTP routes L2-normalize the result. Requests above the output width fail with HTTP 400.

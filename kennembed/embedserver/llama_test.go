@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -672,38 +673,106 @@ func TestLlamaTokenizeFromGGUF(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []int{2}, ids)
 	})
+}
 
-	t.Run("long n_ctx_train is capped to llamaMaxContextCap and batchTokens respects tunable cap", func(t *testing.T) {
+func TestLlamaContextGrowth(t *testing.T) {
+	t.Run("batch budget does not shorten individual inputs", func(t *testing.T) {
 		api, dev := fakeLlamaAPI()
-		api.ctxTrain = func(uintptr) int32 { return 262144 }
-		api.hasEncoder = func(uintptr) bool { return false }
-		api.hasDecoder = func(uintptr) bool { return true }
-		api.poolingType = func(uintptr) int32 { return llamaPoolingLast }
-		var gotNCtx, gotNUBatch uint32
-		api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
-			gotNCtx = p.getUint32(contextNCtx)
-			gotNUBatch = p.getUint32(contextNUBatch)
-			return 101
-		}
+		api.ctxTrain = func(uintptr) int32 { return 8192 }
 		text, err := newLlamaText(api, dev, "long.gguf", 1024)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, text.Close()) }()
-		assert.Equal(t, uint32(llamaMaxContextCap), gotNCtx)
-		assert.Equal(t, uint32(llamaCausalUBatchCap), gotNUBatch)
 		assert.Equal(t, 1024, text.batchTokens())
+		ids, err := text.tokenize(strings.Repeat("x", 9000))
+		require.NoError(t, err)
+		assert.Len(t, ids, 8192)
 	})
 
-	t.Run("non-causal decoder clamps maxTokens to n_ubatch", func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		encode, causal bool
+		pool           int32
+	}{
+		{"encoder", true, false, llamaPoolingMean},
+		{"bidirectional decoder", false, false, llamaPoolingMean},
+		{"causal last token", false, true, llamaPoolingLast},
+		{"causal mean", false, true, llamaPoolingMean},
+	} {
+		t.Run(tc.name+" grows to fit a long input", func(t *testing.T) {
+			api, dev := fakeLlamaAPI()
+			dev.isCPU = true // Reuse the same worker for all three requests.
+			api.ctxTrain = func(uintptr) int32 { return 40960 }
+			api.hasEncoder = func(uintptr) bool { return tc.encode }
+			api.hasDecoder = func(uintptr) bool { return !tc.encode }
+			api.poolingType = func(uintptr) int32 { return tc.pool }
+			api.getCausalAttn = func(uintptr) bool { return tc.causal }
+			var params []llamaContextParams
+			var freed []uintptr
+			api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
+				params = append(params, p)
+				return uintptr(len(params))
+			}
+			api.freeContext = func(h uintptr) { freed = append(freed, h) }
+			var sizes []int32
+			run := func(h uintptr, b llamaBatch) int32 {
+				p := params[h-1]
+				sizes = append(sizes, b.tokenCount)
+				assert.GreaterOrEqual(t, p.getUint32(contextNCtx), uint32(b.tokenCount))
+				assert.GreaterOrEqual(t, p.getUint32(contextNBatch), uint32(b.tokenCount))
+				if tc.causal && tc.pool == llamaPoolingLast {
+					assert.LessOrEqual(t, p.getUint32(contextNUBatch), uint32(2048))
+				} else {
+					assert.GreaterOrEqual(t, p.getUint32(contextNUBatch), uint32(b.tokenCount))
+				}
+				return 0
+			}
+			api.encode, api.decode = run, run
+			v := [3]float32{1, 2, 3}
+			api.sequenceEmbed = func(uintptr, int32) unsafe.Pointer { return unsafe.Pointer(&v[0]) }
+			text, err := newLlamaText(api, dev, "long.gguf", 0)
+			require.NoError(t, err)
+			require.Len(t, params, 1)
+			assert.Less(t, params[0].getUint32(contextNCtx), uint32(40960))
+			for _, n := range []int{35000, 35000, 17} {
+				ids, err := text.tokenize(strings.Repeat("x", n))
+				require.NoError(t, err)
+				_, err = text.infer(t.Context(), ids)
+				require.NoError(t, err)
+			}
+			assert.Equal(t, []int32{35000, 35000, 17}, sizes)
+			assert.Len(t, params, 2)
+			assert.Equal(t, []uintptr{1}, freed)
+			require.NoError(t, text.Close())
+			assert.Equal(t, []uintptr{1, 2}, freed)
+		})
+	}
+	t.Run("failed growth preserves the short context", func(t *testing.T) {
 		api, dev := fakeLlamaAPI()
-		api.ctxTrain = func(uintptr) int32 { return 262144 }
-		api.hasEncoder = func(uintptr) bool { return false }
-		api.hasDecoder = func(uintptr) bool { return true }
-		api.poolingType = func(uintptr) int32 { return llamaPoolingMean }
-		api.getCausalAttn = func(uintptr) bool { return false }
-		text, err := newLlamaText(api, dev, "nemotron.gguf", 0)
+		dev.isCPU = true
+		api.ctxTrain = func(uintptr) int32 { return 8192 }
+		api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
+			if p.getUint32(contextNCtx) > 2048 {
+				return 0
+			}
+			return 7
+		}
+		var freed []uintptr
+		api.freeContext = func(h uintptr) { freed = append(freed, h) }
+		v := [3]float32{1, 2, 3}
+		api.sequenceEmbed = func(h uintptr, _ int32) unsafe.Pointer {
+			assert.Equal(t, uintptr(7), h)
+			return unsafe.Pointer(&v[0])
+		}
+		text, err := newLlamaText(api, dev, "long.gguf", 0)
 		require.NoError(t, err)
-		defer func() { require.NoError(t, text.Close()) }()
-		assert.Equal(t, llamaCausalUBatchCap, text.maxTokens)
+		_, err = text.infer(t.Context(), make([]int, 3000))
+		require.ErrorContains(t, err, "3000")
+		assert.Empty(t, freed)
+		got, err := text.infer(t.Context(), []int{1})
+		require.NoError(t, err)
+		assert.Equal(t, v[:], got)
+		require.NoError(t, text.Close())
+		assert.Equal(t, []uintptr{7}, freed)
 	})
 }
 
