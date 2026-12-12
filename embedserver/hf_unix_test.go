@@ -3,10 +3,12 @@
 package embedserver
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,8 +23,11 @@ func TestHFShimLoadResolveAndErrorPropagation(t *testing.T) {
 	src := filepath.Join(dir, "stub_hf.c")
 	lib := filepath.Join(dir, hfShimLibraryName())
 	code := `
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static char *dupstr(const char *s) {
     size_t n = strlen(s);
@@ -31,9 +36,26 @@ static char *dupstr(const char *s) {
     return p;
 }
 
-int kenn_hf_resolve(const char *hf_repo, int offline, char **out_path, char **out_err) {
+int kenn_hf_resolve(const char *hf_repo, int offline, const int32_t *cancel_flag, char **out_path, char **out_err) {
     if (out_path) *out_path = NULL;
     if (out_err) *out_err = NULL;
+    if (strcmp(hf_repo, "slow/repo:Q8_0") == 0) {
+        const char *ready = getenv("KIT_HF_STUB_READY");
+        if (ready && *ready) {
+            FILE *f = fopen(ready, "wb");
+            if (f) fclose(f);
+        }
+        struct timespec ts = {0, 5000000};
+        for (int i = 0; i < 4000; i++) {
+            if (cancel_flag && __atomic_load_n(cancel_flag, __ATOMIC_ACQUIRE) != 0) {
+                if (out_err) *out_err = dupstr("cancelled in stub");
+                return 1;
+            }
+            nanosleep(&ts, NULL);
+        }
+        if (out_path) *out_path = dupstr("/cached/slow.gguf");
+        return 0;
+    }
     if (strcmp(hf_repo, "fail/repo:Q8_0") == 0) {
         if (out_err) *out_err = dupstr(offline ? "offline cache miss" : "upstream 404");
         return 1;
@@ -61,19 +83,36 @@ void kenn_hf_free(char *p) {
 	shim, err := openHFShim(dir)
 	require.NoError(t, err)
 
-	p, err := shim.resolveRef("org/model:Q8_0", true)
+	p, err := shim.resolveRef(t.Context(), "org/model:Q8_0", true)
 	require.NoError(t, err)
 	assert.Equal(t, "/cached/offline.gguf", p)
 
-	p, err = shim.resolveRef("org/model:Q8_0", false)
+	p, err = shim.resolveRef(t.Context(), "org/model:Q8_0", false)
 	require.NoError(t, err)
 	assert.Equal(t, "/cached/online.gguf", p)
 
-	_, err = shim.resolveRef("fail/repo:Q8_0", true)
+	_, err = shim.resolveRef(t.Context(), "fail/repo:Q8_0", true)
 	require.EqualError(t, err, "offline cache miss")
 
-	_, err = shim.resolveRef("fail/repo:Q8_0", false)
+	_, err = shim.resolveRef(t.Context(), "fail/repo:Q8_0", false)
 	require.EqualError(t, err, "upstream 404")
+
+	// Cancellation sets the atomic flag while the stub is running and returns context.Canceled.
+	readyFile := filepath.Join(dir, "stub.ready")
+	t.Setenv("KIT_HF_STUB_READY", readyFile)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, resolveErr := shim.resolveRef(ctx, "slow/repo:Q8_0", false)
+		done <- resolveErr
+	}()
+	require.Eventually(t, func() bool {
+		_, statErr := os.Stat(readyFile)
+		return statErr == nil
+	}, 5*time.Second, 5*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
 
 	cacheDir, err := shim.cachePath()
 	require.NoError(t, err)

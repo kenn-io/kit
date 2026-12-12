@@ -468,6 +468,8 @@ jobs:
         shell: bash
         run: .github/actions/kit-retry/kit-retry 3 5 go run .github/scripts/stage-embed-test.go
       - name: Run focused tests and native parity
+        env:
+          KIT_EMBED_TEST_REQUIRE_HF_SHIM: "1"
         run: make test-embedserver GOTESTSUM_SUITE=embedserver-${{ matrix.os }}
       - name: Upload gotestsum results
         if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/embedserver-{0}-reruns.txt', matrix.os)) != ''

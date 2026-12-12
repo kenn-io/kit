@@ -6,17 +6,21 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 func writeFakeGGUF(t *testing.T, path string) {
@@ -260,4 +264,48 @@ func TestHFShimCachePathAllPlatforms(t *testing.T) {
 	_, err = shim.cachePath()
 	require.EqualError(t, err, "cache failed")
 	assert.Equal(t, 2, freed)
+}
+
+func TestHFShimResolveCancellationReturnsCtxErrEvenOnNativeSuccess(t *testing.T) {
+	pathBytes := append([]byte("/fake/downloaded.gguf"), 0)
+	var freed int
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	shim := &hfShim{
+		resolve: func(_ string, _ int32, cancelFlag *int32, outPath **byte, _ **byte) int32 {
+			cancel()
+			// Wait for AfterFunc to observe cancellation and set cancelFlag.
+			for atomic.LoadInt32(cancelFlag) == 0 {
+				runtime.Gosched()
+			}
+			// Simulate native call racing to report success right as ctx canceled.
+			*outPath = &pathBytes[0]
+			return 0
+		},
+		free: func(*byte) { freed++ },
+	}
+	got, err := shim.resolveRef(ctx, "org/model:Q8_0", false)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, got)
+	assert.Equal(t, 1, freed, "returned native string must still be freed after cancellation")
+}
+
+func TestOpenTextModelWithEnvNeverLoadsAfterCanceledResolve(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "libonnxruntime.so")
+	require.NoError(t, os.WriteFile(lib, []byte("stub"), 0o600))
+	gguf := filepath.Join(dir, "model.gguf")
+	writeFakeGGUF(t, gguf)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	env := defaultEngineEnv(dir, lib, embedgpu.Report{}, io.Discard)
+	env.modelName = "org/model:Q8_0"
+	env.resolveHF = func(_ context.Context, _ string, _ bool) (string, error) {
+		cancel()
+		return gguf, nil
+	}
+	_, err := openTextModelWithEnv(ctx, env)
+	require.ErrorIs(t, err, context.Canceled)
 }

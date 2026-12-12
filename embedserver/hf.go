@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ebitengine/purego"
 	"go.kenn.io/kit/internal/embedassets"
@@ -31,7 +32,7 @@ func hfShimLibraryName() string {
 type hfShim struct {
 	dir string
 
-	resolve  func(repo string, offline int32, outPath **byte, outErr **byte) int32
+	resolve  func(repo string, offline int32, cancelFlag *int32, outPath **byte, outErr **byte) int32
 	cacheDir func(outPath **byte, outErr **byte) int32
 	free     func(*byte)
 }
@@ -87,16 +88,26 @@ func openHFShim(dir string) (*hfShim, error) {
 	return s, nil
 }
 
-func (s *hfShim) resolveRef(ref string, offline bool) (string, error) {
+func (s *hfShim) resolveRef(ctx context.Context, ref string, offline bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var offlineFlag int32
 	if offline {
 		offlineFlag = 1
 	}
+	cancelFlag := new(int32)
+	stopCancel := context.AfterFunc(ctx, func() {
+		atomic.StoreInt32(cancelFlag, 1)
+	})
+	defer stopCancel()
+
 	var outPath, outErr *byte
 	var pin runtime.Pinner
+	pin.Pin(cancelFlag)
 	pin.Pin(&outPath)
 	pin.Pin(&outErr)
-	rc := s.resolve(ref, offlineFlag, &outPath, &outErr)
+	rc := s.resolve(ref, offlineFlag, cancelFlag, &outPath, &outErr)
 	pin.Unpin()
 	defer func() {
 		if outPath != nil && s.free != nil {
@@ -106,6 +117,9 @@ func (s *hfShim) resolveRef(ref string, offline bool) (string, error) {
 			s.free(outErr)
 		}
 	}()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if rc != 0 {
 		msg := "HF model resolution failed"
 		if outErr != nil {
@@ -194,17 +208,23 @@ func resolveTextModelPath(ctx context.Context, library, defaultOverride, name st
 	}
 	if resolveHF == nil {
 		dir := filepath.Dir(library)
-		resolveHF = func(_ context.Context, hfRef string, off bool) (string, error) {
+		resolveHF = func(callCtx context.Context, hfRef string, off bool) (string, error) {
 			shim, err := loadHFShim(dir)
 			if err != nil {
 				return "", err
 			}
-			return shim.resolveRef(hfRef, off)
+			return shim.resolveRef(callCtx, hfRef, off)
 		}
 	}
 	if offline {
 		path, err := resolveHF(ctx, ref, true)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", ctxErr
+			}
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		if err := embedassets.ValidateGGUFFile(path); err != nil {
@@ -214,14 +234,25 @@ func resolveTextModelPath(ctx context.Context, library, defaultOverride, name st
 	}
 	// Check the local llama.cpp HF cache first so already-cached models (from
 	// llama-server -hf or prior pulls) load instantly and work offline.
-	if cached, err := resolveHF(ctx, ref, true); err == nil && embedassets.ValidateGGUFFile(cached) == nil {
-		return cached, nil
+	if cached, err := resolveHF(ctx, ref, true); err == nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		if embedassets.ValidateGGUFFile(cached) == nil {
+			return cached, nil
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	path, err := resolveHF(ctx, ref, false)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := embedassets.ValidateGGUFFile(path); err != nil {

@@ -6,6 +6,7 @@
 #include "download.h"
 #include "hf-cache.h"
 
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -13,7 +14,44 @@
 #include <regex>
 #include <string>
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
 namespace {
+
+bool is_cancel_flag_set(const int32_t * flag) {
+    if (flag == nullptr) {
+        return false;
+    }
+#if defined(_MSC_VER)
+    static_assert(sizeof(int) == sizeof(int32_t), "int must be 32-bit");
+    const int v = __iso_volatile_load32(reinterpret_cast<const volatile int *>(flag));
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return v != 0;
+#else
+    return __atomic_load_n(flag, __ATOMIC_ACQUIRE) != 0;
+#endif
+}
+
+// cancel_callback bridges a caller-owned atomic int32 cancel flag to
+// llama.cpp's common_download_callback interface. All methods are stateless
+// and thread-safe for concurrent split-GGUF download tasks.
+class cancel_callback final : public common_download_callback {
+public:
+    explicit cancel_callback(const int32_t * flag) : flag_(flag) {}
+
+    void on_start(const common_download_progress &) override {}
+    void on_update(const common_download_progress &) override {}
+    void on_done(const common_download_progress &, bool) override {}
+
+    bool is_cancelled() const override {
+        return is_cancel_flag_set(flag_);
+    }
+
+private:
+    const int32_t * flag_;
+};
 
 char * dup_cstr(const std::string & s) {
     char * buf = static_cast<char *>(std::malloc(s.size() + 1));
@@ -57,7 +95,12 @@ int split_count_from_path(const std::string & path) {
 
 extern "C" {
 
-KENN_HF_API int kenn_hf_resolve(const char * hf_repo, int offline, char ** out_path, char ** out_err) {
+KENN_HF_API int kenn_hf_resolve(
+    const char * hf_repo,
+    int offline,
+    const int32_t * cancel_flag,
+    char ** out_path,
+    char ** out_err) {
     if (out_path != nullptr) {
         *out_path = nullptr;
     }
@@ -72,6 +115,10 @@ KENN_HF_API int kenn_hf_resolve(const char * hf_repo, int offline, char ** out_p
         set_out(out_err, "out_path is null");
         return 1;
     }
+    if (is_cancel_flag_set(cancel_flag)) {
+        set_out(out_err, "HF model download cancelled");
+        return 1;
+    }
 
     try {
         common_params params;
@@ -81,6 +128,10 @@ KENN_HF_API int kenn_hf_resolve(const char * hf_repo, int offline, char ** out_p
         params.offline       = (offline != 0) || is_truthy_env(common_get_env("LLAMA_ARG_OFFLINE"));
 
         common_models_handler handler = common_models_handler_init(params, LLAMA_EXAMPLE_EMBEDDING);
+        if (is_cancel_flag_set(cancel_flag)) {
+            set_out(out_err, "HF model download cancelled");
+            return 1;
+        }
         if (common_models_handler_is_preset_repo(handler)) {
             set_out(out_err, std::string("HF repository is a preset repository, not a GGUF model: ") + hf_repo);
             return 1;
@@ -102,7 +153,12 @@ KENN_HF_API int kenn_hf_resolve(const char * hf_repo, int offline, char ** out_p
             return 1;
         }
 
-        common_models_handler_apply(handler, params, nullptr);
+        cancel_callback cb(cancel_flag);
+        common_models_handler_apply(handler, params, cancel_flag != nullptr ? &cb : nullptr);
+        if (is_cancel_flag_set(cancel_flag)) {
+            set_out(out_err, "HF model download cancelled");
+            return 1;
+        }
         if (params.model.path.empty()) {
             set_out(out_err, std::string("failed to resolve model path for: ") + hf_repo);
             return 1;
@@ -116,10 +172,18 @@ KENN_HF_API int kenn_hf_resolve(const char * hf_repo, int offline, char ** out_p
         *out_path = resolved;
         return 0;
     } catch (const std::exception & e) {
-        set_out(out_err, e.what());
+        if (is_cancel_flag_set(cancel_flag)) {
+            set_out(out_err, "HF model download cancelled");
+        } else {
+            set_out(out_err, e.what());
+        }
         return 1;
     } catch (...) {
-        set_out(out_err, "unknown error resolving HF model");
+        if (is_cancel_flag_set(cancel_flag)) {
+            set_out(out_err, "HF model download cancelled");
+        } else {
+            set_out(out_err, "unknown error resolving HF model");
+        }
         return 1;
     }
 }
