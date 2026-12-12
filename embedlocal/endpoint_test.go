@@ -409,6 +409,10 @@ func runServer(args []string) int {
 	return 0
 }
 
+func TestRestartRequiredErrorMessage(t *testing.T) {
+	assert.Equal(t, "restart kennembed PID 123: it predates model discovery", (&RestartRequiredError{PID: 123}).Error())
+}
+
 func TestEndpointRequestedModel(t *testing.T) {
 	for _, tc := range []struct {
 		name, model    string

@@ -32,11 +32,11 @@ const (
 	FaceModel     = embedassets.FaceModel
 )
 
-// RestartRequiredError identifies a running server predating face support.
+// RestartRequiredError identifies a running server predating model discovery.
 type RestartRequiredError struct{ PID int }
 
 func (e *RestartRequiredError) Error() string {
-	return fmt.Sprintf("restart kennembed PID %d to enable face embeddings", e.PID)
+	return fmt.Sprintf("restart kennembed PID %d: it predates model discovery", e.PID)
 }
 
 // DefaultModelError identifies a running kennembed whose default text model
