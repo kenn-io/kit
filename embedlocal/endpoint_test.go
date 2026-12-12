@@ -430,7 +430,7 @@ func TestEndpointRequestedModel(t *testing.T) {
 				var restart *RestartRequiredError
 				require.ErrorAs(t, err, &restart)
 				assert.Equal(t, record.PID, restart.PID)
-				assert.Equal(t, tc.model, restart.Model)
+				assert.ErrorContains(t, err, tc.model)
 			} else if tc.found {
 				require.NoError(t, err)
 				assert.Equal(t, server.URL+"/v1", result)
@@ -439,4 +439,9 @@ func TestEndpointRequestedModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRestartRequiredErrorUnkeyedLiteral(t *testing.T) {
+	err := &RestartRequiredError{42}
+	assert.Equal(t, "restart kennembed PID 42 to enable the model", err.Error())
 }

@@ -147,6 +147,7 @@ func TestHandlerRejectsBeforeInference(t *testing.T) {
 		{"null array item", `{"model":"nomic-embed-text","input":[null]}`, "input must contain strings", 400},
 		{"negative dimensions", `{"model":"nomic-embed-text","input":"x","dimensions":-1}`, "dimensions must be between 0 and 768", 400},
 		{"dimensions too large", `{"model":"nomic-embed-text","input":"x","dimensions":769}`, "dimensions must be between 0 and 768", 400},
+		{"arctic unsupported dimensions", `{"model":"snowflake-arctic-embed-xs","input":"x","dimensions":128}`, "dimensions must be 0 or 384", 400},
 		{"unsupported encoding", `{"model":"nomic-embed-text","input":"x","encoding_format":"int8"}`, "encoding_format must be float or base64", 400},
 	}
 	e := new(fakeEngine)

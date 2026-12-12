@@ -100,7 +100,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !spec.Text.ValidDimensions(req.Dimensions) {
-		http.Error(w, fmt.Sprintf("dimensions must be between 0 and %d", spec.Text.Dimensions), http.StatusBadRequest)
+		message := fmt.Sprintf("dimensions must be 0 or %d", spec.Text.Dimensions)
+		if spec.Text.MRLRange {
+			message = fmt.Sprintf("dimensions must be between 0 and %d", spec.Text.Dimensions)
+		} else if len(spec.Text.MRL) > 0 {
+			message = fmt.Sprintf("dimensions must be 0, %d, or one of %v", spec.Text.Dimensions, spec.Text.MRL)
+		}
+		http.Error(w, message, http.StatusBadRequest)
 		return
 	}
 	if req.Encoding != "" && req.Encoding != "float" && req.Encoding != "base64" {

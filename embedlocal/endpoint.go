@@ -31,13 +31,10 @@ const (
 )
 
 // RestartRequiredError identifies a running server that cannot serve a model.
-type RestartRequiredError struct {
-	PID   int
-	Model string
-}
+type RestartRequiredError struct{ PID int }
 
 func (e *RestartRequiredError) Error() string {
-	return fmt.Sprintf("restart kennembed PID %d to enable model %s", e.PID, e.Model)
+	return fmt.Sprintf("restart kennembed PID %d to enable the model", e.PID)
 }
 
 // ErrNotFound means no local server was found and no executable was supplied.
@@ -270,7 +267,7 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model str
 	}
 	if !slices.Contains(available.Models, model) {
 		if embedassets.ModelAvailable(dir, model) {
-			return "", &RestartRequiredError{PID: rec.PID, Model: model}
+			return "", fmt.Errorf("model %s: %w", model, &RestartRequiredError{PID: rec.PID})
 		}
 		return "", ErrNotFound
 	}
