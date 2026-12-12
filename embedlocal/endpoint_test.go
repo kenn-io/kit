@@ -427,8 +427,7 @@ func runServer(args []string) int {
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	defer func() { server.Close(); <-done }()
-	record := daemon.NewRuntimeRecord(Service, Version, daemon.Endpoint{Network: daemon.NetworkTCP, Address: listener.Addr().String()})
-	_, err = (daemon.RuntimeStore{Dir: *dir, Prefix: Service}).Write(record)
+	_, err = (daemon.RuntimeStore{Dir: *dir, Prefix: Service}).Write(daemon.NewRuntimeRecord(Service, Version, daemon.Endpoint{Network: daemon.NetworkTCP, Address: listener.Addr().String()}))
 	if err != nil {
 		return 6
 	}
