@@ -48,7 +48,7 @@ func planAgyJSONConfig(path string, owner *ownership, command string, hooks []na
 		} else if hook.matcher != "" {
 			return agyHookPlan{}, errors.New("agy only supports matchers on PreToolUse and PostToolUse hooks")
 		}
-		owner.want(hook.name, agyScope(marker, matcher), agyText(handler).print())
+		owner.want(hook.name, agyScope(marker, matcher), agyText(handler))
 	}
 	var plan agyHookPlan
 	for name, raw := range root {
@@ -177,8 +177,12 @@ func agyScope(groupName, matcher string) string {
 // parsing is skipped there.
 func agyText(raw any) hookText {
 	text := nestedText(raw)
+	handler, _ := raw.(map[string]any)
+	command, _ := handler["command"].(string)
+	text.variants = []func() ([]string, error){func() ([]string, error) { return agyHookWords(command) }}
 	if runtime.GOOS == "windows" {
 		text.shell = nil
 	}
+	text.fold = []bool{runtime.GOOS == "windows"}
 	return text
 }

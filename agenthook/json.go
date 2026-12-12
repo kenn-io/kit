@@ -92,7 +92,7 @@ func applyNestedJSONHooks(
 			handler["timeout"] = hook.timeout
 		}
 		entry["hooks"] = []any{handler}
-		owner.adopt(hook.name, hook.matcher, nestedText(handler).print())
+		owner.adopt(hook.name, hook.matcher, nestedText(handler))
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
 	if uninstall {
@@ -334,7 +334,10 @@ func nestedText(raw any) hookText {
 			markers = append(markers, windows)
 			shell = []string{windows}
 		}
+		variants := []func() ([]string, error){func() ([]string, error) { return execWords(command, args) }, commandVariant(handler, "commandWindows", powerShellHookWords)}
 		return hookText{
+			variants: variants,
+			fold:     []bool{runtime.GOOS == "windows", true},
 			command:  joined,
 			printKey: "exec\x00" + strings.Join(words, "\x00") + "\x00win\x00" + windows,
 			windows:  windows,
@@ -343,6 +346,8 @@ func nestedText(raw any) hookText {
 		}
 	}
 	text := shellText(command)
+	text.variants = []func() ([]string, error){commandVariant(handler, "command", posixHookWords), commandVariant(handler, "commandWindows", powerShellHookWords)}
+	text.fold = []bool{false, true}
 	text.printKey = "shell\x00" + command + "\x00win\x00" + windows
 	text.windows = windows
 	if windows != "" {

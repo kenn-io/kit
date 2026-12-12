@@ -59,6 +59,12 @@ type InstallOptions struct {
 	// hooks the application did not write. By default install refuses them
 	// with ErrForeignHook and uninstall leaves them.
 	ReplaceForeign bool
+	// AdoptMatchingArguments adopts unrecorded marker hooks with the same
+	// executable file name and matching literal arguments in every command
+	// variant for the same event and scope, despite changes to the executable's
+	// directory, quoting, or, in a Windows command, case and extension. It applies to install, check, and
+	// uninstall. Script profiles ignore this option.
+	AdoptMatchingArguments bool
 }
 
 // Result reports the planned or completed config mutation. Data contains the

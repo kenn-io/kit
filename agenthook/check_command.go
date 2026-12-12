@@ -3,6 +3,8 @@ package agenthook
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/expand"
@@ -38,6 +40,25 @@ func posixHookWords(command string) ([]string, error) {
 		words[i] = value
 	}
 	return words, nil
+}
+
+// nativeHookWords splits a command the agent runs through the host's shell,
+// which is cmd.exe on Windows as it is for Antigravity.
+func nativeHookWords(command string) ([]string, error) { return agyHookWords(command) }
+
+// executableName returns an executable's file name without its directory. A
+// Windows command also drops its extension and folds case, since Windows runs
+// "Tool.EXE" and "tool" as one command.
+func executableName(path string, windows bool) string {
+	if !windows {
+		return path[strings.LastIndexByte(path, '/')+1:]
+	}
+	name := path[strings.LastIndexAny(path, `/\`)+1:]
+	ext := filepath.Ext(name)
+	if slices.Contains([]string{".exe", ".cmd", ".bat", ".com"}, strings.ToLower(ext)) {
+		name = strings.TrimSuffix(name, ext)
+	}
+	return strings.ToLower(name)
 }
 
 func posixLiteral(word *syntax.Word) (string, bool) {
