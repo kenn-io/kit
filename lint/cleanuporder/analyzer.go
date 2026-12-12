@@ -220,25 +220,23 @@ func scheduledStop(pass *analysis.Pass, stmt ast.Stmt, r release, stops func(*as
 
 // scheduledCalls returns the calls a defer or t.Cleanup statement schedules, and whether it is a defer.
 func scheduledCalls(pass *analysis.Pass, stmt ast.Stmt) ([]*ast.CallExpr, bool) {
-	var body ast.Expr
+	var fn ast.Expr
+	deferred := false
 	switch x := stmt.(type) {
 	case *ast.DeferStmt:
-		if lit, ok := ast.Unparen(x.Call.Fun).(*ast.FuncLit); ok {
-			return litCalls(lit), true
-		}
-		return []*ast.CallExpr{x.Call}, true
+		fn, deferred = x.Call.Fun, true
 	case *ast.ExprStmt:
 		if call, ok := x.X.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") && len(call.Args) == 1 {
-			body = ast.Unparen(call.Args[0])
+			fn = call.Args[0]
 		}
 	}
-	switch x := body.(type) {
-	case *ast.FuncLit:
-		return litCalls(x), false
-	case *ast.SelectorExpr:
-		return []*ast.CallExpr{{Fun: x}}, false
+	if fn == nil {
+		return nil, false
 	}
-	return nil, false
+	if lit, ok := ast.Unparen(fn).(*ast.FuncLit); ok {
+		return litCalls(lit), deferred
+	}
+	return []*ast.CallExpr{{Fun: fn}}, deferred
 }
 
 // litCalls returns the calls in a closure that always run.
@@ -412,13 +410,13 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 	return bg
 }
 
-// markIdents records the objects under n, skipping len of a plain string
+// markIdents records the objects under n, skipping len of a plain
 // identifier, whose result is a number that cannot use the resource.
 func markIdents(pass *analysis.Pass, n ast.Node, bg map[types.Object]bool) {
 	ast.Inspect(n, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			return !isStringLen(pass, x)
+			return !isPlainLen(pass, x)
 		case *ast.Ident:
 			bg[astutil.IdentObject(pass, x)] = true
 		}
@@ -426,21 +424,14 @@ func markIdents(pass *analysis.Pass, n ast.Node, bg map[types.Object]bool) {
 	})
 }
 
-// isStringLen reports a call of the built-in len on a plain string identifier.
-func isStringLen(pass *analysis.Pass, call *ast.CallExpr) bool {
+// isPlainLen reports a call of the built-in len on a plain identifier.
+func isPlainLen(pass *analysis.Pass, call *ast.CallExpr) bool {
 	fn, ok := call.Fun.(*ast.Ident)
-	if !ok || len(call.Args) != 1 {
+	if b, isBuiltin := pass.TypesInfo.Uses[fn].(*types.Builtin); !ok || !isBuiltin || b.Name() != "len" {
 		return false
 	}
-	if b, ok := pass.TypesInfo.Uses[fn].(*types.Builtin); !ok || b.Name() != "len" {
-		return false
-	}
-	arg, ok := call.Args[0].(*ast.Ident)
-	if !ok {
-		return false
-	}
-	basic, ok := pass.TypesInfo.TypeOf(arg).Underlying().(*types.Basic)
-	return ok && basic.Info()&types.IsString != 0
+	_, ok = call.Args[0].(*ast.Ident)
+	return ok
 }
 
 // backgroundNodes returns the nodes a go statement or t.Cleanup call uses in the background.
