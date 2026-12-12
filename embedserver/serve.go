@@ -20,8 +20,7 @@ import (
 // Runtime records use the kit-embed prefix in DataDir.
 type Options struct {
 	DataDir, Listen, Library string
-	// OnCPUText, if non-nil, runs once when a text model loads on the CPU
-	// rather than a GPU.
+	// OnCPUText, if non-nil, runs once when a GPU-capable text model loads on the CPU.
 	OnCPUText func()
 }
 
@@ -171,8 +170,8 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	// through cleanup.
 	embeddings.previews <- struct{}{}
 	embeddings.gate <- struct{}{}
-	if embeddings.batches != nil {
-		embeddings.batches.close()
+	for _, b := range embeddings.batches {
+		b.close()
 	}
 	return err
 }

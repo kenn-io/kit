@@ -32,12 +32,12 @@ func (f *batchFake) embed(context.Context, string) ([]float32, int, error) {
 	return nil, 0, errors.New("batchFake embeds only in batches")
 }
 func (f *batchFake) Close() error { return nil }
-func (f *batchFake) tokenize(context.Context, string) ([]int, error) {
+func (f *batchFake) tokenize(context.Context, string, string) ([]int, error) {
 	return nil, errors.New("batchFake takes token IDs directly")
 }
-func (f *batchFake) batchTokens() int { return f.budget }
+func (f *batchFake) batchTokens(string) int { return f.budget }
 
-func (f *batchFake) embedBatch(_ context.Context, ids [][]int) ([][]float32, error) {
+func (f *batchFake) embedBatch(_ context.Context, _ string, ids [][]int) ([][]float32, error) {
 	f.mu.Lock()
 	f.batches = append(f.batches, ids)
 	f.running++
@@ -123,7 +123,7 @@ func releaseAndDrain(f *batchFake) func() {
 
 func TestBatcherReturnsEachInputsVectorInOrder(t *testing.T) {
 	f := &batchFake{budget: 10}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	bases := []int{100, 200, 300}
 	outs := make([][][]float32, len(bases))
 	errs := make([]error, len(bases))
@@ -152,7 +152,7 @@ func TestBatcherReturnsEachInputsVectorInOrder(t *testing.T) {
 
 func TestBatcherRunsAnOversizedInputAlone(t *testing.T) {
 	f := &batchFake{budget: 4}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	out, err := b.embed(t.Context(), [][]int{make([]int, 9), {7, 0}})
 	require.NoError(t, err)
 	assert.Equal(t, []float32{7, 2}, out[1])
@@ -168,7 +168,7 @@ func TestBatcherRunsAnOversizedInputAlone(t *testing.T) {
 
 func TestBatcherCapsInputsPerCall(t *testing.T) {
 	f := &batchFake{budget: 10_000}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	_, err := b.embed(t.Context(), inputs(0, 3*maxBatchInputs, 1))
 	require.NoError(t, err)
 	b.close()
@@ -181,7 +181,7 @@ func TestBatcherCapsInputsPerCall(t *testing.T) {
 // after the large request finishes.
 func TestBatcherServesRequestsInTurn(t *testing.T) {
 	f := &batchFake{budget: 4, release: make(chan struct{}), started: make(chan [][]int, 64)}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	large := startEmbed(t.Context(), b, inputs(1000, 40, 2))
 	// Both workers start batches of the large request.
 	<-f.started
@@ -206,7 +206,7 @@ func TestBatcherServesRequestsInTurn(t *testing.T) {
 // many there are.
 func TestBatcherServesANewRequestBeforeActiveOnes(t *testing.T) {
 	f := &batchFake{budget: 4, release: make(chan struct{}), started: make(chan [][]int, 64)}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	const active = 16
 	done := make(chan error, active)
 	for j := range active {
@@ -254,7 +254,7 @@ func TestBatcherServesANewRequestBeforeActiveOnes(t *testing.T) {
 // requests that started earlier instead of passing them.
 func TestBatcherNewRequestDoesNotPassStartedOnes(t *testing.T) {
 	// A budget of 2 tokens with 2-token inputs makes each batch one input.
-	b := newBatcher(t.Context(), &batchFake{budget: 2})
+	b := newBatcher(t.Context(), &batchFake{budget: 2}, "test")
 	queue := func(base int) {
 		ids := inputs(base, 6, 2)
 		b.pending = append(b.pending, &batchJob{ids: ids, out: make([][]float32, len(ids)), remaining: len(ids), done: make(chan struct{})})
@@ -278,7 +278,7 @@ func TestBatcherNewRequestDoesNotPassStartedOnes(t *testing.T) {
 
 func TestBatcherCancelDropsQueuedInputs(t *testing.T) {
 	f := &batchFake{budget: 2, release: make(chan struct{}), started: make(chan [][]int, 64)}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	// Occupy both workers.
 	busy := make(chan error, 2)
 	for _, base := range []int{100, 200} {
@@ -320,7 +320,7 @@ func TestBatcherFailsOnlyRequestsInTheFailedBatch(t *testing.T) {
 		}
 		return nil
 	}}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	failing := startEmbed(t.Context(), b, inputs(100, 1, 2))
 	require.True(t, batchContainsToken(<-f.started, 100))
 	running := startEmbed(t.Context(), b, inputs(200, 1, 2))
@@ -348,7 +348,7 @@ func TestBatcherFailsOnlyRequestsInTheFailedBatch(t *testing.T) {
 func TestBatcherCloseWaitsForRunningBatches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &batchFake{budget: 2, release: make(chan struct{}), started: make(chan [][]int, 1)}
-		b := newBatcher(t.Context(), f)
+		b := newBatcher(t.Context(), f, "test")
 		running := make(chan error, 1)
 		go func() {
 			_, err := b.embed(t.Context(), inputs(1, 1, 2))
@@ -377,7 +377,7 @@ func TestBatcherCloseWaitsForRunningBatches(t *testing.T) {
 
 func TestBatcherCloseFailsEveryQueuedRequest(t *testing.T) {
 	f := &batchFake{budget: 2, release: make(chan struct{}), started: make(chan [][]int, 64)}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	// Occupy both workers, then queue three more requests.
 	var busy sync.WaitGroup
 	for _, base := range []int{100, 200} {
@@ -422,7 +422,7 @@ func TestBatcherCloseFailsEveryQueuedRequest(t *testing.T) {
 
 func TestBatcherIgnoresAlreadyCanceledRequests(t *testing.T) {
 	f := &batchFake{budget: 4}
-	b := newBatcher(t.Context(), f)
+	b := newBatcher(t.Context(), f, "test")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := b.embed(ctx, inputs(1, 3, 2))
@@ -440,7 +440,7 @@ func TestBatcherCancelRacingCompletion(t *testing.T) {
 			cancel()
 			return nil
 		}}
-		b := newBatcher(t.Context(), f)
+		b := newBatcher(t.Context(), f, "test")
 		out, err := b.embed(ctx, inputs(7, 1, 2))
 		if err == nil {
 			require.Len(t, out, 1)

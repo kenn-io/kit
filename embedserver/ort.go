@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/shirou/gopsutil/v4/cpu"
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 // ort owns one ONNX Runtime model session (and, for GPU text sessions, its
@@ -21,6 +22,8 @@ type ort struct {
 	session      uintptr
 	providerName string
 	assignment   string
+	dimensions   int
+	pooling      embedassets.PoolingKind
 
 	// Fixed-shape GPU text batching state (TensorRT RTX).
 	batched       bool
@@ -448,14 +451,22 @@ func (o *ort) infer(ctx context.Context, ids []int) ([]float32, error) {
 	if err := o.rt.check(o.rt.tensorData(output, &data)); err != nil {
 		return nil, err
 	}
-	hidden := unsafe.Slice((*float32)(data), len(ids)*768)
-	pooled := make([]float32, 768)
-	for i := range ids {
+	hidden := unsafe.Slice((*float32)(data), len(ids)*o.dimensions)
+	return poolText(hidden, len(ids), o.dimensions, o.pooling), nil
+}
+
+func poolText(hidden []float32, tokens, dimensions int, pooling embedassets.PoolingKind) []float32 {
+	pooled := make([]float32, dimensions)
+	if pooling == embedassets.PoolingCLS {
+		copy(pooled, hidden[:dimensions])
+		return pooled
+	}
+	for i := range tokens {
 		for j := range pooled {
-			pooled[j] += hidden[i*768+j] / float32(len(ids))
+			pooled[j] += hidden[i*dimensions+j] / float32(tokens)
 		}
 	}
-	return pooled, nil
+	return pooled
 }
 
 // inferFloat reuses the runtime for image tensors and named detector outputs.

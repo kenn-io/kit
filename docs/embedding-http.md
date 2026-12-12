@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-11T21:26:53Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-11T23:50:00Z" }
 ---
 
 # Embedding HTTP contract
@@ -120,7 +120,7 @@ A service may also serve `POST {base}/embeddings` for OpenAI-format callers. In 
 
 ## Kit's built-in server
 
-kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text. kennembed accepts any number of inputs on both routes. When the text model loads on the CPU, kennembed lowers itself to background OS priority and sends `Kit-Batch-Items: 1` on both text routes, so Kit clients send their configured batch on the first request and drop to one input per request from the first successful reply onward. When the text model runs on a GPU (llama.cpp Metal or Vulkan, TensorRT RTX, or CUDA), kennembed keeps normal OS priority and omits `Kit-Batch-Items` so clients keep their configured batch size. The hint applies to text requests only; face requests keep their own batch size. Callers that build their own requests should follow `Kit-Batch-Items`.
+kennembed serves Nomic and Arctic XS at `/v1/embed` and `/v1/embeddings`; the latter also returns `usage`. Nomic accepts widths from 1 to 768 and defaults to 768. Arctic XS returns 384 dimensions. Their windows are 2,048 and 512 tokens respectively, including start and end tokens; both routes truncate longer text. `embedlocal.TextInfoFor` returns their role prefixes and limits. Callers apply the prefixes themselves. Both routes return `Kit-Batch-Items: 1` for a CPU model, while a GPU model omits it. Arctic XS runs on the CPU and Nomic may use a GPU. The server lowers its OS priority when Nomic falls back to the CPU and lowers the whole process, including Arctic XS. Arctic XS never lowers priority itself and otherwise runs at normal priority, using at most `cpu-cores` CPUs (one by default, a positive whole number capped at the machine’s CPUs). Face requests keep their own batch size.
 
 ## Run the check
 

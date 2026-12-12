@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/internal/embedassets"
@@ -44,12 +43,13 @@ type models struct {
 	closed    bool
 	textSlots map[string]*textSlot
 	faceSlots map[string]*faceSlot
+	// cpuRun prevents CPU text models from each consuming the full thread budget.
+	cpuRun chan struct{}
 	// openText loads a text model; tests replace it.
-	openText func(dir, library string) (*model, error)
-	// onCPUText runs once when a text model loads on the CPU rather than a GPU.
+	openText func(dir, library string, spec embedassets.ModelSpec) (*model, error)
+	// onCPUText lowers priority when a GPU-capable model falls back to CPU.
 	onCPUText     func()
 	onCPUTextOnce sync.Once
-	textBatchHint atomic.Int32
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -103,6 +103,7 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 		log:       log,
 		textSlots: make(map[string]*textSlot),
 		faceSlots: make(map[string]*faceSlot),
+		cpuRun:    make(chan struct{}, 1),
 	}
 	for _, spec := range embedassets.Catalog() {
 		switch spec.Kind {
@@ -112,14 +113,11 @@ func openModelsWithProbe(ctx context.Context, dir, library string, probe embedgp
 			m.faceSlots[spec.Name] = &faceSlot{spec: spec, lock: make(chan struct{}, 1)}
 		}
 	}
-	m.openText = func(d, lib string) (*model, error) {
+	m.openText = func(d, lib string, spec embedassets.ModelSpec) (*model, error) {
 		e := m.env
 		e.dir, e.library = d, lib
-		if spec, ok := embedassets.LookupModel(embedassets.TextModel); ok {
-			e.allowedEngines = spec.Engines
-		}
 		// Model load outlives any single request; textModelFor checks ctx before and after.
-		return openTextModelWithEnv(context.Background(), e)
+		return openTextModelWithEnv(context.Background(), e, spec)
 	}
 	return m, nil
 }
@@ -150,17 +148,14 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		return nil, errModelsClosed
 	}
 	if slot.model == nil {
-		loaded, err := m.openText(m.dir, m.library)
+		loaded, err := m.openText(m.dir, m.library, spec)
 		if err != nil {
 			return nil, &modelLoadError{err}
 		}
 		_, _ = fmt.Fprintln(m.log, spec.Name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
-		if loaded.cpu {
-			m.textBatchHint.Store(1)
-			if m.onCPUText != nil {
-				m.onCPUTextOnce.Do(m.onCPUText)
-			}
+		if loaded.cpu && m.onCPUText != nil && slices.ContainsFunc(spec.Engines, func(e string) bool { return e != "cpu" }) {
+			m.onCPUTextOnce.Do(m.onCPUText)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -177,24 +172,32 @@ func (m *models) embed(ctx context.Context, text string) ([]float32, int, error)
 	return t.embed(ctx, text)
 }
 
-func (m *models) tokenize(ctx context.Context, text string) ([]int, error) {
-	t, err := m.textModel(ctx)
+func (m *models) tokenize(ctx context.Context, name, text string) ([]int, error) {
+	t, err := m.textModelFor(ctx, name)
 	if err != nil {
 		return nil, err
 	}
 	return t.tokenizer.encode(text), nil
 }
 
-func (m *models) embedBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
-	t, err := m.textModel(ctx)
+func (m *models) embedBatch(ctx context.Context, name string, ids [][]int) ([][]float32, error) {
+	t, err := m.textModelFor(ctx, name)
 	if err != nil {
 		return nil, err
+	}
+	if t.cpu {
+		select {
+		case m.cpuRun <- struct{}{}:
+			defer func() { <-m.cpuRun }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return t.inferBatch(ctx, ids)
 }
 
-func (m *models) batchTokens() int {
-	slot := m.textSlots[embedassets.TextModel]
+func (m *models) batchTokens(name string) int {
+	slot := m.textSlots[name]
 	if slot == nil {
 		return 0
 	}
@@ -207,8 +210,18 @@ func (m *models) batchTokens() int {
 	return t.batchTokens()
 }
 
-func (m *models) batchItemsHint() int {
-	return int(m.textBatchHint.Load())
+func (m *models) batchItemsHintFor(name string) int {
+	slot := m.textSlots[name]
+	if slot == nil {
+		return 0
+	}
+	slot.lock <- struct{}{}
+	t := slot.model
+	<-slot.lock
+	if t == nil {
+		return 0
+	}
+	return t.batchItemsHint()
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {

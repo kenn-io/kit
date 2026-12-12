@@ -38,6 +38,7 @@ type engineEnv struct {
 	allowedEngines []string
 	dynamicBatch   bool
 	coreMLUnits    string
+	text           *embedassets.TextSpec
 }
 
 type textEngineSpec struct {
@@ -205,6 +206,14 @@ func selectTextEngine(ctx context.Context, env engineEnv, specs []textEngineSpec
 		}
 		rt, err := spec.open(ctx, env, failures)
 		if err == nil {
+			if env.text != nil {
+				switch o := rt.(type) {
+				case *ort:
+					o.dimensions, o.pooling = env.text.Dimensions, env.text.Pooling
+				case *cpuText:
+					o.dimensions, o.pooling = env.text.Dimensions, env.text.Pooling
+				}
+			}
 			return rt, nil
 		}
 		failures = errors.Join(failures, err)

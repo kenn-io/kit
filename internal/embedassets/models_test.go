@@ -9,7 +9,7 @@ import (
 
 func TestModelCatalogContracts(t *testing.T) {
 	catalog := Catalog()
-	require.Len(t, catalog, 2)
+	require.Len(t, catalog, 3)
 
 	// Pin nomic-embed-text aliases, dimensions, MRL, tokenizer, and pooling.
 	for _, alias := range []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
@@ -30,7 +30,19 @@ func TestModelCatalogContracts(t *testing.T) {
 		assert.False(t, spec.Text.ValidDimensions(-1))
 		assert.False(t, spec.Text.ValidDimensions(769))
 	}
-	assert.Equal(t, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"}, TextAliases())
+	assert.Equal(t, []string{"nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", ArcticXSModel, "snowflake-arctic-embed:xs"}, TextAliases())
+	for _, name := range []string{ArcticXSModel, "snowflake-arctic-embed:xs"} {
+		spec, ok := LookupModel(name)
+		require.True(t, ok)
+		assert.Equal(t, ArcticXSModel, spec.Name)
+		assert.Equal(t, []string{"cpu"}, spec.Engines)
+		require.NotNil(t, spec.Text)
+		assert.Equal(t, 384, spec.Text.Dimensions)
+		assert.Equal(t, 512, spec.Text.MaxTokens)
+		assert.Equal(t, PoolingCLS, spec.Text.Pooling)
+		assert.True(t, spec.Text.ValidDimensions(384))
+		assert.False(t, spec.Text.ValidDimensions(768))
+	}
 
 	// Pin AuraFace-v1 model, revision, recipe, and detector/recognizer specs.
 	face, ok := LookupModel(FaceModel)

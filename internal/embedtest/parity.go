@@ -34,7 +34,6 @@ func Load(t *testing.T, path string) []Sample {
 // AssertParity compares an embedding to the reference at cosine 0.999 or better.
 func (s Sample) AssertParity(t *testing.T, actual []float32) {
 	t.Helper()
-	require.Len(t, s.Vector, 768)
 	require.Len(t, actual, len(s.Vector))
 	var dot, left, right float64
 	for i, value := range actual {

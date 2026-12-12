@@ -779,12 +779,14 @@ func TestNativeGPUParity(t *testing.T) {
 	dir, library := nativeTextFixture(t)
 	cached, err := embedassets.InstalledModel(dir, embedassets.TextModel)
 	require.NoError(t, err)
-	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"))
+	tokens, err := loadTokenizer(filepath.Join(cached, "tokenizer.json"), 2048)
 	require.NoError(t, err)
 	gpu := openNativeGPUText(t, dir, library)
 	t.Log("nomic-embed-text runs on " + gpu.placement())
+	spec, _ := embedassets.LookupModel(embedassets.TextModel)
 	cpu, err := openCPUText(cached, library, nil)
 	require.NoError(t, err)
+	cpu.dimensions, cpu.pooling = spec.Text.Dimensions, spec.Text.Pooling
 	defer func() { require.NoError(t, cpu.Close()) }()
 	worst, deviation := 1.0, 0.0
 	for _, sample := range embedtest.Load(t, "testdata/ollama.json") {

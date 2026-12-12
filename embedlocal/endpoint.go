@@ -23,17 +23,18 @@ const Service = "kit-embed"
 // Version identifies the server runtime protocol.
 const Version = "1"
 
-// TextModel and FaceModel select installed model assets and server capabilities.
+// TextModel, ArcticXSModel, and FaceModel select installed assets and capabilities.
 const (
-	TextModel = embedassets.TextModel
-	FaceModel = embedassets.FaceModel
+	TextModel     = embedassets.TextModel
+	ArcticXSModel = embedassets.ArcticXSModel
+	FaceModel     = embedassets.FaceModel
 )
 
-// RestartRequiredError identifies a running server predating face support.
+// RestartRequiredError identifies a running server that cannot serve a model.
 type RestartRequiredError struct{ PID int }
 
 func (e *RestartRequiredError) Error() string {
-	return fmt.Sprintf("restart kennembed PID %d to enable face embeddings", e.PID)
+	return fmt.Sprintf("restart kennembed PID %d to enable the model", e.PID)
 }
 
 // ErrNotFound means no local server was found and no executable was supplied.
@@ -44,7 +45,7 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects TextModel (the default) or FaceModel.
+	// Model selects TextModel (the default), ArcticXSModel, or FaceModel.
 	Model string
 	// SkipOllama skips Ollama and discovers kennembed, starting it only when
 	// Executable is supplied.
@@ -111,7 +112,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if !ok {
 			return "", ErrNotFound
 		}
-		return modelEndpoint(ctx, rec, opts.Model)
+		return modelEndpoint(ctx, rec, opts.DataDir, opts.Model)
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -162,7 +163,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		}
 		return "", startupError(path, err, current)
 	}
-	return modelEndpoint(ctx, rec, opts.Model)
+	return modelEndpoint(ctx, rec, opts.DataDir, opts.Model)
 }
 
 func probeOllama(ctx context.Context, origin, model string) bool {
@@ -236,7 +237,7 @@ func startupError(path string, cause error, current bool) error {
 }
 
 // Old text servers retain their existing contract; faces require capability discovery.
-func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) (string, error) {
+func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, dir, model string) (string, error) {
 	base := rec.Endpoint().BaseURL() + "/v1"
 	ctx, cancel := context.WithTimeout(ctx, time.Second*5)
 	defer cancel()
@@ -249,22 +250,25 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model string) 
 		return "", err
 	}
 	defer resp.Body.Close()
+	var available struct {
+		Models []string `json:"models"`
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		if model == TextModel {
 			return base, nil
 		}
-		return "", &RestartRequiredError{PID: rec.PID}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("model discovery: HTTP %d", resp.StatusCode)
-	}
-	var available struct {
-		Models []string `json:"models"`
-	}
-	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &available); err != nil {
-		return "", fmt.Errorf("model discovery: %w", err)
+	} else {
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("model discovery: HTTP %d", resp.StatusCode)
+		}
+		if err := json.UnmarshalRead(io.LimitReader(resp.Body, 4096), &available); err != nil {
+			return "", fmt.Errorf("model discovery: %w", err)
+		}
 	}
 	if !slices.Contains(available.Models, model) {
+		if embedassets.ModelAvailable(dir, model) {
+			return "", fmt.Errorf("model %s: %w", model, &RestartRequiredError{PID: rec.PID})
+		}
 		return "", ErrNotFound
 	}
 	return base, nil

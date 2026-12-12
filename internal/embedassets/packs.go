@@ -379,20 +379,20 @@ func PacksForProbe(report embedgpu.Report) []GPUPack {
 }
 
 // PacksForModel selects the on-demand GPU packs useful to model on the factual
-// host hardware in report. Face models use only TensorRT RTX on NVIDIA and run
-// on CPU elsewhere, so face-only installs skip the text-only llama-cuda pack.
+// host hardware in report, limited to engines supported by the model.
 func PacksForModel(model string, report embedgpu.Report) []GPUPack {
-	if model != "" {
-		if spec, ok := LookupModel(model); ok && spec.Kind == ModelKindFace {
-			if SupportsTensorRTRTX(report) {
-				if p, ok := GPUPackByName(PackTensorRTRTX, report.GOOS, report.GOARCH); ok {
-					return []GPUPack{p}
-				}
-			}
-			return nil
-		}
+	packs := PacksForProbe(report)
+	spec, ok := LookupModel(model)
+	if !ok {
+		return packs
 	}
-	return PacksForProbe(report)
+	return slices.DeleteFunc(packs, func(pack GPUPack) bool {
+		engine := pack.Name
+		if pack.Name == PackTensorRTRTX {
+			engine = "tensorrt-rtx"
+		}
+		return !slices.Contains(spec.Engines, engine)
+	})
 }
 
 // PackInstalled reports whether pack is already extracted beside bundle with

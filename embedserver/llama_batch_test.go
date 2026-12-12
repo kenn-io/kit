@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedtest"
 )
 
@@ -24,7 +25,7 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	defer func() { require.NoError(t, local.Close()) }()
 	tm, err := m.textModel(t.Context())
 	require.NoError(t, err)
-	if m.batchTokens() == 0 {
+	if m.batchTokens(embedassets.TextModel) == 0 {
 		if os.Getenv("KIT_EMBED_TEST_REQUIRE_GPU") != "" {
 			require.Fail(t, "the text model runs without batching", tm.runtime.placement())
 		}
@@ -37,9 +38,9 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	}
 	alone := make([][]float32, len(samples))
 	for i, sample := range samples {
-		ids, err := m.tokenize(t.Context(), sample.Input)
+		ids, err := m.tokenize(t.Context(), embedassets.TextModel, sample.Input)
 		require.NoError(t, err)
-		out, err := m.embedBatch(t.Context(), [][]int{ids})
+		out, err := m.embedBatch(t.Context(), embedassets.TextModel, [][]int{ids})
 		require.NoError(t, err)
 		alone[i] = out[0]
 	}
@@ -49,7 +50,7 @@ func TestNativeGPUBatchParity(t *testing.T) {
 	var wg sync.WaitGroup
 	for c := range callers {
 		wg.Go(func() {
-			results[c], _, errs[c] = local.h.embedAll(t.Context(), texts)
+			results[c], _, errs[c] = local.h.embedAllFor(t.Context(), embedassets.TextModel, texts)
 		})
 	}
 	wg.Wait()

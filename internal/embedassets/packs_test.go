@@ -269,6 +269,34 @@ func TestPacksForProbeAndModel(t *testing.T) {
 	}
 }
 
+func TestPacksForModelEngineEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wsl  bool
+		pack string
+	}{
+		{"TensorRT RTX", false, PackTensorRTRTX},
+		{"llama CUDA", true, PackLlamaCUDA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := embedgpu.Report{GOOS: "linux", GOARCH: "amd64", NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13040, WSL: tc.wsl, Devices: []embedgpu.Device{{Index: 0, Name: "RTX 5070", CC: "12.0"}}}}
+			for _, model := range []string{"", "unknown", TextModel} {
+				packs := PacksForModel(model, report)
+				require.Len(t, packs, 1, "model %q", model)
+				assert.Equal(t, tc.pack, packs[0].Name)
+			}
+			assert.Empty(t, PacksForModel(ArcticXSModel, report))
+			face := PacksForModel(FaceModel, report)
+			if tc.wsl {
+				assert.Empty(t, face)
+			} else {
+				require.Len(t, face, 1)
+				assert.Equal(t, PackTensorRTRTX, face[0].Name)
+			}
+		})
+	}
+}
+
 func makeSyntheticZip(t *testing.T, files map[string][]byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer

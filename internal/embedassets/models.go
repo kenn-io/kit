@@ -39,14 +39,16 @@ type TextSpec struct {
 	// MRL lists discrete Matryoshka widths when non-empty. When MRLRange is
 	// true, any width in [1, Dimensions] is valid; when both are unset, only
 	// exact Dimensions is accepted.
-	MRL       []int
-	MRLRange  bool
-	MaxTokens int
-	Tokenizer TokenizerKind
-	Pooling   PoolingKind
-	Causal    bool
-	ORTInputs []string
-	ORTOutput string
+	MRL            []int
+	MRLRange       bool
+	MaxTokens      int
+	Tokenizer      TokenizerKind
+	Pooling        PoolingKind
+	QueryPrefix    string
+	DocumentPrefix string
+	Causal         bool
+	ORTInputs      []string
+	ORTOutput      string
 }
 
 // ValidDimensions reports whether dims (0 meaning default) is accepted by t.
@@ -154,14 +156,29 @@ var modelCatalog = []ModelSpec{
 			},
 		},
 		Text: &TextSpec{
-			Dimensions: 768,
-			MRLRange:   true,
-			MaxTokens:  2048,
-			Tokenizer:  TokenizerWordPiece,
-			Pooling:    PoolingMean,
-			ORTInputs:  []string{"input_ids", "attention_mask", "token_type_ids"},
-			ORTOutput:  "last_hidden_state",
+			Dimensions:     768,
+			MRLRange:       true,
+			MaxTokens:      2048,
+			Tokenizer:      TokenizerWordPiece,
+			Pooling:        PoolingMean,
+			QueryPrefix:    "search_query: ",
+			DocumentPrefix: "search_document: ",
+			ORTInputs:      []string{"input_ids", "attention_mask", "token_type_ids"},
+			ORTOutput:      "last_hidden_state",
 		},
+	},
+	{
+		Name:     ArcticXSModel,
+		Aliases:  []string{"snowflake-arctic-embed:xs"},
+		Kind:     ModelKindText,
+		Revision: "d8c86521100d3556476a063fc2342036d45c106f",
+		DirName:  ArcticXSModel,
+		Engines:  []string{"cpu"},
+		Assets: []Asset{
+			{Name: "model.onnx", URL: "https://huggingface.co/Snowflake/snowflake-arctic-embed-xs/resolve/d8c86521100d3556476a063fc2342036d45c106f/onnx/model_fp16.onnx", Digest: "7ada3139e0a5af010c5e810cbb1dcda277d30fe969fe98231943b84fb0704172", Size: 45297886, Engine: "ort"},
+			{Name: "tokenizer.json", URL: "https://huggingface.co/Snowflake/snowflake-arctic-embed-xs/resolve/d8c86521100d3556476a063fc2342036d45c106f/tokenizer.json", Digest: "91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854", Size: 711649},
+		},
+		Text: &TextSpec{Dimensions: 384, MaxTokens: 512, Tokenizer: TokenizerWordPiece, Pooling: PoolingCLS, QueryPrefix: "Represent this sentence for searching relevant passages: ", ORTInputs: []string{"input_ids", "attention_mask", "token_type_ids"}, ORTOutput: "last_hidden_state"},
 	},
 	{
 		Name:     FaceModel,

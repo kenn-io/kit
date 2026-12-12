@@ -150,7 +150,7 @@ func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error)
 				}
 			}
 		}
-		serveKit(w, r, backend, maxBody, func(name string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
+		serveKit(w, r, func(string) embedclient.Backend { return backend }, maxBody, func(name string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
 			return admit(name, dims, "", inputs, func() *admissionFailure { return validateInputs(inputs) })
 		}, store)
 	}), nil

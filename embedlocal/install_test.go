@@ -438,6 +438,18 @@ func TestInstallFaceSelection(t *testing.T) {
 	assert.NoDirExists(t, embedassets.ModelDir(opts.DataDir))
 }
 
+func TestInstallArcticSelection(t *testing.T) {
+	client, bundle, assets, _, _ := installFixture(t, "", nil)
+	opts := InstallOptions{DataDir: t.TempDir(), Model: ArcticXSModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
+	_, err := install(t.Context(), opts, client, bundle, assets)
+	require.NoError(t, err)
+	dir, _, err := embedassets.SelectedModel(opts.DataDir, ArcticXSModel)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(dir, "model.onnx"))
+	assert.FileExists(t, filepath.Join(dir, "tokenizer.json"))
+	assert.NoDirExists(t, embedassets.ModelDir(opts.DataDir))
+}
+
 func TestInstallFaceConsentSize(t *testing.T) {
 	_, assets, err := embedassets.SelectedModel(t.TempDir(), FaceModel)
 	require.NoError(t, err)

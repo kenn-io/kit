@@ -10,13 +10,12 @@ import (
 
 // batchEngine embeds several tokenized inputs in one native call.
 type batchEngine interface {
-	engine
 	// tokenize loads the text model when needed.
-	tokenize(context.Context, string) ([]int, error)
-	// embedBatch returns one mean-pooled vector per input, in order.
-	embedBatch(context.Context, [][]int) ([][]float32, error)
+	tokenize(context.Context, string, string) ([]int, error)
+	// embedBatch returns one pooled vector per input, in order.
+	embedBatch(context.Context, string, [][]int) ([][]float32, error)
 	// batchTokens is the token budget for one call; zero means one input per call.
-	batchTokens() int
+	batchTokens(string) int
 }
 
 // maxBatchInputs bounds the inputs in one batch, which llama.cpp needs as
@@ -36,6 +35,7 @@ var errBatcherClosed = errors.New("embedding server is shutting down")
 // requests that arrived before it, not for large requests already being served.
 type batcher struct {
 	engine batchEngine
+	name   string
 	// ctx outlives any single request: a batch holds inputs from several.
 	ctx context.Context
 
@@ -61,8 +61,8 @@ type batchItem struct {
 	index int
 }
 
-func newBatcher(ctx context.Context, e batchEngine) *batcher {
-	b := &batcher{engine: e, ctx: ctx}
+func newBatcher(ctx context.Context, e batchEngine, name string) *batcher {
+	b := &batcher{engine: e, name: name, ctx: ctx}
 	b.idle = sync.NewCond(&b.mu)
 	return b
 }
@@ -136,7 +136,7 @@ func (b *batcher) startLocked() {
 // fewest inputs taken instead let each new array pass arrays that were nearly
 // done, and tripled the slowest indexing requests' latency.
 func (b *batcher) takeLocked() []batchItem {
-	budget := b.engine.batchTokens()
+	budget := b.engine.batchTokens(b.name)
 	var items []batchItem
 	tokens := 0
 	fits := func(job *batchJob) bool {
@@ -167,7 +167,7 @@ func (b *batcher) run(items []batchItem) {
 	for i, item := range items {
 		ids[i] = item.job.ids[item.index]
 	}
-	vectors, err := b.engine.embedBatch(b.ctx, ids)
+	vectors, err := b.engine.embedBatch(b.ctx, b.name, ids)
 	if err == nil && len(vectors) != len(items) {
 		err = fmt.Errorf("embedding batch returned %d vectors, want %d", len(vectors), len(items))
 	}

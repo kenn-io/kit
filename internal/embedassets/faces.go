@@ -8,6 +8,7 @@ import (
 
 const (
 	TextModel        = "nomic-embed-text"
+	ArcticXSModel    = "snowflake-arctic-embed-xs"
 	FaceModel        = "auraface-v1"
 	FaceRevision     = "af6d057c9b0ec4071d4c49c80e3539258798b609"
 	DetectorRevision = "f12e12798e8314f7c074a6656816c048dcc95b7a"

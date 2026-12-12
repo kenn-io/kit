@@ -19,12 +19,13 @@ var wordPieceAssigned = rangetable.Assigned("15.0.0")
 // and unrestricted word length. Normalization and splitting follow:
 // https://github.com/ggml-org/llama.cpp/blob/b11845/src/llama-vocab.cpp
 type tokenizer struct {
-	vocab    map[string]int
-	specials map[string]int
-	maxPiece int
+	vocab     map[string]int
+	specials  map[string]int
+	maxPiece  int
+	maxTokens int
 }
 
-func loadTokenizer(path string) (*tokenizer, error) {
+func loadTokenizer(path string, maxTokens int) (*tokenizer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -42,7 +43,7 @@ func loadTokenizer(path string) (*tokenizer, error) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, err
 	}
-	t := &tokenizer{vocab: make(map[string]int), specials: make(map[string]int)}
+	t := &tokenizer{vocab: make(map[string]int), specials: make(map[string]int), maxTokens: maxTokens}
 	for _, special := range file.Added {
 		if special.Special {
 			t.specials[special.Content] = special.ID
@@ -74,7 +75,7 @@ func (t *tokenizer) wordPieces(word string) []int {
 			if id, ok := t.vocab[word[:end]]; ok {
 				// Finish the word even after the cap: a later unmatched suffix must
 				// replace the entire word with UNK, rather than retaining its prefix.
-				if len(pieces) < 2046 {
+				if len(pieces) < t.maxTokens-2 {
 					pieces = append(pieces, id)
 				}
 				matched = end
@@ -93,7 +94,7 @@ func (t *tokenizer) encode(text string) []int {
 	ids := []int{t.vocab["[CLS]"]}
 	add := func(word string) {
 		pieces := t.wordPieces(word)
-		ids = append(ids, pieces[:min(len(pieces), 2047-len(ids))]...)
+		ids = append(ids, pieces[:min(len(pieces), t.maxTokens-1-len(ids))]...)
 	}
 	var word strings.Builder
 	flush := func() {
@@ -103,7 +104,7 @@ func (t *tokenizer) encode(text string) []int {
 		}
 	}
 next:
-	for len(text) > 0 && len(ids) < 2047 {
+	for len(text) > 0 && len(ids) < t.maxTokens-1 {
 		for token := range t.specials {
 			if rest, ok := strings.CutPrefix(text, token); ok {
 				flush()

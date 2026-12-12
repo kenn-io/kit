@@ -2,12 +2,14 @@ package embedserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedtest"
 )
 
@@ -26,15 +29,61 @@ func TestNativeParity(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY for native parity")
 	}
-	samples := embedtest.Load(t, "testdata/ollama.json")
-	e, err := loadModel(t.Context(), dir, library)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, e.Close()) }()
-	for _, sample := range samples {
-		actual, tokens, err := e.embed(t.Context(), sample.Input)
+	for _, order := range [][]string{{embedassets.TextModel, embedassets.ArcticXSModel}, {embedassets.ArcticXSModel, embedassets.TextModel}} {
+		e, err := loadModels(t.Context(), dir, library)
 		require.NoError(t, err)
-		assert.Equal(t, sample.Tokens, tokens, sample.Input)
-		sample.AssertParity(t, actual)
+		m, ok := e.(*models)
+		require.True(t, ok)
+		ctx, cancel := context.WithCancel(t.Context())
+		record, done := startServeWithModels(t, ctx, m, nil)
+		stopped := false
+		t.Cleanup(func() {
+			cancel()
+			if !stopped {
+				<-done
+			}
+		})
+		for _, name := range order {
+			fixture := "testdata/ollama.json"
+			if name == embedassets.ArcticXSModel {
+				fixture = "testdata/arctic-xs.json"
+			}
+			for _, sample := range embedtest.Load(t, fixture) {
+				for _, route := range []string{"/v1/embeddings", "/v1/embed"} {
+					var body []byte
+					if route == "/v1/embed" {
+						body, err = json.Marshal(map[string]any{"model": name, "inputs": []map[string]string{{"role": "document", "text": sample.Input}}})
+					} else {
+						body, err = json.Marshal(map[string]string{"model": name, "input": sample.Input})
+					}
+					require.NoError(t, err)
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, record.Endpoint().BaseURL()+route, strings.NewReader(string(body)))
+					require.NoError(t, err)
+					response, err := http.DefaultClient.Do(req)
+					require.NoError(t, err)
+					var result struct {
+						Data []struct {
+							Embedding []float32 `json:"embedding"`
+						} `json:"data"`
+						Usage struct {
+							Prompt int `json:"prompt_tokens"`
+						} `json:"usage"`
+					}
+					require.Equal(t, http.StatusOK, response.StatusCode)
+					require.NoError(t, json.NewDecoder(response.Body).Decode(&result))
+					require.NoError(t, response.Body.Close())
+					require.Len(t, result.Data, 1)
+					if route == "/v1/embeddings" {
+						assert.Equal(t, sample.Tokens, result.Usage.Prompt, sample.Input)
+					}
+					sample.AssertParity(t, result.Data[0].Embedding)
+				}
+			}
+		}
+		cancel()
+		err = <-done
+		stopped = true
+		require.NoError(t, err)
 	}
 }
 

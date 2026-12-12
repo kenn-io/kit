@@ -25,16 +25,12 @@ type handler struct {
 	previews chan struct{}
 	log      io.Writer
 	// batches runs text for engines that batch; it is nil for the others.
-	batches *batcher
+	batches map[string]*batcher
 }
 
-type batchHintEngine interface {
-	batchItemsHint() int
-}
-
-func (h *handler) batchItemsHint() int {
-	if hint, ok := h.engine.(batchHintEngine); ok {
-		return hint.batchItemsHint()
+func (h *handler) modelBatchItemsHint(name string) int {
+	if m, ok := h.engine.(*models); ok {
+		return m.batchItemsHintFor(name)
 	}
 	return 0
 }
@@ -104,7 +100,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !spec.Text.ValidDimensions(req.Dimensions) {
-		http.Error(w, fmt.Sprintf("dimensions must be between 0 and %d", spec.Text.Dimensions), http.StatusBadRequest)
+		message := fmt.Sprintf("dimensions must be 0 or %d", spec.Text.Dimensions)
+		if spec.Text.MRLRange {
+			message = fmt.Sprintf("dimensions must be between 0 and %d", spec.Text.Dimensions)
+		} else if len(spec.Text.MRL) > 0 {
+			message = fmt.Sprintf("dimensions must be 0, %d, or one of %v", spec.Text.Dimensions, spec.Text.MRL)
+		}
+		http.Error(w, message, http.StatusBadRequest)
 		return
 	}
 	if req.Encoding != "" && req.Encoding != "float" && req.Encoding != "base64" {
@@ -132,7 +134,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "encode failed", http.StatusInternalServerError)
 		return
 	}
-	if hint := h.batchItemsHint(); hint > 0 {
+	if hint := h.modelBatchItemsHint(spec.Name); hint > 0 {
 		w.Header().Set(embedclient.BatchItemsHeader, strconv.Itoa(hint))
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -141,7 +143,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) embeddings(ctx context.Context, req request, inputs []string) (response, error) {
 	out := response{Object: "list", Model: req.Model, Data: make([]item, len(inputs))}
-	vectors, tokens, err := h.embedAll(ctx, inputs)
+	spec, _ := embedassets.LookupModel(req.Model)
+	vectors, tokens, err := h.embedAllFor(ctx, spec.Name, inputs)
 	if err != nil {
 		return out, err
 	}
@@ -155,12 +158,10 @@ func (h *handler) embeddings(ctx context.Context, req request, inputs []string) 
 	return out, nil
 }
 
-// embedAll returns one vector and token count per input. Batching engines
-// share one queue across requests; other engines take the gate per input,
-// so other requests run between batch items.
-func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, []int, error) {
+func (h *handler) embedAllFor(ctx context.Context, name string, inputs []string) ([][]float32, []int, error) {
 	tokens := make([]int, len(inputs))
-	if h.batches == nil {
+	batches := h.batches[name]
+	if batches == nil {
 		vectors := make([][]float32, len(inputs))
 		for i, text := range inputs {
 			v, n, err := h.embed(ctx, text)
@@ -176,13 +177,13 @@ func (h *handler) embedAll(ctx context.Context, inputs []string) ([][]float32, [
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		encoded, err := h.batches.engine.tokenize(ctx, text)
+		encoded, err := batches.engine.tokenize(ctx, name, text)
 		if err != nil {
 			return nil, nil, err
 		}
 		ids[i], tokens[i] = encoded, len(encoded)
 	}
-	vectors, err := h.batches.embed(ctx, ids)
+	vectors, err := batches.embed(ctx, ids)
 	return vectors, tokens, err
 }
 

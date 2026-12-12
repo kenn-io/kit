@@ -41,14 +41,14 @@ func openTestModels(t *testing.T) *models {
 
 func TestModelsRejectTextAfterClose(t *testing.T) {
 	m := openTestModels(t)
-	m.openText = func(string, string) (*model, error) {
+	m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 		require.Fail(t, "a closed engine loaded the text model")
 		return nil, nil
 	}
 	require.NoError(t, m.Close())
-	_, err := m.tokenize(t.Context(), "text")
+	_, err := m.tokenize(t.Context(), embedassets.TextModel, "text")
 	require.ErrorIs(t, err, errModelsClosed)
-	_, err = m.embedBatch(t.Context(), [][]int{{1}})
+	_, err = m.embedBatch(t.Context(), embedassets.TextModel, [][]int{{1}})
 	require.ErrorIs(t, err, errModelsClosed)
 }
 
@@ -66,7 +66,7 @@ func TestModelsCloseWaitsForLoadInProgress(t *testing.T) {
 		}
 		runtime := &closeCounter{record: record}
 		release := make(chan struct{})
-		m.openText = func(string, string) (*model, error) {
+		m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 			<-release
 			record("load done")
 			return &model{runtime: runtime}, nil
@@ -105,7 +105,7 @@ func TestModelsCancelWhileWaitingForTextLoad(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := openTestModels(t)
 		release := make(chan struct{})
-		m.openText = func(string, string) (*model, error) {
+		m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 			<-release
 			return &model{runtime: &closeCounter{}, tokenizer: &tokenizer{}}, nil
 		}
@@ -119,7 +119,7 @@ func TestModelsCancelWhileWaitingForTextLoad(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		waiting := make(chan error, 1)
 		go func() {
-			_, err := m.tokenize(ctx, "hello")
+			_, err := m.tokenize(ctx, embedassets.TextModel, "hello")
 			waiting <- err
 		}()
 		synctest.Wait()

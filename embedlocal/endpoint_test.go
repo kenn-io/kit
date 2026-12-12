@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 func TestEndpointOllamaFallback(t *testing.T) {
@@ -358,19 +359,36 @@ func TestEndpointRequestedModel(t *testing.T) {
 		name, model    string
 		models         []string
 		found, restart bool
+		installed      bool
+		oldServer      bool
 		status         int
 		body, problem  string
 	}{
 		{name: "text missing from face server", model: TextModel, models: []string{FaceModel}},
 		{name: "text on current server", models: []string{FaceModel, TextModel}, found: true},
 		{name: "face missing from text server", model: FaceModel, models: []string{TextModel}},
+		{name: "installed arctic missing from text server", model: ArcticXSModel, models: []string{TextModel}, installed: true, restart: true},
+		{name: "arctic on old server", model: ArcticXSModel, oldServer: true},
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
-		{name: "face on old server", model: FaceModel, restart: true},
+		{name: "face on old server", model: FaceModel, oldServer: true},
+		{name: "installed face on old server", model: FaceModel, oldServer: true, installed: true, restart: true},
+		{name: "text on old server", model: TextModel, oldServer: true, found: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},
 		{name: "invalid response", model: FaceModel, body: `{"models":`, problem: "model discovery:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			if tc.installed {
+				modelDir, assets, err := embedassets.SelectedModel(dir, tc.model)
+				require.NoError(t, err)
+				require.NoError(t, os.MkdirAll(modelDir, 0o700))
+				for _, asset := range embedassets.RequiredAssets(assets) {
+					f, err := os.Create(filepath.Join(modelDir, asset.Name))
+					require.NoError(t, err)
+					require.NoError(t, f.Truncate(asset.Size))
+					require.NoError(t, f.Close())
+				}
+			}
 			ping := daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: Version})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -387,7 +405,7 @@ func TestEndpointRequestedModel(t *testing.T) {
 						return
 					}
 
-					if tc.restart {
+					if tc.oldServer {
 						http.NotFound(w, r)
 						return
 					}
@@ -412,6 +430,7 @@ func TestEndpointRequestedModel(t *testing.T) {
 				var restart *RestartRequiredError
 				require.ErrorAs(t, err, &restart)
 				assert.Equal(t, record.PID, restart.PID)
+				assert.ErrorContains(t, err, tc.model)
 			} else if tc.found {
 				require.NoError(t, err)
 				assert.Equal(t, server.URL+"/v1", result)
@@ -420,4 +439,9 @@ func TestEndpointRequestedModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRestartRequiredErrorUnkeyedLiteral(t *testing.T) {
+	err := &RestartRequiredError{42}
+	assert.Equal(t, "restart kennembed PID 42 to enable the model", err.Error())
 }

@@ -114,7 +114,7 @@ func TestOpenModelsAllowsNilLog(t *testing.T) {
 	m, err := openModels(t.TempDir(), library, nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, m.Close()) }()
-	m.openText = func(string, string) (*model, error) {
+	m.openText = func(string, string, embedassets.ModelSpec) (*model, error) {
 		return &model{runtime: &closeCounter{}}, nil
 	}
 	_, err = m.textModel(t.Context())
