@@ -507,28 +507,6 @@ func TestEndpointRequestedModel(t *testing.T) {
 	}
 }
 
-func TestEndpointPassesDefaultModelFlag(t *testing.T) {
-	ollama := httptest.NewServer(http.NotFoundHandler())
-	defer ollama.Close()
-	dir := t.TempDir()
-	executable, err := os.Executable()
-	require.NoError(t, err)
-	t.Cleanup(func() { waitForChildren(t, dir) })
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	localGGUF := filepath.Join(dir, "custom.gguf")
-	_, err = endpoint(ctx, Options{
-		DataDir:      dir,
-		Executable:   executable,
-		DefaultModel: localGGUF,
-		SkipOllama:   true,
-	}, ollama.URL, 0)
-	require.NoError(t, err)
-	got, err := os.ReadFile(filepath.Join(dir, "model.arg"))
-	require.NoError(t, err)
-	assert.Equal(t, localGGUF, string(got))
-}
-
 func TestArcticOlderServerRequiresRestart(t *testing.T) {
 	dir := t.TempDir()
 	modelDir, assets, err := embedassets.SelectedModel(dir, ArcticXSModel)

@@ -19,7 +19,6 @@ func TestNativeArcticAndNomicParity(t *testing.T) {
 	if dir == "" || library == "" {
 		t.Skip("native parity assets are unset")
 	}
-	stageNativeModelEnv(t, dir)
 	for _, order := range [][]string{{embedassets.TextModel, embedassets.ArcticXSModel}, {embedassets.ArcticXSModel, embedassets.TextModel}} {
 		t.Run(order[0], func(t *testing.T) {
 			m, err := openModels(dir, library, nil)

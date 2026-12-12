@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"go.kenn.io/kit/internal/embedassets"
 )
 
 type engine interface {
@@ -152,9 +154,6 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 	}
 	env.library = library
 	name := env.modelName
-	if embedassets.IsDefaultTextAlias(name) && env.defaultModel != "" {
-		name = env.defaultModel
-	}
 	if spec, ok := embedassets.LookupModel(name); ok && spec.Kind == embedassets.ModelKindText {
 		dir, err := embedassets.InstalledModel(env.dir, spec.Name)
 		if err != nil {

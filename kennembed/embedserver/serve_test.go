@@ -26,7 +26,6 @@ import (
 )
 
 func TestServeDiscoveryAndCancellation(t *testing.T) {
-	t.Setenv(embedassets.EnvDefaultModel, "")
 	for _, faces := range []bool{false, true} {
 		name := "embeddings"
 		if faces {
@@ -120,23 +119,19 @@ func TestServeDiscoveryAndCancellation(t *testing.T) {
 
 func TestServeProtocolDiscovery(t *testing.T) {
 	for _, tc := range []struct {
-		name, configured, environment, pingVersion string
+		name, configured, pingVersion string
 	}{
 		{name: "built-in Nomic", pingVersion: "1"},
 		{name: "explicit Nomic", configured: embedassets.DefaultTextHFRef, pingVersion: "1"},
 		{name: "custom model", configured: "example/custom:Q8_0", pingVersion: "2"},
-		{name: "environment override", environment: "example/custom:Q8_0", pingVersion: "2"},
-		{name: "configured model overrides environment", configured: embedassets.DefaultTextHFRef, environment: "example/custom:Q8_0", pingVersion: "1"},
-		{name: "whitespace falls back to environment", configured: " ", environment: "example/custom:Q8_0", pingVersion: "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(embedassets.EnvDefaultModel, tc.environment)
 			dir := t.TempDir()
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() {
 				done <- serve(ctx, Options{DataDir: dir, DefaultModel: tc.configured}, func(context.Context, string, string) (engine, error) {
-					return &models{dir: dir}, nil
+					return &models{dir: dir, cpuSlot: make(chan struct{}, 1)}, nil
 				}, daemon.Endpoint.ListenContext)
 			}()
 			t.Cleanup(func() { cancel(); require.NoError(t, <-done) })

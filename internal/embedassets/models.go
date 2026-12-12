@@ -184,6 +184,9 @@ func CanonicalTextModel(name string) (string, error) {
 	if IsDefaultTextAlias(trimmed) {
 		return DefaultTextHFRef, nil
 	}
+	if spec, ok := LookupModel(trimmed); ok && spec.Kind == ModelKindText {
+		return spec.Name, nil
+	}
 	if IsOllamaRef(trimmed) {
 		// Spell out Ollama's implicit host, namespace and tag, so
 		// ollama:nomic-embed-text and its full name compare equal.

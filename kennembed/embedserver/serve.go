@@ -114,9 +114,6 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	defer listener.Close()
 	ep.Address = listener.Addr().String()
 	defaultModel := strings.TrimSpace(opts.DefaultModel)
-	if defaultModel == "" {
-		defaultModel = strings.TrimSpace(os.Getenv(embedassets.EnvDefaultModel))
-	}
 	version := embedlocal.Version
 	if defaultModel == "" || defaultModel == embedassets.DefaultTextHFRef {
 		version = "1"
