@@ -154,13 +154,8 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		}
 		_, _ = fmt.Fprintln(m.log, spec.Name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
-		if loaded.cpu && m.onCPUText != nil {
-			for _, engine := range spec.Engines {
-				if engine != "cpu" {
-					m.onCPUTextOnce.Do(m.onCPUText)
-					break
-				}
-			}
+		if loaded.cpu && m.onCPUText != nil && slices.ContainsFunc(spec.Engines, func(e string) bool { return e != "cpu" }) {
+			m.onCPUTextOnce.Do(m.onCPUText)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -207,11 +202,12 @@ func (m *models) batchTokens(name string) int {
 		return 0
 	}
 	slot.lock <- struct{}{}
-	defer func() { <-slot.lock }()
-	if slot.model == nil {
+	t := slot.model
+	<-slot.lock
+	if t == nil {
 		return 0
 	}
-	return slot.model.batchTokens()
+	return t.batchTokens()
 }
 
 func (m *models) batchItemsHintFor(name string) int {
@@ -220,11 +216,12 @@ func (m *models) batchItemsHintFor(name string) int {
 		return 0
 	}
 	slot.lock <- struct{}{}
-	defer func() { <-slot.lock }()
-	if slot.model == nil {
+	t := slot.model
+	<-slot.lock
+	if t == nil {
 		return 0
 	}
-	return slot.model.batchItemsHint()
+	return t.batchItemsHint()
 }
 
 func (m *models) face(ctx context.Context) (*faceModel, error) {

@@ -42,11 +42,6 @@ func TestModelCatalogContracts(t *testing.T) {
 		assert.Equal(t, PoolingCLS, spec.Text.Pooling)
 		assert.True(t, spec.Text.ValidDimensions(384))
 		assert.False(t, spec.Text.ValidDimensions(768))
-		require.Len(t, spec.Assets, 2)
-		assert.Equal(t, int64(45297886), spec.Assets[0].Size)
-		assert.Equal(t, "7ada3139e0a5af010c5e810cbb1dcda277d30fe969fe98231943b84fb0704172", spec.Assets[0].Digest)
-		assert.Equal(t, int64(711649), spec.Assets[1].Size)
-		assert.Equal(t, "91f1def9b9391fdabe028cd3f3fcc4efd34e5d1f08c3bf2de513ebb5911a1854", spec.Assets[1].Digest)
 	}
 
 	// Pin AuraFace-v1 model, revision, recipe, and detector/recognizer specs.

@@ -25,9 +25,7 @@ import (
 const maxRequestBody = 64 << 20
 
 // Local runs the built-in text model without starting an HTTP service.
-type Local struct {
-	h *handler
-}
+type Local struct{ h *handler }
 
 // NewLocal opens the model engine. The caller must close it after calls finish.
 func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
@@ -40,17 +38,12 @@ func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
 
 func newLocal(e engine) *Local {
 	h := &handler{engine: e, gate: make(chan struct{}, 1), previews: make(chan struct{}, 1), log: io.Discard}
-	if b, ok := e.(batchEngine); ok {
+	if m, ok := e.(*models); ok {
+		// Batches hold inputs from several requests, so no one request's
+		// cancellation may stop them; close waits for them instead.
 		h.batches = make(map[string]*batcher)
-		names := []string{embedassets.TextModel}
-		if m, ok := e.(*models); ok {
-			names = nil
-			for name := range m.textSlots {
-				names = append(names, name)
-			}
-		}
-		for _, name := range names {
-			h.batches[name] = newBatcher(context.Background(), b, name)
+		for name := range m.textSlots {
+			h.batches[name] = newBatcher(context.Background(), m, name)
 		}
 	}
 	return &Local{h: h}

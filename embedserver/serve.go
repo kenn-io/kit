@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedassets"
 )
@@ -116,10 +115,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	local := newLocal(engine)
 	embeddings := local.h
 	embeddings.log = os.Stderr
-	kitHandler := handlerForModels(func(name string) embedclient.Backend {
-		spec, _ := embedassets.LookupModel(name)
-		return modelBackend{local: local, name: spec.Name}
-	}, embedassets.TextAliases())
+	kitHandler := Handler(local, embedassets.TextAliases())
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

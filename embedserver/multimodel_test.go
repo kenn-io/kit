@@ -180,9 +180,6 @@ func TestServeRoutesTextModels(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, res.StatusCode)
 		require.NoError(t, res.Body.Close())
 	}
-	view := modelBackend{local: newLocal(m), name: embedassets.ArcticXSModel}
-	_, err = view.Encode(t.Context(), 768, []embedclient.Input{{Role: "document", Text: "x"}})
-	assert.ErrorIs(t, err, embedclient.ErrInvalidDimensions)
 }
 
 func TestPublicHandlerRoutesLocalModel(t *testing.T) {

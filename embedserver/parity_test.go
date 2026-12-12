@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/internal/embedgpu"
 	"go.kenn.io/kit/internal/embedtest"
 )
 
@@ -85,29 +84,6 @@ func TestNativeParity(t *testing.T) {
 		err = <-done
 		stopped = true
 		require.NoError(t, err)
-	}
-}
-
-func BenchmarkNativeText(b *testing.B) {
-	dir, library := os.Getenv("KIT_EMBED_TEST_DIR"), os.Getenv("KIT_EMBED_TEST_LIBRARY")
-	if dir == "" || library == "" {
-		b.Skip("native model assets are unset")
-	}
-	for _, name := range []string{embedassets.TextModel, embedassets.ArcticXSModel} {
-		b.Run(name, func(b *testing.B) {
-			spec, _ := embedassets.LookupModel(name)
-			spec.Engines = []string{"cpu"}
-			env := defaultEngineEnv(dir, library, embedgpu.Report{}, os.Stderr)
-			m, err := openTextModelWithEnv(b.Context(), env, spec)
-			require.NoError(b, err)
-			defer func() { require.NoError(b, m.Close()) }()
-			text := strings.Repeat("The agent inspected the repository and updated the implementation. ", 12)
-			b.ResetTimer()
-			for b.Loop() {
-				_, _, err = m.embed(b.Context(), text)
-				require.NoError(b, err)
-			}
-		})
 	}
 }
 
