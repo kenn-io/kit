@@ -199,7 +199,7 @@ func (b localModelBackend) Encode(ctx context.Context, dims int, inputs []embedc
 func localBackend(backend any) (*Local, string) {
 	switch b := backend.(type) {
 	case *Local:
-		return b, embedassets.TextModel
+		return b, "" // Local.Encode uses the configured default.
 	case localModelBackend:
 		return b.local, *b.model
 	}

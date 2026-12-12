@@ -261,7 +261,7 @@ func TestServeBatchHintFollowsRequestedModel(t *testing.T) {
 	const gpuModel = "acme/gpu-embed-GGUF:Q8_0"
 	lib := filepath.Join(t.TempDir(), "runtime")
 	require.NoError(t, os.WriteFile(lib, nil, 0o600))
-	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, "", embedgpu.Report{}, io.Discard)
+	m, err := openModelsWithProbe(t.Context(), t.TempDir(), lib, gpuModel, embedgpu.Report{}, io.Discard)
 	require.NoError(t, err)
 	m.openText = func(_ context.Context, _, _, name string) (*model, error) {
 		if name == gpuModel {
@@ -288,9 +288,10 @@ func TestServeBatchHintFollowsRequestedModel(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode, path)
 		return resp.Header.Get(embedclient.BatchItemsHeader)
 	}
-	// The default model loads on the CPU first.
+	// Load nomic on CPU before requesting the GPU default.
 	assert.Equal(t, "1", post("/embeddings", `{"model":"nomic-embed-text","input":["a"]}`))
 	for _, route := range []struct{ path, body string }{
+		{"/embeddings", `{"input":["a"]}`},
 		{"/embeddings", `{"model":"` + gpuModel + `","input":["a"]}`},
 		{"/embed", `{"model":"` + gpuModel + `","dimensions":8,"inputs":[{"role":"document","text":"a"}]}`},
 	} {

@@ -154,15 +154,20 @@ func (m *models) textModel(ctx context.Context) (*model, error) {
 	return m.textModelFor(ctx, "")
 }
 
+// Only an empty name selects the configured default. Explicit aliases
+// always identify nomic, including when choosing the response batch hint.
+func (m *models) textModelName(name string) string {
+	if strings.TrimSpace(name) == "" {
+		return m.defaultModel
+	}
+	return name
+}
+
 func (m *models) textModelFor(ctx context.Context, name string) (*model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Only an empty name means the server's default. The nomic-embed-text
-	// aliases always mean nomic, whatever the default is.
-	if strings.TrimSpace(name) == "" {
-		name = m.defaultModel
-	}
+	name = m.textModelName(name)
 	if !embedassets.ValidTextModelName(name) {
 		return nil, fmt.Errorf("unknown text model %q", name)
 	}
@@ -302,7 +307,7 @@ func (m *models) isCPU() bool {
 
 // isCPUFor reports whether the named loaded text model is running on CPU.
 func (m *models) isCPUFor(name string) bool {
-	key := canonicalTextSlotKey(name)
+	key := canonicalTextSlotKey(m.textModelName(name))
 	m.slotsMu.Lock()
 	slot := m.textSlots[key]
 	m.slotsMu.Unlock()
