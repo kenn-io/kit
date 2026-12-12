@@ -221,3 +221,414 @@ func TestModelsPerModelSlotsDynamicAndCPUReporting(t *testing.T) {
 	_, err = m.faceModelFor(t.Context(), embedassets.FaceModel)
 	require.ErrorIs(t, err, errModelsClosed)
 }
+
+type blockingTextRuntime struct {
+	cc           closeCounter
+	onTokenize   func(string) ([]int, error)
+	onInfer      func(context.Context, []int) ([]float32, error)
+	onInferBatch func(context.Context, [][]int) ([][]float32, error)
+	budget       int
+}
+
+func (r *blockingTextRuntime) tokenize(text string) ([]int, error) {
+	if r.onTokenize != nil {
+		return r.onTokenize(text)
+	}
+	return r.cc.tokenize(text)
+}
+
+func (r *blockingTextRuntime) infer(ctx context.Context, ids []int) ([]float32, error) {
+	if r.onInfer != nil {
+		return r.onInfer(ctx, ids)
+	}
+	return r.cc.infer(ctx, ids)
+}
+
+func (r *blockingTextRuntime) dimensions() int   { return r.cc.dimensions() }
+func (r *blockingTextRuntime) isCPU() bool       { return r.cc.isCPU() }
+func (r *blockingTextRuntime) placement() string { return r.cc.placement() }
+func (r *blockingTextRuntime) Close() error      { return r.cc.Close() }
+
+type blockingBatchRuntime struct {
+	*blockingTextRuntime
+}
+
+func (r blockingBatchRuntime) inferBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
+	return r.onInferBatch(ctx, ids)
+}
+
+func (r blockingBatchRuntime) batchTokens() int { return r.budget }
+
+func TestModelCloseWaitsForActiveCPUInferenceAndRejectsNewCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := openTestModels(t)
+		var events []string
+		var eventsMu sync.Mutex
+		record := func(e string) {
+			eventsMu.Lock()
+			defer eventsMu.Unlock()
+			events = append(events, e)
+		}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		rt := &blockingTextRuntime{
+			cc: closeCounter{dims: 4, cpu: true, record: record},
+			onInfer: func(_ context.Context, _ []int) ([]float32, error) {
+				close(entered)
+				<-release
+				record("infer done")
+				return []float32{1, 0, 0, 0}, nil
+			},
+		}
+		m.openText = func(context.Context, string, string, string) (*model, error) {
+			return newModel(rt), nil
+		}
+
+		// Preload the model, then hold a direct handle too to exercise both *models and *model rejection.
+		mdl, err := m.textModelFor(t.Context(), "nomic-embed-text")
+		require.NoError(t, err)
+
+		inferDone := make(chan error, 1)
+		go func() {
+			_, _, _, err := m.embedAllFor(t.Context(), "nomic-embed-text", 0, []string{"hello"})
+			inferDone <- err
+		}()
+		<-entered
+
+		closed := make(chan error, 1)
+		go func() {
+			err := m.Close()
+			record("close returned")
+			closed <- err
+		}()
+		synctest.Wait()
+
+		select {
+		case <-closed:
+			require.Fail(t, "Close returned while CPU inference was still running")
+		default:
+		}
+		assert.Zero(t, rt.cc.closes, "runtime must not be freed while CPU inference is active")
+
+		// New operations on the model and on *models must fail immediately while Close waits.
+		_, err = mdl.tokenize(t.Context(), "new")
+		require.ErrorIs(t, err, errModelsClosed)
+		_, _, err = mdl.embed(t.Context(), "new")
+		require.ErrorIs(t, err, errModelsClosed)
+		_, _, err = mdl.embedAll(t.Context(), []string{"new"})
+		require.ErrorIs(t, err, errModelsClosed)
+		_, err = mdl.inferBatch(t.Context(), [][]int{{1}})
+		require.ErrorIs(t, err, errModelsClosed)
+		_, _, _, err = m.embedAllFor(t.Context(), "nomic-embed-text", 0, []string{"new"})
+		require.ErrorIs(t, err, errModelsClosed)
+
+		close(release)
+		require.NoError(t, <-inferDone)
+		require.NoError(t, <-closed)
+
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		assert.Equal(t, []string{"infer done", "runtime closed", "close returned"}, events)
+		assert.Equal(t, 1, rt.cc.closes)
+	})
+}
+
+func TestModelCloseWaitsForActiveTokenizationAndRejectsNewCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := openTestModels(t)
+		var events []string
+		var eventsMu sync.Mutex
+		record := func(e string) {
+			eventsMu.Lock()
+			defer eventsMu.Unlock()
+			events = append(events, e)
+		}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		rt := &blockingTextRuntime{
+			cc: closeCounter{dims: 4, cpu: true, record: record},
+			onTokenize: func(string) ([]int, error) {
+				close(entered)
+				<-release
+				record("tokenize done")
+				return []int{1, 2}, nil
+			},
+		}
+		m.openText = func(context.Context, string, string, string) (*model, error) {
+			return newModel(rt), nil
+		}
+
+		mdl, err := m.textModelFor(t.Context(), "nomic-embed-text")
+		require.NoError(t, err)
+
+		tokDone := make(chan error, 1)
+		go func() {
+			_, err := m.tokenize(t.Context(), "hello")
+			tokDone <- err
+		}()
+		<-entered
+
+		closed := make(chan error, 1)
+		go func() {
+			err := m.Close()
+			record("close returned")
+			closed <- err
+		}()
+		synctest.Wait()
+
+		select {
+		case <-closed:
+			require.Fail(t, "Close returned while tokenization was still running")
+		default:
+		}
+		assert.Zero(t, rt.cc.closes, "runtime must not be freed while tokenization is active")
+
+		_, err = mdl.tokenize(t.Context(), "new")
+		require.ErrorIs(t, err, errModelsClosed)
+		_, _, err = mdl.embedAll(t.Context(), []string{"new"})
+		require.ErrorIs(t, err, errModelsClosed)
+
+		close(release)
+		require.NoError(t, <-tokDone)
+		require.NoError(t, <-closed)
+
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		assert.Equal(t, []string{"tokenize done", "runtime closed", "close returned"}, events)
+		assert.Equal(t, 1, rt.cc.closes)
+	})
+}
+
+func TestModelsCloseDuringMultiModelLoadStopsBeforeInference(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := openTestModels(t)
+		var events []string
+		var eventsMu sync.Mutex
+		record := func(e string) {
+			eventsMu.Lock()
+			defer eventsMu.Unlock()
+			events = append(events, e)
+		}
+		rt := &blockingTextRuntime{
+			cc: closeCounter{dims: 4, cpu: true, record: record},
+			onInfer: func(context.Context, []int) ([]float32, error) {
+				record("unexpected infer")
+				return []float32{1, 0, 0, 0}, nil
+			},
+		}
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		m.openText = func(context.Context, string, string, string) (*model, error) {
+			close(entered)
+			<-release
+			record("load done")
+			return newModel(rt), nil
+		}
+
+		reqDone := make(chan error, 1)
+		go func() {
+			_, _, _, err := m.embedAllFor(t.Context(), "org/custom:Q8_0", 0, []string{"hello"})
+			reqDone <- err
+		}()
+		<-entered
+
+		closed := make(chan error, 1)
+		go func() {
+			err := m.Close()
+			record("close returned")
+			closed <- err
+		}()
+		synctest.Wait()
+
+		select {
+		case <-closed:
+			require.Fail(t, "Close returned while model load was still in progress")
+		default:
+		}
+
+		close(release)
+		require.NoError(t, <-closed)
+		err := <-reqDone
+		// The request either succeeded before Close began draining or was rejected with errModelsClosed;
+		// either way, Close freed the runtime exactly once and never concurrently with inference.
+		if err != nil {
+			require.ErrorIs(t, err, errModelsClosed)
+		}
+		assert.Equal(t, 1, rt.cc.closes)
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		assert.Equal(t, "load done", events[0])
+		assert.Equal(t, "close returned", events[len(events)-1])
+	})
+}
+
+func TestModelClosePreservesConcurrentGPUBatching(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var running, peak int
+		bothRunning := make(chan struct{})
+		var once sync.Once
+		release := make(chan struct{})
+
+		base := &blockingTextRuntime{
+			cc:     closeCounter{dims: 4, cpu: false},
+			budget: 16,
+			onInferBatch: func(_ context.Context, ids [][]int) ([][]float32, error) {
+				mu.Lock()
+				running++
+				if running > peak {
+					peak = running
+				}
+				if running == 2 {
+					once.Do(func() { close(bothRunning) })
+				}
+				mu.Unlock()
+				<-release
+				mu.Lock()
+				running--
+				mu.Unlock()
+				out := make([][]float32, len(ids))
+				for i := range ids {
+					out[i] = []float32{1, 0, 0, 0}
+				}
+				return out, nil
+			},
+		}
+		mdl := newModel(blockingBatchRuntime{base})
+
+		err1 := make(chan error, 1)
+		err2 := make(chan error, 1)
+		go func() { _, _, err := mdl.embedAll(t.Context(), []string{"a"}); err1 <- err }()
+		go func() { _, _, err := mdl.embedAll(t.Context(), []string{"b"}); err2 <- err }()
+
+		<-bothRunning
+		assert.Equal(t, 2, peak, "GPU batching must run concurrent batches")
+
+		closed := make(chan error, 1)
+		go func() { closed <- mdl.Close() }()
+		synctest.Wait()
+
+		select {
+		case <-closed:
+			require.Fail(t, "Close returned while GPU batches were running")
+		default:
+		}
+		assert.Zero(t, base.cc.closes)
+
+		_, _, err := mdl.embedAll(t.Context(), []string{"c"})
+		require.ErrorIs(t, err, errModelsClosed)
+
+		close(release)
+		require.NoError(t, <-err1)
+		require.NoError(t, <-err2)
+		require.NoError(t, <-closed)
+		assert.Equal(t, 1, base.cc.closes)
+	})
+}
+
+func TestModelCPUWaiterHonorsCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		rt := &blockingTextRuntime{
+			cc: closeCounter{dims: 4, cpu: true},
+			onInfer: func(_ context.Context, _ []int) ([]float32, error) {
+				select {
+				case <-entered:
+				default:
+					close(entered)
+				}
+				<-release
+				return []float32{1, 0, 0, 0}, nil
+			},
+		}
+		mdl := newModel(rt)
+		defer func() { require.NoError(t, mdl.Close()) }()
+
+		// Request 1 holds the single CPU slot inside infer.
+		firstDone := make(chan error, 1)
+		go func() {
+			_, _, err := mdl.embedAll(t.Context(), []string{"slow"})
+			firstDone <- err
+		}()
+		<-entered
+
+		// Request 2 blocks waiting for the CPU slot in embedAll, embed, and inferBatch;
+		// canceling its context must return promptly while request 1 is still blocked.
+		for _, tc := range []struct {
+			name string
+			call func(context.Context) error
+		}{
+			{"embedAll", func(ctx context.Context) error { _, _, err := mdl.embedAll(ctx, []string{"wait"}); return err }},
+			{"embed", func(ctx context.Context) error { _, _, err := mdl.embed(ctx, "wait"); return err }},
+			{"inferBatch", func(ctx context.Context) error { _, err := mdl.inferBatch(ctx, [][]int{{1}}); return err }},
+		} {
+			ctx, cancel := context.WithCancel(t.Context())
+			waiterDone := make(chan error, 1)
+			go func() { waiterDone <- tc.call(ctx) }()
+			synctest.Wait()
+
+			select {
+			case err := <-waiterDone:
+				require.FailNowf(t, "waiter returned before cancellation", "%s: %v", tc.name, err)
+			default:
+			}
+
+			cancel()
+			synctest.Wait()
+			select {
+			case err := <-waiterDone:
+				require.ErrorIs(t, err, context.Canceled, tc.name)
+			default:
+				close(release)
+				<-firstDone
+				require.FailNowf(t, "canceled CPU waiter stayed blocked on serial slot", "%s", tc.name)
+			}
+		}
+
+		close(release)
+		require.NoError(t, <-firstDone)
+	})
+}
+
+func TestModelsCancelDownloadSkipsLoadAndReleasesSlotLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := openTestModels(t)
+		defer func() { require.NoError(t, m.Close()) }()
+
+		started := make(chan struct{})
+		var loadAttempts int
+		var mu sync.Mutex
+		m.openText = func(ctx context.Context, _, _, _ string) (*model, error) {
+			mu.Lock()
+			loadAttempts++
+			attempt := loadAttempts
+			mu.Unlock()
+			if attempt == 1 {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return newModel(&closeCounter{dims: 4, cpu: true}), nil
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		firstDone := make(chan error, 1)
+		go func() {
+			_, err := m.textModelFor(ctx, "org/slow:Q8_0")
+			firstDone <- err
+		}()
+		<-started
+
+		cancel()
+		require.ErrorIs(t, <-firstDone, context.Canceled)
+
+		// The slot lock must be released and no model stored, so a later caller succeeds immediately.
+		mdl, err := m.textModelFor(t.Context(), "org/slow:Q8_0")
+		require.NoError(t, err)
+		require.NotNil(t, mdl)
+		assert.Equal(t, 2, loadAttempts)
+	})
+}

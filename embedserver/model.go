@@ -43,18 +43,89 @@ type model struct {
 	// batches shares one cross-request batching queue for this model when its
 	// runtime supports batching; nil for CPU or non-batching runtimes.
 	batches *batcher
-	// serial runs a runtime that cannot batch one input at a time.
-	serial sync.Mutex
+	// serial runs a runtime that cannot batch one input at a time. It is a
+	// one-slot channel semaphore so waiting callers honor ctx cancellation
+	// and Close.
+	serial chan struct{}
+
+	// opMu guards closed and active native operations (tokenization, CPU
+	// inference, and batched calls) so Close rejects new calls, waits for
+	// active ones to finish, and only then frees runtime.
+	opMu      sync.Mutex
+	closed    bool
+	closedCh  chan struct{}
+	active    int
+	idle      *sync.Cond
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func newModel(r textRuntime) *model {
-	m := &model{runtime: r}
+	m := &model{
+		runtime:  r,
+		serial:   make(chan struct{}, 1),
+		closedCh: make(chan struct{}),
+	}
+	m.idle = sync.NewCond(&m.opMu)
 	if m.batchTokens() > 0 {
 		// Batches hold inputs from several requests, so no single request's
 		// cancellation may stop them; Close waits for running batches instead.
 		m.batches = newBatcher(context.Background(), modelBatchAdapter{m})
 	}
 	return m
+}
+
+func (m *model) beginOp() error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if m.closed {
+		return errModelsClosed
+	}
+	m.active++
+	return nil
+}
+
+func (m *model) endOp() {
+	m.opMu.Lock()
+	m.active--
+	if m.active == 0 && m.closed {
+		m.idle.Broadcast()
+	}
+	m.opMu.Unlock()
+}
+
+func (m *model) isClosed() bool {
+	select {
+	case <-m.closedCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *model) acquireSerial(ctx context.Context) error {
+	if m.isClosed() {
+		return errModelsClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case m.serial <- struct{}{}:
+		if m.isClosed() {
+			<-m.serial
+			return errModelsClosed
+		}
+		if err := ctx.Err(); err != nil {
+			<-m.serial
+			return err
+		}
+		return nil
+	case <-m.closedCh:
+		return errModelsClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 type modelBatchAdapter struct{ m *model }
@@ -100,18 +171,40 @@ func openTextModelWithEnv(ctx context.Context, env engineEnv) (*model, error) {
 		}
 		env.modelFile = resolved
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r, err := openTextRuntime(ctx, env)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = r.Close()
 		return nil, err
 	}
 	return newModel(r), nil
 }
 
 func (m *model) Close() error {
-	if m.batches != nil {
-		m.batches.close()
-	}
-	return m.runtime.Close()
+	m.closeOnce.Do(func() {
+		m.opMu.Lock()
+		m.closed = true
+		close(m.closedCh)
+		m.opMu.Unlock()
+
+		if m.batches != nil {
+			m.batches.close()
+		}
+
+		m.opMu.Lock()
+		for m.active > 0 {
+			m.idle.Wait()
+		}
+		m.opMu.Unlock()
+
+		m.closeErr = m.runtime.Close()
+	})
+	return m.closeErr
 }
 
 func (m *model) dimensions() int {
@@ -123,6 +216,10 @@ func (m *model) isCPU() bool {
 }
 
 func (m *model) tokenize(ctx context.Context, text string) ([]int, error) {
+	if err := m.beginOp(); err != nil {
+		return nil, err
+	}
+	defer m.endOp()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -131,13 +228,25 @@ func (m *model) tokenize(ctx context.Context, text string) ([]int, error) {
 
 // inferBatch returns one pooled vector per input, in order.
 func (m *model) inferBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
+	if err := m.beginOp(); err != nil {
+		return nil, err
+	}
+	defer m.endOp()
 	if b, ok := m.runtime.(batchRuntime); ok {
 		return b.inferBatch(ctx, ids)
 	}
-	m.serial.Lock()
-	defer m.serial.Unlock()
+	if err := m.acquireSerial(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { <-m.serial }()
 	out := make([][]float32, len(ids))
 	for i := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if m.isClosed() {
+			return nil, errModelsClosed
+		}
 		v, err := m.runtime.infer(ctx, ids[i])
 		if err != nil {
 			return nil, err
@@ -156,6 +265,13 @@ func (m *model) batchTokens() int {
 }
 
 func (m *model) embed(ctx context.Context, text string) ([]float32, int, error) {
+	if err := m.beginOp(); err != nil {
+		return nil, 0, err
+	}
+	defer m.endOp()
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	ids, err := m.runtime.tokenize(text)
 	if err != nil {
 		return nil, 0, err
@@ -170,18 +286,27 @@ func (m *model) embed(ctx context.Context, text string) ([]float32, int, error) 
 		}
 		return out[0], len(ids), nil
 	}
-	m.serial.Lock()
-	defer m.serial.Unlock()
+	if err := m.acquireSerial(ctx); err != nil {
+		return nil, 0, err
+	}
+	defer func() { <-m.serial }()
 	vector, err := m.runtime.infer(ctx, ids)
 	return vector, len(ids), err
 }
 
 func (m *model) embedAll(ctx context.Context, inputs []string) ([][]float32, []int, error) {
+	if err := m.beginOp(); err != nil {
+		return nil, nil, err
+	}
+	defer m.endOp()
 	tokens := make([]int, len(inputs))
 	ids := make([][]int, len(inputs))
 	for i, text := range inputs {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
+		}
+		if m.isClosed() {
+			return nil, nil, errModelsClosed
 		}
 		encoded, err := m.runtime.tokenize(text)
 		if err != nil {
@@ -195,12 +320,11 @@ func (m *model) embedAll(ctx context.Context, inputs []string) ([][]float32, []i
 	}
 	vectors := make([][]float32, len(inputs))
 	for i, seq := range ids {
-		if err := ctx.Err(); err != nil {
+		if err := m.acquireSerial(ctx); err != nil {
 			return nil, nil, err
 		}
-		m.serial.Lock()
 		v, err := m.runtime.infer(ctx, seq)
-		m.serial.Unlock()
+		<-m.serial
 		if err != nil {
 			return nil, nil, err
 		}
