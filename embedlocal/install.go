@@ -48,7 +48,8 @@ type InstallOptions struct {
 	// Not required for offline SourceDir installs.
 	Confirm func(context.Context, int64) (bool, error)
 	// Progress, when set, receives bytes transferred so far and the total across
-	// bundle, face model files, and GPU packs.
+	// bundle, face model files, and GPU packs. It excludes model prefetches,
+	// whose approximate size is included in Confirm.
 	Progress func(downloaded, total int64)
 }
 
@@ -93,7 +94,10 @@ const (
 
 // defaultModelDownloadBytes approximates the default nomic GGUF model download
 // size for confirmation prompts before running kennembed -resolve-model.
-const defaultModelDownloadBytes = 274_290_560
+const (
+	defaultModelDownloadBytes = 274_290_560
+	granite30MDownloadBytes   = 62_523_136
+)
 
 const (
 	installLockPrefix  = "kit-embed-install"
@@ -275,7 +279,11 @@ func installWithHooks(
 			size += pinnedBundle.Asset.Size
 		}
 		if needPrefetch {
-			size += defaultModelDownloadBytes
+			if prefetchRef == embedassets.Granite30MModel {
+				size += granite30MDownloadBytes
+			} else {
+				size += defaultModelDownloadBytes
+			}
 		}
 		if opts.Confirm == nil {
 			if canFallback {
@@ -518,16 +526,17 @@ func isOfflineEnv() bool {
 }
 
 // prefetchModelRef returns the Hugging Face reference Install should prefetch
-// into llama.cpp's cache, or "" when none applies. Only the built-in nomic
-// model is prefetched: llama.cpp's download plan carries no file sizes, so
-// Confirm could not be told what another model costs. Other models download
-// on first use.
+// into llama.cpp's cache, or "" when none applies. Nomic and Granite have
+// known download sizes; other models download on first use.
 func prefetchModelRef(opts InstallOptions) string {
 	if strings.TrimSpace(opts.SourceDir) != "" || isOfflineEnv() {
 		return ""
 	}
 	if mod := strings.TrimSpace(opts.Model); embedassets.IsDefaultTextAlias(mod) || mod == embedassets.DefaultTextHFRef {
 		return embedassets.DefaultTextHFRef
+	}
+	if strings.TrimSpace(opts.Model) == embedassets.Granite30MModel {
+		return embedassets.Granite30MModel
 	}
 	return ""
 }
