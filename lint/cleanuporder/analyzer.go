@@ -174,10 +174,10 @@ func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component,
 		return false
 	}
 	for _, stmt := range body.List {
-		if stmt.Pos() > c.pos && (!r.direct || stmt.Pos() < r.pos) {
-			if slices.ContainsFunc(nestedStatementCalls(stmt), stops) {
-				return true
-			}
+		if stmt.Pos() > c.pos && slices.ContainsFunc(nestedStatementCalls(stmt), func(call *ast.CallExpr) bool {
+			return stops(call) && (!r.direct || call.Pos() < r.pos)
+		}) {
+			return true
 		}
 	}
 	for _, stmt := range body.List {
@@ -355,7 +355,7 @@ func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Objec
 }
 
 // backgroundNodes returns the identifiers a go statement or t.Cleanup call uses in the background.
-// Arguments to reporting calls such as t.Log(db) inside a cleanup do not count.
+// Arguments to reporting calls such as t.Log(db) inside a cleanup do not count, unless they call something, as in t.Log(db.Ping()).
 func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
 	if g, ok := n.(*ast.GoStmt); ok {
 		return []ast.Node{g}
@@ -366,7 +366,7 @@ func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
 	}
 	nodes := []ast.Node{}
 	ast.Inspect(call, func(n ast.Node) bool {
-		if c, ok := n.(*ast.CallExpr); ok && c != call && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") {
+		if c, ok := n.(*ast.CallExpr); ok && c != call && astutil.IsTestingMethod(pass, c, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") && !slices.ContainsFunc(c.Args, hasCall) {
 			return false
 		}
 		if id, ok := n.(*ast.Ident); ok {
@@ -375,6 +375,16 @@ func backgroundNodes(pass *analysis.Pass, n ast.Node) []ast.Node {
 		return true
 	})
 	return nodes
+}
+
+func hasCall(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		_, ok := n.(*ast.CallExpr)
+		found = found || ok
+		return !found
+	})
+	return found
 }
 
 func released(pass *analysis.Pass, call *ast.CallExpr) types.Object {
