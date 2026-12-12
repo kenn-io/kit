@@ -2,14 +2,13 @@ package embedserver
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
-	"go.kenn.io/kit/consolewindow"
+	"go.kenn.io/kit/internal/binaryprobe"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
 )
@@ -53,24 +52,16 @@ func runProbeSubprocess(ctx context.Context, exe string, args []string, timeout 
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := consolewindow.CommandContext(probeCtx, exe, args...)
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := binaryprobe.Run(probeCtx, exe, args)
 	if err != nil {
 		if ctx.Err() != nil {
 			return embedgpu.Report{}, ctx.Err()
 		}
 		return fallbackProbeReport(err), nil
 	}
-	var report embedgpu.Report
-	if err := json.Unmarshal(out, &report); err != nil {
+	report, err := embedgpu.DecodeReport(out)
+	if err != nil {
 		return fallbackProbeReport(err), nil
-	}
-	if report.Schema != embedgpu.Schema || report.GOOS != runtime.GOOS || report.GOARCH != runtime.GOARCH {
-		return fallbackProbeReport(errors.New("GPU probe platform or schema mismatch")), nil
-	}
-	if report.NVIDIA.Devices == nil {
-		report.NVIDIA.Devices = []embedgpu.Device{}
 	}
 	return report, nil
 }

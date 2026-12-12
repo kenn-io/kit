@@ -184,7 +184,8 @@ func loadOptions(cmd *cobra.Command) (embedserver.Options, error) {
 	if fromFile("library", "library") && cfg.Library != "" && !filepath.IsAbs(cfg.Library) {
 		cfg.Library = filepath.Join(dir, cfg.Library)
 	}
-	if fromFile("model", "model") && !filepath.IsAbs(cfg.Model) {
+	// A ~ path is the server's to expand, not relative to the file.
+	if fromFile("model", "model") && !filepath.IsAbs(cfg.Model) && !strings.HasPrefix(cfg.Model, "~") {
 		if _, local, _ := embedassets.LocalModelPath(cfg.Model); local {
 			cfg.Model = filepath.Join(dir, cfg.Model)
 		}

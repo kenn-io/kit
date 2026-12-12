@@ -19,8 +19,12 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/fslink"
+	"go.kenn.io/kit/fsname"
+	"go.kenn.io/kit/internal/contextio"
 	"go.kenn.io/kit/internal/embedgpu"
 	"go.kenn.io/kit/internal/renamebusy"
+	"go.kenn.io/kit/safefileio"
 )
 
 // Pack kinds distinguish ONNX Runtime execution provider plugins from ggml
@@ -117,11 +121,11 @@ func validPackName(name string) bool {
 	if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		return false
 	}
-	return !strings.HasPrefix(name, "-")
+	return !strings.HasPrefix(name, "-") && fsname.Check(name) == nil
 }
 
 func validPackFileName(name string) bool {
-	return name != "" && name != "." && name != ".." && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\:")
+	return fsname.Check(name) == nil
 }
 
 func validPackDigest(value string) bool {
@@ -426,7 +430,7 @@ func verifyPack(bundle string, pack GPUPack, verifyContent bool) (string, error)
 		return "", err
 	}
 	packDir := GPUPackDir(bundle, pack.Name)
-	raw, err := os.ReadFile(filepath.Join(packDir, packManifestName))
+	raw, err := fslink.ReadFile(filepath.Join(packDir, packManifestName))
 	if err != nil {
 		return "", err
 	}
@@ -511,11 +515,11 @@ func downloadAndExtractPack(
 		}
 	}
 	downloadDir := filepath.Join(stage, "pack-dl-"+pack.Name)
-	if err := os.MkdirAll(downloadDir, 0o700); err != nil {
+	if err := safefileio.EnsurePrivateDir(downloadDir); err != nil {
 		return err
 	}
 	extractDir := filepath.Join(stage, "pack-out-"+pack.Name)
-	if err := os.MkdirAll(extractDir, 0o700); err != nil {
+	if err := safefileio.EnsurePrivateDir(extractDir); err != nil {
 		return err
 	}
 	extracted := make(map[string]Asset)
@@ -580,7 +584,7 @@ func publishPackDir(ctx context.Context, bundle, extractDir, dest string, pack G
 		return err
 	}
 	packsDir := filepath.Dir(dest)
-	if err := os.MkdirAll(packsDir, 0o700); err != nil {
+	if err := safefileio.EnsurePrivateDir(packsDir); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -694,7 +698,7 @@ func extractTarGzArchive(ctx context.Context, archivePath, destDir string, pack 
 		return err
 	}
 	defer file.Close()
-	var src io.Reader = contextReader{ctx: ctx, r: file}
+	var src io.Reader = &contextio.Reader{Context: ctx, Reader: file}
 	if wrap != nil {
 		src = wrap(src)
 	}
@@ -739,24 +743,6 @@ func extractTarGzArchive(ctx context.Context, archivePath, destDir string, pack 
 	}
 }
 
-// contextReader checks ctx before and after each read so pack decompression,
-// copying, and hashing stop promptly on cancellation.
-type contextReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	n, err := r.r.Read(p)
-	if ctxErr := r.ctx.Err(); ctxErr != nil {
-		return 0, ctxErr
-	}
-	return n, err
-}
-
 func writeVerifiedLib(ctx context.Context, r io.Reader, dst, name string) (Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return Asset{}, err
@@ -767,7 +753,7 @@ func writeVerifiedLib(ctx context.Context, r io.Reader, dst, name string) (Asset
 	}
 	defer func() { _ = file.Abort() }()
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(file, hash), contextReader{ctx: ctx, r: r})
+	n, err := io.Copy(io.MultiWriter(file, hash), &contextio.Reader{Context: ctx, Reader: r})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return Asset{}, ctxErr

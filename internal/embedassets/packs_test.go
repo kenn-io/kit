@@ -908,3 +908,15 @@ func (c *cancelAfterFirstReadReader) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// Pack metadata names files that extraction writes on every OS, so a name
+// Windows cannot create must fail validation everywhere.
+func TestGPUPackRejectsNonPortableFileNames(t *testing.T) {
+	for _, name := range []string{"NUL.dll", "lib.so.", "a:b.dll", "../escape.so"} {
+		t.Run(name, func(t *testing.T) {
+			pack := GPUPacks()[0]
+			pack.Library = name
+			require.Error(t, pack.Validate())
+		})
+	}
+}

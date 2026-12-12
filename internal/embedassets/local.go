@@ -9,10 +9,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/fsname"
+	"go.kenn.io/kit/internal/contextio"
 )
 
 // LocalModelPath reports whether ref names a local model file and returns its
@@ -31,6 +33,11 @@ func LocalModelPath(ref string) (string, bool, error) {
 		return "", false, nil
 	}
 	if looksLikeLocalPath(trimmed) {
+		expanded, err := expandHome(trimmed)
+		if err != nil {
+			return "", true, fmt.Errorf("model path: %w", err)
+		}
+		trimmed = expanded
 		if err := checkModelPath(trimmed); err != nil {
 			return "", true, fmt.Errorf("model path: %w", err)
 		}
@@ -42,6 +49,19 @@ func LocalModelPath(ref string) (string, bool, error) {
 		return "", true, err
 	}
 	return abs, true, nil
+}
+
+// expandHome replaces a leading ~ with the user's home directory. A model
+// path in a config file never passes through a shell that would expand it.
+func expandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") && (runtime.GOOS != "windows" || !strings.HasPrefix(path, `~\`)) {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, path[1:]), nil
 }
 
 func checkModelPath(path string) error {
@@ -92,7 +112,7 @@ func FindSourceAsset(sourceDir string, a Asset) (string, bool, error) {
 		candidates = append(candidates, a.Name)
 	}
 	for _, name := range candidates {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+		if fsname.Check(name) != nil {
 			continue
 		}
 		p := filepath.Join(sourceDir, name)
@@ -155,7 +175,7 @@ func CopyVerifiedAsset(ctx context.Context, sourceDir, destDir string, a Asset, 
 		return fmt.Errorf("%s: %w", a.Name, err)
 	}
 	defer func() { err = errors.Join(err, dst.Abort()) }()
-	var reader io.Reader = contextReader{ctx: ctx, r: src}
+	var reader io.Reader = &contextio.Reader{Context: ctx, Reader: src}
 	if progress != nil {
 		reader = io.TeeReader(reader, progress)
 	}
@@ -164,6 +184,9 @@ func CopyVerifiedAsset(ctx context.Context, sourceDir, destDir string, a Asset, 
 			return ctxErr
 		}
 		return fmt.Errorf("%s: %w", a.Name, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := dst.Commit(); err != nil {
 		return fmt.Errorf("%s: %w", a.Name, err)

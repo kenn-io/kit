@@ -69,6 +69,12 @@ func TestConfigFileRelativePathsFollowTheFile(t *testing.T) {
 		DefaultModel: filepath.Join(kenn, "models", "custom.gguf"),
 	}, got)
 
+	// A ~ path is left for the server to expand.
+	writeConfig(t, filepath.Join(kenn, "kennembed.toml"), "model = \"~/models/custom.gguf\"\n")
+	code, _, _ = execute(t, nil, capture(&got))
+	require.Equal(t, 0, code)
+	assert.Equal(t, "~/models/custom.gguf", got.DefaultModel)
+
 	// A relative flag value is not anchored to the config file.
 	code, _, _ = execute(t, []string{"--model", "./other.gguf"}, capture(&got))
 	require.Equal(t, 0, code)

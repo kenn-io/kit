@@ -332,7 +332,7 @@ func installWithHooks(
 		} else if err := checkBundle(stagedBundle); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(pinned), 0o700); err != nil {
+		if err := safefileio.EnsurePrivateDir(filepath.Dir(pinned)); err != nil {
 			return err
 		}
 		if err := renamebusy.Replace(stagedBundle, pinned, renamebusy.DefaultTimeout); err != nil {

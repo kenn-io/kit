@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/kit/fsname"
+	"go.kenn.io/kit/hometest"
 )
 
 func TestLocalModelPath(t *testing.T) {
@@ -60,4 +61,12 @@ func TestLocalModelPathRefusesNetworkShares(t *testing.T) {
 			assert.False(t, ValidTextModelName(ref))
 		})
 	}
+}
+
+func TestLocalModelPathExpandsHome(t *testing.T) {
+	home := hometest.Isolate(t)
+	got, local, err := LocalModelPath("~/models/embed.gguf")
+	require.NoError(t, err)
+	assert.True(t, local)
+	assert.Equal(t, filepath.Join(home, "models", "embed.gguf"), got)
 }

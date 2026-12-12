@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/fslink"
 	"go.kenn.io/kit/internal/embedassets"
 )
 
@@ -166,7 +167,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if joining {
 			return nil
 		}
-		log, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600)
+		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600)
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
@@ -270,7 +271,7 @@ func startupError(path string, cause error, current bool) error {
 	if !current {
 		return failure
 	}
-	log, err := os.Open(path)
+	log, err := fslink.OpenRegular(path)
 	if err != nil {
 		return failure
 	}

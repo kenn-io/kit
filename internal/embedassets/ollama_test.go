@@ -47,6 +47,10 @@ func TestParseOllamaName(t *testing.T) {
 		{raw: "ollama:/bad", wantError: true},
 		{raw: "ollama:../escape", wantError: true},
 		{raw: "ollama:ns.dot/model", wantError: true},
+		// These parts become manifest path elements; Windows reserves device names.
+		{raw: "ollama:CON", wantError: true},
+		{raw: "ollama:aux/model", wantError: true},
+		{raw: "ollama:model:nul", wantError: true},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			got, err := ParseOllamaName(tc.raw)
