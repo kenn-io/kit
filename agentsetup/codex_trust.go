@@ -42,7 +42,7 @@ func snapshot(ctx context.Context, cwd string) ([]codexapp.Hook, error) {
 	return hooks, nil
 }
 
-// WithCodexExecutable selects the Codex executable used for hook checks and approval.
+// WithCodexExecutable selects the Codex executable used for hook checks, approval, and MCP checks.
 // An empty path uses codex on PATH. Relative paths are resolved from the process
 // directory when Codex starts.
 func WithCodexExecutable(ctx context.Context, path string) context.Context {

@@ -3,6 +3,10 @@ package agentmcp
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os/exec"
 
 	"go.kenn.io/kit/internal/codexapp"
 )
@@ -15,9 +19,18 @@ type codexConfig struct {
 }
 
 func checkCodex(ctx context.Context, name string, config codexConfig, result CheckResult) CheckResult {
-	client, err := codexapp.Start(ctx, "codex", "", codexapp.DefaultLimit)
+	executable := codexapp.Executable(ctx)
+	client, err := codexapp.Start(ctx, executable, "", codexapp.DefaultLimit)
 	if err != nil {
-		return checkProbeError(err, result)
+		result = checkProbeError(err, result)
+		switch {
+		case executable == "codex":
+		case errors.Is(err, fs.ErrPermission):
+			result.NextStep = fmt.Sprintf("Make the Codex executable %q executable", executable)
+		case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+			result.NextStep = fmt.Sprintf("Correct the Codex executable path %q", executable)
+		}
+		return result
 	}
 	defer client.Close()
 	var listed struct {

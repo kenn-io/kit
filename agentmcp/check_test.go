@@ -2,13 +2,17 @@ package agentmcp_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agentmcp"
+	"go.kenn.io/kit/agentsetup"
 	"go.kenn.io/kit/internal/codexapp/testserver"
 )
 
@@ -98,6 +102,52 @@ func TestCheckMissingAgent(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, agentmcp.CheckUnknown, result.State)
 			assert.Equal(t, tc.step, result.NextStep)
+		})
+	}
+}
+
+func TestCheckCodexSelectedExecutable(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("KIT_MCP_CHECK_HELPER", "codex")
+	t.Setenv("KIT_MCP_CHECK_REPLY", `{"data":[{"name":"example","tools":{"search":{}}}]}`)
+	server := agentmcp.Server{Command: "example"}
+	_, err = agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: server})
+	require.NoError(t, err)
+	ctx := agentsetup.WithCodexExecutable(t.Context(), executable)
+	result, err := agentmcp.Check(ctx, agentmcp.AgentCodex, "example", server)
+	require.NoError(t, err)
+	assert.Equal(t, agentmcp.CheckOK, result.State, result.Reason)
+	assert.Equal(t, 1, result.ToolCount)
+}
+
+func TestCheckCodexInvalidSelectedExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		name, next   string
+		unexecutable bool
+	}{
+		{"missing", "Correct the Codex executable path %q", false},
+		{"permission", "Make the Codex executable %q executable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unexecutable && runtime.GOOS == "windows" {
+				t.Skip("Unix executable permissions do not apply on Windows")
+			}
+			t.Setenv("CODEX_HOME", t.TempDir())
+			server := agentmcp.Server{Command: "example"}
+			_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: server})
+			require.NoError(t, err)
+			path := filepath.Join(t.TempDir(), "codex")
+			if tc.unexecutable {
+				require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0o600))
+			}
+			ctx := agentsetup.WithCodexExecutable(t.Context(), path)
+			result, err := agentmcp.Check(ctx, agentmcp.AgentCodex, "example", server)
+			require.NoError(t, err)
+			assert.Equal(t, agentmcp.CheckUnknown, result.State)
+			assert.Equal(t, fmt.Sprintf(tc.next, path), result.NextStep)
 		})
 	}
 }
