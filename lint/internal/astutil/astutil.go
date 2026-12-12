@@ -61,3 +61,75 @@ func ArgAt(call *ast.CallExpr, i int) ast.Expr {
 	}
 	return call.Args[i]
 }
+
+// TestingCallReceiver returns the receiver and argument offset for a method call.
+func TestingCallReceiver(pass *analysis.Pass, call *ast.CallExpr) (recv ast.Expr, argOffset int) {
+	if recv := MethodReceiver(pass, call); recv != nil {
+		return recv, 0
+	}
+	if len(call.Args) > 0 {
+		return call.Args[0], 1
+	}
+	return nil, 0
+}
+
+// IsTestingMethod reports whether a call invokes a named testing method.
+func IsTestingMethod(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection := pass.TypesInfo.Selections[sel]
+	if selection == nil {
+		return false
+	}
+	m, ok := selection.Obj().(*types.Func)
+	return ok && m.Pkg() != nil && m.Pkg().Path() == "testing" && slices.Contains(names, m.Name())
+}
+
+// MethodReceiver returns the receiver of a method value call.
+func MethodReceiver(pass *analysis.Pass, call *ast.CallExpr) ast.Expr {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	if tv, ok := pass.TypesInfo.Types[sel.X]; ok && tv.IsType() {
+		return nil
+	}
+	return sel.X
+}
+
+// NamedTypeInfo returns the package and name of a named type and whether it is a pointer.
+func NamedTypeInfo(typ types.Type) (pkgPath, name string, isPtr, ok bool) {
+	if typ == nil {
+		return "", "", false, false
+	}
+	typ = types.Unalias(typ)
+	if ptr, pOK := typ.(*types.Pointer); pOK {
+		isPtr = true
+		typ = types.Unalias(ptr.Elem())
+	}
+	named, nOK := typ.(*types.Named)
+	if !nOK || named.Obj().Pkg() == nil {
+		return "", "", false, false
+	}
+	return named.Obj().Pkg().Path(), named.Obj().Name(), isPtr, true
+}
+
+// IsTestingType reports whether typ is a named testing type in its usual form.
+func IsTestingType(typ types.Type, names ...string) bool {
+	pkg, name, isPtr, ok := NamedTypeInfo(typ)
+	if !ok || pkg != "testing" || !slices.Contains(names, name) {
+		return false
+	}
+	return (name == "T") == isPtr
+}
+
+// IdentObject returns the object defined or used by an identifier expression.
+func IdentObject(pass *analysis.Pass, expr ast.Expr) types.Object {
+	id, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok || id == nil || id.Name == "_" {
+		return nil
+	}
+	return pass.TypesInfo.ObjectOf(id)
+}

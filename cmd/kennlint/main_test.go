@@ -147,7 +147,7 @@ func TestRunAnalyzersAddsOptionalChecksOnlyOnRequest(t *testing.T) {
 			}
 			assert.Equal(t, tc.rest, rest)
 			assert.Contains(t, names, "errtext")
-			for _, name := range []string{"compatmarker", "detachedctx", "errcollapse", "literaltimeout", "logdrop"} {
+			for _, name := range []string{"cleanuporder", "compatmarker", "detachedctx", "errcollapse", "literaltimeout", "logdrop"} {
 				if tc.optional {
 					assert.Contains(t, names, name)
 				} else {
