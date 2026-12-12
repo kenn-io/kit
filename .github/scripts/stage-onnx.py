@@ -1,4 +1,4 @@
-"""Stage verified native runtime files beside kennembed, including notices."""
+"""Stage verified native runtime files beside kennembed, including notices and the HF shim."""
 import argparse
 import hashlib
 import io
@@ -6,6 +6,7 @@ import os
 import pathlib
 import platform
 import posixpath
+import re
 import shutil
 import subprocess
 import tarfile
@@ -30,6 +31,144 @@ def download(url: str, dest: pathlib.Path) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def extract_llama_headers(cache: pathlib.Path, llama_release: str) -> pathlib.Path:
+    """Download the llama.cpp source tarball for llama_release and extract headers needed by hfshim."""
+    hdr_root = cache / ('llama-headers-' + llama_release)
+    marker = hdr_root / '.ready'
+    if marker.exists():
+        return hdr_root
+    src_archive = cache / ('llama-src-' + llama_release + '.tar.gz')
+    download('https://github.com/ggml-org/llama.cpp/archive/refs/tags/' + llama_release + '.tar.gz', src_archive)
+    prefix = 'llama.cpp-' + llama_release + '/'
+    wanted_dirs = (prefix + 'include/', prefix + 'ggml/include/', prefix + 'common/')
+    tmp_root = pathlib.Path(tempfile.mkdtemp(prefix='.llama-headers-', dir=cache))
+    try:
+        with tarfile.open(src_archive) as tar:
+            for member in tar.getmembers():
+                if not member.isfile():
+                    continue
+                name = posixpath.normpath(member.name)
+                if not name.startswith(wanted_dirs):
+                    continue
+                if not (name.endswith('.h') or name.endswith('.hpp')):
+                    continue
+                rel = name[len(prefix):]
+                dest = tmp_root / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(tar.extractfile(member).read())
+        (tmp_root / '.ready').write_text(llama_release + '\n')
+        if hdr_root.exists():
+            shutil.rmtree(hdr_root)
+        os.replace(tmp_root, hdr_root)
+    except BaseException:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise
+    return hdr_root
+
+
+def build_hf_shim(target_os: str, target_arch: str, root: pathlib.Path, cache: pathlib.Path, llama_release: str) -> None:
+    """Compile the small C++ HF shim against llama.cpp headers and prebuilt libllama-common."""
+    shim_dir = pathlib.Path('embedserver/hfshim').resolve()
+    shim_cpp = shim_dir / 'hfshim.cpp'
+    if not shim_cpp.exists():
+        raise RuntimeError('missing HF shim source: ' + str(shim_cpp))
+    hdr_root = extract_llama_headers(cache, llama_release)
+    includes = [
+        str(hdr_root / 'include'),
+        str(hdr_root / 'ggml/include'),
+        str(hdr_root / 'common'),
+        str(shim_dir),
+    ]
+    if target_os == 'darwin':
+        out = root / 'libkennembed-hf.dylib'
+        cmd = [
+            'clang++', '-std=c++17', '-O2', '-fPIC', '-shared', '-fvisibility=hidden',
+            *[f'-I{inc}' for inc in includes],
+            str(shim_cpp),
+            str(root / 'libllama-common.1.dylib'),
+            str(root / 'libllama.1.dylib'),
+            '-Wl,-install_name,@rpath/libkennembed-hf.dylib',
+            '-Wl,-rpath,@loader_path',
+            '-o', str(out),
+        ]
+        subprocess.run(cmd, check=True)
+        return
+    if target_os == 'linux':
+        native_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'amd64'
+        if target_arch == native_arch:
+            cxx = 'g++'
+        elif target_arch == 'arm64':
+            cxx = 'aarch64-linux-gnu-g++'
+        else:
+            cxx = 'x86_64-linux-gnu-g++'
+        out = root / 'libkennembed-hf.so'
+        cmd = [
+            cxx, '-std=c++17', '-O2', '-fPIC', '-shared', '-fvisibility=hidden',
+            *[f'-I{inc}' for inc in includes],
+            str(shim_cpp),
+            str(root / 'libllama-common.so.1'),
+            str(root / 'libllama.so.1'),
+            '-Wl,-rpath,$ORIGIN',
+            '-o', str(out),
+        ]
+        subprocess.run(cmd, check=True)
+        return
+    if target_os == 'windows':
+        vswhere = pathlib.Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
+        installation = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-property', 'installationPath'], text=True).strip()
+        vcvars = pathlib.Path(installation) / 'VC/Auxiliary/Build/vcvarsall.bat'
+        vcvars_arch = 'amd64' if target_arch == 'amd64' else 'amd64_arm64'
+        machine = 'X64' if target_arch == 'amd64' else 'ARM64'
+        work = pathlib.Path(tempfile.mkdtemp(prefix='hfshim-win-', dir=cache))
+        try:
+            def run_msvc(command: str) -> str:
+                full = f'call "{vcvars}" {vcvars_arch} >nul && {command}'
+                return subprocess.check_output(['cmd', '/d', '/s', '/c', full], cwd=str(work), text=True)
+
+            libs = []
+            for dll_name in ('llama-common.dll', 'llama.dll'):
+                dll_path = root / dll_name
+                exports_txt = run_msvc(f'dumpbin /nologo /exports "{dll_path}"')
+                symbols = []
+                in_table = False
+                for line in exports_txt.splitlines():
+                    if 'ordinal' in line and 'hint' in line and 'name' in line:
+                        in_table = True
+                        continue
+                    if not in_table:
+                        continue
+                    if line.strip().startswith('Summary'):
+                        break
+                    m = re.match(r'^\s*\d+\s+[0-9A-Fa-f]+\s+(?:[0-9A-Fa-f]+\s+)?(\S+)', line)
+                    if m and m.group(1) != '[NONAME]':
+                        symbols.append(m.group(1))
+                if not symbols:
+                    raise RuntimeError('no exports found in ' + dll_name)
+                stem = dll_name[:-4]
+                def_file = work / (stem + '.def')
+                lib_file = work / (stem + '.lib')
+                def_file.write_text('LIBRARY ' + dll_name + '\nEXPORTS\n' + '\n'.join('  ' + s for s in symbols) + '\n')
+                run_msvc(f'lib /nologo /def:"{def_file}" /machine:{machine} /out:"{lib_file}"')
+                libs.append(f'"{lib_file}"')
+
+            out_dll = root / 'kennembed-hf.dll'
+            inc_flags = ' '.join(f'/I"{inc}"' for inc in includes)
+            run_msvc(
+                f'cl /nologo /std:c++17 /O2 /MD /EHsc /LD /DKENN_HF_BUILD {inc_flags} '
+                f'"{shim_cpp}" /Fo:"{work / "hfshim.obj"}" /Fe:"{out_dll}" '
+                f'/link /IMPLIB:"{work / "kennembed-hf.lib"}" {" ".join(libs)}'
+            )
+            # Clean any sidecar files MSVC writes beside the DLL.
+            for ext in ('.exp', '.lib'):
+                sidecar = root / ('kennembed-hf' + ext)
+                if sidecar.exists():
+                    sidecar.unlink()
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return
+    raise RuntimeError('unsupported HF shim OS: ' + target_os)
 
 
 # The package contains native libraries for every supported target.
@@ -69,21 +208,21 @@ with zipfile.ZipFile(archive) as source:
             raise RuntimeError('ONNX Runtime SHA-256 mismatch: ' + entry)
         (root / name).write_bytes(data)
 
-# Linux and Windows x64 run the text model on AMD/Intel GPUs (and NVIDIA
-# fallback) through llama.cpp's Vulkan build. ggml loads its Vulkan backend and
-# the best ggml-cpu-* library for the host at runtime. Apple silicon uses the
-# macOS build, which links its Metal backend directly. The installer skips
-# archive symlinks, so stage each library under the name its dependents load.
+# Every supported target runs all text embedding models through llama.cpp
+# (Metal on Apple silicon, CUDA/Vulkan on Linux/Windows, and ggml-cpu fallback
+# everywhere). Each bundle ships libllama, libllama-common, ggml backends, and
+# the small C++ HF shim linked against libllama-common.
 # Bumping llama_release requires updating llamaRelease in
 # internal/embedassets/packs.go in lockstep (the on-demand llama-cuda pack is
 # not staged here) and rechecking embedserver/llama.go's ABI layout (struct
 # sizes and field offsets against llama.h).
-llama_release = 'b13146'
+llama_release = 'b13171'
 llama = {
-    ('linux', 'amd64'): ('ubuntu-vulkan-x64.tar.gz', 'fddf8052d740f6c072e2deff3a9e8d8194a7f6a51ef57330d97eb7f51c3db331'),
-    ('linux', 'arm64'): ('ubuntu-vulkan-arm64.tar.gz', '7b801007e62dfe3bf4849838155e053adde77183c9f53cf0df4b6ece77999c17'),
-    ('darwin', 'arm64'): ('macos-arm64.tar.gz', 'e00958feecabd205a904fe6a3bab7083ec39bd47ee2915cb926d810cda1f8c32'),
-    ('windows', 'amd64'): ('win-vulkan-x64.zip', '58b409381586c749e74fca92e13223056a1723180e15600c27fc421a69b32257'),
+    ('linux', 'amd64'): ('ubuntu-vulkan-x64.tar.gz', '40233e459624654c2d05cc4e43df51c3072be4ac255e3d83e69380fe1a2708b0'),
+    ('linux', 'arm64'): ('ubuntu-vulkan-arm64.tar.gz', 'ca976ee4314b0555021d4592864b46f0529731bb13defbcd88d3b035d03c139f'),
+    ('darwin', 'arm64'): ('macos-arm64.tar.gz', '2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b'),
+    ('windows', 'amd64'): ('win-vulkan-x64.zip', '71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd'),
+    ('windows', 'arm64'): ('win-vulkan-arm64.zip', '4c2ad3b5f810514ab27c8ff7de22aa9d43df7abda6717867481056d79605c225'),
 }
 if (args.os, args.arch) in llama:
     flavor, expected = llama[(args.os, args.arch)]
@@ -95,6 +234,7 @@ if (args.os, args.arch) in llama:
     if args.os == 'windows':
         renames = {
             'llama.dll': 'llama.dll',
+            'llama-common.dll': 'llama-common.dll',
             'ggml.dll': 'ggml.dll',
             'ggml-base.dll': 'ggml-base.dll',
             'ggml-vulkan.dll': 'ggml-vulkan.dll',
@@ -107,21 +247,22 @@ if (args.os, args.arch) in llama:
                     continue
                 member_path = posixpath.normpath(info.filename)
                 out_name = renames.get(member_path)
-                if out_name is None and '/' not in member_path and member_path.startswith('ggml-cpu-') and member_path.endswith('.dll'):
+                if out_name is None and '/' not in member_path and (member_path == 'ggml-cpu.dll' or (member_path.startswith('ggml-cpu-') and member_path.endswith('.dll'))):
                     out_name = member_path
                 if out_name:
                     (root / out_name).write_bytes(source.read(info))
                     staged.add(out_name)
-        if not set(renames.values()) <= staged or not any(name.startswith('ggml-cpu-') for name in staged):
+        if not set(renames.values()) <= staged or not any(name == 'ggml-cpu.dll' or name.startswith('ggml-cpu-') for name in staged):
             raise RuntimeError('llama.cpp archive is missing libraries: ' + archive.name)
     else:
         prefix = 'llama-' + llama_release + '/'
         if args.os == 'darwin':
-            renames = {prefix + name + '.' + version + '.dylib': name + '.1.dylib' for name, version in [('libllama', '1.1.1'), ('libggml', '1.2.0'), ('libggml-base', '1.2.0'), ('libggml-cpu', '1.2.0'), ('libggml-blas', '1.2.0'), ('libggml-metal', '1.2.0'), ('libggml-rpc', '1.2.0')]}
+            renames = {prefix + name + '.' + version + '.dylib': name + '.1.dylib' for name, version in [('libllama', '1.1.1'), ('libllama-common', '1.1.1'), ('libggml', '1.2.0'), ('libggml-base', '1.2.0'), ('libggml-cpu', '1.2.0'), ('libggml-blas', '1.2.0'), ('libggml-metal', '1.2.0'), ('libggml-rpc', '1.2.0')]}
             renames[prefix + 'LICENSE'] = 'llama.cpp-LICENSE'
         else:
             renames = {
                 prefix + 'libllama.so.1.1.1': 'libllama.so.1',
+                prefix + 'libllama-common.so.1.1.1': 'libllama-common.so.1',
                 prefix + 'libggml.so.1.2.0': 'libggml.so.1',
                 prefix + 'libggml-base.so.1.2.0': 'libggml-base.so.1',
                 prefix + 'libggml-vulkan.so': 'libggml-vulkan.so',
@@ -158,6 +299,7 @@ if (args.os, args.arch) in llama:
         with tarfile.open(fileobj=io.BytesIO(payload)) as source:
             (root / 'libgomp.so.1').write_bytes(source.extractfile('lib/libgomp.so.1.0.0').read())
         shutil.copy2(pathlib.Path('.github/licenses') / 'libgomp-LICENSE', root / 'libgomp-LICENSE')
+    build_hf_shim(args.os, args.arch, root, cache, llama_release)
 if args.os == 'windows':
     # Use the licensed Visual Studio redistribution files, never System32 copies.
     vswhere = pathlib.Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'

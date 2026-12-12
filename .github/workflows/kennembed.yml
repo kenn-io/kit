@@ -32,6 +32,11 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+      - name: Install Linux arm64 cross-compiler for HF shim
+        if: matrix.os == 'linux'
+        run: |
+          .github/actions/kit-retry/kit-retry 3 5 sudo apt-get update
+          .github/actions/kit-retry/kit-retry 3 5 sudo apt-get install -y --no-install-recommends g++-aarch64-linux-gnu
       - name: Build both architectures and package runtime dependencies
         shell: python
         run: |
