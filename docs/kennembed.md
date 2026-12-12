@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T02:13:33Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-12T03:49:17Z" }
 ---
 
 # Installing the local embedding server
@@ -29,7 +29,7 @@ Clients can name a text model in four ways in the `model` field of `/v1/embeddin
 
 1. **Default aliases:** `nomic-embed-text`, `nomic-embed-text:latest`, and `nomic-embed-text:v1.5` resolve to `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` (or to the configured default override).
 2. **Hugging Face reference (`<user>/<repo>[:quant]`):** Resolved and downloaded through `llama.cpp`'s own `libllama-common` downloader (`common/download.h` and `common/hf-cache.h` at `b13171`) via a small C shim library (`libkennembed-hf`) shipped beside `libllama`. Behavior—quant tag resolution, default quant selection, split GGUFs, SHA-256 verification, and cache layout—matches `llama-server -hf` identically. A model fetched by `llama-server -hf X` is found offline by `kennembed`, and vice versa.
-3. **Local file path (any extension or extensionless):** Any file path on disk (for example `/models/model.gguf`, a split GGUF first shard `model-00001-of-00002.gguf`, or an extensionless Ollama blob `blobs/sha256-<hex>`). Files are identified by the 4-byte `GGUF` magic header rather than by filename extension; non-GGUF files are rejected with a clear error. Local paths bypass the Hugging Face shim completely and require no network.
+3. **Local file path (any extension or extensionless):** Any file path on disk (for example `/models/model.gguf`, a split GGUF first shard `model-00001-of-00002.gguf`, or an extensionless Ollama blob `blobs/sha256-<hex>`). Files are identified by the 4-byte `GGUF` magic header rather than by filename extension; non-GGUF files are rejected with a clear error. On Windows, network share paths (`\\server\share\...`, `//server/share/...`) are refused with HTTP 400 before any file access, so a request cannot make the server send your Windows credentials to another machine; copy the model to a local disk instead. Local paths bypass the Hugging Face shim completely and require no network.
 4. **Ollama local store (`ollama:<name>[:tag]`):** Resolves models straight from Ollama's local store, read-only and in place, with no running Ollama server required. Follows Ollama's manifest and name parsing rules (default registry `registry.ollama.ai`, default namespace `library`, implicit `:latest` tag, `hf.co/...` names, `manifests-v2` and legacy `manifests`, `application/vnd.ollama.image.model` layer, and `blobs/sha256-<hex>`). Reads `OLLAMA_MODELS` and defaults to `~/.ollama/models`. `kennembed` never writes to, locks, or copies into Ollama's store. Non-GGUF model layers (such as safetensors or MLX weights) are rejected with a clear error.
 
 To override the default text model served for the `nomic-embed-text*` aliases at runtime, set one of:

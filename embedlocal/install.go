@@ -507,7 +507,7 @@ func prefetchModelRef(opts InstallOptions) string {
 		return ""
 	}
 	if def := strings.TrimSpace(opts.DefaultModel); def != "" {
-		if embedassets.IsOllamaRef(def) || embedassets.LooksLikeLocalPath(def) || embedassets.IsExistingLocalFile(def) {
+		if embedassets.IsOllamaRef(def) || isLocalModel(def) {
 			return ""
 		}
 		if embedassets.IsDefaultTextAlias(def) || def == embedassets.DefaultTextHFRef {
@@ -518,11 +518,16 @@ func prefetchModelRef(opts InstallOptions) string {
 		return ""
 	}
 	if mod := strings.TrimSpace(opts.Model); mod != "" {
-		if embedassets.IsOllamaRef(mod) || embedassets.LooksLikeLocalPath(mod) || embedassets.IsExistingLocalFile(mod) {
+		if embedassets.IsOllamaRef(mod) || isLocalModel(mod) {
 			return ""
 		}
 	}
 	return embedassets.DefaultTextHFRef
+}
+
+func isLocalModel(ref string) bool {
+	_, ok, _ := embedassets.LocalModelPath(ref)
+	return ok
 }
 
 func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {
@@ -555,8 +560,11 @@ func validateLocalOverride(defaultModel string) error {
 		_, err := embedassets.ResolveOllamaModel("", trimmed)
 		return err
 	}
-	if embedassets.LooksLikeLocalPath(trimmed) || embedassets.IsExistingLocalFile(trimmed) {
-		return embedassets.ValidateGGUFFile(trimmed)
+	if path, ok, err := embedassets.LocalModelPath(trimmed); ok {
+		if err != nil {
+			return err
+		}
+		return embedassets.ValidateGGUFFile(path)
 	}
 	if embedassets.IsValidHFRef(trimmed) {
 		return nil

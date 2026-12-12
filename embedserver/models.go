@@ -129,11 +129,8 @@ func canonicalTextSlotKey(name, defaultOverride string) string {
 			return embedassets.DefaultTextHFRef
 		}
 	}
-	if embedassets.LooksLikeLocalPath(trimmed) || embedassets.IsExistingLocalFile(trimmed) {
-		if abs, err := filepath.Abs(trimmed); err == nil {
-			return filepath.Clean(abs)
-		}
-		return filepath.Clean(trimmed)
+	if path, ok, err := embedassets.LocalModelPath(trimmed); ok && err == nil {
+		return path
 	}
 	return trimmed
 }

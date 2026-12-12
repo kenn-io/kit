@@ -196,12 +196,14 @@ func resolveTextModelPath(ctx context.Context, library, defaultOverride, name st
 	if embedassets.IsOllamaRef(ref) {
 		return embedassets.ResolveOllamaModel("", ref)
 	}
-	if embedassets.LooksLikeLocalPath(ref) || embedassets.IsExistingLocalFile(ref) {
-		localPath := ref
+	if localPath, ok, err := embedassets.LocalModelPath(ref); ok {
+		if err != nil {
+			return "", err
+		}
 		if err := embedassets.ValidateGGUFFile(localPath); err != nil {
 			return "", err
 		}
-		return filepath.Abs(localPath)
+		return localPath, nil
 	}
 	if !embedassets.IsValidHFRef(ref) {
 		return "", fmt.Errorf("invalid model reference %q", name)

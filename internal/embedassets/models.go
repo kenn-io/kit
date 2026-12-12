@@ -218,7 +218,10 @@ func ValidTextModelName(name string) bool {
 		_, err := ParseOllamaName(name)
 		return err == nil
 	}
-	return LooksLikeLocalPath(name) || IsExistingLocalFile(name) || IsValidHFRef(name)
+	if _, ok, err := LocalModelPath(name); ok {
+		return err == nil
+	}
+	return IsValidHFRef(name)
 }
 
 // CurrentModelAssets returns the pinned catalog assets for name on the running platform.

@@ -170,6 +170,17 @@ func TestHandlerRejectsBeforeInference(t *testing.T) {
 	assert.Empty(t, e.inputs)
 }
 
+func TestHandlerRejectsNetworkShareModelPath(t *testing.T) {
+	e := new(fakeEngine)
+	h := &handler{engine: e, gate: make(chan struct{}, 1)}
+	recorder := httptest.NewRecorder()
+	body := `{"model":"\\\\server\\share\\m.gguf","input":"x"}`
+	h.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(body)))
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "model path")
+	assert.Empty(t, e.inputs)
+}
+
 func TestHandlerAcceptsOllamaRequestBodies(t *testing.T) {
 	for _, tc := range []struct{ name, body, text string }{
 		{"lone surrogate", `{"model":"nomic-embed-text","input":"cut \ud83d"}`, "cut \ufffd"},
