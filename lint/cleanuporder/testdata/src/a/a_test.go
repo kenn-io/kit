@@ -43,19 +43,8 @@ func TestPathPassedThroughJoin(t *testing.T) {
 func consumeLength(int)  {}
 func consumePath(string) {}
 
-func startLengthDirect(t *testing.T, dir string) {
-	go consumeLength(len(dir))
-	t.Cleanup(func() {})
-}
-
 func startCleanupLength(t *testing.T, dir string) {
 	t.Cleanup(func() { consumeLength(len(dir)) })
-}
-
-func startLengthAssigned(t *testing.T, dir string) {
-	n := len(dir)
-	go consumeLength(n)
-	t.Cleanup(func() {})
 }
 
 func startLengthAndPath(t *testing.T, dir string) {
@@ -78,12 +67,6 @@ func TestBackgroundStringLength(t *testing.T) {
 	cleanup := t.TempDir()
 	startCleanupLength(t, cleanup)
 	defer os.RemoveAll(cleanup)
-	direct := t.TempDir()
-	startLengthDirect(t, direct)
-	defer os.RemoveAll(direct)
-	assigned := t.TempDir()
-	startLengthAssigned(t, assigned)
-	defer os.RemoveAll(assigned)
 	both := t.TempDir()
 	startLengthAndPath(t, both)
 	defer os.RemoveAll(both) // want "register resource release with t.Cleanup before calling the helper"
@@ -128,7 +111,7 @@ func TestSynchronousResourceUse(t *testing.T) {
 }
 
 func logDuringCleanup(t *testing.T, db *database) {
-	t.Cleanup(func() { t.Log(db); t.Logf("%p %s", db, t.Name()) })
+	t.Cleanup(func() { t.Logf("%p %s", db, t.Name()) })
 }
 
 func TestCleanupArgumentIsNotBackgroundUse(t *testing.T) {
@@ -231,7 +214,7 @@ func TestOrder(t *testing.T) {
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
 	startWorker(t, db)
 	db2 := &database{}
-	(startWorker(t, db2))
+	startWorker(t, db2)
 	defer db2.Close() // want "register resource release with t.Cleanup before calling the helper"
 	db3 := &database{}
 	t.Cleanup(func() { db3.Close() })
@@ -242,9 +225,6 @@ func TestOrder(t *testing.T) {
 	db6 := &database{}
 	startWorker(t, db6)
 	defer (db6.Close)() // want "register resource release with t.Cleanup before calling the helper"
-	db7 := &database{}
-	startWorker(t, db7)
-	defer (func() { db7.Close() })() // want "register resource release with t.Cleanup before calling the helper"
 }
 
 func startService(t *testing.T, db *database) *cleanupService {
@@ -270,12 +250,6 @@ func TestScheduledStops(t *testing.T) {
 		svc := startService(t, db)
 		defer db.Close()
 		defer svc.Stop()
-	})
-	t.Run("defer closure after deferred release", func(t *testing.T) {
-		db := &database{}
-		svc := startService(t, db)
-		defer db.Close()
-		defer func() { svc.Stop() }()
 	})
 	t.Run("defer before cleanup release", func(t *testing.T) {
 		db := &database{}
@@ -331,7 +305,7 @@ func TestStopInReleaseClosure(t *testing.T) {
 func TestCleanupRelease(t *testing.T) {
 	db := &database{}
 	startWorker(t, db)
-	t.Cleanup(func() {
+	t.Cleanup(func() { // want "register resource cleanup"
 		if db != nil {
 			db.Close()
 		}

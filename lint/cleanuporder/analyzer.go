@@ -276,8 +276,15 @@ func ifInit(stmt ast.Stmt) ast.Stmt {
 // nestedStatementCalls returns the calls in a statement, skipping the right
 // operand of && and || unless all is set.
 func nestedStatementCalls(stmt ast.Stmt, all bool) []*ast.CallExpr {
-	switch stmt = ifInit(stmt); stmt.(type) {
+	if !all {
+		stmt = ifInit(stmt)
+	}
+	switch stmt.(type) {
 	case *ast.ExprStmt, *ast.AssignStmt:
+	case *ast.IfStmt:
+		if !all {
+			return nil
+		}
 	default:
 		return nil
 	}
