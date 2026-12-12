@@ -3,11 +3,18 @@ package embedserver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
 )
 
@@ -295,6 +302,48 @@ func TestSelectFaceEngineOrderAndFallbackLog(t *testing.T) {
 			} else {
 				assert.Empty(t, log.String())
 			}
+		})
+	}
+}
+
+func TestServerDiscoversLateGPUPacks(t *testing.T) {
+	dir := t.TempDir()
+	library := filepath.Join(dir, "libonnxruntime.so")
+	require.NoError(t, os.WriteFile(library, nil, 0o600))
+	probe := embedgpu.Report{GOOS: "linux", GOARCH: "amd64", NVIDIA: embedgpu.NVIDIA{Driver: "580.88", CUDADriver: 13000, Devices: []embedgpu.Device{{Index: 0, CC: "8.9"}}}}
+	m, err := openModelsWithProbe(t.Context(), dir, library, "", probe, io.Discard)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, m.Close()) }()
+	for _, name := range []string{packLlamaCUDA, packTensorRTRTX} {
+		t.Run(name, func(t *testing.T) {
+			_, err := m.env.packLibrary(name)
+			require.Error(t, err)
+			pack, ok := embedassets.GPUPackByName(name, probe.GOOS, probe.GOARCH)
+			require.True(t, ok)
+			dst := embedassets.GPUPackDir(dir, name)
+			require.NoError(t, os.MkdirAll(dst, 0o700))
+			manifest := embedassets.PackManifest{Schema: 1, Pack: name, Kind: pack.Kind, Library: pack.Library, ArchiveDigests: pack.ArchiveDigests()}
+			files := pack.ExtractFiles
+			if len(files) == 0 {
+				files = []string{pack.Library}
+			}
+			for _, file := range files {
+				data := []byte("library")
+				manifest.Files = append(manifest.Files, embedassets.Asset{Name: file, Size: int64(len(data)), Digest: fmt.Sprintf("%x", sha256.Sum256(data))})
+				require.NoError(t, os.WriteFile(filepath.Join(dst, file), data, 0o600))
+			}
+			raw, err := json.Marshal(manifest)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dst, "manifest.json"), raw, 0o600))
+			// Publishing a corrupt pack must not poison the next load either.
+			lib := filepath.Join(dst, pack.Library)
+			require.NoError(t, os.WriteFile(lib, []byte("corrupt"), 0o600))
+			_, err = m.env.packLibrary(name)
+			require.Error(t, err)
+			require.NoError(t, os.WriteFile(lib, []byte("library"), 0o600))
+			path, err := m.env.packLibrary(name)
+			require.NoError(t, err)
+			assert.Equal(t, lib, path)
 		})
 	}
 }

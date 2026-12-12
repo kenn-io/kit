@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,6 +79,18 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 		return planPacksFromList(bundle, []embedassets.GPUPack{pack}), nil
 	}
 
+	noPrompt, err := installWithPackPlanner(t.Context(), InstallOptions{DataDir: dir}, server.Client(), nil, []embedassets.Asset{modelAsset}, planner)
+	require.NoError(t, err)
+	assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackNeedsApproval}, noPrompt.GPUPack)
+	promptErr := errors.New("prompt unavailable")
+	failed, err := installWithPackPlanner(t.Context(), InstallOptions{
+		DataDir: dir,
+		Confirm: func(context.Context, int64) (bool, error) { return false, promptErr },
+	}, server.Client(), nil, []embedassets.Asset{modelAsset}, planner)
+	require.NoError(t, err)
+	assert.Equal(t, GPUPackFailed, failed.GPUPack.Status)
+	require.ErrorIs(t, failed.GPUPack.Err, promptErr)
+
 	// Declining pack download keeps the base bundle usable without downloading.
 	var confirmedSize int64
 	inst, err := installWithPackPlanner(t.Context(), InstallOptions{
@@ -89,6 +102,7 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 	}, server.Client(), nil, []embedassets.Asset{modelAsset}, planner)
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(pinned, embedassets.ExecutableName()), inst.Executable)
+	assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackDeclined}, inst.GPUPack)
 	assert.Equal(t, pack.TotalSize(), confirmedSize)
 	assert.Equal(t, 0, hits)
 
@@ -100,11 +114,12 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(pinned, embedassets.ExecutableName()), inst.Executable)
 	assert.Equal(t, 1, hits)
+	assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackInstalled}, inst.GPUPack)
 	_, err = embedassets.VerifyPack(pinned, pack)
 	require.NoError(t, err)
 
 	// Second install finds the verified pack cached offline without prompting.
-	_, err = installWithPackPlanner(t.Context(), InstallOptions{
+	inst, err = installWithPackPlanner(t.Context(), InstallOptions{
 		DataDir: dir,
 		Confirm: func(context.Context, int64) (bool, error) {
 			require.FailNow(t, "cached verified pack must not prompt")
@@ -112,6 +127,7 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 		},
 	}, server.Client(), nil, []embedassets.Asset{modelAsset}, planner)
 	require.NoError(t, err)
+	assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackCached}, inst.GPUPack)
 	assert.Equal(t, 1, hits)
 }
 
@@ -255,8 +271,10 @@ func TestInstallProgressCountsAndDropsGPUPackBytes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		packFails bool
+		decline   bool
 	}{
 		{name: "fresh install with approved pack"},
+		{name: "fresh install with declined pack", decline: true},
 		{name: "fresh install with failed pack", packFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,7 +313,7 @@ func TestInstallProgressCountsAndDropsGPUPackBytes(t *testing.T) {
 				DataDir: dir,
 				Confirm: func(_ context.Context, size int64) (bool, error) {
 					confirms = append(confirms, size)
-					return true, nil
+					return len(confirms) == 1 || !tc.decline, nil
 				},
 				Progress: func(done, total int64) {
 					reports = append(reports, [2]int64{done, total})
@@ -307,6 +325,12 @@ func TestInstallProgressCountsAndDropsGPUPackBytes(t *testing.T) {
 
 			require.NotEmpty(t, reports)
 			baseTotal := reports[0][1]
+			if tc.decline {
+				assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackDeclined}, inst.GPUPack)
+				assert.Equal(t, [2]int64{baseTotal, baseTotal}, reports[len(reports)-1])
+				assert.NoDirExists(t, embedassets.GPUPackDir(filepath.Dir(inst.Executable), pack.Name))
+				return
+			}
 			sawIncreasedTotal := false
 			for _, r := range reports {
 				assert.LessOrEqual(t, r[0], r[1], "downloaded must never exceed total: %v", reports)
@@ -319,10 +343,13 @@ func TestInstallProgressCountsAndDropsGPUPackBytes(t *testing.T) {
 			last := reports[len(reports)-1]
 			assert.Equal(t, last[0], last[1], "successful install must end with downloaded == total: %v", reports)
 			if tc.packFails {
+				assert.Equal(t, GPUPackFailed, inst.GPUPack.Status)
+				require.Error(t, inst.GPUPack.Err)
 				assert.Equal(t, baseTotal, last[1], "failed pack bytes must be dropped from total")
 				_, verifyErr := embedassets.VerifyPack(filepath.Dir(inst.Executable), pack)
 				require.Error(t, verifyErr)
 			} else {
+				assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackInstalled}, inst.GPUPack)
 				assert.Equal(t, baseTotal+pack.TotalSize(), last[1])
 				_, verifyErr := embedassets.VerifyPack(filepath.Dir(inst.Executable), pack)
 				require.NoError(t, verifyErr)
@@ -342,4 +369,6 @@ func TestInstallFallbackWhenBundleLacksProbeGPU(t *testing.T) {
 	}, client, bundle, assets)
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(dir, "bin", embedassets.BundleTag, embedassets.ExecutableName()), inst.Executable)
+	assert.Equal(t, GPUPackFailed, inst.GPUPack.Status)
+	require.ErrorContains(t, inst.GPUPack.Err, "probe GPU")
 }

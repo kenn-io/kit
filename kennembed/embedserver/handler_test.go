@@ -19,6 +19,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedconfig"
 )
 
 type fakeEngine struct {
@@ -252,7 +254,7 @@ func TestHandlerRunsRequestsBetweenBatchItems(t *testing.T) {
 	})
 }
 
-func TestHandlerEncodeFailure(t *testing.T) {
+func TestHandlerRejectsNonfiniteInference(t *testing.T) {
 	e := &fakeEngine{run: func(context.Context, string) ([]float32, int, error) {
 		vector := make([]float32, 768)
 		vector[0] = float32(math.NaN())
@@ -262,7 +264,7 @@ func TestHandlerEncodeFailure(t *testing.T) {
 	h := &handler{engine: e, gate: make(chan struct{}, 1)}
 	h.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"nomic-embed-text","input":"x"}`)))
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
-	assert.Equal(t, "encode failed\n", recorder.Body.String())
+	assert.Equal(t, "inference failed\n", recorder.Body.String())
 }
 
 func TestHandlerLargeBatch(t *testing.T) {
@@ -362,4 +364,30 @@ func (w *blockedResponseWriter) Write(p []byte) (int, error) {
 	w.once.Do(func() { close(w.entered) })
 	<-w.release
 	return w.ResponseRecorder.Write(p)
+}
+
+func TestRejectInvalidOutputAfterShortening(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first float32
+	}{
+		{"zero prefix", 0}, {"nonfinite", float32(math.NaN())}, {"infinite", float32(math.Inf(1))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := newLocal(&fakeEngine{dims: 2, run: func(context.Context, string) ([]float32, int, error) { return []float32{tc.first, 1}, 1, nil }})
+			defer func() { require.NoError(t, local.Close()) }()
+			_, err := local.Encode(t.Context(), 1, []embedclient.Input{{Role: embedconfig.RoleQuery, Text: "x"}})
+			require.ErrorIs(t, err, errInvalidEmbedding)
+			kit := httptest.NewRecorder()
+			body := strings.NewReader(`{"model":"nomic-embed-text","dimensions":1,"inputs":[{"role":"query","text":"x"}]}`)
+			localModelHandler(local).ServeHTTP(kit, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embed", body))
+			assert.Equal(t, http.StatusInternalServerError, kit.Code)
+			assert.Contains(t, kit.Body.String(), "internal_error")
+			for _, encoding := range []string{"float", "base64"} {
+				rec := httptest.NewRecorder()
+				local.h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "POST", "/v1/embeddings", strings.NewReader(`{"input":"x","dimensions":1,"encoding_format":"`+encoding+`"}`)))
+				assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+			}
+		})
+	}
 }

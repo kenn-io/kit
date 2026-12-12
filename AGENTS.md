@@ -102,6 +102,10 @@ provider workflows to this repo unless the package already owns that concern.
 - Prefer table tests when they make input and expected behavior clearer.
 - Use `t.TempDir()` for files created by tests unless the test specifically
   needs a fixed OS temp path to exercise permissions or runtime-dir behavior.
+- Stop a worker, watcher, or server and wait for it to exit in a `t.Cleanup`
+  registered after the cleanups that remove its temp directory and close its
+  database, so it runs before them. Remove that directory and close that
+  database in a `t.Cleanup` too, since a `defer` runs before every cleanup.
 - Tests must not depend on the user's git config, global credentials, real
   repositories, home directory state, or live provider availability.
 - Use `hometest.Isolate` to redirect the home directory, and

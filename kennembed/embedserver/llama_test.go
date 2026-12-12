@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -274,21 +275,22 @@ func fakeLlamaAPI() (*llamaAPI, llamaDevice) {
 			nextCtx++
 			return nextCtx
 		},
-		modelVocab:    func(uintptr) uintptr { return 77 },
-		ctxTrain:      func(uintptr) int32 { return 2048 },
-		embeddingSize: func(uintptr) int32 { return 3 },
-		hasEncoder:    func(uintptr) bool { return true },
-		hasDecoder:    func(uintptr) bool { return false },
-		poolingType:   func(uintptr) int32 { return llamaPoolingMean },
-		getMemory:     func(uintptr) uintptr { return 0x88 },
-		memoryClear:   func(uintptr, bool) {},
-		freeContext:   func(uintptr) {},
-		freeModel:     func(uintptr) {},
-		encode:        func(uintptr, llamaBatch) int32 { return 0 },
-		decode:        func(uintptr, llamaBatch) int32 { return 0 },
-		vocabBOS:      func(uintptr) int32 { return 101 },
-		vocabEOS:      func(uintptr) int32 { return 102 },
-		vocabSEP:      func(uintptr) int32 { return 102 },
+		modelVocab:  func(uintptr) uintptr { return 77 },
+		ctxTrain:    func(uintptr) int32 { return 2048 },
+		outputWidth: func(uintptr) int32 { return 3 },
+		modelMeta:   func(uintptr, string, *byte, uintptr) int32 { return -1 },
+		hasEncoder:  func(uintptr) bool { return true },
+		hasDecoder:  func(uintptr) bool { return false },
+		poolingType: func(uintptr) int32 { return llamaPoolingMean },
+		getMemory:   func(uintptr) uintptr { return 0x88 },
+		memoryClear: func(uintptr, bool) {},
+		freeContext: func(uintptr) {},
+		freeModel:   func(uintptr) {},
+		encode:      func(uintptr, llamaBatch) int32 { return 0 },
+		decode:      func(uintptr, llamaBatch) int32 { return 0 },
+		vocabBOS:    func(uintptr) int32 { return 101 },
+		vocabEOS:    func(uintptr) int32 { return 102 },
+		vocabSEP:    func(uintptr) int32 { return 102 },
 		tokenize: func(_ uintptr, _ *byte, textLen int32, out *int32, maxOut int32, _ bool, _ bool) int32 {
 			n := max(textLen, 1)
 			if maxOut < n {
@@ -355,7 +357,7 @@ func TestLlamaTextLifecycleAndErrors(t *testing.T) {
 		for _, size := range []int32{0, -1} {
 			api, dev := fakeLlamaAPI()
 			var freedModels int
-			api.embeddingSize = func(uintptr) int32 { return size }
+			api.outputWidth = func(uintptr) int32 { return size }
 			api.freeModel = func(uintptr) { freedModels++ }
 			_, err := newLlamaText(api, dev, "model.gguf", 0)
 			require.ErrorContains(t, err, "invalid embedding size")
@@ -671,38 +673,106 @@ func TestLlamaTokenizeFromGGUF(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []int{2}, ids)
 	})
+}
 
-	t.Run("long n_ctx_train is capped to llamaMaxContextCap and batchTokens respects tunable cap", func(t *testing.T) {
+func TestLlamaContextGrowth(t *testing.T) {
+	t.Run("batch budget does not shorten individual inputs", func(t *testing.T) {
 		api, dev := fakeLlamaAPI()
-		api.ctxTrain = func(uintptr) int32 { return 262144 }
-		api.hasEncoder = func(uintptr) bool { return false }
-		api.hasDecoder = func(uintptr) bool { return true }
-		api.poolingType = func(uintptr) int32 { return llamaPoolingLast }
-		var gotNCtx, gotNUBatch uint32
-		api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
-			gotNCtx = p.getUint32(contextNCtx)
-			gotNUBatch = p.getUint32(contextNUBatch)
-			return 101
-		}
+		api.ctxTrain = func(uintptr) int32 { return 8192 }
 		text, err := newLlamaText(api, dev, "long.gguf", 1024)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, text.Close()) }()
-		assert.Equal(t, uint32(llamaMaxContextCap), gotNCtx)
-		assert.Equal(t, uint32(llamaCausalUBatchCap), gotNUBatch)
 		assert.Equal(t, 1024, text.batchTokens())
+		ids, err := text.tokenize(strings.Repeat("x", 9000))
+		require.NoError(t, err)
+		assert.Len(t, ids, 8192)
 	})
 
-	t.Run("non-causal decoder clamps maxTokens to n_ubatch", func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		encode, causal bool
+		pool           int32
+	}{
+		{"encoder", true, false, llamaPoolingMean},
+		{"bidirectional decoder", false, false, llamaPoolingMean},
+		{"causal last token", false, true, llamaPoolingLast},
+		{"causal mean", false, true, llamaPoolingMean},
+	} {
+		t.Run(tc.name+" grows to fit a long input", func(t *testing.T) {
+			api, dev := fakeLlamaAPI()
+			dev.isCPU = true // Reuse the same worker for all three requests.
+			api.ctxTrain = func(uintptr) int32 { return 40960 }
+			api.hasEncoder = func(uintptr) bool { return tc.encode }
+			api.hasDecoder = func(uintptr) bool { return !tc.encode }
+			api.poolingType = func(uintptr) int32 { return tc.pool }
+			api.getCausalAttn = func(uintptr) bool { return tc.causal }
+			var params []llamaContextParams
+			var freed []uintptr
+			api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
+				params = append(params, p)
+				return uintptr(len(params))
+			}
+			api.freeContext = func(h uintptr) { freed = append(freed, h) }
+			var sizes []int32
+			run := func(h uintptr, b llamaBatch) int32 {
+				p := params[h-1]
+				sizes = append(sizes, b.tokenCount)
+				assert.GreaterOrEqual(t, p.getUint32(contextNCtx), uint32(b.tokenCount))
+				assert.GreaterOrEqual(t, p.getUint32(contextNBatch), uint32(b.tokenCount))
+				if tc.causal && tc.pool == llamaPoolingLast {
+					assert.LessOrEqual(t, p.getUint32(contextNUBatch), uint32(2048))
+				} else {
+					assert.GreaterOrEqual(t, p.getUint32(contextNUBatch), uint32(b.tokenCount))
+				}
+				return 0
+			}
+			api.encode, api.decode = run, run
+			v := [3]float32{1, 2, 3}
+			api.sequenceEmbed = func(uintptr, int32) unsafe.Pointer { return unsafe.Pointer(&v[0]) }
+			text, err := newLlamaText(api, dev, "long.gguf", 0)
+			require.NoError(t, err)
+			require.Len(t, params, 1)
+			assert.Less(t, params[0].getUint32(contextNCtx), uint32(40960))
+			for _, n := range []int{35000, 35000, 17} {
+				ids, err := text.tokenize(strings.Repeat("x", n))
+				require.NoError(t, err)
+				_, err = text.infer(t.Context(), ids)
+				require.NoError(t, err)
+			}
+			assert.Equal(t, []int32{35000, 35000, 17}, sizes)
+			assert.Len(t, params, 2)
+			assert.Equal(t, []uintptr{1}, freed)
+			require.NoError(t, text.Close())
+			assert.Equal(t, []uintptr{1, 2}, freed)
+		})
+	}
+	t.Run("failed growth preserves the short context", func(t *testing.T) {
 		api, dev := fakeLlamaAPI()
-		api.ctxTrain = func(uintptr) int32 { return 262144 }
-		api.hasEncoder = func(uintptr) bool { return false }
-		api.hasDecoder = func(uintptr) bool { return true }
-		api.poolingType = func(uintptr) int32 { return llamaPoolingMean }
-		api.getCausalAttn = func(uintptr) bool { return false }
-		text, err := newLlamaText(api, dev, "nemotron.gguf", 0)
+		dev.isCPU = true
+		api.ctxTrain = func(uintptr) int32 { return 8192 }
+		api.initContext = func(_ uintptr, p llamaContextParams) uintptr {
+			if p.getUint32(contextNCtx) > 2048 {
+				return 0
+			}
+			return 7
+		}
+		var freed []uintptr
+		api.freeContext = func(h uintptr) { freed = append(freed, h) }
+		v := [3]float32{1, 2, 3}
+		api.sequenceEmbed = func(h uintptr, _ int32) unsafe.Pointer {
+			assert.Equal(t, uintptr(7), h)
+			return unsafe.Pointer(&v[0])
+		}
+		text, err := newLlamaText(api, dev, "long.gguf", 0)
 		require.NoError(t, err)
-		defer func() { require.NoError(t, text.Close()) }()
-		assert.Equal(t, llamaCausalUBatchCap, text.maxTokens)
+		_, err = text.infer(t.Context(), make([]int, 3000))
+		require.ErrorContains(t, err, "3000")
+		assert.Empty(t, freed)
+		got, err := text.infer(t.Context(), []int{1})
+		require.NoError(t, err)
+		assert.Equal(t, v[:], got)
+		require.NoError(t, text.Close())
+		assert.Equal(t, []uintptr{7}, freed)
 	})
 }
 
@@ -1032,7 +1102,7 @@ func TestNativeGPUParity(t *testing.T) {
 		sample.AssertParity(t, left)
 		cosine, difference := compareUnit(left, right)
 		worst, deviation = min(worst, cosine), max(deviation, difference)
-		// docs/kennembed.md promises this bound for index compatibility.
+		// The default Nomic fixture has a stricter bound than the general CPU/GPU target.
 		assert.GreaterOrEqual(t, cosine, 0.9999, "%.60s", sample.Input)
 	}
 	t.Logf("GPU against CPU: minimum cosine %.7f, maximum normalized component difference %.6f", worst, deviation)
@@ -1053,4 +1123,68 @@ func compareUnit(a, b []float32) (float64, float64) {
 		difference = max(difference, math.Abs(float64(a[i])/left-float64(b[i])/right))
 	}
 	return dot / (left * right), difference
+}
+
+// testdata/projected.gguf is a synthetic one-layer BERT with an eight-token
+// vocabulary, eight hidden units and two stacked identity matrices for its
+// output projection. No pretrained weights or network access are needed.
+func TestNativeProjectedEmbedding(t *testing.T) {
+	_, library := nativeTextFixture(t)
+	rt, err := openLlamaCPUTextRuntime("testdata/projected.gguf", library, nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rt.Close()) }()
+	require.Equal(t, 16, rt.dimensions())
+	ids, err := rt.tokenize("hello")
+	require.NoError(t, err)
+	vector, err := rt.infer(t.Context(), ids)
+	require.NoError(t, err)
+	require.Len(t, vector, 16)
+	assert.Equal(t, vector[:8], vector[8:])
+	assert.True(t, validVector(vector, 16))
+}
+
+func TestModelShortening(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width         int
+		requested     int
+		first, second float64
+	}{
+		// Full mean is 1. The centered prefix is (3,4), with norm 5.
+		{"nomic-embed-text-v1.5", 768, 2, 0.6, 0.8},
+		{"Qwen3 Embedding 0.6b", 1024, 32, 4 / math.Sqrt(41), 5 / math.Sqrt(41)},
+		{"other", 768, 2, 4 / math.Sqrt(41), 5 / math.Sqrt(41)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, dev := fakeLlamaAPI()
+			api.outputWidth = func(uintptr) int32 { return int32(tc.width) }
+			api.modelMeta = func(_ uintptr, key string, dst *byte, size uintptr) int32 {
+				require.Equal(t, "general.name", key)
+				return int32(copy(unsafe.Slice(dst, size), tc.name))
+			}
+			vector := make([]float32, tc.width)
+			vector[0], vector[1], vector[tc.width-1] = 4, 5, float32(tc.width-9)
+			api.sequenceEmbed = func(uintptr, int32) unsafe.Pointer { return unsafe.Pointer(&vector[0]) }
+			m := openTestModels(t)
+			defer func() { require.NoError(t, m.Close()) }()
+			m.openText = func(context.Context, string, string, string) (*model, error) {
+				rt, err := newLlamaText(api, dev, "local.gguf", 0)
+				require.NoError(t, err)
+				return newModel(rt), nil
+			}
+			full, _, _, err := m.embedAllFor(t.Context(), "org/model", 0, []string{"a"})
+			require.NoError(t, err)
+			require.Len(t, full[0], tc.width)
+			assert.Zero(t, full[0][2], "full-width vectors keep their original direction")
+			out, _, _, err := m.embedAllFor(t.Context(), "org/model", tc.requested, []string{"a"})
+			require.NoError(t, err)
+			require.Len(t, out[0], tc.requested)
+			assert.InDelta(t, tc.first, out[0][0], 1e-6)
+			assert.InDelta(t, tc.second, out[0][1], 1e-6)
+			if tc.name == "Qwen3 Embedding 0.6b" {
+				_, _, _, err = m.embedAllFor(t.Context(), "org/model", 31, []string{"a"})
+				require.ErrorAs(t, err, new(*invalidDimensionsError))
+			}
+		})
+	}
 }
