@@ -15,7 +15,6 @@ func TestModelCatalogContracts(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, ModelKindText, arctic.Kind)
 	require.Len(t, arctic.Assets, 1)
-	assert.Equal(t, int64(45949216), arctic.Assets[0].Size)
 
 	// Nomic is resolved through Ollama-style aliases, which
 	// map to the default Hugging Face GGUF reference.

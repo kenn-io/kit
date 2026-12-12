@@ -470,7 +470,7 @@ func TestInstallArcticSelection(t *testing.T) {
 			opts := InstallOptions{DataDir: t.TempDir(), Model: ArcticXSModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }}
 			_, err := install(t.Context(), opts, client, bundle, assets)
 			if bad {
-				require.Error(t, err)
+				require.ErrorContains(t, err, "SHA-256 mismatch")
 				return
 			}
 			require.NoError(t, err)
@@ -483,28 +483,22 @@ func TestInstallArcticSelection(t *testing.T) {
 	}
 }
 
-func TestInstallArcticConsentSize(t *testing.T) {
-	_, assets, err := embedassets.SelectedModel(t.TempDir(), ArcticXSModel)
-	require.NoError(t, err)
-	_, err = Install(t.Context(), InstallOptions{DataDir: t.TempDir(), Model: ArcticXSModel, Confirm: func(_ context.Context, size int64) (bool, error) {
-		assert.Equal(t, assets[0].Size+bundleSize(t, embedassets.CurrentBundle), size)
-		return false, nil
-	}})
-	require.ErrorContains(t, err, "declined")
-}
-
 func TestInstallFaceConsentSize(t *testing.T) {
-	_, assets, err := embedassets.SelectedModel(t.TempDir(), FaceModel)
-	require.NoError(t, err)
-	var expected int64
-	for _, asset := range assets {
-		expected += asset.Size
+	for _, model := range []string{FaceModel, ArcticXSModel} {
+		t.Run(model, func(t *testing.T) {
+			_, assets, err := embedassets.SelectedModel(t.TempDir(), model)
+			require.NoError(t, err)
+			var expected int64
+			for _, asset := range assets {
+				expected += asset.Size
+			}
+			_, err = Install(t.Context(), InstallOptions{DataDir: t.TempDir(), Model: model, Confirm: func(_ context.Context, size int64) (bool, error) {
+				assert.Equal(t, expected+bundleSize(t, embedassets.CurrentBundle), size)
+				return false, nil
+			}})
+			require.ErrorContains(t, err, "declined")
+		})
 	}
-	_, err = Install(t.Context(), InstallOptions{DataDir: t.TempDir(), Model: FaceModel, Confirm: func(_ context.Context, size int64) (bool, error) {
-		assert.Equal(t, expected+bundleSize(t, embedassets.CurrentBundle), size)
-		return false, nil
-	}})
-	require.ErrorContains(t, err, "declined")
 }
 
 func TestInstallReusesNewestTextBundle(t *testing.T) {

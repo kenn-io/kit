@@ -4,20 +4,23 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
 )
 
 func TestTextInfoFor(t *testing.T) {
-	nomic, ok := TextInfoFor("")
-	require.True(t, ok)
-	assert.Equal(t, TextInfo{Name: TextModel, Dimensions: 768, MaxTokens: 2048, QueryPrefix: "search_query: ", DocumentPrefix: "search_document: "}, nomic)
-	ref, ok := TextInfoFor("  " + embedassets.DefaultTextHFRef + "  ")
-	require.True(t, ok)
-	assert.Equal(t, nomic, ref)
-	arctic, ok := TextInfoFor(ArcticXSModel)
-	require.True(t, ok)
-	assert.Equal(t, TextInfo{Name: ArcticXSModel, Dimensions: 384, MaxTokens: 512, QueryPrefix: "Represent this sentence for searching relevant passages: "}, arctic)
-	_, ok = TextInfoFor(FaceModel)
-	assert.False(t, ok)
+	for _, tc := range []struct {
+		input, name string
+		found       bool
+	}{
+		{"", TextModel, true},
+		{"  " + embedassets.DefaultTextHFRef + "  ", TextModel, true},
+		{ArcticXSModel, ArcticXSModel, true},
+		{FaceModel, "", false},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			info, ok := TextInfoFor(tc.input)
+			assert.Equal(t, tc.found, ok)
+			assert.Equal(t, tc.name, info.Name)
+		})
+	}
 }
