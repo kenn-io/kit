@@ -2,7 +2,6 @@ package agenthook
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,7 +18,6 @@ func TestRetryAfterInterruptedAdoption(t *testing.T) {
 	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/old/one/example agent-hook run --source shared-agent-hook-test"},{"type":"command","command":"/old/two/example agent-hook run --source shared-agent-hook-test"}`)
 	opts := claudeOptions(path)
 	opts.AdoptMatchingArguments = true
-	opts.ReplaceMoved = true
 	first := entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one/example agent-hook run --source shared-agent-hook-test"}).print())
 	second := entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/two/example agent-hook run --source shared-agent-hook-test"}).print())
 	require.NoError(t, os.WriteFile(ownershipPath(path), []byte(fmt.Sprintf(`{"version":1,"owned":{%q:[%q]}}`, testMarker, first)), 0o600))
@@ -29,7 +27,7 @@ func TestRetryAfterInterruptedAdoption(t *testing.T) {
 	writeAtomicFile = func(target string, data []byte, options ...atomicfile.Option) error {
 		if target == path {
 			interim, readErr = os.ReadFile(ownershipPath(path))
-			return errors.New("injected config write failure")
+			return fmt.Errorf("injected config write failure: %w", atomicfile.ErrPublished)
 		}
 		return original(target, data, options...)
 	}
@@ -40,12 +38,34 @@ func TestRetryAfterInterruptedAdoption(t *testing.T) {
 	require.NoError(t, readErr)
 	assert.Contains(t, string(interim), first)
 	assert.Contains(t, string(interim), second)
+
+	// The config write was published, so the interim record stays. Without adoption, the retry owns both old hooks only through the interim record.
+	opts.AdoptMatchingArguments = false
 	_, err = Install(AgentClaude, opts)
 	require.NoError(t, err)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.NotContains(t, string(data), "/old/one")
-	assert.NotContains(t, string(data), "/old/two")
+	assert.NotContains(t, string(data), "/old/")
+	assert.Contains(t, string(data), "/opt/example")
+	_, err = Uninstall(AgentClaude, opts)
+	require.NoError(t, err)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), testMarker)
+}
+
+// moveHook rewrites the hook Install wrote for agent to /old/hook and removes
+// its sidecar, leaving the hook an unrecorded copy that moved.
+func moveHook(t *testing.T, agent Agent, opts InstallOptions) {
+	t.Helper()
+	_, err := Install(agent, opts)
+	require.NoError(t, err)
+	data, err := os.ReadFile(opts.ConfigPath)
+	require.NoError(t, err)
+	old := strings.ReplaceAll(string(data), "/new/hook", "/old/hook")
+	require.NotEqual(t, string(data), old)
+	require.NoError(t, os.WriteFile(opts.ConfigPath, []byte(old), 0o600))
+	require.NoError(t, os.Remove(ownershipPath(opts.ConfigPath)))
 }
 
 func TestAdoptMatchingArgumentsAcrossProfiles(t *testing.T) {
@@ -53,27 +73,10 @@ func TestAdoptMatchingArgumentsAcrossProfiles(t *testing.T) {
 		t.Run(string(agent), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config")
 			opts := InstallOptions{ConfigPath: path, Command: "/new/hook " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true}
+			moveHook(t, agent, opts)
 			_, err := Install(agent, opts)
 			require.NoError(t, err)
 			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			old := strings.ReplaceAll(string(data), "/new/hook", "/old/hook")
-			require.NotEqual(t, string(data), old)
-			require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
-			require.NoError(t, os.Remove(ownershipPath(path)))
-			if agent == AgentCursor {
-				opts.AdoptMatchingArguments = false
-				check, err := Check(t.Context(), agent, opts)
-				require.NoError(t, err)
-				assert.Equal(t, CheckForeign, check.State)
-				opts.AdoptMatchingArguments = true
-				check, err = Check(t.Context(), agent, opts)
-				require.NoError(t, err)
-				assert.Equal(t, CheckUnknown, check.State)
-			}
-			_, err = Install(agent, opts)
-			require.NoError(t, err)
-			data, err = os.ReadFile(path)
 			require.NoError(t, err)
 			assert.NotContains(t, string(data), "/old/hook")
 			assert.Contains(t, string(data), "/new/hook")
@@ -90,6 +93,7 @@ func TestAdoptionArgumentSafety(t *testing.T) {
 		{"quoted executable", `{"type":"command","command":"'/old path/example' agent-hook run --source shared-agent-hook-test"}`, false},
 		{"quoted marker", `{"type":"command","command":"example agent-hook run --source shared-agent-hook-\"test\""}`, false},
 		{"exec form", `{"type":"command","command":"/old/example","args":["agent-hook","run","--source","shared-agent-hook-test"]}`, false},
+		{"other executable", `{"type":"command","command":"/other/different agent-hook run --source shared-agent-hook-test"}`, true},
 		{"different argument", `{"type":"command","command":"example agent-hook other --source shared-agent-hook-test"}`, true},
 		{"different boundary", `{"type":"command","command":"example agent-hook 'run --source' shared-agent-hook-test"}`, true},
 	} {
@@ -99,7 +103,6 @@ func TestAdoptionArgumentSafety(t *testing.T) {
 			require.NoError(t, err)
 			opts := claudeOptions(path)
 			opts.AdoptMatchingArguments = true
-			opts.ReplaceMoved = true
 			_, err = Install(AgentClaude, opts)
 			if tc.foreign {
 				require.ErrorIs(t, err, ErrForeignHook)
@@ -219,7 +222,7 @@ func TestAdoptionPreservedQuotedHookUninstalls(t *testing.T) {
 
 func TestAdoptionLeavesUnmarkedSameArguments(t *testing.T) {
 	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/other/tool --start"},{"type":"command","command":"unrelated '"},{"type":"command","command":"/old/my-marker/tool --start"}`)
-	opts := InstallOptions{ConfigPath: path, Command: "/new/my-marker/tool --start", Marker: "my-marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true, ReplaceMoved: true}
+	opts := InstallOptions{ConfigPath: path, Command: "/new/my-marker/tool --start", Marker: "my-marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true}
 	_, err := Install(AgentClaude, opts)
 	require.NoError(t, err)
 	_, err = Uninstall(AgentClaude, opts)
@@ -232,120 +235,71 @@ func TestAdoptionLeavesUnmarkedSameArguments(t *testing.T) {
 	assert.NotContains(t, string(data), "/new/my-marker/")
 }
 
-func TestAdoptLegacyHookAlongsideRecordedHook(t *testing.T) {
+// A copy the sidecar can't vouch for stays foreign beside an adopted legacy hook.
+func TestAdoptLegacyHookStaysForeignBesideRecordedHook(t *testing.T) {
 	for _, tc := range []struct {
-		name, second, manager       string
-		recordFirst, adopt, foreign bool
+		name, manager string
+		recordFirst   bool
 	}{
-		{"adopt legacy", "/old/two/example", "", true, true, false},
-		{"empty record", "/old/two/example", "", false, true, true},
-		{"other manager", "/old/two/example", `,"_managedBy":"other:hook"`, true, true, true},
-		{"identical unrecorded without adoption", "/opt/example", "", true, false, true},
+		{"empty record", "", false},
+		{"other manager", `,"_managedBy":"other:hook"`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			second := fmt.Sprintf(`{"type":"command","command":%q%s}`, tc.second+" agent-hook run --source shared-agent-hook-test", tc.manager)
-			handlers := `{"type":"command","command":"/old/one/example agent-hook run --source shared-agent-hook-test"},` + second
-			if !tc.adopt {
-				handlers = second
-			}
-			path := writeForeignClaudeConfig(t, handlers)
-			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(path))
+			second := fmt.Sprintf(`{"type":"command","command":"/old/two/example agent-hook run --source shared-agent-hook-test"%s}`, tc.manager)
+			path := writeForeignClaudeConfig(t, `{"type":"command","command":"/old/one/example agent-hook run --source shared-agent-hook-test"},`+second)
 			hashes := []string{}
 			if tc.recordFirst {
 				hashes = append(hashes, entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one/example agent-hook run --source shared-agent-hook-test"}).print()))
 			}
-			data, err := json.Marshal(map[string]any{"version": 1, "owned": map[string][]string{testMarker: hashes, "unrelated-marker": {"other-hash"}}})
+			data, err := json.Marshal(map[string]any{"version": 1, "owned": map[string][]string{testMarker: hashes}})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(ownershipPath(path), data, 0o600))
 			opts := claudeOptions(path)
-			opts.AdoptMatchingArguments = tc.adopt
-			opts.ReplaceMoved = true
-			if !tc.foreign {
-				check, err := Check(t.Context(), AgentClaude, opts)
-				require.NoError(t, err)
-				assert.Equal(t, CheckOutdated, check.State, check.Reason)
-				assert.Equal(t, 2, check.HookCount)
-			}
+			opts.AdoptMatchingArguments = true
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
 			_, err = Install(AgentClaude, opts)
-			if tc.foreign {
-				require.ErrorIs(t, err, ErrForeignHook)
-				after, err := os.ReadFile(path)
-				require.NoError(t, err)
-				assert.Equal(t, before, after)
-				_, err = Uninstall(AgentClaude, opts)
-				require.ErrorIs(t, err, ErrForeignHook)
-				after, err = os.ReadFile(path)
-				require.NoError(t, err)
-				assert.Contains(t, string(after), tc.second)
-				if !tc.adopt {
-					assert.Equal(t, before, after)
-				}
-				return
-			}
+			require.ErrorIs(t, err, ErrForeignHook)
+			after, err := os.ReadFile(path)
 			require.NoError(t, err)
-			data, err = os.ReadFile(path)
-			require.NoError(t, err)
-			assert.NotContains(t, string(data), "/old/")
-			assert.Contains(t, string(data), "/opt/example")
-			data, err = os.ReadFile(ownershipPath(path))
-			require.NoError(t, err)
-			assert.Contains(t, string(data), `"unrelated-marker"`)
-			assert.Contains(t, string(data), `"other-hash"`)
+			assert.Equal(t, before, after)
 			_, err = Uninstall(AgentClaude, opts)
+			require.ErrorIs(t, err, ErrForeignHook)
+			after, err = os.ReadFile(path)
 			require.NoError(t, err)
-			data, err = os.ReadFile(path)
-			require.NoError(t, err)
-			assert.NotContains(t, string(data), testMarker)
-			data, err = os.ReadFile(ownershipPath(path))
-			require.NoError(t, err)
-			assert.Contains(t, string(data), `"unrelated-marker"`)
-			assert.Contains(t, string(data), `"other-hash"`)
+			assert.Contains(t, string(after), "/old/two/example")
 		})
 	}
 }
 
-func TestAdoptionScriptProfilesIgnoreOption(t *testing.T) {
-	for _, agent := range []Agent{AgentPi, AgentOpenCode, AgentOmp} {
-		for _, enabled := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/%t", agent, enabled), func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "hook.js")
-				opts := InstallOptions{ConfigPath: path, Executable: "/old/tool", Arguments: []string{"marker"}, Marker: "marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: enabled}
-				_, err := Install(agent, opts)
-				require.NoError(t, err)
-				opts.Executable = "/new/tool"
-				_, err = Install(agent, opts)
-				require.NoError(t, err)
-				data, err := os.ReadFile(path)
-				require.NoError(t, err)
-				assert.Contains(t, string(data), "/new/tool")
-				assert.NotContains(t, string(data), "/old/tool")
-				check, err := Check(t.Context(), agent, opts)
-				require.NoError(t, err)
-				assert.Equal(t, CheckUnknown, check.State)
-				block, err := scriptBlock(data, path)
-				require.NoError(t, err)
-				var root map[string]any
-				require.NoError(t, json.Unmarshal(block, &root))
-				hooks := root["hooks"].(map[string]any)
-				require.Len(t, hooks, 1)
-				var groups []any
-				for _, value := range hooks {
-					groups = value.([]any)
-				}
-				handler := groups[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
-				handler["command"] = `old mar"ker"`
-				delete(handler, "args")
-				encoded, err := json.Marshal(root)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), string(block), string(encoded), 1)), 0o600))
-				_, err = Install(agent, opts)
-				require.NoError(t, err)
-				data, err = os.ReadFile(path)
-				require.NoError(t, err)
-				assert.Contains(t, string(data), `old mar\"ker\"`)
-			})
-		}
+// Script profiles are rewritten whole, so adoption never claims a handler in them.
+func TestAdoptionScriptProfileKeepsForeignHandler(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hook.js")
+	opts := InstallOptions{ConfigPath: path, Executable: "/old/tool", Arguments: []string{"marker"}, Marker: "marker", Hooks: []Hook{{Event: EventSessionStart}}, AdoptMatchingArguments: true}
+	_, err := Install(AgentPi, opts)
+	require.NoError(t, err)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	block, err := scriptBlock(data, path)
+	require.NoError(t, err)
+	var root map[string]any
+	require.NoError(t, json.Unmarshal(block, &root))
+	hooks := root["hooks"].(map[string]any)
+	require.Len(t, hooks, 1)
+	var groups []any
+	for _, value := range hooks {
+		groups = value.([]any)
 	}
+	handler := groups[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	handler["command"] = `old mar"ker"`
+	delete(handler, "args")
+	encoded, err := json.Marshal(root)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), string(block), string(encoded), 1)), 0o600))
+	opts.Executable = "/new/tool"
+	_, err = Install(AgentPi, opts)
+	require.NoError(t, err)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `old mar\"ker\"`)
 }
