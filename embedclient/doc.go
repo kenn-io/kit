@@ -33,6 +33,11 @@
 // single-input refusal keeps its classification.
 // A non-2xx response, a short body, or a vector that fails validation fails
 // the whole call.
+//
+// A successful response's Kit-Batch-Items header lowers the inputs per text
+// request to its value, never above Batch.Items, starting with the next
+// request. The first request uses Batch.Items, and a later successful response
+// may change the hint.
 // Response indexes are applied inside each request. A missing index on every item means the
 // provider kept request order.
 //

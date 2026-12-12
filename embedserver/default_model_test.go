@@ -32,7 +32,7 @@ func TestDefaultModelAppliesOnlyToEmptyName(t *testing.T) {
 	// shows which model served it.
 	m.openText = func(_ context.Context, _, _, name string) (*model, error) {
 		if name == custom {
-			return newModel(&closeCounter{dims: 4}), nil
+			return newModel(&closeCounter{dims: 4, cpu: true}), nil
 		}
 		return newModel(&closeCounter{dims: 8}), nil
 	}
@@ -40,12 +40,12 @@ func TestDefaultModelAppliesOnlyToEmptyName(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, local.Close()) })
 
 	for _, tc := range []struct {
-		body, model string
-		width       int
+		body, model, hint string
+		width             int
 	}{
-		{`{"input":"x"}`, custom, 4},
-		{`{"model":"","input":"x"}`, custom, 4},
-		{`{"model":"nomic-embed-text","input":"x"}`, "nomic-embed-text", 8},
+		{`{"input":"x"}`, custom, "1", 4},
+		{`{"model":"","input":"x"}`, custom, "1", 4},
+		{`{"model":"nomic-embed-text","input":"x"}`, "nomic-embed-text", "", 8},
 	} {
 		recorder := httptest.NewRecorder()
 		local.h.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embeddings", strings.NewReader(tc.body)))
@@ -58,6 +58,7 @@ func TestDefaultModelAppliesOnlyToEmptyName(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
 		assert.Equal(t, tc.model, resp.Model, tc.body)
+		assert.Equal(t, tc.hint, recorder.Header().Get(embedclient.BatchItemsHeader), tc.body)
 		require.Len(t, resp.Data, 1)
 		assert.Len(t, resp.Data[0].Embedding, tc.width, tc.body)
 	}
@@ -65,6 +66,14 @@ func TestDefaultModelAppliesOnlyToEmptyName(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, vectors, 1)
 	assert.Len(t, vectors[0], 4, "Local.Encode uses the default")
+
+	// Handler serves the Local default behind the public model name.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embed",
+		strings.NewReader(`{"model":"example","inputs":[{"role":"query","text":"x"}]}`))
+	rec := httptest.NewRecorder()
+	Handler(local, []string{"example"}).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "1", rec.Header().Get(embedclient.BatchItemsHeader))
 
 	models := httptest.NewRecorder()
 	local.h.availableModels(models, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil))

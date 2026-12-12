@@ -213,6 +213,13 @@ func (m *model) tokenize(ctx context.Context, text string) ([]int, error) {
 	return m.runtime.tokenize(text)
 }
 
+func (m *model) batchItemsHint(string) int {
+	if m.isCPU() {
+		return 1
+	}
+	return 0
+}
+
 // inferBatch returns one pooled vector per input, in order.
 func (m *model) inferBatch(ctx context.Context, ids [][]int) ([][]float32, error) {
 	if err := m.beginOp(); err != nil {

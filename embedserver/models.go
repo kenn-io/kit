@@ -49,6 +49,13 @@ type models struct {
 	faceSlots map[string]*faceSlot
 	// openText loads a named text model; tests replace it.
 	openText func(ctx context.Context, dir, library, name string) (*model, error)
+	// onCPUText runs once when a text model loads on the CPU rather than a GPU.
+	onCPUText     func()
+	onCPUTextOnce sync.Once
+	// cpuSlot lets one CPU inference run at a time across all CPU text
+	// models and face inference, so the cpu-cores budget holds when several
+	// models run on the CPU. The handler uses it as its face gate.
+	cpuSlot chan struct{}
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -106,6 +113,7 @@ func openModelsWithProbe(ctx context.Context, dir, library, defaultModel string,
 		env:          env,
 		log:          log,
 		textSlots:    make(map[string]*textSlot),
+		cpuSlot:      make(chan struct{}, 1),
 		faceSlots:    make(map[string]*faceSlot),
 	}
 	for _, spec := range embedassets.Catalog() {
@@ -146,15 +154,20 @@ func (m *models) textModel(ctx context.Context) (*model, error) {
 	return m.textModelFor(ctx, "")
 }
 
+// Only an empty name selects the configured default. Explicit aliases
+// always identify nomic, including when choosing the response batch hint.
+func (m *models) textModelName(name string) string {
+	if strings.TrimSpace(name) == "" {
+		return m.defaultModel
+	}
+	return name
+}
+
 func (m *models) textModelFor(ctx context.Context, name string) (*model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Only an empty name means the server's default. The nomic-embed-text
-	// aliases always mean nomic, whatever the default is.
-	if strings.TrimSpace(name) == "" {
-		name = m.defaultModel
-	}
+	name = m.textModelName(name)
 	if !embedassets.ValidTextModelName(name) {
 		return nil, fmt.Errorf("unknown text model %q", name)
 	}
@@ -191,6 +204,12 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		}
 		_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
 		slot.model = loaded
+		if loaded.isCPU() {
+			loaded.serial = m.cpuSlot
+			if m.onCPUText != nil {
+				m.onCPUTextOnce.Do(m.onCPUText)
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -258,6 +277,15 @@ func (m *models) batchTokens() int {
 	return t.batchTokens()
 }
 
+// batchItemsHint asks clients to send one input per request to a model that
+// runs on the CPU. GPU models in the same server keep full batches.
+func (m *models) batchItemsHint(name string) int {
+	if m.isCPUFor(name) {
+		return 1
+	}
+	return 0
+}
+
 // isCPU reports whether any loaded text model is running on the CPU engine.
 func (m *models) isCPU() bool {
 	m.slotsMu.Lock()
@@ -279,7 +307,7 @@ func (m *models) isCPU() bool {
 
 // isCPUFor reports whether the named loaded text model is running on CPU.
 func (m *models) isCPUFor(name string) bool {
-	key := canonicalTextSlotKey(name)
+	key := canonicalTextSlotKey(m.textModelName(name))
 	m.slotsMu.Lock()
 	slot := m.textSlots[key]
 	m.slotsMu.Unlock()

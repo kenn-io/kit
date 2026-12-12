@@ -21,7 +21,12 @@ import (
 // defaults to the built-in nomic model and never changes what the
 // nomic-embed-text names mean.
 // Runtime records use the kit-embed prefix in DataDir.
-type Options struct{ DataDir, Listen, Library, DefaultModel string }
+type Options struct {
+	DataDir, Listen, Library, DefaultModel string
+	// OnCPUText, if non-nil, runs once when a text model loads on the CPU
+	// rather than a GPU.
+	OnCPUText func()
+}
 
 // DefaultDir returns the shared per-user embeddings data directory.
 func DefaultDir() (string, error) {
@@ -90,6 +95,9 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	engine, err := load(ctx, opts.DataDir, opts.Library)
 	if err != nil {
 		return err
+	}
+	if m, ok := engine.(*models); ok {
+		m.onCPUText = opts.OnCPUText
 	}
 	var path string
 	defer func() {

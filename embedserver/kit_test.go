@@ -237,6 +237,12 @@ func TestKitCheckDetectsBrokenServices(t *testing.T) {
 		handler    http.Handler
 	}{
 		{"batch", "batch consistency", Handler(batchBackend{}, []string{"example"})},
+		// A CPU-only server asks for one input per request. Check must still send
+		// a real batch, or a broken batch path goes unnoticed.
+		{"batch behind a hint of 1", "batch consistency", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(embedclient.BatchItemsHeader, "1")
+			Handler(batchBackend{}, []string{"example"}).ServeHTTP(w, r)
+		})},
 		{"wrong encoding", "base64 encoding", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var b bytes.Buffer
 			_, _ = b.ReadFrom(r.Body)
