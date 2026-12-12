@@ -4,8 +4,6 @@
 // A variable reassigned between a release and a helper call is treated as one resource; use a separate variable for the second.
 // Goroutines started directly in tests are outside its scope. Helpers must
 // register cleanup directly; wrappers that delegate are not followed.
-// A defer or t.Cleanup closure that stops or waits for the component before releasing the resource still warns.
-// Stopping or joining the component in the test body before a deferred release also warns; register the release with t.Cleanup before calling the helper instead.
 // A helper using one result from a multi-result call can cause a false warning for another argument.
 package cleanuporder
 
@@ -104,7 +102,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 	var releases []release
 	for _, stmt := range body.List {
 		if d, ok := stmt.(*ast.DeferStmt); ok {
-			if lit, ok := d.Call.Fun.(*ast.FuncLit); ok {
+			if lit, ok := ast.Unparen(d.Call.Fun).(*ast.FuncLit); ok {
 				for _, obj := range cleanupReleases(pass, lit) {
 					releases = append(releases, release{pos: d.Pos(), object: obj, deferred: true})
 				}
@@ -126,14 +124,14 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			}
 		}
 	}
-	reportReleases(pass, components, releases)
+	reportReleases(pass, components, releases, body)
 }
 
 // reportReleases warns about releases that run before the component they feed stops.
-func reportReleases(pass *analysis.Pass, components []component, releases []release) {
+func reportReleases(pass *analysis.Pass, components []component, releases []release, body *ast.BlockStmt) {
 	for _, r := range releases {
 		for _, c := range components {
-			if !c.objects[r.object] {
+			if !c.objects[r.object] || stoppedBeforeRelease(pass, body, c, r) {
 				continue
 			}
 			if r.deferred {
@@ -146,6 +144,57 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 			break
 		}
 	}
+}
+
+func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component, r release) bool {
+	stops := func(call *ast.CallExpr) bool {
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok || pass.TypesInfo.Selections[sel] == nil || astutil.IdentObject(pass, sel.X) == r.object {
+			return false
+		}
+		switch sel.Sel.Name {
+		case "Stop", "Shutdown", "Wait", "Close":
+			return true
+		}
+		return false
+	}
+	for _, stmt := range body.List {
+		if stmt.Pos() > c.pos {
+			for _, call := range statementCalls(stmt) {
+				if stops(call) {
+					return true
+				}
+			}
+		}
+	}
+	for _, stmt := range body.List {
+		if stmt.Pos() != r.pos {
+			continue
+		}
+		var lit *ast.FuncLit
+		switch x := stmt.(type) {
+		case *ast.DeferStmt:
+			lit, _ = ast.Unparen(x.Call.Fun).(*ast.FuncLit)
+		case *ast.ExprStmt:
+			if call, ok := x.X.(*ast.CallExpr); ok && len(call.Args) > 0 {
+				lit, _ = ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit)
+			}
+		}
+		if lit == nil {
+			continue
+		}
+		for _, s := range lit.Body.List {
+			for _, call := range statementCalls(s) {
+				if released(pass, call) == r.object {
+					return false
+				}
+				if stops(call) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // startedComponent describes the component a helper call starts, if the call
@@ -270,7 +319,7 @@ func released(pass *analysis.Pass, call *ast.CallExpr) types.Object {
 	if astutil.IsPackageFunc(pass, call, "os", "RemoveAll") && len(call.Args) == 1 {
 		return astutil.IdentObject(pass, call.Args[0])
 	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != "Close" || len(call.Args) != 0 || pass.TypesInfo.Selections[sel] == nil {
 		return nil
 	}
