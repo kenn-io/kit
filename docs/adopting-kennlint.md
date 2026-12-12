@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
-description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-10T01:33:15Z" }
+description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
+generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-10T03:19:20Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -153,6 +153,34 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
    later time, including edits within the same day; `-fix` never bumps it. New files only need valid metadata.
    Deletions are skipped. Findings print as `path: problem` on stderr and return a
    nonzero exit status; success prints a short summary.
+
+## Repeating changed tests on pull requests
+
+`kennlint stress -base REF` finds the top-level `Test*` functions added or edited since REF and runs only those up to 30 times, in shuffled order and under the race detector, so a flaky test fails on the pull request that adds or edits it instead of later on main. Each run is a fresh process. `-cap` (default 10 minutes) is the time budget for those runs: every package runs at least once, changed tests in the same package run together, so one slow test means fewer runs for all of them, and the log says how many. Building the test binaries comes on top of the cap, so set the job's timeout above it.
+
+```yaml
+stress:
+  if: github.event_name == 'pull_request'
+  runs-on: ubuntu-latest
+  timeout-minutes: 20
+  steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: actions/setup-go@v7.1.0
+      with:
+        go-version-file: go.mod
+    - env:
+        STRESS_BASE: HEAD^1
+      run: go run go.kenn.io/kit/cmd/kennlint@<kit version> stress -base "$STRESS_BASE"
+```
+
+Give the job the same setup as your Go test job, including the services, fixtures, and environment variables your tests need; a test that skips without them passes the job. Set build tags and other build flags through `GOFLAGS`, such as `GOFLAGS=-tags=integration`.
+
+Only committed changes are selected. A test moved to another file counts as added.
+
+A change outside a `Test*` function, such as to a helper or a test table, selects nothing. Testify suite methods and tests that don't build on the runner's platform aren't run.
 
 ## Overlay semantics
 
