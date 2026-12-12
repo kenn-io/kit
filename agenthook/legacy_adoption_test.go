@@ -404,3 +404,75 @@ func TestAdoptionNestedWindowsVariants(t *testing.T) {
 		})
 	}
 }
+
+func TestAdoptLegacyHookAlongsideRecordedHook(t *testing.T) {
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/old/one agent-hook run --source shared-agent-hook-test"},{"type":"command","command":"/old/two agent-hook run --source shared-agent-hook-test"}`)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(path))
+	first := entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one agent-hook run --source shared-agent-hook-test"}).print())
+	sidecar := fmt.Sprintf(`{"version":1,"owned":{"%s":["%s"]}}`, testMarker, first)
+	require.NoError(t, os.WriteFile(ownershipPath(path), []byte(sidecar), 0o600))
+	opts := claudeOptions(path)
+	opts.AdoptMatchingArguments = true
+	opts.ReplaceMoved = true
+	check, err := Check(t.Context(), AgentClaude, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckOutdated, check.State, check.Reason)
+	assert.Equal(t, 2, check.HookCount)
+	plan, err := PlanInstall(AgentClaude, opts)
+	require.NoError(t, err)
+	require.NoError(t, plan.state.write(plan.state.before, plan.state.interim))
+	_, err = Install(AgentClaude, opts)
+	require.NoError(t, err)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "/old/")
+	assert.Contains(t, string(data), "/opt/example")
+	_, err = Install(AgentClaude, opts)
+	require.NoError(t, err)
+	_, err = Uninstall(AgentClaude, opts)
+	require.NoError(t, err)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), testMarker)
+}
+
+func TestRecordedAndLegacyHooksRespectOwnershipBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, record, manager string
+	}{
+		{"empty record", "", ""},
+		{"other manager", "recorded", `,"_managedBy":"other:hook"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeForeignClaudeConfig(t, `{"type":"command","command":"/old/one agent-hook run --source shared-agent-hook-test"},{"type":"command","command":"/old/two agent-hook run --source shared-agent-hook-test"`+tc.manager+`}`)
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Dir(path))
+			var hashes []string
+			if tc.record != "" {
+				hashes = []string{entryHash("SessionStart", "", nestedText(map[string]any{"command": "/old/one agent-hook run --source shared-agent-hook-test"}).print())}
+			} else {
+				hashes = []string{}
+			}
+			data, err := json.Marshal(map[string]any{"version": 1, "owned": map[string][]string{testMarker: hashes}})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(ownershipPath(path), data, 0o600))
+			opts := claudeOptions(path)
+			opts.AdoptMatchingArguments = true
+			opts.ReplaceMoved = true
+			check, err := Check(t.Context(), AgentClaude, opts)
+			require.NoError(t, err)
+			assert.Equal(t, CheckForeign, check.State, check.Reason)
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			_, err = Install(AgentClaude, opts)
+			require.ErrorIs(t, err, ErrForeignHook)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+			_, err = Uninstall(AgentClaude, opts)
+			require.ErrorIs(t, err, ErrForeignHook)
+			after, err = os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(after), "/old/two")
+		})
+	}
+}

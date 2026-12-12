@@ -222,7 +222,7 @@ func (o *ownership) previouslyOwned(event, scope string, text hookText, hook, gr
 		return false
 	}
 	hash := entryHash(event, scope, text.print())
-	if hashes, recorded := o.owned[o.marker]; recorded {
+	if hashes, recorded := o.owned[o.marker]; recorded && (len(hashes) == 0 || slices.Contains(hashes, hash)) {
 		return slices.Contains(hashes, hash)
 	}
 	if o.adoptable[hash] {
