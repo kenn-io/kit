@@ -10,6 +10,7 @@ package cleanuporder
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -113,7 +114,7 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 				releases = append(releases, release{pos: d.Pos(), object: obj, deferred: true})
 			}
 		}
-		for _, call := range statementCalls(stmt) {
+		for _, call := range statementCalls(pass, stmt) {
 			if c := startedComponent(pass, resolver, helpers, tests, call); c != nil {
 				components = append(components, *c)
 			}
@@ -204,7 +205,7 @@ func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Obj
 }
 
 // statementCalls returns calls in top-level statement expressions, excluding function bodies.
-func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
+func statementCalls(pass *analysis.Pass, stmt ast.Stmt) []*ast.CallExpr {
 	var exprs []ast.Expr
 	switch x := stmt.(type) {
 	case *ast.ExprStmt:
@@ -222,16 +223,28 @@ func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
 	}
 	var calls []*ast.CallExpr
 	for _, expr := range exprs {
-		ast.Inspect(expr, func(node ast.Node) bool {
-			if _, ok := node.(*ast.FuncLit); ok {
+		calls = append(calls, exprCalls(pass, expr)...)
+	}
+	return calls
+}
+
+// exprCalls returns calls that can run, skipping function bodies and the right operand
+// of a short circuit decided by a constant left operand.
+func exprCalls(pass *analysis.Pass, expr ast.Expr) (calls []*ast.CallExpr) {
+	ast.Inspect(expr, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			calls = append(calls, n)
+		case *ast.BinaryExpr:
+			if v := pass.TypesInfo.Types[n.X].Value; v != nil && (n.Op == token.LAND || n.Op == token.LOR) && constant.BoolVal(v) == (n.Op == token.LOR) {
+				calls = append(calls, exprCalls(pass, n.X)...)
 				return false
 			}
-			if call, ok := node.(*ast.CallExpr); ok {
-				calls = append(calls, call)
-			}
-			return true
-		})
-	}
+		}
+		return true
+	})
 	return calls
 }
 

@@ -31,6 +31,18 @@ func TestUncalledNestedHelper(t *testing.T) {
 	defer db.Close()
 }
 
+func startWithBool(t *testing.T, db *database) bool {
+	t.Cleanup(func() { _ = db })
+	return true
+}
+
+func TestShortCircuitedHelper(t *testing.T) {
+	db := &database{}
+	_ = false && startWithBool(t, db)
+	_ = true || startWithBool(t, db)
+	defer db.Close()
+}
+
 func TestOrder(t *testing.T) {
 	db := &database{}
 	defer db.Close() // want "register resource release with t.Cleanup before calling the helper"
