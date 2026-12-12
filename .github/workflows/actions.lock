@@ -13,6 +13,8 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'jdx/mise-action@v5.2.6'
+        - 'kenn-io/actions@main'
+        - 'step-security/paths-filter@v4.0.3'
     '.github/workflows/kennembed-pr.yml': []
     '.github/workflows/kennembed.yml':
         - 'actions/cache@v6.1.0'
@@ -68,3 +70,15 @@ dependencies:
         commit: 'sha1-f5be966e4a917d54244728e6a5fdcd1d93a35e6c'
         owner_id: 216188
         repo_id: 738284564
+    'kenn-io/actions@main':
+        ref: 'main'
+        commit: 'sha1-3bcc045128002c686ee7daa10213445b45277113'
+        owner_id: 259885253
+        repo_id: 1427332808
+        uses:
+            - 'step-security/paths-filter@v4.0.3'
+    'step-security/paths-filter@v4.0.3':
+        ref: 'v4.0.3'
+        commit: 'sha1-5f3d1a83daa17363d18b529d60375e1e36566799'
+        owner_id: 88700172
+        repo_id: 726295987

@@ -70,7 +70,7 @@ def extract_llama_headers(cache: pathlib.Path, llama_release: str) -> pathlib.Pa
 
 def build_hf_shim(target_os: str, target_arch: str, root: pathlib.Path, cache: pathlib.Path, llama_release: str) -> None:
     """Compile the small C++ HF shim against llama.cpp headers and prebuilt libllama-common."""
-    shim_dir = pathlib.Path('embedserver/hfshim').resolve()
+    shim_dir = pathlib.Path('kennembed/embedserver/hfshim').resolve()
     shim_cpp = shim_dir / 'hfshim.cpp'
     if not shim_cpp.exists():
         raise RuntimeError('missing HF shim source: ' + str(shim_cpp))
@@ -217,7 +217,7 @@ with zipfile.ZipFile(archive) as source:
 # the small C++ HF shim linked against libllama-common.
 # Bumping llama_release requires updating llamaRelease in
 # internal/embedassets/packs.go in lockstep (the on-demand llama-cuda pack is
-# not staged here) and rechecking embedserver/llama.go's ABI layout (struct
+# not staged here) and rechecking kennembed/embedserver/llama.go's ABI layout (struct
 # sizes and field offsets against llama.h).
 llama_release = 'b13171'
 llama = {

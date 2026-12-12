@@ -19,6 +19,7 @@ import (
 )
 
 func TestInspectFiles(t *testing.T) {
+	bundleDownloadBytes := bundleSize(t, embedassets.CurrentBundle)
 	_, faces, err := embedassets.SelectedModel("", FaceModel)
 	require.NoError(t, err)
 	var totalFaceBytes int64
@@ -36,14 +37,14 @@ func TestInspectFiles(t *testing.T) {
 		{name: "faces missing from text installation", selected: FaceModel, bundle: true, bytes: totalFaceBytes},
 		{name: "text complete with face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true},
 		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
-		{name: "cached text default", cached: "v0.47.1", bytes: bundleDownloadBytes},
-		{name: "cached text explicit", selected: TextModel, cached: "v0.47.1", bytes: bundleDownloadBytes},
-		{name: "cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.47.1", bytes: bundleDownloadBytes},
-		{name: "newer cached text", cached: "v0.99.0"},
-		{name: "newer cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.99.0"},
-		{name: "newer cached text v1.5 alias", selected: "nomic-embed-text:v1.5", cached: "v0.99.0"},
-		{name: "older and newer cached text", cached: "v0.47.1", otherCached: "v0.99.0", bytes: bundleDownloadBytes},
-		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
+		{name: "cached text default", cached: "v0.0.2", bytes: bundleDownloadBytes},
+		{name: "cached text explicit", selected: TextModel, cached: "v0.0.2", bytes: bundleDownloadBytes},
+		{name: "cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.0.2", bytes: bundleDownloadBytes},
+		{name: "newer cached text", cached: "v9.0.0"},
+		{name: "newer cached text latest alias", selected: "nomic-embed-text:latest", cached: "v9.0.0"},
+		{name: "newer cached text v1.5 alias", selected: "nomic-embed-text:v1.5", cached: "v9.0.0"},
+		{name: "older and newer cached text", cached: "v0.0.2", otherCached: "v9.0.0", bytes: bundleDownloadBytes},
+		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.0.2", model: true, bytes: bundleDownloadBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "shared")
@@ -156,7 +157,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 	require.Equal(t, "locked\n", line)
 	got, err := Inspect(t.Context(), Options{DataDir: dir, SkipOllama: true})
 	require.NoError(t, err)
-	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleDownloadBytes}, got)
+	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleSize(t, embedassets.CurrentBundle)}, got)
 	// Returning before stdin closes proves Inspect did not wait on the child's lock.
 	require.NoError(t, stdin.Close())
 	require.NoError(t, cmd.Wait())

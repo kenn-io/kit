@@ -17,9 +17,9 @@ import (
 	"github.com/spf13/viper"
 
 	"go.kenn.io/kit/embedlocal"
-	"go.kenn.io/kit/embedserver"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedgpu"
+	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 func main() {

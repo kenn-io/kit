@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/kit/embedlocal"
-	"go.kenn.io/kit/embedserver"
 	"go.kenn.io/kit/hometest"
+	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 // The child takes its core count from the cpu-cores file in the shared

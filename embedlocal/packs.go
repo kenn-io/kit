@@ -13,6 +13,7 @@ import (
 )
 
 type packPlan struct {
+	result  GPUPackResult
 	missing []embedassets.GPUPack
 	bytes   int64
 }
@@ -35,11 +36,14 @@ func probeBundleGPU(ctx context.Context, bundle string) (embedgpu.Report, error)
 func planPacksFromList(bundle string, packs []embedassets.GPUPack) packPlan {
 	var plan packPlan
 	for _, pack := range packs {
+		// PacksForModel selects at most one pack per workload.
+		plan.result = GPUPackResult{Name: pack.Name, Status: GPUPackCached}
 		installed, err := embedassets.PackInstalled(bundle, pack, true)
 		if err != nil || !installed {
 			// An unreadable or corrupt optional pack counts as unavailable so
 			// it does not block reuse of a complete base installation.
 			// embedassets.VerifyPack still rejects it before GPU use.
+			plan.result.Status = GPUPackNeedsApproval
 			plan.missing = append(plan.missing, pack)
 			plan.bytes += pack.TotalSize()
 		}

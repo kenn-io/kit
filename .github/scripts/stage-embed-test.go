@@ -61,7 +61,7 @@ func stage() error {
 	if err := embedassets.CacheAsset(context.Background(), &client, dir, nomicFixture); err != nil {
 		return fmt.Errorf("stage %s: %w", nomicFixture.Name, err)
 	}
-	manifest, err := os.Open("embedserver/testdata/faces/sources.tsv")
+	manifest, err := os.Open("kennembed/embedserver/testdata/faces/sources.tsv")
 	if err != nil {
 		return err
 	}

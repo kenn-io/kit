@@ -231,14 +231,21 @@ func (m *models) embedAllFor(ctx context.Context, name string, dims int, inputs 
 		return nil, nil, 0, err
 	}
 	modelDims := t.dimensions()
-	if dims < 0 || dims > modelDims {
-		return nil, nil, modelDims, &invalidDimensionsError{max: modelDims}
+	var recipe shorteningRecipe
+	if r, ok := t.runtime.(interface{ shorteningRecipe() shorteningRecipe }); ok {
+		recipe = r.shorteningRecipe()
+	}
+	if dims < 0 || dims > modelDims || (dims > 0 && dims < recipe.minDims) {
+		return nil, nil, modelDims, &invalidDimensionsError{min: recipe.minDims, max: modelDims}
 	}
 	if dims == 0 {
 		dims = modelDims
 	}
 	vectors, tokens, err := t.embedAll(ctx, inputs)
 	if err != nil {
+		return nil, nil, modelDims, err
+	}
+	if err := normalizeVectors(vectors, dims, recipe.center && dims < modelDims); err != nil {
 		return nil, nil, modelDims, err
 	}
 	return vectors, tokens, dims, nil
@@ -439,9 +446,12 @@ type modelLoadError struct{ error }
 
 func (e *modelLoadError) Unwrap() error { return e.error }
 
-// invalidDimensionsError reports that requested dimensions exceed the model's n_embd.
-type invalidDimensionsError struct{ max int }
+// invalidDimensionsError reports that requested dimensions are outside the model's output range.
+type invalidDimensionsError struct{ min, max int }
 
 func (e *invalidDimensionsError) Error() string {
+	if e.min > 0 {
+		return fmt.Sprintf("dimensions must be 0 or between %d and %d", e.min, e.max)
+	}
 	return fmt.Sprintf("dimensions must be between 0 and %d", e.max)
 }

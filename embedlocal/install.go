@@ -65,10 +65,31 @@ func (p *downloadProgress) Write(b []byte) (int, error) {
 }
 
 // Installation contains absolute paths to pass to the server launcher.
-type Installation struct{ Executable, DataDir string }
+type Installation struct {
+	Executable, DataDir string
+	// GPUPack describes the optional accelerator for the selected workload.
+	// Its zero value means the host needs no separate pack.
+	GPUPack GPUPackResult
+}
 
-// Bundle downloads include a platform-dependent native runtime and executable.
-const bundleDownloadBytes = 20_000_000
+// GPUPackResult reports installation, not which engine a running model uses.
+// When Err is set the base installation is still usable.
+type GPUPackResult struct {
+	Name   string
+	Status GPUPackStatus
+	Err    error
+}
+
+// GPUPackStatus identifies the outcome of an optional GPU pack installation.
+type GPUPackStatus string
+
+const (
+	GPUPackCached        GPUPackStatus = "cached"
+	GPUPackInstalled     GPUPackStatus = "installed"
+	GPUPackNeedsApproval GPUPackStatus = "needs_approval"
+	GPUPackDeclined      GPUPackStatus = "declined"
+	GPUPackFailed        GPUPackStatus = "failed"
+)
 
 // defaultModelDownloadBytes approximates the default nomic GGUF model download
 // size for confirmation prompts before running kennembed -resolve-model.
@@ -114,11 +135,8 @@ func defaultPackPlanner(model string) func(context.Context, string) (packPlan, e
 			if ctx.Err() != nil {
 				return packPlan{}, ctx.Err()
 			}
-			// Older pinned bundles (such as v0.48.2-face.7) do not implement
-			// --probe-gpu; treat a probe failure as an empty pack plan so GPU
-			// packs stay unavailable until a newer bundle is pinned, while the
-			// base bundle remains usable and the server falls back to CPU.
-			return packPlan{}, nil
+			// Bundles without --probe-gpu still provide base inference.
+			return packPlan{result: GPUPackResult{Status: GPUPackFailed, Err: fmt.Errorf("probe GPU: %w", err)}}, nil
 		}
 		return planPacksFromList(bundle, embedassets.PacksForModel(model, report)), nil
 	}
@@ -178,7 +196,7 @@ func installWithHooks(
 	if err != nil {
 		return Installation{}, err
 	}
-	result := Installation{filepath.Join(bundle, embedassets.ExecutableName()), dir}
+	result := Installation{Executable: filepath.Join(bundle, embedassets.ExecutableName()), DataDir: dir}
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
 	var modelDir string
 	if embedassets.IsFaceModel(opts.Model) {
@@ -204,6 +222,7 @@ func installWithHooks(
 	var packs packPlan
 	if ready && !older && planPacks != nil {
 		packs, err = planPacks(ctx, bundle)
+		result.GPUPack = packs.result
 		if err != nil {
 			return Installation{}, err
 		}
@@ -253,7 +272,7 @@ func installWithHooks(
 	} else {
 		size := modelBytes + packs.bytes
 		if !ready || older {
-			size += bundleDownloadBytes
+			size += pinnedBundle.Asset.Size
 		}
 		if needPrefetch {
 			size += defaultModelDownloadBytes
@@ -267,12 +286,18 @@ func installWithHooks(
 		approved, err := opts.Confirm(ctx, size)
 		if err != nil {
 			if canFallback && ctx.Err() == nil {
+				if len(packs.missing) > 0 {
+					result.GPUPack.Status, result.GPUPack.Err = GPUPackFailed, err
+				}
 				return result, nil
 			}
 			return Installation{}, err
 		}
 		if !approved {
 			if canFallback && ctx.Err() == nil {
+				if len(packs.missing) > 0 {
+					result.GPUPack.Status = GPUPackDeclined
+				}
 				return result, nil
 			}
 			return Installation{}, errors.New("embedding download declined; approve installation to use local embeddings")
@@ -396,6 +421,7 @@ func installWithHooks(
 	skipPacks := false
 	if (!ready || older) && planPacks != nil {
 		packs, err = planPacks(ctx, activeBundle)
+		result.GPUPack = packs.result
 		if err != nil {
 			return Installation{}, err
 		}
@@ -408,8 +434,10 @@ func installWithHooks(
 					if ctx.Err() != nil {
 						return Installation{}, confirmErr
 					}
+					result.GPUPack.Status, result.GPUPack.Err = GPUPackFailed, confirmErr
 					skipPacks = true
 				} else if !ok {
+					result.GPUPack.Status = GPUPackDeclined
 					skipPacks = true
 				}
 			}
@@ -441,7 +469,10 @@ func installWithHooks(
 		} else {
 			packErr = installPacks(ctx, httpClient, activeBundle, stage, packs, progress)
 		}
-		if packErr != nil {
+		if packErr == nil {
+			result.GPUPack.Status = GPUPackInstalled
+		} else {
+			result.GPUPack.Status, result.GPUPack.Err = GPUPackFailed, packErr
 			if ctx.Err() != nil || offlineSource != "" {
 				return Installation{}, packErr
 			}
