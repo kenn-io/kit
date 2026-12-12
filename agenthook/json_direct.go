@@ -137,12 +137,7 @@ func directText(entry map[string]any) hookText {
 	command, _ := entry["command"].(string)
 	bash, _ := entry["bash"].(string)
 	powershell, _ := entry["powershell"].(string)
-	var fields []string
-	for _, value := range []string{command, bash, powershell} {
-		if value != "" {
-			fields = append(fields, value)
-		}
-	}
+	fields := slices.DeleteFunc([]string{command, bash, powershell}, func(value string) bool { return value == "" })
 	variants := []func() ([]string, error){
 		commandVariant(entry, "command", posixHookWords),
 		commandVariant(entry, "bash", posixHookWords),
@@ -150,6 +145,7 @@ func directText(entry map[string]any) hookText {
 	}
 	return hookText{
 		variants: variants,
+		literal:  func() (string, error) { return posixLiteralFields(command, bash), nil },
 		command:  strings.Join(fields, " "),
 		printKey: "command\x00" + command + "\x00bash\x00" + bash + "\x00powershell\x00" + powershell,
 		markers:  fields,

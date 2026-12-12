@@ -17,7 +17,7 @@ func TestAdoptionPreservesForeignCompoundQuotedMarker(t *testing.T) {
 
 	result, err := Install(AgentClaude, opts)
 
-	assert.ErrorIs(t, err, ErrForeignHook)
+	require.ErrorIs(t, err, ErrForeignHook)
 	assert.False(t, result.Changed)
 	assert.Equal(t, []ForeignHook{{Event: "SessionStart", Command: command}}, result.Foreign)
 	after, readErr := os.ReadFile(path)

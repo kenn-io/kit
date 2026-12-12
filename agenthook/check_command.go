@@ -62,6 +62,17 @@ func posixLiteralText(command string) (string, error) {
 	return strings.Join(words, " "), nil
 }
 
+// posixLiteralFields joins posixLiteralText of each parseable command.
+func posixLiteralFields(commands ...string) string {
+	var parts []string
+	for _, command := range commands {
+		if text, err := posixLiteralText(command); err == nil && text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func posixLiteral(word *syntax.Word) (string, bool) {
 	literal := true
 	syntax.SplitBraces(word)

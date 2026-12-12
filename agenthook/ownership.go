@@ -181,8 +181,14 @@ func (t hookText) argsKey() (string, bool) {
 	return string(key), err == nil
 }
 
-func (o *ownership) marked(text hookText) bool {
-	return text.contains(o.marker) || o.matchArgs && text.parsedContains(o.marker)
+// marked reports whether text holds the marker, reading parsed words when
+// adoption is on or the entry's fingerprint is recorded.
+func (o *ownership) marked(event, scope string, text hookText) bool {
+	return text.contains(o.marker) || (o.matchArgs || o.recorded(event, scope, text)) && text.parsedContains(o.marker)
+}
+
+func (o *ownership) recorded(event, scope string, text hookText) bool {
+	return slices.Contains(o.owned[o.marker], entryHash(event, scope, text.print()))
 }
 
 // parsedContains tests marker against the entry's parsed words, and against
@@ -205,10 +211,11 @@ func (t hookText) parsedContains(marker string) bool {
 	return false
 }
 
-// foreign names the entry as a ForeignHook, showing its Windows command when present.
-func (t hookText) foreign(event, matcher, manager string) ForeignHook {
+// foreign names the entry as a ForeignHook, showing its Windows command when
+// present and showWindows.
+func (t hookText) foreign(event, matcher, manager string, showWindows bool) ForeignHook {
 	h := ForeignHook{Event: event, Matcher: matcher, Command: t.command, ManagedBy: manager}
-	if t.windows != "" {
+	if showWindows && t.windows != "" {
 		h.CommandWindows = t.windows
 	}
 	return h
@@ -217,7 +224,7 @@ func (t hookText) foreign(event, matcher, manager string) ForeignHook {
 // previouslyOwned reports whether a marker entry already belonged to the
 // application before ReplaceForeign is applied.
 func (o *ownership) previouslyOwned(event, scope string, text hookText, hook, group map[string]any) bool {
-	if !o.marked(text) || managedBy(text, hook, group) != "" {
+	if !o.marked(event, scope, text) || managedBy(text, hook, group) != "" {
 		return false
 	}
 	hash := entryHash(event, scope, text.print())
@@ -239,7 +246,7 @@ func (o *ownership) previouslyOwned(event, scope string, text hookText, hook, gr
 // group are read for _managedBy keys. scope distinguishes namespaces such as
 // Antigravity group names without altering ForeignHook.Matcher.
 func (o *ownership) claims(event, scope string, text hookText, hook, group map[string]any) bool {
-	if !o.marked(text) {
+	if !o.marked(event, scope, text) {
 		return false
 	}
 	if !o.replace && !o.previouslyOwned(event, scope, text, hook, group) {
@@ -259,8 +266,8 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 	if o.claims(event, scope, text, hook, group) {
 		return true
 	}
-	if o.marked(text) {
-		o.foreign = append(o.foreign, text.foreign(event, matcher, managedBy(text, hook, group)))
+	if o.marked(event, scope, text) {
+		o.foreign = append(o.foreign, text.foreign(event, matcher, managedBy(text, hook, group), o.matchArgs || strings.Contains(text.windows, o.marker)))
 	}
 	return false
 }

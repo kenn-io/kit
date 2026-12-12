@@ -210,7 +210,7 @@ func TestAdoptionPreservedQuotedHookUninstalls(t *testing.T) {
 	result, err := Install(AgentClaude, opts)
 	require.NoError(t, err)
 	assert.Contains(t, string(result.Data), old)
-	_, err = Uninstall(AgentClaude, opts)
+	_, err = Uninstall(AgentClaude, InstallOptions{ConfigPath: path, Marker: opts.Marker})
 	require.NoError(t, err)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
