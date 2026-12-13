@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -45,7 +46,9 @@ func EnsureFile(path string, generate func() (string, error)) (Secret, error) {
 		return resolveFile(configured)
 	}
 	before, release, err := safefileio.ResolveSecretPath(full)
+	var beforeDir fs.FileInfo
 	if err == nil {
+		beforeDir, _ = os.Stat(filepath.Dir(before))
 		release()
 	}
 	value, err := generate()
@@ -60,7 +63,8 @@ func EnsureFile(path string, generate func() (string, error)) (Secret, error) {
 		return Secret{}, writeError(configured, err)
 	}
 	defer release()
-	if resolved != before {
+	afterDir, statErr := os.Stat(filepath.Dir(resolved))
+	if resolved != before || beforeDir == nil || statErr != nil || !os.SameFile(beforeDir, afterDir) {
 		return Secret{}, writeError(configured, errors.New("secret path changed during generation"))
 	}
 	err = writeNew(resolved, []byte(value+"\n"), atomicfile.WithPrivate())

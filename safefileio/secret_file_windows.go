@@ -2,11 +2,13 @@ package safefileio
 
 import (
 	"errors"
-	"go.kenn.io/kit/internal/winpath"
-	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/windows"
+
+	"go.kenn.io/kit/internal/winpath"
 )
 
 // OpenSecretFile opens a private current-user regular file. Windows retains
@@ -30,11 +32,11 @@ func ResolveSecretPath(path string) (string, func(), error) {
 	if dir == "" {
 		dir = "."
 	}
-	real, err := winpath.RealDir(dir)
+	realDir, err := winpath.RealDir(dir)
 	if err != nil {
 		return "", nil, err
 	}
-	guard, err := createPrivateTemp(real, ".secret-guard-*", func(path string) (*os.File, error) {
+	guard, err := createPrivateTemp(realDir, ".secret-guard-*", func(path string) (*os.File, error) {
 		return createPrivateFile(
 			path,
 			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
@@ -52,9 +54,9 @@ func ResolveSecretPath(path string) (string, func(), error) {
 		release()
 		return "", nil, err
 	}
-	if !strings.EqualFold(filepath.Clean(filepath.Dir(final)), filepath.Clean(real)) {
+	if !strings.EqualFold(filepath.Clean(filepath.Dir(final)), filepath.Clean(realDir)) {
 		release()
 		return "", nil, errors.New("secret directory changed during opening")
 	}
-	return filepath.Join(real, base), release, nil
+	return filepath.Join(realDir, base), release, nil
 }

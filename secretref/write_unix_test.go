@@ -157,3 +157,19 @@ func TestWriteAndEnsureFinalLink(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, called)
 }
+
+func TestEnsureFileRejectsParentDirReplacement(t *testing.T) {
+	root := privateTempDir(t)
+	parent := filepath.Join(root, "parent")
+	moved := filepath.Join(root, "parent-old")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	path := filepath.Join(parent, "token")
+	_, err := secretref.EnsureFile(path, func() (string, error) {
+		require.NoError(t, os.Rename(parent, moved))
+		require.NoError(t, os.Mkdir(parent, 0o700))
+		return "secret-value", nil
+	})
+	require.Error(t, err)
+	_, statErr := os.Stat(path)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+}
