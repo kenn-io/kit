@@ -54,6 +54,30 @@ func TestEnsureFileDoesNotFollowRedirectDuringGeneration(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(trusted, "token"))
 }
 
+func TestEnsureFileRetargetDuringGenerationDoesNotReturnDifferentSecrets(t *testing.T) {
+	base := privateTempDir(t)
+	first := filepath.Join(base, "first")
+	second := filepath.Join(base, "second")
+	require.NoError(t, os.Mkdir(first, 0o700))
+	require.NoError(t, os.Mkdir(second, 0o700))
+	link := filepath.Join(base, "link")
+	require.NoError(t, os.Symlink(first, link))
+	path := filepath.Join(link, "token")
+
+	var other secretref.Secret
+	got, err := secretref.EnsureFile(path, func() (string, error) {
+		var otherErr error
+		other, otherErr = secretref.EnsureFile(path, func() (string, error) { return "first-token", nil })
+		require.NoError(t, otherErr)
+		require.NoError(t, os.Remove(link))
+		require.NoError(t, os.Symlink(second, link))
+		return "second-token", nil
+	})
+	if err == nil {
+		assert.Equal(t, other.Value, got.Value, "successful ensures of the same path must agree")
+	}
+}
+
 func TestReadDuringReplacement(t *testing.T) {
 	path := filepath.Join(privateTempDir(t), "token")
 	require.NoError(t, secretref.WriteFile(path, "first"))
