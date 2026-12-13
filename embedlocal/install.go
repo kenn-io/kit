@@ -279,11 +279,7 @@ func installWithHooks(
 			size += pinnedBundle.Asset.Size
 		}
 		if needPrefetch {
-			if prefetchRef == embedassets.Granite30MModel {
-				size += granite30MDownloadBytes
-			} else {
-				size += defaultModelDownloadBytes
-			}
+			size += prefetchDownloadBytes(prefetchRef)
 		}
 		if opts.Confirm == nil {
 			if canFallback {
@@ -539,6 +535,15 @@ func prefetchModelRef(opts InstallOptions) string {
 		return embedassets.Granite30MModel
 	}
 	return ""
+}
+
+// prefetchDownloadBytes approximates the download size of a reference returned
+// by prefetchModelRef.
+func prefetchDownloadBytes(ref string) int64 {
+	if ref == embedassets.Granite30MModel {
+		return granite30MDownloadBytes
+	}
+	return defaultModelDownloadBytes
 }
 
 func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {

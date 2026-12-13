@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/internal/embedassets"
@@ -16,17 +17,19 @@ type Status struct {
 	OllamaAvailable bool
 	// Installing means an installer holds the lock and has staged approved work.
 	Installing bool
-	// DownloadBytes estimates downloads for missing pinned files and a pinned
-	// bundle upgrade. Zero means a suitable bundle and any pinned model files
-	// are present; Install still verifies contents before reuse. Text GGUF
+	// DownloadBytes estimates downloads for missing pinned files, a pinned
+	// bundle upgrade, and a text model that Install would prefetch. Zero means
+	// none are needed; Install still verifies contents before reuse. Other text
 	// models are resolved through llama.cpp's Hugging Face cache on demand.
 	DownloadBytes int64
 }
 
 // Inspect checks the selected model without waiting for an installer or downloading.
 // For the default text model, it probes local Ollama for at most 500 milliseconds
-// unless SkipOllama is set. The snapshot is advisory; another installer can
-// publish files later. DataDir defaults to DefaultDir. Executable is ignored.
+// unless SkipOllama is set. For a text model that Install prefetches, it runs an
+// installed server offline for at most 10 seconds to look for the model. The
+// snapshot is advisory; another installer can publish files later. DataDir
+// defaults to DefaultDir. Executable is ignored.
 func Inspect(ctx context.Context, opts Options) (Status, error) {
 	return inspect(ctx, opts, "http://127.0.0.1:11434")
 }
@@ -68,7 +71,7 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 			}
 		}
 	}
-	_, ready, older, err := selectBundle(dir, opts.Model)
+	bundle, ready, older, err := selectBundle(dir, opts.Model)
 	if err != nil {
 		return Status{}, err
 	}
@@ -86,6 +89,18 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 		}
 		for _, asset := range missing {
 			status.DownloadBytes += asset.Size
+		}
+	}
+	if ref := prefetchModelRef(InstallOptions{Model: opts.Model}); ref != "" {
+		cached := false
+		if ready {
+			checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			executable := filepath.Join(bundle, embedassets.ExecutableName())
+			cached = resolveModelSubprocess(checkCtx, executable, ref, true) == nil
+		}
+		if !cached {
+			status.DownloadBytes += prefetchDownloadBytes(ref)
 		}
 	}
 	wantDefault, err := canonicalDefault(opts.DefaultModel)

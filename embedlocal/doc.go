@@ -19,7 +19,8 @@
 // Call Inspect to check the shared installation and Ollama before presenting
 // download choices. Its approximate DownloadBytes uses file types and sizes,
 // without hashing model contents, and includes a pinned bundle upgrade even when
-// an older bundle can still run. Install verifies cached model contents.
+// an older bundle can still run. It runs the installed server offline to check
+// for a built-in text model. Install verifies cached model contents.
 // Installing means approved work holds the install lock and a staging directory.
 // The advisory snapshot leaves settings, endpoints, and indexing progress to apps.
 //

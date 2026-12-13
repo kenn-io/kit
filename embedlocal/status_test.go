@@ -18,7 +18,52 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 )
 
+func TestInspectMatchesInstallApproval(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	for _, model := range []string{"", Granite30MModel, FaceModel} {
+		t.Run(model, func(t *testing.T) {
+			dir := t.TempDir()
+			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: model, SkipOllama: true})
+			require.NoError(t, err)
+			var confirmed int64
+			_, err = Install(t.Context(), InstallOptions{
+				DataDir: dir,
+				Model:   model,
+				Confirm: func(_ context.Context, size int64) (bool, error) {
+					confirmed = size
+					return false, nil
+				},
+			})
+			require.ErrorContains(t, err, "declined")
+			assert.Equal(t, confirmed, got.DownloadBytes)
+		})
+	}
+}
+
+func TestInspectModelOnInstalledServer(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	opts := Options{DataDir: dir, Model: Granite30MModel, SkipOllama: true}
+
+	got, err := Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
+
+	_, err = Install(t.Context(), InstallOptions{
+		DataDir: dir,
+		Model:   Granite30MModel,
+		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+	})
+	require.NoError(t, err)
+	got, err = Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, got.DownloadBytes)
+}
+
 func TestInspectFiles(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
 	bundleDownloadBytes := bundleSize(t, embedassets.CurrentBundle)
 	_, faces, err := embedassets.SelectedModel("", FaceModel)
 	require.NoError(t, err)
@@ -82,7 +127,12 @@ func TestInspectFiles(t *testing.T) {
 			}
 			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.selected, SkipOllama: true})
 			require.NoError(t, err)
-			assert.Equal(t, Status{DownloadBytes: tc.bytes}, got)
+			want := tc.bytes
+			if tc.selected != FaceModel {
+				// A missing or placeholder server cannot report a cached model.
+				want += defaultModelDownloadBytes
+			}
+			assert.Equal(t, Status{DownloadBytes: want}, got)
 			if tc.name == "missing directory" {
 				assert.NoDirExists(t, dir)
 			}
@@ -134,6 +184,7 @@ func TestInspectCancellationAndErrors(t *testing.T) {
 }
 
 func TestInspectInstallInAnotherProcess(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
 	dir := t.TempDir()
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -157,7 +208,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 	require.Equal(t, "locked\n", line)
 	got, err := Inspect(t.Context(), Options{DataDir: dir, SkipOllama: true})
 	require.NoError(t, err)
-	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleSize(t, embedassets.CurrentBundle)}, got)
+	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleSize(t, embedassets.CurrentBundle) + defaultModelDownloadBytes}, got)
 	// Returning before stdin closes proves Inspect did not wait on the child's lock.
 	require.NoError(t, stdin.Close())
 	require.NoError(t, cmd.Wait())
