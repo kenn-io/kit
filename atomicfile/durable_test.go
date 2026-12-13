@@ -166,4 +166,5 @@ func TestWriteNewReportsStagingLeftOnConflict(t *testing.T) {
 	err := WriteNew(path, []byte("loser"))
 	require.ErrorIs(t, err, fs.ErrExist)
 	require.ErrorIs(t, err, ErrStagingLeft)
+	assert.Equal(t, "winner", readFile(t, path))
 }

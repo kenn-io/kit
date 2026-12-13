@@ -17,6 +17,7 @@ func TestWriteErrorPublished(t *testing.T) {
 	err := writeError("key", fmt.Errorf("staging path: %w", atomicfile.ErrNotDurable))
 	require.ErrorIs(t, err, atomicfile.ErrNotDurable)
 	require.ErrorIs(t, err, atomicfile.ErrPublished)
+	require.NotErrorIs(t, err, atomicfile.ErrStagingLeft)
 	var source *SourceError
 	require.ErrorAs(t, err, &source)
 	assert.NotContains(t, err.Error(), "staging path")

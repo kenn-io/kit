@@ -25,6 +25,8 @@ func TestWritePrivateModes(t *testing.T) {
 					_, err := secretref.EnsureFile(path, func() (string, error) { return "token", nil })
 					require.NoError(t, err)
 				} else {
+					require.NoError(t, os.WriteFile(path, []byte("old"), 0o600))
+					require.NoError(t, os.Chmod(path, 0o644))
 					require.NoError(t, secretref.WriteFile(path, "token"))
 				}
 				info, err := os.Stat(path)
@@ -40,8 +42,7 @@ func TestEnsureFileDoesNotFollowRedirectDuringGeneration(t *testing.T) {
 	trusted := filepath.Join(base, "trusted")
 	other := filepath.Join(base, "other")
 	require.NoError(t, os.Mkdir(trusted, 0o700))
-	require.NoError(t, os.Mkdir(other, 0o777))
-	require.NoError(t, os.Chmod(other, 0o777))
+	require.NoError(t, os.Mkdir(other, 0o700))
 	link := filepath.Join(base, "link")
 	require.NoError(t, os.Symlink(trusted, link))
 	_, err := secretref.EnsureFile(filepath.Join(link, "token"), func() (string, error) {
@@ -73,9 +74,10 @@ func TestEnsureFileRetargetDuringGenerationDoesNotReturnDifferentSecrets(t *test
 		require.NoError(t, os.Symlink(second, link))
 		return "second-token", nil
 	})
-	if err == nil {
-		assert.Equal(t, other.Value, got.Value, "successful ensures of the same path must agree")
-	}
+	require.Error(t, err)
+	assert.Empty(t, got.Value)
+	assert.Equal(t, "first-token", other.Value)
+	assert.NoFileExists(t, filepath.Join(second, "token"))
 }
 
 func TestReadDuringReplacement(t *testing.T) {
@@ -119,10 +121,8 @@ func TestWriteRejectsUnsafeLocations(t *testing.T) {
 			}
 			require.Error(t, secretref.WriteFile(path, "new"))
 			missing := filepath.Join(filepath.Dir(path), "missing")
-			called := false
-			_, err := secretref.EnsureFile(missing, func() (string, error) { called = true; return "new", nil })
+			_, err := secretref.EnsureFile(missing, func() (string, error) { return "new", nil })
 			require.Error(t, err)
-			assert.True(t, called)
 			data, err := os.ReadFile(filepath.Join(target, "key"))
 			require.NoError(t, err)
 			assert.Equal(t, "old", string(data))
@@ -133,7 +133,7 @@ func TestWriteRejectsUnsafeLocations(t *testing.T) {
 	}
 }
 
-func TestWriteLinkAndExistingUnsafeFile(t *testing.T) {
+func TestWriteAndEnsureFinalLink(t *testing.T) {
 	dir := privateTempDir(t)
 	target := filepath.Join(dir, "target")
 	writePrivateFile(t, target, "old")

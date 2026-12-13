@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -78,7 +79,8 @@ func TestWriteErrorsHidePathsAndExplainMissingParent(t *testing.T) {
 func TestEnsureFileConcurrent(t *testing.T) {
 	path := filepath.Join(privateTempDir(t), "token")
 	const count = 8
-	start := make(chan struct{})
+	var generating sync.WaitGroup
+	generating.Add(count)
 	type result struct {
 		secret secretref.Secret
 		err    error
@@ -86,14 +88,14 @@ func TestEnsureFileConcurrent(t *testing.T) {
 	results := make(chan result, count)
 	for i := range count {
 		go func() {
-			<-start
 			secret, err := secretref.EnsureFile(path, func() (string, error) {
+				generating.Done()
+				generating.Wait()
 				return strings.Repeat("x", i+1), nil
 			})
 			results <- result{secret, err}
 		}()
 	}
-	close(start)
 	first := <-results
 	require.NoError(t, first.err)
 	for range count - 1 {
