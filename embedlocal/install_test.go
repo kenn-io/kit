@@ -1025,7 +1025,6 @@ func runResolveModelHelper(args []string) int {
 	if *offline {
 		if os.Getenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE") != "" {
 			<-time.After(30 * time.Second)
-			return 5
 		}
 		if _, err := os.Stat(marker); err == nil {
 			fmt.Fprintln(os.Stdout, marker)

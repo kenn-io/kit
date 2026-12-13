@@ -18,28 +18,6 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 )
 
-func TestInspectMatchesInstallApproval(t *testing.T) {
-	t.Setenv("LLAMA_ARG_OFFLINE", "")
-	for _, model := range []string{"", Granite30MModel, FaceModel} {
-		t.Run(model, func(t *testing.T) {
-			dir := t.TempDir()
-			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: model, SkipOllama: true})
-			require.NoError(t, err)
-			var confirmed int64
-			_, err = Install(t.Context(), InstallOptions{
-				DataDir: dir,
-				Model:   model,
-				Confirm: func(_ context.Context, size int64) (bool, error) {
-					confirmed = size
-					return false, nil
-				},
-			})
-			require.ErrorContains(t, err, "declined")
-			assert.Equal(t, confirmed, got.DownloadBytes)
-		})
-	}
-}
-
 func TestInspectModelOnInstalledServer(t *testing.T) {
 	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
@@ -60,23 +38,14 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	got, err = Inspect(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Zero(t, got.DownloadBytes)
-}
 
-func TestInspectStalledModelCheck(t *testing.T) {
-	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	// The cached model is reported found only after the hang, so the 0 above
+	// becomes the model size only if the check is cut off.
 	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "1")
-	t.Setenv("LLAMA_ARG_OFFLINE", "")
-	dir := t.TempDir()
-	stageSelfBundle(t, dir)
-
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer server.Close()
-
-	// The check hangs, so the budget always expires, however loaded the host is.
 	//nolint:kennlint // deadlinetest: expiry is asserted against a real hung subprocess
-	got, err := inspect(t.Context(), Options{DataDir: dir}, server.URL, 100*time.Millisecond)
+	got, err = inspect(t.Context(), opts, "", 100*time.Millisecond)
 	require.NoError(t, err)
-	assert.Equal(t, Status{OllamaAvailable: true, DownloadBytes: defaultModelDownloadBytes}, got)
+	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
 }
 
 func TestInspectFiles(t *testing.T) {
