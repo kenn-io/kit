@@ -13,7 +13,7 @@ import (
 	"go.kenn.io/kit/secretref"
 )
 
-func TestEnsureFileKeepsValidatedJunctionTarget(t *testing.T) {
+func TestEnsureFileRejectsJunctionRetargetDuringGeneration(t *testing.T) {
 	base := privateTempDir(t)
 	first := filepath.Join(base, "first")
 	second := filepath.Join(base, "second")
@@ -21,15 +21,12 @@ func TestEnsureFileKeepsValidatedJunctionTarget(t *testing.T) {
 	require.NoError(t, os.Mkdir(second, 0o700))
 	link := filepath.Join(base, "junction")
 	require.NoError(t, fslink.CreateJunction(first, link))
-	got, err := secretref.EnsureFile(filepath.Join(link, "token"), func() (string, error) {
+	_, err := secretref.EnsureFile(filepath.Join(link, "token"), func() (string, error) {
 		require.NoError(t, os.Remove(link))
 		require.NoError(t, fslink.CreateJunction(second, link))
 		return "token", nil
 	})
-	require.NoError(t, err)
-	assert.Equal(t, "token", got.Value)
+	require.Error(t, err)
 	assert.NoFileExists(t, filepath.Join(first, "token"))
-	data, err := os.ReadFile(filepath.Join(second, "token"))
-	require.NoError(t, err)
-	assert.Equal(t, "token\n", string(data))
+	assert.NoFileExists(t, filepath.Join(second, "token"))
 }

@@ -47,14 +47,11 @@ func EnsureFile(path string, generate func() (string, error)) (Secret, error) {
 		}
 		return resolveFile(configured)
 	}
-	value, err := generate()
+	value, resolve, err := generateSecret(configured, full, generate)
 	if err != nil {
-		return Secret{}, &SourceError{Source: "file:" + configured, Reason: "secret generation failed"}
-	}
-	if err := checkWriteValue(configured, value); err != nil {
 		return Secret{}, err
 	}
-	resolved, release, err := safefileio.ResolveSecretPath(full)
+	resolved, release, err := resolve()
 	if err != nil {
 		return Secret{}, writeError(configured, err)
 	}
@@ -74,6 +71,30 @@ func EnsureFile(path string, generate func() (string, error)) (Secret, error) {
 		return Secret{}, writeError(configured, err)
 	}
 	return secret, nil
+}
+
+// generateSecret calls generate between two resolutions of full. The returned
+// resolver fails if full no longer leads where it did before generate ran.
+func generateSecret(configured, full string, generate func() (string, error)) (
+	string, func() (string, func(), error), error,
+) {
+	// A failure leaves target empty; the returned resolver reports it.
+	target, release, err := safefileio.ResolveSecretPath(full)
+	if err == nil {
+		release()
+	}
+	value, err := generate()
+	if err != nil {
+		return "", nil, &SourceError{Source: "file:" + configured, Reason: "secret generation failed"}
+	}
+	return value, func() (string, func(), error) {
+		resolved, release, err := safefileio.ResolveSecretPath(full)
+		if err == nil && resolved != target {
+			release()
+			return "", nil, errors.New("secret path changed during generation")
+		}
+		return resolved, release, err
+	}, checkWriteValue(configured, value)
 }
 
 func writePath(path string) (string, string, error) {

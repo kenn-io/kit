@@ -39,7 +39,7 @@
   write `{ value = "..." }`, which every decoder reads back.
 
 - Require an existing trusted parent for writes and apply the read policy to existing files.
-- Allow concurrent first ensures to each generate a value. Preserve the resolved
-  folder across publication even when the configured link moves.
+- Allow concurrent first ensures to each generate a value. Fail if the resolved
+  folder changes during generation; preserve it across publication.
 - Report `ErrPublished` when a value is on disk and `ErrStagingLeft` when a
   private temporary file containing the secret remains.

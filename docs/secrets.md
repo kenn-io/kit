@@ -151,8 +151,8 @@ write returns an error matching `atomicfile.ErrPublished`, the new value is
 already visible; read it before deciding whether to retry. An error matching
 `atomicfile.ErrStagingLeft` means a private temporary file holding the secret
 remains in the folder. The folder and its ancestors must be safe from
-modification and renaming by untrusted users. If a folder link moves during
-a write, later reads follow the link and may not see the saved file.
+modification and renaming by untrusted users. `EnsureFile` fails if a folder
+link moves while `generate` runs. If a link moves during a write, later reads follow the link and may not see the saved file.
 
 ## Diagnostics
 
