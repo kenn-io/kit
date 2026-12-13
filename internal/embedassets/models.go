@@ -19,6 +19,9 @@ const (
 // default text model aliases resolve to.
 const DefaultTextHFRef = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"
 
+// Granite30MModel is a compact English text embedding model.
+const Granite30MModel = "bartowski/granite-embedding-30m-english-GGUF:F16"
+
 var defaultTextAliases = []string{
 	TextModel,
 	"nomic-embed-text:latest",

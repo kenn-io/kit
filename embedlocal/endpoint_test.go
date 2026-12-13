@@ -94,7 +94,7 @@ func TestOllamaDiscoveryRequiresRequestedTag(t *testing.T) {
 	defer ollama.Close()
 	opts := Options{DataDir: t.TempDir(), Model: "nomic-embed-text:v1.5"}
 	local := localServer(t, opts.DataDir, Version)
-	status, err := inspect(t.Context(), opts, ollama.URL)
+	status, err := inspect(t.Context(), opts, ollama.URL, 10*time.Second)
 	require.NoError(t, err)
 	assert.False(t, status.OllamaAvailable)
 	got, err := endpoint(t.Context(), opts, ollama.URL, time.Second)

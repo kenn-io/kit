@@ -76,6 +76,10 @@ callers responsible for their own file formats and higher-level policy.
   still apply; macOS parents may have deny-only ACLs, never allowing entries.
   Keep existing runtime-state APIs strict and Windows DACL/reparse checks intact.
 
+- Resolve trusted parent links before secret writes and hold the resolved Windows
+  folder in place until publication finishes. Require callers to prevent untrusted
+  users from modifying or renaming the folder or its ancestors.
+
 ## Tests
 
 - Use testify for new or changed assertions.

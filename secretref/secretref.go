@@ -1,4 +1,4 @@
-// Package secretref reads a secret named by one typed configuration value.
+// Package secretref reads secrets from typed configuration and writes private secret files.
 //
 // In TOML a Ref is either the secret itself or a table naming its source:
 //
@@ -186,22 +186,16 @@ func resolveFile(configured string) (Secret, error) {
 	if configured == "" {
 		return unavailable("file selector is empty")
 	}
-	path := configured
-	if configured == "~" || strings.HasPrefix(configured, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return unavailable("file home directory is unavailable")
-		}
-		// Joining would clean .. before the trusted walker can inspect its
-		// preceding components, and changes the meaning after a symlink.
-		path = home + strings.TrimPrefix(configured, "~")
+	path, err := expandFilePath(configured)
+	if err != nil {
+		return Secret{}, err
 	}
-	if runtime.GOOS != "windows" && !filepath.IsAbs(path) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return unavailable("file working directory is unavailable")
-		}
-		path = cwd + string(os.PathSeparator) + path
+	return readFilePath(configured, path)
+}
+
+func readFilePath(configured, path string) (Secret, error) {
+	unavailable := func(reason string) (Secret, error) {
+		return Secret{}, &SourceError{Source: "file:" + configured, Reason: reason}
 	}
 	file, err := safefileio.OpenSecretFile(path)
 	if err != nil {
@@ -214,6 +208,27 @@ func resolveFile(configured string) (Secret, error) {
 	}
 	value := strings.TrimRight(string(data), "\r\n")
 	return checkedSecret(value, "file:"+configured, "file is empty")
+}
+
+func expandFilePath(configured string) (string, error) {
+	path := configured
+	if configured == "~" || strings.HasPrefix(configured, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", &SourceError{Source: "file:" + configured, Reason: "file home directory is unavailable"}
+		}
+		// Joining would clean .. before the trusted walker can inspect its
+		// preceding components, and changes the meaning after a symlink.
+		path = home + strings.TrimPrefix(configured, "~")
+	}
+	if runtime.GOOS != "windows" && !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", &SourceError{Source: "file:" + configured, Reason: "file working directory is unavailable"}
+		}
+		path = cwd + string(os.PathSeparator) + path
+	}
+	return path, nil
 }
 
 func secretFileOpenError(configured string, err error) (Secret, error) {

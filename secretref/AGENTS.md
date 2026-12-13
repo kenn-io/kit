@@ -29,6 +29,17 @@
 - Files open through `safefileio.OpenSecretFile`, whose trusted path permits
   controlled links and root-owned mounted files. Never repair permissions or
   block on a FIFO.
+- Write private files atomically with one trailing newline; do not create parents
+  or write through a final link. Refuse locations the reader cannot access before
+  publishing. `EnsureFile` never replaces an existing entry.
+- Keep file paths and generated values out of returned error text.
+- Publish the validated staged file in its resolved directory, even if a configured parent link changes.
 - The literal secret is also the exported `Value` field, so encoders that
   write struct fields instead of calling `MarshalTOML` still keep it; they
   write `{ value = "..." }`, which every decoder reads back.
+
+- Require an existing trusted parent for writes and apply the read policy to existing files.
+- Allow concurrent first ensures to each generate a value. Fail if the resolved
+  folder changes during generation; preserve it across publication.
+- Report `ErrPublished` when a value is on disk and `ErrStagingLeft` when a
+  private temporary file containing the secret remains.

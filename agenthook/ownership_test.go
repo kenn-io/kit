@@ -2,6 +2,7 @@ package agenthook
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -253,6 +254,27 @@ func TestCheckReportsForeignHooksForUninspectedAgents(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, CheckForeign, result.State, result.Reason)
 	assert.Equal(t, foreignNextStep, result.NextStep)
+}
+
+// A moved copy of the hook Check can't inspect is foreign unless adoption is on.
+func TestCheckReportsMovedHookForUninspectedAgentsByAdoption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	opts := InstallOptions{ConfigPath: path, Command: "/new/hook " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventSessionStart}}}
+	moveHook(t, AgentCursor, opts)
+	for _, tc := range []struct {
+		adopt bool
+		want  CheckState
+	}{
+		{false, CheckForeign},
+		{true, CheckUnknown},
+	} {
+		t.Run(fmt.Sprintf("adopt=%t", tc.adopt), func(t *testing.T) {
+			opts.AdoptMatchingArguments = tc.adopt
+			result, err := Check(t.Context(), AgentCursor, opts)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result.State, result.Reason)
+		})
+	}
 }
 
 // A copy of the application's command is not claimed under another matcher,
@@ -837,6 +859,16 @@ func TestLiteralPreSidecarClaudeFixtureAdoption(t *testing.T) {
 	assert.False(t, res.Changed)
 	_, err = os.Stat(ownershipPath(path))
 	require.NoError(t, err)
+}
+
+func TestForeignHookNamesWindowsCommandWithQuotedMarker(t *testing.T) {
+	windows := `& 'C:\other.exe' --source 'shared-agent-hook-test' --different`
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":`+strconv.Quote(windows)+`}`)
+	opts := claudeOptions(path)
+	opts.AdoptMatchingArguments = true
+	result, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.Equal(t, []ForeignHook{{Event: "SessionStart", Command: "/opt/other", CommandWindows: windows}}, result.Foreign)
 }
 
 func TestForeignHookNamesWindowsCommandHoldingMarker(t *testing.T) {
