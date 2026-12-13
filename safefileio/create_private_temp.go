@@ -20,6 +20,10 @@ const createPrivateTempAttempts = 10000
 // has no "*". An empty dir means os.TempDir. Patterns containing a path
 // separator are rejected.
 func CreatePrivateTemp(dir, pattern string) (*os.File, error) {
+	return createPrivateTemp(dir, pattern, CreatePrivateFile)
+}
+
+func createPrivateTemp(dir, pattern string, create func(string) (*os.File, error)) (*os.File, error) {
 	if dir == "" {
 		dir = os.TempDir()
 	}
@@ -31,7 +35,7 @@ func CreatePrivateTemp(dir, pattern string) (*os.File, error) {
 	prefix, suffix, _ := strings.CutLast(pattern, "*")
 	for range createPrivateTempAttempts {
 		name := prefix + strconv.FormatUint(uint64(rand.Uint32()), 10) + suffix
-		file, err := CreatePrivateFile(filepath.Join(dir, name))
+		file, err := create(filepath.Join(dir, name))
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}

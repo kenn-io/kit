@@ -2,7 +2,7 @@
 type: Guide
 title: Secret sources
 description: Configure literal, environment, and private-file secrets with secretref.
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-13T02:57:39Z" }
 ---
 
 # Secret sources
@@ -136,6 +136,23 @@ token = { file = "/run/credentials/example.service/api-token" }
 Use the actual unit name and credential filename. There is no shell expansion,
 `$CREDENTIALS_DIRECTORY` expansion, command execution, or implicit credential
 lookup in `Ref` strings.
+
+## Write secret files
+
+`secretref.WriteFile(path, value)` atomically replaces a file with a private
+secret. `secretref.EnsureFile(path, generate)` reads an existing secret or
+creates one when the file is absent. The parent directory must exist and pass
+the file policy above. Existing files follow the read policy, which accepts a
+root-owned `0644` file on Unix.
+
+Concurrent calls to `EnsureFile` can each call `generate`, so the function
+should only return a new value. They return the same published secret. If a
+write returns an error matching `atomicfile.ErrPublished`, the new value is
+already visible; read it before deciding whether to retry. An error matching
+`atomicfile.ErrStagingLeft` means a private temporary file holding the secret
+remains in the folder. The folder and its ancestors must be safe from
+modification and renaming by untrusted users. If a folder link moves during
+a write, later reads follow the link and may not see the saved file.
 
 ## Diagnostics
 
