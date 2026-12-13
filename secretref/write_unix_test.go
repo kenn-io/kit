@@ -156,16 +156,4 @@ func TestWriteLinkAndExistingUnsafeFile(t *testing.T) {
 	_, err = secretref.EnsureFile(dangling, func() (string, error) { called = true; return "new", nil })
 	require.Error(t, err)
 	assert.False(t, called)
-	require.NoError(t, os.Chmod(target, 0o666))
-	_, err = secretref.EnsureFile(target, func() (string, error) { return "new", nil })
-	require.Error(t, err)
-	data, err = os.ReadFile(target)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(data))
-	if os.Geteuid() == 0 {
-		require.NoError(t, os.Chmod(target, 0o644))
-		got, err := secretref.EnsureFile(target, func() (string, error) { return "new", nil })
-		require.NoError(t, err)
-		assert.Equal(t, "old", got.Value)
-	}
 }

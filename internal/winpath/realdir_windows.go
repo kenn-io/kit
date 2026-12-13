@@ -3,7 +3,6 @@
 package winpath
 
 import (
-	"errors"
 	"io/fs"
 	"strings"
 
@@ -42,9 +41,6 @@ func FinalPath(handle windows.Handle) (string, error) {
 	n, err := windows.GetFinalPathNameByHandle(handle, &buf[0], uint32(len(buf)), 0)
 	if err != nil {
 		return "", err
-	}
-	if n >= uint32(len(buf)) {
-		return "", errors.New("final path exceeds Windows limit")
 	}
 	final := windows.UTF16ToString(buf[:n])
 	if rest, ok := strings.CutPrefix(final, `\\?\UNC\`); ok {

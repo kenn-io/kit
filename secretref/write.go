@@ -42,20 +42,27 @@ func EnsureFile(path string, generate func() (string, error)) (Secret, error) {
 		return Secret{}, err
 	}
 	if _, err := os.Lstat(full); !errors.Is(err, fs.ErrNotExist) {
-		if err != nil {
-			return Secret{}, writeError(configured, err)
-		}
 		return resolveFile(configured)
 	}
-	value, resolve, err := generateSecret(configured, full, generate)
+	before, release, err := safefileio.ResolveSecretPath(full)
+	if err == nil {
+		release()
+	}
+	value, err := generate()
 	if err != nil {
+		return Secret{}, &SourceError{Source: "file:" + configured, Reason: "secret generation failed"}
+	}
+	if err := checkWriteValue(configured, value); err != nil {
 		return Secret{}, err
 	}
-	resolved, release, err := resolve()
+	resolved, release, err := safefileio.ResolveSecretPath(full)
 	if err != nil {
 		return Secret{}, writeError(configured, err)
 	}
 	defer release()
+	if resolved != before {
+		return Secret{}, writeError(configured, errors.New("secret path changed during generation"))
+	}
 	err = writeNew(resolved, []byte(value+"\n"), atomicfile.WithPrivate())
 	secret := Secret{Value: value, Source: "file:" + configured}
 	if errors.Is(err, atomicfile.ErrPublished) {
@@ -71,30 +78,6 @@ func EnsureFile(path string, generate func() (string, error)) (Secret, error) {
 		return Secret{}, writeError(configured, err)
 	}
 	return secret, nil
-}
-
-// generateSecret calls generate between two resolutions of full. The returned
-// resolver fails if full no longer leads where it did before generate ran.
-func generateSecret(configured, full string, generate func() (string, error)) (
-	string, func() (string, func(), error), error,
-) {
-	// A failure leaves target empty; the returned resolver reports it.
-	target, release, err := safefileio.ResolveSecretPath(full)
-	if err == nil {
-		release()
-	}
-	value, err := generate()
-	if err != nil {
-		return "", nil, &SourceError{Source: "file:" + configured, Reason: "secret generation failed"}
-	}
-	return value, func() (string, func(), error) {
-		resolved, release, err := safefileio.ResolveSecretPath(full)
-		if err == nil && resolved != target {
-			release()
-			return "", nil, errors.New("secret path changed during generation")
-		}
-		return resolved, release, err
-	}, checkWriteValue(configured, value)
 }
 
 func writePath(path string) (string, string, error) {
@@ -131,8 +114,6 @@ func writeError(configured string, err error) error {
 		reason = "parent directory is missing"
 	case errors.Is(err, fs.ErrPermission):
 		reason = "file or parent directory is not writable"
-	case errors.Is(err, fs.ErrExist):
-		reason = "file already exists"
 	}
 	var published error
 	if errors.Is(err, atomicfile.ErrNotDurable) {

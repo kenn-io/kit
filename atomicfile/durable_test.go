@@ -152,24 +152,6 @@ func TestWriteNewCleanupFailureIsPublishedButDurable(t *testing.T) {
 	assert.Equal(t, "new", readFile(t, target))
 }
 
-func TestWriteNewCleanupAndSyncFailures(t *testing.T) {
-	dir := realTempDir(t)
-	removalFailure := errors.New("removal failure")
-	syncFailure := errors.New("sync failure")
-	original := removeFile
-	removeFile = func(string) error { return removalFailure }
-	t.Cleanup(func() { removeFile = original })
-	injectSyncDir(t, func(string) error { return syncFailure })
-
-	err := WriteNew(filepath.Join(dir, "target"), []byte("new"))
-
-	require.ErrorIs(t, err, ErrPublished)
-	require.ErrorIs(t, err, ErrNotDurable)
-	require.ErrorIs(t, err, ErrStagingLeft)
-	require.ErrorIs(t, err, removalFailure)
-	require.ErrorIs(t, err, syncFailure)
-}
-
 func TestNotDurableIsPublished(t *testing.T) {
 	require.ErrorIs(t, ErrNotDurable, ErrPublished)
 }

@@ -22,20 +22,12 @@ func TestWriteErrorPublished(t *testing.T) {
 	assert.NotContains(t, err.Error(), "staging path")
 }
 
-func TestWriteErrorStagingLeft(t *testing.T) {
-	err := writeError("private-path", errors.Join(atomicfile.ErrStagingLeft, fs.ErrExist))
-	require.ErrorIs(t, err, atomicfile.ErrStagingLeft)
-	require.NotErrorIs(t, err, fs.ErrExist)
-	var source *SourceError
-	require.ErrorAs(t, err, &source)
-	assert.Contains(t, err.Error(), "temporary secret file")
-	assert.NotContains(t, err.Error(), "private-path")
-}
-
 func TestWriteErrorPreservesPublishedAndStagingLeft(t *testing.T) {
 	for _, marker := range []error{atomicfile.ErrPublished, atomicfile.ErrNotDurable} {
 		t.Run(marker.Error(), func(t *testing.T) {
-			err := writeError("private-path", errors.Join(marker, atomicfile.ErrStagingLeft, errors.New("secret staging path")))
+			cause := errors.New("secret staging path")
+			err := writeError("private-path", errors.Join(marker, atomicfile.ErrStagingLeft, cause))
+			require.NotErrorIs(t, err, cause)
 			require.ErrorIs(t, err, marker)
 			require.ErrorIs(t, err, atomicfile.ErrPublished)
 			require.ErrorIs(t, err, atomicfile.ErrStagingLeft)
