@@ -119,12 +119,17 @@ func writeError(configured string, err error) error {
 	} else if errors.Is(err, atomicfile.ErrPublished) {
 		published = atomicfile.ErrPublished
 	}
-	if published == nil && errors.Is(err, atomicfile.ErrStagingLeft) {
-		return fmt.Errorf("%w: %w", atomicfile.ErrStagingLeft, &SourceError{Source: "file:" + configured, Reason: "temporary secret file could not be removed"})
-	}
 	if published != nil {
 		reason = "file was written but a later step failed"
-		return fmt.Errorf("%w: %w", published, &SourceError{Source: "file:" + configured, Reason: reason})
+	} else if errors.Is(err, atomicfile.ErrStagingLeft) {
+		reason = "temporary secret file could not be removed"
 	}
-	return &SourceError{Source: "file:" + configured, Reason: reason}
+	source := &SourceError{Source: "file:" + configured, Reason: reason}
+	if errors.Is(err, atomicfile.ErrStagingLeft) {
+		return errors.Join(published, atomicfile.ErrStagingLeft, source)
+	}
+	if published != nil {
+		return fmt.Errorf("%w: %w", published, source)
+	}
+	return source
 }

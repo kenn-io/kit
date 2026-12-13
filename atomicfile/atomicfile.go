@@ -279,7 +279,7 @@ func writeNew(path string, data []byte, opts []Option) error {
 	}
 	var removeErr error
 	if err := removeFile(staged.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		removeErr = fmt.Errorf("remove staging file after publishing: %w", err)
+		removeErr = fmt.Errorf("remove staging file after publishing: %w: %w", ErrStagingLeft, err)
 	}
 	return syncPublished(cfg, path, removeErr)
 }

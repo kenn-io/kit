@@ -32,6 +32,21 @@ func TestWriteErrorStagingLeft(t *testing.T) {
 	assert.NotContains(t, err.Error(), "private-path")
 }
 
+func TestWriteErrorPreservesPublishedAndStagingLeft(t *testing.T) {
+	for _, marker := range []error{atomicfile.ErrPublished, atomicfile.ErrNotDurable} {
+		t.Run(marker.Error(), func(t *testing.T) {
+			err := writeError("private-path", errors.Join(marker, atomicfile.ErrStagingLeft, errors.New("secret staging path")))
+			require.ErrorIs(t, err, marker)
+			require.ErrorIs(t, err, atomicfile.ErrPublished)
+			require.ErrorIs(t, err, atomicfile.ErrStagingLeft)
+			var source *SourceError
+			require.ErrorAs(t, err, &source)
+			assert.NotContains(t, err.Error(), "secret staging path")
+			assert.NotContains(t, err.Error(), "private-path")
+		})
+	}
+}
+
 func TestEnsureFileDoesNotReadWinnerWhenStagingRemains(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))
