@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
 // Secret holds resolved bytes. Access Value explicitly to use the secret;
@@ -50,4 +51,10 @@ type SourceError struct {
 	Reason string
 }
 
-func (e *SourceError) Error() string { return fmt.Sprintf("secretref: %s: %s", e.Source, e.Reason) }
+func (e *SourceError) Error() string {
+	source := e.Source
+	if strings.HasPrefix(source, "file:") {
+		source = "file"
+	}
+	return fmt.Sprintf("secretref: %s: %s", source, e.Reason)
+}

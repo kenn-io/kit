@@ -4,7 +4,6 @@ package safefileio
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,7 +16,7 @@ import (
 // user. Current-user files require 0400/0600; root files deny group/other write.
 // Platform ACL/filesystem checks apply; permissions are never repaired.
 func OpenSecretFile(path string) (*os.File, error) {
-	resolved, expected, err := trustedSecretPath(path)
+	resolved, err := trustedSecretPath(path)
 	if err != nil {
 		return nil, err
 	}
@@ -26,9 +25,6 @@ func OpenSecretFile(path string) (*os.File, error) {
 		return nil, err
 	}
 	info, err := file.Stat()
-	if err == nil && !os.SameFile(expected, info) {
-		err = errors.New("secret file changed during opening")
-	}
 	if err == nil {
 		err = validateSecretInfo(info, uint32(os.Geteuid()))
 	}
@@ -63,9 +59,20 @@ func validateSecretInfo(info fs.FileInfo, uid uint32) error {
 	return errors.New("secret must be private (0400/0600) or root-owned without group/other write")
 }
 
-func trustedSecretPath(path string) (string, fs.FileInfo, error) {
+// ResolveSecretPath resolves a trusted parent for a secret file write.
+// The caller must prevent untrusted users from renaming the resolved folder or its ancestors.
+func ResolveSecretPath(path string) (string, func(), error) {
+	dir, base := filepath.Split(path)
+	resolved, err := trustedSecretPath(dir + ".")
+	if err != nil {
+		return "", nil, err
+	}
+	return filepath.Join(resolved, base), func() {}, nil
+}
+
+func trustedSecretPath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		return "", nil, errors.New("secret path must be absolute")
+		return "", errors.New("secret path must be absolute")
 	}
 	pending := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	current := "/"
@@ -82,11 +89,11 @@ func trustedSecretPath(path string) (string, fs.FileInfo, error) {
 		next += part
 		child, err := os.Lstat(next)
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 		dir, err := openSecretDirectory(current)
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 		info, err := dir.Stat()
 		if err == nil {
@@ -97,20 +104,20 @@ func trustedSecretPath(path string) (string, fs.FileInfo, error) {
 		}
 		_ = dir.Close()
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 		if child.Mode()&os.ModeSymlink != 0 {
 			links++
 			if links > 40 {
-				return "", nil, errors.New("too many secret symlink hops")
+				return "", errors.New("too many secret symlink hops")
 			}
 			stat, ok := child.Sys().(*syscall.Stat_t)
 			if !ok || stat.Uid != 0 && stat.Uid != uint32(os.Geteuid()) {
-				return "", nil, errors.New("secret symlink has an untrusted owner")
+				return "", errors.New("secret symlink has an untrusted owner")
 			}
 			target, err := os.Readlink(next)
 			if err != nil {
-				return "", nil, err
+				return "", err
 			}
 			if filepath.IsAbs(target) {
 				current = "/"
@@ -121,9 +128,5 @@ func trustedSecretPath(path string) (string, fs.FileInfo, error) {
 		}
 		current = next
 	}
-	info, err := os.Lstat(current)
-	if err != nil {
-		return "", nil, fmt.Errorf("stat secret: %w", err)
-	}
-	return current, info, nil
+	return current, nil
 }

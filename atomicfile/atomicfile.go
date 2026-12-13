@@ -28,6 +28,9 @@ const maxLinkHops = 40
 // the underlying cause.
 var ErrPublished = errors.New("atomicfile: published")
 
+// ErrStagingLeft indicates a staging file could not be removed.
+var ErrStagingLeft = errors.New("atomicfile: staging file left behind")
+
 // ErrNotDurable marks a post-publication directory sync failure: the target
 // already holds the new content, but a crash may still lose it. It wraps
 // ErrPublished.
@@ -276,7 +279,7 @@ func writeNew(path string, data []byte, opts []Option) error {
 	}
 	var removeErr error
 	if err := removeFile(staged.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		removeErr = fmt.Errorf("remove staging file after publishing: %w", err)
+		removeErr = fmt.Errorf("remove staging file after publishing: %w: %w", ErrStagingLeft, err)
 	}
 	return syncPublished(cfg, path, removeErr)
 }
@@ -427,9 +430,11 @@ func discardStaged(file *os.File, cause error) error {
 	if errors.Is(closeErr, os.ErrClosed) {
 		closeErr = nil
 	}
-	removeErr := os.Remove(file.Name())
+	removeErr := removeFile(file.Name())
 	if errors.Is(removeErr, fs.ErrNotExist) {
 		removeErr = nil
+	} else if removeErr != nil {
+		removeErr = errors.Join(ErrStagingLeft, removeErr)
 	}
 	return errors.Join(cause, closeErr, removeErr)
 }
