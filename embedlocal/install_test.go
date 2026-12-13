@@ -1023,6 +1023,9 @@ func runResolveModelHelper(args []string) int {
 	sum := sha256.Sum256([]byte(*ref))
 	marker := filepath.Join(cacheDir, hex.EncodeToString(sum[:])+".gguf")
 	if *offline {
+		if os.Getenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE") != "" {
+			<-time.After(30 * time.Second)
+		}
 		if _, err := os.Stat(marker); err == nil {
 			fmt.Fprintln(os.Stdout, marker)
 			return 0
@@ -1102,31 +1105,39 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		require.ErrorContains(t, again.GPUPack.Err, "probe GPU")
 	})
 
-	t.Run("Model naming nomic's HF ref prefetches it", func(t *testing.T) {
-		cacheDir := t.TempDir()
-		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
-		t.Setenv("LLAMA_ARG_OFFLINE", "")
-		dataDir := t.TempDir()
-		stageSelfBundle(t, dataDir)
+	for _, tc := range []struct {
+		ref      string
+		wantSize int64
+	}{
+		{embedassets.DefaultTextHFRef, defaultModelDownloadBytes},
+		{Granite30MModel, granite30MDownloadBytes},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
+			t.Setenv("LLAMA_ARG_OFFLINE", "")
+			dataDir := t.TempDir()
+			stageSelfBundle(t, dataDir)
 
-		var confirmed int64
-		_, err := Install(t.Context(), InstallOptions{
-			DataDir: dataDir,
-			Model:   embedassets.DefaultTextHFRef,
-			Confirm: func(_ context.Context, size int64) (bool, error) {
-				confirmed = size
-				return true, nil
-			},
+			var confirmed int64
+			_, err := Install(t.Context(), InstallOptions{
+				DataDir: dataDir,
+				Model:   tc.ref,
+				Confirm: func(_ context.Context, size int64) (bool, error) {
+					confirmed = size
+					return true, nil
+				},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSize, confirmed)
+			calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+			require.NoError(t, err)
+			assert.Equal(t,
+				tc.ref+" offline=true\n"+tc.ref+" offline=false\n",
+				string(calls),
+			)
 		})
-		require.NoError(t, err)
-		assert.Equal(t, int64(defaultModelDownloadBytes), confirmed)
-		calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
-		require.NoError(t, err)
-		assert.Equal(t,
-			embedassets.DefaultTextHFRef+" offline=true\n"+embedassets.DefaultTextHFRef+" offline=false\n",
-			string(calls),
-		)
-	})
+	}
 
 	t.Run("another HF model downloads on first use, not at install", func(t *testing.T) {
 		cacheDir := t.TempDir()

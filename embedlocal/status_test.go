@@ -18,7 +18,38 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 )
 
+func TestInspectModelOnInstalledServer(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	opts := Options{DataDir: dir, Model: Granite30MModel, SkipOllama: true}
+
+	got, err := Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
+
+	_, err = Install(t.Context(), InstallOptions{
+		DataDir: dir,
+		Model:   Granite30MModel,
+		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+	})
+	require.NoError(t, err)
+	got, err = Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, got.DownloadBytes)
+
+	// The cached model is reported found only after the hang, so the 0 above
+	// becomes the model size only if the check is cut off.
+	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "1")
+	//nolint:kennlint // deadlinetest: expiry is asserted against a real hung subprocess
+	got, err = inspect(t.Context(), opts, "", 100*time.Millisecond)
+	require.NoError(t, err)
+	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
+}
+
 func TestInspectFiles(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
 	bundleDownloadBytes := bundleSize(t, embedassets.CurrentBundle)
 	_, faces, err := embedassets.SelectedModel("", FaceModel)
 	require.NoError(t, err)
@@ -82,7 +113,12 @@ func TestInspectFiles(t *testing.T) {
 			}
 			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.selected, SkipOllama: true})
 			require.NoError(t, err)
-			assert.Equal(t, Status{DownloadBytes: tc.bytes}, got)
+			want := tc.bytes
+			if tc.selected != FaceModel {
+				// A missing or placeholder server cannot report a cached model.
+				want += defaultModelDownloadBytes
+			}
+			assert.Equal(t, Status{DownloadBytes: want}, got)
 			if tc.name == "missing directory" {
 				assert.NoDirExists(t, dir)
 			}
@@ -105,7 +141,7 @@ func TestInspectOllama(t *testing.T) {
 			var probes atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { probes.Add(1); w.WriteHeader(tc.status) }))
 			defer server.Close()
-			got, err := inspect(t.Context(), Options{DataDir: t.TempDir(), Model: tc.model, SkipOllama: tc.skip}, server.URL)
+			got, err := inspect(t.Context(), Options{DataDir: t.TempDir(), Model: tc.model, SkipOllama: tc.skip}, server.URL, 10*time.Second)
 			require.NoError(t, err)
 			assert.Equal(t, tc.available, got.OllamaAvailable)
 			want := int32(1)
@@ -127,13 +163,14 @@ func TestInspectCancellationAndErrors(t *testing.T) {
 	defer func() { close(release); server.Close() }()
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
-	_, err = inspect(ctx, Options{DataDir: t.TempDir()}, server.URL)
+	_, err = inspect(ctx, Options{DataDir: t.TempDir()}, server.URL, 10*time.Second)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = Inspect(t.Context(), Options{DataDir: t.TempDir() + "\x00", SkipOllama: true})
 	require.Error(t, err)
 }
 
 func TestInspectInstallInAnotherProcess(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
 	dir := t.TempDir()
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -157,7 +194,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 	require.Equal(t, "locked\n", line)
 	got, err := Inspect(t.Context(), Options{DataDir: dir, SkipOllama: true})
 	require.NoError(t, err)
-	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleSize(t, embedassets.CurrentBundle)}, got)
+	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleSize(t, embedassets.CurrentBundle) + defaultModelDownloadBytes}, got)
 	// Returning before stdin closes proves Inspect did not wait on the child's lock.
 	require.NoError(t, stdin.Close())
 	require.NoError(t, cmd.Wait())

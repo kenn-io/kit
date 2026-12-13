@@ -27,8 +27,9 @@ const Version = "2"
 
 // TextModel and FaceModel select installed model assets and server capabilities.
 const (
-	TextModel = embedassets.TextModel
-	FaceModel = embedassets.FaceModel
+	TextModel       = embedassets.TextModel
+	FaceModel       = embedassets.FaceModel
+	Granite30MModel = embedassets.Granite30MModel
 )
 
 // RestartRequiredError identifies a running server predating face support.
