@@ -35,13 +35,16 @@ func ResolveSecretPath(path string) (string, func(), error) {
 		return "", nil, err
 	}
 	guard, err := createPrivateTemp(real, ".secret-guard-*", func(path string) (*os.File, error) {
-		return createPrivateFile(path, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+		return createPrivateFile(
+			path,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_DELETE_ON_CLOSE,
+		)
 	})
 	if err != nil {
 		return "", nil, err
 	}
 	release := func() {
-		_ = markWindowsFileForDeletion(windows.Handle(guard.Fd()))
 		_ = guard.Close()
 	}
 	final, err := winpath.FinalPath(windows.Handle(guard.Fd()))

@@ -26,10 +26,14 @@ type fileDispositionInfo struct {
 // error wrapping fs.ErrExist when anything, including a symlink or junction,
 // already exists at path. It never repairs an existing file.
 func CreatePrivateFile(path string) (*os.File, error) {
-	return createPrivateFile(path, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	return createPrivateFile(
+		path,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+	)
 }
 
-func createPrivateFile(path string, share uint32) (*os.File, error) {
+func createPrivateFile(path string, share, flags uint32) (*os.File, error) {
 	if path == "" {
 		return nil, errors.New("path is empty")
 	}
@@ -55,7 +59,7 @@ func createPrivateFile(path string, share uint32) (*os.File, error) {
 		share,
 		attrs,
 		windows.CREATE_NEW,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		flags,
 		0,
 	)
 	if err != nil {
