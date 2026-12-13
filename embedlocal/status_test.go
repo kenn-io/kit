@@ -62,6 +62,21 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	assert.Zero(t, got.DownloadBytes)
 }
 
+func TestInspectStalledModelCheck(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "1")
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	previous := probeTimeout
+	probeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { probeTimeout = previous })
+
+	got, err := Inspect(t.Context(), Options{DataDir: dir, Model: Granite30MModel, SkipOllama: true})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Zero(t, got.DownloadBytes)
+}
+
 func TestInspectFiles(t *testing.T) {
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
 	bundleDownloadBytes := bundleSize(t, embedassets.CurrentBundle)

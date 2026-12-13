@@ -26,7 +26,8 @@ type Status struct {
 // Inspect checks the selected model without waiting for an installer or downloading.
 // For the default text model, it probes local Ollama for at most 500 milliseconds
 // unless SkipOllama is set. For a text model that Install prefetches, it runs an
-// installed server offline to look for the model, bounded only by ctx. The
+// installed server offline to look for the model for at most 10 seconds and
+// returns an error on timeout. The
 // snapshot is advisory; another installer can publish files later. DataDir
 // defaults to DefaultDir. Executable is ignored.
 func Inspect(ctx context.Context, opts Options) (Status, error) {
@@ -92,7 +93,9 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 	}
 	if ref := prefetchModelRef(InstallOptions{Model: opts.Model}); ref != "" {
 		executable := filepath.Join(bundle, embedassets.ExecutableName())
-		missing, err := textModelMissing(ctx, resolveModelSubprocess, ready, executable, ref)
+		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		defer cancel()
+		missing, err := textModelMissing(probeCtx, resolveModelSubprocess, ready, executable, ref)
 		if err != nil {
 			return Status{}, err
 		}
