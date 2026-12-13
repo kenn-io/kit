@@ -150,6 +150,24 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	return installWithHooks(ctx, opts, client, resolveBundle, assets, defaultPackPlanner(opts.Model), nil)
 }
 
+// textModelMissing reports whether the text model ref still needs downloading.
+// Without a ready bundle it always does; otherwise the installed server looks
+// for it offline. Only a canceled ctx is an error.
+func textModelMissing(
+	ctx context.Context,
+	resolve func(ctx context.Context, executable, ref string, offline bool) error,
+	ready bool,
+	executable, ref string,
+) (bool, error) {
+	if !ready {
+		return true, nil
+	}
+	if err := resolve(ctx, executable, ref, true); err != nil {
+		return true, ctx.Err()
+	}
+	return false, nil
+}
+
 func installWithPackPlanner(
 	ctx context.Context,
 	opts InstallOptions,
@@ -241,15 +259,9 @@ func installWithHooks(
 	prefetchRef := prefetchModelRef(opts)
 	needPrefetch := false
 	if prefetchModel != nil && prefetchRef != "" {
-		if ready {
-			if err := prefetchModel(ctx, result.Executable, prefetchRef, true); err != nil {
-				if ctx.Err() != nil {
-					return Installation{}, ctx.Err()
-				}
-				needPrefetch = true
-			}
-		} else {
-			needPrefetch = true
+		needPrefetch, err = textModelMissing(ctx, prefetchModel, ready, result.Executable, prefetchRef)
+		if err != nil {
+			return Installation{}, err
 		}
 	}
 	// A complete bundle with every required model file runs without the
