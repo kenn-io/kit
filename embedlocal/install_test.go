@@ -1023,6 +1023,9 @@ func runResolveModelHelper(args []string) int {
 	sum := sha256.Sum256([]byte(*ref))
 	marker := filepath.Join(cacheDir, hex.EncodeToString(sum[:])+".gguf")
 	if *offline {
+		if os.Getenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE") != "" {
+			<-time.After(30 * time.Second)
+		}
 		if _, err := os.Stat(marker); err == nil {
 			fmt.Fprintln(os.Stdout, marker)
 			return 0
