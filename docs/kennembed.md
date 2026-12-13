@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-13T14:46:38Z" }
+generated: { by: claude-code/claude-sonnet-5-5, at: "2026-12-13T15:10:14Z" }
 ---
 
 # Installing the local embedding server
@@ -110,7 +110,7 @@ Missing or corrupt model assets return HTTP 424 with the installation error; cli
 
 Call `embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir})` before offering a download. It reports `OllamaAvailable`, `Installing`, and approximate `DownloadBytes` independently. The byte count adds each incomplete face model file's pinned size (when `FaceModel` is requested), the pinned platform archive size when the selected bundle needs an upgrade or repair, including when an older text bundle can still run, and the Nomic or Granite model download when such a model is selected and the installed server, run offline, doesn't find it. Zero means a suitable bundle, the required pinned files (by type and size), and any such model are present; `Install` still verifies file contents, including same-size corruption. With `LLAMA_ARG_OFFLINE` set, no text model is downloaded or counted, so zero doesn't show the model is present.
 
-Inspection checks the install lock with a shared reader that coexists with other inspections. `Installing` means an installer holds the exclusive lock and has a staging directory for approved work. Waiting for confirmation and leftover staging from an interrupted install report idle. Inspection leaves missing directories absent and existing files untouched. The snapshot is advisory because another installer may publish files afterward. For Nomic and Granite, `Inspect` runs the installed server offline to look for the model for at most 10 seconds and returns an error on timeout. The only network request probes local Ollama for `nomic-embed-text`, with a 500 millisecond deadline and redirects refused. Set `SkipOllama` to skip that probe. Caller cancellation returns an error. Apps keep ownership of their enabled setting, configured endpoint, provider labels, and indexing progress.
+Inspection checks the install lock with a shared reader that coexists with other inspections. `Installing` means an installer holds the exclusive lock and has a staging directory for approved work. Waiting for confirmation and leftover staging from an interrupted install report idle. Inspection leaves missing directories absent and existing files untouched. The snapshot is advisory because another installer may publish files afterward. For Nomic and Granite, `Inspect` runs the installed server offline to look for the model for at most 10 seconds and counts the model as missing on timeout. The only network request probes local Ollama for `nomic-embed-text`, with a 500 millisecond deadline and redirects refused. Set `SkipOllama` to skip that probe. Caller cancellation returns an error. Apps keep ownership of their enabled setting, configured endpoint, provider labels, and indexing progress.
 
 ## Developing and releasing kennembed
 

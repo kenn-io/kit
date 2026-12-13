@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/internal/embedassets"
@@ -27,14 +28,14 @@ type Status struct {
 // For the default text model, it probes local Ollama for at most 500 milliseconds
 // unless SkipOllama is set. For a text model that Install prefetches, it runs an
 // installed server offline to look for the model for at most 10 seconds and
-// returns an error on timeout. The
+// counts the model as missing on timeout. The
 // snapshot is advisory; another installer can publish files later. DataDir
 // defaults to DefaultDir. Executable is ignored.
 func Inspect(ctx context.Context, opts Options) (Status, error) {
-	return inspect(ctx, opts, "http://127.0.0.1:11434")
+	return inspect(ctx, opts, "http://127.0.0.1:11434", 10*time.Second)
 }
 
-func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
+func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time.Duration) (Status, error) {
 	if err := ctx.Err(); err != nil {
 		return Status{}, err
 	}
@@ -93,13 +94,10 @@ func inspect(ctx context.Context, opts Options, ollama string) (Status, error) {
 	}
 	if ref := prefetchModelRef(InstallOptions{Model: opts.Model}); ref != "" {
 		executable := filepath.Join(bundle, embedassets.ExecutableName())
-		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		probeCtx, cancel := context.WithTimeout(ctx, modelTimeout)
 		defer cancel()
-		missing, err := textModelMissing(probeCtx, resolveModelSubprocess, ready, executable, ref)
-		if err != nil {
-			return Status{}, err
-		}
-		if missing {
+		// A timed-out check reports missing; caller cancellation is returned below.
+		if missing, _ := textModelMissing(probeCtx, resolveModelSubprocess, ready, executable, ref); missing {
 			status.DownloadBytes += prefetchDownloadBytes(ref)
 		}
 	}

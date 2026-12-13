@@ -68,13 +68,15 @@ func TestInspectStalledModelCheck(t *testing.T) {
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
 	dir := t.TempDir()
 	stageSelfBundle(t, dir)
-	previous := probeTimeout
-	probeTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { probeTimeout = previous })
 
-	got, err := Inspect(t.Context(), Options{DataDir: dir, Model: Granite30MModel, SkipOllama: true})
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Zero(t, got.DownloadBytes)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+
+	// The check hangs, so the budget always expires, however loaded the host is.
+	//nolint:kennlint // deadlinetest: expiry is asserted against a real hung subprocess
+	got, err := inspect(t.Context(), Options{DataDir: dir}, server.URL, 100*time.Millisecond)
+	require.NoError(t, err)
+	assert.Equal(t, Status{OllamaAvailable: true, DownloadBytes: defaultModelDownloadBytes}, got)
 }
 
 func TestInspectFiles(t *testing.T) {
@@ -170,7 +172,7 @@ func TestInspectOllama(t *testing.T) {
 			var probes atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { probes.Add(1); w.WriteHeader(tc.status) }))
 			defer server.Close()
-			got, err := inspect(t.Context(), Options{DataDir: t.TempDir(), Model: tc.model, SkipOllama: tc.skip}, server.URL)
+			got, err := inspect(t.Context(), Options{DataDir: t.TempDir(), Model: tc.model, SkipOllama: tc.skip}, server.URL, 10*time.Second)
 			require.NoError(t, err)
 			assert.Equal(t, tc.available, got.OllamaAvailable)
 			want := int32(1)
@@ -192,7 +194,7 @@ func TestInspectCancellationAndErrors(t *testing.T) {
 	defer func() { close(release); server.Close() }()
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
-	_, err = inspect(ctx, Options{DataDir: t.TempDir()}, server.URL)
+	_, err = inspect(ctx, Options{DataDir: t.TempDir()}, server.URL, 10*time.Second)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = Inspect(t.Context(), Options{DataDir: t.TempDir() + "\x00", SkipOllama: true})
 	require.Error(t, err)

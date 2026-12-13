@@ -18,13 +18,10 @@ type packPlan struct {
 	bytes   int64
 }
 
-// probeTimeout bounds each local probe of the installed server.
-var probeTimeout = 10 * time.Second
-
 // probeBundleGPU runs kennembed --probe-gpu in a bounded disposable child
 // process so embedlocal never loads native GPU drivers into callers.
 func probeBundleGPU(ctx context.Context, bundle string) (embedgpu.Report, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	out, err := binaryprobe.Run(probeCtx, filepath.Join(bundle, embedassets.ExecutableName()), []string{"--probe-gpu"})
 	if err != nil {
