@@ -14,6 +14,8 @@ type CompatibleFunc func(RuntimeRecord, PingInfo) bool
 // It must honor ctx so Manager.Ensure can enforce its timeout. Callbacks that
 // use bearer credentials must prove the runtime endpoint with Proof.Probe
 // before sending them; ordinary authenticated discovery can use Discover.Proof.
+// A callback that needs damaged-record detection should call Discover; List
+// omits damaged records.
 type FindFunc func(context.Context) (RuntimeRecord, PingInfo, bool, error)
 
 // StartFunc starts a daemon in the background.
