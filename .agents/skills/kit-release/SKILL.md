@@ -20,14 +20,22 @@ old bundle and forces a Kit patch release to pick up the new one.
 1. Run `git fetch origin --tags` and use `origin/main` as the candidate.
 2. List the commits since each line's last tag:
    - Kit: `git log --oneline "$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/main)"..origin/main`
-   - kennembed: `git log --oneline "$(git describe --tags --abbrev=0 --match 'kennembed/v*' origin/main)"..origin/main -- kennembed`
-3. Decide whether the kennembed binary changed. It changed if a commit touches
-   `kennembed/`, or `kennembed/go.mod` now pins a Kit revision whose changes
-   reach a package that `GOWORK=off go -C kennembed list -deps ./...` lists.
-   Renovate's `update go.kenn.io/kit digest` commits move that pin.
+   - kennembed: `git log --oneline "$(git describe --tags --abbrev=0 --match 'kennembed/v*' origin/main)"..origin/main -- kennembed .github/workflows/kennembed.yml .github/scripts/stage-onnx.py .github/licenses`
+3. Decide whether the bundle changed. It changed if a commit alters
+   `kennembed/`, or the packaging inputs above in a way that changes the
+   archives (bundled libraries, the shim build, backends, or notices). It also
+   changed if `kennembed/go.mod` now pins a Kit revision whose changes reach a
+   package that `GOWORK=off go -C kennembed list -deps ./...` lists. Renovate's
+   `update go.kenn.io/kit digest` commits move that pin. CI-only workflow edits
+   do not change the bundle.
+4. Compare `BundleTag` in `internal/embedassets/bundles.go` on `origin/main`
+   with the newest published `kennembed/v*` release. A newer release means an
+   adoption is pending.
 
-The step is done when you have a list of user-visible changes for each line and
-know whether a kennembed release is needed. If none is needed, skip to step 4.
+The section is done when you have a list of user-visible changes for each line and
+know two things: whether a kennembed release is needed, and whether an adoption
+is pending. Go to section 2 for a release, section 3 for a pending adoption only,
+and section 4 when neither applies.
 
 ## 2. Release kennembed
 
@@ -47,7 +55,7 @@ know whether a kennembed release is needed. If none is needed, skip to step 4.
    protocol changed and link the compare view against the previous
    `kennembed/v*` tag.
 
-The step is done when the release page lists all five archives, `SHA256SUMS`,
+The section is done when the release page lists all five archives, `SHA256SUMS`,
 and `bundles.go`.
 
 ## 3. Adopt the bundle in Kit
@@ -63,14 +71,18 @@ and `bundles.go`.
    should download the new archive and verify its size and SHA-256.
 5. Open a pull request. Merging it needs the user's approval.
 
-The step is done when the adoption pull request is merged and CI on `main`
+The section is done when the adoption pull request is merged and CI on `main`
 passed for the merge commit.
 
 ## 4. Release Kit
 
 1. Pick the version. Use a minor bump for new exported API or anything callers
    must act on, and a patch bump for fixes and bundle adoptions only.
-2. Check that CI passed on the `origin/main` commit you will tag.
+2. Run `git fetch origin --tags` again so the candidate includes any adoption
+   that merged during this run. On the `origin/main` commit you will tag,
+   check that CI passed and that
+   `git show <sha>:internal/embedassets/bundles.go` pins the newest published
+   `kennembed/v*` release. Stop and go back to section 3 if it does not.
 3. Write the notes in the style of earlier releases (`gh release view <prev>`).
    Use a `## Changes` list with one bullet per user-visible change and its pull
    request number. Add an upgrade section first when callers must do
