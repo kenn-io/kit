@@ -544,12 +544,9 @@ func TestCachedTrustConcurrentEvaluation(t *testing.T) {
 			if mode == "home interruption" && runtime.GOOS != "windows" {
 				t.Skip("requires Git for Windows HOME selection")
 			}
-			// Create the trace directory before the fake Git server, so the
-			// server's cleanup runs first and no blocked Git writes into it
-			// after the directory is removed.
-			dir := t.TempDir()
 			runner, started := coordinatedTrustGit(t)
 			if mode == "home interruption" {
+				dir := t.TempDir()
 				var share string
 				runner.Env, share, _ = trustHomeShare(t, runner.Env)
 				trace := filepath.Join(dir, "trace")

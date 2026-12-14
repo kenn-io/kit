@@ -330,11 +330,11 @@ func TestDeferredArguments(t *testing.T) {
 	defer db.Close() // want "defer releases db"
 }
 
-func TestCleanupFunctionValue(t *testing.T) {
+func TestOpaqueCleanupFunction(t *testing.T) {
 	db, release := withRelease()
 	srv := NewServer(db)
 	t.Cleanup(srv.Close)
-	t.Cleanup(release) // want "this cleanup releases db"
+	t.Cleanup(release) // No visible operation identifies the released resource.
 }
 
 func withRelease() (*DB, func()) {
@@ -398,11 +398,11 @@ func TestConfigCopy(t *testing.T) {
 	cfg.path = t.TempDir()
 }
 
-func TestConfigPointer(t *testing.T) {
+func TestIndirectConfigPointer(t *testing.T) {
 	cfg := config{}
 	srv := byPointer(&cfg)
 	t.Cleanup(srv.Close)
-	cfg.path = t.TempDir() // want "t.TempDir is called after"
+	cfg.path = t.TempDir() // The worker takes a config, not the directory directly.
 }
 
 func TestCapturedServer(t *testing.T) {
@@ -520,4 +520,83 @@ func TestHelperMaySkipDirectory(t *testing.T) {
 	srv := &Server{}
 	t.Cleanup(srv.Close)
 	srv.dir = t.TempDir() // want "t.TempDir is called after"
+}
+
+// Closing a field does not stop the object that contains it.
+func newEnvironment(t *testing.T) *Server {
+	env := &Server{db: &DB{}}
+	t.Cleanup(func() { _ = env.db.Close() })
+	return env
+}
+
+func TestUnrelatedCleanup(t *testing.T) {
+	env := newEnvironment(t)
+	env.dir = t.TempDir()
+}
+
+type wrapper struct{ server *Server }
+
+func (*wrapper) Close() {}
+
+func TestDirectDependenciesOnly(t *testing.T) {
+	db := &DB{}
+	defer db.Close()
+	srv := NewServer(db)
+	w := &wrapper{srv}
+	t.Cleanup(w.Close)
+}
+
+func TestCombinedCleanup(t *testing.T) {
+	db := &DB{}
+	srv := NewServer(db)
+	t.Cleanup(func() { srv.Close(); _ = db.Close() })
+	defer db.Close() // want "defer releases db"
+}
+
+func TestParentResource(t *testing.T) {
+	t.Run("child", func(child *testing.T) {
+		srv := &Server{}
+		child.Cleanup(srv.Close)
+		srv.dir = t.TempDir()
+		srv.db = openDB(t)
+	})
+	t.Run("same test", func(child *testing.T) {
+		srv := &Server{}
+		child.Cleanup(srv.Close)
+		srv.dir = child.TempDir() // want "t.TempDir is called after"
+		srv.db = openDB(child)    // want "openDB.*registers a cleanup"
+	})
+}
+
+func wrappedAgent(t *testing.T) *agent {
+	a := newAgent(t)
+	_ = t.TempDir()
+	return a
+}
+
+func TestWrapperOrder(t *testing.T) {
+	a := wrappedAgent(t)
+	a.recordPath = t.TempDir() // want "t.TempDir is called after"
+}
+
+func newPair(t *testing.T) (*agent, *agent) {
+	first, second := &agent{}, &agent{}
+	t.Cleanup(func() { first.wg.Wait() })
+	return first, second
+}
+
+func firstAgent(t *testing.T) *agent {
+	first, _ := newPair(t)
+	return first
+}
+
+func TestOnlyFirstResultIsWaitedOn(t *testing.T) {
+	first, second := newPair(t)
+	first.recordPath = t.TempDir() // want "t.TempDir is called after"
+	second.recordPath = t.TempDir()
+}
+
+func TestForwardFirstResult(t *testing.T) {
+	a := firstAgent(t)
+	a.recordPath = filepath.Join(t.TempDir(), "log") // want "t.TempDir is called after"
 }

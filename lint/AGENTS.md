@@ -84,19 +84,15 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   result. Do not widen either to an exit after which the error can still be
   read: a variable that outlives its loop, a named result, or a variable a
   closure reads.
-- `cleanuporder` orders teardown within one function body (skipping mutually
-  exclusive `if`/`else`, `switch`, and `select` arms, and leaving `defer`s
-  unordered among themselves because derived handles such as `cmd.StdinPipe()`
-  may close after the parent process stops) and follows uses through
-  assignments, field stores, sends, goroutines, and WaitGroup tasks, per value
-  of a variable. Check shutdown and synchronization in cleanup callbacks,
-  skipping callbacks that only restore variables. Closures read captured
-  variables at teardown. Method values bind at registration. A local helper
-  that creates a directory on its first argument before registering cleanup
-  can establish the shared TempDir parent for that test.
-  The `registersCleanup` fact marks helpers that call `Cleanup` on a testing
-  value. Calling only `TempDir` does not qualify. Methods from package
-  `testing` such as `Setenv` are not helpers.
+- `cleanuporder` compares straight-line registrations on the same test in
+  one function body. Defers run before all test cleanups. Track direct
+  constructor inputs, field stores and goroutine uses through explicit
+  shutdown or synchronization. Method values bind immediately and closures
+  read variables at teardown. A setup fact preserves the order of the first
+  TempDir and the stop on the helper's first test argument. Only attribute a
+  stop to a returned value when the cleanup targets that value directly or
+  waits on its group. Closing a fixture field says nothing about the lifetime
+  of other fields.
 - Baseline entries match one occurrence each. Render literal selectors as
   anchored regexes and check counts against a complete, unsuppressed report.
   Keep an empty list for an adopted rule after its last entry is removed.
