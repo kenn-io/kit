@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-13T23:05:13Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T00:43:41Z" }
 ---
 
 # Installing the local embedding server
@@ -19,19 +19,19 @@ This version of Kit requires kennembed protocol 2. Apps built with Kit v0.66.0 r
 
 Run `kennembed --resolve-model nomic-embed-multimodal-v1.5` to prepare [Nomic Text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/tree/0188c9bf409793f810680a5a431e7b899c46104c) and its [vision partner](https://huggingface.co/nomic-ai/nomic-embed-vision-v1.5/tree/e3a725bce72db07ca4adb1d83da08903f3ee02f8). The command reuses the F16 GGUF cache, downloads the 374,487,555-byte vision model under the data directory if needed, verifies both hashes and prints an immutable pair ID. Add `--offline` to require both files locally. Starting the server does not download pairs.
 
-To register another known pair, add a table to `~/.kenn/kennembed.toml` or the file selected by `--config`. The example gives the same exports a local name.
+To register another known pair, add a table to `~/.kenn/kennembed.toml` or the file selected by `--config`. The example uses local copies of the same two Nomic files. Put them in a `models` directory beside the config file. If you use different exports, replace the hashes with the lowercase SHA-256 digests of your files.
 
 ```toml
 [[model_pairs]]
 name = "my-photos-v1.5"
 recipe = "nomic-768-v1"
-text = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"
+text = "./models/text.gguf"
 text_sha256 = "f7af6f66802f4df86eda10fe9bbcfc75c39562bed48ef6ace719a251cf1c2fdb"
 vision = "./models/vision.onnx"
 vision_sha256 = "53b4287e459193019bed6e094014344d4f3c892bd22b7159bf398d71eb82d750"
 ```
 
-Repeat the table for each pair, then restart Kennembed. Built-in names are reserved. The text selector accepts a Hugging Face reference, an Ollama reference or a local GGUF. Use explicit relative paths such as `./models/text.gguf` for files beside the configuration. Vision uses a local ONNX file. Use trusted, self-contained exports. Each hash covers one file. Split GGUFs work for standalone text only.
+Run `kennembed --offline --resolve-model my-photos-v1.5` to verify both files and print the pair ID. Repeat the table for each pair, then restart Kennembed. Built-in names are reserved. The text selector accepts a Hugging Face reference, an Ollama reference or a local GGUF. Use explicit relative paths such as `./models/text.gguf` for files beside the configuration. Vision uses a local ONNX file. Use trusted, self-contained exports. Each hash covers one file. Split GGUFs work for standalone text only.
 
 Only `nomic-768-v1` is supported. The operator must confirm that the encoders were trained together and use this recipe. Equal widths and Hub metadata alone cannot establish compatibility. Changing a hash or the recipe changes the ID. Moving the files preserves it. The default text model stays independent.
 
@@ -78,6 +78,36 @@ Clients name a text model in the `model` field of `/v1/embeddings` or `/v1/embed
 3. **Local file path (any extension or extensionless):** Any file path on disk (for example `/models/model.gguf`, a split GGUF first shard `model-00001-of-00002.gguf`, or an extensionless Ollama blob `blobs/sha256-<hex>`). Files are identified by the 4-byte `GGUF` magic header rather than by filename extension; non-GGUF files are rejected with a clear error. On Windows, network share paths (`\\server\share\...`, `//server/share/...`) are refused with HTTP 400 before any file access, so a request cannot make the server send your Windows credentials to another machine; copy the model to a local disk instead. Local paths bypass the Hugging Face shim completely and require no network.
 4. **Ollama local store (`ollama:<name>[:tag]`):** Resolves models straight from Ollama's local store, read-only and in place, with no running Ollama server required. Follows Ollama's manifest and name parsing rules (default registry `registry.ollama.ai`, default namespace `library`, implicit `:latest` tag, `hf.co/...` names, `manifests-v2` and legacy `manifests`, `application/vnd.ollama.image.model` layer, and `blobs/sha256-<hex>`). Reads `OLLAMA_MODELS` and defaults to `~/.ollama/models`. `kennembed` never writes to, locks, or copies into Ollama's store. Non-GGUF model layers (such as safetensors or MLX weights) are rejected with a clear error.
 
+### Use Nemotron 3.5 Embed for text search
+
+Pick one of these community GGUFs and use it for both indexing your documents and running queries. If you switch between 1B and 8B later, rebuild your index regardless of the vector length you request.
+
+| Model reference | Text download | Full dimensions |
+|---|---:|---:|
+| [`W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M`](https://huggingface.co/W4D/Nemotron-3.5-Embed-1B-GGUF/tree/bc2dc582c91bacdbaa58c31b9302ad2ccb4bc970) | 749 MB | 2,048 |
+| [`W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`](https://huggingface.co/W4D/Nemotron-3.5-Embed-8B-GGUF/tree/08d9bfb2e938fa0eb1e5d71edca79e52ab64be50) | 4.90 GB | 4,096 |
+
+Kennembed downloads the model on your first request, and the server log shows which device loads it. To fetch the model ahead of time for offline use, run `kennembed --resolve-model W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M`, then repeat with `--offline` to confirm the cache is ready.
+
+To try it out, send this request to `POST /v1/embeddings`. Start searches with `query: ` and documents with `passage: `, keeping the trailing space in both. If you configure those prefixes in the Go client's `Roles`, pass plain text to the client.
+
+```json
+{
+  "model": "W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M",
+  "input": [
+    "query: How can I reset my forgotten password?",
+    "passage: To recover access to your account, click Forgot password and follow the link sent to your email.",
+    "passage: Bake the sourdough loaf in a Dutch oven at 450 degrees Fahrenheit for 35 minutes."
+  ]
+}
+```
+
+Compare the first vector with each passage using cosine similarity. The account recovery passage should score higher. On Linux with a Radeon 8060S and Vulkan, Kennembed v0.1.0 returned scores of 0.685 and 0.076 for 1B, and 0.682 and 0.095 for 8B. Use the ranking as your check. Exact scores can vary by device.
+
+Keep each input within the 32,768-token limit NVIDIA documents for [1B](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16#input) and [8B](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16#input). Check that limit yourself, since these GGUFs report 262,144.
+
+These GGUF references support text search only, and Kennembed skips Nemotron's separate vision projector (`mmproj`). For text search over JPEG previews, use the [Nomic pair](#paired-text-and-image-models).
+
 ### Default model and configuration
 
 A request to `/v1/embeddings` with no `model`, and `embedserver.Local.Encode`, use the server's default text model. It is nomic unless configured. The default never changes what the `nomic-embed-text` names mean. The Kit `/v1/embed` route requires `model`, as the [Kit HTTP contract](embedding-http.md) says.
@@ -95,6 +125,14 @@ A request to `/v1/embeddings` with no `model`, and `embedserver.Local.Encode`, u
 ```toml
 model = "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0"
 ```
+
+To use your own embedding GGUF, set the top-level `model` before any `[[model_pairs]]` tables. This example loads `models/text.gguf` next to the config file.
+
+```toml
+model = "./models/text.gguf"
+```
+
+Restart Kennembed and omit `model` from `POST /v1/embeddings` to use this default. Include any prefixes the model publisher specifies in the input strings. For example, Nomic Embed Text v1.5 uses `search_query: ` and `search_document: `.
 
 `embedlocal.Options.DefaultModel` passes `--model` when `Endpoint` starts `kennembed`. When it is set, `Endpoint` refuses a running server with another default (`*embedlocal.DefaultModelError`), because a request with no model would get that server's model, and it uses Ollama only when the default is nomic. `GET /v1/models` reports the server's canonical default as `default`.
 
