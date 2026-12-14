@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	ownstore "go.kenn.io/kit/internal/ownership"
-	"go.kenn.io/kit/pathenv"
 )
 
 func planNestedJSONConfig(
@@ -379,7 +378,6 @@ func searchHookPath(dir, executable string) error {
 		_, err := exec.LookPath(executable)
 		return err
 	}
-	_, _ = pathenv.LookPath(executable)
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
 		path := filepath.Join(entry, executable)
 		if !filepath.IsAbs(entry) {

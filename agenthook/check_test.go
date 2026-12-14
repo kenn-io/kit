@@ -739,9 +739,6 @@ func TestCheckClaudeLocalSettingsRoot(t *testing.T) {
 }
 
 func TestCheckCommandResolution(t *testing.T) {
-	read := systempath.Read
-	systempath.Read = func() (string, error) { return "", nil }
-	t.Cleanup(func() { systempath.Read = read })
 	t.Chdir(t.TempDir())
 	executable, err := os.Executable()
 	require.NoError(t, err)
