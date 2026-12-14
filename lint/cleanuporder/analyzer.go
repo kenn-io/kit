@@ -186,8 +186,8 @@ func isTestingMethod(fn *types.Func, sig *types.Signature) bool {
 	return false
 }
 
-// node is a graph vertex: a *types.Var or the *ast.CallExpr of a
-// registration whose result stands for what it registered.
+// A node is a variable, a registration call, or the identifier at which
+// a struct argument was copied.
 type node any
 
 type useEdge struct {
@@ -448,7 +448,7 @@ func (c *checker) mentions(e ast.Expr) []node {
 	}
 	var walk func(n ast.Node, basicOnly, inClosure bool)
 	walk = func(n ast.Node, basicOnly, inClosure bool) {
-		ast.Inspect(n, func(m ast.Node) bool {
+		ast.PreorderStack(n, nil, func(m ast.Node, stack []ast.Node) bool {
 			// Closures capture the receiver even when a method returns a scalar.
 			if lit, ok := m.(*ast.FuncLit); ok && !inClosure {
 				walk(lit.Body, false, true)
@@ -461,6 +461,14 @@ func (c *checker) mentions(e ast.Expr) []node {
 			switch x := m.(type) {
 			case *ast.Ident:
 				if v := c.trackedVar(x); v != nil && (!basicOnly || isBasic(v.Type())) {
+					// A constructor gets a copy of a struct argument. Later
+					// changes to the original cannot affect that copy.
+					if _, ok := v.Type().Underlying().(*types.Struct); ok && len(stack) > 0 {
+						if _, arg := stack[len(stack)-1].(*ast.CallExpr); arg {
+							add(x)
+							break
+						}
+					}
 					add(v)
 				}
 			case *ast.CallExpr:
@@ -792,7 +800,16 @@ func (c *checker) reach(a *registration, start node) {
 	for len(stack) > 0 {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		var copiedAt token.Pos
+		if id, ok := it.n.(*ast.Ident); ok {
+			copiedAt = id.Pos()
+			it.n = c.trackedVar(id)
+			it.value = c.valueAt(it.n, copiedAt)
+		}
 		for _, e := range c.uses[it.n] {
+			if copiedAt != token.NoPos && e.pos > copiedAt {
+				continue
+			}
 			if c.valueAt(it.n, e.pos) != it.value {
 				continue
 			}

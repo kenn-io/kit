@@ -381,3 +381,26 @@ func TestMultipleReleases(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); other.Close() })
 	defer func() { other.Close(); _ = db.Close() }() // want "defer releases db"
 }
+
+type config struct{ path string }
+
+func byValue(cfg config) *Server { return &Server{dir: cfg.path} }
+
+type watcher struct{ cfg *config }
+
+func byPointer(cfg *config) *watcher { return &watcher{cfg} }
+func (w *watcher) Close()            {}
+
+func TestConfigCopy(t *testing.T) {
+	cfg := config{}
+	srv := byValue(cfg)
+	t.Cleanup(srv.Close)
+	cfg.path = t.TempDir()
+}
+
+func TestConfigPointer(t *testing.T) {
+	cfg := config{}
+	srv := byPointer(&cfg)
+	t.Cleanup(srv.Close)
+	cfg.path = t.TempDir() // want "t.TempDir is called after"
+}
