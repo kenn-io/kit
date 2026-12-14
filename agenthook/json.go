@@ -379,7 +379,7 @@ func searchHookPath(dir, executable string) error {
 		_, err := exec.LookPath(executable)
 		return err
 	}
-	_ = pathenv.RefreshPath()
+	_, _ = pathenv.LookPath(executable)
 	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
 		path := filepath.Join(entry, executable)
 		if !filepath.IsAbs(entry) {

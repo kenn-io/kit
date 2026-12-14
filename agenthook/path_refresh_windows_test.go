@@ -21,7 +21,6 @@ func TestSearchHookPathRefresh(t *testing.T) {
 	installed := t.TempDir()
 	working := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(installed, "kit-hook-refresh.exe"), []byte("fixture"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(working, "kit-hook-refresh.exe"), []byte("fixture"), 0o700))
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.CommandContext(t.Context(), executable, "-test.run=^TestSearchHookPathRefresh$")
