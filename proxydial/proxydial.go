@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -28,9 +29,9 @@ import (
 type Config struct {
 	// ProxyCommand is an executable followed by arguments, not a shell
 	// command. In arguments (never the executable), %h is the unbracketed
-	// host, %p the numeric port and %% a literal percent sign. The helper
-	// must carry only connection data on stdin/stdout and exit with the
-	// connection. Keep credentials out of argv.
+	// host (including any IPv6 zone), %p the numeric port and %% a literal
+	// percent sign. The helper must carry only connection data on stdin/stdout
+	// and exit with the connection. Keep credentials out of argv.
 	ProxyCommand []string `toml:"proxy_command,omitempty" json:"proxy_command,omitempty"`
 }
 
@@ -75,8 +76,8 @@ func (c Config) validate() error {
 // targets and returns once the helper starts, not when it reaches the remote.
 // Set I/O deadlines for the handshake and close the connection when done.
 // Canceling ctx after a successful dial does not tear down the connection.
-// Buffered stdout remains readable after the helper exits. A stalled inherited
-// pipe can surface [exec.ErrWaitDelay] when reading.
+// The helper's exit closes input while buffered stdout remains readable. A
+// stalled inherited pipe can surface [exec.ErrWaitDelay] when reading.
 //
 // A failed helper exit surfaces on Read as an *exec.ExitError. Its Stderr
 // holds at most the first 4 KiB of diagnostics, which may contain secrets
@@ -101,7 +102,7 @@ func (c Config) DialContext(ctx context.Context, network, address string) (net.C
 		return nil, err
 	}
 	// Never let an untrusted destination inject a helper option.
-	if net.ParseIP(host) == nil && !hostname.MatchString(host) {
+	if !validHost(host) {
 		return nil, errors.New("proxydial: invalid destination host")
 	}
 	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
@@ -120,14 +121,24 @@ func (c Config) DialContext(ctx context.Context, network, address string) (net.C
 
 var hostname = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
-// The in-memory pipe supplies read and write deadlines even on platforms
-// where the child process pipes don't support them.
+func validHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		// netip permits arbitrary zone text. Accept common interface names
+		// and numeric zones, but never whitespace or an option-like prefix.
+		return ip.Zone() == "" || hostname.MatchString(ip.Zone())
+	}
+	return hostname.MatchString(host)
+}
+
+// In-memory pipes supply portable deadlines and let the helper's input close
+// without discarding any remaining output.
 type conn struct {
-	net.Conn
-	cmd    *exec.Cmd
-	stdout *os.File
-	done   chan struct{}
-	err    error // published by closing done
+	net.Conn // the read side
+	input    net.Conn
+	cmd      *exec.Cmd
+	stdout   *os.File
+	done     chan struct{}
+	err      error // published by closing done
 }
 
 func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
@@ -141,7 +152,6 @@ func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
 		_ = stdout.Close()
 		return nil, fmt.Errorf("proxydial: open stdin: %w", err)
 	}
-	local, peer := net.Pipe()
 	var diag diagnostic
 	// Give the child a file directly, so WaitDelay cannot expire while an
 	// os/exec output copier is blocked on an idle consumer. Keep its bound
@@ -150,17 +160,18 @@ func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
 		_ = stdout.Close()
-		_ = local.Close()
-		_ = peer.Close()
 		return nil, fmt.Errorf("proxydial: start: %w", err)
 	}
-	c := &conn{Conn: local, cmd: cmd, stdout: stdout, done: make(chan struct{})}
-	// Assigning peer to cmd.Stdin would make Wait block on the next Read
-	// even after the process exits. Closing peer below ends the copy instead.
+	read, helperOutput := net.Pipe()
+	write, helperInput := net.Pipe()
+	c := &conn{Conn: read, input: write, cmd: cmd, stdout: stdout, done: make(chan struct{})}
+	// Wait must not own the input copier: reading from the caller may block
+	// after the process exits. Close the input on EOF or a failed copy.
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
-		_, _ = io.Copy(stdin, peer)
+		_, _ = io.Copy(stdin, helperInput)
+		_ = helperInput.Close()
 		_ = stdin.Close()
 	}()
 	output := &stdoutReader{file: stdout, wait: cmd.WaitDelay}
@@ -168,6 +179,7 @@ func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
 	var exitErr error
 	go func() {
 		exitErr = cmd.Wait()
+		_ = helperInput.Close()
 		if exit, ok := errors.AsType[*exec.ExitError](exitErr); ok {
 			exit.Stderr = diag
 		}
@@ -176,14 +188,17 @@ func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
 	}()
 	go func() {
 		defer close(c.done)
-		_, readErr := io.Copy(peer, output)
+		_, readErr := io.Copy(helperOutput, output)
 		_ = stdout.Close()
+		if readErr != nil {
+			_ = helperInput.Close()
+		}
 		<-exited
 		c.err = exitErr
 		if c.err == nil {
 			c.err = readErr
 		}
-		_ = peer.Close()
+		_ = helperOutput.Close()
 		<-sent
 	}()
 	if err := ctx.Err(); err != nil {
@@ -268,8 +283,27 @@ func (c *conn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func (c *conn) Write(p []byte) (int, error) {
+	return c.input.Write(p)
+}
+
+func (c *conn) SetWriteDeadline(t time.Time) error {
+	return c.input.SetWriteDeadline(t)
+}
+
+func (c *conn) SetDeadline(t time.Time) error {
+	readErr := c.SetReadDeadline(t)
+	if writeErr := c.SetWriteDeadline(t); writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
+		return errors.Join(readErr, writeErr)
+	}
+	// A closed input must not prevent setting the deadline for buffered
+	// output that remains readable.
+	return readErr
+}
+
 func (c *conn) Close() error {
 	err := c.Conn.Close()
+	_ = c.input.Close()
 	_ = c.cmd.Process.Kill()
 	_ = c.stdout.Close()
 	<-c.done

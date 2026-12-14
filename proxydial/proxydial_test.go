@@ -78,6 +78,22 @@ func TestCommandArguments(t *testing.T) {
 	assert.Equal(t, "::1|--port=5432|%h|a b|$HOME;*", string(got))
 }
 
+func TestCommandArgumentsPreserveIPv6Zone(t *testing.T) {
+	for _, zone := range []string{"eth0.27", "7"} {
+		t.Run(zone, func(t *testing.T) {
+			host := "fe80::1%" + zone
+			cfg := helper("args", "%h", "%p", "%%h")
+			c, err := cfg.DialContext(t.Context(), "tcp", net.JoinHostPort(host, "443"))
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, c.Close()) })
+			require.NoError(t, c.SetDeadline(time.Now().Add(time.Minute)))
+			got, err := io.ReadAll(c)
+			require.NoError(t, err)
+			assert.Equal(t, host+"|443|%h", string(got))
+		})
+	}
+}
+
 func TestCanceledDialAndConnectionLifetime(t *testing.T) {
 	cfg := helper("echo")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -124,6 +140,37 @@ func TestDelayedReadAfterSuccessfulHelperExit(t *testing.T) {
 		_, err := os.Stat(marker)
 		require.NoError(t, err)
 		time.Sleep(6 * time.Second)
+		got, err := io.ReadAll(c)
+		require.NoError(t, err)
+		assert.Equal(t, "buffered output", string(got))
+	})
+}
+
+func TestExitedHelperRejectsWritesWithUnreadOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "helper-wrote")
+		c := dial(t, t.Context(), helper("buffered", marker))
+		// The fake helper has exited and its output is still backpressured.
+		synctest.Wait()
+		_, err := os.Stat(marker)
+		require.NoError(t, err)
+
+		writes := make(chan [2]error, 1)
+		go func() {
+			_, firstErr := io.WriteString(c, "first")
+			_, secondErr := io.WriteString(c, "second")
+			writes <- [2]error{firstErr, secondErr}
+		}()
+		select {
+		case errs := <-writes:
+			require.ErrorIs(t, errs[0], io.ErrClosedPipe)
+			require.ErrorIs(t, errs[1], io.ErrClosedPipe)
+		case <-time.After(time.Second):
+			_ = c.Close()
+			require.FailNow(t, "write stalled while output remained unread")
+		}
+
+		require.NoError(t, c.SetDeadline(time.Now().Add(time.Minute)))
 		got, err := io.ReadAll(c)
 		require.NoError(t, err)
 		assert.Equal(t, "buffered output", string(got))
@@ -201,7 +248,7 @@ func TestInvalidCommandAndDestination(t *testing.T) {
 	missing := Config{ProxyCommand: []string{filepath.Join(t.TempDir(), "missing")}}
 	_, err := missing.DialContext(t.Context(), "tcp", "localhost:443")
 	require.ErrorIs(t, err, os.ErrNotExist)
-	for _, addr := range []string{"host", "-option:443", "a b:443", "host:0", "host:65536", "host:abc"} {
+	for _, addr := range []string{"host", "-option:443", "a b:443", "host:0", "host:65536", "host:abc", "[fe80::1%]:443", "[fe80::1%two words]:443"} {
 		_, err := helper("echo").DialContext(t.Context(), "tcp", addr)
 		require.Error(t, err, addr)
 	}
