@@ -3,6 +3,8 @@ package embedlocal
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -244,4 +246,27 @@ func TestInspectInstallApproval(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, confirmed)
 	assert.True(t, progressed)
+}
+
+func TestInspectNemotronModel(t *testing.T) {
+	useNemotronFixture(t)
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	opts := Options{DataDir: dir, Model: Nemotron35Embed8BModel, SkipOllama: true}
+	got, err := Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(nemotron35Embed8BDownloadBytes), got.DownloadBytes)
+	_, err = Install(t.Context(), InstallOptions{DataDir: dir, Model: Nemotron35Embed8BModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+	require.NoError(t, err)
+	got, err = Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, got.DownloadBytes)
+	sum := sha256.Sum256([]byte(Nemotron35Embed8BModel))
+	path := filepath.Join(os.Getenv("KIT_EMBEDLOCAL_TEST_CACHE"), hex.EncodeToString(sum[:])+".gguf")
+	require.NoError(t, os.WriteFile(path, []byte("corrupt"), 0o600))
+	got, err = Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(nemotron35Embed8BDownloadBytes), got.DownloadBytes)
 }

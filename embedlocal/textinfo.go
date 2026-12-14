@@ -6,7 +6,8 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 )
 
-// TextInfo describes a built-in text model's input and output.
+// TextInfo describes a built-in text model's input and output. MaxTokens is
+// the model provider's recommended input limit; the server may accept more.
 type TextInfo struct {
 	Name                        string
 	Dimensions, MaxTokens       int
