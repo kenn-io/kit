@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/internal/embedgpu"
+	"go.kenn.io/kit/kennembed/internal/gpuprobe"
 )
 
 type faceCase struct {
@@ -155,7 +155,7 @@ func TestNativeFaceCPUFallback(t *testing.T) {
 	env := engineEnv{
 		library:     library,
 		modelFile:   path,
-		probe:       embedgpu.Probe(t.Context()),
+		probe:       gpuprobe.Probe(t.Context()),
 		log:         &log,
 		coreMLUnits: "NoSuchUnits",
 	}
