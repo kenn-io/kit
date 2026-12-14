@@ -235,7 +235,8 @@ func (s *Store[K, G]) QueryGenerationWithPredicate(ctx context.Context, gen G, q
 //
 // In default per-generation storage, this acquires ACCESS SHARE on the
 // generation's chunk table (held until tx ends, which blocks concurrent Reclaim
-// until tx completes) and temporarily adjusts and restores tx's HNSW settings.
+// until tx completes). Indexed generations temporarily adjust and restore
+// tx's HNSW settings.
 // Under REPEATABLE READ, if another session retires and reclaims gen after tx's
 // snapshot started, the storage lock fails because the chunk table is gone;
 // retry in a fresh transaction.
@@ -267,6 +268,8 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 		if reclaimed {
 			return nil, true, nil
 		}
+	}
+	if !s.schema.SharedChunks && row.dim <= maxHNSWDimensions {
 		if callerTx {
 			queryLiteral, _ := args[0].(string)
 			previousEF, previousIterative, err := readHNSWSettings(ctx, tx, postgres.QuoteIdentifier(s.ext), queryLiteral)
@@ -492,8 +495,8 @@ func (s *Store[K, G]) lockChunks(ctx context.Context, tx *sql.Tx, gen G, row gen
 // candidateQuery selects the nearest fresh chunks under the generation's
 // metric and returns their stamp revision.
 // The inner ORDER BY is distance alone; ties are broken by document key after
-// the candidate limit. Default storage uses an HNSW index and iterative scans
-// to fill the limit while checking freshness. Shared storage searches exactly
+// the candidate limit. Default storage uses iterative scans where HNSW is
+// supported and exact search otherwise. Shared storage searches exactly
 // when the caller has not installed a vector index.
 func (s *Store[K, G]) candidateQuery(row generationRow, query vector.Vector, limit int, predicate sqlquery.Predicate) (string, []any, error) {
 	id := row.id
