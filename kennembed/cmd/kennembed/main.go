@@ -99,7 +99,7 @@ func exitCode(cmd *cobra.Command, err error) int {
 }
 
 func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.Command {
-	var probeGPU, offline bool
+	var probeGPU, offline, versionJSON bool
 	var resolveModel string
 	cmd := &cobra.Command{
 		Use:   "kennembed",
@@ -117,6 +117,13 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
+			if versionJSON {
+				if err := writeVersion(cmd.OutOrStdout()); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "kennembed:", err)
+					return err
+				}
+				return nil
+			}
 			// The probe needs no settings, so a broken config file must not
 			// make it fail and silently disable GPU acceleration.
 			if probeGPU {
@@ -151,6 +158,7 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 	flags.Int("max-pending-inputs", 0, "total in-flight inputs including images and face boxes (0 for unlimited)")
 	flags.Int("max-pending-tokens", 0, "total in-flight text tokens (0 for unlimited)")
 	flags.Int("requests-per-second", 0, "average inference requests per second, with a one-second burst (0 for unlimited)")
+	flags.BoolVar(&versionJSON, "version-json", false, "print bundle provenance as JSON and exit")
 	flags.BoolVar(&probeGPU, "probe-gpu", false, "print host GPU facts as JSON and exit")
 	flags.StringVar(&resolveModel, "resolve-model", "", "resolve (and download unless --offline) a text model to its GGUF path or a model pair to its ID and exit")
 	flags.BoolVar(&offline, "offline", false, "disable network access during --resolve-model")
