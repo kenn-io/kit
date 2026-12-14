@@ -131,6 +131,8 @@ func TestKennembedOpenAPI(t *testing.T) {
 				responses["409"] = object{"description": "The requested vector space no longer matches the configured pair", "content": failure}
 				responses["424"] = object{"description": "Model unavailable", "content": failure}
 			}
+			responses["413"] = object{"description": "Request exceeds a size or work limit", "content": failure}
+			responses["429"] = object{"description": "Server at capacity", "content": failure, "headers": object{"Retry-After": object{"schema": object{"type": "integer", "minimum": 1}}}}
 			responses["default"] = object{"description": "Request or inference error", "content": failure}
 			in := wireSchema(t, tc.in)
 			op["requestBody"] = object{"required": true, "content": content(in)}

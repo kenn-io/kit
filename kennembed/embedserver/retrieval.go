@@ -131,6 +131,10 @@ func (m *models) loadPair(ctx context.Context, p modelPair) (*model, *ort, error
 	if slot.model != nil {
 		return slot.model, slot.vision, nil
 	}
+	if err := m.loads.acquire(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer m.loads.release()
 	text, vision, err := p.resolve(ctx, m.dir, m.library, true)
 	if err != nil {
 		return nil, nil, err
@@ -154,6 +158,7 @@ func (m *models) loadPair(ctx context.Context, p modelPair) (*model, *ort, error
 		return nil, nil, errors.Join(err, t.Close(), v.Close())
 	}
 	m.installText(slot, p.id, t)
+	v.gpu = m.gpu
 	slot.vision = v
 	return t, v, nil
 }
@@ -205,6 +210,22 @@ func (h *handler) encodePair(ctx context.Context, p modelPair, inputs []embedcli
 		return nil, &modelLoadError{err}
 	}
 	out := make([][]float32, len(inputs))
+	// Check the text token budget before running any image inference.
+	if len(texts) > 0 {
+		vectors, _, err := t.embedAll(ctx, texts)
+		if err != nil {
+			return nil, err
+		}
+		if len(vectors) != len(positions) {
+			return nil, errors.New("unexpected text vector count")
+		}
+		for i, vec := range vectors {
+			if len(vec) != pairWidth {
+				return nil, fmt.Errorf("unexpected text vector width %d", len(vec))
+			}
+			out[positions[i]] = vec
+		}
+	}
 	for i, in := range inputs {
 		if in.Text != "" {
 			continue
@@ -222,21 +243,6 @@ func (h *handler) encodePair(ctx context.Context, p modelPair, inputs []embedcli
 		out[i], err = h.encodePreview(ctx, v, img)
 		if err != nil {
 			return nil, err
-		}
-	}
-	if len(texts) > 0 {
-		vectors, _, err := t.embedAll(ctx, texts)
-		if err != nil {
-			return nil, err
-		}
-		if len(vectors) != len(positions) {
-			return nil, errors.New("unexpected text vector count")
-		}
-		for i, vec := range vectors {
-			if len(vec) != pairWidth {
-				return nil, fmt.Errorf("unexpected text vector width %d", len(vec))
-			}
-			out[positions[i]] = vec
 		}
 	}
 	if err := normalizeVectors(out, pairWidth, false); err != nil {

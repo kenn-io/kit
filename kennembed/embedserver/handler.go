@@ -125,9 +125,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "encoding_format must be float or base64", http.StatusBadRequest)
 		return
 	}
+	if writeLimitError(w, r, reserve(r.Context(), len(inputs), 0)) {
+		return
+	}
 	out, err := h.embeddings(r.Context(), req, inputs)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || writeLimitError(w, r, err) {
 			return
 		}
 		if dimErr, ok := errors.AsType[*invalidDimensionsError](err); ok {

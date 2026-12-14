@@ -23,6 +23,7 @@ import (
 // nomic-embed-text names mean.
 // Runtime records use the kit-embed prefix in DataDir.
 type Options struct {
+	Limits                                 Limits
 	pairs                                  map[string]modelPair
 	DataDir, Listen, Library, DefaultModel string
 	// OnCPUText, if non-nil, runs once when a text model loads on the CPU
@@ -56,6 +57,9 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 			release()
 		}
 	}()
+	if err := opts.Limits.Validate(); err != nil {
+		return err
+	}
 	if opts.DataDir == "" {
 		opts.DataDir, err = DefaultDir()
 		if err != nil {
@@ -100,6 +104,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	}
 	if m, ok := engine.(*models); ok {
 		m.onCPUText = opts.OnCPUText
+		m.setLimits(opts.Limits)
 	}
 	var path string
 	defer func() {
@@ -128,9 +133,19 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	}
 	embeddings.pairs = opts.pairs
 	kitHandler := localModelHandler(local)
+	admission := newAdmission(opts.Limits)
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && (r.URL.Path == "/v1/embed" || r.URL.Path == "/v1/embeddings" || r.URL.Path == "/v1/faces") {
+				work, err := admission.begin()
+				if err != nil {
+					writeLimitError(w, r, err)
+					return
+				}
+				defer work.release()
+				r = r.WithContext(context.WithValue(r.Context(), reservationKey{}, work))
+			}
 			if strings.HasPrefix(r.URL.Path, "/v1/models/") {
 				embeddings.describePair(w, r)
 				return

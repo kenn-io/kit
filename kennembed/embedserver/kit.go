@@ -351,6 +351,9 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		writeError(w, 400, "invalid_request", "invalid request")
 		return
 	}
+	if writeLimitError(w, r, reserve(r.Context(), len(req.Inputs), 0)) {
+		return
+	}
 	dims, refusal := admit(req.Model, req.Dimensions, req.Inputs)
 	if refusal != nil {
 		writeError(w, refusal.status, refusal.code, refusal.message)
@@ -360,6 +363,9 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 	vectors, err := backend.Encode(r.Context(), req.Dimensions, req.Inputs)
 	if err != nil {
 		if r.Context().Err() != nil {
+			return
+		}
+		if writeLimitError(w, r, err) {
 			return
 		}
 		if errors.Is(err, errPairJPEG) {

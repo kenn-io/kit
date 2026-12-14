@@ -31,6 +31,9 @@ func (h *handler) faces(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid face box count", http.StatusBadRequest)
 		return
 	}
+	if writeLimitError(w, r, reserve(r.Context(), len(req.Boxes), 0)) {
+		return
+	}
 	for _, box := range req.Boxes {
 		if err := box.Validate(); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

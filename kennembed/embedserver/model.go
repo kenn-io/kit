@@ -306,6 +306,9 @@ func (m *model) embedAll(ctx context.Context, inputs []string) ([][]float32, []i
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := reserve(ctx, 0, len(encoded)); err != nil {
+			return nil, nil, err
+		}
 		ids[i], tokens[i] = encoded, len(encoded)
 	}
 	if m.batches != nil {

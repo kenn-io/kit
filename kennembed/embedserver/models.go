@@ -56,7 +56,8 @@ type models struct {
 	// cpuSlot lets one CPU inference run at a time across all CPU text
 	// models and face inference, so the cpu-cores budget holds when several
 	// models run on the CPU. The handler uses it as its face gate.
-	cpuSlot chan struct{}
+	cpuSlot    chan struct{}
+	gpu, loads slots
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -190,6 +191,10 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		return nil, errModelsClosed
 	}
 	if slot.model == nil {
+		if err := m.loads.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer m.loads.release()
 		// Model load outlives any single request cancellation once started if
 		// downloading/loading is shared, while still honoring cancellation before
 		// and after. Pass ctx so a canceled caller interrupts HF downloads.
@@ -211,9 +216,21 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 	return slot.model, nil
 }
 
+func (m *models) setLimits(l Limits) {
+	n := l.MaxGPUBatches
+	if n == 0 {
+		n = batchWorkers
+	}
+	m.gpu = make(slots, n)
+	m.loads = make(slots, max(1, l.MaxConcurrentLoads))
+}
+
 func (m *models) installText(slot *textSlot, name string, loaded *model) {
 	_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
 	slot.model = loaded
+	if loaded.batches != nil {
+		loaded.batches.gpu = m.gpu
+	}
 	if loaded.isCPU() {
 		loaded.serial = m.cpuSlot
 		if m.onCPUText != nil {
@@ -361,6 +378,10 @@ func (m *models) faceModelFor(ctx context.Context, name string) (*faceModel, err
 		return nil, errModelsClosed
 	}
 	if slot.model == nil {
+		if err := m.loads.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer m.loads.release()
 		dir, err := embedassets.InstalledModel(m.dir, spec.Name)
 		if err != nil {
 			return nil, &modelLoadError{err}
@@ -381,6 +402,7 @@ func (m *models) faceModelFor(ctx context.Context, name string) (*faceModel, err
 		if err != nil {
 			return nil, &modelLoadError{errors.Join(err, detector.Close())}
 		}
+		detector.gpu, recognizer.gpu = m.gpu, m.gpu
 		slot.model = &faceModel{detector: detector, recognizer: recognizer}
 	}
 	return slot.model, ctx.Err()

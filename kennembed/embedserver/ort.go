@@ -16,6 +16,7 @@ import (
 // ort owns one ONNX Runtime image model session backed by the process-wide
 // shared ortRuntime. Text models run through llama.cpp instead.
 type ort struct {
+	gpu          slots
 	rt           *ortRuntime
 	session      uintptr
 	providerName string
@@ -327,6 +328,12 @@ func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixel
 func (o *ort) runFloat(ctx context.Context, input string, shape []int64, pixels []float32, names []string, lengths []int, outputShape []int64) ([][]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if o.providerName != cpuProvider {
+		if err := o.gpu.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer o.gpu.release()
 	}
 	var value uintptr
 	if err := o.rt.check(o.rt.createTensor(o.rt.allocator, shape, uintptr(len(shape)), 1, &value)); err != nil {
