@@ -66,6 +66,7 @@ func TestLocalBackpressure(t *testing.T) {
 				require.Equal(t, want, res.StatusCode, string(data))
 				if want == 429 {
 					assert.Equal(t, "1", res.Header.Get("Retry-After"))
+					assert.Equal(t, "kennembed", res.Header.Get("Server"))
 				} else {
 					assert.Empty(t, res.Header.Get("Retry-After"))
 				}

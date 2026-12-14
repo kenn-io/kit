@@ -116,6 +116,7 @@ func writeLimitError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
 	case errors.Is(err, errBusy):
 		status, code = http.StatusTooManyRequests, "rate_limited"
+		w.Header().Set("Server", "kennembed")
 		w.Header().Set("Retry-After", "1")
 	case errors.Is(err, errTooLarge):
 		status, code = http.StatusRequestEntityTooLarge, "input_too_long"

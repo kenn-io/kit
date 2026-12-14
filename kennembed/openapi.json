@@ -334,6 +334,14 @@
                   "minimum": 1,
                   "type": "integer"
                 }
+              },
+              "Server": {
+                "schema": {
+                  "enum": [
+                    "kennembed"
+                  ],
+                  "type": "string"
+                }
               }
             }
           },
@@ -528,6 +536,14 @@
                   "minimum": 1,
                   "type": "integer"
                 }
+              },
+              "Server": {
+                "schema": {
+                  "enum": [
+                    "kennembed"
+                  ],
+                  "type": "string"
+                }
               }
             }
           },
@@ -674,6 +690,14 @@
                 "schema": {
                   "minimum": 1,
                   "type": "integer"
+                }
+              },
+              "Server": {
+                "schema": {
+                  "enum": [
+                    "kennembed"
+                  ],
+                  "type": "string"
                 }
               }
             }

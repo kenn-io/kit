@@ -9,14 +9,15 @@ import (
 	"github.com/cenkalti/backoff/v7"
 )
 
-// Retry configures retries of failures that may succeed later. The zero value
-// does not retry. Only a retryable APIError (408, 429, or 5xx) and a
-// TransportError are retried; an input or credential rejection never is. Each
-// retry waits for the backoff, or for the provider's Retry-After when it sends
-// one, and stops when the call's context ends.
+// Retry configures retries of failures that may succeed later. The zero
+// value retries only local Kennembed backpressure until the context ends.
+// Set MaxAttempts to 1 to disable retries. A nonzero policy applies to
+// every provider, including Kennembed. Only retryable HTTP responses and
+// transport failures qualify. A Retry-After delay takes precedence over
+// exponential backoff.
 type Retry struct {
-	// MaxAttempts is the total number of tries, including the first. Values
-	// of one or less do not retry.
+	// MaxAttempts includes the first try. A nonzero policy with a value of
+	// one or less retries only when RetryRateLimits applies.
 	MaxAttempts int
 	// InitialBackoff is the wait before the first retry. Later retries grow
 	// it exponentially with jitter. Zero uses 500ms.
@@ -37,9 +38,7 @@ type Retry struct {
 // fix, runs out of attempts, or ctx ends.
 func retryCall[T any](ctx context.Context, r Retry, splitTimeout bool, call func() (T, error)) (T, error) {
 	var zero T
-	if r.MaxAttempts <= 1 && !r.RetryRateLimits {
-		return call()
-	}
+
 	policy := backoff.NewExponentialBackOff()
 	policy.InitialInterval = cmp.Or(r.InitialBackoff, 500*time.Millisecond)
 	policy.MaxInterval = cmp.Or(r.MaxBackoff, 30*time.Second)
@@ -60,7 +59,9 @@ func retryCall[T any](ctx context.Context, r Retry, splitTimeout bool, call func
 			if !apiErr.Retryable() {
 				return zero, backoff.Permanent(err)
 			}
-			if (!r.RetryRateLimits || apiErr.Reason != ReasonRateLimited) && spent() {
+			_, localBusy := errors.AsType[*kennembedBusyError](err)
+			retryLimit := r.RetryRateLimits || (r == (Retry{}) && localBusy)
+			if (!retryLimit || apiErr.Reason != ReasonRateLimited) && spent() {
 				return zero, backoff.Permanent(err)
 			}
 			if apiErr.RetryAfter > 0 {

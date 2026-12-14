@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T00:52:28Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T01:00:45Z" }
 ---
 
 # Installing the local embedding server
@@ -165,6 +165,8 @@ requests_per_second = 20
 Each setting accepts a nonnegative integer. For example, `KENNEMBED_MAX_GPU_BATCHES=2` overrides the file and `--max-gpu-batches=1` overrides both. Go callers can pass the same limits in `embedserver.Options.Limits`. GPU concurrency controls how many calls can run together. A single call can still use the whole GPU. Models stay loaded after use.
 
 The pending totals include queued and running work on `/v1/embed`, `/v1/embeddings` and `/v1/faces`. Ping and model discovery remain available. If the server is busy, wait at least the number of seconds in the HTTP 429 `Retry-After` header before retrying. If a request exceeds the input or token budget on its own, the server returns HTTP 413. Split the batch or shorten the input before resending it.
+
+Kit’s Go client automatically waits and retries when local Kennembed is busy. Use a context deadline to bound the wait. An explicit `embedclient.Options.Retry` policy takes precedence. Set `Retry: embedclient.Retry{MaxAttempts: 1}` to return the first 429 to your application. On HTTP 413 the client reduces the batch size for text inputs and face boxes. If a single input or box still fails, the caller receives the error.
 
 ### Hugging Face environment variables
 

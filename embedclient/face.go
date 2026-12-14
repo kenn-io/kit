@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"math"
+	"net/http"
 	"strings"
 
 	"go.kenn.io/kit/embedconfig"
@@ -79,11 +80,19 @@ func (c *Client) EmbedFaces(ctx context.Context, preview []byte, boxes []FaceBox
 		}
 	}
 	result = FaceResponse{Model: FaceModel, Revision: FaceRevision, Recipe: FaceRecipe, Data: make([]FaceResult, len(boxes))}
-	for start := 0; start < len(boxes); start += faceBatchItems {
+	size := faceBatchItems
+	for start := 0; start < len(boxes); {
 		if err := ctx.Err(); err != nil {
 			return FaceResponse{}, err
 		}
-		batch, err := c.embedFaceBatch(ctx, preview, boxes[start:min(start+faceBatchItems, len(boxes))])
+		n := min(size, len(boxes)-start)
+		batch, err := c.embedFaceBatch(ctx, preview, boxes[start:start+n])
+		// Retry only the unprocessed boxes. Keep the smaller batch size for
+		// this preview so later requests avoid the same refusal.
+		if api, ok := errors.AsType[*APIError](err); ok && api.StatusCode == http.StatusRequestEntityTooLarge && n > 1 && ctx.Err() == nil {
+			size = n / 2
+			continue
+		}
 		if err != nil {
 			return FaceResponse{}, remapVectorIndex(err, func(i int) int { return start + i })
 		}
@@ -91,6 +100,7 @@ func (c *Client) EmbedFaces(ctx context.Context, preview []byte, boxes []FaceBox
 			item.Index += start
 			result.Data[start+i] = item
 		}
+		start += n
 	}
 	return result, nil
 }
