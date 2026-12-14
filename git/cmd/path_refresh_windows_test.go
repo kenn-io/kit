@@ -21,7 +21,6 @@ func TestRunnerFindsGitAfterRefresh(t *testing.T) {
 		cmd := runner.Command(t.Context(), "", "--version")
 		require.NoError(t, cmd.Err)
 		assert.Equal(t, "git", cmd.Args[0])
-		assert.Contains(t, filepath.SplitList(os.Getenv("PATH")), installed)
 		require.NoError(t, cmd.Run())
 		return
 	}

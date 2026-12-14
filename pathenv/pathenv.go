@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -68,13 +67,6 @@ func refreshPath() error {
 
 // LookPath searches PATH, refreshing it after a missing tool on Windows.
 func LookPath(file string) (string, error) {
-	if runtime.GOOS != "windows" {
-		return exec.LookPath(file)
-	}
-	return lookPath(file)
-}
-
-func lookPath(file string) (string, error) {
 	path, err := exec.LookPath(file)
 	if !errors.Is(err, exec.ErrNotFound) {
 		return path, err
