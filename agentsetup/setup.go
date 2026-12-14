@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/internal/codexapp"
+	"go.kenn.io/kit/pathenv"
 )
 
 // Options describes agent selection and the items each agent needs.
@@ -104,7 +104,7 @@ func resolve(opts Options) ([]entry, error) {
 func detectedAgents(candidates ...string) []string {
 	var names []string
 	for _, name := range candidates {
-		if _, err := exec.LookPath(name); err == nil {
+		if _, err := pathenv.LookPath(name); err == nil {
 			names = append(names, name)
 		}
 	}

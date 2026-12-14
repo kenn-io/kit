@@ -51,7 +51,8 @@ invocation, err := agent.Start(agentcli.Request{
 	Sandbox:      agentcli.SandboxReadOnly,
 	Approval:     agentcli.ApprovalNever,
 })
-// Pass invocation.Argv[0], invocation.Argv[1:], and *invocation.Stdin to os/exec.
+// Pass invocation.Argv[0] and invocation.Argv[1:] to consolewindow.CommandContext,
+// and attach *invocation.Stdin to the command. On Windows, it can find a newly installed agent.
 ```
 
 Call `Capabilities` before presenting options in a UI. `Start` and `Resume`

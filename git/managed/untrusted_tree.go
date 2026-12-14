@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -17,6 +16,7 @@ import (
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	"go.kenn.io/kit/git/internal/shellquote"
+	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/kit/pathresolve"
 )
 
@@ -43,7 +43,7 @@ const (
 )
 
 func resolveMergeDriverGitPath() (string, error) {
-	path, err := exec.LookPath("git")
+	path, err := pathenv.LookPath("git")
 	if err != nil {
 		return "", fmt.Errorf("resolve Git executable for safe merge driver: %w", err)
 	}
