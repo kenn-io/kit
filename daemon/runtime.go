@@ -239,15 +239,12 @@ func (s RuntimeStore) ListenLockPath() (string, error) {
 
 // Write saves rec atomically and returns the final path.
 func (s RuntimeStore) Write(rec RuntimeRecord) (string, error) {
-	if rec.Address == "" {
-		return "", errors.New("runtime address is empty")
+	final, err := s.recordPath(rec)
+	if err != nil {
+		return "", err
 	}
 	if rec.StartedAt.IsZero() {
 		rec.StartedAt = time.Now().UTC()
-	}
-	final, err := s.Path(rec.PID)
-	if err != nil {
-		return "", err
 	}
 	if err := s.prepareDirForRecords(s.prefix()); err != nil {
 		return "", err
@@ -263,6 +260,13 @@ func (s RuntimeStore) Write(rec RuntimeRecord) (string, error) {
 		return "", fmt.Errorf("write runtime file: %w", err)
 	}
 	return final, nil
+}
+
+func (s RuntimeStore) recordPath(rec RuntimeRecord) (string, error) {
+	if rec.Address == "" {
+		return "", errors.New("runtime address is empty")
+	}
+	return s.Path(rec.PID)
 }
 
 var writeAtomicFile = atomicfile.WriteFile

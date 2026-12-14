@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,20 +15,20 @@ const publicationIDKey = "publication_id"
 // Publish writes a runtime record and, when token is nonempty, a private token
 // file referenced by its token_path metadata. The returned function removes
 // this publication on shutdown. Callers must serialize Publish, cleanup, and
-// record updates for the same PID; updates must preserve publication_id.
+// record updates for the same PID. The publication_id and token_path metadata
+// keys are reserved; record updates must preserve them.
 func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, error) {
-	if err := s.prepareDir(); err != nil {
+	if _, err := s.recordPath(rec); err != nil {
 		return nil, err
 	}
-	id := make([]byte, 16)
-	if _, err := rand.Read(id); err != nil {
-		return nil, fmt.Errorf("generate publication ID: %w", err)
+	if err := s.prepareFile(""); err != nil {
+		return nil, err
 	}
 	rec.Metadata = maps.Clone(rec.Metadata)
 	if rec.Metadata == nil {
 		rec.Metadata = make(map[string]string)
 	}
-	rec.Metadata[publicationIDKey] = hex.EncodeToString(id)
+	rec.Metadata[publicationIDKey] = rand.Text()
 	delete(rec.Metadata, "token_path")
 	var tokenPath string
 	if token != "" {
@@ -46,16 +45,28 @@ func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, er
 	}
 	path, err := s.Write(rec)
 	cleanup := func() error {
-		var recordErr error
 		if path != "" {
+			// Avoid Read's directory preparation when the record is already gone.
+			if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+				return removePublicationFile(tokenPath)
+			} else if statErr != nil {
+				return fmt.Errorf("stat publication record: %w", statErr)
+			}
 			current, readErr := s.Read(path)
-			if readErr == nil && current.Metadata[publicationIDKey] == rec.Metadata[publicationIDKey] {
-				recordErr = removePublicationFile(path)
-			} else if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-				recordErr = fmt.Errorf("read publication record: %w", readErr)
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				return fmt.Errorf("read publication record: %w", readErr)
+			}
+			if readErr == nil {
+				if current.Metadata[publicationIDKey] == rec.Metadata[publicationIDKey] {
+					if err := removePublicationFile(path); err != nil {
+						return err
+					}
+				} else if tokenPath != "" && current.Metadata["token_path"] == tokenPath {
+					return nil
+				}
 			}
 		}
-		return errors.Join(recordErr, removePublicationFile(tokenPath))
+		return removePublicationFile(tokenPath)
 	}
 	if err != nil {
 		return nil, errors.Join(err, cleanup())
@@ -63,11 +74,13 @@ func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, er
 	return cleanup, nil
 }
 
+var removePublicationPath = os.Remove
+
 func removePublicationFile(path string) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removePublicationPath(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove publication file %s: %w", path, err)
 	}
 	return nil
