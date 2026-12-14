@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -32,6 +33,11 @@ func TestProxyHelper(t *testing.T) {
 		_, _ = io.Copy(os.Stdout, os.Stdin)
 	case "args":
 		fmt.Fprint(os.Stdout, strings.Join(os.Args[4:], "|"))
+	case "buffered":
+		_, _ = io.WriteString(os.Stdout, "buffered output")
+		if err := os.WriteFile(os.Args[4], nil, 0o600); err != nil {
+			os.Exit(5)
+		}
 	case "fail":
 		fmt.Fprint(os.Stderr, strings.Repeat("private", 10000))
 		fmt.Fprint(os.Stdout, "final bytes")
@@ -105,6 +111,70 @@ func TestCanceledDialAndConnectionLifetime(t *testing.T) {
 	require.NoError(t, c.Close())
 	require.Error(t, <-read)
 	assert.NotNil(t, c.(*conn).cmd.ProcessState, "Close must reap the helper")
+}
+
+func TestDelayedReadAfterSuccessfulHelperExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "helper-wrote")
+		c := dial(t, t.Context(), helper("buffered", marker))
+		// The real child must write and exit. Wait for its outstanding OS
+		// operations to finish and the copier to stall on the in-memory pipe
+		// before moving the bubble's clock past the helper's WaitDelay.
+		synctest.Wait()
+		_, err := os.Stat(marker)
+		require.NoError(t, err)
+		time.Sleep(6 * time.Second)
+		got, err := io.ReadAll(c)
+		require.NoError(t, err)
+		assert.Equal(t, "buffered output", string(got))
+	})
+}
+
+func TestCloseWhileHelperOutputIsUnread(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "helper-wrote")
+	c := dial(t, t.Context(), helper("buffered", marker))
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}, 3*time.Second, 10*time.Millisecond)
+
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "closing an unread helper connection blocked")
+	}
+}
+
+func TestInheritedStdoutReadTimesOutAfterExit(t *testing.T) {
+	stdout, inherited, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = stdout.Close()
+		_ = inherited.Close()
+	})
+
+	r := &stdoutReader{file: stdout, wait: time.Second}
+	read := make(chan error, 1)
+	go func() {
+		_, err := r.Read(make([]byte, 1))
+		read <- err
+	}()
+	require.Eventually(t, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.reading
+	}, 3*time.Second, 10*time.Millisecond)
+	r.processExited()
+
+	select {
+	case err := <-read:
+		require.ErrorIs(t, err, exec.ErrWaitDelay)
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "reading an inherited idle stdout pipe blocked")
+	}
 }
 
 func TestHelperExit(t *testing.T) {

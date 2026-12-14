@@ -10,11 +10,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.kenn.io/kit/consolewindow"
@@ -73,6 +75,8 @@ func (c Config) validate() error {
 // targets and returns once the helper starts, not when it reaches the remote.
 // Set I/O deadlines for the handshake and close the connection when done.
 // Canceling ctx after a successful dial does not tear down the connection.
+// Buffered stdout remains readable after the helper exits. A stalled inherited
+// pipe can surface [exec.ErrWaitDelay] when reading.
 //
 // A failed helper exit surfaces on Read as an *exec.ExitError. Its Stderr
 // holds at most the first 4 KiB of diagnostics, which may contain secrets
@@ -120,27 +124,37 @@ var hostname = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 // where the child process pipes don't support them.
 type conn struct {
 	net.Conn
-	cmd  *exec.Cmd
-	done chan struct{}
-	err  error // published by closing done
+	cmd    *exec.Cmd
+	stdout *os.File
+	done   chan struct{}
+	err    error // published by closing done
 }
 
 func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
+	stdout, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("proxydial: open stdout: %w", err)
+	}
+	defer func() { _ = stdoutWriter.Close() }()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = stdout.Close()
 		return nil, fmt.Errorf("proxydial: open stdin: %w", err)
 	}
 	local, peer := net.Pipe()
 	var diag diagnostic
-	cmd.Stdout, cmd.Stderr = peer, &diag
-	// Don't wait indefinitely for inherited descriptors after helper exit.
+	// Give the child a file directly, so WaitDelay cannot expire while an
+	// os/exec output copier is blocked on an idle consumer. Keep its bound
+	// for inherited stderr, which is copied into a nonblocking buffer.
+	cmd.Stdout, cmd.Stderr = stdoutWriter, &diag
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
 		_ = local.Close()
 		_ = peer.Close()
 		return nil, fmt.Errorf("proxydial: start: %w", err)
 	}
-	c := &conn{Conn: local, cmd: cmd, done: make(chan struct{})}
+	c := &conn{Conn: local, cmd: cmd, stdout: stdout, done: make(chan struct{})}
 	// Assigning peer to cmd.Stdin would make Wait block on the next Read
 	// even after the process exits. Closing peer below ends the copy instead.
 	sent := make(chan struct{})
@@ -149,11 +163,25 @@ func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
 		_, _ = io.Copy(stdin, peer)
 		_ = stdin.Close()
 	}()
+	output := &stdoutReader{file: stdout, wait: cmd.WaitDelay}
+	exited := make(chan struct{})
+	var exitErr error
+	go func() {
+		exitErr = cmd.Wait()
+		if exit, ok := errors.AsType[*exec.ExitError](exitErr); ok {
+			exit.Stderr = diag
+		}
+		output.processExited()
+		close(exited)
+	}()
 	go func() {
 		defer close(c.done)
-		c.err = cmd.Wait()
-		if exit, ok := errors.AsType[*exec.ExitError](c.err); ok {
-			exit.Stderr = diag
+		_, readErr := io.Copy(peer, output)
+		_ = stdout.Close()
+		<-exited
+		c.err = exitErr
+		if c.err == nil {
+			c.err = readErr
 		}
 		_ = peer.Close()
 		<-sent
@@ -163,6 +191,70 @@ func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// stdoutReader bounds only waits on the raw pipe after the helper exits. A
+// consumer that pauses while data is in the pipe or in io.Copy's fixed-size
+// buffer never uses up that wait. Only the stdout copier calls Read.
+type stdoutReader struct {
+	file *os.File
+	wait time.Duration
+
+	mu       sync.Mutex
+	exited   bool
+	reading  bool
+	timer    *time.Timer
+	timedOut bool
+}
+
+// startTimer is called with mu held for the current raw read. Close also
+// interrupts reads on Windows anonymous pipes, which have no read deadlines.
+func (r *stdoutReader) startTimer() {
+	var timer *time.Timer
+	timer = time.AfterFunc(r.wait, func() {
+		r.mu.Lock()
+		active := r.timer == timer
+		if active {
+			r.timedOut = true
+		}
+		r.mu.Unlock()
+		if active {
+			_ = r.file.Close()
+		}
+	})
+	r.timer = timer
+}
+
+func (r *stdoutReader) processExited() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.exited = true
+	if r.reading {
+		r.startTimer()
+	}
+}
+
+func (r *stdoutReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	r.reading = true
+	if r.exited {
+		r.startTimer()
+	}
+	r.mu.Unlock()
+
+	n, err := r.file.Read(p)
+	r.mu.Lock()
+	r.reading = false
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	timedOut := r.timedOut
+	r.mu.Unlock()
+	if timedOut {
+		return n, exec.ErrWaitDelay
+	}
+	return n, err
 }
 
 func (c *conn) Read(p []byte) (int, error) {
@@ -179,6 +271,7 @@ func (c *conn) Read(p []byte) (int, error) {
 func (c *conn) Close() error {
 	err := c.Conn.Close()
 	_ = c.cmd.Process.Kill()
+	_ = c.stdout.Close()
 	<-c.done
 	return err
 }
