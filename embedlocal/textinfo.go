@@ -24,5 +24,8 @@ func TextInfoFor(name string) (TextInfo, bool) {
 	if name == Granite30MModel {
 		return TextInfo{Name: Granite30MModel, Dimensions: 384, MaxTokens: 512}, true
 	}
+	if name == Nemotron35Embed8BModel {
+		return TextInfo{Name: Nemotron35Embed8BModel, Dimensions: 4096, MaxTokens: 32768, QueryPrefix: "query: ", DocumentPrefix: "passage: "}, true
+	}
 	return TextInfo{}, false
 }

@@ -1111,6 +1111,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 	}{
 		{embedassets.DefaultTextHFRef, defaultModelDownloadBytes},
 		{Granite30MModel, granite30MDownloadBytes},
+		{Nemotron35Embed8BModel, 4_896_392_704},
 	} {
 		t.Run(tc.ref, func(t *testing.T) {
 			cacheDir := t.TempDir()

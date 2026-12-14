@@ -92,11 +92,11 @@ const (
 	GPUPackFailed        GPUPackStatus = "failed"
 )
 
-// defaultModelDownloadBytes approximates the default nomic GGUF model download
-// size for confirmation prompts before running kennembed -resolve-model.
+// Known GGUF download sizes for confirmation prompts before --resolve-model.
 const (
-	defaultModelDownloadBytes = 274_290_560
-	granite30MDownloadBytes   = 62_523_136
+	defaultModelDownloadBytes      = 274_290_560
+	granite30MDownloadBytes        = 62_523_136
+	nemotron35Embed8BDownloadBytes = 4_896_392_704
 )
 
 const (
@@ -534,17 +534,18 @@ func isOfflineEnv() bool {
 }
 
 // prefetchModelRef returns the Hugging Face reference Install should prefetch
-// into llama.cpp's cache, or "" when none applies. Nomic and Granite have
-// known download sizes; other models download on first use.
+// into llama.cpp's cache, or "" when none applies. Only built-in models with
+// known download sizes are prefetched; other models download on first use.
 func prefetchModelRef(opts InstallOptions) string {
 	if strings.TrimSpace(opts.SourceDir) != "" || isOfflineEnv() {
 		return ""
 	}
-	if mod := strings.TrimSpace(opts.Model); embedassets.IsDefaultTextAlias(mod) || mod == embedassets.DefaultTextHFRef {
+	mod := strings.TrimSpace(opts.Model)
+	if embedassets.IsDefaultTextAlias(mod) || mod == embedassets.DefaultTextHFRef {
 		return embedassets.DefaultTextHFRef
 	}
-	if strings.TrimSpace(opts.Model) == embedassets.Granite30MModel {
-		return embedassets.Granite30MModel
+	if mod == Granite30MModel || mod == Nemotron35Embed8BModel {
+		return mod
 	}
 	return ""
 }
@@ -552,10 +553,14 @@ func prefetchModelRef(opts InstallOptions) string {
 // prefetchDownloadBytes approximates the download size of a reference returned
 // by prefetchModelRef.
 func prefetchDownloadBytes(ref string) int64 {
-	if ref == embedassets.Granite30MModel {
+	switch ref {
+	case Granite30MModel:
 		return granite30MDownloadBytes
+	case Nemotron35Embed8BModel:
+		return nemotron35Embed8BDownloadBytes
+	default:
+		return defaultModelDownloadBytes
 	}
-	return defaultModelDownloadBytes
 }
 
 func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {

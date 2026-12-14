@@ -20,6 +20,7 @@ func TestTextInfoFor(t *testing.T) {
 		{"nomic-embed-text:v1.5", nomic},
 		{embedassets.DefaultTextHFRef, nomic},
 		{Granite30MModel, TextInfo{Name: Granite30MModel, Dimensions: 384, MaxTokens: 512}},
+		{Nemotron35Embed8BModel, TextInfo{Name: Nemotron35Embed8BModel, Dimensions: 4096, MaxTokens: 32768, QueryPrefix: "query: ", DocumentPrefix: "passage: "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info, ok := TextInfoFor(" " + tc.name + " ")
