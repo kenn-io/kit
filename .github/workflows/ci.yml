@@ -615,7 +615,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/embedserver
-          key: embedserver-${{ runner.os }}-${{ runner.arch }}-ort-1.32.0-llama-b13171-libgomp-16.2.0-gguf-f7af6f66-faces-af6d057c-f12e1279-${{ hashFiles('.github/scripts/stage-onnx.py', 'kennembed/embedserver/hfshim/*', 'kennembed/embedserver/testdata/faces/*') }}-nuget
+          key: embedserver-${{ runner.os }}-${{ runner.arch }}-ort-1.32.0-llama-b13171-libgomp-16.2.0-gguf-f7af6f66-vision-53b4287e-faces-af6d057c-f12e1279-${{ hashFiles('.github/scripts/stage-onnx.py', 'kennembed/embedserver/hfshim/*', 'kennembed/embedserver/testdata/faces/*') }}-nuget
       - name: Stage ONNX Runtime 1.32.0
         shell: python
         run: |

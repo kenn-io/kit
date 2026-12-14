@@ -79,13 +79,51 @@
                         },
                         "text": {
                           "type": "string"
+                        },
+                        "media_type": {
+                          "type": "string"
+                        },
+                        "data": {
+                          "type": "string",
+                          "format": "byte"
                         }
                       },
                       "required": [
-                        "role",
-                        "text"
+                        "role"
                       ],
-                      "additionalProperties": false
+                      "additionalProperties": false,
+                      "oneOf": [
+                        {
+                          "required": [
+                            "text"
+                          ],
+                          "not": {
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "media_type"
+                                ]
+                              },
+                              {
+                                "required": [
+                                  "data"
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "required": [
+                            "media_type",
+                            "data"
+                          ],
+                          "not": {
+                            "required": [
+                              "text"
+                            ]
+                          }
+                        }
+                      ]
                     },
                     "minItems": 1
                   }
@@ -162,6 +200,70 @@
                 }
               }
             }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "description": "The requested vector space no longer matches the configured pair"
+          },
+          "424": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "description": "Model unavailable"
           },
           "default": {
             "content": {
@@ -488,6 +590,122 @@
               }
             },
             "description": "Success"
+          }
+        }
+      }
+    },
+    "/v1/models/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "dimensions": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "metric": {
+                      "type": "string"
+                    },
+                    "normalization": {
+                      "type": "string"
+                    },
+                    "inputs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "role": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "prefix": {
+                            "type": "string"
+                          },
+                          "max_bytes": {
+                            "type": "integer"
+                          },
+                          "max_pixels": {
+                            "type": "integer"
+                          },
+                          "max_edge": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "role",
+                          "type"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "model",
+                    "dimensions",
+                    "metric",
+                    "normalization",
+                    "inputs"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "description": "Unknown model pair"
           }
         }
       }

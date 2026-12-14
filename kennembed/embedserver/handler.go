@@ -20,6 +20,7 @@ import (
 var decodeOptions = jsonv2.JoinOptions(jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
 
 type handler struct {
+	pairs    map[string]modelPair
 	engine   engine
 	gate     chan struct{}
 	previews chan struct{}

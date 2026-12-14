@@ -96,8 +96,8 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 	var resolveModel string
 	cmd := &cobra.Command{
 		Use:   "kennembed",
-		Short: "Serve local text and face embeddings on loopback",
-		Long: "kennembed serves text embeddings with llama.cpp and face embeddings with ONNX Runtime on a loopback HTTP port.\n\n" +
+		Short: "Serve local text, image and face embeddings on loopback",
+		Long: "kennembed serves text embeddings with llama.cpp and image and face embeddings with ONNX Runtime on a loopback HTTP port.\n\n" +
 			"Settings come from flags, then KENNEMBED_<KEY> environment variables, then the config file (default ~/.kenn/kennembed.toml) " +
 			"with the keys listen, data_dir, library, model and model_pairs.",
 		Args: func(_ *cobra.Command, args []string) error {

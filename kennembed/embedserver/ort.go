@@ -13,7 +13,7 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// ort owns one ONNX Runtime face model session backed by the process-wide
+// ort owns one ONNX Runtime image model session backed by the process-wide
 // shared ortRuntime. Text models run through llama.cpp instead.
 type ort struct {
 	rt           *ortRuntime
@@ -321,6 +321,10 @@ func (o *ort) Close() error {
 
 // inferFloat runs image tensors and returns named detector/recognizer outputs.
 func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixels []float32, names []string, lengths []int) ([][]float32, error) {
+	return o.runFloat(ctx, input, shape, pixels, names, lengths, nil)
+}
+
+func (o *ort) runFloat(ctx context.Context, input string, shape []int64, pixels []float32, names []string, lengths []int, outputShape []int64) ([][]float32, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -353,6 +357,11 @@ func (o *ort) inferFloat(ctx context.Context, input string, shape []int64, pixel
 			}
 		}
 	}()
+	if outputShape != nil {
+		if err := o.rt.check(o.rt.createTensor(o.rt.allocator, outputShape, uintptr(len(outputShape)), 1, &outputs[0])); err != nil {
+			return nil, err
+		}
+	}
 	if err := o.rt.check(o.rt.run(o.session, 0, pointers[:1], values, 1, pointers[1:], uintptr(len(names)), &outputs[0])); err != nil {
 		return nil, err
 	}
