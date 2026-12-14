@@ -27,6 +27,8 @@ func CommandContext(ctx context.Context, name string, arg ...string) *exec.Cmd {
 	if errors.Is(cmd.Err, exec.ErrNotFound) {
 		if _, err := pathenv.LookPath(name); err == nil {
 			cmd = exec.CommandContext(ctx, name, arg...) //nolint:forbidigo // retry after refreshing PATH
+		} else {
+			cmd.Err = err
 		}
 	}
 	hide(cmd)

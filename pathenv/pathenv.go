@@ -29,11 +29,11 @@ func RefreshPath() error {
 }
 
 func refreshPath() error {
-	current := os.Getenv("PATH")
 	system, err := systempath.Read()
 	if err != nil {
 		return err
 	}
+	current := os.Getenv("PATH")
 	original := current
 	entries := filepath.SplitList(current)
 	for _, entry := range filepath.SplitList(system) {

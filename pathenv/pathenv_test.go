@@ -69,6 +69,25 @@ func TestRefreshDeduplicatesEntries(t *testing.T) {
 	assert.Equal(t, entries, filepath.SplitList(os.Getenv("PATH")))
 }
 
+func TestRefreshPreservesPathUpdatedDuringRead(t *testing.T) {
+	initial, added, system := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", initial)
+	reading, resume := make(chan struct{}), make(chan struct{})
+	setupRead(t, func() (string, error) {
+		close(reading)
+		<-resume
+		return system, nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- RefreshPath() }()
+	<-reading
+	err := os.Setenv("PATH", initial+string(os.PathListSeparator)+added)
+	close(resume)
+	require.NoError(t, <-done)
+	require.NoError(t, err)
+	assert.Equal(t, []string{initial, added, system}, filepath.SplitList(os.Getenv("PATH")))
+}
+
 func TestRefreshThrottleAndErrors(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	reads := 0

@@ -221,6 +221,8 @@ func gitCommand(ctx context.Context, hideConsoleWindow bool, args ...string) *ex
 	if errors.Is(cmd.Err, exec.ErrNotFound) {
 		if _, err := pathenv.LookPath("git"); err == nil {
 			cmd = exec.CommandContext(ctx, "git", args...) //nolint:forbidigo // retry after refreshing PATH
+		} else {
+			cmd.Err = err
 		}
 	}
 	cmd.WaitDelay = gitCommandWaitDelay
