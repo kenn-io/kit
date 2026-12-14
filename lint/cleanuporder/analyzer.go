@@ -49,7 +49,8 @@ func (*registersCleanup) String() string { return "registersCleanup" }
 var releaseMethods = []string{"Close", "Shutdown", "Stop", "Release", "Remove", "RemoveAll", "Terminate", "Kill", "Destroy"}
 
 func run(pass *analysis.Pass) (any, error) {
-	if !importsTesting(pass.Pkg, map[*types.Package]bool{}) {
+	helperPackage := isHelperPackage(pass.Pkg.Name())
+	if pass.Pkg.Path() == "testing" || (!helperPackage && !importsTesting(pass.Pkg, map[*types.Package]bool{})) {
 		return nil, nil
 	}
 	var decls []*ast.FuncDecl
@@ -61,7 +62,6 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	registering := exportFacts(pass, decls)
-	helperPackage := isHelperPackage(pass.Pkg.Name())
 	for _, fd := range decls {
 		if helperPackage || astutil.IsTestFile(pass, fd) {
 			c := checker{pass: pass, registering: registering}
@@ -130,7 +130,7 @@ func exportFacts(pass *analysis.Pass, decls []*ast.FuncDecl) map[*types.Func]boo
 		}
 		registering[fn] = true
 		pending = append(pending, callers[fn]...)
-		if !strings.HasSuffix(pass.Fset.Position(fn.Pos()).Filename, "_test.go") {
+		if fn.Exported() && !strings.HasSuffix(pass.Fset.Position(fn.Pos()).Filename, "_test.go") {
 			pass.ExportObjectFact(fn, new(registersCleanup))
 		}
 	}
@@ -206,7 +206,7 @@ type checker struct {
 	uses        map[node][]useEdge         // u uses each e.to at e.pos
 	defs        map[*types.Var][]token.Pos // positions that assign a whole variable
 	definers    map[node][]*types.Var      // variables assigned directly from a registration call
-	siblings    map[*types.Var][]*types.Var
+	siblings    map[state][]*types.Var
 	kinds       map[*ast.CallExpr]kind
 }
 
@@ -246,7 +246,7 @@ func (c *checker) check(fd *ast.FuncDecl) {
 	c.uses = map[node][]useEdge{}
 	c.defs = map[*types.Var][]token.Pos{}
 	c.definers = map[node][]*types.Var{}
-	c.siblings = map[*types.Var][]*types.Var{}
+	c.siblings = map[state][]*types.Var{}
 	c.buildGraph(fd)
 	c.checkBody(fd.Body)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -259,9 +259,6 @@ func (c *checker) check(fd *ast.FuncDecl) {
 
 func (c *checker) addUse(pos token.Pos, from node, to []node) {
 	for _, t := range to {
-		if t == from {
-			continue
-		}
 		edge := useEdge{to: t, pos: pos}
 		if !slices.Contains(c.uses[from], edge) {
 			c.uses[from] = append(c.uses[from], edge)
@@ -286,7 +283,9 @@ func (c *checker) buildGraph(fd *ast.FuncDecl) {
 			for _, e := range []ast.Expr{n.Key, n.Value} {
 				if v := c.root(e); v != nil {
 					c.addUse(n.Pos(), v, from)
-					c.defs[v] = append(c.defs[v], n.Pos())
+					if identOf(e) != nil {
+						c.defs[v] = append(c.defs[v], n.Pos())
+					}
 				}
 			}
 		case *ast.SendStmt:
@@ -313,7 +312,7 @@ func (c *checker) buildGraph(fd *ast.FuncDecl) {
 				// TempDir is a resource, not a component; a helper returning
 				// only a string or number, such as one capturing output,
 				// consumes its arguments during the call.
-				if k == kindTempDir || (k == kindHelper && returnsOnlyBasic(info.TypeOf(n))) {
+				if k != kindHelper || returnsOnlyBasic(info.TypeOf(n)) {
 					return true
 				}
 				var args []node
@@ -371,7 +370,7 @@ func (c *checker) assign(pos token.Pos, lhs, rhs []ast.Expr) {
 		}
 	}
 	for _, v := range multi {
-		c.siblings[v] = multi
+		c.siblings[state{v, pos}] = multi
 	}
 }
 
@@ -447,17 +446,17 @@ func (c *checker) mentions(e ast.Expr) []node {
 			out = append(out, n)
 		}
 	}
-	var walk func(n ast.Node, basicOnly bool)
-	walk = func(n ast.Node, basicOnly bool) {
+	var walk func(n ast.Node, basicOnly, inClosure bool)
+	walk = func(n ast.Node, basicOnly, inClosure bool) {
 		ast.Inspect(n, func(m ast.Node) bool {
-			if m == nil {
+			// Closures capture the receiver even when a method returns a scalar.
+			if lit, ok := m.(*ast.FuncLit); ok && !inClosure {
+				walk(lit.Body, false, true)
 				return false
 			}
-			if x, ok := m.(ast.Expr); ok && m != n && !basicOnly {
-				if _, isLit := x.(*ast.FuncLit); !isLit && isBasic(c.pass.TypesInfo.TypeOf(x)) {
-					walk(x, true)
-					return false
-				}
+			if x, ok := m.(ast.Expr); ok && m != n && !inClosure && !basicOnly && isBasic(c.pass.TypesInfo.TypeOf(x)) {
+				walk(x, true, false)
+				return false
 			}
 			switch x := m.(type) {
 			case *ast.Ident:
@@ -473,7 +472,7 @@ func (c *checker) mentions(e ast.Expr) []node {
 		})
 	}
 	if e != nil {
-		walk(e, isBasic(c.pass.TypesInfo.TypeOf(e)))
+		walk(e, isBasic(c.pass.TypesInfo.TypeOf(e)), false)
 	}
 	return out
 }
@@ -488,10 +487,24 @@ func (c *checker) released(call ast.Expr) []node {
 			}
 		}
 	}
+	addFunc := func(e ast.Expr) {
+		if id := identOf(e); id != nil {
+			if v := c.trackedVar(id); v != nil && isFunc(v.Type()) {
+				add(v)
+				for _, sibling := range c.siblings[state{v, c.valueAt(v, id.Pos())}] {
+					add(sibling)
+				}
+			}
+		}
+	}
+	addFunc(call)
 	visit := func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.SelectorExpr: // method value such as t.Cleanup(srv.Close)
 			if fn, ok := c.pass.TypesInfo.Uses[x.Sel].(*types.Func); ok && slices.Contains(releaseMethods, fn.Name()) {
+				if (fn.Name() == "Remove" || fn.Name() == "RemoveAll") && fn.Signature().Params().Len() != 0 {
+					return true // Removing an item does not release the container.
+				}
 				if v := c.root(x.X); v != nil {
 					add(v)
 				}
@@ -503,18 +516,7 @@ func (c *checker) released(call ast.Expr) []node {
 				}
 				return true
 			}
-			if id := identOf(x.Fun); id != nil {
-				if v := c.trackedVar(id); v != nil {
-					if _, isSig := v.Type().Underlying().(*types.Signature); isSig {
-						add(v)
-						for _, s := range c.siblings[v] {
-							if s != v {
-								add(s)
-							}
-						}
-					}
-				}
-			}
+			addFunc(x.Fun)
 		}
 		return true
 	}
@@ -533,6 +535,9 @@ func returnsOnlyBasic(t types.Type) bool {
 		return false
 	}
 	if tuple, ok := t.(*types.Tuple); ok {
+		if tuple.Len() == 0 {
+			return false
+		}
 		for v := range tuple.Variables() {
 			if !isBasic(v.Type()) && !types.Identical(v.Type(), types.Universe.Lookup("error").Type()) {
 				return false
@@ -582,12 +587,15 @@ func isBasic(t types.Type) bool {
 }
 
 func (c *checker) checkBody(body *ast.BlockStmt) {
-	var regs, defers []*registration
+	var regs, defers, delayed []*registration
 	ast.PreorderStack(body, nil, func(n ast.Node, stack []ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.DeferStmt:
+			if c.kinds[n.Call] != kindNone {
+				return true
+			}
 			r := &registration{
 				pos:      n.Pos(),
 				call:     n.Call,
@@ -619,7 +627,13 @@ func (c *checker) checkBody(body *ast.BlockStmt) {
 					r.rel = r.comp
 				case kindNone:
 				}
-				regs = append(regs, r)
+				// A deferred registration runs at return, after its arguments
+				// have already been evaluated at the defer statement.
+				if _, ok := stack[len(stack)-1].(*ast.DeferStmt); ok {
+					delayed = append(delayed, r)
+				} else {
+					regs = append(regs, r)
+				}
 			}
 		}
 		return true
@@ -627,6 +641,8 @@ func (c *checker) checkBody(body *ast.BlockStmt) {
 	slices.SortFunc(regs, func(a, b *registration) int {
 		return cmp.Compare(a.pos, b.pos)
 	})
+	slices.Reverse(delayed)
+	regs = append(regs, delayed...)
 	// Later TempDir calls on the same test share the first call's cleanup.
 	// Only rely on an unconditional call in this body.
 	firstDir := map[types.Object]token.Pos{}
@@ -647,7 +663,7 @@ func (c *checker) checkBody(body *ast.BlockStmt) {
 			if removal != token.NoPos && a.pos >= removal {
 				break
 			}
-			if a.pos < b.pos && !mutuallyExclusive(a.branch, b.branch) && c.report(a, b) {
+			if !mutuallyExclusive(a.branch, b.branch) && c.report(a, b) {
 				break
 			}
 		}
@@ -677,9 +693,20 @@ func branches(stack []ast.Node) []branchStep {
 		}
 		switch clause := arm.(type) {
 		case *ast.CaseClause:
-			if !endsWithFallthrough(clause) {
-				path = append(path, branchStep{parent, arm})
+			// Only cases in the same fallthrough chain can run together.
+			var first ast.Node
+			for _, stmt := range parent.(*ast.BlockStmt).List {
+				if first == nil {
+					first = stmt
+				}
+				if stmt == clause {
+					break
+				}
+				if !endsWithFallthrough(stmt.(*ast.CaseClause)) {
+					first = nil
+				}
 			}
+			path = append(path, branchStep{parent, first})
 		case *ast.CommClause:
 			path = append(path, branchStep{parent, arm})
 		}
@@ -710,7 +737,7 @@ func mutuallyExclusive(a, b []branchStep) bool {
 // report reports b when it destroys something a's component still uses.
 // Callers pass only pairs where b's teardown runs first.
 func (c *checker) report(a, b *registration) bool {
-	if len(b.rel) == 0 || slices.ContainsFunc(b.rel, func(r node) bool { return slices.Contains(a.comp, r) }) {
+	if len(b.rel) == 0 || len(a.comp) == 0 {
 		return false
 	}
 	if a.uses == nil {
@@ -723,6 +750,9 @@ func (c *checker) report(a, b *registration) bool {
 		}
 	}
 	for _, r := range b.rel {
+		if slices.Contains(a.comp, r) {
+			continue
+		}
 		if user := a.uses[state{r, c.valueAt(r, b.pos)}]; user != nil {
 			c.pass.Reportf(b.call.Pos(), "%s", c.message(a, b, user, r))
 			return true
@@ -766,7 +796,9 @@ func (c *checker) reach(a *registration, start node) {
 			if c.valueAt(it.n, e.pos) != it.value {
 				continue
 			}
-			st := state{e.to, c.valueAt(e.to, e.pos)}
+			// Right-hand sides read the values before the assignment, even
+			// when a path is rebuilt from itself or two variables are swapped.
+			st := state{e.to, c.valueAt(e.to, e.pos-1)}
 			if a.uses[st] == nil {
 				a.uses[st] = start
 				stack = append(stack, st)

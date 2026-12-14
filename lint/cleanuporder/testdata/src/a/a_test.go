@@ -292,3 +292,92 @@ func TestConditionalTempDir(t *testing.T) {
 	w := newAgent(t)
 	w.recordPath = t.TempDir() // want "t.TempDir is called after"
 }
+
+func TestDerivedDirectory(t *testing.T) {
+	w := newAgent(t)
+	dir := t.TempDir() // want "t.TempDir is called after"
+	dir = filepath.Join(dir, "sub")
+	w.recordPath = dir
+}
+
+func startWorker(t *testing.T, db *DB) {
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+}
+
+func TestVoidWorker(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	defer db.Close() // want "defer releases db"
+	startWorker(t, db)
+}
+
+func TestDeferredRegistration(t *testing.T) {
+	srv := &Server{}
+	defer t.Cleanup(srv.Close)
+	srv.dir = t.TempDir()
+}
+
+func TestDeferredReleaseRegistration(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	defer t.Cleanup(func() { _ = db.Close() }) // want "this cleanup releases db"
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+}
+
+func TestDeferredArguments(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	defer func(*Server) {}(startWithDB(t, db))
+	defer db.Close() // want "defer releases db"
+}
+
+func TestCleanupFunctionValue(t *testing.T) {
+	db, release := withRelease()
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	t.Cleanup(release) // want "this cleanup releases db"
+}
+
+func withRelease() (*DB, func()) {
+	db := &DB{}
+	return db, func() { _ = db.Close() }
+}
+
+func TestFallthroughStopsAtBreak(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	switch t.Name() {
+	case "a":
+		t.Cleanup(srv.Close)
+		fallthrough
+	case "b":
+		t.Log("b")
+	case "c":
+		defer db.Close()
+	}
+}
+
+func (s *Server) Stop() bool { s.Close(); return true }
+
+func TestStopReturnsBool(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	t.Cleanup(func() { srv.Stop() })
+	defer db.Close() // want "defer releases db"
+}
+
+func (db *DB) Remove(key string) {}
+
+func TestRemoveItem(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	defer db.Remove("key")
+}
+
+func TestMultipleReleases(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	other := &Server{}
+	t.Cleanup(func() { srv.Close(); other.Close() })
+	defer func() { other.Close(); _ = db.Close() }() // want "defer releases db"
+}
