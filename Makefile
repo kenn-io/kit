@@ -18,6 +18,10 @@ export GOFLAGS
 
 .PHONY: lint lint-golangci lint-config lint-config-check custom-gcl nilaway lint-workflows lint-frontmatter lint-frontmatter-changed fix-frontmatter
 
+# A parent workspace may include Kit without kennembed. Check each module
+# against its own dependencies and let test-embedserver create its workspace.
+lint lint-golangci nilaway openapi openapi-check test-embedserver: export GOWORK := off
+
 # lint is the repository lint gate: shared config drift, golangci-lint with the
 # kit analyzers, nilaway, workflow checks, and Markdown metadata.
 lint: openapi-check lint-config-check lint-golangci nilaway lint-workflows lint-frontmatter
