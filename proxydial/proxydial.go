@@ -1,0 +1,191 @@
+// Package proxydial connects to a remote through an operator-configured
+// stdio helper. Each new connection starts a fresh helper, so it can pick up
+// rotated credentials without restarting the caller.
+package proxydial
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.kenn.io/kit/consolewindow"
+)
+
+// Config belongs to one remote. Only load it from trusted local configuration:
+// setting ProxyCommand grants permission to run a program as the current user.
+// Callers own destination and redirect policy.
+type Config struct {
+	// ProxyCommand is an executable followed by arguments, not a shell
+	// command. In arguments (never the executable), %h is the unbracketed
+	// host, %p the numeric port and %% a literal percent sign. The helper
+	// must carry only connection data on stdin/stdout and exit with the
+	// connection. Keep credentials out of argv.
+	ProxyCommand []string `toml:"proxy_command,omitempty" json:"proxy_command,omitempty"`
+}
+
+// Transport clones the default HTTP transport. With no command it retains
+// normal environment proxy handling. Otherwise the helper is the sole proxy;
+// it receives the destination, not the address of an HTTP proxy. TLS stays
+// with the transport. Reuse the result for requests to the same remote.
+func (c Config) Transport() (*http.Transport, error) {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || base == nil {
+		return nil, errors.New("proxydial: default transport is not an *http.Transport")
+	}
+	tr := base.Clone()
+	if len(c.ProxyCommand) == 0 {
+		return tr, nil
+	}
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	c.ProxyCommand = slices.Clone(c.ProxyCommand)
+	tr.Proxy = nil
+	tr.DialTLS = nil //nolint:staticcheck // Clear the legacy TLS hook too: net/http would use it instead of DialContext.
+	tr.DialTLSContext = nil
+	tr.DialContext = c.DialContext
+	return tr, nil
+}
+
+func (c Config) validate() error {
+	if strings.TrimSpace(c.ProxyCommand[0]) == "" || strings.ContainsAny(c.ProxyCommand[0], "%\x00") {
+		return errors.New("proxydial: expected a literal executable name")
+	}
+	for _, arg := range c.ProxyCommand[1:] {
+		if strings.ContainsRune(arg, 0) {
+			return errors.New("proxydial: invalid command argument")
+		}
+	}
+	return nil
+}
+
+// DialContext has the signature of net.Dialer.DialContext and pgx's DialFunc.
+// With no command it uses a zero net.Dialer. Otherwise it accepts TCP host:port
+// targets and returns once the helper starts, not when it reaches the remote.
+// Set I/O deadlines for the handshake and close the connection when done.
+// Canceling ctx after a successful dial does not tear down the connection.
+//
+// A failed helper exit surfaces on Read as an *exec.ExitError. Its Stderr
+// holds at most the first 4 KiB of diagnostics, which may contain secrets
+// and are intentionally absent from the error text.
+func (c Config) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if len(c.ProxyCommand) == 0 {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+	default:
+		return nil, net.UnknownNetworkError(network)
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	// Never let an untrusted destination inject a helper option.
+	if net.ParseIP(host) == nil && !hostname.MatchString(host) {
+		return nil, errors.New("proxydial: invalid destination host")
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return nil, errors.New("proxydial: invalid destination port")
+	}
+	replace := strings.NewReplacer("%%", "%", "%h", host, "%p", port)
+	args := slices.Clone(c.ProxyCommand[1:])
+	for i := range args {
+		args[i] = replace.Replace(args[i])
+	}
+	// A transport can cancel its dial context as soon as it has the
+	// connection. The returned connection owns the process after Start.
+	cmd := consolewindow.CommandContext(context.WithoutCancel(ctx), c.ProxyCommand[0], args...)
+	return start(ctx, cmd)
+}
+
+var hostname = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
+
+// The in-memory pipe supplies read and write deadlines even on platforms
+// where the child process pipes don't support them.
+type conn struct {
+	net.Conn
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error // published by closing done
+}
+
+func start(ctx context.Context, cmd *exec.Cmd) (net.Conn, error) {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("proxydial: open stdin: %w", err)
+	}
+	local, peer := net.Pipe()
+	var diag diagnostic
+	cmd.Stdout, cmd.Stderr = peer, &diag
+	// Don't wait indefinitely for inherited descriptors after helper exit.
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		_ = local.Close()
+		_ = peer.Close()
+		return nil, fmt.Errorf("proxydial: start: %w", err)
+	}
+	c := &conn{Conn: local, cmd: cmd, done: make(chan struct{})}
+	// Assigning peer to cmd.Stdin would make Wait block on the next Read
+	// even after the process exits. Closing peer below ends the copy instead.
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		_, _ = io.Copy(stdin, peer)
+		_ = stdin.Close()
+	}()
+	go func() {
+		defer close(c.done)
+		c.err = cmd.Wait()
+		if exit, ok := errors.AsType[*exec.ExitError](c.err); ok {
+			exit.Stderr = diag
+		}
+		_ = peer.Close()
+		<-sent
+	}()
+	if err := ctx.Err(); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *conn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, io.EOF) {
+		<-c.done
+		if c.err != nil {
+			return n, fmt.Errorf("proxydial: helper: %w", c.err)
+		}
+	}
+	return n, err
+}
+
+func (c *conn) Close() error {
+	err := c.Conn.Close()
+	_ = c.cmd.Process.Kill()
+	<-c.done
+	return err
+}
+
+type diagnostic []byte
+
+func (d *diagnostic) Write(p []byte) (int, error) {
+	*d = append(*d, p[:min(len(p), 4096-len(*d))]...)
+	return len(p), nil
+}
