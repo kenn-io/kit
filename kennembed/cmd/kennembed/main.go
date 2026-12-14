@@ -99,7 +99,7 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 		Short: "Serve local text and face embeddings on loopback",
 		Long: "kennembed serves text embeddings with llama.cpp and face embeddings with ONNX Runtime on a loopback HTTP port.\n\n" +
 			"Settings come from flags, then KENNEMBED_<KEY> environment variables, then the config file (default ~/.kenn/kennembed.toml) " +
-			"with the keys listen, data_dir, library and model.",
+			"with the keys listen, data_dir, library, model and model_pairs.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return usageError{errors.New("unexpected positional arguments")}
@@ -124,7 +124,7 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 				return usageError{err}
 			}
 			if resolveModel != "" {
-				return runResolveModel(cmd, opts.Library, resolveModel, offline)
+				return runResolveModel(cmd, opts, resolveModel, offline)
 			}
 			// Serve prints its own errors.
 			return serve(ctx, opts)
@@ -138,21 +138,21 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 	flags.String("library", "", "ONNX Runtime library path (default beside the executable)")
 	flags.String("model", "", "text model for requests that name none: local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant] (default nomic-embed-text)")
 	flags.BoolVar(&probeGPU, "probe-gpu", false, "print host GPU facts as JSON and exit")
-	flags.StringVar(&resolveModel, "resolve-model", "", "resolve (and download unless --offline) a text model to its local GGUF path and exit")
+	flags.StringVar(&resolveModel, "resolve-model", "", "resolve (and download unless --offline) a text model to its GGUF path or a model pair to its ID and exit")
 	flags.BoolVar(&offline, "offline", false, "disable network access during --resolve-model")
 	return cmd
 }
 
-func runResolveModel(cmd *cobra.Command, library, ref string, offline bool) error {
-	if library == "" {
+func runResolveModel(cmd *cobra.Command, opts embedserver.Options, ref string, offline bool) error {
+	if opts.Library == "" {
 		exe, err := os.Executable()
 		if err != nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), err)
 			return err
 		}
-		library = filepath.Join(filepath.Dir(exe), embedassets.LibraryName())
+		opts.Library = filepath.Join(filepath.Dir(exe), embedassets.LibraryName())
 	}
-	resolved, err := embedserver.ResolveModel(cmd.Context(), library, ref, offline)
+	resolved, err := opts.ResolveModel(cmd.Context(), ref, offline)
 	if err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), err)
 		return err
@@ -199,10 +199,11 @@ func loadOptions(cmd *cobra.Command) (embedserver.Options, error) {
 		}
 	}
 	var cfg struct {
-		Listen  string `mapstructure:"listen"`
-		DataDir string `mapstructure:"data_dir"`
-		Library string `mapstructure:"library"`
-		Model   string `mapstructure:"model"`
+		ModelPairs []embedserver.ModelPair `mapstructure:"model_pairs"`
+		Listen     string                  `mapstructure:"listen"`
+		DataDir    string                  `mapstructure:"data_dir"`
+		Library    string                  `mapstructure:"library"`
+		Model      string                  `mapstructure:"model"`
 	}
 	if err := v.UnmarshalExact(&cfg); err != nil {
 		return embedserver.Options{}, fmt.Errorf("config %s: %w", path, err)
@@ -225,7 +226,13 @@ func loadOptions(cmd *cobra.Command) (embedserver.Options, error) {
 			return embedserver.Options{}, fmt.Errorf("config %s: model: %w", path, err)
 		}
 	}
-	return embedserver.Options{Listen: cfg.Listen, DataDir: cfg.DataDir, Library: cfg.Library, DefaultModel: cfg.Model}, nil
+	opts := embedserver.Options{Listen: cfg.Listen, DataDir: cfg.DataDir, Library: cfg.Library, DefaultModel: cfg.Model}
+	if len(cfg.ModelPairs) > 0 {
+		if err := opts.SetModelPairs(cfg.ModelPairs, dir); err != nil {
+			return embedserver.Options{}, fmt.Errorf("config %s: %w", path, err)
+		}
+	}
+	return opts, nil
 }
 
 // anchorModel resolves a model named in the config file. A home path expands;
