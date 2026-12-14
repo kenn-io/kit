@@ -173,10 +173,11 @@ func (e Endpoint) BaseURL() string {
 	return "http://" + e.Address
 }
 
-// LocalBaseURL returns a TCP URL to advertise to local clients. Wildcard
-// hosts become loopback addresses because proxies may capture wildcard URLs;
-// the endpoint's bind address and BaseURL remain unchanged. BaseURL is for
-// daemon API requests using the endpoint's HTTPClient.
+// LocalBaseURL returns a TCP URL to advertise to local clients.
+// Use the actual TCP listener address after binding, including its assigned
+// port. Wildcard hosts become loopback addresses because proxies may capture
+// wildcard URLs; the endpoint's bind address and BaseURL remain unchanged.
+// BaseURL is for daemon API requests using the endpoint's HTTPClient.
 func (e Endpoint) LocalBaseURL() (string, error) {
 	if e.Network != NetworkTCP {
 		return "", fmt.Errorf("local base URL requires a TCP endpoint, got %q", e.Network)
