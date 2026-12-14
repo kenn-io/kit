@@ -22,6 +22,9 @@ const DefaultTextHFRef = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"
 // Granite30MModel is a compact English text embedding model.
 const Granite30MModel = "bartowski/granite-embedding-30m-english-GGUF:F16"
 
+// Nemotron35Embed8BModel is the optional Q4_K_M multilingual text embedding model.
+const Nemotron35Embed8BModel = "maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"
+
 var defaultTextAliases = []string{
 	TextModel,
 	"nomic-embed-text:latest",

@@ -1111,6 +1111,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 	}{
 		{embedassets.DefaultTextHFRef, defaultModelDownloadBytes},
 		{Granite30MModel, granite30MDownloadBytes},
+		{Nemotron35Embed8BModel, nemotron35Embed8BDownloadBytes},
 	} {
 		t.Run(tc.ref, func(t *testing.T) {
 			cacheDir := t.TempDir()
@@ -1136,6 +1137,18 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 				tc.ref+" offline=true\n"+tc.ref+" offline=false\n",
 				string(calls),
 			)
+			_, err = Install(t.Context(), InstallOptions{
+				DataDir: dataDir,
+				Model:   tc.ref,
+				Confirm: func(context.Context, int64) (bool, error) {
+					require.FailNow(t, "cached model must not require confirmation")
+					return false, nil
+				},
+			})
+			require.NoError(t, err)
+			calls, err = os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.ref+" offline=true\n"+tc.ref+" offline=false\n"+tc.ref+" offline=true\n", string(calls))
 		})
 	}
 
@@ -1340,4 +1353,24 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestNemotronOfflineInstalls(t *testing.T) {
+	for _, mode := range []string{"environment", "source directory"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+			t.Setenv("LLAMA_ARG_OFFLINE", "")
+			dir := t.TempDir()
+			stageSelfBundle(t, dir)
+			opts := InstallOptions{DataDir: dir, Model: Nemotron35Embed8BModel}
+			if mode == "environment" {
+				t.Setenv("LLAMA_ARG_OFFLINE", "1")
+			} else {
+				opts.SourceDir = t.TempDir()
+			}
+			_, err := Install(t.Context(), opts)
+			require.NoError(t, err)
+			assert.NoFileExists(t, filepath.Join(os.Getenv("KIT_EMBEDLOCAL_TEST_CACHE"), "calls.log"))
+		})
+	}
 }

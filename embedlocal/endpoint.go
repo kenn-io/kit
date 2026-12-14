@@ -30,6 +30,8 @@ const (
 	TextModel       = embedassets.TextModel
 	FaceModel       = embedassets.FaceModel
 	Granite30MModel = embedassets.Granite30MModel
+	// Nemotron35Embed8BModel opts into the Q4_K_M text model; it is not a default.
+	Nemotron35Embed8BModel = embedassets.Nemotron35Embed8BModel
 )
 
 // RestartRequiredError identifies a running server predating face support.
