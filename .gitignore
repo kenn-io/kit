@@ -3,3 +3,5 @@
 /.roborev/
 /custom-gcl
 /gotestsum/
+/go.work
+/go.work.sum

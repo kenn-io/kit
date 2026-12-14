@@ -22,6 +22,7 @@ env:
   GOPROXY: https://proxy.golang.org|direct
   # Module-relative source paths let every checkout share Go build cache entries.
   GOFLAGS: -trimpath
+  GOWORK: "off"
 
 jobs:
   changes:
@@ -46,7 +47,6 @@ jobs:
           - '.github/scripts/stage-embed-test.go'
           - '.github/licenses/**'
           - 'kennembed/**'
-          - 'go.work*'
           - '.github/scripts/kennembed-pins.go'
           - 'embedlocal/**'
           - 'embedclient/**'
@@ -104,9 +104,8 @@ jobs:
 
       - name: Check go.mod is tidy
         run: |
-          GOWORK=off go mod tidy -diff
-          GOWORK=off go -C kennembed mod tidy -diff
-          GOWORK=off go -C kennembed test ./...
+          go mod tidy -diff
+          go -C kennembed mod tidy -diff
 
       - name: Run golangci-lint
         run: make lint
@@ -127,9 +126,12 @@ jobs:
         env:
           GOOS: windows
         run: |
-          ./custom-gcl run ./... ./kennembed/...
-          go build ./... ./kennembed/...
-          go vet ./... ./kennembed/...
+          ./custom-gcl run ./...
+          (cd kennembed && ../custom-gcl run ./...)
+          go build ./...
+          go -C kennembed build ./...
+          go vet ./...
+          go -C kennembed vet ./...
 
   test:
     name: Go tests (${{ matrix.os }}${{ matrix.shard == 'managed' && format(', git/managed {0}/{1}', matrix.part, matrix.parts) || '' }})
@@ -222,11 +224,13 @@ jobs:
 
       - name: Build
         if: matrix.os != 'windows-latest'
-        run: go build ./... ./kennembed/...
+        run: |
+          go build ./...
+          go -C kennembed build ./...
 
       - name: Run tests
         if: matrix.os != 'windows-latest'
-        run: go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "gotestsum/${GOTESTSUM_SUITE}.json" --rerun-fails=2 --rerun-fails-report "gotestsum/${GOTESTSUM_SUITE}-reruns.txt" --packages "./... ./kennembed/..."
+        run: go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "gotestsum/${GOTESTSUM_SUITE}.json" --rerun-fails=2 --rerun-fails-report "gotestsum/${GOTESTSUM_SUITE}-reruns.txt" --packages "./..."
 
       - name: Run Windows tests (${{ matrix.shard }})
         if: matrix.os == 'windows-latest'
@@ -250,13 +254,22 @@ jobs:
             $packages = $env:MANAGED_PACKAGE
             $testArgs = @('-count=1', '-timeout=20m', '-run', $pattern)
           } else {
-            $allPackages = @(go list ./... ./kennembed/...)
+            $allPackages = @(go list ./...)
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $packages = @($allPackages | Where-Object { $_ -ne $env:MANAGED_PACKAGE }) -join ' '
             $testArgs = @('-count=1')
           }
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "gotestsum/$($env:GOTESTSUM_SUITE).json" --rerun-fails=2 --rerun-fails-report "gotestsum/$($env:GOTESTSUM_SUITE)-reruns.txt" --packages $packages -- @testArgs
           exit $LASTEXITCODE
+
+      - name: Run kennembed tests
+        if: matrix.shard == 'regular'
+        shell: bash
+        run: |
+          # Kit pins gotestsum, but the tests must run from the nested module.
+          go build -o gotestsum/ gotest.tools/gotestsum
+          cd kennembed
+          ../gotestsum/gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "../gotestsum/${GOTESTSUM_SUITE}-kennembed.json" --rerun-fails=2 --rerun-fails-report "../gotestsum/${GOTESTSUM_SUITE}-kennembed-reruns.txt" --packages "./..." -- -count=1
 
       - name: Save Go cache
         if: matrix.own-go-cache && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -266,7 +279,7 @@ jobs:
           key: ${{ steps.go-cache-key.outputs.key }}
 
       - name: Upload gotestsum results
-        if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/{0}-reruns.txt', env.GOTESTSUM_SUITE)) != ''
+        if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/{0}*-reruns.txt', env.GOTESTSUM_SUITE)) != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-${{ env.GOTESTSUM_SUITE }}-attempt-${{ github.run_attempt }}
@@ -277,7 +290,10 @@ jobs:
       - name: Print slowest tests
         if: always() && hashFiles('gotestsum/*.json') != ''
         shell: bash
-        run: go tool gotestsum tool slowest --jsonfile "gotestsum/${GOTESTSUM_SUITE}.json" --num 10
+        run: |
+          for report in gotestsum/"${GOTESTSUM_SUITE}"*.json; do
+            go tool gotestsum tool slowest --jsonfile "$report" --num 10
+          done
 
       - name: Upload test times
         if: always()
@@ -288,7 +304,9 @@ jobs:
 
       - name: Run go vet
         if: matrix.os != 'windows-latest'
-        run: go vet ./... ./kennembed/...
+        run: |
+          go vet ./...
+          go -C kennembed vet ./...
 
   stress:
     name: Changed tests, repeated
@@ -649,4 +667,4 @@ jobs:
           for target in ('linux', 'darwin', 'windows'):
               for arch in ('amd64', 'arm64'):
                   env = dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0')
-                  subprocess.run(['go', 'build', '-o', str(output), './kennembed/cmd/kennembed'], env=env, check=True)
+                  subprocess.run(['go', '-C', 'kennembed', 'build', '-o', str(output), './cmd/kennembed'], env=env, check=True)

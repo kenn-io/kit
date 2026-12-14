@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-14T06:00:22Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T13:53:12Z" }
 ---
 
 # Installing the local embedding server
@@ -237,7 +237,7 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 ## Developing and releasing kennembed
 
-The command and server live in the nested Go module `go.kenn.io/kit/kennembed`. Code using the server directly imports `go.kenn.io/kit/kennembed/embedserver`. The client and installer keep their Kit import paths. The repository workspace builds both modules together. To check the exact dependency versions used for a release, run `GOWORK=off go -C kennembed test ./...`. Update the nested module's Kit requirement when the server needs newer shared code.
+The command and server live in the nested Go module `go.kenn.io/kit/kennembed`. Code using the server directly imports `go.kenn.io/kit/kennembed/embedserver`. The client and installer keep their Kit import paths. By default, kennembed uses the Kit version pinned in its own `go.mod`. To develop both modules together, run `go work init . ./kennembed` from the repository root. Git ignores the workspace files. To test the pinned version with a workspace active, run `GOWORK=off go -C kennembed test ./...`. Update the nested module's Kit requirement when the server needs newer shared code.
 
 [The OpenAPI contract](../kennembed/openapi.json) describes the five local routes. Run `make openapi` after changing the HTTP API and review the diff. `make openapi-check` checks the generated contract and exercises the running handlers. On pull requests, `make openapi-breaking` compares the contract with the base commit. For local comparisons set `BASE_REF` to the intended base.
 
