@@ -9,7 +9,6 @@
 package embedlocal
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -100,10 +99,6 @@ const (
 	nemotron35Embed8BDownloadBytes = 4_896_392_704
 )
 
-var nemotron35Embed8BAsset = embedassets.Asset{Size: nemotron35Embed8BDownloadBytes, Digest: "e206951579b69e4df50b47a7874cd963c6b07261ede11f2d5b9b8e4976ec86ed"}
-
-var errModelVerification = errors.New("model verification failed")
-
 const (
 	installLockPrefix  = "kit-embed-install"
 	installStagePrefix = ".install-"
@@ -157,7 +152,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 
 // textModelMissing reports whether the text model ref still needs downloading.
 // Without a ready bundle it always does; otherwise the installed server looks
-// for it offline. Cancellation and verification failures are errors.
+// for it offline. Only a canceled ctx is an error.
 func textModelMissing(
 	ctx context.Context,
 	resolve func(ctx context.Context, executable, ref string, offline bool) error,
@@ -168,9 +163,6 @@ func textModelMissing(
 		return true, nil
 	}
 	if err := resolve(ctx, executable, ref, true); err != nil {
-		if errors.Is(err, errModelVerification) {
-			return true, err
-		}
 		return true, ctx.Err()
 	}
 	return false, nil
@@ -519,8 +511,6 @@ func installWithHooks(
 		if !ready {
 			if err := prefetchModel(ctx, result.Executable, prefetchRef, true); err == nil {
 				alreadyCached = true
-			} else if errors.Is(err, errModelVerification) {
-				return Installation{}, err
 			} else if ctx.Err() != nil {
 				return Installation{}, ctx.Err()
 			}
@@ -580,30 +570,16 @@ func resolveModelSubprocess(ctx context.Context, executable, ref string, offline
 	}
 	cmd := consolewindow.CommandContext(ctx, executable, args...)
 	cmd.WaitDelay = time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		detail := strings.TrimSpace(stderr.String())
+		detail := strings.TrimSpace(string(out))
 		if detail != "" {
 			return fmt.Errorf("resolve model %s: %w: %s", ref, err, detail)
 		}
 		return fmt.Errorf("resolve model %s: %w", ref, err)
-	}
-	if ref == Nemotron35Embed8BModel {
-		path := strings.TrimSpace(string(out))
-		asset := nemotron35Embed8BAsset
-		asset.Name = filepath.Base(path)
-		missing, err := embedassets.MissingModel(filepath.Dir(path), []embedassets.Asset{asset}, true)
-		if err != nil {
-			return fmt.Errorf("%w: %s: %w", errModelVerification, path, err)
-		}
-		if path == "" || len(missing) != 0 {
-			return fmt.Errorf("%w: %s: asset size or SHA-256 mismatch", errModelVerification, path)
-		}
 	}
 	return nil
 }

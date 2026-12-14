@@ -1040,11 +1040,7 @@ func runResolveModelHelper(args []string) int {
 		<-time.After(30 * time.Second)
 		return 5
 	}
-	data := append([]byte("GGUF"), make([]byte, 16)...)
-	if os.Getenv("KIT_EMBEDLOCAL_TEST_BAD_MODEL") != "" {
-		data[0] = 0
-	}
-	if err := os.WriteFile(marker, data, 0o600); err != nil {
+	if err := os.WriteFile(marker, append([]byte("GGUF"), make([]byte, 16)...), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 4
 	}
@@ -1066,17 +1062,7 @@ func stageSelfBundle(t *testing.T, dataDir string) {
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, embedassets.ExecutableName()), binBytes, 0o755))
 }
 
-func useNemotronFixture(t *testing.T) {
-	t.Helper()
-	original := nemotron35Embed8BAsset
-	data := append([]byte("GGUF"), make([]byte, 16)...)
-	digest := sha256.Sum256(data)
-	nemotron35Embed8BAsset = embedassets.Asset{Size: int64(len(data)), Digest: hex.EncodeToString(digest[:])}
-	t.Cleanup(func() { nemotron35Embed8BAsset = original })
-}
-
 func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
-	useNemotronFixture(t)
 	t.Run("default install fetches nomic via subprocess then reuses offline", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cacheDir)
@@ -1151,6 +1137,18 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 				tc.ref+" offline=true\n"+tc.ref+" offline=false\n",
 				string(calls),
 			)
+			_, err = Install(t.Context(), InstallOptions{
+				DataDir: dataDir,
+				Model:   tc.ref,
+				Confirm: func(context.Context, int64) (bool, error) {
+					require.FailNow(t, "cached model must not require confirmation")
+					return false, nil
+				},
+			})
+			require.NoError(t, err)
+			calls, err = os.ReadFile(filepath.Join(cacheDir, "calls.log"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.ref+" offline=true\n"+tc.ref+" offline=false\n"+tc.ref+" offline=true\n", string(calls))
 		})
 	}
 
@@ -1355,44 +1353,6 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 			})
 		}
 	})
-}
-
-func TestNemotronDigestVerification(t *testing.T) {
-	useNemotronFixture(t)
-	for _, tc := range []struct {
-		name        string
-		cached, bad bool
-	}{
-		{name: "online matching"}, {name: "online mismatch", bad: true},
-		{name: "cached matching", cached: true}, {name: "cached mismatch", cached: true, bad: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cache := t.TempDir()
-			t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", cache)
-			t.Setenv("LLAMA_ARG_OFFLINE", "")
-			if tc.bad {
-				t.Setenv("KIT_EMBEDLOCAL_TEST_BAD_MODEL", "1")
-			}
-			dir := t.TempDir()
-			stageSelfBundle(t, dir)
-			if tc.cached {
-				sum := sha256.Sum256([]byte(Nemotron35Embed8BModel))
-				data := append([]byte("GGUF"), make([]byte, 16)...)
-				if tc.bad {
-					data[0] = 0
-				}
-				require.NoError(t, os.WriteFile(filepath.Join(cache, hex.EncodeToString(sum[:])+".gguf"), data, 0o600))
-			}
-			confirmed := false
-			_, err := Install(t.Context(), InstallOptions{DataDir: dir, Model: Nemotron35Embed8BModel, Confirm: func(context.Context, int64) (bool, error) { confirmed = true; return true, nil }})
-			if tc.bad {
-				require.ErrorIs(t, err, errModelVerification)
-			} else {
-				require.NoError(t, err)
-			}
-			assert.Equal(t, !tc.cached, confirmed)
-		})
-	}
 }
 
 func TestNemotronOfflineInstalls(t *testing.T) {
