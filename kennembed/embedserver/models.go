@@ -20,6 +20,10 @@ import (
 
 type textSlot struct {
 	key string
+	// slotsMu protects users and lastUse. Requests pin the slot through
+	// response generation, including any wait for a shared load.
+	users   int
+	lastUse uint64
 	// lock guards model and m.closed for this slot, and is held across the load
 	// so Close waits for a load in progress and frees what it produced.
 	// It is a one-slot channel so tests can observe cancellation while waiting.
@@ -35,7 +39,7 @@ type faceSlot struct {
 }
 
 // models owns per-model lazy state. Text models are keyed dynamically by
-// canonical reference so any number of GGUF models can be loaded side by side;
+// canonical reference and share the server’s residency budget;
 // face models are keyed by pinned catalog name.
 type models struct {
 	dir, library string
@@ -56,8 +60,10 @@ type models struct {
 	// cpuSlot lets one CPU inference run at a time across all CPU text
 	// models and face inference, so the cpu-cores budget holds when several
 	// models run on the CPU. The handler uses it as its face gate.
-	cpuSlot    chan struct{}
-	gpu, loads slots
+	cpuSlot          chan struct{}
+	gpu, loads       slots
+	maxResident      int
+	clock, evictions uint64
 }
 
 var errModelsClosed = errors.New("embedding models are closed")
@@ -138,18 +144,77 @@ func canonicalTextSlotKey(name string) string {
 	return strings.TrimSpace(name)
 }
 
-func (m *models) getOrCreateTextSlot(key string) (*textSlot, error) {
+// getOrCreateTextSlot pins a canonical model for one HTTP request. Local
+// callers outside Serve retain their original lifetime (until Local.Close).
+func (m *models) getOrCreateTextSlot(ctx context.Context, key string) (*textSlot, error) {
+	r, _ := ctx.Value(reservationKey{}).(*reservation)
 	m.slotsMu.Lock()
-	defer m.slotsMu.Unlock()
 	if m.closed {
+		m.slotsMu.Unlock()
 		return nil, errModelsClosed
 	}
 	slot := m.textSlots[key]
+	var victim *textSlot
 	if slot == nil {
+		if r != nil && m.maxResident > 0 && len(m.textSlots) >= m.maxResident {
+			for _, candidate := range m.textSlots {
+				if candidate.users == 0 && (victim == nil || candidate.lastUse < victim.lastUse) {
+					victim = candidate
+				}
+			}
+			if victim == nil {
+				m.slotsMu.Unlock()
+				return nil, errBusy
+			}
+			delete(m.textSlots, victim.key)
+			m.evictions++
+		}
 		slot = &textSlot{key: key, lock: make(chan struct{}, 1)}
+		if victim != nil {
+			// Publish the replacement locked. Other callers share its load,
+			// and shutdown waits for the previous runtime to drain.
+			slot.lock <- struct{}{}
+		}
 		m.textSlots[key] = slot
 	}
+	if r != nil {
+		slot.users++
+		r.releaseModel = func() {
+			m.slotsMu.Lock()
+			defer m.slotsMu.Unlock()
+			slot.users--
+			m.clock++
+			slot.lastUse = m.clock
+			if !m.closed && slot.users == 0 && slot.model == nil {
+				delete(m.textSlots, key)
+			}
+		}
+	}
+	m.slotsMu.Unlock()
+	if victim != nil {
+		defer func() { <-slot.lock }()
+		// A canceled request may still have a native batch draining. Close
+		// waits for that work without blocking ping or other model lookups.
+		if err := victim.close(); err != nil {
+			return nil, &modelLoadError{err}
+		}
+	}
 	return slot, nil
+}
+
+func (s *textSlot) close() error {
+	s.lock <- struct{}{}
+	defer func() { <-s.lock }()
+	var err error
+	if s.vision != nil {
+		err = s.vision.Close()
+		s.vision = nil
+	}
+	if s.model != nil {
+		err = errors.Join(err, s.model.Close())
+		s.model = nil
+	}
+	return err
 }
 
 func (m *models) textModel(ctx context.Context) (*model, error) {
@@ -174,7 +239,7 @@ func (m *models) textModelFor(ctx context.Context, name string) (*model, error) 
 		return nil, fmt.Errorf("unknown text model %q", name)
 	}
 	key := canonicalTextSlotKey(name)
-	slot, err := m.getOrCreateTextSlot(key)
+	slot, err := m.getOrCreateTextSlot(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -221,13 +286,13 @@ func (m *models) setLimits(l Limits) {
 	if n == 0 {
 		n = batchWorkers
 	}
+	m.maxResident = max(1, l.MaxResidentModels)
 	m.gpu = make(slots, n)
 	m.loads = make(slots, max(1, l.MaxConcurrentLoads))
 }
 
 func (m *models) installText(slot *textSlot, name string, loaded *model) {
 	_, _ = fmt.Fprintln(m.log, name+" runs on "+loaded.runtime.placement())
-	slot.model = loaded
 	if loaded.batches != nil {
 		loaded.batches.gpu = m.gpu
 	}
@@ -237,6 +302,9 @@ func (m *models) installText(slot *textSlot, name string, loaded *model) {
 			m.onCPUTextOnce.Do(m.onCPUText)
 		}
 	}
+	m.slotsMu.Lock()
+	slot.model = loaded
+	m.slotsMu.Unlock()
 }
 
 func (m *models) embed(ctx context.Context, text string) ([]float32, int, error) {

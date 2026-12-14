@@ -172,6 +172,7 @@ func TestThroughputSettings(t *testing.T) {
 	home := isolate(t)
 	writeConfig(t, filepath.Join(home, ".kenn", "kennembed.toml"), `
 max_gpu_batches = 3
+max_resident_models = 3
 max_concurrent_loads = 2
 max_pending_requests = 16
 max_pending_inputs = 100
@@ -184,7 +185,7 @@ requests_per_second = 5
 	code, _, stderr := execute(t, []string{"--max-gpu-batches=1", "--requests-per-second=0"}, capture(&got))
 	require.Equal(t, 0, code, stderr)
 	assert.Equal(t, embedserver.Limits{
-		MaxGPUBatches: 1, MaxConcurrentLoads: 2, MaxPendingRequests: 16,
+		MaxGPUBatches: 1, MaxResidentModels: 3, MaxConcurrentLoads: 2, MaxPendingRequests: 16,
 		MaxPendingInputs: 80, MaxPendingTokens: 10000,
 	}, got.Limits)
 	t.Setenv("KENNEMBED_MAX_PENDING_INPUTS", "bad")

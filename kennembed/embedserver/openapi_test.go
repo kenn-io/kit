@@ -73,8 +73,8 @@ func wireSchema(t *testing.T, value any) *jsonschema.Schema {
 		s.Properties["boxes"].MaxItems = new(embedclient.MaxFaceBoxes)
 	case kitResponse:
 		delete(s.Properties, "object")
-	case daemon.PingInfo:
-		s.Required = []string{"ok", "service", "version", "pid"}
+	case pingResponse:
+		s.Required = []string{"ok", "service", "version", "pid", "pressure"}
 	}
 	return s
 }
@@ -107,7 +107,7 @@ func TestKennembedOpenAPI(t *testing.T) {
 		in, out any
 		body    string
 	}{
-		{"/api/ping", nil, daemon.PingInfo{}, ""},
+		{"/api/ping", nil, pingResponse{}, ""},
 		{"/v1/models", nil, modelsResponse{}, ""},
 		{"/v1/models/{id}", nil, pairResponse{}, ""},
 		{"/v1/embed", kitRequest{}, kitResponse{}, `{"model":"nomic-embed-text","inputs":[{"role":"query","text":"hello"}]}`},

@@ -112,7 +112,7 @@ func (p modelPair) admit(id string, dims int, inputs []embedclient.Input) (int, 
 // Key both runtimes by the bound ID. A standalone text model loaded earlier
 // from the same path may hold different bytes.
 func (m *models) loadPair(ctx context.Context, p modelPair) (*model, *ort, error) {
-	slot, err := m.getOrCreateTextSlot(p.id)
+	slot, err := m.getOrCreateTextSlot(ctx, p.id)
 	if err != nil {
 		return nil, nil, err
 	}

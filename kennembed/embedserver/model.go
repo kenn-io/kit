@@ -293,23 +293,9 @@ func (m *model) embedAll(ctx context.Context, inputs []string) ([][]float32, []i
 		return nil, nil, err
 	}
 	defer m.endOp()
-	tokens := make([]int, len(inputs))
-	ids := make([][]int, len(inputs))
-	for i, text := range inputs {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		if m.isClosed() {
-			return nil, nil, errModelsClosed
-		}
-		encoded, err := m.runtime.tokenize(text)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := reserve(ctx, 0, len(encoded)); err != nil {
-			return nil, nil, err
-		}
-		ids[i], tokens[i] = encoded, len(encoded)
+	ids, tokens, err := m.tokenizeAll(ctx, inputs)
+	if err != nil {
+		return nil, nil, err
 	}
 	if m.batches != nil {
 		vectors, err := m.batches.embed(ctx, ids)
@@ -328,4 +314,47 @@ func (m *model) embedAll(ctx context.Context, inputs []string) ([][]float32, []i
 		vectors[i] = v
 	}
 	return vectors, tokens, nil
+}
+
+func (m *model) tokenizeAll(ctx context.Context, inputs []string) ([][]int, []int, error) {
+	tokens := make([]int, len(inputs))
+	ids := make([][]int, len(inputs))
+	total, limit := 0, 0
+	var busy error
+	if r, ok := ctx.Value(reservationKey{}).(*reservation); ok {
+		limit = r.server.limits.MaxPendingTokens
+		// With a token cap, only one request at a time can hold a partial
+		// reservation. Two batches that each fit cannot starve each other.
+		if limit > 0 {
+			if err := r.server.tokenizing.acquire(ctx); err != nil {
+				return nil, nil, err
+			}
+			defer r.server.tokenizing.release()
+		}
+	}
+	for i, text := range inputs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if m.isClosed() {
+			return nil, nil, errModelsClosed
+		}
+		encoded, err := m.runtime.tokenize(text)
+		if err != nil {
+			return nil, nil, err
+		}
+		total += len(encoded)
+		if limit > 0 && total > limit {
+			return nil, nil, errTooLarge
+		}
+		// After contention, count remaining inputs without retaining more
+		// IDs so a permanent size error still takes precedence over a retry.
+		if busy == nil {
+			busy = reserve(ctx, 0, len(encoded))
+			if busy == nil {
+				ids[i], tokens[i] = encoded, len(encoded)
+			}
+		}
+	}
+	return ids, tokens, busy
 }

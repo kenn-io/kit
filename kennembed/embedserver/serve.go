@@ -2,6 +2,7 @@ package embedserver
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +16,11 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedassets"
 )
+
+type pingResponse struct {
+	daemon.PingInfo
+	Pressure pressure `json:"pressure"`
+}
 
 // Options configures the foreground server. DataDir defaults to DefaultDir,
 // Listen defaults to 127.0.0.1:0, Library defaults beside the executable, and
@@ -120,7 +126,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	defer listener.Close()
 	ep.Address = listener.Addr().String()
 	record := daemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, ep)
-	ping := daemon.NewPingHandler(daemon.PingHandlerOptions{Service: record.Service, Version: record.Version, PID: record.PID})
+	ping := daemon.PingInfo{OK: true, Service: record.Service, Version: record.Version, PID: record.PID}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	local := newLocal(engine)
@@ -140,6 +146,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 			if r.Method == http.MethodPost && (r.URL.Path == "/v1/embed" || r.URL.Path == "/v1/embeddings" || r.URL.Path == "/v1/faces") {
 				work, err := admission.begin()
 				if err != nil {
+					admission.reject(err)
 					writeLimitError(w, r, err)
 					return
 				}
@@ -152,7 +159,13 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 			}
 			switch r.URL.Path {
 			case "/api/ping":
-				ping.ServeHTTP(w, r)
+				if r.Method != http.MethodGet {
+					w.Header().Set("Allow", http.MethodGet)
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.MarshalWrite(w, pingResponse{PingInfo: ping, Pressure: admission.snapshot(engine)})
 			case "/v1/models":
 				if r.Method != http.MethodGet {
 					w.Header().Set("Allow", "GET")

@@ -66,6 +66,7 @@ var configSettings = []struct{ key, flag string }{
 	{"library", "library"},
 	{"model", "model"},
 	{"max_gpu_batches", "max-gpu-batches"},
+	{"max_resident_models", "max-resident-models"},
 	{"max_concurrent_loads", "max-concurrent-loads"},
 	{"max_pending_requests", "max-pending-requests"},
 	{"max_pending_inputs", "max-pending-inputs"},
@@ -144,6 +145,7 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 	flags.String("library", "", "ONNX Runtime library path (default beside the executable)")
 	flags.String("model", "", "text model for requests that name none: local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant] (default nomic-embed-text)")
 	flags.Int("max-gpu-batches", 0, "concurrent GPU inference batches across models (default 2)")
+	flags.Int("max-resident-models", 0, "resident text models or text/image pairs (default 1)")
 	flags.Int("max-concurrent-loads", 0, "concurrent model loads (default 1)")
 	flags.Int("max-pending-requests", 0, "in-flight inference requests (0 for unlimited)")
 	flags.Int("max-pending-inputs", 0, "total in-flight inputs including images and face boxes (0 for unlimited)")
