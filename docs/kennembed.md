@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T15:49:49Z" }
+generated: { by: claude-code/claude-opus-5.5, at: "2026-12-14T16:37:42Z" }
 ---
 
 # Installing the local embedding server
@@ -244,7 +244,7 @@ The command and server live in the nested Go module `go.kenn.io/kit/kennembed`. 
 1. Tag the reviewed commit with a module version such as `kennembed/v0.1.0`. Pushing the tag runs `kennembed.yml`. It checks the embedded source revision, exercises the native archives and publishes five bundles, `SHA256SUMS` and `bundles.go` on a separate GitHub release. Pull requests build and test candidates without publishing.
 2. To adopt the release in Kit, review the generated `bundles.go` against the release assets and checksums and replace `internal/embedassets/bundles.go` with it. Check a fresh install before releasing Kit. The installer downloads the selected archive directly and verifies its size and SHA-256. Only the version portion of the tag appears in the local cache directory.
 
-The current pin, [kennembed/v0.2.0](https://github.com/kenn-io/kit/releases/tag/kennembed/v0.2.0), serves protocol 2 and supports `--resolve-model`.
+The current pin, [kennembed/v0.2.1](https://github.com/kenn-io/kit/releases/tag/kennembed/v0.2.1), serves protocol 2 and supports `--resolve-model` and `--version-json`.
 
 Run `kennembed --version-json` to inspect a bundle without starting the server or loading its configuration. The bundle workflow checks this record after extracting the native archive. It reports the version without the `v`, the full commit, the source revision’s timestamp (not the build time), and the distribution: `github-release` for tags or `github-artifact` for pull request builds. Developer builds omit the distribution and bundle version.
 
