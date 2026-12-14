@@ -171,7 +171,12 @@ func TestPublicationCleanupRecordFailureKeepsToken(t *testing.T) {
 				openRuntimeFile = original
 			} else {
 				original := removePublicationPath
-				removePublicationPath = func(string) error { return os.ErrPermission }
+				removePublicationPath = func(path string) error {
+					if path == records[0].SourcePath {
+						return os.ErrPermission
+					}
+					return original(path)
+				}
 				t.Cleanup(func() { removePublicationPath = original })
 				err = cleanup()
 				removePublicationPath = original
@@ -193,13 +198,20 @@ func TestPublicationRollbackRemovalFailureKeepsToken(t *testing.T) {
 	store := RuntimeStore{Dir: t.TempDir()}
 	originalWrite := writeAtomicFile
 	originalRemove := removePublicationPath
+	var recordPath string
 	writeAtomicFile = func(path string, data []byte, opts ...atomicfile.Option) error {
+		recordPath = path
 		if err := originalWrite(path, data, opts...); err != nil {
 			return err
 		}
 		return atomicfile.ErrNotDurable
 	}
-	removePublicationPath = func(string) error { return os.ErrPermission }
+	removePublicationPath = func(path string) error {
+		if path == recordPath {
+			return os.ErrPermission
+		}
+		return originalRemove(path)
+	}
 	t.Cleanup(func() {
 		writeAtomicFile = originalWrite
 		removePublicationPath = originalRemove
