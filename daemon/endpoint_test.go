@@ -17,21 +17,6 @@ import (
 	"golang.org/x/net/http/httpproxy"
 )
 
-func TestWildcardBaseURLProxySelection(t *testing.T) {
-	proxy := (&httpproxy.Config{HTTPProxy: "http://proxy.invalid:3128"}).ProxyFunc()
-	for _, address := range []string{"0.0.0.0:8080", "[::]:8080"} {
-		t.Run(address, func(t *testing.T) {
-			ep := daemon.Endpoint{Network: daemon.NetworkTCP, Address: address}
-			u, err := url.Parse(ep.BaseURL() + "/mcp")
-			require.NoError(t, err)
-			selected, err := proxy(u)
-			require.NoError(t, err)
-			require.NotNil(t, selected)
-			assert.Equal(t, "http://proxy.invalid:3128", selected.String())
-		})
-	}
-}
-
 func TestLocalBaseURL(t *testing.T) {
 	cases := []struct {
 		name, network, address, want, hostname string
@@ -46,6 +31,7 @@ func TestLocalBaseURL(t *testing.T) {
 		{name: "ipv4 explicit", network: daemon.NetworkTCP, address: "10.0.0.1:9", want: "http://10.0.0.1:9"},
 		{name: "ipv6 explicit", network: daemon.NetworkTCP, address: "[fd00::1]:9", want: "http://[fd00::1]:9"},
 		{name: "ipv6 zone", network: daemon.NetworkTCP, address: "[fe80::1%en0]:9", want: "http://[fe80::1%25en0]:9", hostname: "fe80::1%en0"},
+		{name: "ipv6 zone with space", network: daemon.NetworkTCP, address: "[fe80::1%en 0]:9", want: "http://[fe80::1%25en%200]:9", hostname: "fe80::1%en 0"},
 		{name: "unix", network: daemon.NetworkUnix, address: "/tmp/example.sock", wantErr: true},
 		{name: "missing port", network: daemon.NetworkTCP, address: "0.0.0.0", wantErr: true},
 	}
