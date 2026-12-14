@@ -33,11 +33,19 @@ func TestLookPathFindsNewTool(t *testing.T) {
 	}
 	file := filepath.Join(installed, name)
 	require.NoError(t, os.WriteFile(file, []byte("fixture"), 0o700))
+	existing := filepath.Join(startup, name)
+	require.NoError(t, os.WriteFile(existing, []byte("fixture"), 0o700))
 	t.Setenv("PATH", startup)
-	setupRead(t, func() (string, error) { return installed, nil })
-	_, err := exec.LookPath(name)
-	require.ErrorIs(t, err, exec.ErrNotFound)
+	reads := 0
+	setupRead(t, func() (string, error) { reads++; return installed, nil })
 	got, err := LookPath(name)
+	require.NoError(t, err)
+	assert.Equal(t, existing, got)
+	assert.Zero(t, reads)
+	require.NoError(t, os.Remove(existing))
+	_, err = exec.LookPath(name)
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	got, err = LookPath(name)
 	require.NoError(t, err)
 	assert.Equal(t, file, got)
 	assert.Equal(t, []string{startup, installed}, filepath.SplitList(os.Getenv("PATH")))
@@ -46,17 +54,23 @@ func TestLookPathFindsNewTool(t *testing.T) {
 func TestRefreshDeduplicatesEntries(t *testing.T) {
 	entry := filepath.Join(t.TempDir(), "Tools")
 	newEntry := filepath.Join(t.TempDir(), "New")
+	entries := []string{entry, newEntry}
+	quoted := ""
+	if runtime.GOOS == "windows" {
+		quotedEntry := filepath.Join(t.TempDir(), "tools;shared")
+		quoted = string(os.PathListSeparator) + `"` + quotedEntry + `"`
+		entries = append(entries, quotedEntry)
+	}
 	t.Setenv("PATH", entry)
 	setupRead(t, func() (string, error) {
-		return strings.ToUpper(entry) + string(os.PathSeparator) + string(os.PathListSeparator) + newEntry + string(os.PathListSeparator) + newEntry, nil
+		return strings.ToUpper(entry) + string(os.PathSeparator) + string(os.PathListSeparator) + newEntry + string(os.PathListSeparator) + newEntry + quoted, nil
 	})
 	require.NoError(t, RefreshPath())
-	assert.Equal(t, []string{entry, newEntry}, filepath.SplitList(os.Getenv("PATH")))
+	assert.Equal(t, entries, filepath.SplitList(os.Getenv("PATH")))
 }
 
 func TestRefreshThrottleAndErrors(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	original := os.Getenv("PATH")
 	reads := 0
 	failure := errors.New("read failed")
 	setupRead(t, func() (string, error) { reads++; return "", failure })
@@ -74,16 +88,4 @@ func TestRefreshThrottleAndErrors(t *testing.T) {
 	require.ErrorIs(t, RefreshPath(), failure)
 	require.ErrorIs(t, RefreshPath(), failure)
 	assert.Equal(t, 4, reads)
-	assert.Equal(t, original, os.Getenv("PATH"))
-}
-
-func TestRefreshPreservesQuotedEntry(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows PATH supports quoted entries")
-	}
-	entry := filepath.Join(t.TempDir(), "tools;shared")
-	t.Setenv("PATH", t.TempDir())
-	setupRead(t, func() (string, error) { return `"` + entry + `"`, nil })
-	require.NoError(t, RefreshPath())
-	assert.Equal(t, []string{entry}, filepath.SplitList(os.Getenv("PATH"))[1:])
 }

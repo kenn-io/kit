@@ -11,6 +11,7 @@ import (
 )
 
 func TestRead(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	path, err := Read()
 	require.NoError(t, err)
 	system32 := filepath.Join(os.Getenv("SystemRoot"), "System32")
