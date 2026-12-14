@@ -437,90 +437,87 @@ func TestImmediateRelease(t *testing.T) {
 	t.Cleanup(srv.Close)
 }
 
-func (s *Server) start(t *testing.T)    { t.Cleanup(s.Close) }
-func (s Server) startCopy(t *testing.T) { t.Cleanup(s.Close) }
-
-func TestMethodSetup(t *testing.T) {
-	db, _ := Open("db")
-	s := Server{db: db}
-	s.start(t)
-	defer db.Close()    // want "defer releases db"
-	s.dir = t.TempDir() // want "t.TempDir is called after"
-}
-
-func TestMethodCopy(t *testing.T) {
-	var s Server
-	s.startCopy(t)
-	s.dir = t.TempDir()
-}
-
-func TestPointerReplacement(t *testing.T) {
-	cfg := config{}
-	srv := byPointer(&cfg)
-	t.Cleanup(srv.Close)
-	cfg = config{path: t.TempDir()} // want "t.TempDir is called after"
-}
-
-func TestIntermediateCopy(t *testing.T) {
-	cfg := config{}
-	copy := cfg
-	srv := byValue(copy)
-	t.Cleanup(srv.Close)
-	cfg.path = t.TempDir()
-}
-
-func TestReleaseAlias(t *testing.T) {
-	db, _ := Open("db")
+func TestDirectoryAlreadyOwnedByTest(t *testing.T) {
+	db := openDB(t)
 	srv := NewServer(db)
 	t.Cleanup(srv.Close)
-	alias := db
-	defer alias.Close() // want "defer releases alias"
+	srv.dir = t.TempDir()
 }
 
-func TestOtherHandle(t *testing.T) {
-	db, _ := Open("db")
-	srv := NewServer(db)
+func TestDirectoryOnDifferentTest(t *testing.T) {
+	t.Run("child", func(child *testing.T) {
+		db := openDB(t)
+		srv := NewServer(db)
+		child.Cleanup(srv.Close)
+		srv.dir = child.TempDir() // want "t.TempDir is called after"
+	})
+}
+
+func TestLateDirectoryHelper(t *testing.T) {
+	srv := &Server{}
 	t.Cleanup(srv.Close)
-	other := NewServer(db)
-	defer other.Close()
+	_ = openDB(t)
+	srv.dir = t.TempDir() // want "t.TempDir is called after"
 }
 
-type shared struct {
-	ptr   *config
-	paths map[string]string
-	list  []string
+func TestRestoreLocalConfig(t *testing.T) {
+	cfg := &config{}
+	saved := cfg
+	t.Cleanup(func() { cfg = saved })
+	cfg = &config{path: t.TempDir()}
 }
 
-func watch(cfg shared) *shared { return &cfg }
-func (s *shared) Stop()        {}
-
-func TestSharedFields(t *testing.T) {
-	cfg := shared{&config{}, make(map[string]string), make([]string, 1)}
-	w := watch(cfg)
-	t.Cleanup(w.Stop)
-	cfg.ptr.path = t.TempDir()     // want "t.TempDir is called after"
-	cfg.paths["key"] = t.TempDir() // want "t.TempDir is called after"
-	cfg.list[0] = t.TempDir()      // want "t.TempDir is called after"
+func TestRepeatedHelperCleanup(t *testing.T) {
+	db := openDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	db = openDB(t)
 }
 
-func TestReleaseAliasReassigned(t *testing.T) {
-	db, _ := Open("db")
-	srv := NewServer(db)
+func newFixture(t *testing.T) *Server {
+	srv := &Server{dir: t.TempDir()}
 	t.Cleanup(srv.Close)
-	alias := db
-	t.Cleanup(func() { _ = alias.Close() })
-	alias, _ = Open("other")
+	return srv
 }
 
-func TestReplaceSharedField(t *testing.T) {
-	cfg := shared{ptr: &config{}}
-	w := watch(cfg)
-	t.Cleanup(w.Stop)
-	cfg.ptr = &config{path: t.TempDir()}
+func wrapFixture(t *testing.T) *Server { return newFixture(t) }
+
+func TestSameHelperCreatesDirectoryFirst(t *testing.T) {
+	srv := wrapFixture(t)
+	srv.dir = t.TempDir()
 }
 
-func TestValueReceiverOnPointer(t *testing.T) {
-	s := &Server{}
-	s.startCopy(t)
-	s.dir = t.TempDir()
+func lateSetup(t *testing.T) *Server {
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	_ = t.TempDir()
+	return srv
+}
+
+func TestSameHelperRegistersStopFirst(t *testing.T) {
+	srv := lateSetup(t)
+	srv.dir = t.TempDir() // want "t.TempDir is called after"
+}
+
+func scratch(t *testing.T) string { return t.TempDir() }
+
+func TestDirectoryOnlyHelper(t *testing.T) {
+	_ = scratch(t)
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	srv.dir = t.TempDir()
+}
+
+func optionalSetup(t *testing.T) {
+	if testing.Short() {
+		return
+	}
+	_ = t.TempDir()
+	t.Cleanup(func() {})
+}
+
+func TestHelperMaySkipDirectory(t *testing.T) {
+	optionalSetup(t)
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	srv.dir = t.TempDir() // want "t.TempDir is called after"
 }

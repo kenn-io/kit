@@ -61,10 +61,10 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	registering := exportFacts(pass, decls)
+	registering, dirs := exportFacts(pass, decls)
 	for _, fd := range decls {
 		if helperPackage || astutil.IsTestFile(pass, fd) {
-			c := checker{pass: pass, registering: registering}
+			c := checker{pass: pass, registering: registering, dirs: dirs}
 			c.check(fd)
 		}
 	}
@@ -87,22 +87,29 @@ func isHelperPackage(name string) bool {
 	return name == "testutil" || strings.HasSuffix(name, "test")
 }
 
-// exportFacts marks every function in the package that registers a test
-// cleanup and returns the set.
-func exportFacts(pass *analysis.Pass, decls []*ast.FuncDecl) map[*types.Func]bool {
-	// Propagate registrations to callers without rescanning each body for
-	// every level of a helper chain.
+// exportFacts propagates cleanup registration through the local call graph.
+// Separately remember local helpers that create a shared TempDir on their
+// first argument, including straight-line wrappers that pass it through.
+func exportFacts(pass *analysis.Pass, decls []*ast.FuncDecl) (map[*types.Func]bool, map[*types.Func]bool) {
 	callers := map[*types.Func][]*types.Func{}
-	registering := map[*types.Func]bool{}
-	var pending []*types.Func
+	forward := map[*types.Func][]*types.Func{}
+	var stops, dirs []*types.Func
 	for _, fd := range decls {
 		fn, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func)
 		if !ok {
 			continue
 		}
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			if _, ok := n.(*ast.FuncLit); ok {
+		var param *types.Var
+		if params := fn.Signature().Params(); params.Len() > 0 {
+			param = params.At(0)
+		}
+		ast.PreorderStack(fd.Body, nil, func(n ast.Node, stack []ast.Node) bool {
+			if _, lit := n.(*ast.FuncLit); lit {
 				return false
+			}
+			// An earlier return or stop makes the directory order uncertain.
+			if _, ret := n.(*ast.ReturnStmt); ret && len(stack) > 1 {
+				param = nil
 			}
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -115,26 +122,56 @@ func exportFacts(pass *analysis.Pass, decls []*ast.FuncDecl) map[*types.Func]boo
 			callee = callee.Origin()
 			k := registrationKind(pass, nil, callee)
 			if k == kindCleanup || k == kindHelper {
-				pending = append(pending, fn)
+				stops = append(stops, fn)
+				param = nil
 			} else if callee.Pkg() == pass.Pkg {
 				callers[callee] = append(callers[callee], fn)
+			}
+			if param == nil || !straightLine(stack) {
+				return true
+			}
+			if k == kindTempDir {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && pass.TypesInfo.Uses[identOf(sel.X)] == param {
+					dirs = append(dirs, fn)
+				}
+			} else if callee.Pkg() == pass.Pkg && len(call.Args) > 0 && pass.TypesInfo.Uses[identOf(call.Args[0])] == param {
+				forward[callee] = append(forward[callee], fn)
 			}
 			return true
 		})
 	}
-	for len(pending) > 0 {
-		fn := pending[0]
-		pending = pending[1:]
-		if registering[fn] {
-			continue
-		}
-		registering[fn] = true
-		pending = append(pending, callers[fn]...)
+	registering := propagate(stops, callers)
+	for fn := range registering {
 		if fn.Exported() && !strings.HasSuffix(pass.Fset.Position(fn.Pos()).Filename, "_test.go") {
 			pass.ExportObjectFact(fn, new(registersCleanup))
 		}
 	}
-	return registering
+	return registering, propagate(dirs, forward)
+}
+
+func straightLine(stack []ast.Node) bool {
+	for _, n := range stack {
+		switch n.(type) {
+		case *ast.BlockStmt, *ast.AssignStmt, *ast.ExprStmt, *ast.CallExpr, *ast.ReturnStmt,
+			*ast.DeclStmt, *ast.GenDecl, *ast.ValueSpec, *ast.CompositeLit, *ast.KeyValueExpr, *ast.UnaryExpr:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func propagate(pending []*types.Func, callers map[*types.Func][]*types.Func) map[*types.Func]bool {
+	seen := map[*types.Func]bool{}
+	for len(pending) > 0 {
+		fn := pending[0]
+		pending = pending[1:]
+		if !seen[fn] {
+			seen[fn] = true
+			pending = append(pending, callers[fn]...)
+		}
+	}
+	return seen
 }
 
 type kind int
@@ -186,15 +223,9 @@ func isTestingMethod(fn *types.Func, sig *types.Signature) bool {
 	return false
 }
 
-// A node is a variable, a registration call, or a struct used by a component.
+// A node is a variable, a registration call, or the identifier at which
+// a struct argument was copied.
 type node any
-
-// A copy sees the fields at the copy site. A pointer (no copy position)
-// continues to refer to the same storage even after a whole assignment.
-type structUse struct {
-	v        *types.Var
-	copiedAt token.Pos
-}
 
 type useEdge struct {
 	to  node
@@ -209,19 +240,18 @@ type branchStep struct {
 type checker struct {
 	pass        *analysis.Pass
 	registering map[*types.Func]bool
+	dirs        map[*types.Func]bool
 	uses        map[node][]useEdge         // u uses each e.to at e.pos
 	defs        map[*types.Var][]token.Pos // positions that assign a whole variable
 	definers    map[node][]*types.Var      // variables assigned directly from a registration call
-	aliases     map[state]state            // direct assignments, never constructor calls
-	shared      map[token.Pos]bool         // writes through a reference inside a copied struct
 	siblings    map[state][]*types.Var
 	kinds       map[*ast.CallExpr]kind
+	dirTest     map[*ast.CallExpr]types.Object
 }
 
 type registration struct {
 	pos  token.Pos
-	read token.Pos // closures read captured variables at teardown
-	end  token.Pos
+	read token.Pos
 	call *ast.CallExpr
 	kind kind
 	// comp holds what this teardown stops or still needs while it runs.
@@ -236,6 +266,7 @@ type registration struct {
 func (c *checker) check(fd *ast.FuncDecl) {
 	var hasStop bool
 	c.kinds = map[*ast.CallExpr]kind{}
+	c.dirTest = map[*ast.CallExpr]types.Object{}
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -243,7 +274,16 @@ func (c *checker) check(fd *ast.FuncDecl) {
 		}
 		fn, ok := typeutil.Callee(c.pass.TypesInfo, call).(*types.Func)
 		if ok {
-			if k := registrationKind(c.pass, c.registering, fn.Origin()); k != kindNone {
+			fn = fn.Origin()
+			k := registrationKind(c.pass, c.registering, fn)
+			if k == kindTempDir {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					c.dirTest[call] = c.pass.TypesInfo.Uses[identOf(sel.X)]
+				}
+			} else if c.dirs[fn] && len(call.Args) > 0 {
+				c.dirTest[call] = c.pass.TypesInfo.Uses[identOf(call.Args[0])]
+			}
+			if k != kindNone {
 				c.kinds[call] = k
 				hasStop = hasStop || k != kindTempDir
 			}
@@ -256,8 +296,6 @@ func (c *checker) check(fd *ast.FuncDecl) {
 	c.uses = map[node][]useEdge{}
 	c.defs = map[*types.Var][]token.Pos{}
 	c.definers = map[node][]*types.Var{}
-	c.aliases = map[state]state{}
-	c.shared = map[token.Pos]bool{}
 	c.siblings = map[state][]*types.Var{}
 	c.buildGraph(fd)
 	c.checkBody(fd.Body)
@@ -328,9 +366,6 @@ func (c *checker) buildGraph(fd *ast.FuncDecl) {
 					return true
 				}
 				var args []node
-				if receiver := c.setupReceiver(n); receiver != nil {
-					args = append(args, receiver)
-				}
 				for _, a := range n.Args {
 					args = append(args, c.mentions(a)...)
 				}
@@ -358,31 +393,6 @@ func (c *checker) buildGraph(fd *ast.FuncDecl) {
 	})
 }
 
-// A value receiver copies the struct, even when called through a pointer.
-// A pointer receiver on a struct variable implicitly takes its address.
-func (c *checker) setupReceiver(call *ast.CallExpr) node {
-	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return nil
-	}
-	method := c.pass.TypesInfo.Selections[sel]
-	if method == nil || method.Kind() != types.MethodVal {
-		return nil
-	}
-	v := c.root(sel.X)
-	if v == nil {
-		return nil
-	}
-	recv := method.Obj().(*types.Func).Signature().Recv().Type()
-	if _, pointer := recv.(*types.Pointer); !pointer {
-		return structUse{v, sel.Pos()}
-	}
-	if _, value := v.Type().Underlying().(*types.Struct); value {
-		return structUse{v, token.NoPos}
-	}
-	return v
-}
-
 func (c *checker) assign(pos token.Pos, lhs, rhs []ast.Expr) {
 	if len(rhs) == 0 {
 		return
@@ -398,14 +408,6 @@ func (c *checker) assign(pos token.Pos, lhs, rhs []ast.Expr) {
 			continue
 		}
 		from := c.mentions(r)
-		if id := identOf(r); id != nil && identOf(l) != nil {
-			if src := c.trackedVar(id); src != nil && src != v {
-				c.aliases[state{v, pos}] = state{src, c.valueAt(src, pos-1)}
-			}
-		}
-		if _, ok := v.Type().Underlying().(*types.Struct); ok && throughReference(c.pass.TypesInfo, l) {
-			c.shared[pos] = true
-		}
 		c.addUse(pos, v, from)
 		if identOf(l) != nil {
 			c.defs[v] = append(c.defs[v], pos)
@@ -419,27 +421,6 @@ func (c *checker) assign(pos token.Pos, lhs, rhs []ast.Expr) {
 	}
 	for _, v := range multi {
 		c.siblings[state{v, pos}] = multi
-	}
-}
-
-// A field replacement affects only the original struct. Writing through a
-// pointer, map or slice in that field also changes what its copies observe.
-func throughReference(info *types.Info, e ast.Expr) bool {
-	for {
-		switch x := ast.Unparen(e).(type) {
-		case *ast.SelectorExpr:
-			e = x.X
-		case *ast.IndexExpr:
-			e = x.X
-		case *ast.StarExpr:
-			return true
-		default:
-			return false
-		}
-		switch info.TypeOf(e).Underlying().(type) {
-		case *types.Pointer, *types.Map, *types.Slice:
-			return true
-		}
 	}
 }
 
@@ -530,22 +511,19 @@ func (c *checker) mentions(e ast.Expr) []node {
 			switch x := m.(type) {
 			case *ast.Ident:
 				if v := c.trackedVar(x); v != nil && (!basicOnly || isBasic(v.Type())) {
-					var parent ast.Node
-					if len(stack) > 0 {
-						parent = stack[len(stack)-1]
-					}
-					var use node = v
-					if _, ok := v.Type().Underlying().(*types.Struct); ok && !inClosure {
-						switch parent := parent.(type) {
-						case nil, *ast.CallExpr, *ast.CompositeLit, *ast.KeyValueExpr:
-							use = structUse{v, x.Pos()}
-						case *ast.UnaryExpr:
-							if parent.Op == token.AND {
-								use = structUse{v, token.NoPos}
-							}
+					// A constructor gets a copy of a struct argument. Later
+					// changes to the original cannot affect that copy.
+					if _, ok := v.Type().Underlying().(*types.Struct); ok {
+						if len(stack) == 0 {
+							add(x)
+							break
+						}
+						if _, arg := stack[len(stack)-1].(*ast.CallExpr); arg {
+							add(x)
+							break
 						}
 					}
-					add(use)
+					add(v)
 				}
 			case *ast.CallExpr:
 				if k := c.kinds[x]; (k == kindTempDir || k == kindHelper) && (!basicOnly || isBasic(c.pass.TypesInfo.TypeOf(x))) {
@@ -672,6 +650,7 @@ func isBasic(t types.Type) bool {
 
 func (c *checker) checkBody(body *ast.BlockStmt) {
 	var regs, defers, delayed []*registration
+	firstDir := map[types.Object]token.Pos{}
 	ast.PreorderStack(body, nil, func(n ast.Node, stack []ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
@@ -687,23 +666,34 @@ func (c *checker) checkBody(body *ast.BlockStmt) {
 				rel:      c.released(n.Call),
 				branch:   branches(stack),
 			}
-			r.read, r.end = r.pos, body.End()
+			r.read = r.pos
 			if _, closure := ast.Unparen(n.Call.Fun).(*ast.FuncLit); closure {
-				r.read = r.end
+				r.read = body.End()
 			}
 			defers = append(defers, r)
 		case *ast.CallExpr:
+			if test := c.dirTest[n]; test != nil && straightLine(stack) {
+				if first := firstDir[test]; first == token.NoPos || n.End() < first {
+					firstDir[test] = n.End()
+				}
+			}
 			k := c.kinds[n]
 			if k != kindNone {
-				r := &registration{pos: n.End(), read: n.End(), end: body.End(), call: n, kind: k, branch: branches(stack)}
+				r := &registration{pos: n.End(), read: n.End(), call: n, kind: k, branch: branches(stack)}
 				switch k {
 				case kindCleanup:
 					if len(n.Args) == 1 {
 						if _, closure := ast.Unparen(n.Args[0]).(*ast.FuncLit); closure {
-							r.read = r.end
+							r.read = body.End()
 						}
-						r.comp = c.mentions(n.Args[0])
 						r.rel = c.released(n.Args[0])
+						// A restore-only callback does not stop a component.
+						r.comp = r.rel
+						for _, m := range c.mentions(n.Args[0]) {
+							if v, ok := m.(*types.Var); ok && isSignal(v.Type()) {
+								r.comp = append(r.comp, v)
+							}
+						}
 					}
 				case kindTempDir:
 					r.rel = []node{n}
@@ -734,24 +724,11 @@ func (c *checker) checkBody(body *ast.BlockStmt) {
 	})
 	slices.Reverse(delayed)
 	regs = append(regs, delayed...)
-	// Later TempDir calls on the same test share the first call's cleanup.
-	// Only rely on an unconditional call in this body.
-	firstDir := map[types.Object]token.Pos{}
+	// The first TempDir on this test owns removal of the shared parent.
 	for i, b := range regs {
-		var removal token.Pos
-		if b.kind == kindTempDir {
-			if sel, ok := ast.Unparen(b.call.Fun).(*ast.SelectorExpr); ok {
-				if id := identOf(sel.X); id != nil {
-					test := c.pass.TypesInfo.ObjectOf(id)
-					removal = firstDir[test]
-					if removal == token.NoPos && len(b.branch) == 0 {
-						firstDir[test] = b.pos
-					}
-				}
-			}
-		}
+		removal := firstDir[c.dirTest[b.call]]
 		for _, a := range regs[:i] {
-			if removal != token.NoPos && a.pos >= removal {
+			if b.kind == kindTempDir && removal != token.NoPos && a.pos >= removal {
 				break
 			}
 			if !mutuallyExclusive(a.branch, b.branch) && c.report(a, b) {
@@ -844,15 +821,7 @@ func (c *checker) report(a, b *registration) bool {
 		if slices.Contains(a.comp, r) {
 			continue
 		}
-		released := state{r, c.valueAt(r, b.read)}
-		for a.uses[released] == nil {
-			alias, ok := c.aliases[released]
-			if !ok {
-				break
-			}
-			released = alias
-		}
-		if user := a.uses[released]; user != nil {
+		if user := a.uses[state{r, c.valueAt(r, b.read)}]; user != nil && !slices.Contains(b.rel, user) {
 			c.pass.Reportf(b.call.Pos(), "%s", c.message(a, b, user, r))
 			return true
 		}
@@ -892,17 +861,13 @@ func (c *checker) reach(a *registration, start node) {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		var copiedAt token.Pos
-		if use, ok := it.n.(structUse); ok {
-			copiedAt = use.copiedAt
-			at := copiedAt
-			if at == token.NoPos {
-				at = a.end
-			}
-			it.n = use.v
-			it.value = c.valueAt(use.v, at)
+		if id, ok := it.n.(*ast.Ident); ok {
+			copiedAt = id.Pos()
+			it.n = c.trackedVar(id)
+			it.value = c.valueAt(it.n, copiedAt)
 		}
 		for _, e := range c.uses[it.n] {
-			if copiedAt != token.NoPos && e.pos > copiedAt && !c.shared[e.pos] {
+			if copiedAt != token.NoPos && e.pos > copiedAt {
 				continue
 			}
 			if c.valueAt(it.n, e.pos) != it.value {
@@ -937,8 +902,6 @@ func (c *checker) message(a, b *registration, user, res node) string {
 
 func (c *checker) name(n node) string {
 	switch n := n.(type) {
-	case structUse:
-		return n.v.Name()
 	case *types.Var:
 		return n.Name()
 	case *ast.CallExpr:

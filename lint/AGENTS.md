@@ -89,11 +89,11 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   unordered among themselves because derived handles such as `cmd.StdinPipe()`
   may close after the parent process stops) and follows uses through
   assignments, field stores, sends, goroutines, and WaitGroup tasks, per value
-  of a variable. Cleanup closures read captured variables at teardown. Method
-  values and arguments bind at registration. Struct copies retain shared
-  references but do not see later field replacements. Track setup method
-  receivers and arguments when the method registers cleanup. Ordinary method
-  calls consume their arguments except for channels and background tasks.
+  of a variable. Check shutdown and synchronization in cleanup callbacks,
+  skipping callbacks that only restore variables. Closures read captured
+  variables at teardown. Method values bind at registration. A local helper
+  that creates a directory on its first argument before registering cleanup
+  can establish the shared TempDir parent for that test.
   The `registersCleanup` fact marks helpers that call `Cleanup` on a testing
   value. Calling only `TempDir` does not qualify. Methods from package
   `testing` such as `Setenv` are not helpers.
