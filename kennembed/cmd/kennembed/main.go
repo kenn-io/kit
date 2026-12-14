@@ -18,8 +18,8 @@ import (
 
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/internal/embedgpu"
 	"go.kenn.io/kit/kennembed/embedserver"
+	"go.kenn.io/kit/kennembed/internal/gpuprobe"
 )
 
 func main() {
@@ -120,7 +120,7 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 			// The probe needs no settings, so a broken config file must not
 			// make it fail and silently disable GPU acceleration.
 			if probeGPU {
-				if err := json.MarshalWrite(cmd.OutOrStdout(), embedgpu.Probe(ctx)); err != nil {
+				if err := json.MarshalWrite(cmd.OutOrStdout(), gpuprobe.Probe(ctx)); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), err)
 					return err
 				}

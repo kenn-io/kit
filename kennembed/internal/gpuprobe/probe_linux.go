@@ -1,6 +1,6 @@
 //go:build linux
 
-package embedgpu
+package gpuprobe
 
 import (
 	"context"
@@ -8,18 +8,20 @@ import (
 	"os"
 
 	"github.com/ebitengine/purego"
+
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 // Probe enumerates Linux GPU vendors and CUDA devices without loading ONNX
 // Runtime or any model. The caller runs this in a short-lived child process.
-func Probe(ctx context.Context) Report {
+func Probe(ctx context.Context) embedgpu.Report {
 	vendors := readDRMVendors("/sys/class/drm")
 	procVersion, _ := os.ReadFile("/proc/version")
 	_, dxgErr := os.Stat("/dev/dxg")
 	wsl := detectWSL(string(procVersion), dxgErr == nil)
-	n := NVIDIA{
+	n := embedgpu.NVIDIA{
 		WSL:     wsl,
-		Devices: []Device{},
+		Devices: []embedgpu.Device{},
 	}
 	if err := ctx.Err(); err != nil {
 		n.Error = err.Error()
