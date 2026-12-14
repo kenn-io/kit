@@ -337,7 +337,10 @@ that drives the real code.
 - `pgvector.New` attaches without DDL; `Install` owns setup. Source keys must
   be unique, and revisions must change when content is replaced. Deleting a
   source row cascades to its stamps and vectors; `TRUNCATE` requires `CASCADE`.
-- Default storage uses a chunk table and HNSW index per generation.
+- Default storage uses a halfvec chunk table per generation. Through 4,000
+  dimensions it creates and tunes HNSW. Above that limit, up to halfvec's
+  16,000 dimensions, use exact search over all eligible chunks without
+  changing HNSW settings. Both paths take the same storage locks.
   `EnsureGeneration` refuses retired generations, `Reclaim` drops their table,
   and queries hold an access-share lock until they finish.
 - `Chunks` attaches to an app-owned table without DDL. `ReplaceTx` and

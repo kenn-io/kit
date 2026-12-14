@@ -38,7 +38,8 @@ type Schema struct {
 	// creates or tunes no vector index on this table; callers own any index they
 	// add and its search behavior. Without the cascade, deleted documents' vectors
 	// remain in storage but are never returned. The default uses a chunk table
-	// and HNSW index per generation.
+	// per generation, with an HNSW index through 4,000 dimensions and exact
+	// search above that limit.
 	SharedChunks bool
 	// ChunksSchema optionally names a separate PostgreSQL schema that holds
 	// per-generation chunk tables and HNSW indexes (default mode only). When

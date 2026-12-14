@@ -10,6 +10,13 @@ import (
 	"go.kenn.io/kit/vector"
 )
 
+// The halfvec type can store more dimensions than its HNSW operator classes
+// can index. Wider generations still support exact distance operators.
+const (
+	maxHalfvecDimensions = 16000
+	maxHNSWDimensions    = 4000
+)
+
 type generationRow struct {
 	id          int64
 	fingerprint string
@@ -108,7 +115,7 @@ func (s *Store[K, G]) insertGeneration(ctx context.Context, tx *sql.Tx, gen G, f
 	return r, err
 }
 
-// ensureStorage creates a generation's chunk table and HNSW index unless the table exists.
+// ensureStorage creates a missing chunk table and, where supported, its HNSW index.
 func (s *Store[K, G]) ensureStorage(ctx context.Context, tx *sql.Tx, id int64, dimensions int, metric vector.Metric) error {
 	var exists bool
 	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, s.chunks(id)).Scan(&exists); err != nil || exists {
@@ -118,14 +125,20 @@ func (s *Store[K, G]) ensureStorage(ctx context.Context, tx *sql.Tx, id int64, d
 	if err := tx.QueryRowContext(ctx, `SELECT format_type(a.atttypid,a.atttypmod) FROM pg_attribute a WHERE a.attrelid=to_regclass($1) AND a.attname='doc_key' AND a.attnum>0`, s.stamps()).Scan(&keyType); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (doc_key %s NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, chunk_index INTEGER NOT NULL, embedding %s.halfvec(%d) NOT NULL, PRIMARY KEY(doc_key,chunk_index)); CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding %s.%s)`, s.chunks(id), keyType, postgres.QuoteIdentifier(s.schema.DocsTable), postgres.QuoteIdentifier(s.schema.IDColumn), postgres.QuoteIdentifier(s.ext), dimensions, postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d_hnsw", s.schema.Prefix, id)), s.chunks(id), postgres.QuoteIdentifier(s.ext), metricOps[metric].opclass))
-	if err != nil {
+	ddl := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (doc_key %s NOT NULL REFERENCES %s(%s) ON DELETE CASCADE, chunk_index INTEGER NOT NULL, embedding %s.halfvec(%d) NOT NULL, PRIMARY KEY(doc_key,chunk_index))`, s.chunks(id), keyType, postgres.QuoteIdentifier(s.schema.DocsTable), postgres.QuoteIdentifier(s.schema.IDColumn), postgres.QuoteIdentifier(s.ext), dimensions)
+	if dimensions <= maxHNSWDimensions {
+		ddl += fmt.Sprintf(`; CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding %s.%s)`, postgres.QuoteIdentifier(fmt.Sprintf("%s_chunks_g%d_hnsw", s.schema.Prefix, id)), s.chunks(id), postgres.QuoteIdentifier(s.ext), metricOps[metric].opclass)
+	}
+	if _, err := tx.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("create generation storage: %w", err)
 	}
 	return nil
 }
 
-// EnsureGeneration registers a model. Default storage creates a chunk table and HNSW index.
+// EnsureGeneration registers a model with 1 to 16,000 dimensions. Default
+// storage creates a chunk table with an HNSW index through 4,000 dimensions.
+// Wider generations use exact search: even a small result limit can require
+// scoring every eligible chunk.
 // An existing generation with the same model needs no sequence value and no DDL.
 // The state must be pending, building, or active. Shared storage permits
 // re-ensuring a retired generation as building.
@@ -133,7 +146,7 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	if state != vector.StatePending && state != vector.StateBuilding && state != vector.StateActive {
 		return fmt.Errorf("invalid generation state %q", state)
 	}
-	if model.Dimensions <= 0 || model.Dimensions > 4000 {
+	if model.Dimensions <= 0 || model.Dimensions > maxHalfvecDimensions {
 		return fmt.Errorf("invalid generation dimension %d", model.Dimensions)
 	}
 	metric, err := model.Metric.Canonical()
