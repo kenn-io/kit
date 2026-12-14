@@ -232,3 +232,63 @@ func TestPublicationCleanupMissingDirectory(t *testing.T) {
 	_, err = os.Stat(dir)
 	require.ErrorIs(err, os.ErrNotExist)
 }
+
+func TestPublicationCleanupDoesNotRemoveReusedTokenPath(t *testing.T) {
+	require := require.New(t)
+	store := RuntimeStore{Dir: t.TempDir()}
+	cleanup, err := store.Publish(RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, "synthetic-token")
+	require.NoError(err)
+	records, err := store.List()
+	require.NoError(err)
+	require.Len(records, 1)
+	tokenPath := records[0].Metadata["token_path"]
+	require.NoError(cleanup())
+	require.NoError(os.WriteFile(tokenPath, []byte("replacement-token"), 0o600))
+	require.NoError(cleanup())
+	body, err := os.ReadFile(tokenPath)
+	require.NoError(err)
+	require.Equal("replacement-token", string(body))
+}
+
+func TestPublicationCleanupRetriesTokenRemoval(t *testing.T) {
+	require := require.New(t)
+	store := RuntimeStore{Dir: t.TempDir()}
+	cleanup, err := store.Publish(RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, "synthetic-token")
+	require.NoError(err)
+	records, err := store.List()
+	require.NoError(err)
+	require.Len(records, 1)
+	tokenPath := records[0].Metadata["token_path"]
+	original := removePublicationPath
+	removePublicationPath = func(path string) error {
+		if path == tokenPath {
+			return os.ErrPermission
+		}
+		return original(path)
+	}
+	t.Cleanup(func() { removePublicationPath = original })
+	require.ErrorIs(cleanup(), os.ErrPermission)
+	removePublicationPath = original
+	require.NoError(cleanup())
+	_, err = os.Stat(tokenPath)
+	require.ErrorIs(err, os.ErrNotExist)
+}
+
+func TestPublicationCleanupAfterUnmarkedReplacement(t *testing.T) {
+	require := require.New(t)
+	store := RuntimeStore{Dir: t.TempDir()}
+	cleanup, err := store.Publish(RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, "synthetic-token")
+	require.NoError(err)
+	records, err := store.List()
+	require.NoError(err)
+	require.Len(records, 1)
+	delete(records[0].Metadata, publicationIDKey)
+	_, err = store.Write(records[0])
+	require.NoError(err)
+	require.NoError(cleanup())
+	require.NoError(os.Remove(records[0].SourcePath))
+	require.NoError(cleanup())
+	body, err := os.ReadFile(records[0].Metadata["token_path"])
+	require.NoError(err)
+	require.Equal("synthetic-token", string(body))
+}

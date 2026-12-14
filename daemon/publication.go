@@ -17,6 +17,7 @@ const publicationIDKey = "publication_id"
 // this publication on shutdown. Callers must serialize Publish, cleanup, and
 // record updates for the same PID. The publication_id and token_path metadata
 // keys are reserved; record updates must preserve them.
+// A failure after the record is published does not restore an earlier record.
 func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, error) {
 	if _, err := s.recordPath(rec); err != nil {
 		return nil, err
@@ -44,6 +45,15 @@ func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, er
 		rec.Metadata["token_path"] = tokenPath
 	}
 	path, err := s.Write(rec)
+	cleanup := s.publicationCleanup(path, tokenPath, rec.Metadata[publicationIDKey])
+	if err != nil {
+		return nil, errors.Join(err, cleanup())
+	}
+	return cleanup, nil
+}
+
+func (s RuntimeStore) publicationCleanup(path, tokenPath, publicationID string) func() error {
+	done := false
 	cleanup := func() error {
 		if path != "" {
 			// Avoid Read's directory preparation when the record is already gone.
@@ -57,7 +67,7 @@ func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, er
 				return fmt.Errorf("read publication record: %w", readErr)
 			}
 			if readErr == nil {
-				if current.Metadata[publicationIDKey] == rec.Metadata[publicationIDKey] {
+				if current.Metadata[publicationIDKey] == publicationID {
 					if err := removePublicationFile(path); err != nil {
 						return err
 					}
@@ -68,10 +78,16 @@ func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, er
 		}
 		return removePublicationFile(tokenPath)
 	}
-	if err != nil {
-		return nil, errors.Join(err, cleanup())
+	return func() error {
+		if done {
+			return nil
+		}
+		if err := cleanup(); err != nil {
+			return err
+		}
+		done = true
+		return nil
 	}
-	return cleanup, nil
 }
 
 var removePublicationPath = os.Remove
