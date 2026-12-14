@@ -317,7 +317,7 @@ jobs:
       # everystate checks the TLA+ specs in vector/spec and the runs the
       # vector stores' interleaving tests record against them.
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.5.0
         with:
           cache: true
           install: true
@@ -537,7 +537,7 @@ jobs:
       # everystate checks the TLA+ specs in vector/spec and the runs the
       # vector stores' interleaving tests record against them.
       - name: Install mise tools
-        uses: jdx/mise-action@v5.2.6
+        uses: jdx/mise-action@v5.5.0
         with:
           cache: true
           install: true

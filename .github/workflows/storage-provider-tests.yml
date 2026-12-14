@@ -43,7 +43,7 @@ jobs:
           service_account: ${{ vars.STORAGE_TESTS_GCP_SERVICE_ACCOUNT }}
 
       - name: Sign in to AWS
-        uses: aws-actions/configure-aws-credentials@v6.3.0
+        uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           role-to-assume: ${{ vars.STORAGE_TESTS_AWS_ROLE_ARN }}
           aws-region: ${{ vars.STORAGE_TESTS_AWS_REGION }}
