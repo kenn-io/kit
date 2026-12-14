@@ -9,7 +9,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	go.kenn.io/kit v0.66.1-0.20261213172534-a4430ab82f3a
+	go.kenn.io/kit v0.66.1-0.20261213230303-120f9161afb3
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 )
