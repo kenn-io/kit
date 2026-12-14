@@ -63,7 +63,7 @@ func TestRefreshDeduplicatesEntries(t *testing.T) {
 	}
 	t.Setenv("PATH", entry)
 	setupRead(t, func() (string, error) {
-		require.NoError(t, os.Setenv("PATH", entry+string(os.PathListSeparator)+added))
+		t.Setenv("PATH", entry+string(os.PathListSeparator)+added)
 		return strings.ToUpper(entry) + string(os.PathSeparator) + string(os.PathListSeparator) + newEntry + string(os.PathListSeparator) + newEntry + quoted, nil
 	})
 	require.NoError(t, RefreshPath())
