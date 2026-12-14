@@ -8,18 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/httpretry"
 )
 
 // Asset describes a download with an exact size and SHA-256 digest. Install
@@ -244,25 +243,7 @@ func isReadError(err error) bool {
 }
 
 func retryAfter(header string) (time.Duration, bool) {
-	if delay, ok := retrySeconds(header); ok {
-		return delay, true
-	}
-	until, err := http.ParseTime(header)
-	if err != nil {
-		return 0, false
-	}
-	return time.Until(until), true
-}
-
-func retrySeconds(header string) (time.Duration, bool) {
-	seconds, err := strconv.ParseUint(header, 10, 64)
-	if err != nil && !errors.Is(err, strconv.ErrRange) {
-		return 0, false
-	}
-	if seconds > uint64(math.MaxInt64/int64(time.Second)) {
-		return time.Duration(math.MaxInt64), true
-	}
-	return time.Duration(seconds) * time.Second, true
+	return httpretry.ParseRetryAfter(header, time.Now(), 0)
 }
 
 // RequiredAssets returns the assets a model cannot run without.

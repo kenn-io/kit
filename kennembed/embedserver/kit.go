@@ -410,7 +410,11 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 				return
 			case api.StatusCode == http.StatusTooManyRequests:
 				if api.RetryAfter > 0 {
-					w.Header().Set("Retry-After", strconv.FormatInt(int64((api.RetryAfter+time.Second-1)/time.Second), 10))
+					// Round up, but keep whole seconds representable in older
+					// clients that convert the header directly to a duration.
+					seconds := 1 + int64((api.RetryAfter-1)/time.Second)
+					const maxSeconds = math.MaxInt64 / int64(time.Second)
+					w.Header().Set("Retry-After", strconv.FormatInt(min(seconds, maxSeconds), 10))
 				}
 				code, message := "rate_limited", "upstream rate limited"
 				if api.Reason == embedclient.ReasonQuotaExhausted {

@@ -352,6 +352,8 @@ func TestKitBackendErrorClasses(t *testing.T) {
 		{"long", &embedclient.APIError{StatusCode: 413, Reason: embedclient.ReasonInputTooLong, Message: "upstream service guidance"}, 413, embedclient.ReasonInputTooLong, true, false, false, 0, "input too long"},
 		{"credentials", &embedclient.APIError{StatusCode: 401, Reason: embedclient.ReasonCredentials}, 502, embedclient.ReasonCredentials, false, true, false, 0, ""},
 		{"rate", &embedclient.APIError{StatusCode: 429, Reason: embedclient.ReasonRateLimited, RetryAfter: 3 * time.Second}, 429, embedclient.ReasonRateLimited, false, false, true, 3 * time.Second, ""},
+		{"rate fractional", &embedclient.APIError{StatusCode: 429, Reason: embedclient.ReasonRateLimited, RetryAfter: time.Second + 1}, 429, embedclient.ReasonRateLimited, false, false, true, 2 * time.Second, ""},
+		{"rate saturated", &embedclient.APIError{StatusCode: 429, Reason: embedclient.ReasonRateLimited, RetryAfter: math.MaxInt64}, 429, embedclient.ReasonRateLimited, false, false, true, 9223372036 * time.Second, ""},
 		{"quota", &embedclient.APIError{StatusCode: 429, Reason: embedclient.ReasonQuotaExhausted, RetryAfter: 3 * time.Second}, 429, embedclient.ReasonQuotaExhausted, false, false, true, 3 * time.Second, ""},
 		{"timeout", context.DeadlineExceeded, 503, embedclient.ReasonUnavailable, false, false, true, 0, ""},
 		{"load", &modelLoadError{errors.New("missing model")}, 424, embedclient.ReasonInvalidRequest, false, false, false, 0, ""},
@@ -376,6 +378,16 @@ func TestKitBackendErrorClasses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKitRetryAfterHeaderFitsReleasedClients(t *testing.T) {
+	backend := errorBackend{&embedclient.APIError{StatusCode: http.StatusTooManyRequests, Reason: embedclient.ReasonRateLimited, RetryAfter: math.MaxInt64}}
+	body := strings.NewReader(`{"model":"example","dimensions":2,"inputs":[{"role":"query","text":"hello"}]}`)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/embed", body)
+	Handler(backend, []string{"example"}).ServeHTTP(w, r)
+	require.Equal(t, http.StatusTooManyRequests, w.Code)
+	assert.Equal(t, "9223372036", w.Header().Get("Retry-After"))
 }
 
 func TestKitKeepsAQuotaRefusalForAClient(t *testing.T) {
