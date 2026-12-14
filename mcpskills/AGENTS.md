@@ -1,10 +1,9 @@
 # MCP skills invariants
 
-- Only serve the ordered authored guides supplied to `New`. Never read runtime
+- Serve only the authored guides supplied to `New`; never read runtime
   skill directories, accept paths, or execute guides.
-- Keep tool names and guide content application-owned. `agentmcp` handles client
-  configuration and is a separate concern.
-- Preserve strict raw-handler input validation and independent result ownership
-  for callers using `Tool` and `Handler` through a central catalog.
-- Discovery, authentication, authorization, loading and transport belong to the
-  server's application; keep this helper independent of those policies.
+- The SDK orders `skills/list` by URI; authored order is kept only by `Entries()`.
+- Kit writes frontmatter, and the manifest digest covers the exact bytes served.
+- New uses SDK validation for skill names, descriptions and URIs; do not
+  add a fallback tool.
+- Authentication, authorization and transport belong to the application.
