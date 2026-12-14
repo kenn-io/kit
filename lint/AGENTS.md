@@ -89,11 +89,14 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   unordered among themselves because derived handles such as `cmd.StdinPipe()`
   may close after the parent process stops) and follows uses through
   assignments, field stores, sends, goroutines, and WaitGroup tasks, per value
-  of a variable. Method arguments other than channels do not count as uses:
-  callbacks and paths are consumed during the call, and counting them made most
-  consumer findings false. Its `registersCleanup` fact marks helpers that call
-  `Cleanup` (not only `TempDir`) on a testing value; package `testing` methods
-  such as `Setenv` are not helpers.
+  of a variable. Cleanup closures read captured variables at teardown. Method
+  values and arguments bind at registration. Struct copies retain shared
+  references but do not see later field replacements. Track setup method
+  receivers and arguments when the method registers cleanup. Ordinary method
+  calls consume their arguments except for channels and background tasks.
+  The `registersCleanup` fact marks helpers that call `Cleanup` on a testing
+  value. Calling only `TempDir` does not qualify. Methods from package
+  `testing` such as `Setenv` are not helpers.
 - Baseline entries match one occurrence each. Render literal selectors as
   anchored regexes and check counts against a complete, unsuppressed report.
   Keep an empty list for an adopted rule after its last entry is removed.

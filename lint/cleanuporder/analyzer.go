@@ -186,9 +186,15 @@ func isTestingMethod(fn *types.Func, sig *types.Signature) bool {
 	return false
 }
 
-// A node is a variable, a registration call, or the identifier at which
-// a struct argument was copied.
+// A node is a variable, a registration call, or a struct used by a component.
 type node any
+
+// A copy sees the fields at the copy site. A pointer (no copy position)
+// continues to refer to the same storage even after a whole assignment.
+type structUse struct {
+	v        *types.Var
+	copiedAt token.Pos
+}
 
 type useEdge struct {
 	to  node
@@ -206,12 +212,16 @@ type checker struct {
 	uses        map[node][]useEdge         // u uses each e.to at e.pos
 	defs        map[*types.Var][]token.Pos // positions that assign a whole variable
 	definers    map[node][]*types.Var      // variables assigned directly from a registration call
+	aliases     map[state]state            // direct assignments, never constructor calls
+	shared      map[token.Pos]bool         // writes through a reference inside a copied struct
 	siblings    map[state][]*types.Var
 	kinds       map[*ast.CallExpr]kind
 }
 
 type registration struct {
 	pos  token.Pos
+	read token.Pos // closures read captured variables at teardown
+	end  token.Pos
 	call *ast.CallExpr
 	kind kind
 	// comp holds what this teardown stops or still needs while it runs.
@@ -246,6 +256,8 @@ func (c *checker) check(fd *ast.FuncDecl) {
 	c.uses = map[node][]useEdge{}
 	c.defs = map[*types.Var][]token.Pos{}
 	c.definers = map[node][]*types.Var{}
+	c.aliases = map[state]state{}
+	c.shared = map[token.Pos]bool{}
 	c.siblings = map[state][]*types.Var{}
 	c.buildGraph(fd)
 	c.checkBody(fd.Body)
@@ -316,6 +328,9 @@ func (c *checker) buildGraph(fd *ast.FuncDecl) {
 					return true
 				}
 				var args []node
+				if receiver := c.setupReceiver(n); receiver != nil {
+					args = append(args, receiver)
+				}
 				for _, a := range n.Args {
 					args = append(args, c.mentions(a)...)
 				}
@@ -343,6 +358,31 @@ func (c *checker) buildGraph(fd *ast.FuncDecl) {
 	})
 }
 
+// A value receiver copies the struct, even when called through a pointer.
+// A pointer receiver on a struct variable implicitly takes its address.
+func (c *checker) setupReceiver(call *ast.CallExpr) node {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	method := c.pass.TypesInfo.Selections[sel]
+	if method == nil || method.Kind() != types.MethodVal {
+		return nil
+	}
+	v := c.root(sel.X)
+	if v == nil {
+		return nil
+	}
+	recv := method.Obj().(*types.Func).Signature().Recv().Type()
+	if _, pointer := recv.(*types.Pointer); !pointer {
+		return structUse{v, sel.Pos()}
+	}
+	if _, value := v.Type().Underlying().(*types.Struct); value {
+		return structUse{v, token.NoPos}
+	}
+	return v
+}
+
 func (c *checker) assign(pos token.Pos, lhs, rhs []ast.Expr) {
 	if len(rhs) == 0 {
 		return
@@ -358,6 +398,14 @@ func (c *checker) assign(pos token.Pos, lhs, rhs []ast.Expr) {
 			continue
 		}
 		from := c.mentions(r)
+		if id := identOf(r); id != nil && identOf(l) != nil {
+			if src := c.trackedVar(id); src != nil && src != v {
+				c.aliases[state{v, pos}] = state{src, c.valueAt(src, pos-1)}
+			}
+		}
+		if _, ok := v.Type().Underlying().(*types.Struct); ok && throughReference(c.pass.TypesInfo, l) {
+			c.shared[pos] = true
+		}
 		c.addUse(pos, v, from)
 		if identOf(l) != nil {
 			c.defs[v] = append(c.defs[v], pos)
@@ -371,6 +419,27 @@ func (c *checker) assign(pos token.Pos, lhs, rhs []ast.Expr) {
 	}
 	for _, v := range multi {
 		c.siblings[state{v, pos}] = multi
+	}
+}
+
+// A field replacement affects only the original struct. Writing through a
+// pointer, map or slice in that field also changes what its copies observe.
+func throughReference(info *types.Info, e ast.Expr) bool {
+	for {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.SelectorExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.StarExpr:
+			return true
+		default:
+			return false
+		}
+		switch info.TypeOf(e).Underlying().(type) {
+		case *types.Pointer, *types.Map, *types.Slice:
+			return true
+		}
 	}
 }
 
@@ -461,15 +530,22 @@ func (c *checker) mentions(e ast.Expr) []node {
 			switch x := m.(type) {
 			case *ast.Ident:
 				if v := c.trackedVar(x); v != nil && (!basicOnly || isBasic(v.Type())) {
-					// A constructor gets a copy of a struct argument. Later
-					// changes to the original cannot affect that copy.
-					if _, ok := v.Type().Underlying().(*types.Struct); ok && len(stack) > 0 {
-						if _, arg := stack[len(stack)-1].(*ast.CallExpr); arg {
-							add(x)
-							break
+					var parent ast.Node
+					if len(stack) > 0 {
+						parent = stack[len(stack)-1]
+					}
+					var use node = v
+					if _, ok := v.Type().Underlying().(*types.Struct); ok && !inClosure {
+						switch parent := parent.(type) {
+						case nil, *ast.CallExpr, *ast.CompositeLit, *ast.KeyValueExpr:
+							use = structUse{v, x.Pos()}
+						case *ast.UnaryExpr:
+							if parent.Op == token.AND {
+								use = structUse{v, token.NoPos}
+							}
 						}
 					}
-					add(v)
+					add(use)
 				}
 			case *ast.CallExpr:
 				if k := c.kinds[x]; (k == kindTempDir || k == kindHelper) && (!basicOnly || isBasic(c.pass.TypesInfo.TypeOf(x))) {
@@ -611,14 +687,21 @@ func (c *checker) checkBody(body *ast.BlockStmt) {
 				rel:      c.released(n.Call),
 				branch:   branches(stack),
 			}
+			r.read, r.end = r.pos, body.End()
+			if _, closure := ast.Unparen(n.Call.Fun).(*ast.FuncLit); closure {
+				r.read = r.end
+			}
 			defers = append(defers, r)
 		case *ast.CallExpr:
 			k := c.kinds[n]
 			if k != kindNone {
-				r := &registration{pos: n.End(), call: n, kind: k, branch: branches(stack)}
+				r := &registration{pos: n.End(), read: n.End(), end: body.End(), call: n, kind: k, branch: branches(stack)}
 				switch k {
 				case kindCleanup:
 					if len(n.Args) == 1 {
+						if _, closure := ast.Unparen(n.Args[0]).(*ast.FuncLit); closure {
+							r.read = r.end
+						}
 						r.comp = c.mentions(n.Args[0])
 						r.rel = c.released(n.Args[0])
 					}
@@ -761,7 +844,15 @@ func (c *checker) report(a, b *registration) bool {
 		if slices.Contains(a.comp, r) {
 			continue
 		}
-		if user := a.uses[state{r, c.valueAt(r, b.pos)}]; user != nil {
+		released := state{r, c.valueAt(r, b.read)}
+		for a.uses[released] == nil {
+			alias, ok := c.aliases[released]
+			if !ok {
+				break
+			}
+			released = alias
+		}
+		if user := a.uses[released]; user != nil {
 			c.pass.Reportf(b.call.Pos(), "%s", c.message(a, b, user, r))
 			return true
 		}
@@ -791,23 +882,27 @@ type state struct {
 	value token.Pos
 }
 
-// reach records the values start, as it is at registration, uses directly or
+// reach records the values start, as it is when read, uses directly or
 // transitively. A use recorded for one value of a variable does not carry
 // over to a value assigned later: a test that reopens a database into the
 // same variable hands its engine the old one, and closes the new one.
 func (c *checker) reach(a *registration, start node) {
-	stack := []state{{start, c.valueAt(start, a.pos)}}
+	stack := []state{{start, c.valueAt(start, a.read)}}
 	for len(stack) > 0 {
 		it := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		var copiedAt token.Pos
-		if id, ok := it.n.(*ast.Ident); ok {
-			copiedAt = id.Pos()
-			it.n = c.trackedVar(id)
-			it.value = c.valueAt(it.n, copiedAt)
+		if use, ok := it.n.(structUse); ok {
+			copiedAt = use.copiedAt
+			at := copiedAt
+			if at == token.NoPos {
+				at = a.end
+			}
+			it.n = use.v
+			it.value = c.valueAt(use.v, at)
 		}
 		for _, e := range c.uses[it.n] {
-			if copiedAt != token.NoPos && e.pos > copiedAt {
+			if copiedAt != token.NoPos && e.pos > copiedAt && !c.shared[e.pos] {
 				continue
 			}
 			if c.valueAt(it.n, e.pos) != it.value {
@@ -842,6 +937,8 @@ func (c *checker) message(a, b *registration, user, res node) string {
 
 func (c *checker) name(n node) string {
 	switch n := n.(type) {
+	case structUse:
+		return n.v.Name()
 	case *types.Var:
 		return n.Name()
 	case *ast.CallExpr:

@@ -404,3 +404,123 @@ func TestConfigPointer(t *testing.T) {
 	t.Cleanup(srv.Close)
 	cfg.path = t.TempDir() // want "t.TempDir is called after"
 }
+
+func TestCapturedServer(t *testing.T) {
+	srv := &Server{}
+	t.Cleanup(func() { srv.Close() })
+	db, _ := Open("db")
+	srv = NewServer(db)
+	defer db.Close() // want "defer releases db"
+}
+
+func TestCapturedDirectory(t *testing.T) {
+	dir := "old"
+	w := newAgent(t)
+	w.recordPath = dir
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir = "new"
+}
+
+func TestCapturedRelease(t *testing.T) {
+	db, _ := Open("old")
+	defer func() { _ = db.Close() }() // want "defer releases db"
+	db, _ = Open("new")
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+}
+
+func TestImmediateRelease(t *testing.T) {
+	db, _ := Open("old")
+	defer db.Close()
+	db, _ = Open("new")
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+}
+
+func (s *Server) start(t *testing.T)    { t.Cleanup(s.Close) }
+func (s Server) startCopy(t *testing.T) { t.Cleanup(s.Close) }
+
+func TestMethodSetup(t *testing.T) {
+	db, _ := Open("db")
+	s := Server{db: db}
+	s.start(t)
+	defer db.Close()    // want "defer releases db"
+	s.dir = t.TempDir() // want "t.TempDir is called after"
+}
+
+func TestMethodCopy(t *testing.T) {
+	var s Server
+	s.startCopy(t)
+	s.dir = t.TempDir()
+}
+
+func TestPointerReplacement(t *testing.T) {
+	cfg := config{}
+	srv := byPointer(&cfg)
+	t.Cleanup(srv.Close)
+	cfg = config{path: t.TempDir()} // want "t.TempDir is called after"
+}
+
+func TestIntermediateCopy(t *testing.T) {
+	cfg := config{}
+	copy := cfg
+	srv := byValue(copy)
+	t.Cleanup(srv.Close)
+	cfg.path = t.TempDir()
+}
+
+func TestReleaseAlias(t *testing.T) {
+	db, _ := Open("db")
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	alias := db
+	defer alias.Close() // want "defer releases alias"
+}
+
+func TestOtherHandle(t *testing.T) {
+	db, _ := Open("db")
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	other := NewServer(db)
+	defer other.Close()
+}
+
+type shared struct {
+	ptr   *config
+	paths map[string]string
+	list  []string
+}
+
+func watch(cfg shared) *shared { return &cfg }
+func (s *shared) Stop()        {}
+
+func TestSharedFields(t *testing.T) {
+	cfg := shared{&config{}, make(map[string]string), make([]string, 1)}
+	w := watch(cfg)
+	t.Cleanup(w.Stop)
+	cfg.ptr.path = t.TempDir()     // want "t.TempDir is called after"
+	cfg.paths["key"] = t.TempDir() // want "t.TempDir is called after"
+	cfg.list[0] = t.TempDir()      // want "t.TempDir is called after"
+}
+
+func TestReleaseAliasReassigned(t *testing.T) {
+	db, _ := Open("db")
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	alias := db
+	t.Cleanup(func() { _ = alias.Close() })
+	alias, _ = Open("other")
+}
+
+func TestReplaceSharedField(t *testing.T) {
+	cfg := shared{ptr: &config{}}
+	w := watch(cfg)
+	t.Cleanup(w.Stop)
+	cfg.ptr = &config{path: t.TempDir()}
+}
+
+func TestValueReceiverOnPointer(t *testing.T) {
+	s := &Server{}
+	s.startCopy(t)
+	s.dir = t.TempDir()
+}
