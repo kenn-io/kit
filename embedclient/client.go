@@ -40,7 +40,7 @@ type Options struct {
 	// The switch does not change the vector identity.
 	OllamaMetalRecovery bool
 	// Retry retries requests that fail in a way that may succeed later. The
-	// zero value does not retry.
+	// zero value retries only local Kennembed backpressure.
 	Retry Retry
 }
 

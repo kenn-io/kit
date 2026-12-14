@@ -2,6 +2,7 @@ package embedserver
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +17,11 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 )
 
+type pingResponse struct {
+	daemon.PingInfo
+	Pressure pressure `json:"pressure"`
+}
+
 // Options configures the foreground server. DataDir defaults to DefaultDir,
 // Listen defaults to 127.0.0.1:0, Library defaults beside the executable, and
 // DefaultModel names the text model a request with an empty model gets. It
@@ -23,6 +29,7 @@ import (
 // nomic-embed-text names mean.
 // Runtime records use the kit-embed prefix in DataDir.
 type Options struct {
+	Limits                                 Limits
 	pairs                                  map[string]modelPair
 	DataDir, Listen, Library, DefaultModel string
 	// OnCPUText, if non-nil, runs once when a text model loads on the CPU
@@ -56,6 +63,9 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 			release()
 		}
 	}()
+	if err := opts.Limits.Validate(); err != nil {
+		return err
+	}
 	if opts.DataDir == "" {
 		opts.DataDir, err = DefaultDir()
 		if err != nil {
@@ -100,6 +110,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	}
 	if m, ok := engine.(*models); ok {
 		m.onCPUText = opts.OnCPUText
+		m.setLimits(opts.Limits)
 	}
 	var path string
 	defer func() {
@@ -115,7 +126,7 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	defer listener.Close()
 	ep.Address = listener.Addr().String()
 	record := daemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, ep)
-	ping := daemon.NewPingHandler(daemon.PingHandlerOptions{Service: record.Service, Version: record.Version, PID: record.PID})
+	ping := daemon.PingInfo{OK: true, Service: record.Service, Version: record.Version, PID: record.PID}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	local := newLocal(engine)
@@ -128,16 +139,33 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	}
 	embeddings.pairs = opts.pairs
 	kitHandler := localModelHandler(local)
+	admission := newAdmission(opts.Limits)
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && (r.URL.Path == "/v1/embed" || r.URL.Path == "/v1/embeddings" || r.URL.Path == "/v1/faces") {
+				work, err := admission.begin()
+				if err != nil {
+					admission.reject(err)
+					writeLimitError(w, r, err)
+					return
+				}
+				defer work.release()
+				r = r.WithContext(context.WithValue(r.Context(), reservationKey{}, work))
+			}
 			if strings.HasPrefix(r.URL.Path, "/v1/models/") {
 				embeddings.describePair(w, r)
 				return
 			}
 			switch r.URL.Path {
 			case "/api/ping":
-				ping.ServeHTTP(w, r)
+				if r.Method != http.MethodGet {
+					w.Header().Set("Allow", http.MethodGet)
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.MarshalWrite(w, pingResponse{PingInfo: ping, Pressure: admission.snapshot(engine)})
 			case "/v1/models":
 				if r.Method != http.MethodGet {
 					w.Header().Set("Allow", "GET")

@@ -73,8 +73,8 @@ func wireSchema(t *testing.T, value any) *jsonschema.Schema {
 		s.Properties["boxes"].MaxItems = new(embedclient.MaxFaceBoxes)
 	case kitResponse:
 		delete(s.Properties, "object")
-	case daemon.PingInfo:
-		s.Required = []string{"ok", "service", "version", "pid"}
+	case pingResponse:
+		s.Required = []string{"ok", "service", "version", "pid", "pressure"}
 	}
 	return s
 }
@@ -107,7 +107,7 @@ func TestKennembedOpenAPI(t *testing.T) {
 		in, out any
 		body    string
 	}{
-		{"/api/ping", nil, daemon.PingInfo{}, ""},
+		{"/api/ping", nil, pingResponse{}, ""},
 		{"/v1/models", nil, modelsResponse{}, ""},
 		{"/v1/models/{id}", nil, pairResponse{}, ""},
 		{"/v1/embed", kitRequest{}, kitResponse{}, `{"model":"nomic-embed-text","inputs":[{"role":"query","text":"hello"}]}`},
@@ -131,6 +131,11 @@ func TestKennembedOpenAPI(t *testing.T) {
 				responses["409"] = object{"description": "The requested vector space no longer matches the configured pair", "content": failure}
 				responses["424"] = object{"description": "Model unavailable", "content": failure}
 			}
+			responses["413"] = object{"description": "Request exceeds a size or work limit", "content": failure}
+			responses["429"] = object{"description": "Server at capacity", "content": failure, "headers": object{
+				"Retry-After": object{"schema": object{"type": "integer", "minimum": 1}},
+				"Server":      object{"schema": object{"type": "string", "enum": []string{"kennembed"}}},
+			}}
 			responses["default"] = object{"description": "Request or inference error", "content": failure}
 			in := wireSchema(t, tc.in)
 			op["requestBody"] = object{"required": true, "content": content(in)}

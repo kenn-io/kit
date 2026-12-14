@@ -65,6 +65,13 @@ var configSettings = []struct{ key, flag string }{
 	{"data_dir", "data-dir"},
 	{"library", "library"},
 	{"model", "model"},
+	{"max_gpu_batches", "max-gpu-batches"},
+	{"max_resident_models", "max-resident-models"},
+	{"max_concurrent_loads", "max-concurrent-loads"},
+	{"max_pending_requests", "max-pending-requests"},
+	{"max_pending_inputs", "max-pending-inputs"},
+	{"max_pending_tokens", "max-pending-tokens"},
+	{"requests_per_second", "requests-per-second"},
 }
 
 // usageError marks a command-line mistake, which exits with status 2.
@@ -99,7 +106,7 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 		Short: "Serve local text, image and face embeddings on loopback",
 		Long: "kennembed serves text embeddings with llama.cpp and image and face embeddings with ONNX Runtime on a loopback HTTP port.\n\n" +
 			"Settings come from flags, then KENNEMBED_<KEY> environment variables, then the config file (default ~/.kenn/kennembed.toml) " +
-			"with the keys listen, data_dir, library, model and model_pairs.",
+			"with top-level server and throughput settings and optional model_pairs tables.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return usageError{errors.New("unexpected positional arguments")}
@@ -137,6 +144,13 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 	flags.String("data-dir", "", "data directory (default ~/.kenn/embeddings)")
 	flags.String("library", "", "ONNX Runtime library path (default beside the executable)")
 	flags.String("model", "", "text model for requests that name none: local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant] (default nomic-embed-text)")
+	flags.Int("max-gpu-batches", 0, "concurrent GPU inference batches across models (default 2)")
+	flags.Int("max-resident-models", 0, "resident text models or text/image pairs (default 1)")
+	flags.Int("max-concurrent-loads", 0, "concurrent model loads (default 1)")
+	flags.Int("max-pending-requests", 0, "in-flight inference requests (0 for unlimited)")
+	flags.Int("max-pending-inputs", 0, "total in-flight inputs including images and face boxes (0 for unlimited)")
+	flags.Int("max-pending-tokens", 0, "total in-flight text tokens (0 for unlimited)")
+	flags.Int("requests-per-second", 0, "average inference requests per second, with a one-second burst (0 for unlimited)")
 	flags.BoolVar(&probeGPU, "probe-gpu", false, "print host GPU facts as JSON and exit")
 	flags.StringVar(&resolveModel, "resolve-model", "", "resolve (and download unless --offline) a text model to its GGUF path or a model pair to its ID and exit")
 	flags.BoolVar(&offline, "offline", false, "disable network access during --resolve-model")
@@ -198,7 +212,19 @@ func loadOptions(cmd *cobra.Command) (embedserver.Options, error) {
 			return embedserver.Options{}, fmt.Errorf("read config %s: %w", path, err)
 		}
 	}
+	// Viper otherwise silently converts fractional TOML values and booleans
+	// to integers, which could disable a limit.
+	for _, setting := range configSettings {
+		if flags.Lookup(setting.flag).Value.Type() == "int" {
+			switch v.Get(setting.key).(type) {
+			case int, int64, string:
+			default:
+				return embedserver.Options{}, fmt.Errorf("%s must be a non-negative integer", setting.key)
+			}
+		}
+	}
 	var cfg struct {
+		Limits     embedserver.Limits      `mapstructure:",squash"`
 		ModelPairs []embedserver.ModelPair `mapstructure:"model_pairs"`
 		Listen     string                  `mapstructure:"listen"`
 		DataDir    string                  `mapstructure:"data_dir"`
@@ -206,6 +232,9 @@ func loadOptions(cmd *cobra.Command) (embedserver.Options, error) {
 		Model      string                  `mapstructure:"model"`
 	}
 	if err := v.UnmarshalExact(&cfg); err != nil {
+		return embedserver.Options{}, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := cfg.Limits.Validate(); err != nil {
 		return embedserver.Options{}, fmt.Errorf("config %s: %w", path, err)
 	}
 	// A daemon has no meaningful working directory, so a relative path that
@@ -226,7 +255,7 @@ func loadOptions(cmd *cobra.Command) (embedserver.Options, error) {
 			return embedserver.Options{}, fmt.Errorf("config %s: model: %w", path, err)
 		}
 	}
-	opts := embedserver.Options{Listen: cfg.Listen, DataDir: cfg.DataDir, Library: cfg.Library, DefaultModel: cfg.Model}
+	opts := embedserver.Options{Listen: cfg.Listen, DataDir: cfg.DataDir, Library: cfg.Library, DefaultModel: cfg.Model, Limits: cfg.Limits}
 	if len(cfg.ModelPairs) > 0 {
 		if err := opts.SetModelPairs(cfg.ModelPairs, dir); err != nil {
 			return embedserver.Options{}, fmt.Errorf("config %s: %w", path, err)

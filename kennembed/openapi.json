@@ -25,13 +25,64 @@
                     },
                     "pid": {
                       "type": "integer"
+                    },
+                    "pressure": {
+                      "type": "object",
+                      "properties": {
+                        "pending_requests": {
+                          "type": "integer"
+                        },
+                        "pending_inputs": {
+                          "type": "integer"
+                        },
+                        "pending_tokens": {
+                          "type": "integer"
+                        },
+                        "queued_inputs": {
+                          "type": "integer"
+                        },
+                        "queued_tokens": {
+                          "type": "integer"
+                        },
+                        "active_gpu_batches": {
+                          "type": "integer"
+                        },
+                        "active_loads": {
+                          "type": "integer"
+                        },
+                        "loaded_models": {
+                          "type": "integer"
+                        },
+                        "evictions": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "rejected_requests": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "pending_requests",
+                        "pending_inputs",
+                        "pending_tokens",
+                        "queued_inputs",
+                        "queued_tokens",
+                        "active_gpu_batches",
+                        "active_loads",
+                        "loaded_models",
+                        "evictions",
+                        "rejected_requests"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "ok",
                     "service",
                     "version",
-                    "pid"
+                    "pid",
+                    "pressure"
                   ],
                   "additionalProperties": false
                 }
@@ -233,6 +284,38 @@
             },
             "description": "The requested vector space no longer matches the configured pair"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "description": "Request exceeds a size or work limit"
+          },
           "424": {
             "content": {
               "application/json": {
@@ -264,6 +347,54 @@
               }
             },
             "description": "Model unavailable"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "description": "Server at capacity",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "Server": {
+                "schema": {
+                  "enum": [
+                    "kennembed"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {
@@ -431,6 +562,42 @@
               }
             }
           },
+          "413": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request exceeds a size or work limit"
+          },
+          "429": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server at capacity",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "Server": {
+                "schema": {
+                  "enum": [
+                    "kennembed"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
           "default": {
             "content": {
               "text/plain": {
@@ -549,6 +716,42 @@
               }
             },
             "description": "Success"
+          },
+          "413": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request exceeds a size or work limit"
+          },
+          "429": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server at capacity",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "Server": {
+                "schema": {
+                  "enum": [
+                    "kennembed"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {

@@ -165,11 +165,16 @@ func TestServeRemovesStaleRecords(t *testing.T) {
 
 func startServe(t *testing.T, ctx context.Context, dir string, e engine, listen func(daemon.Endpoint, context.Context) (net.Listener, error)) (daemon.RuntimeStore, daemon.RuntimeRecord, <-chan error) {
 	t.Helper()
+	return startServeWithOptions(t, ctx, Options{DataDir: dir}, e, listen)
+}
+
+func startServeWithOptions(t *testing.T, ctx context.Context, opts Options, e engine, listen func(daemon.Endpoint, context.Context) (net.Listener, error)) (daemon.RuntimeStore, daemon.RuntimeRecord, <-chan error) {
+	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, Options{DataDir: dir}, func(context.Context, string, string) (engine, error) { return e, nil }, listen)
+		done <- serve(ctx, opts, func(context.Context, string, string) (engine, error) { return e, nil }, listen)
 	}()
-	store := daemon.RuntimeStore{Dir: dir, Prefix: "kit-embed"}
+	store := daemon.RuntimeStore{Dir: opts.DataDir, Prefix: "kit-embed"}
 	var record daemon.RuntimeRecord
 	require.Eventually(t, func() bool {
 		found, _, ok, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{})

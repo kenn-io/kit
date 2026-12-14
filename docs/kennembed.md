@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T00:43:41Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T01:36:08Z" }
 ---
 
 # Installing the local embedding server
@@ -67,7 +67,7 @@ Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulk
   - Kennembed recognizes shortening recipes by the GGUF’s `general.name`. [Qwen3 Embedding](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) accepts 32 through the model’s output width. For example, use `"dimensions": 768` with the 1,024-dimensional 0.6B model.
   - For [Nomic Embed Text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5#adjusting-dimensionality), shortening centers all 768 values before taking the prefix. This gives the same direction as LayerNorm followed by truncation and L2 normalization. Rebuild shortened Nomic indexes created with plain prefix truncation before querying them with this version. Full-width Nomic vectors are unchanged.
   - Other GGUFs, including files with unrecognized metadata, use prefix truncation. Check the model card for Matryoshka training before relying on shorter vectors for retrieval.
-- **Multiple models:** The server maintains a lazy slot and cross-request batcher per canonical model key, so several GGUF models can stay loaded concurrently.
+- **Multiple models:** Requests for the same model share a single load and batching queue. By default the server keeps one model in memory. Raise [`max_resident_models`](#limit-work-on-a-shared-machine) if you switch between models often.
 
 ### Model references
 
@@ -138,6 +138,49 @@ Restart Kennembed and omit `model` from `POST /v1/embeddings` to use this defaul
 
 To pre-resolve or verify a model reference from the command line without starting the HTTP server, run `kennembed --resolve-model <ref-or-path>` (add `--offline` to require a local or cached hit).
 
+### Limit work on a shared machine
+
+When several apps use the same Kennembed server, they share its capacity. To leave more GPU time for other work, start with one GPU batch at a time. To keep a bulk indexer from filling memory with queued documents, also set limits on requests, inputs and tokens.
+
+Put these settings at the top of `~/.kenn/kennembed.toml`, before any `[[model_pairs]]` tables, then restart the server. These example values apply to one running instance.
+
+```toml
+max_gpu_batches = 1
+max_resident_models = 2
+max_concurrent_loads = 1
+max_pending_requests = 16
+max_pending_inputs = 256
+max_pending_tokens = 65536
+requests_per_second = 20
+```
+
+| Setting | What it counts | Default when omitted or zero |
+|---|---|---|
+| `max_gpu_batches` | Simultaneous GPU inference calls across text models, JPEG retrieval and faces. Each text model can run up to two batches. | 2 |
+| `max_resident_models` | Text models or bound text and image pairs in memory, including loads in progress. Each pair counts as one. | 1 |
+| `max_concurrent_loads` | Models loading at once, including downloads. A text and image pair loads together. | 1 |
+| `max_pending_requests` | Inference requests from before the server reads their bodies through the response | Unlimited |
+| `max_pending_inputs` | Text inputs, JPEG previews and individual face boxes across those requests | Unlimited |
+| `max_pending_tokens` | Text tokens counted by each model's tokenizer, including special tokens | Unlimited |
+| `requests_per_second` | Average inference request rate with room for a one-second burst | Unlimited |
+
+Each setting accepts a nonnegative integer. For example, `KENNEMBED_MAX_GPU_BATCHES=2` overrides the file and `--max-gpu-batches=1` overrides both. Go callers can pass the same limits in `embedserver.Options.Limits`. GPU concurrency controls how many calls can run together. A single call can still use the whole GPU.
+
+When a new model needs room, Kennembed unloads the least recently used idle model. If every slot is busy, the request gets HTTP 429. Downloaded files stay on disk. The limit counts models, so allow enough memory for the largest combination you plan to use. Face detection and recognition use separate, fixed models.
+
+The pending totals include queued and running work on `/v1/embed`, `/v1/embeddings` and `/v1/faces`. Ping and model discovery remain available. If the server is busy, wait at least the number of seconds in the HTTP 429 `Retry-After` header before retrying. If a request exceeds the input or token budget on its own, the server returns HTTP 413. Split the batch or shorten the input before resending it.
+
+For example, with the settings above, 32 chunks of 2,048 tokens each fill the 65,536-token budget. A 33-chunk request gets HTTP 413. If one app is already processing 16 chunks, a second app can send another 16. Sending 17 at once gets HTTP 429 until capacity frees up.
+
+To see how busy the server is, request `GET /api/ping` and read the `pressure` object.
+
+- `pending_requests`, `pending_inputs` and `pending_tokens` show reservations held by unfinished requests.
+- `queued_inputs` and `queued_tokens` count text waiting for a GPU batch. `active_gpu_batches` includes image and face inference.
+- `active_loads` counts loads in progress. `loaded_models` counts resident text models and pairs.
+- `evictions` and `rejected_requests` count model evictions and limit refusals since startup. Kennembed logs the first refusal and each doubling of that count.
+
+Kit’s Go client automatically waits and retries when local Kennembed is busy. Use a context deadline to bound the wait. An explicit `embedclient.Options.Retry` policy takes precedence. Set `Retry: embedclient.Retry{MaxAttempts: 1}` to return the first 429 to your application. On HTTP 413 the client reduces the batch size for text inputs and face boxes. If a single input or box still fails, the caller receives the error.
+
 ### Hugging Face environment variables
 
 For Hugging Face references resolved through `libllama-common` (`b13171`), `kennembed` passes `llama.cpp`'s own environment variables through unchanged:
@@ -170,7 +213,7 @@ The server probes hardware once at startup and verifies each optional pack when 
 - **Apple silicon Macs:** text runs through `llama.cpp`'s bundled Metal build and image models use CoreML with CPU fallback for unsupported operations. On an M5 Max it embedded 2,048-token chunks at 15 to 22 per second, against under 1 per second on the CPU, and short inputs at about 310 per second, using a quarter of a CPU core.
 - **CPU fallback everywhere:** When no accelerated backend is installed or can open the model, text falls back to `llama.cpp`'s bundled CPU backend (`ggml-cpu`). The text engine name remains `"cpu"` (placement `"CPU (llama.cpp)..."`) and `Local.IsCPU()` reports `true` so callers can lower process priority when text runs on CPU. Base `llama.cpp` Vulkan on Linux x64 needs glibc 2.34 and libstdc++ from GCC 12, as in Ubuntu 22.04, Debian 12, and Fedora 36 or later. The server logs once which device runs each loaded model and, on the CPU, why no GPU could.
 
-On a GPU each loaded text model batches requests through its own cross-request queue. Each call to `llama.cpp` packs inputs from all waiting requests up to the runtime's token budget (1,024 on Apple silicon Metal and 1,536 on Linux/Windows Vulkan and CUDA, clamped to the model's context length), taking the first input of each new request before continuing with requests already underway. Two `llama.cpp` contexts run at once on GPU, so the CPU prepares one batch while the GPU runs the other. A new query therefore waits behind other new requests but not behind large indexing requests already running.
+On a GPU each loaded text model batches requests through its own cross-request queue. Each call to `llama.cpp` packs inputs from all waiting requests up to the runtime's token budget (1,024 on Apple silicon Metal and 1,536 on Linux/Windows Vulkan and CUDA, clamped to the model's context length), taking the first input of each new request before continuing with requests already underway. By default, two GPU calls can run at once across the server, so the CPU can prepare one batch while the GPU runs another. Each model picks the next inputs when a [GPU slot](#limit-work-on-a-shared-machine) becomes available. A new query can then run before an indexing request finishes.
 
 For the same input and GGUF, aim for at least 0.999 cosine similarity across CPU and GPU backends. Results vary with the model, input length and GPU kernels. For example, a 5,001-token input with Qwen3 Embedding 0.6B Q8_0 measured 0.998924 between CPU and AMD Vulkan on Linux. The default Nomic Embed Text v1.5 F16 tests require at least 0.9999 for both CPU versus GPU and batched versus single-input GPU runs.
 

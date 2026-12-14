@@ -105,6 +105,9 @@ func TestConfigFileErrors(t *testing.T) {
 	}{
 		{name: "missing default file is fine"},
 		{name: "missing --config file", explicit: true, wantCode: 2},
+		{name: "negative limit", body: "max_gpu_batches = -1", wantCode: 2},
+		{name: "fractional limit", body: "requests_per_second = 0.5", wantCode: 2},
+		{name: "boolean limit", body: "max_pending_tokens = false", wantCode: 2},
 		{name: "unknown key", body: "default_model = \"org/a:Q8_0\"\n", wantCode: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,4 +166,29 @@ func TestResolveLocalModel(t *testing.T) {
 	})
 	require.Equal(t, 0, code)
 	assert.Equal(t, gguf, strings.TrimSpace(stdout))
+}
+
+func TestThroughputSettings(t *testing.T) {
+	home := isolate(t)
+	writeConfig(t, filepath.Join(home, ".kenn", "kennembed.toml"), `
+max_gpu_batches = 3
+max_resident_models = 3
+max_concurrent_loads = 2
+max_pending_requests = 16
+max_pending_inputs = 100
+max_pending_tokens = 10000
+requests_per_second = 5
+`)
+	t.Setenv("KENNEMBED_MAX_GPU_BATCHES", "2")
+	t.Setenv("KENNEMBED_MAX_PENDING_INPUTS", "80")
+	var got embedserver.Options
+	code, _, stderr := execute(t, []string{"--max-gpu-batches=1", "--requests-per-second=0"}, capture(&got))
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, embedserver.Limits{
+		MaxGPUBatches: 1, MaxResidentModels: 3, MaxConcurrentLoads: 2, MaxPendingRequests: 16,
+		MaxPendingInputs: 80, MaxPendingTokens: 10000,
+	}, got.Limits)
+	t.Setenv("KENNEMBED_MAX_PENDING_INPUTS", "bad")
+	code, _, _ = execute(t, nil, capture(&got))
+	assert.Equal(t, 2, code)
 }

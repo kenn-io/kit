@@ -39,6 +39,9 @@ type batcher struct {
 	// ctx outlives any single request: a batch holds inputs from several.
 	ctx context.Context
 
+	gpu     slots
+	stop    chan struct{}
+	waiting bool
 	mu      sync.Mutex
 	pending []*batchJob
 	running int
@@ -62,7 +65,7 @@ type batchItem struct {
 }
 
 func newBatcher(ctx context.Context, e batchEngine) *batcher {
-	b := &batcher{engine: e, ctx: ctx}
+	b := &batcher{engine: e, ctx: ctx, stop: make(chan struct{})}
 	b.idle = sync.NewCond(&b.mu)
 	return b
 }
@@ -103,27 +106,55 @@ func (b *batcher) embed(ctx context.Context, ids [][]int) ([][]float32, error) {
 func (b *batcher) close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !b.closed {
+		close(b.stop)
+	}
 	b.closed = true
 	pending := b.pending
 	b.pending = nil
 	for _, job := range pending {
 		b.finishLocked(job, errBatcherClosed)
 	}
-	for b.running > 0 {
+	for b.running > 0 || b.waiting {
 		b.idle.Wait()
 	}
 }
 
-// startLocked launches workers while slots and queued inputs remain.
+// Take inputs only after a GPU slot is available. While waiting, canceled
+// jobs can leave the queue and a new query can still join the next batch.
 func (b *batcher) startLocked() {
-	for !b.closed && b.running < batchWorkers && len(b.pending) > 0 {
-		items := b.takeLocked()
-		if len(items) == 0 {
-			return
+	for !b.closed && !b.waiting && b.running < batchWorkers && len(b.pending) > 0 {
+		if b.gpu != nil {
+			select {
+			case b.gpu <- struct{}{}:
+			default:
+				b.waiting = true
+				go b.waitForGPU()
+				return
+			}
 		}
 		b.running++
-		go b.run(items)
+		go b.run(b.takeLocked())
 	}
+}
+
+func (b *batcher) waitForGPU() {
+	select {
+	case b.gpu <- struct{}{}:
+		b.mu.Lock()
+		if b.closed || len(b.pending) == 0 {
+			b.gpu.release()
+		} else {
+			b.running++
+			go b.run(b.takeLocked())
+		}
+	case <-b.stop:
+		b.mu.Lock()
+	}
+	b.waiting = false
+	b.startLocked()
+	b.idle.Broadcast()
+	b.mu.Unlock()
 }
 
 // takeLocked forms one batch, one input at a time, skipping requests whose
@@ -168,6 +199,7 @@ func (b *batcher) run(items []batchItem) {
 		ids[i] = item.job.ids[item.index]
 	}
 	vectors, err := b.engine.embedBatch(b.ctx, ids)
+	b.gpu.release()
 	if err == nil && len(vectors) != len(items) {
 		err = fmt.Errorf("embedding batch returned %d vectors, want %d", len(vectors), len(items))
 	}

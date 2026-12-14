@@ -122,6 +122,11 @@ type APIError struct {
 	Message    string
 }
 
+// kennembedBusyError distinguishes local backpressure without changing APIError.
+type kennembedBusyError struct{ *APIError }
+
+func (e *kennembedBusyError) Unwrap() error { return e.APIError }
+
 type requestLimitError struct{ err *APIError }
 
 func (e *requestLimitError) Error() string { return e.err.Error() }
@@ -129,6 +134,9 @@ func (e *requestLimitError) Error() string { return e.err.Error() }
 func (e *requestLimitError) Unwrap() error { return e.err }
 
 func publicError(err error) error {
+	if busy, ok := errors.AsType[*kennembedBusyError](err); ok {
+		return busy.APIError
+	}
 	if limited, ok := errors.AsType[*requestLimitError](err); ok {
 		return limited.err
 	}
