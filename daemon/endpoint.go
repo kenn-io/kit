@@ -172,6 +172,30 @@ func (e Endpoint) BaseURL() string {
 	return "http://" + e.Address
 }
 
+// LocalBaseURL returns a TCP URL to advertise to local clients. Wildcard
+// hosts become loopback addresses because proxies may capture wildcard URLs;
+// the endpoint's bind address remains unchanged.
+func (e Endpoint) LocalBaseURL() (string, error) {
+	if e.Network != NetworkTCP {
+		return "", fmt.Errorf("local base URL requires a TCP endpoint, got %q", e.Network)
+	}
+	host, port, err := net.SplitHostPort(e.Address)
+	if err != nil {
+		return "", fmt.Errorf("invalid TCP endpoint address %q: %w", e.Address, err)
+	}
+	ip := net.ParseIP(host)
+	if host == "" || (ip != nil && ip.IsUnspecified()) {
+		if host == "" || ip.To4() != nil {
+			host = "127.0.0.1"
+		} else {
+			host = "::1"
+		}
+	} else if strings.Contains(host, ":") {
+		host = strings.ReplaceAll(host, "%", "%25")
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
+}
+
 // Port returns the TCP port, or 0 for non-TCP endpoints.
 func (e Endpoint) Port() int {
 	if e.IsUnix() {

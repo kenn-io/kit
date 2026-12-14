@@ -55,6 +55,7 @@ require (
 	go.uber.org/fx v1.24.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
+	golang.org/x/net v0.64.0
 	golang.org/x/perf v0.0.0-20261117185222-4febdb082b2c
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
@@ -186,7 +187,6 @@ require (
 	go.uber.org/zap v1.28.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/exp/typeparams v0.0.0-20260908205506-85c1c2202aba // indirect
-	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/genproto v0.0.0-20261012220534-4341edf3f941 // indirect
