@@ -1,6 +1,6 @@
 //go:build windows
 
-package embedgpu
+package gpuprobe
 
 import (
 	"context"
@@ -9,12 +9,14 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"go.kenn.io/kit/internal/embedgpu"
 )
 
 // Probe enumerates Windows GPU vendors and CUDA devices without loading ONNX
 // Runtime or a model. The caller runs this in a disposable process with a
 // timeout: driver calls cannot be canceled.
-func Probe(ctx context.Context) Report {
+func Probe(ctx context.Context) embedgpu.Report {
 	vendors := dxgiVendors()
 	driver := cudaDriver{windows.NewLazySystemDLL("nvcuda.dll")}
 	api := cudaAPI{
@@ -129,7 +131,7 @@ func comCall(object *dxgiObject, method int, args ...uintptr) uintptr {
 	return result
 }
 
-func dxgiVendors() []Vendor {
+func dxgiVendors() []embedgpu.Vendor {
 	// IDXGIFactory1 GUID from dxgi.h.
 	factoryID := windows.GUID{Data1: 0x770aae78, Data2: 0xf26f, Data3: 0x4dba, Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
 	create := windows.NewLazySystemDLL("dxgi.dll").NewProc("CreateDXGIFactory1")
@@ -142,7 +144,7 @@ func dxgiVendors() []Vendor {
 		return nil
 	}
 	defer comCall(factory, 2)
-	var vendors []Vendor
+	var vendors []embedgpu.Vendor
 	for i := 0; ; i++ {
 		var adapter *dxgiObject
 		hr := comCall(factory, 12, uintptr(i), uintptr(unsafe.Pointer(&adapter))) // EnumAdapters1
@@ -155,7 +157,7 @@ func dxgiVendors() []Vendor {
 		if int32(hr) < 0 || desc.flags&2 != 0 { // skip DXGI_ADAPTER_FLAG_SOFTWARE
 			continue
 		}
-		vendors = append(vendors, Vendor{
+		vendors = append(vendors, embedgpu.Vendor{
 			VendorID: desc.vendor,
 			Name:     windows.UTF16ToString(desc.description[:]),
 		})
