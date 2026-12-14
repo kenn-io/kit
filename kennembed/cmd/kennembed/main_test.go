@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/hometest"
 	"go.kenn.io/kit/internal/embedgpu"
 	"go.kenn.io/kit/kennembed/embedserver"
+	"go.kenn.io/kit/provenance"
 )
 
 // execute runs kennembed with args in an isolated home and environment, so
@@ -140,6 +141,21 @@ func TestServeErrorExitsOneWithoutReprinting(t *testing.T) {
 	})
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stderr, "Serve owns returned-error printing")
+}
+
+func TestVersionJSON(t *testing.T) {
+	home := isolate(t)
+	writeConfig(t, filepath.Join(home, ".kenn", "kennembed.toml"), "not toml [")
+	code, stdout, stderr := execute(t, []string{"--version-json"}, func(context.Context, embedserver.Options) error {
+		require.Fail(t, "--version-json must not serve")
+		return nil
+	})
+	require.Equal(t, 0, code, stderr)
+	var info provenance.Info
+	require.NoError(t, json.Unmarshal([]byte(stdout), &info))
+	assert.Equal(t, provenance.SchemaVersion, info.SchemaVersion)
+	assert.Empty(t, info.Distribution, "developer builds are not release bundles")
+	assert.True(t, info.BuildTime.IsZero(), "source time is not a build time")
 }
 
 func TestProbeGPU(t *testing.T) {

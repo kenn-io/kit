@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedassets"
 	"go.kenn.io/kit/internal/embedtest"
+	"go.kenn.io/kit/provenance"
 	"go.kenn.io/kit/selfupdate"
 )
 
@@ -38,10 +39,32 @@ func TestBundleNativeParity(t *testing.T) {
 	} else {
 		require.NoError(t, selfupdate.ExtractTarGz(archive, bundle))
 	}
+	executable := filepath.Join(bundle, embedassets.ExecutableName())
+	t.Run("provenance", func(t *testing.T) {
+		tag := os.Getenv("RELEASE_TAG")
+		if tag == "" {
+			t.Skip("not a bundle workflow build")
+		}
+		source, err := time.Parse(time.RFC3339, os.Getenv("KIT_EMBED_TEST_SOURCE_TIME"))
+		require.NoError(t, err)
+		require.NoError(t, provenance.Check(t.Context(), executable, []string{"--version-json"}, provenance.Info{
+			SchemaVersion: provenance.SchemaVersion,
+			Version:       strings.TrimPrefix(tag, "kennembed/v"),
+			Commit:        os.Getenv("GITHUB_SHA"),
+			SourceTime:    source,
+			Distribution:  os.Getenv("RELEASE_DISTRIBUTION"),
+		}))
+	})
+	t.Run("inference", func(t *testing.T) {
+		runNativeBundle(t, bundle, executable, dir)
+	})
+}
+
+func runNativeBundle(t *testing.T, bundle, executable, dir string) {
+	t.Helper()
 	for _, name := range embedassets.NativeFiles() {
 		require.FileExists(t, filepath.Join(bundle, name))
 	}
-	executable := filepath.Join(bundle, embedassets.ExecutableName())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	args := []string{"--data-dir", dir}

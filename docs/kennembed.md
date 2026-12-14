@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T13:53:12Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T15:49:49Z" }
 ---
 
 # Installing the local embedding server
@@ -245,5 +245,7 @@ The command and server live in the nested Go module `go.kenn.io/kit/kennembed`. 
 2. To adopt the release in Kit, review the generated `bundles.go` against the release assets and checksums and replace `internal/embedassets/bundles.go` with it. Check a fresh install before releasing Kit. The installer downloads the selected archive directly and verifies its size and SHA-256. Only the version portion of the tag appears in the local cache directory.
 
 The current pin, [kennembed/v0.2.0](https://github.com/kenn-io/kit/releases/tag/kennembed/v0.2.0), serves protocol 2 and supports `--resolve-model`.
+
+Run `kennembed --version-json` to inspect a bundle without starting the server or loading its configuration. The bundle workflow checks this record after extracting the native archive. It reports the version without the `v`, the full commit, the source revision’s timestamp (not the build time), and the distribution: `github-release` for tags or `github-artifact` for pull request builds. Developer builds omit the distribution and bundle version.
 
 The workflow builds the selected tag's exact source, checks its embedded source revision, and exercises its native executable. It packages Linux (`amd64`, `arm64`), macOS (`arm64`), and Windows (`amd64`, `arm64`) with ONNX Runtime (for faces), the pinned `llama.cpp` `b13171` libraries (`libllama`, `libllama-common`, `libggml`, `libggml-cpu`, and Metal or Vulkan backends), the compiled `libkennembed-hf` C shim library, and distribution notices. Optional NVIDIA GPU packs (`nvidia-trtrtx` for faces and `llama-cuda` for text) download on demand and are not staged into release archives. Pull requests build and exercise their checked-out candidate as workflow artifacts. No bundle workflow is required for unrelated kit releases.

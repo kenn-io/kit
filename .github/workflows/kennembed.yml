@@ -7,6 +7,7 @@ permissions:
   contents: read
 env:
   RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || 'kennembed/v0.1.0' }}
+  RELEASE_DISTRIBUTION: ${{ github.event_name == 'push' && 'github-release' || 'github-artifact' }}
 jobs:
   bundle:
     strategy:
@@ -39,10 +40,14 @@ jobs:
       - name: Build both architectures and package runtime dependencies
         shell: python
         run: |
-          import os, pathlib, platform, shutil, subprocess
+          import os, pathlib, platform, re, shutil, subprocess
           version = os.environ['RELEASE_TAG'].removeprefix('kennembed/v')
           target = os.environ['TARGET_OS']
           revision = os.environ['GITHUB_SHA']
+          source_time = subprocess.check_output(['git', 'show', '-s', '--format=%cI', revision], text=True).strip()
+          if not re.fullmatch(r'[0-9A-Za-z.+-]+', version):
+              raise ValueError('invalid kennembed version')
+          stamps = f"-X main.bundleVersion={version} -X main.bundleDistribution={os.environ['RELEASE_DISTRIBUTION']}"
           native_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'amd64'
           # Keep the checkout clean for VCS metadata on the second build.
           output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'dist'
@@ -52,7 +57,7 @@ jobs:
               bundle = pathlib.Path(os.environ['RUNNER_TEMP']) / ('kennembed-' + arch) / 'bundle'
               staged_library = subprocess.check_output(['python', '.github/scripts/stage-onnx.py', '--os', target, '--arch', arch, '--output', str(bundle), '--cache-dir', os.environ['RUNNER_TEMP']], text=True).strip()
               executable = bundle / ('kennembed.exe' if target == 'windows' else 'kennembed')
-              subprocess.run(['go', 'build', '-trimpath', '-buildvcs=true', '-o', str(executable), './cmd/kennembed'], env=dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0', GOWORK='off'), cwd='kennembed', check=True)
+              subprocess.run(['go', 'build', '-trimpath', '-buildvcs=true', '-ldflags', stamps, '-o', str(executable), './cmd/kennembed'], env=dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0', GOWORK='off'), cwd='kennembed', check=True)
               metadata = subprocess.check_output(['go', 'version', '-m', str(executable)], text=True)
               if ('vcs.revision=' + revision not in metadata or 'vcs.modified=false' not in metadata):
                   raise RuntimeError('bundle source does not match the selected tag')
@@ -62,6 +67,7 @@ jobs:
               if arch == native_arch:
                   with open(os.environ['GITHUB_ENV'], 'a') as env:
                       # The bundle test installs from the final archive, not this staging directory.
+                      env.write('KIT_EMBED_TEST_SOURCE_TIME=' + source_time + '\n')
                       env.write('KIT_EMBED_TEST_ARCHIVE=' + str(pathlib.Path(archive).resolve()) + '\n')
                       env.write('KIT_EMBED_TEST_LIBRARY=' + staged_library + '\n')
                       env.write('KIT_EMBED_TEST_DIR=' + str(bundle.parent / 'model') + '\n')
