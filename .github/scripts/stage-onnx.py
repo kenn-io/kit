@@ -249,6 +249,11 @@ if (args.os, args.arch) in llama:
                 if info.is_dir():
                     continue
                 member_path = posixpath.normpath(info.filename)
+                # b13171 frees aligned AMX buffers with free() on Windows
+                # (ggml-org/llama.cpp#33655). Let ggml select the next CPU
+                # variant on Sapphire Rapids until the pinned build is fixed.
+                if member_path == 'ggml-cpu-sapphirerapids.dll':
+                    continue
                 out_name = renames.get(member_path)
                 if out_name is None and '/' not in member_path and (member_path == 'ggml-cpu.dll' or (member_path.startswith('ggml-cpu-') and member_path.endswith('.dll'))):
                     out_name = member_path
