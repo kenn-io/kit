@@ -1,0 +1,294 @@
+package a
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"fixturetest"
+)
+
+type agent struct {
+	recordPath string
+	wg         sync.WaitGroup
+}
+
+// newAgent registers a cleanup that waits for background saves.
+func newAgent(t *testing.T) *agent {
+	a := &agent{}
+	t.Cleanup(a.wg.Wait)
+	return a
+}
+
+func openDB(t *testing.T) *DB {
+	db, _ := Open(t.TempDir())
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// The directory is created after the agent, so Go removes it first.
+func TestLateTempDir(t *testing.T) {
+	a := newAgent(t)
+	a.recordPath = filepath.Join(t.TempDir(), "session.json") // want `t.TempDir is called after the cleanup registered at line 33 for a, so Go removes the directory while a still uses it; call t.TempDir before line 33`
+}
+
+func TestTempDirFirst(t *testing.T) {
+	recordPath := filepath.Join(t.TempDir(), "session.json")
+	a := newAgent(t)
+	a.recordPath = recordPath
+}
+
+func TestLateTempDirThroughVariable(t *testing.T) {
+	w := fixturetest.Indirect(t)
+	dir := t.TempDir() // want `t.TempDir is called after the cleanup registered at line 44 for w`
+	w.Dir = dir
+}
+
+func TestLateTempDirInLiteral(t *testing.T) {
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	*srv = Server{dir: t.TempDir()} // want `t.TempDir is called after the cleanup registered at line 51 for srv`
+}
+
+// A defer runs before every cleanup, so the store closes under the server.
+func TestDeferClosesBeforeCleanupStops(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	defer db.Close() // want `defer releases db before the cleanup registered at line 60 stops srv, which uses it; release it in a t.Cleanup registered before line 60`
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+}
+
+func TestDeferInLiteral(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	defer func() { _ = db.Close() }() // want `defer releases db before the cleanup registered at line 67`
+	srv := NewServer(db)
+	t.Cleanup(func() { srv.Close() })
+}
+
+func TestCleanupClosesFirst(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	t.Cleanup(func() { _ = db.Close() })
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+}
+
+func TestCleanupClosesTooLate(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { _ = db.Close() }) // want `this cleanup releases db before the cleanup registered at line 80 stops srv, which uses it; register it before line 80`
+}
+
+func TestHelperOpensTooLate(t *testing.T) {
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	db := openDB(t) // want `openDB\(\) registers a cleanup that runs before the cleanup registered at line 86 stops srv, which uses db; call it before line 86`
+	srv.db = db
+}
+
+func TestHelperOpensFirst(t *testing.T) {
+	db := openDB(t)
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+}
+
+// A goroutine that writes into the directory, waited on by an earlier cleanup.
+func TestGoroutineWaitedTooEarly(t *testing.T) {
+	done := make(chan struct{})
+	t.Cleanup(func() { <-done })
+	dir := t.TempDir() // want `t.TempDir is called after the cleanup registered at line 100 for done`
+	go func() {
+		defer close(done)
+		_ = os.WriteFile(filepath.Join(dir, "x"), nil, 0o600)
+	}()
+}
+
+func TestServeReceiver(t *testing.T) {
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	db := openDB(t) // want `openDB\(\) registers a cleanup that runs before the cleanup registered at line 110 stops srv, which uses db`
+	go srv.Serve(t.Context(), db)
+}
+
+// Negative cases.
+
+// A path a method consumes during the call is not kept by the receiver.
+func TestMethodConsumesPath(t *testing.T) {
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	_ = srv.Publish(filepath.Join(t.TempDir(), "pack"))
+}
+
+// A cleanup that restores a package variable owns it; the restore is not a component.
+func TestRestorePackageVar(t *testing.T) {
+	old := Home
+	t.Cleanup(func() { Home = old })
+	Home = t.TempDir()
+}
+
+// A string read from a server is not the server.
+func TestServerURL(t *testing.T) {
+	srv := &Server{}
+	defer srv.Close()
+	p := &Proxy{upstream: srv.dir + "/x"}
+	t.Cleanup(func() { _ = p.Close() })
+}
+
+// Closing a value its own helper registered a cleanup for is the owner's order.
+func TestCloseOwnHelperResult(t *testing.T) {
+	db := openDB(t)
+	defer db.Close()
+}
+
+// Canceling a context is how a component is told to stop.
+func TestDeferCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	go srv.Serve(ctx, nil)
+}
+
+// Defers among themselves are not ordered by this check.
+func TestDeferOrder(t *testing.T) {
+	srv := &Server{}
+	defer srv.Close()
+	db, _ := Open(t.TempDir())
+	defer db.Close()
+	srv.db = db
+}
+
+// A helper that only creates a directory registers no stop.
+func TestScratchHelper(t *testing.T) {
+	dir := fixturetest.Scratch(t)
+	w := &fixturetest.Worker{Dir: dir}
+	_ = w
+}
+
+// Subtest cleanups run when the subtest ends, before the parent's.
+func TestSubtest(t *testing.T) {
+	w := fixturetest.NewWorker(t)
+	t.Run("sub", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = dir
+	})
+	_ = w
+}
+
+type tb interface {
+	Cleanup(func())
+	TempDir() string
+}
+
+// A local interface with the testing signatures counts too.
+func helperOnInterface(t tb) {
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	srv.dir = t.TempDir() // want `t.TempDir is called after the cleanup registered at line 188 for srv`
+}
+
+// A callback passed to a method runs during the call.
+func TestCallbackConsumed(t *testing.T) {
+	srv := &Server{}
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	srv.Handle(func() { _ = os.WriteFile(filepath.Join(dir, "x"), nil, 0o600) })
+}
+
+// Reopening into the same variable: the cleanup closes the new value.
+func TestReopenedVariable(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	db, _ = Open(t.TempDir())
+	t.Cleanup(func() { _ = db.Close() })
+}
+
+// A task handed to a WaitGroup runs in the background until Wait returns.
+func TestWaitGroupTask(t *testing.T) {
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	dir := t.TempDir() // want `t.TempDir is called after the cleanup registered at line 212 for wg`
+	wg.Go(func() { _ = os.WriteFile(filepath.Join(dir, "x"), nil, 0o600) })
+}
+
+func captureOutput(t *testing.T, run func()) string {
+	t.Cleanup(func() {})
+	run()
+	return ""
+}
+
+// A helper returning only a string consumed its callback during the call.
+func TestCaptureHelper(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	defer db.Close()
+	_ = captureOutput(t, func() { _ = db })
+}
+
+// A function value runs only when called.
+func TestFuncValueIsNotAComponent(t *testing.T) {
+	srv := &Server{}
+	release := func() { srv.Close() }
+	t.Cleanup(release)
+	t.Cleanup(srv.Close)
+}
+
+// Reassigning a component variable later must not hide a bug on the earlier value.
+func TestReassignedComponentKeepsEarlierUse(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { _ = db.Close() }) // want `this cleanup releases db before the cleanup registered at line 242 stops srv, which uses it; register it before line 242`
+	srv = NewServer(db)
+	_ = srv
+}
+
+// Registrations in mutually exclusive branches never both run.
+func TestMutuallyExclusiveIfElse(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	if len(t.Name()) > 0 {
+		t.Cleanup(srv.Close)
+	} else {
+		t.Cleanup(func() { _ = db.Close() })
+	}
+}
+
+func TestMutuallyExclusiveSwitch(t *testing.T) {
+	db, _ := Open(t.TempDir())
+	srv := NewServer(db)
+	switch t.Name() {
+	case "a":
+		t.Cleanup(srv.Close)
+	case "b":
+		defer db.Close()
+	}
+}
+
+func startWithDB(t *testing.T, db *DB) *Server {
+	srv := NewServer(db)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Inner helper call runs before outer helper call, so db closes after srv stops.
+func TestNestedHelperCallOrder(t *testing.T) {
+	_ = startWithDB(t, openDB(t))
+}
+
+// The first TempDir already registered cleanup for the shared parent.
+func TestSharedTempDirParent(t *testing.T) {
+	_ = t.TempDir()
+	w := newAgent(t)
+	w.recordPath = t.TempDir()
+}
+
+func TestConditionalTempDir(t *testing.T) {
+	if testing.Short() {
+		_ = t.TempDir()
+	}
+	w := newAgent(t)
+	w.recordPath = t.TempDir() // want "t.TempDir is called after"
+}

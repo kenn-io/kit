@@ -36,7 +36,7 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   `benchtest`, `sleeptest`, `deadlinetest`, and `testifyhelper` helper
   recommendations, all Go files for `testifyhelper` canonical names, plus
   `testutil` and `*test` helper packages for `sleeptest` unless
-  `helper-packages` is off; non-test files for `nohttpmux`, `errtext` unless
+  `helper-packages` is off and always for `cleanuporder`; non-test files for `nohttpmux`, `errtext` unless
   `include-tests` is set). Path policy beyond that belongs in golangci
   exclusions, not in analyzer code.
 - `benchtest`, `sleeptest`, and `deadlinetest` share one bubble detector
@@ -84,6 +84,16 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   result. Do not widen either to an exit after which the error can still be
   read: a variable that outlives its loop, a named result, or a variable a
   closure reads.
+- `cleanuporder` orders teardown within one function body (skipping mutually
+  exclusive `if`/`else`, `switch`, and `select` arms, and leaving `defer`s
+  unordered among themselves because derived handles such as `cmd.StdinPipe()`
+  may close after the parent process stops) and follows uses through
+  assignments, field stores, sends, goroutines, and WaitGroup tasks, per value
+  of a variable. Method arguments other than channels do not count as uses:
+  callbacks and paths are consumed during the call, and counting them made most
+  consumer findings false. Its `registersCleanup` fact marks helpers that call
+  `Cleanup` (not only `TempDir`) on a testing value; package `testing` methods
+  such as `Setenv` are not helpers.
 - Baseline entries match one occurrence each. Render literal selectors as
   anchored regexes and check counts against a complete, unsuppressed report.
   Keep an empty list for an adopted rule after its last entry is removed.

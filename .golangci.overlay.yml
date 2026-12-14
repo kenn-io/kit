@@ -6,6 +6,12 @@ linters:
     # iterations.
     - fatcontext
   settings:
+    custom:
+      kennlint:
+        settings:
+          # Test teardown must stop a component before removing what it uses.
+          enable:
+            - cleanuporder
     importas:
       alias:
         - pkg: go.kenn.io/kit/git/cmd

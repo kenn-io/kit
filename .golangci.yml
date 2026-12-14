@@ -150,6 +150,9 @@ linters:
             enabled: true
           errtext:
             include-tests: false
+          # Test teardown must stop a component before removing what it uses.
+          enable:
+            - cleanuporder
   exclusions:
     generated: lax
     presets:
