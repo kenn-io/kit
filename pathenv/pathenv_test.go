@@ -17,9 +17,9 @@ import (
 
 func setupRead(t *testing.T, read func() (string, error)) {
 	t.Helper()
-	original := systempath.TestRead
-	systempath.TestRead = read
-	t.Cleanup(func() { systempath.TestRead = original })
+	original := systempath.ReadOverride
+	systempath.ReadOverride = read
+	t.Cleanup(func() { systempath.ReadOverride = original })
 }
 
 func TestLookPathDoesNotRefreshInTests(t *testing.T) {

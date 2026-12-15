@@ -13,7 +13,7 @@ import (
 func TestCommandContextReportsRefreshError(t *testing.T) {
 	if os.Getenv("KIT_CONSOLE_REFRESH_CHILD") == "1" {
 		failure := errors.New("refresh failed")
-		systempath.TestRead = func() (string, error) { return "", failure }
+		systempath.ReadOverride = func() (string, error) { return "", failure }
 		t.Setenv("PATH", t.TempDir())
 		cmd := CommandContext(t.Context(), "kit-missing-console-tool")
 		require.ErrorIs(t, cmd.Run(), failure)

@@ -2,18 +2,18 @@ package systempath
 
 import "testing"
 
-// TestRead overrides the system reader in tests.
-var TestRead func() (string, error)
+// ReadOverride overrides the system reader in tests.
+var ReadOverride func() (string, error)
 
 // Read returns the current user's system PATH.
 func Read() (string, error) {
-	if TestRead != nil {
-		return TestRead()
+	if ReadOverride != nil {
+		return ReadOverride()
 	}
 	return read()
 }
 
 // AutomaticRefreshEnabled keeps test processes isolated from the host PATH.
 func AutomaticRefreshEnabled() bool {
-	return !testing.Testing() || TestRead != nil
+	return !testing.Testing() || ReadOverride != nil
 }
