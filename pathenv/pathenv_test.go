@@ -22,13 +22,17 @@ func setupRead(t *testing.T, read func() (string, error)) {
 	t.Cleanup(func() { systempath.Read = original })
 }
 
+func executableName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
 func TestLookPathFindsNewTool(t *testing.T) {
 	startup := t.TempDir()
 	installed := t.TempDir()
-	name := "kit-pathenv-test"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
+	name := executableName("kit-pathenv-test")
 	file := filepath.Join(installed, name)
 	require.NoError(t, os.WriteFile(file, []byte("fixture"), 0o700))
 	existing := filepath.Join(startup, name)
@@ -50,10 +54,7 @@ func TestLookPathFindsNewTool(t *testing.T) {
 func TestLookPathFindsToolInstalledAfterOtherMiss(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	installed := t.TempDir()
-	name := "kit-new-tool"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
+	name := executableName("kit-new-tool")
 	file := filepath.Join(installed, name)
 	reads := 0
 	system := ""
