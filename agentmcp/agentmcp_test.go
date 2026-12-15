@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"go.kenn.io/kit/agentmcp"
+	"go.kenn.io/kit/internal/systempath"
 )
 
 func TestMain(m *testing.M) {
@@ -41,6 +42,7 @@ func TestMain(m *testing.M) {
 		fmt.Print(response)
 		os.Exit(0)
 	}
+	systempath.Read = func() (string, error) { return "", nil }
 	os.Exit(m.Run())
 }
 

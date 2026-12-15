@@ -38,6 +38,7 @@ behavior, or provider workflows live here.
   background daemons behind CLI tools, and `lifecycle` runs the start and
   stop hooks of an [fx](https://pkg.go.dev/go.uber.org/fx) application so a
   process releases its database, locks, and listeners on every exit path.
+  `pathenv` finds tools installed after a Windows daemon started.
 - **Add embeddings and vector search.** `embedclient`, `embedconfig`,
   `embedfit`, `embedlocal`, `embedmodel`, and [`kennembed/embedserver`](docs/kennembed.md) cover endpoints,
   token budgets, and a local embedding server; `vector` searches the

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/internal/codexapp/testserver"
+	"go.kenn.io/kit/internal/systempath"
 )
 
 func TestMain(m *testing.M) {
@@ -26,6 +27,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(runHelper())
 	}
+	systempath.Read = func() (string, error) { return "", nil }
 	os.Exit(m.Run())
 }
 

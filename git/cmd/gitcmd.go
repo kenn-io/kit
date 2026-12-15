@@ -29,6 +29,7 @@ import (
 
 	gitenv "go.kenn.io/kit/git/env"
 	"go.kenn.io/kit/git/internal/shellquote"
+	"go.kenn.io/kit/pathenv"
 )
 
 // Config is one temporary git config entry injected through GIT_CONFIG_* env.
@@ -217,6 +218,13 @@ func (b *outputBuffer) Write(p []byte) (int, error) {
 
 func gitCommand(ctx context.Context, hideConsoleWindow bool, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...) //nolint:forbidigo // prepareGitCommand hides it unless a credential prompt needs the console
+	if errors.Is(cmd.Err, exec.ErrNotFound) {
+		if _, err := pathenv.LookPath("git"); err == nil {
+			cmd = exec.CommandContext(ctx, "git", args...) //nolint:forbidigo // retry after refreshing PATH
+		} else {
+			cmd.Err = err
+		}
+	}
 	cmd.WaitDelay = gitCommandWaitDelay
 	prepareGitCommand(cmd, hideConsoleWindow)
 	return cmd

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"go.kenn.io/kit/pathenv"
 )
 
 const (
@@ -1021,6 +1023,9 @@ func runSSHCommand(
 	executable string,
 	arguments []string,
 ) (int, error) {
+	if _, err := pathenv.LookPath(executable); err != nil {
+		return -1, err
+	}
 	cmd := exec.CommandContext(ctx, executable, arguments...) //nolint:forbidigo // interactive: BatchMode=no connections prompt on the console
 	err := cmd.Run()
 	if err == nil {
