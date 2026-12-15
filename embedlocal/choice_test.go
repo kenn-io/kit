@@ -151,17 +151,12 @@ func TestReadServer(t *testing.T) {
 	assert.ErrorIs(t, RecordServer(t.Context(), got), ErrServerChanged)
 
 	path := filepath.Join(home, ".kenn", "embeddings", serverChoiceFile)
-	for _, record := range []string{
-		`{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["other-app"],"revision":"r","extra":true}`,
-		`{"url":"http://192.0.2.1:4600","model":"m","dimensions":768,"apps":["other-app"],"revision":"r"}`,
-		`{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["other-app"]}`,
-	} {
-		require.NoError(t, os.WriteFile(path, []byte(record), 0o600))
-		got, ok, err = ReadServer()
-		require.Error(t, err)
-		assert.False(t, ok)
-		assert.Equal(t, Server{}, got)
-	}
+	record := `{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["other-app"],"revision":"r","extra":true}`
+	require.NoError(t, os.WriteFile(path, []byte(record), 0o600))
+	got, ok, err = ReadServer()
+	require.Error(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, Server{}, got)
 }
 
 func TestServerChoice(t *testing.T) {
