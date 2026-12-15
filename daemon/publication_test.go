@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,14 +54,16 @@ func TestPublicationReplacementAndRefresh(t *testing.T) {
 			rec := RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}
 			oldCleanup, err := store.Publish(rec, token)
 			require.NoError(err)
-			cleanup, err := store.Publish(rec, token)
+			cleanup, err := store.Publish(rec, token, WithTokenPrefix("listener-"))
 			require.NoError(err)
 			require.NoError(oldCleanup())
 			records, err := store.List()
 			require.NoError(err)
 			require.Len(records, 1)
 			if token != "" {
-				body, err := os.ReadFile(records[0].Metadata["token_path"])
+				tokenPath := records[0].Metadata["token_path"]
+				require.True(strings.HasPrefix(filepath.Base(tokenPath), "listener-"), tokenPath)
+				body, err := os.ReadFile(tokenPath)
 				require.NoError(err)
 				require.Equal(token, string(body))
 			} else {
@@ -104,15 +107,17 @@ func TestPublicationInvalidInputDoesNotPrepareDirectory(t *testing.T) {
 		name   string
 		prefix string
 		rec    RuntimeRecord
+		opts   []PublishOption
 	}{
-		{"address", "mcp", RuntimeRecord{PID: os.Getpid()}},
-		{"pid", "mcp", RuntimeRecord{Address: "localhost:1234"}},
-		{"prefix", "bad/name", RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}},
+		{"address", "mcp", RuntimeRecord{PID: os.Getpid()}, nil},
+		{"pid", "mcp", RuntimeRecord{Address: "localhost:1234"}, nil},
+		{"prefix", "bad/name", RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, nil},
+		{"token prefix", "mcp", RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, []PublishOption{WithTokenPrefix("bad/name")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			dir := filepath.Join(t.TempDir(), "missing")
-			cleanup, err := (RuntimeStore{Dir: dir, Prefix: tc.prefix}).Publish(tc.rec, "synthetic-token")
+			cleanup, err := (RuntimeStore{Dir: dir, Prefix: tc.prefix}).Publish(tc.rec, "synthetic-token", tc.opts...)
 			require.Error(err)
 			require.Nil(cleanup)
 			_, err = os.Stat(dir)
@@ -120,7 +125,7 @@ func TestPublicationInvalidInputDoesNotPrepareDirectory(t *testing.T) {
 			if runtime.GOOS != "windows" {
 				require.NoError(os.Mkdir(dir, 0o755))
 				require.NoError(os.Chmod(dir, 0o755))
-				_, err = (RuntimeStore{Dir: dir, Prefix: tc.prefix}).Publish(tc.rec, "synthetic-token")
+				_, err = (RuntimeStore{Dir: dir, Prefix: tc.prefix}).Publish(tc.rec, "synthetic-token", tc.opts...)
 				require.Error(err)
 				info, err := os.Stat(dir)
 				require.NoError(err)
@@ -254,6 +259,7 @@ func TestPublicationCleanupDoesNotRemoveReusedTokenPath(t *testing.T) {
 	require.NoError(err)
 	require.Len(records, 1)
 	tokenPath := records[0].Metadata["token_path"]
+	require.True(strings.HasPrefix(filepath.Base(tokenPath), "daemon-token-"), tokenPath)
 	require.NoError(cleanup())
 	require.NoError(os.WriteFile(tokenPath, []byte("replacement-token"), 0o600))
 	require.NoError(cleanup())

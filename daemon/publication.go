@@ -7,10 +7,26 @@ import (
 	"maps"
 	"os"
 
+	"go.kenn.io/kit/fsname"
 	"go.kenn.io/kit/safefileio"
 )
 
 const publicationIDKey = "publication_id"
+
+type publishOptions struct {
+	tokenPrefix string
+}
+
+// PublishOption configures RuntimeStore.Publish.
+type PublishOption func(*publishOptions)
+
+// WithTokenPrefix sets the literal filename prefix before the random suffix
+// of a private token file. It defaults to the store prefix followed by "-token-".
+func WithTokenPrefix(prefix string) PublishOption {
+	return func(opts *publishOptions) {
+		opts.tokenPrefix = prefix
+	}
+}
 
 // Publish writes a runtime record and, when token is nonempty, a private token
 // file referenced by its token_path metadata. The returned function removes
@@ -18,9 +34,16 @@ const publicationIDKey = "publication_id"
 // record updates for the same PID. The publication_id and token_path metadata
 // keys are reserved; record updates must preserve them.
 // A failure after the record is published does not restore an earlier record.
-func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, error) {
+func (s RuntimeStore) Publish(rec RuntimeRecord, token string, options ...PublishOption) (func() error, error) {
 	if _, err := s.recordPath(rec); err != nil {
 		return nil, err
+	}
+	opts := publishOptions{tokenPrefix: s.prefix() + "-token-"}
+	for _, option := range options {
+		option(&opts)
+	}
+	if err := fsname.Check(opts.tokenPrefix); err != nil {
+		return nil, fmt.Errorf("publication token prefix: %w", err)
 	}
 	if err := s.prepareFile(""); err != nil {
 		return nil, err
@@ -33,7 +56,7 @@ func (s RuntimeStore) Publish(rec RuntimeRecord, token string) (func() error, er
 	delete(rec.Metadata, "token_path")
 	var tokenPath string
 	if token != "" {
-		file, err := safefileio.CreatePrivateTemp(s.Dir, "mcp-token-*")
+		file, err := safefileio.CreatePrivateTemp(s.Dir, opts.tokenPrefix)
 		if err != nil {
 			return nil, fmt.Errorf("create publication token: %w", err)
 		}
