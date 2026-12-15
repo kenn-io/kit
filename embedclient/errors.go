@@ -6,13 +6,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedmodel"
+	"go.kenn.io/kit/httpretry"
 )
 
 // ErrInvalidVector reports that the provider returned a vector that failed
@@ -198,9 +198,10 @@ func newAPIError(resp *http.Response, api embedconfig.API) error {
 	if len(body) > maxErrorBody {
 		body = body[:maxErrorBody]
 	}
+	retryAfter, _ := httpretry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now(), 0)
 	err := &APIError{
 		StatusCode: resp.StatusCode,
-		RetryAfter: retryAfter(resp.Header.Get("Retry-After")),
+		RetryAfter: retryAfter,
 		Reason:     classifyFailure(resp.StatusCode, body),
 	}
 	code, message := errorDetail(body)
@@ -226,24 +227,6 @@ func guidanceText(message string) string {
 		return r
 	}, message)
 	return strings.Join(strings.Fields(message), " ")
-}
-
-func retryAfter(header string) time.Duration {
-	header = strings.TrimSpace(header)
-	if header == "" {
-		return 0
-	}
-	if seconds, err := strconv.Atoi(header); err == nil && seconds >= 0 {
-		return time.Duration(seconds) * time.Second
-	}
-	when, err := http.ParseTime(header)
-	if err != nil {
-		return 0
-	}
-	if delay := time.Until(when); delay > 0 {
-		return delay
-	}
-	return 0
 }
 
 func classifyTransport(err error) error {

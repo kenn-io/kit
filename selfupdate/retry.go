@@ -7,11 +7,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+
+	"go.kenn.io/kit/httpretry"
 )
 
 // statusExpiredRedirect is returned by GitHub's release CDN when a signed
@@ -87,20 +87,6 @@ func checksumInvalidContent(err error) bool {
 }
 
 func checksumRetryAfter(header string) time.Duration {
-	header = strings.TrimSpace(header)
-	if header == "" {
-		return 0
-	}
-	seconds, err := strconv.ParseInt(header, 10, 64)
-	if err == nil {
-		return time.Duration(min(max(seconds, 0), 10)) * time.Second
-	}
-	if errors.Is(err, strconv.ErrRange) && header[0] != '-' {
-		return 10 * time.Second
-	}
-	when, err := http.ParseTime(header)
-	if err != nil {
-		return 0
-	}
-	return max(0, min(time.Until(when), 10*time.Second))
+	delay, _ := httpretry.ParseRetryAfter(header, time.Now(), 10*time.Second)
+	return delay
 }

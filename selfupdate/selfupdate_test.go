@@ -2124,6 +2124,8 @@ func TestChecksumRetryAfter(t *testing.T) {
 		{"seconds", "2", 2 * time.Second},
 		{"date", "Sat, 01 Jan 2000 00:00:03 GMT", 3 * time.Second},
 		{"cap", "999999999999999999999999", 10 * time.Second},
+		{"malformed overflow", "999999999999999999999999x", 0},
+		{"plus sign", "+5", 0},
 		{"date cap", "Sat, 01 Jan 2000 00:01:00 GMT", 10 * time.Second},
 		{"invalid", "garbage", 0},
 		{"negative", "-1", 0},

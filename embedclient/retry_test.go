@@ -1,6 +1,7 @@
 package embedclient_test
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"net/http"
@@ -214,11 +215,14 @@ func TestRetryRateLimitsRetriesEachSplitRequestAlone(t *testing.T) {
 func TestKennembedBackpressure(t *testing.T) {
 	for _, tc := range []struct {
 		name, base, server, body string
+		header                   string
+		wait                     time.Duration
 		retry                    embedclient.Retry
 		cancel                   bool
 		wantCalls                int
 	}{
 		{name: "local", base: "http://127.0.0.1:1234/v1", server: "kennembed", wantCalls: 2},
+		{name: "overflow", base: "http://127.0.0.1:1234/v1", server: "kennembed", header: "9223372037", wait: time.Minute, wantCalls: 2},
 		{name: "canceled", base: "http://[::1]:1234/v1", server: "kennembed", cancel: true, wantCalls: 1},
 		{name: "explicit single attempt", base: "http://localhost:1234/v1", server: "kennembed", retry: embedclient.Retry{MaxAttempts: 1}, wantCalls: 1},
 		{name: "other local service", base: "http://localhost:1234/v1", wantCalls: 1},
@@ -234,7 +238,7 @@ func TestKennembedBackpressure(t *testing.T) {
 						defer r.Body.Close()
 						calls++
 						if calls == 1 {
-							return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"1"}, "Server": {tc.server}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+							return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {cmp.Or(tc.header, "1")}, "Server": {tc.server}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 						}
 						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[{"index":0,"embedding":[1,0]}]}`))}, nil
 					})},
@@ -250,7 +254,7 @@ func TestKennembedBackpressure(t *testing.T) {
 				assert.Equal(t, tc.wantCalls, calls)
 				if tc.wantCalls == 2 {
 					require.NoError(t, err)
-					assert.Equal(t, time.Second, time.Since(start))
+					assert.Equal(t, cmp.Or(tc.wait, time.Second), time.Since(start))
 					return
 				}
 				var api *embedclient.APIError
