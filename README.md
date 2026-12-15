@@ -46,6 +46,8 @@ behavior, or provider workflows live here.
 - **Handle filesystems portably.** `fslink` classifies and creates symlinks
   and Windows junctions, `fsname` cleans names for every modern OS and file
   system, and `pathresolve` canonicalizes paths for containment checks.
+- **Keep JSON numbers exact.** [`jsonexact`](jsonexact/) preserves numeric
+  literals decoded into `any` without rounding IDs through `float64`.
 - **Place times on calendar days.** `civiltime` gives the instants that make
   up a `civil.Date` in an IANA zone, including days that skip or repeat
   midnight and dates a zone skipped.
