@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 		fmt.Print(response)
 		os.Exit(0)
 	}
-	systempath.TestRead = func() (string, error) { return "", nil }
+	systempath.ReadOverride = func() (string, error) { return "", nil }
 	os.Exit(m.Run())
 }
 
