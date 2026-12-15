@@ -229,9 +229,9 @@ func TestCodexTimingBudget(t *testing.T) {
 }
 
 func TestCheckCodexNativeStates(t *testing.T) {
-	read := systempath.Read
-	systempath.Read = func() (string, error) { return "", nil }
-	t.Cleanup(func() { systempath.Read = read })
+	read := systempath.TestRead
+	systempath.TestRead = func() (string, error) { return "", nil }
+	t.Cleanup(func() { systempath.TestRead = read })
 	executable := testserver.InstallExecutable(t, "codex")
 	timeouts := map[string]struct{ attempt, total, caller time.Duration }{
 		"delayed initialization": {8 * time.Second, 14 * time.Second, 0},

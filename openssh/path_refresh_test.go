@@ -13,7 +13,7 @@ import (
 func TestRunSSHCommandReportsRefreshError(t *testing.T) {
 	if os.Getenv("KIT_SSH_REFRESH_CHILD") == "1" {
 		failure := errors.New("refresh failed")
-		systempath.Read = func() (string, error) { return "", failure }
+		systempath.TestRead = func() (string, error) { return "", failure }
 		t.Setenv("PATH", t.TempDir())
 		code, err := runSSHCommand(t.Context(), "kit-missing-ssh-tool", nil)
 		require.Equal(t, -1, code)

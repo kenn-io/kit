@@ -17,22 +17,16 @@ import (
 
 func setupRead(t *testing.T, read func() (string, error)) {
 	t.Helper()
-	original := systempath.Read
-	systempath.Read = read
-	refreshInTests = true
-	t.Cleanup(func() { systempath.Read = original; refreshInTests = false })
+	original := systempath.TestRead
+	systempath.TestRead = read
+	t.Cleanup(func() { systempath.TestRead = original })
 }
 
 func TestLookPathDoesNotRefreshInTests(t *testing.T) {
 	startup := t.TempDir()
 	t.Setenv("PATH", startup)
-	reads := 0
-	original := systempath.Read
-	systempath.Read = func() (string, error) { reads++; return t.TempDir(), nil }
-	t.Cleanup(func() { systempath.Read = original })
 	_, err := LookPath("kit-missing-tool")
 	require.ErrorIs(t, err, exec.ErrNotFound)
-	assert.Zero(t, reads)
 	assert.Equal(t, startup, os.Getenv("PATH"))
 }
 
