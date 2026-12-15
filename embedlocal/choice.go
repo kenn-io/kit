@@ -21,12 +21,12 @@ const (
 )
 
 // ErrServerChanged reports that RecordServer was given a server read before
-// another change was saved. Read it again with ServerFor, apply the edit to
+// another change was saved. Read it again with ReadServer, apply the edit to
 // that copy, and show the user the result before saving.
 var ErrServerChanged = errors.New("embedding server choice changed since it was read")
 
 // Server describes an embedding server and the apps allowed to use it.
-// Revision is an opaque token set by ServerFor, including for an app not on
+// Revision is an opaque token set by ReadServer and ServerFor, including for an app not on
 // the list, and checked by RecordServer. Leave it empty for the first record.
 type Server struct {
 	URL        string   `json:"url"`
@@ -37,7 +37,7 @@ type Server struct {
 }
 
 // validate checks and normalizes the stored fields. RecordServer and
-// ServerFor share it so a file that could not be written is not trusted on read.
+// readServer share it so a file that could not be written is not trusted on read.
 func (s *Server) validate() error {
 	endpoint, err := embedconfig.CanonicalEndpoint(s.URL, false)
 	if err != nil {
@@ -93,7 +93,7 @@ func readServer(dir string) (s Server, ok bool, err error) {
 // none exists); otherwise it returns ErrServerChanged and saves nothing. The
 // check and write hold one lock shared by every process, so a list read before
 // another process's change cannot overwrite it. Start each update from a fresh
-// ServerFor result and confirm the final list with the user.
+// ReadServer result and confirm the final list with the user.
 // Canceling ctx stops the wait for that lock.
 // App identifiers are exact and case-sensitive, and none may be empty.
 // Plaintext HTTP is accepted only for a loopback address; use HTTPS for any
@@ -134,6 +134,19 @@ func RecordServer(ctx context.Context, s Server) error {
 	return nil
 }
 
+// ReadServer returns the complete validated server choice and its revision,
+// including all allowed apps. If no choice exists, ok is false and the server
+// is zero. A malformed or invalid choice returns an error and a zero server.
+// Use this to preserve the existing app list when updating the choice; use
+// ServerFor to decide whether an app may use the server.
+func ReadServer() (Server, bool, error) {
+	dir, err := DefaultDir()
+	if err != nil {
+		return Server{}, false, fmt.Errorf("resolve embeddings directory: %w", err)
+	}
+	return readServer(dir)
+}
+
 // ServerFor returns the recorded server and whether app is allowed to use it.
 // An app off the list gets ok false and only the current Revision: the URL,
 // model, dimensions, and app names stay empty. Such an app may fill in a
@@ -143,11 +156,7 @@ func RecordServer(ctx context.Context, s Server) error {
 // error.
 // The returned Revision lets RecordServer detect a change made after this read.
 func ServerFor(app string) (Server, bool, error) {
-	dir, err := DefaultDir()
-	if err != nil {
-		return Server{}, false, fmt.Errorf("resolve embeddings directory: %w", err)
-	}
-	s, ok, err := readServer(dir)
+	s, ok, err := ReadServer()
 	if err != nil || !ok {
 		return Server{}, false, err
 	}

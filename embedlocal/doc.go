@@ -33,6 +33,8 @@
 // the named apps to send text there, and ServerFor returns it only to those
 // apps. An app uses its own provider first, then its named server, then the
 // built-in choice. On a server choice read error, leave that server off.
+// ReadServer returns the complete choice for updates, so existing apps can be
+// preserved even when the caller is not on the list.
 // RecordServer leaves kit-embed-server-choice.lock beside the record; keep it.
 //
 // kennembed caps GOMAXPROCS (and ONNX Runtime CPU threads, including faces on
