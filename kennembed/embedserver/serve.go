@@ -68,6 +68,10 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	if err := opts.Limits.Validate(); err != nil {
 		return err
 	}
+	admission, err := newAdmission(opts.Limits)
+	if err != nil {
+		return err
+	}
 	if opts.DataDir == "" {
 		opts.DataDir, err = DefaultDir()
 		if err != nil {
@@ -141,7 +145,6 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	}
 	embeddings.pairs = opts.pairs
 	kitHandler := localModelHandler(local)
-	admission := newAdmission(opts.Limits)
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

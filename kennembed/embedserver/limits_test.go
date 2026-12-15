@@ -187,16 +187,20 @@ func TestGPUAdmissionAcrossModels(t *testing.T) {
 
 func TestRatePerInstance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := Limits{RequestsPerSecond: 20}
-		a := newAdmission(l)
+		l := Limits{RequestsPerSecond: 20, MaxPendingRequests: 1}
+		a, err := newAdmission(l)
+		require.NoError(t, err)
 		for range l.RequestsPerSecond {
 			r, err := a.begin()
 			require.NoError(t, err)
 			r.release()
 		}
-		_, err := a.begin()
+		_, err = a.begin()
 		require.ErrorIs(t, err, errBusy)
-		other, err := newAdmission(l).begin()
+		assert.Zero(t, a.snapshot(nil).PendingRequests)
+		second, err := newAdmission(l)
+		require.NoError(t, err)
+		other, err := second.begin()
 		require.NoError(t, err)
 		other.release()
 		time.Sleep(time.Second / time.Duration(l.RequestsPerSecond))
@@ -280,7 +284,8 @@ func TestCanceledLoadReleasesCapacity(t *testing.T) {
 	m := openTestModels(t)
 	defer func() { require.NoError(t, m.Close()) }()
 	m.setLimits(Limits{})
-	a := newAdmission(Limits{})
+	a, err := newAdmission(Limits{})
+	require.NoError(t, err)
 	started := make(chan struct{})
 	m.openText = func(ctx context.Context, _, _, name string) (*model, error) {
 		if name == "org/a" {
