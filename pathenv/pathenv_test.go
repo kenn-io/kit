@@ -8,8 +8,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,10 +17,17 @@ import (
 
 func setupRead(t *testing.T, read func() (string, error)) {
 	t.Helper()
-	original := systempath.Read
-	systempath.Read = read
-	lastRefresh = time.Time{}
-	t.Cleanup(func() { systempath.Read = original; lastRefresh = time.Time{} })
+	original := systempath.ReadOverride
+	systempath.ReadOverride = read
+	t.Cleanup(func() { systempath.ReadOverride = original })
+}
+
+func TestLookPathDoesNotRefreshInTests(t *testing.T) {
+	startup := t.TempDir()
+	t.Setenv("PATH", startup)
+	_, err := LookPath("kit-missing-tool")
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	assert.Equal(t, startup, os.Getenv("PATH"))
 }
 
 func TestLookPathFindsNewTool(t *testing.T) {
@@ -33,21 +38,27 @@ func TestLookPathFindsNewTool(t *testing.T) {
 		name += ".exe"
 	}
 	file := filepath.Join(installed, name)
-	require.NoError(t, os.WriteFile(file, []byte("fixture"), 0o700))
 	existing := filepath.Join(startup, name)
 	require.NoError(t, os.WriteFile(existing, []byte("fixture"), 0o700))
 	t.Setenv("PATH", startup)
 	reads := 0
-	setupRead(t, func() (string, error) { reads++; return installed, nil })
+	system := ""
+	setupRead(t, func() (string, error) { reads++; return system, nil })
 	got, err := LookPath(name)
 	require.NoError(t, err)
 	assert.Equal(t, existing, got)
 	assert.Zero(t, reads)
 	require.NoError(t, os.Remove(existing))
+	_, err = LookPath("kit-missing-tool")
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	assert.Equal(t, 1, reads)
+	require.NoError(t, os.WriteFile(file, []byte("fixture"), 0o700))
+	system = installed
 	got, err = LookPath(name)
 	require.NoError(t, err)
 	assert.Equal(t, file, got)
 	assert.Equal(t, []string{startup, installed}, filepath.SplitList(os.Getenv("PATH")))
+	assert.Equal(t, 2, reads)
 }
 
 func TestRefreshDeduplicatesEntries(t *testing.T) {
@@ -70,24 +81,18 @@ func TestRefreshDeduplicatesEntries(t *testing.T) {
 	assert.Equal(t, entries, filepath.SplitList(os.Getenv("PATH")))
 }
 
-func TestRefreshThrottleAndErrors(t *testing.T) {
+func TestRefreshErrors(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	synctest.Test(t, func(t *testing.T) {
-		reads := 0
-		failure := errors.New("read failed")
-		setupRead(t, func() (string, error) { reads++; return "", failure })
-		_, err := LookPath("kit-missing-tool")
-		require.ErrorIs(t, err, exec.ErrNotFound)
-		require.ErrorIs(t, err, failure)
-		_, err = LookPath("kit-other-missing-tool")
-		require.ErrorIs(t, err, exec.ErrNotFound)
-		assert.Equal(t, 1, reads)
-		time.Sleep(2 * time.Second)
-		_, err = LookPath("kit-missing-tool")
-		require.ErrorIs(t, err, exec.ErrNotFound)
-		require.ErrorIs(t, err, failure)
-		assert.Equal(t, 2, reads)
-		require.ErrorIs(t, RefreshPath(), failure)
-		assert.Equal(t, 3, reads)
-	})
+	reads := 0
+	failure := errors.New("read failed")
+	setupRead(t, func() (string, error) { reads++; return "", failure })
+	_, err := LookPath("kit-missing-tool")
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	require.ErrorIs(t, err, failure)
+	_, err = LookPath("kit-other-missing-tool")
+	require.ErrorIs(t, err, exec.ErrNotFound)
+	require.ErrorIs(t, err, failure)
+	assert.Equal(t, 2, reads)
+	require.ErrorIs(t, RefreshPath(), failure)
+	assert.Equal(t, 3, reads)
 }

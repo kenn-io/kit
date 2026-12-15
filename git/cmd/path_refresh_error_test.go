@@ -16,7 +16,7 @@ func TestGitCommandRefresh(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		switch scenario {
 		case "finds git":
-			systempath.Read = func() (string, error) { return os.Getenv("KIT_GIT_REFRESH_DIR"), nil }
+			systempath.ReadOverride = func() (string, error) { return os.Getenv("KIT_GIT_REFRESH_DIR"), nil }
 			runner := New()
 			runner.DisableSafeDirectoryForward = true
 			cmd := runner.Command(t.Context(), "", "--version")
@@ -24,7 +24,7 @@ func TestGitCommandRefresh(t *testing.T) {
 			require.NoError(t, cmd.Run())
 		case "reports read error":
 			failure := errors.New("refresh failed")
-			systempath.Read = func() (string, error) { return "", failure }
+			systempath.ReadOverride = func() (string, error) { return "", failure }
 			cmd := gitCommand(t.Context(), true, "--version")
 			require.ErrorIs(t, cmd.Run(), failure)
 		}

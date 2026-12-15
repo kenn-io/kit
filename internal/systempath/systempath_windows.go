@@ -8,9 +8,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Read returns the PATH in the current user's Windows environment.
-var Read = read
-
 func read() (string, error) {
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &token); err != nil {
