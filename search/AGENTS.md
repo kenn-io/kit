@@ -21,6 +21,12 @@ execution-plan framework or an ORM.
 - `PrepareAdvanced` returns caller syntax unchanged. Do not infer it from a
   leading quote.
 
+## Token edits
+
+- `fuzzy.OneEdit` checks exactly one edit on valid UTF-8. Callers handle
+  equality, token bounds, normalization, eligibility, anchors, and ranking.
+  Restrict only the runes touched by an edit, including both sides of a swap.
+
 ## Fusion
 
 - Reciprocal rank fusion accumulates evidence from retrieval legs. It is not
