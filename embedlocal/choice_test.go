@@ -148,7 +148,7 @@ func TestReadServer(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, []string{"other-app", "new-app"}, updated.Apps)
 	assert.NotEqual(t, got.Revision, updated.Revision)
-	assert.ErrorIs(t, RecordServer(t.Context(), got), ErrServerChanged)
+	require.ErrorIs(t, RecordServer(t.Context(), got), ErrServerChanged)
 
 	path := filepath.Join(home, ".kenn", "embeddings", serverChoiceFile)
 	record := `{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["other-app"],"revision":"r","extra":true}`
