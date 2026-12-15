@@ -3,6 +3,7 @@
 package admission
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,7 +32,7 @@ type Pool struct {
 	limits, used Weights
 	active       int
 	closed       bool
-	changed      chan struct{}
+	changed      *sync.Cond
 }
 
 // New copies the pool's capacities. Zero tracks usage without imposing a cap.
@@ -40,14 +41,16 @@ func New(limits Weights) (*Pool, error) {
 	if len(limits) == 0 {
 		return nil, errors.New("admission: no capacities")
 	}
-	used := make(Weights, len(limits))
+	p := &Pool{limits: make(Weights, len(limits)), used: make(Weights, len(limits))}
+	p.changed = sync.NewCond(&p.mu)
 	for name, n := range limits {
 		if name == "" || n < 0 {
 			return nil, fmt.Errorf("admission: invalid capacity %q: %d", name, n)
 		}
-		used[name] = 0
+		p.limits[name] = cmp.Or(n, math.MaxInt)
+		p.used[name] = 0
 	}
-	return &Pool{limits: maps.Clone(limits), used: used}, nil
+	return p, nil
 }
 
 // Reservation owns a single charge, including subsequent increases.
@@ -118,9 +121,6 @@ func (r *Reservation) grow(w Weights) error {
 		if !ok || n < 0 {
 			return fmt.Errorf("admission: invalid weight %q: %d", name, n)
 		}
-		if limit == 0 {
-			limit = math.MaxInt
-		}
 		if n > limit-r.held[name] {
 			return ErrTooLarge
 		}
@@ -152,7 +152,7 @@ func (r *Reservation) Release() {
 	}
 	r.held = nil
 	p.active--
-	p.notify()
+	p.changed.Broadcast()
 }
 
 // Snapshot returns an independent copy of current charges for all resources.
@@ -170,7 +170,7 @@ func (p *Pool) Close(ctx context.Context) error {
 	defer p.mu.Unlock()
 	if !p.closed {
 		p.closed = true
-		p.notify()
+		p.changed.Broadcast()
 	}
 	for p.active != 0 {
 		if err := p.wait(ctx); err != nil {
@@ -180,25 +180,14 @@ func (p *Pool) Close(ctx context.Context) error {
 	return nil
 }
 
-// wait drops the lock only after subscribing, so no release can be lost.
+// Take the same lock on cancellation so the wakeup cannot race ahead of Wait.
 func (p *Pool) wait(ctx context.Context) error {
-	if p.changed == nil {
-		p.changed = make(chan struct{})
-	}
-	changed := p.changed
-	p.mu.Unlock()
-	defer p.mu.Lock()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-changed:
-		return nil
-	}
-}
-
-func (p *Pool) notify() {
-	if p.changed != nil {
-		close(p.changed)
-		p.changed = nil
-	}
+	stop := context.AfterFunc(ctx, func() {
+		p.mu.Lock()
+		p.changed.Broadcast()
+		p.mu.Unlock()
+	})
+	defer stop()
+	p.changed.Wait()
+	return ctx.Err()
 }
