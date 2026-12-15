@@ -5,6 +5,7 @@
 //	api_key = "sk-inline-value"              # the secret itself
 //	api_key = { env = "OPENAI_API_KEY" }     # environment variable
 //	api_key = { file = "~/.config/app.key" } # private file; ~/ is home
+//	api_key = { credential = "app-key" }     # systemd user service credential
 //
 // A string is always the literal secret. Every other source is a table field,
 // so a new kind of source, such as a secret manager or a credential helper,
@@ -40,6 +41,8 @@ type Ref struct { //nolint:recvcheck // decoders need pointer receivers; values 
 	// File is a private file that holds the secret. A leading ~/ means the
 	// user's home directory.
 	File string `toml:"file,omitempty" json:"file,omitempty"`
+	// Credential names a credential that systemd passed to this user service.
+	Credential string `toml:"credential,omitempty" json:"credential,omitempty"`
 }
 
 // Literal returns a Ref that holds the secret itself.
@@ -59,6 +62,9 @@ func (r Ref) Validate() error {
 	}
 	if r.File != "" {
 		sources = append(sources, "file")
+	}
+	if r.Credential != "" {
+		sources = append(sources, "credential")
 	}
 	if len(sources) > 1 {
 		return fmt.Errorf("secretref: set one source, not %s", strings.Join(sources, " and "))
@@ -93,6 +99,8 @@ func (r *Ref) UnmarshalTOML(data any) error {
 				ref.Env = value
 			case "file":
 				ref.File = value
+			case "credential":
+				ref.Credential = value
 			default:
 				return fmt.Errorf("secretref: unknown secret source %q", key)
 			}
@@ -112,9 +120,10 @@ func (r *Ref) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	type fields struct {
-		Value string `json:"value"`
-		Env   string `json:"env"`
-		File  string `json:"file"`
+		Value      string `json:"value"`
+		Env        string `json:"env"`
+		File       string `json:"file"`
+		Credential string `json:"credential"`
 	}
 	var decoded fields
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
@@ -136,19 +145,23 @@ func (r Ref) MarshalTOML() ([]byte, error) {
 		return []byte("{ env = " + quote(r.Env) + " }"), nil
 	case r.File != "":
 		return []byte("{ file = " + quote(r.File) + " }"), nil
+	case r.Credential != "":
+		return []byte("{ credential = " + quote(r.Credential) + " }"), nil
 	default:
 		return []byte(quote(r.Value)), nil
 	}
 }
 
 // Resolve reads the secret. An unset Ref resolves to an empty Secret.
-// A configured environment or file source that is missing, empty, or
-// unreadable returns an error. A reference naming more than one source
+// A configured environment, file, or credential source that is missing, empty,
+// or unreadable returns an error. A reference naming more than one source
 // also returns an error.
 //
-// Files follow safefileio.OpenSecretFile's trusted-path policy, are bounded to
-// 64 KiB, and lose trailing CR/LF bytes. Other bytes are preserved. Blank and
-// NUL-containing file and environment secrets are errors; exact-empty literals remain unset.
+// Files follow safefileio.OpenSecretFile's trusted-path policy, and credentials
+// follow safefileio.OpenCredential's. Both are bounded to 64 KiB and lose
+// trailing CR/LF bytes. Other bytes are preserved. Blank and NUL-containing
+// file, credential, and environment secrets are errors; exact-empty literals
+// remain unset.
 func (r Ref) Resolve() (Secret, error) {
 	if err := r.Validate(); err != nil {
 		return Secret{}, err
@@ -161,6 +174,8 @@ func (r Ref) Resolve() (Secret, error) {
 		return checkedSecret(os.Getenv(name), "env:"+name, "secret is unset or empty")
 	case r.File != "":
 		return resolveFile(strings.TrimSpace(r.File))
+	case r.Credential != "":
+		return resolveCredential(r.Credential)
 	default:
 		if strings.TrimSpace(r.Value) == "" {
 			return Secret{Source: "inline", Reason: "inline value is empty"}, nil
@@ -208,6 +223,24 @@ func readFilePath(configured, path string) (Secret, error) {
 	}
 	value := strings.TrimRight(string(data), "\r\n")
 	return checkedSecret(value, "file:"+configured, "file is empty")
+}
+
+func resolveCredential(name string) (Secret, error) {
+	source := "credential:" + name
+	file, err := safefileio.OpenCredential(name)
+	if err != nil {
+		reason := "credential is unavailable or its directory is untrusted"
+		if errors.Is(err, fs.ErrNotExist) {
+			reason = "credential is missing"
+		}
+		return Secret{}, &SourceError{Source: source, Reason: reason}
+	}
+	defer func() { _ = file.Close() }()
+	data, err := readSecret(file)
+	if err != nil {
+		return Secret{}, &SourceError{Source: source, Reason: err.Error()}
+	}
+	return checkedSecret(strings.TrimRight(string(data), "\r\n"), source, "credential is empty")
 }
 
 func expandFilePath(configured string) (string, error) {
