@@ -9,22 +9,17 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"go.kenn.io/kit/internal/systempath"
 )
 
-var (
-	mu          sync.Mutex
-	lastRefresh time.Time
-)
+var mu sync.Mutex
 
 // RefreshPath adds entries from the current Windows user PATH to the process PATH.
 // On other platforms it does nothing. A read failure leaves PATH unchanged.
 func RefreshPath() error {
 	mu.Lock()
 	defer mu.Unlock()
-	lastRefresh = time.Now()
 	return refreshPath()
 }
 
@@ -73,11 +68,7 @@ func LookPath(file string) (string, error) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	var refreshErr error
-	if time.Since(lastRefresh) >= 2*time.Second {
-		lastRefresh = time.Now()
-		refreshErr = refreshPath()
-	}
+	refreshErr := refreshPath()
 	path, err = exec.LookPath(file)
 	if errors.Is(err, exec.ErrNotFound) && refreshErr != nil {
 		return path, fmt.Errorf("%w (refresh PATH: %w)", err, refreshErr)
