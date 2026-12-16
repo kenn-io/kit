@@ -64,11 +64,16 @@ func TestRunnerCancellationAfterIntermediateExit(t *testing.T) {
 		}
 	}
 	require.NotZero(t, rootCreated)
+	// A process from an earlier owner of Git's PID can retain that parent ID.
+	children[rootPID] = append(children[rootPID], gitWindowsProcess{pid: uint32(os.Getpid()), created: rootCreated - 1})
 	// CREATE_NO_WINDOW gives Git its own console, whose host process Windows
 	// parents to Git. The shell is Git's only other child.
 	var intermediates []gitWindowsProcess
 	images := make([]string, 0, len(children[rootPID]))
 	for _, child := range children[rootPID] {
+		if child.created < rootCreated {
+			continue
+		}
 		image := testProcessImageName(t, child.pid)
 		images = append(images, image)
 		if !strings.EqualFold(image, "conhost.exe") {
