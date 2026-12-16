@@ -1,4 +1,5 @@
 // Package cleanuporder reports resource releases registered too late for test components.
+// Review workers started directly in the test body by hand; the AGENTS.md rule still covers them.
 package cleanuporder
 
 import (
