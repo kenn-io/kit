@@ -47,7 +47,9 @@ func TestParseEndpointAndPoliciesRejectNonNumericPorts(t *testing.T) {
 	}
 	for _, raw := range bad {
 		t.Run(raw, func(t *testing.T) {
-			_, err := daemon.ParseEndpoint(raw, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+			_, err := daemon.ParseEndpoint(raw, daemon.ParseEndpointOptions{})
+			require.Error(t, err)
+			_, err = daemon.ParseEndpoint(raw, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
 			require.Error(t, err)
 			require.Error(t, daemon.RequireLoopback(raw))
 			require.Error(t, daemon.RequireNonPublic(raw))
@@ -58,12 +60,19 @@ func TestParseEndpointAndPoliciesRejectNonNumericPorts(t *testing.T) {
 func TestProofRejectsNonLiteralTCPAddresses(t *testing.T) {
 	proof, err := daemon.NewProof([]byte("test-daemon-proof-key"))
 	require.NoError(t, err)
-	for _, addr := range []string{"localhost:7373", "127.0.0.1:80@other.example"} {
-		rec := daemon.NewRuntimeRecord("kitd", "v1", daemon.Endpoint{Network: daemon.NetworkTCP, Address: addr})
+	cases := []struct {
+		addr    string
+		wantErr string
+	}{
+		{addr: "localhost:7373", wantErr: "must use a literal IP"},
+		{addr: "127.0.0.1:80@other.example", wantErr: "invalid daemon proof tcp address"},
+	}
+	for _, tc := range cases {
+		rec := daemon.NewRuntimeRecord("kitd", "v1", daemon.Endpoint{Network: daemon.NetworkTCP, Address: tc.addr})
 		_, err = proof.NewPingHandler(rec)
-		require.Error(t, err, "NewPingHandler must reject %q", addr)
+		require.ErrorContains(t, err, tc.wantErr, "NewPingHandler must reject %q", tc.addr)
 		_, err = proof.Probe(t.Context(), rec, daemon.ProbeOptions{})
-		require.Error(t, err, "Probe must reject %q", addr)
+		require.ErrorContains(t, err, tc.wantErr, "Probe must reject %q", tc.addr)
 	}
 }
 
