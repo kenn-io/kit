@@ -247,7 +247,10 @@ func TestInvalidCommandAndDestination(t *testing.T) {
 	}
 	missing := Config{ProxyCommand: []string{filepath.Join(t.TempDir(), "missing")}}
 	_, err := missing.DialContext(t.Context(), "tcp", "localhost:443")
-	require.ErrorIs(t, err, os.ErrNotExist)
+	// Windows can report a missing extensionless executable during PATHEXT lookup.
+	if !errors.Is(err, exec.ErrNotFound) {
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
 	for _, addr := range []string{"host", "-option:443", "a b:443", "host:0", "host:65536", "host:abc", "[fe80::1%]:443", "[fe80::1%two words]:443"} {
 		_, err := helper("echo").DialContext(t.Context(), "tcp", addr)
 		require.Error(t, err, addr)
