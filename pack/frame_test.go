@@ -135,7 +135,12 @@ func TestDecodeFrameErrors(t *testing.T) {
 	enc.Reset(&buf)
 	_, err = enc.Write(bytes.Repeat([]byte("z"), 64<<10))
 	require.NoError(err)
+	require.NoError(enc.Flush())
 	require.NoError(enc.Close())
+	var hdr zstd.Header
+	require.NoError(hdr.Decode(buf.Bytes()))
+	require.False(hdr.HasFCS, "streaming flush must omit FrameContentSize so the cap limit is exercised")
 	_, err = decodeFrame(buf.Bytes(), true, 128)
 	require.ErrorIs(err, ErrCorrupt)
+	require.ErrorIs(err, zstd.ErrDecoderSizeExceeded)
 }

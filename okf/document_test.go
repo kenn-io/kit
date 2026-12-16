@@ -2,6 +2,7 @@ package okf_test
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,9 @@ func TestParseInvalid(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := okf.Parse([]byte(tc.src))
 			require.ErrorContains(t, err, tc.problem)
+			if tc.name == "aliased duplicate keys" {
+				assert.Equal(t, 1, strings.Count(err.Error(), "already defined"))
+			}
 		})
 	}
 }

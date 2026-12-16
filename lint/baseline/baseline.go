@@ -105,6 +105,7 @@ func validateBaselineYAMLNode(root *yaml.Node) error {
 					return err
 				}
 			}
+		case yaml.ScalarNode:
 		}
 		return nil
 	}

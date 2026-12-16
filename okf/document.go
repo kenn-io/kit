@@ -138,6 +138,7 @@ func validateFrontmatterNode(root *yaml.Node) error {
 					return err
 				}
 			}
+		case yaml.ScalarNode, yaml.AliasNode:
 		}
 		return nil
 	}
