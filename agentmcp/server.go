@@ -150,3 +150,25 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 	}
 	return entry, nil
 }
+
+// serverHasLiteralCredential reports whether server embeds a literal
+// credential (such as an Authorization header or URL userinfo) rather than an
+// environment variable reference.
+func serverHasLiteralCredential(server Server) bool {
+	if server.URL != "" {
+		if u, err := url.Parse(server.URL); err == nil && u.User != nil {
+			return true
+		}
+	}
+	for name, value := range server.Headers {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" || strings.Contains(trimmed, "${") {
+			continue
+		}
+		if strings.EqualFold(name, "Authorization") ||
+			strings.HasPrefix(strings.ToLower(trimmed), "bearer ") {
+			return true
+		}
+	}
+	return false
+}

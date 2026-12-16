@@ -163,7 +163,8 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 		published = err
 	}
 	if result.Changed {
-		if err := writeConfig(result.ConfigPath, result.Data, writeFile); err != nil {
+		preserveMode := !serverHasLiteralCredential(opts.Server)
+		if err := writeConfig(result.ConfigPath, result.Data, preserveMode, writeFile); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				if finErr := state.write(state.interim, state.after, writeFile); finErr != nil {
 					return result, errors.Join(err, finErr)
@@ -187,9 +188,12 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 	return result, published
 }
 
-func writeConfig(path string, data []byte, writeFile atomicWriter) error {
+func writeConfig(path string, data []byte, preserveMode bool, writeFile atomicWriter) error {
 	writePath := path
-	options := []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
+	options := []atomicfile.Option{atomicfile.WithPerm(0o600)}
+	if preserveMode {
+		options = append(options, atomicfile.WithPreserveMode())
+	}
 	info, err := os.Lstat(writePath)
 	switch {
 	case err == nil && info.Mode()&os.ModeSymlink != 0:

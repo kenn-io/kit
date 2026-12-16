@@ -179,10 +179,27 @@ func TestInstall(t *testing.T) {
 			if runtime.GOOS != "windows" {
 				info, err := os.Stat(path)
 				require.NoError(t, err)
-				assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+				// Writing a literal Authorization header tightened the config mode to 0600.
+				assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 			}
 		})
 	}
+	t.Run("non-credential install preserves existing mode", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX permission bits are not enforced on Windows")
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{}}`), 0o640))
+		_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{
+			ConfigPath: path,
+			Name:       "example",
+			Server:     agentmcp.Server{Command: "example", Args: []string{"mcp"}},
+		})
+		require.NoError(t, err)
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+	})
 }
 
 func decodeConfig(t *testing.T, agent agentmcp.Agent, data []byte) map[string]any {

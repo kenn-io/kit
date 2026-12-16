@@ -99,10 +99,15 @@ func buildPi(a *adapter, sessionID string, request Request) (Invocation, error) 
 	if len(request.DeniedTools) != 0 {
 		args = append(args, "--exclude-tools", strings.Join(request.DeniedTools, ","))
 	}
-	if request.Prompt.Text != "" || len(request.Prompt.Files) != 0 {
+	prompt := request.Prompt
+	if strings.HasPrefix(prompt.Text, "@") {
+		// Pi interprets any positional argument starting with '@' as a file attachment.
+		prompt.Text = " " + prompt.Text
+	}
+	if prompt.Text != "" || len(prompt.Files) != 0 {
 		args = append(args, "--")
 	}
-	args, err := appendArgumentPrompt(args, request.Prompt, true)
+	args, err := appendArgumentPrompt(args, prompt, true)
 	if err != nil {
 		return Invocation{}, fmt.Errorf("build %s invocation: %w", Pi, err)
 	}

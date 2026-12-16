@@ -47,7 +47,9 @@
   A script profile must run its hook commands from the process the user's
   terminal started, never from a shared server, so each report carries that
   terminal's environment.
-  The omp module handles only TUI main-agent callbacks, uses the session
+  The omp module handles lifecycle callbacks only for TUI main-agent sessions,
+  runs `PreToolUse` decisions for every agent kind and mode, and fails closed
+  on `PreToolUse` command failure or invalid output. It uses the session
   manager's transcript identity even for Stop, and retires only an announced
   identity upon replacement, preserving the ended session's cwd. It reports
   SessionStart and interactive input submissions including local commands
