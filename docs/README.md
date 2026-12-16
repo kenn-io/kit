@@ -23,6 +23,7 @@ verification records belong in kata and pull request discussion.
 
 ## Guidance
 
+- [Kit threat model](../THREAT-MODEL.md)
 - [Shared CLI design guidance](cli-design.md)
 - [Post-release documentation checklist](post-release-checklist.md)
 

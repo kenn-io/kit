@@ -78,6 +78,7 @@ its own Go documentation and package-level agent guidance.
 ### Development
 
 - [Developing kit](docs/development.md)
+- [Kit threat model](THREAT-MODEL.md)
 
 ### Adoption
 
