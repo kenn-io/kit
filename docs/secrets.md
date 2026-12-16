@@ -2,7 +2,7 @@
 type: Guide
 title: Secret sources
 description: Configure literal, environment, and private-file secrets with secretref.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-13T02:57:39Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-15T21:03:03Z" }
 ---
 
 # Secret sources
@@ -16,14 +16,15 @@ token = "literal-value"
 # token = { value = "literal-value" }
 # token = { env = "APP_TOKEN" }
 # token = { file = "~/.config/example/token" }
+# token = { credential = "api-token" }
 ```
 
 The same string/object forms work in JSON. Set only one nonempty source. An
 absent key, empty string, empty table, or `{ value = "" }` is unset. JSON `null`
 is also unset. A whitespace-only literal resolves with `Reason` set to
 `inline value is empty`; literal bytes, including NUL, are preserved. Blank or
-NUL-containing environment and file values fail when resolved. JSON object keys
-match `value`, `env`, and `file` case-insensitively, and null fields are unset.
+NUL-containing environment, file, and credential values fail when resolved. JSON object keys
+match `value`, `env`, `file`, and `credential` case-insensitively, and null fields are unset.
 Repeated identical JSON keys retain the standard decoder's last-value behavior;
 avoid duplicate keys in configuration.
 
@@ -44,7 +45,7 @@ client.SetToken(secret.Value)
 ```
 
 Validation performs no source I/O. It rejects conflicting sources. A configured
-environment or file source that is missing, unreadable, blank, or invalid returns
+environment, file, or credential source that is missing, unreadable, blank, or invalid returns
 an error; there is no fallback to another source. Callers decide whether an unset
 reference is allowed.
 
@@ -122,7 +123,34 @@ fields instead of matching error strings.
 
 ## systemd credentials
 
-Have systemd load the credential, then configure its absolute runtime path:
+In a systemd **user** service, load the credential and name it:
+
+```ini
+[Service]
+LoadCredential=api-token:%h/.config/example/api-token
+```
+
+```toml
+token = { credential = "api-token" }
+```
+
+The name is the credential ID from the unit, never a path. This is the only form
+that works in a user service with sandboxing options such as `ProtectSystem=`.
+systemd runs such a service in a user namespace that hides the owner of
+root-owned directories, so the file policy above refuses every path.
+
+`safefileio.OpenCredential(name)` reads only from
+`/run/user/<uid>/credentials/<unit>`, which `$CREDENTIALS_DIRECTORY` must name.
+It accepts a hidden owner for `/`, `/run`, and `/run/user`, which must still deny
+group and other write. The service user must own everything below them, no entry
+can be a symlink, and the file must have mode `0400` or `0600`. It refuses root
+and programs that gained privileges on exec. The same 64 KiB limit and
+trailing-newline handling apply.
+
+If a hidden owner is not root, that user controls `/run/user`. The kernel does not
+tell the service which user it is.
+
+In a system service that runs as root, configure the absolute runtime path:
 
 ```ini
 [Service]
@@ -133,9 +161,9 @@ LoadCredential=api-token:/etc/example/api-token
 token = { file = "/run/credentials/example.service/api-token" }
 ```
 
-Use the actual unit name and credential filename. There is no shell expansion,
-`$CREDENTIALS_DIRECTORY` expansion, command execution, or implicit credential
-lookup in `Ref` strings.
+Use the actual unit name and credential filename. `Ref` strings and `file` paths
+get no shell expansion, `$CREDENTIALS_DIRECTORY` expansion, command execution, or
+implicit credential lookup.
 
 ## Write secret files
 
@@ -166,7 +194,7 @@ serializable configuration and can contain a literal secret, so do not log the
 configuration itself.
 
 Resolution failures use `*secretref.SourceError`: `Source` names the configured
-path or environment selector, while `Reason` contains no secret or selector.
+path, environment, or credential selector, while `Reason` contains no secret or selector.
 Use `errors.As` to choose whether a log should include that source. Validation
 conflicts can return other errors. A blank literal returns its diagnostic in
 `Secret.Reason`.

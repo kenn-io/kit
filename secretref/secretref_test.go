@@ -27,6 +27,7 @@ func TestRefDecodesEveryFormFromTOMLAndJSON(t *testing.T) {
 		{name: "literal", toml: `key = "sk-inline"`, json: `{"key":"sk-inline"}`, want: secretref.Ref{Value: "sk-inline"}},
 		{name: "env", toml: `key = { env = "APP_KEY" }`, json: `{"key":{"env":"APP_KEY"}}`, want: secretref.Ref{Env: "APP_KEY"}},
 		{name: "file", toml: `key = { file = "~/app.key" }`, json: `{"key":{"file":"~/app.key"}}`, want: secretref.Ref{File: "~/app.key"}},
+		{name: "credential", toml: `key = { credential = "app-key" }`, json: `{"key":{"credential":"app-key"}}`, want: secretref.Ref{Credential: "app-key"}},
 		{name: "value table", toml: `key = { value = "sk-inline" }`, json: `{"key":{"value":"sk-inline"}}`, want: secretref.Ref{Value: "sk-inline"}},
 	}
 	for _, test := range tests {
@@ -89,6 +90,7 @@ func TestRefRejectsAmbiguousOrUnknownSources(t *testing.T) {
 		{Value: "sk", Env: "A"},
 		{Value: "sk", File: "~/a.key"},
 		{Env: "A", File: "~/a.key"},
+		{File: "~/a.key", Credential: "a"},
 	} {
 		require.Error(t, ref.Validate())
 		_, err := ref.MarshalTOML()

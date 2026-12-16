@@ -25,11 +25,13 @@ func TestAllRefSourceRoundtripsProperty(t *testing.T) {
 	rapid.Check(t, func(ht *rapid.T) {
 		text := rapid.String().Draw(ht, "text")
 		ref := secretref.Literal(text)
-		switch rapid.IntRange(0, 2).Draw(ht, "choice") {
+		switch rapid.IntRange(0, 3).Draw(ht, "choice") {
 		case 1:
 			ref = secretref.Ref{Env: "ENV_" + strings.NewReplacer("=", "_", "\x00", "_").Replace(text)}
 		case 2:
 			ref = secretref.Ref{File: "~/" + strings.ReplaceAll(text, "\x00", "_")}
+		case 3:
+			ref = secretref.Ref{Credential: "app-" + text}
 		}
 		data, err := json.Marshal(ref)
 		require.NoError(ht, err)

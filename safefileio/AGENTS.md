@@ -75,6 +75,12 @@ callers responsible for their own file formats and higher-level policy.
   traversal, same opened regular handle, no repair. Linux ACL/filesystem checks
   still apply; macOS parents may have deny-only ACLs, never allowing entries.
   Keep existing runtime-state APIs strict and Windows DACL/reparse checks intact.
+- `OpenCredential(name)` is the only reader that trusts `$CREDENTIALS_DIRECTORY`.
+  `OpenSecretFile` and `ResolveSecretPath` must never read it. It accepts only
+  `/run/user/<euid>/credentials/<unit>`, refuses root and `AT_SECURE` processes,
+  and opens every entry relative to its checked parent. A hidden owner passes
+  only for `/`, `/run`, and `/run/user`, and only when the user namespace maps
+  neither root nor that owner.
 
 - Resolve trusted parent links before secret writes and hold the resolved Windows
   folder in place until publication finishes. Require callers to prevent untrusted
