@@ -2,4 +2,6 @@
 
 package safefileio
 
-func hiddenHomeParent(string, uint32) bool { return false }
+func hiddenHomeParents() func(string, uint32) bool {
+	return func(string, uint32) bool { return false }
+}

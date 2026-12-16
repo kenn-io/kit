@@ -38,6 +38,15 @@ func TestOpenSecretFileUnderHomeInSandboxedUserUnit(t *testing.T) {
 		require.ErrorContains(t, err, "parent etc is owned by another user")
 		_, _, err = ResolveSecretPath(filepath.Join(dir, "token"))
 		require.ErrorContains(t, err, "parent / is owned by another user")
+
+		// systemd hosts link /var/run to /run, so the runtime directory stands in
+		// for a home directory that a root-owned link leads to.
+		linked := filepath.Join("/var/run/user", strconv.Itoa(os.Geteuid()))
+		underLink := hiddenParentsOf(func() (string, error) { return linked, nil })
+		_, err = trustedSecretPath(linked+"/.", underLink)
+		require.NoError(t, err)
+		_, err = trustedSecretPath("/etc/passwd", underLink)
+		require.ErrorContains(t, err, "parent etc is owned by another user")
 		return
 	}
 	if os.Geteuid() == 0 {
@@ -96,28 +105,6 @@ func TestHiddenSecretParentMustDenySharedWrite(t *testing.T) {
 	}
 }
 
-func TestIsParentOfHome(t *testing.T) {
-	for _, tc := range []struct {
-		path, home string
-		want       bool
-	}{
-		{"/", "/home/a", true},
-		{"/home", "/home/a", true},
-		{"/var/home", "/var/home/a", true},
-		{"/home/a", "/home/a", false},
-		{"/home/a", "/home/a/", false},
-		{"/home/a/..", "/home/a", false},
-		{"/home/b", "/home/a", false},
-		{"/hom", "/home/a", false},
-		{"/srv", "/home/a", false},
-		{"/", "/", false},
-		{"/", "", false},
-		{"/", "relative", false},
-	} {
-		assert.Equal(t, tc.want, isParentOf(tc.path, tc.home), "%q above %q", tc.path, tc.home)
-	}
-}
-
 func TestVisibleNamespaceHasNoHiddenHomeParent(t *testing.T) {
 	data, err := os.ReadFile("/proc/self/uid_map")
 	require.NoError(t, err)
@@ -126,5 +113,5 @@ func TestVisibleNamespaceHasNoHiddenHomeParent(t *testing.T) {
 	if !users.contains(0) {
 		t.Skip("this namespace hides root")
 	}
-	assert.False(t, hiddenHomeParent("/", 65534))
+	assert.False(t, hiddenHomeParents()("/", 65534))
 }

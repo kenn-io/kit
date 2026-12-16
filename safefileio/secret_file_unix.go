@@ -18,10 +18,11 @@ import (
 // Platform ACL/filesystem checks apply; permissions are never repaired.
 //
 // A Linux user namespace can hide root, so root-owned folders show another
-// owner. There, folders above the effective user's home directory may have a
-// hidden owner if they deny group/other write. The file itself may not.
+// owner. There, folders and links that lead to the effective user's home
+// directory may have a hidden owner if the folders deny group/other write. The
+// file itself may not.
 func OpenSecretFile(path string) (*os.File, error) {
-	resolved, err := trustedSecretPath(path, hiddenHomeParent)
+	resolved, err := trustedSecretPath(path, hiddenHomeParents())
 	if err != nil {
 		return nil, err
 	}
