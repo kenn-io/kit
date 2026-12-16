@@ -87,8 +87,8 @@ github.com/tklauser/numcpus v0.12.0 h1:NR85qdvHA9pFse3x3weVZ0r0ST8R6l5RHbZrlRaqo
 github.com/tklauser/numcpus v0.12.0/go.mod h1:ABHeXzJnr/qqwguhClkZKT1/8VABcYrsyUiUGobwWJg=
 github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
-go.kenn.io/kit v0.69.0 h1:gCN9805TLNABMl8qaicT3IAbSoigSrDAhn23n9ZJS9I=
-go.kenn.io/kit v0.69.0/go.mod h1:sx0PKqqMOJZvcmy3tpup1Sz/1nbvXB1SyqTdZzi0mM8=
+go.kenn.io/kit v0.69.1 h1:qo64S5wZ7sd9bUNUrqcQ9FnE/58Ixlc445YPh+lHlTE=
+go.kenn.io/kit v0.69.1/go.mod h1:sx0PKqqMOJZvcmy3tpup1Sz/1nbvXB1SyqTdZzi0mM8=
 go.opentelemetry.io/auto/sdk v1.2.2 h1:ErNn7NW2t1F9CFBLb9iyPMyLRbcEd07l5m/StCe9AEE=
 go.opentelemetry.io/auto/sdk v1.2.2/go.mod h1:Ca3X8ec6gdTYjAirla//dnp05ECtQPfN4Ut74OJLVsQ=
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 h1:LxwW/9ctSCv+QkE/cLR7M91ZIkXNMqJtEMi1vCw9U8s=
