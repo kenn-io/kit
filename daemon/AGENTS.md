@@ -84,6 +84,10 @@ databases, command parsing, and shutdown policy belong to the caller.
 - When a runtime write returns an error wrapping `atomicfile.ErrPublished`,
   `RuntimeStore.Write` returns the final path with that error because the
   record is already visible there.
+- `RuntimeStore.Publish` marks each publication in metadata so cleanup leaves
+  replacements alone, including identical records without tokens. Callers
+  serialize publication, record updates, and cleanup for each PID, and retain
+  that marker when updating a record.
 - `RuntimeStore.Prefix` must pass `fsname.Check` and be at most 214 bytes so
   generated staging names stay within the portable 255-byte component limit.
   It becomes part of every runtime file name, so reject it rather than rename

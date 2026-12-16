@@ -19,7 +19,7 @@ import (
 )
 
 func TestRuntimeStoreDefaultAvoidsRepair(t *testing.T) {
-	for _, operation := range []string{"list", "write", "cleanup", "read", "writable", "lock-path", "listen-lock-path", "start", "try-start", "owner"} {
+	for _, operation := range []string{"list", "write", "publish", "cleanup", "read", "writable", "lock-path", "listen-lock-path", "start", "try-start", "owner"} {
 		t.Run(operation, func(t *testing.T) {
 			store := daemon.RuntimeStore{Dir: filepath.Join(t.TempDir(), "runtime")}
 			path, err := store.Write(daemon.RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:123"})
@@ -36,6 +36,10 @@ func TestRuntimeStoreDefaultAvoidsRepair(t *testing.T) {
 			case "write":
 				_, err := store.Write(daemon.RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:456"})
 				require.NoError(t, err)
+			case "publish":
+				cleanup, err := store.Publish(daemon.RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:456"}, "synthetic-token")
+				require.NoError(t, err)
+				require.NoError(t, cleanup())
 			case "cleanup":
 				count, err := store.CleanupDead()
 				require.NoError(t, err)
