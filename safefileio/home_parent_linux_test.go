@@ -2,6 +2,7 @@ package safefileio
 
 import (
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -31,6 +32,11 @@ func TestOpenSecretFileUnderHomeInSandboxedUserUnit(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "home-secret", string(got))
 
+		// The same folders under another spelling.
+		respelled, err := OpenSecretFile("/." + dir + "/../" + filepath.Base(dir) + "/token")
+		require.NoError(t, err)
+		require.NoError(t, respelled.Close())
+
 		_, err = OpenSecretFile(filepath.Join(dir, "shared", "token"))
 		require.ErrorIs(t, err, ErrWritableParent)
 		// A folder outside home stays refused, and so do writes under home.
@@ -43,9 +49,9 @@ func TestOpenSecretFileUnderHomeInSandboxedUserUnit(t *testing.T) {
 		// for a home directory that a root-owned link leads to.
 		linked := filepath.Join("/var/run/user", strconv.Itoa(os.Geteuid()))
 		underLink := hiddenParentsOf(func() (string, error) { return linked, nil })
-		_, err = trustedSecretPath(linked+"/.", underLink)
+		_, err = trustedSecretPath(linked+"/.", uint32(os.Geteuid()), underLink)
 		require.NoError(t, err)
-		_, err = trustedSecretPath("/etc/passwd", underLink)
+		_, err = trustedSecretPath("/etc/passwd", uint32(os.Geteuid()), underLink)
 		require.ErrorContains(t, err, "parent etc is owned by another user")
 		return
 	}
@@ -80,22 +86,22 @@ func TestOpenSecretFileUnderHomeInSandboxedUserUnit(t *testing.T) {
 }
 
 func TestHiddenSecretParentMustDenySharedWrite(t *testing.T) {
-	const hidden = 65534
-	child := ownedInfo{mode: 0o600, uid: uint32(os.Geteuid())}
+	const user, hidden = 1000, 65534
+	child := ownedInfo{mode: 0o600, uid: user}
 	for _, tc := range []struct {
 		name     string
 		mode     os.FileMode
 		accepted bool
 		wantErr  string
 	}{
-		{"private owner write", 0o755, true, ""},
-		{"group write", 0o775, true, "/home"},
-		{"sticky shared write", 0o777 | os.ModeSticky, true, "/home"},
+		{"owner write", 0o755, true, ""},
+		{"group write", 0o775, true, ErrWritableParent.Error()},
+		{"sticky shared write", 0o777 | os.ModeSticky, true, ErrWritableParent.Error()},
 		{"owner not accepted", 0o755, false, "owned by another user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := requireSecretParent("/home", ownedInfo{mode: os.ModeDir | tc.mode, uid: hidden}, child,
-				func(path string, uid uint32) bool { return tc.accepted && path == "/home" && uid == hidden })
+			err := requireSecretParent(ownedInfo{mode: os.ModeDir | tc.mode, uid: hidden}, child, user, "token",
+				func(fs.FileInfo, string) bool { return tc.accepted })
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -105,13 +111,62 @@ func TestHiddenSecretParentMustDenySharedWrite(t *testing.T) {
 	}
 }
 
-func TestVisibleNamespaceHasNoHiddenHomeParent(t *testing.T) {
-	data, err := os.ReadFile("/proc/self/uid_map")
-	require.NoError(t, err)
-	users, err := parseUIDMap(string(data))
-	require.NoError(t, err)
-	if !users.contains(0) {
-		t.Skip("this namespace hides root")
+// The fixture belongs to this user, and the walk runs for another one, so every
+// fixture folder has an owner that is neither root nor the walking user.
+func TestHomeParentsAreFoldersThatCanRedirectHome(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root is always a visible owner")
 	}
-	assert.False(t, hiddenHomeParents()("/", 65534))
+	owner := uint32(os.Geteuid())
+	hidden := func(uid uint32) bool { return uid == owner }
+	// Other users can write to the system temp directory, which ends the walk.
+	account, err := user.LookupId(strconv.Itoa(os.Geteuid()))
+	require.NoError(t, err)
+	root, err := os.MkdirTemp(account.HomeDir, ".kit-home-parent-test-*") //nolint:usetesting // must have no shared parent
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(root)) })
+	for _, dir := range []string{"data/a/child", "data/other/nested", "shared/a"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, dir), 0o700))
+	}
+	require.NoError(t, os.Chmod(filepath.Join(root, "shared"), 0o770))
+	for link, target := range map[string]string{
+		"direct":     "data",
+		"chain":      "direct",
+		"slash":      filepath.Join(root, "data/a") + "/",
+		"crossing":   "data/other/../a",
+		"descending": "data/a/child/..",
+	} {
+		require.NoError(t, os.Symlink(target, filepath.Join(root, link)))
+	}
+
+	all := []string{"data", "data/a", "data/a/child", "data/other", "direct", "chain", "slash", "crossing", "descending"}
+	for _, tc := range []struct {
+		home string
+		want []string
+	}{
+		{"data/a", []string{"data"}},
+		{"data/a/", []string{"data"}},
+		{"direct/a", []string{"data", "direct"}},
+		{"chain/a", []string{"data", "direct", "chain"}},
+		{"slash", []string{"data", "slash"}},
+		{"crossing", []string{"data", "crossing"}},
+		{"descending", []string{"data", "descending"}},
+		{"shared/a", nil},
+		{"absent/a", nil},
+	} {
+		t.Run(tc.home, func(t *testing.T) {
+			parents := homeParents(root+"/"+tc.home, owner+1, hidden)
+			var got []string
+			for _, name := range all {
+				info, err := os.Lstat(filepath.Join(root, name))
+				require.NoError(t, err)
+				if isOneOf(info, parents) {
+					got = append(got, name)
+				}
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	assert.Empty(t, homeParents(root+"/data/a", owner+1, func(uint32) bool { return false }),
+		"a visible owner is never accepted")
 }

@@ -22,7 +22,7 @@ import (
 // directory may have a hidden owner if the folders deny group/other write. The
 // file itself may not.
 func OpenSecretFile(path string) (*os.File, error) {
-	resolved, err := trustedSecretPath(path, hiddenHomeParents())
+	resolved, err := trustedSecretPath(path, uint32(os.Geteuid()), hiddenHomeParents())
 	if err != nil {
 		return nil, err
 	}
@@ -70,16 +70,22 @@ func validateSecretInfo(info fs.FileInfo, uid uint32) error {
 func ResolveSecretPath(path string) (string, func(), error) {
 	dir, base := filepath.Split(path)
 	// Writes accept only owners this process can see.
-	resolved, err := trustedSecretPath(dir+".", func(string, uint32) bool { return false })
+	resolved, err := trustedSecretPath(dir+".", uint32(os.Geteuid()), refuseHiddenOwner)
 	if err != nil {
 		return "", nil, err
 	}
 	return filepath.Join(resolved, base), func() {}, nil
 }
 
-// trustedSecretPath resolves path. HiddenOwner decides whether a directory or
-// link may belong to an owner that is neither root nor the effective user.
-func trustedSecretPath(path string, hiddenOwner func(path string, uid uint32) bool) (string, error) {
+// hiddenOwner decides whether a secret path may pass a directory or link that
+// belongs to neither root nor the user. Step is the path component that follows
+// the directory, or the name of the link.
+type hiddenOwner func(entry fs.FileInfo, step string) bool
+
+func refuseHiddenOwner(fs.FileInfo, string) bool { return false }
+
+// trustedSecretPath resolves path and checks that only root or uid controls it.
+func trustedSecretPath(path string, uid uint32, accept hiddenOwner) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("secret path must be absolute")
 	}
@@ -106,7 +112,7 @@ func trustedSecretPath(path string, hiddenOwner func(path string, uid uint32) bo
 		}
 		info, err := dir.Stat()
 		if err == nil {
-			err = requireSecretParent(current, info, child, hiddenOwner)
+			err = requireSecretParent(info, child, uid, part, accept)
 		}
 		if err == nil {
 			err = validateSecretParentAccess(dir)
@@ -121,7 +127,7 @@ func trustedSecretPath(path string, hiddenOwner func(path string, uid uint32) bo
 				return "", errors.New("too many secret symlink hops")
 			}
 			stat, ok := child.Sys().(*syscall.Stat_t)
-			if !ok || stat.Uid != 0 && stat.Uid != uint32(os.Geteuid()) && !hiddenOwner(next, stat.Uid) {
+			if !ok || stat.Uid != 0 && stat.Uid != uid && !accept(child, part) {
 				return "", errors.New("secret symlink has an untrusted owner")
 			}
 			target, err := os.Readlink(next)
@@ -140,17 +146,14 @@ func trustedSecretPath(path string, hiddenOwner func(path string, uid uint32) bo
 	return current, nil
 }
 
-func requireSecretParent(
-	path string, dir, child fs.FileInfo, hiddenOwner func(string, uint32) bool,
-) error {
-	euid := uint32(os.Geteuid())
+func requireSecretParent(dir, child fs.FileInfo, uid uint32, step string, accept hiddenOwner) error {
 	stat, ok := dir.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid == 0 || stat.Uid == euid || !hiddenOwner(path, stat.Uid) {
-		return requireUnsharedParentForUID(dir, child, euid)
+	if !ok || stat.Uid == 0 || stat.Uid == uid || !accept(dir, step) {
+		return requireUnsharedParentForUID(dir, child, uid)
 	}
 	// The sticky bit protects an entry only from users who do not own the folder.
 	if dir.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%w %s", ErrWritableParent, path)
+		return fmt.Errorf("%w %s", ErrWritableParent, dir.Name())
 	}
 	return nil
 }
