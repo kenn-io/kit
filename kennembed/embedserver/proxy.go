@@ -104,34 +104,16 @@ func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error)
 		if principal.MaxBytes > 0 && principal.MaxBytes < maxBody {
 			maxBody = principal.MaxBytes
 		}
-		admit := func(name string, dims int, vectorSpace string, inputs []embedclient.Input, validate func() *admissionFailure) (int, *admissionFailure) {
-			if name != model {
-				return 0, &admissionFailure{404, "model_not_found", "model not found"}
-			}
-			if dims != 0 && dims != dimensions {
-				return 0, &admissionFailure{400, "invalid_request", "invalid dimensions"}
-			}
-			if vectorSpace != "" && vectorSpace != space {
-				return 0, &admissionFailure{400, "invalid_request", "invalid vector space"}
-			}
-			if failure := validate(); failure != nil {
-				return 0, failure
-			}
-			for _, input := range inputs {
-				if input.Role == embedconfig.RoleDocument && !opts.AllowDocuments {
-					return 0, &admissionFailure{403, "forbidden", "role not allowed"}
-				}
-			}
-			if principal.MaxInputs > 0 && len(inputs) > principal.MaxInputs {
-				return 0, &admissionFailure{413, "input_too_long", "too many inputs"}
-			}
-			if principal.Requests != nil && !principal.Requests.Allow() {
-				return 0, &admissionFailure{429, "rate_limited", "request rate exceeded"}
-			}
-			return dimensions, nil
+		policy := proxyAdmitPolicy{
+			model:          model,
+			dimensions:     dimensions,
+			space:          space,
+			allowDocuments: opts.AllowDocuments,
+			maxInputs:      principal.MaxInputs,
+			requests:       principal.Requests,
 		}
 		if strings.HasSuffix(r.URL.Path, "/lookup") {
-			serveLookup(w, r, maxBody, principal.CacheScope, space, opts.Cache, admit)
+			serveLookup(w, r, maxBody, principal.CacheScope, space, opts.Cache, policy)
 			return
 		}
 		var store func([]embedclient.Input, [][]float32)
@@ -150,8 +132,6 @@ func Proxy(backend embedclient.Backend, opts ProxyOptions) (http.Handler, error)
 				}
 			}
 		}
-		serveKit(w, r, backend, maxBody, func(name string, dims int, inputs []embedclient.Input) (int, *admissionFailure) {
-			return admit(name, dims, "", inputs, func() *admissionFailure { return validateInputs(inputs) })
-		}, store)
+		serveKitProxy(w, r, backend, maxBody, policy, store)
 	}), nil
 }

@@ -5,8 +5,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,7 +145,13 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 	server := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, BaseContext: func(net.Listener) context.Context { return ctx },
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !allowLoopbackRequest(w, r, ep) {
+				return
+			}
 			if r.Method == http.MethodPost && (r.URL.Path == "/v1/embed" || r.URL.Path == "/v1/embeddings" || r.URL.Path == "/v1/faces") {
+				if !requireJSONContentType(w, r) {
+					return
+				}
 				work, err := admission.begin()
 				if err != nil {
 					admission.reject(err)
@@ -218,4 +226,55 @@ func serve(ctx context.Context, opts Options, load func(context.Context, string,
 		embeddings.batches.close()
 	}
 	return err
+}
+
+func allowLoopbackRequest(w http.ResponseWriter, r *http.Request, ep daemon.Endpoint) bool {
+	if !isAllowedLoopbackHost(r.Host, ep) {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !isLoopbackOrigin(origin) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func isAllowedLoopbackHost(host string, ep daemon.Endpoint) bool {
+	if ep.IsUnix() && (host == "" || strings.EqualFold(host, "unix") || strings.EqualFold(host, "localhost")) {
+		return true
+	}
+	h := host
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		h = parsedHost
+	} else {
+		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func requireJSONContentType(w http.ResponseWriter, r *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		return false
+	}
+	return true
 }
