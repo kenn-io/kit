@@ -1196,7 +1196,7 @@ func (s *restoreState) restorePortableMetadata(
 			"backup: portable metadata blob is %d bytes but manifest records %d", stream.Size(), metadata.Bytes)
 	}
 
-	scratch, err := openRestoreScratch(s.root, s.repo.Path(stagingDirName))
+	scratch, err := openRestoreScratch(s.root)
 	if err != nil {
 		return "", 0, err
 	}
@@ -1311,7 +1311,7 @@ func (s *restoreState) prepareBeforePublication(
 		return "", 0, errors.New("backup: staged database for publication preparation is not a regular file")
 	}
 
-	scratch, err := openRestoreScratch(s.root, s.repo.Path(stagingDirName))
+	scratch, err := openRestoreScratch(s.root)
 	if err != nil {
 		return "", 0, err
 	}
@@ -1430,11 +1430,12 @@ type restoreScratch struct {
 	relative string
 }
 
-// openRestoreScratch prefers the repository staging root when it is disjoint
-// from the held restore target, then falls back to the system temporary root.
-// Each candidate is resolved and pinned before use so callback paths never
-// traverse the caller-controlled target namespace.
-func openRestoreScratch(target *os.Root, repoStaging string) (*restoreScratch, error) {
+// openRestoreScratch creates a private scratch directory under the system
+// temporary root (or explicit test candidates) outside both the restore target
+// and the backup repository. Keeping verified restore databases off repository
+// storage prevents a repository writer from substituting staged bytes before
+// they are re-read.
+func openRestoreScratch(target *os.Root, candidates ...string) (*restoreScratch, error) {
 	if target == nil {
 		return nil, errors.New("backup: nil restore target root for publication scratch")
 	}
@@ -1442,8 +1443,11 @@ func openRestoreScratch(target *os.Root, repoStaging string) (*restoreScratch, e
 	if err != nil {
 		return nil, fmt.Errorf("backup: inspecting restore target for publication scratch: %w", err)
 	}
+	if len(candidates) == 0 {
+		candidates = []string{os.TempDir()}
+	}
 	var candidateErrs []error
-	for _, candidate := range []string{repoStaging, os.TempDir()} {
+	for _, candidate := range candidates {
 		scratch, err := openRestoreScratchCandidate(targetInfo, candidate)
 		if err == nil {
 			return scratch, nil

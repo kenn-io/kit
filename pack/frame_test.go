@@ -125,4 +125,17 @@ func TestDecodeFrameErrors(t *testing.T) {
 
 	_, err = decodeFrame([]byte("xy"), false, 3)
 	require.ErrorIs(err, ErrCorrupt, "uncompressed length mismatch must be corrupt")
+
+	// A zstd frame without FrameContentSize whose output exceeds rawLen must
+	// be rejected by the cap limit without decompressing past rawLen.
+	enc, err := zstd.NewWriter(nil)
+	require.NoError(err)
+	defer enc.Close()
+	var buf bytes.Buffer
+	enc.Reset(&buf)
+	_, err = enc.Write(bytes.Repeat([]byte("z"), 64<<10))
+	require.NoError(err)
+	require.NoError(enc.Close())
+	_, err = decodeFrame(buf.Bytes(), true, 128)
+	require.ErrorIs(err, ErrCorrupt)
 }

@@ -68,12 +68,80 @@ func Parse(src []byte) (*Document, error) {
 		return nil, errors.New("frontmatter must be a YAML mapping")
 	}
 	d.Metadata = *doc.Content[0]
-	// Decoding into a map also checks for duplicate keys at every depth.
-	var values map[string]any
-	if err := d.Metadata.Decode(&values); err != nil {
+	if err := validateFrontmatterNode(&d.Metadata); err != nil {
 		return nil, fmt.Errorf("invalid frontmatter YAML: %w", err)
 	}
 	return d, nil
+}
+
+const maxFrontmatterAliases = 64
+
+func validateFrontmatterNode(root *yaml.Node) error {
+	visited := map[*yaml.Node]bool{}
+	aliases := 0
+	var walk func(n *yaml.Node, inStack map[*yaml.Node]bool) error
+	walk = func(n *yaml.Node, inStack map[*yaml.Node]bool) error {
+		if n == nil {
+			return nil
+		}
+		if n.Kind == yaml.AliasNode {
+			aliases++
+			if aliases > maxFrontmatterAliases {
+				return errors.New("too many YAML aliases")
+			}
+			if n.Alias == nil {
+				return errors.New("unresolved YAML alias")
+			}
+			if inStack[n.Alias] {
+				return errors.New("cyclic YAML alias")
+			}
+			return walk(n.Alias, inStack)
+		}
+		if visited[n] {
+			return nil
+		}
+		visited[n] = true
+		inStack[n] = true
+		defer delete(inStack, n)
+
+		switch n.Kind {
+		case yaml.MappingNode:
+			if len(n.Content)%2 != 0 {
+				return errors.New("malformed YAML mapping")
+			}
+			seen := make(map[string]struct{}, len(n.Content)/2)
+			for i := 0; i < len(n.Content); i += 2 {
+				k, v := n.Content[i], n.Content[i+1]
+				if k.Kind == yaml.AliasNode {
+					if k.Alias == nil {
+						return errors.New("unresolved YAML alias")
+					}
+					k = k.Alias
+				}
+				if k.Kind != yaml.ScalarNode {
+					return errors.New("YAML mapping keys must be scalar")
+				}
+				if k.Tag == "!!merge" {
+					return errors.New("YAML merge keys are not supported")
+				}
+				if _, dup := seen[k.Value]; dup {
+					return fmt.Errorf("mapping key %q already defined", k.Value)
+				}
+				seen[k.Value] = struct{}{}
+				if err := walk(v, inStack); err != nil {
+					return err
+				}
+			}
+		case yaml.SequenceNode, yaml.DocumentNode:
+			for _, child := range n.Content {
+				if err := walk(child, inStack); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(root, map[*yaml.Node]bool{})
 }
 
 // Field looks up a path of mapping keys. It returns nil if the path is absent.

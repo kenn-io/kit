@@ -296,6 +296,16 @@ func (r *Reader) VerifyStored(e Entry) error {
 
 // ReadBlob returns the raw content of e, verifying CRC, AEAD, and blob hash.
 func (r *Reader) ReadBlob(e Entry) ([]byte, error) {
+	e, err := r.authoritativeEntry(e)
+	if err != nil {
+		return nil, err
+	}
+	if e.StoredLen > r.limits.StoredBytes {
+		return nil, &StreamLimitError{Dimension: StreamLimitStoredBytes, Actual: e.StoredLen, Limit: r.limits.StoredBytes}
+	}
+	if e.RawLen > r.limits.RawBytes {
+		return nil, &StreamLimitError{Dimension: StreamLimitRawBytes, Actual: e.RawLen, Limit: r.limits.RawBytes}
+	}
 	stored, err := r.readStored(e)
 	if err != nil {
 		return nil, err

@@ -1,7 +1,10 @@
 package pack
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"math"
 	"strconv"
 	"sync"
 
@@ -22,6 +25,7 @@ var (
 	zstdDec   = func() *zstd.Decoder {
 		d, err := zstd.NewReader(nil,
 			zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(1<<32),
+			zstd.WithDecodeAllCapLimit(true),
 			// Single-segment frames carry a window equal to their content
 			// size; the 512 MiB default would reject blobs this package
 			// itself produced.
@@ -120,12 +124,38 @@ func decodeFrame(stored []byte, compressed bool, rawLen uint64) ([]byte, error) 
 		return nil, fmt.Errorf("%w: raw length %d exceeds maximum %d",
 			ErrCorrupt, rawLen, uint64(MaxRawLen))
 	}
+	if rawLen > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("%w: raw length %d exceeds platform slice limit", ErrCorrupt, rawLen)
+	}
 	raw := stored
 	if compressed {
+		var hdr zstd.Header
+		if err := hdr.Decode(stored); err != nil {
+			return nil, fmt.Errorf("%w: zstd header: %w", ErrCorrupt, err)
+		}
+		if hdr.HasFCS && hdr.FrameContentSize != rawLen {
+			return nil, fmt.Errorf("%w: zstd frame declares %d bytes, expected %d",
+				ErrCorrupt, hdr.FrameContentSize, rawLen)
+		}
 		var err error
-		raw, err = zstdDec.DecodeAll(stored, make([]byte, 0, min(rawLen, maxFramePrealloc)))
-		if err != nil {
-			return nil, fmt.Errorf("%w: zstd decode: %w", ErrCorrupt, err)
+		if rawLen <= maxFramePrealloc {
+			raw, err = zstdDec.DecodeAll(stored, make([]byte, 0, rawLen))
+			if err != nil {
+				return nil, fmt.Errorf("%w: zstd decode: %w", ErrCorrupt, err)
+			}
+		} else {
+			dec, err := zstd.NewReader(bytes.NewReader(stored),
+				zstd.WithDecoderConcurrency(1),
+				zstd.WithDecoderMaxWindow(maxDecoderWindow()))
+			if err != nil {
+				return nil, fmt.Errorf("%w: zstd reader: %w", ErrCorrupt, err)
+			}
+			defer dec.Close()
+			buf := bytes.NewBuffer(make([]byte, 0, maxFramePrealloc))
+			if _, err := io.Copy(buf, io.LimitReader(dec, int64(rawLen)+1)); err != nil {
+				return nil, fmt.Errorf("%w: zstd decode: %w", ErrCorrupt, err)
+			}
+			raw = buf.Bytes()
 		}
 	}
 	if uint64(len(raw)) != rawLen {

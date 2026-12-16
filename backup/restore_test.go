@@ -970,8 +970,8 @@ func TestRestoreBeforePublicationUsesPrivateScratchAndPublishesUpdate(t *testing
 			require.NoError(err)
 			privateDir := filepath.Dir(staged.DBPath)
 			scratchRoot := filepath.Dir(privateDir)
-			assert.Equal(repositoryStaging, filepath.Dir(scratchRoot),
-				"callback scratch must prefer disjoint repository staging")
+			assert.NotEqual(repositoryStaging, filepath.Dir(scratchRoot),
+				"callback scratch must stay outside repository staging")
 			require.NoError(safefileio.ValidatePrivateDir(scratchRoot))
 			rel, err := filepath.Rel(staged.TargetDir, staged.DBPath)
 			require.NoError(err)

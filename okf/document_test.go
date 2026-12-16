@@ -22,6 +22,8 @@ func TestParseInvalid(t *testing.T) {
 		{"duplicate key", "---\ntitle: A page\ntitle: Another\n---\n", "already defined"},
 		{"nested duplicate", "---\ngenerated: {by: a, by: b}\n---\n", "already defined"},
 		{"second document", "---\ntitle: Page\n...\nother: value\n---\n", "single YAML mapping"},
+		{"non-scalar key with merge", "---\n<<: {}\n[a]: b\n---\n", "invalid frontmatter YAML"},
+		{"aliased duplicate keys", "---\na: &x {k: 1, k: 2}\nb: [*x, *x, *x, *x]\n---\n", "already defined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := okf.Parse([]byte(tc.src))

@@ -43,19 +43,72 @@ func (e Entry) validate() error {
 
 // Parse reads the checked-in YAML and rejects misspelled selectors.
 func Parse(data []byte) (File, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("expected one baseline document")
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("expected a mapping of rules to entries")
+	}
+	if err := validateBaselineYAMLNode(doc.Content[0]); err != nil {
+		return nil, err
+	}
 	var f File
-	d := yaml.NewDecoder(bytes.NewReader(data))
-	d.KnownFields(true)
-	if err := d.Decode(&f); err != nil {
+	strict := yaml.NewDecoder(bytes.NewReader(data))
+	strict.KnownFields(true)
+	if err := strict.Decode(&f); err != nil {
 		return nil, err
 	}
 	if f == nil {
 		return nil, errors.New("expected a mapping of rules to entries")
 	}
-	if err := d.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, errors.New("expected one baseline document")
-	}
 	return f, f.validate()
+}
+
+func validateBaselineYAMLNode(root *yaml.Node) error {
+	var walk func(n *yaml.Node) error
+	walk = func(n *yaml.Node) error {
+		if n == nil {
+			return nil
+		}
+		switch n.Kind {
+		case yaml.AliasNode:
+			return errors.New("YAML aliases are not supported in baseline files")
+		case yaml.MappingNode:
+			if len(n.Content)%2 != 0 {
+				return errors.New("malformed YAML mapping")
+			}
+			seen := make(map[string]struct{}, len(n.Content)/2)
+			for i := 0; i < len(n.Content); i += 2 {
+				k, v := n.Content[i], n.Content[i+1]
+				if k.Kind != yaml.ScalarNode {
+					return errors.New("YAML mapping keys must be scalar")
+				}
+				if k.Tag == "!!merge" {
+					return errors.New("YAML merge keys are not supported in baseline files")
+				}
+				if _, dup := seen[k.Value]; dup {
+					return fmt.Errorf("mapping key %q already defined", k.Value)
+				}
+				seen[k.Value] = struct{}{}
+				if err := walk(v); err != nil {
+					return err
+				}
+			}
+		case yaml.SequenceNode, yaml.DocumentNode:
+			for _, child := range n.Content {
+				if err := walk(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(root)
 }
 
 func (f File) validate() error {

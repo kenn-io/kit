@@ -493,3 +493,16 @@ func TestRenderOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, lines)
 }
+
+func TestTerminalRendererDeeplyNestedBlockquotesStayLinear(t *testing.T) {
+	input := strings.Repeat("> ", 70) + "hello\n"
+	lines, err := RenderLines(input, Options{Width: 40})
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(lines), 40)
+	assert.Contains(t, strings.Join(lines, ""), "h")
+
+	alternating := strings.Repeat("> - ", 30) + "leaf\n"
+	altLines, err := RenderLines(alternating, Options{Width: 20})
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(altLines), 120)
+}

@@ -93,12 +93,7 @@ func (r terminalRenderer) renderBlock(node ast.Node) string {
 	case *ast.HTMLBlock:
 		return r.renderHTMLBlock(node)
 	case *ast.Blockquote:
-		const prefix = "| "
-		quoted := r
-		quoted.opts.Width = max(1, r.opts.Width-ansi.StringWidth(prefix))
-		return prefixLines(
-			hardWrapLines(quoted.renderBlocks(node), quoted.opts.Width), prefix,
-		)
+		return r.renderBlockquote(node, 1)
 	case *ast.List:
 		return r.renderList(node, 0)
 	case *extast.Table:
@@ -113,6 +108,39 @@ func (r terminalRenderer) renderBlock(node ast.Node) string {
 		}
 		return ""
 	}
+}
+
+func (r terminalRenderer) renderBlockquote(node *ast.Blockquote, depth int) string {
+	const unit = "| "
+	unitWidth := ansi.StringWidth(unit)
+	prefix := strings.Repeat(unit, depth)
+	childWidth := max(1, r.opts.Width-depth*unitWidth)
+	var out strings.Builder
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		var rendered string
+		if nested, ok := child.(*ast.Blockquote); ok {
+			rendered = r.renderBlockquote(nested, depth+1)
+		} else {
+			quoted := r
+			quoted.opts.Width = childWidth
+			block := quoted.renderBlock(child)
+			if block == "" {
+				continue
+			}
+			if _, isList := child.(*ast.List); !isList && r.opts.Width > depth*unitWidth {
+				block = hardWrapLines(block, childWidth)
+			}
+			rendered = prefixLines(block, prefix)
+		}
+		if rendered == "" {
+			continue
+		}
+		if out.Len() > 0 {
+			out.WriteString("\n\n")
+		}
+		out.WriteString(rendered)
+	}
+	return out.String()
 }
 
 func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
@@ -197,7 +225,9 @@ func (r terminalRenderer) renderListItem(
 			blockRenderer.opts.Width = width
 			block := blockRenderer.renderBlock(child)
 			if block != "" {
-				block = hardWrapLines(block, width)
+				if _, isQuote := child.(*ast.Blockquote); !isQuote && r.opts.Width > nestedIndent {
+					block = hardWrapLines(block, width)
+				}
 				childLines = strings.Split(block, "\n")
 			}
 		}
