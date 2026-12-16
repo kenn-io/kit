@@ -74,6 +74,13 @@ callers responsible for their own file formats and higher-level policy.
   0400/0600 or root-owned without group/other write, trusted ancestor/link
   traversal, same opened regular handle, no repair. Linux ACL/filesystem checks
   still apply; macOS parents may have deny-only ACLs, never allowing entries.
+  When the user namespace hides root, only folders and links that lead to the
+  account's home directory may have a hidden owner, and the folders must deny
+  group/other write. Find them with the same walk that checks a secret path, and
+  compare files, never spellings. Trust a folder only when the walk looked up a
+  named entry in it, and never trust the home directory itself.
+  Look up the home directory in the account database, never `$HOME`. Never give
+  `ResolveSecretPath` this exception.
   Keep existing runtime-state APIs strict and Windows DACL/reparse checks intact.
 - `OpenCredential(name)` is the only reader that trusts `$CREDENTIALS_DIRECTORY`.
   `OpenSecretFile` and `ResolveSecretPath` must never read it. It accepts only
