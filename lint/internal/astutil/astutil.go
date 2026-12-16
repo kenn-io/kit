@@ -122,3 +122,14 @@ func IdentObject(pass *analysis.Pass, expr ast.Expr) types.Object {
 	}
 	return pass.TypesInfo.ObjectOf(id)
 }
+
+// TestingCallReceiver returns the receiver and argument offset for a testing method call.
+func TestingCallReceiver(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, int) {
+	if recv := MethodReceiver(pass, call); recv != nil {
+		return recv, 0
+	}
+	if len(call.Args) > 0 {
+		return call.Args[0], 1
+	}
+	return nil, 0
+}

@@ -1,22 +1,10 @@
-// Package cleanuporder reports resources released before helper-started test components stop.
-// Resource arguments are not traced through fields, aliases, or joined-path variables.
-// For filepath.Join and path.Join, only the first operand is treated as the released resource, so Join("", dir) is not followed.
-// A variable reassigned between a release and a helper call is treated as one resource; use a separate variable for the second.
-// Goroutines started directly in tests are outside its scope. Helpers must
-// register cleanup directly; wrappers that delegate are not followed.
-// A helper using one result from a multi-result call can cause a false warning for another argument.
-// Components started with a captured parent test inside a subtest are not followed.
-// Any other object's Stop, Shutdown, or Wait after the helper call counts as stopping the component, so unrelated stops can hide a warning.
-// Releases inside nested functions in a cleanup callback are not followed.
-// Resource uses in uncalled closures can be missed.
+// Package cleanuporder reports resource releases registered too late for test components.
 package cleanuporder
 
 import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"maps"
-	"slices"
 
 	"go.kenn.io/kit/lint/internal/astutil"
 	"go.kenn.io/kit/lint/internal/calltarget"
@@ -40,15 +28,10 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		obj, _ := pass.TypesInfo.Defs[fn.Name].(*types.Func)
 		indexes := map[int]bool{}
-		used := backgroundObjects(pass, fn.Body)
-		arguments := map[int]bool{}
 		idx := 0
 		for _, field := range fn.Type.Params.List {
 			for _, name := range field.Names {
 				target := pass.TypesInfo.Defs[name]
-				if target != nil && used[target] {
-					arguments[idx] = true
-				}
 				if registersCleanup(pass, fn.Body, target) {
 					indexes[idx] = true
 				}
@@ -56,7 +39,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 		if obj != nil && len(indexes) > 0 {
-			helpers[obj] = helper{tests: indexes, used: arguments}
+			helpers[obj] = helper{tests: indexes}
 		}
 	}
 	for c := range root.Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
@@ -88,7 +71,7 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 type helper struct {
-	tests, used map[int]bool
+	tests map[int]bool
 }
 
 type component struct {
@@ -98,8 +81,7 @@ type component struct {
 type release struct {
 	pos      token.Pos
 	object   types.Object
-	direct   bool // runs at its own position, so only stops before it count
-	deferred bool // otherwise registered with t.Cleanup, which runs after the helper's cleanup when registered first
+	deferred bool
 }
 
 func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types.Func]helper, tests map[types.Object]bool, body *ast.BlockStmt) {
@@ -122,14 +104,11 @@ func check(pass *analysis.Pass, resolver calltarget.Resolver, helpers map[*types
 			releases = append(releases, callReleases(pass, tests, call)...)
 		}
 	}
-	reportReleases(pass, components, releases, body)
+	reportReleases(pass, components, releases)
 }
 
 // callReleases returns the releases a top-level call performs directly or registers with t.Cleanup.
 func callReleases(pass *analysis.Pass, tests map[types.Object]bool, call *ast.CallExpr) []release {
-	if obj := released(pass, call); obj != nil {
-		return []release{{pos: call.Pos(), object: obj, direct: true}}
-	}
 	if !astutil.IsTestingMethod(pass, call, "Cleanup") {
 		return nil
 	}
@@ -145,10 +124,10 @@ func callReleases(pass *analysis.Pass, tests map[types.Object]bool, call *ast.Ca
 }
 
 // reportReleases warns about releases that run before the component they feed stops.
-func reportReleases(pass *analysis.Pass, components []component, releases []release, body *ast.BlockStmt) {
+func reportReleases(pass *analysis.Pass, components []component, releases []release) {
 	for _, r := range releases {
 		for _, c := range components {
-			if !c.objects[r.object] || stoppedBeforeRelease(pass, body, c, r) {
+			if !c.objects[r.object] {
 				continue
 			}
 			if r.deferred {
@@ -161,161 +140,6 @@ func reportReleases(pass *analysis.Pass, components []component, releases []rele
 			break
 		}
 	}
-}
-
-func stoppedBeforeRelease(pass *analysis.Pass, body *ast.BlockStmt, c component, r release) bool {
-	stops := func(call *ast.CallExpr) bool { return stopCall(pass, r.object, call) }
-	for _, stmt := range body.List {
-		if stmt.Pos() > c.pos && (scheduledStop(pass, stmt, r, stops) || slices.ContainsFunc(nestedStatementCalls(stmt, false), func(call *ast.CallExpr) bool {
-			return stops(call) && (!r.direct || call.Pos() < r.pos)
-		})) {
-			return true
-		}
-	}
-	for _, stmt := range body.List {
-		if stmt.Pos() != r.pos {
-			continue
-		}
-		var lit *ast.FuncLit
-		switch x := stmt.(type) {
-		case *ast.DeferStmt:
-			lit, _ = ast.Unparen(x.Call.Fun).(*ast.FuncLit)
-		case *ast.ExprStmt:
-			if call, ok := x.X.(*ast.CallExpr); ok && len(call.Args) == 1 {
-				lit, _ = ast.Unparen(call.Args[0]).(*ast.FuncLit)
-			}
-		}
-		if lit == nil {
-			continue
-		}
-		if stopsBeforeRelease(pass, lit, r.object, stops) {
-			return true
-		}
-	}
-	return false
-}
-
-// stopCall reports whether call stops something other than the released resource.
-func stopCall(pass *analysis.Pass, released types.Object, call *ast.CallExpr) bool {
-	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok || pass.TypesInfo.Selections[sel] == nil || astutil.IdentObject(pass, sel.X) == released {
-		return false
-	}
-	switch sel.Sel.Name {
-	case "Stop", "Shutdown", "Wait":
-		return true
-	}
-	return false
-}
-
-// scheduledStop reports whether a defer or t.Cleanup statement stops a component before release r runs.
-// Defers run before cleanups, last registered first within each kind.
-func scheduledStop(pass *analysis.Pass, stmt ast.Stmt, r release, stops func(*ast.CallExpr) bool) bool {
-	calls, deferred := scheduledCalls(pass, stmt)
-	if r.direct || !slices.ContainsFunc(calls, stops) {
-		return false
-	}
-	return deferred && !r.deferred || deferred == r.deferred && stmt.Pos() > r.pos
-}
-
-// scheduledCalls returns the calls a defer or t.Cleanup statement schedules, and whether it is a defer.
-func scheduledCalls(pass *analysis.Pass, stmt ast.Stmt) ([]*ast.CallExpr, bool) {
-	var fn ast.Expr
-	deferred := false
-	switch x := stmt.(type) {
-	case *ast.DeferStmt:
-		fn, deferred = x.Call.Fun, true
-	case *ast.ExprStmt:
-		if call, ok := x.X.(*ast.CallExpr); ok && astutil.IsTestingMethod(pass, call, "Cleanup") && len(call.Args) == 1 {
-			fn = call.Args[0]
-		}
-	}
-	if fn == nil {
-		return nil, false
-	}
-	if lit, ok := ast.Unparen(fn).(*ast.FuncLit); ok {
-		return litCalls(lit), deferred
-	}
-	return []*ast.CallExpr{{Fun: fn}}, deferred
-}
-
-// litCalls returns the calls in a closure that always run.
-func litCalls(lit *ast.FuncLit) []*ast.CallExpr {
-	var calls []*ast.CallExpr
-	for _, s := range lit.Body.List {
-		calls = append(calls, nestedStatementCalls(s, false)...)
-	}
-	return calls
-}
-
-// stopsBeforeRelease reports whether a stop that always runs precedes the
-// release of obj in a closure. A release that may not run still counts as one.
-func stopsBeforeRelease(pass *analysis.Pass, lit *ast.FuncLit, obj types.Object, stops func(*ast.CallExpr) bool) bool {
-	calls, always := executionOrder(lit)
-	for _, call := range calls {
-		if released(pass, call) == obj {
-			return false
-		}
-		if stops(call) && slices.Contains(always, call) {
-			return true
-		}
-	}
-	return false
-}
-
-// executionOrder returns a closure's calls in the order they run, with deferred calls last in reverse, and the calls that always run.
-func executionOrder(lit *ast.FuncLit) (calls, always []*ast.CallExpr) {
-	var deferred []*ast.CallExpr
-	for _, s := range lit.Body.List {
-		if d, ok := s.(*ast.DeferStmt); ok {
-			deferred = append(deferred, d.Call)
-			continue
-		}
-		calls = append(calls, nestedStatementCalls(s, true)...)
-		always = append(always, nestedStatementCalls(s, false)...)
-	}
-	slices.Reverse(deferred)
-	return append(calls, deferred...), append(always, deferred...)
-}
-
-// ifInit returns an if statement's init statement, which always runs, in place of the branches, which may not.
-func ifInit(stmt ast.Stmt) ast.Stmt {
-	if x, ok := stmt.(*ast.IfStmt); ok && x.Init != nil {
-		return x.Init
-	}
-	return stmt
-}
-
-// nestedStatementCalls returns the calls in a statement, skipping the right
-// operand of && and || unless all is set.
-func nestedStatementCalls(stmt ast.Stmt, all bool) []*ast.CallExpr {
-	if !all {
-		stmt = ifInit(stmt)
-	}
-	switch stmt.(type) {
-	case *ast.ExprStmt, *ast.AssignStmt:
-	case *ast.IfStmt, *ast.DeferStmt:
-		if !all {
-			return nil
-		}
-	default:
-		return nil
-	}
-	var calls []*ast.CallExpr
-	skip := map[ast.Node]bool{}
-	ast.Inspect(stmt, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok || skip[n] {
-			return false
-		}
-		if b, ok := n.(*ast.BinaryExpr); ok && (b.Op == token.LAND || b.Op == token.LOR) && !all {
-			skip[b.Y] = true
-		}
-		if call, ok := n.(*ast.CallExpr); ok {
-			calls = append(calls, call)
-		}
-		return true
-	})
-	return calls
 }
 
 // startedComponent describes the component a helper call starts, if the call
@@ -333,11 +157,9 @@ func startedComponent(pass *analysis.Pass, resolver calltarget.Resolver, helpers
 		return nil
 	}
 	c := &component{pos: call.End(), objects: map[types.Object]bool{}}
-	for i, arg := range args {
-		if h.used[i] {
-			if obj := resourceObject(pass, arg); obj != nil {
-				c.objects[obj] = true
-			}
+	for _, arg := range args {
+		if obj := resourceObject(pass, arg); obj != nil {
+			c.objects[obj] = true
 		}
 	}
 	return c
@@ -366,118 +188,22 @@ func registersCleanup(pass *analysis.Pass, body *ast.BlockStmt, target types.Obj
 
 // statementCalls returns top-level calls in expression and assignment statements.
 func statementCalls(stmt ast.Stmt) []*ast.CallExpr {
-	var exprs []ast.Expr
-	switch x := ifInit(stmt).(type) {
-	case *ast.ExprStmt:
-		exprs = []ast.Expr{x.X}
-	case *ast.AssignStmt:
-		exprs = x.Rhs
+	switch stmt.(type) {
+	case *ast.ExprStmt, *ast.AssignStmt:
+	default:
+		return nil
 	}
 	var calls []*ast.CallExpr
-	for _, expr := range exprs {
-		if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok {
-			calls = append(calls, call)
-		}
-	}
-	return calls
-}
-
-// backgroundObjects returns the objects a helper hands to goroutines or cleanups,
-// following local assignments, so a synchronous use does not count as background work.
-func backgroundObjects(pass *analysis.Pass, body *ast.BlockStmt) map[types.Object]bool {
-	bg := map[types.Object]bool{}
-	add := func(n ast.Node) bool {
-		before := len(bg)
-		markIdents(pass, n, bg)
-		return len(bg) != before
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		if isBackground(pass, n) {
-			markIdents(pass, n, bg)
-			return false
-		}
+	ast.Inspect(stmt, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false
 		}
-		return true
-	})
-	for changed := true; changed; {
-		changed = false
-		ast.Inspect(body, func(n ast.Node) bool {
-			if _, ok := n.(*ast.FuncLit); ok {
-				return false
-			}
-			x, ok := n.(*ast.AssignStmt)
-			if !ok {
-				return true
-			}
-			for i, l := range x.Lhs {
-				if obj := astutil.IdentObject(pass, l); obj != nil && bg[obj] {
-					if len(x.Lhs) == len(x.Rhs) {
-						changed = add(x.Rhs[i]) || changed
-					} else {
-						for _, r := range x.Rhs {
-							changed = add(r) || changed
-						}
-					}
-				}
-			}
-			return true
-		})
-	}
-	return bg
-}
-
-// markIdents records the objects under n, skipping len of a plain
-// identifier, whose result is a number that cannot use the resource.
-// A reporting call such as t.Log(db, t.Name()) counts only the arguments that call something, as in t.Log(db.Ping()).
-func markIdents(pass *analysis.Pass, n ast.Node, bg map[types.Object]bool) {
-	ast.Inspect(n, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CallExpr:
-			if astutil.IsTestingMethod(pass, x, "Log", "Logf", "Error", "Errorf", "Fatal", "Fatalf", "Skip", "Skipf") {
-				for _, arg := range x.Args {
-					if hasCall(arg) {
-						markIdents(pass, arg, bg)
-					}
-				}
-				return false
-			}
-			return !isPlainLen(pass, x)
-		case *ast.Ident:
-			bg[astutil.IdentObject(pass, x)] = true
+		if call, ok := n.(*ast.CallExpr); ok {
+			calls = append(calls, call)
 		}
 		return true
 	})
-}
-
-// isPlainLen reports a call of the built-in len on a plain identifier.
-func isPlainLen(pass *analysis.Pass, call *ast.CallExpr) bool {
-	fn, ok := call.Fun.(*ast.Ident)
-	if b, isBuiltin := pass.TypesInfo.Uses[fn].(*types.Builtin); !ok || !isBuiltin || b.Name() != "len" {
-		return false
-	}
-	_, ok = call.Args[0].(*ast.Ident)
-	return ok
-}
-
-// isBackground reports a go statement or t.Cleanup call, whose uses run in the background.
-func isBackground(pass *analysis.Pass, n ast.Node) bool {
-	if _, ok := n.(*ast.GoStmt); ok {
-		return true
-	}
-	call, ok := n.(*ast.CallExpr)
-	return ok && astutil.IsTestingMethod(pass, call, "Cleanup")
-}
-
-func hasCall(expr ast.Expr) bool {
-	found := false
-	ast.Inspect(expr, func(n ast.Node) bool {
-		_, ok := n.(*ast.CallExpr)
-		found = found || ok
-		return !found
-	})
-	return found
+	return calls
 }
 
 func released(pass *analysis.Pass, call *ast.CallExpr) types.Object {
@@ -500,19 +226,25 @@ func resourceObject(pass *analysis.Pass, expr ast.Expr) types.Object {
 }
 
 func cleanupReleases(pass *analysis.Pass, expr ast.Expr) []types.Object {
+	var objects []types.Object
 	seen := map[types.Object]bool{}
-	switch x := ast.Unparen(expr).(type) {
-	case *ast.SelectorExpr:
-		if selection := pass.TypesInfo.Selections[x]; selection != nil && selection.Kind() == types.MethodVal && x.Sel.Name == "Close" {
-			seen[astutil.IdentObject(pass, x.X)] = true
-		}
-	case *ast.FuncLit:
-		for _, s := range x.Body.List {
-			for _, call := range nestedStatementCalls(s, true) {
-				seen[released(pass, call)] = true
-			}
+	add := func(obj types.Object) {
+		if obj != nil && !seen[obj] {
+			seen[obj] = true
+			objects = append(objects, obj)
 		}
 	}
-	delete(seen, nil)
-	return slices.Collect(maps.Keys(seen))
+	if sel, ok := ast.Unparen(expr).(*ast.SelectorExpr); ok {
+		if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodVal && sel.Sel.Name == "Close" {
+			add(astutil.IdentObject(pass, sel.X))
+		}
+	} else {
+		ast.Inspect(expr, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				add(released(pass, call))
+			}
+			return true
+		})
+	}
+	return objects
 }
