@@ -260,6 +260,7 @@ func TestClaudeCanDisableAllBuiltInTools(t *testing.T) {
 func TestInteractivePromptsStaySeparateFromOptionsAndAttachments(t *testing.T) {
 	t.Parallel()
 	t.Run("claude interactive separates leading dash and variadic tool options", func(t *testing.T) {
+		t.Parallel()
 		got, err := mustAgent(t, agentcli.Claude, agentcli.Command{}).Start(agentcli.Request{
 			Mode:         agentcli.Interactive,
 			AllowedTools: []string{"Read", "Glob"},
@@ -269,6 +270,7 @@ func TestInteractivePromptsStaySeparateFromOptionsAndAttachments(t *testing.T) {
 		assert.Equal(t, []string{"claude", "--allowedTools", "Read,Glob", "--", "--dangerously-skip-permissions"}, got.Argv)
 	})
 	t.Run("codex interactive separates leading dash prompt", func(t *testing.T) {
+		t.Parallel()
 		got, err := mustAgent(t, agentcli.Codex, agentcli.Command{}).Start(agentcli.Request{
 			Mode:   agentcli.Interactive,
 			Prompt: agentcli.Prompt{Text: "--dangerously-bypass-approvals-and-sandbox"},
@@ -277,6 +279,7 @@ func TestInteractivePromptsStaySeparateFromOptionsAndAttachments(t *testing.T) {
 		assert.Equal(t, []string{"codex", "--", "--dangerously-bypass-approvals-and-sandbox"}, got.Argv)
 	})
 	t.Run("pi guards prompt text starting with at-sign", func(t *testing.T) {
+		t.Parallel()
 		got, err := mustAgent(t, agentcli.Pi, agentcli.Command{}).Start(agentcli.Request{
 			Mode:   agentcli.Interactive,
 			Prompt: agentcli.Prompt{Text: "@secret.txt summarize", Files: []string{"attached.md"}},

@@ -42,7 +42,8 @@ type Result struct {
 	Data       []byte
 	Foreign    *ForeignServer
 
-	state recordState
+	state             recordState
+	literalCredential bool
 }
 
 // MarshalConfig returns a complete standalone client configuration document
@@ -133,16 +134,25 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 		return Result{}, err
 	}
 	state := newRecordState(sidecar, records, opts.Name, old, written)
-	return Result{Agent: agent, ConfigPath: path, Changed: p.changed, Data: p.data, state: state}, nil
+	return Result{
+		Agent:             agent,
+		ConfigPath:        path,
+		Changed:           p.changed,
+		Data:              p.data,
+		state:             state,
+		literalCredential: entryHasLiteralCredential(p.written),
+	}, nil
 }
 
 type atomicWriter func(path string, data []byte, opts ...atomicfile.Option) error
 
 // Install registers a named server atomically. Callers must serialize changes
-// to the same config file. It preserves existing modes and follows an existing
-// config symlink. Recording an adopted entry needs a writable sidecar
-// directory. An error wrapping atomicfile.ErrPublished returns the populated
-// result because the config mutation has already become visible.
+// to the same config file. It preserves existing modes unless the written
+// entry contains a literal credential, in which case it writes with private
+// current-user permissions, and follows an existing config symlink. Recording
+// an adopted entry needs a writable sidecar directory. An error wrapping
+// atomicfile.ErrPublished returns the populated result because the config
+// mutation has already become visible.
 func Install(agent Agent, opts InstallOptions) (Result, error) {
 	return install(agent, opts, atomicfile.WriteFile)
 }
@@ -163,7 +173,7 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 		published = err
 	}
 	if result.Changed {
-		preserveMode := !serverHasLiteralCredential(opts.Server)
+		preserveMode := !result.literalCredential
 		if err := writeConfig(result.ConfigPath, result.Data, preserveMode, writeFile); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				if finErr := state.write(state.interim, state.after, writeFile); finErr != nil {
@@ -190,9 +200,11 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 
 func writeConfig(path string, data []byte, preserveMode bool, writeFile atomicWriter) error {
 	writePath := path
-	options := []atomicfile.Option{atomicfile.WithPerm(0o600)}
+	var options []atomicfile.Option
 	if preserveMode {
-		options = append(options, atomicfile.WithPreserveMode())
+		options = []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
+	} else {
+		options = []atomicfile.Option{atomicfile.WithPrivate()}
 	}
 	info, err := os.Lstat(writePath)
 	switch {
