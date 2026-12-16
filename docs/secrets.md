@@ -2,7 +2,7 @@
 type: Guide
 title: Secret sources
 description: Configure literal, environment, and private-file secrets with secretref.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-15T21:03:03Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-16T12:24:49Z" }
 ---
 
 # Secret sources
@@ -91,6 +91,11 @@ repairs permissions. Unix rules:
   group/other write. A trusted sticky directory is allowed when its child also
   belongs to root or the effective user.
 - A group-writable parent such as a `0775` `~/.config/app` is refused.
+- In a Linux user namespace that hides root, such as a sandboxed systemd user
+  service, folders above the effective user's home directory may have a hidden
+  owner. They must deny group/other write, sticky or not. The home directory and
+  everything below it must belong to the user. The home directory comes from the
+  account database, never `$HOME`. Secret writes do not get this exception.
 - Symlinks are allowed only through trusted parents and root/user-owned link
   entries. Every target path is checked too. This supports projected credential
   layouts such as Kubernetes `token -> ..data/token`. Loops and more than 40
@@ -134,10 +139,11 @@ LoadCredential=api-token:%h/.config/example/api-token
 token = { credential = "api-token" }
 ```
 
-The name is the credential ID from the unit, never a path. This is the only form
-that works in a user service with sandboxing options such as `ProtectSystem=`.
-systemd runs such a service in a user namespace that hides the owner of
-root-owned directories, so the file policy above refuses every path.
+The name is the credential ID from the unit, never a path. Use this form in a user
+service with sandboxing options such as `ProtectSystem=`. systemd runs such a
+service in a user namespace that hides the owner of root-owned directories, so
+the file policy above refuses every path outside the user's home directory,
+including the credential's own path.
 
 `safefileio.OpenCredential(name)` reads only from
 `/run/user/<uid>/credentials/<unit>`, which `$CREDENTIALS_DIRECTORY` must name.
