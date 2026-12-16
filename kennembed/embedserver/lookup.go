@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,7 +78,7 @@ func serveLookup(w http.ResponseWriter, r *http.Request, maxBody int64, scope, s
 	sawForbidden := false
 	for dec.PeekKind() != ']' {
 		if policy.maxInputs > 0 && len(keys) >= policy.maxInputs {
-			if sawForbidden {
+			if sawForbidden || (!policy.allowDocuments && tailHasDocumentRole(dec)) {
 				writeError(w, 403, "forbidden", "role not allowed")
 				return
 			}
@@ -112,7 +113,7 @@ func serveLookup(w http.ResponseWriter, r *http.Request, maxBody int64, scope, s
 		writeError(w, 400, "invalid_request", "invalid request")
 		return
 	}
-	if _, err := dec.ReadToken(); err != io.EOF {
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 		writeError(w, 400, "invalid_request", "invalid request")
 		return
 	}

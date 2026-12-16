@@ -380,7 +380,7 @@ func serveKitProxy(w http.ResponseWriter, r *http.Request, backend embedclient.B
 				writeError(w, 400, "invalid_request", "invalid input")
 				return
 			}
-			if _, err := dec.ReadToken(); err != io.EOF {
+			if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 				writeError(w, 400, "invalid_request", "invalid input")
 				return
 			}
@@ -423,7 +423,7 @@ func serveKitProxy(w http.ResponseWriter, r *http.Request, backend embedclient.B
 		sawForbidden := false
 		for dec.PeekKind() != ']' {
 			if policy.maxInputs > 0 && len(inputs) >= policy.maxInputs {
-				if sawForbidden {
+				if sawForbidden || (!policy.allowDocuments && tailHasDocumentRole(dec)) {
 					writeError(w, 403, "forbidden", "role not allowed")
 					return
 				}
@@ -448,7 +448,7 @@ func serveKitProxy(w http.ResponseWriter, r *http.Request, backend embedclient.B
 			writeError(w, 400, "invalid_request", "invalid request")
 			return
 		}
-		if _, err := dec.ReadToken(); err != io.EOF {
+		if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 			writeError(w, 400, "invalid_request", "invalid request")
 			return
 		}
@@ -467,6 +467,51 @@ func serveKitProxy(w http.ResponseWriter, r *http.Request, backend embedclient.B
 		Encoding:   raw.Encoding,
 		Inputs:     inputs,
 	}, openai, store)
+}
+
+// tailHasDocumentRole scans remaining elements of an opened JSON array in
+// constant memory, reporting whether any object carries role=="document". It
+// skips non-role field values without allocating them.
+func tailHasDocumentRole(dec *jsontext.Decoder) bool {
+	for dec.PeekKind() != ']' {
+		if dec.PeekKind() != '{' {
+			if dec.SkipValue() != nil {
+				return false
+			}
+			continue
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return false
+		}
+		var role embedconfig.Role
+		for dec.PeekKind() != '}' {
+			nameTok, err := dec.ReadToken()
+			if err != nil {
+				return false
+			}
+			if nameTok.Kind() == '"' && nameTok.String() == "role" {
+				if dec.PeekKind() == '"' {
+					valTok, err := dec.ReadToken()
+					if err != nil {
+						return false
+					}
+					role = embedconfig.Role(valTok.String())
+					continue
+				}
+				role = ""
+			}
+			if dec.SkipValue() != nil {
+				return false
+			}
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return false
+		}
+		if role == embedconfig.RoleDocument {
+			return true
+		}
+	}
+	return false
 }
 
 func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure), store func([]embedclient.Input, [][]float32)) {
