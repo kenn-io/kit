@@ -2,9 +2,10 @@
 //
 // Call Install with the shared directory chosen by server discovery and startup
 // and an app-owned Confirm callback. Text models are fetched through llama.cpp's
-// Hugging Face cache (at install for the default model, or on first use for
-// other models) or loaded directly from a local GGUF file or Ollama store. Face
-// models use pinned ONNX downloads. Set SourceDir to install completely offline
+// Hugging Face cache (at install for Nomic, Granite 30M, and Nemotron 3.5 8B
+// when selected, or on first use for other models) or loaded directly from a
+// local GGUF file or Ollama store. Face models use pinned ONNX downloads.
+// Set SourceDir to install completely offline
 // from a local directory containing the pinned upstream files.
 package embedlocal
 

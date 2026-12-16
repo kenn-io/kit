@@ -2,16 +2,16 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-opus-5.5, at: "2026-12-14T16:37:42Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-16T21:27:10Z" }
 ---
 
 # Installing the local embedding server
 
 Apps share a verified server and installed models under `~/.kenn/embeddings` while retaining their own provider and enabled settings. See [embedlocal](https://pkg.go.dev/go.kenn.io/kit/embedlocal) for when to record and read the shared choice and how to handle errors. Completed installations work offline. Downloading missing files asks for their remaining download size. An optional `Progress` callback reports bytes downloaded for the bundle, face model files, and GPU packs. It excludes text model prefetches, whose approximate size is included in `Confirm`. The installer serializes callers and reserves `.install-*` directories for temporary downloads.
 
-`InstallOptions.Model` selects `embedlocal.TextModel` (the default), `embedlocal.FaceModel`, or any valid text model reference. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the platform archive size when needed. Text models are not pinned in a catalog: after installing the server bundle and any eligible GPU pack, `Install` prefetches the built-in default text model (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) into llama.cpp's Hugging Face cache via `kennembed --resolve-model` when `Model` names it or is empty. It also prefetches `embedlocal.Granite30MModel` or the text-only `embedlocal.Nemotron35Embed8BModel` (Q4_K_M, approximately 4.90 GB) when explicitly selected. Apps that need more than one model can call `Install` once for each. It skips the fetch for `LLAMA_ARG_OFFLINE` offline installs and `SourceDir` installs. Other text models are fetched on first use through llama.cpp's Hugging Face cache or loaded directly from disk. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. Face installations require the current bundle. Call `Install` before requesting inference.
+`InstallOptions.Model` selects `embedlocal.TextModel`, `embedlocal.FaceModel`, or any valid text model reference. Apps using Granite 30M pass `embedlocal.Granite30MModel` explicitly. An empty selector falls back to `TextModel`, the Nomic model. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the platform archive size when needed. Text models are not pinned in a catalog: after installing the server bundle and any eligible GPU pack, `Install` prefetches Nomic (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) into llama.cpp's Hugging Face cache via `kennembed --resolve-model` when `Model` names it or is empty. It also prefetches `embedlocal.Granite30MModel` or the text-only `embedlocal.Nemotron35Embed8BModel` (Q4_K_M, approximately 4.90 GB) when explicitly selected. Apps that need more than one model can call `Install` once for each. It skips the fetch for `LLAMA_ARG_OFFLINE` offline installs and `SourceDir` installs. Other text models are fetched on first use through llama.cpp's Hugging Face cache or loaded directly from disk. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. Face installations require the current bundle. Call `Install` before requesting inference.
 
-Use the same model selector in `embedlocal.Options` when calling `Endpoint`. For nomic, discovery checks whether Ollama has the requested tag (`latest` by default). Face discovery selects kennembed directly. The server lists its text capability and installed face models at `/v1/models`. It resolves individual GGUF references on demand.
+Use the same model selector in `embedlocal.Options` when calling `Endpoint`. For Nomic, when `DefaultModel` is empty or also Nomic, discovery prefers Ollama if it has the requested tag (`latest` by default). Granite and face discovery select kennembed directly. The server lists its text capability and installed face models at `/v1/models`. It resolves individual GGUF references on demand.
 
 This version of Kit requires kennembed protocol 2. Apps built with Kit v0.66.0 require protocol 1, so update apps that share a server together. If a protocol 1 server owns the data directory, discovery alone returns `ErrNotFound`. When given an executable, `Endpoint` reports the incompatible server's PID so you can stop it before starting the new server.
 
@@ -110,7 +110,7 @@ These GGUF references support text search only, and Kennembed skips Nemotron's s
 
 ### Default model and configuration
 
-A request to `/v1/embeddings` with no `model`, and `embedserver.Local.Encode`, use the server's default text model. It is nomic unless configured. The default never changes what the `nomic-embed-text` names mean. The Kit `/v1/embed` route requires `model`, as the [Kit HTTP contract](embedding-http.md) says.
+A request to `/v1/embeddings` with no `model`, and `embedserver.Local.Encode`, use the server's default text model. The server falls back to Nomic when no default is configured; apps using Granite 30M set their model explicitly. The default never changes what the `nomic-embed-text` names mean. The Kit `/v1/embed` route requires `model`, as the [Kit HTTP contract](embedding-http.md) says.
 
 `kennembed` reads its settings from flags, then `KENNEMBED_<KEY>` environment variables, then a TOML config file, `~/.kenn/kennembed.toml` by default (`--config` names another; a missing default file is fine, an unknown key is an error). A relative path in the file is relative to the file.
 

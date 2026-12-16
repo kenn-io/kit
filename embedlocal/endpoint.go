@@ -86,7 +86,7 @@ func DefaultDir() (string, error) {
 }
 
 // Endpoint returns a /v1 base URL, preferring a running Ollama to kennembed
-// for the default text model unless SkipOllama is set.
+// when Model selects Nomic, DefaultModel is empty or Nomic, and SkipOllama is false.
 // With SkipOllama set, an empty Executable and no running kennembed return
 // ErrNotFound.
 // Startup follows ctx's deadline, or waits at most two minutes without one.
