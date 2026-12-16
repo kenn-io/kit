@@ -18,8 +18,13 @@ type MoveWorktreeOptions struct {
 	// NewBranch creates a branch in a detached prepared checkout before moving it.
 	// BaseRef selects its commit and is valid only with NewBranch.
 	NewBranch, BaseRef string
-	Runner             gitcmd.Runner
-	RunGit             GitRunner
+	// TrustedMergeDrivers names merge drivers that an isolated checkout may
+	// keep executing after relocation. Names match exactly, including case.
+	// An empty list neutralizes every configured custom merge driver when
+	// refreshing isolation on move. Ordinary trusted checkouts are unaffected.
+	TrustedMergeDrivers []string
+	Runner              gitcmd.Runner
+	RunGit              GitRunner
 }
 
 // MoveWorktreeOnDisk transfers an existing checkout to Path and returns evidence
@@ -48,7 +53,9 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	if pathWithinRoot(comparableWorktreePath(source), comparableWorktreePath(root)) || pathWithinRootByIdentity(source, root) {
 		return empty, fmt.Errorf("project root must not move with the source worktree: %w", ErrInvalidWorktreeOptions)
 	}
-	ctx = withLifecycleExecution(ctx, opts.Runner, opts.RunGit, nil)
+	ctx = withoutLifecycleGitRepositoryBindings(
+		withLifecycleExecution(ctx, opts.Runner, opts.RunGit, nil),
+	)
 	info, err := os.Lstat(source)
 	if err != nil {
 		return empty, err
@@ -76,7 +83,7 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	}
 	var isolation untrustedTreeIsolation
 	if isolated {
-		isolation, err = prepareUntrustedTreeIsolation(ctx, root, nil)
+		isolation, err = prepareUntrustedTreeIsolation(ctx, root, opts.TrustedMergeDrivers)
 		if err != nil {
 			return empty, err
 		}
@@ -161,6 +168,8 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 			isolationErr = err
 		} else if err := persistUntrustedTreeIsolation(ctx, root, path, completed); err != nil {
 			isolationErr = err
+		} else {
+			result.runner = completed.runner
 		}
 	}
 	return result, errors.Join(moveErr, ctx.Err(), captureErr, isolationErr)

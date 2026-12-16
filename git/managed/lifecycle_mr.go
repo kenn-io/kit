@@ -133,7 +133,9 @@ type mergeRequestRemoteTarget struct {
 func CreateWorktreeFromMergeRequest(
 	ctx context.Context, opts MergeRequestWorktreeOptions,
 ) (CreateWorktreeResult, error) {
-	ctx = withLifecycleExecution(ctx, opts.Runner, opts.RunGit, opts.RunHook)
+	ctx = withoutLifecycleGitRepositoryBindings(
+		withLifecycleExecution(ctx, opts.Runner, opts.RunGit, opts.RunHook),
+	)
 	root, err := absRequired(opts.ProjectRoot, "project root")
 	if err != nil {
 		return CreateWorktreeResult{}, err

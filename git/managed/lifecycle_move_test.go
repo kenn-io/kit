@@ -266,12 +266,21 @@ func TestMoveIsolatedWorktreeRevalidatesDestinationAndBranchConfig(t *testing.T)
 	})
 	require.Error(t, err)
 	require.ErrorContains(t, err, "Git configuration inside merge request worktree is not allowed")
+	require.DirExists(t, source)
+	require.NoDirExists(t, destination)
 }
 
 func TestPersistUntrustedTreeIsolationIgnoresInheritedGitDir(t *testing.T) {
 	t.Parallel()
 	otherRepo := initLifecycleRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(otherRepo, "other.txt"), []byte("other\n"), 0o600))
+	lifecycleGit(t, otherRepo, "add", "other.txt")
+	lifecycleGit(t, otherRepo, "commit", "-q", "-m", "other commit")
 	root := initLifecycleRepo(t)
+	require.NotEqual(t,
+		strings.TrimSpace(lifecycleGit(t, otherRepo, "rev-parse", "HEAD")),
+		strings.TrimSpace(lifecycleGit(t, root, "rev-parse", "HEAD")),
+	)
 	wtPath := filepath.Join(t.TempDir(), "isolated-wt")
 
 	runner := lifecycleTestRunner(t)
@@ -287,12 +296,13 @@ func TestPersistUntrustedTreeIsolationIgnoresInheritedGitDir(t *testing.T) {
 		Runner:      runner,
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, _ = created.Rollback(context.Background(), RollbackFreshOwned) //nolint:usetesting // Cleanup runs after test context cancellation.
-	})
 
 	cleanRunner := lifecycleTestRunner(t)
 	out, err := cleanRunner.Output(t.Context(), wtPath, "config", "--worktree", "--get", "core.fsmonitor")
 	require.NoError(t, err)
 	require.Equal(t, "false", strings.TrimSpace(string(out)))
+
+	_, err = created.Rollback(t.Context(), RollbackUnchanged)
+	require.NoError(t, err)
+	require.NoDirExists(t, wtPath)
 }

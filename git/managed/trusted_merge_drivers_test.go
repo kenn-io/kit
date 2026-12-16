@@ -99,3 +99,53 @@ func TestIsolatedWorktreeTrustedMergeDrivers(t *testing.T) {
 		})
 	}
 }
+
+func TestMoveIsolatedWorktreePreservesTrustedMergeDrivers(t *testing.T) {
+	isolateLifecycleGitConfig(t)
+	origin, clone := initOriginAndClone(t)
+	require.NoError(t, os.WriteFile(filepath.Join(origin, ".gitattributes"), []byte("payload merge=Trusted\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(origin, "payload"), []byte("base\n"), 0o600))
+	lifecycleGit(t, origin, "add", ".")
+	lifecycleGit(t, origin, "commit", "-qm", "base")
+	lifecycleGit(t, origin, "checkout", "-qb", "current")
+	require.NoError(t, os.WriteFile(filepath.Join(origin, "payload"), []byte("current\n"), 0o600))
+	lifecycleGit(t, origin, "commit", "-qam", "current")
+	lifecycleGit(t, origin, "checkout", "-q", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(origin, "payload"), []byte("other\n"), 0o600))
+	lifecycleGit(t, origin, "commit", "-qam", "other")
+	lifecycleGit(t, clone, "fetch", "-q", "origin")
+
+	lifecycleGit(t, clone, "config", "--global", "merge.Trusted.driver", `printf 'trusted\n' > "%A"`)
+	lifecycleGit(t, clone, "config", "--global", "merge.blocked.driver", `printf 'blocked\n' > "%A"`)
+
+	source := filepath.Join(t.TempDir(), "source")
+	destination := filepath.Join(t.TempDir(), "destination")
+	_, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot:         clone,
+		Branch:              "imported",
+		Path:                source,
+		BaseRef:             "origin/current",
+		Checkout:            CheckoutIsolated,
+		Runner:              lifecycleTestRunner(t),
+		TrustedMergeDrivers: []string{"Trusted"},
+	})
+	require.NoError(t, err)
+
+	_, err = MoveWorktreeOnDisk(t.Context(), MoveWorktreeOptions{
+		ProjectRoot:         clone,
+		Source:              source,
+		Path:                destination,
+		Runner:              lifecycleTestRunner(t),
+		TrustedMergeDrivers: []string{"Trusted"},
+	})
+	require.NoError(t, err)
+
+	assert.Empty(t, worktreeOnlyConfig(t, destination, "merge.Trusted.driver"))
+	assert.Equal(t, expectedSafeMergeDriverCommand(t, destination), worktreeOnlyConfig(t, destination, "merge.blocked.driver"))
+
+	out, mergeErr := lifecycleGitCommand(t, destination, "merge", "origin/main").CombinedOutput()
+	require.NoError(t, mergeErr, string(out))
+	contents, err := os.ReadFile(filepath.Join(destination, "payload"))
+	require.NoError(t, err)
+	assert.Equal(t, "trusted\n", string(contents))
+}

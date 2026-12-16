@@ -218,7 +218,7 @@ func prepareUntrustedTreeIsolation(
 		{Key: "fetch.recurseSubmodules", Value: "false"},
 	}
 	runner := lifecycleRunner(ctx)
-	runner.Env = withoutGitRepositoryBindingsForRunner(runner)
+	runner = runner.WithEnv(withoutGitRepositoryBindingsForRunner(runner))
 	for _, entry := range config {
 		runner = runner.WithConfig(entry.Key, entry.Value)
 	}
@@ -241,7 +241,7 @@ func prepareUntrustedTreeIsolation(
 func rejectCommandScopeIsolationOverrides(
 	ctx context.Context, root string, runner gitcmd.Runner,
 ) error {
-	runner.Env = withoutGitRepositoryBindings(runner.Env)
+	runner = runner.WithEnv(withoutGitRepositoryBindingsForRunner(runner))
 	runner.StripEnv = false
 	runner.NullGlobalConfig = false
 	runner.NoSystemConfig = false
@@ -299,7 +299,7 @@ func isolationSensitiveConfigKey(key string) bool {
 
 func managedEmptyHooksPath(ctx context.Context, root string) (string, error) {
 	runner := lifecycleRunner(ctx).WithConfig("core.hooksPath", os.DevNull)
-	runner.Env = withoutGitRepositoryBindingsForRunner(runner)
+	runner = runner.WithEnv(withoutGitRepositoryBindingsForRunner(runner))
 	out, err := runLifecycleGitWithRunner(
 		ctx, runner,
 		root, "rev-parse", "--git-common-dir",
@@ -658,6 +658,12 @@ func lexicalWorktreePath(path string) string {
 	return absolute
 }
 
+func withoutLifecycleGitRepositoryBindings(ctx context.Context) context.Context {
+	runner := lifecycleRunner(ctx)
+	runner = runner.WithEnv(withoutGitRepositoryBindingsForRunner(runner))
+	return withLifecycleExecution(ctx, runner, lifecycleGitRunner(ctx), lifecycleHookRunner(ctx))
+}
+
 func withoutGitRepositoryBindingsForRunner(runner gitcmd.Runner) []string {
 	if runner.Env == nil {
 		if runner.StripEnv {
@@ -793,7 +799,7 @@ func persistUntrustedTreeIsolation(
 	isolation untrustedTreeIsolation,
 ) error {
 	runner := isolation.runner
-	runner.Env = withoutGitRepositoryBindingsForRunner(runner)
+	runner = runner.WithEnv(withoutGitRepositoryBindingsForRunner(runner))
 	if out, err := runLifecycleGitWithRunner(
 		ctx, runner, root,
 		"config", "extensions.worktreeConfig", "true",
@@ -826,7 +832,7 @@ func materializeUntrustedTree(
 		return fmt.Errorf("resolve merge request worktree path: %w", err)
 	}
 	runner := isolation.runner
-	runner.Env = withoutGitRepositoryBindings(runner.Env)
+	runner = runner.WithEnv(withoutGitRepositoryBindingsForRunner(runner))
 	out, err := runLifecycleGitWithRunner(
 		ctx, runner, worktreePath,
 		"--work-tree="+worktreePath, "reset", "--hard", "HEAD",

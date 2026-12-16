@@ -270,9 +270,10 @@ func parseCredentialScope(rawURL string) (protocol, host string, err error) {
 		return "", "", errors.New("credential scope URL is missing a host")
 	}
 	host = strings.ToLower(u.Host)
-	if protocol == "http" {
+	switch protocol {
+	case "http":
 		host = strings.TrimSuffix(host, ":80")
-	} else if protocol == "https" {
+	case "https":
 		host = strings.TrimSuffix(host, ":443")
 	}
 	return protocol, host, nil

@@ -19,8 +19,8 @@
 // even when branch routing uses repository scope.
 //
 // Isolated checkouts disable custom attribute programs by default. Applications
-// may set TrustedMergeDrivers in creation/import options to retain specific
-// configured merge drivers, for example []string{"mergiraf"}. The application
+// may set TrustedMergeDrivers in creation, import, and move options to retain
+// specific configured merge drivers, for example []string{"mergiraf"}. The application
 // owns the trusted source of that list. Git does not distinguish a global
 // attribute selecting a driver from a repository attribute selecting that same
 // driver at execution time, so the allowance applies to both. Only allow drivers
