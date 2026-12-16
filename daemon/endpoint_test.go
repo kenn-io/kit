@@ -36,6 +36,37 @@ func TestParseEndpointRejectsPublicTCPWhenPolicyRequiresNonPublic(t *testing.T) 
 	require.Error(t, err)
 }
 
+func TestParseEndpointAndPoliciesRejectNonNumericPorts(t *testing.T) {
+	bad := []string{
+		"127.0.0.1:80@other.example",
+		"127.0.0.1:http",
+		"127.0.0.1:70000",
+		"127.0.0.1:-1",
+		"127.0.0.1:",
+		"127.0.0.1:80/path",
+	}
+	for _, raw := range bad {
+		t.Run(raw, func(t *testing.T) {
+			_, err := daemon.ParseEndpoint(raw, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+			require.Error(t, err)
+			require.Error(t, daemon.RequireLoopback(raw))
+			require.Error(t, daemon.RequireNonPublic(raw))
+		})
+	}
+}
+
+func TestProofRejectsNonLiteralTCPAddresses(t *testing.T) {
+	proof, err := daemon.NewProof([]byte("test-daemon-proof-key"))
+	require.NoError(t, err)
+	for _, addr := range []string{"localhost:7373", "127.0.0.1:80@other.example"} {
+		rec := daemon.NewRuntimeRecord("kitd", "v1", daemon.Endpoint{Network: daemon.NetworkTCP, Address: addr})
+		_, err = proof.NewPingHandler(rec)
+		require.Error(t, err, "NewPingHandler must reject %q", addr)
+		_, err = proof.Probe(t.Context(), rec, daemon.ProbeOptions{})
+		require.Error(t, err, "Probe must reject %q", addr)
+	}
+}
+
 func TestRequireNonPublicAllowsCGNAT(t *testing.T) {
 	require.NoError(t, daemon.RequireNonPublic("100.64.0.1:7777"))
 }
