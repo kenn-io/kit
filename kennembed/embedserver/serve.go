@@ -26,7 +26,7 @@ type pingResponse struct {
 // Listen defaults to 127.0.0.1:0, Library defaults beside the executable, and
 // DefaultModel names the text model a request with an empty model gets. It
 // falls back to the built-in Nomic model when empty and never changes what the
-// nomic-embed-text names mean. Callers can set it to embedlocal.Granite30MModel.
+// nomic-embed-text names mean. Kenn apps pass embedlocal.Granite30MModel explicitly.
 // Runtime records use the kit-embed prefix in DataDir.
 type Options struct {
 	Limits                                 Limits

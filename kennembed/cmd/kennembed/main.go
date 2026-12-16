@@ -150,7 +150,7 @@ func newCommand(serve func(context.Context, embedserver.Options) error) *cobra.C
 	flags.String("listen", "", "loopback listen address (default 127.0.0.1:0)")
 	flags.String("data-dir", "", "data directory (default ~/.kenn/embeddings)")
 	flags.String("library", "", "ONNX Runtime library path (default beside the executable)")
-	flags.String("model", "", "text model for requests that name none: local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant] (default nomic-embed-text)")
+	flags.String("model", "", "text model for requests that name none: local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant] (falls back to nomic-embed-text when empty)")
 	flags.Int("max-gpu-batches", 0, "concurrent GPU inference batches across models (default 2)")
 	flags.Int("max-resident-models", 0, "resident text models or text/image pairs (default 1)")
 	flags.Int("max-concurrent-loads", 0, "concurrent model loads (default 1)")
