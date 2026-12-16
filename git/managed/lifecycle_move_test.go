@@ -231,3 +231,68 @@ func TestMoveDeferredWorktreeRollsBackUntouchedCheckout(t *testing.T) {
 	require.NoError(t, err)
 	require.NoDirExists(t, destination)
 }
+
+func TestMoveIsolatedWorktreeRevalidatesDestinationAndBranchConfig(t *testing.T) {
+	t.Parallel()
+	root := initLifecycleRepo(t)
+	source := filepath.Join(t.TempDir(), "isolated-src")
+	destination := filepath.Join(t.TempDir(), "isolated-dst")
+
+	created, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: root,
+		Path:        source,
+		Branch:      "src-branch",
+		BaseRef:     "HEAD",
+		Checkout:    CheckoutIsolated,
+		Runner:      lifecycleTestRunner(t),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = created.Rollback(context.Background(), RollbackFreshOwned) //nolint:usetesting // Cleanup runs after test context cancellation.
+	})
+
+	// Configure a directory-conditional include matching destination that points
+	// inside the destination tree; moving an isolated checkout there must fail.
+	realDest, err := filepath.EvalSymlinks(filepath.Dir(destination))
+	require.NoError(t, err)
+	realDest = filepath.Join(realDest, filepath.Base(destination))
+	lifecycleGit(t, root, "config", "--local", "includeIf.gitdir:"+filepath.ToSlash(realDest)+"/.path", filepath.ToSlash(filepath.Join(realDest, "repo.gitconfig")))
+
+	_, err = MoveWorktreeOnDisk(t.Context(), MoveWorktreeOptions{
+		ProjectRoot: root,
+		Source:      source,
+		Path:        destination,
+		Runner:      lifecycleTestRunner(t),
+	})
+	require.Error(t, err)
+	require.ErrorContains(t, err, "Git configuration inside merge request worktree is not allowed")
+}
+
+func TestPersistUntrustedTreeIsolationIgnoresInheritedGitDir(t *testing.T) {
+	t.Parallel()
+	otherRepo := initLifecycleRepo(t)
+	root := initLifecycleRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "isolated-wt")
+
+	runner := lifecycleTestRunner(t)
+	runner.StripEnv = false
+	runner.Env = append(append([]string(nil), runner.Env...), "GIT_DIR="+filepath.Join(otherRepo, ".git"))
+
+	created, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: root,
+		Path:        wtPath,
+		Branch:      "iso-branch",
+		BaseRef:     "HEAD",
+		Checkout:    CheckoutIsolated,
+		Runner:      runner,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = created.Rollback(context.Background(), RollbackFreshOwned) //nolint:usetesting // Cleanup runs after test context cancellation.
+	})
+
+	cleanRunner := lifecycleTestRunner(t)
+	out, err := cleanRunner.Output(t.Context(), wtPath, "config", "--worktree", "--get", "core.fsmonitor")
+	require.NoError(t, err)
+	require.Equal(t, "false", strings.TrimSpace(string(out)))
+}

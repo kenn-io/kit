@@ -67,3 +67,36 @@ func TestCloneURLIdentityNormalizesHostAndPreservesRepoCase(t *testing.T) {
 	)
 	assert.Equal("/tmp/Widget.git", CloneURLIdentity(" /tmp/Widget.git "))
 }
+
+func TestValidateRemoteHostRejectsAmbiguousAuthorities(t *testing.T) {
+	id := Identity{Host: "github.com", Owner: "acme", Name: "widget"}
+	invalid := []string{
+		"ssh://a%40other.example%2F@github.com/acme/widget.git",
+		"ssh://github.com#@other.example/acme/widget.git",
+		"ssh://github.com?@other.example/acme/widget.git",
+		"ssh://-oProxyCommand=id@github.com/acme/widget.git",
+		"ssh://-github.com/acme/widget.git",
+		"-oProxyCommand=id:acme/widget.git",
+		"https://github.com/acme/widget.git#frag",
+	}
+	for _, raw := range invalid {
+		t.Run(raw, func(t *testing.T) {
+			require.Error(t, ValidateRemoteHost(id.Host, raw))
+			require.Error(t, ValidateRemoteIdentity(id, raw))
+		})
+	}
+
+	valid := []string{
+		"https://github.com/acme/widget.git",
+		"ssh://git@github.com/acme/widget.git",
+		"git@github.com:acme/widget.git",
+		"/tmp/widget.git",
+	}
+	for _, raw := range valid {
+		t.Run("valid/"+raw, func(t *testing.T) {
+			require.NoError(t, ValidateRemoteHost(id.Host, raw))
+			require.NoError(t, ValidateRemoteIdentity(id, raw))
+		})
+	}
+	require.NoError(t, ValidateRemoteHost("github.com:22", "ssh://git@github.com:22/acme/widget.git"))
+}

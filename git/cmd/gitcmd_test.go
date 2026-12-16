@@ -480,9 +480,72 @@ func TestWithBasicAuthKeepsSecretOutOfCommandEnvironment(t *testing.T) {
 	} {
 		assert.NotContains(env, secret)
 	}
-	helper := gitConfigValue(env, "credential.helper")
-	assert.NotEmpty(helper)
-	assert.True(strings.HasPrefix(helper, "!"), "credential helper must be an inline shell snippet, got %q", helper)
+	helpers := gitConfigValues(env, "credential.helper")
+	require.Len(t, helpers, 2)
+	assert.Empty(helpers[0], "first credential.helper entry must reset lower-scope helpers")
+	assert.True(strings.HasPrefix(helpers[1], "!"), "credential helper must be an inline shell snippet, got %q", helpers[1])
+}
+
+func TestWithBasicAuthForURLScopesCredentials(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	runner := New().WithBasicAuthForURL("https://trusted.example/org/repo.git", "alice", "secret-token")
+
+	for _, tc := range []struct {
+		name      string
+		request   string
+		wantMatch bool
+	}{
+		{name: "exact host", request: "protocol=https\nhost=trusted.example\n\n", wantMatch: true},
+		{name: "uppercase host and default port", request: "protocol=HTTPS\nhost=TRUSTED.EXAMPLE:443\n\n", wantMatch: true},
+		{name: "different host", request: "protocol=https\nhost=other.example\n\n", wantMatch: false},
+		{name: "different scheme", request: "protocol=http\nhost=trusted.example\n\n", wantMatch: false},
+		{name: "non-default port", request: "protocol=https\nhost=trusted.example:8443\n\n", wantMatch: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, err := runner.Run(
+				t.Context(), "", strings.NewReader(tc.request), "credential", "fill",
+			)
+			if tc.wantMatch {
+				require.NoError(err, string(stderr))
+				assert.Contains(string(stdout), "username=alice\n")
+				assert.Contains(string(stdout), "password=secret-token\n")
+			} else {
+				assert.NotContains(string(stdout), "secret-token")
+				assert.NotContains(string(stdout), "alice")
+			}
+		})
+	}
+
+	t.Run("invalid scope fails closed", func(t *testing.T) {
+		stdout, _, err := New().WithBasicAuthForURL("ssh://trusted.example/repo.git", "alice", "secret-token").Run(
+			t.Context(), "", strings.NewReader("protocol=https\nhost=trusted.example\n\n"), "credential", "fill",
+		)
+		require.Error(err)
+		assert.NotContains(string(stdout), "secret-token")
+	})
+}
+
+func TestWithBasicAuthResetsLowerScopeCredentialHelpers(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	marker := filepath.Join(t.TempDir(), "lower-helper-invoked")
+	repoDir := t.TempDir()
+	setup := New()
+	_, _, err := setup.Run(t.Context(), repoDir, nil, "init")
+	require.NoError(err)
+	_, _, err = setup.Run(t.Context(), repoDir, nil, "config", "--local", "credential.helper",
+		"!f() { printf 'called' > "+shellquote.Single(marker)+"; }; f")
+	require.NoError(err)
+
+	request := "protocol=https\nhost=trusted.example\nusername=alice\npassword=secret-token\n\n"
+	_, stderr, err := New().WithBasicAuthForURL("https://trusted.example/repo.git", "alice", "secret-token").Run(
+		t.Context(), repoDir, strings.NewReader(request), "credential", "approve",
+	)
+	require.NoError(err, string(stderr))
+	assert.NoFileExists(marker, "lower-scope credential helper must not receive approved credentials")
 }
 
 func TestWithBasicAuthRoundTripsCredentialProtocol(t *testing.T) {
@@ -674,27 +737,46 @@ func buildTestGit(t *testing.T) string {
 }
 
 func gitConfigValue(env, key string) string {
-	values := map[string]string{}
-	keys := map[string]string{}
+	values := gitConfigValues(env, key)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+func gitConfigValues(env, key string) []string {
+	values := map[int]string{}
+	keys := map[int]string{}
+	maxIdx := -1
 	for line := range strings.SplitSeq(env, "\n") {
 		name, value, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
 		}
 		value = strings.TrimSuffix(value, "\r")
-		if index, ok := strings.CutPrefix(name, "GIT_CONFIG_KEY_"); ok {
-			keys[index] = value
+		if indexStr, ok := strings.CutPrefix(name, "GIT_CONFIG_KEY_"); ok {
+			var idx int
+			if _, err := fmt.Sscanf(indexStr, "%d", &idx); err == nil {
+				keys[idx] = value
+				if idx > maxIdx {
+					maxIdx = idx
+				}
+			}
 		}
-		if index, ok := strings.CutPrefix(name, "GIT_CONFIG_VALUE_"); ok {
-			values[index] = value
+		if indexStr, ok := strings.CutPrefix(name, "GIT_CONFIG_VALUE_"); ok {
+			var idx int
+			if _, err := fmt.Sscanf(indexStr, "%d", &idx); err == nil {
+				values[idx] = value
+			}
 		}
 	}
-	for index, gotKey := range keys {
-		if gotKey == key {
-			return values[index]
+	var out []string
+	for idx := 0; idx <= maxIdx; idx++ {
+		if keys[idx] == key {
+			out = append(out, values[idx])
 		}
 	}
-	return ""
+	return out
 }
 
 func containsPrefix(values []string, prefix string) bool {

@@ -70,6 +70,20 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	if err = verifyRemovalTargetRepository(ctx, root, source, branch); err != nil {
 		return empty, err
 	}
+	isolated, err := worktreeIsIsolated(ctx, source)
+	if err != nil {
+		return empty, err
+	}
+	var isolation untrustedTreeIsolation
+	if isolated {
+		isolation, err = prepareUntrustedTreeIsolation(ctx, root, nil)
+		if err != nil {
+			return empty, err
+		}
+		if err = rejectConfigSourcesInsideWorktree(ctx, root, path, isolation.runner); err != nil {
+			return empty, err
+		}
+	}
 	var prepared CreateWorktreeResult
 	if opts.NewBranch == "" && opts.BaseRef != "" {
 		return empty, ErrInvalidWorktreeOptions
@@ -97,7 +111,13 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 		if err != nil {
 			return empty, err
 		}
-		out, checkoutErr := runLifecycleGit(ctx, source, "-c", "submodule.recurse=false", "checkout", "--no-guess", "--no-track", "-b", branch, oid)
+		var out []byte
+		var checkoutErr error
+		if isolated {
+			out, checkoutErr = runLifecycleGitWithRunner(ctx, isolation.runner, source, "-c", "submodule.recurse=false", "checkout", "--no-guess", "--no-track", "-b", branch, oid)
+		} else {
+			out, checkoutErr = runLifecycleGit(ctx, source, "-c", "submodule.recurse=false", "checkout", "--no-guess", "--no-track", "-b", branch, oid)
+		}
 		if checkoutErr != nil && !gitcmd.IsExitCode(checkoutErr, 0) {
 			return failedWorktreeAdd(ctx, root, source, branch, true), classifyWorktreeGitError(out, checkoutErr)
 		}
@@ -133,7 +153,17 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 		result.checkoutDeferred, deferredErr = worktreeIndexAbsent(captureCtx, path)
 		captureErr = errors.Join(captureErr, deferredErr)
 	}
-	return result, errors.Join(moveErr, ctx.Err(), captureErr)
+	var isolationErr error
+	if isolated && moveErr == nil && ctx.Err() == nil {
+		if err := rejectConfigSourcesInsideWorktree(ctx, path, path, isolation.runner); err != nil {
+			isolationErr = err
+		} else if completed, err := completeUntrustedTreeIsolation(ctx, path, isolation); err != nil {
+			isolationErr = err
+		} else if err := persistUntrustedTreeIsolation(ctx, root, path, completed); err != nil {
+			isolationErr = err
+		}
+	}
+	return result, errors.Join(moveErr, ctx.Err(), captureErr, isolationErr)
 }
 
 // snapshotNewBranchAcquisition records a branch this call created at oid.

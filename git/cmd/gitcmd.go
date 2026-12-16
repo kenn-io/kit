@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,8 +114,25 @@ func (r Runner) WithConfig(key, value string) Runner {
 // WithBasicAuth returns a copy of r with credentials supplied through a
 // short-lived git credential helper that reads them from a user-only,
 // non-executable response file, cleaned up when the command finishes.
+//
+// When the git invocation names a single HTTP or HTTPS remote URL in its
+// arguments, the helper answers only for that URL's protocol and host. Use
+// WithBasicAuthForURL when the remote URL is configured by name rather than
+// passed on the command line.
 func (r Runner) WithBasicAuth(username, password string) Runner {
 	r.basicAuth = &basicAuth{username: username, password: password}
+	return r
+}
+
+// WithBasicAuthForURL returns a copy of r with credentials scoped strictly to
+// the protocol and host of rawURL.
+func (r Runner) WithBasicAuthForURL(rawURL, username, password string) Runner {
+	r.basicAuth = &basicAuth{
+		scopeURL: rawURL,
+		hasScope: true,
+		username: username,
+		password: password,
+	}
 	return r
 }
 
@@ -131,7 +149,7 @@ func (r Runner) Command(ctx context.Context, dir string, args ...string) *exec.C
 		cmd.WaitDelay = r.WaitDelay
 	}
 	cmd.Dir = dir
-	cmd.Env, _ = r.commandEnv(ctx, dir)
+	cmd.Env, _ = r.commandEnv(ctx, dir, args)
 	return cmd
 }
 
@@ -149,7 +167,7 @@ func (r Runner) Run(ctx context.Context, dir string, stdin io.Reader, args ...st
 	}
 	cmd.Dir = dir
 	var cleanup func()
-	cmd.Env, cleanup = r.commandEnv(ctx, dir)
+	cmd.Env, cleanup = r.commandEnv(ctx, dir, args)
 	defer cleanup()
 	cmd.Stdin = stdin
 
@@ -233,8 +251,51 @@ func gitCommand(ctx context.Context, hideConsoleWindow bool, args ...string) *ex
 const gitCommandWaitDelay = time.Second
 
 type basicAuth struct {
+	scopeURL string
+	hasScope bool
 	username string
 	password string
+}
+
+func parseCredentialScope(rawURL string) (protocol, host string, err error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", "", fmt.Errorf("parse credential scope URL: %w", err)
+	}
+	protocol = strings.ToLower(u.Scheme)
+	if protocol != "http" && protocol != "https" {
+		return "", "", fmt.Errorf("unsupported credential scope scheme %q", u.Scheme)
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", "", errors.New("credential scope URL is missing a host")
+	}
+	host = strings.ToLower(u.Host)
+	if protocol == "http" {
+		host = strings.TrimSuffix(host, ":80")
+	} else if protocol == "https" {
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return protocol, host, nil
+}
+
+func inferCredentialScopeFromArgs(args []string) (protocol, host string) {
+	var found bool
+	for _, arg := range args {
+		lower := strings.ToLower(arg)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			continue
+		}
+		p, h, err := parseCredentialScope(arg)
+		if err != nil {
+			continue
+		}
+		if !found {
+			protocol, host, found = p, h, true
+		} else if protocol != p || host != h {
+			return "", ""
+		}
+	}
+	return protocol, host
 }
 
 func validateCredentialValue(field, value string) error {
@@ -275,10 +336,28 @@ func (a basicAuth) credentialResponse() (string, func(), error) {
 	return path, cleanup, nil
 }
 
-func credentialHelper(path string) string {
+func credentialHelper(path, scopeProtocol, scopeHost string) string {
+	if scopeProtocol == "" || scopeHost == "" {
+		return `!f() { ` +
+			`while IFS= read -r line && [ -n "$line" ]; do :; done; ` +
+			`if [ "$1" = get ]; then ` +
+			`while IFS= read -r line; do printf '%s\n' "$line"; done < ` + shellquote.Single(path) + `; ` +
+			`fi; ` +
+			`}; f`
+	}
+	wantProto := shellquote.Single(scopeProtocol)
+	wantHost := shellquote.Single(scopeHost)
 	return `!f() { ` +
-		`while IFS= read -r line && [ -n "$line" ]; do :; done; ` +
-		`if [ "$1" = get ]; then ` +
+		`req_proto=""; req_host=""; ` +
+		`while IFS= read -r line && [ -n "$line" ]; do ` +
+		`case "$line" in ` +
+		`protocol=*) req_proto=$(printf '%s' "${line#protocol=}" | tr '[:upper:]' '[:lower:]') ;; ` +
+		`host=*) req_host=$(printf '%s' "${line#host=}" | tr '[:upper:]' '[:lower:]') ;; ` +
+		`esac; ` +
+		`done; ` +
+		`if [ "$req_proto" = http ]; then req_host="${req_host%:80}"; fi; ` +
+		`if [ "$req_proto" = https ]; then req_host="${req_host%:443}"; fi; ` +
+		`if [ "$1" = get ] && [ "$req_proto" = ` + wantProto + ` ] && [ "$req_host" = ` + wantHost + ` ]; then ` +
 		`while IFS= read -r line; do printf '%s\n' "$line"; done < ` + shellquote.Single(path) + `; ` +
 		`fi; ` +
 		`}; f`
@@ -389,7 +468,7 @@ func envValueForGOOS(env []string, key, goos string) (string, bool) {
 	return "", false
 }
 
-func (r Runner) commandEnv(ctx context.Context, dir string) ([]string, func()) {
+func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]string, func()) {
 	cleanup := func() {}
 	base := r.Env
 	if base == nil {
@@ -427,15 +506,28 @@ func (r Runner) commandEnv(ctx context.Context, dir string) ([]string, func()) {
 	}
 	config = append(config, r.Config...)
 	if r.basicAuth != nil {
-		responsePath, cleanupResponse, err := r.basicAuth.credentialResponse()
+		var scopeProtocol, scopeHost string
+		var scopeErr error
+		if r.basicAuth.hasScope {
+			scopeProtocol, scopeHost, scopeErr = parseCredentialScope(r.basicAuth.scopeURL)
+		} else {
+			scopeProtocol, scopeHost = inferCredentialScopeFromArgs(args)
+		}
 		var helper string
-		if err != nil {
+		if scopeErr != nil {
+			helper = `!f() { echo "gitcmd basic auth scope invalid" >&2; exit 1; }; f`
+		} else if responsePath, cleanupResponse, err := r.basicAuth.credentialResponse(); err != nil {
 			helper = `!f() { echo "gitcmd basic auth helper setup failed" >&2; exit 1; }; f`
 		} else {
-			helper = credentialHelper(responsePath)
+			helper = credentialHelper(responsePath, scopeProtocol, scopeHost)
 			cleanup = cleanupResponse
 		}
-		config = append(config, Config{Key: "credential.helper", Value: helper})
+		// Reset any lower-scope credential helpers so credentials are neither
+		// answered by nor persisted to other configured stores.
+		config = append(config,
+			Config{Key: "credential.helper", Value: ""},
+			Config{Key: "credential.helper", Value: helper},
+		)
 	}
 	configOffset := 0
 	if !r.StripEnv {

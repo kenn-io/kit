@@ -108,6 +108,37 @@ func RestoreTrustedCheckout(ctx context.Context, opts RestoreTrustedCheckoutOpti
 	return nil
 }
 
+// worktreeIsIsolated reports whether worktree has persisted untrusted-tree
+// isolation active in its worktree-scoped Git configuration.
+func worktreeIsIsolated(ctx context.Context, worktree string) (bool, error) {
+	enabled, err := runLifecycleGit(ctx, worktree,
+		"config", "--local", "--type=bool", "--get", "extensions.worktreeConfig")
+	if gitcmd.IsExitCode(err, 1) || (err == nil && strings.TrimSpace(string(enabled)) != "true") {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf(
+			"inspect worktree configuration support: %w: %s",
+			err, strings.TrimSpace(string(enabled)),
+		)
+	}
+	hooksPath, err := isolationHooksPath(ctx, worktree)
+	if err != nil {
+		return false, err
+	}
+	out, err := runLifecycleGit(ctx, worktree, "config", "--worktree", "--get", "core.hooksPath")
+	if gitcmd.IsExitCode(err, 1) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf(
+			"inspect worktree isolation hooks path: %w: %s",
+			err, strings.TrimSpace(string(out)),
+		)
+	}
+	return sameHooksPath(strings.TrimSpace(string(out)), hooksPath), nil
+}
+
 // isolationHooksPath returns the empty hooks directory managedEmptyHooksPath
 // creates, without creating it.
 func isolationHooksPath(ctx context.Context, path string) (string, error) {
