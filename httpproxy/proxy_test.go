@@ -517,3 +517,38 @@ func TestConcurrentRequestsReuseUpstreamConnections(t *testing.T) {
 	// Allow a few redials where a connection returns to the pool late.
 	assert.LessOrEqual(t, opened.Load(), int64(2*concurrency))
 }
+
+func TestNonASCIIHostsRejected(t *testing.T) {
+	_, err := Listen(Config{Allow: []string{"\u0130nfo.example:80"}})
+	require.ErrorContains(t, err, "ASCII host")
+
+	// Direct check for both plain HTTP and CONNECT targets whose host folds
+	// under Unicode lowercase to an allowed ASCII name.
+	plainReq := &http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "http", Host: "\u0130nfo.example:80"}}
+	_, ok := upstreamAddress(plainReq)
+	assert.False(t, ok)
+	connectReq := &http.Request{Method: http.MethodConnect, Host: "\u0130nfo.example:80"}
+	_, ok = upstreamAddress(connectReq)
+	assert.False(t, ok)
+
+	// End-to-end through the HTTP server using percent-encoded UTF-8 in the
+	// request target so the host reaches authorize and is refused with 403.
+	p := listen(t, Config{Allow: []string{"info.example:80"}})
+	c := newClient(t, p)
+	bind(t, c, t.Context())
+	auth := base64.StdEncoding.EncodeToString([]byte(c.username + ":" + c.password))
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", p.Addr())
+	require.NoError(t, err)
+	_, err = io.WriteString(conn,
+		"GET http://%C4%B0nfo.example:80/ HTTP/1.1\r\n"+
+			"Host: info.example:80\r\n"+
+			"Proxy-Authorization: Basic "+auth+"\r\n"+
+			"Connection: close\r\n\r\n")
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	_ = conn.Close()
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+}

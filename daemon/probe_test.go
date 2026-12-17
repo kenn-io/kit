@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -629,4 +630,37 @@ func TestDiscoverDamagedRuntimePrecedence(t *testing.T) {
 	require.ErrorAs(t, err, &unreachable)
 	assert.Equal(t, rec.PID, unreachable.Record.PID)
 	assert.False(t, found)
+}
+
+func TestDiscoverRejectsUnixSocketInSharedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket directory mode test requires POSIX permissions")
+	}
+	sharedDir, err := os.MkdirTemp("", "kit-shared-sock-") //nolint:usetesting // short temp dir keeps unix socket path under sun_path limit
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sharedDir) })
+	require.NoError(t, os.Chmod(sharedDir, 0o777))
+
+	socketPath := filepath.Join(sharedDir, "d.sock")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	var hits atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = fmt.Fprintf(w, `{"ok":true,"pid":%d}`, os.Getpid())
+	})}
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) }) //nolint:usetesting // Cleanup runs after test context cancellation.
+
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	rec := daemon.NewRuntimeRecord("tool", "v1", daemon.Endpoint{Network: daemon.NetworkUnix, Address: socketPath})
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+
+	_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+	require.ErrorIs(t, err, daemon.ErrDaemonUnreachable)
+	assert.False(t, found)
+	assert.Zero(t, hits.Load(), "probe must not dial a Unix socket in a world-writable directory")
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 )
@@ -91,7 +92,13 @@ func probeRecordEndpoint(ctx context.Context, rec RuntimeRecord, proof *Proof, o
 	if proof != nil {
 		return proof.Probe(ctx, rec, opts)
 	}
-	return Probe(ctx, rec.Endpoint(), opts)
+	ep := rec.Endpoint()
+	if ep.IsUnix() && ep.Address != "" {
+		if err := validatePrivateRuntimeDir(filepath.Dir(ep.Address)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return PingInfo{}, err
+		}
+	}
+	return Probe(ctx, ep, opts)
 }
 
 // ProbeHTTP checks that baseURL answers its ping endpoint.

@@ -1484,6 +1484,23 @@ func TestEnsureFetchRemoteSkipsPushOnlyNameCollision(t *testing.T) {
 		lifecycleGit(t, repo, "config", "--get", "remote.fork-2.url"))
 }
 
+func TestEnsureFetchRemoteAvoidsCaseInsensitiveCollision(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	repo := initLifecycleRepo(t)
+	upstreamURL := filepath.Join(t.TempDir(), "upstream.git")
+	forkURL := filepath.Join(t.TempDir(), "fork.git")
+	lifecycleGit(t, repo, "remote", "add", "origin", upstreamURL)
+
+	name, err := ensureFetchRemote(t.Context(), repo, "Origin", forkURL)
+
+	require.NoError(err)
+	assert.Equal("Origin-2", name)
+	assert.Equal(upstreamURL, lifecycleGit(t, repo, "config", "--get", "remote.origin.url"))
+	assert.Equal(forkURL, lifecycleGit(t, repo, "config", "--get", "remote.Origin-2.url"))
+}
+
 func TestEnsureFetchRemoteDoesNotMutateAfterConfigReadFailure(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

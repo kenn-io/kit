@@ -54,7 +54,7 @@ func ParseTarget(value string) (Target, error) {
 		user = value[:at]
 		hostPort = value[at+1:]
 		if user == "" {
-			return Target{}, &ConfigError{Destination: value, Reason: "empty SSH user"}
+			return Target{}, &ConfigError{Reason: "empty SSH user"}
 		}
 	}
 	host, port, err := splitHostPort(hostPort)
@@ -63,7 +63,11 @@ func ParseTarget(value string) (Target, error) {
 		if err != nil {
 			reason = err.Error()
 		}
-		return Target{}, &ConfigError{Destination: value, Reason: reason}
+		dest := value
+		if strings.Contains(value, "@") {
+			dest = ""
+		}
+		return Target{}, &ConfigError{Destination: dest, Reason: reason}
 	}
 	target := Target{User: user, Hostname: host, Port: port}
 	if err := ValidateTarget(target); err != nil {
@@ -77,7 +81,7 @@ func ParseTarget(value string) (Target, error) {
 // names should be selected through a trusted ssh_config host alias instead of
 // supplied programmatically.
 func ValidateTarget(target Target) error {
-	destination := target.String()
+	destination := safeErrorDestination(target)
 	if target.User != "" && !safeTargetComponent(target.User) {
 		return &ConfigError{Destination: destination, Reason: "unsafe SSH user"}
 	}
@@ -91,6 +95,16 @@ func ValidateTarget(target Target) error {
 		return &ConfigError{Destination: destination, Reason: "invalid SSH port"}
 	}
 	return nil
+}
+
+func safeErrorDestination(target Target) string {
+	if target.User != "" && !safeTargetComponent(target.User) {
+		target.User = ""
+	}
+	if target.Hostname != "" && net.ParseIP(target.Hostname) == nil && !safeTargetComponent(target.Hostname) {
+		return ""
+	}
+	return target.String()
 }
 
 func safeTargetComponent(value string) bool {

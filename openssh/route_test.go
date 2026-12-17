@@ -189,3 +189,22 @@ func TestResolveRouteRejectsRoutesItCannotInspect(t *testing.T) {
 		})
 	}
 }
+
+func TestParseTargetRedactsCredentialsInErrors(t *testing.T) {
+	const secret = "topsecret-password"
+	for _, raw := range []string{
+		"alice:" + secret + "@example.com",
+		"sftp://alice:" + secret + "@example.com",
+		"alice:" + secret + "@bad:port:1",
+		"ssh://alice:" + secret + "@example.com",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := ParseTarget(raw)
+			require.Error(t, err)
+			var configErr *ConfigError
+			require.ErrorAs(t, err, &configErr)
+			assert.NotContains(t, err.Error(), secret)
+			assert.NotContains(t, configErr.Destination, secret)
+		})
+	}
+}

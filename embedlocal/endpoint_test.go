@@ -358,6 +358,9 @@ func runServer(args []string) int {
 	if err := os.WriteFile(filepath.Join(*dir, fmt.Sprintf("launch.%d", os.Getpid())), nil, 0o600); err != nil {
 		return 3
 	}
+	if wd, err := os.Getwd(); err == nil {
+		_ = os.WriteFile(filepath.Join(*dir, "cwd.txt"), []byte(wd), 0o600)
+	}
 	store := daemon.RuntimeStore{Dir: *dir, Prefix: Service}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -476,4 +479,25 @@ func TestEndpointRequestedModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDetachedServerStartsInDataDir(t *testing.T) {
+	opts, ollama, entered, ready := startupFixture(t, http.StatusOK)
+	done := make(chan endpointResult, 1)
+	go func() {
+		u, err := endpoint(t.Context(), opts, ollama, 5*time.Second)
+		done <- endpointResult{url: u, err: err}
+	}()
+	<-entered
+	ready()
+	res := <-done
+	require.NoError(t, res.err)
+
+	gotWD, err := os.ReadFile(filepath.Join(opts.DataDir, "cwd.txt"))
+	require.NoError(t, err)
+	wantDir, err := filepath.EvalSymlinks(opts.DataDir)
+	require.NoError(t, err)
+	actualDir, err := filepath.EvalSymlinks(string(gotWD))
+	require.NoError(t, err)
+	assert.Equal(t, wantDir, actualDir)
 }
