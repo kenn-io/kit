@@ -140,6 +140,7 @@ func TestProxyLookupAdmissionAndFailures(t *testing.T) {
 		{"dimensions", strings.Replace(body, `"inputs"`, `"dimensions":3,"inputs"`, 1), "invalid_request", "", Principal{CacheScope: "a"}, nil, 400, nil},
 		{"space", strings.Replace(body, `"inputs"`, `"vector_space":"other","inputs"`, 1), "invalid_request", "", Principal{CacheScope: "a"}, nil, 400, nil},
 		{"role", strings.Replace(body, "query", "document", 1), "forbidden", "", Principal{CacheScope: "a"}, nil, 403, nil},
+		{"role after count", strings.Replace(body, `}]}`, `},{"role":"document","sha256":"`+hash+`"}]}`, 1), "forbidden", "", Principal{CacheScope: "a", MaxInputs: 1}, nil, 403, nil},
 		{"count", strings.Replace(body, `}]}`, `},{"role":"query","sha256":"`+hash+`"}]}`, 1), "input_too_long", "", Principal{CacheScope: "a", MaxInputs: 1}, nil, 413, nil},
 		{"bytes", body, "input_too_long", "", Principal{CacheScope: "a", MaxBytes: 10}, nil, 413, nil},
 		{"rate", body, "rate_limited", "", Principal{CacheScope: "a", Requests: &countingLimiter{}}, nil, 429, nil},

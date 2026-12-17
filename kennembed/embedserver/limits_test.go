@@ -66,6 +66,9 @@ func TestLocalBackpressure(t *testing.T) {
 				}
 				req, err := http.NewRequestWithContext(ctx, method, record.Endpoint().BaseURL()+route, strings.NewReader(body))
 				require.NoError(t, err)
+				if method == http.MethodPost {
+					req.Header.Set("Content-Type", "application/json")
+				}
 				res, err := http.DefaultClient.Do(req)
 				require.NoError(t, err)
 				defer res.Body.Close()
@@ -252,6 +255,7 @@ func TestResidentModelEviction(t *testing.T) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, record.Endpoint().BaseURL()+"/v1/embeddings", strings.NewReader(`{"model":"`+name+`","input":"q"}`))
 		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
 		res, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
 		defer res.Body.Close()

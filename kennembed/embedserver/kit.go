@@ -1,10 +1,12 @@
 package embedserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -314,6 +316,210 @@ type kitResponse struct {
 	Object string `json:"object,omitempty"`
 }
 
+func serveKitProxy(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, policy proxyAdmitPolicy, store func([]embedclient.Input, [][]float32)) {
+	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
+	body, ok := readBody(w, r, maxBody)
+	if !ok {
+		return
+	}
+	var raw struct {
+		Model      string         `json:"model"`
+		Dimensions int            `json:"dimensions"`
+		Encoding   string         `json:"encoding_format"`
+		Inputs     jsontext.Value `json:"inputs"`
+		Input      jsontext.Value `json:"input"`
+		InputType  string         `json:"input_type"`
+	}
+	if err := json.Unmarshal(body, &raw, decodeOptions); err != nil {
+		writeError(w, 400, "invalid_request", "invalid request")
+		return
+	}
+	if raw.Model == "" || raw.Dimensions < 0 || (raw.Encoding != "" && raw.Encoding != "float" && raw.Encoding != "base64") {
+		writeError(w, 400, "invalid_request", "invalid request")
+		return
+	}
+	var inputs []embedclient.Input
+	if openai {
+		if len(raw.Input) == 0 {
+			writeError(w, 400, "invalid_request", "invalid input")
+			return
+		}
+		role := embedconfig.RoleDocument
+		if raw.InputType == "query" {
+			role = embedconfig.RoleQuery
+		}
+		var text *string
+		if json.Unmarshal(raw.Input, &text, decodeOptions) == nil && text != nil {
+			inputs = []embedclient.Input{{Role: role, Text: *text}}
+		} else {
+			dec := jsontext.NewDecoder(bytes.NewReader(raw.Input), decodeOptions)
+			tok, err := dec.ReadToken()
+			if err != nil || tok.Kind() != '[' {
+				writeError(w, 400, "invalid_request", "invalid input")
+				return
+			}
+			if dec.PeekKind() == ']' {
+				writeError(w, 400, "invalid_request", "invalid request")
+				return
+			}
+			if refusal := policy.checkMetadata(raw.Model, raw.Dimensions, ""); refusal != nil {
+				writeError(w, refusal.status, refusal.code, refusal.message)
+				return
+			}
+			for dec.PeekKind() != ']' {
+				if policy.maxInputs > 0 && len(inputs) >= policy.maxInputs {
+					if role == embedconfig.RoleDocument && !policy.allowDocuments {
+						writeError(w, 403, "forbidden", "role not allowed")
+						return
+					}
+					writeError(w, 413, "input_too_long", "too many inputs")
+					return
+				}
+				var item *string
+				if err := json.UnmarshalDecode(dec, &item, decodeOptions); err != nil || item == nil {
+					writeError(w, 400, "invalid_request", "invalid input")
+					return
+				}
+				inputs = append(inputs, embedclient.Input{Role: role, Text: *item})
+			}
+			if _, err := dec.ReadToken(); err != nil {
+				writeError(w, 400, "invalid_request", "invalid input")
+				return
+			}
+			if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+				writeError(w, 400, "invalid_request", "invalid input")
+				return
+			}
+		}
+		if refusal := policy.checkMetadata(raw.Model, raw.Dimensions, ""); refusal != nil {
+			writeError(w, refusal.status, refusal.code, refusal.message)
+			return
+		}
+		if failure := validateInputs(inputs); failure != nil {
+			writeError(w, failure.status, failure.code, failure.message)
+			return
+		}
+		if role == embedconfig.RoleDocument && !policy.allowDocuments {
+			writeError(w, 403, "forbidden", "role not allowed")
+			return
+		}
+		if policy.maxInputs > 0 && len(inputs) > policy.maxInputs {
+			writeError(w, 413, "input_too_long", "too many inputs")
+			return
+		}
+	} else {
+		if len(raw.Inputs) == 0 {
+			writeError(w, 400, "invalid_request", "invalid request")
+			return
+		}
+		dec := jsontext.NewDecoder(bytes.NewReader(raw.Inputs), decodeOptions)
+		tok, err := dec.ReadToken()
+		if err != nil || tok.Kind() != '[' {
+			writeError(w, 400, "invalid_request", "invalid request")
+			return
+		}
+		if dec.PeekKind() == ']' {
+			writeError(w, 400, "invalid_request", "invalid request")
+			return
+		}
+		if refusal := policy.checkMetadata(raw.Model, raw.Dimensions, ""); refusal != nil {
+			writeError(w, refusal.status, refusal.code, refusal.message)
+			return
+		}
+		sawForbidden := false
+		for dec.PeekKind() != ']' {
+			if policy.maxInputs > 0 && len(inputs) >= policy.maxInputs {
+				if sawForbidden || (!policy.allowDocuments && tailHasDocumentRole(dec)) {
+					writeError(w, 403, "forbidden", "role not allowed")
+					return
+				}
+				writeError(w, 413, "input_too_long", "too many inputs")
+				return
+			}
+			var in embedclient.Input
+			if err := json.UnmarshalDecode(dec, &in, decodeOptions); err != nil {
+				writeError(w, 400, "invalid_request", "invalid request")
+				return
+			}
+			if in.Validate() != nil {
+				writeError(w, 400, "invalid_request", "invalid input")
+				return
+			}
+			if in.Role == embedconfig.RoleDocument && !policy.allowDocuments {
+				sawForbidden = true
+			}
+			inputs = append(inputs, in)
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			writeError(w, 400, "invalid_request", "invalid request")
+			return
+		}
+		if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+			writeError(w, 400, "invalid_request", "invalid request")
+			return
+		}
+		if sawForbidden {
+			writeError(w, 403, "forbidden", "role not allowed")
+			return
+		}
+	}
+	if refusal := policy.checkRateLimit(); refusal != nil {
+		writeError(w, refusal.status, refusal.code, refusal.message)
+		return
+	}
+	serveKitEncoded(w, r, backend, kitRequest{
+		Model:      raw.Model,
+		Dimensions: policy.dimensions,
+		Encoding:   raw.Encoding,
+		Inputs:     inputs,
+	}, openai, store)
+}
+
+// tailHasDocumentRole scans remaining elements of an opened JSON array in
+// constant memory, reporting whether any object carries role=="document". It
+// skips non-role field values without allocating them.
+func tailHasDocumentRole(dec *jsontext.Decoder) bool {
+	for dec.PeekKind() != ']' {
+		if dec.PeekKind() != '{' {
+			if dec.SkipValue() != nil {
+				return false
+			}
+			continue
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return false
+		}
+		var role embedconfig.Role
+		for dec.PeekKind() != '}' {
+			nameTok, err := dec.ReadToken()
+			if err != nil {
+				return false
+			}
+			if nameTok.Kind() == '"' && nameTok.String() == "role" {
+				if dec.PeekKind() == '"' {
+					valTok, err := dec.ReadToken()
+					if err != nil {
+						return false
+					}
+					role = embedconfig.Role(valTok.String())
+					continue
+				}
+				role = ""
+			}
+			if dec.SkipValue() != nil {
+				return false
+			}
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return false
+		}
+		if role == embedconfig.RoleDocument {
+			return true
+		}
+	}
+	return false
+}
+
 func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, maxBody int64, admit func(string, int, []embedclient.Input) (int, *admissionFailure), store func([]embedclient.Input, [][]float32)) {
 	openai := strings.HasSuffix(r.URL.Path, "/embeddings")
 	body, ok := readBody(w, r, maxBody)
@@ -366,6 +572,10 @@ func serveKit(w http.ResponseWriter, r *http.Request, backend embedclient.Backen
 		return
 	}
 	req.Dimensions = dims
+	serveKitEncoded(w, r, backend, req, openai, store)
+}
+
+func serveKitEncoded(w http.ResponseWriter, r *http.Request, backend embedclient.Backend, req kitRequest, openai bool, store func([]embedclient.Input, [][]float32)) {
 	vectors, err := backend.Encode(r.Context(), req.Dimensions, req.Inputs)
 	if err != nil {
 		if r.Context().Err() != nil {

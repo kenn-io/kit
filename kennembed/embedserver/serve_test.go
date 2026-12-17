@@ -251,3 +251,49 @@ func TestServePrintsFailureBeforeOwnerRelease(t *testing.T) {
 	}
 	require.ErrorIs(t, err, context.DeadlineExceeded, "failure must be published before ownership is released")
 }
+
+func TestServeRejectsForeignHostOriginAndNonJSONPost(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	called := false
+	e := &fakeEngine{dims: 2, run: func(context.Context, string) ([]float32, int, error) {
+		called = true
+		return []float32{1, 0}, 1, nil
+	}}
+	_, record, done := startServe(t, ctx, t.TempDir(), e, daemon.Endpoint.ListenContext)
+	t.Cleanup(func() { cancel(); require.NoError(t, <-done) })
+
+	tests := []struct {
+		name        string
+		host        string
+		origin      string
+		contentType string
+		wantStatus  int
+	}{
+		{name: "foreign host", host: "rebind.example:1234", contentType: "application/json", wantStatus: http.StatusForbidden},
+		{name: "foreign origin", origin: "https://site.example", contentType: "application/json", wantStatus: http.StatusForbidden},
+		{name: "text plain post", contentType: "text/plain", wantStatus: http.StatusUnsupportedMediaType},
+		{name: "missing content type", contentType: "", wantStatus: http.StatusUnsupportedMediaType},
+		{name: "valid loopback json", origin: "http://127.0.0.1:8080", contentType: "application/json; charset=utf-8", wantStatus: http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, record.Endpoint().BaseURL()+"/v1/embeddings", strings.NewReader(`{"model":"nomic-embed-text","input":"hi"}`))
+			require.NoError(t, err)
+			if tc.host != "" {
+				req.Host = tc.host
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+			require.NoError(t, err)
+			defer res.Body.Close()
+			assert.Equal(t, tc.wantStatus, res.StatusCode)
+			assert.Equal(t, tc.wantStatus == http.StatusOK, called)
+		})
+	}
+}

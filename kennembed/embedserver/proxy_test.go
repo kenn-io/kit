@@ -48,9 +48,11 @@ func TestProxyAdmission(t *testing.T) {
 		{"model before invalid input", "/embed", `{"model":"other","inputs":[{"role":"document"}]}`, "model_not_found", "", Principal{}, nil, 404},
 		{"dimensions before invalid input", "/embed", `{"model":"example","dimensions":3,"inputs":[{"role":"document"}]}`, "invalid_request", "invalid dimensions", Principal{}, nil, 400},
 		{"role before count", "/embed", `{"model":"example","inputs":[{"role":"document","text":"a"},{"role":"query","text":"b"}]}`, "forbidden", "", Principal{MaxInputs: 1}, nil, 403},
+		{"role after count", "/embed", `{"model":"example","inputs":[{"role":"query","text":"a"},{"role":"document","text":"b"}]}`, "forbidden", "", Principal{MaxInputs: 1}, nil, 403},
 		{"openai role", "/embeddings", `{"model":"example","input":"hello"}`, "forbidden", "", Principal{}, nil, 403},
 		{"rate", "/embed", query, "rate_limited", "", Principal{Requests: &countingLimiter{}}, nil, 429},
 		{"inputs", "/embed", `{"model":"example","inputs":[{"role":"query","text":"a"},{"role":"query","text":"b"}]}`, "input_too_long", "", Principal{MaxInputs: 1}, nil, 413},
+		{"inputs stops before tail validation", "/embed", `{"model":"example","inputs":[{"role":"query","text":"a"},{"role":"query","text":"b"},{"role":"bad"}]}`, "input_too_long", "", Principal{MaxInputs: 1}, nil, 413},
 		{"bytes", "/embed", query, "input_too_long", "", Principal{MaxBytes: 10}, nil, 413},
 		{"negative", "/embed", query, "internal_error", "", Principal{MaxInputs: -1}, nil, 500},
 	} {
