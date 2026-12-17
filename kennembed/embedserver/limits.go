@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"sync"
 	"sync/atomic"
 
+	"go.kenn.io/kit/admission"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 )
 
@@ -33,24 +34,31 @@ func (l Limits) Validate() error {
 	return nil
 }
 
-type admission struct {
-	limits                   Limits
-	rate                     *rate.Limiter
-	tokenizing               slots
-	rejected                 atomic.Uint64
-	mu                       sync.Mutex
-	requests, inputs, tokens int
+type requestAdmission struct {
+	pending    *admission.Pool
+	rate       *rate.Limiter
+	tokenLimit int
+	tokenizing *semaphore.Weighted
+	rejected   atomic.Uint64
 }
 
-func newAdmission(l Limits) *admission {
-	a := &admission{limits: l}
+func newAdmission(l Limits) (*requestAdmission, error) {
+	pending, err := admission.New(admission.Weights{
+		"requests": l.MaxPendingRequests,
+		"inputs":   l.MaxPendingInputs,
+		"tokens":   l.MaxPendingTokens,
+	})
+	if err != nil {
+		return nil, err
+	}
+	a := &requestAdmission{pending: pending, tokenLimit: l.MaxPendingTokens}
 	if l.MaxPendingTokens > 0 {
-		a.tokenizing = make(slots, 1)
+		a.tokenizing = semaphore.NewWeighted(1)
 	}
 	if n := l.RequestsPerSecond; n > 0 {
 		a.rate = rate.NewLimiter(rate.Limit(n), n)
 	}
-	return a
+	return a, nil
 }
 
 var (
@@ -61,36 +69,30 @@ var (
 // The HTTP handler owns the reservation until it finishes writing the response.
 // A native batch can outlive a canceled request and retains its own GPU slot.
 type reservation struct {
-	releaseModel   func()
-	server         *admission
-	inputs, tokens int
+	releaseModel func()
+	server       *requestAdmission
+	charge       *admission.Reservation
 }
 
 type reservationKey struct{}
 
-func (a *admission) begin() (*reservation, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if n := a.limits.MaxPendingRequests; n > 0 && a.requests >= n {
-		return nil, errBusy
+func (a *requestAdmission) begin() (*reservation, error) {
+	charge, err := a.pending.Try(admission.Weights{"requests": 1})
+	if err != nil {
+		return nil, err
 	}
 	if a.rate != nil && !a.rate.Allow() {
+		charge.Release()
 		return nil, errBusy
 	}
-	a.requests++
-	return &reservation{server: a}, nil
+	return &reservation{server: a, charge: charge}, nil
 }
 
 func (r *reservation) release() {
 	if r.releaseModel != nil {
 		r.releaseModel()
 	}
-	a := r.server
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.requests--
-	a.inputs -= r.inputs
-	a.tokens -= r.tokens
+	r.charge.Release()
 }
 
 // Charge inputs before model lookup and tokens before queueing the batch.
@@ -100,24 +102,10 @@ func reserve(ctx context.Context, inputs, tokens int) error {
 	if r == nil {
 		return nil
 	}
-	a := r.server
-	mi, mt := a.limits.MaxPendingInputs, a.limits.MaxPendingTokens
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if (mi > 0 && inputs > mi-r.inputs) || (mt > 0 && tokens > mt-r.tokens) {
-		return errTooLarge
-	}
-	if (mi > 0 && inputs > mi-a.inputs) || (mt > 0 && tokens > mt-a.tokens) {
-		return errBusy
-	}
-	a.inputs += inputs
-	a.tokens += tokens
-	r.inputs += inputs
-	r.tokens += tokens
-	return nil
+	return r.charge.Grow(admission.Weights{"inputs": inputs, "tokens": tokens})
 }
 
-func (a *admission) reject(err error) {
+func (a *requestAdmission) reject(err error) {
 	// Log the first refusal and each doubling without flooding stderr.
 	if n := a.rejected.Add(1); n&(n-1) == 0 {
 		_, _ = fmt.Fprintf(os.Stderr, "kennembed: %d rejected requests, latest: %v\n", n, err)
@@ -131,11 +119,13 @@ func writeLimitError(w http.ResponseWriter, r *http.Request, err error) bool {
 	var status int
 	var code string
 	switch {
-	case errors.Is(err, errBusy):
+	case errors.Is(err, errBusy), errors.Is(err, admission.ErrBusy):
+		err = errBusy
 		status, code = http.StatusTooManyRequests, "rate_limited"
 		w.Header().Set("Server", "kennembed")
 		w.Header().Set("Retry-After", "1")
-	case errors.Is(err, errTooLarge):
+	case errors.Is(err, errTooLarge), errors.Is(err, admission.ErrTooLarge):
+		err = errTooLarge
 		status, code = http.StatusRequestEntityTooLarge, "input_too_long"
 	default:
 		return false
@@ -191,10 +181,14 @@ type pressure struct {
 
 // Snapshot the waiting text inputs separately from whole-request reservations.
 // Never take a load lock or wait for native inference on the ping path.
-func (a *admission) snapshot(engine engine) pressure {
-	a.mu.Lock()
-	p := pressure{PendingRequests: a.requests, PendingInputs: a.inputs, PendingTokens: a.tokens, RejectedRequests: a.rejected.Load()}
-	a.mu.Unlock()
+func (a *requestAdmission) snapshot(engine engine) pressure {
+	used := a.pending.Snapshot()
+	p := pressure{
+		PendingRequests:  used["requests"],
+		PendingInputs:    used["inputs"],
+		PendingTokens:    used["tokens"],
+		RejectedRequests: a.rejected.Load(),
+	}
 	m, ok := engine.(*models)
 	if !ok {
 		return p

@@ -322,14 +322,14 @@ func (m *model) tokenizeAll(ctx context.Context, inputs []string) ([][]int, []in
 	total, limit := 0, 0
 	var busy error
 	if r, ok := ctx.Value(reservationKey{}).(*reservation); ok {
-		limit = r.server.limits.MaxPendingTokens
+		limit = r.server.tokenLimit
 		// With a token cap, only one request at a time can hold a partial
 		// reservation. Two batches that each fit cannot starve each other.
 		if limit > 0 {
-			if err := r.server.tokenizing.acquire(ctx); err != nil {
+			if err := r.server.tokenizing.Acquire(ctx, 1); err != nil {
 				return nil, nil, err
 			}
-			defer r.server.tokenizing.release()
+			defer r.server.tokenizing.Release(1)
 		}
 	}
 	for i, text := range inputs {
