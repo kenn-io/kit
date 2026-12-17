@@ -108,11 +108,10 @@ func EncodeFrame(raw []byte, level int) (stored []byte, compressed bool) {
 }
 
 // maxFramePrealloc caps how many bytes decodeFrame preallocates for a
-// compressed frame's output buffer. rawLen comes from an untrusted footer
-// entry, so it must not be trusted as an allocation size directly; DecodeAll
-// grows the buffer as needed, and the length check below still catches any
-// mismatch between the decoded size and rawLen.
-const maxFramePrealloc = 4 << 20
+// compressed frame's output buffer and selects the cutoff between DecodeAll
+// and the bounded streaming fallback. Tests lower it to exercise the streaming
+// fallback with small frames.
+var maxFramePrealloc uint64 = 4 << 20
 
 // decodeFrame reverses encodeFrame and validates the expected raw length.
 // The MaxRawLen bound applies to every frame, not only compressed ones:

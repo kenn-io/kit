@@ -144,3 +144,46 @@ func TestDecodeFrameErrors(t *testing.T) {
 	require.ErrorIs(err, ErrCorrupt)
 	require.ErrorIs(err, zstd.ErrDecoderSizeExceeded)
 }
+
+func TestDecodeFrameStreamingFallback(t *testing.T) {
+	require := require.New(t)
+	old := maxFramePrealloc
+	maxFramePrealloc = 1024
+	t.Cleanup(func() { maxFramePrealloc = old })
+
+	// Exact-length frame crossing maxFramePrealloc decodes cleanly.
+	raw := bytes.Repeat([]byte("abcd"), 1024) // 4096 bytes
+	stored, compressed := encodeFrame(raw, DefaultZstdLevel)
+	require.True(compressed)
+	got, err := decodeFrame(stored, true, uint64(len(raw)))
+	require.NoError(err)
+	require.Equal(raw, got)
+
+	streamEncode := func(payload []byte) []byte {
+		enc, err := zstd.NewWriter(nil)
+		require.NoError(err)
+		defer enc.Close()
+		var buf bytes.Buffer
+		enc.Reset(&buf)
+		_, err = enc.Write(payload)
+		require.NoError(err)
+		require.NoError(enc.Flush())
+		require.NoError(enc.Close())
+		var hdr zstd.Header
+		require.NoError(hdr.Decode(buf.Bytes()))
+		require.False(hdr.HasFCS)
+		return buf.Bytes()
+	}
+
+	// Excess output without FrameContentSize stops at rawLen+1 bytes.
+	oversized := streamEncode(bytes.Repeat([]byte("z"), 64<<10))
+	_, err = decodeFrame(oversized, true, 2048)
+	require.ErrorIs(err, ErrCorrupt)
+	require.ErrorContains(err, "frame decoded to 2049 bytes, expected 2048")
+
+	// Truncated output without FrameContentSize fails length validation.
+	short := streamEncode(bytes.Repeat([]byte("y"), 1500))
+	_, err = decodeFrame(short, true, 2048)
+	require.ErrorIs(err, ErrCorrupt)
+	require.ErrorContains(err, "frame decoded to 1500 bytes, expected 2048")
+}
