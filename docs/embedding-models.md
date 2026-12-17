@@ -2,60 +2,61 @@
 type: Reference
 title: Local embedding model comparison
 description: Search quality and resource costs for local text embedding models.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T00:24:41Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T06:01:08Z" }
 ---
 
 # Local embedding model comparison
 
-Measured on Dec 16, 2026 with `kennembed` v0.2.1 (`llama.cpp` b13171) across four hardware configurations and four search domains: coding sessions, mail, documents, and text extracted from document images.
+Measured on Dec 16, 2026 with `kennembed` v0.2.1 (`llama.cpp` b13171) using five real-data retrieval sets and four idle hardware configurations.
 
 ## Picks and defaults
 
-- **CPU default:** `bartowski/granite-embedding-30m-english-GGUF:F16` (Granite 30M). Indexes 50,000 chunks in 2.4 hours on one CPU core using 127 MiB RAM and 63 MB download, with 0.892 Recall@10 (0.942 nDCG@10 on coding sessions). Every higher-scoring model takes at least 4.5x longer on one CPU core.
-- **GPU default:** `ggml-org/embeddinggemma-300M-GGUF:Q8_0` (EmbeddingGemma 300M). Lifts hybrid nDCG@10 from 0.733 to 0.784 and Recall@10 from 0.883 to 0.908, vector nDCG@10 from 0.781 to 0.947, and multilingual nDCG@10 from 0.534 to 0.971 over Granite 30M, while indexing 50,000 chunks in 14.5 minutes on Apple M4 (624 MiB unified memory), 8.5 minutes on NVIDIA RTX A4000, and 3.6 hours on NVIDIA T600 under shared GPU load (530 MiB peak VRAM). `GPUDefaultMemoryBytes` sets a 1 GiB free VRAM floor for this model. Callers choosing the GPU default also need GPU indexing to be faster than `CPUDefaultModel`: the T600 took 3.6 hours versus Granite’s 2.4 hours on one CPU core. The 16+ GB Apple silicon sizing estimate uses the measured 624 MiB M4 unified RAM peak; the free VRAM floor includes headroom over the 530 MiB T600 peak.
-- **Offered models:**
-  1. **Granite 30M** (`bartowski/granite-embedding-30m-english-GGUF:F16`): 63 MB, English, 384 dims, 512 tokens. CPU default.
-  2. **EmbeddingGemma 300M** (`ggml-org/embeddinggemma-300M-GGUF:Q8_0`): 334 MB, 100+ languages, 768 dims, 2,048 tokens. GPU default; replaces Nomic Embed Text v1.5, which scored lower on this corpus.
-  3. **Nemotron 3.5 Embed 1B** (`W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M`): 749 MB, 26+ languages, 2,048 dims, 32,768 tokens. Fits 4 GB GPUs (1,496 MiB peak VRAM), scores 1.000 overall vector Recall@10, 0.970 nDCG@10, 0.844 on long-context documents, and 0.982 on document images, leading or tying Qwen3 0.6B, Qwen3 4B, and Snowflake Arctic Embed L v2.0 in those measures. Snowflake scores higher on coding sessions (0.988 vs 0.975) and multilingual queries (1.000 vs 0.963).
-  4. **Nemotron 3.5 Embed 8B** (`maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`): 4.90 GB, 26+ languages, 4,096 dims, 32,768 tokens. Highest quality (1.000 Recall@10, 0.991 nDCG@10, 1.000 long-context); an estimated 8+ GB GPU memory is needed based on the 5,284 MiB peak M4 unified RAM and an out-of-memory result on the 4 GB T600; it took 1.1 hours on RTX A4000.
+- **CPU default: Granite 30M.** Its macro hybrid nDCG@10 is 0.846, and indexing 50,000 chunks takes 2h 28m on one CPU core. Arctic Embed XS has a nearly identical macro hybrid score and takes 2h 29m on that core.
+- **GPU default: EmbeddingGemma 300M.** Compared with Granite, its macro vector nDCG@10 rises from 0.777 to 0.859, and its macro hybrid score from 0.846 to 0.878. It takes 2m 52s on the A4000 and 14m 29s on the M4. It takes 3h 39m on the T600, slower than Granite on one CPU core, so callers choosing the GPU default also need GPU indexing to be faster than the CPU default. The 1 GiB free GPU memory floor includes headroom over the measured 528–679 MiB GPU memory use.
+- **Nemotron 3.5 Embed 1B** reaches 0.876 macro vector and 0.882 macro hybrid nDCG@10. Arctic Embed L v2.0 scores 0.866 and 0.886 respectively. Nemotron takes 7m 02s on the A4000 and fits the T600.
+- **Nemotron 3.5 Embed 8B** has the highest macro scores, 0.897 vector and 0.895 hybrid. It takes 42m 55s on the A4000 and runs out of memory on the 4 GB T600.
 
-Nomic Embed Text v1.5 (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) stays supported for legacy aliases and the paired vision model, but drops from the offered picker list because EmbeddingGemma 300M scored higher on this corpus. Qwen3 Embedding 0.6B also failed with a CUDA error during inference on Windows RTX A4000 (WDDM, CUDA 13.4).
+Nomic Embed Text v1.5 remains available for legacy aliases and the paired vision model, but is not offered in the picker. EmbeddingGemma has higher macro vector and hybrid scores, while Nomic indexes faster on the A4000.
 
-## Search quality (399 documents, 120 queries)
+## Search quality
 
-| Model | Vec R@10 | Vec nDCG@10 | Hyb R@10 | Hyb nDCG@10 | Sessions | Mail | Docs | Doc images | Multilingual | Long context |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| BM25 baseline | 0.742 | 0.608 | - | - | 0.774 | 0.464 | 0.663 | 0.564 | 0.629 | 0.378 |
-| `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` | 0.892 | 0.801 | 0.892 | 0.770 | 0.877 | 0.707 | 0.794 | 0.888 | 0.617 | 0.216 |
-| `bartowski/granite-embedding-30m-english-GGUF:F16` | 0.892 | 0.781 | 0.883 | 0.733 | 0.942 | 0.640 | 0.736 | 0.888 | 0.534 | 0.167 |
-| `yixuan-chia/snowflake-arctic-embed-xs-GGUF:F16` | 0.883 | 0.758 | 0.908 | 0.738 | 0.882 | 0.586 | 0.767 | 0.903 | 0.491 | 0.339 |
-| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 0.992 | 0.947 | 0.908 | 0.784 | 0.975 | 0.966 | 0.896 | 0.945 | 0.971 | 0.482 |
-| `ggml-org/embeddinggemma-2-GGUF:Q8_0` | 0.975 | 0.931 | 0.908 | 0.788 | 0.910 | 0.988 | 0.844 | 0.982 | 0.983 | 0.344 |
-| `hherb/snowflake-arctic-embed-l-v2.0-gguf:Q8_0` | 0.983 | 0.948 | 0.900 | 0.783 | 0.988 | 0.961 | 0.904 | 0.926 | 1.000 | 0.583 |
-| `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` | 0.975 | 0.925 | 0.900 | 0.775 | 0.934 | 0.972 | 0.839 | 0.945 | 0.975 | 0.289 |
-| `W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M` | 1.000 | 0.970 | 0.908 | 0.778 | 0.975 | 0.972 | 0.952 | 0.982 | 0.963 | 0.844 |
-| `Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M` | 0.975 | 0.936 | 0.908 | 0.786 | 0.963 | 0.969 | 0.833 | 0.982 | 0.959 | 0.229 |
-| `maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M` | 1.000 | 0.991 | 0.908 | 0.787 | 1.000 | 0.982 | 1.000 | 0.982 | 0.975 | 1.000 |
+Each model cell shows vector nDCG@10 / hybrid nDCG@10; the BM25 row shows its baseline nDCG@10. Higher is better. The macro score weights each of the five datasets equally.
 
-## Speed, memory, and footprint (projected 50,000-chunk first index)
+| Model | Sessions (real) | Mail (Enron) | Long docs (LongEmbed) | Multilingual (MLDR) | Doc images (DocVQA OCR) | Macro vec / hyb |
+|---|---:|---:|---:|---:|---:|---:|
+| BM25 baseline | 1.000 | 0.980 | 0.888 | 0.729 | 0.709 | 0.861 |
+| `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` | 0.937 / 0.974 | 0.977 / 0.990 | 0.908 / 0.934 | 0.666 / 0.726 | 0.577 / 0.664 | 0.813 / 0.858 |
+| `bartowski/granite-embedding-30m-english-GGUF:F16` | 0.945 / 0.979 | 0.913 / 0.969 | 0.922 / 0.928 | 0.597 / 0.703 | 0.508 / 0.649 | 0.777 / 0.846 |
+| `yixuan-chia/snowflake-arctic-embed-xs-GGUF:F16` | 0.925 / 0.988 | 0.958 / 0.973 | 0.904 / 0.929 | 0.532 / 0.647 | 0.597 / 0.695 | 0.783 / 0.846 |
+| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 0.966 / 0.975 | 0.965 / 0.985 | 0.920 / 0.923 | 0.842 / 0.816 | 0.603 / 0.694 | 0.859 / 0.878 |
+| `ggml-org/embeddinggemma-2-GGUF:Q8_0` | 0.966 / 0.977 | 0.964 / 0.982 | 0.933 / 0.936 | 0.829 / 0.808 | 0.600 / 0.718 | 0.858 / 0.884 |
+| `hherb/snowflake-arctic-embed-l-v2.0-gguf:Q8_0` | 0.977 / 0.988 | 0.990 / 0.998 | 0.907 / 0.941 | 0.828 / 0.809 | 0.629 / 0.695 | 0.866 / 0.886 |
+| `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` | 0.939 / 0.961 | 0.962 / 0.968 | 0.951 / 0.929 | 0.815 / 0.814 | 0.574 / 0.654 | 0.848 / 0.865 |
+| `W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M` | 0.969 / 0.983 | 0.991 / 0.986 | 0.929 / 0.934 | 0.857 / 0.805 | 0.633 / 0.701 | 0.876 / 0.882 |
+| `Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M` | 0.955 / 0.969 | 0.970 / 0.974 | 0.950 / 0.940 | 0.844 / 0.809 | 0.594 / 0.687 | 0.863 / 0.876 |
+| `maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M` | 0.977 / 1.000 | 0.988 / 0.987 | 0.971 / 0.954 | 0.879 / 0.814 | 0.669 / 0.722 | 0.897 / 0.895 |
 
-| Model | Download | Dims | 100k index | Max tokens | Languages | 1 CPU core | T600 (4 GB, shared load) | T600 VRAM | A4000 (16 GB) | M4 (24 GB) | M4 RAM | M4 query p50 | CPU cores (CPU / T600 / A4000 / M4) |
-|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` | 274 MB | 768 | 307 MB | 2,048 | English | 22.5h | 6.4h | 576 MiB | 8.9m | 17.8m | 418 MiB | 6.7 ms | 0.995 / 1.000 / 0.920 / 0.029 |
-| `bartowski/granite-embedding-30m-english-GGUF:F16` | 63 MB | 384 | 154 MB | 512 | English | 2.4h | 40.7m | 170 MiB | 9.2m | 3.9m | 230 MiB | 2.1 ms | 0.986 / 1.019 / 0.919 / 0.187 |
-| `yixuan-chia/snowflake-arctic-embed-xs-GGUF:F16` | 46 MB | 384 | 154 MB | 512 | English | 2.3h | 38.9m | 156 MiB | 8.7m | 3.0m | 192 MiB | 2.1 ms | 0.989 / 1.013 / 0.969 / 0.165 |
-| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 334 MB | 768 | 307 MB | 2,048 | 100+ languages | 10.9h | 3.6h | 530 MiB | 8.5m | 14.5m | 624 MiB | 6.0 ms | 0.995 / 1.002 / 0.892 / 0.068 |
-| `ggml-org/embeddinggemma-2-GGUF:Q8_0` | 310 MB | 768 | 307 MB | 8,192 | 100+ languages | 15.8h | 4.5h | 856 MiB | 9.4m | 21.8m | 672 MiB | 8.9 ms | 0.995 / 1.001 / 0.888 / 0.044 |
-| `hherb/snowflake-arctic-embed-l-v2.0-gguf:Q8_0` | 635 MB | 1024 | 410 MB | 8,192 | 74+ languages | 30.3h | 7.0h | 794 MiB | 16.4m | 42.0m | 970 MiB | 13.9 ms | 0.995 / 1.000 / 0.979 / 0.022 |
-| `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` | 639 MB | 1024 | 410 MB | 32,768 | 100+ languages | 38.4h | 10.4h | 1348 MiB | OOM / fail | 53.7m | 1310 MiB | 13.5 ms | 0.995 / 0.999 / — / 0.034 |
-| `W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M` | 749 MB | 2048 | 819 MB | 32,768 | Multilingual (26+ languages) | 60.1h | 10.1h | 1496 MiB | 23.9m | 1.7h | 1219 MiB | 17.8 ms | 0.995 / 0.999 / 0.911 / 0.014 |
-| `Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M` | 2.50 GB | 2560 | 1.02 GB | 32,768 | 100+ languages | 228.1h | OOM / fail | OOM | 1.3h | 7.0h | 3185 MiB | 63.4 ms | 0.994 / — / 0.881 / 0.007 |
-| `maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M` | 4.90 GB | 4096 | 1.64 GB | 32,768 | Multilingual (26+ languages) | 468.6h | OOM / fail | OOM | 1.1h | 14.1h | 5284 MiB | 109.4 ms | 0.996 / — / 0.943 / 0.005 |
+## Speed, memory, and footprint
+
+Indexing times project a 50,000-chunk first index. Times under an hour are rounded to seconds; longer times are rounded to minutes.
+
+| Model | Download | Dims | 100k index | Max tokens | Languages | EPYC 7763, 1 core | T600, 4 GB | T600 VRAM | RTX A4000, 16 GB | A4000 VRAM delta | Apple M4, 24 GB | M4 unified RAM | M4 query p50 | CPU cores (CPU / T600 / A4000 / M4) |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` | 274 MB | 768 | 307 MB | 2,048 | English | 22h 58m | 4h 06m | 580 MiB | 2m 29s | 699 MiB | 17m 49s | 420 MiB | 6.7 ms | 0.995 / 1.032 / 1.000 / 0.029 |
+| `bartowski/granite-embedding-30m-english-GGUF:F16` | 63 MB | 384 | 154 MB | 512 | English | 2h 28m | 21m 16s | 170 MiB | 1m 02s | 287 MiB | 3m 48s | 230 MiB | 2.1 ms | 0.993 / 1.043 / 1.130 / 0.168 |
+| `yixuan-chia/snowflake-arctic-embed-xs-GGUF:F16` | 46 MB | 384 | 154 MB | 512 | English | 2h 29m | 20m 23s | 158 MiB | 0m 56s | 273 MiB | 3m 01s | 197 MiB | 2.1 ms | 0.992 / 1.047 / 1.550 / 0.167 |
+| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 334 MB | 768 | 307 MB | 2,048 | 100+ languages | 10h 50m | 3h 39m | 528 MiB | 2m 52s | 679 MiB | 14m 29s | 626 MiB | 5.7 ms | 0.995 / 1.015 / 1.000 / 0.063 |
+| `ggml-org/embeddinggemma-2-GGUF:Q8_0` | 310 MB | 768 | 307 MB | 8,192 | 100+ languages | 16h 00m | 3h 57m | 858 MiB | 3m 21s | 973 MiB | 21m 45s | 678 MiB | 8.7 ms | 0.994 / 1.017 / 0.930 / 0.043 |
+| `hherb/snowflake-arctic-embed-l-v2.0-gguf:Q8_0` | 635 MB | 1024 | 410 MB | 8,192 | 74+ languages | 36h 23m | 4h 12m | 804 MiB | 5m 35s | 923 MiB | 41m 57s | 979 MiB | 13.4 ms | 0.995 / 1.032 / 1.000 / 0.020 |
+| `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` | 639 MB | 1024 | 410 MB | 32,768 | 100+ languages | 39h 36m | 7h 10m | 1348 MiB | 5m 12s | 1489 MiB | 53m 43s | 1319 MiB | 13.4 ms | 0.997 / 1.000 / 0.980 / 0.037 |
+| `W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M` | 749 MB | 2048 | 819 MB | 32,768 | Multilingual (26+ languages) | 60h 07m | 10h 36m | 1506 MiB | 7m 02s | 1635 MiB | 1h 39m | 1232 MiB | 18.4 ms | 0.996 / 1.020 / 0.980 / 0.015 |
+| `Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M` | 2.50 GB | 2560 | 1.02 GB | 32,768 | 100+ languages | 219h 51m | 31h 35m | 3680 MiB | 23m 59s | 3815 MiB | 6h 58m | 3220 MiB | 63.4 ms | 0.995 / 0.999 / 1.000 / 0.008 |
+| `maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M` | 4.90 GB | 4096 | 1.64 GB | 32,768 | Multilingual (26+ languages) | 484h 29m | OOM | OOM | 42m 55s | 6415 MiB | 14h 06m | 5284 MiB | 109.4 ms | 0.996 / — / 1.000 / 0.005 |
 
 ## Method and limits
 
-The quality corpus contains 399 documents and 120 queries across the four domains, including 30 multilingual queries and six long-context queries. The domain columns report vector nDCG@10. Long-context documents contain more than 512 tokens. Recall@10 measures whether a relevant result appears in the first ten; nDCG@10 also rewards higher ranks. These small samples reflect this corpus, not every workload.
+The datasets contain 1,000 coding sessions and 60 queries, 500 Enron emails and 60 queries, 134 LongEmbed documents and 50 queries, 540 MLDR documents and 240 queries across six languages, and 420 DocVQA OCR documents and 60 queries. Results reflect these samples and may differ on other workloads. Document vector scores use the best chunk; hybrid search combines vector and BM25 document ranks using reciprocal rank fusion. nDCG@10 rewards relevant results ranked higher.
 
-Indexing times project a 50,000-chunk archive from short runs. CPU cores are average cores used during indexing, in the hardware order shown; — means no measurement was available. The T600 runs used 100 chunks; one-core runs used 5 to 50 chunks depending on the model. Index sizes are float32 vector storage for 100,000 chunks and exclude database overhead. Query time is the median on the M4. MB and GB are decimal; MiB is binary. Peak M4 RAM includes shared CPU and GPU memory. T600 memory is peak GPU memory; A4000 GPU memory was unavailable under its Windows driver.
+The T600 used 100 chunks per run; CPU runs used 5 to 50 depending on the model. Index sizes are float32 vector storage for 100,000 chunks and exclude database overhead. Query p50 is the median on the M4. CPU cores are average cores used during indexing, in the order shown; — means no measurement. MB and GB are decimal; MiB is binary. T600 VRAM is peak GPU memory. A4000 VRAM is the peak increase over the 2,651 MiB desktop baseline. M4 RAM includes shared CPU and GPU memory.
 
-The CPU measurement used one AMD EPYC 7763 core. The NVIDIA T600 had 4 GB and was measured under shared GPU load from other inference processes, not at idle; it stands in for an unavailable RTX 5050. The NVIDIA RTX A4000 had 16 GB, and the Apple M4 had 24 GB of unified memory. No load was recorded for the A4000 and M4 runs. EmbeddingGemma took 3.6 hours on the T600, slower than Granite's 2.4 hours on one CPU core. Qwen3 0.6B failed with a CUDA error on the A4000 under Windows; the failure is not a quality measurement. OOM means the model did not fit or the run failed.
+The EPYC 7763 run was pinned to one CPU core, with other processes using less than 0.6% of that core. The T600 had at most 3% utilization and no other GPU processes before each run. The A4000 had 0% pre-run GPU utilization and 81–97% CPU idle. The M4 had no other inference processes. The RTX 5050 was not installed when measured. OOM means the model ran out of memory.
