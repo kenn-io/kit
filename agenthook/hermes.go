@@ -242,7 +242,7 @@ func removeOwnedHermesHookNodes(
 func ownsHermesHook(owner *ownership, event string, entry *yaml.Node) bool {
 	fields := map[string]any{}
 	for _, name := range []string{"command", "matcher", "_managedBy"} {
-		if node := yamlResolvedField(entry, name); node != nil && node.Kind == yaml.ScalarNode {
+		if node := yamlResolvedField(entry, name); node != nil && node.Kind == yaml.ScalarNode && (name != "_managedBy" || node.ShortTag() == "!!str") {
 			fields[name] = node.Value
 		}
 	}

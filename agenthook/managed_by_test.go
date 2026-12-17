@@ -1,11 +1,14 @@
 package agenthook_test
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"go.kenn.io/kit/agenthook"
 )
@@ -21,6 +24,7 @@ func TestManagedBy(t *testing.T) {
 		{"comment wins", agenthook.AgentClaude, map[string]any{"command": `run # comment:hook`, "_managedBy": "entry:hook"}, map[string]any{"_managedBy": "group:hook"}, "comment"},
 		{"quoted hash", agenthook.AgentClaude, map[string]any{"command": `run 'file#tag:hook'`, "_managedBy": "entry:hook"}, nil, "entry"},
 		{"group tag", agenthook.AgentClaude, map[string]any{"command": "run"}, map[string]any{"_managedBy": "group:hook"}, "group"},
+		{"entry before group", agenthook.AgentClaude, map[string]any{"command": "run", "_managedBy": "entry:hook"}, map[string]any{"_managedBy": "group:hook"}, "entry"},
 		{"exec argument is not a comment", agenthook.AgentClaude, map[string]any{"command": "run", "args": []any{"# other:hook"}}, nil, ""},
 		{"windows comment with exec", agenthook.AgentClaude, map[string]any{"command": "run", "args": []any{"arg"}, "commandWindows": "& run # windows:hook"}, nil, "windows"},
 		{"copilot bash", agenthook.AgentCopilot, map[string]any{"bash": "run # bash:hook", "powershell": "run # windows:hook"}, nil, "bash"},
@@ -49,4 +53,28 @@ func TestManagedBy(t *testing.T) {
 
 	_, err := agenthook.ManagedBy("unknown", nil, nil)
 	assert.ErrorContains(t, err, "unsupported agent hook integration")
+}
+
+func TestHermesManagedByMatchesForeignReport(t *testing.T) {
+	for _, tt := range []struct{ tag, want string }{
+		{"42", ""}, {"true", ""}, {"~", ""}, {"owner:hook", "owner"}, {`"42"`, "42"},
+	} {
+		t.Run(tt.tag, func(t *testing.T) {
+			data := []byte("hooks:\n  pre_tool_call:\n    - command: marker\n      _managedBy: " + tt.tag + "\n")
+			var config struct {
+				Hooks map[string][]map[string]any `yaml:"hooks"`
+			}
+			require.NoError(t, yaml.Unmarshal(data, &config))
+			manager, err := agenthook.ManagedBy(agenthook.AgentHermes, config.Hooks["pre_tool_call"][0], nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, manager)
+
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			result, err := agenthook.PlanUninstall(agenthook.AgentHermes, agenthook.InstallOptions{ConfigPath: path, Marker: "marker"})
+			require.ErrorIs(t, err, agenthook.ErrForeignHook)
+			require.Len(t, result.Foreign, 1)
+			assert.Equal(t, manager, result.Foreign[0].ManagedBy)
+		})
+	}
 }
