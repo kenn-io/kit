@@ -5,6 +5,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -112,6 +113,10 @@ func TestVerifyPNGRejectsMalformedData(t *testing.T) {
 		{name: "IHDR not first", data: signature + minimalPNG[len(minimalPNG)-12:], want: `invalid PNG: first chunk is "IEND", want IHDR`},
 		{name: "second IHDR", data: string(withChunks([]byte(minimalPNG[8:ihdrEnd]))), want: "invalid PNG: second IHDR chunk at offset 33"},
 		{name: "data after IEND", data: minimalPNG + "abc", want: "invalid PNG: 3 bytes after the IEND chunk"},
+		{name: "one byte after IEND", data: minimalPNG + "a", want: "invalid PNG: 1 byte after the IEND chunk"},
+		{name: "short IHDR", data: signature + string(chunk("IHDR", make([]byte, 12))) + minimalPNG[ihdrEnd:], want: "invalid PNG: IHDR chunk has length 12, want 13"},
+		{name: "no IDAT", data: minimalPNG[:ihdrEnd] + minimalPNG[len(minimalPNG)-12:], want: "invalid PNG: no IDAT chunk before IEND"},
+		{name: "IEND with data", data: minimalPNG[:len(minimalPNG)-12] + string(chunk("IEND", []byte("x"))), want: "invalid PNG: IEND chunk at offset 60 has length 1, want 0"},
 		{name: "text without keyword terminator", data: string(withChunks(chunk("tEXt", []byte("Title")))), want: "invalid PNG: tEXt chunk at offset 33 has no keyword of 1 to 79 bytes"},
 		{name: "empty keyword", data: string(withChunks(tEXt("", "x"))), want: "invalid PNG: tEXt chunk at offset 33 has no keyword of 1 to 79 bytes"},
 		{name: "keyword over 79 bytes", data: string(withChunks(iTXt(strings.Repeat("k", 80), "x"))), want: "invalid PNG: iTXt chunk at offset 33 has no keyword of 1 to 79 bytes"},
@@ -161,4 +166,18 @@ func TestVerifyPNGDir(t *testing.T) {
 
 	require.ErrorIs(t, capturecheck.VerifyPNGDir(filepath.Join(dir, "missing")), os.ErrNotExist)
 	require.ErrorContains(t, capturecheck.VerifyPNGDir(filepath.Join(dir, "good.png")), filepath.Join(dir, "good.png")+" is not a directory")
+}
+
+func TestVerifyPNGDirFollowsASymlinkRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symbolic links on Windows needs a privilege test runners may lack")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "shots"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "shots", "stamped.png"), withChunks(tIME), 0o600))
+	link := filepath.Join(t.TempDir(), "latest")
+	require.NoError(t, os.Symlink(dir, link))
+
+	require.EqualError(t, capturecheck.VerifyPNGDir(link), "capturecheck: 1 PNG file under "+link+" failed verification:\n"+
+		"shots/stamped.png: PNG records the time: tIME chunk at offset 33")
 }

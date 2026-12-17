@@ -24,6 +24,9 @@ var pngSignature = []byte("\x89PNG\r\n\x1a\n")
 // maxChunkLength is the largest chunk length the PNG specification allows.
 const maxChunkLength = 1<<31 - 1
 
+// ihdrLength is the size of the IHDR chunk's data.
+const ihdrLength = 13
+
 // maxKeywordLength is the longest text chunk keyword the PNG specification
 // allows.
 const maxKeywordLength = 79
@@ -33,7 +36,9 @@ const maxKeywordLength = 79
 //
 // Structure: data starts with the PNG signature, every chunk's length fits the
 // specification and the data, every chunk's CRC matches, IHDR is the first
-// chunk, and IEND is the last, with nothing after it.
+// chunk and holds 13 bytes, at least one IDAT chunk holds image data, and an
+// empty IEND is the last chunk, with nothing after it. VerifyPNG does not
+// decompress or decode the image data.
 //
 // Metadata: VerifyPNG rejects
 //   - every tIME chunk, which records when the image was last modified;
@@ -52,6 +57,7 @@ func VerifyPNG(data []byte) error {
 		return errors.New("invalid PNG: missing PNG signature")
 	}
 	var found []string
+	sawIDAT := false
 	offset := len(pngSignature)
 	for index := 0; ; index++ {
 		if len(data)-offset < 12 {
@@ -80,9 +86,21 @@ func VerifyPNG(data []byte) error {
 			return fmt.Errorf("invalid PNG: second IHDR chunk at offset %d", offset)
 		}
 		switch kind {
+		case "IHDR":
+			if length != ihdrLength {
+				return fmt.Errorf("invalid PNG: IHDR chunk has length %d, want %d", length, ihdrLength)
+			}
+		case "IDAT":
+			sawIDAT = true
 		case "IEND":
-			if end := offset + 12 + int(length); end != len(data) {
-				return fmt.Errorf("invalid PNG: %d bytes after the IEND chunk", len(data)-end)
+			if length != 0 {
+				return fmt.Errorf("invalid PNG: IEND chunk at offset %d has length %d, want 0", offset, length)
+			}
+			if !sawIDAT {
+				return errors.New("invalid PNG: no IDAT chunk before IEND")
+			}
+			if extra := len(data) - offset - 12; extra != 0 {
+				return fmt.Errorf("invalid PNG: %s after the IEND chunk", plural(extra, "byte"))
 			}
 			if found != nil {
 				return fmt.Errorf("PNG records the time: %s", strings.Join(found, "; "))
@@ -123,16 +141,18 @@ func VerifyPNGFile(path string) error {
 
 // VerifyPNGDir checks every file under the directory dir whose name ends in
 // .png, in any case, with VerifyPNG. The error names each failing file by its
-// slash-separated path relative to dir, with its problems. An error reading dir
-// or a file stops the walk.
+// slash-separated path relative to dir, with its problems. A symbolic link to a
+// directory is walked as that directory. A dir that is not a directory, or an
+// error reading dir or a file, stops the walk.
 func VerifyPNGDir(dir string) error {
+	root, err := resolveDir(dir)
+	if err != nil {
+		return fmt.Errorf("capturecheck: verify PNG files under %s: %w", dir, err)
+	}
 	var failed []error
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
-		}
-		if path == dir {
-			return requireDir(dir, entry)
 		}
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(path), ".png") {
 			return nil
@@ -142,7 +162,7 @@ func VerifyPNGDir(dir string) error {
 			return err
 		}
 		if err := VerifyPNG(data); err != nil {
-			rel, relErr := filepath.Rel(dir, path)
+			rel, relErr := filepath.Rel(root, path)
 			if relErr != nil {
 				return relErr
 			}
@@ -154,7 +174,15 @@ func VerifyPNGDir(dir string) error {
 		return fmt.Errorf("capturecheck: verify PNG files under %s: %w", dir, err)
 	}
 	if failed != nil {
-		return fmt.Errorf("capturecheck: %d PNG files under %s failed verification:\n%w", len(failed), dir, errors.Join(failed...))
+		return fmt.Errorf("capturecheck: %s under %s failed verification:\n%w", plural(len(failed), "PNG file"), dir, errors.Join(failed...))
 	}
 	return nil
+}
+
+// plural formats a count of nouns, adding "s" unless n is 1.
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }

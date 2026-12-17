@@ -42,6 +42,6 @@ func TestFromScreenshotsEnvFixesTheTimeFromTheEnvironment(t *testing.T) {
 func TestFromScreenshotsEnvRejectsMalformedTimes(t *testing.T) {
 	t.Setenv(testEnvVar, "2001-02-03")
 	c, err := clock.FromScreenshotsEnv(testEnvVar)
-	require.ErrorContains(t, err, `clock: fixed time "2001-02-03" is not an RFC 3339 timestamp`)
+	require.ErrorContains(t, err, `clock: `+testEnvVar+`: fixed time "2001-02-03" is not an RFC 3339 timestamp`)
 	assert.Nil(t, c)
 }

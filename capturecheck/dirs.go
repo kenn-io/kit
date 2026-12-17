@@ -18,12 +18,14 @@ import (
 )
 
 // AssertDirsIdentical fails tb, without stopping it, unless the trees under
-// dirA and dirB hold the same paths with the same contents. It reports, by
-// slash-separated relative path, entries of dirA missing from dirB, extra
-// entries in dirB, and entries whose contents differ, with the SHA-256 digest
-// of each regular file. A directory matches a directory, and a symbolic link
-// matches a link with the same target. A root that is not a directory, or
-// failing to read either tree, stops the test.
+// dirA and dirB hold the same paths with the same contents. The report names
+// the roots once as A and B, then lists by slash-separated relative path each
+// entry missing from B, each extra entry in B, and each entry whose contents
+// differ, with the SHA-256 digest of each regular file. A directory matches a
+// directory, and a symbolic link inside a tree matches a link with the same
+// target. A root that is a symbolic link to a directory is compared as that
+// directory. A root that is not a directory, or failing to read either tree,
+// stops the test.
 func AssertDirsIdentical(tb testing.TB, dirA, dirB string) {
 	tb.Helper()
 	a, err := describeTree(dirA)
@@ -31,34 +33,37 @@ func AssertDirsIdentical(tb testing.TB, dirA, dirB string) {
 	b, err := describeTree(dirB)
 	require.NoError(tb, err)
 
+	all := maps.Clone(a)
+	maps.Copy(all, b)
 	var report []string
-	for _, rel := range slices.Sorted(maps.Keys(a)) {
-		if want, ok := b[rel]; !ok {
-			report = append(report, fmt.Sprintf("missing from %s: %s (%s)", dirB, rel, a[rel]))
-		} else if a[rel] != want {
-			report = append(report, fmt.Sprintf("differs: %s: %s in %s, %s in %s", rel, a[rel], dirA, want, dirB))
-		}
-	}
-	for _, rel := range slices.Sorted(maps.Keys(b)) {
-		if _, ok := a[rel]; !ok {
-			report = append(report, fmt.Sprintf("extra in %s: %s (%s)", dirB, rel, b[rel]))
+	for _, rel := range slices.Sorted(maps.Keys(all)) {
+		inA, okA := a[rel]
+		inB, okB := b[rel]
+		switch {
+		case !okB:
+			report = append(report, fmt.Sprintf("%s: missing from B (%s)", rel, inA))
+		case !okA:
+			report = append(report, fmt.Sprintf("%s: extra in B (%s)", rel, inB))
+		case inA != inB:
+			report = append(report, fmt.Sprintf("%s: differs\n  A: %s\n  B: %s", rel, inA, inB))
 		}
 	}
 	if report != nil {
-		assert.Fail(tb, fmt.Sprintf("capture trees %s and %s differ", dirA, dirB), strings.Join(report, "\n"))
+		assert.Fail(tb, "capture trees differ", "A: %s\nB: %s\n%s", dirA, dirB, strings.Join(report, "\n"))
 	}
 }
 
 // describeTree maps each path under root, other than root itself, to its kind
 // and, for a regular file, its SHA-256 digest.
-func describeTree(root string) (map[string]string, error) {
+func describeTree(dir string) (map[string]string, error) {
+	root, err := resolveDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("capturecheck: read tree %s: %w", dir, err)
+	}
 	tree := make(map[string]string)
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || path == root {
 			return err
-		}
-		if path == root {
-			return requireDir(root, entry)
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
@@ -87,7 +92,7 @@ func describeTree(root string) (map[string]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("capturecheck: read tree %s: %w", root, err)
+		return nil, fmt.Errorf("capturecheck: read tree %s: %w", dir, err)
 	}
 	return tree, nil
 }
@@ -105,12 +110,20 @@ func fileDigest(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// requireDir rejects a walk root that is not a directory. WalkDir does not
-// descend into a root that is a file or a symbolic link, so the walk would
-// otherwise pass without checking anything.
-func requireDir(root string, entry fs.DirEntry) error {
-	if !entry.IsDir() {
-		return fmt.Errorf("%s is not a directory", root)
+// resolveDir returns dir with symbolic links resolved and rejects a dir that is
+// not a directory. WalkDir does not descend into a root that is a file or a
+// symbolic link, so walking such a root would pass without checking anything.
+func resolveDir(dir string) (string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", dir)
+	}
+	return root, nil
 }

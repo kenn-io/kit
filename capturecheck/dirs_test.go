@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,16 +58,31 @@ func TestAssertDirsIdenticalReportsEveryDifference(t *testing.T) {
 	capturecheck.AssertDirsIdentical(rec, a, b)
 
 	require.Len(t, rec.errors, 1)
-	assert.Contains(t, rec.errors[0], "capture trees "+a+" and "+b+" differ")
-	assert.Contains(t, rec.errors[0], ""+
-		"differs: a.txt: sha256 7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed in "+a+
-		", sha256 3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3 in "+b+"\n")
-	assert.Contains(t, rec.errors[0], "differs: kind: directory in "+a+
-		", sha256 0967115f2813a3541eaef77de9d9d5773f1c0c04314b0bbfe4ff3b3b1c55b5d5 in "+b+"\n")
-	assert.Contains(t, rec.errors[0], "missing from "+b+": only-a.txt (sha256 7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed)\n")
-	assert.Contains(t, rec.errors[0], "extra in "+b+": sub (directory)\n")
-	assert.Contains(t, rec.errors[0], "extra in "+b+": sub/only-b.txt (sha256 3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3)")
+	assert.Contains(t, rec.errors[0], "capture trees differ")
+	assert.Contains(t, reportLines(rec.errors[0]), strings.Join([]string{
+		"A: " + a,
+		"B: " + b,
+		"a.txt: differs",
+		"A: sha256 7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+		"B: sha256 3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+		"kind: differs",
+		"A: directory",
+		"B: sha256 0967115f2813a3541eaef77de9d9d5773f1c0c04314b0bbfe4ff3b3b1c55b5d5",
+		"only-a.txt: missing from B (sha256 7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed)",
+		"sub: extra in B (directory)",
+		"sub/only-b.txt: extra in B (sha256 3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3)",
+	}, "\n"))
 	assert.NotContains(t, rec.errors[0], "same.txt")
+}
+
+// reportLines drops the indentation testify adds to each line of a failure
+// message.
+func reportLines(message string) string {
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func TestAssertDirsIdenticalComparesSymlinkTargets(t *testing.T) {
@@ -81,7 +97,7 @@ func TestAssertDirsIdenticalComparesSymlinkTargets(t *testing.T) {
 	capturecheck.AssertDirsIdentical(rec, a, b)
 
 	require.Len(t, rec.errors, 1)
-	assert.Contains(t, rec.errors[0], "differs: link: symlink to one in "+a+", symlink to two in "+b)
+	assert.Contains(t, reportLines(rec.errors[0]), "link: differs\nA: symlink to one\nB: symlink to two")
 }
 
 func TestAssertDirsIdenticalStopsOnARootThatIsNotADirectory(t *testing.T) {
@@ -94,4 +110,26 @@ func TestAssertDirsIdenticalStopsOnARootThatIsNotADirectory(t *testing.T) {
 	})
 	require.Len(t, rec.errors, 1)
 	assert.Contains(t, rec.errors[0], file+" is not a directory")
+}
+
+func TestAssertDirsIdenticalFollowsASymlinkRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symbolic links on Windows needs a privilege test runners may lack")
+	}
+	files := map[string]string{"shot.png": "same", "sub/log.txt": "one"}
+	a, b := writeTree(t, files), writeTree(t, files)
+	link := filepath.Join(t.TempDir(), "latest")
+	require.NoError(t, os.Symlink(b, link))
+
+	for _, root := range []string{link, link + string(filepath.Separator)} {
+		rec := &recordingTB{TB: t}
+		capturecheck.AssertDirsIdentical(rec, a, root)
+		assert.Empty(t, rec.errors, root)
+	}
+
+	require.NoError(t, os.WriteFile(filepath.Join(b, "sub", "log.txt"), []byte("two"), 0o600))
+	rec := &recordingTB{TB: t}
+	capturecheck.AssertDirsIdentical(rec, a, link)
+	require.Len(t, rec.errors, 1)
+	assert.Contains(t, reportLines(rec.errors[0]), "sub/log.txt: differs")
 }

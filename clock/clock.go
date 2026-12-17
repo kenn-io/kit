@@ -43,12 +43,20 @@ func Func(fn func() time.Time) Clock {
 // seconds, and returns a Fixed clock at that instant in UTC. It rejects an
 // empty string and any other format.
 func ParseFixed(raw string) (Clock, error) {
+	t, err := parseFixed(raw)
+	if err != nil {
+		return nil, fmt.Errorf("clock: %w", err)
+	}
+	return Fixed(t), nil
+}
+
+func parseFixed(raw string) (time.Time, error) {
 	if raw == "" {
-		return nil, errors.New("clock: fixed time is empty; want an RFC 3339 timestamp such as 2026-01-02T15:04:05Z")
+		return time.Time{}, errors.New("fixed time is empty; want an RFC 3339 timestamp such as 2026-01-02T15:04:05Z")
 	}
 	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
-		return nil, fmt.Errorf("clock: fixed time %q is not an RFC 3339 timestamp: %w", raw, err)
+		return time.Time{}, fmt.Errorf("fixed time %q is not an RFC 3339 timestamp: %w", raw, err)
 	}
-	return Fixed(t), nil
+	return t, nil
 }

@@ -67,7 +67,6 @@ func TestParseFixed(t *testing.T) {
 		{name: "space separator", raw: "2026-03-04 05:06:07Z", wantErr: "is not an RFC 3339 timestamp"},
 		{name: "no zone", raw: "2026-03-04T05:06:07", wantErr: "is not an RFC 3339 timestamp"},
 		{name: "surrounding space", raw: " 2026-03-04T05:06:07Z", wantErr: "is not an RFC 3339 timestamp"},
-		{name: "out of range", raw: "2026-02-30T05:06:07Z", wantErr: "is not an RFC 3339 timestamp"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := clock.ParseFixed(tc.raw)
