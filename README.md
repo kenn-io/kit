@@ -48,9 +48,13 @@ behavior, or provider workflows live here.
   system, and `pathresolve` canonicalizes paths for containment checks.
 - **Keep JSON numbers exact.** [`jsonexact`](jsonexact/) preserves numeric
   literals decoded into `any` without rounding IDs through `float64`.
-- **Place times on calendar days.** `civiltime` gives the instants that make
+- **Work with time.** `civiltime` gives the instants that make
   up a `civil.Date` in an IANA zone, including days that skip or repeat
-  midnight and dates a zone skipped.
+  midnight and dates a zone skipped. `clock` gives code a replaceable current
+  time, fixed from the environment only in builds tagged `screenshots`.
+- **Make captures reproducible.** `capturecheck` rejects PNG files that record
+  when they were written, sets a stable environment for captured programs,
+  and compares the output trees of two capture runs.
 - **Share development tooling.** `lint` owns the shared Go lint policy,
   `logging` builds reusable slog loggers, `openssh` orchestrates an OpenSSH
   client, `telemetry` wraps OpenTelemetry and anonymous usage events,
