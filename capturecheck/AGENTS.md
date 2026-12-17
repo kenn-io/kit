@@ -10,8 +10,8 @@
   metadata problems are collected so one run lists them all.
 - `ApplyEnv` compares names without regard to case only on Windows.
 - `VerifyPNG` checks the chunk layout the PNG specification requires (13-byte
-  `IHDR` first, at least one `IDAT`, empty `IEND` last) but does not decode
-  image data.
+  `IHDR` first, one run of consecutive `IDAT` chunks with at least one
+  non-empty, empty `IEND` last) but does not decode image data.
 - `VerifyPNGDir` and `AssertDirsIdentical` resolve a symbolic-link root and
   reject a root that is not a directory. `WalkDir` alone does not descend such
   a root, so the check would pass without reading anything.
