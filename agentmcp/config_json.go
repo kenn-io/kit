@@ -78,11 +78,25 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 			return plan{}, err
 		}
 		if bytes.Equal(previous, canonical) {
-			return plan{data: original, present: true, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
+			return plan{
+				data:                 original,
+				present:              true,
+				previous:             fields,
+				written:              entry,
+				manager:              ownership.ManagedBy(fields),
+				hasLiteralCredential: jsonServersHaveLiteralCredential(servers, name, entry),
+			}, nil
 		}
 	}
 	if checkOnly {
-		return plan{changed: true, present: present, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
+		return plan{
+			changed:              true,
+			present:              present,
+			previous:             fields,
+			written:              entry,
+			manager:              ownership.ManagedBy(fields),
+			hasLiteralCredential: jsonServersHaveLiteralCredential(servers, name, entry),
+		}, nil
 	}
 	if _, ok := doc["mcpServers"]; !ok {
 		if err := root.Patch([]byte(`[{"op":"add","path":"/mcpServers","value":{}}]`)); err != nil {
@@ -117,7 +131,31 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 		root.Format()
 	}
 	bom = append(bom, root.Pack()...)
-	return plan{data: bom, changed: true, present: present, previous: fields, written: entry, manager: ownership.ManagedBy(fields)}, nil
+	return plan{
+		data:                 bom,
+		changed:              true,
+		present:              present,
+		previous:             fields,
+		written:              entry,
+		manager:              ownership.ManagedBy(fields),
+		hasLiteralCredential: jsonServersHaveLiteralCredential(servers, name, entry),
+	}, nil
+}
+
+func jsonServersHaveLiteralCredential(servers map[string]jsontext.Value, name string, entry map[string]any) bool {
+	if entryHasLiteralCredential(entry) {
+		return true
+	}
+	for otherName, raw := range servers {
+		if otherName == name {
+			continue
+		}
+		var fields map[string]any
+		if json.Unmarshal(raw, &fields) == nil && entryHasLiteralCredential(fields) {
+			return true
+		}
+	}
+	return false
 }
 
 func encodeJSON(value any) ([]byte, error) {

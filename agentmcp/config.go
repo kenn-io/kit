@@ -72,10 +72,11 @@ func prepareConfig(agent Agent, name string, server Server) (map[string]any, err
 // name before merging, manager the manager it declares, and written the entry
 // the config holds afterward.
 type plan struct {
-	data              []byte
-	changed, present  bool
-	previous, written map[string]any
-	manager           string
+	data                 []byte
+	changed, present     bool
+	previous, written    map[string]any
+	manager              string
+	hasLiteralCredential bool
 }
 
 // planConfig computes the config with entry under name. replace writes entry
@@ -140,15 +141,15 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 		Changed:           p.changed,
 		Data:              p.data,
 		state:             state,
-		literalCredential: entryHasLiteralCredential(p.written),
+		literalCredential: p.hasLiteralCredential,
 	}, nil
 }
 
 type atomicWriter func(path string, data []byte, opts ...atomicfile.Option) error
 
 // Install registers a named server atomically. Callers must serialize changes
-// to the same config file. It preserves existing modes unless the written
-// entry contains a literal credential, in which case it writes with private
+// to the same config file. It preserves existing modes unless the resulting
+// config contains a literal credential, in which case it writes with private
 // current-user permissions, and follows an existing config symlink. Recording
 // an adopted entry needs a writable sidecar directory. An error wrapping
 // atomicfile.ErrPublished returns the populated result because the config

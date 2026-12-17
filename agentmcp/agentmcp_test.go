@@ -281,6 +281,48 @@ func TestInstall(t *testing.T) {
 			})
 		}
 	})
+	t.Run("adding credential-free server keeps config private when another server holds literal credentials", func(t *testing.T) {
+		for _, tc := range []struct {
+			agent     agentmcp.Agent
+			fileName  string
+			serverKey string
+		}{
+			{agentmcp.AgentClaude, "claude.json", "mcpServers"},
+			{agentmcp.AgentCodex, "codex.toml", "mcp_servers"},
+		} {
+			t.Run(string(tc.agent), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), tc.fileName)
+				_, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{
+					ConfigPath: path,
+					Name:       "secret-server",
+					Server: agentmcp.Server{
+						URL:     "https://example.com/mcp",
+						Headers: map[string]string{"Authorization": "Bearer saved-secret"},
+					},
+				})
+				require.NoError(t, err)
+				assertPrivateConfigFile(t, path)
+				if runtime.GOOS != "windows" {
+					require.NoError(t, os.Chmod(path, 0o640))
+				}
+
+				res, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{
+					ConfigPath: path,
+					Name:       "plain-server",
+					Server:     agentmcp.Server{Command: "example"},
+				})
+				require.NoError(t, err)
+				require.True(t, res.Changed)
+				assertPrivateConfigFile(t, path)
+
+				doc := decodeConfig(t, tc.agent, res.Data)
+				servers, ok := doc[tc.serverKey].(map[string]any)
+				require.True(t, ok)
+				assert.Contains(t, servers, "secret-server")
+				assert.Contains(t, servers, "plain-server")
+			})
+		}
+	})
 }
 
 func assertPrivateConfigFile(t *testing.T, path string) {
