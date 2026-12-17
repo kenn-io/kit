@@ -2,7 +2,7 @@
 type: Reference
 title: Local embedding model comparison
 description: Search quality and resource costs for local text embedding models.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T00:13:09Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T00:20:16Z" }
 ---
 
 # Local embedding model comparison
@@ -12,12 +12,12 @@ Measured on Dec 16, 2026 with `kennembed` v0.2.1 (`llama.cpp` b13171) across fou
 ## Picks and defaults
 
 - **CPU default:** `bartowski/granite-embedding-30m-english-GGUF:F16` (Granite 30M). Indexes 50,000 chunks in 2.4 hours on one CPU core using 127 MiB RAM and 63 MB download, with 0.892 Recall@10 (0.942 nDCG@10 on coding sessions). Every higher-scoring model takes at least 4.5x longer on one CPU core.
-- **GPU default:** `ggml-org/embeddinggemma-300M-GGUF:Q8_0` (EmbeddingGemma 300M). Lifts vector nDCG@10 from 0.781 to 0.947 (+16.6 points) and multilingual nDCG@10 from 0.534 to 0.971 (+43.7 points), while indexing 50,000 chunks in 14.5 minutes on Apple M4 (624 MiB unified memory), 8.5 minutes on NVIDIA RTX A4000, and 3.6 hours on NVIDIA T600 (530 MiB peak VRAM). Needs about 1 GiB free GPU memory (530 MiB measured peak plus headroom), so it fits 4 GB GPUs and 16+ GB Apple silicon Macs.
+- **GPU default:** `ggml-org/embeddinggemma-300M-GGUF:Q8_0` (EmbeddingGemma 300M). Lifts hybrid nDCG@10 from 0.733 to 0.784 and Recall@10 from 0.883 to 0.908, vector nDCG@10 from 0.781 to 0.947, and multilingual nDCG@10 from 0.534 to 0.971 over Granite 30M, while indexing 50,000 chunks in 14.5 minutes on Apple M4 (624 MiB unified memory), 8.5 minutes on NVIDIA RTX A4000, and 3.6 hours on NVIDIA T600 (530 MiB peak VRAM). `GPUDefaultMemoryBytes` sets a 1 GiB free VRAM floor for this model. Callers choosing the GPU default also need GPU indexing to be faster than `CPUDefaultModel`: the T600 took 3.6 hours versus Granite’s 2.4 hours on one CPU core. The 16+ GB Apple silicon sizing estimate uses the measured 624 MiB M4 unified RAM peak; the free VRAM floor includes headroom over the 530 MiB T600 peak.
 - **Offered models:**
   1. **Granite 30M** (`bartowski/granite-embedding-30m-english-GGUF:F16`): 63 MB, English, 384 dims, 512 tokens. CPU default.
   2. **EmbeddingGemma 300M** (`ggml-org/embeddinggemma-300M-GGUF:Q8_0`): 334 MB, 100+ languages, 768 dims, 2,048 tokens. GPU default; replaces Nomic Embed Text v1.5, which scored lower on this corpus.
-  3. **Nemotron 3.5 Embed 1B** (`W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M`): 749 MB, 26+ languages, 2,048 dims, 32,768 tokens. Fits 4 GB GPUs (1,496 MiB peak VRAM), reaches 1.000 Recall@10 / 0.970 nDCG@10 and 0.844 on long-context (>512-token) documents, and outperforms Qwen3 0.6B, Qwen3 4B, and Snowflake Arctic Embed L v2.0.
-  4. **Nemotron 3.5 Embed 8B** (`maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`): 4.90 GB, 26+ languages, 4,096 dims, 32,768 tokens. Highest quality (1.000 Recall@10, 0.991 nDCG@10, 1.000 long-context); requires 8+ GB GPU memory (OOMs on 4 GB T600; 1.1 hours on RTX A4000).
+  3. **Nemotron 3.5 Embed 1B** (`W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M`): 749 MB, 26+ languages, 2,048 dims, 32,768 tokens. Fits 4 GB GPUs (1,496 MiB peak VRAM), scores 1.000 overall vector Recall@10, 0.970 nDCG@10, 0.844 on long-context documents, and 0.982 on document images, leading or tying Qwen3 0.6B, Qwen3 4B, and Snowflake Arctic Embed L v2.0 in those measures. Snowflake scores higher on coding sessions (0.988 vs 0.975) and multilingual queries (1.000 vs 0.963).
+  4. **Nemotron 3.5 Embed 8B** (`maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`): 4.90 GB, 26+ languages, 4,096 dims, 32,768 tokens. Highest quality (1.000 Recall@10, 0.991 nDCG@10, 1.000 long-context); an estimated 8+ GB GPU memory is needed based on the 5,284 MiB peak M4 unified RAM and an out-of-memory result on the 4 GB T600; it took 1.1 hours on RTX A4000.
 
 Nomic Embed Text v1.5 (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) stays supported for legacy aliases and the paired vision model, but drops from the offered picker list because EmbeddingGemma 300M scored higher on this corpus. Qwen3 Embedding 0.6B also failed with a CUDA error during inference on Windows RTX A4000 (WDDM, CUDA 13.4).
 

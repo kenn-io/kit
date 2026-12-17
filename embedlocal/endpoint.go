@@ -37,10 +37,12 @@ const (
 	Nemotron35Embed8BModel = embedassets.Nemotron35Embed8BModel
 )
 
-// Recommended models for CPU and GPU indexing, and free GPU memory for the GPU default.
+// Recommended models for CPU and GPU indexing.
 const (
-	CPUDefaultModel       = Granite30MModel
-	GPUDefaultModel       = EmbeddingGemma300MModel
+	CPUDefaultModel = Granite30MModel
+	GPUDefaultModel = EmbeddingGemma300MModel
+	// GPUDefaultMemoryBytes is the free VRAM floor for GPUDefaultModel. Callers
+	// choosing it also need GPU indexing to be faster than CPUDefaultModel.
 	GPUDefaultMemoryBytes = 1 << 30
 )
 
