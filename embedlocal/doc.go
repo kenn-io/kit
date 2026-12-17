@@ -1,7 +1,9 @@
 // Package embedlocal finds or starts a local embeddings server.
 // Call Endpoint when the app has no configured endpoint or the user chooses
-// kennembed. By default, it prefers Ollama on its usual loopback port when
-// nomic-embed-text:latest is installed.
+// kennembed. When Model is empty or a nomic-embed-text* alias, DefaultModel is
+// empty or Nomic, and SkipOllama is false, Endpoint prefers Ollama on its usual
+// loopback port if the requested tag is installed. A full Nomic Hugging Face
+// reference does not trigger the probe. Kenn apps select Granite30MModel explicitly.
 // Set Options.SkipOllama to skip Ollama and select kennembed.
 // Endpoint and Inspect probe Ollama for at most 500 milliseconds and refuse redirects.
 // The returned /v1 base URL leaves model names and input recipes to the caller.

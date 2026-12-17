@@ -25,7 +25,8 @@ const Service = "kit-embed"
 // Version identifies the server runtime protocol.
 const Version = "2"
 
-// TextModel and FaceModel select installed model assets and server capabilities.
+// TextModel selects Nomic, the fallback for an empty model and the target of
+// nomic-embed-text* aliases. FaceModel selects face model assets and capabilities.
 const (
 	TextModel       = embedassets.TextModel
 	FaceModel       = embedassets.FaceModel
@@ -61,8 +62,9 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects TextModel (the default), FaceModel, or any valid text model
+	// Model selects TextModel (Nomic), FaceModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
+	// Empty falls back to TextModel. Kenn apps pass Granite30MModel explicitly.
 	Model string
 	// DefaultModel is the text model a request that names no model gets from
 	// a kennembed this call starts (passed as --model). Empty leaves the
@@ -86,7 +88,9 @@ func DefaultDir() (string, error) {
 }
 
 // Endpoint returns a /v1 base URL, preferring a running Ollama to kennembed
-// for the default text model unless SkipOllama is set.
+// when Model is empty or a nomic-embed-text* alias, DefaultModel is empty or
+// Nomic, and SkipOllama is false. A full Nomic Hugging Face reference does not
+// trigger the probe.
 // With SkipOllama set, an empty Executable and no running kennembed return
 // ErrNotFound.
 // Startup follows ctx's deadline, or waits at most two minutes without one.

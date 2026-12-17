@@ -2,10 +2,11 @@
 //
 // Call Install with the shared directory chosen by server discovery and startup
 // and an app-owned Confirm callback. Text models are fetched through llama.cpp's
-// Hugging Face cache (at install for the default model, or on first use for
-// other models) or loaded directly from a local GGUF file or Ollama store. Face
-// models use pinned ONNX downloads. Set SourceDir to install completely offline
-// from a local directory containing the pinned upstream files.
+// Hugging Face cache (at install for Nomic, Granite 30M, and Nemotron 3.5 8B
+// when selected, or on first use for other models) or loaded directly from a
+// local GGUF file or Ollama store. Face models use pinned ONNX downloads.
+// Set SourceDir to install completely offline from a local directory
+// containing the pinned upstream files.
 package embedlocal
 
 import (
@@ -35,8 +36,9 @@ import (
 // conventionally ~/.kenn/embeddings, and own the confirmation prompt.
 type InstallOptions struct {
 	DataDir string
-	// Model selects TextModel (the default), FaceModel, or any valid text model
+	// Model selects TextModel (Nomic), FaceModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
+	// Empty falls back to TextModel. Kenn apps pass Granite30MModel explicitly.
 	Model string
 	// SourceDir installs completely offline from a local directory holding the
 	// pinned bundle, face model, and GPU pack files under their upstream file

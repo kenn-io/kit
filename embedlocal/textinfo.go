@@ -15,8 +15,9 @@ type TextInfo struct {
 }
 
 // TextInfoFor returns facts for a built-in text model.
-// An empty name and the Nomic aliases return Nomic's facts. Callers that set
-// Options.DefaultModel to another model should pass that model's name.
+// An empty name and the Nomic aliases return Nomic's facts. Pass the selected
+// model's name, such as Granite30MModel, when using another model, including
+// when Options.DefaultModel selects it.
 func TextInfoFor(name string) (TextInfo, bool) {
 	name = strings.TrimSpace(name)
 	if embedassets.IsDefaultTextAlias(name) || name == embedassets.DefaultTextHFRef {

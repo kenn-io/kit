@@ -25,8 +25,10 @@ type Status struct {
 }
 
 // Inspect checks the selected model without waiting for an installer or downloading.
-// For the default text model, it probes local Ollama for at most 500 milliseconds
-// unless SkipOllama is set. For a text model that Install prefetches, it runs an
+// It probes local Ollama for at most 500 milliseconds when Model is empty or a
+// nomic-embed-text* alias, DefaultModel is empty or Nomic, and SkipOllama is
+// false. A full Nomic Hugging Face reference does not trigger the probe.
+// For a text model that Install prefetches, it runs an
 // installed server offline to look for the model for at most 10 seconds and
 // counts the model as missing on timeout. The
 // snapshot is advisory; another installer can publish files later. DataDir
