@@ -18,6 +18,11 @@
 // after the first successful reply; on a GPU it keeps BatchItems and batches
 // across requests.
 //
+// TextModels lists the offered models and their indexing estimates. TextInfoFor
+// also describes Nomic, the empty-name default. CPUDefaultModel and
+// GPUDefaultModel recommend Granite 30M and EmbeddingGemma 300M; callers opt
+// into them explicitly. Install prefetches models in that table.
+//
 // Call Inspect to check the shared installation and Ollama before presenting
 // download choices. Its approximate DownloadBytes uses file types and sizes,
 // without hashing model contents, and includes a pinned bundle upgrade even when
