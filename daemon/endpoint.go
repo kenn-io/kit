@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -202,6 +203,31 @@ func (e Endpoint) BaseURL() string {
 		return "http://localhost"
 	}
 	return "http://" + e.Address
+}
+
+// LocalBaseURL returns a TCP URL to advertise to local clients.
+// Use the actual TCP listener address after binding, including its assigned
+// port. Wildcard hosts become loopback addresses because proxies may capture
+// wildcard URLs; the endpoint's bind address and BaseURL remain unchanged.
+// BaseURL is for daemon API requests using the endpoint's HTTPClient.
+func (e Endpoint) LocalBaseURL() (string, error) {
+	if e.Network != NetworkTCP {
+		return "", fmt.Errorf("local base URL requires a TCP endpoint, got %q", e.Network)
+	}
+	host, port, err := net.SplitHostPort(e.Address)
+	if err != nil {
+		return "", fmt.Errorf("invalid TCP endpoint address %q: %w", e.Address, err)
+	}
+	ip := net.ParseIP(host)
+	if host == "" || (ip != nil && ip.IsUnspecified()) {
+		if host == "" || ip.To4() != nil {
+			host = "127.0.0.1"
+		} else {
+			host = "::1"
+		}
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port)}
+	return u.String(), nil
 }
 
 // Port returns the TCP port, or 0 for non-TCP endpoints.
