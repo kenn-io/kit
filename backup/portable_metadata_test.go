@@ -640,7 +640,7 @@ func TestPortableMetadataCreateVerifyRestoreAndSQLiteSuccessor(t *testing.T) {
 		assert.Empty(heldEntries)
 		resolvedScratch, resolveErr := filepath.EvalSymlinks(repo.Path("staging"))
 		require.NoError(resolveErr)
-		assert.Equal(resolvedScratch, filepath.Dir(filepath.Dir(filepath.Dir(privatePath))))
+		assert.NotEqual(resolvedScratch, filepath.Dir(filepath.Dir(filepath.Dir(privatePath))))
 		_, statErr = os.Stat(filepath.Dir(privatePath))
 		require.ErrorIs(statErr, os.ErrNotExist)
 

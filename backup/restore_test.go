@@ -970,8 +970,8 @@ func TestRestoreBeforePublicationUsesPrivateScratchAndPublishesUpdate(t *testing
 			require.NoError(err)
 			privateDir := filepath.Dir(staged.DBPath)
 			scratchRoot := filepath.Dir(privateDir)
-			assert.Equal(repositoryStaging, filepath.Dir(scratchRoot),
-				"callback scratch must prefer disjoint repository staging")
+			assert.NotEqual(repositoryStaging, filepath.Dir(scratchRoot),
+				"callback scratch must stay outside repository staging")
 			require.NoError(safefileio.ValidatePrivateDir(scratchRoot))
 			rel, err := filepath.Rel(staged.TargetDir, staged.DBPath)
 			require.NoError(err)
@@ -1042,10 +1042,39 @@ func TestRestoreScratchRejectsTrustedTempInsideTarget(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(target.Close()) })
 
-	scratch, err := openRestoreScratch(target, t.TempDir())
+	scratch, err := openRestoreScratch(target, "", t.TempDir())
 
 	require.Error(err)
 	require.Nil(scratch)
+}
+
+func TestRestoreScratchRejectsTempInsideRepository(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	r := initTestRepo(t)
+	dbPath, attachmentsDir, dataDir, _ := seedBackupFixture(t)
+	_, err := Create(ctx, r, newTestApp(), createOpts(
+		dbPath, attachmentsDir, dataDir, t.TempDir(),
+	))
+	require.NoError(err)
+
+	target := filepath.Join(t.TempDir(), "restore")
+	repoTemp := filepath.Join(r.Root(), "tmp-inside-repo")
+	require.NoError(os.MkdirAll(repoTemp, 0o700))
+	t.Setenv("TMPDIR", repoTemp)
+	t.Setenv("TEMP", repoTemp)
+	t.Setenv("TMP", repoTemp)
+
+	called := false
+	_, err = Restore(ctx, r, newTestApp(), RestoreOptions{
+		TargetDir: target,
+		BeforePublication: func(_ context.Context, _ RestorePublicationTarget) error {
+			called = true
+			return nil
+		},
+	})
+	require.ErrorContains(err, "inside backup repository")
+	require.False(called)
 }
 
 func TestRestoreBeforePublicationFailureLeavesDatabaseUnpublished(t *testing.T) {
