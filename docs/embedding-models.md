@@ -2,7 +2,7 @@
 type: Reference
 title: Local embedding model comparison
 description: Search quality and resource costs for local text embedding models.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T06:04:58Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T06:12:59Z" }
 ---
 
 # Local embedding model comparison
@@ -12,9 +12,13 @@ Measured on Dec 16, 2026 with `kennembed` v0.2.1 (`llama.cpp` b13171) using five
 ## Picks and defaults
 
 - **CPU default: Granite 30M.** Its macro hybrid nDCG@10 is 0.846, and indexing 50,000 chunks takes 2h 28m on one CPU core. Arctic Embed XS has a nearly identical macro hybrid score and takes 2h 29m on that core.
-- **GPU default: EmbeddingGemma 300M.** Compared with Granite, its macro vector nDCG@10 rises from 0.777 to 0.859, and its macro hybrid score from 0.846 to 0.878. It takes 2m 52s on the A4000 and 14m 29s on the M4. It takes 3h 39m on the T600, slower than Granite on one CPU core, so callers choosing the GPU default also need GPU indexing to be faster than the CPU default. The 1 GiB free GPU memory floor includes headroom over the measured 528–679 MiB GPU memory use.
+- **GPU default: EmbeddingGemma 300M.** Compared with Granite, its macro vector nDCG@10 rises from 0.777 to 0.859, and its macro hybrid score from 0.846 to 0.879. It takes 2m 52s on the A4000 and 14m 29s on the M4. It takes 3h 39m on the T600, slower than Granite on one CPU core, so callers choosing the GPU default also need GPU indexing to be faster than the CPU default. The 1 GiB free GPU memory floor includes headroom over the measured 528–679 MiB GPU memory use.
 - **Nemotron 3.5 Embed 1B** reaches 0.876 macro vector and 0.882 macro hybrid nDCG@10. Arctic Embed L v2.0 scores 0.866 and 0.886 respectively. Nemotron takes 7m 02s on the A4000 and fits the T600.
 - **Nemotron 3.5 Embed 8B** has the highest macro scores, 0.897 vector and 0.895 hybrid. It takes 42m 55s on the A4000 and runs out of memory on the 4 GB T600.
+
+BM25 alone scored 0.861, above Granite's 0.846 hybrid score, partly because the real-session queries shared vocabulary with their targets and BM25 scored 1.000 on that set. Granite remains the lightest CPU model: it takes 2.5 hours on one core, compared with 10.8 hours or more for every higher-scoring model.
+
+The picker includes one model per hardware and quality tier: a one-core CPU default, a fast multilingual GPU default, a 4+ GB GPU tier with 32K context, and an 8+ GB GPU tier for maximum quality. Snowflake Arctic Embed L v2.0 was left out because it has 8K rather than 32K context, lower macro vector quality than Nemotron 1B (0.866 vs 0.876), and is slower on M4 than EmbeddingGemma 300M; EmbeddingGemma 2 is slower and uses more VRAM than 300M, and Qwen3 0.6B and 4B have lower macro vector scores and are slower than EmbeddingGemma 300M and Nemotron 1B, respectively.
 
 Nomic Embed Text v1.5 remains available for legacy aliases and the paired vision model, but is not offered in the picker. EmbeddingGemma has higher macro vector and hybrid scores, while Nomic indexes faster on the A4000.
 
@@ -28,7 +32,7 @@ Each model cell shows vector nDCG@10 / hybrid nDCG@10; the BM25 row shows its ba
 | `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` | 0.937 / 0.974 | 0.977 / 0.990 | 0.908 / 0.934 | 0.666 / 0.726 | 0.577 / 0.664 | 0.813 / 0.858 |
 | `bartowski/granite-embedding-30m-english-GGUF:F16` | 0.945 / 0.979 | 0.913 / 0.969 | 0.922 / 0.928 | 0.597 / 0.703 | 0.508 / 0.649 | 0.777 / 0.846 |
 | `yixuan-chia/snowflake-arctic-embed-xs-GGUF:F16` | 0.925 / 0.988 | 0.958 / 0.973 | 0.904 / 0.929 | 0.532 / 0.647 | 0.597 / 0.695 | 0.783 / 0.846 |
-| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 0.966 / 0.975 | 0.965 / 0.985 | 0.920 / 0.923 | 0.842 / 0.816 | 0.603 / 0.694 | 0.859 / 0.878 |
+| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 0.966 / 0.975 | 0.965 / 0.985 | 0.920 / 0.923 | 0.842 / 0.816 | 0.603 / 0.694 | 0.859 / 0.879 |
 | `ggml-org/embeddinggemma-2-GGUF:Q8_0` | 0.966 / 0.977 | 0.964 / 0.982 | 0.933 / 0.936 | 0.829 / 0.808 | 0.600 / 0.718 | 0.858 / 0.884 |
 | `hherb/snowflake-arctic-embed-l-v2.0-gguf:Q8_0` | 0.977 / 0.988 | 0.990 / 0.998 | 0.907 / 0.941 | 0.828 / 0.809 | 0.629 / 0.695 | 0.866 / 0.886 |
 | `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` | 0.939 / 0.961 | 0.962 / 0.968 | 0.951 / 0.929 | 0.815 / 0.814 | 0.574 / 0.654 | 0.848 / 0.865 |
