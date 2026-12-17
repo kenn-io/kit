@@ -31,6 +31,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/multichecker"
 
+	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/lint"
 	"go.kenn.io/kit/lint/config"
 	"go.kenn.io/kit/lint/sqlcheck"
@@ -204,7 +205,7 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	default:
-		if err := os.WriteFile(*outPath, rendered, 0o644); err != nil {
+		if err := atomicfile.WriteFile(*outPath, rendered, atomicfile.WithCreatePerm(0o644)); err != nil {
 			return fmt.Errorf("writing %s: %w", *outPath, err)
 		}
 		fmt.Fprintf(stdout, "wrote %s\n", *outPath)

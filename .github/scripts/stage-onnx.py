@@ -33,7 +33,7 @@ def download(url: str, dest: pathlib.Path) -> None:
         raise
 
 
-def extract_llama_headers(cache: pathlib.Path, llama_release: str) -> pathlib.Path:
+def extract_llama_headers(cache: pathlib.Path, llama_release: str, expected_digest: str) -> pathlib.Path:
     """Download the llama.cpp source tarball for llama_release and extract headers needed by hfshim."""
     hdr_root = cache / ('llama-headers-' + llama_release)
     marker = hdr_root / '.ready'
@@ -41,6 +41,9 @@ def extract_llama_headers(cache: pathlib.Path, llama_release: str) -> pathlib.Pa
         return hdr_root
     src_archive = cache / ('llama-src-' + llama_release + '.tar.gz')
     download('https://github.com/ggml-org/llama.cpp/archive/refs/tags/' + llama_release + '.tar.gz', src_archive)
+    if hashlib.sha256(src_archive.read_bytes()).hexdigest() != expected_digest:
+        src_archive.unlink(missing_ok=True)
+        raise RuntimeError('llama.cpp source SHA-256 mismatch: ' + src_archive.name)
     prefix = 'llama.cpp-' + llama_release + '/'
     wanted_dirs = (prefix + 'include/', prefix + 'ggml/include/', prefix + 'common/')
     tmp_root = pathlib.Path(tempfile.mkdtemp(prefix='.llama-headers-', dir=cache))
@@ -68,13 +71,13 @@ def extract_llama_headers(cache: pathlib.Path, llama_release: str) -> pathlib.Pa
     return hdr_root
 
 
-def build_hf_shim(target_os: str, target_arch: str, root: pathlib.Path, cache: pathlib.Path, llama_release: str) -> None:
+def build_hf_shim(target_os: str, target_arch: str, root: pathlib.Path, cache: pathlib.Path, llama_release: str, llama_src_digest: str) -> None:
     """Compile the small C++ HF shim against llama.cpp headers and prebuilt libllama-common."""
     shim_dir = pathlib.Path('kennembed/embedserver/hfshim').resolve()
     shim_cpp = shim_dir / 'hfshim.cpp'
     if not shim_cpp.exists():
         raise RuntimeError('missing HF shim source: ' + str(shim_cpp))
-    hdr_root = extract_llama_headers(cache, llama_release)
+    hdr_root = extract_llama_headers(cache, llama_release, llama_src_digest)
     includes = [
         str(hdr_root / 'include'),
         str(hdr_root / 'ggml/include'),
@@ -220,6 +223,7 @@ with zipfile.ZipFile(archive) as source:
 # not staged here) and rechecking kennembed/embedserver/llama.go's ABI layout (struct
 # sizes and field offsets against llama.h).
 llama_release = 'b13171'
+llama_src_digest = '87436fb8d5c089eb4949cb6cc5374108dfb30617b9f57cf4f886295cc4133499'
 llama = {
     ('linux', 'amd64'): ('ubuntu-vulkan-x64.tar.gz', '40233e459624654c2d05cc4e43df51c3072be4ac255e3d83e69380fe1a2708b0'),
     ('linux', 'arm64'): ('ubuntu-vulkan-arm64.tar.gz', 'ca976ee4314b0555021d4592864b46f0529731bb13defbcd88d3b035d03c139f'),
@@ -307,7 +311,7 @@ if (args.os, args.arch) in llama:
         with tarfile.open(fileobj=io.BytesIO(payload)) as source:
             (root / 'libgomp.so.1').write_bytes(source.extractfile('lib/libgomp.so.1.0.0').read())
         shutil.copy2(pathlib.Path('.github/licenses') / 'libgomp-LICENSE', root / 'libgomp-LICENSE')
-    build_hf_shim(args.os, args.arch, root, cache, llama_release)
+    build_hf_shim(args.os, args.arch, root, cache, llama_release, llama_src_digest)
 if args.os == 'windows':
     # Use the licensed Visual Studio redistribution files, never System32 copies.
     vswhere = pathlib.Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
