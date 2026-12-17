@@ -35,8 +35,10 @@ export default function (omp) {
 	const decision = (native, name, makePayload) => {
 		for (const entry of config.hooks?.[name] ?? []) for (const handler of entry.hooks) {
 			omp.on(native, async (event, ctx) => {
+				const notify = (message) => { ctx.ui?.notify?.(message, "error"); };
 				try {
-					if (ctx.mode !== "tui" || ctx.agent?.kind !== "main" || (entry.matcher && entry.matcher !== event.toolName)) return;
+					if (name !== "PreToolUse" && (ctx.mode !== "tui" || ctx.agent?.kind !== "main")) return;
+					if (entry.matcher && entry.matcher !== event.toolName) return;
 					const data = makePayload(event, ctx);
 					if (!data) return;
 					const timeout = Math.min(handler.timeout > 0 ? handler.timeout : 25, 25);
@@ -44,11 +46,25 @@ export default function (omp) {
 					const { failure, response } = await runCommand({ ...handler, timeout }, data, { collect: true, signal: event.signal });
 					// omp drops results after a release, and a user interrupt is not a hook failure.
 					if (event.signal?.aborted) return;
-					if (failure) { ctx.ui.notify("agenthook: " + [handler.command, ...handler.args].join(" ") + ": " + failure, "error"); return; }
+					if (failure) {
+						const message = "agenthook: " + [handler.command, ...handler.args].join(" ") + ": " + failure;
+						notify(message);
+						if (name === "PreToolUse") return { block: true, reason: message };
+						return;
+					}
 					if (response === undefined) return;
-					if (!valid(name, response)) { ctx.ui.notify("agenthook: invalid " + name + " response", "error"); return; }
+					if (!valid(name, response)) {
+						const message = "agenthook: invalid " + name + " response";
+						notify(message);
+						if (name === "PreToolUse") return { block: true, reason: message };
+						return;
+					}
 					return response;
-				} catch (error) { ctx.ui.notify("agenthook: " + error.message, "error"); }
+				} catch (error) {
+					const message = "agenthook: " + error.message;
+					notify(message);
+					if (name === "PreToolUse") return { block: true, reason: message };
+				}
 			});
 		}
 	};

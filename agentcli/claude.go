@@ -81,6 +81,9 @@ func buildClaude(a *adapter, sessionID string, request Request) (Invocation, err
 	var stdin *string
 	var err error
 	if mode == Interactive {
+		if request.Prompt.Text != "" {
+			args = append(args, "--")
+		}
 		args, err = appendArgumentPrompt(args, request.Prompt, false)
 	} else {
 		stdin, err = stdinPrompt(request.Prompt)

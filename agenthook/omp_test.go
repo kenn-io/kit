@@ -165,25 +165,75 @@ func TestOmpToolFailuresAndDecision(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "omp.mjs")
 	for _, tc := range []struct {
-		marker, script string
-		matcher        string
+		name       string
+		marker     string
+		script     string
+		matcher    string
+		wantReason string
+		wantNotify string
 	}{
-		{"bad-marker", `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write('{"block":"yes"}')})`, ""},
-		{"failure-marker", `process.stdin.resume();process.stdin.on("end",()=>{process.stderr.write("fixture failure");process.exitCode=1})`, ""},
-		{"deny-marker", `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write('{"block":true,"reason":"denied"}')})`, ToolBash},
+		{
+			name:       "invalid response fails closed",
+			marker:     "bad-marker",
+			script:     `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write('{"block":"yes"}')})`,
+			wantReason: "agenthook: invalid PreToolUse response",
+			wantNotify: "invalid PreToolUse response",
+		},
+		{
+			name:       "nonzero exit fails closed",
+			marker:     "failure-marker",
+			script:     `process.stdin.resume();process.stdin.on("end",()=>{process.stderr.write("fixture failure");process.exitCode=1})`,
+			wantReason: "fixture failure",
+			wantNotify: "fixture failure",
+		},
+		{
+			name:       "explicit deny blocks",
+			marker:     "deny-marker",
+			script:     `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write('{"block":true,"reason":"denied"}')})`,
+			matcher:    ToolBash,
+			wantReason: "denied",
+		},
 	} {
-		_, err = Install(AgentOmp, InstallOptions{ConfigPath: path, Executable: node, Arguments: []string{"-e", tc.script, tc.marker}, Marker: tc.marker, Hooks: []Hook{{Event: EventPreToolUse, Matcher: tc.matcher}}})
-		require.NoError(t, err)
+		t.Run(tc.name, func(t *testing.T) {
+			subDir := t.TempDir()
+			subPath := filepath.Join(subDir, "omp.mjs")
+			_, err = Install(AgentOmp, InstallOptions{ConfigPath: subPath, Executable: node, Arguments: []string{"-e", tc.script, tc.marker}, Marker: tc.marker, Hooks: []Hook{{Event: EventPreToolUse, Matcher: tc.matcher}}})
+			require.NoError(t, err)
+			driver := ompHost + `let errors=[];let c={mode:"tui",agent:{kind:"main"},cwd:process.argv[2],ui:{notify:(x)=>errors.push(x)},sessionManager:{getSessionId:()=>"id",getSessionFile:()=>process.argv[2]+"/missing"}};let e={toolName:"bash",toolCallId:"1",input:{command:"git commit"}};console.log(JSON.stringify(await h.tool_call(e,c)));console.log(JSON.stringify(errors));`
+			cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", driver, subPath, subDir)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+			require.Len(t, lines, 2)
+			var got struct {
+				Block  bool   `json:"block"`
+				Reason string `json:"reason"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(lines[0]), &got))
+			assert.True(t, got.Block)
+			assert.Contains(t, got.Reason, tc.wantReason)
+			if tc.wantNotify != "" {
+				assert.Contains(t, lines[1], tc.wantNotify)
+			}
+		})
 	}
-	driver := ompHost + `let errors=[];let c={mode:"tui",agent:{kind:"main"},cwd:process.argv[2],ui:{notify:(x)=>errors.push(x)},sessionManager:{getSessionId:()=>"id",getSessionFile:()=>process.argv[2]+"/missing"}};let e={toolName:"bash",toolCallId:"1",input:{command:"git commit"}};console.log(JSON.stringify(await h.tool_call(e,c)));console.log(JSON.stringify(errors));`
-	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", driver, path, dir)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(out))
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	require.Len(t, lines, 2)
-	assert.JSONEq(t, `{"block":true,"reason":"denied"}`, lines[0])
-	assert.Contains(t, lines[1], "invalid PreToolUse response")
-	assert.Contains(t, lines[1], "fixture failure")
+	t.Run("subagent and non-tui pretooluse still enforce blocks", func(t *testing.T) {
+		subDir := t.TempDir()
+		subPath := filepath.Join(subDir, "omp.mjs")
+		script := `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write('{"block":true,"reason":"blocked"}')})`
+		_, err = Install(AgentOmp, InstallOptions{ConfigPath: subPath, Executable: node, Arguments: []string{"-e", script, "sub-marker"}, Marker: "sub-marker", Hooks: []Hook{{Event: EventPreToolUse, Matcher: ToolBash}}})
+		require.NoError(t, err)
+		driver := ompHost + `let e={toolName:"bash",toolCallId:"1",input:{command:"rm -rf /"}};let base={cwd:process.argv[2],sessionManager:{getSessionId:()=>"id",getSessionFile:()=>undefined}};console.log(JSON.stringify(await h.tool_call(e,{...base,mode:"tui",agent:{kind:"subagent"}})));console.log(JSON.stringify(await h.tool_call(e,{...base,mode:"print",agent:{kind:"main"}})));`
+		cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", driver, subPath, subDir)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		require.Len(t, lines, 2)
+		assert.JSONEq(t, `{"block":true,"reason":"blocked"}`, lines[0])
+		assert.JSONEq(t, `{"block":true,"reason":"blocked"}`, lines[1])
+	})
+	_ = dir
+	_ = path
 	t.Run("context and matcher", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "omp.mjs")

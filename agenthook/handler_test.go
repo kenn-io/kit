@@ -946,3 +946,30 @@ func TestHandleRejectsPiControlOutput(t *testing.T) {
 	require.ErrorContains(t, err, "does not support Stop control output")
 	assert.Empty(t, output.String())
 }
+
+func TestHandleRejectsUnsupportedClaudeStylePreToolUseControls(t *testing.T) {
+	payload := `{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`
+	stop := false
+	tests := []struct {
+		name    string
+		agent   Agent
+		output  PreToolUseOutput
+		wantErr string
+	}{
+		{name: "codex ask", agent: AgentCodex, output: PreToolUseOutput{PermissionDecision: PermissionDecisionAsk}, wantErr: "does not support permissionDecision"},
+		{name: "codex defer", agent: AgentCodex, output: PreToolUseOutput{PermissionDecision: PermissionDecisionDefer}, wantErr: "does not support permissionDecision"},
+		{name: "codex updatedInput", agent: AgentCodex, output: PreToolUseOutput{UpdatedInput: json.RawMessage(`{"command":"pwd"}`)}, wantErr: "does not support updatedInput"},
+		{name: "codex continue false", agent: AgentCodex, output: PreToolUseOutput{CommonOutput: CommonOutput{Continue: &stop}}, wantErr: "does not support continue=false"},
+		{name: "droid defer", agent: AgentDroid, output: PreToolUseOutput{PermissionDecision: PermissionDecisionDefer}, wantErr: "does not support permissionDecision"},
+		{name: "qwen defer", agent: AgentQwen, output: PreToolUseOutput{PermissionDecision: PermissionDecisionDefer}, wantErr: "does not support permissionDecision"},
+		{name: "muse defer", agent: AgentMuse, output: PreToolUseOutput{PermissionDecision: PermissionDecisionDefer}, wantErr: "does not support permissionDecision"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var output bytes.Buffer
+			err := Handle(t.Context(), tt.agent, strings.NewReader(payload), &output, preToolHandler{output: tt.output})
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Empty(t, output.String())
+		})
+	}
+}

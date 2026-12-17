@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/internal/systempath"
+	"go.kenn.io/kit/safefileio"
 )
 
 func TestMain(m *testing.M) {
@@ -179,9 +180,161 @@ func TestInstall(t *testing.T) {
 			if runtime.GOOS != "windows" {
 				info, err := os.Stat(path)
 				require.NoError(t, err)
-				assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+				// Writing a literal Authorization header tightened the config mode to 0600.
+				assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 			}
 		})
+	}
+	t.Run("non-credential install preserves existing mode", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX permission bits are not enforced on Windows")
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{}}`), 0o640))
+		_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{
+			ConfigPath: path,
+			Name:       "example",
+			Server:     agentmcp.Server{Command: "example", Args: []string{"mcp"}},
+		})
+		require.NoError(t, err)
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+	})
+	t.Run("pure env reference preserves mode while fallback literal tightens", func(t *testing.T) {
+		purePath := filepath.Join(t.TempDir(), "pure.json")
+		require.NoError(t, os.WriteFile(purePath, []byte(`{"mcpServers":{}}`), 0o640))
+		_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{
+			ConfigPath: purePath,
+			Name:       "example",
+			Server: agentmcp.Server{
+				URL:     "https://example.com/mcp",
+				Headers: map[string]string{"Authorization": "Bearer ${API_TOKEN}"},
+			},
+		})
+		require.NoError(t, err)
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(purePath)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+		}
+
+		fallbackPath := filepath.Join(t.TempDir(), "fallback.json")
+		require.NoError(t, os.WriteFile(fallbackPath, []byte(`{"mcpServers":{}}`), 0o640))
+		_, err = agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{
+			ConfigPath: fallbackPath,
+			Name:       "example",
+			Server: agentmcp.Server{
+				URL:     "https://example.com/mcp",
+				Headers: map[string]string{"Authorization": "Bearer ${API_TOKEN:-literal-secret}"},
+			},
+		})
+		require.NoError(t, err)
+		assertPrivateConfigFile(t, fallbackPath)
+	})
+	t.Run("merged update retaining literal authorization tightens permissions", func(t *testing.T) {
+		for _, tc := range []struct {
+			agent     agentmcp.Agent
+			fileName  string
+			serverKey string
+			headerKey string
+		}{
+			{agentmcp.AgentClaude, "claude.json", "mcpServers", "headers"},
+			{agentmcp.AgentCodex, "codex.toml", "mcp_servers", "http_headers"},
+		} {
+			t.Run(string(tc.agent), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), tc.fileName)
+				_, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{
+					ConfigPath: path,
+					Name:       "example",
+					Server: agentmcp.Server{
+						URL:     "https://example.com/mcp",
+						Headers: map[string]string{"Authorization": "Bearer saved-secret"},
+					},
+				})
+				require.NoError(t, err)
+				if runtime.GOOS != "windows" {
+					require.NoError(t, os.Chmod(path, 0o640))
+				}
+
+				res, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{
+					ConfigPath: path,
+					Name:       "example",
+					Server: agentmcp.Server{
+						URL:     "https://example.com/mcp",
+						Headers: map[string]string{"X-Client": "example"},
+					},
+				})
+				require.NoError(t, err)
+				require.True(t, res.Changed)
+				assertPrivateConfigFile(t, path)
+
+				doc := decodeConfig(t, tc.agent, res.Data)
+				servers, ok := doc[tc.serverKey].(map[string]any)
+				require.True(t, ok)
+				entry, ok := servers["example"].(map[string]any)
+				require.True(t, ok)
+				headers, ok := entry[tc.headerKey].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, "Bearer saved-secret", headers["Authorization"])
+				assert.Equal(t, "example", headers["X-Client"])
+			})
+		}
+	})
+	t.Run("adding credential-free server keeps config private when another server holds literal credentials", func(t *testing.T) {
+		for _, tc := range []struct {
+			agent     agentmcp.Agent
+			fileName  string
+			serverKey string
+		}{
+			{agentmcp.AgentClaude, "claude.json", "mcpServers"},
+			{agentmcp.AgentCodex, "codex.toml", "mcp_servers"},
+		} {
+			t.Run(string(tc.agent), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), tc.fileName)
+				_, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{
+					ConfigPath: path,
+					Name:       "secret-server",
+					Server: agentmcp.Server{
+						URL:     "https://example.com/mcp",
+						Headers: map[string]string{"Authorization": "Bearer saved-secret"},
+					},
+				})
+				require.NoError(t, err)
+				assertPrivateConfigFile(t, path)
+				if runtime.GOOS != "windows" {
+					require.NoError(t, os.Chmod(path, 0o640))
+				}
+
+				res, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{
+					ConfigPath: path,
+					Name:       "plain-server",
+					Server:     agentmcp.Server{Command: "example"},
+				})
+				require.NoError(t, err)
+				require.True(t, res.Changed)
+				assertPrivateConfigFile(t, path)
+
+				doc := decodeConfig(t, tc.agent, res.Data)
+				servers, ok := doc[tc.serverKey].(map[string]any)
+				require.True(t, ok)
+				assert.Contains(t, servers, "secret-server")
+				assert.Contains(t, servers, "plain-server")
+			})
+		}
+	})
+}
+
+func assertPrivateConfigFile(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	require.NoError(t, safefileio.ValidatePrivateCurrentUserFile(f))
+	if runtime.GOOS != "windows" {
+		info, err := f.Stat()
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
 }
 

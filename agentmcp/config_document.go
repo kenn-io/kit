@@ -65,10 +65,24 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 			return plan{}, err
 		}
 		if bytes.Equal(before, after) {
-			return plan{data: original, present: true, previous: fields, written: entry, manager: manager}, nil
+			return plan{
+				data:                 original,
+				present:              true,
+				previous:             fields,
+				written:              entry,
+				manager:              manager,
+				hasLiteralCredential: documentHasLiteralCredential(servers, name, entry),
+			}, nil
 		}
 	}
-	result := plan{changed: true, present: present, previous: fields, written: entry, manager: manager}
+	result := plan{
+		changed:              true,
+		present:              present,
+		previous:             fields,
+		written:              entry,
+		manager:              manager,
+		hasLiteralCredential: documentHasLiteralCredential(servers, name, entry),
+	}
 	if checkOnly {
 		return result, nil
 	}
@@ -79,6 +93,21 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 		result.data, err = editTOML(original, name, entry)
 	}
 	return result, err
+}
+
+func documentHasLiteralCredential(servers map[string]any, name string, entry map[string]any) bool {
+	if entryHasLiteralCredential(entry) {
+		return true
+	}
+	for otherName, raw := range servers {
+		if otherName == name {
+			continue
+		}
+		if fields, ok := raw.(map[string]any); ok && entryHasLiteralCredential(fields) {
+			return true
+		}
+	}
+	return false
 }
 
 // localOnlyFields and urlOnlyFields are the settings only one kind of
