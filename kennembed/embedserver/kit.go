@@ -29,7 +29,13 @@ type Local struct{ h *handler }
 
 // NewLocal opens the model engine. The caller must close it after calls finish.
 func NewLocal(ctx context.Context, dir, library string) (*Local, error) {
-	e, err := loadModels(ctx, dir, library)
+	return NewLocalModel(ctx, dir, library, "")
+}
+
+// NewLocalModel opens the model engine with the given default text model.
+// The caller must close it after calls finish. An empty model uses the default.
+func NewLocalModel(ctx context.Context, dir, library, model string) (*Local, error) {
+	e, err := openModelsContext(ctx, dir, library, model, io.Discard)
 	if err != nil {
 		return nil, err
 	}

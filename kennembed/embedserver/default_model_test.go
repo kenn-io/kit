@@ -16,8 +16,29 @@ import (
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/internal/embedgpu"
 )
+
+func TestNewLocalModelEncodesWithSelectedDefault(t *testing.T) {
+	library := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, os.WriteFile(library, nil, 0o600))
+	local, err := NewLocalModel(t.Context(), t.TempDir(), library, embedlocal.Granite30MModel)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, local.Close()) })
+
+	m := local.h.engine.(*models)
+	var loaded string
+	m.openText = func(_ context.Context, _, _, name string) (*model, error) {
+		loaded = name
+		return newModel(&closeCounter{dims: 384}), nil
+	}
+	vectors, err := local.Encode(t.Context(), 0, []embedclient.Input{{Role: embedconfig.RoleQuery, Text: "x"}})
+	require.NoError(t, err)
+	require.Len(t, vectors, 1)
+	assert.Len(t, vectors[0], 384)
+	assert.Equal(t, embedlocal.Granite30MModel, loaded)
+}
 
 // A configured default applies only to requests that name no model. The
 // nomic-embed-text names keep meaning nomic.
