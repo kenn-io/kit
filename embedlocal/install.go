@@ -569,7 +569,18 @@ func resolveModelSubprocess(ctx context.Context, executable, ref string, offline
 	if offline {
 		args = append(args, "--offline")
 	}
-	cmd := consolewindow.CommandContext(ctx, executable, args...)
+	exe := executable
+	if !filepath.IsAbs(exe) && strings.ContainsAny(exe, `/\`) {
+		if abs, err := filepath.Abs(exe); err == nil {
+			exe = abs
+		}
+	}
+	cmd := consolewindow.CommandContext(ctx, exe, args...)
+	if filepath.IsAbs(exe) {
+		cmd.Dir = filepath.Dir(exe)
+	} else {
+		cmd.Dir = os.TempDir()
+	}
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {

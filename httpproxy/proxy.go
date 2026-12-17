@@ -144,6 +144,9 @@ func allowlist(addresses []string) (map[string]bool, error) {
 		if err != nil || host == "" || port == "" {
 			return nil, fmt.Errorf("httpproxy: allowed address %q must be host:port", address)
 		}
+		if !isASCIIHost(host) {
+			return nil, fmt.Errorf("httpproxy: allowed address %q must use an ASCII host", address)
+		}
 		allow[net.JoinHostPort(strings.ToLower(host), port)] = true
 	}
 	return allow, nil
@@ -481,10 +484,19 @@ func upstreamAddress(r *http.Request) (string, bool) {
 		}
 	}
 	host, port, err := net.SplitHostPort(authority)
-	if err != nil {
+	if err != nil || !isASCIIHost(host) {
 		return "", false
 	}
 	return net.JoinHostPort(strings.ToLower(host), port), true
+}
+
+func isASCIIHost(host string) bool {
+	for i := range len(host) {
+		if host[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Proxy) tunnel(ctx context.Context, w http.ResponseWriter, r *http.Request, c *Client, b *binding) {

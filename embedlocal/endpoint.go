@@ -194,9 +194,18 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if wantDefault != "" {
 			args = append(args, "--model", wantDefault)
 		}
+		executable := opts.Executable
+		if !filepath.IsAbs(executable) && strings.ContainsAny(executable, `/\`) {
+			absExecutable, absErr := filepath.Abs(executable)
+			if absErr != nil {
+				return errors.Join(fmt.Errorf("resolve embeddings executable: %w", absErr), log.Close())
+			}
+			executable = absExecutable
+		}
 		err = daemon.StartDetached(ctx, daemon.StartDetachedOptions{
-			Executable: opts.Executable,
+			Executable: executable,
 			Args:       args,
+			Dir:        opts.DataDir,
 			Stderr:     log,
 			Exited:     func(err error) { exited <- err },
 		})
