@@ -265,9 +265,13 @@ func (r terminalRenderer) renderHTMLBlock(block *ast.HTMLBlock) string {
 }
 
 func stripHTMLTags(value string) string {
+	if !strings.ContainsRune(value, '<') || !strings.ContainsRune(value, '>') {
+		return strings.TrimSpace(unescapeTerminalText(value))
+	}
+	closePos := precomputeHTMLTagEnds(value)
 	var out strings.Builder
 	for index := 0; index < len(value); {
-		if tagLength, ok := htmlTagLength(value[index:]); ok {
+		if tagLength, ok := htmlTagLengthAt(value, index, closePos); ok {
 			index += tagLength
 			continue
 		}
@@ -277,38 +281,46 @@ func stripHTMLTags(value string) string {
 	return strings.TrimSpace(unescapeTerminalText(out.String()))
 }
 
-func htmlTagLength(value string) (int, bool) {
-	if len(value) < 3 || value[0] != '<' {
+// precomputeHTMLTagEnds computes, for every byte index i in value, the index of
+// the matching unquoted '>' starting from i in the unquoted state (or -1).
+func precomputeHTMLTagEnds(value string) []int {
+	closePos := make([]int, len(value))
+	nextUnquoted, nextSingle, nextDouble := -1, -1, -1
+	for i := len(value) - 1; i >= 0; i-- {
+		switch value[i] {
+		case '>':
+			nextUnquoted = i
+		case '\'':
+			nextUnquoted, nextSingle = nextSingle, nextUnquoted
+		case '"':
+			nextUnquoted, nextDouble = nextDouble, nextUnquoted
+		}
+		closePos[i] = nextUnquoted
+	}
+	return closePos
+}
+
+func htmlTagLengthAt(value string, index int, closePos []int) (int, bool) {
+	rem := len(value) - index
+	if rem < 3 || value[index] != '<' {
 		return 0, false
 	}
-	switch value[1] {
+	switch value[index+1] {
 	case '/':
-		if len(value) < 4 || !isASCIIAlpha(value[2]) {
+		if rem < 4 || !isASCIIAlpha(value[index+2]) {
 			return 0, false
 		}
 	case '!', '?':
 	default:
-		if !isASCIIAlpha(value[1]) {
+		if !isASCIIAlpha(value[index+1]) {
 			return 0, false
 		}
 	}
-	var quote byte
-	for index := 2; index < len(value); index++ {
-		char := value[index]
-		if quote != 0 {
-			if char == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch char {
-		case '\'', '"':
-			quote = char
-		case '>':
-			return index + 1, true
-		}
+	end := closePos[index+2]
+	if end < 0 {
+		return 0, false
 	}
-	return 0, false
+	return end - index + 1, true
 }
 
 func isASCIIAlpha(char byte) bool {

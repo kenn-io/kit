@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+
 	"go.kenn.io/kit/internal/codexapp/testserver"
 	"go.kenn.io/kit/internal/systempath"
 )
@@ -113,4 +115,10 @@ func runHelper() int {
 			return 4
 		}
 	}
+}
+
+func TestTextCellStripsTerminalEscapes(t *testing.T) {
+	got := textCell("ok\x1b[31mred\x1b[0m\x1b]0;title\a\tline2\nline3")
+	assert.Equal(t, "okred line2 line3", got)
+	assert.NotContains(t, got, "\x1b")
 }

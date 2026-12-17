@@ -37,7 +37,7 @@ type Schema struct {
 	// Without a caller-installed vector index, shared searches are exact. Kit
 	// creates or tunes no vector index on this table; callers own any index they
 	// add and its search behavior. Without the cascade, deleted documents' vectors
-	// remain in storage but are never returned. The default uses a chunk table
+	// remain in storage but are never returned by searches. The default uses a chunk table
 	// per generation, with an HNSW index through 4,000 dimensions and exact
 	// search above that limit.
 	SharedChunks bool
