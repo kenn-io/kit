@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
@@ -270,12 +271,10 @@ func hermesManagerFields(fields map[string]any) map[string]any {
 	default:
 		return fields
 	}
-	copy := make(map[string]any, len(fields))
-	for key, value := range fields {
-		copy[key] = value
-	}
-	copy["_managedBy"] = manager
-	return copy
+	result := make(map[string]any, len(fields))
+	maps.Copy(result, fields)
+	result["_managedBy"] = manager
+	return result
 }
 
 func managerFields(agent Agent, hook map[string]any) map[string]any {
