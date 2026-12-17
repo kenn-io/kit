@@ -153,6 +153,10 @@ func ReadFile(path string) (data []byte, err error) {
 	return io.ReadAll(file)
 }
 
+// beforeOpenRootReopen is a test hook invoked after openDirPath inspects path
+// and before os.OpenRoot reopens it.
+var beforeOpenRootReopen func(path string)
+
 // OpenRoot is like os.OpenRoot but refuses to follow a link in path's final
 // component, returning an error wrapping ErrIsLink. Links in earlier
 // components are followed. path must name a directory; a trailing separator
@@ -181,7 +185,16 @@ func OpenRoot(path string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(path)
+	if beforeOpenRootReopen != nil {
+		beforeOpenRootReopen(path)
+	}
+	// Trailing separator requires the kernel to open a directory (returning
+	// ENOTDIR without blocking if a FIFO was swapped into path).
+	rootPath := path
+	if !strings.HasSuffix(rootPath, string(os.PathSeparator)) {
+		rootPath += string(os.PathSeparator)
+	}
+	root, err := os.OpenRoot(rootPath)
 	if err != nil {
 		return nil, err
 	}

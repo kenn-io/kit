@@ -112,3 +112,34 @@ func (i ownedInfo) Mode() fs.FileMode  { return i.mode }
 func (i ownedInfo) ModTime() time.Time { return time.Time{} }
 func (i ownedInfo) IsDir() bool        { return i.mode.IsDir() }
 func (i ownedInfo) Sys() any           { return &syscall.Stat_t{Uid: i.uid} }
+
+func TestRequireUnsharedParentRejectsHardLinkedFileInStickyDir(t *testing.T) {
+	require := require.New(t)
+	stickyDir := filepath.Join(t.TempDir(), "sticky")
+	require.NoError(os.Mkdir(stickyDir, 0o700))
+	require.NoError(os.Chmod(stickyDir, 0o777|fs.ModeSticky))
+
+	dirInfo, err := os.Stat(stickyDir)
+	require.NoError(err)
+
+	// A multi-link subdirectory inside a sticky parent remains allowed.
+	subDir := filepath.Join(stickyDir, "sub")
+	require.NoError(os.MkdirAll(filepath.Join(subDir, "nested"), 0o700))
+	subInfo, err := os.Stat(subDir)
+	require.NoError(err)
+	require.NoError(requireUnsharedParent(dirInfo, subInfo))
+
+	// A single-link regular file inside a sticky parent is allowed, while a
+	// hard-linked regular file (Nlink > 1) is rejected.
+	secret := filepath.Join(stickyDir, "secret")
+	require.NoError(os.WriteFile(secret, []byte("top-secret\n"), 0o600))
+	fileInfo, err := os.Stat(secret)
+	require.NoError(err)
+	require.NoError(requireUnsharedParent(dirInfo, fileInfo))
+
+	alias := filepath.Join(stickyDir, "alias")
+	require.NoError(os.Link(secret, alias))
+	linkedInfo, err := os.Stat(secret)
+	require.NoError(err)
+	assert.ErrorContains(t, requireUnsharedParent(dirInfo, linkedInfo), "multiple hard links")
+}
