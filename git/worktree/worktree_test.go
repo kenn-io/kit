@@ -281,3 +281,39 @@ func TestCreateResolvesSymbolicRefs(t *testing.T) {
 	}))
 	require.NoError(t, wt.Close(t.Context()))
 }
+
+func TestListSubmodulePathsPreservesLiteralNamesWithoutShellExpansion(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		subPath string
+		unix    bool
+	}{
+		{name: "spaces", subPath: "deps with spaces"},
+		{name: "glob", subPath: "e*", unix: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.unix && runtime.GOOS == "windows" {
+				t.Skip("glob characters are not valid Windows path names")
+			}
+			repo := gittest.NewRepoWithCommit(t)
+			dep := gittest.NewRepoWithCommit(t)
+			dep.CommitFile("emb", "marker\n", "add filename matching glob")
+			repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), tc.subPath)
+			repo.Run("commit", "-m", "add submodule")
+
+			wt, err := Create(t.Context(), repo.Root, "HEAD", Options{ParentDir: t.TempDir(), InitSubmodules: true})
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, wt.Close(context.Background())) //nolint:usetesting // Cleanup runs after the test context is canceled.
+			})
+
+			paths, err := ListSubmodulePaths(t.Context(), gitcmd.New(), wt.Dir)
+			require.NoError(t, err)
+			require.Equal(t, []string{tc.subPath}, paths)
+			require.FileExists(t, filepath.Join(wt.Dir, tc.subPath, "emb"))
+		})
+	}
+}
