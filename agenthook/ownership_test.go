@@ -1,6 +1,7 @@
 package agenthook
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -754,6 +755,50 @@ func TestHermesUninstallPreservesAliasedForeignEvent(t *testing.T) {
 	res5Again, err := Install(AgentHermes, opts5)
 	require.NoError(t, err)
 	assert.False(t, res5Again.Changed)
+}
+
+func TestHermesDecodedScalarOwnership(t *testing.T) {
+	command := "/opt/hook " + testMarker
+	for name, tc := range map[string]struct {
+		command string
+		manager string
+		foreign bool
+	}{
+		"custom tag":              {"!tool " + strconv.Quote(command), "!tool owner:hook", true},
+		"binary":                  {"!!binary " + base64.StdEncoding.EncodeToString([]byte(command)), "!!binary b3duZXI6aG9vaw==", true},
+		"number is not a manager": {strconv.Quote(command), "42", false},
+	} {
+		for _, install := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/install=%t", name, install), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				opts := InstallOptions{ConfigPath: path, Command: command, Marker: testMarker, Hooks: []Hook{{Event: EventSessionStart}}}
+				_, err := Install(AgentHermes, opts)
+				require.NoError(t, err)
+				config := "hooks:\n  on_session_start:\n    - command: " + tc.command + "\n      _managedBy: " + tc.manager + "\n"
+				require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+				var result Result
+				if install {
+					result, err = Install(AgentHermes, opts)
+				} else {
+					result, err = Uninstall(AgentHermes, opts)
+				}
+				if tc.foreign {
+					require.ErrorIs(t, err, ErrForeignHook)
+					require.Len(t, result.Foreign, 1)
+					assert.Equal(t, "owner", result.Foreign[0].ManagedBy)
+					data, err := os.ReadFile(path)
+					require.NoError(t, err)
+					assert.Equal(t, config, string(data))
+				} else {
+					require.NoError(t, err)
+					assert.Empty(t, result.Foreign)
+					data, err := os.ReadFile(path)
+					require.NoError(t, err)
+					assert.NotContains(t, string(data), "_managedBy")
+				}
+			})
+		}
+	}
 }
 
 func TestReplaceForeignRewritesUntaggedMovedExecutable(t *testing.T) {

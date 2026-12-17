@@ -287,7 +287,8 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 // enclosing matcher group, or an empty string if neither declares one. Pass
 // the decoded entry as hook and its group as group; group may be nil. Shell
 // comments take precedence over the entry's _managedBy field, which takes
-// precedence over the group's. This does not consult ownership sidecars, so an
+// precedence over the group's. Antigravity on Windows ignores shell comments.
+// This does not consult ownership sidecars, so an
 // empty result does not establish that a hook belongs to the caller.
 // Script profiles own their module and do not use manager tags.
 func ManagedBy(agent Agent, hook, group map[string]any) (string, error) {
