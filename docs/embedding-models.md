@@ -2,7 +2,7 @@
 type: Reference
 title: Local embedding model comparison
 description: Search quality and resource costs for local text embedding models.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T06:01:08Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T06:04:58Z" }
 ---
 
 # Local embedding model comparison
@@ -40,23 +40,23 @@ Each model cell shows vector nDCG@10 / hybrid nDCG@10; the BM25 row shows its ba
 
 Indexing times project a 50,000-chunk first index. Times under an hour are rounded to seconds; longer times are rounded to minutes.
 
-| Model | Download | Dims | 100k index | Max tokens | Languages | EPYC 7763, 1 core | T600, 4 GB | T600 VRAM | RTX A4000, 16 GB | A4000 VRAM delta | Apple M4, 24 GB | M4 unified RAM | M4 query p50 | CPU cores (CPU / T600 / A4000 / M4) |
-|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` | 274 MB | 768 | 307 MB | 2,048 | English | 22h 58m | 4h 06m | 580 MiB | 2m 29s | 699 MiB | 17m 49s | 420 MiB | 6.7 ms | 0.995 / 1.032 / 1.000 / 0.029 |
-| `bartowski/granite-embedding-30m-english-GGUF:F16` | 63 MB | 384 | 154 MB | 512 | English | 2h 28m | 21m 16s | 170 MiB | 1m 02s | 287 MiB | 3m 48s | 230 MiB | 2.1 ms | 0.993 / 1.043 / 1.130 / 0.168 |
-| `yixuan-chia/snowflake-arctic-embed-xs-GGUF:F16` | 46 MB | 384 | 154 MB | 512 | English | 2h 29m | 20m 23s | 158 MiB | 0m 56s | 273 MiB | 3m 01s | 197 MiB | 2.1 ms | 0.992 / 1.047 / 1.550 / 0.167 |
-| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 334 MB | 768 | 307 MB | 2,048 | 100+ languages | 10h 50m | 3h 39m | 528 MiB | 2m 52s | 679 MiB | 14m 29s | 626 MiB | 5.7 ms | 0.995 / 1.015 / 1.000 / 0.063 |
-| `ggml-org/embeddinggemma-2-GGUF:Q8_0` | 310 MB | 768 | 307 MB | 8,192 | 100+ languages | 16h 00m | 3h 57m | 858 MiB | 3m 21s | 973 MiB | 21m 45s | 678 MiB | 8.7 ms | 0.994 / 1.017 / 0.930 / 0.043 |
-| `hherb/snowflake-arctic-embed-l-v2.0-gguf:Q8_0` | 635 MB | 1024 | 410 MB | 8,192 | 74+ languages | 36h 23m | 4h 12m | 804 MiB | 5m 35s | 923 MiB | 41m 57s | 979 MiB | 13.4 ms | 0.995 / 1.032 / 1.000 / 0.020 |
-| `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` | 639 MB | 1024 | 410 MB | 32,768 | 100+ languages | 39h 36m | 7h 10m | 1348 MiB | 5m 12s | 1489 MiB | 53m 43s | 1319 MiB | 13.4 ms | 0.997 / 1.000 / 0.980 / 0.037 |
-| `W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M` | 749 MB | 2048 | 819 MB | 32,768 | Multilingual (26+ languages) | 60h 07m | 10h 36m | 1506 MiB | 7m 02s | 1635 MiB | 1h 39m | 1232 MiB | 18.4 ms | 0.996 / 1.020 / 0.980 / 0.015 |
-| `Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M` | 2.50 GB | 2560 | 1.02 GB | 32,768 | 100+ languages | 219h 51m | 31h 35m | 3680 MiB | 23m 59s | 3815 MiB | 6h 58m | 3220 MiB | 63.4 ms | 0.995 / 0.999 / 1.000 / 0.008 |
-| `maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M` | 4.90 GB | 4096 | 1.64 GB | 32,768 | Multilingual (26+ languages) | 484h 29m | OOM | OOM | 42m 55s | 6415 MiB | 14h 06m | 5284 MiB | 109.4 ms | 0.996 / — / 1.000 / 0.005 |
+| Model | Download | Dims | 100k index | Max tokens | Languages | EPYC 7763, 1 core | CPU RAM | T600, 4 GB | T600 RAM | T600 VRAM | RTX A4000, 16 GB | A4000 RAM | A4000 VRAM delta | Apple M4, 24 GB | M4 unified RAM | M4 query p50 | CPU cores (CPU / T600 / A4000 / M4) |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `nomic-ai/nomic-embed-text-v1.5-GGUF:F16` | 274 MB | 768 | 307 MB | 2,048 | English | 22h 58m | 331 MiB | 4h 06m | 963 MiB | 580 MiB | 2m 29s | 1138 MiB | 699 MiB | 17m 49s | 420 MiB | 6.7 ms | 0.995 / 1.032 / 1.000 / 0.029 |
+| `bartowski/granite-embedding-30m-english-GGUF:F16` | 63 MB | 384 | 154 MB | 512 | English | 2h 28m | 131 MiB | 21m 16s | 624 MiB | 170 MiB | 1m 02s | 885 MiB | 287 MiB | 3m 48s | 230 MiB | 2.1 ms | 0.993 / 1.043 / 1.130 / 0.168 |
+| `yixuan-chia/snowflake-arctic-embed-xs-GGUF:F16` | 46 MB | 384 | 154 MB | 512 | English | 2h 29m | 101 MiB | 20m 23s | 605 MiB | 158 MiB | 0m 56s | 854 MiB | 273 MiB | 3m 01s | 197 MiB | 2.1 ms | 0.992 / 1.047 / 1.550 / 0.167 |
+| `ggml-org/embeddinggemma-300M-GGUF:Q8_0` | 334 MB | 768 | 307 MB | 2,048 | 100+ languages | 10h 50m | 467 MiB | 3h 39m | 1306 MiB | 528 MiB | 2m 52s | 1291 MiB | 679 MiB | 14m 29s | 626 MiB | 5.7 ms | 0.995 / 1.015 / 1.000 / 0.063 |
+| `ggml-org/embeddinggemma-2-GGUF:Q8_0` | 310 MB | 768 | 307 MB | 8,192 | 100+ languages | 16h 00m | 542 MiB | 3h 57m | 1445 MiB | 858 MiB | 3m 21s | 1506 MiB | 973 MiB | 21m 45s | 678 MiB | 8.7 ms | 0.994 / 1.017 / 0.930 / 0.043 |
+| `hherb/snowflake-arctic-embed-l-v2.0-gguf:Q8_0` | 635 MB | 1024 | 410 MB | 8,192 | 74+ languages | 36h 23m | 838 MiB | 4h 12m | 1236 MiB | 804 MiB | 5m 35s | 1550 MiB | 923 MiB | 41m 57s | 979 MiB | 13.4 ms | 0.995 / 1.032 / 1.000 / 0.020 |
+| `Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0` | 639 MB | 1024 | 410 MB | 32,768 | 100+ languages | 39h 36m | 970 MiB | 7h 10m | 1242 MiB | 1348 MiB | 5m 12s | 1426 MiB | 1489 MiB | 53m 43s | 1319 MiB | 13.4 ms | 0.997 / 1.000 / 0.980 / 0.037 |
+| `W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M` | 749 MB | 2048 | 819 MB | 32,768 | Multilingual (26+ languages) | 60h 07m | 1393 MiB | 10h 36m | 1391 MiB | 1506 MiB | 7m 02s | 1705 MiB | 1635 MiB | 1h 39m | 1232 MiB | 18.4 ms | 0.996 / 1.020 / 0.980 / 0.015 |
+| `Qwen/Qwen3-Embedding-4B-GGUF:Q4_K_M` | 2.50 GB | 2560 | 1.02 GB | 32,768 | 100+ languages | 219h 51m | 4503 MiB | 31h 35m | 2834 MiB | 3680 MiB | 23m 59s | 3247 MiB | 3815 MiB | 6h 58m | 3220 MiB | 63.4 ms | 0.995 / 0.999 / 1.000 / 0.008 |
+| `maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M` | 4.90 GB | 4096 | 1.64 GB | 32,768 | Multilingual (26+ languages) | 484h 29m | 8499 MiB | OOM | — | OOM | 42m 55s | 5733 MiB | 6415 MiB | 14h 06m | 5284 MiB | 109.4 ms | 0.996 / — / 1.000 / 0.005 |
 
 ## Method and limits
 
 The datasets contain 1,000 coding sessions and 60 queries, 500 Enron emails and 60 queries, 134 LongEmbed documents and 50 queries, 540 MLDR documents and 240 queries across six languages, and 420 DocVQA OCR documents and 60 queries. Results reflect these samples and may differ on other workloads. Document vector scores use the best chunk; hybrid search combines vector and BM25 document ranks using reciprocal rank fusion. nDCG@10 rewards relevant results ranked higher.
 
-The T600 used 100 chunks per run; CPU runs used 5 to 50 depending on the model. Index sizes are float32 vector storage for 100,000 chunks and exclude database overhead. Query p50 is the median on the M4. CPU cores are average cores used during indexing, in the order shown; — means no measurement. MB and GB are decimal; MiB is binary. T600 VRAM is peak GPU memory. A4000 VRAM is the peak increase over the 2,651 MiB desktop baseline. M4 RAM includes shared CPU and GPU memory.
+The T600 used 100 chunks per run; CPU runs used 5 to 50 depending on the model. Index sizes are float32 vector storage for 100,000 chunks and exclude database overhead. Query p50 is the median on the M4. CPU cores are average cores used during indexing, in the order shown; — means no measurement. MB and GB are decimal; MiB is binary. CPU, T600, and A4000 RAM are peak system RAM used by the process; — means no measurement. T600 VRAM is peak GPU memory. A4000 VRAM is the peak increase over the 2,651 MiB desktop baseline. M4 RAM includes shared CPU and GPU memory.
 
 The EPYC 7763 run was pinned to one CPU core, with other processes using less than 0.6% of that core. The T600 had at most 3% utilization and no other GPU processes before each run. The A4000 had 0% pre-run GPU utilization and 81–97% CPU idle. The M4 had no other inference processes. The RTX 5050 was not installed when measured. OOM means the model ran out of memory.
