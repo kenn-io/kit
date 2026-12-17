@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -629,37 +630,45 @@ func TestPersistentManagerFailedStartCleansCreatedSocket(t *testing.T) {
 }
 
 func TestPersistentManagerFailedStartCleansLateSocket(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	fake := newFakeSSH()
-	fake.spawnWithoutSocket = true
-	directory := newSocketDir(t)
-	manager, err := NewPersistentManager(directory, PersistentConfig{
-		RunSSH:                  fake.run,
-		MaximumControlPathBytes: 1_000,
-		EstablishPollInterval:   time.Second,
-		EstablishTimeout:        5 * time.Millisecond,   //nolint:kennlint // deadlinetest: establish deadline expiry is asserted while the fake withholds a ready socket
-		CleanupTimeout:          100 * time.Millisecond, //nolint:kennlint // deadlinetest: the real Unix socket appears during failed-start cleanup after establish expiry
+	synctest.Test(t, func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		fake := newFakeSSH()
+		fake.spawnWithoutSocket = true
+		manager, err := NewPersistentManager(newSocketDir(t), PersistentConfig{
+			RunSSH:                  fake.run,
+			MaximumControlPathBytes: 1_000,
+			EstablishPollInterval:   time.Second,
+			EstablishTimeout:        5 * time.Millisecond,
+			CleanupTimeout:          100 * time.Millisecond,
+		})
+		require.NoError(err)
+		t.Cleanup(fake.closeAll)
+		target := testTarget("wes@studio")
+		path := manager.SocketPath("studio", target)
+		connectErr := make(chan error, 1)
+		go func() {
+			_, err := manager.Connect(t.Context(), "studio", target)
+			connectErr <- err
+		}()
+		synctest.Wait()
+		// Advance past establishment into cleanup, then finish binding and
+		// listening before virtual time can reach cleanup's final inspection.
+		time.Sleep(20 * time.Millisecond)
+		synctest.Wait()
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		require.NoError(err)
+		// Two probes can connect through the listen backlog without an accept
+		// loop, whose blocking network I/O would prevent virtual time advancing.
+		fake.mu.Lock()
+		fake.listeners[path] = listener
+		fake.mu.Unlock()
+
+		require.ErrorIs(<-connectErr, context.DeadlineExceeded)
+		assert.NoFileExists(path)
+		assert.Equal([]string{"spawn", "exit"}, fake.operationKinds())
+		assert.Equal(StateError, manager.State("studio"))
 	})
-	require.NoError(err)
-	t.Cleanup(fake.closeAll)
-	target := testTarget("wes@studio")
-	path := manager.SocketPath("studio", target)
-	lateSocketErr := make(chan error, 1)
-	go func() {
-		timer := time.NewTimer(20 * time.Millisecond) //nolint:kennlint // deadlinetest: lands the fake socket after the 5ms establish timeout so Connect must clean up a late socket
-		defer timer.Stop()
-		<-timer.C
-		lateSocketErr <- fake.openSocket(path)
-	}()
-
-	_, err = manager.Connect(t.Context(), "studio", target)
-
-	require.NoError(<-lateSocketErr)
-	require.ErrorIs(err, context.DeadlineExceeded)
-	assert.NoFileExists(path)
-	assert.Equal([]string{"spawn", "exit"}, fake.operationKinds())
-	assert.Equal(StateError, manager.State("studio"))
 }
 
 func TestFailedStartDrainTimeoutQuarantinesSocket(t *testing.T) {
