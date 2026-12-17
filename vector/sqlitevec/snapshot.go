@@ -205,9 +205,10 @@ func (sn *Snapshot[K, G]) Chunks(ctx context.Context, doc K) ([]vector.ChunkVect
 	return sn.store.readChunksOn(ctx, sn.tx, sn.ordinal, sn.gen.Dimension, doc)
 }
 
-// ReadChunks returns doc's stored vectors for gen in chunk order using q,
+// ReadChunks returns doc's raw stored vectors for gen in chunk order using q,
 // which may be a caller-owned read transaction so chunk reads share one
-// snapshot with catalog lookups.
+// snapshot with catalog lookups. Like Snapshot.Chunks, it does not filter
+// stale or deleted documents; pair it with current document lookups when needed.
 func (s *Store[K, G]) ReadChunks(ctx context.Context, q sqlquery.Queryer, gen G, doc K) ([]vector.ChunkVector, error) {
 	layout, err := s.lookupGenerationOn(ctx, q, gen)
 	if err != nil {

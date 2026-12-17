@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+
+	"go.kenn.io/kit/tui/termtext"
 )
 
 // State describes the readiness of a setup item.
@@ -99,7 +101,8 @@ func (r Report) WriteText(w io.Writer, checkCommand string) error {
 }
 
 func textCell(s string) string {
-	return strings.NewReplacer("\n", " ", "\r", " ", "\t", " ", "\v", " ", "\f", " ", "\xff", " ").Replace(s)
+	flattened := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ", "\v", " ", "\f", " ", "\xff", " ").Replace(s)
+	return termtext.SanitizeLine(flattened)
 }
 
 func count(n int, noun string) string {
