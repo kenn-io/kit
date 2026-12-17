@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"net"
 	"net/http"
 	"strconv"
 )
@@ -176,12 +177,23 @@ func proofIdentityForRecord(rec RuntimeRecord) (proofIdentity, error) {
 	if ep.Address == "" {
 		return proofIdentity{}, errors.New("daemon proof address is empty")
 	}
+	address := ep.Address
+	if ep.Network == NetworkTCP {
+		host, port, err := splitValidatedTCPHostPort(ep.Address)
+		if err != nil {
+			return proofIdentity{}, fmt.Errorf("invalid daemon proof tcp address %q: %w", ep.Address, err)
+		}
+		if net.ParseIP(host) == nil {
+			return proofIdentity{}, fmt.Errorf("daemon proof tcp address %q must use a literal IP", ep.Address)
+		}
+		address = net.JoinHostPort(host, port)
+	}
 	return proofIdentity{
 		service: rec.Service,
 		version: rec.Version,
 		pid:     strconv.Itoa(rec.PID),
 		network: ep.Network,
-		address: ep.Address,
+		address: address,
 	}, nil
 }
 

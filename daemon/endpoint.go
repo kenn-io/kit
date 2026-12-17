@@ -76,15 +76,47 @@ func ParseEndpoint(raw string, opts ParseEndpointOptions) (Endpoint, error) {
 }
 
 func parseTCPEndpoint(addr string, policy TCPAddressPolicy) (Endpoint, error) {
-	if _, _, err := net.SplitHostPort(addr); err != nil {
+	host, port, err := splitValidatedTCPHostPort(addr)
+	if err != nil {
 		return Endpoint{}, fmt.Errorf("invalid tcp daemon address %q: %w", addr, err)
 	}
+	canonical := net.JoinHostPort(host, port)
 	if policy != nil {
-		if err := policy(addr); err != nil {
+		if err := policy(canonical); err != nil {
 			return Endpoint{}, err
 		}
 	}
-	return Endpoint{Network: NetworkTCP, Address: addr}, nil
+	return Endpoint{Network: NetworkTCP, Address: canonical}, nil
+}
+
+func splitValidatedTCPHostPort(addr string) (string, string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", "", err
+	}
+	if host == "" {
+		return "", "", errors.New("empty tcp host")
+	}
+	if err := validateTCPPort(port); err != nil {
+		return "", "", err
+	}
+	return host, port, nil
+}
+
+func validateTCPPort(port string) error {
+	if port == "" {
+		return errors.New("empty tcp port")
+	}
+	for i := range len(port) {
+		if port[i] < '0' || port[i] > '9' {
+			return fmt.Errorf("invalid tcp port %q", port)
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 0 || n > 65535 {
+		return fmt.Errorf("tcp port %q out of range", port)
+	}
+	return nil
 }
 
 func parseUnixEndpoint(path string) (Endpoint, error) {
@@ -107,7 +139,7 @@ func parseUnixEndpoint(path string) (Endpoint, error) {
 
 // RequireLoopback rejects any TCP address whose host is not loopback.
 func RequireLoopback(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
+	host, _, err := splitValidatedTCPHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("parse host:port: %w", err)
 	}
@@ -126,7 +158,7 @@ func RequireLoopback(addr string) error {
 
 // RequireNonPublic rejects public TCP addresses and unspecified binds.
 func RequireNonPublic(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
+	host, _, err := splitValidatedTCPHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("parse host:port: %w", err)
 	}
