@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -251,7 +252,37 @@ func ownsHermesHook(owner *ownership, event string, entry *yaml.Node) bool {
 	}
 	command, ok := fields["command"].(string)
 	matcher, _ := fields["matcher"].(string)
-	return ok && owner.owns(event, matcher, shellText(command), fields, nil)
+	return ok && owner.owns(event, matcher, shellText(command), hermesManagerFields(fields), nil)
+}
+
+// hermesManagerFields converts decoded YAML scalar managers to their text form.
+func hermesManagerFields(fields map[string]any) map[string]any {
+	value, ok := fields["_managedBy"]
+	if !ok {
+		return fields
+	}
+	var manager string
+	switch value.(type) {
+	case nil:
+		manager = "null"
+	case string, bool, int, int64, uint64, float64, time.Time:
+		manager = fmt.Sprint(value)
+	default:
+		return fields
+	}
+	copy := make(map[string]any, len(fields))
+	for key, value := range fields {
+		copy[key] = value
+	}
+	copy["_managedBy"] = manager
+	return copy
+}
+
+func managerFields(agent Agent, hook map[string]any) map[string]any {
+	if agent == AgentHermes {
+		return hermesManagerFields(hook)
+	}
+	return hook
 }
 
 func appendHermesHookNode(hooks *yaml.Node, event string, hook hermesHook, path string) error {

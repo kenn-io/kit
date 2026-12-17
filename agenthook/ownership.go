@@ -290,6 +290,7 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 // precedence over the group's. Antigravity on Windows ignores shell comments.
 // This does not consult ownership sidecars, so an
 // empty result does not establish that a hook belongs to the caller.
+// Hermes scalar manager values are converted to text; YAML null becomes "null".
 // Script profiles own their module and do not use manager tags.
 func ManagedBy(agent Agent, hook, group map[string]any) (string, error) {
 	spec, ok := profiles[agent]
@@ -310,7 +311,7 @@ func ManagedBy(agent Agent, hook, group map[string]any) (string, error) {
 	case formatScript:
 		return "", nil
 	}
-	return managedBy(text, hook, group), nil
+	return managedBy(text, managerFields(agent, hook), group), nil
 }
 
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"

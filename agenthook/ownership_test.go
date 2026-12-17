@@ -762,11 +762,13 @@ func TestHermesDecodedScalarOwnership(t *testing.T) {
 	for name, tc := range map[string]struct {
 		command string
 		manager string
-		foreign bool
+		want    string
 	}{
-		"custom tag":              {"!tool " + strconv.Quote(command), "!tool owner:hook", true},
-		"binary":                  {"!!binary " + base64.StdEncoding.EncodeToString([]byte(command)), "!!binary b3duZXI6aG9vaw==", true},
-		"number is not a manager": {strconv.Quote(command), "42", false},
+		"custom tag": {"!tool " + strconv.Quote(command), "!tool owner:hook", "owner"},
+		"binary":     {"!!binary " + base64.StdEncoding.EncodeToString([]byte(command)), "!!binary b3duZXI6aG9vaw==", "owner"},
+		"number":     {strconv.Quote(command), "42", "42"},
+		"boolean":    {strconv.Quote(command), "true", "true"},
+		"null":       {strconv.Quote(command), "~", "null"},
 	} {
 		for _, install := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/install=%t", name, install), func(t *testing.T) {
@@ -782,20 +784,12 @@ func TestHermesDecodedScalarOwnership(t *testing.T) {
 				} else {
 					result, err = Uninstall(AgentHermes, opts)
 				}
-				if tc.foreign {
-					require.ErrorIs(t, err, ErrForeignHook)
-					require.Len(t, result.Foreign, 1)
-					assert.Equal(t, "owner", result.Foreign[0].ManagedBy)
-					data, err := os.ReadFile(path)
-					require.NoError(t, err)
-					assert.Equal(t, config, string(data))
-				} else {
-					require.NoError(t, err)
-					assert.Empty(t, result.Foreign)
-					data, err := os.ReadFile(path)
-					require.NoError(t, err)
-					assert.NotContains(t, string(data), "_managedBy")
-				}
+				require.ErrorIs(t, err, ErrForeignHook)
+				require.Len(t, result.Foreign, 1)
+				assert.Equal(t, tc.want, result.Foreign[0].ManagedBy)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, config, string(data))
 			})
 		}
 	}

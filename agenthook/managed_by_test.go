@@ -57,7 +57,7 @@ func TestManagedBy(t *testing.T) {
 
 func TestHermesManagedByMatchesForeignReport(t *testing.T) {
 	for _, tt := range []struct{ tag, want string }{
-		{"42", ""}, {"true", ""}, {"~", ""}, {"owner:hook", "owner"}, {`"42"`, "42"},
+		{"42", "42"}, {"true", "true"}, {"~", "null"}, {"owner:hook", "owner"}, {`"42"`, "42"}, {"!tool owner:hook", "owner"}, {"!!binary b3duZXI6aG9vaw==", "owner"},
 	} {
 		t.Run(tt.tag, func(t *testing.T) {
 			data := []byte("hooks:\n  pre_tool_call:\n    - command: marker\n      _managedBy: " + tt.tag + "\n")
