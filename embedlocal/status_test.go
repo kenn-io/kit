@@ -246,6 +246,26 @@ func TestInspectInstallApproval(t *testing.T) {
 	assert.True(t, progressed)
 }
 
+func TestInspectMissingOfferedModels(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	for _, tc := range []struct {
+		model string
+		bytes int64
+	}{
+		{EmbeddingGemma300MModel, embeddingGemma300MDownloadBytes},
+		{Nemotron35Embed1BModel, nemotron35Embed1BDownloadBytes},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			dir := t.TempDir()
+			stageSelfBundle(t, dir)
+			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.model, SkipOllama: true})
+			require.NoError(t, err)
+			assert.Equal(t, tc.bytes, got.DownloadBytes)
+		})
+	}
+}
+
 func TestInspectNemotronModel(t *testing.T) {
 	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
 	t.Setenv("LLAMA_ARG_OFFLINE", "")

@@ -28,11 +28,22 @@ const Version = "2"
 // TextModel selects Nomic, the fallback for an empty model and the target of
 // nomic-embed-text* aliases. FaceModel selects face model assets and capabilities.
 const (
-	TextModel       = embedassets.TextModel
-	FaceModel       = embedassets.FaceModel
-	Granite30MModel = embedassets.Granite30MModel
-	// Nemotron35Embed8BModel opts into the Q4_K_M text model; it is not a default.
+	TextModel               = embedassets.TextModel
+	FaceModel               = embedassets.FaceModel
+	Granite30MModel         = embedassets.Granite30MModel
+	EmbeddingGemma300MModel = embedassets.EmbeddingGemma300MModel
+	Nemotron35Embed1BModel  = embedassets.Nemotron35Embed1BModel
+	// Nemotron35Embed8BModel selects the Q4_K_M text model.
 	Nemotron35Embed8BModel = embedassets.Nemotron35Embed8BModel
+)
+
+// Recommended models for CPU and GPU indexing.
+const (
+	CPUDefaultModel = Granite30MModel
+	GPUDefaultModel = EmbeddingGemma300MModel
+	// GPUDefaultMemoryBytes is the free VRAM floor for GPUDefaultModel. Callers
+	// choosing it also need GPU indexing to be faster than CPUDefaultModel.
+	GPUDefaultMemoryBytes = 1 << 30
 )
 
 // RestartRequiredError identifies a running server predating face support.

@@ -1111,6 +1111,8 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 	}{
 		{embedassets.DefaultTextHFRef, defaultModelDownloadBytes},
 		{Granite30MModel, granite30MDownloadBytes},
+		{EmbeddingGemma300MModel, embeddingGemma300MDownloadBytes},
+		{Nemotron35Embed1BModel, nemotron35Embed1BDownloadBytes},
 		{Nemotron35Embed8BModel, nemotron35Embed8BDownloadBytes},
 	} {
 		t.Run(tc.ref, func(t *testing.T) {

@@ -96,9 +96,11 @@ const (
 
 // Known GGUF download sizes for confirmation prompts before --resolve-model.
 const (
-	defaultModelDownloadBytes      = 274_290_560
-	granite30MDownloadBytes        = 62_523_136
-	nemotron35Embed8BDownloadBytes = 4_896_392_704
+	defaultModelDownloadBytes       = 274_290_560
+	granite30MDownloadBytes         = 62_523_136
+	embeddingGemma300MDownloadBytes = 333_590_944
+	nemotron35Embed1BDownloadBytes  = 749_355_104
+	nemotron35Embed8BDownloadBytes  = 4_896_392_704
 )
 
 const (
@@ -546,7 +548,7 @@ func prefetchModelRef(opts InstallOptions) string {
 	if embedassets.IsDefaultTextAlias(mod) || mod == embedassets.DefaultTextHFRef {
 		return embedassets.DefaultTextHFRef
 	}
-	if mod == Granite30MModel || mod == Nemotron35Embed8BModel {
+	if _, ok := TextInfoFor(mod); ok {
 		return mod
 	}
 	return ""
@@ -555,14 +557,11 @@ func prefetchModelRef(opts InstallOptions) string {
 // prefetchDownloadBytes approximates the download size of a reference returned
 // by prefetchModelRef.
 func prefetchDownloadBytes(ref string) int64 {
-	switch ref {
-	case Granite30MModel:
-		return granite30MDownloadBytes
-	case Nemotron35Embed8BModel:
-		return nemotron35Embed8BDownloadBytes
-	default:
-		return defaultModelDownloadBytes
+	info, ok := TextInfoFor(ref)
+	if !ok {
+		return 0
 	}
+	return info.DownloadBytes
 }
 
 func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {
