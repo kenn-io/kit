@@ -36,9 +36,9 @@ const maxKeywordLength = 79
 //
 // Structure: data starts with the PNG signature, every chunk's length fits the
 // specification and the data, every chunk's CRC matches, IHDR is the first
-// chunk and holds 13 bytes, at least one IDAT chunk holds image data, and an
-// empty IEND is the last chunk, with nothing after it. VerifyPNG does not
-// decompress or decode the image data.
+// chunk and holds 13 bytes, the IDAT chunks are consecutive and at least one
+// holds image data, and an empty IEND is the last chunk, with nothing after it.
+// VerifyPNG does not decompress or decode the image data.
 //
 // Metadata: VerifyPNG rejects
 //   - every tIME chunk, which records when the image was last modified;
@@ -57,7 +57,9 @@ func VerifyPNG(data []byte) error {
 		return errors.New("invalid PNG: missing PNG signature")
 	}
 	var found []string
-	sawIDAT := false
+	// The IDAT chunks must form one run: sawIDAT marks its start, idatEnded
+	// the first other chunk after it.
+	sawIDAT, idatEnded, idatHasData := false, false, false
 	offset := len(pngSignature)
 	for index := 0; ; index++ {
 		if len(data)-offset < 12 {
@@ -85,19 +87,26 @@ func VerifyPNG(data []byte) error {
 			}
 			return fmt.Errorf("invalid PNG: second IHDR chunk at offset %d", offset)
 		}
+		if sawIDAT && kind != "IDAT" {
+			idatEnded = true
+		}
 		switch kind {
 		case "IHDR":
 			if length != ihdrLength {
 				return fmt.Errorf("invalid PNG: IHDR chunk has length %d, want %d", length, ihdrLength)
 			}
 		case "IDAT":
+			if idatEnded {
+				return fmt.Errorf("invalid PNG: IDAT chunk at offset %d is separated from the earlier IDAT chunks", offset)
+			}
 			sawIDAT = true
+			idatHasData = idatHasData || length > 0
 		case "IEND":
 			if length != 0 {
 				return fmt.Errorf("invalid PNG: IEND chunk at offset %d has length %d, want 0", offset, length)
 			}
-			if !sawIDAT {
-				return errors.New("invalid PNG: no IDAT chunk before IEND")
+			if !idatHasData {
+				return errors.New("invalid PNG: no IDAT chunk before IEND holds image data")
 			}
 			if extra := len(data) - offset - 12; extra != 0 {
 				return fmt.Errorf("invalid PNG: %s after the IEND chunk", plural(extra, "byte"))

@@ -25,6 +25,9 @@ const minimalPNG = "\x89PNG\r\n\x1a\n" +
 // 12 bytes of chunk framing around IHDR's 13 bytes of data.
 const ihdrEnd = 33
 
+// idatEnd is the offset just past minimalPNG's IDAT chunk, which holds 15 bytes.
+const idatEnd = 60
+
 // chunk frames body as a PNG chunk of the given kind with a correct CRC.
 func chunk(kind string, body []byte) []byte {
 	out := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
@@ -63,6 +66,8 @@ func TestVerifyPNGAcceptsMetadataWithoutTimes(t *testing.T) {
 		{name: "descriptive text", data: withChunks(tEXt("Title", "Board"), zTXt("Description"), iTXt("Software", "kit"))},
 		{name: "date in a value", data: withChunks(tEXt("Comment", "date:create 2026-12-16"))},
 		{name: "date without colon", data: withChunks(tEXt("date", "x"), tEXt("Creation", "x"))},
+		{name: "empty IDAT in the run", data: []byte(minimalPNG[:idatEnd] + string(chunk("IDAT", nil)) + minimalPNG[idatEnd:])},
+		{name: "text after the image data", data: []byte(minimalPNG[:idatEnd] + string(tEXt("Title", "Board")) + minimalPNG[idatEnd:])},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.NoError(t, capturecheck.VerifyPNG(tc.data))
@@ -115,7 +120,9 @@ func TestVerifyPNGRejectsMalformedData(t *testing.T) {
 		{name: "data after IEND", data: minimalPNG + "abc", want: "invalid PNG: 3 bytes after the IEND chunk"},
 		{name: "one byte after IEND", data: minimalPNG + "a", want: "invalid PNG: 1 byte after the IEND chunk"},
 		{name: "short IHDR", data: signature + string(chunk("IHDR", make([]byte, 12))) + minimalPNG[ihdrEnd:], want: "invalid PNG: IHDR chunk has length 12, want 13"},
-		{name: "no IDAT", data: minimalPNG[:ihdrEnd] + minimalPNG[len(minimalPNG)-12:], want: "invalid PNG: no IDAT chunk before IEND"},
+		{name: "no IDAT", data: minimalPNG[:ihdrEnd] + minimalPNG[len(minimalPNG)-12:], want: "invalid PNG: no IDAT chunk before IEND holds image data"},
+		{name: "only an empty IDAT", data: minimalPNG[:ihdrEnd] + string(chunk("IDAT", nil)) + minimalPNG[len(minimalPNG)-12:], want: "invalid PNG: no IDAT chunk before IEND holds image data"},
+		{name: "IDAT after another chunk", data: minimalPNG[:idatEnd] + string(tEXt("Title", "x")) + string(chunk("IDAT", nil)) + minimalPNG[idatEnd:], want: "invalid PNG: IDAT chunk at offset 79 is separated from the earlier IDAT chunks"},
 		{name: "IEND with data", data: minimalPNG[:len(minimalPNG)-12] + string(chunk("IEND", []byte("x"))), want: "invalid PNG: IEND chunk at offset 60 has length 1, want 0"},
 		{name: "text without keyword terminator", data: string(withChunks(chunk("tEXt", []byte("Title")))), want: "invalid PNG: tEXt chunk at offset 33 has no keyword of 1 to 79 bytes"},
 		{name: "empty keyword", data: string(withChunks(tEXt("", "x"))), want: "invalid PNG: tEXt chunk at offset 33 has no keyword of 1 to 79 bytes"},
