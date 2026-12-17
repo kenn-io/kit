@@ -8,8 +8,6 @@ import (
 	"go.kenn.io/kit/internal/embedassets"
 )
 
-var _ = map[TextInfo]struct{}{}
-
 func TestTextModels(t *testing.T) {
 	models := TextModels()
 	require.NotEmpty(t, models)
@@ -33,7 +31,6 @@ func TestTextModels(t *testing.T) {
 			info, ok := TextInfoFor(model.Name)
 			require.True(t, ok)
 			assert.Equal(t, model.TextInfo, info)
-			assert.Equal(t, info.DownloadBytes, prefetchDownloadBytes(model.Name))
 		})
 		names = append(names, model.Name)
 	}
@@ -50,15 +47,34 @@ func TestTextModels(t *testing.T) {
 	assert.Equal(t, original, TextModels())
 }
 
-func TestTextInfoForNomicAliases(t *testing.T) {
-	nomic, ok := TextInfoFor(TextModel)
-	require.True(t, ok)
-	assert.Equal(t, nomic.DownloadBytes, prefetchDownloadBytes(TextModel))
-	for _, name := range []string{"", "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5", embedassets.DefaultTextHFRef} {
-		info, ok := TextInfoFor(" " + name + " ")
-		require.True(t, ok, name)
-		assert.Equal(t, nomic, info)
+func TestTextInfoFor(t *testing.T) {
+	nomic := TextInfo{Name: TextModel, Title: "Nomic Embed Text v1.5", Languages: "English", Dimensions: 768, MaxTokens: 2048, QueryPrefix: "search_query: ", DocumentPrefix: "search_document: ", DownloadBytes: 274_290_560}
+	for _, tc := range []struct {
+		name string
+		want TextInfo
+		ok   bool
+	}{
+		{TextModel, nomic, true},
+		{Granite30MModel, TextInfo{Name: Granite30MModel, Title: "Granite 30M", Languages: "English", Dimensions: 384, MaxTokens: 512, DownloadBytes: 62_523_136}, true},
+		{EmbeddingGemma300MModel, TextInfo{Name: EmbeddingGemma300MModel, Title: "EmbeddingGemma 300M", Languages: "100+ languages", Dimensions: 768, MaxTokens: 2048, QueryPrefix: "task: search result | query: ", DocumentPrefix: "title: none | text: ", DownloadBytes: 333_590_944}, true},
+		{Nemotron35Embed1BModel, TextInfo{Name: Nemotron35Embed1BModel, Title: "Nemotron 3.5 Embed 1B", Languages: "26+ languages", Dimensions: 2048, MaxTokens: 32768, QueryPrefix: "query: ", DocumentPrefix: "passage: ", DownloadBytes: 749_355_104}, true},
+		{Nemotron35Embed8BModel, TextInfo{Name: Nemotron35Embed8BModel, Title: "Nemotron 3.5 Embed 8B", Languages: "26+ languages", Dimensions: 4096, MaxTokens: 32768, QueryPrefix: "query: ", DocumentPrefix: "passage: ", DownloadBytes: 4_896_392_704}, true},
+		{"", nomic, true},
+		{"nomic-embed-text", nomic, true},
+		{"nomic-embed-text:latest", nomic, true},
+		{"nomic-embed-text:v1.5", nomic, true},
+		{embedassets.DefaultTextHFRef, nomic, true},
+		{"  ", nomic, true},
+		{" nomic-embed-text ", nomic, true},
+		{"  nomic-embed-text:latest  ", nomic, true},
+		{" nomic-embed-text:v1.5 ", nomic, true},
+		{" " + embedassets.DefaultTextHFRef + " ", nomic, true},
+		{"unknown/model", TextInfo{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := TextInfoFor(tc.name)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.want, got)
+		})
 	}
-	_, ok = TextInfoFor("unknown/model")
-	assert.False(t, ok)
 }
