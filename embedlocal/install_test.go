@@ -835,6 +835,21 @@ func TestVisionPrefetch(t *testing.T) {
 	assert.Empty(t, prefetchModelRef(InstallOptions{Model: VisionModel}))
 }
 
+func TestSelectBundleRejectsNewerBundleMissingImageLibrary(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bin", "v9.0.0")
+	require.NoError(t, os.MkdirAll(bundle, 0o700))
+	for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+		if !isMTMD(name) {
+			require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("fixture"), 0o755))
+		}
+	}
+	selected, ready, _, err := selectBundle(dir, "")
+	require.NoError(t, err)
+	assert.False(t, ready)
+	assert.Equal(t, filepath.Join(dir, "bin", embedassets.BundleTag), selected)
+}
+
 func TestInstallVisionNeedsChatBundle(t *testing.T) {
 	for _, state := range []string{"clean", "cached"} {
 		t.Run(state, func(t *testing.T) {
@@ -874,7 +889,7 @@ func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
 				}
 				current, err := install(t.Context(), opts, client, bundle, assets)
 				require.NoError(t, err)
-				older := filepath.Join(opts.DataDir, "bin", "v0.3.1")
+				older := filepath.Join(opts.DataDir, "bin", "v0.2.1")
 				require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
 				mtmd, err := filepath.Glob(filepath.Join(older, "*mtmd.*"))
 				require.NoError(t, err)
