@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/semver"
 )
 
 func TestCacheVerifiedAndOffline(t *testing.T) {
@@ -352,6 +353,24 @@ func TestDownloadAssetRetriesExpiredRedirectFromOriginalURL(t *testing.T) {
 	})
 }
 
+func bundleFilesMatch(tag, goos, goarch string, files []string) bool {
+	want := NativeFilesFor(goos, goarch)
+	if semver.IsValid(tag) && semver.Compare(tag, "v0.3.0") <= 0 {
+		want = slices.DeleteFunc(want, func(name string) bool { return strings.Contains(name, "mtmd") })
+	}
+	return slices.Equal(want, files)
+}
+
+func TestBundleFilesMatch(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		files := NativeFilesFor(goos, "arm64")
+		withoutMTMD := slices.DeleteFunc(slices.Clone(files), func(name string) bool { return strings.Contains(name, "mtmd") })
+		assert.True(t, bundleFilesMatch("v0.3.0", goos, "arm64", withoutMTMD))
+		assert.False(t, bundleFilesMatch("v0.4.0", goos, "arm64", withoutMTMD))
+		assert.True(t, bundleFilesMatch("v0.4.0", goos, "arm64", files))
+	}
+}
+
 func TestBundleAsset(t *testing.T) {
 	version := strings.TrimPrefix(BundleTag, "v")
 	seenDigests := make(map[string]struct{}, 6)
@@ -376,11 +395,7 @@ func TestBundleAsset(t *testing.T) {
 			if bundleRelease != BundleTag {
 				tag, repo = "kennembed%2F"+BundleTag, "kenn-io/kit"
 			}
-			files := NativeFilesFor(tc.goos, tc.goarch)
-			if BundleTag == "v0.3.0" {
-				files = slices.DeleteFunc(files, func(name string) bool { return strings.Contains(name, "mtmd") })
-			}
-			assert.Equal(t, files, bundle.NativeFiles)
+			assert.True(t, bundleFilesMatch(BundleTag, tc.goos, tc.goarch, bundle.NativeFiles))
 			assert.Equal(t, "https://github.com/"+repo+"/releases/download/"+tag+"/"+wantName, asset.URL)
 			assert.Positive(t, asset.Size)
 			assert.NotEmpty(t, bundle.NativeFiles)
