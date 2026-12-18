@@ -49,7 +49,7 @@ func createPrivateFile(path string, share, flags uint32) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	attrs, err := privateFileSecurityAttributes(userSID)
+	attrs, err := privateSecurityAttributes(userSID, windows.NO_INHERITANCE)
 	if err != nil {
 		return nil, fmt.Errorf("build private security descriptor for %s: %w", path, err)
 	}
@@ -80,7 +80,11 @@ func createPrivateFile(path string, share, flags uint32) (*os.File, error) {
 }
 
 func privateFileSecurityAttributes(userSID *windows.SID) (*windows.SecurityAttributes, error) {
-	acl, err := privateWindowsACL(userSID, windows.NO_INHERITANCE)
+	return privateSecurityAttributes(userSID, windows.NO_INHERITANCE)
+}
+
+func privateSecurityAttributes(userSID *windows.SID, inheritance uint32) (*windows.SecurityAttributes, error) {
+	acl, err := privateWindowsACL(userSID, inheritance)
 	if err != nil {
 		return nil, err
 	}

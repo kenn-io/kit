@@ -2,7 +2,7 @@
 type: Guide
 title: Secret sources
 description: Configure literal, environment, and private-file secrets with secretref.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-16T13:48:33Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-17T20:22:00Z" }
 ---
 
 # Secret sources
@@ -89,7 +89,8 @@ repairs permissions. Unix rules:
   be world-readable, so check who can read mounted credentials.
 - Every traversed directory belongs to root or the effective user and denies
   group/other write. A trusted sticky directory is allowed when its child also
-  belongs to root or the effective user.
+  belongs to root or the effective user (and, for non-directory entries, has
+  no additional hard links).
 - A group-writable parent such as a `0775` `~/.config/app` is refused.
 - In a Linux user namespace that hides root, such as a sandboxed systemd user
   service, the folders and links that lead to the effective user's home directory
