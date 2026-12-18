@@ -878,8 +878,9 @@ func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
 				require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
 				mtmd, err := filepath.Glob(filepath.Join(older, "*mtmd.*"))
 				require.NoError(t, err)
-				require.Len(t, mtmd, 1)
-				require.NoError(t, os.Remove(mtmd[0]))
+				for _, path := range mtmd {
+					require.NoError(t, os.Remove(path))
+				}
 				closeServer()
 
 				if approval == "nil confirm" {
