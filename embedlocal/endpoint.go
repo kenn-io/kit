@@ -28,6 +28,7 @@ const Version = "2"
 // TextModel selects Nomic, the fallback for an empty model and the target of
 // nomic-embed-text* aliases. FaceModel selects face model assets and capabilities.
 const (
+	VisionModel             = embedassets.VisionModel
 	TextModel               = embedassets.TextModel
 	FaceModel               = embedassets.FaceModel
 	Granite30MModel         = embedassets.Granite30MModel
@@ -46,11 +47,11 @@ const (
 	GPUDefaultMemoryBytes = 1 << 30
 )
 
-// RestartRequiredError identifies a running server predating face support.
+// RestartRequiredError identifies a running server that lacks a requested capability.
 type RestartRequiredError struct{ PID int }
 
 func (e *RestartRequiredError) Error() string {
-	return fmt.Sprintf("restart kennembed PID %d to enable face embeddings", e.PID)
+	return fmt.Sprintf("stop kennembed PID %d so a server with the requested capability can start", e.PID)
 }
 
 // DefaultModelError identifies a running kennembed whose default text model
@@ -73,7 +74,7 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects TextModel (Nomic), FaceModel, or any valid text model
+	// Model selects VisionModel for image chat, FaceModel for faces, or a text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	// Empty falls back to TextModel. Kenn apps pass Granite30MModel explicitly.
 	Model string
@@ -122,6 +123,8 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	discoveryModel := TextModel
 	if isFace {
 		discoveryModel = FaceModel
+	} else if strings.TrimSpace(opts.Model) == VisionModel {
+		discoveryModel = VisionModel
 	}
 	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, opts.Model) {
 		return ollama + "/v1", nil
@@ -343,6 +346,9 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDef
 		return "", fmt.Errorf("model discovery: %w", err)
 	}
 	if !slices.Contains(available.Models, model) {
+		if model == VisionModel {
+			return "", &RestartRequiredError{PID: rec.PID}
+		}
 		return "", ErrNotFound
 	}
 	if model == TextModel && wantDefault != "" && available.Default != wantDefault {

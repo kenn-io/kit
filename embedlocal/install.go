@@ -96,6 +96,7 @@ const (
 
 // Known GGUF download sizes for confirmation prompts before --resolve-model.
 const (
+	visionModelDownloadBytes        = 2_279_480_640
 	defaultModelDownloadBytes       = 274_290_560
 	granite30MDownloadBytes         = 62_523_136
 	embeddingGemma300MDownloadBytes = 333_590_944
@@ -545,6 +546,9 @@ func prefetchModelRef(opts InstallOptions) string {
 		return ""
 	}
 	mod := strings.TrimSpace(opts.Model)
+	if mod == VisionModel {
+		return VisionModel
+	}
 	if embedassets.IsDefaultTextAlias(mod) || mod == embedassets.DefaultTextHFRef {
 		return embedassets.DefaultTextHFRef
 	}
@@ -557,6 +561,9 @@ func prefetchModelRef(opts InstallOptions) string {
 // prefetchDownloadBytes approximates the download size of a reference returned
 // by prefetchModelRef.
 func prefetchDownloadBytes(ref string) int64 {
+	if ref == VisionModel {
+		return visionModelDownloadBytes
+	}
 	info, ok := TextInfoFor(ref)
 	if !ok {
 		return 0
@@ -648,6 +655,17 @@ func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
 func selectBundle(dir, model string) (string, bool, bool, error) {
 	isFace := embedassets.IsFaceModel(model)
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
+	if strings.TrimSpace(model) == VisionModel {
+		files, err := embedassets.CurrentBundleNativeFiles()
+		if err != nil {
+			return "", false, false, err
+		}
+		// Check the release manifest before offering a download or reusing a cached server.
+		if !slices.ContainsFunc(files, isMTMD) {
+			return "", false, false, fmt.Errorf("kennembed %s does not support image chat; upgrade to a bundle with image chat support", embedassets.BundleTag)
+		}
+		return pinned, checkBundleFiles(pinned, files) == nil, false, nil
+	}
 	bundle, older := pinned, false
 	if _, err := os.Stat(pinned); errors.Is(err, os.ErrNotExist) && !isFace {
 		cached, err := os.ReadDir(filepath.Join(dir, "bin"))
@@ -656,7 +674,12 @@ func selectBundle(dir, model string) (string, bool, bool, error) {
 		}
 		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			if !entry.IsDir() || checkBundleFiles(candidate, embedassets.NativeFiles()) != nil {
+			files := embedassets.NativeFiles()
+			// Through v0.3.0 the resolver did not link the image library.
+			if entry.Name() == "v0.3.0" || selfupdate.IsNewer("v0.3.0", entry.Name()) {
+				files = slices.DeleteFunc(files, isMTMD)
+			}
+			if !entry.IsDir() || checkBundleFiles(candidate, files) != nil {
 				continue
 			}
 			older = older || selfupdate.IsNewer(embedassets.BundleTag, entry.Name())
@@ -670,6 +693,8 @@ func selectBundle(dir, model string) (string, bool, bool, error) {
 	}
 	return bundle, true, older, nil
 }
+
+func isMTMD(name string) bool { return strings.Contains(name, "mtmd") }
 
 func checkBundle(dir string) error {
 	nativeFiles, err := embedassets.CurrentBundleNativeFiles()

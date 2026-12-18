@@ -826,6 +826,42 @@ func TestInstallPinnedBundleMetadataAndOfflineReuse(t *testing.T) {
 	require.ErrorContains(t, err, "provide Confirm")
 }
 
+func TestVisionPrefetch(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	assert.Equal(t, VisionModel, prefetchModelRef(InstallOptions{Model: VisionModel}))
+	assert.Equal(t, int64(2_279_480_640), prefetchDownloadBytes(VisionModel))
+	assert.Empty(t, prefetchModelRef(InstallOptions{Model: VisionModel, SourceDir: t.TempDir()}))
+	t.Setenv("LLAMA_ARG_OFFLINE", "1")
+	assert.Empty(t, prefetchModelRef(InstallOptions{Model: VisionModel}))
+}
+
+func TestInstallVisionNeedsChatBundle(t *testing.T) {
+	for _, state := range []string{"clean", "cached v0.3.0"} {
+		t.Run(state, func(t *testing.T) {
+			dir := t.TempDir()
+			if state == "cached v0.3.0" {
+				old := filepath.Join(dir, "bin", "v0.3.0")
+				require.NoError(t, os.MkdirAll(old, 0o700))
+				for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
+					if !strings.Contains(name, "mtmd") {
+						require.NoError(t, os.WriteFile(filepath.Join(old, name), []byte("fixture"), 0o755))
+					}
+				}
+			}
+			status, inspectErr := Inspect(t.Context(), Options{DataDir: dir, Model: VisionModel})
+			_, installErr := Install(t.Context(), InstallOptions{DataDir: dir, Model: VisionModel})
+			if !slices.ContainsFunc(pinnedNativeFiles(t), isMTMD) {
+				require.ErrorContains(t, inspectErr, "does not support image chat")
+				assert.ErrorContains(t, installErr, "does not support image chat")
+				return
+			}
+			require.NoError(t, inspectErr)
+			assert.Positive(t, status.DownloadBytes)
+			assert.ErrorContains(t, installErr, "provide Confirm")
+		})
+	}
+}
+
 func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
 	for _, alias := range []string{"nomic-embed-text:latest", "nomic-embed-text:v1.5"} {
 		for _, approval := range []string{"nil confirm", "declined"} {
@@ -838,8 +874,12 @@ func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
 				}
 				current, err := install(t.Context(), opts, client, bundle, assets)
 				require.NoError(t, err)
-				older := filepath.Join(opts.DataDir, "bin", "v0.0.2")
+				older := filepath.Join(opts.DataDir, "bin", "v0.2.1")
 				require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+				mtmd, err := filepath.Glob(filepath.Join(older, "*mtmd.*"))
+				require.NoError(t, err)
+				require.Len(t, mtmd, 1)
+				require.NoError(t, os.Remove(mtmd[0]))
 				closeServer()
 
 				if approval == "nil confirm" {

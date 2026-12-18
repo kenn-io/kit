@@ -12,12 +12,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"go.kenn.io/kit/selfupdate"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -375,7 +378,7 @@ func TestBundleAsset(t *testing.T) {
 			if bundleRelease != BundleTag {
 				tag, repo = "kennembed%2F"+BundleTag, "kenn-io/kit"
 			}
-			assert.Equal(t, NativeFilesFor(tc.goos, tc.goarch), bundle.NativeFiles)
+			assert.True(t, bundleFilesMatch(BundleTag, tc.goos, tc.goarch, bundle.NativeFiles))
 			assert.Equal(t, "https://github.com/"+repo+"/releases/download/"+tag+"/"+wantName, asset.URL)
 			assert.Positive(t, asset.Size)
 			assert.NotEmpty(t, bundle.NativeFiles)
@@ -396,6 +399,24 @@ func TestBundleAsset(t *testing.T) {
 			require.ErrorContains(t, err, tc.goos+"/"+tc.goarch)
 			assert.Zero(t, asset)
 		})
+	}
+}
+
+func bundleFilesMatch(tag, goos, goarch string, manifest []string) bool {
+	files := NativeFilesFor(goos, goarch)
+	if tag == "v0.3.0" || selfupdate.IsNewer("v0.3.0", tag) {
+		files = slices.DeleteFunc(files, func(name string) bool { return strings.Contains(name, "mtmd") })
+	}
+	return slices.Equal(files, manifest)
+}
+
+func TestBundleFilesMatchVisionRelease(t *testing.T) {
+	for _, platform := range []struct{ goos, goarch string }{{"darwin", "arm64"}, {"linux", "amd64"}, {"windows", "amd64"}} {
+		files := NativeFilesFor(platform.goos, platform.goarch)
+		without := slices.DeleteFunc(slices.Clone(files), func(name string) bool { return strings.Contains(name, "mtmd") })
+		assert.True(t, bundleFilesMatch("v0.3.0", platform.goos, platform.goarch, without))
+		assert.False(t, bundleFilesMatch("v0.3.1", platform.goos, platform.goarch, without))
+		assert.True(t, bundleFilesMatch("v0.3.1", platform.goos, platform.goarch, files))
 	}
 }
 
