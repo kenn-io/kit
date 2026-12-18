@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-17T13:35:04Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-18T18:12:55Z" }
 ---
 
 # Installing the local embedding server
@@ -227,7 +227,7 @@ AuraFace-v1 is pinned at `af6d057c9b0ec4071d4c49c80e3539258798b609`, and YuNet a
 
 On macOS both face models run through CoreML, which compiles them in about 1.5 seconds when they first load. YuNet may use every compute unit, including the Neural Engine. AuraFace uses the CPU and GPU only, because the Neural Engine rejects its unbounded batch dimension. On an M5 Max this cut AuraFace from 53 to 8 ms per face. If CoreML cannot load a model, the server prints one line and runs that model on the CPU. CoreML and CPU vectors differ by about 1e-4 in Euclidean distance, so stored face vectors stay valid.
 
-Native acceptance uses the public astronaut sources and explicit person boxes under `kennembed/embedserver/testdata/faces`. Fixture staging verifies source sizes and hashes before the server starts. Native tests report maximum same-person and minimum different-person Euclidean distances, and the distance that separates them. On Linux amd64, the original manifest produced a maximum same-person distance of 1.182335 and a minimum different-person distance of 1.237758, so 1.23 separates it. Adding the Scott annotation lowers the minimum different-person distance to 1.196469; use 1.189402 for this expanded corpus. Both Gemini-8 faces return vectors. The obscured EVA-training face returns null.
+Native acceptance uses the public astronaut sources and explicit person boxes under [Kennembed’s face fixtures](https://github.com/kenn-io/kennembed/tree/main/embedserver/testdata/faces). Fixture staging verifies source sizes and hashes before the server starts. Native tests report maximum same-person and minimum different-person Euclidean distances, and the distance that separates them. On Linux amd64, the original manifest produced a maximum same-person distance of 1.182335 and a minimum different-person distance of 1.237758, so 1.23 separates it. Adding the Scott annotation lowers the minimum different-person distance to 1.196469; use 1.189402 for this expanded corpus. Both Gemini-8 faces return vectors. The obscured EVA-training face returns null.
 
 Missing or corrupt model assets return HTTP 424 with the installation error; clients can install the requested model and retry.
 
@@ -237,12 +237,9 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 ## Developing and releasing kennembed
 
-The command and server live in the nested Go module `go.kenn.io/kit/kennembed`. Code using the server directly imports `go.kenn.io/kit/kennembed/embedserver`. The client and installer keep their Kit import paths. By default, kennembed uses the Kit version pinned in its own `go.mod`. To develop both modules together, run `go work init . ./kennembed` from the repository root. Git ignores the workspace files. To test the pinned version with a workspace active, run `GOWORK=off go -C kennembed test ./...`. Update the nested module's Kit requirement when the server needs newer shared code.
+[Kennembed](https://github.com/kenn-io/kennembed) owns the server, [OpenAPI contract](https://github.com/kenn-io/kennembed/blob/main/openapi.json) and native releases. The standalone module declares `go.kenn.io/kennembed`. Direct server users import `go.kenn.io/kennembed/embedserver` once the vanity route is live. The client and installer keep their Kit import paths. Previously tagged nested modules remain available.
 
-[The OpenAPI contract](../kennembed/openapi.json) describes the five local routes. Run `make openapi` after changing the HTTP API and review the diff. `make openapi-check` checks the generated contract and exercises the running handlers. On pull requests, `make openapi-breaking` compares the contract with the base commit. For local comparisons set `BASE_REF` to the intended base.
-
-1. Tag the reviewed commit with a module version such as `kennembed/v0.1.0`. Pushing the tag runs `kennembed.yml`. It checks the embedded source revision, exercises the native archives and publishes five bundles, `SHA256SUMS` and `bundles.go` on a separate GitHub release. Pull requests build and test candidates without publishing.
-2. To adopt the release in Kit, review the generated `bundles.go` against the release assets and checksums and replace `internal/embedassets/bundles.go` with it. Check a fresh install before releasing Kit. The installer downloads the selected archive directly and verifies its size and SHA-256. Only the version portion of the tag appears in the local cache directory.
+To adopt a new release, review its generated `bundles.go` against the archives and checksums and replace `embedlocal/embedassets/bundles.go` with it. Check a fresh install before releasing Kit. The installer verifies the archive size and SHA-256.
 
 The current pin, [kennembed/v0.3.0](https://github.com/kenn-io/kit/releases/tag/kennembed/v0.3.0), serves protocol 2 and supports `--resolve-model` and `--version-json`. It rejects non-loopback `Host` and `Origin` headers and requires `Content-Type: application/json` on embedding and face requests.
 

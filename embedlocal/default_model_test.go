@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 func TestEndpointPassesDefaultModelFlag(t *testing.T) {

@@ -26,7 +26,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/internal/renamebusy"
 	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kit/selfupdate"

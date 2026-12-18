@@ -26,7 +26,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 // modelFixture spans several network reads so progress arrives within a file.

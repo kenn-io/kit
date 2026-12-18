@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 // Hardware labels identify the machines used for projected indexing times.
