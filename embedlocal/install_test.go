@@ -836,11 +836,11 @@ func TestVisionPrefetch(t *testing.T) {
 }
 
 func TestInstallVisionNeedsChatBundle(t *testing.T) {
-	for _, state := range []string{"clean", "cached v0.3.0"} {
+	for _, state := range []string{"clean", "cached"} {
 		t.Run(state, func(t *testing.T) {
 			dir := t.TempDir()
-			if state == "cached v0.3.0" {
-				old := filepath.Join(dir, "bin", "v0.3.0")
+			if state == "cached" {
+				old := filepath.Join(dir, "bin", "v0.3.1")
 				require.NoError(t, os.MkdirAll(old, 0o700))
 				for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
 					if !strings.Contains(name, "mtmd") {
@@ -874,7 +874,7 @@ func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
 				}
 				current, err := install(t.Context(), opts, client, bundle, assets)
 				require.NoError(t, err)
-				older := filepath.Join(opts.DataDir, "bin", "v0.2.1")
+				older := filepath.Join(opts.DataDir, "bin", "v0.3.1")
 				require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
 				mtmd, err := filepath.Glob(filepath.Join(older, "*mtmd.*"))
 				require.NoError(t, err)
