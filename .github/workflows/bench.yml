@@ -11,7 +11,7 @@ on:
 cache-mode: read
 
 concurrency:
-  group: benchmark-${{ github.head_ref || github.ref }}
+  group: benchmark-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
