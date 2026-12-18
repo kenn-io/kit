@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-18T18:39:02Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-18T18:55:28Z" }
 ---
 
 # Installing the local embedding server
@@ -23,7 +23,7 @@ Installing `VisionModel` requires a bundle newer than v0.3.0, so installs fail w
 
 Run `kennembed --resolve-model Qwen/Qwen3-VL-2B-Instruct-GGUF:Q8_0` to download the reader and its image projector (about 2.3 GB). The command prints both paths. The first chat request also downloads missing files.
 
-Send `POST /v1/chat/completions` with that model name and one `user` message. Set `content` to an array with one `text` part followed by one `image_url` part. Use a base64 JPEG or PNG data URL in `image_url.url` (20 MiB, 4,194,304 pixels, and 4,096 pixels per edge at most). The server returns one answer without streaming. Set `max_completion_tokens` to change the default of 1,024 output tokens. The prompt, image, and answer share 8,192 tokens. The reader shares resident-model slots with text models; the default allows two models to stay loaded.
+Send `POST /v1/chat/completions` with that model name and one `user` message. Set `content` to an array with one `text` part followed by one `image_url` part. Use a base64 JPEG or PNG data URL in `image_url.url` (20 MiB, 4,194,304 pixels, and 4,096 pixels per edge at most). The server returns one answer without streaming. Set `max_completion_tokens` to change the default of 1,024 output tokens. The prompt, image, and answer share 8,192 tokens. The reader shares resident-model slots with text models; check the server release for its default limit.
 
 ## Paired text and image models
 
@@ -77,7 +77,7 @@ Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulk
   - Kennembed recognizes shortening recipes by the GGUF’s `general.name`. [Qwen3 Embedding](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) accepts 32 through the model’s output width. For example, use `"dimensions": 768` with the 1,024-dimensional 0.6B model.
   - For [Nomic Embed Text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5#adjusting-dimensionality), shortening centers all 768 values before taking the prefix. This gives the same direction as LayerNorm followed by truncation and L2 normalization. Rebuild shortened Nomic indexes created with plain prefix truncation before querying them with this version. Full-width Nomic vectors are unchanged.
   - Other GGUFs, including files with unrecognized metadata, use prefix truncation. Check the model card for Matryoshka training before relying on shorter vectors for retrieval.
-- **Multiple models:** Requests for the same model share a single load and batching queue. By default the server keeps two models in memory. Adjust [`max_resident_models`](#limit-work-on-a-shared-machine) if you switch between models often.
+- **Multiple models:** Requests for the same model share a single load and batching queue. By default the pinned server keeps one model in memory. Raise [`max_resident_models`](#limit-work-on-a-shared-machine) if you switch between models often.
 
 ### Model references
 
@@ -167,7 +167,7 @@ requests_per_second = 20
 | Setting | What it counts | Default when omitted or zero |
 |---|---|---|
 | `max_gpu_batches` | Simultaneous GPU inference calls across text models, JPEG retrieval and faces. Each text model can run up to two batches. | 2 |
-| `max_resident_models` | Text models or bound text and image pairs in memory, including loads in progress. Each pair counts as one. | 2 |
+| `max_resident_models` | Text models or bound text and image pairs in memory, including loads in progress. Each pair counts as one. | 1 |
 | `max_concurrent_loads` | Models loading at once, including downloads. A text and image pair loads together. | 1 |
 | `max_pending_requests` | Inference requests from before the server reads their bodies through the response | Unlimited |
 | `max_pending_inputs` | Text inputs, JPEG previews and individual face boxes across those requests | Unlimited |
