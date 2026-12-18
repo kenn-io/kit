@@ -425,6 +425,8 @@ func TestEndpointRequestedModel(t *testing.T) {
 		{name: "face missing from text server", model: FaceModel, models: []string{TextModel}},
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
 		{name: "face on old server", model: FaceModel, restart: true},
+		{name: "vision on current server", model: VisionModel, models: []string{TextModel, VisionModel}, found: true},
+		{name: "vision on old server", model: VisionModel, body: `{"models":["nomic-embed-text"]}`, restart: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},
 		{name: "invalid response", model: FaceModel, body: `{"models":`, problem: "model discovery:"},
 	} {

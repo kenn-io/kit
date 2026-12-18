@@ -15,6 +15,9 @@ const (
 	ModelKindFace ModelKind = "face"
 )
 
+// VisionModel identifies the chat reader and its matching projector.
+const VisionModel = "Qwen/Qwen3-VL-2B-Instruct-GGUF:Q8_0"
+
 // DefaultTextHFRef is the Hugging Face reference that the Ollama-compatible
 // default text model aliases resolve to.
 const DefaultTextHFRef = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"

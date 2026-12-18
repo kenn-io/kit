@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-18T18:12:55Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-18T18:55:28Z" }
 ---
 
 # Installing the local embedding server
@@ -14,6 +14,16 @@ Apps share a verified server and installed models under `~/.kenn/embeddings` whi
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. When `Model` is empty or a `nomic-embed-text*` alias, `DefaultModel` is empty or Nomic, and `SkipOllama` is false, discovery prefers Ollama if it has the requested tag (`latest` by default). The full Nomic Hugging Face reference does not trigger an Ollama probe. Granite and face discovery select kennembed directly. The server lists its text capability and installed face models at `/v1/models`. It resolves individual GGUF references on demand.
 
 This version of Kit requires kennembed protocol 2. Apps built with Kit v0.66.0 require protocol 1, so update apps that share a server together. If a protocol 1 server owns the data directory, discovery alone returns `ErrNotFound`. When given an executable, `Endpoint` reports the incompatible server's PID so you can stop it before starting the new server.
+
+Set `embedlocal.Options.Model` to `embedlocal.VisionModel` for image chat. Discovery reports the PID if the running server lacks that capability.
+
+## Reading an image
+
+Installing `VisionModel` requires a bundle newer than v0.3.0, so installs fail with `does not support image chat` until a newer kennembed release is adopted.
+
+Run `kennembed --resolve-model Qwen/Qwen3-VL-2B-Instruct-GGUF:Q8_0` to download the reader and its image projector (about 2.3 GB). The command prints both paths. The first chat request also downloads missing files.
+
+Send `POST /v1/chat/completions` with that model name and one `user` message. Set `content` to an array with one `text` part followed by one `image_url` part. Use a base64 JPEG or PNG data URL in `image_url.url` (20 MiB, 4,194,304 pixels, and 4,096 pixels per edge at most). The server returns one answer without streaming. Set `max_completion_tokens` to change the default of 1,024 output tokens. The prompt, image, and answer share 8,192 tokens. The reader shares resident-model slots with text models; check the server release for its default limit.
 
 ## Paired text and image models
 
@@ -67,7 +77,7 @@ Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulk
   - Kennembed recognizes shortening recipes by the GGUF’s `general.name`. [Qwen3 Embedding](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) accepts 32 through the model’s output width. For example, use `"dimensions": 768` with the 1,024-dimensional 0.6B model.
   - For [Nomic Embed Text v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5#adjusting-dimensionality), shortening centers all 768 values before taking the prefix. This gives the same direction as LayerNorm followed by truncation and L2 normalization. Rebuild shortened Nomic indexes created with plain prefix truncation before querying them with this version. Full-width Nomic vectors are unchanged.
   - Other GGUFs, including files with unrecognized metadata, use prefix truncation. Check the model card for Matryoshka training before relying on shorter vectors for retrieval.
-- **Multiple models:** Requests for the same model share a single load and batching queue. By default the server keeps one model in memory. Raise [`max_resident_models`](#limit-work-on-a-shared-machine) if you switch between models often.
+- **Multiple models:** Requests for the same model share a single load and batching queue. By default the pinned server keeps one model in memory. Raise [`max_resident_models`](#limit-work-on-a-shared-machine) if you switch between models often.
 
 ### Model references
 
