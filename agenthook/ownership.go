@@ -283,6 +283,37 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 	return false
 }
 
+// ManagedBy returns the manager declared by a native hook entry and its
+// enclosing matcher group, or an empty string if neither declares one. Pass
+// the decoded entry as hook and its group as group; group may be nil. Shell
+// comments take precedence over the entry's _managedBy field, which takes
+// precedence over the group's. Antigravity on Windows ignores shell comments.
+// This does not consult ownership sidecars, so an
+// empty result does not establish that a hook belongs to the caller.
+// Hermes scalar manager values are converted to text; YAML null becomes "null".
+// Script profiles own their module and do not use manager tags.
+func ManagedBy(agent Agent, hook, group map[string]any) (string, error) {
+	spec, ok := profiles[agent]
+	if !ok {
+		return "", fmt.Errorf("unsupported agent hook integration %q", agent)
+	}
+	var text hookText
+	switch spec.format {
+	case formatNestedJSON:
+		text = nestedText(hook)
+	case formatDirectJSON:
+		text = directText(hook)
+	case formatHermesYAML:
+		command, _ := hook["command"].(string)
+		text = shellText(command)
+	case formatAgyJSON:
+		text = agyText(hook)
+	case formatScript:
+		return "", nil
+	}
+	return managedBy(text, managerFields(agent, hook), group), nil
+}
+
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"
 // comment on one of text's shell commands, never an exec-form argument, or
 // else by a "<manager>:<entry>" _managedBy key on the hook entry or its
