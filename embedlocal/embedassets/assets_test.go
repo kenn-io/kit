@@ -377,10 +377,9 @@ func TestBundleAsset(t *testing.T) {
 				tag, repo = "kennembed%2F"+BundleTag, "kenn-io/kit"
 			}
 			wantFiles := NativeFilesFor(tc.goos, tc.goarch)
-			if BundleTag == "v0.3.0" {
-				wantFiles = slices.DeleteFunc(wantFiles, func(name string) bool { return strings.Contains(name, "mtmd") })
-			}
-			assert.Equal(t, wantFiles, bundle.NativeFiles)
+			assert.NotContains(t, strings.Join(wantFiles, ","), "mtmd")
+			manifestFiles := slices.DeleteFunc(slices.Clone(bundle.NativeFiles), func(name string) bool { return strings.Contains(name, "mtmd") })
+			assert.Equal(t, wantFiles, manifestFiles)
 			assert.Equal(t, "https://github.com/"+repo+"/releases/download/"+tag+"/"+wantName, asset.URL)
 			assert.Positive(t, asset.Size)
 			assert.NotEmpty(t, bundle.NativeFiles)

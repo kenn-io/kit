@@ -674,7 +674,7 @@ func selectBundle(dir, model string) (string, bool, bool, error) {
 		}
 		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			files := slices.DeleteFunc(embedassets.NativeFiles(), isMTMD)
+			files := embedassets.NativeFiles()
 			if !entry.IsDir() || checkBundleFiles(candidate, files) != nil {
 				continue
 			}

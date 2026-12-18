@@ -121,7 +121,7 @@ func NativeFilesFor(goos, goarch string) []string {
 	names := ortNativeFilesFor(goos)
 	switch goos {
 	case "darwin":
-		return append(names, "libkennembed-hf.dylib", "libllama-common.1.dylib", "libmtmd.1.dylib", "libllama.1.dylib",
+		return append(names, "libkennembed-hf.dylib", "libllama-common.1.dylib", "libllama.1.dylib",
 			"libggml.1.dylib", "libggml-base.1.dylib", "libggml-cpu.1.dylib",
 			"libggml-blas.1.dylib", "libggml-metal.1.dylib", "libggml-rpc.1.dylib")
 	case "windows":
@@ -129,14 +129,14 @@ func NativeFilesFor(goos, goarch string) []string {
 		if goarch == "arm64" {
 			cpu = "ggml-cpu.dll"
 		}
-		return append(names, "onnxruntime_providers_shared.dll", "kennembed-hf.dll", "llama-common.dll", "mtmd.dll",
+		return append(names, "onnxruntime_providers_shared.dll", "kennembed-hf.dll", "llama-common.dll",
 			"llama.dll", "ggml.dll", "ggml-base.dll", cpu, "ggml-vulkan.dll", "libomp.dll")
 	default:
 		cpu := "libggml-cpu-x64.so"
 		if goarch == "arm64" {
 			cpu = "libggml-cpu-armv8.0_1.so"
 		}
-		return append(names, "libonnxruntime_providers_shared.so", "libkennembed-hf.so", "libllama-common.so.1", "libmtmd.so.1",
+		return append(names, "libonnxruntime_providers_shared.so", "libkennembed-hf.so", "libllama-common.so.1",
 			"libllama.so.1", "libggml.so.1", "libggml-base.so.1", cpu, "libggml-vulkan.so", "libgomp.so.1")
 	}
 }

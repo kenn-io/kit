@@ -351,7 +351,7 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDef
 		}
 		return "", ErrNotFound
 	}
-	if wantDefault != "" && available.Default != wantDefault {
+	if model != FaceModel && wantDefault != "" && available.Default != wantDefault {
 		return "", &DefaultModelError{PID: rec.PID, Running: available.Default, Want: wantDefault}
 	}
 	return base, nil

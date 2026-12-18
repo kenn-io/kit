@@ -45,6 +45,7 @@ func TestEndpointRefusesServerWithOtherDefault(t *testing.T) {
 		{name: "alias matches nomic", want: "nomic-embed-text", running: embedassets.DefaultTextHFRef},
 		{name: "other default", want: "org/a:Q8_0", running: "org/b:Q8_0", refused: true},
 		{name: "vision with other default", model: VisionModel, want: "org/a:Q8_0", running: "org/b:Q8_0", refused: true},
+		{name: "face with other default", model: FaceModel, want: "org/a:Q8_0", running: "org/b:Q8_0"},
 		{name: "unset accepts any", want: "", running: "org/b:Q8_0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,7 +56,7 @@ func TestEndpointRefusesServerWithOtherDefault(t *testing.T) {
 				case "/api/ping":
 					ping.ServeHTTP(w, r)
 				case "/v1/models":
-					assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{TextModel, VisionModel}, "default": tc.running}))
+					assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{TextModel, VisionModel, FaceModel}, "default": tc.running}))
 				default:
 					http.NotFound(w, r)
 				}
