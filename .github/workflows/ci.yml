@@ -25,60 +25,6 @@ env:
   GOWORK: "off"
 
 jobs:
-  changes:
-    if: github.event_name != 'workflow_dispatch'
-    runs-on: namespace-profile-linux-4cpu
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      groups: ${{ steps.pr.outputs.groups || steps.push.outputs.changes }}
-      all: ${{ steps.pr.outputs.all }}
-    env:
-      # Keep in sync with the release bundle paths in kennembed-pr.yml.
-      FILTERS: |
-        kennembed:
-          - '.github/workflows/kennembed-pr.yml'
-          - '.github/workflows/kennembed.yml'
-          - '.github/workflows/ci-pr.yml'
-          - '.github/workflows/ci.yml'
-          - '.github/scripts/stage-onnx.py'
-          - '.github/scripts/stage-embed-test.go'
-          - '.github/licenses/**'
-          - 'kennembed/**'
-          - '.github/scripts/kennembed-pins.go'
-          - 'embedlocal/**'
-          - 'embedclient/**'
-          - 'embedconfig/**'
-          - 'embedmodel/**'
-          - 'internal/embedassets/**'
-          - 'internal/embedgpu/**'
-          - 'internal/embedtest/**'
-          - 'internal/binaryprobe/**'
-          - 'go.mod'
-          - 'go.sum'
-          - 'Makefile'
-    steps:
-      - uses: kenn-io/actions/changes@main
-        if: github.event_name == 'pull_request'
-        id: pr
-        with:
-          filters: ${{ env.FILTERS }}
-      # The shared action runs all jobs on pushes. Compare the full push
-      # against its previous tip with the same underlying filter instead.
-      - uses: actions/checkout@v7.0.1
-        if: github.event_name == 'push'
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: step-security/paths-filter@v4.0.3
-        if: github.event_name == 'push'
-        id: push
-        with:
-          base: ${{ github.ref }}
-          filters: ${{ env.FILTERS }}
-
   hygiene:
     name: Go hygiene
     runs-on: namespace-profile-linux-4cpu
@@ -105,16 +51,9 @@ jobs:
       - name: Check go.mod is tidy
         run: |
           go mod tidy -diff
-          go -C kennembed mod tidy -diff
 
       - name: Run golangci-lint
         run: make lint
-
-      - name: Check for breaking kennembed HTTP changes
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
-        run: make openapi-breaking
 
       - name: Check Markdown metadata
         if: github.event_name == 'pull_request'
@@ -127,11 +66,8 @@ jobs:
           GOOS: windows
         run: |
           ./custom-gcl run ./...
-          (cd kennembed && ../custom-gcl run ./...)
           go build ./...
-          go -C kennembed build ./...
           go vet ./...
-          go -C kennembed vet ./...
 
   test:
     name: Go tests (${{ matrix.os }}${{ matrix.shard == 'managed' && format(', git/managed {0}/{1}', matrix.part, matrix.parts) || '' }})
@@ -226,7 +162,6 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: |
           go build ./...
-          go -C kennembed build ./...
 
       - name: Run tests
         if: matrix.os != 'windows-latest'
@@ -267,15 +202,6 @@ jobs:
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "gotestsum/$($env:GOTESTSUM_SUITE).json" --rerun-fails=2 --rerun-fails-report "gotestsum/$($env:GOTESTSUM_SUITE)-reruns.txt" --packages $packages -- @testArgs
           exit $LASTEXITCODE
 
-      - name: Run kennembed tests
-        if: matrix.shard == 'regular'
-        shell: bash
-        run: |
-          # Kit pins gotestsum, but the tests must run from the nested module.
-          go build -o gotestsum/ gotest.tools/gotestsum
-          cd kennembed
-          ../gotestsum/gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile "../gotestsum/${GOTESTSUM_SUITE}-kennembed.json" --rerun-fails=2 --rerun-fails-report "../gotestsum/${GOTESTSUM_SUITE}-kennembed-reruns.txt" --packages "./..." -- -count=1
-
       - name: Save Go cache
         if: matrix.own-go-cache && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
@@ -311,7 +237,6 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: |
           go vet ./...
-          go -C kennembed vet ./...
 
   stress:
     name: Changed tests, repeated
@@ -609,67 +534,3 @@ jobs:
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
-
-  embedserver:
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'kennembed')) }}
-    name: Local embedding parity (${{ matrix.os }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 14
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: linux
-            runner: namespace-profile-linux-4cpu
-          - os: macos
-            runner: namespace-profile-mac-6cpu
-          - os: windows
-            runner: windows-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Cache verified model and runtime
-        uses: actions/cache@v6.1.0
-        with:
-          path: ${{ runner.temp }}/embedserver
-          key: embedserver-${{ runner.os }}-${{ runner.arch }}-ort-1.32.0-llama-b13171-libgomp-16.2.0-gguf-f7af6f66-vision-53b4287e-faces-af6d057c-f12e1279-${{ hashFiles('.github/scripts/stage-onnx.py', 'kennembed/embedserver/hfshim/*', 'kennembed/embedserver/testdata/faces/*') }}-nuget
-      - name: Stage ONNX Runtime 1.32.0
-        shell: python
-        run: |
-          import os, pathlib, subprocess
-          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'embedserver' / 'bundle'
-          library = subprocess.check_output(['python', '.github/scripts/stage-onnx.py', '--output', str(root)], text=True).strip()
-          with open(os.environ['GITHUB_ENV'], 'a') as env:
-              env.write('KIT_EMBED_TEST_DIR=' + str(root.parent / 'model') + '\n')
-              env.write('KIT_EMBED_TEST_LIBRARY=' + library + '\n')
-      - name: Stage verified model and photograph fixtures
-        shell: bash
-        run: .github/actions/kit-retry/kit-retry 3 5 go run .github/scripts/stage-embed-test.go
-      - name: Run focused tests and native parity
-        env:
-          KIT_EMBED_TEST_REQUIRE_HF_SHIM: "1"
-        run: make test-embedserver GOTESTSUM_SUITE=embedserver-${{ matrix.os }}
-      - name: Upload gotestsum results
-        if: failure() || github.run_attempt > 1 || hashFiles(format('gotestsum/embedserver-{0}-reruns.txt', matrix.os)) != ''
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: gotestsum-embedserver-${{ matrix.os }}-attempt-${{ github.run_attempt }}
-          path: gotestsum/*.json
-          retention-days: 14
-          if-no-files-found: ignore
-      - name: Compile six targets without CGo
-        if: matrix.os == 'linux'
-        shell: python
-        run: |
-          import os, pathlib, subprocess
-          output = pathlib.Path(os.environ['RUNNER_TEMP']) / 'kennembed-build'
-          for target in ('linux', 'darwin', 'windows'):
-              for arch in ('amd64', 'arm64'):
-                  env = dict(os.environ, GOOS=target, GOARCH=arch, CGO_ENABLED='0')
-                  subprocess.run(['go', '-C', 'kennembed', 'build', '-o', str(output), './cmd/kennembed'], env=env, check=True)

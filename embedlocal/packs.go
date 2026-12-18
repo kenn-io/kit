@@ -7,9 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"go.kenn.io/kit/internal/binaryprobe"
-	"go.kenn.io/kit/internal/embedassets"
-	"go.kenn.io/kit/internal/embedgpu"
+	"go.kenn.io/kit/embedlocal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedgpu"
 )
 
 type packPlan struct {
@@ -23,14 +22,14 @@ type packPlan struct {
 func probeBundleGPU(ctx context.Context, bundle string) (embedgpu.Report, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := binaryprobe.Run(probeCtx, filepath.Join(bundle, embedassets.ExecutableName()), []string{"--probe-gpu"})
+	report, err := embedgpu.Run(probeCtx, filepath.Join(bundle, embedassets.ExecutableName()), []string{"--probe-gpu"})
 	if err != nil {
 		if ctx.Err() != nil {
 			return embedgpu.Report{}, ctx.Err()
 		}
 		return embedgpu.Report{}, err
 	}
-	return embedgpu.DecodeReport(out)
+	return report, nil
 }
 
 func planPacksFromList(bundle string, packs []embedassets.GPUPack) packPlan {

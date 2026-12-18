@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/fslink"
-	"go.kenn.io/kit/internal/embedassets"
 )
 
 // Service identifies the shared embeddings server and its runtime records.

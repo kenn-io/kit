@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 func TestTextModels(t *testing.T) {

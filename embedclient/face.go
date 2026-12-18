@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 const (

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 // Status describes shared local files and Ollama independently of app settings.
