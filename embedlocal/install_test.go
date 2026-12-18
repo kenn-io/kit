@@ -850,7 +850,7 @@ func TestInstallVisionNeedsChatBundle(t *testing.T) {
 			}
 			status, inspectErr := Inspect(t.Context(), Options{DataDir: dir, Model: VisionModel})
 			_, installErr := Install(t.Context(), InstallOptions{DataDir: dir, Model: VisionModel})
-			if !slices.ContainsFunc(pinnedNativeFiles(t), isMTMD) {
+			if !slices.ContainsFunc(pinnedNativeFiles(t), func(n string) bool { return strings.Contains(n, "mtmd") }) {
 				require.ErrorContains(t, inspectErr, "does not support image chat")
 				assert.ErrorContains(t, installErr, "does not support image chat")
 				return
