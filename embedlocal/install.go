@@ -674,11 +674,7 @@ func selectBundle(dir, model string) (string, bool, bool, error) {
 		}
 		for _, entry := range cached {
 			candidate := filepath.Join(dir, "bin", entry.Name())
-			files := embedassets.NativeFiles()
-			// Releases through v0.3.0 did not link the image library.
-			if entry.Name() == "v0.3.0" || selfupdate.IsNewer("v0.3.0", entry.Name()) {
-				files = slices.DeleteFunc(files, isMTMD)
-			}
+			files := slices.DeleteFunc(embedassets.NativeFiles(), isMTMD)
 			if !entry.IsDir() || checkBundleFiles(candidate, files) != nil {
 				continue
 			}

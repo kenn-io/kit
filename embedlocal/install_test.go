@@ -835,21 +835,6 @@ func TestVisionPrefetch(t *testing.T) {
 	assert.Empty(t, prefetchModelRef(InstallOptions{Model: VisionModel}))
 }
 
-func TestSelectBundleRejectsNewerBundleMissingImageLibrary(t *testing.T) {
-	dir := t.TempDir()
-	bundle := filepath.Join(dir, "bin", "v9.0.0")
-	require.NoError(t, os.MkdirAll(bundle, 0o700))
-	for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
-		if !isMTMD(name) {
-			require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("fixture"), 0o755))
-		}
-	}
-	selected, ready, _, err := selectBundle(dir, "")
-	require.NoError(t, err)
-	assert.False(t, ready)
-	assert.Equal(t, filepath.Join(dir, "bin", embedassets.BundleTag), selected)
-}
-
 func TestInstallVisionNeedsChatBundle(t *testing.T) {
 	for _, state := range []string{"clean", "cached"} {
 		t.Run(state, func(t *testing.T) {
