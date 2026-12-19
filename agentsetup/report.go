@@ -74,13 +74,15 @@ func (r Report) WriteText(w io.Writer, checkCommand string) error {
 			detail = fmt.Sprintf("%s in %s", count(row.HookCount, "hook"), homePath(row.ConfigPath))
 		case row.State != StateOK:
 			failures++
+			detail = textCell(detail)
 			if row.HookCount > 0 {
 				detail = fmt.Sprintf("%s: %s", count(row.HookCount, "hook"), detail)
 			}
-			if row.NextStep != "" && detail != "" {
+			nextStep := textCell(row.NextStep)
+			if nextStep != "" && detail != "" {
 				detail += ": "
 			}
-			detail += row.NextStep
+			detail += nextStep
 		}
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", textCell(row.AgentName), textCell(row.Piece), textCell(state), textCell(detail)); err != nil {
 			return err
@@ -101,8 +103,11 @@ func (r Report) WriteText(w io.Writer, checkCommand string) error {
 }
 
 func textCell(s string) string {
-	flattened := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ", "\v", " ", "\f", " ", "\xff", " ").Replace(s)
-	return termtext.SanitizeLine(flattened)
+	// Keep newlines intact while stripping terminal escapes so an unterminated
+	// OSC/DCS/APC/PM/SOS sequence stops at the newline instead of swallowing
+	// later lines, then flatten all cell whitespace to spaces.
+	preserved := strings.NewReplacer("\r", " ", "\v", " ", "\f", " ", "\xff", " ").Replace(s)
+	return strings.NewReplacer("\n", " ", "\t", " ").Replace(termtext.SanitizeBlock(preserved))
 }
 
 func count(n int, noun string) string {

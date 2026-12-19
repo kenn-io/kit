@@ -493,6 +493,7 @@ func TestRenderOptions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, lines)
 }
+
 func TestTerminalRendererDeeplyNestedBlockquotesStayLinear(t *testing.T) {
 	input := strings.Repeat("> ", 70) + "hello\n"
 	lines, err := RenderLines(input, Options{Width: 40})
