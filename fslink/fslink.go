@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -188,10 +189,12 @@ func OpenRoot(path string) (*os.Root, error) {
 	if beforeOpenRootReopen != nil {
 		beforeOpenRootReopen(path)
 	}
-	// Trailing separator requires the kernel to open a directory (returning
-	// ENOTDIR without blocking if a FIFO was swapped into path).
+	// On Unix, a trailing separator requires the kernel to open a directory
+	// (returning ENOTDIR without blocking if a FIFO was swapped into path).
+	// On Windows, appending a separator to a drive-relative path like "C:"
+	// would change it to the drive root "C:\", so keep path unchanged there.
 	rootPath := path
-	if !strings.HasSuffix(rootPath, string(os.PathSeparator)) {
+	if runtime.GOOS != "windows" && !strings.HasSuffix(rootPath, string(os.PathSeparator)) {
 		rootPath += string(os.PathSeparator)
 	}
 	root, err := os.OpenRoot(rootPath)
