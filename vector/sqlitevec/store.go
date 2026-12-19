@@ -431,6 +431,7 @@ SELECT gen_key FROM %s
 // QueryGeneration runs a nearest-neighbor search within gen's vec0 table
 // under gen's metric and maps each neighbor back to its document and chunk.
 // Score follows vector.Metric.ScoreFromDistance so higher is more similar.
+// limit must be positive.
 //
 // A hit is returned only when its source row still exists and gen's
 // coverage of that row is current — the same coveredPredicate that drives
@@ -460,6 +461,9 @@ func (s *Store[K, G]) queryGenerationSQL(layout generationLayout, scanned bool) 
 }
 
 func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.Vector, limit int) ([]vector.Hit[K], error) {
+	if limit <= 0 {
+		return nil, errors.New("sqlitevec: query limit must be positive")
+	}
 	layout, queryArgs, scanned, err := s.prepareQuery(ctx, gen, query, limit)
 	if err != nil {
 		return nil, err

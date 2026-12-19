@@ -264,20 +264,24 @@ func (o batchOptions) effectiveBatchSize(chunkCount int) int {
 	return min(batchSize, o.maxBatchTokens/o.inputTokenUpperBound)
 }
 
-// validateVector rejects vectors that would poison cosine distance: any
-// non-finite component, or a vector whose norm is zero. chunk is the global
-// chunk index reported in the error.
+// validateVector rejects vectors that would poison float32 cosine distance:
+// any non-finite component, or a vector whose float32 squared norm underflows
+// to zero or overflows to infinity. chunk is the global chunk index reported
+// in the error.
 func validateVector(v []float32, chunk int) error {
-	var squaredNorm float64
+	var squaredNorm float32
 	for component, value := range v {
 		f := float64(value)
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return &InvalidVectorError{Chunk: chunk, Component: component, Reason: "non-finite component"}
 		}
-		squaredNorm += f * f
+		squaredNorm += value * value
 	}
 	if squaredNorm == 0 {
 		return &InvalidVectorError{Chunk: chunk, Component: -1, Reason: "zero norm"}
+	}
+	if math.IsInf(float64(squaredNorm), 0) {
+		return &InvalidVectorError{Chunk: chunk, Component: -1, Reason: "non-finite norm"}
 	}
 	return nil
 }
