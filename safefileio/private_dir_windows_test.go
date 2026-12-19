@@ -626,3 +626,68 @@ func TestPrivateWindowsACLUnderGCPressure(t *testing.T) {
 		require.NoError(t, err, "worker %d", worker)
 	}
 }
+
+func TestCreateWindowsPrivateDirBlocksParentInheritanceAtCreation(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	parent := filepath.Join(t.TempDir(), "shared-parent")
+	require.NoError(EnsurePrivateDir(parent))
+	parentHandle, err := openWindowsDir(parent)
+	require.NoError(err)
+	defer func() { _ = windows.CloseHandle(parentHandle) }()
+
+	userSID, err := currentWindowsUserSID()
+	require.NoError(err)
+	world, err := windows.CreateWellKnownSid(windows.WinWorldSid)
+	require.NoError(err)
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	worldRead := allowFullControl(&pinner, world, windows.TRUSTEE_IS_WELL_KNOWN_GROUP, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+	worldRead.AccessPermissions = windows.FILE_GENERIC_READ
+	parentACL, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{
+		allowFullControl(&pinner, userSID, windows.TRUSTEE_IS_USER, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT),
+		worldRead,
+	}, nil)
+	require.NoError(err)
+	require.NoError(restrictWindowsDir(parentHandle, parentACL))
+
+	hasWorldACE := func(path string) (protected, hasWorld bool) {
+		descriptor, secErr := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		require.NoError(secErr)
+		control, _, ctrlErr := descriptor.Control()
+		require.NoError(ctrlErr)
+		dacl, _, daclErr := descriptor.DACL()
+		require.NoError(daclErr)
+		require.NotNil(dacl)
+		for i := range dacl.AceCount {
+			var ace *windows.ACCESS_ALLOWED_ACE
+			require.NoError(windows.GetAce(dacl, uint32(i), &ace))
+			require.NotNil(ace)
+			if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && world.Equals((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+				hasWorld = true
+			}
+		}
+		return control&windows.SE_DACL_PROTECTED != 0, hasWorld
+	}
+
+	// Confirm the parent's inheritable ACE reaches an ordinary os.Mkdir child.
+	plain := filepath.Join(parent, "plain")
+	require.NoError(os.Mkdir(plain, 0o700))
+	plainProtected, plainHasWorld := hasWorldACE(plain)
+	require.False(plainProtected)
+	require.True(plainHasWorld, "parent directory must propagate inheritable Everyone read access")
+
+	// createWindowsPrivateDir must block inheritance and exclude Everyone at creation,
+	// before EnsurePrivateDir runs any post-creation DACL repair.
+	for _, child := range []string{
+		filepath.Join(parent, "direct-child"),
+		filepath.Join(parent, "nested", "leaf-child"),
+	} {
+		require.NoError(createWindowsPrivateDir(child, userSID))
+		protected, hasWorld := hasWorldACE(child)
+		assert.True(protected, "%s must have SE_DACL_PROTECTED at creation", child)
+		assert.False(hasWorld, "%s must not inherit Everyone read access", child)
+		require.NoError(ValidatePrivateDirForWrite(child))
+	}
+}

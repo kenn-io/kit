@@ -205,3 +205,22 @@ func renameInTree(t *testing.T, dir, name string) {
 	t.Helper()
 	require.NoError(t, os.Rename(filepath.Join(dir, name), filepath.Join(dir, "link")))
 }
+
+func TestOpenRootDriveRelativeCurrentDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "marker.txt"), []byte("ok"), 0o600))
+	vol := filepath.VolumeName(dir)
+	if len(vol) != 2 || vol[1] != ':' {
+		t.Skipf("temp dir %q has no drive letter volume", dir)
+	}
+	t.Chdir(dir)
+
+	root, err := fslink.OpenRoot(vol)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	data, err := root.ReadFile("marker.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", string(data))
+}

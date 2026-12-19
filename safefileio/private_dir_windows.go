@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"unsafe"
 
@@ -41,7 +42,15 @@ func ensurePrivateDir(path string, keepMatching bool) error {
 	if err := rejectWindowsReparsePoint(path); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(path, 0o700); err != nil {
+	userSID, err := currentWindowsUserSID()
+	if err != nil {
+		return err
+	}
+	ownerSID, err := currentWindowsOwnerSID()
+	if err != nil {
+		return err
+	}
+	if err := createWindowsPrivateDir(path, userSID); err != nil {
 		return err
 	}
 	if err := rejectWindowsReparsePoint(path); err != nil {
@@ -59,14 +68,6 @@ func ensurePrivateDir(path string, keepMatching bool) error {
 		return err
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
-	userSID, err := currentWindowsUserSID()
-	if err != nil {
-		return err
-	}
-	ownerSID, err := currentWindowsOwnerSID()
-	if err != nil {
-		return err
-	}
 	if err := verifyWindowsDirHandle(path, handle, userSID, ownerSID); err != nil {
 		return err
 	}
@@ -78,6 +79,32 @@ func ensurePrivateDir(path string, keepMatching bool) error {
 		return nil
 	}
 	return restrictWindowsDir(handle, acl)
+}
+
+func createWindowsPrivateDir(path string, userSID *windows.SID) error {
+	clean := filepath.Clean(path)
+	if parent := filepath.Dir(clean); parent != clean && parent != "." {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return err
+		}
+	}
+	path16, err := winpath.UTF16Ptr(path)
+	if err != nil {
+		return err
+	}
+	attrs, err := privateSecurityAttributes(userSID, windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT)
+	if err != nil {
+		return fmt.Errorf("build private security descriptor for %s: %w", path, err)
+	}
+	if err := windows.CreateDirectory(path16, attrs); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		// Volume roots and some existing directories return ERROR_ACCESS_DENIED;
+		// allow existing directories through to the validation step below.
+		if info, statErr := os.Lstat(path); statErr == nil && info.IsDir() {
+			return nil
+		}
+		return &os.PathError{Op: "mkdir", Path: path, Err: err}
+	}
+	return nil
 }
 
 func windowsDirDACLMatches(handle windows.Handle, acl *windows.ACL) bool {
