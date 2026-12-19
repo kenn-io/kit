@@ -506,3 +506,24 @@ func TestTerminalRendererDeeplyNestedBlockquotesStayLinear(t *testing.T) {
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(altLines), 120)
 }
+
+func TestStripHTMLTags(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "simple tags", in: "<div>hello <b>world</b></div>", want: "hello world"},
+		{name: "quoted greater-than in attribute", in: `<a title="a > b" data-x='c > d'>link</a>`, want: "link"},
+		{name: "unterminated quote leaves tag literal", in: `<a title="unterminated>text`, want: `<a title="unterminated>text`},
+		{name: "repeated unterminated openers", in: strings.Repeat("<a", 500) + "tail", want: strings.Repeat("<a", 500) + "tail"},
+		{name: "unterminated openers before closed tag", in: strings.Repeat("<a", 500) + "<span>ok</span>", want: "ok"},
+		{name: "comment and processing instruction", in: "<!-- note --><?pi x?>visible", want: "visible"},
+		{name: "closing tag requires alpha", in: "</1>keep</p>", want: "</1>keep"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, stripHTMLTags(tc.in))
+		})
+	}
+}

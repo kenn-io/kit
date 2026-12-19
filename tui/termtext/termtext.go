@@ -62,6 +62,15 @@ func sanitize(s string, singleLine, preserveSGR bool) string {
 		}
 
 		if isEscapeSequence(seq) {
+			if nextState != ansi.NormalState && isStringEscape(seq) {
+				// Bound unterminated OSC/DCS/APC/PM/SOS sequences at the first
+				// newline so trailing lines cannot be swallowed.
+				if nl := strings.IndexByte(seq, '\n'); nl >= 0 {
+					s = s[nl:]
+					state = ansi.NormalState
+					continue
+				}
+			}
 			if preserveSGR && isSGR(seq, nextState) {
 				b.WriteString(seq)
 			}
@@ -79,7 +88,11 @@ func sanitize(s string, singleLine, preserveSGR bool) string {
 func isEscapeSequence(seq string) bool {
 	return ansi.HasEscPrefix(seq) ||
 		ansi.HasCsiPrefix(seq) ||
-		ansi.HasOscPrefix(seq) ||
+		isStringEscape(seq)
+}
+
+func isStringEscape(seq string) bool {
+	return ansi.HasOscPrefix(seq) ||
 		ansi.HasDcsPrefix(seq) ||
 		ansi.HasSosPrefix(seq) ||
 		ansi.HasPmPrefix(seq) ||

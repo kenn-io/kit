@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -691,13 +692,17 @@ func pageRunProblems(id pack.BlobID, raw []byte, c pageRunCheck) []string {
 		return nil
 	}
 	segment := raw[c.run.BlobOffset : c.run.BlobOffset+length]
+	hashPages := uint64(len(c.hashes)) / pageHashSize
 	var problems []string
 	for i := range uint64(c.run.PageCount) {
+		if c.run.StartPage > math.MaxUint64-i {
+			break
+		}
 		p := c.run.StartPage + i
 		// A run reaching past the hash table means the two maps disagree on
 		// geometry, which checkPageMapCoverage/checkHashMapChain already
 		// flagged against the manifest; there is no hash to compare here.
-		if (p+1)*pageHashSize > uint64(len(c.hashes)) {
+		if p >= hashPages {
 			break
 		}
 		h := PageHash(segment[i*uint64(c.pageSize) : (i+1)*uint64(c.pageSize)])

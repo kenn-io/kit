@@ -300,8 +300,10 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 	return hits, false, nil
 }
 
-// ReadChunks reads stored vectors for docs in gen. Duplicate keys are
-// deduplicated before reading. Missing documents or reclaimed storage are
+// ReadChunks reads raw stored vectors for docs in gen without joining the
+// documents or stamps tables; callers must pair it with current document
+// lookups when stale or deleted documents must be excluded. Duplicate keys are
+// deduplicated before reading. Missing chunk rows or reclaimed storage are
 // absent from the returned map. Values reflect the half-precision vectors
 // pgvector stores.
 func (s *Store[K, G]) ReadChunks(ctx context.Context, gen G, docs []K) (map[K][]vector.ChunkVector, error) {
@@ -327,10 +329,12 @@ func (s *Store[K, G]) ReadChunks(ctx context.Context, gen G, docs []K) (map[K][]
 	return result, nil
 }
 
-// ReadChunksTx reads stored vectors for docs in gen inside the caller's read
-// transaction so catalog lookups and chunk reads share one snapshot. Duplicate
-// keys are deduplicated before reading. Missing documents or reclaimed storage
-// (visible to tx's snapshot) are absent from the returned map.
+// ReadChunksTx reads raw stored vectors for docs in gen inside the caller's
+// read transaction so catalog lookups and chunk reads share one snapshot. Like
+// ReadChunks, it does not join the documents or stamps tables and may return
+// rows for stale or deleted documents. Duplicate keys are deduplicated before
+// reading. Missing chunk rows or reclaimed storage (visible to tx's snapshot)
+// are absent from the returned map.
 //
 // In default per-generation storage, this acquires ACCESS SHARE on the
 // generation's chunk table until tx ends. Under REPEATABLE READ, if another

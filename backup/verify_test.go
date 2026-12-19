@@ -790,3 +790,33 @@ func TestVerifyDetectsHashMapGeometryMismatch(t *testing.T) {
 	}
 	assert.True(found, "full verify must flag the hash-map geometry mismatch")
 }
+
+func TestPageRunProblemsDoesNotOverflowStartPage(t *testing.T) {
+	id := pack.ComputeBlobID([]byte("page-bytes"))
+	raw := make([]byte, 4096)
+	hashes := make([]byte, pageHashSize) // 1 page of zeros, will not match PageHash(raw)
+
+	// StartPage = (1<<60)-1 previously wrapped (p+1)*16 to 0 and panicked.
+	problems := pageRunProblems(id, raw, pageRunCheck{
+		run:      PageRun{StartPage: (uint64(1) << 60) - 1, PageCount: 1},
+		pageSize: 4096,
+		hashes:   hashes,
+	})
+	assert.Empty(t, problems)
+
+	// StartPage = 1<<60 previously wrapped p*16 to 0 and compared against page 0's hash.
+	problems = pageRunProblems(id, raw, pageRunCheck{
+		run:      PageRun{StartPage: uint64(1) << 60, PageCount: 1},
+		pageSize: 4096,
+		hashes:   hashes,
+	})
+	assert.Empty(t, problems)
+
+	// StartPage = ^uint64(0) with PageCount = 2 must not wrap StartPage+i to 0.
+	problems = pageRunProblems(id, make([]byte, 8192), pageRunCheck{
+		run:      PageRun{StartPage: ^uint64(0), PageCount: 2},
+		pageSize: 4096,
+		hashes:   hashes,
+	})
+	assert.Empty(t, problems)
+}
