@@ -210,3 +210,22 @@ func TestFrontmatterChanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "deleted files need no metadata")
 }
+
+func TestFrontmatterFixRefusesSymlinkOutsideRepo(t *testing.T) {
+	repo := gittest.NewRepoWithCommit(t)
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	require.NoError(t, os.WriteFile(outside, []byte("# Outside\n"), 0o600))
+	link := filepath.Join(repo.Root, "escape.md")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	repo.Run("add", "escape.md")
+	t.Chdir(repo.Root)
+
+	var stdout, stderr bytes.Buffer
+	_, err := runFrontmatter(t.Context(), []string{"-fix", "escape.md"}, &stdout, &stderr)
+	require.ErrorContains(t, err, "outside repository root")
+	data, readErr := os.ReadFile(outside)
+	require.NoError(t, readErr)
+	assert.Equal(t, "# Outside\n", string(data))
+}

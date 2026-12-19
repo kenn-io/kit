@@ -664,3 +664,14 @@ func TestDiscoverRejectsUnixSocketInSharedDirectory(t *testing.T) {
 	assert.False(t, found)
 	assert.Zero(t, hits.Load(), "probe must not dial a Unix socket in a world-writable directory")
 }
+
+func TestProbeRejectsOversizedPingResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"ok":true,"service":"%s"}`, strings.Repeat("a", 70<<10))
+	}))
+	t.Cleanup(srv.Close)
+
+	ep := daemon.Endpoint{Network: daemon.NetworkTCP, Address: listenerAddr(t, srv)}
+	_, err := daemon.Probe(t.Context(), ep, daemon.ProbeOptions{})
+	require.ErrorContains(t, err, "size limit")
+}

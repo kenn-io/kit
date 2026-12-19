@@ -83,7 +83,7 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 	}()
 
 	addRunner := runner.WithConfig("core.hooksPath", os.DevNull)
-	if _, _, err := addRunner.Run(ctx, repoPath, nil, "worktree", "add", "--detach", worktreeDir, ref); err != nil {
+	if _, _, err := addRunner.Run(ctx, repoPath, nil, "worktree", "add", "--detach", "--", worktreeDir, ref); err != nil {
 		_ = os.RemoveAll(worktreeDir)
 		return nil, fmt.Errorf("git worktree add: %w", err)
 	}
@@ -129,7 +129,7 @@ func (w *Worktree) Close(ctx context.Context) error {
 }
 
 func (w *Worktree) cleanup(ctx context.Context) error {
-	_, _, gitErr := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", w.Dir)
+	_, _, gitErr := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", "--", w.Dir)
 	rmErr := os.RemoveAll(w.Dir)
 	if gitErr != nil {
 		return gitErr

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -222,4 +224,25 @@ func TestDefaultSocketPathRejectsPathLikeServiceNames(t *testing.T) {
 			assert.Empty(t, daemon.DefaultSocketPath(service))
 		})
 	}
+}
+
+func TestHTTPClientRefusesRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/secret", http.StatusFound)
+	}))
+	t.Cleanup(redirector.Close)
+
+	ep := daemon.Endpoint{Network: daemon.NetworkTCP, Address: redirector.Listener.Addr().String()}
+	resp, err := doRequest(t, ep.HTTPClient(daemon.HTTPClientOptions{}), http.MethodGet, ep.BaseURL()+"/api/ping", "", nil)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	assert.Equal(t, http.StatusFound, resp.StatusCode)
+	assert.Zero(t, targetHits.Load(), "daemon HTTPClient must not follow redirects")
 }
