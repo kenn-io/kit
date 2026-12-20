@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 
 // DefaultPingPath is the conventional liveness endpoint used by Probe.
 const DefaultPingPath = "/api/ping"
+
+const maxPingResponseBytes = 64 << 10
 
 // PingInfo is the common identity returned by daemon ping endpoints. OK must
 // be true for a probe to succeed.
@@ -131,8 +134,15 @@ func probeHTTP(
 	if resp.StatusCode != http.StatusOK {
 		return PingInfo{}, nil, fmt.Errorf("daemon ping returned %d", resp.StatusCode)
 	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPingResponseBytes+1))
+	if err != nil {
+		return PingInfo{}, nil, fmt.Errorf("read daemon ping: %w", err)
+	}
+	if len(body) > maxPingResponseBytes {
+		return PingInfo{}, nil, errors.New("daemon ping response exceeds size limit")
+	}
 	var info PingInfo
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+	if err := json.Unmarshal(body, &info); err != nil {
 		return PingInfo{}, nil, fmt.Errorf("decode daemon ping: %w", err)
 	}
 	if !info.OK {

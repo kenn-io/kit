@@ -317,3 +317,12 @@ func TestListSubmodulePathsPreservesLiteralNamesWithoutShellExpansion(t *testing
 		})
 	}
 }
+
+func TestCreateTreatsDashPrefixedRefAsRefNotOption(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	// Without "--", git parses "--force" as a flag alongside "--detach" and
+	// creates a worktree on HEAD; with "--", git treats it as a ref name.
+	_, err := Create(t.Context(), repo.Root, "--force", Options{ParentDir: t.TempDir()})
+	require.ErrorContains(t, err, "invalid reference")
+}

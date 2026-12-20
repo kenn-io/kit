@@ -255,8 +255,20 @@ func checkFrontmatterFile(root, file string, fix bool, rules frontmatterRules, b
 	if err != nil {
 		return nil, false, err
 	}
-	// A Markdown symlink is fixed like any path: the file it names changes and
-	// the link stays.
+	// A Markdown symlink inside the repository is fixed like any path so the
+	// link stays intact; refuse symlinks resolving outside the repository root.
+	realRoot, err := pathresolve.EvalSymlinks(root)
+	if err != nil {
+		return nil, false, err
+	}
+	realTarget, err := pathresolve.EvalSymlinks(full)
+	if err != nil {
+		return nil, false, err
+	}
+	relTarget, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || !filepath.IsLocal(relTarget) {
+		return nil, false, fmt.Errorf("%s resolves outside repository root", file)
+	}
 	if err := atomicfile.WriteFile(full, updated, atomicfile.WithPreserveMode(), atomicfile.WithFollowLink()); err != nil {
 		return nil, false, err
 	}

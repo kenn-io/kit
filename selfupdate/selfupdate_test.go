@@ -2374,3 +2374,38 @@ func TestChecksumRetryStopsOnCorruptGzip(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchAndDownloadEnforceSizeBounds(t *testing.T) {
+	oldMeta := maxReleaseMetadataBytes
+	oldDownload := maxDownloadBytes
+	maxReleaseMetadataBytes = 128
+	maxDownloadBytes = 256
+	t.Cleanup(func() {
+		maxReleaseMetadataBytes = oldMeta
+		maxDownloadBytes = oldDownload
+	})
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest":
+			_, _ = fmt.Fprintf(w, `{"tag_name":"v1.0.0","body":"%s"}`, strings.Repeat("x", 256))
+		case "/asset":
+			_, _ = w.Write(bytes.Repeat([]byte("a"), 512))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := Client{
+		Owner:              "o",
+		Repo:               "r",
+		HTTPClient:         srv.Client(),
+		ReleaseManifestURL: srv.URL + "/manifest",
+	}
+
+	_, err := client.fetchReleaseManifest(t.Context())
+	require.ErrorContains(t, err, "exceeds 128 byte limit")
+
+	_, err = client.downloadFile(t.Context(), srv.URL+"/asset", filepath.Join(t.TempDir(), "asset"), 0, false, nil)
+	require.ErrorContains(t, err, "maximum allowed size")
+}

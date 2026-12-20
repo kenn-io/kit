@@ -271,9 +271,15 @@ type HTTPClientOptions struct {
 	DisableKeepAlives     bool
 }
 
-// HTTPClient returns a client configured to dial the endpoint.
+// HTTPClient returns a client configured to dial the endpoint. It refuses HTTP
+// redirects so requests cannot be sent to a different host.
 func (e Endpoint) HTTPClient(opts HTTPClientOptions) *http.Client {
-	client := &http.Client{Timeout: opts.Timeout}
+	client := &http.Client{
+		Timeout: opts.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	if e.IsUnix() {
 		client.Transport = &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

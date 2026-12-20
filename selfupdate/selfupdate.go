@@ -43,6 +43,12 @@ const (
 	legacyTarRegularType    = byte(0)
 )
 
+// Bounded response limits adjustable by package tests.
+var (
+	maxReleaseMetadataBytes int64 = 4 << 20
+	maxDownloadBytes        int64 = 1 << 30
+)
+
 var (
 	errNonHTTPSRedirect      = errors.New("redirect to non-HTTPS URL")
 	errChecksumAssetNotFound = errors.New("checksum asset not found")
@@ -1069,8 +1075,12 @@ func (c Client) fetchReleaseManifest(ctx context.Context) (*Release, error) {
 		return nil, fmt.Errorf("release manifest returned %s", resp.Status)
 	}
 
+	body, err := readLimited(resp.Body, maxReleaseMetadataBytes)
+	if err != nil {
+		return nil, err
+	}
 	var release Release
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+	if err := json.Unmarshal(body, &release); err != nil {
 		return nil, err
 	}
 	if release.TagName == "" {
@@ -1161,8 +1171,12 @@ func (c Client) fetchLatestReleaseFromAPI(ctx context.Context) (*Release, error)
 		return nil, fmt.Errorf("GitHub API returned %s", resp.Status)
 	}
 
+	body, err := readLimited(resp.Body, maxReleaseMetadataBytes)
+	if err != nil {
+		return nil, err
+	}
 	var release Release
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+	if err := json.Unmarshal(body, &release); err != nil {
 		return nil, err
 	}
 	return &release, nil
@@ -1329,6 +1343,10 @@ func (c Client) downloadFile(ctx context.Context, url, dest string, totalSize in
 			if totalSize > 0 && downloaded > totalSize {
 				_ = out.Close()
 				return "", fmt.Errorf("download exceeded expected size %d", totalSize)
+			}
+			if maxDownloadBytes > 0 && downloaded > maxDownloadBytes {
+				_ = out.Close()
+				return "", fmt.Errorf("download exceeded maximum allowed size %d", maxDownloadBytes)
 			}
 			if progress != nil {
 				progress(downloaded, totalSize)

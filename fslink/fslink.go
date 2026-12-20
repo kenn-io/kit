@@ -62,10 +62,11 @@ var (
 )
 
 // Classify reports the link kind of path's final component without
-// following it. Links in earlier components are followed. A missing path
+// following it. Links in earlier components are followed; a trailing
+// separator does not make Classify follow a final link. A missing path
 // returns an error wrapping fs.ErrNotExist.
 func Classify(path string) (Kind, error) {
-	return classify(path)
+	return classify(trimTrailingSeparators(path))
 }
 
 // IsLink reports whether path's final component is any kind of link.
@@ -85,7 +86,8 @@ func IsLink(path string) (bool, error) {
 // and other name-surrogate tags have no format Readlink can decode, so the
 // Kind alone decides whether Readlink succeeds.
 func Readlink(path string) (string, error) {
-	kind, err := Classify(path)
+	path = trimTrailingSeparators(path)
+	kind, err := classify(path)
 	if err != nil {
 		return "", err
 	}

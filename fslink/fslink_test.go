@@ -60,6 +60,26 @@ func TestClassifyIsLinkReadlink(t *testing.T) {
 			assert.Equal(target, got)
 		})
 	}
+	for _, maker := range dirLinkMakers() {
+		t.Run(maker.name+" with trailing separator", func(t *testing.T) {
+			assert := assert.New(t)
+			dir := newTree(t)
+			target := maker.create(t, dir, "link")
+			path := filepath.Join(dir, "link") + string(filepath.Separator)
+
+			kind, err := fslink.Classify(path)
+			require.NoError(t, err)
+			assert.Equal(maker.kind, kind)
+
+			isLink, err := fslink.IsLink(path)
+			require.NoError(t, err)
+			assert.True(isLink)
+
+			got, err := fslink.Readlink(path)
+			require.NoError(t, err)
+			assert.Equal(target, got)
+		})
+	}
 }
 
 func TestClassifyMissingPath(t *testing.T) {
