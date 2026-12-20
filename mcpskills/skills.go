@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -83,7 +84,7 @@ func New(config Config) (*Catalog, error) {
 		}
 		stored := storedGuide{
 			entry:   g.Entry,
-			uri:     "skill://" + config.App + "/" + g.Name + "/SKILL.md",
+			uri:     "skill://" + config.App + "/" + url.PathEscape(g.Name) + "/SKILL.md",
 			content: string(content),
 			digest:  fmt.Sprintf("sha256:%x", sha256.Sum256(content)),
 		}

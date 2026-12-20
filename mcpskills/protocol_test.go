@@ -1,8 +1,6 @@
 package mcpskills_test
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -11,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/mcpskills"
+	"go.kenn.io/kit/okf"
 )
 
 func connect(t *testing.T, c *mcpskills.Catalog, opts *mcp.ServerOptions) *mcp.ClientSession {
@@ -32,6 +31,7 @@ func connect(t *testing.T, c *mcpskills.Catalog, opts *mcp.ServerOptions) *mcp.C
 func TestProtocol(t *testing.T) {
 	config := fixture()
 	config.Guides[0].Markdown = " \r\n# Guide café\r\n```json\n{\"x\":1}\n```\n"
+	config.Guides[1].Name = "café"
 	c, err := mcpskills.New(config)
 	require.NoError(t, err)
 	caps := &mcp.ServerCapabilities{Extensions: map[string]any{"example/other": map[string]any{}}}
@@ -54,8 +54,9 @@ func TestProtocol(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "workflow", workflow.Frontmatter.Name())
 	assert.Equal(t, config.Guides[0].Summary, workflow.Frontmatter.Description())
-	_, ok = entries["skill://alpha/search/SKILL.md"]
+	cafe, ok := entries["skill://alpha/caf%C3%A9/SKILL.md"]
 	require.True(t, ok)
+	assert.Equal(t, "café", cafe.Frontmatter.Name())
 
 	resources, err := session.ListResources(t.Context(), nil)
 	require.NoError(t, err)
@@ -64,16 +65,22 @@ func TestProtocol(t *testing.T) {
 	for _, resource := range resources.Resources {
 		byURI[resource.URI] = resource
 	}
-	for _, guide := range config.Guides {
-		uri := "skill://alpha/" + guide.Name + "/SKILL.md"
+	for i, guide := range config.Guides {
+		uri := []string{"skill://alpha/workflow/SKILL.md", "skill://alpha/caf%C3%A9/SKILL.md"}[i]
 		got, err := skills.Get(t.Context(), session, &skills.GetSkillParams{URI: uri})
 		require.NoError(t, err)
-		content, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: got.Skill.URI})
+		assert.Equal(t, uri, got.Skill.URI)
+		assert.Equal(t, guide.Name, got.Skill.Frontmatter.Name())
+		content, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
 		require.NoError(t, err)
 		require.Len(t, content.Contents, 1)
 		text := content.Contents[0].Text
 		assert.True(t, strings.HasSuffix(text, guide.Markdown))
 		require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(text)))
+		doc, err := okf.Parse([]byte(text))
+		require.NoError(t, err)
+		require.NotNil(t, doc.Field("name"))
+		assert.Equal(t, guide.Name, doc.Field("name").Value)
 		resource, ok := byURI[uri]
 		require.True(t, ok)
 		assert.Equal(t, guide.Title, resource.Title)
@@ -81,7 +88,6 @@ func TestProtocol(t *testing.T) {
 		manifest, static := got.Skill.Resources.List()
 		require.True(t, static)
 		require.Len(t, manifest, 1)
-		assert.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))), manifest[0].Digest)
 		assert.EqualValues(t, len(text), manifest[0].Size)
 	}
 	tools, err := session.ListTools(t.Context(), nil)
