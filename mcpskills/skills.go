@@ -36,8 +36,8 @@ type Config struct {
 	Guides []Guide
 }
 type storedGuide struct {
-	entry        Entry
-	uri, content string
+	entry                Entry
+	uri, content, digest string
 }
 
 // Catalog is an immutable snapshot, safe to use concurrently on multiple servers.
@@ -85,6 +85,7 @@ func New(config Config) (*Catalog, error) {
 			entry:   g.Entry,
 			uri:     "skill://" + config.App + "/" + g.Name + "/SKILL.md",
 			content: string(content),
+			digest:  fmt.Sprintf("sha256:%x", sha256.Sum256(content)),
 		}
 		if err := skills.VerifySkillMD(stored.skill(), content); err != nil {
 			return nil, fmt.Errorf("guide %q: %w", g.Name, err)
@@ -99,7 +100,7 @@ func (g storedGuide) skill() *skills.Skill {
 		URI:         g.uri,
 		Frontmatter: skills.Frontmatter{"name": g.entry.Name, "description": g.entry.Summary},
 		Resources: skills.StaticResources(&skills.Resource{
-			URI: g.uri, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(g.content))), Size: int64(len(g.content)),
+			URI: g.uri, Digest: g.digest, Size: int64(len(g.content)),
 		}),
 	}
 }
