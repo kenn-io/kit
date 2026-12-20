@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -45,12 +44,10 @@ type storedGuide struct {
 // Construct one with New; the zero value is not usable.
 type Catalog struct{ guides []storedGuide }
 
-var slug = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-
-// New validates and snapshots the guides. Markdown is the body without frontmatter.
+// New validates and snapshots the guides.
 func New(config Config) (*Catalog, error) {
-	if !slug.MatchString(config.App) {
-		return nil, fmt.Errorf("app must match %s", slug)
+	if strings.Contains(config.App, "/") {
+		return nil, errors.New("app must not contain a slash")
 	}
 	if len(config.Guides) == 0 {
 		return nil, errors.New("skills catalog requires at least one guide")
@@ -71,20 +68,21 @@ func New(config Config) (*Catalog, error) {
 				return nil, fmt.Errorf("guide %q %s must be nonblank valid UTF-8", g.Name, f.name)
 			}
 		}
-		if _, err := okf.Parse([]byte(g.Markdown)); err == nil {
-			return nil, fmt.Errorf("guide %q Markdown must not include its own frontmatter", g.Name)
+		content := []byte(g.Markdown)
+		if _, err := okf.Parse(content); err != nil {
+			doc := okf.New(content)
+			if err := doc.Metadata.Encode(map[string]string{"name": g.Name, "description": g.Summary}); err != nil {
+				return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
+			}
+			content, err = doc.Marshal()
+			if err != nil {
+				return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
+			}
 		}
-		doc := okf.New([]byte(g.Markdown))
-		if err := doc.Metadata.Encode(map[string]string{"name": g.Name, "description": g.Summary}); err != nil {
-			return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
-		}
-		content, err := doc.Marshal()
-		if err != nil {
-			return nil, fmt.Errorf("guide %q frontmatter: %w", g.Name, err)
-		}
+		uri := (&url.URL{Scheme: "skill", Host: config.App, Path: "/" + g.Name + "/SKILL.md"}).String()
 		stored := storedGuide{
 			entry:   g.Entry,
-			uri:     "skill://" + config.App + "/" + url.PathEscape(g.Name) + "/SKILL.md",
+			uri:     uri,
 			content: string(content),
 			digest:  fmt.Sprintf("sha256:%x", sha256.Sum256(content)),
 		}

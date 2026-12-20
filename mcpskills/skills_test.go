@@ -18,7 +18,9 @@ func fixture() mcpskills.Config {
 
 func TestNewRejects(t *testing.T) {
 	cases := map[string]func(*mcpskills.Config){
-		"empty app": func(c *mcpskills.Config) { c.App = "" }, "uppercase app": func(c *mcpskills.Config) { c.App = "Alpha" }, "underscore app": func(c *mcpskills.Config) { c.App = "a_b" },
+		"empty app": func(c *mcpskills.Config) { c.App = "" }, "slash in app": func(c *mcpskills.Config) { c.App = "alpha/beta" },
+		"app userinfo": func(c *mcpskills.Config) { c.App = "user@alpha" }, "app port": func(c *mcpskills.Config) { c.App = "alpha:123" },
+		"app query": func(c *mcpskills.Config) { c.App = "alpha?query" }, "app fragment": func(c *mcpskills.Config) { c.App = "alpha#fragment" },
 		"no guides":     func(c *mcpskills.Config) { c.Guides = nil },
 		"blank summary": func(c *mcpskills.Config) { c.Guides[0].Summary = " " },
 		"blank title":   func(c *mcpskills.Config) { c.Guides[0].Title = " " }, "invalid title": func(c *mcpskills.Config) { c.Guides[0].Title = "\xff" },
@@ -34,7 +36,7 @@ func TestNewRejects(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, catalog)
 			if name == "frontmatter" {
-				assert.EqualError(t, err, `guide "workflow" Markdown must not include its own frontmatter`)
+				assert.ErrorContains(t, err, "frontmatter does not match the skill entry")
 			}
 		})
 	}
@@ -66,6 +68,7 @@ func TestNewSDKNames(t *testing.T) {
 		{"café", true},
 		{strings.Repeat("a", 64), true},
 		{"bad_name", false},
+		{"bad/name", false},
 		{strings.Repeat("a", 65), false},
 	}
 	for _, tc := range cases {

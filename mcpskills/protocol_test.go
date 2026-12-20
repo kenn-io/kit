@@ -1,6 +1,7 @@
 package mcpskills_test
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -9,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/mcpskills"
-	"go.kenn.io/kit/okf"
 )
 
 func connect(t *testing.T, c *mcpskills.Catalog, opts *mcp.ServerOptions) *mcp.ClientSession {
@@ -65,8 +65,8 @@ func TestProtocol(t *testing.T) {
 	for _, resource := range resources.Resources {
 		byURI[resource.URI] = resource
 	}
-	for i, guide := range config.Guides {
-		uri := []string{"skill://alpha/workflow/SKILL.md", "skill://alpha/caf%C3%A9/SKILL.md"}[i]
+	for _, guide := range config.Guides {
+		uri := "skill://alpha/" + url.PathEscape(guide.Name) + "/SKILL.md"
 		got, err := skills.Get(t.Context(), session, &skills.GetSkillParams{URI: uri})
 		require.NoError(t, err)
 		assert.Equal(t, uri, got.Skill.URI)
@@ -77,10 +77,6 @@ func TestProtocol(t *testing.T) {
 		text := content.Contents[0].Text
 		assert.True(t, strings.HasSuffix(text, guide.Markdown))
 		require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(text)))
-		doc, err := okf.Parse([]byte(text))
-		require.NoError(t, err)
-		require.NotNil(t, doc.Field("name"))
-		assert.Equal(t, guide.Name, doc.Field("name").Value)
 		resource, ok := byURI[uri]
 		require.True(t, ok)
 		assert.Equal(t, guide.Title, resource.Title)
@@ -93,14 +89,50 @@ func TestProtocol(t *testing.T) {
 	tools, err := session.ListTools(t.Context(), nil)
 	require.NoError(t, err)
 	assert.Empty(t, tools.Tools)
+}
 
-	config.App = "beta"
-	other, err := mcpskills.New(config)
+func TestAppURIRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ app, uri string }{
+		{"Alpha", "skill://Alpha/workflow/SKILL.md"},
+		{"alpha_beta", "skill://alpha_beta/workflow/SKILL.md"},
+		{"café", "skill://caf%C3%A9/workflow/SKILL.md"},
+	} {
+		t.Run(tc.app, func(t *testing.T) {
+			cfg := fixture()
+			cfg.App = tc.app
+			catalog, err := mcpskills.New(cfg)
+			require.NoError(t, err)
+			session := connect(t, catalog, nil)
+			listed := false
+			for skill, err := range skills.List(t.Context(), session, nil, nil) {
+				require.NoError(t, err)
+				listed = listed || skill.URI == tc.uri
+			}
+			require.True(t, listed)
+			got, err := skills.Get(t.Context(), session, &skills.GetSkillParams{URI: tc.uri})
+			require.NoError(t, err)
+			content, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: tc.uri})
+			require.NoError(t, err)
+			require.Len(t, content.Contents, 1)
+			require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(content.Contents[0].Text)))
+		})
+	}
+}
+
+func TestAuthoredFrontmatterPreserved(t *testing.T) {
+	cfg := fixture()
+	cfg.Guides[0].Markdown = "---\r\ndescription: Start here\r\nname: workflow\r\n---\r\n# Authored\r\n"
+	catalog, err := mcpskills.New(cfg)
 	require.NoError(t, err)
-	otherSession := connect(t, other, nil)
-	got, err := skills.Get(t.Context(), otherSession, &skills.GetSkillParams{URI: "skill://beta/workflow/SKILL.md"})
+	session := connect(t, catalog, nil)
+	uri := "skill://alpha/workflow/SKILL.md"
+	got, err := skills.Get(t.Context(), session, &skills.GetSkillParams{URI: uri})
 	require.NoError(t, err)
-	assert.Equal(t, "skill://beta/workflow/SKILL.md", got.Skill.URI)
+	content, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+	require.NoError(t, err)
+	require.Len(t, content.Contents, 1)
+	assert.Equal(t, cfg.Guides[0].Markdown, content.Contents[0].Text)
+	require.NoError(t, skills.VerifySkillMD(got.Skill, []byte(content.Contents[0].Text)))
 }
 
 func TestFrontmatter(t *testing.T) {

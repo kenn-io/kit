@@ -17,19 +17,20 @@ if err != nil { return err }
 // Add the application's tools to server.
 ```
 
-Use constants or `go:embed` for the guide bodies. `Markdown` is the body
-without its own frontmatter; kit writes `name` and `description` from `Name`
-and `Summary`. `Title` becomes the resource's display title. Clients discover
+Use constants or `go:embed` for the guides. If `Markdown` has no frontmatter,
+kit writes `name` and `description` from `Name` and `Summary`. Otherwise kit
+serves the authored bytes unchanged, and the frontmatter must match those
+fields. `Title` becomes the resource's display title. Clients discover
 and load guides using `skills/list` and `skills/get`, then read
 `skill://<app>/<name>/SKILL.md` as a resource.
 The SDK orders `skills/list` by URI; only `Entries()` retains authored order.
 
-App identifiers start with a lowercase ASCII letter and use lowercase letters,
-digits, and single hyphens, with no trailing hyphen. Guide names follow the
+App identifiers are nonempty URI hosts without slashes, user information or
+ports; for example, `Alpha` and `alpha_beta` are valid. Guide names follow the
 SDK's rule: 1 to 64 lowercase Unicode letters, numbers, or non-consecutive
 hyphens, with no leading or trailing hyphen. `New` checks name length and limits
 summaries to 1024 characters. It rejects empty catalogs, duplicate names,
-blank or invalid UTF-8 text, and Markdown with its own frontmatter. A lone
+blank or invalid UTF-8 text, and conflicting frontmatter. A lone
 thematic break or an unclosed `---` at the start is accepted as body text. The
 catalog snapshots its inputs.
 
