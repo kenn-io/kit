@@ -40,6 +40,10 @@ func TestPowerShellHookWords(t *testing.T) {
 		want          []string
 	}{
 		{"generated literals", "& 'C:\\hook $%`\\hook.exe' 'example-marker' 'a''b $%`' ''", []string{"C:\\hook $%`\\hook.exe", "example-marker", "a'b $%`", ""}},
+		{"unicode single quotes escaped", "& 'C:\\Alice\u2019\u2019s\\hook.exe' 'a\u2018\u2018b\u201a\u201ac\u201b\u201bd'", []string{"C:\\Alice\u2019s\\hook.exe", "a\u2018b\u201ac\u201bd"}},
+		{"unescaped unicode single quote", "& 'C:\\hook.exe\u2019 ; other", nil},
+		{"unicode double quote", "& \"C:\\hook.exe\u201d ; other", nil},
+		{"unicode quoted without call", "\u2018C:\\hook.exe\u2019 example-marker", nil},
 		{"short path", `C:\Users\RUNNER~1\hook.exe example-marker`, []string{`C:\Users\RUNNER~1\hook.exe`, "example-marker"}},
 		{"percent", `C:\hook%1.exe 100%`, []string{`C:\hook%1.exe`, "100%"}},
 		{"variable", `C:\hook.exe $value`, nil},

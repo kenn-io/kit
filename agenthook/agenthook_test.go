@@ -108,13 +108,26 @@ func TestBuildCommandQuotesNativeAndWindowsArguments(t *testing.T) {
 func TestBuildCommandQuotesPowerShellArguments(t *testing.T) {
 	commands, err := BuildCommand(
 		`C:\Program Files\hook.exe`,
-		`a'b`, `$value;&`, "",
+		`a'b`, `$value;&`, "", "a\u2018b\u2019c\u201ad\u201be",
 	)
 
 	require.NoError(t, err)
 	assert.Equal(t,
-		`& 'C:\Program Files\hook.exe' 'a''b' '$value;&' ''`,
+		"& 'C:\\Program Files\\hook.exe' 'a''b' '$value;&' '' 'a\u2018\u2018b\u2019\u2019c\u201a\u201ad\u201b\u201be'",
 		commands.PowerShell,
+	)
+}
+
+func TestBuildCommandQuotesWindowsShellMetacharacters(t *testing.T) {
+	commands, err := BuildCommand(
+		`C:\R&D\hook.exe`,
+		`a|b`, `c<d`, `e>f`, `g^h`, `foo(1)`,
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t,
+		`"C:\R&D\hook.exe" "a|b" "c<d" "e>f" "g^h" "foo(1)"`,
+		commands.Windows,
 	)
 }
 

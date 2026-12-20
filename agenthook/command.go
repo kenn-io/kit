@@ -94,9 +94,10 @@ func unsafePOSIXArgumentRune(r rune) bool {
 		(r < 'a' || r > 'z')
 }
 
-// quoteWindowsArgument implements the CommandLineToArgvW quoting convention.
+// quoteWindowsArgument implements the CommandLineToArgvW quoting convention
+// and also quotes cmd.exe metacharacters that are literal inside double quotes.
 func quoteWindowsArgument(arg string) string {
-	if arg != "" && !strings.ContainsAny(arg, " \t\n\v\f\r\"") {
+	if arg != "" && !strings.ContainsAny(arg, " \t\n\v\f\r\"&|<>^()") {
 		return arg
 	}
 	var quoted strings.Builder
@@ -122,6 +123,16 @@ func quoteWindowsArgument(arg string) string {
 	return quoted.String()
 }
 
+// powerShellSingleQuoteReplacer doubles every character PowerShell recognizes
+// as a single-quote string delimiter (ASCII apostrophe plus U+2018..U+201B).
+var powerShellSingleQuoteReplacer = strings.NewReplacer(
+	"'", "''",
+	"\u2018", "\u2018\u2018",
+	"\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a",
+	"\u201b", "\u201b\u201b",
+)
+
 func quotePowerShellArgument(arg string) string {
-	return "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+	return "'" + powerShellSingleQuoteReplacer.Replace(arg) + "'"
 }

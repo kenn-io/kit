@@ -402,3 +402,18 @@ INSERT INTO messages (id, body) VALUES (1, 'a');`)
 	require.Len(t, gens, 1)
 	assert.Equal(t, vector.MetricCosine, gens[0].Metric)
 }
+
+func TestQueryGenerationRejectsNonPositiveLimit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, metric := range []vector.Metric{vector.MetricCosine, vector.MetricL2, vector.MetricInnerProduct} {
+		t.Run(string(metric), func(t *testing.T) {
+			t.Parallel()
+			_, store := setupMetricStore(t, metric)
+			for _, limit := range []int{0, -1} {
+				_, err := store.QueryGeneration(ctx, 1, vector.Vector{1, 0, 0}, limit)
+				require.ErrorContains(t, err, "must be positive")
+			}
+		})
+	}
+}

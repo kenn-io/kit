@@ -228,6 +228,29 @@ func TestEncodeBatchedRejectsZeroNormVector(t *testing.T) {
 	assert.Equal(t, -1, invalid.Component, "zero norm reports no single component")
 }
 
+func TestEncodeBatchedRejectsFloat32NormUnderflowAndOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		vec    []float32
+		reason string
+	}{
+		{name: "underflow to zero", vec: []float32{1e-25, 0}, reason: "zero norm"},
+		{name: "overflow to infinity", vec: []float32{1e20, 0}, reason: "non-finite norm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			enc := func(_ context.Context, _ []string) ([][]float32, error) {
+				return [][]float32{tc.vec}, nil
+			}
+			_, err := vector.EncodeBatched(t.Context(), enc, chunks("a"))
+			var invalid *vector.InvalidVectorError
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, 0, invalid.Chunk)
+			assert.Equal(t, -1, invalid.Component)
+			assert.Equal(t, tc.reason, invalid.Reason)
+		})
+	}
+}
+
 func TestEncodeBatchedNilEncoder(t *testing.T) {
 	_, err := vector.EncodeBatched(t.Context(), nil, chunks("a"))
 	assert.Error(t, err)
