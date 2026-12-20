@@ -4,6 +4,7 @@ package atomicfile
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -145,6 +146,7 @@ func TestWriteNewCleanupFailureIsPublishedButDurable(t *testing.T) {
 	err := WriteNew(target, []byte("new"))
 
 	require.ErrorIs(err, ErrPublished)
+	require.ErrorIs(err, ErrStagingLeft)
 	require.ErrorIs(err, cause)
 	require.NotErrorIs(err, ErrNotDurable)
 	assert.Equal(t, "new", readFile(t, target))
@@ -152,4 +154,17 @@ func TestWriteNewCleanupFailureIsPublishedButDurable(t *testing.T) {
 
 func TestNotDurableIsPublished(t *testing.T) {
 	require.ErrorIs(t, ErrNotDurable, ErrPublished)
+}
+
+func TestWriteNewReportsStagingLeftOnConflict(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target")
+	require.NoError(t, os.WriteFile(path, []byte("winner"), 0o600))
+	original := removeFile
+	removeFile = func(string) error { return fs.ErrPermission }
+	t.Cleanup(func() { removeFile = original })
+	err := WriteNew(path, []byte("loser"))
+	require.ErrorIs(t, err, fs.ErrExist)
+	require.ErrorIs(t, err, ErrStagingLeft)
+	assert.Equal(t, "winner", readFile(t, path))
 }

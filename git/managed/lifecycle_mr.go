@@ -133,7 +133,9 @@ type mergeRequestRemoteTarget struct {
 func CreateWorktreeFromMergeRequest(
 	ctx context.Context, opts MergeRequestWorktreeOptions,
 ) (CreateWorktreeResult, error) {
-	ctx = withLifecycleExecution(ctx, opts.Runner, opts.RunGit, opts.RunHook)
+	ctx = withoutLifecycleGitRepositoryBindings(
+		withLifecycleExecution(ctx, opts.Runner, opts.RunGit, opts.RunHook),
+	)
 	root, err := absRequired(opts.ProjectRoot, "project root")
 	if err != nil {
 		return CreateWorktreeResult{}, err
@@ -596,15 +598,16 @@ func ensureFetchRemote(
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	remoteNames := make(map[string]struct{})
+	remoteNames := make(map[string]string)
 	for name := range strings.SplitSeq(string(out), "\n") {
 		if name = strings.TrimSpace(name); name != "" {
-			remoteNames[name] = struct{}{}
+			remoteNames[strings.ToLower(name)] = name
 		}
 	}
 	candidate := preferredName
 	for attempt := 2; attempt < maxAttempts+2; attempt++ {
-		if _, exists := remoteNames[candidate]; !exists {
+		existingName, exists := remoteNames[strings.ToLower(candidate)]
+		if !exists {
 			// The remote does not exist yet; claim the name.
 			if out, addErr := runLifecycleGit(
 				ctx, root, "remote", "add", candidate, cloneURL,
@@ -618,7 +621,7 @@ func ensureFetchRemote(
 		}
 		existing, err := runLifecycleGit(
 			ctx, root, "config", "--get",
-			"remote."+candidate+".url",
+			"remote."+existingName+".url",
 		)
 		if err != nil {
 			if gitcmd.IsExitCode(err, 1) {
@@ -626,14 +629,14 @@ func ensureFetchRemote(
 				continue
 			}
 			return "", fmt.Errorf(
-				"inspect remote %s URL: %w: %s", candidate, err,
+				"inspect remote %s URL: %w: %s", existingName, err,
 				strings.TrimSpace(string(existing)),
 			)
 		}
 		existingURL := strings.TrimSpace(string(existing))
 		if existingURL == cloneURL ||
 			CloneURLIdentity(existingURL) == CloneURLIdentity(cloneURL) {
-			return candidate, nil
+			return existingName, nil
 		}
 		candidate = fmt.Sprintf("%s-%d", preferredName, attempt)
 	}

@@ -23,7 +23,7 @@
 //	    eventually: true          # also report testify Eventually outside bubbles
 //	    tickers: true             # also report waits on real tickers
 //	  deadlinetest:
-//	    all-budgets: true         # report wall-clock budgets of any duration
+//	    all-budgets: true         # report wall-clock budgets under 30s or not constant
 //	  testifyhelper:
 //	    require-helpers: true     # require assert.New/require.New (default false)
 package gclplugin
@@ -108,7 +108,7 @@ type SleeptestSettings struct {
 
 // DeadlinetestSettings configures the deadlinetest analyzer.
 type DeadlinetestSettings struct {
-	// AllBudgets reports positive wall-clock budgets of any duration,
+	// AllBudgets reports positive wall-clock budgets under 30s, or not constant,
 	// including variable budgets and test helper packages.
 	AllBudgets bool `json:"all-budgets"`
 }

@@ -3,7 +3,6 @@ package embedlocal
 import (
 	"context"
 	"encoding/json/v2"
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
@@ -82,6 +82,26 @@ func TestEndpointOllamaFallback(t *testing.T) {
 	}
 }
 
+func TestOllamaDiscoveryRequiresRequestedTag(t *testing.T) {
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) || req.Model != TextModel {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ollama.Close()
+	opts := Options{DataDir: t.TempDir(), Model: "nomic-embed-text:v1.5"}
+	local := localServer(t, opts.DataDir, Version)
+	status, err := inspect(t.Context(), opts, ollama.URL, 10*time.Second)
+	require.NoError(t, err)
+	assert.False(t, status.OllamaAvailable)
+	got, err := endpoint(t.Context(), opts, ollama.URL, time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, local.URL+"/v1", got)
+}
+
 func TestEndpointNotFound(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -90,7 +110,8 @@ func TestEndpointNotFound(t *testing.T) {
 		skipOllama bool
 	}{
 		{"missing", http.StatusNotFound, "", false},
-		{"incompatible", http.StatusNotFound, "2", false},
+		{"v1 server not reused", http.StatusNotFound, "1", false},
+		{"incompatible future version", http.StatusNotFound, "3", false},
 		{"skip Ollama", http.StatusOK, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +127,28 @@ func TestEndpointNotFound(t *testing.T) {
 			require.ErrorIs(t, err, ErrNotFound)
 		})
 	}
+}
+
+func TestEndpointReportsRunningOldProtocolServer(t *testing.T) {
+	ollama := httptest.NewServer(http.NotFoundHandler())
+	defer ollama.Close()
+	dir := t.TempDir()
+	localServer(t, dir, "1")
+	// A running server holds the owner lock for its whole lifetime.
+	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: Service}).AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	defer release()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = endpoint(ctx, Options{DataDir: dir, Executable: executable}, ollama.URL, 2*time.Minute)
+	require.ErrorContains(t, err, `kennembed protocol "1"`)
+	require.ErrorContains(t, err, fmt.Sprintf("pid %d", os.Getpid()))
+	require.NotErrorIs(t, err, context.DeadlineExceeded, "an incompatible running server must fail at once, not wait for readiness")
+	launches, err := filepath.Glob(filepath.Join(dir, "launch.*"))
+	require.NoError(t, err)
+	assert.Empty(t, launches, "kit must not start a second server beside the running one")
 }
 
 func localServer(t *testing.T, dir, version string) *httptest.Server {
@@ -286,21 +329,37 @@ func waitForStartup(t *testing.T, store daemon.RuntimeStore) {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "-data-dir" {
-		os.Exit(runServer(os.Args[1:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--data-dir":
+			os.Exit(runServer(os.Args[1:]))
+		case "--resolve-model":
+			os.Exit(runResolveModelHelper(os.Args[1:]))
+		case "--probe-gpu":
+			os.Exit(1)
+		}
 	}
 	os.Exit(m.Run())
 }
 
 func runServer(args []string) int {
-	flags := flag.NewFlagSet("server", flag.ContinueOnError)
+	flags := pflag.NewFlagSet("server", pflag.ContinueOnError)
 	dir := flags.String("data-dir", "", "")
 	listen := flags.String("listen", "", "")
+	modelFlag := flags.String("model", "", "")
 	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) || *listen != "127.0.0.1:0" {
 		return 2
 	}
+	if *modelFlag != "" {
+		if err := os.WriteFile(filepath.Join(*dir, "model.arg"), []byte(*modelFlag), 0o600); err != nil {
+			return 3
+		}
+	}
 	if err := os.WriteFile(filepath.Join(*dir, fmt.Sprintf("launch.%d", os.Getpid())), nil, 0o600); err != nil {
 		return 3
+	}
+	if wd, err := os.Getwd(); err == nil {
+		_ = os.WriteFile(filepath.Join(*dir, "cwd.txt"), []byte(wd), 0o600)
 	}
 	store := daemon.RuntimeStore{Dir: *dir, Prefix: Service}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -366,6 +425,8 @@ func TestEndpointRequestedModel(t *testing.T) {
 		{name: "face missing from text server", model: FaceModel, models: []string{TextModel}},
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
 		{name: "face on old server", model: FaceModel, restart: true},
+		{name: "vision on current server", model: VisionModel, models: []string{TextModel, VisionModel}, found: true},
+		{name: "vision on old server", model: VisionModel, body: `{"models":["nomic-embed-text"]}`, restart: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},
 		{name: "invalid response", model: FaceModel, body: `{"models":`, problem: "model discovery:"},
 	} {
@@ -420,4 +481,25 @@ func TestEndpointRequestedModel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDetachedServerStartsInDataDir(t *testing.T) {
+	opts, ollama, entered, ready := startupFixture(t, http.StatusOK)
+	done := make(chan endpointResult, 1)
+	go func() {
+		u, err := endpoint(t.Context(), opts, ollama, 5*time.Second)
+		done <- endpointResult{url: u, err: err}
+	}()
+	<-entered
+	ready()
+	res := <-done
+	require.NoError(t, res.err)
+
+	gotWD, err := os.ReadFile(filepath.Join(opts.DataDir, "cwd.txt"))
+	require.NoError(t, err)
+	wantDir, err := filepath.EvalSymlinks(opts.DataDir)
+	require.NoError(t, err)
+	actualDir, err := filepath.EvalSymlinks(string(gotWD))
+	require.NoError(t, err)
+	assert.Equal(t, wantDir, actualDir)
 }

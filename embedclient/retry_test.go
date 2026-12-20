@@ -1,12 +1,15 @@
 package embedclient_test
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	jsonv2 "encoding/json/v2"
@@ -207,4 +210,60 @@ func TestRetryRateLimitsRetriesEachSplitRequestAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(4+2+2+2+2), inputs.Load(),
 		"a 429 or 503 inside a split resends that half alone and the parent timeout spends no budget")
+}
+
+func TestKennembedBackpressure(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, server, body string
+		header                   string
+		wait                     time.Duration
+		retry                    embedclient.Retry
+		cancel                   bool
+		wantCalls                int
+	}{
+		{name: "local", base: "http://127.0.0.1:1234/v1", server: "kennembed", wantCalls: 2},
+		{name: "overflow", base: "http://127.0.0.1:1234/v1", server: "kennembed", header: "9223372037", wait: time.Minute, wantCalls: 2},
+		{name: "canceled", base: "http://[::1]:1234/v1", server: "kennembed", cancel: true, wantCalls: 1},
+		{name: "explicit single attempt", base: "http://localhost:1234/v1", server: "kennembed", retry: embedclient.Retry{MaxAttempts: 1}, wantCalls: 1},
+		{name: "other local service", base: "http://localhost:1234/v1", wantCalls: 1},
+		{name: "remote", base: "https://example.org/v1", server: "kennembed", wantCalls: 1},
+		{name: "quota", base: "http://localhost:1234/v1", server: "kennembed", body: `{"error":{"code":"insufficient_quota"}}`, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				client, err := embedclient.New(embedclient.Options{
+					Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: tc.base}, Retry: tc.retry,
+					HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						defer r.Body.Close()
+						calls++
+						if calls == 1 {
+							return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {cmp.Or(tc.header, "1")}, "Server": {tc.server}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+						}
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[{"index":0,"embedding":[1,0]}]}`))}, nil
+					})},
+				})
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancel {
+					time.AfterFunc(time.Second/2, cancel)
+				}
+				start := time.Now()
+				_, err = client.Embed(ctx, oneText())
+				assert.Equal(t, tc.wantCalls, calls)
+				if tc.wantCalls == 2 {
+					require.NoError(t, err)
+					assert.Equal(t, cmp.Or(tc.wait, time.Second), time.Since(start))
+					return
+				}
+				var api *embedclient.APIError
+				require.ErrorAs(t, err, &api)
+				assert.Equal(t, time.Second, api.RetryAfter)
+				if tc.cancel {
+					assert.ErrorIs(t, err, context.Canceled)
+				}
+			})
+		})
+	}
 }

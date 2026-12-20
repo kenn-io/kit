@@ -122,6 +122,43 @@ func TestServerChoiceRejectsRecreatedRecord(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestReadServer(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	got, ok, err := ReadServer()
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, Server{}, got)
+
+	server := Server{URL: "http://127.0.0.1:4600", Model: "m", Dimensions: 768, Apps: []string{"other-app"}}
+	require.NoError(t, RecordServer(t.Context(), server))
+	got, ok, err = ReadServer()
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotEmpty(t, got.Revision)
+	server.Revision = got.Revision
+	assert.Equal(t, server, got)
+
+	got.Apps = append(got.Apps, "new-app")
+	require.NoError(t, RecordServer(t.Context(), got))
+	updated, ok, err := ReadServer()
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, []string{"other-app", "new-app"}, updated.Apps)
+	assert.NotEqual(t, got.Revision, updated.Revision)
+	require.ErrorIs(t, RecordServer(t.Context(), got), ErrServerChanged)
+
+	path := filepath.Join(home, ".kenn", "embeddings", serverChoiceFile)
+	record := `{"url":"http://127.0.0.1:4600","model":"m","dimensions":768,"apps":["other-app"],"revision":"r","extra":true}`
+	require.NoError(t, os.WriteFile(path, []byte(record), 0o600))
+	got, ok, err = ReadServer()
+	require.Error(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, Server{}, got)
+}
+
 func TestServerChoice(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

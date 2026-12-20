@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	ownstore "go.kenn.io/kit/internal/ownership"
 )
 
 func planNestedJSONConfig(
@@ -90,7 +92,7 @@ func applyNestedJSONHooks(
 			handler["timeout"] = hook.timeout
 		}
 		entry["hooks"] = []any{handler}
-		owner.adopt(hook.name, hook.matcher, nestedText(handler).print())
+		owner.adopt(hook.name, hook.matcher, nestedText(handler))
 		desired[hook.name] = append(desired[hook.name], entry)
 	}
 	if uninstall {
@@ -224,7 +226,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		for _, strict := range []bool{preserve, false} {
 			for i := range slots {
 				owned := &slots[i]
-				if owned.desired != nil || mapManagedBy(owned.entry) != "" {
+				if owned.desired != nil || ownstore.ManagedBy(owned.entry) != "" {
 					continue
 				}
 				existing, _ := owned.handlers[owned.index].(map[string]any)
@@ -240,7 +242,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		for _, owned := range slots {
-			if owned.desired == nil && len(owned.handlers) == 1 && mapManagedBy(owned.entry) == "" {
+			if owned.desired == nil && len(owned.handlers) == 1 && ownstore.ManagedBy(owned.entry) == "" {
 				for j, hook := range desired[event] {
 					if !used[j] {
 						owned.desired = hook
@@ -332,7 +334,10 @@ func nestedText(raw any) hookText {
 			markers = append(markers, windows)
 			shell = []string{windows}
 		}
+		variants := []func() ([]string, error){func() ([]string, error) { return execWords(command, args) }, commandVariant(handler, "commandWindows", powerShellHookWords)}
 		return hookText{
+			variants: variants,
+			fold:     []bool{runtime.GOOS == "windows", true},
 			command:  joined,
 			printKey: "exec\x00" + strings.Join(words, "\x00") + "\x00win\x00" + windows,
 			windows:  windows,
@@ -341,6 +346,8 @@ func nestedText(raw any) hookText {
 		}
 	}
 	text := shellText(command)
+	text.variants = []func() ([]string, error){commandVariant(handler, "command", posixHookWords), commandVariant(handler, "commandWindows", powerShellHookWords)}
+	text.fold = []bool{false, true}
 	text.printKey = "shell\x00" + command + "\x00win\x00" + windows
 	text.windows = windows
 	if windows != "" {

@@ -18,6 +18,8 @@ export GOFLAGS
 
 .PHONY: lint lint-golangci lint-config lint-config-check custom-gcl nilaway lint-workflows lint-frontmatter lint-frontmatter-changed fix-frontmatter
 
+lint lint-golangci nilaway: export GOWORK := off
+
 # lint is the repository lint gate: shared config drift, golangci-lint with the
 # kit analyzers, nilaway, workflow checks, and Markdown metadata.
 lint: lint-config-check lint-golangci nilaway lint-workflows lint-frontmatter
@@ -53,13 +55,6 @@ test-embedclient-vertex:
 	go test ./embedconfig -run '^(TestVertex.*|TestEmbedderDecodesTheStandardKeys)$$'
 	go test ./embedmodel -run '^(TestVertexIdentity|TestVectorIdentityPinsTheEndpointOnlyOnRequest)$$'
 
-.PHONY: test-embedserver
-# Set KIT_EMBED_TEST_DIR and KIT_EMBED_TEST_LIBRARY to include native parity.
-# CI sets GOTESTSUM_SUITE so each job writes its own gotestsum/<suite>.json.
-GOTESTSUM_SUITE ?= embedserver
-test-embedserver:
-	go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/$(GOTESTSUM_SUITE).json --rerun-fails=2 --rerun-fails-report gotestsum/$(GOTESTSUM_SUITE)-reruns.txt --packages "./embedserver ./cmd/kennembed ./internal/embedassets ./embedlocal ./embedclient" -- -race
-
 .PHONY: test-vector-postgres
 # KIT_POSTGRES_TEST_DSN must point to a disposable PostgreSQL cluster.
 test-vector-postgres:
@@ -81,6 +76,12 @@ lint-frontmatter:
 FRONTMATTER_BASE ?= origin/main
 lint-frontmatter-changed:
 	@go run ./cmd/kennlint frontmatter -changed $(FRONTMATTER_BASE) || { echo "fix locally: make fix-frontmatter (set stale generated.at by hand; BY=<actor> records generated.by)"; exit 1; }
+
+# test-stress repeats the tests added or edited since STRESS_BASE.
+.PHONY: test-stress
+STRESS_BASE ?= origin/main
+test-stress:
+	go run ./cmd/kennlint stress -base $(STRESS_BASE)
 
 fix-frontmatter:
 	go run ./cmd/kennlint frontmatter -fix $(FRONTMATTER_FIX_FLAGS) $${BY:+-by "$$BY"}

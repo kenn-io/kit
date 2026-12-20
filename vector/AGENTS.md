@@ -175,6 +175,39 @@ pipeline. Preserve these invariants when changing it.
   component is one; L2 and inner product depend on magnitude, so their vectors
   are stored unscaled and must fit half precision.
 
+## Cosine reads scan vec0 storage under a shared CPU budget
+
+- `sqlitevec` reads cosine neighbors from vec0's shadow tables
+  (`{table}_chunks` and `{table}_vector_chunks00`) in parallel instead of one
+  single-threaded `MATCH`, then validates them in the same final statement
+  `MATCH` feeds. `scan_test.go` compares both paths on every supported
+  driver, so an extension update that changes the layout, rowid placement, or
+  cosine arithmetic fails there. Do not add a fallback for such a change.
+- The Go cosine kernel never fuses; vec0's may. Each estimate is within
+  `2*d*2^-24` of vec0's distance, absolute, for d dimensions. Keep candidates
+  within twice that bound of each batch's estimate cutoff, then rank them
+  with vec0's cosine function before merging batches. This preserves vec0
+  order across the limit.
+- The final chunk-map, document and stamp joins must stay, because writers
+  commit between scanning and validation. That is safe only while a vector
+  under a rowid never changes: vec0 rowids are `AUTOINCREMENT` and Kit only
+  inserts and deletes vectors. A replacement committed mid-read may be absent
+  until the next read. `vector/spec/ScanValidate.tla` models it.
+- When the main database has no file (`:memory:` or an empty path), cosine
+  reads stay on `MATCH`, even when a test forces the scan, because scan
+  workers use separate pooled connections that may each see an empty
+  database. Set `MaxOpenConns(1)` when concurrent operations must share one
+  private in-memory database; SQLite gives each connection its own database.
+- Scan helpers draw from one process-wide budget with `TryAcquire`, never a
+  blocking wait. A read with too few free helpers or connections uses
+  `MATCH`; concurrent reads may briefly queue if their connection snapshots
+  overlap.
+- Keep zero and non-finite vectors out through `EncodeBatched`. If one reaches
+  a cosine generation, the scan aborts and vec0 handles the read, so it pays
+  for the scan before the fallback.
+- L2, inner product, and the builders that run on a caller's handle stay on
+  vec0.
+
 ## Concurrency protocols are modeled and checked
 
 A protocol that spans several SQL statements, which other processes can
@@ -304,7 +337,10 @@ that drives the real code.
 - `pgvector.New` attaches without DDL; `Install` owns setup. Source keys must
   be unique, and revisions must change when content is replaced. Deleting a
   source row cascades to its stamps and vectors; `TRUNCATE` requires `CASCADE`.
-- Default storage uses a chunk table and HNSW index per generation.
+- Default storage uses a halfvec chunk table per generation. Through 4,000
+  dimensions it creates and tunes HNSW. Above that limit, up to halfvec's
+  16,000 dimensions, use exact search over all eligible chunks without
+  changing HNSW settings. Both paths take the same storage locks.
   `EnsureGeneration` refuses retired generations, `Reclaim` drops their table,
   and queries hold an access-share lock until they finish.
 - `Chunks` attaches to an app-owned table without DDL. `ReplaceTx` and

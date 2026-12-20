@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -249,7 +249,7 @@ func TestDiscoverReturnsUnreachableErrorForLiveRuntime(t *testing.T) {
 	require.Error(err)
 	assert.False(ok)
 	require.ErrorIs(err, daemon.ErrDaemonUnreachable)
-	unreachable, ok := errors.AsType[*daemon.UnreachableError](err)
+	unreachable, ok := err.(*daemon.UnreachableError) //nolint:errorlint // The concrete type is part of the discovery contract.
 	if !ok || unreachable == nil {
 		require.FailNow("expected UnreachableError")
 		return
@@ -569,4 +569,98 @@ func doRequest(t *testing.T, client *http.Client, method, url, contentType strin
 		req.Header.Set("Content-Type", contentType)
 	}
 	return client.Do(req)
+}
+
+func TestDiscoverDamagedRuntimeRecords(t *testing.T) {
+	livePID := daemon.StartLivePIDHelperForTest(t)
+	for _, tc := range []struct {
+		name     string
+		pid      int
+		contents string
+		damaged  bool
+	}{
+		{name: "broken", pid: livePID, contents: "{broken", damaged: true},
+		{name: "mismatched PID", pid: livePID, contents: `{"pid":1,"address":"localhost:1"}`, damaged: true},
+		{name: "empty address", pid: livePID, contents: fmt.Sprintf(`{"pid":%d}`, livePID), damaged: true},
+		{name: "dead PID", pid: deadPID(t), contents: "{broken"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
+			path, err := store.Path(tc.pid)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, []byte(tc.contents), 0o600))
+			_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+			if tc.damaged {
+				require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+				require.NotErrorIs(t, err, daemon.ErrDaemonUnreachable)
+				assert.Contains(t, err.Error(), path)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.False(t, found)
+			assert.FileExists(t, path)
+		})
+	}
+}
+
+func TestDiscoverDamagedRuntimePrecedence(t *testing.T) {
+	livePID := daemon.StartLivePIDHelperForTest(t)
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	path, err := store.Path(livePID)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"ok":true,"pid":%d}`, os.Getpid())
+	}))
+	t.Cleanup(server.Close)
+	rec := daemon.NewRuntimeRecord("tool", "v1", daemon.Endpoint{Network: daemon.NetworkTCP, Address: listenerAddr(t, server)})
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+	got, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, rec.PID, got.PID)
+
+	server.Close()
+	_, _, found, err = daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+	require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+	require.ErrorIs(t, err, daemon.ErrDaemonUnreachable)
+	var unreachable *daemon.UnreachableError
+	require.ErrorAs(t, err, &unreachable)
+	assert.Equal(t, rec.PID, unreachable.Record.PID)
+	assert.False(t, found)
+}
+
+func TestDiscoverRejectsUnixSocketInSharedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket directory mode test requires POSIX permissions")
+	}
+	sharedDir, err := os.MkdirTemp("", "kit-shared-sock-") //nolint:usetesting // short temp dir keeps unix socket path under sun_path limit
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sharedDir) })
+	require.NoError(t, os.Chmod(sharedDir, 0o777))
+
+	socketPath := filepath.Join(sharedDir, "d.sock")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	var hits atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = fmt.Fprintf(w, `{"ok":true,"pid":%d}`, os.Getpid())
+	})}
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) }) //nolint:usetesting // Cleanup runs after test context cancellation.
+
+	store := daemon.RuntimeStore{Dir: t.TempDir()}
+	rec := daemon.NewRuntimeRecord("tool", "v1", daemon.Endpoint{Network: daemon.NetworkUnix, Address: socketPath})
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+
+	_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{RequirePIDAlive: true})
+	require.ErrorIs(t, err, daemon.ErrDaemonUnreachable)
+	assert.False(t, found)
+	assert.Zero(t, hits.Load(), "probe must not dial a Unix socket in a world-writable directory")
 }

@@ -51,6 +51,28 @@ func currentWindowsOwnerSID() (*windows.SID, error) {
 	}
 }
 
+// isEnabledWindowsAdministrators reports whether sid is built-in Administrators
+// and the caller has that group enabled. Elevated processes create files owned
+// by the group unless their default owner is the user, as in a Git for Windows
+// hook. A non-elevated administrator holds the group as deny-only.
+func isEnabledWindowsAdministrators(sid *windows.SID) (bool, error) {
+	if !sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		return false, nil
+	}
+	// Token.IsMember would check the thread's token, which differs from the
+	// process token under impersonation.
+	groups, err := windows.GetCurrentProcessToken().GetTokenGroups()
+	if err != nil {
+		return false, err
+	}
+	for _, group := range groups.AllGroups() {
+		if group.Sid.Equals(sid) {
+			return group.Attributes&windows.SE_GROUP_ENABLED != 0, nil
+		}
+	}
+	return false, nil
+}
+
 func windowsOwnerMatches(owner *windows.SID, allowed ...*windows.SID) bool {
 	if owner == nil {
 		return false

@@ -2,18 +2,20 @@
 
 - Accept a caller-owned `*http.Client` without modifying it. A nil client
   uses Transport.Timeout from embedconfig.
-- Do not retry unless the caller sets `Options.Retry`; its zero value never
-  retries. When set, retry only a `Retryable` `APIError` and a
+- With zero `Options.Retry`, retry only local Kennembed backpressure (loopback,
+  `Server: kennembed`, rate-limit 429 and a positive `Retry-After`). Stop when
+  the context ends. An explicit retry policy takes precedence. Retry only a `Retryable` `APIError` and a
   `TransportError`, never an input or credential rejection, and stop when the
   context ends. `Retry-After` stays on `APIError` either way.
   `Retry.RetryRateLimits` retries a rate-limit 429 without limit; a
   spent-quota 429 spends `MaxAttempts`.
   `OllamaMetalRecovery` is separate: keep usable vectors and recover the
   others through Ollama's native embed route.
-- A transport timeout on a multi-input text request splits it into halves
+- A transport timeout on a multi-input text or lookup request splits it into halves
   before retrying. Continue splitting until requests succeed or reach one
   input. Do not split after the caller's context ends.
 - Split a multi-input request refused with a 413, an unclassified 400/422 with a recognized wording of an upper input-count, batch, or request limit, or a Vertex input-too-long error. Return other 400/422 responses and single-input refusals unchanged.
+- On HTTP 413, halve the face box count and continue from the first unprocessed box. Preserve caller indexes and return a single-box refusal unchanged.
 - Do not return a short vector slice. A failed request fails the call.
 - Reorder by the per-request `index`. Do not treat that index as an offset
   into a larger `vector.EncodeBatched` input.
@@ -66,3 +68,4 @@
   and must not silently accept dot_product or l2.
 - Encoding format must be empty, float, or base64. An embedding is a JSON
   array of finite numbers or a base64 string of little-endian float32 values.
+- LookupEncodeFunc hashes its supplied text exactly, including affixes; it adds none, requires a gateway cache, and never falls back after lookup failure.

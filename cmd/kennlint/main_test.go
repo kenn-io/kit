@@ -147,7 +147,7 @@ func TestRunAnalyzersAddsOptionalChecksOnlyOnRequest(t *testing.T) {
 			}
 			assert.Equal(t, tc.rest, rest)
 			assert.Contains(t, names, "errtext")
-			for _, name := range []string{"compatmarker", "detachedctx", "errcollapse", "literaltimeout", "logdrop"} {
+			for _, name := range []string{"cleanuporder", "compatmarker", "detachedctx", "errcollapse", "literaltimeout", "logdrop"} {
 				if tc.optional {
 					assert.Contains(t, names, name)
 				} else {
@@ -156,4 +156,21 @@ func TestRunAnalyzersAddsOptionalChecksOnlyOnRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunConfigRefusesSymlinkOutput(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.yml")
+	require.NoError(t, os.WriteFile(outside, []byte("keep\n"), 0o600))
+	link := filepath.Join(dir, ".golangci.yml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := runConfig([]string{"-overlay", filepath.Join(dir, "missing.yml"), "-out", link}, &stdout, &stderr)
+	require.Error(t, err)
+	data, readErr := os.ReadFile(outside)
+	require.NoError(t, readErr)
+	assert.Equal(t, "keep\n", string(data))
 }

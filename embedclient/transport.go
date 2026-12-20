@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.kenn.io/kit/embedconfig"
@@ -60,7 +62,20 @@ func (c *Client) postJSON(ctx context.Context, endpoint string, body []byte) ([]
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, newAPIError(resp, c.api)
+		err := newAPIError(resp, c.api)
+		// A loopback URL alone could point to Ollama or a local proxy.
+		if resp.StatusCode == http.StatusTooManyRequests && resp.Header.Get("Server") == "kennembed" {
+			host := req.URL.Hostname()
+			if strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback() {
+				if api, ok := errors.AsType[*APIError](err); ok && api.Reason == ReasonRateLimited && api.RetryAfter > 0 {
+					return nil, &kennembedBusyError{api}
+				}
+			}
+		}
+		return nil, err
+	}
+	if endpoint == c.endpoint {
+		c.learnBatchHint(resp.Header)
 	}
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResponse+1))
 	if err != nil {

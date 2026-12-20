@@ -9,9 +9,16 @@ databases, command parsing, and shutdown policy belong to the caller.
 
 ## Invariants
 
+- Local wildcard advertisement uses a loopback URL while preserving the bind address and BaseURL.
 - On Windows, validate the writable runtime directory and each relevant record or lock before deep repair by default. Skip records that cannot be opened because of a sharing violation during scans; return that error for direct requests without reading the record. In `List`, skip records whose permissions pass but whose contents cannot be read. Force deep repair after other failed or unsupported permission checks, and only then repair other descendants.
 - Never infer live daemon state from a runtime record alone. Probe the endpoint
   before claiming a process is reachable.
+- A candidate record file that `List` skips and whose filename PID is live makes `Discover` uncertain unless another record verifies and is accepted.
+  This includes broken JSON, a PID mismatch, an empty address, and a file that cannot be opened or read.
+  Discovery never deletes the file or signals its PID.
+  `CleanupDead` keeps an addressless record while its filename PID is live.
+  A custom `FindFunc` gets this check by calling `Discover`.
+  Damage after the scan is reported by the next `Discover`.
 - With PID-aware discovery, retain a live record's probe failure until another
   reachable record wins. Absence is a definite result, not a fallback for an
   endpoint that could not be probed.
@@ -78,6 +85,10 @@ databases, command parsing, and shutdown policy belong to the caller.
 - When a runtime write returns an error wrapping `atomicfile.ErrPublished`,
   `RuntimeStore.Write` returns the final path with that error because the
   record is already visible there.
+- `RuntimeStore.Publish` marks each publication in metadata so cleanup leaves
+  replacements alone, including identical records without tokens. Callers
+  serialize publication, record updates, and cleanup for each PID, and retain
+  that marker when updating a record.
 - `RuntimeStore.Prefix` must pass `fsname.Check` and be at most 214 bytes so
   generated staging names stay within the portable 255-byte component limit.
   It becomes part of every runtime file name, so reject it rather than rename

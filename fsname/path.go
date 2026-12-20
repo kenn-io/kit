@@ -84,7 +84,7 @@ func checkPath(path string, windows bool, cfg pathConfig) error {
 // shortName matches the shape of the 8.3 aliases Windows generates: up to six
 // characters, a tilde and a digit sequence, and an optional extension of up to
 // three. isShortName also enforces the 8-character stem limit.
-var shortName = regexp.MustCompile(`^[^~.]{1,6}~[0-9]+(\.[^.]{0,3})?$`)
+var shortName = regexp.MustCompile(`^[^.]{1,6}~[0-9]+(\.[^.]{0,3})?$`)
 
 func isShortName(elem string) bool {
 	stem, _, _ := strings.Cut(elem, ".")

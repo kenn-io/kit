@@ -1,7 +1,9 @@
 // Package embedlocal finds or starts a local embeddings server.
 // Call Endpoint when the app has no configured endpoint or the user chooses
-// kennembed. By default, it prefers Ollama on its usual loopback port when
-// nomic-embed-text:latest is installed.
+// kennembed. When Model is empty or a nomic-embed-text* alias, DefaultModel is
+// empty or Nomic, and SkipOllama is false, Endpoint prefers Ollama on its usual
+// loopback port if the requested tag is installed. A full Nomic Hugging Face
+// reference does not trigger the probe. Kenn apps select Granite30MModel explicitly.
 // Set Options.SkipOllama to skip Ollama and select kennembed.
 // Endpoint and Inspect probe Ollama for at most 500 milliseconds and refuse redirects.
 // The returned /v1 base URL leaves model names and input recipes to the caller.
@@ -11,12 +13,21 @@
 // startup continues loading after cancellation, and later callers can join it.
 // Startup diagnostics live in kennembed.log in the shared data directory.
 // For a built-in server endpoint, use BatchItems and RequestTimeout when the
-// user has not set their own values, and send one request at a time.
+// user has not set their own values. When kennembed runs text on the CPU, it
+// sends Kit-Batch-Items: 1 and Kit's client lowers its batch size to one input
+// after the first successful reply; on a GPU it keeps BatchItems and batches
+// across requests.
+//
+// TextModels lists the offered models and their indexing estimates. TextInfoFor
+// also describes Nomic, the empty-name default. CPUDefaultModel and
+// GPUDefaultModel recommend Granite 30M and EmbeddingGemma 300M; callers opt
+// into them explicitly. Install prefetches models in that table.
 //
 // Call Inspect to check the shared installation and Ollama before presenting
 // download choices. Its approximate DownloadBytes uses file types and sizes,
 // without hashing model contents, and includes a pinned bundle upgrade even when
-// an older bundle can still run. Install verifies cached model contents.
+// an older bundle can still run. It runs the installed server offline to check
+// for a built-in text model. Install verifies cached model contents.
 // Installing means approved work holds the install lock and a staging directory.
 // The advisory snapshot leaves settings, endpoints, and indexing progress to apps.
 //
@@ -29,5 +40,13 @@
 // the named apps to send text there, and ServerFor returns it only to those
 // apps. An app uses its own provider first, then its named server, then the
 // built-in choice. On a server choice read error, leave that server off.
+// ReadServer returns the complete choice for updates, so existing apps can be
+// preserved even when the caller is not on the list.
 // RecordServer leaves kit-embed-server-choice.lock beside the record; keep it.
+//
+// kennembed caps GOMAXPROCS (and ONNX Runtime CPU threads, including faces on
+// the CPU while text runs on a GPU) to one core unless the cpu-cores file under
+// `~/.kenn/embeddings` holds a larger whole number, regardless of
+// `Options.DataDir`. RecordCores writes that file; kennembed reads it at
+// startup, so a running server needs a restart.
 package embedlocal

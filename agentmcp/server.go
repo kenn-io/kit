@@ -35,6 +35,7 @@ type Server struct {
 	BearerTokenEnvVar string
 	// PreviousBearerTokenEnvVar identifies the previously supplied variable to
 	// remove when BearerTokenEnvVar is empty. Other credentials are preserved.
+	// An unrecorded entry still using it is adopted as the application's.
 	PreviousBearerTokenEnvVar string
 }
 
@@ -148,4 +149,54 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		entry["tools"] = []string{"*"}
 	}
 	return entry, nil
+}
+
+// entryHasLiteralCredential reports whether a merged server config entry embeds
+// a literal credential (such as an Authorization header or URL userinfo) rather
+// than a pure environment variable reference.
+func entryHasLiteralCredential(entry map[string]any) bool {
+	for _, key := range []string{"url", "httpUrl"} {
+		if raw, ok := entry[key].(string); ok && raw != "" {
+			if u, err := url.Parse(raw); err == nil && u.User != nil {
+				return true
+			}
+		}
+	}
+	for _, key := range []string{"headers", "http_headers"} {
+		switch headers := entry[key].(type) {
+		case map[string]string:
+			for name, value := range headers {
+				if headerHasLiteralCredential(name, value) {
+					return true
+				}
+			}
+		case map[string]any:
+			for name, raw := range headers {
+				if value, ok := raw.(string); ok && headerHasLiteralCredential(name, value) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func headerHasLiteralCredential(name, value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || isPureEnvRef(trimmed) {
+		return false
+	}
+	return strings.EqualFold(name, "Authorization") ||
+		strings.HasPrefix(strings.ToLower(trimmed), "bearer ")
+}
+
+func isPureEnvRef(value string) bool {
+	rest := value
+	if len(rest) >= len("bearer ") && strings.EqualFold(rest[:len("bearer ")], "bearer ") {
+		rest = strings.TrimSpace(rest[len("bearer "):])
+	}
+	if !strings.HasPrefix(rest, "${") || !strings.HasSuffix(rest, "}") {
+		return false
+	}
+	return bearerEnvName.MatchString(rest[2 : len(rest)-1])
 }

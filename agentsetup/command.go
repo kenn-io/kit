@@ -52,6 +52,6 @@ func NewCommand(setup Options) *cobra.Command {
 	cmd.Flags().BoolVar(&setup.CheckOnly, "check", setup.CheckOnly, "check without installing")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output JSON")
 	cmd.Flags().BoolVar(&printOnly, "print", false, "print manual MCP commands")
-	cmd.Flags().BoolVar(&setup.ReplaceForeign, "replace", setup.ReplaceForeign, "take over hooks containing this application's marker that it did not write")
+	cmd.Flags().BoolVar(&setup.ReplaceForeign, "replace", setup.ReplaceForeign, "take over hooks with this application's marker and same-named MCP servers it did not write")
 	return cmd
 }

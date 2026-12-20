@@ -68,6 +68,21 @@ func TestParseValidation(t *testing.T) {
 			input:   "kennlint/deadlinetest:\n  - path: a.go\n    source: wait()\n  - path: a.go\n    text: msg\n",
 			wantErr: "use the same selectors",
 		},
+		{
+			name:    "non-scalar key with merge",
+			input:   "<<: {}\n[a]: b\n",
+			wantErr: "merge keys are not supported",
+		},
+		{
+			name:    "duplicate mapping keys",
+			input:   "kennlint/a:\n  - path: a.go\nkennlint/a:\n  - path: b.go\n",
+			wantErr: "already defined",
+		},
+		{
+			name:    "yaml alias rejected",
+			input:   "a: &x\n  - path: a.go\nb: *x\n",
+			wantErr: "aliases are not supported",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

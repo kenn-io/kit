@@ -871,26 +871,22 @@ func (w *wallState) hasObj(obj types.Object) bool {
 	return ok
 }
 
-func isPkgVar(obj types.Object) bool {
-	return obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
-}
-
 func (w *wallState) hasPkgVar() bool {
 	if w == nil {
 		return false
 	}
 	for obj, f := range w.origins {
-		if f != 0 && isPkgVar(obj) {
+		if f != 0 && astutil.IsPackageVar(obj) {
 			return true
 		}
 	}
 	for obj := range w.callables {
-		if isPkgVar(obj) {
+		if astutil.IsPackageVar(obj) {
 			return true
 		}
 	}
 	for obj := range w.testAliases {
-		if isPkgVar(obj) {
+		if astutil.IsPackageVar(obj) {
 			return true
 		}
 	}

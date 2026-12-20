@@ -24,6 +24,7 @@ import (
 	gittest "go.kenn.io/kit/git/test"
 	"go.kenn.io/kit/internal/codexapp"
 	"go.kenn.io/kit/internal/codexapp/testserver"
+	"go.kenn.io/kit/internal/systempath"
 )
 
 func TestMain(m *testing.M) {
@@ -228,6 +229,9 @@ func TestCodexTimingBudget(t *testing.T) {
 }
 
 func TestCheckCodexNativeStates(t *testing.T) {
+	read := systempath.ReadOverride
+	systempath.ReadOverride = func() (string, error) { return "", nil }
+	t.Cleanup(func() { systempath.ReadOverride = read })
 	executable := testserver.InstallExecutable(t, "codex")
 	timeouts := map[string]struct{ attempt, total, caller time.Duration }{
 		"delayed initialization": {8 * time.Second, 14 * time.Second, 0},
@@ -474,7 +478,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				assert.Contains(t, result.NextStep, "app-server startup")
 			}
 			if tc.mode == "missing-cli" {
-				assert.Contains(t, result.NextStep, "Install Codex")
+				assert.Equal(t, "Check the Codex executable path or PATH", result.NextStep)
 			}
 			if tc.want == CheckOK {
 				assert.Contains(t, result.Reason, "this process can find their command")

@@ -221,6 +221,9 @@ func CreateWorktreeOnDisk(
 
 func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, preparedIsolation *untrustedTreeIsolation, fetchUpstream bool) (CreateWorktreeResult, error) {
 	ctx = withLifecycleExecution(ctx, opts.Runner, opts.RunGit, opts.RunHook)
+	if opts.Checkout == CheckoutIsolated || preparedIsolation != nil {
+		ctx = withoutLifecycleGitRepositoryBindings(ctx)
+	}
 	root, err := absRequired(opts.ProjectRoot, "project root")
 	if err != nil {
 		return CreateWorktreeResult{}, err

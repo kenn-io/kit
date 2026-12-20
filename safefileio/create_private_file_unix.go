@@ -135,5 +135,8 @@ func requireUnsharedParentForUID(dir, created fs.FileInfo, uid uint32) error {
 	if !ok || (createdStat.Uid != uid && createdStat.Uid != 0) {
 		return fmt.Errorf("parent %s is shared and the created file has an untrusted owner", dir.Name())
 	}
+	if !created.IsDir() && createdStat.Nlink > 1 {
+		return fmt.Errorf("parent %s is shared and the file has multiple hard links", dir.Name())
+	}
 	return nil
 }

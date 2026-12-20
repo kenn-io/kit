@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,15 +77,47 @@ func ParseEndpoint(raw string, opts ParseEndpointOptions) (Endpoint, error) {
 }
 
 func parseTCPEndpoint(addr string, policy TCPAddressPolicy) (Endpoint, error) {
-	if _, _, err := net.SplitHostPort(addr); err != nil {
+	host, port, err := splitValidatedTCPHostPort(addr)
+	if err != nil {
 		return Endpoint{}, fmt.Errorf("invalid tcp daemon address %q: %w", addr, err)
 	}
+	canonical := net.JoinHostPort(host, port)
 	if policy != nil {
-		if err := policy(addr); err != nil {
+		if err := policy(canonical); err != nil {
 			return Endpoint{}, err
 		}
 	}
-	return Endpoint{Network: NetworkTCP, Address: addr}, nil
+	return Endpoint{Network: NetworkTCP, Address: canonical}, nil
+}
+
+func splitValidatedTCPHostPort(addr string) (string, string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", "", err
+	}
+	if host == "" {
+		return "", "", errors.New("empty tcp host")
+	}
+	if err := validateTCPPort(port); err != nil {
+		return "", "", err
+	}
+	return host, port, nil
+}
+
+func validateTCPPort(port string) error {
+	if port == "" {
+		return errors.New("empty tcp port")
+	}
+	for i := range len(port) {
+		if port[i] < '0' || port[i] > '9' {
+			return fmt.Errorf("invalid tcp port %q", port)
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 0 || n > 65535 {
+		return fmt.Errorf("tcp port %q out of range", port)
+	}
+	return nil
 }
 
 func parseUnixEndpoint(path string) (Endpoint, error) {
@@ -107,7 +140,7 @@ func parseUnixEndpoint(path string) (Endpoint, error) {
 
 // RequireLoopback rejects any TCP address whose host is not loopback.
 func RequireLoopback(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
+	host, _, err := splitValidatedTCPHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("parse host:port: %w", err)
 	}
@@ -126,7 +159,7 @@ func RequireLoopback(addr string) error {
 
 // RequireNonPublic rejects public TCP addresses and unspecified binds.
 func RequireNonPublic(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
+	host, _, err := splitValidatedTCPHostPort(addr)
 	if err != nil {
 		return fmt.Errorf("parse host:port: %w", err)
 	}
@@ -170,6 +203,31 @@ func (e Endpoint) BaseURL() string {
 		return "http://localhost"
 	}
 	return "http://" + e.Address
+}
+
+// LocalBaseURL returns a TCP URL to advertise to local clients.
+// Use the actual TCP listener address after binding, including its assigned
+// port. Wildcard hosts become loopback addresses because proxies may capture
+// wildcard URLs; the endpoint's bind address and BaseURL remain unchanged.
+// BaseURL is for daemon API requests using the endpoint's HTTPClient.
+func (e Endpoint) LocalBaseURL() (string, error) {
+	if e.Network != NetworkTCP {
+		return "", fmt.Errorf("local base URL requires a TCP endpoint, got %q", e.Network)
+	}
+	host, port, err := net.SplitHostPort(e.Address)
+	if err != nil {
+		return "", fmt.Errorf("invalid TCP endpoint address %q: %w", e.Address, err)
+	}
+	ip := net.ParseIP(host)
+	if host == "" || (ip != nil && ip.IsUnspecified()) {
+		if host == "" || ip.To4() != nil {
+			host = "127.0.0.1"
+		} else {
+			host = "::1"
+		}
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port)}
+	return u.String(), nil
 }
 
 // Port returns the TCP port, or 0 for non-TCP endpoints.

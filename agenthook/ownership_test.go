@@ -1,7 +1,9 @@
 package agenthook
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -253,6 +255,27 @@ func TestCheckReportsForeignHooksForUninspectedAgents(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, CheckForeign, result.State, result.Reason)
 	assert.Equal(t, foreignNextStep, result.NextStep)
+}
+
+// A moved copy of the hook Check can't inspect is foreign unless adoption is on.
+func TestCheckReportsMovedHookForUninspectedAgentsByAdoption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	opts := InstallOptions{ConfigPath: path, Command: "/new/hook " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventSessionStart}}}
+	moveHook(t, AgentCursor, opts)
+	for _, tc := range []struct {
+		adopt bool
+		want  CheckState
+	}{
+		{false, CheckForeign},
+		{true, CheckUnknown},
+	} {
+		t.Run(fmt.Sprintf("adopt=%t", tc.adopt), func(t *testing.T) {
+			opts.AdoptMatchingArguments = tc.adopt
+			result, err := Check(t.Context(), AgentCursor, opts)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result.State, result.Reason)
+		})
+	}
 }
 
 // A copy of the application's command is not claimed under another matcher,
@@ -734,6 +757,44 @@ func TestHermesUninstallPreservesAliasedForeignEvent(t *testing.T) {
 	assert.False(t, res5Again.Changed)
 }
 
+func TestHermesDecodedScalarOwnership(t *testing.T) {
+	command := "/opt/hook " + testMarker
+	for name, tc := range map[string]struct {
+		command string
+		manager string
+		want    string
+	}{
+		"custom tag": {"!tool " + strconv.Quote(command), "!tool owner:hook", "owner"},
+		"binary":     {"!!binary " + base64.StdEncoding.EncodeToString([]byte(command)), "!!binary b3duZXI6aG9vaw==", "owner"},
+		"number":     {strconv.Quote(command), "42", "42"},
+		"boolean":    {strconv.Quote(command), "true", "true"},
+		"null":       {strconv.Quote(command), "~", "null"},
+	} {
+		for _, install := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/install=%t", name, install), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				opts := InstallOptions{ConfigPath: path, Command: command, Marker: testMarker, Hooks: []Hook{{Event: EventSessionStart}}}
+				_, err := Install(AgentHermes, opts)
+				require.NoError(t, err)
+				config := "hooks:\n  on_session_start:\n    - command: " + tc.command + "\n      _managedBy: " + tc.manager + "\n"
+				require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+				var result Result
+				if install {
+					result, err = Install(AgentHermes, opts)
+				} else {
+					result, err = Uninstall(AgentHermes, opts)
+				}
+				require.ErrorIs(t, err, ErrForeignHook)
+				require.Len(t, result.Foreign, 1)
+				assert.Equal(t, tc.want, result.Foreign[0].ManagedBy)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, config, string(data))
+			})
+		}
+	}
+}
+
 func TestReplaceForeignRewritesUntaggedMovedExecutable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX executable stub")
@@ -837,4 +898,35 @@ func TestLiteralPreSidecarClaudeFixtureAdoption(t *testing.T) {
 	assert.False(t, res.Changed)
 	_, err = os.Stat(ownershipPath(path))
 	require.NoError(t, err)
+}
+
+func TestForeignHookNamesWindowsCommandWithQuotedMarker(t *testing.T) {
+	windows := `& 'C:\other.exe' --source 'shared-agent-hook-test' --different`
+	path := writeForeignClaudeConfig(t, `{"type":"command","command":"/opt/other","commandWindows":`+strconv.Quote(windows)+`}`)
+	opts := claudeOptions(path)
+	opts.AdoptMatchingArguments = true
+	result, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	assert.Equal(t, []ForeignHook{{Event: "SessionStart", Command: "/opt/other", CommandWindows: windows}}, result.Foreign)
+}
+
+func TestForeignHookNamesWindowsCommandHoldingMarker(t *testing.T) {
+	windows := "& 'other.exe' " + testMarker
+	path := filepath.Join(t.TempDir(), "settings.json")
+	config := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/opt/other","commandWindows":"` + windows + `"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	opts := claudeOptions(path)
+	opts.Hooks = []Hook{{Event: EventPreToolUse, Matcher: ToolBash}}
+
+	result, err := Install(AgentClaude, opts)
+	require.ErrorIs(t, err, ErrForeignHook)
+	foreign := ForeignHook{Event: "PreToolUse", Matcher: "Bash", Command: "/opt/other", CommandWindows: windows}
+	assert.Equal(t, []ForeignHook{foreign}, result.Foreign)
+	assert.Equal(t, `PreToolUse "/opt/other" (Windows `+strconv.Quote(windows)+`) (matcher "Bash")`, foreign.String())
+
+	check, err := Check(t.Context(), AgentClaude, opts)
+	require.NoError(t, err)
+	assert.Equal(t, CheckForeign, check.State)
+	assert.Contains(t, check.Reason, strconv.Quote(windows))
+	assert.Contains(t, check.Reason, `(matcher "Bash")`)
 }

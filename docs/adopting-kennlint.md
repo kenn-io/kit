@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
-description: "Adopt the shared Go lint policy, workflow checks, and Markdown frontmatter validation."
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T13:58:00Z" }
+description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T19:05:08Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -50,6 +50,7 @@ in its overlay.
 | `errcollapse` (opt-in) | An `if` joins a local error check and a domain condition with `||`, anywhere in the chain, and then drops the error: it returns a non-error value or a different error, or it leaves the loop or switch that declares the error with `continue` or `break`. `nilerr` already reports a nil error result, so that exit is left to it; the standalone `kennlint run` does not include `nilerr`, so run both. A chain of only error checks is exempt, and so are an error that outlives the loop, an error a closure or deferred handler still reads, and an error held in a struct field. Handle the error in its own branch first. |
 | `logdrop` (opt-in) | In a function that has an error result, an error branch uses the error only in standard log or slog output and then returns a nil error. A `continue` or `break` counts only when the statement right after the loop or switch returns a nil error, so a retry loop that gives up with an error is not reported. A function that mentions its named error result anywhere is not checked, because an earlier assignment or a deferred handler can still return a failure. Messages built with `err.Error()`, string concatenation, `fmt.Sprintf`, or slog attributes count as log output. A function with no error result, such as an HTTP handler or a worker loop, is not checked, because logging is all it can do. Returning a different error is not reported. Sending, storing, or passing the error to another function counts as handling it. Return the error with context. |
 | `literaltimeout` (opt-in) | A number or a bare time unit written inline as a production context timeout, a deadline built with `time.Now().Add`, or an HTTP client timeout, in a literal or assigned to `Timeout` later. Use configuration or a named policy constant. An expression built only from the program's own named constants, such as `total - pause`, `time.Duration(requestBudget)`, or a named count of a time unit like `retries*time.Second`, is accepted, and so is zero. `mnd` reports the same literals for every number in a repository; this check covers only deadlines. A deadline stored in a variable before `context.WithDeadline` is not followed. Set `literaltimeout.allow` to exact import paths or fully qualified functions, such as `example.org/service.NewClient` or `(*example.org/service.Client).Open`. The standalone flag `-literaltimeout.allow` is repeatable. |
+| `cleanuporder` (opt-in) | Flags tests that can close a database or remove a directory before a worker using it stops. Go runs deferred calls before test cleanups and runs cleanups in reverse registration order. Create the directory and register the database cleanup before registering the worker’s stop with `t.Cleanup`. The check compares straight-line registrations on the same test. It looks for direct dependencies in constructors, field assignments and goroutines, including setup helpers with a known shutdown order. It can miss indirect dependencies and flag workers that have already stopped. It checks `_test.go` files and `testutil` or `*test` packages. |
 | `detachedctx` (opt-in) | A `context.WithoutCancel` result reaches a blocking SQL operation, dial, resolver lookup, TLS handshake, or HTTP server shutdown. Give the detached work its own deadline with `WithTimeout` or `WithDeadline`. The check follows local aliases, `WithValue`, cancel-only children, and a variable that closures capture when it is assigned once, as deferred cleanup does. It stops at unknown calls, control-flow merges, struct fields, and variables assigned more than once. |
 | `compatmarker` (opt-in) | A line comment starting with `// compat:until=<version>` has an invalid version or is due for removal. Set `compatmarker.current-version` to the released module version (standalone flag `-compatmarker.current-version`). Go module semantic versions may omit the leading `v`. A marker expires at equality, including normal prerelease ordering. Remove the shim or advance its version with a reason. |
 | `errtext` | Deciding on error identity by matching `err.Error()` text: `strings.Contains(err.Error(), …)`, `err.Error() == …`, and similar. Use `errors.Is` or `errors.AsType`. Test files are skipped unless `errtext.include-tests` is set. |
@@ -154,6 +155,34 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
    Deletions are skipped. Findings print as `path: problem` on stderr and return a
    nonzero exit status; success prints a short summary.
 
+## Repeating changed tests on pull requests
+
+`kennlint stress -base REF` finds the top-level `Test*` functions added or edited since REF and runs only those up to 30 times, in shuffled order and under the race detector, so a flaky test fails on the pull request that adds or edits it instead of later on main. Each run is a fresh process. `-cap` (default 10 minutes) is the time budget for those runs: every package runs at least once, changed tests in the same package run together, so one slow test means fewer runs for all of them, and the log says how many. Building the test binaries comes on top of the cap, so set the job's timeout above it.
+
+```yaml
+stress:
+  if: github.event_name == 'pull_request'
+  runs-on: ubuntu-latest
+  timeout-minutes: 20
+  steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: actions/setup-go@v7.1.0
+      with:
+        go-version-file: go.mod
+    - env:
+        STRESS_BASE: HEAD^1
+      run: go run go.kenn.io/kit/cmd/kennlint@<kit version> stress -base "$STRESS_BASE"
+```
+
+Give the job the same setup as your Go test job, including the services, fixtures, and environment variables your tests need; a test that skips without them passes the job. Set build tags and other build flags through `GOFLAGS`, such as `GOFLAGS=-tags=integration`.
+
+Only committed changes are selected. A test moved to another file counts as added.
+
+A change outside a `Test*` function, such as to a helper or a test table, selects nothing. Testify suite methods and tests that don't build on the runner's platform aren't run.
+
 ## Overlay semantics
 
 `kennlint config` merges the overlay into the canonical configuration
@@ -214,7 +243,10 @@ testify Eventually, EventuallyWithT and Never families, including methods and
 formatted variants. Variables and absolute deadlines count too, while
 already-expired timers (`<= 0` constant durations, `time.Time{}`, and past
 `time.Now().Add` offsets) are exempt. The existing checks of positive constant
-named budgets and `time.Now().Add` also cover long waits.
+named budgets and `time.Now().Add` also cover waits of a second or more.
+A constant limit of 30s or more only stops a hung test, so it passes.
+Strict mode also checks plain `=` assignments to package-level duration
+variables with the same budget names.
 In this mode `deadlinetest` includes source files in test helper packages named
 `testutil` or ending in `test`. Both options default to false, and
 `sleeptest.eventually` remains independent. A test can wait for a signal, use

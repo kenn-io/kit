@@ -47,7 +47,9 @@
   A script profile must run its hook commands from the process the user's
   terminal started, never from a shared server, so each report carries that
   terminal's environment.
-  The omp module handles only TUI main-agent callbacks, uses the session
+  The omp module handles lifecycle callbacks only for TUI main-agent sessions,
+  runs `PreToolUse` decisions for every agent kind and mode, and fails closed
+  on `PreToolUse` command failure or invalid output. It uses the session
   manager's transcript identity even for Stop, and retires only an announced
   identity upon replacement, preserving the ended session's cwd. It reports
   SessionStart and interactive input submissions including local commands
@@ -90,6 +92,9 @@
   uninstall drops the record after it. Check never writes the sidecar, script
   profiles keep none, and applications should have version control ignore a
   workspace config's sidecar.
+- With `AdoptMatchingArguments`, treat an unrecorded marker command as owned when its event, scope, and every command variant's executable file name and argument words match the registration, whatever its directory. In a Windows command variant, ignore case and a command extension (`.exe`, `.cmd`, `.bat`, `.com`); compare POSIX names exactly.
+- Ignore `AdoptMatchingArguments` in script profiles.
+- Add adopted old commands to the interim record before the config write.
 - Claude exec-form hooks store the executable in `command` and its arguments
   in `args`. Install validation and removal must both match the marker against
   `command` and `args` joined by single spaces, while ownership fingerprints
@@ -100,7 +105,7 @@
   it rejects Claude's exec form, so its Windows commands use `commandWindows`.
 - Do not silently enable an agent's hook auto-approval setting. Setup may record
   Codex trust only for hooks it wrote in that run, after a terminal prompt lists
-  their commands and gets an explicit yes. Check never writes trust.
+  their commands and gets an explicit yes, or through `agentsetup.ApproveNewCodexHooks` after an app consent screen. Check never writes trust.
 - Codex Check reports its validated workspace through setup's internal hook
   callback before returning Missing, even when no hooks are installed.
 - Antigravity CLI Check inspects the selected user or workspace hooks file

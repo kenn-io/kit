@@ -26,6 +26,14 @@ type fileDispositionInfo struct {
 // error wrapping fs.ErrExist when anything, including a symlink or junction,
 // already exists at path. It never repairs an existing file.
 func CreatePrivateFile(path string) (*os.File, error) {
+	return createPrivateFile(
+		path,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+	)
+}
+
+func createPrivateFile(path string, share, flags uint32) (*os.File, error) {
 	if path == "" {
 		return nil, errors.New("path is empty")
 	}
@@ -41,17 +49,17 @@ func CreatePrivateFile(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	attrs, err := privateFileSecurityAttributes(userSID)
+	attrs, err := privateSecurityAttributes(userSID, windows.NO_INHERITANCE)
 	if err != nil {
 		return nil, fmt.Errorf("build private security descriptor for %s: %w", path, err)
 	}
 	handle, err := windows.CreateFile(
 		path16,
 		windows.GENERIC_READ|windows.GENERIC_WRITE|windows.READ_CONTROL|windows.WRITE_DAC|windows.DELETE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		share,
 		attrs,
 		windows.CREATE_NEW,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		flags,
 		0,
 	)
 	if err != nil {
@@ -72,7 +80,11 @@ func CreatePrivateFile(path string) (*os.File, error) {
 }
 
 func privateFileSecurityAttributes(userSID *windows.SID) (*windows.SecurityAttributes, error) {
-	acl, err := privateWindowsACL(userSID, windows.NO_INHERITANCE)
+	return privateSecurityAttributes(userSID, windows.NO_INHERITANCE)
+}
+
+func privateSecurityAttributes(userSID *windows.SID, inheritance uint32) (*windows.SecurityAttributes, error) {
+	acl, err := privateWindowsACL(userSID, inheritance)
 	if err != nil {
 		return nil, err
 	}
@@ -111,15 +123,19 @@ func verifyCreatedWindowsFile(path string, handle windows.Handle, userSID, owner
 // discardCreatedWindowsFile marks the created file for deletion through its
 // own handle, so a replaced path entry is never deleted, then closes it.
 func discardCreatedWindowsFile(path string, handle windows.Handle) error {
+	deleteErr := markWindowsFileForDeletion(handle)
+	if deleteErr != nil {
+		deleteErr = fmt.Errorf("delete created file %s: %w", path, deleteErr)
+	}
+	return errors.Join(deleteErr, windows.CloseHandle(handle))
+}
+
+func markWindowsFileForDeletion(handle windows.Handle) error {
 	info := fileDispositionInfo{DeleteFile: true}
-	deleteErr := windows.SetFileInformationByHandle(
+	return windows.SetFileInformationByHandle(
 		handle,
 		windows.FileDispositionInfo,
 		(*byte)(unsafe.Pointer(&info)),
 		uint32(unsafe.Sizeof(info)),
 	)
-	if deleteErr != nil {
-		deleteErr = fmt.Errorf("delete created file %s: %w", path, deleteErr)
-	}
-	return errors.Join(deleteErr, windows.CloseHandle(handle))
 }

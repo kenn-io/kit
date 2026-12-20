@@ -7,16 +7,27 @@
 // and report unknown readiness. Known profiles can install even when readiness
 // inspection is unavailable.
 //
-// Claude Code and Codex MCP setup keeps user settings when the supplied entry
-// contains only launch fields, env, headers, and bearer settings and uses the same
-// transport. App env and header values override matching user values. Other keys
-// remain until manually removed. PreviousBearerTokenEnvVar identifies an old
-// bearer setting to remove. Args follow the application, so hand-added arguments
-// make Check report outdated.
-// Other entries are replaced.
+// MCP setup updates a server the application wrote. For Claude Code and Codex
+// it replaces launch fields and keeps user settings, dropping only the old
+// connection kind's fields (a local command's env, a URL's headers) when the
+// server switches between the two; app env and header values override matching
+// user values. Other entries are replaced. A same-named server the application
+// did not write is foreign:
+// setup leaves it and reports it. Kit records the servers it wrote in a
+// .<config name>.agentmcp file beside the config, and adopts an unrecorded
+// server whose launch fields (the whole entry for other agents) match the
+// current registration.
+//
+// A foreign hook or MCP server's next step names its config and says to remove
+// or rename it (a hook's command must stop containing the marker), then rerun
+// setup; custom items keep their own foreign next step. --replace
+// (Options.ReplaceForeign) takes over every foreign item in the run.
 //
 // On a terminal, setup offers to trust newly written Codex hooks after listing
 // their commands. Check-only and non-terminal runs do not ask or record trust.
+//
+// After an app consent screen, ApproveNewCodexHooks wraps installation and
+// returns readiness. Serialize edits to the hook config during the call.
 //
 // RepairCommand supplies the next step for missing or outdated built-in items.
 // Repairable custom items retain their own next step alongside that command.

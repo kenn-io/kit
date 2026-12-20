@@ -24,8 +24,9 @@
 // The caller owns the HTTP client when it supplies one. This package clones
 // that client, pins requests to the configured origin, and can attach a bearer
 // token. A multi-input request that times out is split into halves, recursively,
-// while the caller's context remains active. Single-input timeouts and other
-// eligible failures are retried only when the caller sets Options.Retry.
+// while the caller's context remains active. By default the client honors
+// Retry-After for local Kennembed rate limits until the context ends.
+// Set Options.Retry to override this or to retry other transient failures.
 // A multi-input request refused with a 413 is split in halves. An unclassified
 // 400/422 with a recognized wording of an upper input-count, batch, or request
 // limit also splits it, as does a Vertex input-too-long error. Other 400/422
@@ -33,6 +34,11 @@
 // single-input refusal keeps its classification.
 // A non-2xx response, a short body, or a vector that fails validation fails
 // the whole call.
+//
+// A successful response's Kit-Batch-Items header lowers the inputs per text
+// request to its value, never above Batch.Items, starting with the next
+// request. The first request uses Batch.Items, and a later successful response
+// may change the hint.
 // Response indexes are applied inside each request. A missing index on every item means the
 // provider kept request order.
 //

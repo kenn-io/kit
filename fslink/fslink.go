@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -153,6 +154,10 @@ func ReadFile(path string) (data []byte, err error) {
 	return io.ReadAll(file)
 }
 
+// beforeOpenRootReopen is a test hook invoked after openDirPath inspects path
+// and before os.OpenRoot reopens it.
+var beforeOpenRootReopen func(path string)
+
 // OpenRoot is like os.OpenRoot but refuses to follow a link in path's final
 // component, returning an error wrapping ErrIsLink. Links in earlier
 // components are followed. path must name a directory; a trailing separator
@@ -181,7 +186,18 @@ func OpenRoot(path string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(path)
+	if beforeOpenRootReopen != nil {
+		beforeOpenRootReopen(path)
+	}
+	// On Unix, a trailing separator requires the kernel to open a directory
+	// (returning ENOTDIR without blocking if a FIFO was swapped into path).
+	// On Windows, appending a separator to a drive-relative path like "C:"
+	// would change it to the drive root "C:\", so keep path unchanged there.
+	rootPath := path
+	if runtime.GOOS != "windows" && !strings.HasSuffix(rootPath, string(os.PathSeparator)) {
+		rootPath += string(os.PathSeparator)
+	}
+	root, err := os.OpenRoot(rootPath)
 	if err != nil {
 		return nil, err
 	}

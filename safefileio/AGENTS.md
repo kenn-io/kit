@@ -24,7 +24,8 @@ callers responsible for their own file formats and higher-level policy.
   use it for directories whose children hold no data.
   `ValidatePrivateDir` must report problems without repairing them.
 - Keep file ownership checks tied to current-user-only runtime state. On
-  Windows, private directories may also be owned by LocalSystem or built-in
+  Windows, a file may also be owned by built-in Administrators when the caller
+  has that group enabled. Private directories may also be owned by LocalSystem or built-in
   Administrators only when their protected DACL restricts access to the same
   trusted user, token-owner, system, and administrator principals. Use SID
   semantics rather than username string comparisons.
@@ -73,7 +74,24 @@ callers responsible for their own file formats and higher-level policy.
   0400/0600 or root-owned without group/other write, trusted ancestor/link
   traversal, same opened regular handle, no repair. Linux ACL/filesystem checks
   still apply; macOS parents may have deny-only ACLs, never allowing entries.
+  When the user namespace hides root, only folders and links that lead to the
+  account's home directory may have a hidden owner, and the folders must deny
+  group/other write. Find them with the same walk that checks a secret path, and
+  compare files, never spellings. Trust a folder only when the walk looked up a
+  named entry in it, and never trust the home directory itself.
+  Look up the home directory in the account database, never `$HOME`. Never give
+  `ResolveSecretPath` this exception.
   Keep existing runtime-state APIs strict and Windows DACL/reparse checks intact.
+- `OpenCredential(name)` is the only reader that trusts `$CREDENTIALS_DIRECTORY`.
+  `OpenSecretFile` and `ResolveSecretPath` must never read it. It accepts only
+  `/run/user/<euid>/credentials/<unit>`, refuses root and `AT_SECURE` processes,
+  and opens every entry relative to its checked parent. A hidden owner passes
+  only for `/`, `/run`, and `/run/user`, and only when the user namespace maps
+  neither root nor that owner.
+
+- Resolve trusted parent links before secret writes and hold the resolved Windows
+  folder in place until publication finishes. Require callers to prevent untrusted
+  users from modifying or renaming the folder or its ancestors.
 
 ## Tests
 

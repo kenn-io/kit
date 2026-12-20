@@ -10,6 +10,8 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+
+	"go.kenn.io/kit/fsname"
 )
 
 const (
@@ -31,9 +33,24 @@ var (
 )
 
 // ValidatePrivateCurrentUserFile verifies that an open current-user-owned file
-// has private mode bits and no macOS extended ACL.
+// resides on a local filesystem, has private mode bits, and has no macOS
+// extended ACL.
 func ValidatePrivateCurrentUserFile(file *os.File) error {
-	return validatePrivateCurrentUserFile(file, validateDarwinExtendedACL)
+	return validatePrivateCurrentUserFile(file, validateDarwinPrivateAccess)
+}
+
+func validateDarwinPrivateAccess(file *os.File) error {
+	remote, err := fsname.RemoteFile(file)
+	if err != nil {
+		return fmt.Errorf("inspect file filesystem: %w", err)
+	}
+	if remote {
+		return errors.New(
+			"safefileio: private current-user file validation is unsupported " +
+				"on remote filesystems",
+		)
+	}
+	return validateDarwinExtendedACL(file)
 }
 
 func validateDarwinExtendedACL(file *os.File) error { return validateDarwinACL(file, false) }

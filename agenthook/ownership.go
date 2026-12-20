@@ -1,19 +1,20 @@
 package agenthook
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
-	"os"
-	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	ownstore "go.kenn.io/kit/internal/ownership"
 )
 
 // ErrForeignHook reports marker hooks the application did not write; the
@@ -21,41 +22,49 @@ import (
 var ErrForeignHook = errors.New("agent hook config holds hooks this application did not write")
 
 // ForeignHook is a marker registration the application did not write. Event
-// is the agent's native event name. ManagedBy names the manager a trailing
+// is the agent's native event name. CommandWindows is the handler's Windows
+// command when it holds the marker. ManagedBy names the manager a trailing
 // " # <manager>:<entry>" command comment or "_managedBy" field declares.
 type ForeignHook struct {
-	Event     string
-	Matcher   string
-	Command   string
-	ManagedBy string
+	Event          string
+	Matcher        string
+	Command        string
+	CommandWindows string
+	ManagedBy      string
 }
 
-const ownershipVersion = 1
-
-// ownershipFile is the sidecar beside a config that records, per marker, the
-// fingerprints of the entries each application wrote there.
-type ownershipFile struct {
-	Version int                 `json:"version"`
-	Owned   map[string][]string `json:"owned"`
+// String names the hook by event, commands, matcher, and manager, so entries
+// that differ only by matcher stay distinguishable.
+func (h ForeignHook) String() string {
+	s := fmt.Sprintf("%s %q", h.Event, h.Command)
+	if h.CommandWindows != "" {
+		s += fmt.Sprintf(" (Windows %q)", h.CommandWindows)
+	}
+	if h.Matcher != "" {
+		s += fmt.Sprintf(" (matcher %q)", h.Matcher)
+	}
+	if h.ManagedBy != "" {
+		s += " (managed by " + h.ManagedBy + ")"
+	}
+	return s
 }
 
 // ownership decides which marker entries install and uninstall may replace or
 // remove, and collects the others in foreign.
 type ownership struct {
-	marker    string
-	path      string              // sidecar path; empty when none is kept
-	owned     map[string][]string // every marker's record, as loaded
-	adoptable map[string]bool
-	claimed   map[string]bool
-	kept      map[string]bool
-	replace   bool
-	foreign   []ForeignHook
+	marker        string
+	path          string              // sidecar path; empty when none is kept
+	owned         map[string][]string // every marker's record, as loaded
+	adoptable     map[string]bool
+	adoptableArgs map[string]bool
+	matchArgs     bool
+	claimed       map[string]bool
+	kept          map[string]bool
+	replace       bool
+	foreign       []ForeignHook
 }
 
-func ownershipPath(configPath string) string {
-	dir, base := filepath.Split(configPath)
-	return filepath.Join(dir, "."+base+".agenthook")
-}
+func ownershipPath(configPath string) string { return ownstore.Path(configPath, ".agenthook") }
 
 // newOwnership reads the sidecar beside configPath; a missing one is empty.
 // Script profiles own their whole module, so they keep no sidecar.
@@ -63,25 +72,12 @@ func newOwnership(spec profileSpec, configPath string, opts InstallOptions) (*ow
 	if spec.format == formatScript {
 		return &ownership{marker: opts.Marker, replace: true}, nil
 	}
-	o := &ownership{marker: opts.Marker, path: ownershipPath(configPath), owned: map[string][]string{}, replace: opts.ReplaceForeign}
-	data, err := os.ReadFile(o.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return o, nil
-	}
+	path := ownershipPath(configPath)
+	owned, err := ownstore.Load(path, "agent hook")
 	if err != nil {
-		return nil, fmt.Errorf("read agent hook ownership %s: %w", o.path, err)
+		return nil, err
 	}
-	var file ownershipFile
-	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("decode agent hook ownership %s: %w", o.path, err)
-	}
-	if file.Version != ownershipVersion {
-		return nil, fmt.Errorf("agent hook ownership %s has unsupported version %d", o.path, file.Version)
-	}
-	if file.Owned != nil {
-		o.owned = file.Owned
-	}
-	return o, nil
+	return &ownership{marker: opts.Marker, path: path, owned: owned, replace: opts.ReplaceForeign, matchArgs: opts.AdoptMatchingArguments}, nil
 }
 
 func entryHash(event, matcher, command string) string {
@@ -105,21 +101,28 @@ func (o *ownership) hasRecord() bool {
 // adopt notes an entry the current registration writes, so an identical
 // unrecorded entry is the application's; keep notes one the written config
 // holds; want does both.
-func (o *ownership) adopt(event, matcher, command string) {
-	o.adoptable = addHash(o.adoptable, event, matcher, command)
+func (o *ownership) adopt(event, matcher string, text hookText) {
+	o.adoptable = addHash(o.adoptable, event, matcher, text.print())
+	if o.matchArgs {
+		if key, ok := text.argsKey(); ok {
+			o.adoptableArgs = addHash(o.adoptableArgs, event, matcher, key)
+		}
+	}
 }
 
 func (o *ownership) keep(event, matcher, command string) {
 	o.kept = addHash(o.kept, event, matcher, command)
 }
 
-func (o *ownership) want(event, matcher, command string) {
-	o.adopt(event, matcher, command)
-	o.keep(event, matcher, command)
+func (o *ownership) want(event, matcher string, text hookText) {
+	o.adopt(event, matcher, text)
+	o.keep(event, matcher, text.print())
 }
 
 // hookText is an entry's command text in the forms ownership reads.
 type hookText struct {
+	variants []func() ([]string, error)
+	fold     []bool   // fold[i] marks variant i a Windows command, whose executable names ignore case and extension
 	command  string   // shown to callers in ForeignHook.Command
 	printKey string   // typed fingerprint text; falls back to command + windows
 	windows  string   // a nested handler's commandWindows
@@ -128,7 +131,7 @@ type hookText struct {
 }
 
 func shellText(command string) hookText {
-	return hookText{command: command, markers: []string{command}, shell: []string{command}}
+	return hookText{command: command, markers: []string{command}, shell: []string{command}, fold: []bool{runtime.GOOS == "windows"}, variants: []func() ([]string, error){func() ([]string, error) { return nativeHookWords(command) }}}
 }
 
 // print returns the text an entry's fingerprint covers.
@@ -146,24 +149,115 @@ func (t hookText) contains(marker string) bool {
 	return slices.ContainsFunc(t.markers, func(text string) bool { return strings.Contains(text, marker) })
 }
 
+// commandVariant returns nil only for an absent command field.
+func commandVariant(entry map[string]any, field string, parse func(string) ([]string, error)) func() ([]string, error) {
+	value, present := entry[field]
+	if !present {
+		return nil
+	}
+	return func() ([]string, error) {
+		command, _ := value.(string)
+		return parse(command)
+	}
+}
+
+// argsKey preserves slot and argument boundaries, and names each executable
+// by its file name so a moved install keeps its identity.
+func (t hookText) argsKey() (string, bool) {
+	args := make([][]string, len(t.variants))
+	for i, parse := range t.variants {
+		if parse == nil {
+			continue
+		}
+		words, err := parse()
+		if err != nil || len(words) == 0 || words[0] == "" {
+			return "", false
+		}
+		for _, word := range words {
+			if strings.ContainsRune(word, 0) {
+				return "", false
+			}
+		}
+		args[i] = append([]string{executableName(words[0], i < len(t.fold) && t.fold[i])}, words[1:]...)
+	}
+	key, err := json.Marshal(args)
+	return string(key), err == nil
+}
+
+// marked reports whether text holds the marker, reading parsed words when
+// adoption is on or the entry's fingerprint is recorded.
+func (o *ownership) marked(event, scope string, text hookText) bool {
+	return text.contains(o.marker) || (o.matchArgs || o.recorded(event, scope, text)) && text.parsedContains(o.marker)
+}
+
+func (o *ownership) recorded(event, scope string, text hookText) bool {
+	return slices.Contains(o.owned[o.marker], entryHash(event, scope, text.print()))
+}
+
+// parsedContains tests marker against the entry's parsed words.
+func (t hookText) parsedContains(marker string) bool {
+	for _, parse := range t.variants {
+		if parse == nil {
+			continue
+		}
+		words, err := parse()
+		if err == nil && strings.Contains(strings.Join(slices.Collect(expansionBoundaries(words)), " "), marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// expansionBoundaries yields words with each expanded one, tagged by a leading
+// NUL, replaced by a lone NUL so its source text never matches a marker.
+func expansionBoundaries(words []string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, word := range words {
+			if strings.HasPrefix(word, "\x00") {
+				word = "\x00"
+			}
+			if !yield(word) {
+				return
+			}
+		}
+	}
+}
+
+// foreign names the entry as a ForeignHook, showing its Windows command when selected.
+func (t hookText) foreign(event, matcher, manager string, showWindows bool) ForeignHook {
+	h := ForeignHook{Event: event, Matcher: matcher, Command: t.command, ManagedBy: manager}
+	if showWindows && t.windows != "" {
+		h.CommandWindows = t.windows
+	}
+	return h
+}
+
 // previouslyOwned reports whether a marker entry already belonged to the
 // application before ReplaceForeign is applied.
 func (o *ownership) previouslyOwned(event, scope string, text hookText, hook, group map[string]any) bool {
-	if !text.contains(o.marker) || managedBy(text, hook, group) != "" {
+	if !o.marked(event, scope, text) || managedBy(text, hook, group) != "" {
 		return false
 	}
 	hash := entryHash(event, scope, text.print())
-	if hashes, recorded := o.owned[o.marker]; recorded {
+	if hashes, recorded := o.owned[o.marker]; recorded && (len(hashes) == 0 || slices.Contains(hashes, hash) || !o.matchArgs) {
 		return slices.Contains(hashes, hash)
 	}
-	return o.adoptable[hash]
+	if o.adoptable[hash] {
+		return true
+	}
+	if o.matchArgs {
+		if key, ok := text.argsKey(); ok {
+			return o.adoptableArgs[entryHash(event, scope, key)]
+		}
+	}
+	return false
 }
 
 // claims reports whether a marker entry belongs to the application. hook and
 // group are read for _managedBy keys. scope distinguishes namespaces such as
 // Antigravity group names without altering ForeignHook.Matcher.
 func (o *ownership) claims(event, scope string, text hookText, hook, group map[string]any) bool {
-	if !text.contains(o.marker) {
+	if !o.marked(event, scope, text) {
 		return false
 	}
 	if !o.replace && !o.previouslyOwned(event, scope, text, hook, group) {
@@ -183,28 +277,41 @@ func (o *ownership) ownsIn(event, matcher, scope string, text hookText, hook, gr
 	if o.claims(event, scope, text, hook, group) {
 		return true
 	}
-	if text.contains(o.marker) {
-		o.foreign = append(o.foreign, ForeignHook{
-			Event: event, Matcher: matcher, Command: text.command, ManagedBy: managedBy(text, hook, group),
-		})
+	if o.marked(event, scope, text) {
+		o.foreign = append(o.foreign, text.foreign(event, matcher, managedBy(text, hook, group), o.matchArgs || strings.Contains(text.windows, o.marker)))
 	}
 	return false
 }
 
-// mapManagedBy returns the manager named by a "_managedBy" key on m (either
-// "<manager>:<entry>" or a bare "<manager>"), or empty string when absent.
-func mapManagedBy(m map[string]any) string {
-	key, _ := m["_managedBy"].(string)
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return ""
+// ManagedBy returns the manager declared by a native hook entry and its
+// enclosing matcher group, or an empty string if neither declares one. Pass
+// the decoded entry as hook and its group as group; group may be nil. Shell
+// comments take precedence over the entry's _managedBy field, which takes
+// precedence over the group's. Antigravity on Windows ignores shell comments.
+// This does not consult ownership sidecars, so an
+// empty result does not establish that a hook belongs to the caller.
+// Hermes scalar manager values are converted to text; YAML null becomes "null".
+// Script profiles own their module and do not use manager tags.
+func ManagedBy(agent Agent, hook, group map[string]any) (string, error) {
+	spec, ok := profiles[agent]
+	if !ok {
+		return "", fmt.Errorf("unsupported agent hook integration %q", agent)
 	}
-	if manager, _, ok := strings.Cut(key, ":"); ok {
-		if manager = strings.TrimSpace(manager); manager != "" {
-			return manager
-		}
+	var text hookText
+	switch spec.format {
+	case formatNestedJSON:
+		text = nestedText(hook)
+	case formatDirectJSON:
+		text = directText(hook)
+	case formatHermesYAML:
+		command, _ := hook["command"].(string)
+		text = shellText(command)
+	case formatAgyJSON:
+		text = agyText(hook)
+	case formatScript:
+		return "", nil
 	}
-	return key
+	return managedBy(text, managerFields(agent, hook), group), nil
 }
 
 // managedBy returns the manager named by a trailing " # <manager>:<entry>"
@@ -217,10 +324,10 @@ func managedBy(text hookText, hook, group map[string]any) string {
 			return manager
 		}
 	}
-	if manager := mapManagedBy(hook); manager != "" {
+	if manager := ownstore.ManagedBy(hook); manager != "" {
 		return manager
 	}
-	return mapManagedBy(group)
+	return ownstore.ManagedBy(group)
 }
 
 // trailingComment returns the text of a shell comment that ends command, so a
@@ -258,7 +365,7 @@ func (o *ownership) state(uninstall, changed bool) ownershipState {
 	if o.path == "" {
 		return ownershipState{}
 	}
-	before := encodeOwnership(o.owned)
+	before := ownstore.Encode(o.owned)
 	if uninstall {
 		if len(o.foreign) > 0 && (o.hasRecord() || changed) {
 			interim := before
@@ -270,42 +377,17 @@ func (o *ownership) state(uninstall, changed bool) ownershipState {
 		return ownershipState{o.path, before, before, o.record(nil)}
 	}
 	kept := slices.Sorted(maps.Keys(o.kept))
-	union := slices.Compact(slices.Sorted(slices.Values(slices.Concat(o.owned[o.marker], kept))))
+	union := slices.Compact(slices.Sorted(slices.Values(slices.Concat(o.owned[o.marker], kept, slices.Sorted(maps.Keys(o.claimed))))))
 	return ownershipState{o.path, before, o.record(union), o.record(kept)}
 }
 
 // record encodes the sidecar with hashes as the marker's record. A nil slice
 // deletes the marker's entry; a non-nil empty slice records zero owned hooks.
 func (o *ownership) record(hashes []string) []byte {
-	owned := maps.Clone(o.owned)
-	delete(owned, o.marker)
-	if hashes != nil {
-		owned[o.marker] = hashes
-	}
-	return encodeOwnership(owned)
-}
-
-func encodeOwnership(owned map[string][]string) []byte {
-	if len(owned) == 0 {
-		return nil
-	}
-	data, _ := json.MarshalIndent(ownershipFile{Version: ownershipVersion, Owned: owned}, "", "  ") //nolint:errchkjson // strings always encode as JSON
-	return append(data, '\n')
+	return ownstore.Record(o.owned, o.marker, hashes)
 }
 
 // write replaces the sidecar contents from with to, deleting it for nil.
 func (s ownershipState) write(from, to []byte) error {
-	if s.path == "" || bytes.Equal(from, to) {
-		return nil
-	}
-	if to != nil {
-		if err := writeConfig(s.path, to); err != nil {
-			return fmt.Errorf("write agent hook ownership %s: %w", s.path, err)
-		}
-		return nil
-	}
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove agent hook ownership %s: %w", s.path, err)
-	}
-	return nil
+	return ownstore.Write(s.path, "agent hook", from, to, writeConfig)
 }

@@ -37,6 +37,13 @@ func (fakeClock) Advance(d time.Duration) {}
 
 const watcherInterval = 100 * time.Millisecond
 
+var usageWaitTimeout time.Duration
+
+// Package-level variables are checked only in strict mode.
+func TestPackageVars(t *testing.T) {
+	usageWaitTimeout = 100 * time.Millisecond
+}
+
 func TestHandoffs(t *testing.T) {
 	_ = http.Client{Timeout: 20 * time.Millisecond}              // want "Timeout with budget 20ms"
 	c := config{20 * time.Millisecond, 20}                       // want "Timeout with budget 20ms"

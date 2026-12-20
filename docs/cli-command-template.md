@@ -2,7 +2,7 @@
 type: Guide
 title: "CLI command design template"
 description: "Worksheet and review checklist for designing a CLI command or command family."
-generated: { by: codex/gpt-6, at: "2026-11-20T15:03:29Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-15T07:00:25Z" }
 ---
 
 # CLI command design template
@@ -76,9 +76,9 @@ update]. Use synthetic, internally consistent values.
 ## Compatibility
 
 Record [affected callers: scripts, completions, installed hooks, bundled
-skills, daemon routes, MCP names], [old spellings and flags, and the release
-that removes them], [whether the deprecation notice prints before parsing or
-after success, and when it is suppressed], and [stable identities for
+skills, daemon routes, MCP names], [old spellings and flags to keep; removal
+release, if scheduled], [when any deprecation notice prints (before parsing
+or after success) and when it is suppressed], and [stable identities for
 telemetry, hooks, config selectors, and permission keys]. Record whether
 old and new spellings share flag values or use separate constructors.
 
@@ -100,7 +100,7 @@ old and new spellings share flag values or use separate constructors.
       return recovered errors to the caller, or document crashes that exit 2.
 - [ ] A mistyped group action exits 2.
 - [ ] Old and new spellings match on output, exit codes, wire calls, help, and
-      completion; the notice goes to stderr per the recorded rule.
+      completion; any deprecation notice goes to stderr per the recorded rule.
 - [ ] On a synthetic target, preview reports the intended change without
       applying it locally or remotely; verify an empty plan and any documented
       probe effects too. Check both spellings of any alias. Reject contradictory

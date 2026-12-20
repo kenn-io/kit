@@ -37,6 +37,9 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 			addSpecific = true
 		}
 	case PreToolUseOutput:
+		if err := validateClaudeStylePreToolUse(spec, output); err != nil {
+			return nil, err
+		}
 		addCommonOutput(response, output.CommonOutput)
 		addSpecific = addValue(specific, "permissionDecision", output.PermissionDecision) || addSpecific
 		addSpecific = addValue(specific, "permissionDecisionReason", output.PermissionDecisionReason) || addSpecific
@@ -78,6 +81,27 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 		response["hookSpecificOutput"] = specific
 	}
 	return response, nil
+}
+
+func validateClaudeStylePreToolUse(spec profileSpec, output PreToolUseOutput) error {
+	if spec.profile.Agent != AgentClaude && output.PermissionDecision == PermissionDecisionDefer {
+		return fmt.Errorf("%s PreToolUse output does not support permissionDecision %q", spec.profile.DisplayName, output.PermissionDecision)
+	}
+	if spec.profile.Agent == AgentCodex {
+		// Codex parses but does not enforce ask, defer, updatedInput, or
+		// continue=false on PreToolUse:
+		// https://developers.openai.com/codex/config-advanced#hooks
+		if output.PermissionDecision == PermissionDecisionAsk {
+			return fmt.Errorf("%s PreToolUse output does not support permissionDecision %q", spec.profile.DisplayName, output.PermissionDecision)
+		}
+		if len(output.UpdatedInput) > 0 {
+			return fmt.Errorf("%s PreToolUse output does not support updatedInput", spec.profile.DisplayName)
+		}
+		if output.Continue != nil && !*output.Continue {
+			return fmt.Errorf("%s PreToolUse output does not support continue=false", spec.profile.DisplayName)
+		}
+	}
+	return nil
 }
 
 func validateClaudeStyleDecision(spec profileSpec, event Event, decision Decision) error {

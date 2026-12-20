@@ -8,6 +8,7 @@ package gitworktree
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -169,7 +170,17 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 		return err
 	}
 	for _, subPath := range paths {
-		err := w.submoduleUpdate(ctx, filepath.Join(w.Dir, subPath), false, true)
+		if !filepath.IsLocal(subPath) {
+			return fmt.Errorf("submodule path %q escapes worktree", subPath)
+		}
+		subDir := filepath.Join(w.Dir, subPath)
+		if _, err := os.Lstat(filepath.Join(subDir, ".git")); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("inspect submodule %q: %w", subPath, err)
+		}
+		err := w.submoduleUpdate(ctx, subDir, false, true)
 		if err != nil && !IsFileProtocolError(err) {
 			return err
 		}
@@ -192,20 +203,32 @@ func (w *Worktree) submoduleUpdate(ctx context.Context, repoPath string, allowFi
 	return nil
 }
 
-// ListSubmodulePaths returns registered submodule paths.
+// ListSubmodulePaths returns registered gitlink paths from the repository index
+// without shell expansion.
 func ListSubmodulePaths(ctx context.Context, runner gitcmd.Runner, repoPath string) ([]string, error) {
 	if runner.Env == nil {
 		runner = gitcmd.New()
 	}
-	out, err := runner.Output(ctx, repoPath, "submodule", "foreach", "--quiet", "echo $sm_path")
+	out, err := runner.Output(ctx, repoPath, "ls-files", "-z", "--stage")
 	if err != nil {
-		return nil, fmt.Errorf("git submodule foreach: %w", err)
+		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
-	text := strings.TrimSpace(string(out))
-	if text == "" {
-		return nil, nil
+	var paths []string
+	for entry := range bytes.SplitSeq(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, pathBytes, ok := bytes.Cut(entry, []byte{'\t'})
+		if !ok || len(pathBytes) == 0 {
+			continue
+		}
+		mode, _, ok := bytes.Cut(meta, []byte{' '})
+		if !ok || string(mode) != "160000" {
+			continue
+		}
+		paths = append(paths, string(pathBytes))
 	}
-	return strings.Split(text, "\n"), nil
+	return paths, nil
 }
 
 // IsFileProtocolError reports git's file transport denial.

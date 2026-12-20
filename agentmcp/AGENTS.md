@@ -1,0 +1,18 @@
+# Agent MCP Package Invariants
+
+- Claude Code and Codex fingerprints cover only `replacedKeys` (launch
+  fields); env and headers merge per key and stay out. Other agents
+  fingerprint the whole entry. Changing the keys or the fingerprint encoding
+  after release needs a sidecar version bump.
+- A manager marker is a `_managedBy` key on the server entry. Ownership never
+  depends on a manager writing it; a takeover removes it.
+- Adoption runs only when the name has no record, so a manager's matching
+  unmarked entry is indistinguishable from kit's. Recording it needs a
+  writable sidecar directory. An app that changes launch fields in its first
+  release on this kit needs `--replace` once.
+- For owned updates Install records old and new fingerprints before the
+  config write and rolls back if the write fails unpublished; fresh installs
+  and takeovers record nothing before it. After it, the new one stands alone.
+  Check and PlanInstall never write the sidecar, and applications should have
+  version control ignore a workspace config's sidecar. Callers serialize
+  mutations of the same config path.

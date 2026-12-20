@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"image"
 	"image/png"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -196,4 +197,70 @@ func TestEmbedFacesBatchVectorError(t *testing.T) {
 
 func faceTestClient(endpoint string, retry Retry) (*Client, error) {
 	return New(Options{Model: embedconfig.Model{Name: FaceModel, Dimensions: 512, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone}, Deployment: embedconfig.Deployment{BaseURL: endpoint + "/v1"}, Retry: retry})
+}
+
+func TestEmbedFacesSplitsOversizedBatches(t *testing.T) {
+	var sizes []int
+	send := lookupRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var req FaceRequest
+		require.NoError(t, json.UnmarshalRead(r.Body, &req))
+		assert.Equal(t, []byte("preview"), req.Image)
+		n := len(req.Boxes)
+		sizes = append(sizes, n)
+		if n > 2 {
+			return &http.Response{StatusCode: http.StatusRequestEntityTooLarge, Body: http.NoBody}, nil
+		}
+		out := FaceResponse{Model: FaceModel, Revision: FaceRevision, Recipe: FaceRecipe}
+		for i, box := range slices.Backward(req.Boxes) {
+			item := FaceResult{Index: i}
+			pos := int(box.X * 16)
+			if pos%2 == 0 {
+				item.Embedding = make([]float32, 512)
+				item.Embedding[pos] = 1
+			}
+			out.Data = append(out.Data, item)
+		}
+		b, err := json.Marshal(out, json.FormatNilSliceAsNull(true))
+		require.NoError(t, err)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	})
+	client, err := faceTestClient("http://localhost", Retry{})
+	require.NoError(t, err)
+	client.http.Transport = send
+	boxes := make([]FaceBox, 11)
+	for i := range boxes {
+		boxes[i] = FaceBox{X: float64(i) / 16, Width: 1.0 / 16, Height: 1}
+	}
+	result, err := client.EmbedFaces(t.Context(), []byte("preview"), boxes)
+	require.NoError(t, err)
+	assert.Equal(t, []int{8, 4, 2, 2, 2, 2, 2, 1}, sizes)
+	require.Len(t, result.Data, len(boxes))
+	for i, item := range result.Data {
+		assert.Equal(t, i, item.Index)
+		if i%2 == 0 {
+			require.Len(t, item.Embedding, 512)
+			assert.InDelta(t, 1, item.Embedding[i], 1e-7)
+		} else {
+			assert.Nil(t, item.Embedding)
+		}
+	}
+}
+
+func TestEmbedFacesStopsAtSingleBox(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	}))
+	defer server.Close()
+	client, err := faceTestClient(server.URL, Retry{})
+	require.NoError(t, err)
+	box := FaceBox{Width: 1, Height: 1}
+	result, err := client.EmbedFaces(t.Context(), []byte("preview"), []FaceBox{box, box})
+	var api *APIError
+	require.ErrorAs(t, err, &api)
+	assert.Equal(t, 413, api.StatusCode)
+	assert.Empty(t, result.Data)
+	assert.Equal(t, int32(2), calls.Load())
 }

@@ -22,23 +22,31 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	cancel()
 	_, cancel = ctx.WithDeadline(t.Context(), deadline) // want "context.WithDeadline uses a wall-clock budget"
 	cancel()
-	_, cancel = ctx.WithTimeoutCause(t.Context(), Hour, nil) // want "context.WithTimeoutCause uses a wall-clock budget"
+	_, cancel = ctx.WithTimeoutCause(t.Context(), 29*Second, nil) // want "context.WithTimeoutCause uses a wall-clock budget"
 	cancel()
-	_, cancel = ctx.WithDeadlineCause(t.Context(), Now().Add(Hour), nil) // want "context.WithDeadlineCause uses a wall-clock budget"
+	_, cancel = ctx.WithDeadlineCause(t.Context(), Now().Add(10*Second), nil) // want "context.WithDeadlineCause uses a wall-clock budget"
 	cancel()
-	<-After(Minute)                                                       // want "time.After uses a wall-clock budget"
-	NewTimer(timeout).Stop()                                              // want "time.NewTimer uses a wall-clock budget"
-	AfterFunc(Hour, func() {}).Stop()                                     // want "time.AfterFunc uses a wall-clock budget"
-	Neverf(t, func() bool { return false }, Hour, Second, "idle")         // want "require.Neverf uses a wall-clock budget"
-	New(t).Eventually(func() bool { return true }, Minute, Second)        // want "require.Eventually uses a wall-clock budget"
-	EventuallyWithTf(t, func(*assert.CollectT) {}, Hour, Second, "ready") // want "require.EventuallyWithTf uses a wall-clock budget"
+	<-After(10 * Second)                                                     // want "time.After uses a wall-clock budget"
+	NewTimer(timeout).Stop()                                                 // want "time.NewTimer uses a wall-clock budget"
+	AfterFunc(5*Second, func() {}).Stop()                                    // want "time.AfterFunc uses a wall-clock budget"
+	Neverf(t, func() bool { return false }, 29*Second, Second, "idle")       // want "require.Neverf uses a wall-clock budget"
+	New(t).Eventually(func() bool { return true }, 10*Second, Second)        // want "require.Eventually uses a wall-clock budget"
+	EventuallyWithTf(t, func(*assert.CollectT) {}, timeout, Second, "ready") // want "require.EventuallyWithTf uses a wall-clock budget"
 
 	// Long constant named fields, helper arguments, and standalone Now().Add.
-	c := cfg{Timeout: 5 * Second}        // want "Timeout with budget 5s"
-	c.Timeout = 10 * Second              // want "Timeout with budget 10s"
-	_ = http.Client{Timeout: 2 * Minute} // want "Timeout with budget 2m0s"
-	waitHelper(3 * Second)               // want "waitHelper with budget 3s"
-	_ = Now().Add(Hour)                  // want "time.Now\\(\\).Add with budget 1h0m0s"
+	c := cfg{Timeout: 5 * Second}         // want "Timeout with budget 5s"
+	c.Timeout = 10 * Second               // want "Timeout with budget 10s"
+	_ = http.Client{Timeout: 29 * Second} // want "Timeout with budget 29s"
+	waitHelper(3 * Second)                // want "waitHelper with budget 3s"
+	_ = Now().Add(20 * Second)            // want "time.Now\\(\\).Add with budget 20s"
+
+	// A limit of 30s or more only stops a hung test.
+	_, cancel = ctx.WithTimeout(t.Context(), 30*Second)
+	cancel()
+	_, cancel = ctx.WithDeadline(t.Context(), Now().Add(30*Second))
+	cancel()
+	Never(t, func() bool { return false }, 30*Second, Second)
+	_ = cfg{Timeout: 30 * Second}
 
 	// Already-expired, zero, and negative budgets do not race the wall clock.
 	_, cancel = ctx.WithDeadline(t.Context(), Time{})
@@ -64,12 +72,27 @@ func budgets(t *testing.T, timeout Duration, deadline Time) {
 	_ = Now().Add(0)
 }
 
+var (
+	usageWaitTimeout Duration
+	scanTimeout      Duration
+)
+
+func TestPackageVars(t *testing.T) {
+	usageWaitTimeout = 100 * Millisecond // want "usageWaitTimeout with budget 100ms"
+	scanTimeout = Nanosecond             // want "scanTimeout with budget 1ns"
+	usageWaitTimeout = 30 * Second
+
+	var localTimeout Duration
+	localTimeout = Second
+	_ = localTimeout
+}
+
 func named(t *testing.T) {
 	func() {
-		<-After(Hour)
+		<-After(Second)
 		_ = cfg{Timeout: 5 * Second}
 		waitHelper(3 * Second)
-		_ = Now().Add(Hour)
+		_ = Now().Add(Second)
 	}()
 }
 
@@ -79,6 +102,6 @@ func TestNamed(t *testing.T) {
 
 func TestFakeClock(t *testing.T) {
 	c := new(fake)
-	c.After(Hour)
-	c.Advance(Hour)
+	c.After(Second)
+	c.Advance(Second)
 }

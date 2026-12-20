@@ -10,17 +10,16 @@ import (
 	"go.kenn.io/kit/safefileio"
 )
 
-func TestCreatePrivateTempUsesValidatedUserDirectory(t *testing.T) {
+func TestCreatePrivateTempCreatesValidatedPrivateFile(t *testing.T) {
 	require := require.New(t)
-	base := t.TempDir()
-	file, err := createPrivateTempIn(base, "stage-*")
+	file, err := createPrivateTemp("stage-*")
 	require.NoError(err)
 	t.Cleanup(func() {
 		require.NoError(file.Close())
 		require.NoError(os.Remove(file.Name()))
 	})
 
-	dir := filepath.Dir(file.Name())
-	require.NoError(safefileio.ValidatePrivateDir(dir))
-	assert.Equal(t, base, filepath.Dir(dir))
+	require.NoError(safefileio.ValidatePrivateCurrentUserFile(file))
+	//nolint:usetesting // verifies staging directly in os.TempDir rather than a predictable subdirectory
+	assert.Equal(t, filepath.Clean(os.TempDir()), filepath.Clean(filepath.Dir(file.Name())))
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	jsonv2 "encoding/json/v2"
 
@@ -39,7 +40,7 @@ type Options struct {
 	// The switch does not change the vector identity.
 	OllamaMetalRecovery bool
 	// Retry retries requests that fail in a way that may succeed later. The
-	// zero value does not retry.
+	// zero value retries only local Kennembed backpressure.
 	Retry Retry
 }
 
@@ -56,6 +57,8 @@ type Client struct {
 	serviceURL     string
 	ollamaRecovery bool
 	retry          Retry
+	hint           atomic.Int32 // inputs per request the server asked for; 0 means none
+	ignoreHint     bool         // Check sends real batches whatever the server asks
 }
 
 // New validates opts and returns a client pinned to the deployment origin.
@@ -171,7 +174,7 @@ func (c *Client) embedPrepared(ctx context.Context, prepared []encoded) ([][]flo
 	out := make([][]float32, len(prepared))
 	for start := 0; start < len(prepared); {
 		end := start + 1
-		for end < len(prepared) && (c.api == embedconfig.APIVertex || c.api == embedconfig.APIKit || prepared[end].role == prepared[start].role) && prepared[start].input.MediaType == "" && prepared[end].input.MediaType == "" && end-start < c.batchItems {
+		for end < len(prepared) && (c.api == embedconfig.APIVertex || c.api == embedconfig.APIKit || prepared[end].role == prepared[start].role) && prepared[start].input.MediaType == "" && prepared[end].input.MediaType == "" && end-start < c.requestItems() {
 			end++
 		}
 		vectors, err := c.postBatch(ctx, prepared[start:end])
@@ -204,10 +207,26 @@ func splittableTimeout(err error) bool {
 	return ok && transport.Timeout()
 }
 
+// errBatchLowered ends the retries of a request that holds more inputs than
+// the server's latest batch hint allows, so postBatch splits it instead.
+var errBatchLowered = errors.New("server lowered its batch size")
+
 func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, error) {
+	// limit is the hint that rejected the batch. Splitting at it, not at a
+	// fresh read that a concurrent response may have raised, keeps both
+	// halves nonempty.
+	var limit int
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
+		// A failed attempt, or another call during the backoff, can teach a
+		// smaller hint, so every attempt checks it.
+		if limit = c.requestItems(); len(inputs) > limit {
+			return nil, errBatchLowered
+		}
 		return c.post(ctx, inputs)
 	})
+	if errors.Is(err, errBatchLowered) {
+		return c.splitBatch(ctx, inputs, limit)
+	}
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
@@ -215,7 +234,12 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	if (!splittableTimeout(err) && !splitRefusal) || len(inputs) < 2 || ctx.Err() != nil {
 		return vectors, publicError(err)
 	}
-	middle := len(inputs) / 2
+	return c.splitBatch(ctx, inputs, len(inputs)/2)
+}
+
+// splitBatch posts inputs[:middle] and then inputs[middle:], each through
+// postBatch so it applies the limit as it stands then.
+func (c *Client) splitBatch(ctx context.Context, inputs []encoded, middle int) ([][]float32, error) {
 	left, err := c.postBatch(ctx, inputs[:middle])
 	if err != nil {
 		return nil, err
@@ -244,23 +268,29 @@ func (c *Client) EmbedTexts(ctx context.Context, role embedconfig.Role, texts []
 // cosine pipeline from a different distance.
 func (c *Client) EncodeFunc(role embedconfig.Role) vector.EncodeFunc {
 	return func(ctx context.Context, texts []string) ([][]float32, error) {
-		if len(texts) == 0 {
-			return nil, nil
-		}
-		switch role {
-		case embedconfig.RoleDocument, embedconfig.RoleQuery:
-		default:
-			return nil, errors.New("embed role must be document or query")
-		}
-		inputs := make([]embedmodel.Content, len(texts))
-		for i, text := range texts {
-			if embedmodel.BlankText(text) {
-				return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
-			}
-			inputs[i] = embedmodel.Content{Role: role, Kind: embedmodel.KindText, Text: text}
+		inputs, err := textInputs(role, texts)
+		if err != nil || len(inputs) == 0 {
+			return nil, err
 		}
 		return c.embed(ctx, inputs, false)
 	}
+}
+
+func textInputs(role embedconfig.Role, texts []string) ([]embedmodel.Content, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	if role != embedconfig.RoleDocument && role != embedconfig.RoleQuery {
+		return nil, errors.New("embed role must be document or query")
+	}
+	inputs := make([]embedmodel.Content, len(texts))
+	for i, text := range texts {
+		if embedmodel.BlankText(text) {
+			return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
+		}
+		inputs[i] = embedmodel.Content{Role: role, Kind: embedmodel.KindText, Text: text}
+	}
+	return inputs, nil
 }
 
 type encoded struct {

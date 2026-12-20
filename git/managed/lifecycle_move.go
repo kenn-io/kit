@@ -18,8 +18,13 @@ type MoveWorktreeOptions struct {
 	// NewBranch creates a branch in a detached prepared checkout before moving it.
 	// BaseRef selects its commit and is valid only with NewBranch.
 	NewBranch, BaseRef string
-	Runner             gitcmd.Runner
-	RunGit             GitRunner
+	// TrustedMergeDrivers names merge drivers that an isolated checkout may
+	// keep executing after relocation. Names match exactly, including case.
+	// An empty list neutralizes every configured custom merge driver when
+	// refreshing isolation on move. Ordinary trusted checkouts are unaffected.
+	TrustedMergeDrivers []string
+	Runner              gitcmd.Runner
+	RunGit              GitRunner
 }
 
 // MoveWorktreeOnDisk transfers an existing checkout to Path and returns evidence
@@ -48,7 +53,9 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	if pathWithinRoot(comparableWorktreePath(source), comparableWorktreePath(root)) || pathWithinRootByIdentity(source, root) {
 		return empty, fmt.Errorf("project root must not move with the source worktree: %w", ErrInvalidWorktreeOptions)
 	}
-	ctx = withLifecycleExecution(ctx, opts.Runner, opts.RunGit, nil)
+	ctx = withoutLifecycleGitRepositoryBindings(
+		withLifecycleExecution(ctx, opts.Runner, opts.RunGit, nil),
+	)
 	info, err := os.Lstat(source)
 	if err != nil {
 		return empty, err
@@ -69,6 +76,20 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	// HEAD was just read, so check only the registration and repository here.
 	if err = verifyRemovalTargetRepository(ctx, root, source, branch); err != nil {
 		return empty, err
+	}
+	isolated, err := worktreeIsIsolated(ctx, source)
+	if err != nil {
+		return empty, err
+	}
+	var isolation untrustedTreeIsolation
+	if isolated {
+		isolation, err = prepareUntrustedTreeIsolation(ctx, root, opts.TrustedMergeDrivers)
+		if err != nil {
+			return empty, err
+		}
+		if err = rejectConfigSourcesInsideWorktree(ctx, root, path, isolation.runner); err != nil {
+			return empty, err
+		}
 	}
 	var prepared CreateWorktreeResult
 	if opts.NewBranch == "" && opts.BaseRef != "" {
@@ -97,7 +118,13 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 		if err != nil {
 			return empty, err
 		}
-		out, checkoutErr := runLifecycleGit(ctx, source, "-c", "submodule.recurse=false", "checkout", "--no-guess", "--no-track", "-b", branch, oid)
+		var out []byte
+		var checkoutErr error
+		if isolated {
+			out, checkoutErr = runLifecycleGitWithRunner(ctx, isolation.runner, source, "-c", "submodule.recurse=false", "checkout", "--no-guess", "--no-track", "-b", branch, oid)
+		} else {
+			out, checkoutErr = runLifecycleGit(ctx, source, "-c", "submodule.recurse=false", "checkout", "--no-guess", "--no-track", "-b", branch, oid)
+		}
 		if checkoutErr != nil && !gitcmd.IsExitCode(checkoutErr, 0) {
 			return failedWorktreeAdd(ctx, root, source, branch, true), classifyWorktreeGitError(out, checkoutErr)
 		}
@@ -133,7 +160,19 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 		result.checkoutDeferred, deferredErr = worktreeIndexAbsent(captureCtx, path)
 		captureErr = errors.Join(captureErr, deferredErr)
 	}
-	return result, errors.Join(moveErr, ctx.Err(), captureErr)
+	var isolationErr error
+	if isolated && moveErr == nil && ctx.Err() == nil {
+		if err := rejectConfigSourcesInsideWorktree(ctx, path, path, isolation.runner); err != nil {
+			isolationErr = err
+		} else if completed, err := completeUntrustedTreeIsolation(ctx, path, isolation); err != nil {
+			isolationErr = err
+		} else if err := persistUntrustedTreeIsolation(ctx, root, path, completed); err != nil {
+			isolationErr = err
+		} else {
+			result.runner = completed.runner
+		}
+	}
+	return result, errors.Join(moveErr, ctx.Err(), captureErr, isolationErr)
 }
 
 // snapshotNewBranchAcquisition records a branch this call created at oid.

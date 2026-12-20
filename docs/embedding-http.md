@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: unattributed, at: "2026-12-02T21:19:33Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T01:00:45Z" }
 ---
 
 # Embedding HTTP contract
@@ -13,7 +13,7 @@ A service has a base URL ending in `/v1`, such as `https://embed.example.com/v1`
 
 ## Request
 
-The client sends `POST {base}/embed` with `Content-Type: application/json`. When it has an API key, it sends `Authorization: Bearer <key>`. The service must accept request bodies of at least 64 MiB. Kit's own server accepts up to exactly 64 MiB.
+The client sends `POST {base}/embed` with `Content-Type: application/json`. When it has an API key, it sends `Authorization: Bearer <key>`. A general service must accept request bodies of at least 64 MiB, although an authenticated gateway may impose a lower per-caller limit. Kit's own server accepts up to exactly 64 MiB.
 
 ```json
 {
@@ -58,6 +58,7 @@ A successful response has status 200 and a JSON body:
 - Each vector has exactly the requested number of dimensions. Its values are finite float32 values and are not all zero.
 - An input gets the same vector within float32 rounding whether it is sent alone or in a batch, and with either encoding. Each component may differ by at most `1e-5 + 1e-5 * max(abs(a), abs(b))`.
 - Kit ignores the optional `object` and `usage` fields.
+- A service may send a `Kit-Batch-Items` header with a positive whole number. Kit clients then send at most that many inputs per request, never more than their own batch setting, until a later reply changes it. Kit reads the header only from successful responses.
 
 ## Errors
 
@@ -69,18 +70,20 @@ Every error response has a JSON body:
 
 For `input_too_long`, `unsupported_content`, and `model_not_found`, `message` must contain service-authored guidance and must not include a provider response body. These error bodies must fit within 4,096 bytes. Kit clients retain guidance for 413 `input_too_long`, 415 `unsupported_content`, 404 `model_not_found`, and 403 `model_not_found`. They remove non-whitespace controls and Unicode format characters except U+200C, U+200D, and directional isolates U+2066 through U+2069, and collapse whitespace. Kit's handler returns fixed messages; a route in front of it can supply guidance such as when a model will be available after a restart. `Check` verifies guidance for `model_not_found` and `unsupported_content`. A text-only service that returns 415 to the optional media probe must include guidance to pass the check. `Check` does not check `input_too_long`.
 
-Use these statuses and codes. Kit clients classify errors by them. "Retryable" means a Kit client retries only when the caller's retry settings allow it; by default it does not retry.
+Use these statuses and codes. Kit clients classify errors by them. "Retryable" means a Kit client retries when its retry policy allows it. By default, it retries only a rate-limit 429 from a loopback endpoint with `Server: kennembed` and a positive `Retry-After`. The caller’s context bounds the wait. An explicit retry policy overrides this default.
 
 | Status | `code` | When | Kit client |
 |---|---|---|---|
 | 400 | `invalid_request` | The body is malformed or breaks a request rule, the service cannot serve the requested size, or the service recognizes the provider's rejection as a request or configuration error, such as an unknown model | Configuration error; not retried |
 | 400 | `content_policy_violation` | The provider refused an input under its content policy | Input rejected; not retried |
+| 401 | `unauthorized` | The gateway did not authorize the caller | Credentials error; not retried |
+| 403 | `forbidden` | The caller cannot use the requested role | Credentials error; not retried |
 | 404 | `model_not_found` | The service does not serve `model` | Configuration error; not retried |
 | 405 | `method_not_allowed` | The method is not `POST`; also send `Allow: POST` | Configuration error; not retried |
-| 413 | `input_too_long` | The body exceeds the service's limit, or an input exceeds the model's input limit and the service does not truncate it | Multi-input requests split in halves; a single input is rejected without retry |
+| 413 | `input_too_long` | The body exceeds the service's or gateway's limit, the input count exceeds a gateway limit, or an input exceeds the model's input limit and the service does not truncate it | Multi-input requests split in halves; a single input is rejected without retry |
 | 415 | `unsupported_content` | The service cannot embed a media input | Unsupported content; not retried |
 | 424 | `model_unavailable` | The service's own model cannot load | Configuration error; not retried |
-| 429 | `rate_limited` | The provider is rate limiting the service; send `Retry-After` in whole seconds when the provider gave a delay | Retryable |
+| 429 | `rate_limited` | The provider or gateway is rate limiting the caller; send `Retry-After` in whole seconds when the provider gave a delay; a gateway's own limit carries no `Retry-After` | Retryable |
 | 429 | `insufficient_quota` | The provider's balance, usage cap, or spend limit is exhausted; send `Retry-After` in whole seconds when the provider gave a delay | Retryable, counts toward `MaxAttempts` even with `RetryRateLimits` enabled |
 | 500 | `internal_error` | The service produced an invalid result | Retryable |
 | 502 | `upstream_credentials` | The provider rejected the service's credentials | Credentials error; not retried |
@@ -117,7 +120,9 @@ A service may also serve `POST {base}/embeddings` for OpenAI-format callers. In 
 
 ## Kit's built-in server
 
-kennembed serves the built-in text model at `/v1/embed` through `embedserver.Handler`. It keeps its own `/v1/embeddings` handler, which still returns `usage`. The model accepts sizes from 1 to 768, defaults to 768, and returns 415 for media on `/v1/embed`. Its text window is 2,048 tokens, counting the start and end tokens. Both routes truncate longer text at that window, so neither returns 413 for long text.
+kennembed requires a model name on `/v1/embed` and returns 415 for media. Its OpenAI-compatible `/v1/embeddings` route returns `usage` and uses the configured default when the request omits `model`. Both routes use the selected [GGUF model's dimensions and context window](kennembed.md#any-gguf-text-models). For the built-in nomic model, vectors default to 768 dimensions and can be shortened to any positive width up to 768. Both routes truncate nomic input at 2,048 tokens including special tokens.
+
+When a text model loads on the CPU, kennembed lowers the whole process to background priority. Only responses for CPU text models carry `Kit-Batch-Items: 1` on the two text routes. Kit clients use their configured batch size for the first request, then send one input per request after receiving this hint. Callers that build their own requests should follow the hint too. GPU text models (Metal, Vulkan, or CUDA) and face requests keep their own batch sizes even when they share a process with a CPU text model.
 
 ## Run the check
 
@@ -170,3 +175,45 @@ model = "example-model"
 dims = 768
 api_key = { env = "EMBED_API_KEY" }
 ```
+
+### Share a provider key through a gateway
+
+Mount `embedserver.Proxy` on an application-owned listener with TLS. Supply a
+backend matching the pinned descriptor and an `Authorize` hook that verifies
+the application token. Every `Authorize` error produces 401 `unauthorized`
+with a fixed message and no `WWW-Authenticate` header. An `Authorize` hook
+that reads the body must cap it and restore `r.Body` for the gateway. A negative
+`MaxInputs` or `MaxBytes` in a returned `Principal` produces 500 `internal_error`.
+If authorization can fail transiently, such as when a token store is down, the application must answer that failure before invoking the gateway.
+Build the backend and descriptor from the same
+configuration; kit does not check that they match. The provider key stays
+on the gateway; clients send the application token as `api_key` in the TOML
+above. The application owns any per-principal request limiter and returns the
+same limiter on each request. `MaxInputs` and `MaxBytes` limit one request;
+zero values and a nil limiter leave that limit unset. Query inputs are allowed;
+set `AllowDocuments` to allow document inputs too. Both HTTP routes enforce
+the model, dimension, role, and principal limits before calling the backend.
+`embedclient.Check` probes a document role, so run it against a gateway with `AllowDocuments` enabled or expect 403 from a query-only gateway.
+A query-only gateway answers `/embeddings` with 403 `forbidden` unless the request sets `input_type` to `query`.
+The request limiter charges admitted `/embed`, `/embeddings`, and `/lookup` requests. Refused
+requests can still consume body-reading and parsing work without being charged;
+an application that needs an earlier throttle can add one in `Authorize` or
+on its listener.
+
+## Hash lookup
+
+A gateway configured with `ProxyOptions.Cache` also serves `POST {base}/lookup`. The application supplies `VectorCache` storage and a nonblank `Principal.CacheScope` for each authorized principal. A blank scope is a 500 `internal_error`. Scope isolates cache entries; use the same scope only for principals allowed to share vectors.
+
+```json
+{
+  "model": "example-model",
+  "dimensions": 768,
+  "vector_space": "optional-vector-identity",
+  "encoding_format": "float",
+  "inputs": [{"role": "document", "sha256": "<64 lowercase hex characters>"}]
+}
+```
+
+The hash is SHA-256 of the exact UTF-8 text sent to `/embed`, including prefixes and suffixes. This hashes what the gateway sees and encodes, rather than combining `InputIdentity` with a raw chunk hash. The key also includes the scope, the gateway descriptor's vector identity, and the role. If supplied, `vector_space` must match that identity. Omitting `vector_space` skips the revision check, as `/embed` does. Callers needing the check must obtain the gateway descriptor's `VectorIdentity` fingerprint from the gateway operator and pass it as the gateway's published vector identity. The response contains `model`, indexed `data` vectors, and a `missing` array of indexes; together they cover every input exactly once. `encoding_format` accepts `float` or `base64` as on `/embed`.
+
+Embedding requests populate the cache after vector validation; lookup never calls the provider. Lookup uses the same authorization, body, role, count and request-rate limits as embedding. Applications serving `/lookup` should set `MaxInputs` to limit the number of vectors returned per request. A cache read failure returns 503 `unavailable`; malformed cache results return 500. A cached vector with the wrong dimension, non-finite values, or all zero values fails the entire lookup with 500 `internal_error`, causing `LookupEncodeFunc` to fail the fill. A gateway without a cache returns 404 for lookup. `LookupEncodeFunc` requires a gateway with a cache; it hashes its supplied strings without adding affixes, and sends only misses to `/embed`. It fails on lookup errors rather than sending all text as a fallback. Concurrent cold requests can both embed the same text.

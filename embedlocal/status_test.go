@@ -15,19 +15,47 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/internal/embedassets"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
+func TestInspectModelOnInstalledServer(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	opts := Options{DataDir: dir, Model: Granite30MModel, SkipOllama: true}
+
+	got, err := Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
+
+	_, err = Install(t.Context(), InstallOptions{
+		DataDir: dir,
+		Model:   Granite30MModel,
+		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+	})
+	require.NoError(t, err)
+	got, err = Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, got.DownloadBytes)
+
+	// The cached model is reported found only after the hang, so the 0 above
+	// becomes the model size only if the check is cut off.
+	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "1")
+	//nolint:kennlint // deadlinetest: expiry is asserted against a real hung subprocess
+	got, err = inspect(t.Context(), opts, "", 100*time.Millisecond)
+	require.NoError(t, err)
+	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
+}
+
 func TestInspectFiles(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	bundleDownloadBytes := bundleSize(t, embedassets.CurrentBundle)
 	_, faces, err := embedassets.SelectedModel("", FaceModel)
 	require.NoError(t, err)
 	var totalFaceBytes int64
 	for _, asset := range faces {
 		totalFaceBytes += asset.Size
-	}
-	var totalModelBytes int64
-	for _, asset := range embedassets.ModelAssets() {
-		totalModelBytes += asset.Size
 	}
 	for _, tc := range []struct {
 		name, selected, installed string
@@ -35,18 +63,19 @@ func TestInspectFiles(t *testing.T) {
 		cached, otherCached       string
 		bytes                     int64
 	}{
-		{name: "missing directory", bytes: totalModelBytes + bundleDownloadBytes},
-		{name: "complete", bundle: true, model: true},
-		{name: "model missing", bundle: true, bytes: totalModelBytes},
-		{name: "bundle missing", model: true, bytes: bundleDownloadBytes},
-		{name: "faces missing from text installation", selected: FaceModel, bundle: true, model: true, bytes: totalFaceBytes},
-		{name: "text missing from face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true, bytes: totalModelBytes},
+		{name: "missing directory", bytes: bundleDownloadBytes},
+		{name: "complete text bundle", bundle: true},
+		{name: "faces missing from text installation", selected: FaceModel, bundle: true, bytes: totalFaceBytes},
+		{name: "text complete with face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true},
 		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
-		{name: "cached text default", cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
-		{name: "cached text explicit", selected: TextModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
-		{name: "newer cached text", cached: "v0.99.0", model: true},
-		{name: "older and newer cached text", cached: "v0.47.1", otherCached: "v0.99.0", model: true, bytes: bundleDownloadBytes},
-		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.47.1", model: true, bytes: bundleDownloadBytes},
+		{name: "cached text default", cached: "v0.0.2", bytes: bundleDownloadBytes},
+		{name: "cached text explicit", selected: TextModel, cached: "v0.0.2", bytes: bundleDownloadBytes},
+		{name: "cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.0.2", bytes: bundleDownloadBytes},
+		{name: "newer cached text", cached: "v9.0.0"},
+		{name: "newer cached text latest alias", selected: "nomic-embed-text:latest", cached: "v9.0.0"},
+		{name: "newer cached text v1.5 alias", selected: "nomic-embed-text:v1.5", cached: "v9.0.0"},
+		{name: "older and newer cached text", cached: "v0.0.2", otherCached: "v9.0.0", bytes: bundleDownloadBytes},
+		{name: "faces require current bundle", selected: FaceModel, installed: FaceModel, cached: "v0.0.2", model: true, bytes: bundleDownloadBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "shared")
@@ -63,11 +92,15 @@ func TestInspectFiles(t *testing.T) {
 			for _, version := range versions {
 				bundle := filepath.Join(dir, "bin", version)
 				require.NoError(t, os.MkdirAll(bundle, 0o700))
-				for _, name := range append(embedassets.NativeFiles(), embedassets.ExecutableName()) {
+				files := embedassets.NativeFiles()
+				if version == embedassets.BundleTag {
+					files = pinnedNativeFiles(t)
+				}
+				for _, name := range append(files, embedassets.ExecutableName()) {
 					require.NoError(t, os.WriteFile(filepath.Join(bundle, name), []byte("fixture"), 0o700))
 				}
 			}
-			if tc.model {
+			if tc.model && tc.installed != "" {
 				model, assets, err := embedassets.SelectedModel(dir, tc.installed)
 				require.NoError(t, err)
 				require.NoError(t, os.MkdirAll(model, 0o700))
@@ -80,7 +113,12 @@ func TestInspectFiles(t *testing.T) {
 			}
 			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.selected, SkipOllama: true})
 			require.NoError(t, err)
-			assert.Equal(t, Status{DownloadBytes: tc.bytes}, got)
+			want := tc.bytes
+			if tc.selected != FaceModel {
+				// A missing or placeholder server cannot report a cached model.
+				want += defaultModelDownloadBytes
+			}
+			assert.Equal(t, Status{DownloadBytes: want}, got)
 			if tc.name == "missing directory" {
 				assert.NoDirExists(t, dir)
 			}
@@ -103,7 +141,7 @@ func TestInspectOllama(t *testing.T) {
 			var probes atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { probes.Add(1); w.WriteHeader(tc.status) }))
 			defer server.Close()
-			got, err := inspect(t.Context(), Options{DataDir: t.TempDir(), Model: tc.model, SkipOllama: tc.skip}, server.URL)
+			got, err := inspect(t.Context(), Options{DataDir: t.TempDir(), Model: tc.model, SkipOllama: tc.skip}, server.URL, 10*time.Second)
 			require.NoError(t, err)
 			assert.Equal(t, tc.available, got.OllamaAvailable)
 			want := int32(1)
@@ -125,13 +163,14 @@ func TestInspectCancellationAndErrors(t *testing.T) {
 	defer func() { close(release); server.Close() }()
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
-	_, err = inspect(ctx, Options{DataDir: t.TempDir()}, server.URL)
+	_, err = inspect(ctx, Options{DataDir: t.TempDir()}, server.URL, 10*time.Second)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = Inspect(t.Context(), Options{DataDir: t.TempDir() + "\x00", SkipOllama: true})
 	require.Error(t, err)
 }
 
 func TestInspectInstallInAnotherProcess(t *testing.T) {
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
 	dir := t.TempDir()
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -155,11 +194,7 @@ func TestInspectInstallInAnotherProcess(t *testing.T) {
 	require.Equal(t, "locked\n", line)
 	got, err := Inspect(t.Context(), Options{DataDir: dir, SkipOllama: true})
 	require.NoError(t, err)
-	wantBytes := int64(bundleDownloadBytes)
-	for _, asset := range embedassets.ModelAssets() {
-		wantBytes += asset.Size
-	}
-	assert.Equal(t, Status{Installing: true, DownloadBytes: wantBytes}, got)
+	assert.Equal(t, Status{Installing: true, DownloadBytes: bundleSize(t, embedassets.CurrentBundle) + defaultModelDownloadBytes}, got)
 	// Returning before stdin closes proves Inspect did not wait on the child's lock.
 	require.NoError(t, stdin.Close())
 	require.NoError(t, cmd.Wait())
@@ -209,4 +244,40 @@ func TestInspectInstallApproval(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, confirmed)
 	assert.True(t, progressed)
+}
+
+func TestInspectMissingOfferedModels(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	for _, tc := range []struct {
+		model string
+		bytes int64
+	}{
+		{EmbeddingGemma300MModel, embeddingGemma300MDownloadBytes},
+		{Nemotron35Embed1BModel, nemotron35Embed1BDownloadBytes},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			dir := t.TempDir()
+			stageSelfBundle(t, dir)
+			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.model, SkipOllama: true})
+			require.NoError(t, err)
+			assert.Equal(t, tc.bytes, got.DownloadBytes)
+		})
+	}
+}
+
+func TestInspectNemotronModel(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	opts := Options{DataDir: dir, Model: Nemotron35Embed8BModel, SkipOllama: true}
+	got, err := Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(nemotron35Embed8BDownloadBytes), got.DownloadBytes)
+	_, err = Install(t.Context(), InstallOptions{DataDir: dir, Model: Nemotron35Embed8BModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+	require.NoError(t, err)
+	got, err = Inspect(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, got.DownloadBytes)
 }

@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
 	"go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/internal/codexapp"
+	"go.kenn.io/kit/pathenv"
 )
 
 // Options describes agent selection and the items each agent needs.
@@ -24,7 +25,8 @@ type Options struct {
 	RepairCommand string
 	Items         func(agent string) ([]Item, error)
 	// ReplaceForeign lets hook items take over hooks containing the
-	// application's marker that it did not write. Run passes it to each
+	// application's marker, and MCP items same-named servers, that the
+	// application did not write. Run passes it to each
 	// Install through its context, so a caller's wrapper still applies.
 	ReplaceForeign bool
 }
@@ -42,6 +44,9 @@ type Item struct {
 }
 
 type replaceForeignKey struct{}
+
+// setupCommandKey carries Run's setup command to adapter checks.
+type setupCommandKey struct{}
 
 type entry struct {
 	agent agenthook.Agent
@@ -99,7 +104,7 @@ func resolve(opts Options) ([]entry, error) {
 func detectedAgents(candidates ...string) []string {
 	var names []string
 	for _, name := range candidates {
-		if _, err := exec.LookPath(name); err == nil {
+		if _, err := pathenv.LookPath(name); err == nil {
 			names = append(names, name)
 		}
 	}
@@ -136,6 +141,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 	if err != nil {
 		return Report{}, err
 	}
+	ctx = context.WithValue(ctx, setupCommandKey{}, opts.setupCommand())
 	report := Report{Rows: make([]Row, len(entries))}
 	for i, e := range entries {
 		if e.item.Check == nil {
@@ -156,7 +162,7 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 				installCtx = context.WithValue(ctx, replaceForeignKey{}, true)
 			}
 			if err := e.item.Install(installCtx); err != nil {
-				if errors.Is(err, agenthook.ErrForeignHook) {
+				if errors.Is(err, agenthook.ErrForeignHook) || errors.Is(err, agentmcp.ErrForeignServer) {
 					installForeign[i] = err
 				} else {
 					installFailed[i] = true
@@ -174,12 +180,14 @@ func run(ctx context.Context, opts Options, in io.Reader, errOut io.Writer) (Rep
 			status.State, status.Reason = StateFailed, err.Error()
 		}
 		if installForeign[i] != nil && status.State != StateForeign {
-			status.State = StateForeign
-			status.Reason = installForeign[i].Error()
-			status.NextStep = opts.setupCommand() + " --replace"
+			// The check's step was for another state.
+			status.State, status.Reason, status.NextStep = StateForeign, installForeign[i].Error(), ""
+			if refusal, ok := errors.AsType[*foreignRefusalError](installForeign[i]); ok {
+				status.NextStep = thenSetup(ctx, refusal.step)
+			}
 		}
-		if status.State == StateForeign && e.item.Install != nil {
-			status.NextStep = opts.setupCommand() + " --replace"
+		if status.State == StateForeign && (e.item.Install != nil && status.NextStep == "" || status.NextStep == "Remove it, or reinstall with --replace to take it over" || status.NextStep == "Remove them, or reinstall with --replace to take them over") {
+			status.NextStep = thenSetup(ctx, "Remove or rename the conflicting entry")
 		} else if status.State != StateOK && (status.NextStep == "" || e.item.retrySetup && (status.State == StateMissing || status.State == StateOutdated)) {
 			status.NextStep = opts.repairCommand()
 		} else if (status.State == StateMissing || status.State == StateOutdated) && e.item.Install != nil && status.NextStep != opts.repairCommand() {

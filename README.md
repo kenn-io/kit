@@ -1,7 +1,7 @@
 <h1 align="center">kit</h1>
 
 <p align="center">
-  <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go" alt="Go 1.27.4+"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go" alt="Go 1.27.5+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
   <a href="https://pkg.go.dev/go.kenn.io/kit"><img src="https://pkg.go.dev/badge/go.kenn.io/kit.svg" alt="Go Reference"></a>
 </p>
@@ -38,20 +38,29 @@ behavior, or provider workflows live here.
   background daemons behind CLI tools, and `lifecycle` runs the start and
   stop hooks of an [fx](https://pkg.go.dev/go.uber.org/fx) application so a
   process releases its database, locks, and listeners on every exit path.
+  `pathenv` finds tools installed after a Windows daemon started.
 - **Add embeddings and vector search.** `embedclient`, `embedconfig`,
-  `embedfit`, `embedlocal`, `embedmodel`, and `embedserver` cover endpoints,
+  `embedfit`, `embedlocal`, `embedmodel`, and [Kennembed](https://github.com/kenn-io/kennembed) cover endpoints,
   token budgets, and a local embedding server; `vector` searches the
   resulting vectors backend-neutrally.
 - **Handle filesystems portably.** `fslink` classifies and creates symlinks
   and Windows junctions, `fsname` cleans names for every modern OS and file
   system, and `pathresolve` canonicalizes paths for containment checks.
-- **Place times on calendar days.** `civiltime` gives the instants that make
+- **Keep JSON numbers exact.** [`jsonexact`](jsonexact/) preserves numeric
+  literals decoded into `any` without rounding IDs through `float64`.
+- **Work with time.** `civiltime` gives the instants that make
   up a `civil.Date` in an IANA zone, including days that skip or repeat
-  midnight and dates a zone skipped.
+  midnight and dates a zone skipped. `clock` gives code a replaceable current
+  time, fixed from the environment only in builds tagged `screenshots`.
+- **Make captures reproducible.** `capturecheck` rejects PNG files that record
+  when they were written, sets a stable environment for captured programs,
+  and compares the output trees of two capture runs.
 - **Share development tooling.** `lint` owns the shared Go lint policy,
   `logging` builds reusable slog loggers, `openssh` orchestrates an OpenSSH
   client, `telemetry` wraps OpenTelemetry and anonymous usage events,
-  `spill` moves oversized in-memory lists to a temporary file, and
+  `spill` moves oversized in-memory lists to a temporary file, `hometest`
+  isolates a test's home directory, `porttest` gives tests an address that
+  refuses connections, and
   [`provenance`](provenance/) defines the `version --json` record a release
   binary prints and checks an extracted or installed binary against the
   version, full commit, reported timestamps, and distribution its pipeline
@@ -63,7 +72,7 @@ behavior, or provider workflows live here.
 go get go.kenn.io/kit@latest
 ```
 
-kit requires Go 1.27.4 or later. Import the packages you need; each carries
+kit requires Go 1.27.5 or later. Import the packages you need; each carries
 its own Go documentation and package-level agent guidance.
 
 ## Documentation
@@ -73,6 +82,7 @@ its own Go documentation and package-level agent guidance.
 ### Development
 
 - [Developing kit](docs/development.md)
+- [Kit threat model](THREAT-MODEL.md)
 
 ### Adoption
 

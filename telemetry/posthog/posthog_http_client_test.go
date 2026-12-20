@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/porttest"
 )
 
 func TestPostEventResults(t *testing.T) {
@@ -58,8 +59,7 @@ func TestPostEventResults(t *testing.T) {
 				require.NoError(t, err)
 			}
 			if tc.name == "http failure" {
-				srv.Close()
-				status, err = PostEvent(t.Context(), srv.Client(), srv.URL, "screen_viewed", map[string]any{"screen": "queue"})
+				status, err = PostEvent(t.Context(), srv.Client(), "http://"+porttest.RefusedAddr(), "screen_viewed", map[string]any{"screen": "queue"})
 				require.Error(t, err)
 				assert.Empty(t, status)
 			}

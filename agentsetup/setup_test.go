@@ -8,10 +8,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/kit/internal/codexapp/testserver"
+	"go.kenn.io/kit/internal/systempath"
 )
 
 func TestMain(m *testing.M) {
@@ -26,6 +31,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(runHelper())
 	}
+	systempath.ReadOverride = func() (string, error) { return "", nil }
 	os.Exit(m.Run())
 }
 
@@ -111,4 +117,23 @@ func runHelper() int {
 			return 4
 		}
 	}
+}
+
+func TestTextCellStripsTerminalEscapes(t *testing.T) {
+	got := textCell("ok\x1b[31mred\x1b[0m\x1b]0;title\a\tline2\nline3")
+	assert.Equal(t, "okred line2 line3", got)
+	assert.NotContains(t, got, "\x1b")
+
+	// Unterminated OSC must stop at newline and must not swallow NextStep.
+	var report strings.Builder
+	err := (Report{Rows: []Row{{
+		AgentName: "Claude",
+		Piece:     "mcp",
+		State:     StateFailed,
+		Reason:    "bad\x1b]0;unterminated\nsecond line",
+		NextStep:  "run app repair",
+	}}}).WriteText(&report, "")
+	require.NoError(t, err)
+	assert.Contains(t, report.String(), "bad second line: run app repair")
+	assert.NotContains(t, report.String(), "\x1b")
 }

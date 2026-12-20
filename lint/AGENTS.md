@@ -36,7 +36,7 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   `benchtest`, `sleeptest`, `deadlinetest`, and `testifyhelper` helper
   recommendations, all Go files for `testifyhelper` canonical names, plus
   `testutil` and `*test` helper packages for `sleeptest` unless
-  `helper-packages` is off; non-test files for `nohttpmux`, `errtext` unless
+  `helper-packages` is off and always for `cleanuporder`; non-test files for `nohttpmux`, `errtext` unless
   `include-tests` is set). Path policy beyond that belongs in golangci
   exclusions, not in analyzer code.
 - `benchtest`, `sleeptest`, and `deadlinetest` share one bubble detector
@@ -51,8 +51,10 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   `sleeptest`'s testify `Eventually` check stays off by default; consumers opt
   in per repository. `deadlinetest` checks testify `waitFor` budgets by default,
   but reports `Never` and `Neverf` only for zero or negative budgets by default.
-  Strict wall-clock settings are opt-in. With `deadlinetest.all-budgets`, test
-  helper package sources are checked too. With `sleeptest.tickers`, a receive or
+  Strict wall-clock settings are opt-in. With `deadlinetest.all-budgets`,
+  constant limits of 30s or more pass, since they only stop a hung test,
+  assignments to package-level duration variables with budget names are
+  checked, and test helper package sources are checked too. With `sleeptest.tickers`, a receive or
   range on a real ticker is checked.
 - `deadlinetest` checks duration fields and same-module parameters whose names
   have timeout, deadline, budget, or wait as a camelCase word, plus
@@ -82,6 +84,15 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   result. Do not widen either to an exit after which the error can still be
   read: a variable that outlives its loop, a named result, or a variable a
   closure reads.
+- `cleanuporder` compares straight-line registrations on the same test in
+  one function body. Defers run before all test cleanups. Track direct
+  constructor inputs, field stores and goroutine uses through explicit
+  shutdown or synchronization. Method values bind immediately and closures
+  read variables at teardown. A setup fact preserves the order of the first
+  TempDir and the stop on the helper's first test argument. Only attribute a
+  stop to a returned value when the cleanup targets that value directly or
+  waits on its group. Closing a fixture field says nothing about the lifetime
+  of other fields.
 - Baseline entries match one occurrence each. Render literal selectors as
   anchored regexes and check counts against a complete, unsuppressed report.
   Keep an empty list for an adopted rule after its last entry is removed.
