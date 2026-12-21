@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shirou/gopsutil/v4/mem"
 	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/embedlocal/embedgpu"
 	"go.kenn.io/kit/internal/binaryprobe"
@@ -80,6 +81,14 @@ func recommend(goos, goarch string, smi func() ([]byte, error), memory func() (u
 		return info, nil
 	}
 	return fallback, nil
+}
+
+func availableMemory() (uint64, uint64, bool) {
+	m, err := mem.VirtualMemory()
+	if err != nil {
+		return 0, 0, false
+	}
+	return m.Total, m.Available, true
 }
 
 func fasterThanCPU(hardware string) bool {
