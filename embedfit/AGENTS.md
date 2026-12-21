@@ -19,6 +19,10 @@
   monotonic tokenizer rule keeps it in budget.
 - Do not wire this package into `vector.Fill` from here. Fill's prepared
   input belongs to the bounded-fill work and should consume `Prepared`.
-- A tokenizer must be monotonic: a longer string has at least as many tokens
-  as any prefix of it. A non-empty, non-blank string must count as at least
-  one token.
+- A tokenizer must be monotonic across formatted candidates (`prefix + slice +
+  suffix`): extending a source slice must not reduce its token count. A
+  non-empty, non-blank string must count as at least one token.
+- `farthest` brackets the token budget from the current cursor with
+  exponential search before binary searching inside the bracket, keeping
+  multi-span tokenization linear in source length times `log(window)` rather
+  than quadratic in source length.

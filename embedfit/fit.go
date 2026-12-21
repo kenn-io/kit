@@ -90,6 +90,12 @@ func (p Policy) Validate() error {
 // Fit splits source so each formatted span stays within the token budget.
 // prefix and suffix are counted and are not part of the source coordinates.
 // An empty or blank source returns no spans.
+//
+// Fit assumes tok is monotonic across formatted candidates: extending a
+// source slice under the same prefix and suffix must not decrease its token
+// count. OverlapTokens is measured on the source slice alone, so a prefix or
+// suffix that consumes most of MaxTokens narrows the stride between spans;
+// callers that want a hard span ceiling should set MaxSpans.
 func Fit(source, prefix, suffix string, tok Tokenizer, policy Policy) (Result, error) {
 	if err := policy.Validate(); err != nil {
 		return Result{}, err
@@ -186,22 +192,47 @@ func finish(spans []Span, tail bool, truncation embedconfig.Truncation, prefix, 
 }
 
 func farthest(tok Tokenizer, prefix, suffix, source string, offsets []int, start, total, maxTokens int) (int, error) {
+	// Exponentially bracket the budget boundary from start before binary
+	// searching inside the bracket so multi-span inputs tokenize O(window log
+	// window) per span instead of scanning the entire remaining source on
+	// every span.
 	best := start
-	lo, hi := start+1, total
-	for lo <= hi {
-		mid := lo + (hi-lo)/2
-		n, err := countRange(tok, prefix, suffix, source, offsets, start, mid)
+	remaining := total - start
+	step := 1
+	for {
+		probe := min(start+step, total)
+		n, err := countRange(tok, prefix, suffix, source, offsets, start, probe)
 		if err != nil {
 			return 0, err
 		}
 		if n <= maxTokens {
-			best = mid
-			lo = mid + 1
-		} else {
-			hi = mid - 1
+			best = probe
+			if probe == total {
+				return best, nil
+			}
+			if step >= remaining-step {
+				step = remaining
+			} else {
+				step *= 2
+			}
+			continue
 		}
+		lo, hi := best+1, probe-1
+		for lo <= hi {
+			mid := lo + (hi-lo)/2
+			n, err := countRange(tok, prefix, suffix, source, offsets, start, mid)
+			if err != nil {
+				return 0, err
+			}
+			if n <= maxTokens {
+				best = mid
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+		return best, nil
 	}
-	return best, nil
 }
 
 func nextStart(tok Tokenizer, source string, offsets []int, start, end, total, overlap int) (int, error) {

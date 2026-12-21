@@ -232,3 +232,91 @@ func (f failTokenizer) Count(string) (int, error) { return 0, f.err }
 type zeroTokenizer struct{}
 
 func (zeroTokenizer) Count(string) (int, error) { return 0, nil }
+
+type countingRunes struct {
+	bytes int
+	calls int
+}
+
+func (c *countingRunes) Count(text string) (int, error) {
+	c.bytes += len(text)
+	c.calls++
+	return utf8.RuneCountInString(text), nil
+}
+
+func TestFitMultiSpanBoundsTokenizedWorkAndMatchesEdges(t *testing.T) {
+	// Multi-span inputs should tokenize O(N log W) bytes rather than rescanning
+	// the entire remainder on every span.
+	source := strings.TrimSpace(strings.Repeat("alpha beta gamma delta. ", 200)) // 4799 bytes
+	tok := &countingRunes{}
+	got, err := embedfit.Fit(source, "doc: ", " [end]", tok, policy(48, 8, 0, embedconfig.TruncationDropTail))
+	require.NoError(t, err)
+	require.Greater(t, len(got.Spans), 100)
+	assert.True(t, covers(source, got))
+	assert.False(t, got.TailDropped)
+	assertBudget(t, got, "doc: ", " [end]", runes{}, 48)
+	// Before exponential bracketing this tokenized >1.5M bytes; with bracketing
+	// it stays well under 150 KB (about 25x input size for 48-rune windows).
+	assert.Less(t, tok.bytes, len(source)*40)
+}
+
+func TestFitBracketingExactBoundaries(t *testing.T) {
+	// Exercise exact powers of two, odd lengths, single-rune windows,
+	// Unicode multibyte runes, and prefix/suffix budget boundaries.
+	cases := []struct {
+		name          string
+		source        string
+		prefix        string
+		suffix        string
+		maxTokens     int
+		overlap       int
+		wantSpans     []string
+		wantTruncated []bool
+	}{
+		{
+			name:          "single rune budget",
+			source:        "abcd",
+			maxTokens:     1,
+			wantSpans:     []string{"a", "b", "c", "d"},
+			wantTruncated: []bool{true, true, true, false},
+		},
+		{
+			name:          "power of two exact boundary",
+			source:        "12345678abcdefgh",
+			maxTokens:     8,
+			wantSpans:     []string{"12345678", "abcdefgh"},
+			wantTruncated: []bool{true, false},
+		},
+		{
+			name:          "power of two plus one with suffix",
+			source:        "héllo wörld café",
+			prefix:        "p:",
+			suffix:        ":s",
+			maxTokens:     9, // 5 source runes per window
+			wantSpans:     []string{"héllo", "wörld", "café"},
+			wantTruncated: []bool{false, false, false},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := embedfit.Fit(tc.source, tc.prefix, tc.suffix, runes{}, policy(tc.maxTokens, tc.overlap, 0, embedconfig.TruncationDropTail))
+			require.NoError(t, err)
+			require.Len(t, got.Spans, len(tc.wantSpans))
+			for i, want := range tc.wantSpans {
+				assert.Equal(t, want, got.Spans[i].Text)
+				assert.Equal(t, tc.wantTruncated[i], got.Spans[i].Truncated)
+			}
+			assertBudget(t, got, tc.prefix, tc.suffix, runes{}, tc.maxTokens)
+		})
+	}
+}
+
+func BenchmarkFitMultiSpan(b *testing.B) {
+	source := strings.Repeat("alpha beta gamma delta. ", 1024) // 24,576 bytes
+	p := policy(128, 16, 0, embedconfig.TruncationDropTail)
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := embedfit.Fit(source, "doc: ", "", runes{}, p)
+		require.NoError(b, err)
+	}
+}
