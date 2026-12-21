@@ -235,7 +235,10 @@ func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
 		t.Skip("root bypasses directory permission checks")
 	}
 	const (
-		ownNS     = "4026531836"
+		// Use a non-initial namespace so foreignNS classifies as
+		// ProcessScopeForeign instead of being proven gone by the
+		// initial-namespace nested-process walk.
+		ownNS     = "4026532450"
 		foreignNS = "4026532448"
 	)
 	identity := func(bootID, ns, ticks string) ProcessIdentity {
@@ -249,34 +252,39 @@ func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
 	}
 
 	tests := []struct {
-		name     string
-		recorded ProcessIdentity
-		tamper   func(t *testing.T, proc string)
-		want     ProcessIdentityStatus
+		name      string
+		recorded  ProcessIdentity
+		tamper    func(t *testing.T, proc string)
+		wantScope ProcessScope
+		want      ProcessIdentityStatus
 	}{
 		{
-			name:     "local same boot differing start ticks reports mismatch",
-			recorded: identity(fixtureBootID, ownNS, "199"),
-			tamper:   denyNS,
-			want:     ProcessIdentityMismatch,
+			name:      "local same boot differing start ticks reports mismatch",
+			recorded:  identity(fixtureBootID, ownNS, "199"),
+			tamper:    denyNS,
+			wantScope: ProcessScopeLocal,
+			want:      ProcessIdentityMismatch,
 		},
 		{
-			name:     "local same boot equal start ticks stays unknown",
-			recorded: identity(fixtureBootID, ownNS, "202"),
-			tamper:   denyNS,
-			want:     ProcessIdentityUnknown,
+			name:      "local same boot equal start ticks stays unknown",
+			recorded:  identity(fixtureBootID, ownNS, "202"),
+			tamper:    denyNS,
+			wantScope: ProcessScopeLocal,
+			want:      ProcessIdentityUnknown,
 		},
 		{
-			name:     "foreign namespace differing start ticks stays unknown",
-			recorded: identity(fixtureBootID, foreignNS, "199"),
-			tamper:   denyNS,
-			want:     ProcessIdentityUnknown,
+			name:      "foreign namespace differing start ticks stays unknown",
+			recorded:  identity(fixtureBootID, foreignNS, "199"),
+			tamper:    denyNS,
+			wantScope: ProcessScopeForeign,
+			want:      ProcessIdentityUnknown,
 		},
 		{
-			name:     "malformed recorded identity stays unknown",
-			recorded: "linux-v1:not-a-boot-id:4026531836:199",
-			tamper:   denyNS,
-			want:     ProcessIdentityUnknown,
+			name:      "malformed recorded identity stays unknown",
+			recorded:  "linux-v1:not-a-boot-id:" + ownNS + ":199",
+			tamper:    denyNS,
+			wantScope: ProcessScopeUnknown,
+			want:      ProcessIdentityUnknown,
 		},
 		{
 			name:     "missing ns link stays unknown",
@@ -285,7 +293,8 @@ func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
 				t.Helper()
 				require.NoError(t, os.Remove(filepath.Join(proc, "42/ns/pid")))
 			},
-			want: ProcessIdentityUnknown,
+			wantScope: ProcessScopeLocal,
+			want:      ProcessIdentityUnknown,
 		},
 		{
 			name:     "malformed ns link stays unknown",
@@ -296,7 +305,8 @@ func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
 				require.NoError(t, os.Remove(link))
 				require.NoError(t, os.Symlink("pid:invalid", link))
 			},
-			want: ProcessIdentityUnknown,
+			wantScope: ProcessScopeLocal,
+			want:      ProcessIdentityUnknown,
 		},
 		{
 			name:     "unreadable stat stays unknown",
@@ -308,7 +318,8 @@ func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
 				require.NoError(t, os.Chmod(stat, 0))
 				t.Cleanup(func() { _ = os.Chmod(stat, 0o644) })
 			},
-			want: ProcessIdentityUnknown,
+			wantScope: ProcessScopeLocal,
+			want:      ProcessIdentityUnknown,
 		},
 		{
 			name:     "malformed stat stays unknown",
@@ -318,7 +329,8 @@ func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
 				denyNS(t, proc)
 				require.NoError(t, os.WriteFile(filepath.Join(proc, "42/stat"), []byte("42 malformed"), 0o644))
 			},
-			want: ProcessIdentityUnknown,
+			wantScope: ProcessScopeLocal,
+			want:      ProcessIdentityUnknown,
 		},
 	}
 
@@ -331,6 +343,7 @@ func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
 			unreadable := func(pid int, id ProcessIdentity, s ProcessScope) ProcessIdentityStatus {
 				return compareLinuxUnreadableProcessIdentity(proc, pid, id, s)
 			}
+			require.Equal(t, tt.wantScope, scope(42, tt.recorded))
 			assert.Equal(t, tt.want, compareProcessIdentity(42, tt.recorded, read, scope, unreadable))
 		})
 	}
