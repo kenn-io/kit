@@ -55,7 +55,8 @@ func TestProfilesExposeClaudeStyleEvents(t *testing.T) {
 	)
 	assert.Contains(profiles[7].SupportedEvents, EventPreToolUse)
 	assert.NotContains(profiles[7].SupportedEvents, EventNotification)
-	for _, profile := range profiles[10:12] {
+	assert.Equal(profiles[9].SupportedEvents, profiles[11].SupportedEvents, "Pi reports the same events as omp")
+	for _, profile := range profiles[10:11] {
 		assert.Equal(
 			[]Event{EventSessionStart, EventUserPromptSubmit, EventStop, EventSessionEnd},
 			profile.SupportedEvents,
@@ -1310,7 +1311,7 @@ func TestPlanInstallPiRefusesForeignFile(t *testing.T) {
 	assert.Equal(t, original, data)
 }
 
-func TestPlanInstallPiRequiresExecutableWithoutMatchers(t *testing.T) {
+func TestPlanInstallPiRequiresExecutable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agenthook.js")
 
 	_, err := PlanInstall(AgentPi, InstallOptions{
@@ -1327,7 +1328,7 @@ func TestPlanInstallPiRequiresExecutableWithoutMatchers(t *testing.T) {
 		Marker:     testMarker,
 		Hooks:      []Hook{{Event: EventStop, Matcher: ToolBash}},
 	})
-	require.ErrorContains(t, err, "do not support matchers")
+	require.ErrorContains(t, err, "accept the Bash matcher only on tool events")
 }
 
 func TestScriptHookHelper(t *testing.T) {

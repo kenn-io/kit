@@ -93,7 +93,19 @@ function runCommand(handler, payload, options = {}) {
 	});
 }
 
-// Runs commands in order. Collection preserves successful sibling responses.
+// Checks the control output that Handle writes for a script module.
+const valid = (name, value) => {
+	const allowed = name === "PreToolUse" ? ["block", "reason", "additionalContext"] : name === "Stop" ? ["decision", "reason"] : name === "PostToolUse" || name === "PostToolUseFailure" ? ["additionalContext"] : [];
+	return Object.keys(value).every((key) => allowed.includes(key)) &&
+		(value.block === undefined || typeof value.block === "boolean") &&
+		(value.reason === undefined || typeof value.reason === "string") &&
+		(value.additionalContext === undefined || typeof value.additionalContext === "string") &&
+		(value.decision === undefined || value.decision === "block") &&
+		(value.reason === undefined || (name === "Stop" ? value.decision === "block" : value.block === true));
+};
+
+// Runs commands in order, skipping a registration whose matcher names another
+// tool than options.toolName. Collection preserves successful sibling responses.
 // OMP supplies an aggregate deadline for lifecycle callbacks.
 async function runHooks(event, payload, options = {}) {
 	const failures = [];
@@ -105,10 +117,12 @@ async function runHooks(event, payload, options = {}) {
 		else budget = setTimeout(() => controller.abort(new Error("callback budget exceeded")), options.budgetMs);
 	}
 	try {
-		// After the budget aborts, runCommand reports each remaining command without spawning it.
+		const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+		// After an abort, runCommand reports each remaining command without spawning it.
 		for (const entry of config.hooks?.[event] ?? []) {
+			if (entry.matcher && entry.matcher !== options.toolName) continue;
 			for (const handler of entry.hooks) {
-				const { failure, response } = await runCommand(handler, payload, { ...options, signal: controller.signal });
+				const { failure, response } = await runCommand(handler, payload, { ...options, signal });
 				if (failure) failures.push(`${[handler.command, ...handler.args].join(" ")}: ${failure}`);
 				if (response !== undefined) responses.push(response);
 			}

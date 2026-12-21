@@ -3,16 +3,6 @@ import { existsSync } from "node:fs";
 const identity = (ctx) => ({ id: ctx.sessionManager.getSessionId(), file: ctx.sessionManager.getSessionFile(), cwd: ctx.cwd });
 const lifecycle = (name, { id, file, cwd }, extra = {}) => ({ hook_event_name: name, session_id: id, cwd, ...(file ? { transcript_path: file } : {}), ...extra });
 
-const valid = (name, value) => {
-	const allowed = name === "PreToolUse" ? ["block", "reason", "additionalContext"] : name === "Stop" ? ["decision", "reason"] : name === "PostToolUse" || name === "PostToolUseFailure" ? ["additionalContext"] : [];
-	return Object.keys(value).every((key) => allowed.includes(key)) &&
-		(value.block === undefined || typeof value.block === "boolean") &&
-		(value.reason === undefined || typeof value.reason === "string") &&
-		(value.additionalContext === undefined || typeof value.additionalContext === "string") &&
-		(value.decision === undefined || value.decision === "block") &&
-		(value.reason === undefined || (name === "Stop" ? value.decision === "block" : value.block === true));
-};
-
 // OMP v19.2.1 event contracts:
 // https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/extensibility/shared-events.ts#L26-L83
 // https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/extensibility/extensions/types.ts#L1455-L1461
