@@ -15,9 +15,10 @@ import (
 )
 
 // RecommendedTextModel advises a model for a first turn-on. Probe failures
-// return the current model; an unknown current model returns an error.
+// return the current model, caller cancellation returns ctx.Err(), and an
+// unknown current model returns an error.
 func RecommendedTextModel(ctx context.Context, current string) (TextInfo, error) {
-	return recommend(runtime.GOOS, runtime.GOARCH, func() ([]byte, error) {
+	info, err := recommend(runtime.GOOS, runtime.GOARCH, func() ([]byte, error) {
 		if visible, set := os.LookupEnv("CUDA_VISIBLE_DEVICES"); set && (strings.TrimSpace(visible) == "" || strings.TrimSpace(visible) == "-1") {
 			return nil, nil
 		}
@@ -25,13 +26,11 @@ func RecommendedTextModel(ctx context.Context, current string) (TextInfo, error)
 		defer cancel()
 		// embedgpu.Run needs the installed bundle; nvidia-smi works before installation.
 		return binaryprobe.Run(ctx, "nvidia-smi", []string{"--query-gpu=index,memory.total,memory.free,compute_cap,driver_version", "--format=csv,noheader,nounits"})
-	}, func() (uint64, uint64, bool) {
-		if ctx.Err() != nil {
-			return 0, 0, false
-		}
-		total, free, ok := availableMemory()
-		return total, free, ok && ctx.Err() == nil
-	}, current)
+	}, availableMemory, current)
+	if err := ctx.Err(); err != nil {
+		return TextInfo{}, err
+	}
+	return info, err
 }
 
 func recommend(goos, goarch string, smi func() ([]byte, error), memory func() (uint64, uint64, bool), current string) (TextInfo, error) {

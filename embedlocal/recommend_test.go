@@ -1,6 +1,7 @@
 package embedlocal
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -57,6 +58,17 @@ func TestRecommend(t *testing.T) {
 	assert.True(t, fasterThanCPU(HardwareA4000))
 	_, err := recommend("", "", nil, nil, "unknown")
 	require.Error(t, err)
+}
+
+func TestRecommendedTextModelCanceled(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", dir)
+	t.Setenv("CUDA_VISIBLE_DEVICES", "0")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := RecommendedTextModel(ctx, CPUDefaultModel)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestRecommendedTextModelProbe(t *testing.T) {
