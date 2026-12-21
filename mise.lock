@@ -3,48 +3,48 @@
 lockfile_version = 5
 
 [[tools."github:mattzcarey/everystate"]]
-version = "0.4.6"
+version = "0.4.11"
 backend = "github:mattzcarey/everystate"
-specifiers = ["0.4.6"]
+specifiers = ["v0.4.11"]
 
 [tools."github:mattzcarey/everystate"."platforms.linux-arm64"]
-checksum = "sha256:e659464dd94eb3176a2406ade913e3ee70b04c70a509f089d884996189fb1534"
+checksum = "sha256:3cb91e2fd938043c5e9df2e611dad348302954aeb7cfe9009d596529b545e8fa"
 checksum_source = "mise-versions"
-url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462276"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/871009843"
 
 [tools."github:mattzcarey/everystate"."platforms.linux-arm64-musl"]
-checksum = "sha256:e659464dd94eb3176a2406ade913e3ee70b04c70a509f089d884996189fb1534"
+checksum = "sha256:3cb91e2fd938043c5e9df2e611dad348302954aeb7cfe9009d596529b545e8fa"
 checksum_source = "mise-versions"
-url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462276"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/871009843"
 
 [tools."github:mattzcarey/everystate"."platforms.linux-x64"]
-checksum = "sha256:aa98e9503c5f44e75746a0cbe6521a17f1f31537fef62820beb4550db4d12c9f"
+checksum = "sha256:8483cfdd43670723e1870e1354e56918933f12099a33d9c73d5ba1421383cdd5"
 checksum_source = "mise-versions"
-url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462274"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/871009836"
 
 [tools."github:mattzcarey/everystate"."platforms.linux-x64-musl"]
-checksum = "sha256:aa98e9503c5f44e75746a0cbe6521a17f1f31537fef62820beb4550db4d12c9f"
+checksum = "sha256:8483cfdd43670723e1870e1354e56918933f12099a33d9c73d5ba1421383cdd5"
 checksum_source = "mise-versions"
-url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462274"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/871009836"
 
 [tools."github:mattzcarey/everystate"."platforms.macos-arm64"]
-checksum = "sha256:2a2d6dbc216a694699d295b882d2448d16b4dcf11b97da4ed2f2d35c09991bc4"
+checksum = "sha256:1edffffbd1c8f13681ac89d3d8d1a2c7041c2fb9d3a14fd0704490fe646de0f4"
 checksum_source = "mise-versions"
-url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462278"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/871009837"
 
 [tools."github:mattzcarey/everystate"."platforms.macos-x64"]
-checksum = "sha256:1f59512d078e848a1b706e5853e153270e7e1b594d8f54e2320dec29618bedac"
+checksum = "sha256:470f13609e6b89716bd72248388c04770683e3fc3b62a91cc0ff3f0fd77d4bac"
 checksum_source = "mise-versions"
-url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-darwin-x64.tar.gz"
-url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462281"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-darwin-x64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/871009833"
 
 [tools."github:mattzcarey/everystate"."platforms.windows-x64"]
-checksum = "sha256:80c88f215cff250434897bce417e899c5f91ba6b7f42641edf9d149d918d2ac3"
+checksum = "sha256:e1b00f57901aee3831884eafa1b311f97e3f19b883daf4617ff848d7e4da7412"
 checksum_source = "mise-versions"
-url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-win32-x64.tar.gz"
-url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/817462279"
+url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.11/everystate-win32-x64.tar.gz"
+url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/871009844"
