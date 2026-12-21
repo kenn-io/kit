@@ -28,6 +28,39 @@ func processIdentityScope(pid int, identity ProcessIdentity) ProcessScope {
 	return linuxProcessIdentityScope("/proc", pid, identity)
 }
 
+func compareUnreadableProcessIdentity(pid int, recorded ProcessIdentity, scope ProcessScope) ProcessIdentityStatus {
+	return compareLinuxUnreadableProcessIdentity("/proc", pid, recorded, scope)
+}
+
+// compareLinuxUnreadableProcessIdentity falls back to /proc/<pid>/stat start
+// ticks when /proc/<pid>/ns/pid is unreadable due to ptrace/UID permissions.
+// Only a well-formed identity already established as local on this boot can
+// mismatch on differing start ticks; equal ticks, unreadable stat (including
+// hidepid), malformed identities, and non-local scopes stay Unknown.
+func compareLinuxUnreadableProcessIdentity(
+	procRoot string,
+	pid int,
+	recorded ProcessIdentity,
+	scope ProcessScope,
+) ProcessIdentityStatus {
+	if pid <= 0 || scope != ProcessScopeLocal {
+		return ProcessIdentityUnknown
+	}
+	_, _, recordedTicks, ok := parseLinuxProcessIdentity(recorded)
+	if !ok {
+		return ProcessIdentityUnknown
+	}
+	_, nsErr := readLinuxPIDNamespace(procRoot, pid)
+	if !errors.Is(nsErr, fs.ErrPermission) {
+		return ProcessIdentityUnknown
+	}
+	_, liveTicks, err := readLinuxProcessStat(procRoot, pid)
+	if err != nil || liveTicks == recordedTicks {
+		return ProcessIdentityUnknown
+	}
+	return ProcessIdentityMismatch
+}
+
 // linuxProcessIdentityScope is ProcessScopeUnknown when identity is malformed or
 // procRoot's boot ID or self namespace is unreadable. Otherwise it is
 // ProcessScopeGone for an identity from an earlier boot or a provably gone nested

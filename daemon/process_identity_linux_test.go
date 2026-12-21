@@ -218,13 +218,150 @@ func TestCompareProcessIdentityMatchesBeforeJudgingNamespace(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, ProcessScopeForeign, scope(42, live))
 
-	assert.Equal(t, ProcessIdentityMatch, compareProcessIdentity(42, live, read, scope))
+	unreadable := func(pid int, recorded ProcessIdentity, resolved ProcessScope) ProcessIdentityStatus {
+		return compareLinuxUnreadableProcessIdentity(proc, pid, recorded, resolved)
+	}
+	assert.Equal(t, ProcessIdentityMatch, compareProcessIdentity(42, live, read, scope, unreadable))
 
 	mismatched := ProcessIdentity("linux-v1:" + fixtureBootID + ":4026532448:203")
-	assert.Equal(t, ProcessIdentityUnknown, compareProcessIdentity(42, mismatched, read, scope))
+	assert.Equal(t, ProcessIdentityUnknown, compareProcessIdentity(42, mismatched, read, scope, unreadable))
 
 	earlierBoot := ProcessIdentity("linux-v1:" + fixtureOtherBootID + ":4026532448:202")
-	assert.Equal(t, ProcessIdentityMismatch, compareProcessIdentity(42, earlierBoot, read, scope))
+	assert.Equal(t, ProcessIdentityMismatch, compareProcessIdentity(42, earlierBoot, read, scope, unreadable))
+}
+
+func TestCompareLinuxUnreadableProcessIdentity(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permission checks")
+	}
+	const (
+		ownNS     = "4026531836"
+		foreignNS = "4026532448"
+	)
+	identity := func(bootID, ns, ticks string) ProcessIdentity {
+		return ProcessIdentity("linux-v1:" + bootID + ":" + ns + ":" + ticks)
+	}
+	denyNS := func(t *testing.T, proc string) {
+		t.Helper()
+		nsDir := filepath.Join(proc, "42/ns")
+		require.NoError(t, os.Chmod(nsDir, 0))
+		t.Cleanup(func() { _ = os.Chmod(nsDir, 0o755) })
+	}
+
+	tests := []struct {
+		name     string
+		recorded ProcessIdentity
+		tamper   func(t *testing.T, proc string)
+		want     ProcessIdentityStatus
+	}{
+		{
+			name:     "local same boot differing start ticks reports mismatch",
+			recorded: identity(fixtureBootID, ownNS, "199"),
+			tamper:   denyNS,
+			want:     ProcessIdentityMismatch,
+		},
+		{
+			name:     "local same boot equal start ticks stays unknown",
+			recorded: identity(fixtureBootID, ownNS, "202"),
+			tamper:   denyNS,
+			want:     ProcessIdentityUnknown,
+		},
+		{
+			name:     "foreign namespace differing start ticks stays unknown",
+			recorded: identity(fixtureBootID, foreignNS, "199"),
+			tamper:   denyNS,
+			want:     ProcessIdentityUnknown,
+		},
+		{
+			name:     "malformed recorded identity stays unknown",
+			recorded: "linux-v1:not-a-boot-id:4026531836:199",
+			tamper:   denyNS,
+			want:     ProcessIdentityUnknown,
+		},
+		{
+			name:     "missing ns link stays unknown",
+			recorded: identity(fixtureBootID, ownNS, "199"),
+			tamper: func(t *testing.T, proc string) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(proc, "42/ns/pid")))
+			},
+			want: ProcessIdentityUnknown,
+		},
+		{
+			name:     "malformed ns link stays unknown",
+			recorded: identity(fixtureBootID, ownNS, "199"),
+			tamper: func(t *testing.T, proc string) {
+				t.Helper()
+				link := filepath.Join(proc, "42/ns/pid")
+				require.NoError(t, os.Remove(link))
+				require.NoError(t, os.Symlink("pid:invalid", link))
+			},
+			want: ProcessIdentityUnknown,
+		},
+		{
+			name:     "unreadable stat stays unknown",
+			recorded: identity(fixtureBootID, ownNS, "199"),
+			tamper: func(t *testing.T, proc string) {
+				t.Helper()
+				denyNS(t, proc)
+				stat := filepath.Join(proc, "42/stat")
+				require.NoError(t, os.Chmod(stat, 0))
+				t.Cleanup(func() { _ = os.Chmod(stat, 0o644) })
+			},
+			want: ProcessIdentityUnknown,
+		},
+		{
+			name:     "malformed stat stays unknown",
+			recorded: identity(fixtureBootID, ownNS, "199"),
+			tamper: func(t *testing.T, proc string) {
+				t.Helper()
+				denyNS(t, proc)
+				require.NoError(t, os.WriteFile(filepath.Join(proc, "42/stat"), []byte("42 malformed"), 0o644))
+			},
+			want: ProcessIdentityUnknown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proc := linuxProcFixture(t, fixtureBootID, ownNS, ownNS)
+			tt.tamper(t, proc)
+			read := func(pid int) (ProcessIdentity, bool) { return readLinuxProcessIdentity(proc, pid) }
+			scope := func(pid int, id ProcessIdentity) ProcessScope { return linuxProcessIdentityScope(proc, pid, id) }
+			unreadable := func(pid int, id ProcessIdentity, s ProcessScope) ProcessIdentityStatus {
+				return compareLinuxUnreadableProcessIdentity(proc, pid, id, s)
+			}
+			assert.Equal(t, tt.want, compareProcessIdentity(42, tt.recorded, read, scope, unreadable))
+		})
+	}
+}
+
+func TestCompareProcessIdentityLiveCrossUIDStatFallback(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read /proc/1/ns/pid directly")
+	}
+	if _, err := readLinuxPIDNamespace("/proc", 1); err == nil {
+		t.Skip("/proc/1/ns/pid is readable in this environment")
+	}
+	_, pid1Ticks, err := readLinuxProcessStat("/proc", 1)
+	if err != nil {
+		t.Skipf("/proc/1/stat unavailable: %v", err)
+	}
+	selfID, ok := ReadProcessIdentity(os.Getpid())
+	require.True(t, ok)
+	bootID, ownNS, _, ok := parseLinuxProcessIdentity(selfID)
+	require.True(t, ok)
+
+	differentTicks := "999999999"
+	if pid1Ticks == differentTicks {
+		differentTicks = "999999998"
+	}
+	recorded := ProcessIdentity(fmt.Sprintf("%s%s:%s:%s", linuxProcessIdentityPrefix, bootID, ownNS, differentTicks))
+	assert.Equal(t, ProcessIdentityMismatch, CompareProcessIdentity(1, recorded))
+	assert.False(t, RuntimeRecordBlocksStart(RuntimeRecord{PID: 1, ProcessIdentityV2: recorded}))
+
+	sameTicks := ProcessIdentity(fmt.Sprintf("%s%s:%s:%s", linuxProcessIdentityPrefix, bootID, ownNS, pid1Ticks))
+	assert.Equal(t, ProcessIdentityUnknown, CompareProcessIdentity(1, sameTicks))
 }
 
 func linuxStatFixture(pid int, command, startTicks string) string {
