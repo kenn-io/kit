@@ -4,8 +4,9 @@
 
 `fsname/` decides whether a single file or directory name is portable across
 modern operating systems and file systems, and derives a portable name from an
-outside string. `Check`, `Clean`, `Join` and `CheckPath` are lexical: they
-never touch the file system. Link and open safety belong to `fslink/`.
+outside string. `Check`, `Clean`, `Join`, `CheckPath` and `CheckRelPath` are
+lexical: they never touch the file system. Link and open safety belong to
+`fslink/`.
 
 `Remote` and `RemoteFile` are the only functions that touch the file system.
 They report where the containing file system lives (network or user-space
@@ -29,6 +30,10 @@ FUSE versus local kernel), not whether a path is portable.
   driveless rooted (`\x`) paths always; network shares, `\\?\` long paths and
   8.3 short names unless the caller opts in. Defaults refuse, so a caller
   who never considered a form does not accept it silently.
+- `CheckRelPath` is host-independent: it checks every `/`-separated element
+  with `Check` and nothing else, so canonical form (no empty, `.` or `..`
+  elements, no `\`) follows from `Check`. Do not add host-specific rules
+  there; those belong in `CheckPath`.
 - Keep the Windows rules in `checkPath(path, windows, cfg)` so they are
   tested on every platform, not only in Windows CI.
 - `Remote`/`RemoteFile` are best effort: they recognize common network and

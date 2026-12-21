@@ -52,6 +52,21 @@ func CheckPath(path string, opts ...PathOption) error {
 	return checkPath(path, runtime.GOOS == "windows", cfg)
 }
 
+// CheckRelPath reports an error wrapping ErrNotPortable unless rel is a
+// relative, "/"-separated path that every OS reads the same way, such as an
+// archive or manifest entry name. Every element must pass Check, so rel is
+// also in path.Clean form: it has no leading, trailing or doubled "/", no "."
+// or ".." elements, and no "\". Unlike CheckPath, the result never depends on
+// the host OS.
+func CheckRelPath(rel string) error {
+	for elem := range strings.SplitSeq(rel, "/") {
+		if err := Check(elem); err != nil {
+			return fmt.Errorf("relative path %q: %w", rel, err)
+		}
+	}
+	return nil
+}
+
 // checkPath is CheckPath with the host made explicit, so tests cover the
 // Windows rules on every platform.
 func checkPath(path string, windows bool, cfg pathConfig) error {
