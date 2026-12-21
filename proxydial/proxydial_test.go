@@ -178,21 +178,15 @@ func TestExitedHelperRejectsWritesWithUnreadOutput(t *testing.T) {
 }
 
 func TestCloseWhileHelperOutputIsUnread(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "helper-wrote")
-	c := dial(t, t.Context(), helper("buffered", marker))
-	require.Eventually(t, func() bool {
+	synctest.Test(t, func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "helper-wrote")
+		c := dial(t, t.Context(), helper("buffered", marker))
+		// Wait until the helper finishes writing and exits before closing unread output.
+		synctest.Wait()
 		_, err := os.Stat(marker)
-		return err == nil
-	}, 3*time.Second, 10*time.Millisecond)
-
-	closed := make(chan error, 1)
-	go func() { closed <- c.Close() }()
-	select {
-	case err := <-closed:
 		require.NoError(t, err)
-	case <-time.After(3 * time.Second):
-		require.FailNow(t, "closing an unread helper connection blocked")
-	}
+		require.NoError(t, c.Close())
+	})
 }
 
 func TestInheritedStdoutReadTimesOutAfterExit(t *testing.T) {
