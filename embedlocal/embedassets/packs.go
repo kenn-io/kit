@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -349,6 +350,15 @@ func SupportsLlamaCUDA(report embedgpu.Report) bool {
 		return false
 	}
 	return llamaCUDADeviceSupported(report.GOOS, report.GOARCH, report.NVIDIA, cc)
+}
+
+// SupportsLlamaCUDAByDriver checks eligibility when only the driver version is known.
+func SupportsLlamaCUDAByDriver(report embedgpu.Report) bool {
+	if strings.TrimSpace(report.NVIDIA.Driver) == "" {
+		return false
+	}
+	report.NVIDIA.CUDADriver = math.MaxInt
+	return SupportsLlamaCUDA(report)
 }
 
 func llamaCUDADeviceSupported(goos, goarch string, nvidia embedgpu.NVIDIA, cc int) bool {
