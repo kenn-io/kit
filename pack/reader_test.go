@@ -56,6 +56,38 @@ func TestReaderRejectsOversized32BitWindow(t *testing.T) {
 	})
 }
 
+func TestReaderRejectsOversized32BitStoredLen(t *testing.T) {
+	if strconv.IntSize != 32 {
+		t.Skip("32-bit slice length limit")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "pack-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, f.Close()) })
+
+	entry := Entry{
+		Offset:    headerSize,
+		StoredLen: uint64(math.MaxInt32) + 1,
+		RawLen:    uint64(math.MaxInt32) + 1,
+	}
+	reader := &Reader{
+		f:        f,
+		entries:  []Entry{entry},
+		entrySet: map[Entry]struct{}{entry: {}},
+		limits:   normalizeReaderLimits(ReaderLimits{}),
+	}
+
+	t.Run("ReadBlob", func(t *testing.T) {
+		_, err := reader.ReadBlob(entry)
+		require.ErrorIs(t, err, ErrCorrupt)
+		assert.ErrorContains(t, err, "exceeds platform slice limit")
+	})
+	t.Run("VerifyStored", func(t *testing.T) {
+		err := reader.VerifyStored(entry)
+		require.ErrorIs(t, err, ErrCorrupt)
+		assert.ErrorContains(t, err, "exceeds platform slice limit")
+	})
+}
+
 // buildTestPack writes a pack with the given blobs and returns its final path
 // and entries. crypter may be nil for a plain pack.
 func buildTestPack(t *testing.T, blobs [][]byte,
