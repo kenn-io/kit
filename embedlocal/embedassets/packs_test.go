@@ -924,6 +924,12 @@ func TestGPUPackRejectsNonPortableFileNames(t *testing.T) {
 func TestSupportsLlamaCUDAByDriver(t *testing.T) {
 	report := embedgpu.Report{GOOS: "linux", GOARCH: "amd64", NVIDIA: embedgpu.NVIDIA{Driver: "620.70", Devices: []embedgpu.Device{{Index: 0, CC: "12.0"}}}}
 	assert.True(t, SupportsLlamaCUDAByDriver(report))
+	report.NVIDIA.Driver = " 620.70 "
+	assert.True(t, SupportsLlamaCUDAByDriver(report))
+	for _, driver := range []string{"620.bad", "620.", ".70", " "} {
+		report.NVIDIA.Driver = driver
+		assert.False(t, SupportsLlamaCUDAByDriver(report), "driver %q", driver)
+	}
 	report.NVIDIA.Driver = "470.10"
 	assert.False(t, SupportsLlamaCUDAByDriver(report))
 	report.NVIDIA.Driver = ""

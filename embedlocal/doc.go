@@ -27,10 +27,11 @@
 // show its Title and DownloadBytes in the existing prompt, and pass its Name to
 // Install, Endpoint, and each request. Kit's lab timings put EmbeddingGemma on
 // the GPU ahead of Granite on one CPU core. DownloadBytes covers the model only;
-// the GPU pack download is separate. Keep current on error or if the GPU pack
-// is declined or fails. nvidia-smi reads physical GPUs, so every GPU must
-// qualify. The probe skips nvidia-smi when CUDA_VISIBLE_DEVICES is set to ""
-// or "-1"; other visibility remapping is not parsed.
+// with a ready bundle, Install confirms the model and GPU pack together; with
+// a fresh bundle, it confirms the GPU pack separately. Keep current on error
+// or if the GPU pack is declined or fails. nvidia-smi reads physical GPUs, so
+// every GPU must qualify. The probe skips nvidia-smi when CUDA_VISIBLE_DEVICES
+// is set to "" or "-1"; other visibility remapping is not parsed.
 //
 // Call Inspect to check the shared installation and Ollama before presenting
 // download choices. Its approximate DownloadBytes uses file types and sizes,

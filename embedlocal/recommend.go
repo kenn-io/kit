@@ -63,19 +63,13 @@ func recommend(goos, goarch string, smi func() ([]byte, error), memory func() (u
 			total, totalErr := strconv.ParseUint(fields[1], 10, 64)
 			free, freeErr := strconv.ParseUint(fields[2], 10, 64)
 			report := embedgpu.Report{GOOS: goos, GOARCH: goarch, NVIDIA: embedgpu.NVIDIA{Driver: fields[4], Devices: []embedgpu.Device{{Index: 0, CC: fields[3]}}}}
-			validDriver := fields[4] != ""
-			for part := range strings.SplitSeq(fields[4], ".") {
-				if _, err := strconv.ParseUint(part, 10, 32); err != nil {
-					validDriver = false
-				}
-			}
 			hardware := HardwareT600
 			// Conservatively approximate the measured 4 GB T600 and 16 GB A4000;
 			// fast 6 GB cards still get Granite.
 			if total >= 7500 {
 				hardware = HardwareA4000
 			}
-			if !validDriver || indexErr != nil || totalErr != nil || freeErr != nil || free < GPUDefaultMemoryBytes/(1<<20) || !embedassets.SupportsLlamaCUDAByDriver(report) || !fasterThanCPU(hardware) {
+			if indexErr != nil || totalErr != nil || freeErr != nil || free < GPUDefaultMemoryBytes/(1<<20) || !embedassets.SupportsLlamaCUDAByDriver(report) || !fasterThanCPU(hardware) {
 				qualifies = false
 				break
 			}
