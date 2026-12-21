@@ -61,10 +61,6 @@ func TestRecommend(t *testing.T) {
 }
 
 func TestRecommendedTextModelCanceled(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	t.Setenv("PATH", dir)
-	t.Setenv("CUDA_VISIBLE_DEVICES", "0")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := RecommendedTextModel(ctx, CPUDefaultModel)
