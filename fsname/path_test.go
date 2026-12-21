@@ -87,3 +87,47 @@ func TestCheckPathWindows(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckRelPath(t *testing.T) {
+	tests := []struct {
+		name    string
+		rel     string
+		wantErr bool
+	}{
+		{name: "single element", rel: "notes.txt"},
+		{name: "nested", rel: "sessions/2026/rollout-01.jsonl"},
+		{name: "inner space", rel: "my notes/file .x.txt"},
+		{name: "dot dot prefix is a name", rel: "a/..foo"},
+		{name: "device prefix is a name", rel: "console/com10.txt"},
+		{name: "empty", rel: "", wantErr: true},
+		{name: "dot", rel: ".", wantErr: true},
+		{name: "dot dot", rel: "..", wantErr: true},
+		{name: "absolute", rel: "/a/b", wantErr: true},
+		{name: "trailing slash", rel: "a/b/", wantErr: true},
+		{name: "doubled slash", rel: "a//b", wantErr: true},
+		{name: "dot element", rel: "./a", wantErr: true},
+		{name: "parent escape", rel: "../a", wantErr: true},
+		{name: "inner parent", rel: "a/../b", wantErr: true},
+		{name: "backslash", rel: `a\b`, wantErr: true},
+		{name: "drive letter", rel: "C:/a", wantErr: true},
+		{name: "stream", rel: "a/b:c", wantErr: true},
+		{name: "wildcard", rel: "a/b*c", wantErr: true},
+		{name: "device in directory", rel: "nul/a", wantErr: true},
+		{name: "device with spaces before extension", rel: "a/CON  .log", wantErr: true},
+		{name: "trailing dot element", rel: "a./b", wantErr: true},
+		{name: "leading space element", rel: "a/ b", wantErr: true},
+		{name: "control character", rel: "a/b\x01", wantErr: true},
+		{name: "invalid utf8", rel: "a/\xff", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckRelPath(tt.rel)
+
+			if tt.wantErr {
+				assert.ErrorIs(t, err, ErrNotPortable)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}

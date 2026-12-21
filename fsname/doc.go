@@ -4,10 +4,12 @@
 // Use Check to reject a name a caller supplied, Clean to derive a usable name
 // from an outside string such as an attachment or export title, and Join to
 // build a root-relative path from untrusted parts for fslink.OpenInRoot.
-// Check never renames: a name that is not portable is an error. The rules come
-// from github.com/spf13/pathologize, plus Windows console device names it does
-// not yet cover. Check, Clean, Join and CheckPath are lexical and never touch
-// the file system.
+// Use CheckRelPath to reject a relative "/"-separated path, such as an archive
+// or manifest entry, that some OS cannot materialize. Check never renames: a
+// name that is not portable is an error. The rules come from
+// github.com/spf13/pathologize, plus Windows console device names it does not
+// yet cover. Check, Clean, Join, CheckPath and CheckRelPath are lexical and
+// never touch the file system.
 //
 // Remote and RemoteFile are the only functions that touch the file system.
 // They report where a file system lives, not whether a path is portable:
