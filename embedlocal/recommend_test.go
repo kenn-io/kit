@@ -15,10 +15,13 @@ func TestRecommend(t *testing.T) {
 	tests := []struct {
 		name, os, arch, rows, current, want string
 		total, free                         uint64
-		fail                                bool
+		fail, memoryFail                    bool
 	}{
 		{name: "5050", os: "linux", arch: "amd64", rows: "0, 8151, 7767, 12.0, 620.70.06", want: GPUDefaultModel},
 		{name: "T600", os: "linux", arch: "amd64", rows: "0, 4096, 3900, 7.5, 580.95", want: CPUDefaultModel},
+		{name: "3060 6GB", os: "linux", arch: "amd64", rows: "0, 6144, 5800, 8.6, 580.95", want: CPUDefaultModel},
+		{name: "CRLF", os: "linux", arch: "amd64", rows: "0, 8151, 7767, 12.0, 620.70.06\r\n1, 8151, 7767, 12.0, 620.70.06\r\n", want: GPUDefaultModel},
+		{name: "unavailable field", os: "linux", arch: "amd64", rows: "0, 8151, [N/A], 12.0, 620.70.06", want: CPUDefaultModel},
 		{name: "low free", os: "linux", arch: "amd64", rows: "0, 8151, 1000, 12.0, 620.70", want: CPUDefaultModel},
 		{name: "old driver", os: "linux", arch: "amd64", rows: "0, 8151, 7767, 8.6, 470.10", want: CPUDefaultModel},
 		{name: "pascal", os: "linux", arch: "amd64", rows: "0, 8151, 7767, 6.1, 620.70", want: CPUDefaultModel},
@@ -27,6 +30,7 @@ func TestRecommend(t *testing.T) {
 		{name: "empty", os: "linux", arch: "amd64", want: CPUDefaultModel},
 		{name: "error", os: "linux", arch: "amd64", fail: true, want: CPUDefaultModel},
 		{name: "mac", os: "darwin", arch: "arm64", total: 16 << 30, free: 1 << 30, want: GPUDefaultModel},
+		{name: "mac memory unavailable", os: "darwin", arch: "arm64", total: 16 << 30, free: 1 << 30, memoryFail: true, want: CPUDefaultModel},
 		{name: "small mac", os: "darwin", arch: "arm64", total: 8 << 30, free: 1 << 30, want: CPUDefaultModel},
 		{name: "busy mac", os: "darwin", arch: "arm64", total: 16 << 30, free: 1, want: CPUDefaultModel},
 		{name: "intel mac", os: "darwin", arch: "amd64", current: TextModel, want: TextModel},
@@ -42,7 +46,7 @@ func TestRecommend(t *testing.T) {
 					return nil, errors.New("missing")
 				}
 				return []byte(tt.rows), nil
-			}, func() (uint64, uint64, bool) { return tt.total, tt.free, true }, current)
+			}, func() (uint64, uint64, bool) { return tt.total, tt.free, !tt.memoryFail }, current)
 			require.NoError(t, err)
 			want, ok := TextInfoFor(tt.want)
 			require.True(t, ok)
@@ -62,10 +66,19 @@ func TestRecommendedTextModelProbe(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "nvidia-smi"), []byte("#!/bin/sh\nprintf '0, 8151, 7767, 12.0, 620.70.06\\n'\n"), 0o755))
 	t.Setenv("PATH", dir)
+	t.Setenv("CUDA_VISIBLE_DEVICES", "0")
 	got, err := RecommendedTextModel(t.Context(), CPUDefaultModel)
 	require.NoError(t, err)
 	assert.Equal(t, GPUDefaultModel, got.Name)
 	assert.EqualValues(t, 333590944, got.DownloadBytes)
+	for _, visible := range []string{"-1", ""} {
+		t.Run("hidden="+visible, func(t *testing.T) {
+			t.Setenv("CUDA_VISIBLE_DEVICES", visible)
+			got, err := RecommendedTextModel(t.Context(), TextModel)
+			require.NoError(t, err)
+			assert.Equal(t, TextModel, got.Name)
+		})
+	}
 	t.Setenv("PATH", t.TempDir())
 	got, err = RecommendedTextModel(t.Context(), CPUDefaultModel)
 	require.NoError(t, err)

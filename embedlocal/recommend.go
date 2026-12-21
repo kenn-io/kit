@@ -3,6 +3,7 @@ package embedlocal
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,8 +18,12 @@ import (
 // return the current model; an unknown current model returns an error.
 func RecommendedTextModel(ctx context.Context, current string) (TextInfo, error) {
 	return recommend(runtime.GOOS, runtime.GOARCH, func() ([]byte, error) {
+		if visible, set := os.LookupEnv("CUDA_VISIBLE_DEVICES"); set && (strings.TrimSpace(visible) == "" || strings.TrimSpace(visible) == "-1") {
+			return nil, nil
+		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
+		// embedgpu.Run needs the installed bundle; nvidia-smi works before installation.
 		return binaryprobe.Run(ctx, "nvidia-smi", []string{"--query-gpu=index,memory.total,memory.free,compute_cap,driver_version", "--format=csv,noheader,nounits"})
 	}, func() (uint64, uint64, bool) {
 		if ctx.Err() != nil {
@@ -45,6 +50,7 @@ func recommend(goos, goarch string, smi func() ([]byte, error), memory func() (u
 			break
 		}
 		qualifies = true
+		// nvidia-smi uses PCI bus order, not CUDA ordinal 0, so every GPU must qualify.
 		for line := range strings.SplitSeq(strings.TrimSpace(string(output)), "\n") {
 			fields := strings.Split(line, ",")
 			if len(fields) != 5 {
@@ -65,6 +71,8 @@ func recommend(goos, goarch string, smi func() ([]byte, error), memory func() (u
 				}
 			}
 			hardware := HardwareT600
+			// Conservatively approximate the measured 4 GB T600 and 16 GB A4000;
+			// fast 6 GB cards still get Granite.
 			if total >= 7500 {
 				hardware = HardwareA4000
 			}

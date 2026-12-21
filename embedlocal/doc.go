@@ -23,7 +23,14 @@
 // GPUDefaultModel recommend Granite 30M and EmbeddingGemma 300M; callers opt
 // into them explicitly. Install prefetches models in that table.
 //
-// On a first turn-on with no index or chosen model, call RecommendedTextModel, show its Title and DownloadBytes in the existing prompt, and pass its Name to Install, Endpoint, and each request; kit’s lab timings put EmbeddingGemma ahead of Granite on one CPU core where recommended.
+// On a first turn-on with no index or chosen model, call RecommendedTextModel,
+// show its Title and DownloadBytes in the existing prompt, and pass its Name to
+// Install, Endpoint, and each request. Kit's lab timings put EmbeddingGemma on
+// the GPU ahead of Granite on one CPU core. DownloadBytes covers the model only;
+// the GPU pack download is separate. Keep current on error or if the GPU pack
+// is declined or fails. nvidia-smi reads physical GPUs, so every GPU must
+// qualify. The probe skips nvidia-smi when CUDA_VISIBLE_DEVICES is set to ""
+// or "-1"; other visibility remapping is not parsed.
 //
 // Call Inspect to check the shared installation and Ollama before presenting
 // download choices. Its approximate DownloadBytes uses file types and sizes,
