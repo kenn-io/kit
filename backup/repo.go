@@ -144,7 +144,7 @@ func Init(root string) (*Repo, error) {
 
 // Open loads an existing repository and enforces version compatibility.
 func Open(root string) (*Repo, error) {
-	data, err := os.ReadFile(filepath.Join(root, repoConfigName))
+	data, err := readBoundedFile(filepath.Join(root, repoConfigName), maxRepoConfigBytes)
 	if err != nil {
 		return nil, fmt.Errorf("backup: opening repository at %s: %w", root,
 			err)
@@ -293,6 +293,9 @@ func (r *Repo) writeConfig(cfg RepoConfig) error {
 	var buf bytes.Buffer
 	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
 		return fmt.Errorf("backup: encoding repository config: %w", err)
+	}
+	if int64(buf.Len()) > maxRepoConfigBytes {
+		return fmt.Errorf("backup: repository config %w (%d bytes)", errControlFileTooLarge, maxRepoConfigBytes)
 	}
 	return writeFileAtomic(r, repoConfigName, buf.Bytes())
 }

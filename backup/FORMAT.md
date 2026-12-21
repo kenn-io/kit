@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: human:rodboev, at: "2026-12-01T15:50:50Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-21T02:23:00Z" }
 ---
 
 # Backup Repository Format
@@ -158,20 +158,19 @@ database page map: one snapshot has exactly one metadata authority.
 Portable metadata is a first-class durable representation, not an intermediate
 upgrade format. On restore, `MetadataRestorer` streams the logical artifact
 into a Kit-owned private scratch path and constructs the application's current
-runtime database. Kit prefers private repository staging when its resolved
-directory is disjoint from the restore target, otherwise it uses a resolved
-system temporary directory. Kit then copies the closed file through its held
-target-root descriptor into unpublished staging. The application never receives
-a path whose resolution depends on the caller-supplied target. This allows the
-archive representation to remain stable while runtime schemas evolve. The
-restorer must consume the stream through verified EOF, finish and close the
-database, and leave no SQLite sidecars before Kit can publish it. Existing
-SQLite-page snapshots remain readable, and a repository may contain both kinds.
-A SQLite capture following a portable snapshot starts a fresh page-map keyframe
-because there is no prior page chain to inherit.
+runtime database. Kit creates that private scratch directory under the system
+temporary directory, outside both the restore target and the backup repository.
+Kit then copies the closed file through its held target-root descriptor into
+unpublished staging. The application never receives a path whose resolution
+depends on the caller-supplied target. This allows the archive representation
+to remain stable while runtime schemas evolve. The restorer must consume the
+stream through verified EOF, finish and close the database, and leave no SQLite
+sidecars before Kit can publish it. Existing SQLite-page snapshots remain
+readable, and a repository may contain both kinds. A SQLite capture following a
+portable snapshot starts a fresh page-map keyframe because there is no prior
+page chain to inherit.
 
-The selected scratch filesystem—normally repository staging, or system
-temporary storage when the target contains repository staging—must have
+The system temporary filesystem hosting that private scratch directory must have
 capacity for the complete rebuilt runtime database. Confining it into the target
 requires one complete sequential copy, so the target must simultaneously have
 capacity for its unpublished copy. This deliberate scratch cost keeps the

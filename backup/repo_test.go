@@ -1,9 +1,11 @@
 package backup
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -253,4 +255,20 @@ func TestCleanStagingRefusesSymlinkedStaging(t *testing.T) {
 	require.ErrorContains(err, "not a directory")
 	_, statErr := os.Stat(victim)
 	require.NoError(statErr, "the symlink target's contents must be untouched")
+}
+
+func TestOpenAndWriteConfigEnforceSizeLimit(t *testing.T) {
+	r, err := Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(t, err)
+
+	oversized := bytes.Repeat([]byte("#"), int(maxRepoConfigBytes)+1)
+	require.NoError(t, os.WriteFile(filepath.Join(r.Root(), repoConfigName), oversized, 0o600))
+
+	_, err = Open(r.Root())
+	require.ErrorIs(t, err, errControlFileTooLarge)
+
+	hugeCfg := r.Config()
+	hugeCfg.CreatedAt = strings.Repeat("x", int(maxRepoConfigBytes)+1)
+	err = r.writeConfig(hugeCfg)
+	require.ErrorIs(t, err, errControlFileTooLarge)
 }

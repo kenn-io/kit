@@ -46,7 +46,7 @@ var osLink = os.Link
 
 // Tests swap these to simulate heartbeat I/O failures.
 var (
-	readHeartbeatLock  = io.ReadAll
+	readHeartbeatLock  = func(r io.Reader) ([]byte, error) { return readBounded(r, maxLockFileBytes) }
 	touchHeartbeatLock = touchLockFile
 )
 
@@ -338,22 +338,51 @@ func returnClaimedLock(path, claim string) (restored bool, err error) {
 // an os.ReadFile here would copy whatever readable file the link points at
 // into the repository.
 func restoreClaimByCopy(path, claim string, claimed os.FileInfo) (restored bool, err error) {
-	data, err := readClaimForRestore(path, claim, claimed)
+	restored, err = copyClaimToLock(path, claim, claimed)
 	if err != nil {
 		return false, err
+	}
+	if err := os.Remove(claim); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf(
+			"backup: cleaning up claimed lock %s: %w", filepath.Base(path), err)
+	}
+	return restored, nil
+}
+
+// copyClaimToLock streams the claimed lock's bytes into a freshly created
+// destination (O_CREATE|O_EXCL) through a descriptor tied by SameFile to the
+// Lstat identity returnClaimedLock verified. Both handles are closed before
+// returning because Windows refuses to remove an open claim file.
+func copyClaimToLock(path, claim string, claimed os.FileInfo) (restored bool, err error) {
+	cf, err := os.Open(claim)
+	if err != nil {
+		return false, fmt.Errorf(
+			"backup: opening claimed lock %s for restore: %w",
+			filepath.Base(path), err)
+	}
+	defer func() { _ = cf.Close() }()
+	held, err := cf.Stat()
+	if err != nil {
+		return false, fmt.Errorf(
+			"backup: checking claimed lock %s for restore: %w",
+			filepath.Base(path), err)
+	}
+	if !os.SameFile(claimed, held) {
+		return false, fmt.Errorf(
+			"backup: claimed lock %s was replaced during restore",
+			filepath.Base(path))
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			// A newer lock occupies path (same as the link-EEXIST case): drop the
-			// now-stale claim rather than overwrite the live lock.
-			_ = os.Remove(claim)
+			// A newer lock occupies path (same as the link-EEXIST case): the
+			// caller drops the now-stale claim rather than overwrite the live lock.
 			return false, nil
 		}
 		return false, fmt.Errorf(
 			"backup: restoring claimed lock %s: %w", filepath.Base(path), err)
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := io.Copy(f, cf); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return false, fmt.Errorf(
@@ -370,44 +399,7 @@ func restoreClaimByCopy(path, claim string, claimed os.FileInfo) (restored bool,
 		return false, fmt.Errorf(
 			"backup: closing restored lock %s: %w", filepath.Base(path), err)
 	}
-	if err := os.Remove(claim); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf(
-			"backup: cleaning up claimed lock %s: %w", filepath.Base(path), err)
-	}
 	return true, nil
-}
-
-// readClaimForRestore reads the claimed lock's bytes through a descriptor
-// tied by SameFile to the Lstat identity returnClaimedLock verified. The
-// handle is closed before this returns — not deferred to the caller's scope —
-// because Windows refuses to remove a file that is still open, and every path
-// out of restoreClaimByCopy removes the claim.
-func readClaimForRestore(path, claim string, claimed os.FileInfo) ([]byte, error) {
-	cf, err := os.Open(claim)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"backup: opening claimed lock %s for restore: %w",
-			filepath.Base(path), err)
-	}
-	defer func() { _ = cf.Close() }()
-	held, err := cf.Stat()
-	if err != nil {
-		return nil, fmt.Errorf(
-			"backup: checking claimed lock %s for restore: %w",
-			filepath.Base(path), err)
-	}
-	if !os.SameFile(claimed, held) {
-		return nil, fmt.Errorf(
-			"backup: claimed lock %s was replaced during restore",
-			filepath.Base(path))
-	}
-	data, err := io.ReadAll(cf)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"backup: reading claimed lock %s for restore: %w",
-			filepath.Base(path), err)
-	}
-	return data, nil
 }
 
 // reapLock removes the lock at path when force is set or it is still stale
@@ -462,6 +454,14 @@ func plantLock(path, operation string) (*RepoLock, error) {
 	body, err := json.Marshal(info)
 	if err != nil {
 		return nil, fmt.Errorf("backup: encoding lock info: %w", err)
+	}
+	if int64(len(body)) > maxLockFileBytes {
+		return nil, fmt.Errorf(
+			"backup: lock %s %w (%d bytes)",
+			filepath.Base(path),
+			errControlFileTooLarge,
+			maxLockFileBytes,
+		)
 	}
 	f, err := os.OpenFile(
 		path,
@@ -531,6 +531,9 @@ func (l *RepoLock) heartbeat() {
 			data, err := readHeartbeatLock(f)
 			if err != nil {
 				_ = f.Close()
+				if errors.Is(err, errControlFileTooLarge) {
+					return
+				}
 				continue
 			}
 			var current LockInfo
@@ -567,7 +570,7 @@ func (l *RepoLock) stopHeartbeat() {
 // Release does) can still surface a real I/O failure; a missing file or an
 // unparsable body are reported as ok == false, err == nil.
 func currentLockInfo(path string) (info LockInfo, ok bool, err error) {
-	data, readErr := os.ReadFile(path)
+	data, readErr := readBoundedFile(path, maxLockFileBytes)
 	if errors.Is(readErr, os.ErrNotExist) {
 		return LockInfo{}, false, nil
 	}
@@ -650,7 +653,7 @@ func (l *RepoLock) Release() error {
 }
 
 func describeLock(path string) string {
-	data, err := os.ReadFile(path)
+	data, err := readBoundedFile(path, maxLockFileBytes)
 	if err != nil {
 		return "unknown holder"
 	}

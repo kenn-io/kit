@@ -1,12 +1,43 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
 	"go.kenn.io/kit/atomicfile"
 )
+
+const (
+	// maxRepoConfigBytes bounds config.toml reads and writes.
+	maxRepoConfigBytes int64 = 1 << 20
+	// maxLockFileBytes bounds lock file reads and writes.
+	maxLockFileBytes int64 = 64 << 10
+)
+
+var errControlFileTooLarge = errors.New("exceeds maximum size")
+
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w (%d bytes)", errControlFileTooLarge, limit)
+	}
+	return data, nil
+}
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return readBounded(f, limit)
+}
 
 // publishFile publishes a repo object; tests replace it to inject failures.
 var publishFile = atomicfile.WriteFile

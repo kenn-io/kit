@@ -572,3 +572,45 @@ func TestReturnClaimedLockCopyFallbackDoesNotClobber(t *testing.T) {
 	_, statErr := os.Stat(claim)
 	require.True(os.IsNotExist(statErr), "the stale claim must be dropped, not left behind")
 }
+
+func TestOversizedLockEnforcesBoundsWithoutTreatingAsAbsent(t *testing.T) {
+	r := initTestRepo(t)
+	lockPath := r.Path(locksDirName, exclusiveLockName)
+
+	// Publishing a lock above the ceiling fails before creating the file.
+	_, err := r.AcquireExclusiveLock(strings.Repeat("x", int(maxLockFileBytes)+1), false)
+	require.ErrorIs(t, err, errControlFileTooLarge)
+	_, statErr := os.Stat(lockPath)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+
+	// A fresh oversized lock blocks acquisition as held by an unknown holder
+	// and is never mistaken for absent.
+	oversized := []byte(strings.Repeat(" ", int(maxLockFileBytes)+1))
+	require.NoError(t, os.WriteFile(lockPath, oversized, 0o600))
+
+	_, err = r.AcquireExclusiveLock("create", false)
+	require.ErrorIs(t, err, ErrRepoLocked)
+	require.ErrorContains(t, err, "unknown holder")
+
+	_, err = r.AcquireSharedLock("verify", false)
+	require.ErrorIs(t, err, ErrRepoLocked)
+	require.ErrorContains(t, err, "unknown holder")
+
+	// Release when the lock path holds an oversized replacement must preserve
+	// the file (including under the no-hardlink copy fallback) and report the
+	// verification error.
+	oldLink := osLink
+	osLink = func(string, string) error { return errors.New("no hard links on this filesystem") }
+	t.Cleanup(func() { osLink = oldLink })
+
+	l := &RepoLock{
+		path: lockPath,
+		info: LockInfo{ID: "ours", PID: os.Getpid(), Operation: "create"},
+		stop: make(chan struct{}),
+	}
+	err = l.Release()
+	require.ErrorIs(t, err, errControlFileTooLarge)
+	got, readErr := os.ReadFile(lockPath)
+	require.NoError(t, readErr)
+	assert.Equal(t, oversized, got, "oversized lock must be restored intact, never deleted")
+}
