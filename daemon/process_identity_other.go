@@ -49,3 +49,7 @@ func runtimeProcessIdentities(pid int) (ProcessIdentity, ProcessIdentity) {
 	identity, _ := ReadProcessIdentity(pid)
 	return identity, ""
 }
+
+func compareUnreadableProcessIdentity(int, ProcessIdentity, ProcessScope) ProcessIdentityStatus {
+	return ProcessIdentityUnknown
+}

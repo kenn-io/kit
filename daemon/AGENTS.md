@@ -118,6 +118,12 @@ databases, command parsing, and shutdown policy belong to the caller.
 - On Windows, read the creation time of a process this user can't open from
   the system process list. A PID reused by another account's process then
   reads as a mismatch instead of an unknown identity that blocks start.
+- On Linux, when reading `/proc/<pid>/ns/pid` fails with permission denied
+  (another UID's process) for a well-formed same-boot local identity, compare
+  `/proc/<pid>/stat` start ticks: differing valid start ticks report
+  `ProcessIdentityMismatch`, while equal ticks, unreadable `stat` (including
+  `hidepid`), malformed identities, and non-local scopes stay
+  `ProcessIdentityUnknown`.
 - Auto-start goes through the caller-provided `StartFunc`; this package must not
   invent application launch commands.
 - `StartDetached` reaps the child itself, so a caller cannot call `Wait`. A

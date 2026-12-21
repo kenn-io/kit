@@ -20,7 +20,7 @@ const (
 // and an identity from another PID namespace is Unknown unless it matches the
 // live process exactly (see AGENTS.md).
 func CompareProcessIdentity(pid int, recorded ProcessIdentity) ProcessIdentityStatus {
-	return compareProcessIdentity(pid, recorded, ReadProcessIdentity, processIdentityScope)
+	return compareProcessIdentity(pid, recorded, ReadProcessIdentity, processIdentityScope, compareUnreadableProcessIdentity)
 }
 
 func compareProcessIdentity(
@@ -28,6 +28,7 @@ func compareProcessIdentity(
 	recorded ProcessIdentity,
 	read func(int) (ProcessIdentity, bool),
 	scope func(int, ProcessIdentity) ProcessScope,
+	unreadable func(int, ProcessIdentity, ProcessScope) ProcessIdentityStatus,
 ) ProcessIdentityStatus {
 	if recorded == "" {
 		return ProcessIdentityUnknown
@@ -36,10 +37,14 @@ func compareProcessIdentity(
 	if ok && live == recorded {
 		return ProcessIdentityMatch
 	}
+	resolved := scope(pid, recorded)
 	if !ok {
+		if unreadable != nil {
+			return unreadable(pid, recorded, resolved)
+		}
 		return ProcessIdentityUnknown
 	}
-	switch scope(pid, recorded) {
+	switch resolved {
 	case ProcessScopeLocal, ProcessScopeGone:
 		return ProcessIdentityMismatch
 	default:
@@ -73,7 +78,7 @@ func CompareRuntimeProcessIdentity(rec RuntimeRecord) ProcessIdentityStatus {
 // Legacy identities still need their own compatibility check.
 func compareRuntimeProcessIdentity(rec RuntimeRecord, scope func(int, ProcessIdentity) ProcessScope) ProcessIdentityStatus {
 	if rec.ProcessIdentityV2 != "" {
-		return compareProcessIdentity(rec.PID, rec.ProcessIdentityV2, ReadProcessIdentity, scope)
+		return compareProcessIdentity(rec.PID, rec.ProcessIdentityV2, ReadProcessIdentity, scope, compareUnreadableProcessIdentity)
 	}
 	return CompareProcessIdentity(rec.PID, rec.ProcessIdentity)
 }
