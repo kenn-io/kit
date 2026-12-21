@@ -266,7 +266,11 @@ func (r *Reader) readStored(e Entry) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, e.StoredLen)
+	if e.StoredLen > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("%w: stored length %d exceeds platform slice limit",
+			ErrCorrupt, e.StoredLen)
+	}
+	buf := make([]byte, int(e.StoredLen))
 
 	if _, err := r.f.ReadAt(buf, int64(e.Offset)); err != nil {
 		return nil,

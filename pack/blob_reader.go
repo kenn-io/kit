@@ -173,10 +173,7 @@ func (r *Reader) streamingWindow(entry Entry) (uint64, error) {
 		return 0, &PayloadReadError{fmt.Errorf("%w: zstd content size %d differs from raw length %d for blob %s",
 			ErrCorrupt, header.FrameContentSize, entry.RawLen, entry.ID)}
 	}
-	if header.SingleSegment {
-		return max(header.FrameContentSize, uint64(zstd.MinWindowSize)), nil
-	}
-	return header.WindowSize, nil
+	return headerWindowSize(header), nil
 }
 
 func validateStreamingEntry(entry Entry, limits ReaderLimits) error {

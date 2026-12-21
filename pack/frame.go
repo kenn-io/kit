@@ -107,6 +107,13 @@ func EncodeFrame(raw []byte, level int) (stored []byte, compressed bool) {
 	return encodeFrame(raw, level)
 }
 
+func headerWindowSize(hdr zstd.Header) uint64 {
+	if hdr.SingleSegment {
+		return max(hdr.FrameContentSize, uint64(zstd.MinWindowSize))
+	}
+	return hdr.WindowSize
+}
+
 // maxFramePrealloc caps how many bytes decodeFrame preallocates for a
 // compressed frame's output buffer and selects the cutoff between DecodeAll
 // and the bounded streaming fallback. Tests lower it to exercise the streaming
@@ -136,6 +143,11 @@ func decodeFrame(stored []byte, compressed bool, rawLen uint64) ([]byte, error) 
 			return nil, fmt.Errorf("%w: zstd frame declares %d bytes, expected %d",
 				ErrCorrupt, hdr.FrameContentSize, rawLen)
 		}
+		window := headerWindowSize(hdr)
+		if window > maxDecoderWindow() {
+			return nil, fmt.Errorf("%w: zstd window %d exceeds %d: %w",
+				ErrCorrupt, window, maxDecoderWindow(), zstd.ErrWindowSizeExceeded)
+		}
 		var err error
 		if rawLen <= maxFramePrealloc {
 			raw, err = zstdDec.DecodeAll(stored, make([]byte, 0, rawLen))
@@ -143,8 +155,10 @@ func decodeFrame(stored []byte, compressed bool, rawLen uint64) ([]byte, error) 
 				return nil, fmt.Errorf("%w: zstd decode: %w", ErrCorrupt, err)
 			}
 		} else {
+			decoderMemory := max(rawLen, window, uint64(zstd.MinWindowSize))
 			dec, err := zstd.NewReader(bytes.NewReader(stored),
 				zstd.WithDecoderConcurrency(1),
+				zstd.WithDecoderMaxMemory(decoderMemory),
 				zstd.WithDecoderMaxWindow(maxDecoderWindow()))
 			if err != nil {
 				return nil, fmt.Errorf("%w: zstd reader: %w", ErrCorrupt, err)
