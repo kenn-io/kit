@@ -265,7 +265,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 			existing, _ := owned.handlers[owned.index].(map[string]any)
 			owned.handlers[owned.index] = removed
-			if owned.desired == nil && policy.codex && owned.wasOwned && len(owned.handlers) > 1 && ownstore.ManagedBy(owned.entry) == "" {
+			if owned.desired == nil && policy.codex && len(owned.handlers) > 1 && ownstore.ManagedBy(owned.entry) == "" {
 				// A shared group keeps its matcher. Carry the label to the new group.
 				displaced = append(displaced, existing)
 			}
@@ -276,7 +276,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 				if owned.wasOwned && policy.keepHandler(existing, desiredHandler, dir) {
 					owned.handlers[owned.index] = existing
 				} else {
-					if policy.codex && owned.wasOwned {
+					if policy.codex {
 						copyStatusMessage(desiredHandler, existing)
 					}
 					owned.handlers[owned.index] = desiredHandler

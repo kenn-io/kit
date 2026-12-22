@@ -998,3 +998,17 @@ func TestCodexHookStatusMessageSharedMatcher(t *testing.T) {
 	assert.Equal(t, "startup", moved["matcher"])
 	assert.Equal(t, "My label", moved["hooks"].([]any)[0].(map[string]any)["statusMessage"])
 }
+
+func TestCodexHookStatusMessagePlaceholder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := claudeOptions(path)
+	opts.Hooks[0].StatusMessage = "Default"
+	opts.ReplaceForeign = true
+	config := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"placeholder --source shared-agent-hook-test","statusMessage":"My label"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+
+	result, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	require.NotContains(t, string(result.Data), "placeholder")
+	assert.Contains(t, string(result.Data), `"statusMessage": "My label"`)
+}
