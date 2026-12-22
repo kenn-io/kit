@@ -137,9 +137,9 @@ approvals, token permissions, and secrets are separate controls.
 - Write issues and pull requests in English.
 - End every commit message with a `Co-authored-by:` trailer naming the agent
   that wrote the change.
-- End the pull request description with a `Model used:` line naming the model,
-  such as `Model used: Opus 5.5` or `Model used: GPT-6.1 Sol`. Squash-merge
-  keeps only the description, so put the `Co-authored-by:` trailer there too.
+- End the pull request description with a `Model used: <model>` line.
+  Squash-merge keeps only the description, so put the `Co-authored-by:` trailer
+  there too.
 - Do not poll or watch CI or pull request checks after pushing unless the user
   explicitly asks. A one-time status lookup is allowed when diagnosing a
   user-identified CI failure.

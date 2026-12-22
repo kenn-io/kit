@@ -101,9 +101,9 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   Adding a linter to the canonical config affects every consuming repository;
   measure the finding count on at least two consumers before adding one.
 - Kit itself lints clean with the rendered configuration.
-  Keep `deadlinetest` in the `kennlint` group. Keep `benchtest.enabled: false`
-  in the canonical config and enable `benchtest.enabled: true` and `kennnolint`
-  through kit's overlay while consumers adopt them.
+  Keep `deadlinetest` in the `kennlint` group and `benchtest.enabled: true` in
+  the canonical config. Enable `kennnolint` through kit's overlay while
+  consumers adopt it.
 - `testifyhelper` requires canonical `assert` and `require` import and helper
   names. Requiring local helpers is opt-in through `require-helpers`, off
   by default for both libraries. Parent scopes retain package calls when local helpers would shadow
