@@ -23,7 +23,7 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	inlineEntry, err := tomlValue(reflect.ValueOf(entry))
+	inlineEntry, err := TOMLValue(entry)
 	if err != nil {
 		return nil, err
 	}
@@ -98,6 +98,11 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// TOMLValue converts a TOML scalar, array, or string-keyed map to an editable value.
+func TOMLValue(value any) (parser.Value, error) {
+	return tomlValue(reflect.ValueOf(value))
 }
 
 func tomlValue(v reflect.Value) (parser.Value, error) {
