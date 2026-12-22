@@ -957,7 +957,7 @@ func TestCodexHookStatusMessage(t *testing.T) {
 	opts.Hooks[0].Matcher = "startup"
 	rematched, err := Install(AgentCodex, opts)
 	require.NoError(t, err)
-	assert.Contains(t, string(rematched.Data), `"statusMessage": "Session start"`)
+	assert.Contains(t, string(rematched.Data), `"statusMessage": "My label"`)
 	assert.Contains(t, string(rematched.Data), `"matcher": "startup"`)
 
 	opts.ConfigPath = filepath.Join(t.TempDir(), "hooks.json")

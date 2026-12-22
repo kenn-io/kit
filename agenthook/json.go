@@ -248,8 +248,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		for _, owned := range slots {
-			matcherChanged := owned.desired == nil
-			if matcherChanged && len(owned.handlers) == 1 && ownstore.ManagedBy(owned.entry) == "" {
+			if owned.desired == nil && len(owned.handlers) == 1 && ownstore.ManagedBy(owned.entry) == "" {
 				for j, hook := range desired[event] {
 					if !used[j] {
 						owned.desired = hook
@@ -270,12 +269,9 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 				// Preserve moved executables only for previously owned slots; a
 				// --replace takeover always writes the requested handler.
 				if owned.wasOwned && policy.keepHandler(existing, desiredHandler, dir) {
-					if policy.codex && matcherChanged {
-						copyStatusMessage(existing, desiredHandler)
-					}
 					owned.handlers[owned.index] = existing
 				} else {
-					if policy.codex && owned.wasOwned && (!matcherChanged || desiredHandler["statusMessage"] == nil) {
+					if policy.codex && owned.wasOwned {
 						copyStatusMessage(desiredHandler, existing)
 					}
 					owned.handlers[owned.index] = desiredHandler
