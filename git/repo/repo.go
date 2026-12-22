@@ -18,6 +18,7 @@ import (
 	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/pathresolve"
 )
 
 var runner = gitcmd.New()
@@ -71,14 +72,14 @@ func MainRoot(ctx context.Context, path string) (string, error) {
 	gitDir := NormalizePath(string(gitDirOut))
 	commonDir := NormalizePath(string(commonDirOut))
 	if !filepath.IsAbs(commonDir) {
-		base, err := filepath.EvalSymlinks(path)
+		base, err := filepath.Abs(path)
+		if err == nil {
+			base, err = pathresolve.EvalSymlinks(base)
+		}
 		if err != nil {
 			return "", fmt.Errorf("resolve checkout path: %w", err)
 		}
-		commonDir, err = filepath.Abs(filepath.Join(base, commonDir))
-		if err != nil {
-			return "", fmt.Errorf("resolve git common directory: %w", err)
-		}
+		commonDir = filepath.Join(base, commonDir)
 	}
 	if gitDir != commonDir {
 		bareOut, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "--bool", "core.bare")
