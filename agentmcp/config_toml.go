@@ -37,7 +37,7 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 		var comments parser.Comments
 		for _, field := range inline {
 			if (parser.Key{name}).IsPrefixOf(field.Name) {
-				comments = append(comments, tomlKeyComments(field)...)
+				comments = append(comments, TOMLKeyComments(field)...)
 			} else {
 				kept = append(kept, field)
 			}
@@ -48,7 +48,7 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 	case doc.First(key...) != nil && doc.First(key...).IsMapping():
 		// An existing inline table can be replaced without changing its parent.
 		target := doc.First(key...).KeyValue
-		target.Block = append(target.Block, tomlValueComments(target.Value.X)...)
+		target.Block = append(target.Block, TOMLValueComments(target.Value.X)...)
 		target.Value.X = inlineEntry.X
 	default:
 		var comments parser.Comments
@@ -63,7 +63,7 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 				if section.Trailer != "" {
 					comments = append(comments, section.Trailer)
 				}
-				comments = append(comments, tomlItemComments(section.Items)...)
+				comments = append(comments, TOMLItemComments(section.Items)...)
 			} else {
 				kept = append(kept, section)
 			}
@@ -75,7 +75,7 @@ func editTOML(original []byte, name string, entry map[string]any) ([]byte, error
 			for _, item := range section.Items {
 				field, ok := item.(*parser.KeyValue)
 				if ok && key.IsPrefixOf(append(slices.Clone(section.TableName()), field.Name...)) {
-					comments = append(comments, tomlKeyComments(field)...)
+					comments = append(comments, TOMLKeyComments(field)...)
 				} else {
 					items = append(items, item)
 				}
@@ -139,34 +139,37 @@ func tomlValue(v reflect.Value) (parser.Value, error) {
 	}
 }
 
-func tomlItemComments(items []parser.Item) parser.Comments {
+// TOMLItemComments returns standalone comments and comments on fields in document order.
+func TOMLItemComments(items []parser.Item) parser.Comments {
 	var comments parser.Comments
 	for _, item := range items {
 		switch item := item.(type) {
 		case parser.Comments:
 			comments = append(comments, item...)
 		case *parser.KeyValue:
-			comments = append(comments, tomlKeyComments(item)...)
+			comments = append(comments, TOMLKeyComments(item)...)
 		}
 	}
 	return comments
 }
 
-func tomlKeyComments(field *parser.KeyValue) parser.Comments {
+// TOMLKeyComments returns comments before the field, inside its value, and at the end of the line.
+func TOMLKeyComments(field *parser.KeyValue) parser.Comments {
 	comments := slices.Clone(field.Block)
-	comments = append(comments, tomlValueComments(field.Value.X)...)
+	comments = append(comments, TOMLValueComments(field.Value.X)...)
 	if field.Value.Trailer != "" {
 		comments = append(comments, field.Value.Trailer)
 	}
 	return comments
 }
 
-func tomlValueComments(value parser.Datum) parser.Comments {
+// TOMLValueComments returns comments inside arrays and inline tables, including nested values.
+func TOMLValueComments(value parser.Datum) parser.Comments {
 	var comments parser.Comments
 	switch value := value.(type) {
 	case parser.Inline:
 		for _, field := range value {
-			comments = append(comments, tomlKeyComments(field)...)
+			comments = append(comments, TOMLKeyComments(field)...)
 		}
 	case parser.Array:
 		for _, item := range value {
@@ -174,7 +177,7 @@ func tomlValueComments(value parser.Datum) parser.Comments {
 			case parser.Comments:
 				comments = append(comments, item...)
 			case parser.Value:
-				comments = append(comments, tomlValueComments(item.X)...)
+				comments = append(comments, TOMLValueComments(item.X)...)
 				if item.Trailer != "" {
 					comments = append(comments, item.Trailer)
 				}
