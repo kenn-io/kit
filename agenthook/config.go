@@ -24,6 +24,8 @@ type Hook struct {
 	Event   Event
 	Matcher string
 	Timeout time.Duration
+	// StatusMessage names new or updated Codex handlers. Keep existing labels on reinstall.
+	StatusMessage string
 }
 
 // InstallOptions describes an application's hooks. Set Executable and Arguments
@@ -356,17 +358,18 @@ func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []na
 		seen[key] = struct{}{}
 		nativeHooks = append(nativeHooks, nativeHook{
 			event: hook.Event, name: nativeEventName(spec, hook.Event),
-			matcher: matcher, timeout: timeout,
+			matcher: matcher, timeout: timeout, statusMessage: hook.StatusMessage,
 		})
 	}
 	return spec, path, nativeHooks, nil
 }
 
 type nativeHook struct {
-	event   Event
-	name    string
-	matcher string
-	timeout int
+	event         Event
+	name          string
+	matcher       string
+	timeout       int
+	statusMessage string
 }
 
 func resolveConfigPath(agent Agent, override string) (string, error) {

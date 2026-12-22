@@ -38,7 +38,10 @@ func planNestedJSONConfig(
 		maps.Copy(root, spec.newConfigFields)
 	}
 	if err := applyNestedJSONHooks(
-		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, !replaceMoved && (spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex),
+		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, nestedPolicy{
+			codex:         spec.profile.Agent == AgentCodex,
+			preserveMoved: !replaceMoved && (spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex),
+		},
 	); err != nil {
 		return nil, false, err
 	}
@@ -63,7 +66,7 @@ func applyNestedJSONHooks(
 	command, commandWindows string,
 	argv []string,
 	hooks []nativeHook,
-	uninstall bool, dir string, preserve bool,
+	uninstall bool, dir string, policy nestedPolicy,
 ) error {
 	hooksObject, err := jsonHooksObject(root, path, !uninstall)
 	if err != nil {
@@ -88,6 +91,9 @@ func applyNestedJSONHooks(
 		} else if commandWindows != "" {
 			handler["commandWindows"] = commandWindows
 		}
+		if policy.codex && hook.statusMessage != "" {
+			handler["statusMessage"] = hook.statusMessage
+		}
 		if hook.timeout > 0 {
 			handler["timeout"] = hook.timeout
 		}
@@ -98,7 +104,7 @@ func applyNestedJSONHooks(
 	if uninstall {
 		clear(desired)
 	}
-	return reconcileOwnedJSONHooks(hooksObject, desired, owner, path, dir, preserve)
+	return reconcileOwnedJSONHooks(hooksObject, desired, owner, path, dir, policy)
 }
 
 func readJSONConfig(path string) (map[string]any, bool, error) {
@@ -179,7 +185,7 @@ func jsonEventEntries(hooks map[string]any, event, path string) ([]any, error) {
 // reconcileOwnedJSONHooks matches event/matcher registrations first, then uses
 // owned single-handler groups for changed matchers before appending registrations.
 // A slot keeps its handler when only a resolving executable path differs.
-func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[string]any, owner *ownership, path, dir string, preserve bool) error {
+func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[string]any, owner *ownership, path, dir string, policy nestedPolicy) error {
 	for event, raw := range hooks {
 		entries, ok := raw.([]any)
 		if !ok {
@@ -223,7 +229,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		// reuse a group that carries another manager's _managedBy tag; leaving
 		// its slot unassigned removes the taken-over handler from the foreign
 		// group while the append pass writes the replacement in an untagged group.
-		for _, strict := range []bool{preserve, false} {
+		for _, strict := range []bool{policy.preserveMoved || policy.codex, false} {
 			for i := range slots {
 				owned := &slots[i]
 				if owned.desired != nil || ownstore.ManagedBy(owned.entry) != "" {
@@ -234,7 +240,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 					matcher, _ := hook["matcher"].(string)
 					existingMatcher, _ := owned.entry["matcher"].(string)
 					desiredHandler := hook["hooks"].([]any)[0].(map[string]any)
-					if !used[j] && matcher == existingMatcher && (!strict || (owned.wasOwned && sameMovedHook(existing, desiredHandler, dir))) {
+					if !used[j] && matcher == existingMatcher && (!strict || (owned.wasOwned && policy.keepHandler(existing, desiredHandler, dir))) {
 						owned.desired, used[j] = hook, true
 						break
 					}
@@ -262,7 +268,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 				desiredHandler := owned.desired["hooks"].([]any)[0].(map[string]any)
 				// Preserve moved executables only for previously owned slots; a
 				// --replace takeover always writes the requested handler.
-				if preserve && owned.wasOwned && sameMovedHook(existing, desiredHandler, dir) {
+				if owned.wasOwned && policy.keepHandler(existing, desiredHandler, dir) {
 					owned.handlers[owned.index] = existing
 				} else {
 					owned.handlers[owned.index] = desiredHandler
@@ -392,6 +398,29 @@ func searchHookPath(dir, executable string) error {
 		}
 	}
 	return &exec.Error{Name: executable, Err: exec.ErrNotFound}
+}
+
+type nestedPolicy struct {
+	codex         bool
+	preserveMoved bool
+}
+
+func (p nestedPolicy) keepHandler(existing, desired map[string]any, dir string) bool {
+	if p.codex {
+		desired = maps.Clone(desired)
+		if label, ok := existing["statusMessage"].(string); ok {
+			desired["statusMessage"] = label
+		} else {
+			delete(desired, "statusMessage")
+		}
+		// An unchanged command need not resolve on the installing machine.
+		oldJSON, oldErr := json.Marshal(existing)
+		newJSON, newErr := json.Marshal(desired)
+		if oldErr == nil && newErr == nil && bytes.Equal(oldJSON, newJSON) {
+			return true
+		}
+	}
+	return p.preserveMoved && sameMovedHook(existing, desired, dir)
 }
 
 // sameMovedHook keeps an owned handler whose only difference from desired is

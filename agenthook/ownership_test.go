@@ -930,3 +930,30 @@ func TestForeignHookNamesWindowsCommandHoldingMarker(t *testing.T) {
 	assert.Contains(t, check.Reason, strconv.Quote(windows))
 	assert.Contains(t, check.Reason, `(matcher "Bash")`)
 }
+
+func TestCodexHookStatusMessage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := claudeOptions(path)
+	first, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	opts.Hooks[0].StatusMessage = "Session start"
+	unchanged, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	require.False(t, unchanged.Changed)
+	custom := strings.Replace(string(first.Data), `"type": "command"`, `"type": "command", "statusMessage": "My label"`, 1)
+	require.Contains(t, custom, "My label")
+	require.NoError(t, os.WriteFile(path, []byte(custom), 0o600))
+	result, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.False(t, result.Changed)
+	assert.Contains(t, string(result.Data), "My label")
+
+	opts.Arguments = append(opts.Arguments, "--verbose")
+	updated, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(updated.Data), `"statusMessage": "Session start"`)
+	opts.ConfigPath = filepath.Join(t.TempDir(), "hooks.json")
+	fresh, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(fresh.Data), `"statusMessage": "Session start"`)
+}
