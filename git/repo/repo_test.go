@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -62,6 +63,31 @@ func TestWorktreePathForBranchSkipsStalePaths(t *testing.T) {
 	}
 	if ok || path != repo.Root {
 		require.FailNow(fmt.Sprintf("stale worktree should fall back to repo root false, got %q %v", path, ok))
+	}
+}
+
+func TestMainRootThroughSymlinkedCheckoutSubdir(t *testing.T) {
+	repo := gittest.NewRepoWithCommit(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Root, "pkg"), 0o755))
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.Root, link); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+
+	want, err := Root(t.Context(), repo.Root)
+	require.NoError(t, err)
+	t.Chdir(link)
+	paths := []string{filepath.Join(link, "pkg"), ".", "", "pkg"}
+	// Windows resolves ".." before following the link, outside the checkout.
+	if runtime.GOOS != "windows" {
+		pkgLink := filepath.Join(t.TempDir(), "pkg-link")
+		require.NoError(t, os.Symlink(filepath.Join(repo.Root, "pkg"), pkgLink))
+		paths = append(paths, pkgLink+"/..")
+	}
+	for _, path := range paths {
+		got, err := MainRoot(t.Context(), path)
+		require.NoError(t, err, "path %q", path)
+		assert.Equal(t, want, got, "path %q", path)
 	}
 }
 

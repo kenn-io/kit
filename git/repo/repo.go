@@ -60,16 +60,19 @@ func GitDir(ctx context.Context, path string) (string, error) {
 
 // MainRoot returns the main repository root, resolving through linked worktrees.
 func MainRoot(ctx context.Context, path string) (string, error) {
-	gitDirOut, err := runner.Output(ctx, path, "rev-parse", "--git-dir")
+	gitDirOut, err := runner.Output(ctx, path, "rev-parse", "--absolute-git-dir")
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse --git-dir: %w", err)
+		return "", fmt.Errorf("git rev-parse --absolute-git-dir: %w", err)
 	}
-	commonDirOut, err := runner.Output(ctx, path, "rev-parse", "--git-common-dir")
+	gitDir := NormalizePath(string(gitDirOut))
+	commonDirOut, err := runner.Output(ctx, gitDir, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
 	}
-	gitDir := absGitPath(path, NormalizePath(string(gitDirOut)))
-	commonDir := absGitPath(path, NormalizePath(string(commonDirOut)))
+	commonDir := NormalizePath(string(commonDirOut))
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(gitDir, commonDir)
+	}
 	if gitDir != commonDir {
 		bareOut, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "--bool", "core.bare")
 		if err == nil && strings.TrimSpace(string(bareOut)) == "true" {
@@ -89,13 +92,6 @@ func MainRoot(ctx context.Context, path string) (string, error) {
 		return filepath.Clean(worktree), nil
 	}
 	return Root(ctx, path)
-}
-
-func absGitPath(base, path string) string {
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(base, path)
-	}
-	return filepath.Clean(path)
 }
 
 // CurrentBranch returns the current local branch, or "" for detached HEAD.
