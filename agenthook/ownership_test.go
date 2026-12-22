@@ -951,9 +951,27 @@ func TestCodexHookStatusMessage(t *testing.T) {
 	opts.Arguments = append(opts.Arguments, "--verbose")
 	updated, err := Install(AgentCodex, opts)
 	require.NoError(t, err)
-	assert.Contains(t, string(updated.Data), `"statusMessage": "Session start"`)
+	assert.Contains(t, string(updated.Data), `"statusMessage": "My label"`)
+	assert.Contains(t, string(updated.Data), "--verbose")
+
+	opts.Hooks[0].Matcher = "startup"
+	rematched, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(rematched.Data), `"statusMessage": "Session start"`)
+	assert.Contains(t, string(rematched.Data), `"matcher": "startup"`)
+
 	opts.ConfigPath = filepath.Join(t.TempDir(), "hooks.json")
 	fresh, err := Install(AgentCodex, opts)
 	require.NoError(t, err)
 	assert.Contains(t, string(fresh.Data), `"statusMessage": "Session start"`)
+
+	opts.Hooks[0].StatusMessage = ""
+	opts.ConfigPath = filepath.Join(t.TempDir(), "hooks.json")
+	_, err = Install(AgentCodex, opts)
+	require.NoError(t, err)
+	opts.Hooks[0].StatusMessage = "Session start"
+	opts.Arguments = append(opts.Arguments, "--debug")
+	rewritten, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(rewritten.Data), `"statusMessage": "Session start"`)
 }

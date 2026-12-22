@@ -248,7 +248,8 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		for _, owned := range slots {
-			if owned.desired == nil && len(owned.handlers) == 1 && ownstore.ManagedBy(owned.entry) == "" {
+			matcherChanged := owned.desired == nil
+			if matcherChanged && len(owned.handlers) == 1 && ownstore.ManagedBy(owned.entry) == "" {
 				for j, hook := range desired[event] {
 					if !used[j] {
 						owned.desired = hook
@@ -269,8 +270,14 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 				// Preserve moved executables only for previously owned slots; a
 				// --replace takeover always writes the requested handler.
 				if owned.wasOwned && policy.keepHandler(existing, desiredHandler, dir) {
+					if policy.codex && matcherChanged {
+						copyStatusMessage(existing, desiredHandler)
+					}
 					owned.handlers[owned.index] = existing
 				} else {
+					if policy.codex && owned.wasOwned && (!matcherChanged || desiredHandler["statusMessage"] == nil) {
+						copyStatusMessage(desiredHandler, existing)
+					}
 					owned.handlers[owned.index] = desiredHandler
 				}
 				keepJSONHook(owner, event, owned.desired, owned.handlers[owned.index])
@@ -408,19 +415,26 @@ type nestedPolicy struct {
 func (p nestedPolicy) keepHandler(existing, desired map[string]any, dir string) bool {
 	if p.codex {
 		desired = maps.Clone(desired)
-		if label, ok := existing["statusMessage"].(string); ok {
-			desired["statusMessage"] = label
-		} else {
-			delete(desired, "statusMessage")
-		}
+		delete(desired, "statusMessage")
+		copyStatusMessage(desired, existing)
 		// An unchanged command need not resolve on the installing machine.
-		oldJSON, oldErr := json.Marshal(existing)
-		newJSON, newErr := json.Marshal(desired)
-		if oldErr == nil && newErr == nil && bytes.Equal(oldJSON, newJSON) {
+		if sameHandlerJSON(existing, desired) {
 			return true
 		}
 	}
 	return p.preserveMoved && sameMovedHook(existing, desired, dir)
+}
+
+func copyStatusMessage(dst, src map[string]any) {
+	if label, ok := src["statusMessage"].(string); ok {
+		dst["statusMessage"] = label
+	}
+}
+
+func sameHandlerJSON(a, b map[string]any) bool {
+	left, leftErr := json.Marshal(a)
+	right, rightErr := json.Marshal(b)
+	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
 // sameMovedHook keeps an owned handler whose only difference from desired is
@@ -442,12 +456,7 @@ func sameMovedHook(existing, desired map[string]any, dir string) bool {
 		delete(oldCopy, key)
 		delete(newCopy, key)
 	}
-	oldJSON, oldErr := json.Marshal(oldCopy)
-	newJSON, newErr := json.Marshal(newCopy)
-	if oldErr != nil || newErr != nil || !bytes.Equal(oldJSON, newJSON) {
-		return false
-	}
-	return lookupHookExecutable(dir, oldWords[0]) == nil
+	return sameHandlerJSON(oldCopy, newCopy) && lookupHookExecutable(dir, oldWords[0]) == nil
 }
 
 // sameInactiveArguments reports whether the other platform's command, which
