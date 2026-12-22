@@ -11,3 +11,9 @@ import (
 func fileBusy(err error) bool {
 	return errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }
+
+// dirBusy also detects open files inside a directory being renamed, which
+// Windows reports as ERROR_ACCESS_DENIED whatever their share mode.
+func dirBusy(err error) bool {
+	return fileBusy(err) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
