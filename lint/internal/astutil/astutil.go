@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/types"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -56,7 +57,8 @@ func IsFunc(fn *types.Func, pkgPath string, names ...string) bool {
 // Imports reports whether file imports path.
 func Imports(file *ast.File, path string) bool {
 	return slices.ContainsFunc(file.Imports, func(spec *ast.ImportSpec) bool {
-		return strings.Trim(spec.Path.Value, "`\"") == path
+		imported, err := strconv.Unquote(spec.Path.Value)
+		return err == nil && imported == path
 	})
 }
 
