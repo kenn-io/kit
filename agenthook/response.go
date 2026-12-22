@@ -546,7 +546,7 @@ func encodeAgyResponse(event Event, value any) (map[string]any, error) {
 }
 
 // OMP's extension result shapes: https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/extensibility/shared-events.ts#L345-L411
-func encodeOmpResponse(event Event, value any) (map[string]any, error) {
+func encodeScriptResponse(spec profileSpec, event Event, value any) (map[string]any, error) {
 	response := map[string]any{}
 	if isZeroOutput(value) {
 		return response, nil
@@ -587,7 +587,7 @@ func encodeOmpResponse(event Event, value any) (map[string]any, error) {
 		response["decision"] = "block"
 		addValue(response, "reason", output.Reason)
 	default:
-		return nil, fmt.Errorf("omp does not support %s control output", event)
+		return nil, fmt.Errorf("%s does not support %s control output", spec.profile.DisplayName, event)
 	}
 	return response, nil
 }

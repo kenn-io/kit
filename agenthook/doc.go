@@ -19,7 +19,12 @@
 // ID resumes: a new session's SessionStart and first prompt wait for that save,
 // and a --no-session run reports nothing. Pi reports startup when it opens a
 // saved session (pi --session or --continue), so the module reports that
-// SessionStart with source resume. A failed command's error ends with the
+// SessionStart with source resume. Its tool hooks can deny a call or add
+// context, and a Stop hook can continue the run. Escape cancels a Stop hook.
+// A command that fails is shown to the user and does not block the tool. Stop
+// needs Pi 0.87.0 to continue a run; earlier versions, and runs that end
+// without a finished answer, only report it, for at most 10 seconds.
+// A failed command's error ends with the
 // tail of its stderr. Uninstall deletes the module once no application's
 // hooks remain. A root index.ts, index.js, or package.json pi.extensions in
 // Pi's extensions directory stops Pi from loading the module. It needs Pi

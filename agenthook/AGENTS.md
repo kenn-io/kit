@@ -44,6 +44,14 @@
   The Pi module reports only from Pi's interactive terminal (`ctx.mode` is
   `tui`), so print, json, and rpc runs, subagents included, stay silent. It
   needs Pi 0.80.4 or later (`ctx.mode` 0.78.1, `agent_settled` 0.80.4).
+  Its tool hooks fail open, as Claude Code's do: Pi blocks a tool whose
+  `tool_call` handler throws, so the module catches every hook failure and
+  notifies the user instead. Stop runs from `turn_end` once an answer finished
+  with no tool results or pending messages, because `ctx.signal` is unset after
+  the run ends and Escape could not cancel the hook there. Continuing the run
+  needs Pi 0.87.0. `agent_settled` reports Stop only when `turn_end` did not,
+  with a 10-second cap. Both use the `agent_settled` registration key, so
+  modules installed before tool hooks existed keep their Stop hooks.
   A script profile must run its hook commands from the process the user's
   terminal started, never from a shared server, so each report carries that
   terminal's environment.

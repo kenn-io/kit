@@ -95,7 +95,7 @@ const (
 	responseGemini
 	responseHermes
 	responseObservational
-	responseOmp
+	responseScript
 )
 
 type inputRequirement uint8

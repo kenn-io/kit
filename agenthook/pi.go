@@ -27,19 +27,19 @@ func piProfile() profileSpec {
 			// SessionEnd fires only when another session replaces this one (new,
 			// resume, fork), never on quit or reload, so a stopped Pi stays resumable.
 			SupportedEvents: []Event{
-				EventSessionStart, EventUserPromptSubmit, EventStop, EventSessionEnd,
+				EventSessionStart, EventUserPromptSubmit, EventPreToolUse, EventPostToolUse,
+				EventPostToolUseFailure, EventStop, EventSessionEnd,
 			},
 		},
 		formatScript,
-		"",
+		"bash",
 		func() (string, error) { return userDotDir(filepath.Join(".pi", "agent")) },
 	)
 	spec.configEnvDir = piAgentDir
 	spec.eventName = piEventName
 	spec.script = piExtension
-	// Pi extension handlers run in-process; the generated extension ignores
-	// command output, so control decisions have nowhere to go.
-	spec.responseFormat = responseObservational
+	spec.scriptMatcherEvents = []Event{EventPreToolUse, EventPostToolUse, EventPostToolUseFailure}
+	spec.responseFormat = responseScript
 	// session_start carries a reason that maps to source except for reload, and
 	// the extension reports session_shutdown only for reasons that map to one:
 	// https://github.com/earendil-works/pi/blob/e37cdc420669e48b4df4bbce0fb2617fc3c71328/packages/coding-agent/src/core/extensions/types.ts#L741-L747
@@ -59,7 +59,8 @@ func piEventName(event Event) string {
 	case EventUserPromptSubmit:
 		return "before_agent_start"
 	case EventStop:
-		// agent_settled fires once no retry, compaction, or queued turn follows.
+		// The extension also reports a Stop that can continue the run from
+		// turn_end, under this name, so older registrations keep working.
 		return "agent_settled"
 	case EventSessionEnd:
 		return "session_shutdown"

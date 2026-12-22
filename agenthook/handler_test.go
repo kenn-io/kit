@@ -933,7 +933,7 @@ func TestHandleDispatchesPiSessionEnd(t *testing.T) {
 	assert.JSONEq(t, `{}`, output.String())
 }
 
-func TestHandleRejectsPiControlOutput(t *testing.T) {
+func TestHandleEncodesPiStopBlock(t *testing.T) {
 	var output bytes.Buffer
 	handler := stopHandler{output: StopOutput{Decision: DecisionBlock, Reason: "work remains"}}
 
@@ -943,8 +943,8 @@ func TestHandleRejectsPiControlOutput(t *testing.T) {
 		&output, handler,
 	)
 
-	require.ErrorContains(t, err, "does not support Stop control output")
-	assert.Empty(t, output.String())
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"decision":"block","reason":"work remains"}`, output.String())
 }
 
 func TestHandleRejectsUnsupportedClaudeStylePreToolUseControls(t *testing.T) {
