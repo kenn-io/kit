@@ -64,12 +64,22 @@ func MainRoot(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --absolute-git-dir: %w", err)
 	}
-	commonDirOut, err := runner.Output(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	commonDirOut, err := runner.Output(ctx, path, "rev-parse", "--git-common-dir")
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse --path-format=absolute --git-common-dir: %w", err)
+		return "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
 	}
 	gitDir := NormalizePath(string(gitDirOut))
 	commonDir := NormalizePath(string(commonDirOut))
+	if !filepath.IsAbs(commonDir) {
+		base, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return "", fmt.Errorf("resolve checkout path: %w", err)
+		}
+		commonDir, err = filepath.Abs(filepath.Join(base, commonDir))
+		if err != nil {
+			return "", fmt.Errorf("resolve git common directory: %w", err)
+		}
+	}
 	if gitDir != commonDir {
 		bareOut, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "--bool", "core.bare")
 		if err == nil && strings.TrimSpace(string(bareOut)) == "true" {
