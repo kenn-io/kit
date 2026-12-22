@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -349,6 +351,18 @@ func SupportsLlamaCUDA(report embedgpu.Report) bool {
 		return false
 	}
 	return llamaCUDADeviceSupported(report.GOOS, report.GOARCH, report.NVIDIA, cc)
+}
+
+// SupportsLlamaCUDAByDriver checks eligibility when only the driver version is known.
+func SupportsLlamaCUDAByDriver(report embedgpu.Report) bool {
+	report.NVIDIA.Driver = strings.TrimSpace(report.NVIDIA.Driver)
+	for part := range strings.SplitSeq(report.NVIDIA.Driver, ".") {
+		if _, err := strconv.ParseUint(part, 10, 32); err != nil {
+			return false
+		}
+	}
+	report.NVIDIA.CUDADriver = math.MaxInt
+	return SupportsLlamaCUDA(report)
 }
 
 func llamaCUDADeviceSupported(goos, goarch string, nvidia embedgpu.NVIDIA, cc int) bool {
