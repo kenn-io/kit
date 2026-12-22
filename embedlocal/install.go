@@ -109,6 +109,10 @@ const (
 	installStagePrefix = ".install-"
 )
 
+// bundlePublishTimeout bounds the wait for an antivirus scanner to close the
+// freshly extracted bundle files, which can outlast renamebusy.DefaultTimeout.
+const bundlePublishTimeout = 30 * time.Second
+
 func validateModelSelector(model string) error {
 	if model == "" || embedassets.IsFaceModel(model) || embedassets.ValidTextModelName(model) {
 		return nil
@@ -381,7 +385,7 @@ func installWithHooks(
 		if err := safefileio.EnsurePrivateDir(filepath.Dir(pinned)); err != nil {
 			return err
 		}
-		if err := renamebusy.Replace(stagedBundle, pinned, renamebusy.DefaultTimeout); err != nil {
+		if err := renamebusy.ReplaceDir(ctx, stagedBundle, pinned, bundlePublishTimeout); err != nil {
 			return fmt.Errorf("publish kennembed: %w", err)
 		}
 		result.Executable = filepath.Join(pinned, embedassets.ExecutableName())
