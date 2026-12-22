@@ -65,6 +65,21 @@ func TestWorktreePathForBranchSkipsStalePaths(t *testing.T) {
 	}
 }
 
+func TestMainRootThroughSymlinkedCheckoutSubdir(t *testing.T) {
+	repo := gittest.NewRepoWithCommit(t)
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Root, "pkg"), 0o755))
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo.Root, link); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+
+	want, err := Root(t.Context(), repo.Root)
+	require.NoError(t, err)
+	got, err := MainRoot(t.Context(), filepath.Join(link, "pkg"))
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
 func TestMainRootReturnsCheckoutRootForBareBackedWorktree(t *testing.T) {
 	ctx := t.Context()
 	bareRepo := gittest.NewBareRepo(t)
