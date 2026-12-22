@@ -76,7 +76,9 @@ func TestMainRootThroughSymlinkedCheckoutSubdir(t *testing.T) {
 	want, err := Root(t.Context(), repo.Root)
 	require.NoError(t, err)
 	t.Chdir(link)
-	for _, path := range []string{filepath.Join(link, "pkg"), ".", "", "pkg"} {
+	pkgLink := filepath.Join(t.TempDir(), "pkg-link")
+	require.NoError(t, os.Symlink(filepath.Join(repo.Root, "pkg"), pkgLink))
+	for _, path := range []string{filepath.Join(link, "pkg"), ".", "", "pkg", pkgLink + "/.."} {
 		got, err := MainRoot(t.Context(), path)
 		require.NoError(t, err, "path %q", path)
 		assert.Equal(t, want, got, "path %q", path)

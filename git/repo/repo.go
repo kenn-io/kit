@@ -18,7 +18,6 @@ import (
 	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
-	"go.kenn.io/kit/pathresolve"
 )
 
 var runner = gitcmd.New()
@@ -65,21 +64,14 @@ func MainRoot(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --absolute-git-dir: %w", err)
 	}
-	commonDirOut, err := runner.Output(ctx, path, "rev-parse", "--git-common-dir")
+	gitDir := NormalizePath(string(gitDirOut))
+	commonDirOut, err := runner.Output(ctx, gitDir, "rev-parse", "--git-common-dir")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
 	}
-	gitDir := NormalizePath(string(gitDirOut))
 	commonDir := NormalizePath(string(commonDirOut))
 	if !filepath.IsAbs(commonDir) {
-		base, err := filepath.Abs(path)
-		if err == nil {
-			base, err = pathresolve.EvalSymlinks(base)
-		}
-		if err != nil {
-			return "", fmt.Errorf("resolve checkout path: %w", err)
-		}
-		commonDir = filepath.Join(base, commonDir)
+		commonDir = filepath.Join(gitDir, commonDir)
 	}
 	if gitDir != commonDir {
 		bareOut, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "--bool", "core.bare")
