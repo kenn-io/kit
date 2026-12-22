@@ -7,11 +7,12 @@ package nohttpmux
 import (
 	"go/ast"
 	"go/types"
-	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
+
+	"go.kenn.io/kit/lint/internal/astutil"
 )
 
 // Analyzer reports Handle and HandleFunc registrations on net/http muxes.
@@ -27,11 +28,8 @@ const diagnosticMessage = "direct net/http route registration; register routes t
 func run(pass *analysis.Pass) (any, error) {
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 
-	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
-		call := n.(*ast.CallExpr)
-		if strings.HasSuffix(pass.Fset.Position(call.Pos()).Filename, "_test.go") {
-			return
-		}
+	astutil.PreorderFiles(pass, inspect, false, []ast.Node{(*ast.CallExpr)(nil)}, func(c inspector.Cursor) {
+		call := c.Node().(*ast.CallExpr)
 		sel, ok := call.Fun.(*ast.SelectorExpr)
 		if !ok || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
 			return

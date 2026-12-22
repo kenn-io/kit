@@ -16,34 +16,44 @@ import (
 // literal behind an identifier passed by name when every use of it is through
 // synctest.Test or synctest.Run.
 func Checker(pass *analysis.Pass, inspect *inspector.Inspector) func(ast.Node) bool {
-	bodies := functionBodies(pass)
 	var bubbles []ast.Node
-	uses := make(map[types.Object]int, len(bodies))
-	for _, obj := range pass.TypesInfo.Uses {
-		if _, ok := bodies[obj]; ok {
-			uses[obj]++
+	callbackUses := map[types.Object]int{}
+	for file := range inspect.Root().Children() {
+		// A call resolves to synctest only in a file that imports it.
+		if !astutil.Imports(file.Node().(*ast.File), "testing/synctest") {
+			continue
 		}
-	}
-	callbackUses := make(map[types.Object]int, len(bodies))
-	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
-		call := n.(*ast.CallExpr)
-		if !astutil.IsPackageFunc(pass, call, "testing/synctest", "Test", "Run") {
-			return
-		}
-		for _, arg := range call.Args {
-			switch arg := ast.Unparen(arg).(type) {
-			case *ast.FuncLit:
-				bubbles = append(bubbles, arg)
-			case *ast.Ident:
-				if obj := pass.TypesInfo.Uses[arg]; bodies[obj] != nil {
-					callbackUses[obj]++
+		for c := range file.Preorder((*ast.CallExpr)(nil)) {
+			call := c.Node().(*ast.CallExpr)
+			if !astutil.IsPackageFunc(pass, call, "testing/synctest", "Test", "Run") {
+				continue
+			}
+			for _, arg := range call.Args {
+				switch arg := ast.Unparen(arg).(type) {
+				case *ast.FuncLit:
+					bubbles = append(bubbles, arg)
+				case *ast.Ident:
+					if obj := pass.TypesInfo.Uses[arg]; obj != nil {
+						if _, ok := obj.Type().Underlying().(*types.Signature); ok {
+							callbackUses[obj]++
+						}
+					}
 				}
 			}
 		}
-	})
-	for obj, count := range callbackUses {
-		if count == uses[obj] {
-			bubbles = append(bubbles, bodies[obj])
+	}
+	if len(callbackUses) > 0 {
+		uses := map[types.Object]int{}
+		for _, obj := range pass.TypesInfo.Uses {
+			if callbackUses[obj] > 0 {
+				uses[obj]++
+			}
+		}
+		bodies := functionBodies(pass)
+		for obj, count := range callbackUses {
+			if body := bodies[obj]; body != nil && count == uses[obj] {
+				bubbles = append(bubbles, body)
+			}
 		}
 	}
 	return func(n ast.Node) bool {

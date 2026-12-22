@@ -12,6 +12,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"iter"
 
 	"golang.org/x/tools/go/analysis"
 )
@@ -141,31 +142,20 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
+	// Types declared in functions have no methods of their own, so they never
+	// declare an optional interface method.
 	for _, file := range pass.Files {
-		ast.Inspect(file, func(node ast.Node) bool {
-			spec, ok := node.(*ast.TypeSpec)
-			if !ok {
-				return true
-			}
+		for spec := range typeSpecs(file) {
 			obj := pass.TypesInfo.Defs[spec.Name].(*types.TypeName)
 			named, ok := obj.Type().(*types.Named)
 			if !ok || named.TypeParams().Len() != 0 {
-				return true
+				continue
 			}
 			if _, ok := named.Underlying().(*types.Interface); ok {
-				return true
+				continue
 			}
 			for _, c := range contracts {
-				candidate := false
-				for _, base := range c.bases {
-					if types.Implements(named, base) || types.Implements(types.NewPointer(named), base) {
-						candidate = true
-						break
-					}
-				}
-				if !candidate {
-					continue
-				}
+				// Comparing method names is much cheaper than Implements.
 				shared := false
 				for method := range named.Methods() {
 					for explicit := range c.iface.ExplicitMethods() {
@@ -175,6 +165,16 @@ func run(pass *analysis.Pass) (any, error) {
 					}
 				}
 				if !shared {
+					continue
+				}
+				candidate := false
+				for _, base := range c.bases {
+					if types.Implements(named, base) || types.Implements(types.NewPointer(named), base) {
+						candidate = true
+						break
+					}
+				}
+				if !candidate {
 					continue
 				}
 				asserted := false
@@ -190,10 +190,24 @@ func run(pass *analysis.Pass) (any, error) {
 					pass.Reportf(spec.Name.Pos(), "type %s must declare a package-level interface assertion for %s", spec.Name.Name, c.name)
 				}
 			}
-			return true
-		})
+		}
 	}
 	return nil, nil
+}
+
+// typeSpecs returns the package-level type declarations of a file.
+func typeSpecs(file *ast.File) iter.Seq[*ast.TypeSpec] {
+	return func(yield func(*ast.TypeSpec) bool) {
+		for _, decl := range file.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.TYPE {
+				for _, spec := range gen.Specs {
+					if !yield(spec.(*ast.TypeSpec)) {
+						return
+					}
+				}
+			}
+		}
+	}
 }
 
 // Generic interfaces and aliases are outside the assertion rule.

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/inspector"
 )
 
 // Analyzer enforces canonical testify names. Local helpers are optional.
@@ -15,9 +17,10 @@ var Analyzer = New(false)
 // assert and require. Canonical import and assertion-object names are always checked.
 func New(requireHelpers bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
-		Name: "testifyhelper",
-		Doc:  "enforces canonical testify names and optionally requires local assertion helpers",
-		Run:  func(pass *analysis.Pass) (any, error) { return run(pass, requireHelpers) },
+		Name:     "testifyhelper",
+		Doc:      "enforces canonical testify names and optionally requires local assertion helpers",
+		Requires: []*analysis.Analyzer{inspect.Analyzer},
+		Run:      func(pass *analysis.Pass) (any, error) { return run(pass, requireHelpers) },
 	}
 	a.Flags.BoolVar(&requireHelpers, "require-helpers", requireHelpers, "require local assert and require helpers for repeated package calls")
 	return a
@@ -29,8 +32,10 @@ const (
 )
 
 func run(pass *analysis.Pass, requireHelpers bool) (any, error) {
-	for _, file := range pass.Files {
-		checkNames(pass, file)
+	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	for cursor := range insp.Root().Children() {
+		file := cursor.Node().(*ast.File)
+		checkNames(pass, cursor)
 		if !requireHelpers || !strings.HasSuffix(pass.Fset.Position(file.Pos()).Filename, "_test.go") {
 			continue
 		}

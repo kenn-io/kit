@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
 
@@ -79,6 +80,9 @@ type pkgContext struct {
 	reportedHelperSk map[*ast.FuncDecl]bool
 	declCache        map[declCacheKey]testSignals
 	helperHasFuncSig map[*ast.FuncDecl]bool
+	triggers         map[*ast.FuncDecl]*declTriggers
+	cursors          map[*ast.FuncDecl]inspector.Cursor // body of each function
+	searches         int                                // tests searched by canReport
 }
 
 func (p *pkgContext) declOrigins(decl *ast.FuncDecl) *funcOrigins {
@@ -129,27 +133,30 @@ func run(pass *analysis.Pass) (any, error) {
 		reportedHelperSk: map[*ast.FuncDecl]bool{},
 		declCache:        map[declCacheKey]testSignals{},
 		helperHasFuncSig: map[*ast.FuncDecl]bool{},
+		triggers:         map[*ast.FuncDecl]*declTriggers{},
+		cursors:          map[*ast.FuncDecl]inspector.Cursor{},
 	}
 
 	var testFuncs []*ast.FuncDecl
-	insp.Preorder([]ast.Node{(*ast.FuncDecl)(nil)}, func(n ast.Node) {
-		fn := n.(*ast.FuncDecl)
-		if !astutil.IsTestFile(pass, fn) || fn.Body == nil {
+	astutil.PreorderFiles(pass, insp, true, []ast.Node{(*ast.FuncDecl)(nil)}, func(c inspector.Cursor) {
+		fn := c.Node().(*ast.FuncDecl)
+		if fn.Body == nil {
 			return
 		}
 		if isTestFunc(pass, fn) {
 			testFuncs = append(testFuncs, fn)
+		} else if isNonHelperTestDecl(fn) {
 			return
-		}
-		if isNonHelperTestDecl(fn) {
-			return
-		}
-		if obj := pass.TypesInfo.Defs[fn.Name]; obj != nil {
+		} else if obj := pass.TypesInfo.Defs[fn.Name]; obj != nil {
 			pctx.helpers[obj] = fn
 		}
+		pctx.cursors[fn] = c.ChildAt(edge.FuncDecl_Body, -1)
 	})
 
 	for _, fn := range testFuncs {
+		if !pctx.canReport(fn) {
+			continue
+		}
 		reportTestSignals(pass, fn, checkTestFunc(pctx, fn))
 	}
 	return nil, nil
@@ -276,9 +283,10 @@ func mergeCallables(dst *[]callableVal, src []callableVal, isBranch bool) bool {
 }
 
 func trimEnvDepth(w *wallState, depth int) {
-	if w == nil {
+	if w == nil || len(w.callables) == 0 {
 		return
 	}
+	w.own()
 	for _, cvs := range w.callables {
 		for i := range cvs {
 			if cvs[i].env == nil {
@@ -295,7 +303,8 @@ func trimEnvDepth(w *wallState, depth int) {
 
 func attachEnvToCallables(cvs []callableVal, ownerPos, ownerEnd token.Pos, ownedEnv *wallState) {
 	for i := range cvs {
-		if cvs[i].env != nil {
+		if cvs[i].env != nil && len(cvs[i].env.callables) > 0 {
+			cvs[i].env.own()
 			for _, nested := range cvs[i].env.callables {
 				attachEnvToCallables(nested, ownerPos, ownerEnd, ownedEnv)
 			}
@@ -527,6 +536,41 @@ type funcChecker struct {
 	uncalledQueued    map[*ast.FuncLit]bool
 	returnedLitKept   map[*ast.FuncLit]bool
 	callReturns       map[*ast.CallExpr][][]callableVal
+	// A settled loop iteration can stand in for the walk after it unless a
+	// second walk could differ. unrepeatable counts the events that make it so.
+	unrepeatable    int
+	returnSeq       int                   // counts writes to callReturns
+	returnWritten   map[*ast.CallExpr]int // returnSeq of the last write
+	iterReturnStart int                   // returnSeq when the current iteration began
+}
+
+func (fc *funcChecker) setCallReturns(call *ast.CallExpr, slots [][]callableVal) {
+	fc.returnSeq++
+	fc.returnWritten[call] = fc.returnSeq
+	fc.callReturns[call] = slots
+}
+
+// getCallReturns returns what the last captured walk of call returned. A value
+// from before the current iteration may be replaced later in it, so a second
+// walk could read another one.
+func (fc *funcChecker) getCallReturns(call *ast.CallExpr) [][]callableVal {
+	if fc.returnWritten[call] <= fc.iterReturnStart && fc.mayReturnFuncs(call) {
+		fc.unrepeatable++
+	}
+	return fc.callReturns[call]
+}
+
+func (fc *funcChecker) mayReturnFuncs(call *ast.CallExpr) bool {
+	typ := fc.pass.TypesInfo.TypeOf(call)
+	if tuple, ok := typ.(*types.Tuple); ok {
+		for v := range tuple.Variables() {
+			if isFuncOrFuncSliceType(v.Type()) {
+				return true
+			}
+		}
+		return false
+	}
+	return isFuncOrFuncSliceType(typ)
 }
 
 func (fc *funcChecker) markReturnedCallables(cvs []callableVal, kept bool) {
@@ -539,7 +583,7 @@ func (fc *funcChecker) markReturnedCallables(cvs []callableVal, kept bool) {
 
 func (fc *funcChecker) markCallReturns(e ast.Expr, kept bool) {
 	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
-		for _, slot := range fc.callReturns[call] {
+		for _, slot := range fc.getCallReturns(call) {
 			fc.markReturnedCallables(slot, kept)
 		}
 	}
@@ -567,6 +611,7 @@ func checkTestFunc(pctx *pkgContext, fn *ast.FuncDecl) testSignals {
 		uncalledQueued:    map[*ast.FuncLit]bool{},
 		returnedLitKept:   map[*ast.FuncLit]bool{},
 		callReturns:       map[*ast.CallExpr][][]callableVal{},
+		returnWritten:     map[*ast.CallExpr]int{},
 	}
 	state := newWallState()
 	scope := newInvScope(fn, nil, testingParamObj(pctx.pass, fn.Type.Params), namedResultObjs(pctx.pass, fn.Type.Results), false, false)
@@ -791,30 +836,80 @@ func (fc *funcChecker) reportf(pos token.Pos, format string, args ...any) {
 	fc.pass.Reportf(pos, format, args...)
 }
 
+// wallState is copied at every branch, call and closure, and most copies are
+// only read. Copies therefore share their maps until one of them changes:
+// every method that writes the maps calls own first.
 type wallState struct {
+	*wallMaps
+	shared bool // another wallState may use the same maps
+}
+
+type wallMaps struct {
 	origins     map[types.Object]originFlags
 	callables   map[types.Object][]callableVal
 	testAliases map[types.Object]types.Object
 }
 
 func newWallState() *wallState {
-	return &wallState{
+	return &wallState{wallMaps: &wallMaps{
 		origins:     map[types.Object]originFlags{},
 		callables:   map[types.Object][]callableVal{},
 		testAliases: map[types.Object]types.Object{},
-	}
+	}}
 }
 
 func (w *wallState) clone() *wallState {
+	w.shared = true
+	return &wallState{wallMaps: w.wallMaps, shared: true}
+}
+
+// own gives w its own maps before a write.
+func (w *wallState) own() {
+	if !w.shared {
+		return
+	}
 	cl := make(map[types.Object][]callableVal, len(w.callables))
 	for k, v := range w.callables {
 		cl[k] = cloneCallables(v)
 	}
-	return &wallState{
+	w.wallMaps = &wallMaps{
 		origins:     maps.Clone(w.origins),
 		callables:   cl,
 		testAliases: maps.Clone(w.testAliases),
 	}
+	w.shared = false
+}
+
+func (w *wallState) setOrigin(obj types.Object, f originFlags) {
+	if cur, ok := w.origins[obj]; !ok || cur != f {
+		w.own()
+		w.origins[obj] = f
+	}
+}
+
+func (w *wallState) clearOrigin(obj types.Object) {
+	if _, ok := w.origins[obj]; ok {
+		w.own()
+		delete(w.origins, obj)
+	}
+}
+
+func (w *wallState) setTestAlias(obj, target types.Object) {
+	if cur, ok := w.testAliases[obj]; !ok || cur != target {
+		w.own()
+		w.testAliases[obj] = target
+	}
+}
+
+// hasEmptyCallables reports whether a tracked variable has no callable at all,
+// which merging turns into an unknown callable.
+func (w *wallState) hasEmptyCallables() bool {
+	for _, cvs := range w.callables {
+		if len(cvs) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *wallState) empty() bool {
@@ -830,12 +925,18 @@ func (w *wallState) overrideFrom(other *wallState) {
 }
 
 func (w *wallState) mergeFrom(other *wallState) bool {
+	if w.wallMaps == other.wallMaps && !w.hasEmptyCallables() {
+		return false // merging a state into itself changes nothing
+	}
 	changed := false
 	for obj, f := range other.origins {
 		if nf := w.origins[obj] | f; nf != w.origins[obj] {
-			w.origins[obj] = nf
+			w.setOrigin(obj, nf)
 			changed = true
 		}
+	}
+	if len(other.callables) > 0 {
+		w.own()
 	}
 	for obj, cvs := range other.callables {
 		cur := w.callables[obj]
@@ -847,10 +948,10 @@ func (w *wallState) mergeFrom(other *wallState) bool {
 	for obj, target := range other.testAliases {
 		cur, exists := w.testAliases[obj]
 		if !exists {
-			w.testAliases[obj] = target
+			w.setTestAlias(obj, target)
 			changed = true
 		} else if cur != target && cur != nil {
-			w.testAliases[obj] = nil
+			w.setTestAlias(obj, nil)
 			changed = true
 		}
 	}
@@ -894,6 +995,7 @@ func (w *wallState) hasPkgVar() bool {
 }
 
 func (w *wallState) retain(keep func(types.Object) bool) {
+	w.own()
 	maps.DeleteFunc(w.origins, func(obj types.Object, _ originFlags) bool { return !keep(obj) })
 	maps.DeleteFunc(w.callables, func(obj types.Object, _ []callableVal) bool { return !keep(obj) })
 	maps.DeleteFunc(w.testAliases, func(obj types.Object, _ types.Object) bool { return !keep(obj) })
@@ -901,14 +1003,22 @@ func (w *wallState) retain(keep func(types.Object) bool) {
 
 func (w *wallState) assignCallables(obj types.Object, cvs []callableVal) {
 	if len(cvs) > 0 {
+		w.own()
 		w.callables[obj] = cloneCallables(cvs)
 	} else if _, had := w.callables[obj]; had {
+		w.own()
 		w.callables[obj] = []callableVal{{}}
 	}
 }
 
 func (w *wallState) mergeBranchFrom(other *wallState) bool {
+	if w.wallMaps == other.wallMaps && !w.hasEmptyCallables() {
+		return false // merging a state into itself changes nothing
+	}
 	changed := false
+	if len(other.callables) > 0 || len(w.callables) > 0 {
+		w.own()
+	}
 	for obj := range other.callables {
 		if len(w.callables[obj]) == 0 {
 			w.callables[obj] = []callableVal{{}}
@@ -931,24 +1041,24 @@ func (w *wallState) mergeBranchFrom(other *wallState) bool {
 	for obj, target := range w.testAliases {
 		if target != nil {
 			if otherTarget, exists := other.testAliases[obj]; !exists || otherTarget != target {
-				w.testAliases[obj] = nil
+				w.setTestAlias(obj, nil)
 				changed = true
 			}
 		}
 	}
 	for obj, f := range other.origins {
 		if nf := w.origins[obj] | f; nf != w.origins[obj] {
-			w.origins[obj] = nf
+			w.setOrigin(obj, nf)
 			changed = true
 		}
 	}
 	for obj, target := range other.testAliases {
 		cur, exists := w.testAliases[obj]
 		if !exists {
-			w.testAliases[obj] = target
+			w.setTestAlias(obj, target)
 			changed = true
 		} else if cur != target && cur != nil {
-			w.testAliases[obj] = nil
+			w.setTestAlias(obj, nil)
 			changed = true
 		}
 	}
@@ -969,9 +1079,8 @@ func joinState(acc, s *wallState) *wallState {
 }
 
 func (w *wallState) setFrom(other *wallState) {
-	w.origins = other.origins
-	w.callables = other.callables
-	w.testAliases = other.testAliases
+	other.shared = true
+	w.wallMaps, w.shared = other.wallMaps, true
 }
 
 func (fc *funcChecker) push(n ast.Node) { fc.stack = append(fc.stack, n) }
@@ -1149,6 +1258,7 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 			fc.clearIdent(s.Key, st)
 			fc.clearIdent(s.Value, st)
 			if obj := fc.identObj(s.Value); obj != nil && isFuncOrFuncSliceType(obj.Type()) && len(rangeCallables) > 0 {
+				st.own()
 				st.callables[obj] = cloneCallables(rangeCallables)
 			}
 			return fc.walkBlock(s.Body, st)
@@ -1230,7 +1340,7 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 							fc.push(call)
 							fc.walkCallExpr(call, state, true, false)
 							fc.pop()
-							resSlots = fc.callReturns[call]
+							resSlots = fc.getCallReturns(call)
 							forwardedTuple = true
 						}
 					}
@@ -1306,6 +1416,7 @@ func (fc *funcChecker) walkStmt(stmt ast.Stmt, state *wallState, label string) b
 			}
 			return false
 		case token.GOTO:
+			fc.unrepeatable++ // its label was already passed in this walk
 			if lbl != "" && len(fc.scopes) > 0 {
 				sc := fc.scopes[len(fc.scopes)-1]
 				if sc.gotoStates[lbl] == nil {
@@ -1343,11 +1454,14 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 	iterate := func(st *wallState) (*controlTarget, bool) {
 		ct := &controlTarget{label: label, isLoop: true, continueState: newWallState(), breakState: newWallState()}
 		fc.targets = append(fc.targets, ct)
+		savedStart := fc.iterReturnStart
+		fc.iterReturnStart = fc.returnSeq
 		iterFalls := runIter(st)
 		fc.targets = fc.targets[:len(fc.targets)-1]
 		if ct.hasContinue && onContinue != nil {
 			onContinue(ct.continueState)
 		}
+		fc.iterReturnStart = savedStart
 		return ct, iterFalls
 	}
 
@@ -1357,23 +1471,29 @@ func (fc *funcChecker) walkLoop(label string, infinite, nonEmpty, singleIter boo
 	}
 
 	loopEntry := state.clone()
+	checkedState, ct, iterFalls := loopEntry, &controlTarget{}, false
+	settled := false // the last iteration equals the checked one
 	if !singleIter {
 		savedReporting, savedSim, savedFloor := fc.reporting, fc.simulating, fc.simScopeFloor
 		fc.reporting, fc.simulating, fc.simScopeFloor = false, true, len(fc.scopes)
 		for {
-			iterState := loopEntry.clone()
-			ct, iterFalls := iterate(iterState)
-			changed := (iterFalls && loopEntry.mergeBranchFrom(iterState)) ||
+			before := fc.unrepeatable
+			checkedState = loopEntry.clone()
+			ct, iterFalls = iterate(checkedState)
+			changed := (iterFalls && loopEntry.mergeBranchFrom(checkedState)) ||
 				(ct.hasContinue && loopEntry.mergeBranchFrom(ct.continueState))
 			if !changed {
+				settled = savedSim && !savedReporting && fc.unrepeatable == before
 				break
 			}
 		}
 		fc.reporting, fc.simulating, fc.simScopeFloor = savedReporting, savedSim, savedFloor
 	}
 
-	checkedState := loopEntry.clone()
-	ct, iterFalls := iterate(checkedState)
+	if !settled {
+		checkedState = loopEntry.clone()
+		ct, iterFalls = iterate(checkedState)
+	}
 	if infinite && !ct.hasBreak {
 		return false
 	}
@@ -1491,9 +1611,14 @@ func (fc *funcChecker) enqueue(queue *[]deferredCall, cvs []callableVal, inBubbl
 }
 
 func (fc *funcChecker) enqueueOnCurrent(cvs []callableVal, inBubble, inPolling, conditional bool, args []argOrigin) {
-	if len(fc.scopes) > 0 && (!fc.simulating || len(fc.scopes) > fc.simScopeFloor) {
-		fc.enqueue(&fc.scopes[len(fc.scopes)-1].deferred, cvs, inBubble, inPolling, conditional, args)
+	if len(fc.scopes) == 0 {
+		return
 	}
+	if fc.simulating && len(fc.scopes) <= fc.simScopeFloor {
+		fc.unrepeatable++ // an enclosing loop has a lower floor
+		return
+	}
+	fc.enqueue(&fc.scopes[len(fc.scopes)-1].deferred, cvs, inBubble, inPolling, conditional, args)
 }
 
 func (fc *funcChecker) invokeAsyncCallables(cvs []callableVal, inBubble, inPolling bool, state *wallState, args []argOrigin) {
@@ -1637,7 +1762,7 @@ func (fc *funcChecker) resolveCallables(e ast.Expr, state *wallState) []callable
 		if inner := funcConversionArg(fc.pass, x); inner != nil {
 			return fc.resolveCallables(inner, state)
 		}
-		if slots := fc.callReturns[x]; len(slots) > 0 && len(slots[0]) > 0 {
+		if slots := fc.getCallReturns(x); len(slots) > 0 && len(slots[0]) > 0 {
 			return slots[0]
 		}
 	}
@@ -1744,6 +1869,7 @@ func (fc *funcChecker) invokeCallableWithResume(cv callableVal, callStack []ast.
 	litState := state.clone()
 	litState.overrideFrom(cv.env)
 	if ownTestScope && testObj != nil {
+		litState.own()
 		delete(litState.testAliases, testObj)
 	}
 	if !ownTestScope && len(callArgs) > 0 {
@@ -1788,6 +1914,9 @@ func (fc *funcChecker) invokeCallableWithResume(cv callableVal, callStack []ast.
 			}
 		}
 		for _, outer := range fc.scopes[:len(fc.scopes)-1] {
+			if len(outer.cleanups)+len(outer.deferred) > 0 {
+				fc.unrepeatable++ // attaching twice nests one level deeper
+			}
 			for i := range outer.cleanups {
 				attachEnvToCallables(outer.cleanups[i].callables, key.Pos(), key.End(), ownedEnv)
 			}
@@ -1921,6 +2050,7 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 	isPollingCall := astutil.IsTestifyFunc(fc.pass, e, astutil.TestifyPollingFuncs...)
 
 	if !fc.inUncalled && isTestingMethod(fc.pass, e, "Parallel") {
+		fc.unrepeatable++
 		if recv, _ := testingCallReceiver(fc.pass, e); recv != nil {
 			if sc, scIdx, _ := fc.findTestScope(recv, state, true); sc != nil {
 				sc.parallelSyncState = joinState(sc.parallelSyncState, state)
@@ -1977,6 +2107,8 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 							if targetScope, targetIdx, resolved := fc.findTestScope(cleanupRecv, state, false); targetScope != nil {
 								if !fc.simulating || targetIdx >= fc.simScopeFloor {
 									fc.enqueue(&targetScope.cleanups, argCallables, fc.inBubbleContext(arg), fc.pollingDepth > 0, fc.isConditionalTo(targetIdx) || !resolved, nil)
+								} else {
+									fc.unrepeatable++ // an enclosing loop has a lower floor
 								}
 								continue
 							}
@@ -2028,7 +2160,7 @@ func (fc *funcChecker) walkCallExpr(e *ast.CallExpr, state *wallState, captureRe
 	}
 
 	if captureReturn {
-		fc.callReturns[e] = retSlots
+		fc.setCallReturns(e, retSlots)
 	} else if discardReturn {
 		for _, slot := range retSlots {
 			fc.markReturnedCallables(slot, false)
@@ -2267,7 +2399,7 @@ func (fc *funcChecker) applyAssign(s *ast.AssignStmt, state *wallState) {
 			if obj := fc.identObj(s.Lhs[0]); obj != nil {
 				flags := fc.exprFlags(s.Rhs[0], state) &^ flagWallTime
 				if flags != 0 {
-					state.origins[obj] |= flags
+					state.setOrigin(obj, state.origins[obj]|flags)
 				}
 				fc.markPostWritten(obj)
 			}
@@ -2289,7 +2421,7 @@ func (fc *funcChecker) applyTargets(objs []types.Object, discard []bool, rhs []a
 		flags := fc.exprFlags(rhs[0], state)
 		var retSlots [][]callableVal
 		if call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr); ok {
-			retSlots = fc.callReturns[call]
+			retSlots = fc.getCallReturns(call)
 		}
 		for i, obj := range objs {
 			var slot []callableVal
@@ -2305,7 +2437,7 @@ func (fc *funcChecker) applyTargets(objs []types.Object, discard []bool, rhs []a
 				fc.markReturnedCallables(slot, true)
 			}
 			if isTestingType(obj.Type(), "T", "TB") {
-				state.testAliases[obj] = nil
+				state.setTestAlias(obj, nil)
 			}
 			setWallOrigin(state, obj, flags)
 			fc.markPostWritten(obj)
@@ -2390,7 +2522,7 @@ func (fc *funcChecker) applyArgOrigins(objs []types.Object, origins []argOrigin,
 		orig := origins[i]
 		state.assignCallables(obj, orig.callables)
 		if isTestingType(obj.Type(), "T", "TB") {
-			state.testAliases[obj] = orig.testTarget
+			state.setTestAlias(obj, orig.testTarget)
 		}
 		setWallOrigin(state, obj, orig.flags)
 	}
@@ -2398,9 +2530,9 @@ func (fc *funcChecker) applyArgOrigins(objs []types.Object, origins []argOrigin,
 
 func setWallOrigin(state *wallState, obj types.Object, flags originFlags) {
 	if flags == 0 {
-		delete(state.origins, obj)
+		state.clearOrigin(obj)
 	} else {
-		state.origins[obj] = flags
+		state.setOrigin(obj, flags)
 	}
 }
 
@@ -2414,10 +2546,10 @@ func (fc *funcChecker) identObj(expr ast.Expr) types.Object {
 
 func (fc *funcChecker) clearIdent(expr ast.Expr, state *wallState) {
 	if obj := fc.identObj(expr); obj != nil {
-		delete(state.origins, obj)
+		state.clearOrigin(obj)
 		state.assignCallables(obj, nil)
 		if isTestingType(obj.Type(), "T", "TB") {
-			state.testAliases[obj] = nil
+			state.setTestAlias(obj, nil)
 		}
 		fc.markPostWritten(obj)
 	}
@@ -2437,6 +2569,7 @@ type intWrite struct {
 //     history scoped to the enclosing FuncLit (nil for the top-level Test*)
 type funcOrigins struct {
 	pass      *analysis.Pass
+	anyFunc   bool // resolve values regardless of the reading function
 	writes    map[types.Object][]intWrite
 	zeroInit  map[types.Object]bool
 	declFunc  map[types.Object]*ast.FuncLit
@@ -2583,7 +2716,7 @@ func (o *funcOrigins) constBefore(obj types.Object, w intWrite, pos token.Pos, c
 	return !w.inControl &&
 		!o.gotoFuncs[w.ownerFunc] &&
 		w.ownerFunc == o.declFunc[obj] &&
-		(w.ownerFunc == curFunc || w.ownerFunc == nil) &&
+		(o.anyFunc || w.ownerFunc == curFunc || w.ownerFunc == nil) &&
 		w.node.Pos() < pos
 }
 
@@ -2981,19 +3114,23 @@ func testifyCompareArgs(pass *analysis.Pass, call *ast.CallExpr) (ast.Expr, ast.
 }
 
 func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, inBubble bool, reportf func(token.Pos, string, ...any)) {
+	fn := typeutil.StaticCallee(pass.TypesInfo, call)
+	if fn == nil || !isMemProbe(fn) {
+		return
+	}
 	switch {
-	case astutil.IsPackageFunc(pass, call, "testing", "AllocsPerRun"),
-		astutil.IsPackageFunc(pass, call, "runtime", "ReadMemStats"),
-		astutil.IsPackageFunc(pass, call, "runtime/debug", "ReadGCStats"):
+	case astutil.IsFunc(fn, "testing", "AllocsPerRun"),
+		astutil.IsFunc(fn, "runtime", "ReadMemStats"),
+		astutil.IsFunc(fn, "runtime/debug", "ReadGCStats"):
 		reportf(call.Pos(), "%s probes process-global allocations or memory in a Test function; move memory/allocation checks to func Benchmark* with b.ReportAllocs() and -benchmem", astutil.CalleeName(pass, call))
-	case astutil.IsPackageFunc(pass, call, "runtime/debug", "SetMemoryLimit"):
+	case astutil.IsFunc(fn, "runtime/debug", "SetMemoryLimit"):
 		if v, ok := constantInt64(pass, astutil.ArgAt(call, 0)); ok && v < 0 {
 			return
 		}
 		reportf(call.Pos(), "debug.SetMemoryLimit changes the process-wide memory limit in a Test function; move it to func Benchmark*")
-	case astutil.IsPackageFunc(pass, call, "go.kenn.io/kit/growthtest", "Allocs"):
+	case astutil.IsFunc(fn, "go.kenn.io/kit/growthtest", "Allocs"):
 		reportf(call.Pos(), "growthtest.Allocs probes process-global allocations in a Test function; move allocation checks to func Benchmark* with b.ReportAllocs() and -benchmem")
-	case astutil.IsPackageFunc(pass, call, "go.kenn.io/kit/growthtest", "Fastest"):
+	case astutil.IsFunc(fn, "go.kenn.io/kit/growthtest", "Fastest"):
 		if !inBubble {
 			reportf(call.Pos(), "growthtest.Fastest measures wall-clock duration in a Test function; move timing measurements to func Benchmark* or use a deterministic counter")
 		}
@@ -3002,6 +3139,15 @@ func checkMemProbe(pass *analysis.Pass, call *ast.CallExpr, inBubble bool, repor
 			reportf(call.Pos(), "os.File.Truncate(%d) creates a multi-megabyte fixture in a Test function; use a smaller fixture in Test* or move to func Benchmark*", size)
 		}
 	}
+}
+
+// isMemProbe reports whether checkMemProbe can report a call to fn.
+func isMemProbe(fn *types.Func) bool {
+	return astutil.IsFunc(fn, "testing", "AllocsPerRun") ||
+		astutil.IsFunc(fn, "runtime", "ReadMemStats") ||
+		astutil.IsFunc(fn, "runtime/debug", "ReadGCStats", "SetMemoryLimit") ||
+		astutil.IsFunc(fn, "go.kenn.io/kit/growthtest", "Allocs", "Fastest") ||
+		astutil.IsFunc(fn, "os", "Truncate")
 }
 
 // bodyAlwaysExitsFirstIter reports whether body unconditionally exits its
@@ -3448,6 +3594,10 @@ type namedCTE struct {
 }
 
 func largeSQLGeneratorBound(sql string) (string, int64, bool) {
+	// Masking only adds spaces, so a generator keyword must be in the text.
+	if !astutil.MayContainFold(sql, "generate_series") && !astutil.MayContainFold(sql, "recursive") {
+		return "", 0, false
+	}
 	masked := sqlmask.Mask(sql, true)
 	var maxGen int64
 	for _, m := range generateSeriesRE.FindAllStringSubmatch(masked, -1) {
@@ -4069,7 +4219,7 @@ func testingCallReceiver(pass *analysis.Pass, call *ast.CallExpr) (recv ast.Expr
 
 func isTestingMethod(pass *analysis.Pass, call *ast.CallExpr, names ...string) bool {
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
+	if !ok || !slices.Contains(names, sel.Sel.Name) {
 		return false
 	}
 	selection := pass.TypesInfo.Selections[sel]
@@ -4085,10 +4235,10 @@ func isOrderOp(op token.Token) bool {
 }
 
 func isNamedTypeMethod(pass *analysis.Pass, call *ast.CallExpr, pkgPath, typeName string, names ...string) bool {
-	fn := typeutil.StaticCallee(pass.TypesInfo, call)
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != pkgPath || !slices.Contains(names, fn.Name()) {
+	if !astutil.IsPackageFunc(pass, call, pkgPath, names...) {
 		return false
 	}
+	fn := typeutil.StaticCallee(pass.TypesInfo, call)
 	sig, ok := fn.Type().(*types.Signature)
 	if !ok || sig.Recv() == nil {
 		return false

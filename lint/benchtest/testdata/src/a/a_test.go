@@ -3019,3 +3019,141 @@ func TestPkgCheckedDur(t *testing.T) {
 	pkgCheckedDur = time.Since(start)
 	checkPkgCheckedDur(t)
 }
+
+// --- Tests without anything to report are skipped, the others are not ---
+
+const splitSeedSQL = "SELECT i FROM generate_" + "series(1, 5000) i"
+
+func TestSplitSQLConstant(t *testing.T) {
+	execSQL(splitSeedSQL)                                    // want "SQL generate_series generates 5000 rows in a Test function"
+	execSQL("SELECT i FROM Generate_" + "Series(1, 6000) i") // want "SQL generate_series generates 6000 rows in a Test function"
+}
+
+type probeFixture struct{}
+
+func (probeFixture) outer()    { probeFixture{}.inner(2000) }
+func (probeFixture) inner(int) { probeFixture.expression(probeFixture{}) }
+func (probeFixture) expression() {
+	for i := 0; i < 3000; i++ { // want "loop runs 3000 iterations in a Test function"
+		doWork()
+	}
+}
+
+func TestTriggerBehindMethods(t *testing.T) {
+	probeFixture{}.outer()
+}
+
+func waitForever() {
+	for {
+		doWork()
+	}
+}
+
+// The code after a helper that never returns is not reached, whether or not
+// an earlier test already walked the helper.
+func TestNeverReturnsFirst(t *testing.T) {
+	waitForever()
+}
+
+func TestNeverReturnsSecond(t *testing.T) {
+	start := time.Now()
+	waitForever()
+	if elapsed := time.Since(start); elapsed > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fatal("too slow")
+	}
+}
+
+// --- Nested loops ---
+
+// Walking each loop twice per level would take 2^24 walks of the innermost body.
+func TestDeeplyNestedLoops(t *testing.T) {
+	n := len(t.Name())
+	start := time.Now()
+	for range n {
+		for range n {
+			for range n {
+				for range n {
+					for range n {
+						for range n {
+							for range n {
+								for range n {
+									for range n {
+										for range n {
+											for range n {
+												for range n {
+													for range n {
+														for range n {
+															for range n {
+																for range n {
+																	for range n {
+																		for range n {
+																			for range n {
+																				for range n {
+																					for range n {
+																						for range n {
+																							for range n {
+																								for range n {
+																									if time.Since(start) > time.Second { // want "wall-clock duration comparison in Test function"
+																										t.Fatal("too slow")
+																									}
+																								}
+																							}
+																						}
+																					}
+																				}
+																			}
+																		}
+																	}
+																}
+															}
+														}
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// The inner loop needs several iterations, in every iteration of the outer
+// one, before the elapsed time reaches the comparison.
+func TestNestedLoopsCarryOrigins(t *testing.T) {
+	n := len(t.Name())
+	var a, b, c time.Duration
+	for range n {
+		for range n {
+			if c > time.Second { // want "wall-clock duration comparison in Test function"
+				t.Fatal("too slow")
+			}
+			c = b
+			b = a
+			a = time.Since(time.Now())
+		}
+	}
+}
+
+// The defer runs when the callback returns, after the loops around it.
+func TestNestedLoopsWithDefer(t *testing.T) {
+	n := len(t.Name())
+	var elapsed time.Duration
+	run := func() {
+		for range n {
+			for range n {
+				defer func() { elapsed = time.Since(time.Now()) }()
+			}
+		}
+	}
+	for range n {
+		run()
+	}
+	if elapsed > time.Second { // want "wall-clock duration comparison in Test function"
+		t.Fatal("too slow")
+	}
+}

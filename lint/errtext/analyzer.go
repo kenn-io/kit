@@ -9,11 +9,12 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
+
+	"go.kenn.io/kit/lint/internal/astutil"
 )
 
 // Analyzer reports err.Error() text matching.
@@ -63,10 +64,8 @@ func run(pass *analysis.Pass) (any, error) {
 		return recv != nil && types.Implements(recv, errorType)
 	}
 
-	inspect.Preorder([]ast.Node{(*ast.BinaryExpr)(nil), (*ast.CallExpr)(nil)}, func(n ast.Node) {
-		if !IncludeTests && strings.HasSuffix(pass.Fset.Position(n.Pos()).Filename, "_test.go") {
-			return
-		}
+	nodeTypes := []ast.Node{(*ast.BinaryExpr)(nil), (*ast.CallExpr)(nil)}
+	visit := func(n ast.Node) {
 		switch node := n.(type) {
 		case *ast.BinaryExpr:
 			if node.Op != token.EQL && node.Op != token.NEQ {
@@ -88,7 +87,12 @@ func run(pass *analysis.Pass) (any, error) {
 				pass.Reportf(node.Pos(), "%s", diagnosticMessage)
 			}
 		}
-	})
+	}
+	if IncludeTests {
+		inspect.Preorder(nodeTypes, visit)
+	} else {
+		astutil.PreorderFiles(pass, inspect, false, nodeTypes, func(c inspector.Cursor) { visit(c.Node()) })
+	}
 
 	return nil, nil
 }
