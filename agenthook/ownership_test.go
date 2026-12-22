@@ -975,3 +975,26 @@ func TestCodexHookStatusMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(rewritten.Data), `"statusMessage": "Session start"`)
 }
+
+func TestCodexHookStatusMessageSharedMatcher(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := claudeOptions(path)
+	opts.Hooks[0].StatusMessage = "My label"
+	first, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	shared := strings.Replace(string(first.Data), `"hooks": [`, `"hooks": [{"type":"command","command":"other"},`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(shared), 0o600))
+
+	opts.Hooks[0].Matcher = "startup"
+	opts.Hooks[0].StatusMessage = "New default"
+	result, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	root, err := decodeJSONConfig(path, result.Data)
+	require.NoError(t, err)
+	groups := root["hooks"].(map[string]any)["SessionStart"].([]any)
+	require.Len(t, groups, 2)
+	assert.Equal(t, map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "other"}}}, groups[0])
+	moved := groups[1].(map[string]any)
+	assert.Equal(t, "startup", moved["matcher"])
+	assert.Equal(t, "My label", moved["hooks"].([]any)[0].(map[string]any)["statusMessage"])
+}

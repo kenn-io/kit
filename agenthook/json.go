@@ -247,6 +247,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 				}
 			}
 		}
+		var displaced []map[string]any
 		for _, owned := range slots {
 			if owned.desired == nil && len(owned.handlers) == 1 && ownstore.ManagedBy(owned.entry) == "" {
 				for j, hook := range desired[event] {
@@ -264,6 +265,10 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 			existing, _ := owned.handlers[owned.index].(map[string]any)
 			owned.handlers[owned.index] = removed
+			if owned.desired == nil && policy.codex && owned.wasOwned && len(owned.handlers) > 1 && ownstore.ManagedBy(owned.entry) == "" {
+				// A shared group keeps its matcher. Carry the label to the new group.
+				displaced = append(displaced, existing)
+			}
 			if owned.desired != nil {
 				desiredHandler := owned.desired["hooks"].([]any)[0].(map[string]any)
 				// Preserve moved executables only for previously owned slots; a
@@ -299,6 +304,10 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		}
 		for i, hook := range desired[event] {
 			if !used[i] {
+				if len(displaced) > 0 {
+					copyStatusMessage(hook["hooks"].([]any)[0].(map[string]any), displaced[0])
+					displaced = displaced[1:]
+				}
 				keptEntries = append(keptEntries, hook)
 				keepJSONHook(owner, event, hook, hook["hooks"].([]any)[0])
 			}
