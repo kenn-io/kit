@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,9 +77,14 @@ func TestMainRootThroughSymlinkedCheckoutSubdir(t *testing.T) {
 	want, err := Root(t.Context(), repo.Root)
 	require.NoError(t, err)
 	t.Chdir(link)
-	pkgLink := filepath.Join(t.TempDir(), "pkg-link")
-	require.NoError(t, os.Symlink(filepath.Join(repo.Root, "pkg"), pkgLink))
-	for _, path := range []string{filepath.Join(link, "pkg"), ".", "", "pkg", pkgLink + "/.."} {
+	paths := []string{filepath.Join(link, "pkg"), ".", "", "pkg"}
+	// Windows resolves ".." before following the link, outside the checkout.
+	if runtime.GOOS != "windows" {
+		pkgLink := filepath.Join(t.TempDir(), "pkg-link")
+		require.NoError(t, os.Symlink(filepath.Join(repo.Root, "pkg"), pkgLink))
+		paths = append(paths, pkgLink+"/..")
+	}
+	for _, path := range paths {
 		got, err := MainRoot(t.Context(), path)
 		require.NoError(t, err, "path %q", path)
 		assert.Equal(t, want, got, "path %q", path)
