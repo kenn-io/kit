@@ -5,7 +5,10 @@ package calltarget
 import (
 	"go/ast"
 	"go/types"
+	"reflect"
 
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
@@ -14,8 +17,22 @@ import (
 // Resolver maps local call-only variables to their original callable expression.
 type Resolver map[types.Object]ast.Expr
 
-// New indexes function values initialized by declarations and short assignments.
-func New(root inspector.Cursor, info *types.Info) Resolver {
+// Analyzer builds the package's Resolver once for every analyzer that needs it.
+var Analyzer = &analysis.Analyzer{
+	Name:       "calltargets",
+	Doc:        "indexes local function values whose every use is a direct call",
+	Requires:   []*analysis.Analyzer{inspect.Analyzer},
+	ResultType: reflect.TypeFor[Resolver](),
+	Run: func(pass *analysis.Pass) (any, error) {
+		return index(pass.ResultOf[inspect.Analyzer].(*inspector.Inspector).Root(), pass.TypesInfo), nil
+	},
+}
+
+// Of returns the package's Resolver. The analyzer must require Analyzer.
+func Of(pass *analysis.Pass) Resolver { return pass.ResultOf[Analyzer].(Resolver) }
+
+// index records function values initialized by declarations and short assignments.
+func index(root inspector.Cursor, info *types.Info) Resolver {
 	bindings := Resolver{}
 	bind := func(name ast.Expr, value ast.Expr) {
 		id, ok := name.(*ast.Ident)
@@ -47,8 +64,17 @@ func New(root inspector.Cursor, info *types.Info) Resolver {
 		}
 	}
 	if len(bindings) != 0 {
+		// Comparing names first avoids resolving almost every identifier.
+		names := make(map[string]bool, len(bindings))
+		for obj := range bindings {
+			names[obj.Name()] = true
+		}
 		for c := range root.Preorder((*ast.Ident)(nil)) {
-			obj := info.Uses[c.Node().(*ast.Ident)]
+			id := c.Node().(*ast.Ident)
+			if !names[id.Name] {
+				continue
+			}
+			obj := info.Uses[id]
 			if bindings[obj] != nil && c.UnparenEnclosing().ParentEdgeKind() != edge.CallExpr_Fun {
 				delete(bindings, obj)
 			}

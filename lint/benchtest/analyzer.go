@@ -36,13 +36,14 @@ import (
 	"go.kenn.io/kit/lint/internal/astutil"
 	"go.kenn.io/kit/lint/internal/bubble"
 	"go.kenn.io/kit/lint/internal/sqlmask"
+	wordsplit "go.kenn.io/kit/lint/internal/words"
 )
 
 // Analyzer reports benchmark-like patterns inside func Test* in *_test.go files.
 var Analyzer = &analysis.Analyzer{
 	Name:     "benchtest",
 	Doc:      "reports wall-clock duration comparisons, memory probes, scale drills, and large-N seeding loops inside Test functions",
-	Requires: []*analysis.Analyzer{inspect.Analyzer},
+	Requires: []*analysis.Analyzer{inspect.Analyzer, bubble.Analyzer},
 	Run:      run,
 }
 
@@ -126,7 +127,7 @@ func run(pass *analysis.Pass) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	pctx := &pkgContext{
 		pass:             pass,
-		inBubble:         bubble.Checker(pass, insp),
+		inBubble:         bubble.Of(pass).Contains,
 		helpers:          map[types.Object]*ast.FuncDecl{},
 		originsByDecl:    map[*ast.FuncDecl]*funcOrigins{},
 		reportedPos:      map[token.Pos]bool{},
@@ -2855,7 +2856,7 @@ var (
 )
 
 func hasAnyWord(name string, words map[string]bool) bool {
-	return slices.ContainsFunc(splitWords(name), func(w string) bool { return words[w] })
+	return slices.ContainsFunc(wordsplit.Split(name, true), func(w string) bool { return words[w] })
 }
 
 func exprHasIdentWord(expr ast.Expr, words map[string]bool) bool {
@@ -4126,29 +4127,6 @@ func parseSQLInt(s string) (int64, error) {
 
 func isScaleDrillName(name string) bool {
 	return hasAnyWord(strings.TrimPrefix(name, "Test"), scaleDrillWords)
-}
-
-func splitWords(name string) []string {
-	runes := []rune(name)
-	var words []string
-	start := 0
-	for i := 1; i <= len(runes); i++ {
-		if i < len(runes) && !wordBoundary(runes, i) {
-			continue
-		}
-		if word := strings.ToLower(strings.Trim(string(runes[start:i]), "_")); word != "" {
-			words = append(words, word)
-		}
-		start = i
-	}
-	return words
-}
-
-func wordBoundary(runes []rune, i int) bool {
-	prev, cur := runes[i-1], runes[i]
-	return prev == '_' || cur == '_' ||
-		unicode.IsDigit(prev) != unicode.IsDigit(cur) ||
-		(unicode.IsUpper(cur) && (!unicode.IsUpper(prev) || (i+1 < len(runes) && unicode.IsLower(runes[i+1]))))
 }
 
 func isTestFunc(pass *analysis.Pass, fn *ast.FuncDecl) bool {

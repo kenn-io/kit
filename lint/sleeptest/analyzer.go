@@ -57,7 +57,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "sleeptest",
 	Doc:      "reports time.Sleep in test files outside a testing/synctest bubble",
-	Requires: []*analysis.Analyzer{inspect.Analyzer},
+	Requires: []*analysis.Analyzer{inspect.Analyzer, bubble.Analyzer},
 	Run:      run,
 }
 
@@ -88,7 +88,7 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	inBubble := bubble.Checker(pass, inspect)
+	inBubble := bubble.Of(pass).Contains
 	if Tickers {
 		checkTickerWaits(pass, inspect, func(n ast.Node) bool {
 			return (helperPackage || astutil.IsTestFile(pass, n)) && !inBubble(n)

@@ -89,6 +89,11 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   state must increment `funcChecker.unrepeatable`.
 - `wallState` copies share their maps. Every method that writes them calls
   `own` first.
+- Data that several analyzers need belongs in an internal analyzer that they
+  require and that returns it as its result, as `internal/bubble` and
+  `internal/calltarget` do. The driver then builds it once per package. Such
+  an analyzer must not be required by one that declares facts, which would run
+  it on every dependency.
 - Do not ask `astutil.IsTestFile` about every node. `astutil.PreorderFiles`
   skips whole files.
 - Diagnostic strings are asserted in fixture `// want` comments; change both

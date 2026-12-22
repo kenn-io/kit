@@ -49,15 +49,12 @@ func run(pass *analysis.Pass, requireHelpers bool) (any, error) {
 			analyzeBody(pass, fn.Body, fn.Type.Params.List[0].Names[0].Name, imports)
 		}
 
-		ast.Inspect(file, func(n ast.Node) bool {
-			lit, ok := n.(*ast.FuncLit)
-			if !ok || !isTestLikeFuncType(lit.Type, imports.testing) {
-				return true
+		for c := range cursor.Preorder((*ast.FuncLit)(nil)) {
+			lit := c.Node().(*ast.FuncLit)
+			if isTestLikeFuncType(lit.Type, imports.testing) {
+				analyzeBody(pass, lit.Body, lit.Type.Params.List[0].Names[0].Name, imports)
 			}
-			paramName := lit.Type.Params.List[0].Names[0].Name
-			analyzeBody(pass, lit.Body, paramName, imports)
-			return true
-		})
+		}
 	}
 
 	return nil, nil
@@ -134,11 +131,10 @@ func analyzeBody(pass *analysis.Pass, body *ast.BlockStmt, tName string, imports
 	var assertCallPositions []ast.Node
 	var requireCallPositions []ast.Node
 
-	var visit func(ast.Node)
-	visit = func(n ast.Node) {
+	visit := func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.FuncLit:
-			return
+			return false
 		case *ast.AssignStmt:
 			for i, rhs := range node.Rhs {
 				if i >= len(node.Lhs) {
@@ -178,20 +174,11 @@ func analyzeBody(pass *analysis.Pass, body *ast.BlockStmt, tName string, imports
 			}
 		}
 
-		ast.Inspect(n, func(child ast.Node) bool {
-			if child == nil || child == n {
-				return true
-			}
-			if _, ok := child.(*ast.FuncLit); ok {
-				return false
-			}
-			visit(child)
-			return false
-		})
+		return true
 	}
 
 	for _, stmt := range body.List {
-		visit(stmt)
+		ast.Inspect(stmt, visit)
 	}
 
 	total := len(assertCallPositions) + len(requireCallPositions)

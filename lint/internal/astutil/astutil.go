@@ -84,6 +84,16 @@ func IsPackageVar(obj types.Object) bool {
 	return obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
 }
 
+// IsNamed reports whether typ, which may be nil, is the named type pkgPath.name
+// or an alias for it.
+func IsNamed(typ types.Type, pkgPath, name string) bool {
+	if typ == nil {
+		return false
+	}
+	named, ok := types.Unalias(typ).(*types.Named)
+	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == pkgPath
+}
+
 // IsTestFile reports whether n sits in a *_test.go file.
 func IsTestFile(pass *analysis.Pass, n ast.Node) bool {
 	return strings.HasSuffix(pass.Fset.Position(n.Pos()).Filename, "_test.go")

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
@@ -17,6 +16,7 @@ import (
 
 	"go.kenn.io/kit/lint/internal/astutil"
 	"go.kenn.io/kit/lint/internal/bubble"
+	"go.kenn.io/kit/lint/internal/words"
 )
 
 // DeadlineAnalyzer reports sub-second wall-clock budgets in _test.go files
@@ -24,7 +24,7 @@ import (
 var DeadlineAnalyzer = &analysis.Analyzer{
 	Name:     "deadlinetest",
 	Doc:      "reports sub-second named time budgets, deadlines, timers, and testify polling budgets in test files outside a testing/synctest bubble",
-	Requires: []*analysis.Analyzer{inspect.Analyzer},
+	Requires: []*analysis.Analyzer{inspect.Analyzer, bubble.Analyzer},
 	Run:      runDeadline,
 }
 
@@ -49,7 +49,7 @@ func runDeadline(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	inBubble := bubble.Checker(pass, inspect)
+	inBubble := bubble.Of(pass).Contains
 	report := func(node ast.Node, arg ast.Expr, name string, kind budgetKind) {
 		if budget, ok := constantDuration(pass, arg); ok && (kind.reports(budget) || (AllBudgets && budget > 0 && budget < hangGuard)) && !inBubble(node) {
 			pass.Reportf(node.Pos(), deadlineMessage, name, budget)
@@ -262,41 +262,17 @@ func waitForIndex(pass *analysis.Pass, call *ast.CallExpr) int {
 // and retry delays are cadences: a short one speeds a test up and cannot
 // fail it.
 func budgetName(name string) bool {
-	runes := []rune(name)
-	start := 0
-	for i := 1; i <= len(runes); i++ {
-		if i < len(runes) && !wordBoundary(runes, i) {
-			continue
-		}
-		word := strings.ToLower(strings.Trim(string(runes[start:i]), "_"))
+	return slices.ContainsFunc(words.Split(name, false), func(word string) bool {
 		switch strings.TrimSuffix(word, "s") {
 		case "timeout", "deadline", "budget", "wait":
 			return true
 		}
-		start = i
-	}
-	return false
-}
-
-// wordBoundary reports whether a new word starts at runes[i]: after an
-// underscore, at a lower-to-upper change, or at the last capital of an
-// acronym followed by a lowercase letter, as in HTTPTimeout.
-func wordBoundary(runes []rune, i int) bool {
-	prev, cur := runes[i-1], runes[i]
-	switch {
-	case prev == '_' || cur == '_':
-		return true
-	case unicode.IsUpper(cur) && !unicode.IsUpper(prev):
-		return true
-	case unicode.IsUpper(cur) && i+1 < len(runes) && unicode.IsLower(runes[i+1]):
-		return true
-	}
-	return false
+		return false
+	})
 }
 
 func isDuration(typ types.Type) bool {
-	named, ok := types.Unalias(typ).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Duration"
+	return astutil.IsNamed(typ, "time", "Duration")
 }
 
 // immediateTimer reports whether a timer or deadline call expires immediately
@@ -331,12 +307,7 @@ func isZeroTimeLit(pass *analysis.Pass, expr ast.Expr) bool {
 	if !ok || len(lit.Elts) != 0 {
 		return false
 	}
-	typ := pass.TypesInfo.TypeOf(lit)
-	if typ == nil {
-		return false
-	}
-	named, ok := types.Unalias(typ).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Time"
+	return astutil.IsNamed(pass.TypesInfo.TypeOf(lit), "time", "Time")
 }
 
 func constantDuration(pass *analysis.Pass, expr ast.Expr) (time.Duration, bool) {

@@ -4,21 +4,49 @@ package bubble
 import (
 	"go/ast"
 	"go/types"
+	"reflect"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 
 	"go.kenn.io/kit/lint/internal/astutil"
 )
 
-// Checker reports whether a node lies inside a synctest bubble: a literal
-// passed inline to synctest.Test (or synctest.Run), or the declaration or
-// literal behind an identifier passed by name when every use of it is through
-// synctest.Test or synctest.Run.
-func Checker(pass *analysis.Pass, inspect *inspector.Inspector) func(ast.Node) bool {
-	var bubbles []ast.Node
+// Analyzer finds the package's synctest bubbles once for every analyzer that
+// needs them. Its result is a Set.
+var Analyzer = &analysis.Analyzer{
+	Name:       "synctestbubbles",
+	Doc:        "finds the functions that run inside a testing/synctest bubble",
+	Requires:   []*analysis.Analyzer{inspect.Analyzer},
+	ResultType: reflect.TypeFor[Set](),
+	Run:        run,
+}
+
+// Set holds the bubbles of a package: each literal passed inline to
+// synctest.Test (or synctest.Run), and the declaration or literal behind an
+// identifier passed by name when every use of it is through synctest.Test or
+// synctest.Run.
+type Set []ast.Node
+
+// Of returns the bubbles of the package. The analyzer must require Analyzer.
+func Of(pass *analysis.Pass) Set { return pass.ResultOf[Analyzer].(Set) }
+
+// Contains reports whether n lies inside a bubble.
+func (s Set) Contains(n ast.Node) bool {
+	for _, b := range s {
+		if n.Pos() >= b.Pos() && n.End() <= b.End() {
+			return true
+		}
+	}
+	return false
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	root := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector).Root()
+	var bubbles Set
 	callbackUses := map[types.Object]int{}
-	for file := range inspect.Root().Children() {
+	for file := range root.Children() {
 		// A call resolves to synctest only in a file that imports it.
 		if !astutil.Imports(file.Node().(*ast.File), "testing/synctest") {
 			continue
@@ -56,14 +84,7 @@ func Checker(pass *analysis.Pass, inspect *inspector.Inspector) func(ast.Node) b
 			}
 		}
 	}
-	return func(n ast.Node) bool {
-		for _, b := range bubbles {
-			if n.Pos() >= b.Pos() && n.End() <= b.End() {
-				return true
-			}
-		}
-		return false
-	}
+	return bubbles, nil
 }
 
 // functionBodies maps each function declared in the package, and each variable
