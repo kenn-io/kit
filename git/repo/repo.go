@@ -7,6 +7,7 @@ package gitrepo
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -71,18 +72,16 @@ type location struct {
 // locate asks Git for everything about path's checkout in one process.
 func locate(ctx context.Context, path string) (location, error) {
 	// Git echoes an option it does not know, which marks where an answer ends
-	// even when a path contains a line break. It stops at the first question
-	// that it cannot answer.
-	const next = "--kit-next-answer"
+	// even when a path contains a line break. The mark is random, so no path
+	// contains it. Git stops at the first question that it cannot answer.
+	next := "--kit-" + rand.Text()
 	out, err := runner.Output(ctx, path, "rev-parse",
 		"--git-path", "hooks", next, "--show-prefix", next,
 		"--path-format=absolute", "--git-dir", next, "--git-common-dir", next, "--show-toplevel")
 	var loc location
 	fields := []*string{&loc.hooks, &loc.prefix, &loc.gitDir, &loc.commonDir, &loc.topLevel}
-	for i, answer := range strings.Split(string(out), next+"\n") {
-		if i < len(fields) {
-			*fields[i] = NormalizePath(answer)
-		}
+	for i, answer := range strings.Split(string(out), "\n"+next+"\n") {
+		*fields[i] = NormalizePath(answer)
 	}
 	if loc.commonDir == "" {
 		if err == nil {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitcmd "go.kenn.io/kit/git/cmd"
 )
 
 // The functions here ask Git one question per process. The package asks
@@ -102,16 +102,17 @@ func referenceDefaultBranch(ctx context.Context, repoPath string) (string, error
 	return "", errors.New("could not detect default branch")
 }
 
+// fixtureGit ignores the caller's repository bindings and configuration.
+var fixtureGit = gitcmd.New().
+	WithConfig("user.name", "Test").
+	WithConfig("user.email", "test@example.com").
+	WithConfig("protocol.file.allow", "always").
+	WithConfig("init.defaultBranch", "main")
+
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{
-		"-c", "user.name=Test", "-c", "user.email=test@example.com",
-		"-c", "protocol.file.allow=always", "-c", "init.defaultBranch=main",
-	}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "git %v: %s", args, out)
+	_, err := fixtureGit.Output(t.Context(), dir, args...)
+	require.NoError(t, err)
 }
 
 func commitFile(t *testing.T, dir, name string) {
@@ -151,7 +152,10 @@ func layouts(t *testing.T, root string) map[string]string {
 	require.NoError(t, os.Mkdir(at("nothing"), 0o755))
 	require.NoError(t, os.WriteFile(at("nothing", ".git"), []byte("gitdir: missing\n"), 0o600))
 
+	newRepo("ends-with--kit-")
+
 	paths := map[string]string{
+		"path like an option":     at("ends-with--kit-"),
 		"plain checkout":          at("plain"),
 		"folder in a checkout":    at("plain", "sub", "dir"),
 		"git directory":           at("plain", ".git"),
@@ -173,6 +177,8 @@ func layouts(t *testing.T, root string) map[string]string {
 	if runtime.GOOS != "windows" {
 		newRepo("line\nbreak")
 		paths["line break in the path"] = at("line\nbreak", "sub")
+		newRepo("ends in a line break\n--kit-\n")
+		paths["line that looks like an option"] = at("ends in a line break\n--kit-\n")
 	}
 	for name, target := range map[string][2]string{
 		"link to a checkout":   {at("plain"), "sub"},
