@@ -142,14 +142,15 @@ func (e lifecycleExecution) setUpstream(ctx context.Context, root, path string, 
 	if comparableWorktreePath(strings.TrimSpace(string(rootCommon))) != comparableWorktreePath(strings.TrimSpace(string(pathCommon))) {
 		return fmt.Errorf("%w: worktree belongs to another repository", ErrInvalidWorktreeOptions)
 	}
-	branchOut, err := e.run(ctx, path, "symbolic-ref", "--quiet", "--short", "HEAD")
+	branchOut, err := e.run(ctx, path, "symbolic-ref", "--quiet", "HEAD")
 	if gitcmd.IsExitCode(err, 1) && policy.Action == UpstreamClear {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("resolve tracking branch: %w", err)
 	}
-	branch := strings.TrimSpace(string(branchOut))
+	// --short would answer heads/<branch> when a tag has the same name.
+	branch := strings.TrimPrefix(strings.TrimSpace(string(branchOut)), "refs/heads/")
 	remote, ref := policy.Remote, policy.Ref
 	if policy.Action == UpstreamTrack {
 		if _, err := e.run(ctx, root, "check-ref-format", ref); err != nil {
@@ -350,7 +351,10 @@ func (e lifecycleExecution) runWithRunner(ctx context.Context, runner gitcmd.Run
 		return out, err
 	}
 	stdout, stderr, err := runner.Run(ctx, dir, nil, args...)
-	return append(stdout, stderr...), err
+	if err != nil {
+		return append(stdout, stderr...), err
+	}
+	return stdout, nil
 }
 
 func newLifecycleExecution(runner gitcmd.Runner, runGit GitRunner, runHook HookRunner) lifecycleExecution {

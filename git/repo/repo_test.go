@@ -64,6 +64,35 @@ func TestWorktreePathForBranchSkipsStalePaths(t *testing.T) {
 	if ok || path != repo.Root {
 		require.FailNow(fmt.Sprintf("stale worktree should fall back to repo root false, got %q %v", path, ok))
 	}
+
+	require.NoError(os.Mkdir(wt, 0o755))
+	path, ok, err = WorktreePathForBranch(t.Context(), repo.Root, "feature")
+	require.NoError(err)
+	require.False(ok, "a recreated folder is not the worktree")
+	require.Equal(repo.Root, path)
+}
+
+func TestResolveRejectsPathNames(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+
+	got, err := Resolve(t.Context(), repo.Root, "main")
+	require.NoError(t, err)
+	require.Equal(t, repo.Head(), got)
+	_, err = Resolve(t.Context(), repo.Root, "base.txt")
+	require.Error(t, err)
+}
+
+func TestHasUncommittedChangesSeesHiddenUntrackedFiles(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	repo.Config("status.showUntrackedFiles", "no")
+	repo.WriteFile("new.txt", "new\n")
+
+	dirty, err := HasUncommittedChanges(t.Context(), repo.Root)
+
+	require.NoError(t, err)
+	require.True(t, dirty)
 }
 
 func TestMainRootThroughSymlinkedCheckoutSubdir(t *testing.T) {

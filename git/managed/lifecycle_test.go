@@ -1126,6 +1126,25 @@ func TestRemoveWorktreeFromDiskPrunesWhenPathAlreadyGone(t *testing.T) {
 	assert.NotContains(list, dest, "stale worktree entry pruned")
 }
 
+func TestRemoveWorktreeFromDiskPrunesWhenLinkedParentAlreadyGone(t *testing.T) {
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	dest := filepath.Join(link, "group", "wt")
+	lifecycleGit(t, repo, "worktree", "add", "-b", "feature", dest)
+	require.NoError(t, os.RemoveAll(filepath.Dir(dest)))
+
+	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot: repo, Path: dest, Branch: "feature",
+	})
+
+	require.NoError(t, err)
+	assert.NotContains(t, lifecycleGit(t, repo, "worktree", "list", "--porcelain"), "refs/heads/feature")
+}
+
 func TestRemoveWorktreeFromDiskRejectsMismatchedStaleRegistration(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
