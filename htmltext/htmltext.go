@@ -1,13 +1,18 @@
 // Package htmltext converts HTML to plain text for display and search.
 //
-// Paragraphs are separated by blank lines, table rows by line breaks, and
-// cells by tabs. Text in pre elements keeps its whitespace, and images become
-// their alt text. Scripts, styles, page titles, and templates are left
-// out. Text hidden by CSS or the hidden attribute is kept.
+// A blank line separates paragraphs. A line break separates table rows and
+// other blocks, such as headings and list items, and a tab separates table
+// cells. Runs of whitespace become one space, except inside pre elements.
+// Images become their alt text.
 //
-// The HTML parser returns an error beyond 512 nested elements. A template
-// in HTML embedded in SVG or MathML can discard the rest of the document.
-// Cells outside a table can run together.
+// The output omits scripts, styles, the page title, templates, iframes, and
+// noscript content. It includes text hidden by CSS or the hidden attribute.
+//
+// Some input has limits:
+//   - Convert returns an error if elements nest more than 512 deep.
+//   - A template element in HTML embedded in SVG or MathML can drop the rest
+//     of the document.
+//   - Text from table cells that aren't inside a table can run together.
 package htmltext
 
 import (
@@ -19,16 +24,20 @@ import (
 	a "golang.org/x/net/html/atom"
 )
 
-// Options controls how Convert renders HTML.
+// Options controls what Convert includes in its output.
 type Options struct {
-	// KeepLinks adds each HTTP, HTTPS, or mailto link's address in parentheses
-	// after its text. A link with no text becomes its address, and an address
-	// that matches the text isn't repeated. URLs with a username or password
-	// are left out.
+	// KeepLinks adds a link's address in parentheses after its text. If the
+	// link has no text, the address takes its place. If the text already is the
+	// address, it appears once.
+	//
+	// Only absolute HTTP and HTTPS URLs and mailto links are added. A mailto
+	// link shows just the email address. URLs that contain a username or
+	// password are never added.
 	KeepLinks bool
 }
 
-// Convert returns the readable text of an HTML document or fragment.
+// Convert returns the plain text of an HTML document or fragment. It returns an
+// error if the HTML parser fails.
 func Convert(source string, opts Options) (string, error) {
 	doc, err := html.Parse(strings.NewReader(source))
 	if err != nil {

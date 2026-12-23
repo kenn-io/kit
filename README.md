@@ -21,8 +21,9 @@ behavior, or provider workflows live here.
 
 ## What you can do
 
-- **Turn HTML into plain text.** [`htmltext`](htmltext/) keeps paragraphs,
-  table rows and cells, and image alt text, and can include link addresses.
+- **Turn HTML into plain text.** [`htmltext`](htmltext/) keeps paragraph
+  breaks, table rows and cells, and image alt text. It can also add web and
+  email addresses after link text.
 - **Build agent-aware CLIs.** `agentcli` builds command lines for supported
   coding-agent CLIs, `agenthook` installs hooks into agent harnesses,
   `agentmcp` registers MCP servers in agent configuration files,
