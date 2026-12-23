@@ -34,3 +34,21 @@ func TestReassignedArgument(t *testing.T) {
 	a.True(false)
 	assert.True(target, true)
 }
+
+func TestReassignedByRange(t *testing.T) {
+	a := assert.New(t) // want "testify assertion object must be named assert"
+	for _, t = range []*testing.T{{}} {
+		a.True(false)
+		assert.True(t, true)
+	}
+}
+
+func TestReassignedParameter(t *testing.T) {
+	real := t
+	t = &testing.T{}
+	assert.True(t, true)
+	t = real
+	assert.True(t, true)
+	assert.True(t, true)
+	assert.True(t, false) // want "test has 4 direct testify package calls"
+}

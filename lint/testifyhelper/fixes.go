@@ -49,7 +49,7 @@ func checkNames(pass *analysis.Pass, cursor inspector.Cursor, fixes fixRanges) {
 			continue
 		}
 		name := testifyName(pkg.Imported().Path())
-		if name == "" || spec.Name.Name == name {
+		if name == "" || spec.Name.Name == name || spec.Name.Name == "_" {
 			continue
 		}
 		diagnostic := analysis.Diagnostic{Pos: spec.Name.Pos(), Message: "testify import must be named " + name}
@@ -220,7 +220,7 @@ func reportHelper(pass *analysis.Pass, fixes fixRanges, body *ast.BlockStmt, tNa
 			break
 		}
 		arg, ok := call.Args[0].(*ast.Ident)
-		if !ok || arg.Name != tName {
+		if !ok || arg.Name != tName || reassigned(pass, body, identObject(pass, arg)) {
 			insertion = token.NoPos
 			break
 		}
@@ -235,6 +235,34 @@ func reportHelper(pass *analysis.Pass, fixes fixRanges, body *ast.BlockStmt, tNa
 		diagnostic.SuggestedFixes = []analysis.SuggestedFix{{Message: "Create a local " + name + " helper", TextEdits: edits}}
 	}
 	pass.Report(diagnostic)
+}
+
+// reassigned reports whether obj can change after its declaration. A helper keeps
+// the test it was made for, but a package call uses the variable's new value.
+func reassigned(pass *analysis.Pass, root ast.Node, obj types.Object) bool {
+	found := false
+	changes := func(expr ast.Expr) {
+		if ident, ok := expr.(*ast.Ident); ok && pass.TypesInfo.Uses[ident] == obj {
+			found = true
+		}
+	}
+	ast.Inspect(root, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				changes(lhs)
+			}
+		case *ast.RangeStmt:
+			changes(n.Key)
+			changes(n.Value)
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				changes(n.X)
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // expandHelper preserves package access by returning this helper's method
@@ -285,15 +313,8 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 	}
 	edits := []analysis.TextEdit{{Pos: declaration.Pos(), End: declaration.End()}}
 	handled := map[*ast.Ident]bool{}
-	visible := true // The argument and the package, unchanged, at every call.
+	visible := !reassigned(pass, file, identObject(pass, arg)) // The argument and the package, at every call.
 	ast.Inspect(body, func(n ast.Node) bool {
-		if assign, ok := n.(*ast.AssignStmt); ok && assign.Pos() > declaration.Pos() {
-			for _, lhs := range assign.Lhs {
-				if ident, ok := lhs.(*ast.Ident); ok && identObject(pass, ident) == identObject(pass, arg) {
-					visible = false
-				}
-			}
-		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
