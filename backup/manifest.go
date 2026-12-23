@@ -399,7 +399,7 @@ func snapshotIDs(snapshots fs.FS) ([]string, error) {
 	}
 	var ids []string
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), manifestExt) {
+		if !hasRepoFileExt(e.Name(), manifestExt) {
 			continue
 		}
 		ids = append(ids, strings.TrimSuffix(e.Name(), manifestExt))

@@ -2,7 +2,7 @@
 type: Explanation
 title: "Streaming pack I/O"
 description: "Architecture and memory bounds for streaming pack reads and writes."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T13:48:52Z" }
 ---
 
 # Streaming pack I/O
@@ -195,8 +195,12 @@ descriptor retirement and retry behavior; portability jobs cover 32-bit and
 fail-closed unsupported targets.
 
 Isolated macOS/arm64 runs exercised 1 GiB raw and compressible objects through
-direct pack I/O, packstore maintenance and reads, and backup capture, verify,
-and restore. Peak resident memory stayed below 82 MiB. This is evidence that
-heap use is controlled independently of object size, not a default policy
-recommendation; applications must still measure aggregate memory, scratch,
-descriptor, and throughput behavior at their chosen concurrency.
+direct pack I/O and packstore maintenance and reads. Peak resident memory
+stayed below 82 MiB.
+
+Backup needs more, because it now splits large files into 64 MiB chunks. With
+`GOMAXPROCS=3`, one process that captured, pruned, verified, and restored a
+1 GiB file peaked at about 700 MiB on Linux/amd64. Without the prune, a
+macOS/arm64 run peaked at about 450 MiB. Do not set a container limit from
+these numbers. Measure memory, scratch, descriptors, and throughput at your own
+concurrency.
