@@ -12,7 +12,7 @@
 // Some input has limits:
 //   - Convert returns an error if elements nest more than 512 deep.
 //   - Text from table cells that aren't inside a table can run together.
-//   - A self-closing <template/> in HTML embedded in SVG or MathML can hide the rest of the document.
+//   - In a document with a template in HTML embedded in SVG or MathML, table rows inside any template can appear in the output.
 package htmltext
 
 import (
@@ -40,7 +40,7 @@ type Options struct {
 // Convert returns the plain text of an HTML document or fragment. It returns an
 // error if the HTML parser fails.
 func Convert(source string, opts Options) (string, error) {
-	doc, err := html.Parse(strings.NewReader(withoutForeignTemplates(source)))
+	doc, err := parse(source)
 	if err != nil {
 		return "", err
 	}
@@ -49,115 +49,25 @@ func Convert(source string, opts Options) (string, error) {
 	return w.String(), nil
 }
 
-var templateStart = regexp.MustCompile(`(?i)<template[\s\f/>]`)
+var templateTag = regexp.MustCompile(`(?i)<(/?)template([\t\n\f\r />])`)
 
-// The HTML parser stops at an HTML template inside SVG or MathML.
-// Skip those templates before parsing, keeping the original bytes around them.
-func withoutForeignTemplates(source string) string {
-	if !templateStart.MatchString(source) {
-		return source
+// The parser can stop without an error at an HTML template inside SVG or
+// MathML. Retry with ordinary elements only if it missed the final comment.
+func parse(source string) (*html.Node, error) {
+	if !templateTag.MatchString(source) {
+		return html.Parse(strings.NewReader(source))
 	}
-	z := html.NewTokenizer(strings.NewReader(source))
-	var out strings.Builder
-	open, outer := []string{}, []string{} // open svg, math and integration point elements
-	var depth, offset, keep, opening int
-	for {
-		z.AllowCDATA(inForeign(open))
-		kind := z.Next()
-		start := offset
-		offset += len(z.Raw())
-		if kind == html.ErrorToken {
-			if keep == 0 {
-				return source
-			}
-			out.WriteString(source[keep:])
-			return out.String()
-		}
-		if len(open) > 0 && kind == html.SelfClosingTagToken {
-			z.NextIsNotRawText()
-		}
-		if kind != html.StartTagToken && kind != html.EndTagToken && kind != html.SelfClosingTagToken {
-			continue
-		}
-		b, hasAttr := z.TagName()
-		name := string(b)
-		open = breakOut(z, kind, name, hasAttr, open)
-		if kind == html.SelfClosingTagToken {
-			continue
-		}
-		switch name {
-		case "svg", "math", "foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml":
-			if kind == html.EndTagToken {
-				for i := len(open) - 1; i >= 0; i-- {
-					if open[i] == name {
-						open = open[:i]
-						break
-					}
-				}
-			} else if len(open) > 0 || name == "svg" || name == "math" {
-				if name == "title" && inForeign(open) {
-					z.NextIsNotRawText()
-				}
-				open = append(open, name)
-			}
-		case "template":
-			if kind == html.StartTagToken {
-				if depth == 0 {
-					if len(open) == 0 || inForeign(open) {
-						continue
-					}
-					opening, outer, open = start, open, []string{""}
-				}
-				depth++
-			} else if depth > 0 {
-				depth--
-				if depth == 0 {
-					out.WriteString(source[keep:opening])
-					// Keep adjacent text and character references separate.
-					out.WriteString("<!---->")
-					keep, open = offset, outer
-				}
-			}
+	const end = "htmltext-end"
+	doc, err := html.Parse(strings.NewReader(source + "<!--" + end + "-->"))
+	if err != nil {
+		return nil, err
+	}
+	for n := range doc.Descendants() {
+		if n.Type == html.CommentNode && n.Data == end {
+			return doc, nil
 		}
 	}
-}
-
-// inForeign reports whether the innermost open element is SVG or MathML.
-func inForeign(open []string) bool {
-	return len(open) > 0 && (open[len(open)-1] == "svg" || open[len(open)-1] == "math")
-}
-
-// breakOut closes the open SVG and MathML elements if the HTML parser leaves
-// them at this tag.
-func breakOut(z *html.Tokenizer, kind html.TokenType, name string, hasAttr bool, open []string) []string {
-	var leaves bool
-	if kind == html.EndTagToken {
-		leaves = name == "p" || name == "br"
-	} else {
-		leaves = breakoutStart(z, name, hasAttr)
-	}
-	for leaves && inForeign(open) {
-		open = open[:len(open)-1]
-	}
-	return open
-}
-
-func breakoutStart(z *html.Tokenizer, name string, hasAttr bool) bool {
-	switch name {
-	case "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
-		"h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr",
-		"ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var":
-		return true
-	case "font":
-		for hasAttr {
-			var key []byte
-			key, _, hasAttr = z.TagAttr()
-			if k := string(key); k == "color" || k == "face" || k == "size" {
-				return true
-			}
-		}
-	}
-	return false
+	return html.Parse(strings.NewReader(templateTag.ReplaceAllString(source, "<${1}x-template${2}")))
 }
 
 func (w *writer) walk(n *html.Node, pre bool) {
@@ -305,7 +215,7 @@ func destination(raw string) string {
 
 func excluded(n *html.Node) bool {
 	switch n.Data {
-	case "script", "style", "title", "template", "noscript", "iframe", "noembed", "noframes", "rp", "audio", "video", "datalist":
+	case "script", "style", "title", "template", "x-template", "noscript", "iframe", "noembed", "noframes", "rp", "audio", "video", "datalist":
 		return true
 	case "desc", "defs", "metadata", "symbol":
 		return n.Namespace == "svg"

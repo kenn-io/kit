@@ -28,6 +28,7 @@ func TestConvert(t *testing.T) {
 		{"SVG script", "<svg><script><![CDATA[let s = '<script>';]]></script><text>ok</text></svg>", "ok"},
 		{"SVG foreignObject template", "<svg><foreignObject><template></template></foreignObject></svg><p>after</p>", "after"},
 		{"SVG desc template", "<svg><desc><template>hidden</template></desc></svg><p>after</p>", "after"},
+		{"self-closing SVG style before second SVG", "<svg><style/></svg><svg><desc><template></template></desc></svg><p>after</p>", "after"},
 		{"direct SVG template", "<svg><template><p>visible</p></template></svg><p>after</p>", "visible\n\nafter"},
 		{"direct MathML template", "<math><template><p>visible</p></template></math><p>after</p>", "visible\n\nafter"},
 		{"self-closing script before template", "<svg><desc><script href='a.js'/><template></template></desc></svg><p>after</p>", ""},
