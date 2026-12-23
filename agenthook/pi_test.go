@@ -120,13 +120,16 @@ await fire("tool_call", { toolName: "bash", toolCallId: "2", input: { command: "
 await fire("tool_call", { toolName: "read", toolCallId: "3", input: {} });
 await fire("tool_result", { toolName: "bash", toolCallId: "2", input: {}, content: [], isError: false });
 await fire("tool_result", { toolName: "read", toolCallId: "3", input: {}, content: [{ type: "text", text: "no such file" }], isError: true });
-await fire("tool_call", { toolName: "bash", toolCallId: "4", input: { command: "rm -rf /" } }, { mode: "print" });`)
+await fire("tool_result", { toolName: "bash", toolCallId: "5", input: {}, content: [], isError: false });
+await fire("tool_call", { toolName: "bash", toolCallId: "4", input: { command: "rm -rf /" } }, { mode: "print" });
+await fire("turn_end", answer("", { toolResults: [{}] }));
+await fire("turn_end", answer("done"));`)
 
 	assert.Equal(t, []map[string]any{
 		{"tool_call": map[string]any{"block": true, "reason": "not allowed"}},
-		{"sent": "one finding", "display": false, "deliverAs": "steer"},
-	}, result)
-	assert.Equal(t, "pre Bash\npre Bash\npost 2\nfailed no such file\n", log)
+		{"sent": "one finding\n\none finding", "display": false, "deliverAs": "steer"},
+	}, result, "Pi delivers one message per turn, so all tools share one")
+	assert.Equal(t, "pre Bash\npre Bash\npost 2\nfailed no such file\npost 5\n", log)
 }
 
 // Pi blocks a tool whose handler throws, so a hook command that was uninstalled
