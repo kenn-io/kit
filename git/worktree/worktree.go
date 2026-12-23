@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
+	gitenv "go.kenn.io/kit/git/env"
 )
 
 // Worktree is a temporary linked worktree. Call Close when finished.
@@ -367,8 +368,19 @@ func withCheckoutLineEndings(ctx context.Context, runner gitcmd.Runner, root str
 	user := runner
 	user.NullGlobalConfig = false
 	user.NoSystemConfig = false
+	// Keep only the variables that choose the config files. The others could
+	// point git at another repository.
+	user.StripEnv = false
+	user.Env = gitenv.StripAll(runner.Env)
+	for _, entry := range runner.Env {
+		switch key, _, _ := strings.Cut(entry, "="); key {
+		case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM":
+			user.Env = append(user.Env, entry)
+		}
+	}
 	for _, key := range []string{"core.autocrlf", "core.eol"} {
-		out, err := user.Output(ctx, root, "config", "--get", key)
+		// A key without a value means true.
+		out, err := user.Output(ctx, root, "config", "--type=bool-or-str", "--get", key)
 		if gitcmd.IsExitCode(err, 1) {
 			continue
 		}

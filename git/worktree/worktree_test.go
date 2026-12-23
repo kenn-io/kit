@@ -124,11 +124,28 @@ func TestApplyPatchFromSubfolderKeepsWholePatch(t *testing.T) {
 }
 
 func TestApplyPatchToCRLFCheckoutFromUserConfig(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[core]\n\tautocrlf = true\n"), 0o600))
+	for _, tc := range []struct{ name, file, config string }{
+		{"home", ".gitconfig", "[core]\n\tautocrlf = true\n"},
+		{"chosen file", "chosen", "[core]\n\tautocrlf = true\n"},
+		{"key without value", ".gitconfig", "[core]\n\tautocrlf\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("XDG_CONFIG_HOME", home)
+			config := filepath.Join(home, tc.file)
+			require.NoError(t, os.WriteFile(config, []byte(tc.config), 0o600))
+			if tc.file == "chosen" {
+				t.Setenv("GIT_CONFIG_GLOBAL", config)
+			}
+			testApplyPatchToCRLFCheckout(t)
+		})
+	}
+}
+
+func testApplyPatchToCRLFCheckout(t *testing.T) {
+	t.Helper()
 	repo := gittest.NewRepoWithCommit(t)
 	repo.WriteFile("base.txt", "changed\n")
 	patch, _, err := repo.RunRaw("diff", "--binary")
