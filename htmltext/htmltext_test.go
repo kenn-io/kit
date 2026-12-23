@@ -15,6 +15,7 @@ func TestConvert(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
 		{"custom template element", "<x-template>visible</x-template>", "visible"},
 		{"template before unfinished comment", "<p>a</p><template><p>secret</template><p>ok</p><!-- unclosed", "a\n\nok"},
+		{"literal applet example", svg + "<p>&lt;applet data-htmltext-example&gt;</p>", "<applet data-htmltext-example>"},
 		{"literal template in textarea", svg + "<textarea><Template></template></textarea>", "<Template></template>"},
 		{"literal template in alt", svg + `<img alt="<template>">`, "<template>"},
 		{"literal template in plaintext", svg + "<plaintext><template>", "<template>"},
