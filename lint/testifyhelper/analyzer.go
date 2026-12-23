@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/inspector"
 )
 
 // Analyzer enforces canonical testify names. Local helpers are optional.
@@ -15,9 +17,10 @@ var Analyzer = New(false)
 // assert and require. Canonical import and assertion-object names are always checked.
 func New(requireHelpers bool) *analysis.Analyzer {
 	a := &analysis.Analyzer{
-		Name: "testifyhelper",
-		Doc:  "enforces canonical testify names and optionally requires local assertion helpers",
-		Run:  func(pass *analysis.Pass) (any, error) { return run(pass, requireHelpers) },
+		Name:     "testifyhelper",
+		Doc:      "enforces canonical testify names and optionally requires local assertion helpers",
+		Requires: []*analysis.Analyzer{inspect.Analyzer},
+		Run:      func(pass *analysis.Pass) (any, error) { return run(pass, requireHelpers) },
 	}
 	a.Flags.BoolVar(&requireHelpers, "require-helpers", requireHelpers, "require local assert and require helpers for repeated package calls")
 	return a
@@ -29,8 +32,10 @@ const (
 )
 
 func run(pass *analysis.Pass, requireHelpers bool) (any, error) {
-	for _, file := range pass.Files {
-		checkNames(pass, file)
+	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	for cursor := range insp.Root().Children() {
+		file := cursor.Node().(*ast.File)
+		checkNames(pass, cursor)
 		if !requireHelpers || !strings.HasSuffix(pass.Fset.Position(file.Pos()).Filename, "_test.go") {
 			continue
 		}
@@ -44,15 +49,12 @@ func run(pass *analysis.Pass, requireHelpers bool) (any, error) {
 			analyzeBody(pass, fn.Body, fn.Type.Params.List[0].Names[0].Name, imports)
 		}
 
-		ast.Inspect(file, func(n ast.Node) bool {
-			lit, ok := n.(*ast.FuncLit)
-			if !ok || !isTestLikeFuncType(lit.Type, imports.testing) {
-				return true
+		for c := range cursor.Preorder((*ast.FuncLit)(nil)) {
+			lit := c.Node().(*ast.FuncLit)
+			if isTestLikeFuncType(lit.Type, imports.testing) {
+				analyzeBody(pass, lit.Body, lit.Type.Params.List[0].Names[0].Name, imports)
 			}
-			paramName := lit.Type.Params.List[0].Names[0].Name
-			analyzeBody(pass, lit.Body, paramName, imports)
-			return true
-		})
+		}
 	}
 
 	return nil, nil
@@ -129,11 +131,10 @@ func analyzeBody(pass *analysis.Pass, body *ast.BlockStmt, tName string, imports
 	var assertCallPositions []ast.Node
 	var requireCallPositions []ast.Node
 
-	var visit func(ast.Node)
-	visit = func(n ast.Node) {
+	visit := func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.FuncLit:
-			return
+			return false
 		case *ast.AssignStmt:
 			for i, rhs := range node.Rhs {
 				if i >= len(node.Lhs) {
@@ -173,20 +174,11 @@ func analyzeBody(pass *analysis.Pass, body *ast.BlockStmt, tName string, imports
 			}
 		}
 
-		ast.Inspect(n, func(child ast.Node) bool {
-			if child == nil || child == n {
-				return true
-			}
-			if _, ok := child.(*ast.FuncLit); ok {
-				return false
-			}
-			visit(child)
-			return false
-		})
+		return true
 	}
 
 	for _, stmt := range body.List {
-		visit(stmt)
+		ast.Inspect(stmt, visit)
 	}
 
 	total := len(assertCallPositions) + len(requireCallPositions)

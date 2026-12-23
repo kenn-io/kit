@@ -28,6 +28,7 @@ import (
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/types/typeutil"
 
+	"go.kenn.io/kit/lint/internal/astutil"
 	"go.kenn.io/kit/lint/internal/calltarget"
 )
 
@@ -39,7 +40,7 @@ func New(allow []string) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name:     "literaltimeout",
 		Doc:      "reports inline constant budgets for context deadlines and HTTP clients outside tests",
-		Requires: []*analysis.Analyzer{inspect.Analyzer},
+		Requires: []*analysis.Analyzer{inspect.Analyzer, calltarget.Analyzer},
 		Run: func(pass *analysis.Pass) (any, error) {
 			if !slices.Contains(allow, pass.Pkg.Path()) {
 				check(pass, allow)
@@ -57,7 +58,7 @@ func New(allow []string) *analysis.Analyzer {
 func check(pass *analysis.Pass, allow []string) {
 	root := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector).Root()
 	info := pass.TypesInfo
-	targets := calltarget.New(root, info)
+	targets := calltarget.Of(pass)
 	report := func(c inspector.Cursor, budget ast.Expr) {
 		if budget == nil || !inlineConstant(info, budget) || strings.HasSuffix(pass.Fset.PositionFor(budget.Pos(), false).Filename, "_test.go") {
 			return
@@ -133,11 +134,10 @@ func clientBudget(info *types.Info, lit *ast.CompositeLit) ast.Expr {
 	if ptr, ok := typ.(*types.Pointer); ok {
 		typ = types.Unalias(ptr.Elem())
 	}
-	named, ok := typ.(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "net/http" || named.Obj().Name() != "Client" {
+	if !astutil.IsNamed(typ, "net/http", "Client") {
 		return nil
 	}
-	fields := named.Underlying().(*types.Struct)
+	fields := typ.Underlying().(*types.Struct)
 	for i, elt := range lit.Elts {
 		if kv, ok := elt.(*ast.KeyValueExpr); ok {
 			if kv.Key.(*ast.Ident).Name == "Timeout" {

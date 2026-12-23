@@ -71,11 +71,31 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   guards this, `BenchmarkAnalyzers` tracks per-analyzer cost on kit, and
   `kennlint profile` splits a consumer's run between its packages and its
   dependencies.
-- `sqlscanners` builds SSA only for packages declaring an exported function
-  with a parameter that can receive rows (`mayHoldRows`): a row type, a type
-  converted from one, or any interface with `Err() error` except
+- `sqlscanners` builds SSA only for functions with a parameter that can
+  receive rows (`mayHoldRows`) whose body selects something named `Err` or
+  names another scanner, and only in packages where one of those is exported
+  (`scannerBodies`). A new way for a function to count as a scanner must also
+  widen that filter.
+- `mayHoldRows` accepts a row type, a type converted from one, or any
+  interface with `Err() error` except
   `context.Context`. Do not narrow interfaces by their other methods; a
   defined row type can add any method.
+- `benchtest` walks a test only when the test or a helper it reaches contains
+  a construct that can lead to a report (`triggers.go`). A new diagnostic
+  must set a trigger, or tests that only contain it are skipped silently.
+- In `benchtest`, `walkLoop` reuses the last settled iteration while an outer
+  loop is simulated; without that, work doubles per nesting level. Walker
+  code whose effect differs when the same code is walked twice from the same
+  state must increment `funcChecker.unrepeatable`.
+- `wallState` copies share their maps. Every method that writes them calls
+  `own` first.
+- Data that several analyzers need belongs in an internal analyzer that they
+  require and that returns it as its result, as `internal/bubble` and
+  `internal/calltarget` do. The driver then builds it once per package. Such
+  an analyzer must not be required by one that declares facts, which would run
+  it on every dependency.
+- Do not ask `astutil.IsTestFile` about every node. `astutil.PreorderFiles`
+  skips whole files.
 - Diagnostic strings are asserted in fixture `// want` comments; change both
   together.
 - `errcollapse` and `logdrop` report only an error the function really

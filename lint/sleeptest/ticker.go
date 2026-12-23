@@ -185,11 +185,7 @@ func isTimeTicker(typ types.Type) bool {
 		return false
 	}
 	ptr, ok := typ.Underlying().(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Ticker"
+	return ok && astutil.IsNamed(ptr.Elem(), "time", "Ticker")
 }
 
 func isTimeChan(typ types.Type) bool {
@@ -197,9 +193,5 @@ func isTimeChan(typ types.Type) bool {
 		return false
 	}
 	ch, ok := typ.Underlying().(*types.Chan)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ch.Elem()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Time"
+	return ok && astutil.IsNamed(ch.Elem(), "time", "Time")
 }

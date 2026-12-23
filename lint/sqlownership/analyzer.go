@@ -30,8 +30,8 @@ type (
 )
 
 // scanners exports scanner facts. Facts make it run on every dependency, so
-// it does not require buildssa: it builds SSA itself, and only for packages
-// that declare an exported function taking rows.
+// it does not require buildssa: it builds SSA itself, and only for functions
+// that may check rows passed to them.
 var scanners = &analysis.Analyzer{
 	Name: "sqlscanners", Doc: "Summarizes functions that check SQL rows iteration errors",
 	Requires:   []*analysis.Analyzer{ctrlflow.Analyzer},
@@ -73,29 +73,23 @@ func extend(base *analysis.Analyzer, iteration bool) *analysis.Analyzer {
 type summaries map[*ssa.Function]map[int]bool
 
 func exportScanners(pass *analysis.Pass) (any, error) {
-	if declaresScanner(pass) {
-		prog := ssa.NewProgram(pass.Fset, ssa.BuilderMode(0))
-		prog.SetNoReturn(pass.ResultOf[ctrlflow.Analyzer].(*ctrlflow.CFGs).NoReturn)
-		for _, p := range pass.Pkg.Imports() {
-			prog.CreatePackage(p, nil, nil, true)
+	lookup := func(obj *types.Func) []int {
+		var fact scannerFact
+		if pass.ImportObjectFact(obj, &fact) {
+			return fact.Parameters
 		}
-		pkg := prog.CreatePackage(pass.Pkg, pass.Files, pass.TypesInfo, false)
-		pkg.Build()
+		return nil
+	}
+	if bodies := scannerBodies(pass, lookup); bodies != nil {
+		pkg := buildBodies(pass, bodies)
 		// The source functions in source order, as buildssa lists them.
 		var funcs []*ssa.Function
 		for _, file := range pass.Files {
 			for _, decl := range file.Decls {
-				if decl, ok := decl.(*ast.FuncDecl); ok {
-					funcs = appendWithAnons(funcs, prog.FuncValue(pass.TypesInfo.Defs[decl.Name].(*types.Func)))
+				if decl, ok := decl.(*ast.FuncDecl); ok && bodies[decl] {
+					funcs = appendWithAnons(funcs, pkg.Prog.FuncValue(pass.TypesInfo.Defs[decl.Name].(*types.Func)))
 				}
 			}
-		}
-		lookup := func(obj *types.Func) []int {
-			var fact scannerFact
-			if pass.ImportObjectFact(obj, &fact) {
-				return fact.Parameters
-			}
-			return nil
 		}
 		scans := summarize(funcs, lookup)
 		for _, fn := range funcs {
@@ -123,6 +117,54 @@ func exportScanners(pass *analysis.Pass) (any, error) {
 	return known, nil
 }
 
+// buildBodies builds SSA for the listed functions only. The package's other
+// functions are declared without a body, and its variables are not initialized.
+func buildBodies(pass *analysis.Pass, bodies map[*ast.FuncDecl]bool) *ssa.Package {
+	info := *pass.TypesInfo
+	info.InitOrder = nil
+	info.FileVersions = make(map[*ast.File]string, len(pass.Files))
+	files := make([]*ast.File, len(pass.Files))
+	for i, file := range pass.Files {
+		trimmed := *file
+		trimmed.Decls = make([]ast.Decl, len(file.Decls))
+		for j, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && !bodies[fn] {
+				declared := *fn
+				declared.Body = nil
+				decl = &declared
+			}
+			trimmed.Decls[j] = decl
+		}
+		files[i] = &trimmed
+		if version, ok := pass.TypesInfo.FileVersions[file]; ok {
+			info.FileVersions[&trimmed] = version
+		}
+	}
+	// Without BareInits the package initializer calls those of all imports,
+	// so SSA for every import would have to exist.
+	prog := ssa.NewProgram(pass.Fset, ssa.BareInits)
+	prog.SetNoReturn(pass.ResultOf[ctrlflow.Analyzer].(*ctrlflow.CFGs).NoReturn)
+	used := map[*types.Package]bool{}
+	for decl := range bodies {
+		ast.Inspect(decl, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				if obj := pass.TypesInfo.Uses[id]; obj != nil {
+					used[obj.Pkg()] = true
+				}
+			}
+			return true
+		})
+	}
+	for _, p := range pass.Pkg.Imports() {
+		if used[p] {
+			prog.CreatePackage(p, nil, nil, true)
+		}
+	}
+	pkg := prog.CreatePackage(pass.Pkg, files, &info, false)
+	pkg.Build()
+	return pkg
+}
+
 func appendWithAnons(funcs []*ssa.Function, fn *ssa.Function) []*ssa.Function {
 	funcs = append(funcs, fn)
 	for _, anon := range fn.AnonFuncs {
@@ -131,23 +173,80 @@ func appendWithAnons(funcs []*ssa.Function, fn *ssa.Function) []*ssa.Function {
 	return funcs
 }
 
-// declaresScanner reports whether the package declares an exported function
-// or method with a parameter that can receive rows. Only those can carry a
-// fact another package uses; packages without one skip SSA construction.
-func declaresScanner(pass *analysis.Pass) bool {
-	for _, obj := range pass.TypesInfo.Defs {
-		fn, ok := obj.(*types.Func)
-		if !ok || !fn.Exported() {
-			continue
-		}
-		sig := fn.Signature()
-		if recv := sig.Recv(); recv != nil && mayHoldRows(recv.Type()) {
-			return true
-		}
-		for param := range sig.Params().Variables() {
-			if mayHoldRows(param.Type()) {
-				return true
+// scannerBodies returns the functions that may check rows passed to them, or
+// nil when none of them is exported. Only an exported one can carry a fact
+// another package uses, so other packages skip SSA construction.
+//
+// A function qualifies when a parameter can receive rows and its body selects
+// something named Err, or names a function that is itself a scanner. Without
+// either there is no call that checks the parameter.
+func scannerBodies(pass *analysis.Pass, lookup func(*types.Func) []int) map[*ast.FuncDecl]bool {
+	names := map[*ast.FuncDecl]map[*types.Func]bool{}
+	bodies := map[*ast.FuncDecl]bool{}
+	scanners := map[*types.Func]bool{}
+	exported := false
+	add := func(decl *ast.FuncDecl) {
+		bodies[decl] = true
+		obj := pass.TypesInfo.Defs[decl.Name].(*types.Func)
+		scanners[obj] = true
+		exported = exported || obj.Exported()
+	}
+	for _, file := range pass.Files {
+		for _, decl := range file.Decls {
+			decl, ok := decl.(*ast.FuncDecl)
+			if !ok || decl.Body == nil || !takesRows(pass.TypesInfo.Defs[decl.Name].(*types.Func).Signature()) {
+				continue
 			}
+			local, checks := map[*types.Func]bool{}, false
+			ast.Inspect(decl.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.SelectorExpr:
+					checks = checks || n.Sel.Name == "Err"
+				case *ast.Ident:
+					if fn, ok := pass.TypesInfo.Uses[n].(*types.Func); ok {
+						fn = fn.Origin()
+						if fn.Pkg() == pass.Pkg {
+							local[fn] = true
+						} else {
+							checks = checks || len(lookup(fn)) > 0
+						}
+					}
+				}
+				return !checks
+			})
+			if checks {
+				add(decl)
+			} else if len(local) > 0 {
+				names[decl] = local
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for decl, local := range names {
+			for fn := range local {
+				if scanners[fn] {
+					add(decl)
+					delete(names, decl)
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	if !exported {
+		return nil
+	}
+	return bodies
+}
+
+func takesRows(sig *types.Signature) bool {
+	if recv := sig.Recv(); recv != nil && mayHoldRows(recv.Type()) {
+		return true
+	}
+	for param := range sig.Params().Variables() {
+		if mayHoldRows(param.Type()) {
+			return true
 		}
 	}
 	return false

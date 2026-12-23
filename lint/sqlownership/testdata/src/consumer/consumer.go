@@ -69,3 +69,21 @@ func LocalPtr(ctx context.Context, db *sql.DB) error {
 	defer rows.Close()
 	return readPtr(scanner.Ptr(rows))
 }
+
+func Chained(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "SELECT value FROM items")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return scanner.Chained(rows)
+}
+
+func Closure(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "SELECT value FROM items")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return scanner.Closure(rows)
+}

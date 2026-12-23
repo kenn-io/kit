@@ -25,6 +25,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 
+	"go.kenn.io/kit/lint/internal/astutil"
 	"go.kenn.io/kit/lint/internal/sqlmask"
 )
 
@@ -150,13 +151,16 @@ var Analyzer = &analysis.Analyzer{
 
 func run(pass *analysis.Pass) (any, error) {
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	inspect.Preorder([]ast.Node{(*ast.BasicLit)(nil)}, func(n ast.Node) {
-		lit := n.(*ast.BasicLit)
-		if lit.Kind != token.STRING || strings.HasSuffix(pass.Fset.Position(lit.Pos()).Filename, "_test.go") {
+	astutil.PreorderFiles(pass, inspect, false, []ast.Node{(*ast.BasicLit)(nil)}, func(c inspector.Cursor) {
+		lit := c.Node().(*ast.BasicLit)
+		if lit.Kind != token.STRING {
 			return
 		}
 		value, err := strconv.Unquote(lit.Value)
 		if err != nil {
+			return
+		}
+		if !astutil.MayContainFold(value, "create") && !astutil.MayContainFold(value, "alter") {
 			return
 		}
 		if !sqlDDLKeyword.MatchString(sqlmask.Mask(value, true)) {

@@ -7,6 +7,7 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/ast/inspector"
 )
 
 func testifyName(path string) string {
@@ -21,7 +22,8 @@ func testifyName(path string) string {
 }
 
 // checkNames resolves objects so unrelated variables named req or asrt are ignored.
-func checkNames(pass *analysis.Pass, file *ast.File) {
+func checkNames(pass *analysis.Pass, cursor inspector.Cursor) {
+	file := cursor.Node().(*ast.File)
 	for _, spec := range file.Imports {
 		if spec.Name == nil {
 			continue
@@ -37,26 +39,26 @@ func checkNames(pass *analysis.Pass, file *ast.File) {
 		edits := renameObject(pass, file, pkg, name)
 		pass.Report(analysis.Diagnostic{Pos: spec.Name.Pos(), Message: "testify import must be named " + name, SuggestedFixes: []analysis.SuggestedFix{{Message: "Use canonical testify import name", TextEdits: edits}}})
 	}
-	ast.Inspect(file, func(n ast.Node) bool {
-		ident, ok := n.(*ast.Ident)
+	check := func(expr ast.Expr) {
+		ident, ok := expr.(*ast.Ident)
 		if !ok {
-			return true
+			return
 		}
 		obj, ok := pass.TypesInfo.Defs[ident].(*types.Var)
 		if !ok {
-			return true
+			return
 		}
 		ptr, ok := obj.Type().(*types.Pointer)
 		if !ok {
-			return true
+			return
 		}
 		named, ok := ptr.Elem().(*types.Named)
-		if !ok || named.Obj().Pkg() == nil || named.Obj().Name() != "Assertions" {
-			return true
+		if !ok || named.Obj().Name() != "Assertions" || named.Obj().Pkg() == nil {
+			return
 		}
 		name := testifyName(named.Obj().Pkg().Path())
 		if name == "" || ident.Name == name {
-			return true
+			return
 		}
 		edits, needsExpansion := expandHelper(pass, file, obj, name)
 		if !needsExpansion {
@@ -67,8 +69,31 @@ func checkNames(pass *analysis.Pass, file *ast.File) {
 			diagnostic.SuggestedFixes = []analysis.SuggestedFix{{Message: "Use canonical testify helper name", TextEdits: edits}}
 		}
 		pass.Report(diagnostic)
-		return true
-	})
+	}
+	// These are the only nodes that declare variables.
+	for c := range cursor.Preorder((*ast.AssignStmt)(nil), (*ast.RangeStmt)(nil), (*ast.ValueSpec)(nil), (*ast.Field)(nil)) {
+		switch n := c.Node().(type) {
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				for _, lhs := range n.Lhs {
+					check(lhs)
+				}
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				check(n.Key)
+				check(n.Value)
+			}
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				check(name)
+			}
+		case *ast.Field:
+			for _, name := range n.Names {
+				check(name)
+			}
+		}
+	}
 }
 
 func renameObject(pass *analysis.Pass, file *ast.File, obj types.Object, name string) []analysis.TextEdit {

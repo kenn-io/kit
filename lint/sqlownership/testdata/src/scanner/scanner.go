@@ -61,3 +61,16 @@ func ReadExt(it interface {
 type Ptr *sql.Rows
 
 func ReadPtr(p Ptr) error { return (*sql.Rows)(p).Err() }
+
+// Chained reaches the check only through an unexported function that is
+// declared later and names Err only through another one.
+func Chained(rows *sql.Rows) error { return middle(rows) }
+
+func middle(rows *sql.Rows) error { return last(rows) }
+func last(rows *sql.Rows) error   { return rows.Err() }
+
+// Closure passes the rows to a function literal that checks them.
+func Closure(rows *sql.Rows) error {
+	check := func(r *sql.Rows) error { return r.Err() }
+	return check(rows)
+}

@@ -37,14 +37,14 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "logdrop",
 	Doc:      "reports error branches that only log the error before the function reports success",
-	Requires: []*analysis.Analyzer{inspect.Analyzer},
+	Requires: []*analysis.Analyzer{inspect.Analyzer, calltarget.Analyzer},
 	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
 	root := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector).Root()
 	info := pass.TypesInfo
-	targets := calltarget.New(root, info)
+	targets := calltarget.Of(pass)
 	for branch := range root.Preorder((*ast.IfStmt)(nil)) {
 		stmt := branch.Node().(*ast.IfStmt)
 		v := errbranch.CheckedError(info, stmt.Cond)

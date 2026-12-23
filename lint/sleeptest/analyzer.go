@@ -57,7 +57,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "sleeptest",
 	Doc:      "reports time.Sleep in test files outside a testing/synctest bubble",
-	Requires: []*analysis.Analyzer{inspect.Analyzer},
+	Requires: []*analysis.Analyzer{inspect.Analyzer, bubble.Analyzer},
 	Run:      run,
 }
 
@@ -88,17 +88,14 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
-	inBubble := bubble.Checker(pass, inspect)
+	inBubble := bubble.Of(pass).Contains
 	if Tickers {
 		checkTickerWaits(pass, inspect, func(n ast.Node) bool {
 			return (helperPackage || astutil.IsTestFile(pass, n)) && !inBubble(n)
 		})
 	}
-	inspect.Preorder([]ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
+	preorderChecked(pass, inspect, helperPackage, []ast.Node{(*ast.CallExpr)(nil)}, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		if !helperPackage && !astutil.IsTestFile(pass, call) {
-			return
-		}
 		switch {
 		case astutil.IsPackageFunc(pass, call, "time", "Sleep"):
 			if !inBubble(call) {
@@ -112,6 +109,16 @@ func run(pass *analysis.Pass) (any, error) {
 	})
 
 	return nil, nil
+}
+
+// preorderChecked visits every file of a helper package, and only the test
+// files of another package.
+func preorderChecked(pass *analysis.Pass, inspect *inspector.Inspector, helperPackage bool, nodeTypes []ast.Node, visit func(ast.Node)) {
+	if helperPackage {
+		inspect.Preorder(nodeTypes, visit)
+	} else {
+		astutil.PreorderFiles(pass, inspect, true, nodeTypes, func(c inspector.Cursor) { visit(c.Node()) })
+	}
 }
 
 func isHelperPackage(name string) bool {
