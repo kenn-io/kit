@@ -107,6 +107,10 @@ func DefaultDir() (string, error) {
 // ErrNotFound.
 // Startup follows ctx's deadline, or waits at most two minutes without one.
 // A started server continues loading after ctx is canceled.
+//
+// The URL is valid only while that server process runs, because a new one
+// usually gets another port. Call Endpoint again after an
+// embedclient.TransportError.
 func Endpoint(ctx context.Context, opts Options) (string, error) {
 	return endpoint(ctx, opts, "http://127.0.0.1:11434", 2*time.Minute)
 }
@@ -167,6 +171,19 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	exited := make(chan error, 1)
 	manager.FindFunc = func(ctx context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
 		rec, info, ok, err := discovery.Find(ctx)
+		// A server that is stopping closes its listener before it removes its
+		// record and releases the owner lock. Wait for that, then start a new one.
+		for errors.Is(err, daemon.ErrDaemonUnreachable) {
+			held, probeErr := ownerHeld(ctx, manager.Store)
+			if probeErr != nil {
+				return rec, info, ok, errors.Join(err, probeErr)
+			}
+			// Look again even without a holder: it can have stopped since the last look.
+			rec, info, ok, err = discovery.Find(ctx)
+			if !held {
+				break
+			}
+		}
 		if err == nil && !ok {
 			held, probeErr := ownerHeld(ctx, manager.Store)
 			if probeErr != nil {
@@ -189,11 +206,16 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if joining {
 			return nil
 		}
+		// Keep the last log. It can hold the reason that server crashed.
+		if err := os.Rename(path, path+".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("keep previous embeddings log: %w", err)
+		}
 		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600)
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
-		args := []string{"--data-dir", opts.DataDir, "--listen", "127.0.0.1:0"}
+		// Leave --listen out: a flag would override the user's configured address.
+		args := []string{"--data-dir", opts.DataDir}
 		if wantDefault != "" {
 			args = append(args, "--model", wantDefault)
 		}

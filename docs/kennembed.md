@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-18T18:55:28Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T13:54:42Z" }
 ---
 
 # Installing the local embedding server
@@ -86,7 +86,7 @@ Clients name a text model in the `model` field of `/v1/embeddings` or `/v1/embed
 1. **Default aliases:** `nomic-embed-text`, `nomic-embed-text:latest`, and `nomic-embed-text:v1.5` always resolve to `nomic-ai/nomic-embed-text-v1.5-GGUF:F16`. No setting changes what they mean, so two clients that send the same name get vectors from the same model. To use another model, name it in the request, or set a default model (below).
 2. **Hugging Face reference (`<user>/<repo>[:quant]`):** Resolved and downloaded through `llama.cpp`'s own `libllama-common` downloader (`common/download.h` and `common/hf-cache.h` at `b13171`) via a small C shim library (`libkennembed-hf`) shipped beside `libllama`. Behavior—quant tag resolution, default quant selection, split GGUFs, SHA-256 verification, and cache layout—matches `llama-server -hf` identically. A model fetched by `llama-server -hf X` is found offline by `kennembed`, and vice versa.
 3. **Local file path (any extension or extensionless):** Any file path on disk (for example `/models/model.gguf`, a split GGUF first shard `model-00001-of-00002.gguf`, or an extensionless Ollama blob `blobs/sha256-<hex>`). Files are identified by the 4-byte `GGUF` magic header rather than by filename extension; non-GGUF files are rejected with a clear error. On Windows, network share paths (`\\server\share\...`, `//server/share/...`) are refused with HTTP 400 before any file access, so a request cannot make the server send your Windows credentials to another machine; copy the model to a local disk instead. Local paths bypass the Hugging Face shim completely and require no network.
-4. **Ollama local store (`ollama:<name>[:tag]`):** Resolves models straight from Ollama's local store, read-only and in place, with no running Ollama server required. Follows Ollama's manifest and name parsing rules (default registry `registry.ollama.ai`, default namespace `library`, implicit `:latest` tag, `hf.co/...` names, `manifests-v2` and legacy `manifests`, `application/vnd.ollama.image.model` layer, and `blobs/sha256-<hex>`). Reads `OLLAMA_MODELS` and defaults to `~/.ollama/models`. `kennembed` never writes to, locks, or copies into Ollama's store. Non-GGUF model layers (such as safetensors or MLX weights) are rejected with a clear error.
+4. **Ollama local store (`ollama:<name>[:tag]`):** Resolves models straight from Ollama's local store, read-only and in place, with no running Ollama server required. Follows Ollama's manifest and name parsing rules (default registry `registry.ollama.ai`, default namespace `library`, implicit `:latest` tag, `hf.co/...` names, `manifests-v2` and legacy `manifests`, `application/vnd.ollama.image.model` layer, and `blobs/sha256-<hex>`). Reads `OLLAMA_MODELS` and defaults to `~/.ollama/models`. Ollama's Linux service runs as its own user and stores models in `/usr/share/ollama/.ollama/models`; set `OLLAMA_MODELS` to that folder for `kennembed`, and make sure your user can read it. `kennembed` never writes to, locks, or copies into Ollama's store. Non-GGUF model layers (such as safetensors or MLX weights) are rejected with a clear error.
 
 ### Use Nemotron 3.5 Embed for text search
 
@@ -95,7 +95,7 @@ Pick one of these community GGUFs and use it for both indexing your documents an
 | Model reference | Text download | Full dimensions |
 |---|---:|---:|
 | [`W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M`](https://huggingface.co/W4D/Nemotron-3.5-Embed-1B-GGUF/tree/bc2dc582c91bacdbaa58c31b9302ad2ccb4bc970) | 749 MB | 2,048 |
-| [`W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`](https://huggingface.co/W4D/Nemotron-3.5-Embed-8B-GGUF/tree/08d9bfb2e938fa0eb1e5d71edca79e52ab64be50) | 4.90 GB | 4,096 |
+| [`maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`](https://huggingface.co/maternion/Nemotron-3.5-Embed-8B-GGUF) | 4.90 GB | 4,096 |
 
 Kennembed downloads the model on your first request, and the server log shows which device loads it. To fetch the model ahead of time for offline use, run `kennembed --resolve-model W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M`, then repeat with `--offline` to confirm the cache is ready.
 
@@ -112,7 +112,7 @@ To try it out, send this request to `POST /v1/embeddings`. Start searches with `
 }
 ```
 
-Compare the first vector with each passage using cosine similarity. The account recovery passage should score higher. On Linux with a Radeon 8060S and Vulkan, Kennembed v0.1.0 returned scores of 0.685 and 0.076 for 1B, and 0.682 and 0.095 for 8B. Use the ranking as your check. Exact scores can vary by device.
+Compare the first vector with each passage using cosine similarity. The account recovery passage should score higher. On Linux with a Radeon 8060S and Vulkan, Kennembed v0.1.0 returned scores of 0.685 and 0.076 for 1B. Use the ranking as your check. Exact scores can vary by device.
 
 Keep each input within the 32,768-token limit NVIDIA documents for [1B](https://huggingface.co/nvidia/Nemotron-3.5-Embed-1B-BF16#input) and [8B](https://huggingface.co/nvidia/Nemotron-3.5-Embed-8B-BF16#input). Check that limit yourself, since these GGUFs report 262,144.
 

@@ -482,6 +482,52 @@ func verifyPack(bundle string, pack GPUPack, verifyContent bool) (string, error)
 	return filepath.Join(packDir, pack.Library), nil
 }
 
+// ReusePack installs pack into bundle from another version's bundle beside it,
+// which saves a large download when both pin the same archives. It hard-links
+// the verified files, so removing either bundle leaves the other complete. It
+// reports false when no copy can be reused. The caller holds the install lock.
+func ReusePack(ctx context.Context, bundle string, pack GPUPack) bool {
+	versions := filepath.Dir(bundle)
+	entries, err := os.ReadDir(versions)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		other := filepath.Join(versions, entry.Name())
+		if other == filepath.Clean(bundle) {
+			continue
+		}
+		if _, err := VerifyPack(other, pack); err != nil {
+			continue
+		}
+		return linkPack(ctx, other, bundle, pack) == nil
+	}
+	return false
+}
+
+func linkPack(ctx context.Context, from, bundle string, pack GPUPack) (err error) {
+	source := GPUPackDir(from, pack.Name)
+	files, err := os.ReadDir(source)
+	if err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(bundle, ".pack-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(stage)) }()
+	staged := filepath.Join(stage, pack.Name)
+	if err := safefileio.EnsurePrivateDir(staged); err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := os.Link(filepath.Join(source, file.Name()), filepath.Join(staged, file.Name())); err != nil {
+			return err
+		}
+	}
+	return publishPackDir(ctx, bundle, staged, GPUPackDir(bundle, pack.Name), pack)
+}
+
 // DownloadAndExtractPack atomically downloads every pinned archive in pack
 // (verifying exact size and SHA-256 via atomicfile before rename), extracts
 // needed native shared libraries into a staging directory, writes a verified

@@ -253,6 +253,55 @@ func TestEndpointJoinStartup(t *testing.T) {
 	}
 }
 
+func TestEndpointReplacesStoppingServer(t *testing.T) {
+	opts, ollama, _, ready := startupFixture(t, http.StatusOK)
+	ready()
+	log := filepath.Join(opts.DataDir, "kennembed.log")
+	require.NoError(t, os.WriteFile(log, []byte("why the last server crashed"), 0o600))
+	// The stopping server still has its lock and record but answers nobody.
+	store := daemon.RuntimeStore{Dir: opts.DataDir, Prefix: Service}
+	unlock, err := store.AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	release := sync.OnceFunc(unlock)
+	t.Cleanup(release)
+	probed := make(chan struct{}, 1)
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+			select {
+			case probed <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	record, err := store.Write(daemon.NewRuntimeRecord(Service, Version, daemon.Endpoint{Network: daemon.NetworkTCP, Address: listener.Addr().String()}))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := endpoint(ctx, opts, ollama, 0); done <- err }()
+
+	select {
+	case <-probed:
+	case err := <-done:
+		require.FailNow(t, "returned before the server stopped", "%v", err)
+	}
+	require.NoError(t, os.Remove(record))
+	release()
+
+	require.NoError(t, <-done)
+	previous, err := os.ReadFile(log + ".1")
+	require.NoError(t, err)
+	assert.Equal(t, "why the last server crashed", string(previous))
+}
+
 type endpointResult struct {
 	url string
 	err error
@@ -345,9 +394,9 @@ func TestMain(m *testing.M) {
 func runServer(args []string) int {
 	flags := pflag.NewFlagSet("server", pflag.ContinueOnError)
 	dir := flags.String("data-dir", "", "")
-	listen := flags.String("listen", "", "")
+	listen := flags.String("listen", "127.0.0.1:0", "")
 	modelFlag := flags.String("model", "", "")
-	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) || *listen != "127.0.0.1:0" {
+	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) || flags.Changed("listen") {
 		return 2
 	}
 	if *modelFlag != "" {

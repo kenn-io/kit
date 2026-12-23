@@ -76,7 +76,7 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 		}},
 	}
 	planner := func(_ context.Context, bundle string) (packPlan, error) {
-		return planPacksFromList(bundle, []embedassets.GPUPack{pack}), nil
+		return planPacksFromList(t.Context(), bundle, []embedassets.GPUPack{pack}), nil
 	}
 
 	noPrompt, err := installWithPackPlanner(t.Context(), InstallOptions{DataDir: dir}, server.Client(), nil, []embedassets.Asset{modelAsset}, planner)
@@ -129,6 +129,17 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackCached}, inst.GPUPack)
 	assert.Equal(t, 1, hits)
+
+	// An update to another bundle version reuses the pack without a download.
+	older := filepath.Join(dir, "bin", "v0.0.1")
+	require.NoError(t, os.Mkdir(older, 0o700))
+	require.NoError(t, os.Rename(filepath.Join(pinned, "packs"), filepath.Join(older, "packs")))
+	inst, err = installWithPackPlanner(t.Context(), InstallOptions{DataDir: dir}, server.Client(), nil, []embedassets.Asset{modelAsset}, planner)
+	require.NoError(t, err)
+	assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackCached}, inst.GPUPack)
+	assert.Equal(t, 1, hits)
+	_, err = embedassets.VerifyPack(older, pack)
+	require.NoError(t, err, "the older version keeps its pack")
 }
 
 func makePackWheelFixture(t *testing.T) (libName string, wheelBytes []byte, wheelDigest string) {
@@ -205,7 +216,7 @@ func TestInstallUnreadableOptionalPackReusesBaseInstall(t *testing.T) {
 		if err := ctx.Err(); err != nil {
 			return packPlan{}, err
 		}
-		return planPacksFromList(bundle, []embedassets.GPUPack{pack}), nil
+		return planPacksFromList(t.Context(), bundle, []embedassets.GPUPack{pack}), nil
 	}
 
 	// With downloads disabled (Confirm == nil), the complete base installation must still be reused.
@@ -246,7 +257,7 @@ func TestInstallFailedOptionalGGUFStillInstallsGPUPack(t *testing.T) {
 		}},
 	}
 	planner := func(_ context.Context, b string) (packPlan, error) {
-		return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
+		return planPacksFromList(t.Context(), b, []embedassets.GPUPack{pack}), nil
 	}
 
 	var reports [][2]int64
@@ -303,7 +314,7 @@ func TestInstallProgressCountsAndDropsGPUPackBytes(t *testing.T) {
 				}},
 			}
 			planner := func(_ context.Context, b string) (packPlan, error) {
-				return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
+				return planPacksFromList(t.Context(), b, []embedassets.GPUPack{pack}), nil
 			}
 
 			var confirms []int64
