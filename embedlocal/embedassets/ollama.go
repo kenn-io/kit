@@ -245,7 +245,7 @@ func ResolveOllamaModel(modelsDir, ref string) (string, error) {
 	manifestPath, err := findOllamaManifestPath(modelsDir, name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("ollama model %q not found in %s", strings.TrimPrefix(ref, OllamaPrefix), modelsDir)
+			return "", fmt.Errorf("ollama model %q not found in %s; set OLLAMA_MODELS if Ollama stores its models elsewhere", strings.TrimPrefix(ref, OllamaPrefix), modelsDir)
 		}
 		return "", err
 	}

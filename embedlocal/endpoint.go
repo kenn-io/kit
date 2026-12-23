@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/fslink"
+	"go.kenn.io/kit/internal/renamebusy"
 )
 
 // Service identifies the shared embeddings server and its runtime records.
@@ -107,6 +108,10 @@ func DefaultDir() (string, error) {
 // ErrNotFound.
 // Startup follows ctx's deadline, or waits at most two minutes without one.
 // A started server continues loading after ctx is canceled.
+//
+// The URL is valid only while that server process runs, because a new one
+// usually gets another port. Call Endpoint again after an
+// embedclient.TransportError.
 func Endpoint(ctx context.Context, opts Options) (string, error) {
 	return endpoint(ctx, opts, "http://127.0.0.1:11434", 2*time.Minute)
 }
@@ -149,8 +154,13 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			return info.Version == Version
 		},
 	}
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = time.Until(deadline)
+	}
 	if opts.Executable == "" {
-		rec, _, ok, err := manager.Find(ctx)
+		findCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		rec, _, ok, err := findSettled(findCtx, manager)
 		if err != nil {
 			return "", err
 		}
@@ -163,10 +173,14 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	defer cancel(nil)
 	path := filepath.Join(opts.DataDir, "kennembed.log")
 	discovery := manager
-	joining, current := false, false
+	// joining means another process holds the owner lock. waiting and launched
+	// tell how this call's start went: it left it to that process, or it ran
+	// its own server.
+	joining, waiting, launched, current := false, false, false, false
 	exited := make(chan error, 1)
+	var start func(context.Context) error
 	manager.FindFunc = func(ctx context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
-		rec, info, ok, err := discovery.Find(ctx)
+		rec, info, ok, err := findSettled(ctx, discovery)
 		if err == nil && !ok {
 			held, probeErr := ownerHeld(ctx, manager.Store)
 			if probeErr != nil {
@@ -179,6 +193,14 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 					return rec, info, ok, err
 				}
 				joining, current = true, true
+			} else if joining && !launched {
+				// That server was stopping, or failed to start. Take over.
+				joining, current = false, false
+				if waiting {
+					if err = start(ctx); err != nil {
+						cancel(err)
+					}
+				}
 			} else if err = startupFailure(joining, exited); err != nil {
 				cancel(err)
 			}
@@ -187,13 +209,30 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	}
 	manager.Start = func(ctx context.Context) error {
 		if joining {
+			waiting = true
 			return nil
 		}
-		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600)
+		return start(ctx)
+	}
+	start = func(ctx context.Context) error {
+		launched = true
+		// Keep the last log: it can hold the reason that server crashed. When
+		// another process blocks the rename, the new server appends to it.
+		if info, err := os.Lstat(path); err == nil && info.Size() > 0 {
+			wait := renamebusy.DefaultTimeout
+			if deadline, ok := ctx.Deadline(); ok {
+				wait = min(wait, time.Until(deadline)/4) // Leave time for the start.
+			}
+			if wait > 0 { // Replace would otherwise retry without a limit.
+				_ = renamebusy.Replace(path, path+".1", wait)
+			}
+		}
+		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
-		args := []string{"--data-dir", opts.DataDir, "--listen", "127.0.0.1:0"}
+		// Leave --listen out: a flag would override the user's configured address.
+		args := []string{"--data-dir", opts.DataDir}
 		if wantDefault != "" {
 			args = append(args, "--model", wantDefault)
 		}
@@ -214,12 +253,9 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		})
 		return errors.Join(err, log.Close())
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		timeout = time.Until(deadline)
-	}
 	rec, _, err := manager.Ensure(ctx, timeout)
 	if err != nil {
-		if cause := context.Cause(ctx); cause != nil {
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(err, daemon.ErrDaemonUnreachable) {
 			err = cause
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -251,6 +287,32 @@ func probeOllama(ctx context.Context, origin, model string) bool {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode == http.StatusOK
+}
+
+// findSettled looks for a running server. A server that is stopping closes its
+// listener before it removes its record and releases the owner lock, so an
+// unreachable one that still holds the lock is awaited until ctx ends.
+func findSettled(ctx context.Context, m daemon.Manager) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+	var unreachable error
+	for {
+		rec, info, ok, err := m.Find(ctx)
+		if !errors.Is(err, daemon.ErrDaemonUnreachable) {
+			if err != nil && ctx.Err() != nil {
+				// Keep the PID and address of the server that never answered.
+				err = errors.Join(unreachable, err)
+			}
+			return rec, info, ok, err
+		}
+		unreachable = err
+		held, probeErr := ownerHeld(ctx, m.Store)
+		if probeErr != nil {
+			return rec, info, ok, errors.Join(err, probeErr)
+		}
+		if !held {
+			// It can have stopped since the last look.
+			return m.Find(ctx)
+		}
+	}
 }
 
 func ownerHeld(ctx context.Context, store daemon.RuntimeStore) (bool, error) {

@@ -32,13 +32,13 @@ func probeBundleGPU(ctx context.Context, bundle string) (embedgpu.Report, error)
 	return report, nil
 }
 
-func planPacksFromList(bundle string, packs []embedassets.GPUPack) packPlan {
+func planPacksFromList(ctx context.Context, bundle string, packs []embedassets.GPUPack) packPlan {
 	var plan packPlan
 	for _, pack := range packs {
 		// PacksForModel selects at most one pack per workload.
 		plan.result = GPUPackResult{Name: pack.Name, Status: GPUPackCached}
 		installed, err := embedassets.PackInstalled(bundle, pack, true)
-		if err != nil || !installed {
+		if (err != nil || !installed) && !embedassets.ReusePack(ctx, bundle, pack) {
 			// An unreadable or corrupt optional pack counts as unavailable so
 			// it does not block reuse of a complete base installation.
 			// embedassets.VerifyPack still rejects it before GPU use.

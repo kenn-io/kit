@@ -39,6 +39,16 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, got.DownloadBytes)
 
+	t.Setenv("KIT_EMBEDLOCAL_TEST_BAD_CONFIG", "1")
+	_, err = Inspect(t.Context(), opts)
+	require.ErrorContains(t, err, "kennembed.toml: unknown key")
+	_, err = Install(t.Context(), InstallOptions{DataDir: dir, Model: Granite30MModel, Confirm: func(context.Context, int64) (bool, error) {
+		require.FailNow(t, "a config error must not ask for a download")
+		return false, nil
+	}})
+	require.ErrorContains(t, err, "kennembed.toml: unknown key")
+	t.Setenv("KIT_EMBEDLOCAL_TEST_BAD_CONFIG", "")
+
 	// The cached model is reported found only after the hang, so the 0 above
 	// becomes the model size only if the check is cut off.
 	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "1")

@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -151,7 +152,8 @@ func defaultPackPlanner(model string) func(context.Context, string) (packPlan, e
 			// Bundles without --probe-gpu still provide base inference.
 			return packPlan{result: GPUPackResult{Status: GPUPackFailed, Err: fmt.Errorf("probe GPU: %w", err)}}, nil
 		}
-		return planPacksFromList(bundle, embedassets.PacksForModel(model, report)), nil
+		// Reusing a pack can take a while; do not report a canceled one as done.
+		return planPacksFromList(ctx, bundle, embedassets.PacksForModel(model, report)), ctx.Err()
 	}
 }
 
@@ -161,7 +163,8 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 
 // textModelMissing reports whether the text model ref still needs downloading.
 // Without a ready bundle it always does; otherwise the installed server looks
-// for it offline. Only a canceled ctx is an error.
+// for it offline. A canceled ctx is an error, and so is exit status 2, which
+// kennembed uses for usage and configuration errors.
 func textModelMissing(
 	ctx context.Context,
 	resolve func(ctx context.Context, executable, ref string, offline bool) error,
@@ -172,6 +175,9 @@ func textModelMissing(
 		return true, nil
 	}
 	if err := resolve(ctx, executable, ref, true); err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
+			return false, err
+		}
 		return true, ctx.Err()
 	}
 	return false, nil

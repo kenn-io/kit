@@ -11,7 +11,8 @@
 // returns ErrNotFound so the caller can install it with app-owned consent.
 // Without a caller deadline, startup waits at most two minutes. A detached
 // startup continues loading after cancellation, and later callers can join it.
-// Startup diagnostics live in kennembed.log in the shared data directory.
+// Startup diagnostics live in kennembed.log in the shared data directory;
+// kennembed.log.1 holds the log of the server before it.
 // For a built-in server endpoint, use BatchItems and RequestTimeout when the
 // user has not set their own values. When kennembed runs text on the CPU, it
 // sends Kit-Batch-Items: 1 and Kit's client lowers its batch size to one input

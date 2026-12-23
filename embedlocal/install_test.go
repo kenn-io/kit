@@ -982,7 +982,7 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 		}},
 	}
 	planner := func(_ context.Context, b string) (packPlan, error) {
-		return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
+		return planPacksFromList(t.Context(), b, []embedassets.GPUPack{pack}), nil
 	}
 
 	t.Run("succeeds with network blocked for bundle, face models, and GPU pack", func(t *testing.T) {
@@ -1045,6 +1045,10 @@ func runResolveModelHelper(args []string) int {
 	ref := flags.String("resolve-model", "", "")
 	offline := flags.Bool("offline", false, "")
 	if flags.Parse(args) != nil || *ref == "" {
+		return 2
+	}
+	if os.Getenv("KIT_EMBEDLOCAL_TEST_BAD_CONFIG") != "" {
+		fmt.Fprintln(os.Stderr, "kennembed.toml: unknown key")
 		return 2
 	}
 	cacheDir := os.Getenv("KIT_EMBEDLOCAL_TEST_CACHE")
@@ -1314,7 +1318,7 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 			}},
 		}
 		planner := func(_ context.Context, b string) (packPlan, error) {
-			return planPacksFromList(b, []embedassets.GPUPack{pack}), nil
+			return planPacksFromList(t.Context(), b, []embedassets.GPUPack{pack}), nil
 		}
 		var confirms []int64
 		var prefetches []string
