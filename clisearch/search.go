@@ -17,6 +17,7 @@ type field struct {
 
 type document struct {
 	result Result
+	names  []string
 	fields [5]field
 }
 
@@ -33,7 +34,8 @@ type document struct {
 // under the root. Options.Skip excludes only a node. The parent path field
 // omits the searched root's command path.
 // Nonpositive limits, nil roots and empty queries return a non-nil empty slice;
-// limits above 20 are capped at 20. Ties sort by canonical command path.
+// limits above 20 are capped at 20. Ties sort commands whose name or alias is a
+// query word first, then by canonical command path.
 func Search(root *cobra.Command, query string, limit int, opts Options) []Result {
 	results := make([]Result, 0)
 	if root == nil || limit <= 0 {
@@ -51,9 +53,21 @@ func Search(root *cobra.Command, query string, limit int, opts Options) []Result
 			order = append(order, i)
 		}
 	}
+	queryWords := words(query)
+	named := func(i int) bool {
+		return slices.ContainsFunc(docs[i].names, func(name string) bool { return slices.Contains(queryWords, strings.ToLower(name)) })
+	}
 	slices.SortFunc(order, func(a, b int) int {
 		if scores[a] != scores[b] {
 			if scores[a] > scores[b] {
+				return -1
+			}
+			return 1
+		}
+		// "telemetry on" names one of two equal commands, although "on" is a
+		// stop word and adds no score.
+		if namesA := named(a); namesA != named(b) {
+			if namesA {
 				return -1
 			}
 			return 1
@@ -102,7 +116,7 @@ const flagField = 4
 func indexCommand(root, cmd *cobra.Command) document {
 	usage := *cmd
 	usage.DisableFlagsInUseLine = true
-	doc := document{result: Result{
+	doc := document{names: append([]string{cmd.Name()}, cmd.Aliases...), result: Result{
 		Command: cmd.CommandPath(), Summary: strings.Join(strings.Fields(cmd.Short), " "),
 		Usage: usage.UseLine(),
 	}}

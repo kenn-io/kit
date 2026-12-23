@@ -12,17 +12,21 @@ import (
 // candidates are deduplicated separately. This deliberately small English fold
 // also preserves Unicode words; punctuation never becomes search syntax.
 func tokens(text string) []string {
-	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	out := make([]string, 0, len(words))
-	for _, word := range words {
+	split := words(text)
+	out := make([]string, 0, len(split))
+	for _, word := range split {
 		if lexical.IsStopWord(word) {
 			continue
 		}
 		out = append(out, fold(word))
 	}
 	return out
+}
+
+func words(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 }
 
 func fold(word string) string {
