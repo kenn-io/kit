@@ -173,8 +173,12 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	defer cancel(nil)
 	path := filepath.Join(opts.DataDir, "kennembed.log")
 	discovery := manager
-	joining, current := false, false
+	// joining means another process holds the owner lock. waiting and launched
+	// tell how this call's start went: it left it to that process, or it ran
+	// its own server.
+	joining, waiting, launched, current := false, false, false, false
 	exited := make(chan error, 1)
+	var start func(context.Context) error
 	manager.FindFunc = func(ctx context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
 		rec, info, ok, err := findSettled(ctx, discovery)
 		if err == nil && !ok {
@@ -189,6 +193,14 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 					return rec, info, ok, err
 				}
 				joining, current = true, true
+			} else if joining && !launched {
+				// That server was stopping, or failed to start. Take over.
+				joining, current = false, false
+				if waiting {
+					if err = start(ctx); err != nil {
+						cancel(err)
+					}
+				}
 			} else if err = startupFailure(joining, exited); err != nil {
 				cancel(err)
 			}
@@ -197,8 +209,13 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	}
 	manager.Start = func(ctx context.Context) error {
 		if joining {
+			waiting = true
 			return nil
 		}
+		return start(ctx)
+	}
+	start = func(ctx context.Context) error {
+		launched = true
 		// Keep the last log: it can hold the reason that server crashed. When
 		// another process blocks the rename, the new server appends to it.
 		if info, err := os.Lstat(path); err == nil && info.Size() > 0 {
@@ -273,24 +290,23 @@ func probeOllama(ctx context.Context, origin, model string) bool {
 }
 
 // findSettled looks for a running server. A server that is stopping closes its
-// listener before it removes its record and releases the owner lock. Once one
-// was unreachable, findSettled waits for the lock or a new server until ctx ends.
+// listener before it removes its record and releases the owner lock, so an
+// unreachable one that still holds the lock is awaited until ctx ends.
 func findSettled(ctx context.Context, m daemon.Manager) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
 	var unreachable error
 	for {
 		rec, info, ok, err := m.Find(ctx)
-		if errors.Is(err, daemon.ErrDaemonUnreachable) {
-			unreachable = err
-		} else if ok || err != nil || unreachable == nil || incompatibleServer(ctx, m) != nil {
-			if !ok && unreachable != nil && ctx.Err() != nil {
+		if !errors.Is(err, daemon.ErrDaemonUnreachable) {
+			if err != nil && ctx.Err() != nil {
 				// Keep the PID and address of the server that never answered.
-				err = errors.Join(unreachable, cmp.Or(err, ctx.Err()))
+				err = errors.Join(unreachable, err)
 			}
 			return rec, info, ok, err
 		}
+		unreachable = err
 		held, probeErr := ownerHeld(ctx, m.Store)
 		if probeErr != nil {
-			return rec, info, ok, errors.Join(unreachable, probeErr)
+			return rec, info, ok, errors.Join(err, probeErr)
 		}
 		if !held {
 			// It can have stopped since the last look.
