@@ -1,8 +1,9 @@
 // Package htmltext converts HTML to plain text for display and search.
 //
 // A blank line separates paragraphs. A line break separates table rows and
-// other blocks, such as headings and list items, and a tab separates table
-// cells. Runs of whitespace become one space, except inside pre elements.
+// other blocks, such as headings and list items. Tabs separate table cells
+// unless a cell ends with a quoted line, which gets a line break instead.
+// Runs of whitespace become one space, except inside pre elements.
 // Images become their alt text. Each blockquote adds "> " to the start of
 // every line it contains.
 //
@@ -15,8 +16,7 @@
 //   - A template element in HTML embedded in SVG or MathML can drop the rest
 //     of the document.
 //   - Text from table cells that aren't inside a table can run together.
-//   - A blockquote inside a table cell can leave "> " in the middle of a line,
-//     or mark the next cell's text on that line as quoted.
+//   - A blockquote in a later table cell can leave "> " in the middle of a line.
 package htmltext
 
 import (
@@ -142,12 +142,32 @@ func (w *writer) row(n *html.Node, pre bool) {
 			cells = append(cells, c.String())
 		}
 	}
-	if joined := strings.TrimRight(strings.Join(cells, "\t"), "\t"); joined != "" {
+	if joined := joinCells(cells); joined != "" {
 		w.line(1)
 		w.flush()
 		w.WriteString(joined)
 		w.line(1)
 	}
+}
+
+func joinCells(cells []string) string {
+	for len(cells) > 0 && cells[len(cells)-1] == "" {
+		cells = cells[:len(cells)-1]
+	}
+	var row strings.Builder
+	for i, cell := range cells {
+		row.WriteString(cell)
+		if i == len(cells)-1 {
+			break
+		}
+		last := cell[strings.LastIndexByte(cell, '\n')+1:]
+		if strings.HasPrefix(last, "> ") {
+			row.WriteByte('\n')
+		} else {
+			row.WriteByte('\t')
+		}
+	}
+	return row.String()
 }
 
 func (w *writer) line(n int) {
