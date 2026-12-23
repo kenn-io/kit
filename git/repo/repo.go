@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -188,6 +189,7 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
 			// The folder may exist again, but it is not a worktree any more.
 			currentBranch = ""
+			detached = slices.DeleteFunc(detached, func(path string) bool { return path == currentPath })
 		} else if line == "" && currentPath != "" {
 			if currentBranch != "" {
 				entries = append(entries, entry{currentPath, currentBranch})

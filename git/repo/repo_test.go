@@ -89,7 +89,15 @@ func TestWorktreePathForBranchReportsRebaseAndBisect(t *testing.T) {
 	feature.Run("bisect", "start", "HEAD", "HEAD~2")
 	_, _, err = WorktreePathForBranch(t.Context(), repo.Root, "feature")
 	require.ErrorContains(t, err, "feature is being rebased or bisected in "+feature.Root)
-	_, ok, err := WorktreePathForBranch(t.Context(), repo.Root, "other")
+
+	// Git finds the enclosing checkout from a recreated worktree folder.
+	stale := filepath.Join(repo.Root, "stale")
+	repo.Run("worktree", "add", "--detach", stale)
+	require.NoError(t, os.RemoveAll(stale))
+	require.NoError(t, os.Mkdir(stale, 0o755))
+	repo.Run("bisect", "start")
+	repo.Checkout("-b", "other")
+	_, ok, err := WorktreePathForBranch(t.Context(), repo.Root, "main")
 	require.NoError(t, err)
 	require.False(t, ok)
 }
