@@ -52,9 +52,11 @@ func Convert(source string, opts Options) (string, error) {
 	return w.String(), nil
 }
 
-var templateTag = regexp.MustCompile(`(?i)(</?)(template[\t\n\f\r />])`)
-var markedTemplateTag = regexp.MustCompile(`(?i)(</?)applet data-htmltext-(template[\t\n\f\r />])`)
-var foreignTag = regexp.MustCompile(`(?i)<(svg|math)[\t\n\f\r />]`)
+var (
+	templateTag       = regexp.MustCompile(`(?i)(</?)(template[\t\n\f\r />])`)
+	markedTemplateTag = regexp.MustCompile(`(?i)(</?)applet data-htmltext-(template[\t\n\f\r />])`)
+	foreignTag        = regexp.MustCompile(`(?i)<(svg|math)[\t\n\f\r />]`)
+)
 
 // The parser can stop without an error at an HTML template inside SVG or
 // MathML. Retry only if it missed the final comment.
