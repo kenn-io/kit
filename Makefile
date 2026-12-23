@@ -24,6 +24,10 @@ lint lint-golangci nilaway: export GOWORK := off
 # kit analyzers, nilaway, workflow checks, and Markdown metadata.
 lint: lint-config-check lint-golangci nilaway lint-workflows lint-frontmatter
 
+.PHONY: clean
+clean:
+	rm -f custom-gcl
+
 # custom-gcl builds golangci-lint with the plugins in .custom-gcl.yml
 # (the kit analyzers from ./lint/gclplugin and nilaway). golangci-lint keeps
 # the build cached and skips it when nothing changed.
