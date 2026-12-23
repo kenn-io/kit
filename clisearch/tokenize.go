@@ -31,7 +31,7 @@ func fold(word string) string {
 		word = word[:len(word)-3] + "y"
 	case len(word) > 4 && (strings.HasSuffix(word, "ches") || strings.HasSuffix(word, "shes") || strings.HasSuffix(word, "xes") || strings.HasSuffix(word, "zes") || strings.HasSuffix(word, "sses") || strings.HasSuffix(word, "oes")):
 		word = word[:len(word)-2]
-	case len(word) > 2 && strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss") && !strings.HasSuffix(word, "us") && !strings.HasSuffix(word, "is"):
+	case len(word) > 3 && strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss") && !strings.HasSuffix(word, "us") && !strings.HasSuffix(word, "is"):
 		word = word[:len(word)-1]
 	}
 	inflected := false
@@ -87,6 +87,10 @@ func expand(query string, synonyms map[string][]string) [][]candidate {
 	for _, word := range words {
 		alternatives := append(slices.Clone(genericSynonyms[word]), extra[word]...)
 		alternatives = append(alternatives, word)
+		if len(word) == 3 && word[2] == 's' {
+			// "prs" can mean "pr", but "dns" and the prefix "res" are words of their own.
+			alternatives = append(alternatives, word[:2])
+		}
 		slices.Sort(alternatives)
 		alternatives = slices.Compact(alternatives)
 		group := make([]candidate, 0, len(alternatives))

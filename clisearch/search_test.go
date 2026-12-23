@@ -60,6 +60,9 @@ func TestSearchFields(t *testing.T) {
 		{"prefix", "migrat", "tool migrate", func(root *cobra.Command) { root.AddCommand(runnable("migrate", "")) }},
 		{"case punctuation", "REVIEW!!!", "tool review", func(root *cobra.Command) { root.AddCommand(runnable("review", "")) }},
 		{"plural", "comments", "tool comment", func(root *cobra.Command) { root.AddCommand(runnable("comment", "")) }},
+		{"short plural", "prs", "tool review", func(root *cobra.Command) { root.AddCommand(runnable("review", "Review a pr")) }},
+		{"short prefix is no plural", "res", "tool restore", func(root *cobra.Command) { root.AddCommand(runnable("restore", "")) }},
+		{"ied suffix", "copied", "tool copy", func(root *cobra.Command) { root.AddCommand(runnable("copy", "")) }},
 		{"add gerund", "adding", "tool add", func(root *cobra.Command) { root.AddCommand(runnable("add", "")) }},
 		{"add past tense", "added", "tool add", func(root *cobra.Command) { root.AddCommand(runnable("add", "")) }},
 		{"ing suffix", "running", "tool run", func(root *cobra.Command) { root.AddCommand(runnable("run", "")) }},
@@ -211,14 +214,6 @@ func TestSearchPrefixThresholdAndStopWords(t *testing.T) {
 		assert.Empty(t, clisearch.Search(root, query, 5, clisearch.Options{}), query)
 	}
 	require.Len(t, clisearch.Search(root, "mig", 5, clisearch.Options{}), 1)
-}
-
-func TestSearchFoldsShortWords(t *testing.T) {
-	root := &cobra.Command{Use: "tool"}
-	root.AddCommand(runnable("review", "Review a pr"), runnable("show", "Show an account ID"), runnable("copy", "Duplicate a file"))
-	for query, want := range map[string]string{"prs": "tool review", "ids": "tool show", "copied": "tool copy"} {
-		assert.Equal(t, []string{want}, paths(clisearch.Search(root, query, 5, clisearch.Options{})), query)
-	}
 }
 
 func TestSearchSynonyms(t *testing.T) {

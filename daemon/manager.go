@@ -83,14 +83,18 @@ func (m Manager) Ensure(ctx context.Context, timeout time.Duration) (RuntimeReco
 			return rec, info, nil
 		}
 		// A lookup that the deadline cut short says nothing about the daemon.
-		if ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil {
 			lastErr = err
 		}
 		select {
 		case <-ctx.Done():
 			err := ctx.Err()
 			if errors.Is(err, context.DeadlineExceeded) {
-				err = fmt.Errorf("daemon failed to start within %s: %w", timeout, err)
+				within := "within " + timeout.String()
+				if limit, _ := ctx.Deadline(); limit.Before(deadline) {
+					within = "before the caller's deadline"
+				}
+				err = fmt.Errorf("daemon failed to start %s: %w", within, err)
 				if lastErr != nil {
 					err = fmt.Errorf("%w; last check: %w", err, lastErr)
 				}
