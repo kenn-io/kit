@@ -216,6 +216,17 @@ func TestSearchPrefixThresholdAndStopWords(t *testing.T) {
 	require.Len(t, clisearch.Search(root, "mig", 5, clisearch.Options{}), 1)
 }
 
+func TestSearchPrefersCommandNamedByStopWord(t *testing.T) {
+	root, group := &cobra.Command{Use: "tool"}, &cobra.Command{Use: "telemetry"}
+	group.AddCommand(runnable("off", "Disable telemetry"), runnable("on", "Enable telemetry"))
+	root.AddCommand(group, runnable("status", "Show status"))
+	assert.Equal(t, []string{"tool telemetry on", "tool telemetry off"}, paths(clisearch.Search(root, "turn telemetry on", 5, clisearch.Options{})))
+	assert.Equal(t, []string{"tool status"}, paths(clisearch.Search(root, "status on disk", 5, clisearch.Options{})))
+
+	root.AddCommand(runnable("copy-from", ""), runnable("copy-to", ""))
+	assert.Equal(t, []string{"tool copy-to", "tool copy-from"}, paths(clisearch.Search(root, "copy-to", 5, clisearch.Options{})))
+}
+
 func TestSearchSynonyms(t *testing.T) {
 	root := &cobra.Command{Use: "tool"}
 	root.AddCommand(runnable("issue", ""), runnable("delete", ""))
