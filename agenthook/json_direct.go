@@ -61,9 +61,9 @@ func planDirectJSONConfig(
 	if err != nil {
 		return nil, false, err
 	}
-	var positions map[string]int
+	var slots hookSlots
 	if hooksObject != nil {
-		positions, err = removeOwnedDirectJSONHooks(hooksObject, owner, path)
+		slots, err = removeOwnedDirectJSONHooks(hooksObject, owner, path)
 		if err != nil {
 			return nil, false, err
 		}
@@ -82,14 +82,7 @@ func planDirectJSONConfig(
 			if err != nil {
 				return nil, false, err
 			}
-			position, replaces := positions[hook.name]
-			if !replaces {
-				position = len(existing)
-			}
-			hooksObject[hook.name] = slices.Insert(existing, position, any(entries[i]))
-			if replaces {
-				positions[hook.name]++
-			}
+			hooksObject[hook.name] = slices.Insert(existing, slots.next(hook.name, len(existing)), any(entries[i]))
 		}
 	}
 	after, err := marshalJSONConfig(root)
@@ -112,10 +105,25 @@ func directJSONVersionOne(value any) bool {
 	return ok && parsed.Cmp(big.NewRat(1, 1)) == 0
 }
 
-// removeOwnedDirectJSONHooks returns the position of the first removed entry for
-// each event, so a reinstall does not move an application's hooks after others.
-func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path string) (map[string]int, error) {
-	positions := map[string]int{}
+// hookSlots holds, for each event, where entries were removed from the list that
+// is left. A reinstall refills them, so it does not move hooks past others.
+type hookSlots map[string][]int
+
+// next returns where to insert the event's next hook into a list of length n.
+func (s hookSlots) next(event string, n int) int {
+	free := s[event]
+	if len(free) == 0 {
+		return n
+	}
+	for i := range free[1:] {
+		free[i+1]++ // The insertion moves the later slots.
+	}
+	s[event] = free[1:]
+	return free[0]
+}
+
+func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path string) (hookSlots, error) {
+	slots := hookSlots{}
 	for event, raw := range hooks {
 		entries, ok := raw.([]any)
 		if !ok {
@@ -130,9 +138,7 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 			}
 			matcher, _ := entry["matcher"].(string)
 			if owner.owns(event, matcher, directText(entry), entry, nil) {
-				if _, found := positions[event]; !found {
-					positions[event] = len(kept)
-				}
+				slots[event] = append(slots[event], len(kept))
 				continue
 			}
 			kept = append(kept, rawEntry)
@@ -143,7 +149,7 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 			hooks[event] = kept
 		}
 	}
-	return positions, nil
+	return slots, nil
 }
 
 // directText reads a direct entry: each of its command, bash and powershell

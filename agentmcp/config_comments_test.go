@@ -168,9 +168,10 @@ func TestEmptyServersSection(t *testing.T) {
 	}{
 		{agentmcp.AgentClaude, `{"theme":"dark","mcpServers":null}`, `"theme"`},
 		{agentmcp.AgentHermes, "mcp_servers:\n  # kata:\n  #   command: kata\nmodel: example\n", "#   command: kata"},
+		{agentmcp.AgentHermes, "mcp_servers: &servers null # disabled\nold: *servers\n", "# disabled"},
 		{agentmcp.AgentCodex, "\ufeffmodel = \"example\"\n", "\ufeffmodel"},
 	} {
-		t.Run(string(tt.agent), func(t *testing.T) {
+		t.Run(string(tt.agent)+tt.keeps, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config")
 			require.NoError(t, os.WriteFile(path, []byte(tt.data), 0o600))
 			for _, changed := range []bool{true, false} {

@@ -773,25 +773,28 @@ func TestPlanInstallCursorUsesNativeDirectEntries(t *testing.T) {
 
 func TestReinstallKeepsHookOrder(t *testing.T) {
 	for agent, initial := range map[Agent]string{
-		AgentCursor: `{"version":1,"hooks":{"stop":[{"command":"mine < in && echo done"}]}}`,
-		AgentHermes: "hooks:\n  pre_verify:\n    - command: mine\n",
+		AgentCursor: `{"version":1,"hooks":{"preToolUse":[{"command":"mine < in && echo done"}]}}`,
+		AgentHermes: "hooks:\n  pre_tool_call:\n    - command: mine\n",
 	} {
 		t.Run(string(agent), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config")
 			require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
-			install := func(app string) Result {
+			install := func(app string, hooks ...Hook) Result {
 				result, err := Install(agent, InstallOptions{
-					ConfigPath: path, Command: "/opt/" + app + " hook", Marker: app + " hook",
-					Hooks: []Hook{{Event: EventStop}},
+					ConfigPath: path, Command: "/opt/" + app + " hook", Marker: app + " hook", Hooks: hooks,
 				})
 				require.NoError(t, err)
 				return result
 			}
-			install("alpha")
-			before := install("beta")
+			first, second := Hook{Event: EventPreToolUse}, Hook{Event: EventPreToolUse, Matcher: ToolBash}
+			install("alpha", first)
+			install("beta", first)
+			// An added hook goes last, so alpha now has hooks before and after beta's.
+			before := install("alpha", first, second)
+			require.True(t, before.Changed)
 
-			assert.False(t, install("alpha").Changed)
-			assert.False(t, install("beta").Changed)
+			assert.False(t, install("alpha", first, second).Changed)
+			assert.False(t, install("beta", first).Changed)
 
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)

@@ -130,10 +130,10 @@ func decodeJSONConfig(path string, data []byte) (map[string]any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var root map[string]any
+	if value, err := hujson.Parse(data); err == nil && !value.IsStandard() {
+		return nil, fmt.Errorf("agent hook config %s has comments or trailing commas, which an install would delete; remove them first", path)
+	}
 	if err := decoder.Decode(&root); err != nil {
-		if value, parseErr := hujson.Parse(data); parseErr == nil && !value.IsStandard() {
-			return nil, fmt.Errorf("agent hook config %s has comments or trailing commas, which an install would delete; remove them first", path)
-		}
 		return nil, fmt.Errorf("decode agent hook config %s: %w", path, err)
 	}
 	if root == nil {

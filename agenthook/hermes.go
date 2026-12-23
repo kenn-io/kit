@@ -108,13 +108,13 @@ func planHermesConfig(
 				retainedEvents[hook.name] = struct{}{}
 			}
 		}
-		positions, err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents)
+		slots, err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents)
 		if err != nil {
 			return nil, false, err
 		}
 		if !uninstall {
 			for _, hook := range hooks {
-				if err := insertHermesHookNode(hooksNode, positions, hook.name, hermesHook{
+				if err := insertHermesHookNode(hooksNode, slots, hook.name, hermesHook{
 					Matcher: hook.matcher,
 					Command: command,
 					Timeout: hook.timeout,
@@ -135,15 +135,13 @@ func planHermesConfig(
 	return after, changed, nil
 }
 
-// removeOwnedHermesHookNodes returns the position of the first removed entry for
-// each event, so a reinstall does not move an application's hooks after others.
 func removeOwnedHermesHookNodes(
 	root *yaml.Node,
 	hooks *yaml.Node,
 	owner *ownership,
 	path string,
 	retainedEvents map[string]struct{},
-) (map[string]int, error) {
+) (hookSlots, error) {
 	type eventPlan struct {
 		event   *yaml.Node
 		entries *yaml.Node
@@ -159,6 +157,9 @@ func removeOwnedHermesHookNodes(
 	for i := 0; i+1 < len(hooks.Content); i += 2 {
 		event := hooks.Content[i]
 		entries := hooks.Content[i+1]
+		if slices.ContainsFunc(plans, func(p eventPlan) bool { return p.event.Value == event.Value }) {
+			return nil, fmt.Errorf("Hermes config %s lists event %q twice", path, event.Value)
+		}
 		resolvedEntries := resolveYAMLAlias(entries)
 		if resolvedEntries == nil || resolvedEntries.Kind != yaml.SequenceNode {
 			if isHermesEventName(event.Value) {
@@ -222,14 +223,15 @@ func removeOwnedHermesHookNodes(
 		materializeAliasesTo(root, affectedNodes, removedNodes)
 	}
 	// Pass 3: apply removals and drop empty unannotated event entries.
-	positions := map[string]int{}
+	slots := hookSlots{}
 	keptPairs := make([]*yaml.Node, 0, len(hooks.Content))
 	for _, p := range plans {
 		if p.removed {
-			positions[p.event.Value] = slices.Index(p.owned, true)
 			kept := make([]*yaml.Node, 0, len(p.entries.Content))
 			for j, entry := range p.entries.Content {
-				if !p.owned[j] {
+				if p.owned[j] {
+					slots[p.event.Value] = append(slots[p.event.Value], len(kept))
+				} else {
 					kept = append(kept, entry)
 				}
 			}
@@ -243,7 +245,7 @@ func removeOwnedHermesHookNodes(
 		keptPairs = append(keptPairs, p.event, p.entries)
 	}
 	hooks.Content = keptPairs
-	return positions, nil
+	return slots, nil
 }
 
 // ownsHermesHook reports whether owner claims a Hermes hook entry.
@@ -290,7 +292,7 @@ func managerFields(agent Agent, hook map[string]any) map[string]any {
 	return hook
 }
 
-func insertHermesHookNode(hooks *yaml.Node, positions map[string]int, event string, hook hermesHook, path string) error {
+func insertHermesHookNode(hooks *yaml.Node, slots hookSlots, event string, hook hermesHook, path string) error {
 	entries := yamlField(hooks, event)
 	if entries == nil {
 		entries = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
@@ -313,14 +315,7 @@ func insertHermesHookNode(hooks *yaml.Node, positions map[string]int, event stri
 	if err := encoded.Encode(hook); err != nil {
 		return fmt.Errorf("encode Hermes hook %q in %s: %w", event, path, err)
 	}
-	position, replaces := positions[event]
-	if !replaces {
-		position = len(entries.Content)
-	}
-	entries.Content = slices.Insert(entries.Content, position, &encoded)
-	if replaces {
-		positions[event]++
-	}
+	entries.Content = slices.Insert(entries.Content, slots.next(event, len(entries.Content)), &encoded)
 	return nil
 }
 
