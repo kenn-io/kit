@@ -105,14 +105,14 @@ type MergeRequestWorktreeOptions struct {
 
 // mergeRequestRemoteTarget describes how to materialize a merge request
 // head locally: the fetch that makes the checkout ref available, the ref
-// the new branch starts at, an optional second fetch that makes upstream
-// tracking possible, and the tracking remote/merge-ref pair.
+// the new branch starts at, and the tracking remote/merge-ref pair. A fork
+// head names its clone URL instead of a remote; the remote is added only when
+// tracking is set up.
 type mergeRequestRemoteTarget struct {
 	checkoutFetch        []string
 	checkoutRef          string
 	temporaryCheckoutRef string
-	trackingFetch        []string
-	trackingRef          string
+	forkCloneURL         string
 	trackingRemote       string
 	trackingMergeRef     string
 }
@@ -211,14 +211,22 @@ func CreateWorktreeFromMergeRequest(
 	}
 	// Fetches and temporary-ref cleanup also write refs in the source repository.
 	ctx = withLifecycleExecution(ctx, isolation.runner, opts.RunGit, opts.RunHook)
-	target, err := prepareMergeRequestRemote(ctx, root, opts)
+	target, err := prepareMergeRequestRemote(opts)
 	if err != nil {
 		return CreateWorktreeResult{}, err
 	}
 
-	if out, err := runLifecycleGit(
-		ctx, root, target.checkoutFetch...,
-	); err != nil {
+	out, err := runLifecycleGit(ctx, root, target.checkoutFetch...)
+	if err != nil && target.temporaryCheckoutRef == "" && missingRemoteRef(out) {
+		// The head branch was deleted, as after a merge. The platform still
+		// serves the head by number, without a branch to track.
+		opts.HeadRepoCloneURL = ""
+		if target, err = prepareMergeRequestRemote(opts); err != nil {
+			return CreateWorktreeResult{}, err
+		}
+		out, err = runLifecycleGit(ctx, root, target.checkoutFetch...)
+	}
+	if err != nil {
 		cleanupErr := clearTemporaryMergeRequestRef(
 			context.WithoutCancel(ctx), root, target.temporaryCheckoutRef,
 		)
@@ -262,24 +270,42 @@ func CreateWorktreeFromMergeRequest(
 			}
 		}
 	}
-	trackingEnabled := opts.Upstream.Action == UpstreamDefault && mode != CheckoutDetached && target.trackingRemote != "" &&
+	trackingEnabled := opts.Upstream.Action == UpstreamDefault && mode != CheckoutDetached &&
 		target.trackingMergeRef != ""
-	if trackingEnabled && len(target.trackingFetch) > 0 {
+	if trackingEnabled && target.forkCloneURL != "" {
+		remote, added, err := ensureFetchRemote(
+			ctx, root, forkRemoteName(target.forkCloneURL), target.forkCloneURL,
+		)
+		if err != nil {
+			return CreateWorktreeResult{}, err
+		}
+		target.trackingRemote = remote
+		trackingRef := "refs/remotes/" + remote + "/" + strings.TrimPrefix(target.trackingMergeRef, "refs/heads/")
 		// The tracking fetch is best-effort: a fork that has vanished
 		// or is unreachable must not block importing via the pull ref.
 		if out, err := runLifecycleGit(
-			ctx, root, target.trackingFetch...,
+			ctx, root, "fetch", "--no-tags", "--no-write-fetch-head",
+			"--no-recurse-submodules", remote,
+			fmt.Sprintf("+%s:%s", target.trackingMergeRef, trackingRef),
 		); err != nil {
+			var removeErr error
+			if added {
+				// A remote that cannot be fetched breaks git fetch --all.
+				// git remote remove would also delete same-named tracking
+				// refs that another worktree's configuration uses.
+				_, removeErr = runLifecycleGit(
+					context.WithoutCancel(ctx), root, "config", "--local", "--remove-section", "remote."+remote,
+				)
+			}
 			if ctx.Err() != nil {
-				return CreateWorktreeResult{}, ctx.Err()
+				return CreateWorktreeResult{}, errors.Join(ctx.Err(), removeErr)
 			}
-			if optionalTrackingFetchUnavailable(out) {
-				trackingEnabled = false
-			} else {
-				return CreateWorktreeResult{}, err
+			if !optionalTrackingFetchUnavailable(out) || removeErr != nil {
+				return CreateWorktreeResult{}, errors.Join(err, removeErr)
 			}
+			trackingEnabled = false
 		} else if trackingOID, resolveErr := resolveMergeRequestOID(
-			ctx, root, target.trackingRef,
+			ctx, root, trackingRef,
 		); resolveErr != nil || !strings.EqualFold(trackingOID, checkoutOID) {
 			if ctx.Err() != nil {
 				return CreateWorktreeResult{}, ctx.Err()
@@ -324,7 +350,7 @@ func CreateWorktreeFromMergeRequest(
 // a dedicated fork remote; heads with no clone URL fetch the pull ref with
 // no tracking.
 func prepareMergeRequestRemote(
-	ctx context.Context, root string, opts MergeRequestWorktreeOptions,
+	opts MergeRequestWorktreeOptions,
 ) (mergeRequestRemoteTarget, error) {
 	headBranch := strings.TrimSpace(opts.HeadBranch)
 	projectRemote := strings.TrimSpace(opts.ProjectRemote)
@@ -373,28 +399,20 @@ func prepareMergeRequestRemote(
 		}, nil
 	}
 
-	preferredName := sanitizeRemoteName(ownerFromCloneURL(cloneURL))
-	if preferredName == "" {
-		preferredName = "mr-head"
-	}
-	remoteName, err := ensureFetchRemote(ctx, root, preferredName, cloneURL)
-	if err != nil {
-		return mergeRequestRemoteTarget{}, err
-	}
 	return mergeRequestRemoteTarget{
 		checkoutFetch:        pullRefFetch,
 		checkoutRef:          pullRef,
 		temporaryCheckoutRef: pullRef,
-		trackingFetch: []string{
-			"fetch", "--no-tags", "--no-write-fetch-head",
-			"--no-recurse-submodules", remoteName,
-			fmt.Sprintf("+refs/heads/%s:refs/remotes/%s/%s",
-				headBranch, remoteName, headBranch),
-		},
-		trackingRef:      "refs/remotes/" + remoteName + "/" + headBranch,
-		trackingRemote:   remoteName,
-		trackingMergeRef: "refs/heads/" + headBranch,
+		forkCloneURL:         cloneURL,
+		trackingMergeRef:     "refs/heads/" + headBranch,
 	}, nil
+}
+
+func forkRemoteName(cloneURL string) string {
+	if name := sanitizeRemoteName(ownerFromCloneURL(cloneURL)); name != "" {
+		return name
+	}
+	return "mr-head"
 }
 
 func temporaryMergeRequestRef(number int) (string, error) {
@@ -549,6 +567,10 @@ func optionalTrackingFetchUnavailable(out []byte) bool {
 	return recognized
 }
 
+func missingRemoteRef(out []byte) bool {
+	return strings.Contains(strings.ToLower(string(out)), "couldn't find remote ref")
+}
+
 func classifyChangeRequestRemoteFailure(
 	out []byte,
 ) (ChangeRequestErrorKind, bool) {
@@ -558,12 +580,17 @@ func classifyChangeRequestRemoteFailure(
 		strings.Contains(lower, "permission denied"),
 		strings.Contains(lower, "could not read username"),
 		strings.Contains(lower, "repository not found"),
+		// Git's own text for a 404 puts the URL in the middle.
+		strings.Contains(lower, "fatal: repository '") && strings.Contains(lower, "' not found"),
 		strings.Contains(lower, "requested url returned error: 401"),
 		strings.Contains(lower, "requested url returned error: 403"):
 		return ChangeRequestAuthentication, true
 	case strings.Contains(lower, "could not resolve host"),
 		strings.Contains(lower, "failed to connect"),
 		strings.Contains(lower, "connection timed out"),
+		strings.Contains(lower, "operation timed out"),
+		strings.Contains(lower, "connection refused"),
+		strings.Contains(lower, "no route to host"),
 		strings.Contains(lower, "network is unreachable"),
 		strings.Contains(lower, "connection reset"),
 		strings.Contains(lower, "recv failure"),
@@ -577,23 +604,23 @@ func classifyChangeRequestRemoteFailure(
 	case strings.Contains(lower, "requested url returned error:"),
 		strings.Contains(lower, "does not appear to be a git repository"),
 		strings.Contains(lower, "could not read from remote repository"),
-		strings.Contains(lower, "couldn't find remote ref"):
+		missingRemoteRef(out):
 		return ChangeRequestInaccessibleHead, true
 	default:
 		return ChangeRequestInaccessibleHead, false
 	}
 }
 
-// ensureFetchRemote returns the name of a remote pointing at cloneURL,
-// adding one when absent. Name collisions with other URLs fall back to
+// ensureFetchRemote returns the name of a remote pointing at cloneURL and
+// whether it had to add one. Name collisions with other URLs fall back to
 // numbered suffixes.
 func ensureFetchRemote(
 	ctx context.Context, root, preferredName, cloneURL string,
-) (string, error) {
+) (name string, added bool, err error) {
 	const maxAttempts = 100
 	out, err := runLifecycleGit(ctx, root, "remote")
 	if err != nil {
-		return "", fmt.Errorf(
+		return "", false, fmt.Errorf(
 			"list configured remotes: %w: %s",
 			err, strings.TrimSpace(string(out)),
 		)
@@ -612,12 +639,12 @@ func ensureFetchRemote(
 			if out, addErr := runLifecycleGit(
 				ctx, root, "remote", "add", candidate, cloneURL,
 			); addErr != nil {
-				return "", fmt.Errorf(
+				return "", false, fmt.Errorf(
 					"add remote %s: %w: %s", candidate, addErr,
 					strings.TrimSpace(string(out)),
 				)
 			}
-			return candidate, nil
+			return candidate, true, nil
 		}
 		existing, err := runLifecycleGit(
 			ctx, root, "config", "--get",
@@ -628,7 +655,7 @@ func ensureFetchRemote(
 				candidate = fmt.Sprintf("%s-%d", preferredName, attempt)
 				continue
 			}
-			return "", fmt.Errorf(
+			return "", false, fmt.Errorf(
 				"inspect remote %s URL: %w: %s", existingName, err,
 				strings.TrimSpace(string(existing)),
 			)
@@ -636,11 +663,11 @@ func ensureFetchRemote(
 		existingURL := strings.TrimSpace(string(existing))
 		if existingURL == cloneURL ||
 			CloneURLIdentity(existingURL) == CloneURLIdentity(cloneURL) {
-			return existingName, nil
+			return existingName, false, nil
 		}
 		candidate = fmt.Sprintf("%s-%d", preferredName, attempt)
 	}
-	return "", fmt.Errorf(
+	return "", false, fmt.Errorf(
 		"no unique remote name for %s after %d attempts",
 		cloneURL, maxAttempts,
 	)
