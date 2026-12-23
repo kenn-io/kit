@@ -326,10 +326,7 @@ func TestEndpointReplacesServerThatStopsWithoutRecord(t *testing.T) {
 	t.Cleanup(release)
 	done := make(chan error, 1)
 	go func() { _, err := endpoint(t.Context(), opts, ollama, 10*time.Second); done <- err }()
-	for starting := false; !starting; { // Until the app has seen the lock.
-		starting, err = store.StartLockHeld(t.Context())
-		require.NoError(t, err)
-	}
+	waitForStartup(t, store) // The app has seen the lock.
 	release()
 	require.NoError(t, <-done)
 }
