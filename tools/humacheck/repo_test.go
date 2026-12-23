@@ -305,6 +305,10 @@ func TestMaskSource(t *testing.T) {
 	assert.Len(calls, len(src))
 	assert.Equal("a('/x');           \n              e(`/${w}`)\nf(\"g('/h')\")", code)
 	assert.Equal("a('  ');           \n              e(`     `)\nf(\"       \")", calls)
+
+	src = "<h1>The app's users</h1>\nfetch(\"/api/users\")"
+	_, calls = maskSource(src)
+	assert.Equal("<h1>The app's users</h1>\nfetch(\"          \")", calls, "an apostrophe does not open a string")
 }
 
 func TestFirstArgumentEnd(t *testing.T) {

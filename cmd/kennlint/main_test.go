@@ -32,6 +32,18 @@ func TestConfigWritesThenChecksClean(t *testing.T) {
 	assert.NoError(runConfig([]string{"-overlay", overlay, "-out", out, "-check"}, &stdout, &stderr))
 }
 
+func TestConfigCheckAcceptsCRLFCheckout(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, ".golangci.yml")
+	args := []string{"-overlay", filepath.Join(dir, "missing.yml"), "-out", out}
+	require.NoError(t, runConfig(args, &bytes.Buffer{}, &bytes.Buffer{}))
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(out, bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n")), 0o644))
+
+	require.NoError(t, runConfig(append(args, "-check"), &bytes.Buffer{}, &bytes.Buffer{}))
+}
+
 func TestConfigCheckReportsDrift(t *testing.T) {
 	assert := assert.New(t)
 	dir := t.TempDir()

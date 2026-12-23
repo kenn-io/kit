@@ -68,6 +68,7 @@ func (f Finding) Message() string {
 
 var (
 	checkKeyword  = regexp.MustCompile(`(?i)\bCHECK\s*\(`)
+	policyKeyword = regexp.MustCompile(`(?i)\bWITH\s+$`) // CREATE POLICY ... WITH CHECK (...)
 	enumKeyword   = regexp.MustCompile(`(?i)\bCREATE\s+TYPE\s+(` + name + `)\s+AS\s+ENUM\s*\(`)
 	sqlDDLKeyword = regexp.MustCompile(`(?i)\b(?:CREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?(?:TABLE|TYPE|DOMAIN)|ALTER\s+(?:TABLE|TYPE|DOMAIN))\b`)
 	whitespace    = regexp.MustCompile(`\s+`)
@@ -94,6 +95,9 @@ func Scan(src string) []Finding {
 	var findings []Finding
 	masked := sqlmask.Mask(src, true)
 	for _, loc := range checkKeyword.FindAllStringIndex(masked, -1) {
+		if policyKeyword.MatchString(masked[:loc[0]]) {
+			continue
+		}
 		open := loc[1] - 1
 		end := sqlmask.MatchParen(masked, open)
 		if end < 0 {

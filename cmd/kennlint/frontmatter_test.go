@@ -43,6 +43,17 @@ func TestFrontmatterSelection(t *testing.T) {
 	assert.Empty(t, stdout.String())
 	assert.Equal(t, "docs/page with spaces.md: missing opening --- frontmatter delimiter\n", stderr.String())
 
+	link := filepath.Join(t.TempDir(), "link")
+	if os.Symlink(repo.Root, link) == nil {
+		for _, page := range []string{"docs/page with spaces.md", filepath.Join(link, "docs", "page with spaces.md")} {
+			t.Chdir(link)
+			n, err = runFrontmatter(t.Context(), []string{page}, &stdout, &stderr)
+			require.NoError(t, err, "a checkout behind a symlink is still the repository")
+			assert.Equal(t, 1, n)
+		}
+		t.Chdir(repo.Root)
+	}
+
 	stderr.Reset()
 	n, err = runFrontmatter(t.Context(), []string{"docs/README.md"}, &stdout, &stderr)
 	require.NoError(t, err)

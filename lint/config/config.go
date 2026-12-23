@@ -152,6 +152,9 @@ func mergeNodes(base, over *yaml.Node) {
 		for i := 0; i+1 < len(over.Content); i += 2 {
 			key, value := over.Content[i], over.Content[i+1]
 			if existing := yamlnode.MappingValue(base, key.Value); existing != nil {
+				if value.Tag == "!!null" && existing.Kind != yaml.ScalarNode {
+					continue // A key whose entries are all commented out adds nothing.
+				}
 				if existing.Kind == value.Kind && (value.Kind == yaml.MappingNode || value.Kind == yaml.SequenceNode) {
 					mergeNodes(existing, value)
 					continue

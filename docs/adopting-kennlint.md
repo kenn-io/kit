@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T19:05:08Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T14:01:51Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -402,10 +402,9 @@ Without a custom binary, `kennlint run ./...` runs the default analyzers directl
 through the standard `go/analysis` multichecker (including `benchtest`; pass
 `-benchtest=false` to skip it), with the usual `-json`,
 `-fix`, and per-analyzer flags such as `-errtext.include-tests` or
-`-sleeptest.eventually` or `-testifyhelper.require-helpers`; `go vet -vettool=$(command -v kennlint) ./...` works
-too. Both are useful for editors and for repositories that cannot build a
-custom golangci-lint, but neither honors `nolint` comments or golangci path
-exclusions. Rolling `sleeptest` out to a repository with existing sleeps
+`-sleeptest.eventually` or `-testifyhelper.require-helpers`. It is useful for
+repositories that cannot build a custom golangci-lint, but it does not honor
+`nolint` comments or golangci path exclusions. Rolling `sleeptest` out to a repository with existing sleeps
 works best through golangci-lint's `new-from-rev` so new sleeps are blocked
 while the backlog is burned down.
 

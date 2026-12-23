@@ -36,8 +36,11 @@ func checkNames(pass *analysis.Pass, cursor inspector.Cursor) {
 		if name == "" || spec.Name.Name == name {
 			continue
 		}
-		edits := renameObject(pass, file, pkg, name)
-		pass.Report(analysis.Diagnostic{Pos: spec.Name.Pos(), Message: "testify import must be named " + name, SuggestedFixes: []analysis.SuggestedFix{{Message: "Use canonical testify import name", TextEdits: edits}}})
+		diagnostic := analysis.Diagnostic{Pos: spec.Name.Pos(), Message: "testify import must be named " + name}
+		if edits := renameObject(pass, file, pkg, name); len(edits) > 0 {
+			diagnostic.SuggestedFixes = []analysis.SuggestedFix{{Message: "Use canonical testify import name", TextEdits: edits}}
+		}
+		pass.Report(diagnostic)
 	}
 	check := func(expr ast.Expr) {
 		ident, ok := expr.(*ast.Ident)
@@ -96,16 +99,43 @@ func checkNames(pass *analysis.Pass, cursor inspector.Cursor) {
 	}
 }
 
+// renameObject returns no edits when the rename could change what the code
+// means: when name already refers to something else at a use, or when other
+// files of the package can use obj.
 func renameObject(pass *analysis.Pass, file *ast.File, obj types.Object, name string) []analysis.TextEdit {
+	if v, ok := obj.(*types.Var); ok && (v.IsField() || v.Parent() == pass.Pkg.Scope()) {
+		return nil
+	}
+	if obj.Parent() != nil && obj.Parent().Lookup(name) != nil {
+		return nil
+	}
 	var edits []analysis.TextEdit
+	conflict := false
 	ast.Inspect(file, func(n ast.Node) bool {
 		ident, ok := n.(*ast.Ident)
 		if ok && identObject(pass, ident) == obj {
 			edits = append(edits, analysis.TextEdit{Pos: ident.Pos(), End: ident.End(), NewText: []byte(name)})
+			// A local helper may shadow the testify package it is named after.
+			if other := lookupAt(pass, ident.Pos(), name); other != nil && (isPackageName(obj) || !isPackageName(other)) {
+				conflict = true
+			}
 		}
 		return true
 	})
+	if conflict {
+		return nil
+	}
 	return edits
+}
+
+func lookupAt(pass *analysis.Pass, pos token.Pos, name string) types.Object {
+	_, obj := pass.Pkg.Scope().Innermost(pos).LookupParent(name, pos)
+	return obj
+}
+
+func isPackageName(obj types.Object) bool {
+	_, ok := obj.(*types.PkgName)
+	return ok
 }
 
 // packageNeeded keeps package constants, types, constructors, and calls in
@@ -220,7 +250,7 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 	}
 	edits := []analysis.TextEdit{{Pos: declaration.Pos(), End: declaration.End()}}
 	handled := map[*ast.Ident]bool{}
-	argumentVisible := true
+	argumentVisible, packageVisible := true, true
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -242,6 +272,9 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 				}
 			}
 		}
+		if lookupAt(pass, call.Pos(), pkg.Name) != pkgObj {
+			packageVisible = false
+		}
 		handled[ident] = true
 		edits = append(edits, analysis.TextEdit{Pos: ident.Pos(), End: ident.End(), NewText: []byte(pkg.Name)})
 		text := arg.Name
@@ -251,7 +284,7 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 		edits = append(edits, analysis.TextEdit{Pos: call.Lparen + 1, End: call.Lparen + 1, NewText: []byte(text)})
 		return true
 	})
-	if !argumentVisible {
+	if !argumentVisible || !packageVisible {
 		return nil, true
 	}
 	for ident, used := range pass.TypesInfo.Uses {

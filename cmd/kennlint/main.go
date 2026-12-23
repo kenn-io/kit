@@ -200,7 +200,8 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", *outPath, err)
 		}
-		if !bytes.Equal(current, rendered) {
+		// Git can check the file out with CRLF line endings.
+		if !bytes.Equal(bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n")), rendered) {
 			return fmt.Errorf("%s: %w; run kennlint config to regenerate it from %s", *outPath, errDrift, *overlayPath)
 		}
 		return nil

@@ -20,6 +20,14 @@ type Document struct {
 	Metadata yaml.Node
 	Body     []byte
 	newline  string
+	bom      bool // the file starts with a UTF-8 byte order mark
+}
+
+var utf8BOM = []byte("\ufeff")
+
+// isDelimiter ignores trailing whitespace, as other frontmatter readers do.
+func isDelimiter(line []byte) bool {
+	return string(bytes.TrimRight(line, " \t\r")) == "---"
 }
 
 // New creates an empty metadata mapping for body, using its first line ending.
@@ -34,18 +42,20 @@ func New(body []byte) *Document {
 // Parse reads a single delimited mapping and retains the remaining bytes as the body.
 // Body shares its backing array with src.
 func Parse(src []byte) (*Document, error) {
+	src, bom := bytes.CutPrefix(src, utf8BOM)
 	line, content, _ := bytes.Cut(src, []byte("\n"))
-	if string(bytes.TrimSuffix(line, []byte("\r"))) != "---" {
+	if !isDelimiter(line) {
 		return nil, ErrNoFrontmatter
 	}
 	if content == nil {
 		return nil, errors.New("missing closing --- frontmatter delimiter")
 	}
 	d := New(src)
+	d.bom = bom
 	var header []byte
 	for rest := content; rest != nil; {
 		line, body, _ := bytes.Cut(rest, []byte("\n"))
-		if string(bytes.TrimSuffix(line, []byte("\r"))) == "---" {
+		if isDelimiter(line) {
 			header = content[:len(content)-len(rest)]
 			d.Body = body
 			break
@@ -68,6 +78,9 @@ func Parse(src []byte) (*Document, error) {
 		return nil, errors.New("frontmatter must be a YAML mapping")
 	}
 	d.Metadata = *doc.Content[0]
+	// Comments next to a blank line belong to the YAML document, not the mapping.
+	d.Metadata.HeadComment = joinComments(doc.HeadComment, d.Metadata.HeadComment)
+	d.Metadata.FootComment = joinComments(d.Metadata.FootComment, doc.FootComment)
 	if err := validateFrontmatterNode(&d.Metadata); err != nil {
 		return nil, fmt.Errorf("invalid frontmatter YAML: %w", err)
 	}
@@ -165,6 +178,13 @@ func mappingField(n *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
+func joinComments(first, second string) string {
+	if first == "" || second == "" {
+		return first + second
+	}
+	return first + "\n\n" + second
+}
+
 // Marshal writes the metadata with the original delimiter line ending and
 // appends Body verbatim.
 func (d *Document) Marshal() ([]byte, error) {
@@ -181,7 +201,11 @@ func (d *Document) Marshal() ([]byte, error) {
 	if newline == "" {
 		newline = "\n"
 	}
-	result := []byte("---" + newline)
+	var result []byte
+	if d.bom {
+		result = append(result, utf8BOM...)
+	}
+	result = append(result, "---"+newline...)
 	result = append(result, bytes.ReplaceAll(header.Bytes(), []byte("\n"), []byte(newline))...)
 	result = append(result, "---"+newline...)
 	result = append(result, d.Body...)

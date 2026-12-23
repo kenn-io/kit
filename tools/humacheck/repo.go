@@ -401,6 +401,9 @@ func maskSource(src string) (code, calls string) {
 			i += end - 1
 		case src[i] == '"' || src[i] == '\'' || src[i] == '`':
 			end := literalEnd(src, i)
+			if end < 0 && src[i] != '`' {
+				continue // An apostrophe in page text.
+			}
 			if end < 0 {
 				end = len(src) - 1
 			}
@@ -440,7 +443,8 @@ func firstArgumentEnd(src string, start int) (int, bool) {
 }
 
 // literalEnd returns the index of the closing quote of the string literal
-// opening at src[start], honoring escapes, or -1 if unterminated.
+// opening at src[start], honoring escapes, or -1 if unterminated. Only a
+// template literal can span lines.
 func literalEnd(src string, start int) int {
 	quote := src[start]
 	for i := start + 1; i < len(src); i++ {
@@ -449,6 +453,10 @@ func literalEnd(src string, start int) int {
 			i++
 		case quote:
 			return i
+		case '\n':
+			if quote != '`' {
+				return -1
+			}
 		}
 	}
 	return -1
@@ -469,7 +477,7 @@ func stringLiterals(src string) []literal {
 		case '"', '\'', '`':
 			end := literalEnd(src, i)
 			if end < 0 {
-				return lits
+				continue
 			}
 			text := src[i+1 : end]
 			if src[i] == '`' {

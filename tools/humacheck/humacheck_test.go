@@ -170,6 +170,21 @@ func TestRunUsesStagedGoSources(t *testing.T) {
 	}, diags)
 }
 
+func TestRunRejectsSeveralModules(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepo(t, gittest.Options{ResolvePath: true})
+	repo.WriteFile("go.work", "go "+goVersion(t)+"\n\nuse (\n\t./a\n\t./b\n)\n")
+	for _, name := range []string{"a", "b"} {
+		repo.WriteFile(name+"/go.mod", "module "+name+"\n\ngo "+goVersion(t)+"\n")
+		repo.WriteFile(name+"/m.go", "package "+name+"\n")
+	}
+	repo.Run("add", "-A")
+
+	_, err := Run(t.Context(), Options{Dir: repo.Root, Patterns: []string{"./a/...", "./b/..."}})
+
+	require.ErrorContains(t, err, "once for each module")
+}
+
 func TestRewriteJSONV1(t *testing.T) {
 	t.Parallel()
 	src := `package m
@@ -203,9 +218,9 @@ import (
 	"net/http"
 )
 
-func write(w http.ResponseWriter, v any) error { return json.MarshalWrite(w, v) }
+func write(w http.ResponseWriter, v any) error { return json.MarshalEncode(jsontext.NewEncoder(w), v) }
 
-func read(r io.Reader, v any) error { return json.UnmarshalRead(r, v) }
+func read(r io.Reader, v any) error { return json.UnmarshalDecode(jsontext.NewDecoder(r), v) }
 
 func pretty(v any) ([]byte, error) { return json.Marshal(v, jsontext.WithIndent("  ")) }
 
@@ -215,7 +230,7 @@ func prefixed(v any) ([]byte, error) {
 
 func plain(v any) ([]byte, error) { return json.Marshal(v) }
 
-func parens(w io.Writer, v any) error { return json.MarshalWrite(w, v) }
+func parens(w io.Writer, v any) error { return json.MarshalEncode(jsontext.NewEncoder(w), v) }
 
 var raw json.RawMessage // no v2 equivalent; left for the compiler
 `
