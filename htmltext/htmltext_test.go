@@ -18,11 +18,14 @@ func TestConvert(t *testing.T) {
 		{"nested quotes", "reply<blockquote>one<blockquote>two<br>three</blockquote>four</blockquote>end", "reply\n> one\n> > two\n> > three\n> four\nend"},
 		{"quoted paragraphs", "<blockquote><p>one</p><p>two</p></blockquote>", "> one\n> \n> two"},
 		{"quoted paragraph boundaries", "before<blockquote><p>one</p></blockquote>after", "before\n\n> one\n\nafter"},
+		{"quoted leading breaks", "<blockquote><pre><br>old</pre></blockquote>", "> \n> old"},
 		{"empty quote", "one<blockquote> </blockquote>two", "one\ntwo"},
 		{"cells", "<table><tr><td><p>a</p><p>b</p></td> <td><p>c</p></td></tr></table>", "a\n\nb\tc"},
 		{"quoted cell", "<table><tr><td><blockquote>old</blockquote><td>new</table>", "> old\nnew"},
 		{"cell ending in quote", "<table><tr><td>a<blockquote>b</blockquote><td>c<td>d</table>", "a\n> b\nc\td"},
 		{"cell ending after quote", "<table><tr><td><blockquote>a</blockquote>b<td>c</table>", "> a\nb\tc"},
+		{"quoted table cells", "<blockquote><table><tr><td><p>a</p><p>b</p><td><blockquote>c</blockquote><td>d</table></blockquote>", "> a\n> \n> b\t> c\n> d"},
+		{"quoted cell breaks", "<blockquote><table><tr><td><pre><br>a<br></pre><td>b</table></blockquote>", "> \n> a\n> \tb"},
 		{"empty cells", "<table><tr><td><td>B<td><td>D<tr><td><td>E</table>", "\tB\t\tD\n\tE"},
 		{"row edges", "<table><tr><td><p>A</p><tr><td>B<td></table>after", "A\nB\nafter"},
 		{"nested table", "<table><tr><td>A<td><table><tr><td>B<td>C<tr><td>D<td>E</table><td>F</table>", "A\tB\tC\nD\tE\tF"},
@@ -70,6 +73,7 @@ func TestExcluded(t *testing.T) {
 func TestKeepLinks(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
 		{"quoted table", "<blockquote><table><tr><th>Site<th>Count<tr><td><a href='https://example.org'>Home</a><td>2</table></blockquote>", "> Site\tCount\n> Home (https://example.org)\t2"},
+		{"quoted empty link", "<blockquote><pre><a href='https://example.org'><br></a></pre></blockquote>", "> \n>  https://example.org"},
 		{"quoted address", "<a href='https://example.org'><blockquote>https://example.org</blockquote></a>", "> https://example.org"},
 		{"paragraph", "<a href='https://example.org'><p>Read</p></a><p>Next</p>", "Read (https://example.org)\n\nNext"},
 		{"label", "<a href='https://example.org?a=1&amp;b=2'>site</a>", "site (https://example.org?a=1&b=2)"},
