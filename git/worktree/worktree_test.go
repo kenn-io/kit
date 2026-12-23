@@ -17,6 +17,7 @@ import (
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitenv "go.kenn.io/kit/git/env"
 	gittest "go.kenn.io/kit/git/test"
+	"go.kenn.io/kit/hometest"
 )
 
 func TestCreateCaptureAndApplyPatch(t *testing.T) {
@@ -130,14 +131,13 @@ func TestApplyPatchToCRLFCheckoutFromUserConfig(t *testing.T) {
 		{"key without value", ".gitconfig", "[core]\n\tautocrlf\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("USERPROFILE", home)
-			t.Setenv("XDG_CONFIG_HOME", home)
+			home := hometest.Isolate(t)
 			config := filepath.Join(home, tc.file)
 			require.NoError(t, os.WriteFile(config, []byte(tc.config), 0o600))
-			if tc.file == "chosen" {
-				t.Setenv("GIT_CONFIG_GLOBAL", config)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_CONFIG_GLOBAL", config)
+			if tc.file == ".gitconfig" {
+				require.NoError(t, os.Unsetenv("GIT_CONFIG_GLOBAL"))
 			}
 			testApplyPatchToCRLFCheckout(t)
 		})

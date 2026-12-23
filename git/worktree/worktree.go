@@ -373,7 +373,7 @@ func withCheckoutLineEndings(ctx context.Context, runner gitcmd.Runner, root str
 	user.StripEnv = false
 	user.Env = gitenv.StripAll(runner.Env)
 	for _, entry := range runner.Env {
-		switch key, _, _ := strings.Cut(entry, "="); key {
+		switch key, _, _ := strings.Cut(entry, "="); strings.ToUpper(key) { // Windows ignores case.
 		case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM":
 			user.Env = append(user.Env, entry)
 		}
