@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -189,7 +190,7 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 }
 
 func (w *Worktree) submoduleUpdate(ctx context.Context, repoPath string, allowFileProtocol, recursive bool) error {
-	runner := w.runner
+	runner := diagnosticRunner(w.runner)
 	if allowFileProtocol {
 		runner = runner.WithConfig("protocol.file.allow", "always")
 	}
@@ -236,9 +237,14 @@ func IsFileProtocolError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "transport 'file' not allowed") //nolint:kennlint // errtext: git stderr text is the only signal for this denial
 }
 
-// CapturePatch stages all changes and returns a binary patch against BaseSHA.
+// CapturePatch stages all changes, including those outside a sparse checkout,
+// and returns a binary patch against BaseSHA. It fails when a submodule has
+// uncommitted changes, because a patch of this repository cannot hold them.
 func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
-	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "add", "-A"); err != nil {
+	if err := w.checkSubmodulesClean(ctx); err != nil {
+		return "", err
+	}
+	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "add", "-A", "--sparse"); err != nil {
 		return "", fmt.Errorf("git add in worktree: %w", err)
 	}
 	if w.BaseSHA != "" {
@@ -258,7 +264,35 @@ func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 	return string(diff), nil
 }
 
-// ApplyPatch applies a binary patch to repoPath.
+// checkSubmodulesClean returns an error naming submodules with modified or
+// untracked files.
+func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
+	out, err := w.runner.Output(ctx, w.Dir,
+		"status", "--porcelain=v2", "-z", "--no-renames", "--ignore-submodules=none")
+	if err != nil {
+		return fmt.Errorf("git status in worktree: %w", err)
+	}
+	var dirty []string
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>, where <sub> is
+		// S<commit><modified><untracked> for a submodule.
+		fields := strings.SplitN(entry, " ", 9)
+		if len(fields) == 9 && fields[0] == "1" && strings.HasPrefix(fields[2], "S") &&
+			strings.ContainsAny(fields[2], "MU") {
+			dirty = append(dirty, strconv.Quote(fields[8]))
+		}
+	}
+	if len(dirty) > 0 {
+		return fmt.Errorf("uncommitted changes in submodule %s cannot be captured in a patch", strings.Join(dirty, ", "))
+	}
+	return nil
+}
+
+// ApplyPatch applies a binary patch to the working tree containing repoPath.
+// Patch paths are relative to the top of that working tree.
+//
+// Like git apply, it refuses a rename that changes only letter case on a
+// filesystem that ignores case.
 func ApplyPatch(ctx context.Context, repoPath, patch string) error {
 	return applyPatch(ctx, repoPath, patch, false)
 }
@@ -281,12 +315,24 @@ func applyPatch(ctx context.Context, repoPath, patch string, checkOnly bool) err
 	if patch == "" {
 		return nil
 	}
-	args := []string{"apply"}
+	runner := diagnosticRunner(gitcmd.New())
+	// git apply skips files outside its working directory without an error.
+	out, err := runner.Output(ctx, repoPath, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("find repository root: %w", err)
+	}
+	root := strings.TrimRight(string(out), "\r\n")
+	runner, err = withCheckoutLineEndings(ctx, runner, root)
+	if err != nil {
+		return err
+	}
+	// Repository whitespace settings must not rewrite captured content.
+	args := []string{"apply", "--whitespace=nowarn"}
 	if checkOnly {
 		args = append(args, "--check")
 	}
 	args = append(args, "--binary", "-")
-	_, stderr, err := gitcmd.New().Run(ctx, repoPath, strings.NewReader(patch), args...)
+	_, stderr, err := runner.Run(ctx, root, strings.NewReader(patch), args...)
 	if err == nil {
 		return nil
 	}
@@ -301,6 +347,35 @@ func applyPatch(ctx context.Context, repoPath, patch string, checkOnly bool) err
 		return fmt.Errorf("patch check failed: %s", msg)
 	}
 	return fmt.Errorf("git apply: %w", err)
+}
+
+// diagnosticRunner makes git print the English messages this package matches.
+func diagnosticRunner(runner gitcmd.Runner) gitcmd.Runner {
+	env := runner.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	return runner.WithEnv(slices.Concat(env, []string{"LC_ALL=C"}))
+}
+
+// withCheckoutLineEndings forwards the line-ending settings from the user's
+// global and system git config, which runner hides. Git for Windows sets
+// core.autocrlf there, and git apply needs it to match a CRLF checkout.
+func withCheckoutLineEndings(ctx context.Context, runner gitcmd.Runner, root string) (gitcmd.Runner, error) {
+	user := runner
+	user.NullGlobalConfig = false
+	user.NoSystemConfig = false
+	for _, key := range []string{"core.autocrlf", "core.eol"} {
+		out, err := user.Output(ctx, root, "config", "--get", key)
+		if gitcmd.IsExitCode(err, 1) {
+			continue
+		}
+		if err != nil {
+			return runner, fmt.Errorf("read %s: %w", key, err)
+		}
+		runner = runner.WithConfig(key, strings.TrimSpace(string(out)))
+	}
+	return runner, nil
 }
 
 func isPatchConflict(msg string) bool {
