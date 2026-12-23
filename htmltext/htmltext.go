@@ -63,7 +63,7 @@ func (w *writer) walk(n *html.Node, pre bool) {
 		return
 	}
 	tag := n.DataAtom
-	if tag == a.Tr && n.Namespace == "" {
+	if tag == a.Tr {
 		w.row(n, pre)
 		return
 	}
@@ -115,7 +115,7 @@ type writer struct {
 	opts  Options
 }
 
-// row writes an HTML table row, converting each cell on its own.
+// row writes a table row, converting each cell on its own.
 func (w *writer) row(n *html.Node, pre bool) {
 	var cells []string
 	for cell := range n.ChildNodes() {
@@ -206,7 +206,7 @@ func excluded(n *html.Node) bool {
 
 func block(tag a.Atom) bool {
 	switch tag {
-	case a.Address, a.Article, a.Aside, a.Blockquote, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Tr, a.Xmp, a.Section, a.Summary, a.Ul:
+	case a.Address, a.Article, a.Aside, a.Blockquote, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Xmp, a.Section, a.Summary, a.Ul:
 		return true
 	default:
 		return false

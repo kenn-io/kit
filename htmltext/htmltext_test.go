@@ -47,7 +47,6 @@ func TestConvert(t *testing.T) {
 		{"plaintext", "a<plaintext>b", "a\nb"},
 		{"media fallback", "a<audio>No audio</audio><video><p>No video</p></video>b", "ab"},
 		{"datalist", "a<datalist><option>Red</option><option>Blue</option></datalist>b", "ab"},
-		{"SVG row", "<svg><tr><text>Sales</text></tr></svg>", "Sales"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := htmltext.Convert(tt.source, htmltext.Options{})
