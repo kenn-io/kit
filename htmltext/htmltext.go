@@ -1,8 +1,7 @@
 // Package htmltext converts HTML to plain text for display and search.
 //
 // A blank line separates paragraphs. A line break separates table rows and
-// other blocks, such as headings and list items. Tabs separate table cells
-// unless a cell ends with a quoted line, which gets a line break instead.
+// other blocks, such as headings and list items. Tabs separate table cells.
 // Runs of whitespace become one space, except inside pre elements.
 // Images become their alt text. Each blockquote adds "> " to the start of
 // every line it contains.
@@ -14,7 +13,7 @@
 // Some input has limits:
 //   - Convert returns an error if elements nest more than 512 deep.
 //   - Text from table cells that aren't inside a table can run together.
-//   - A blockquote in a later table cell can leave "> " in the middle of a line.
+//   - A blockquote in a table cell can leave "> " mid-line or mark the next cell's text as quoted.
 //   - In a document with a template in HTML embedded in SVG or MathML, table rows inside any template can appear in the output.
 //     Convert can also omit the contents of an existing <applet data-htmltext-template> element in such a document.
 //   - A self-closing HTML template inside SVG or MathML, or an existing
@@ -161,7 +160,7 @@ func (w *writer) link(start int, address string) {
 	if words == "" {
 		w.text(" " + address + " ")
 	} else if strings.TrimLeft(words, "> \n") != address {
-		w.write(" ("+address+")", w.depth)
+		w.WriteString(" (" + address + ")")
 	}
 }
 
@@ -171,9 +170,8 @@ type writer struct {
 	space bool
 	opts  Options
 
-	depth  int  // blockquotes around the current position
-	low    int  // least depth since the last content, for blank lines
-	quoted bool // whether the last line is inside a blockquote
+	depth int // blockquotes around the current position
+	low   int // least depth since the last content, for blank lines
 }
 
 // write appends s, marking each line that s starts with depth quote marks.
@@ -187,7 +185,6 @@ func (w *writer) write(s string, depth int) {
 // builder for that byte.
 func (w *writer) mark(depth int) *strings.Builder {
 	if w.Len() == 0 || w.String()[w.Len()-1] == '\n' {
-		w.quoted = depth > 0
 		w.WriteString(strings.Repeat("> ", depth))
 	}
 	return &w.Builder
@@ -195,47 +192,23 @@ func (w *writer) mark(depth int) *strings.Builder {
 
 // row writes a table row, converting each cell on its own.
 func (w *writer) row(n *html.Node, pre bool) {
-	var cells []*writer
+	var cells []string
 	for cell := range n.ChildNodes() {
 		if cell.DataAtom == a.Td || cell.DataAtom == a.Th {
-			c := &writer{opts: w.opts}
+			c := writer{opts: w.opts}
 			c.walk(cell, pre)
-			cells = append(cells, c)
+			cells = append(cells, c.String())
 		}
 	}
-	if joined := joinCells(cells); joined.Len() > 0 {
-		w.line(1)
-		w.flush()
-		w.writeRow(joined)
-		w.line(1)
-	}
-}
-
-// writeRow writes a joined row, which stays quoted if it ends in a quoted cell.
-func (w *writer) writeRow(row *writer) {
-	w.write(row.String(), w.depth)
-	w.quoted = w.quoted || row.quoted
-}
-
-// joinCells joins the cells of a row, starting a new line after a quoted one.
-func joinCells(cells []*writer) *writer {
-	for len(cells) > 0 && cells[len(cells)-1].Len() == 0 {
+	for len(cells) > 0 && cells[len(cells)-1] == "" {
 		cells = cells[:len(cells)-1]
 	}
-	row := &writer{}
-	for i, cell := range cells {
-		row.WriteString(cell.String())
-		row.quoted = cell.quoted
-		if i == len(cells)-1 {
-			break
-		}
-		if cell.quoted {
-			row.WriteByte('\n')
-		} else {
-			row.WriteByte('\t')
-		}
+	if len(cells) > 0 {
+		w.line(1)
+		w.flush()
+		w.write(strings.Join(cells, "\t"), w.depth)
+		w.line(1)
 	}
-	return row
 }
 
 func (w *writer) line(n int) {
