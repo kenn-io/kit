@@ -93,6 +93,8 @@ func TestExcluded(t *testing.T) {
 
 func TestKeepLinks(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
+		{"quoted label ending in newline", "<blockquote><pre><a href='https://example.org'>Home\n</a></pre></blockquote>", "> Home\n>  (https://example.org)"},
+		{"quoted blank label", "<blockquote><pre><a href='https://example.org'> </a></pre></blockquote>", ">   https://example.org"},
 		{"quoted table", "<blockquote><table><tr><th>Site<th>Count<tr><td><a href='https://example.org'>Home</a><td>2</table></blockquote>", "> Site\tCount\n> Home (https://example.org)\t2"},
 		{"quoted address after a paragraph", "<blockquote><p>See</p><p><a href='https://example.org'>https://example.org</a></p></blockquote>", "> See\n> \n> https://example.org"},
 		{"paragraph", "<a href='https://example.org'><p>Read</p></a><p>Next</p>", "Read (https://example.org)\n\nNext"},

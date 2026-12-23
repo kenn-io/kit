@@ -156,11 +156,11 @@ func (w *writer) walk(n *html.Node, pre bool) {
 }
 
 func (w *writer) link(start int, address string) {
-	words := strings.TrimSpace(w.String()[start:])
+	words := strings.TrimSpace(strings.ReplaceAll(w.String()[start:], strings.Repeat("> ", w.depth), ""))
 	if words == "" {
 		w.text(" " + address + " ")
 	} else if strings.TrimLeft(words, "> \n") != address {
-		w.WriteString(" (" + address + ")")
+		w.mark(w.depth).WriteString(" (" + address + ")")
 	}
 }
 
