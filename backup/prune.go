@@ -78,6 +78,9 @@ func Prune(ctx context.Context, r *Repo, app App, opts PruneOptions) (_ *PruneRe
 	if opts.DryRun || (len(result.PacksToRemove) == 0 && len(known) == len(live) && len(plan.indexNames) <= 1) {
 		return result, nil
 	}
+	if err := lock.refresh(); err != nil {
+		return result, err
+	}
 	if err := r.CleanStaging(); err != nil {
 		return result, err
 	}

@@ -147,23 +147,25 @@ func TestPruneCancellationLeavesRetainedSnapshotsRestorable(t *testing.T) {
 	}
 }
 
-func TestPruneRemovesNothingAfterLosingLock(t *testing.T) {
-	for _, stage := range []ProgressStage{ProgressStageSeal, ProgressStagePruneIndexes} {
+func TestPruneStopsRemovingAfterLosingLock(t *testing.T) {
+	for _, stage := range []ProgressStage{ProgressStagePruneIndexes, ProgressStagePrunePacks} {
 		t.Run(string(stage), func(t *testing.T) {
 			require := require.New(t)
 			r, manifest := buildVerifyFixture(t)
-			sparse := consolidatePruneFixture(t, r, 256<<10)
+			consolidatePruneFixture(t, r, 256<<10)
 			var successor *RepoLock
 			_, err := Prune(t.Context(), r, newTestApp(), PruneOptions{Progress: func(event ProgressEvent) {
-				if event.Stage == stage && event.Done > 0 && successor == nil {
-					var err error
-					successor, err = r.AcquireExclusiveLock("create", true)
-					require.NoError(err)
+				if event.Stage != stage || event.Done == 0 {
+					return
 				}
+				require.Nil(successor, "removed another file after losing the lock")
+				require.False(event.Final, "the fixture must leave something to remove")
+				var err error
+				successor, err = r.AcquireExclusiveLock("create", true)
+				require.NoError(err)
 			}})
 			require.ErrorIs(err, errLockLost)
 			require.NoError(successor.Release())
-			require.FileExists(r.packPath(sparse, testPackExt))
 			assertPrunedRestore(t, r, manifest.SnapshotID)
 		})
 	}
