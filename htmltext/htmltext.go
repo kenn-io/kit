@@ -20,7 +20,6 @@
 package htmltext
 
 import (
-	"bytes"
 	"net/url"
 	"strings"
 	"unicode"
@@ -67,13 +66,11 @@ func (w *writer) walk(n *html.Node, pre bool) {
 		return
 	}
 	tag := n.DataAtom
-	switch tag {
-	case a.Tr:
+	if tag == a.Tr {
 		w.row(n, pre)
 		return
-	case a.Blockquote:
-		w.quote(n, pre)
-		return
+	}
+	switch tag {
 	case a.Img:
 		w.text(attr(n, "alt"))
 		return
@@ -94,6 +91,14 @@ func (w *writer) walk(n *html.Node, pre bool) {
 				defer w.link(w.Len(), address)
 			}
 		}
+	case a.Blockquote:
+		w.line(1)
+		w.depth++
+		defer func() {
+			w.depth--
+			w.low = min(w.low, w.depth)
+			w.line(1)
+		}()
 	default:
 		if block(tag) {
 			w.line(1)
@@ -105,20 +110,8 @@ func (w *writer) walk(n *html.Node, pre bool) {
 	}
 }
 
-// quote writes a blockquote, one quote level deeper.
-func (w *writer) quote(n *html.Node, pre bool) {
-	w.line(1)
-	w.depth++
-	for child := range n.ChildNodes() {
-		w.walk(child, pre)
-	}
-	w.depth--
-	w.low = min(w.low, w.depth)
-	w.line(1)
-}
-
 func (w *writer) link(start int, address string) {
-	words := strings.TrimSpace(unmarked(string(w.Bytes()[start:])))
+	words := strings.TrimSpace(w.String()[start:])
 	if words == "" {
 		w.text(" " + address + " ")
 	} else if strings.TrimLeft(words, "> ") != address {
@@ -126,27 +119,14 @@ func (w *writer) link(start int, address string) {
 	}
 }
 
-// unmarked removes the quote marks from the start of each line of s.
-func unmarked(s string) string {
-	var b strings.Builder
-	for line := range strings.Lines(s) {
-		for strings.HasPrefix(line, "> ") {
-			line = line[2:]
-		}
-		b.WriteString(line)
-	}
-	return b.String()
-}
-
 type writer struct {
-	bytes.Buffer
+	strings.Builder
 	lines int
 	space bool
 	opts  Options
 
 	depth int // blockquotes around the current position
 	low   int // least depth since the last content, for blank lines
-	base  int // in a table cell, the marks its row writes before its first line
 }
 
 // write appends s, marking each line that s starts with depth quote marks.
@@ -157,17 +137,14 @@ func (w *writer) write(s string, depth int) {
 }
 
 // mark writes depth quote marks if the next byte starts a line. It returns the
-// buffer for that byte.
-func (w *writer) mark(depth int) *bytes.Buffer {
-	if w.Len() == 0 {
-		depth -= w.base
-	} else if w.Bytes()[w.Len()-1] != '\n' {
-		depth = 0
+// builder for that byte.
+func (w *writer) mark(depth int) *strings.Builder {
+	if w.Len() == 0 || w.String()[w.Len()-1] == '\n' {
+		for range depth {
+			w.WriteString("> ")
+		}
 	}
-	for range depth {
-		w.WriteString("> ")
-	}
-	return &w.Buffer
+	return &w.Builder
 }
 
 // row writes a table row, converting each cell on its own.
@@ -175,27 +152,21 @@ func (w *writer) row(n *html.Node, pre bool) {
 	var cells []string
 	for cell := range n.ChildNodes() {
 		if cell.DataAtom == a.Td || cell.DataAtom == a.Th {
-			c := writer{opts: w.opts, depth: w.depth, base: w.depth}
+			c := writer{opts: w.opts}
 			c.walk(cell, pre)
 			cells = append(cells, c.String())
 		}
 	}
-	if joined := joinCells(cells, strings.Repeat("> ", w.depth)); joined != "" {
-		w.marked(joined)
+	if joined := joinCells(cells); joined != "" {
+		w.line(1)
+		w.flush()
+		w.write(joined, w.depth)
+		w.line(1)
 	}
 }
 
-// marked writes text on lines of its own. Every line of s but the first already
-// has its quote marks.
-func (w *writer) marked(s string) {
-	w.line(1)
-	w.flush()
-	w.mark(w.depth).WriteString(s)
-	w.line(1)
-}
-
-// joinCells joins the cells of a row that has the given quote marks.
-func joinCells(cells []string, marks string) string {
+// joinCells joins the cells of a row, starting a new line after a quoted one.
+func joinCells(cells []string) string {
 	for len(cells) > 0 && cells[len(cells)-1] == "" {
 		cells = cells[:len(cells)-1]
 	}
@@ -205,26 +176,14 @@ func joinCells(cells []string, marks string) string {
 		if i == len(cells)-1 {
 			break
 		}
-		row.WriteString(separator(cell, marks))
+		last := cell[strings.LastIndexByte(cell, '\n')+1:]
+		if strings.HasPrefix(last, "> ") {
+			row.WriteByte('\n')
+		} else {
+			row.WriteByte('\t')
+		}
 	}
 	return row.String()
-}
-
-// separator returns what goes between cell and the next one. Every line of cell
-// but the first starts with marks, the quote marks of its row.
-func separator(cell, marks string) string {
-	i := strings.LastIndexByte(cell, '\n')
-	last := cell[i+1:]
-	if i >= 0 {
-		if last == "" {
-			return marks + "\t"
-		}
-		last = strings.TrimPrefix(last, marks)
-	}
-	if strings.HasPrefix(last, "> ") {
-		return "\n" + marks
-	}
-	return "\t"
 }
 
 func (w *writer) line(n int) {
