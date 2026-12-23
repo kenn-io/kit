@@ -52,3 +52,12 @@ func TestReassignedParameter(t *testing.T) {
 	assert.True(t, true)
 	assert.True(t, false) // want "test has 4 direct testify package calls"
 }
+
+func TestShadowedByRange(t *testing.T) {
+	for _, t := range []*testing.T{t, {}} {
+		assert.True(t, true)
+		assert.True(t, true)
+		assert.True(t, true)
+		assert.True(t, true) // want "test has 4 direct testify package calls"
+	}
+}

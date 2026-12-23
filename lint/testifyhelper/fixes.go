@@ -220,7 +220,13 @@ func reportHelper(pass *analysis.Pass, fixes fixRanges, body *ast.BlockStmt, tNa
 			break
 		}
 		arg, ok := call.Args[0].(*ast.Ident)
-		if !ok || arg.Name != tName || reassigned(pass, body, identObject(pass, arg)) {
+		if !ok || arg.Name != tName {
+			insertion = token.NoPos
+			break
+		}
+		// The helper must use the test that the calls use, not one that an inner
+		// scope shadows.
+		if obj := identObject(pass, arg); obj == nil || obj.Pos() > insertion || reassigned(pass, body, obj) {
 			insertion = token.NoPos
 			break
 		}
