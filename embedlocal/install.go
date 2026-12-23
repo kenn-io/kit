@@ -152,7 +152,8 @@ func defaultPackPlanner(model string) func(context.Context, string) (packPlan, e
 			// Bundles without --probe-gpu still provide base inference.
 			return packPlan{result: GPUPackResult{Status: GPUPackFailed, Err: fmt.Errorf("probe GPU: %w", err)}}, nil
 		}
-		return planPacksFromList(ctx, bundle, embedassets.PacksForModel(model, report)), nil
+		// Reusing a pack can take a while; do not report a canceled one as done.
+		return planPacksFromList(ctx, bundle, embedassets.PacksForModel(model, report)), ctx.Err()
 	}
 }
 

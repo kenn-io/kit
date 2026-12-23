@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/fslink"
+	"go.kenn.io/kit/internal/renamebusy"
 )
 
 // Service identifies the shared embeddings server and its runtime records.
@@ -153,8 +154,13 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			return info.Version == Version
 		},
 	}
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = time.Until(deadline)
+	}
 	if opts.Executable == "" {
-		rec, _, ok, err := manager.Find(ctx)
+		findCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		rec, _, ok, err := findSettled(findCtx, manager)
 		if err != nil {
 			return "", err
 		}
@@ -170,20 +176,7 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	joining, current := false, false
 	exited := make(chan error, 1)
 	manager.FindFunc = func(ctx context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
-		rec, info, ok, err := discovery.Find(ctx)
-		// A server that is stopping closes its listener before it removes its
-		// record and releases the owner lock. Wait for that, then start a new one.
-		for errors.Is(err, daemon.ErrDaemonUnreachable) {
-			held, probeErr := ownerHeld(ctx, manager.Store)
-			if probeErr != nil {
-				return rec, info, ok, errors.Join(err, probeErr)
-			}
-			// Look again even without a holder: it can have stopped since the last look.
-			rec, info, ok, err = discovery.Find(ctx)
-			if !held {
-				break
-			}
-		}
+		rec, info, ok, err := findSettled(ctx, discovery)
 		if err == nil && !ok {
 			held, probeErr := ownerHeld(ctx, manager.Store)
 			if probeErr != nil {
@@ -206,11 +199,12 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if joining {
 			return nil
 		}
-		// Keep the last log. It can hold the reason that server crashed.
-		if err := os.Rename(path, path+".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("keep previous embeddings log: %w", err)
+		// Keep the last log: it can hold the reason that server crashed. When
+		// another process blocks the rename, the new server appends to it.
+		if info, err := os.Lstat(path); err == nil && info.Size() > 0 {
+			_ = renamebusy.Replace(path, path+".1", renamebusy.DefaultTimeout)
 		}
-		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o600)
+		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
@@ -236,12 +230,9 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		})
 		return errors.Join(err, log.Close())
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		timeout = time.Until(deadline)
-	}
 	rec, _, err := manager.Ensure(ctx, timeout)
 	if err != nil {
-		if cause := context.Cause(ctx); cause != nil {
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(err, daemon.ErrDaemonUnreachable) {
 			err = cause
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -273,6 +264,26 @@ func probeOllama(ctx context.Context, origin, model string) bool {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode == http.StatusOK
+}
+
+// findSettled looks for a running server. A server that is stopping closes its
+// listener before it removes its record and releases the owner lock, so an
+// unreachable one that still holds the lock is awaited until ctx ends.
+func findSettled(ctx context.Context, m daemon.Manager) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+	for {
+		rec, info, ok, err := m.Find(ctx)
+		if !errors.Is(err, daemon.ErrDaemonUnreachable) {
+			return rec, info, ok, err
+		}
+		held, probeErr := ownerHeld(ctx, m.Store)
+		if probeErr != nil {
+			return rec, info, ok, errors.Join(err, probeErr)
+		}
+		if !held {
+			// It can have stopped since the last look.
+			return m.Find(ctx)
+		}
+	}
 }
 
 func ownerHeld(ctx context.Context, store daemon.RuntimeStore) (bool, error) {

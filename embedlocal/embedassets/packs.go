@@ -507,9 +507,19 @@ func ReusePack(ctx context.Context, bundle string, pack GPUPack) bool {
 
 func linkPack(ctx context.Context, from, bundle string, pack GPUPack) (err error) {
 	source := GPUPackDir(from, pack.Name)
-	files, err := os.ReadDir(source)
+	raw, err := fslink.ReadFile(filepath.Join(source, packManifestName))
 	if err != nil {
 		return err
+	}
+	var manifest PackManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return err
+	}
+	// Link only the files that were verified. The server loads every library in
+	// the folder.
+	names := []string{packManifestName}
+	for _, file := range manifest.Files {
+		names = append(names, file.Name)
 	}
 	stage, err := os.MkdirTemp(bundle, ".pack-")
 	if err != nil {
@@ -520,12 +530,16 @@ func linkPack(ctx context.Context, from, bundle string, pack GPUPack) (err error
 	if err := safefileio.EnsurePrivateDir(staged); err != nil {
 		return err
 	}
-	for _, file := range files {
-		if err := os.Link(filepath.Join(source, file.Name()), filepath.Join(staged, file.Name())); err != nil {
+	for _, name := range names {
+		if err := os.Link(filepath.Join(source, name), filepath.Join(staged, name)); err != nil {
 			return err
 		}
 	}
-	return publishPackDir(ctx, bundle, staged, GPUPackDir(bundle, pack.Name), pack)
+	if err := publishPackDir(ctx, bundle, staged, GPUPackDir(bundle, pack.Name), pack); err != nil {
+		return err
+	}
+	_, err = VerifyPack(bundle, pack)
+	return err
 }
 
 // DownloadAndExtractPack atomically downloads every pinned archive in pack

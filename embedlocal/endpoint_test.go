@@ -254,8 +254,16 @@ func TestEndpointJoinStartup(t *testing.T) {
 }
 
 func TestEndpointReplacesStoppingServer(t *testing.T) {
+	t.Run("start", func(t *testing.T) { testStoppingServer(t, true) })
+	t.Run("discovery only", func(t *testing.T) { testStoppingServer(t, false) })
+}
+
+func testStoppingServer(t *testing.T, start bool) {
 	opts, ollama, _, ready := startupFixture(t, http.StatusOK)
 	ready()
+	if !start {
+		opts.Executable, opts.SkipOllama = "", true
+	}
 	log := filepath.Join(opts.DataDir, "kennembed.log")
 	require.NoError(t, os.WriteFile(log, []byte("why the last server crashed"), 0o600))
 	// The stopping server still has its lock and record but answers nobody.
@@ -296,6 +304,10 @@ func TestEndpointReplacesStoppingServer(t *testing.T) {
 	require.NoError(t, os.Remove(record))
 	release()
 
+	if !start {
+		require.ErrorIs(t, <-done, ErrNotFound, "the caller can install and start a server")
+		return
+	}
 	require.NoError(t, <-done)
 	previous, err := os.ReadFile(log + ".1")
 	require.NoError(t, err)

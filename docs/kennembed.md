@@ -247,7 +247,7 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 ## Developing and releasing kennembed
 
-[Kennembed](https://github.com/kenn-io/kennembed) owns the server, [OpenAPI contract](https://github.com/kenn-io/kennembed/blob/main/openapi.json) and native releases. The standalone module declares `go.kenn.io/kennembed`. Direct server users import `go.kenn.io/kennembed/embedserver` once the vanity route is live. The client and installer keep their Kit import paths. Previously tagged nested modules remain available.
+[Kennembed](https://github.com/kenn-io/kennembed) owns the server, [OpenAPI contract](https://github.com/kenn-io/kennembed/blob/main/openapi.json) and native releases. The standalone module declares `go.kenn.io/kennembed`. Direct server users import `github.com/kenn-io/kennembed/embedserver` once the vanity route is live. The client and installer keep their Kit import paths. Previously tagged nested modules remain available.
 
 To adopt a new release, review its generated `bundles.go` against the archives and checksums and replace `embedlocal/embedassets/bundles.go` with it. Check a fresh install before releasing Kit. The installer verifies the archive size and SHA-256.
 

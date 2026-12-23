@@ -134,12 +134,16 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 	older := filepath.Join(dir, "bin", "v0.0.1")
 	require.NoError(t, os.Mkdir(older, 0o700))
 	require.NoError(t, os.Rename(filepath.Join(pinned, "packs"), filepath.Join(older, "packs")))
+	require.NoError(t, os.WriteFile(filepath.Join(embedassets.GPUPackDir(older, pack.Name), "leftover.dll"), []byte("unverified"), 0o600))
 	inst, err = installWithPackPlanner(t.Context(), InstallOptions{DataDir: dir}, server.Client(), nil, []embedassets.Asset{modelAsset}, planner)
 	require.NoError(t, err)
 	assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackCached}, inst.GPUPack)
 	assert.Equal(t, 1, hits)
 	_, err = embedassets.VerifyPack(older, pack)
 	require.NoError(t, err, "the older version keeps its pack")
+	_, err = embedassets.VerifyPack(pinned, pack)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(embedassets.GPUPackDir(pinned, pack.Name), "leftover.dll"))
 }
 
 func makePackWheelFixture(t *testing.T) (libName string, wheelBytes []byte, wheelDigest string) {
