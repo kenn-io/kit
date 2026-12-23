@@ -315,6 +315,28 @@ func testStoppingServer(t *testing.T, start bool) {
 	assert.Equal(t, "why the last server crashed", string(previous))
 }
 
+func TestFindSettledWaitsForLockAfterRecordIsGone(t *testing.T) {
+	store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: Service}
+	unlock, err := store.AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	release := sync.OnceFunc(unlock)
+	t.Cleanup(release)
+	looks := 0
+	_, _, ok, err := findSettled(t.Context(), daemon.Manager{Store: store, FindFunc: func(context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+		looks++
+		switch looks {
+		case 1:
+			return daemon.RuntimeRecord{}, daemon.PingInfo{}, false, daemon.ErrDaemonUnreachable
+		case 3:
+			release()
+		}
+		return daemon.RuntimeRecord{}, daemon.PingInfo{}, false, nil
+	}})
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, 4, looks, "a stopping server keeps its lock after it removes its record")
+}
+
 type endpointResult struct {
 	url string
 	err error
