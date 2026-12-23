@@ -222,6 +222,9 @@ func TestSearchPrefersCommandNamedByStopWord(t *testing.T) {
 	root.AddCommand(group, runnable("status", "Show status"))
 	assert.Equal(t, []string{"tool telemetry on", "tool telemetry off"}, paths(clisearch.Search(root, "turn telemetry on", 5, clisearch.Options{})))
 	assert.Equal(t, []string{"tool status"}, paths(clisearch.Search(root, "status on disk", 5, clisearch.Options{})))
+
+	root.AddCommand(runnable("copy-from", ""), runnable("copy-to", ""))
+	assert.Equal(t, []string{"tool copy-to", "tool copy-from"}, paths(clisearch.Search(root, "copy-to", 5, clisearch.Options{})))
 }
 
 func TestSearchSynonyms(t *testing.T) {

@@ -55,7 +55,9 @@ func Search(root *cobra.Command, query string, limit int, opts Options) []Result
 	}
 	queryWords := words(query)
 	named := func(i int) bool {
-		return slices.ContainsFunc(docs[i].names, func(name string) bool { return slices.Contains(queryWords, strings.ToLower(name)) })
+		return slices.ContainsFunc(docs[i].names, func(name string) bool {
+			return !slices.ContainsFunc(words(name), func(word string) bool { return !slices.Contains(queryWords, word) })
+		})
 	}
 	slices.SortFunc(order, func(a, b int) int {
 		if scores[a] != scores[b] {
