@@ -206,7 +206,9 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			if deadline, ok := ctx.Deadline(); ok {
 				wait = min(wait, time.Until(deadline)/4) // Leave time for the start.
 			}
-			_ = renamebusy.Replace(path, path+".1", wait)
+			if wait > 0 { // Replace would otherwise retry without a limit.
+				_ = renamebusy.Replace(path, path+".1", wait)
+			}
 		}
 		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if current = err == nil; !current {
