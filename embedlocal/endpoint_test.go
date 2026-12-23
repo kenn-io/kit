@@ -337,6 +337,26 @@ func TestFindSettledWaitsForLockAfterRecordIsGone(t *testing.T) {
 	assert.Equal(t, 4, looks, "a stopping server keeps its lock after it removes its record")
 }
 
+func TestFindSettledDoesNotWaitForAnotherProtocol(t *testing.T) {
+	store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: Service}
+	release, err := store.AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(release)
+	server := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: "1"}))
+	t.Cleanup(server.Close)
+	_, err = store.Write(daemon.NewRuntimeRecord(Service, "1", daemon.Endpoint{Network: daemon.NetworkTCP, Address: server.Listener.Addr().String()}))
+	require.NoError(t, err)
+	answers := []error{daemon.ErrDaemonUnreachable, nil}
+	_, _, ok, err := findSettled(t.Context(), daemon.Manager{Store: store, FindFunc: func(context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+		require.NotEmpty(t, answers, "it keeps its lock for as long as it runs")
+		answer := answers[0]
+		answers = answers[1:]
+		return daemon.RuntimeRecord{}, daemon.PingInfo{}, false, answer
+	}})
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
 type endpointResult struct {
 	url string
 	err error

@@ -281,10 +281,10 @@ func findSettled(ctx context.Context, m daemon.Manager) (daemon.RuntimeRecord, d
 		rec, info, ok, err := m.Find(ctx)
 		if errors.Is(err, daemon.ErrDaemonUnreachable) {
 			unreachable = err
-		} else if ok || err != nil || unreachable == nil {
-			if err != nil && ctx.Err() != nil {
+		} else if ok || err != nil || unreachable == nil || incompatibleServer(ctx, m) != nil {
+			if !ok && unreachable != nil && ctx.Err() != nil {
 				// Keep the PID and address of the server that never answered.
-				err = errors.Join(unreachable, err)
+				err = errors.Join(unreachable, cmp.Or(err, ctx.Err()))
 			}
 			return rec, info, ok, err
 		}
