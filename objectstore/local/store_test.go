@@ -259,14 +259,14 @@ func TestListPages(t *testing.T) {
 		token = page.NextToken
 	}
 	assert.Equal(t, []string{"a", "b", "c", "foreign.name", "prefix.txt", "prefix/z"}, keys)
-	page, err := store.ListPage(t.Context(), "prefix/", "", 1)
-	require.NoError(t, err)
+	page, err := store.ListPage(t.Context(), "prefix/", "", 0)
+	require.NoError(t, err, "zero selects the default page size, as in the S3 and GCS stores")
 	require.Len(t, page.Objects, 1)
 	assert.Equal(t, "prefix/z", page.Objects[0].Key)
 	assert.Empty(t, page.NextToken)
 	_, err = store.ListPage(t.Context(), "", "garbage", 2)
 	require.Error(t, err)
-	_, err = store.ListPage(t.Context(), "", "", 0)
+	_, err = store.ListPage(t.Context(), "", "", -1)
 	require.Error(t, err)
 }
 

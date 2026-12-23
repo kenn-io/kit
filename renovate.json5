@@ -39,8 +39,6 @@
       groupName: 'github actions',
     },
     {
-      // The golangci-lint pin in .custom-gcl.yml comes from the go datasource,
-      // so it joins the Go PR.
       matchDatasources: ['go', 'golang-version'],
       groupName: 'go modules',
       postUpdateOptions: ['gomodTidy'],
@@ -56,11 +54,24 @@
       groupName: 'kenn-io dependencies',
       groupSlug: 'kenn-io-dependencies',
     },
+    {
+      // Each fastgcl release, pinned in the Makefile, supports one golangci-lint
+      // version, pinned in .custom-gcl.yml.
+      matchPackageNames: ['github.com/golangci/golangci-lint/v2', 'go.kenn.io/fastgcl'],
+      groupName: 'golangci-lint',
+      groupSlug: 'golangci-lint',
+    },
   ],
 
-  // The Makefile reads the golangci-lint version from .custom-gcl.yml, so
-  // this one pin sets the version for local and CI lint runs.
+  // These pins set the linter for local and CI runs.
   customManagers: [
+    {
+      customType: 'regex',
+      managerFilePatterns: ['/^Makefile$/'],
+      matchStrings: ['FASTGCL_VERSION := (?<currentValue>v\\S+)'],
+      depNameTemplate: 'go.kenn.io/fastgcl',
+      datasourceTemplate: 'go',
+    },
     {
       customType: 'regex',
       managerFilePatterns: ['/^\\.custom-gcl\\.yml$/'],

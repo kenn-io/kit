@@ -38,11 +38,10 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 		return plan{}, errors.New("MCP config must be an object")
 	}
 	servers := map[string]jsontext.Value{}
-	if raw, ok := doc["mcpServers"]; ok {
+	raw, hasServers := doc["mcpServers"]
+	hasServers = hasServers && raw.Kind() != 'n' // A null section is empty.
+	if hasServers {
 		if err := json.Unmarshal(raw, &servers); err != nil {
-			return plan{}, err
-		}
-		if servers == nil {
 			return plan{}, errors.New("mcpServers must be an object")
 		}
 	}
@@ -98,7 +97,7 @@ func planJSON(agent Agent, original []byte, name string, entry map[string]any, o
 			hasLiteralCredential: jsonServersHaveLiteralCredential(servers, name, entry),
 		}, nil
 	}
-	if _, ok := doc["mcpServers"]; !ok {
+	if !hasServers {
 		if err := root.Patch([]byte(`[{"op":"add","path":"/mcpServers","value":{}}]`)); err != nil {
 			return plan{}, err
 		}

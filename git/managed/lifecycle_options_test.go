@@ -445,6 +445,8 @@ func TestUpstreamScopeControlsSharedRouting(t *testing.T) {
 			lifecycleGit(t, origin, "commit", "--allow-empty", "-m", "other work")
 			lifecycleGit(t, clone, "fetch", "origin")
 			lifecycleGit(t, clone, "branch", "topic", "origin/other")
+			// A same-named tag makes Git shorten the branch to heads/topic.
+			lifecycleGit(t, clone, "tag", "topic")
 			lifecycleGit(t, clone, "config", "branch.topic.remote", "origin")
 			lifecycleGit(t, clone, "config", "branch.topic.merge", "refs/heads/main")
 			created, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{

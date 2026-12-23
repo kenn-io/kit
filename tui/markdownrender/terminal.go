@@ -85,7 +85,7 @@ func (r terminalRenderer) renderBlocks(parent ast.Node) string {
 func (r terminalRenderer) renderBlock(node ast.Node) string {
 	switch node := node.(type) {
 	case *ast.Heading:
-		return ansiBoldOn + r.renderInlinesStyled(node, inlineBold) + ansiBoldOff
+		return ansiBoldOn + r.wrap(r.renderInlinesStyled(node, inlineBold), r.opts.Width) + ansiBoldOff
 	case *ast.Paragraph:
 		return r.wrap(r.renderInlines(node), r.opts.Width)
 	case *ast.CodeBlock:
@@ -248,7 +248,7 @@ func (r terminalRenderer) renderListItem(
 }
 
 func (r terminalRenderer) renderCodeBlock(value text.Lines) string {
-	raw := strings.TrimSuffix(value.Str(r.source), "\n")
+	raw := expandTabs(strings.TrimSuffix(value.Str(r.source), "\n"))
 	if r.opts.CodeBlockBackground == nil || *r.opts.CodeBlockBackground == "" {
 		return raw
 	}
@@ -260,8 +260,35 @@ func (r terminalRenderer) renderCodeBlock(value text.Lines) string {
 	return strings.Join(lines, "\n")
 }
 
+const codeTabWidth = 4
+
+// expandTabs replaces tabs, whose width on screen depends on the terminal, so
+// that code can be wrapped to a known width.
+func expandTabs(code string) string {
+	if !strings.Contains(code, "\t") {
+		return code
+	}
+	lines := strings.Split(code, "\n")
+	for i, line := range lines {
+		var out strings.Builder
+		column := 0
+		for part, rest, more := strings.Cut(line, "\t"); ; part, rest, more = strings.Cut(rest, "\t") {
+			out.WriteString(part)
+			column += ansi.StringWidth(part)
+			if !more {
+				break
+			}
+			spaces := codeTabWidth - column%codeTabWidth
+			out.WriteString(strings.Repeat(" ", spaces))
+			column += spaces
+		}
+		lines[i] = out.String()
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (r terminalRenderer) renderHTMLBlock(block *ast.HTMLBlock) string {
-	return stripHTMLTags(block.Value.Str(r.source))
+	return r.wrap(stripHTMLTags(block.Value.Str(r.source)), r.opts.Width)
 }
 
 func stripHTMLTags(value string) string {
@@ -360,7 +387,7 @@ func (r terminalRenderer) renderDefinitionList(list *extast.DefinitionList) stri
 		var part string
 		switch child := child.(type) {
 		case *extast.DefinitionTerm:
-			part = r.renderInlines(child)
+			part = r.wrap(r.renderInlines(child), r.opts.Width)
 		case *extast.DefinitionDescription:
 			part = r.renderBlocks(child)
 		}

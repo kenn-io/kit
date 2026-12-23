@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,12 +108,13 @@ func planHermesConfig(
 				retainedEvents[hook.name] = struct{}{}
 			}
 		}
-		if err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents); err != nil {
+		slots, err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents)
+		if err != nil {
 			return nil, false, err
 		}
 		if !uninstall {
 			for _, hook := range hooks {
-				if err := appendHermesHookNode(hooksNode, hook.name, hermesHook{
+				if err := insertHermesHookNode(hooksNode, slots, hook.name, hermesHook{
 					Matcher: hook.matcher,
 					Command: command,
 					Timeout: hook.timeout,
@@ -139,7 +141,7 @@ func removeOwnedHermesHookNodes(
 	owner *ownership,
 	path string,
 	retainedEvents map[string]struct{},
-) error {
+) (hookSlots, error) {
 	type eventPlan struct {
 		event   *yaml.Node
 		entries *yaml.Node
@@ -155,10 +157,13 @@ func removeOwnedHermesHookNodes(
 	for i := 0; i+1 < len(hooks.Content); i += 2 {
 		event := hooks.Content[i]
 		entries := hooks.Content[i+1]
+		if slices.ContainsFunc(plans, func(p eventPlan) bool { return p.event.Value == event.Value }) {
+			return nil, fmt.Errorf("Hermes config %s lists event %q twice", path, event.Value)
+		}
 		resolvedEntries := resolveYAMLAlias(entries)
 		if resolvedEntries == nil || resolvedEntries.Kind != yaml.SequenceNode {
 			if isHermesEventName(event.Value) {
-				return fmt.Errorf(
+				return nil, fmt.Errorf(
 					"Hermes config %s event %q must be an array", path, event.Value,
 				)
 			}
@@ -218,12 +223,15 @@ func removeOwnedHermesHookNodes(
 		materializeAliasesTo(root, affectedNodes, removedNodes)
 	}
 	// Pass 3: apply removals and drop empty unannotated event entries.
+	slots := hookSlots{}
 	keptPairs := make([]*yaml.Node, 0, len(hooks.Content))
 	for _, p := range plans {
 		if p.removed {
 			kept := make([]*yaml.Node, 0, len(p.entries.Content))
 			for j, entry := range p.entries.Content {
-				if !p.owned[j] {
+				if p.owned[j] {
+					slots[p.event.Value] = append(slots[p.event.Value], len(kept))
+				} else {
 					kept = append(kept, entry)
 				}
 			}
@@ -237,7 +245,7 @@ func removeOwnedHermesHookNodes(
 		keptPairs = append(keptPairs, p.event, p.entries)
 	}
 	hooks.Content = keptPairs
-	return nil
+	return slots, nil
 }
 
 // ownsHermesHook reports whether owner claims a Hermes hook entry.
@@ -284,7 +292,7 @@ func managerFields(agent Agent, hook map[string]any) map[string]any {
 	return hook
 }
 
-func appendHermesHookNode(hooks *yaml.Node, event string, hook hermesHook, path string) error {
+func insertHermesHookNode(hooks *yaml.Node, slots hookSlots, event string, hook hermesHook, path string) error {
 	entries := yamlField(hooks, event)
 	if entries == nil {
 		entries = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
@@ -307,7 +315,7 @@ func appendHermesHookNode(hooks *yaml.Node, event string, hook hermesHook, path 
 	if err := encoded.Encode(hook); err != nil {
 		return fmt.Errorf("encode Hermes hook %q in %s: %w", event, path, err)
 	}
-	entries.Content = append(entries.Content, &encoded)
+	entries.Content = slices.Insert(entries.Content, slots.next(event, len(entries.Content)), &encoded)
 	return nil
 }
 

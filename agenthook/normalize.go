@@ -52,6 +52,22 @@ func normalize(agent Agent, input io.Reader) ([]byte, error) {
 			return nil, fmt.Errorf("normalize Hermes Agent hook payload: %w", err)
 		}
 	}
+	if agent == AgentGemini {
+		// https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/hooks/types.ts#L564
+		for field, values := range map[string][2]string{
+			"notification_type": {"ToolPermission", string(NotificationPermissionPrompt)},
+			"reason":            {"exit", string(SessionEndPromptInputExit)},
+		} {
+			if err := normalizePayloadString(payload, field, func(value string) string {
+				if value == values[0] {
+					return values[1]
+				}
+				return value
+			}); err != nil {
+				return nil, fmt.Errorf("normalize Gemini CLI hook payload: %w", err)
+			}
+		}
+	}
 	if agent == AgentPi {
 		if err := promotePiReason(payload); err != nil {
 			return nil, fmt.Errorf("normalize Pi hook payload: %w", err)

@@ -31,6 +31,9 @@ func classifyFailure(status int, body []byte) Reason {
 		return ReasonQuotaExhausted
 	case status == http.StatusTooManyRequests:
 		return ReasonRateLimited
+	case status == http.StatusInternalServerError && strings.Contains(message, "too large to process") && strings.Contains(message, "physical batch size"):
+		// llama-server refuses one input longer than its -ub setting this way.
+		return ReasonInputTooLong
 	case status == http.StatusRequestTimeout || status >= 500:
 		return ReasonUnavailable
 	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:

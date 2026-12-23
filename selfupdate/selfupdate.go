@@ -143,6 +143,7 @@ func (i *Info) NeedsRefetch() bool {
 
 // InstallOptions controls verified download and installation.
 type InstallOptions struct {
+	// DestinationPath is the file to replace. Empty means the running program.
 	DestinationPath   string
 	ArchiveBinaryName string
 	TempDir           string
@@ -327,7 +328,7 @@ func (c Client) Install(ctx context.Context, info *Info, opts InstallOptions) er
 
 	dstPath := opts.DestinationPath
 	if dstPath == "" {
-		dstPath, err = c.defaultDestinationPath()
+		dstPath, err = defaultDestinationPath()
 		if err != nil {
 			return err
 		}
@@ -1496,7 +1497,9 @@ func assetURL(asset *Asset) string {
 	return asset.BrowserDownloadURL
 }
 
-func (c Client) defaultDestinationPath() (string, error) {
+// defaultDestinationPath is the running program itself, which the user may have
+// renamed or installed beside another copy.
+func defaultDestinationPath() (string, error) {
 	currentExe, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("find current executable: %w", err)
@@ -1505,7 +1508,7 @@ func (c Client) defaultDestinationPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve symlinks: %w", err)
 	}
-	return filepath.Join(filepath.Dir(currentExe), executableName(c.BinaryName)), nil
+	return currentExe, nil
 }
 
 func (c Client) tempPrefix(kind string) string {
@@ -1747,7 +1750,7 @@ func shouldOfferUpdate(latestVersion, currentVersion string, isDevBuild bool) bo
 	return IsNewer(latestVersion, currentVersion)
 }
 
-var gitDescribePattern = regexp.MustCompile(`-\d+-g[0-9a-f]+(-dirty)?$`)
+var gitDescribePattern = regexp.MustCompile(`(-\d+-g[0-9a-f]+(-dirty)?|-dirty)$`)
 
 var prereleaseNumericPattern = regexp.MustCompile(`^([A-Za-z]+)(\d+)$`)
 

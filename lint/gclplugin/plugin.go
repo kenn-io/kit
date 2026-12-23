@@ -26,6 +26,11 @@
 //	    all-budgets: true         # report wall-clock budgets under 30s or not constant
 //	  testifyhelper:
 //	    require-helpers: true     # require assert.New/require.New (default false)
+//	  enable: [packagesize]       # optional analyzers to run
+//	  packagesize:
+//	    max-lines: 30000          # largest package, tests included (default 30000)
+//	    ceilings:                 # larger packages, which may shrink but not grow
+//	      - example.org/app/internal/store=160000
 package gclplugin
 
 import (
@@ -41,6 +46,7 @@ import (
 	"go.kenn.io/kit/lint/errtext"
 	"go.kenn.io/kit/lint/literaltimeout"
 	"go.kenn.io/kit/lint/nolintdirective"
+	"go.kenn.io/kit/lint/packagesize"
 	"go.kenn.io/kit/lint/sleeptest"
 	"go.kenn.io/kit/lint/testifyhelper"
 )
@@ -60,6 +66,11 @@ type Settings struct {
 	Literaltimeout struct {
 		Allow []string `json:"allow"`
 	} `json:"literaltimeout"`
+	// Packagesize configures the optional limit on the size of a package.
+	Packagesize struct {
+		MaxLines int      `json:"max-lines"`
+		Ceilings []string `json:"ceilings"` // path=lines; golangci-lint changes the case of map keys
+	} `json:"packagesize"`
 	// Compatmarker compares shim markers against the current released version.
 	Compatmarker struct {
 		CurrentVersion string `json:"current-version"`
@@ -171,6 +182,14 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 			}
 		case literaltimeout.Analyzer.Name:
 			a = literaltimeout.New(p.settings.Literaltimeout.Allow)
+		case packagesize.Analyzer.Name:
+			limits := packagesize.Limits{MaxLines: p.settings.Packagesize.MaxLines}
+			for _, c := range p.settings.Packagesize.Ceilings {
+				if err := limits.AddCeiling(c); err != nil {
+					return nil, fmt.Errorf("packagesize ceilings: %w", err)
+				}
+			}
+			a = packagesize.New(limits)
 		case testifyhelper.Analyzer.Name:
 			a = testifyhelper.New(p.settings.Testifyhelper.RequireHelpers)
 		}

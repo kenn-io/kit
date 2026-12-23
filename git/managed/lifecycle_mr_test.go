@@ -114,6 +114,30 @@ func TestCreateWorktreeFromMergeRequestSameRepo(t *testing.T) {
 	assert.Equal("upstream", worktreeConfig(t, dest, "push.default"))
 }
 
+func TestCreateWorktreeFromMergeRequestSameRepoDeletedBranch(t *testing.T) {
+	t.Parallel()
+	origin, clone := initOriginAndClone(t)
+	headSHA := lifecycleGit(t, origin, "commit-tree", "-p", "main", "-m", "pr work", "main^{tree}")
+	lifecycleGit(t, origin, "update-ref", "refs/pull/42/head", headSHA)
+
+	result, err := CreateWorktreeFromMergeRequest(
+		t.Context(), MergeRequestWorktreeOptions{
+			Runner:              lifecycleTestRunner(t),
+			ProjectRoot:         clone,
+			Branch:              "pr-42",
+			Path:                filepath.Join(t.TempDir(), "wt"),
+			Number:              42,
+			HeadBranch:          "deleted-after-merge",
+			HeadRepoCloneURL:    origin,
+			ProjectRepoIdentity: identityOfCloneURL(origin),
+			ExpectedHeadSHA:     headSHA,
+		})
+
+	require.NoError(t, err)
+	assert.Equal(t, headSHA, lifecycleGit(t, result.Path, "rev-parse", "HEAD"))
+	assert.Empty(t, worktreeConfig(t, result.Path, "branch.pr-42.remote"))
+}
+
 func TestCreateWorktreeFromMergeRequestUsesExplicitProjectRemote(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
@@ -1476,7 +1500,7 @@ func TestEnsureFetchRemoteSkipsPushOnlyNameCollision(t *testing.T) {
 		"remote.fork.pushurl", filepath.Join(t.TempDir(), "push-only.git"))
 	cloneURL := filepath.Join(t.TempDir(), "fork.git")
 
-	name, err := ensureFetchRemote(t.Context(), repo, "fork", cloneURL)
+	name, _, err := ensureFetchRemote(t.Context(), repo, "fork", cloneURL)
 
 	require.NoError(err)
 	assert.Equal("fork-2", name)
@@ -1493,7 +1517,7 @@ func TestEnsureFetchRemoteAvoidsCaseInsensitiveCollision(t *testing.T) {
 	forkURL := filepath.Join(t.TempDir(), "fork.git")
 	lifecycleGit(t, repo, "remote", "add", "origin", upstreamURL)
 
-	name, err := ensureFetchRemote(t.Context(), repo, "Origin", forkURL)
+	name, _, err := ensureFetchRemote(t.Context(), repo, "Origin", forkURL)
 
 	require.NoError(err)
 	assert.Equal("Origin-2", name)
@@ -1522,7 +1546,7 @@ func TestEnsureFetchRemoteDoesNotMutateAfterConfigReadFailure(t *testing.T) {
 		}, nil,
 	)
 
-	_, err := ensureFetchRemote(
+	_, _, err := ensureFetchRemote(
 		ctx, repo, "fork", filepath.Join(t.TempDir(), "fork.git"),
 	)
 
@@ -1577,6 +1601,16 @@ func TestOptionalTrackingFetchUnavailable(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "HTTP not found from Git",
+			output: "fatal: repository 'https://example.com/fork.git/' not found",
+			want:   true,
+		},
+		{
+			name:   "SSH timeout on macOS",
+			output: "ssh: connect to host example.com port 22: Operation timed out",
+			want:   true,
+		},
+		{
 			name:   "TLS failure",
 			output: "fatal: unable to access 'https://example.com/fork.git/': SSL certificate problem: unable to get local issuer certificate",
 			want:   true,
@@ -1617,6 +1651,8 @@ func TestCreateWorktreeFromMergeRequestTrackingFetchFailureIsNonFatal(t *testing
 	headSHA := lifecycleGit(t, origin, "rev-parse", "gone-fork-work")
 	lifecycleGit(t, origin, "update-ref", "refs/pull/11/head", headSHA)
 	lifecycleGit(t, origin, "checkout", "-q", "main")
+	// Another worktree can define a remote with the same name for itself.
+	lifecycleGit(t, clone, "update-ref", "refs/remotes/mr-head/theirs", "HEAD")
 
 	dest := filepath.Join(t.TempDir(), "wt")
 	_, err := CreateWorktreeFromMergeRequest(
@@ -1634,6 +1670,9 @@ func TestCreateWorktreeFromMergeRequestTrackingFetchFailureIsNonFatal(t *testing
 	assert.Equal(headSHA, lifecycleGit(t, dest, "rev-parse", "HEAD"))
 	assert.Empty(worktreeConfig(t, dest, "branch.pr-11.remote"),
 		"tracking silently disabled when the fork fetch fails")
+	assert.Equal("origin", lifecycleGit(t, clone, "remote"),
+		"an unreachable fork remote would break git fetch --all")
+	assert.NotEmpty(lifecycleGit(t, clone, "rev-parse", "--verify", "refs/remotes/mr-head/theirs"))
 }
 
 func TestCreateWorktreeFromMergeRequestPropagatesTrackingRunnerFailure(

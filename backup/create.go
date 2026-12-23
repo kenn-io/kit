@@ -162,7 +162,7 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 	ok := false
 	defer func() {
 		if !ok {
-			if err := abandonSnapshotCapture(r, appender); err != nil {
+			if err := abandonSnapshotCapture(r, lock, appender); err != nil {
 				retErr = errors.Join(retErr, err)
 			}
 		}
@@ -218,7 +218,7 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 		return nil, err
 	}
 
-	sealed, err := sealSnapshotCapture(ctx, r, appender, pr)
+	sealed, err := sealSnapshotCapture(ctx, r, lock, appender, pr)
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +299,9 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 	// what makes the snapshot exist. Never publish one after cancellation.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if err := lock.refresh(); err != nil {
+		return nil, err // Prune may have deleted the new packs.
 	}
 	id, err := r.WriteManifest(m)
 	if err != nil {

@@ -74,6 +74,9 @@ func NewRepo(tb testing.TB, opts Options) *Repo {
 		opts.InitArgs = []string{"init"}
 	}
 	repo.Run(opts.InitArgs...)
+	// Git reads these from the developer's home even without global config.
+	repo.Config("core.excludesFile", "")
+	repo.Config("core.attributesFile", "")
 	if opts.ConfigureUser {
 		repo.Config("user.email", UserEmail)
 		repo.Config("user.name", UserName)

@@ -48,7 +48,7 @@ func planPrune(ctx context.Context, dirs *pruneDirs, ext string, live map[pack.B
 		return nil, err
 	}
 	for _, entry := range indexes {
-		if !strings.HasSuffix(entry.Name(), indexExt) {
+		if !hasRepoFileExt(entry.Name(), indexExt) {
 			continue
 		}
 		info, err := entry.Info()
@@ -85,7 +85,7 @@ func planPrune(ctx context.Context, dirs *pruneDirs, ext string, live map[pack.B
 		if info.IsDir() {
 			return nil
 		}
-		if !strings.HasSuffix(name, ext) {
+		if !hasRepoFileExt(path.Base(name), ext) {
 			return nil
 		}
 		id := strings.TrimSuffix(path.Base(name), ext)
@@ -140,7 +140,7 @@ func prunePackUsage(root *os.Root, name, id string, live map[pack.BlobID]IndexEn
 	return stored, liveStored, nil
 }
 
-func (d *pruneDirs) retireIndexes(ctx context.Context, names []string, progress *progressEmitter) (retErr error) {
+func (d *pruneDirs) retireIndexes(ctx context.Context, lock *RepoLock, names []string, progress *progressEmitter) (retErr error) {
 	root := d.roots[indexesDirName]
 	dir, err := root.Open(".")
 	if err != nil {
@@ -149,6 +149,10 @@ func (d *pruneDirs) retireIndexes(ctx context.Context, names []string, progress 
 	defer func() { retErr = errors.Join(retErr, dir.Close()) }()
 	for i, name := range names {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// A backup that took the lock over may refer to this index.
+		if err := lock.refresh(); err != nil {
 			return err
 		}
 		if err := root.Remove(name); err != nil {
@@ -162,9 +166,12 @@ func (d *pruneDirs) retireIndexes(ctx context.Context, names []string, progress 
 	return ctx.Err()
 }
 
-func (d *pruneDirs) removePacks(ctx context.Context, p *prunePlan, ext string, progress *progressEmitter) error {
+func (d *pruneDirs) removePacks(ctx context.Context, lock *RepoLock, p *prunePlan, ext string, progress *progressEmitter) error {
 	for i, id := range p.result.PacksToRemove {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := lock.refresh(); err != nil {
 			return err
 		}
 		// Open and retain the shard too, so removal and its durability sync

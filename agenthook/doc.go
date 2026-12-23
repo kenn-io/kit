@@ -33,7 +33,9 @@
 // The omp profile installs extensions/agenthook-omp.js in the selected agent
 // directory. Set ConfigPath explicitly when using omp's CLI-only --profile.
 // Its main interactive session reports submissions at the input boundary,
-// including local commands, and uses the session-manager ID throughout. It
+// including local commands, and uses the session-manager ID throughout. omp
+// sends no input event for a prompt given on its command line, so that prompt
+// is not reported. It
 // reports SessionStart and input before the transcript is saved.
 // SessionEnd reports replacement, not quit. Tool decisions and Stop blocks
 // return promptly; failures appear in the TUI and do not override valid sibling

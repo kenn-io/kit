@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -222,6 +223,26 @@ func TestFileRotationAndRetention(t *testing.T) {
 	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
 		require.FailNow(fmt.Sprintf(".3 should be pruned, stat err = %v", err))
 	}
+}
+
+func TestDailyFileFollowsTheDate(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 5, 29, 23, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	logger, res, err := NewLogger(Options{
+		Stderr: io.Discard,
+		File:   FileOptions{Enabled: true, Dir: dir, DailyFilePrefix: "kit"},
+		Now:    func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	defer func() { _ = res.Close() }()
+
+	logger.Info("first")
+	now = now.Add(2 * time.Hour)
+	logger.Info("second")
+
+	assert.NotContains(t, readFile(t, filepath.Join(dir, "kit-2026-05-29.log")), "second")
+	assert.Contains(t, readFile(t, filepath.Join(dir, "kit-2026-05-30.log")), "second")
 }
 
 func TestFileRotatesWhileLogging(t *testing.T) {
