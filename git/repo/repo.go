@@ -7,6 +7,7 @@ package gitrepo
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -59,25 +60,67 @@ func GitDir(ctx context.Context, path string) (string, error) {
 	return filepath.Clean(gitDir), nil
 }
 
+// location holds the answers of one git rev-parse about a checkout. A field is
+// empty where Git has no answer: topLevel in a bare repository, for example.
+type location struct {
+	hooks     string // --git-path hooks, relative to the queried path or absolute
+	prefix    string // the queried path below topLevel
+	gitDir    string
+	commonDir string
+	topLevel  string
+}
+
+// locate asks Git for everything about path's checkout in one process.
+func locate(ctx context.Context, path string) (location, error) {
+	// Git echoes an option it does not know, which marks where an answer ends
+	// even when a path contains a line break. The mark is random, so no path
+	// contains it. Git stops at the first question that it cannot answer.
+	next := "--kit-" + rand.Text()
+	out, err := runner.Output(ctx, path, "rev-parse",
+		"--git-path", "hooks", next, "--show-prefix", next,
+		"--path-format=absolute", "--git-dir", next, "--git-common-dir", next, "--show-toplevel")
+	loc, parseErr := parseLocation(string(out), next)
+	if parseErr != nil {
+		if err == nil {
+			err = parseErr
+		}
+		return location{}, fmt.Errorf("git rev-parse: %w", err)
+	}
+	return loc, nil
+}
+
+func parseLocation(out, next string) (location, error) {
+	var loc location
+	fields := []*string{&loc.hooks, &loc.prefix, &loc.gitDir, &loc.commonDir, &loc.topLevel}
+	for i, answer := range strings.SplitN(out, "\n"+next+"\n", len(fields)) {
+		*fields[i] = NormalizePath(answer)
+	}
+	if loc.commonDir == "" {
+		return location{}, fmt.Errorf("unexpected output %q", out)
+	}
+	// Before 2.31, Git echoes --path-format like any option it does not know,
+	// and then prints relative paths.
+	if !filepath.IsAbs(loc.gitDir) || !filepath.IsAbs(loc.commonDir) {
+		return location{}, errors.New("no absolute paths in the answer; Git 2.31 or later is required")
+	}
+	return loc, nil
+}
+
 // MainRoot returns the main repository root, resolving through linked worktrees.
 func MainRoot(ctx context.Context, path string) (string, error) {
-	gitDirOut, err := runner.Output(ctx, path, "rev-parse", "--absolute-git-dir")
+	loc, err := locate(ctx, path)
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse --absolute-git-dir: %w", err)
+		return "", err
 	}
-	gitDir := NormalizePath(string(gitDirOut))
-	commonDirOut, err := runner.Output(ctx, gitDir, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse --git-common-dir: %w", err)
-	}
-	commonDir := NormalizePath(string(commonDirOut))
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(gitDir, commonDir)
-	}
+	return loc.mainRoot(ctx, path)
+}
+
+func (loc location) mainRoot(ctx context.Context, path string) (string, error) {
+	gitDir, commonDir := loc.gitDir, loc.commonDir
 	if gitDir != commonDir {
 		bareOut, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "--bool", "core.bare")
 		if err == nil && strings.TrimSpace(string(bareOut)) == "true" {
-			return Root(ctx, path)
+			return loc.root(ctx, path)
 		}
 		if filepath.Base(commonDir) == ".git" {
 			return filepath.Dir(commonDir), nil
@@ -92,7 +135,14 @@ func MainRoot(ctx context.Context, path string) (string, error) {
 		}
 		return filepath.Clean(worktree), nil
 	}
-	return Root(ctx, path)
+	return loc.root(ctx, path)
+}
+
+func (loc location) root(ctx context.Context, path string) (string, error) {
+	if loc.topLevel == "" {
+		return Root(ctx, path) // reports why there is none
+	}
+	return loc.topLevel, nil
 }
 
 // CurrentBranch returns the current local branch, or "" for detached HEAD.
@@ -255,29 +305,27 @@ func operationOn(gitDir, branch string) bool {
 // git, such as a committed .githooks. Git resolves it from the root of the
 // worktree running the hook, so each worktree uses the copy on its own branch.
 func HooksPath(ctx context.Context, repoPath string) (string, error) {
-	out, err := runner.Output(ctx, repoPath, "rev-parse", "--git-path", "hooks")
+	loc, err := locate(ctx, repoPath)
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse --git-path hooks: %w", err)
+		return "", fmt.Errorf("resolve hooks path: %w", err)
 	}
-	hooksPath := NormalizePath(string(out))
-	if filepath.IsAbs(hooksPath) {
-		return hooksPath, nil
+	if filepath.IsAbs(loc.hooks) {
+		return loc.hooks, nil
 	}
 	// git reports the path relative to repoPath, which may be a
 	// subdirectory; rebase it onto the worktree root.
-	prefix, err := runner.Output(ctx, repoPath, "rev-parse", "--show-prefix")
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse --show-prefix: %w", err)
-	}
-	hooksPath = filepath.Join(NormalizePath(string(prefix)), hooksPath)
-	if trackedHooksPath(ctx, repoPath) {
-		root, err := Root(ctx, repoPath)
+	hooksPath := filepath.Join(loc.prefix, loc.hooks)
+	// Without core.hooksPath the hooks are in the git directory, which is
+	// never tracked.
+	inGitDir := loc.topLevel != "" && filepath.Join(loc.topLevel, hooksPath) == filepath.Join(loc.commonDir, "hooks")
+	if !inGitDir && trackedHooksPath(ctx, repoPath) {
+		root, err := loc.root(ctx, repoPath)
 		if err != nil {
 			return "", fmt.Errorf("resolve worktree root for hooks path: %w", err)
 		}
 		return filepath.Join(root, hooksPath), nil
 	}
-	root, err := MainRoot(ctx, repoPath)
+	root, err := loc.mainRoot(ctx, repoPath)
 	if err != nil {
 		return "", fmt.Errorf("resolve main repo root for hooks path: %w", err)
 	}
@@ -351,18 +399,31 @@ func isGitTildePath(s string) bool {
 
 // DefaultBranch detects origin/HEAD, then local main/master.
 func DefaultBranch(ctx context.Context, repoPath string) (string, error) {
-	out, err := runner.Output(ctx, repoPath, "symbolic-ref", "refs/remotes/origin/HEAD")
-	if err == nil {
+	const originHead = "refs/remotes/origin/HEAD"
+	out, err := runner.Output(ctx, repoPath, "for-each-ref", "--format=%(refname) %(symref)",
+		originHead, "refs/heads/main", "refs/heads/master")
+	if err != nil {
+		return "", errors.New("could not detect default branch")
+	}
+	// A pattern also matches refs below it, so look for the exact names.
+	target := map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		name, symref, _ := strings.Cut(strings.TrimSpace(line), " ")
+		target[name] = symref
+	}
+	// Git lists a symbolic ref only when the ref it points to exists.
+	if branch, ok := strings.CutPrefix(target[originHead], "refs/remotes/origin/"); ok {
+		return "origin/" + branch, nil
+	}
+	// origin/HEAD can point to a branch that exists only locally.
+	if out, err := runner.Output(ctx, repoPath, "symbolic-ref", originHead); err == nil {
 		branch := strings.TrimPrefix(strings.TrimSpace(string(out)), "refs/remotes/origin/")
-		if branch != "" && RefExists(ctx, repoPath, "refs/remotes/origin/"+branch) {
-			return "origin/" + branch, nil
-		}
 		if branch != "" && RefExists(ctx, repoPath, "refs/heads/"+branch) {
 			return branch, nil
 		}
 	}
 	for _, branch := range []string{"main", "master"} {
-		if RefExists(ctx, repoPath, "refs/heads/"+branch) {
+		if _, ok := target["refs/heads/"+branch]; ok {
 			return branch, nil
 		}
 	}

@@ -19,6 +19,9 @@ specific application or forge workflow.
   Use `WithEnv` to give a changed environment its own cache. The managed
   lifecycle sets its C diagnostic locale before populating that cache and
   retains the normalized runner across nested operations.
+- `gitrepo.MainRoot` and `gitrepo.HooksPath` need Git 2.31.0+ for
+  `rev-parse --path-format`. Older versions echo that option and print relative
+  paths, so check that the answers are absolute.
 - Cancel the whole child process tree for non-interactive Git commands, and
   bound pipe draining after cancellation. Interactive Unix Git must stay in
   the caller's terminal process group.
