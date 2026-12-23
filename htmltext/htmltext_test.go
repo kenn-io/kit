@@ -13,6 +13,8 @@ import (
 func TestConvert(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
 		{"SVG labels", "<svg><text>Revenue</text><text>Churn</text></svg>", "Revenue Churn"},
+		{"empty SVG label", "un<svg><text/></svg>do", "undo"},
+		{"SVG label with only a title", "un<svg><text><title>Hint</title></text></svg>do", "undo"},
 		{"SVG label in pre", "<pre>Total: <svg><text>5</text></svg> ok</pre>", "Total: 5 ok"},
 		{"SVG label spans", "<svg><text><tspan>Rev</tspan><tspan>enue</tspan></text></svg>", "Revenue"},
 		{"HTML text tags", "<text>Rev</text><text>enue</text>", "Revenue"},

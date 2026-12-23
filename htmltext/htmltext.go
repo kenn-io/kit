@@ -63,8 +63,15 @@ func (w *writer) walk(n *html.Node, pre bool) {
 		return
 	}
 	if !pre && n.Namespace == "svg" && n.Data == "text" {
-		w.text(" ")
-		defer w.text(" ")
+		start, space, lines := w.Len(), w.space, w.lines
+		w.space = true
+		defer func() {
+			if w.Len() == start {
+				w.space, w.lines = space, lines
+			} else {
+				w.space = true
+			}
+		}()
 	}
 	tag := n.DataAtom
 	if tag == a.Tr {
