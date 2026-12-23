@@ -84,7 +84,7 @@ func createPortable(
 	ok := false
 	defer func() {
 		if !ok {
-			if err := abandonSnapshotCapture(r, appender); err != nil {
+			if err := abandonSnapshotCapture(r, lock, appender); err != nil {
 				retErr = errors.Join(retErr, err)
 			}
 		}
@@ -111,7 +111,7 @@ func createPortable(
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := sealSnapshotCapture(ctx, r, appender, pr)
+	sealed, err := sealSnapshotCapture(ctx, r, lock, appender, pr)
 	if err != nil {
 		return nil, err
 	}

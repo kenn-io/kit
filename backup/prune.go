@@ -91,23 +91,19 @@ func Prune(ctx context.Context, r *Repo, app App, opts PruneOptions) (_ *PruneRe
 	for _, entry := range live {
 		entries = append(entries, entry)
 	}
+	if err := lock.refresh(); err != nil {
+		return result, err
+	}
 	if _, err := r.WriteIndex(entries); err != nil {
 		return result, err
 	}
 	progress.emit(ProgressEvent{Stage: ProgressStageSeal, Done: 1, Total: 1, Final: true})
-	// A backup that took the lock over may refer to the packs planned for removal.
-	if err := lock.refresh(); err != nil {
-		return result, err
-	}
 	// The loader unions ALL index files; never delete an old pack while even
 	// one old index can select it. New ULIDs need not sort last (clock skew).
-	if err := dirs.retireIndexes(ctx, plan.indexNames, progress); err != nil {
+	if err := dirs.retireIndexes(ctx, lock, plan.indexNames, progress); err != nil {
 		return result, err
 	}
-	if err := lock.refresh(); err != nil {
-		return result, err
-	}
-	if err := dirs.removePacks(ctx, plan, app.PackFileExtension(), progress); err != nil {
+	if err := dirs.removePacks(ctx, lock, plan, app.PackFileExtension(), progress); err != nil {
 		return result, err
 	}
 	return result, ctx.Err()

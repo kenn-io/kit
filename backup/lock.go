@@ -573,12 +573,24 @@ func (l *RepoLock) refresh() error {
 	if err != nil {
 		return fmt.Errorf("backup: checking held lock: %w", err)
 	}
-	var current LockInfo
-	if json.Unmarshal(data, &current) != nil || current != l.info {
+	var holder LockInfo
+	if json.Unmarshal(data, &holder) != nil || holder != l.info {
 		return errLockLost
 	}
 	if err := touchHeartbeatLock(f, data[:1]); err != nil {
 		return fmt.Errorf("backup: refreshing held lock: %w", err)
+	}
+	// Writing through f also succeeds after someone removed the file.
+	opened, openedErr := f.Stat()
+	current, currentErr := os.Stat(l.path)
+	if errors.Is(currentErr, os.ErrNotExist) {
+		return errLockLost
+	}
+	if err := errors.Join(openedErr, currentErr); err != nil {
+		return fmt.Errorf("backup: checking held lock: %w", err)
+	}
+	if !os.SameFile(opened, current) {
+		return errLockLost
 	}
 	return nil
 }

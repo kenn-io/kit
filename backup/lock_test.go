@@ -223,19 +223,12 @@ func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 
 		read := make(chan struct{})
 		resume := make(chan struct{})
-		nextRead := make(chan struct{})
-		var reads atomic.Int32
 		var resumeOnce sync.Once
 		unblock := func() { resumeOnce.Do(func() { close(resume) }) }
 		readHeartbeatLock = func(r io.Reader) ([]byte, error) {
 			data, err := io.ReadAll(r)
-			switch reads.Add(1) {
-			case 1:
-				close(read)
-				<-resume
-			case 2:
-				close(nextRead)
-			}
+			close(read)
+			<-resume
 			return data, err
 		}
 		l, err := r.AcquireExclusiveLock("create", false)
@@ -256,15 +249,8 @@ func TestHeartbeatDoesNotTouchReplacementDuringRead(t *testing.T) {
 		past := time.Unix(1_000_000_000, 0)
 		require.NoError(os.Chtimes(successor.path, past, past))
 		unblock()
-		synctest.Wait()
-		time.Sleep(lockHeartbeatInterval)
-		synctest.Wait()
-		select {
-		case <-nextRead:
-		default:
-			require.FailNow("heartbeat did not read lock again")
-		}
-		l.stopHeartbeat()
+		// The heartbeat stops by itself once it sees the replacement.
+		l.wg.Wait()
 		info, err := os.Stat(l.path)
 		require.NoError(err)
 		require.Equal(past.Unix(), info.ModTime().Unix())

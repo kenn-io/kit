@@ -155,7 +155,7 @@ func TestPruneRemovesNothingAfterLosingLock(t *testing.T) {
 			sparse := consolidatePruneFixture(t, r, 256<<10)
 			var successor *RepoLock
 			_, err := Prune(t.Context(), r, newTestApp(), PruneOptions{Progress: func(event ProgressEvent) {
-				if event.Stage == stage && event.Final && successor == nil {
+				if event.Stage == stage && event.Done > 0 && successor == nil {
 					var err error
 					successor, err = r.AcquireExclusiveLock("create", true)
 					require.NoError(err)
