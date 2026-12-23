@@ -89,6 +89,9 @@ func check(pass *analysis.Pass, limits Limits) {
 			first, firstName = f, file.Name()
 		}
 	}
+	if first == nil {
+		return // all files are generated
+	}
 	ceiling, listed := limits.Ceilings[pass.Pkg.Path()]
 	switch {
 	case listed && lines > max(ceiling, limits.MaxLines):
