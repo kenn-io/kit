@@ -1085,6 +1085,28 @@ func TestCreateHonorsCancellationAfterAttachments(t *testing.T) {
 	require.Nil(latest, "no snapshot may be published after cancellation")
 }
 
+// A process suspended past lockStaleAfter can lose its lock to a prune, which
+// then deletes packs that no manifest references yet.
+func TestCreateRefusesToPublishAfterLosingLock(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+	dbPath, attachmentsDir, dataDir, _ := seedBackupFixture(t)
+	opts := createOpts(dbPath, attachmentsDir, dataDir, t.TempDir())
+	opts.Progress = func(ev ProgressEvent) {
+		if ev.Stage == ProgressStageAttachments && ev.Final {
+			_, err := Prune(t.Context(), r, newTestApp(), PruneOptions{ForceUnlock: true})
+			require.NoError(err)
+		}
+	}
+
+	_, err := Create(t.Context(), r, newTestApp(), opts)
+
+	require.ErrorIs(err, errLockLost)
+	latest, err := r.LatestSnapshot()
+	require.NoError(err)
+	require.Nil(latest)
+}
+
 func TestCreateAfterCancelReusesSealedPacks(t *testing.T) {
 	require := require.New(t)
 	dbPath, contentDir, dataDir, db := seedBackupFixture(t)

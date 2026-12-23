@@ -48,7 +48,7 @@ func planPrune(ctx context.Context, dirs *pruneDirs, ext string, live map[pack.B
 		return nil, err
 	}
 	for _, entry := range indexes {
-		if !strings.HasSuffix(entry.Name(), indexExt) {
+		if !hasRepoFileExt(entry.Name(), indexExt) {
 			continue
 		}
 		info, err := entry.Info()
@@ -85,7 +85,7 @@ func planPrune(ctx context.Context, dirs *pruneDirs, ext string, live map[pack.B
 		if info.IsDir() {
 			return nil
 		}
-		if !strings.HasSuffix(name, ext) {
+		if !hasRepoFileExt(path.Base(name), ext) {
 			return nil
 		}
 		id := strings.TrimSuffix(path.Base(name), ext)

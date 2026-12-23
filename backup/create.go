@@ -300,6 +300,9 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := lock.refresh(); err != nil {
+		return nil, err // Prune may have deleted the new packs.
+	}
 	id, err := r.WriteManifest(m)
 	if err != nil {
 		return nil, err

@@ -286,7 +286,8 @@ func (s *Store) OpenRange(ctx context.Context, key, revision string, offset, len
 // ListPage lists files (including foreign names and links) in lexical key
 // order. Its opaque token is bound to the prefix; pages are not snapshots.
 // Each page scans the namespace, retaining at most limit+1 object records.
-// Listing never reads object contents or changes entries.
+// Listing never reads object contents or changes entries. A zero limit uses
+// 1000, the default of the S3 and GCS stores.
 func (s *Store) ListPage(ctx context.Context, prefix, token string, limit int) (objectstore.Page, error) {
 	var page objectstore.Page
 	if err := ctx.Err(); err != nil {
@@ -295,7 +296,10 @@ func (s *Store) ListPage(ctx context.Context, prefix, token string, limit int) (
 	if err := objectstore.ValidatePrefix(prefix); err != nil {
 		return page, err
 	}
-	if limit <= 0 {
+	if limit == 0 {
+		limit = 1000
+	}
+	if limit < 0 {
 		return page, errors.New("objectstore local: page size must be positive")
 	}
 	after := ""

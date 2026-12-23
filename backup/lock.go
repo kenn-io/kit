@@ -87,6 +87,9 @@ func (r *Repo) AcquireExclusiveLockContext(ctx context.Context, operation string
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := r.ensureWorkingDirs(); err != nil {
+		return nil, err
+	}
 	r.reapStaleClaims()
 	path := r.Path(locksDirName, exclusiveLockName)
 	if err := clearConflicting(path, force); err != nil {
@@ -140,6 +143,9 @@ func (r *Repo) AcquireExclusiveLockContext(ctx context.Context, operation string
 // AcquireExclusiveLock's freshSharedLocks scan (which always runs after its
 // own plant) will see it and wait.
 func (r *Repo) AcquireSharedLock(operation string, force bool) (*RepoLock, error) {
+	if err := r.ensureWorkingDirs(); err != nil {
+		return nil, err
+	}
 	r.reapStaleClaims()
 	exclusive := r.Path(locksDirName, exclusiveLockName)
 	if err := clearConflicting(exclusive, force); err != nil {
@@ -156,6 +162,18 @@ func (r *Repo) AcquireSharedLock(operation string, force bool) (*RepoLock, error
 		return nil, err
 	}
 	return lock, nil
+}
+
+// ensureWorkingDirs recreates the directories that are empty between
+// operations, which many copy tools leave out. It does not create a missing
+// repository root.
+func (r *Repo) ensureWorkingDirs() error {
+	for _, name := range []string{locksDirName, stagingDirName} {
+		if err := os.Mkdir(r.Path(name), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("backup: creating %s dir: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // lockIsFresh reports whether a lock file's mtime is recent enough that its
@@ -521,33 +539,48 @@ func (l *RepoLock) heartbeat() {
 			if time.Since(lastRefresh) >= lockStaleAfter {
 				return
 			}
-			f, err := os.OpenFile(l.path, os.O_RDWR, 0)
-			if errors.Is(err, os.ErrNotExist) {
+			err := l.refresh()
+			if errors.Is(err, errLockLost) {
 				return
 			}
-			if err != nil {
-				continue
-			}
-			data, err := readHeartbeatLock(f)
-			if err != nil {
-				_ = f.Close()
-				if errors.Is(err, errControlFileTooLarge) {
-					return
-				}
-				continue
-			}
-			var current LockInfo
-			if json.Unmarshal(data, &current) != nil || current != l.info {
-				_ = f.Close()
-				return
-			}
-			err = touchHeartbeatLock(f, data[:1])
-			_ = f.Close()
 			if err == nil {
 				lastRefresh = time.Now()
 			}
 		}
 	}
+}
+
+// errLockLost reports that another operation took the lock over, which happens
+// after this process was suspended for longer than lockStaleAfter.
+var errLockLost = errors.New("backup: repository lock was lost to another operation; run the operation again")
+
+// refresh renews the lock's freshness, or returns errLockLost when the file is
+// gone or belongs to someone else. Call it before a step that another
+// operation could have made unsafe. Any other error leaves ownership unknown.
+func (l *RepoLock) refresh() error {
+	f, err := os.OpenFile(l.path, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return errLockLost
+	}
+	if err != nil {
+		return fmt.Errorf("backup: checking held lock: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := readHeartbeatLock(f)
+	if errors.Is(err, errControlFileTooLarge) {
+		return errLockLost
+	}
+	if err != nil {
+		return fmt.Errorf("backup: checking held lock: %w", err)
+	}
+	var current LockInfo
+	if json.Unmarshal(data, &current) != nil || current != l.info {
+		return errLockLost
+	}
+	if err := touchHeartbeatLock(f, data[:1]); err != nil {
+		return fmt.Errorf("backup: refreshing held lock: %w", err)
+	}
+	return nil
 }
 
 // touchLockFile refreshes mtime through the verified handle. A path-based
