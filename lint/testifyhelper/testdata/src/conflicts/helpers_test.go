@@ -24,3 +24,13 @@ func TestPackageStillUsed(t *testing.T) {
 	a.True(r == 1)
 	assert.Equal(t, 2, 1)
 }
+
+func ignore(_ *assert.Assertions) {}
+
+func TestReassignedArgument(t *testing.T) {
+	target := &testing.T{}
+	a := assert.New(target) // want "testify assertion object must be named assert"
+	target = t
+	a.True(false)
+	assert.True(target, true)
+}

@@ -16,7 +16,7 @@ func TestAnalyzer(t *testing.T) {
 
 func TestSuggestedFixes(t *testing.T) {
 	t.Parallel()
-	analysistest.RunWithSuggestedFixes(t, analysistest.TestData(), New(true), "fixes", "aliases", "conflicts")
+	analysistest.RunWithSuggestedFixes(t, analysistest.TestData(), New(true), "fixes", "aliases", "conflicts", "combined")
 }
 
 func TestDefaultAllowsPackageCalls(t *testing.T) {

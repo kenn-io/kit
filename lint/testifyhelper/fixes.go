@@ -21,8 +21,24 @@ func testifyName(path string) string {
 	}
 }
 
+// fixRanges records where one run introduces each testify name in a file. Every
+// fix is computed for the code as it is, so a second fix for the same name in an
+// overlapping range could change what the first one's calls refer to. It is
+// reported without a fix, and the next run offers one for the updated code.
+type fixRanges map[string][][2]token.Pos
+
+func (r fixRanges) claim(name string, pos, end token.Pos) bool {
+	for _, other := range r[name] {
+		if pos < other[1] && other[0] < end {
+			return false
+		}
+	}
+	r[name] = append(r[name], [2]token.Pos{pos, end})
+	return true
+}
+
 // checkNames resolves objects so unrelated variables named req or asrt are ignored.
-func checkNames(pass *analysis.Pass, cursor inspector.Cursor) {
+func checkNames(pass *analysis.Pass, cursor inspector.Cursor, fixes fixRanges) {
 	file := cursor.Node().(*ast.File)
 	for _, spec := range file.Imports {
 		if spec.Name == nil {
@@ -37,14 +53,14 @@ func checkNames(pass *analysis.Pass, cursor inspector.Cursor) {
 			continue
 		}
 		diagnostic := analysis.Diagnostic{Pos: spec.Name.Pos(), Message: "testify import must be named " + name}
-		if edits := renameObject(pass, file, pkg, name); len(edits) > 0 {
+		if edits := renameObject(pass, file, pkg, name); len(edits) > 0 && fixes.claim(name, file.FileStart, file.FileEnd) {
 			diagnostic.SuggestedFixes = []analysis.SuggestedFix{{Message: "Use canonical testify import name", TextEdits: edits}}
 		}
 		pass.Report(diagnostic)
 	}
 	check := func(expr ast.Expr) {
 		ident, ok := expr.(*ast.Ident)
-		if !ok {
+		if !ok || ident.Name == "_" {
 			return
 		}
 		obj, ok := pass.TypesInfo.Defs[ident].(*types.Var)
@@ -68,7 +84,7 @@ func checkNames(pass *analysis.Pass, cursor inspector.Cursor) {
 			edits = renameObject(pass, file, obj, name)
 		}
 		diagnostic := analysis.Diagnostic{Pos: ident.Pos(), Message: "testify assertion object must be named " + name}
-		if len(edits) > 0 {
+		if len(edits) > 0 && fixes.claim(name, obj.Parent().Pos(), obj.Parent().End()) {
 			diagnostic.SuggestedFixes = []analysis.SuggestedFix{{Message: "Use canonical testify helper name", TextEdits: edits}}
 		}
 		pass.Report(diagnostic)
@@ -106,7 +122,8 @@ func renameObject(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 	if v, ok := obj.(*types.Var); ok && (v.IsField() || v.Parent() == pass.Pkg.Scope()) {
 		return nil
 	}
-	if obj.Parent() != nil && obj.Parent().Lookup(name) != nil {
+	// A dot import has no name to rename at its uses.
+	if obj.Name() == "." || obj.Parent().Lookup(name) != nil {
 		return nil
 	}
 	var edits []analysis.TextEdit
@@ -181,7 +198,7 @@ func packageNeeded(pass *analysis.Pass, body *ast.BlockStmt, name string, allowe
 	return found
 }
 
-func reportHelper(pass *analysis.Pass, body *ast.BlockStmt, tName, name string, nodes []ast.Node, total int, message string) {
+func reportHelper(pass *analysis.Pass, fixes fixRanges, body *ast.BlockStmt, tName, name string, nodes []ast.Node, total int, message string) {
 	diagnostic := analysis.Diagnostic{Pos: nodes[len(nodes)-1].Pos(), Message: fmt.Sprintf(message, total)}
 	var edits []analysis.TextEdit
 	first := nodes[0].Pos()
@@ -213,7 +230,7 @@ func reportHelper(pass *analysis.Pass, body *ast.BlockStmt, tName, name string, 
 		}
 		edits = append(edits, analysis.TextEdit{Pos: call.Args[0].Pos(), End: end})
 	}
-	if insertion.IsValid() {
+	if insertion.IsValid() && fixes.claim(name, body.Pos(), body.End()) {
 		edits = append(edits, analysis.TextEdit{Pos: insertion, End: insertion, NewText: []byte(name + " := " + name + ".New(" + tName + ")\n")})
 		diagnostic.SuggestedFixes = []analysis.SuggestedFix{{Message: "Create a local " + name + " helper", TextEdits: edits}}
 	}
@@ -268,8 +285,15 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 	}
 	edits := []analysis.TextEdit{{Pos: declaration.Pos(), End: declaration.End()}}
 	handled := map[*ast.Ident]bool{}
-	visible := true // The argument and the package, at every call.
+	visible := true // The argument and the package, unchanged, at every call.
 	ast.Inspect(body, func(n ast.Node) bool {
+		if assign, ok := n.(*ast.AssignStmt); ok && assign.Pos() > declaration.Pos() {
+			for _, lhs := range assign.Lhs {
+				if ident, ok := lhs.(*ast.Ident); ok && identObject(pass, ident) == identObject(pass, arg) {
+					visible = false
+				}
+			}
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
