@@ -113,7 +113,13 @@ func renameObject(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 	conflict := false
 	ast.Inspect(file, func(n ast.Node) bool {
 		ident, ok := n.(*ast.Ident)
-		if ok && identObject(pass, ident) == obj {
+		if !ok {
+			return true
+		}
+		if capturesPackage(pass, obj, ident, name) {
+			conflict = true
+		}
+		if identObject(pass, ident) == obj {
 			edits = append(edits, analysis.TextEdit{Pos: ident.Pos(), End: ident.End(), NewText: []byte(name)})
 			// A local helper may shadow the testify package it is named after.
 			if other := lookupAt(pass, ident.Pos(), name); other != nil && (isPackageName(obj) || !isPackageName(other)) {
@@ -126,6 +132,18 @@ func renameObject(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 		return nil
 	}
 	return edits
+}
+
+// capturesPackage reports whether ident names the testify package at a place
+// where the local obj, once renamed, would hide it. A package call would then
+// become a method call with different arguments, which can still compile.
+func capturesPackage(pass *analysis.Pass, obj types.Object, ident *ast.Ident, name string) bool {
+	pkg, ok := pass.TypesInfo.Uses[ident].(*types.PkgName)
+	if !ok || isPackageName(obj) || pkg.Name() != name || !obj.Parent().Contains(ident.Pos()) {
+		return false
+	}
+	_, visible := obj.Parent().LookupParent(obj.Name(), ident.Pos())
+	return visible == obj
 }
 
 func lookupAt(pass *analysis.Pass, pos token.Pos, name string) types.Object {
@@ -250,7 +268,7 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 	}
 	edits := []analysis.TextEdit{{Pos: declaration.Pos(), End: declaration.End()}}
 	handled := map[*ast.Ident]bool{}
-	argumentVisible, packageVisible := true, true
+	visible := true // The argument and the package, at every call.
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -264,16 +282,8 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 		if !ok || identObject(pass, ident) != obj {
 			return true
 		}
-		for _, scope := range pass.TypesInfo.Scopes {
-			if scope.Contains(call.Pos()) {
-				_, resolved := scope.LookupParent(arg.Name, call.Pos())
-				if resolved != nil && resolved != identObject(pass, arg) {
-					argumentVisible = false
-				}
-			}
-		}
-		if lookupAt(pass, call.Pos(), pkg.Name) != pkgObj {
-			packageVisible = false
+		if lookupAt(pass, call.Pos(), arg.Name) != identObject(pass, arg) || lookupAt(pass, call.Pos(), pkg.Name) != pkgObj {
+			visible = false
 		}
 		handled[ident] = true
 		edits = append(edits, analysis.TextEdit{Pos: ident.Pos(), End: ident.End(), NewText: []byte(pkg.Name)})
@@ -284,7 +294,7 @@ func expandHelper(pass *analysis.Pass, file *ast.File, obj types.Object, name st
 		edits = append(edits, analysis.TextEdit{Pos: call.Lparen + 1, End: call.Lparen + 1, NewText: []byte(text)})
 		return true
 	})
-	if !argumentVisible || !packageVisible {
+	if !visible {
 		return nil, true
 	}
 	for ident, used := range pass.TypesInfo.Uses {

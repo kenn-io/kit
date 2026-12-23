@@ -18,3 +18,9 @@ func TestSecondHelper(t *testing.T) {
 	assert.True(true)
 	mock.True(true)
 }
+
+func TestPackageStillUsed(t *testing.T) {
+	a, r := assert.New(t), 1 // want "testify assertion object must be named assert"
+	a.True(r == 1)
+	assert.Equal(t, 2, 1)
+}

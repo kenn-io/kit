@@ -444,9 +444,10 @@ func firstArgumentEnd(src string, start int) (int, bool) {
 
 // literalEnd returns the index of the closing quote of the string literal
 // opening at src[start], honoring escapes, or -1 if unterminated. Only a
-// template literal can span lines.
+// template literal or a markup attribute can span lines.
 func literalEnd(src string, start int) int {
 	quote := src[start]
+	spansLines := quote == '`' || start > 0 && src[start-1] == '='
 	for i := start + 1; i < len(src); i++ {
 		switch src[i] {
 		case '\\':
@@ -454,7 +455,7 @@ func literalEnd(src string, start int) int {
 		case quote:
 			return i
 		case '\n':
-			if quote != '`' {
+			if !spansLines {
 				return -1
 			}
 		}

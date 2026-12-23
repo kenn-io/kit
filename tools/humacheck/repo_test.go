@@ -309,6 +309,10 @@ func TestMaskSource(t *testing.T) {
 	src = "<h1>The app's users</h1>\nfetch(\"/api/users\")"
 	_, calls = maskSource(src)
 	assert.Equal("<h1>The app's users</h1>\nfetch(\"          \")", calls, "an apostrophe does not open a string")
+
+	src = "<b className=\"px\npy\" onClick={() => fetch(\"/x\")}>"
+	_, calls = maskSource(src)
+	assert.Equal("<b className=\"  \n  \" onClick={() => fetch(\"  \")}>", calls, "an attribute can span lines")
 }
 
 func TestFirstArgumentEnd(t *testing.T) {

@@ -171,8 +171,8 @@ func TestRunUsesStagedGoSources(t *testing.T) {
 }
 
 func TestRunRejectsSeveralModules(t *testing.T) {
-	t.Parallel()
 	repo := gittest.NewRepo(t, gittest.Options{ResolvePath: true})
+	t.Setenv("GOWORK", filepath.Join(repo.Root, "go.work")) // CI turns workspaces off.
 	repo.WriteFile("go.work", "go "+goVersion(t)+"\n\nuse (\n\t./a\n\t./b\n)\n")
 	for _, name := range []string{"a", "b"} {
 		repo.WriteFile(name+"/go.mod", "module "+name+"\n\ngo "+goVersion(t)+"\n")
