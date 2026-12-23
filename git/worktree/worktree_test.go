@@ -23,6 +23,7 @@ func TestCreateCaptureAndApplyPatch(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 	repo := gittest.NewRepoWithCommit(t)
+	repo.Config("core.autocrlf", "false")
 
 	wt, err := Create(ctx, repo.Root, "HEAD", Options{ParentDir: t.TempDir()})
 	if err != nil {
@@ -86,6 +87,8 @@ func TestCapturePatchRejectsUncommittedSubmoduleChanges(t *testing.T) {
 			repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "my dep")
 			repo.Run("commit", "-m", "add submodule")
 			wt := newTestWorktree(t, repo, Options{InitSubmodules: true})
+			_, err := gitcmd.New().Output(t.Context(), filepath.Join(wt.Dir, "my dep"), "config", "status.showUntrackedFiles", "no")
+			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "base.txt"), []byte("changed\n"), 0o644))
 			patch, err := wt.CapturePatch(t.Context())
 			require.NoError(t, err, "a clean submodule must not block capture")
@@ -98,35 +101,26 @@ func TestCapturePatchRejectsUncommittedSubmoduleChanges(t *testing.T) {
 	}
 }
 
-func TestApplyPatchFromSubfolderReachesWholeTree(t *testing.T) {
+func TestApplyPatchFromSubfolderKeepsWholePatch(t *testing.T) {
 	t.Parallel()
 	repo := gittest.NewRepoWithCommit(t)
+	repo.Config("core.autocrlf", "false")
+	repo.Config("apply.whitespace", "fix")
 	repo.CommitFile("sub/b.txt", "b\n", "add sub")
-	repo.WriteFile("base.txt", "changed\n")
+	repo.WriteFile("base.txt", "changed  \n")
 	repo.WriteFile("sub/b.txt", "changed\n")
 	patch, _, err := repo.RunRaw("diff", "--binary")
 	require.NoError(t, err)
 	repo.Checkout("--", ".")
+	sub := filepath.Join(repo.Root, "sub")
 
-	require.NoError(t, ApplyPatch(t.Context(), filepath.Join(repo.Root, "sub"), string(patch)))
+	require.NoError(t, ApplyPatch(t.Context(), sub, string(patch)))
 
-	assertFile(t, repo, "base.txt", "changed\n")
+	assertFile(t, repo, "base.txt", "changed  \n")
 	assertFile(t, repo, "sub/b.txt", "changed\n")
-	require.ErrorAs(t, CheckPatch(t.Context(), filepath.Join(repo.Root, "sub"), string(patch)), new(*PatchConflictError))
-}
-
-func TestApplyPatchKeepsTrailingWhitespace(t *testing.T) {
-	t.Parallel()
-	repo := gittest.NewRepoWithCommit(t)
-	repo.Config("apply.whitespace", "fix")
-	repo.WriteFile("base.txt", "line  \n")
-	patch, _, err := repo.RunRaw("diff", "--binary")
-	require.NoError(t, err)
-	repo.Checkout("--", ".")
-
-	require.NoError(t, ApplyPatch(t.Context(), repo.Root, string(patch)))
-
-	assertFile(t, repo, "base.txt", "line  \n")
+	repo.Checkout("--", "sub")
+	require.ErrorAs(t, CheckPatch(t.Context(), sub, string(patch)), new(*PatchConflictError),
+		"base.txt conflicts although it is outside sub")
 }
 
 func TestApplyPatchToCRLFCheckoutFromUserConfig(t *testing.T) {

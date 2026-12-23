@@ -267,7 +267,9 @@ func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 // checkSubmodulesClean returns an error naming submodules with modified or
 // untracked files.
 func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
-	out, err := w.runner.Output(ctx, w.Dir,
+	// A submodule's own configuration can hide its untracked files.
+	runner := w.runner.WithConfig("status.showUntrackedFiles", "normal")
+	out, err := runner.Output(ctx, w.Dir,
 		"status", "--porcelain=v2", "-z", "--no-renames", "--ignore-submodules=none")
 	if err != nil {
 		return fmt.Errorf("git status in worktree: %w", err)
