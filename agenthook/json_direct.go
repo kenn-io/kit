@@ -61,7 +61,7 @@ func planDirectJSONConfig(
 	if err != nil {
 		return nil, false, err
 	}
-	var slots hookSlots
+	slots := hookSlots{}
 	if hooksObject != nil {
 		slots, err = removeOwnedDirectJSONHooks(hooksObject, owner, path)
 		if err != nil {
