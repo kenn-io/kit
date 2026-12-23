@@ -3,7 +3,8 @@
 // A blank line separates paragraphs. A line break separates table rows and
 // other blocks, such as headings and list items, and a tab separates table
 // cells. Runs of whitespace become one space, except inside pre elements.
-// Images become their alt text.
+// Images become their alt text. Each blockquote adds "> " to the start of
+// every line it contains.
 //
 // The output omits scripts, styles, the page title, templates, iframes,
 // noscript content, audio and video fallback content, and datalist options. It
@@ -63,11 +64,25 @@ func (w *writer) walk(n *html.Node, pre bool) {
 		return
 	}
 	tag := n.DataAtom
-	if tag == a.Tr {
+	switch tag {
+	case a.Tr:
 		w.row(n, pre)
 		return
-	}
-	switch tag {
+	case a.Blockquote:
+		q := writer{opts: w.opts}
+		for child := range n.ChildNodes() {
+			q.walk(child, pre)
+		}
+		w.line(1)
+		if q.Len() > 0 {
+			w.flush()
+			for line := range strings.Lines(q.String()) {
+				w.WriteString("> ")
+				w.WriteString(line)
+			}
+			w.line(1)
+		}
+		return
 	case a.Img:
 		w.text(attr(n, "alt"))
 		return
@@ -206,7 +221,7 @@ func excluded(n *html.Node) bool {
 
 func block(tag a.Atom) bool {
 	switch tag {
-	case a.Address, a.Article, a.Aside, a.Blockquote, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Xmp, a.Section, a.Summary, a.Ul:
+	case a.Address, a.Article, a.Aside, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Xmp, a.Section, a.Summary, a.Ul:
 		return true
 	default:
 		return false

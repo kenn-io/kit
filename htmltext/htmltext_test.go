@@ -15,6 +15,9 @@ func TestConvert(t *testing.T) {
 		{"ticket card", "<p>CPU < 5%</p><table><tr><th>Host<th>Load<tr><td>web<td>4%</table>", "CPU < 5%\n\nHost\tLoad\nweb\t4%"},
 		{"characters", " &amp; &#65; &#x42;&nbsp; \n&nbsp;<b>un</b>do ", "& A B undo"},
 		{"blocks", "one<br>two<br><br><br>three", "one\ntwo\n\nthree"},
+		{"nested quotes", "reply<blockquote>one<blockquote>two<br>three</blockquote>four</blockquote>end", "reply\n> one\n> > two\n> > three\n> four\nend"},
+		{"quoted paragraphs", "<blockquote><p>one</p><p>two</p></blockquote>", "> one\n> \n> two"},
+		{"empty quote", "one<blockquote> </blockquote>two", "one\ntwo"},
 		{"cells", "<table><tr><td><p>a</p><p>b</p></td> <td><p>c</p></td></tr></table>", "a\n\nb\tc"},
 		{"empty cells", "<table><tr><td><td>B<td><td>D<tr><td><td>E</table>", "\tB\t\tD\n\tE"},
 		{"row edges", "<table><tr><td><p>A</p><tr><td>B<td></table>after", "A\nB\nafter"},
@@ -62,6 +65,7 @@ func TestExcluded(t *testing.T) {
 
 func TestKeepLinks(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
+		{"quoted table", "<blockquote><table><tr><th>Site<th>Count<tr><td><a href='https://example.org'>Home</a><td>2</table></blockquote>", "> Site\tCount\n> Home (https://example.org)\t2"},
 		{"paragraph", "<a href='https://example.org'><p>Read</p></a><p>Next</p>", "Read (https://example.org)\n\nNext"},
 		{"label", "<a href='https://example.org?a=1&amp;b=2'>site</a>", "site (https://example.org?a=1&b=2)"},
 		{"same", "<a href='http://example.org'> http://example.org </a>", "http://example.org"},
