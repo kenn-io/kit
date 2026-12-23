@@ -1,6 +1,7 @@
 package s3store
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -168,4 +169,22 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f(request)
+}
+
+func TestMissingBucketIsNotAMissingObject(t *testing.T) {
+	for code, want := range map[string]error{
+		"NoSuchBucket": packstore.ErrStoreUnavailable,
+		"NoSuchKey":    packstore.ErrPhysicalMissing,
+	} {
+		t.Run(code, func(t *testing.T) {
+			backend := newHTTPBackend(packstore.DefaultLimits(), func(request *http.Request) (*http.Response, error) {
+				return xmlResponse(request, http.StatusNotFound, "<Error><Code>"+code+"</Code></Error>"), nil
+			})
+
+			_, err := backend.Ownership(t.Context())
+
+			require.ErrorIs(t, err, want)
+			assert.Equal(t, code == "NoSuchKey", errors.Is(err, packstore.ErrPhysicalMissing))
+		})
+	}
 }

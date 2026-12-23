@@ -76,7 +76,7 @@ func (c *Client) encodeInputs(ctx context.Context, dims int, inputs []Input, for
 				return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
 			}
 		}
-		prepared[i] = encoded{index: i, role: in.Role, text: in.Text, input: in}
+		prepared[i] = encoded{index: i, role: in.Role, text: validText(in.Text), input: in}
 	}
 	return c.embedPrepared(ctx, prepared)
 }

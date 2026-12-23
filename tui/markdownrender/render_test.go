@@ -238,6 +238,20 @@ func TestTerminalRendererKeepsBlockquotePrefixesInsideList(t *testing.T) {
 	assert.Equal(t, []string{"- | abcdef", "  | ghijkl"}, lines)
 }
 
+func TestRenderLinesWrapsHeadingsBetweenWords(t *testing.T) {
+	lines, err := RenderLines("## Installing the background worker", Options{Width: 20})
+	require.NoError(t, err)
+	require.Len(t, lines, 2)
+	assert.Equal(t, "Installing the", strings.TrimSpace(ansi.Strip(lines[0])))
+	assert.Equal(t, "background worker", ansi.Strip(lines[1]))
+}
+
+func TestRenderLinesExpandsTabsInCode(t *testing.T) {
+	lines, err := RenderLines("```\n\tif x {\n\t\ta\tb\n```\n", Options{Width: 12})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"    if x {", "        a   ", "b"}, lines)
+}
+
 func TestTerminalRendererKeepsListIndentOnWrappedCodeBlock(t *testing.T) {
 	lines, err := RenderLines(
 		"- ```\n  abcdefghijkl\n  ```\n", Options{Width: 10},
@@ -259,7 +273,7 @@ func TestTerminalRendererKeepsHTMLBlockTextInsideList(t *testing.T) {
 		"- <div>\n  hello world\n  </div>\n", Options{Width: 10},
 	)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"- hello wo", "  rld"}, lines)
+	assert.Equal(t, []string{"- hello", "  world"}, lines)
 }
 
 func TestTerminalRendererUsesCheckboxAsTaskMarker(t *testing.T) {

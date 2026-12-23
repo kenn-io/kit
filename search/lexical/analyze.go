@@ -41,6 +41,8 @@ func Literal() Analyzer {
 // CharacterPhrase returns adjacency analysis for Han, Hiragana, Katakana,
 // and Hangul. Index documents with IndexText so a unicode61-style tokenizer
 // emits one token per character. This is not Chinese word segmentation.
+// PostgreSQL limits how much text one row can index this way; see package
+// search/postgres.
 func CharacterPhrase() Analyzer {
 	return Analyzer{Identity: characterPhraseIdentity()}
 }
@@ -267,6 +269,17 @@ func separateCharacters(text string) string {
 		hasPrev = true
 	}
 	return b.String()
+}
+
+// ContainsUnspaced reports whether text contains a full-width digit or a character
+// from the Han, Hangul, Hiragana, Katakana, Thai, Lao, Khmer, or Myanmar scripts.
+func ContainsUnspaced(text string) bool {
+	for _, r := range text {
+		if ('０' <= r && r <= '９') || isCJK(r) || unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsCJK(text string) bool {

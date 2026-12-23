@@ -71,6 +71,9 @@ func (e *HookError) Unwrap() error { return e.Cause }
 // itself and cannot route it back through this callback. A runner that
 // executes some other Git therefore does not redirect the merge driver, and
 // import fails outright when no git is on PATH.
+//
+// It returns stdout, followed by stderr only when the command fails. Kit parses
+// the output of successful commands, where a Git warning would corrupt it.
 type GitRunner func(
 	ctx context.Context, runner gitcmd.Runner, dir string, args ...string,
 ) ([]byte, error)
@@ -662,7 +665,12 @@ func RemoveWorktreeFromDisk(
 	} else if !pathExists {
 		args = append(args, "--force")
 	}
-	args = append(args, path)
+	if pathExists {
+		args = append(args, path)
+	} else {
+		// Git resolves links only while the parent folder exists.
+		args = append(args, canonicalizePath(path))
+	}
 	out, removeErr := runLifecycleGit(ctx, root, args...)
 	inspectErr := result.inspectRemovedArtifacts(path, registration)
 	if removeErr != nil || inspectErr != nil {
@@ -839,14 +847,7 @@ func comparableWorktreePath(path string) string {
 	if err != nil {
 		absolute = filepath.Clean(path)
 	}
-	if resolved, resolveErr := pathresolve.EvalSymlinks(absolute); resolveErr == nil {
-		absolute = resolved
-	} else if parent, parentErr := pathresolve.EvalSymlinks(
-		filepath.Dir(absolute),
-	); parentErr == nil {
-		absolute = filepath.Join(parent, filepath.Base(absolute))
-	}
-	absolute = filepath.Clean(absolute)
+	absolute = canonicalizePath(absolute)
 	if filepath.Separator == '\\' {
 		absolute = strings.ToLower(absolute)
 	}

@@ -30,7 +30,7 @@ func TestCheckConfigStates(t *testing.T) {
 		{"disabled old command", "[mcp_servers.example]\ncommand='different'\nenabled=false\n", agentmcp.AgentCodex, "different", agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
 		{"disabled matching command", "[mcp_servers.example]\ncommand='example'\nenabled=false\n", agentmcp.AgentCodex, "example", agentmcp.CheckFailed, "The MCP server is disabled", "Set `enabled = true` for `mcp_servers.example` in Codex's config.toml"},
 		{"changed connection", "[mcp_servers.example]\ncommand='different'\n", agentmcp.AgentCodex, "different", agentmcp.CheckOutdated, "The MCP server settings don't match this application's setup", "Reinstall the application's MCP server"},
-		{"malformed", `{"mcpServers":null}`, agentmcp.AgentClaude, "", agentmcp.CheckUnknown, "mcpServers must be an object", "Correct the agent MCP config"},
+		{"malformed", `{"mcpServers":[]}`, agentmcp.AgentClaude, "", agentmcp.CheckUnknown, "mcpServers must be an object", "Correct the agent MCP config"},
 		{"unsupported native check", "", agentmcp.AgentCopilot, "", agentmcp.CheckUnknown, "This check can't verify MCP servers in this agent", "Inspect the server in the agent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

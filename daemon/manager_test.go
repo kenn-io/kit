@@ -249,6 +249,30 @@ func TestManagerEnsureSerializesConcurrentStarts(t *testing.T) {
 	})
 }
 
+func TestManagerEnsureTimeoutNamesTheLastCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refused := errors.New("connection refused")
+		checks := 0
+		manager := daemon.Manager{
+			Store: daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"},
+			FindFunc: func(context.Context) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+				checks++
+				if checks == 3 { // The first check after Start; later the record is gone.
+					return daemon.RuntimeRecord{}, daemon.PingInfo{}, false, refused
+				}
+				return daemon.RuntimeRecord{}, daemon.PingInfo{}, false, nil
+			},
+			Start: func(context.Context) error { return nil },
+		}
+
+		_, _, err := manager.Ensure(t.Context(), time.Second)
+
+		require.ErrorContains(t, err, "daemon failed to start within 1s")
+		require.ErrorIs(t, err, refused)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
 func TestRuntimeStoreOwnerLockExcludesASecondOwner(t *testing.T) {
 	store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
 	release, err := store.AcquireOwnerLock(t.Context())

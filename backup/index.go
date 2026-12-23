@@ -168,7 +168,7 @@ func (r *Repo) LoadBlobIndex() (map[pack.BlobID]IndexEntry, error) {
 	}
 	m := map[pack.BlobID]IndexEntry{}
 	for _, de := range entries {
-		if !strings.HasSuffix(de.Name(), indexExt) {
+		if !hasRepoFileExt(de.Name(), indexExt) {
 			continue
 		}
 		data, err := os.ReadFile(r.Path(indexesDirName, de.Name()))

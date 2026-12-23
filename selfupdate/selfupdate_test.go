@@ -1825,6 +1825,19 @@ func TestExtractChecksum(t *testing.T) {
 	}
 }
 
+func TestDefaultDestinationIsTheRunningProgram(t *testing.T) {
+	t.Parallel()
+	got, err := defaultDestinationPath()
+	require.NoError(t, err)
+	running, err := os.Executable()
+	require.NoError(t, err)
+	want, err := os.Stat(running)
+	require.NoError(t, err)
+	info, err := os.Stat(got)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(want, info))
+}
+
 func TestVersionHelpers(t *testing.T) {
 	t.Parallel()
 
@@ -1839,6 +1852,7 @@ func TestVersionHelpers(t *testing.T) {
 		{"v0.1.0", false},
 		{"0.1.0-2-gabcdef", true},
 		{"v0.1.0-2-gabcdef-dirty", true},
+		{"v0.1.0-dirty", true},
 		{"0.1.0-rc1", false},
 		{"v1.0.0-beta.1", false},
 	}

@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-21T02:23:00Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T13:49:39Z" }
 ---
 
 # Backup Repository Format
@@ -383,7 +383,7 @@ process can leave sealed packs unindexed; `Prune` reclaims those too.
 
 ## Locking
 
-`create` holds an exclusive lock; `verify` holds a shared lock (concurrent verifies allowed). Locks are JSON files under `locks/` recording hostname, PID, operation, and acquisition time; holders refresh the file mtime every 30 seconds after re-verifying they still own the file, and locks older than 30 minutes are reaped as stale. Acquisition uses a plant-then-recheck handshake on both sides to close the create/verify race window, and release re-reads the file and removes it only if every field still matches the holder's own record.
+`create` holds an exclusive lock; `verify` holds a shared lock (concurrent verifies allowed). Locks are JSON files under `locks/` recording hostname, PID, operation, and acquisition time; holders refresh the file mtime every 30 seconds after re-verifying they still own the file, and locks older than 30 minutes are reaped as stale. A holder that was suspended for longer can lose its lock that way, so `create` checks that it still holds the lock before it writes the manifest, and `Prune` checks before it deletes files. Acquisition uses a plant-then-recheck handshake on both sides to close the create/verify race window, and release re-reads the file and removes it only if every field still matches the holder's own record.
 
 ## Freeze Protocol
 
@@ -409,9 +409,9 @@ Restore is destructive only after the source has proven itself, in two layers. A
 Restore is self-proving, in layers. During materialization every blob read re-derives its SHA-256 identity (the pack reader's normal contract) and every database page is additionally checked against the snapshot's page-hash map before it is written — so a page-map bug cannot silently place correct bytes at the wrong offset. After materialization the restored database reproduces the manifest's recorded stats (via `App.RestoredStats`) through exactly the queries capture ran inside the freeze window. Unless `SkipIntegrityCheck` is set, it also passes `PRAGMA integrity_check`; callers restoring large databases may omit that SQLite scan without disabling cryptographic page or blob verification. The end-to-end test further proves the restored file is byte-identical to the live database as it existed at capture time, including for parent snapshots restored from an incremental chain. All files, and the directory entries naming them, are fsynced before Restore reports success. Pack reads are grouped by pack with a `Jobs` worker bound (1 = strictly serial for spinning-disk repositories); serial and parallel restores produce byte-identical trees. Restoring an old SQLite-page snapshot for use with a newer application version still goes through the application's normal schema migration at first open. A portable snapshot instead rebuilds the current runtime schema during restore, so runtime database migrations are not part of that archive's compatibility contract.
 
 `BeforePublication` receives `TargetDir` together with a private scratch
-`DBPath` outside that namespace. Kit prefers repository staging when its
-resolved directory is disjoint from the target, otherwise uses a resolved
-system temporary directory, and refuses the callback when neither is outside.
+`DBPath` outside that namespace. Kit creates that scratch directory under the
+system temporary directory, outside both the target and the backup repository,
+and refuses the callback when it cannot.
 It copies the unpublished database into that scratch before invoking the
 callback, so replacing the target directory cannot redirect callback writes.
 The callback must finish its update, checkpoint and close SQLite, and leave no

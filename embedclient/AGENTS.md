@@ -13,7 +13,8 @@
   others through Ollama's native embed route.
 - A transport timeout on a multi-input text or lookup request splits it into halves
   before retrying. Continue splitting until requests succeed or reach one
-  input. Do not split after the caller's context ends.
+  input. Do not split after the caller's context ends. Split a response over
+  `MaxResponseBytes` the same way, and keep later requests at the smaller size.
 - Split a multi-input request refused with a 413, an unclassified 400/422 with a recognized wording of an upper input-count, batch, or request limit, or a Vertex input-too-long error. Return other 400/422 responses and single-input refusals unchanged.
 - On HTTP 413, halve the face box count and continue from the first unprocessed box. Preserve caller indexes and return a single-box refusal unchanged.
 - Do not return a short vector slice. A failed request fails the call.

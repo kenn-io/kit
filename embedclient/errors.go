@@ -169,10 +169,11 @@ func (e *APIError) CredentialsRejected() bool {
 	return e.Reason != ReasonInvalidRequest && (e.Reason == ReasonCredentials || e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden)
 }
 
-// Retryable reports a response that may succeed later: 408, 429, or a 5xx.
+// Retryable reports a response that may succeed later: 408, 429, or a 5xx that
+// did not reject the input.
 // Check RetryAfter for the delay the provider asked for.
 func (e *APIError) Retryable() bool {
-	return !e.CredentialsRejected() && (e.StatusCode == http.StatusRequestTimeout || e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= 500)
+	return !e.CredentialsRejected() && !e.InputRejected() && (e.StatusCode == http.StatusRequestTimeout || e.StatusCode == http.StatusTooManyRequests || e.StatusCode >= 500)
 }
 
 // maxErrorBody bounds how much of a failed response Kit reads to classify it.

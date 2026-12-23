@@ -52,8 +52,9 @@ jobs:
         run: |
           go mod tidy -diff
 
-      - name: Run golangci-lint
-        run: make lint
+      # On Windows this lints the packages that differ there and type checks the rest.
+      - name: Run golangci-lint for Linux and Windows
+        run: make lint LINT_GOOS=linux,windows
 
       - name: Check Markdown metadata
         if: github.event_name == 'pull_request'
@@ -61,11 +62,10 @@ jobs:
           FRONTMATTER_BASE: ${{ github.event.pull_request.base.sha }}
         run: make lint-frontmatter-changed
 
-      - name: Run lint, build, and vet for Windows
+      - name: Run build and vet for Windows
         env:
           GOOS: windows
         run: |
-          ./custom-gcl run ./...
           go build ./...
           go vet ./...
 
@@ -277,6 +277,7 @@ jobs:
         run: |
           docker run --detach --rm \
             --name kit-postgres-conformance \
+            --user postgres \
             --publish 127.0.0.1:5432:5432 \
             --env POSTGRES_PASSWORD=postgres \
             --env POSTGRES_USER=postgres \
@@ -284,6 +285,7 @@ jobs:
             pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
           docker run --detach --rm \
             --name kit-clickhouse-conformance \
+            --user clickhouse \
             --publish 127.0.0.1:9000:9000 \
             --env CLICKHOUSE_SKIP_USER_SETUP=1 \
             clickhouse/clickhouse-server:26.2
@@ -497,6 +499,7 @@ jobs:
         run: |
           docker run --detach --rm \
             --name kit-postgres-conformance \
+            --user postgres \
             --publish 127.0.0.1:5432:5432 \
             --env POSTGRES_PASSWORD=postgres \
             --env POSTGRES_USER=postgres \
@@ -504,6 +507,7 @@ jobs:
             pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
           docker run --detach --rm \
             --name kit-clickhouse-conformance \
+            --user clickhouse \
             --publish 127.0.0.1:9000:9000 \
             --env CLICKHOUSE_SKIP_USER_SETUP=1 \
             clickhouse/clickhouse-server:26.2

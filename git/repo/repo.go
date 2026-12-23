@@ -125,7 +125,8 @@ func RefExists(ctx context.Context, path, fullRef string) bool {
 
 // Resolve resolves ref to a SHA.
 func Resolve(ctx context.Context, path, ref string) (string, error) {
-	out, err := runner.Output(ctx, path, "rev-parse", ref)
+	// Without --verify, rev-parse echoes the name of an existing file or folder.
+	out, err := runner.Output(ctx, path, "rev-parse", "--verify", "--end-of-options", ref)
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse: %w", err)
 	}
@@ -144,9 +145,12 @@ func IsAncestor(ctx context.Context, path, ancestor, descendant string) (bool, e
 	return false, fmt.Errorf("git merge-base --is-ancestor: %w", err)
 }
 
-// HasUncommittedChanges reports whether status --porcelain has any output.
+// HasUncommittedChanges reports whether path has staged, unstaged, or untracked
+// changes, including inside submodules, whatever its status configuration hides.
 func HasUncommittedChanges(ctx context.Context, path string) (bool, error) {
-	out, err := runner.Output(ctx, path, "status", "--porcelain")
+	// Set as configuration, untracked file reporting also applies in submodules.
+	out, err := runner.WithConfig("status.showUntrackedFiles", "normal").
+		Output(ctx, path, "status", "--porcelain", "--ignore-submodules=none")
 	if err != nil {
 		return false, fmt.Errorf("git status: %w", err)
 	}
@@ -177,6 +181,9 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			currentBranch = ""
 		} else if ref, ok := strings.CutPrefix(line, "branch "); ok {
 			currentBranch = strings.TrimPrefix(ref, "refs/heads/")
+		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
+			// The folder may exist again, but it is not a worktree any more.
+			currentBranch = ""
 		} else if line == "" && currentPath != "" {
 			if currentBranch != "" {
 				entries = append(entries, entry{currentPath, currentBranch})
