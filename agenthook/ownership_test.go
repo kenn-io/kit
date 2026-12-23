@@ -930,3 +930,85 @@ func TestForeignHookNamesWindowsCommandHoldingMarker(t *testing.T) {
 	assert.Contains(t, check.Reason, strconv.Quote(windows))
 	assert.Contains(t, check.Reason, `(matcher "Bash")`)
 }
+
+func TestCodexHookStatusMessage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := claudeOptions(path)
+	first, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	opts.Hooks[0].StatusMessage = "Session start"
+	unchanged, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	require.False(t, unchanged.Changed)
+	custom := strings.Replace(string(first.Data), `"type": "command"`, `"type": "command", "statusMessage": "My label"`, 1)
+	require.Contains(t, custom, "My label")
+	require.NoError(t, os.WriteFile(path, []byte(custom), 0o600))
+	result, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.False(t, result.Changed)
+	assert.Contains(t, string(result.Data), "My label")
+
+	opts.Arguments = append(opts.Arguments, "--verbose")
+	updated, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(updated.Data), `"statusMessage": "My label"`)
+	assert.Contains(t, string(updated.Data), "--verbose")
+
+	opts.Hooks[0].Matcher = "startup"
+	rematched, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(rematched.Data), `"statusMessage": "My label"`)
+	assert.Contains(t, string(rematched.Data), `"matcher": "startup"`)
+
+	opts.ConfigPath = filepath.Join(t.TempDir(), "hooks.json")
+	fresh, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(fresh.Data), `"statusMessage": "Session start"`)
+
+	opts.Hooks[0].StatusMessage = ""
+	opts.ConfigPath = filepath.Join(t.TempDir(), "hooks.json")
+	_, err = Install(AgentCodex, opts)
+	require.NoError(t, err)
+	opts.Hooks[0].StatusMessage = "Session start"
+	opts.Arguments = append(opts.Arguments, "--debug")
+	rewritten, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Contains(t, string(rewritten.Data), `"statusMessage": "Session start"`)
+}
+
+func TestCodexHookStatusMessageSharedMatcher(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := claudeOptions(path)
+	opts.Hooks[0].StatusMessage = "My label"
+	first, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	shared := strings.Replace(string(first.Data), `"hooks": [`, `"hooks": [{"type":"command","command":"other"},`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(shared), 0o600))
+
+	opts.Hooks[0].Matcher = "startup"
+	opts.Hooks[0].StatusMessage = "New default"
+	result, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	root, err := decodeJSONConfig(path, result.Data)
+	require.NoError(t, err)
+	groups := root["hooks"].(map[string]any)["SessionStart"].([]any)
+	require.Len(t, groups, 2)
+	assert.Equal(t, map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "other"}}}, groups[0])
+	moved := groups[1].(map[string]any)
+	assert.Equal(t, "startup", moved["matcher"])
+	assert.Equal(t, "My label", moved["hooks"].([]any)[0].(map[string]any)["statusMessage"])
+}
+
+func TestCodexHookStatusMessagePlaceholder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := claudeOptions(path)
+	opts.Hooks[0].StatusMessage = "Default"
+	opts.ReplaceForeign = true
+	config := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"placeholder --source shared-agent-hook-test","statusMessage":"My label"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+
+	result, err := Install(AgentCodex, opts)
+	require.NoError(t, err)
+	require.NotContains(t, string(result.Data), "placeholder")
+	assert.Contains(t, string(result.Data), `"statusMessage": "My label"`)
+}

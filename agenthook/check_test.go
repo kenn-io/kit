@@ -1165,7 +1165,7 @@ func TestMovedCodexHooksKeepMatchingPositions(t *testing.T) {
 			"example-marker": {entryHash("event", "same", nestedText(first).print())},
 		},
 	}
-	require.NoError(t, reconcileOwnedJSONHooks(hooks, desired, owner, "hooks.json", "", true))
+	require.NoError(t, reconcileOwnedJSONHooks(hooks, desired, owner, "hooks.json", "", nestedPolicy{preserveMoved: true}))
 	entries := hooks["event"].([]any)
 	assert.Equal(t, first, entries[0].(map[string]any)["hooks"].([]any)[0])
 	assert.Equal(t, second, entries[1].(map[string]any)["hooks"].([]any)[0])
@@ -1190,8 +1190,10 @@ func TestCheckCodexReportsOwnedHooks(t *testing.T) {
 	var reported []codexapp.Hook
 	var workspace string
 	ctx := codexapp.WithHookReport(t.Context(), func(cwd string, hooks []codexapp.Hook) { workspace = cwd; reported = append(reported, hooks...) })
-	_, err = Check(ctx, AgentCodex, opts)
+	opts.Hooks[0].StatusMessage = "Stop"
+	result, err := Check(ctx, AgentCodex, opts)
 	require.NoError(t, err)
+	assert.Equal(t, CheckUntrusted, result.State)
 	assert.Len(t, reported, 1)
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
