@@ -12,6 +12,7 @@
 // Some input has limits:
 //   - Convert returns an error if elements nest more than 512 deep.
 //   - Text from table cells that aren't inside a table can run together.
+//   - A self-closing <template/> in HTML embedded in SVG or MathML can hide the rest of the document.
 package htmltext
 
 import (
@@ -58,27 +59,51 @@ func withoutForeignTemplates(source string) string {
 	}
 	z := html.NewTokenizer(strings.NewReader(source))
 	var out strings.Builder
-	var foreign, depth, offset, keep, opening int
+	var foreign, integration, depth, offset, keep, opening int
+	var stripped bool
 	for {
-		z.AllowCDATA(foreign > 0)
+		z.AllowCDATA(foreign > 0 && depth == 0)
 		kind := z.Next()
 		start := offset
 		offset += len(z.Raw())
 		if kind == html.ErrorToken {
-			if keep == 0 {
+			if !stripped {
 				return source
 			}
 			out.WriteString(source[keep:])
 			return out.String()
+		}
+		if foreign > 0 && kind == html.SelfClosingTagToken {
+			z.NextIsNotRawText()
+			if integration > 0 && depth == 0 {
+				// The HTML parser ignores the slash and reads until an end tag.
+				name, _ := z.TagName()
+				switch string(name) {
+				case "script", "style", "title":
+					out.WriteString(source[keep:offset])
+					out.WriteString("</")
+					out.Write(name)
+					out.WriteByte('>')
+					keep = offset
+				}
+			}
 		}
 		if kind != html.StartTagToken && kind != html.EndTagToken {
 			continue
 		}
 		name, _ := z.TagName()
 		switch string(name) {
-		case "title":
-			if foreign > 0 && kind == html.StartTagToken {
-				z.NextIsNotRawText()
+		case "foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml":
+			if foreign == 0 || depth > 0 {
+				continue
+			}
+			if kind == html.StartTagToken {
+				integration++
+				if string(name) == "title" {
+					z.NextIsNotRawText()
+				}
+			} else if integration > 0 {
+				integration--
 			}
 		case "svg", "math":
 			if depth == 0 {
@@ -89,7 +114,7 @@ func withoutForeignTemplates(source string) string {
 				}
 			}
 		case "template":
-			if foreign == 0 {
+			if foreign == 0 || integration == 0 {
 				continue
 			}
 			if kind == html.StartTagToken {
@@ -103,6 +128,7 @@ func withoutForeignTemplates(source string) string {
 					out.WriteString(source[keep:opening])
 					// Keep adjacent text and character references separate.
 					out.WriteString("<!---->")
+					stripped = true
 					keep = offset
 				}
 			}
