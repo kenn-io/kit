@@ -447,7 +447,7 @@ func firstArgumentEnd(src string, start int) (int, bool) {
 // template literal or a markup attribute can span lines.
 func literalEnd(src string, start int) int {
 	quote := src[start]
-	spansLines := quote == '`' || start > 0 && src[start-1] == '='
+	spansLines := quote == '`' || strings.HasSuffix(strings.TrimRight(src[:start], " \t\r\n"), "=")
 	for i := start + 1; i < len(src); i++ {
 		switch src[i] {
 		case '\\':
