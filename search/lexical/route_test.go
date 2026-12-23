@@ -8,6 +8,15 @@ import (
 	"go.kenn.io/kit/search/lexical"
 )
 
+func TestContainsUnspaced(t *testing.T) {
+	for _, text := range []string{"搜索", "かな", "カナ", "검색", "fix แก้ไข", "ລາວ", "ខ្មែរ", "မြန်မာ", "๒๕๖๗", "໑", "១", "၁"} {
+		assert.True(t, lexical.ContainsUnspaced(text), text)
+	}
+	for _, text := range []string{"", "café 42", "Москва", "、"} {
+		assert.False(t, lexical.ContainsUnspaced(text), text)
+	}
+}
+
 func TestCJKOffKeepsEveryQueryOnTheOrdinaryIndex(t *testing.T) {
 	var off lexical.CJK
 	assert.False(t, off.Enabled())
@@ -23,6 +32,7 @@ func TestCharacterPhraseRoutesByScript(t *testing.T) {
 	assert.True(t, cjk.Enabled())
 	assert.Equal(t, lexical.IndexOrdinary, cjk.IndexFor("running"))
 	assert.Equal(t, lexical.IndexOrdinary, cjk.IndexFor("42"))
+	assert.Equal(t, lexical.IndexOrdinary, cjk.IndexFor("ปีงบประมาณ๒๕๖๗"))
 
 	for _, text := range []string{"搜索", "かな", "검색", "run 搜索"} {
 		assert.Equal(t, lexical.IndexCJK, cjk.IndexFor(text), text)

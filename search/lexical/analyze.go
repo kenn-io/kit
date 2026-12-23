@@ -269,6 +269,13 @@ func separateCharacters(text string) string {
 	return b.String()
 }
 
+// ContainsUnspaced reports whether text contains a character from a script
+// that can omit spaces between words, including digits specific to that script.
+func ContainsUnspaced(text string) bool {
+	return containsScript(text, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana,
+		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+}
+
 func containsCJK(text string) bool {
 	return containsScript(text, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana)
 }
