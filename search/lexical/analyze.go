@@ -269,6 +269,17 @@ func separateCharacters(text string) string {
 	return b.String()
 }
 
+// ContainsUnspaced reports whether text contains a full-width digit or a character
+// from the Han, Hangul, Hiragana, Katakana, Thai, Lao, Khmer, or Myanmar scripts.
+func ContainsUnspaced(text string) bool {
+	for _, r := range text {
+		if ('０' <= r && r <= '９') || isCJK(r) || unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsCJK(text string) bool {
 	return containsScript(text, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana)
 }
