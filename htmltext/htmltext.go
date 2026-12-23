@@ -125,10 +125,13 @@ func (w *writer) row(n *html.Node, pre bool) {
 			cells = append(cells, c.String())
 		}
 	}
-	if joined := strings.TrimRight(strings.Join(cells, "\t"), "\t"); joined != "" {
+	for len(cells) > 0 && cells[len(cells)-1] == "" {
+		cells = cells[:len(cells)-1]
+	}
+	if len(cells) > 0 {
 		w.line(1)
 		w.flush()
-		w.WriteString(joined)
+		w.WriteString(strings.Join(cells, "\t"))
 		w.line(1)
 	}
 }
