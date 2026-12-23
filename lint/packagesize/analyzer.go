@@ -63,6 +63,9 @@ func New(limits Limits) *analysis.Analyzer {
 		Name: "packagesize",
 		Doc:  "reports packages with too many lines of Go to compile, test and lint quickly",
 		Run: func(pass *analysis.Pass) (any, error) {
+			if limits.MaxLines < 0 {
+				return nil, fmt.Errorf("max-lines is %d, want a positive number", limits.MaxLines)
+			}
 			check(pass, limits)
 			return nil, nil
 		},
