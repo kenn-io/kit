@@ -220,17 +220,18 @@ func TestOmpToolFailuresAndDecision(t *testing.T) {
 	t.Run("subagent and non-tui pretooluse still enforce blocks", func(t *testing.T) {
 		subDir := t.TempDir()
 		subPath := filepath.Join(subDir, "omp.mjs")
-		script := `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write('{"block":true,"reason":"blocked"}')})`
+		script := `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write('{"block":true,"reason":"blocked","additionalContext":"use rg"}')})`
 		_, err = Install(AgentOmp, InstallOptions{ConfigPath: subPath, Executable: node, Arguments: []string{"-e", script, "sub-marker"}, Marker: "sub-marker", Hooks: []Hook{{Event: EventPreToolUse, Matcher: ToolBash}}})
 		require.NoError(t, err)
-		driver := ompHost + `let e={toolName:"bash",toolCallId:"1",input:{command:"rm -rf /"}};let base={cwd:process.argv[2],sessionManager:{getSessionId:()=>"id",getSessionFile:()=>undefined}};console.log(JSON.stringify(await h.tool_call(e,{...base,mode:"tui",agent:{kind:"subagent"}})));console.log(JSON.stringify(await h.tool_call(e,{...base,mode:"print",agent:{kind:"main"}})));`
+		driver := ompHost + `let e={toolName:"bash",toolCallId:"1",input:{command:"rm -rf /"}};let base={cwd:process.argv[2],sessionManager:{getSessionId:()=>"id",getSessionFile:()=>undefined}};console.log(JSON.stringify(await h.tool_call(e,{...base,mode:"tui",agent:{kind:"subagent"}})));console.log(JSON.stringify(await h.tool_call(e,{...base,mode:"print",agent:{kind:"main"}})));console.log(JSON.stringify((await h.tool_call(e,{...base,mode:"tui"})) ?? null));`
 		cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", driver, subPath, subDir)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		require.Len(t, lines, 2)
-		assert.JSONEq(t, `{"block":true,"reason":"blocked"}`, lines[0])
-		assert.JSONEq(t, `{"block":true,"reason":"blocked"}`, lines[1])
+		require.Len(t, lines, 3)
+		assert.JSONEq(t, `{"block":true,"reason":"blocked\n\nuse rg"}`, lines[0])
+		assert.JSONEq(t, `{"block":true,"reason":"blocked\n\nuse rg"}`, lines[1])
+		assert.JSONEq(t, `null`, lines[2], "Pi can load this module from a shared directory")
 	})
 	_ = dir
 	_ = path

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -48,6 +49,10 @@ func validateURL(value string) error {
 	}
 	return nil
 }
+
+// geminiExpansion matches the bare $NAME form that Gemini CLI replaces with an
+// environment variable, or with nothing when the name is unknown.
+var geminiExpansion = regexp.MustCompile(`\$\w`)
 
 func (server Server) native(agent Agent) (map[string]any, error) {
 	entry := map[string]any{}
@@ -118,6 +123,10 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		if agent == AgentClaude || agent == AgentDroid || agent == AgentCopilot {
 			entry["type"] = string(transport)
 		}
+		if agent == AgentGemini && transport == TransportSSE {
+			// Gemini CLI reads a URL without a type as streamable HTTP.
+			entry["type"] = "sse"
+		}
 		if agent == AgentHermes && transport == TransportSSE {
 			entry["transport"] = "sse"
 		}
@@ -130,6 +139,13 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		}
 		if len(server.Headers) != 0 {
 			return nil, errors.New("MCP stdio server cannot include HTTP headers")
+		}
+		if agent == AgentGemini {
+			for _, value := range slices.AppendSeq(slices.Clone(server.Args), maps.Values(server.Env)) {
+				if geminiExpansion.MatchString(value) {
+					return nil, errors.New("an MCP argument or environment value contains $ before a name, which Gemini CLI would replace; pass an environment reference as ${NAME}")
+				}
+			}
 		}
 		entry["command"] = server.Command
 		if len(server.Args) != 0 {

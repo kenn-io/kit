@@ -771,6 +771,47 @@ func TestPlanInstallCursorUsesNativeDirectEntries(t *testing.T) {
 	assert.NotContains(stop, "failClosed")
 }
 
+func TestReinstallKeepsHookOrder(t *testing.T) {
+	for agent, initial := range map[Agent]string{
+		AgentCursor: `{"version":1,"hooks":{"stop":[{"command":"mine < in && echo done"}]}}`,
+		AgentHermes: "hooks:\n  pre_verify:\n    - command: mine\n",
+	} {
+		t.Run(string(agent), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config")
+			require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+			install := func(app string) Result {
+				result, err := Install(agent, InstallOptions{
+					ConfigPath: path, Command: "/opt/" + app + " hook", Marker: app + " hook",
+					Hooks: []Hook{{Event: EventStop}},
+				})
+				require.NoError(t, err)
+				return result
+			}
+			install("alpha")
+			before := install("beta")
+
+			assert.False(t, install("alpha").Changed)
+			assert.False(t, install("beta").Changed)
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, string(before.Data), string(data))
+			assert.NotContains(t, string(data), `\u00`, "other commands stay readable")
+		})
+	}
+}
+
+func TestInstallExplainsJSONComments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	require.NoError(t, os.WriteFile(path, []byte("{\n  // dark at night\n  \"theme\": \"Default\"\n}\n"), 0o600))
+
+	_, err := Install(AgentGemini, InstallOptions{
+		ConfigPath: path, Command: "/opt/hook " + testMarker, Marker: testMarker, Hooks: []Hook{{Event: EventStop}},
+	})
+
+	require.ErrorContains(t, err, "comments")
+}
+
 func TestInstallHermesTranslatesEventsAndPreservesYAML(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -949,6 +990,18 @@ func TestNormalizeConvertsNativePayloadToClaudeShape(t *testing.T) {
 				"session_id": "g1", "hook_event_name": "Stop",
 				"last_assistant_message": "finished", "stop_hook_active": true,
 			},
+		},
+		{
+			name:  "gemini permission prompt",
+			agent: AgentGemini,
+			input: `{"session_id":"g1","hook_event_name":"Notification","notification_type":"ToolPermission"}`,
+			want:  map[string]any{"hook_event_name": "Notification", "notification_type": "permission_prompt"},
+		},
+		{
+			name:  "gemini quit",
+			agent: AgentGemini,
+			input: `{"session_id":"g1","hook_event_name":"SessionEnd","reason":"exit"}`,
+			want:  map[string]any{"hook_event_name": "SessionEnd", "reason": "prompt_input_exit"},
 		},
 		{
 			name:  "hermes promotes extra tool fields",

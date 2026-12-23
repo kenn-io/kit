@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tailscale/hujson"
 	ownstore "go.kenn.io/kit/internal/ownership"
 )
 
@@ -130,6 +131,9 @@ func decodeJSONConfig(path string, data []byte) (map[string]any, error) {
 	decoder.UseNumber()
 	var root map[string]any
 	if err := decoder.Decode(&root); err != nil {
+		if value, parseErr := hujson.Parse(data); parseErr == nil && !value.IsStandard() {
+			return nil, fmt.Errorf("agent hook config %s has comments or trailing commas, which an install would delete; remove them first", path)
+		}
 		return nil, fmt.Errorf("decode agent hook config %s: %w", path, err)
 	}
 	if root == nil {
@@ -146,11 +150,14 @@ func decodeJSONConfig(path string, data []byte) (map[string]any, error) {
 }
 
 func marshalJSONConfig(root map[string]any) ([]byte, error) {
-	data, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
+	var data bytes.Buffer
+	encoder := json.NewEncoder(&data)
+	encoder.SetEscapeHTML(false) // Keep &, <, and > in the user's commands readable.
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(root); err != nil {
 		return nil, err
 	}
-	return append(data, '\n'), nil
+	return data.Bytes(), nil
 }
 
 func jsonHooksObject(root map[string]any, path string, create bool) (map[string]any, error) {

@@ -160,6 +160,29 @@ func TestCommentsOnlyDocument(t *testing.T) {
 	}
 }
 
+func TestEmptyServersSection(t *testing.T) {
+	for _, tt := range []struct {
+		agent agentmcp.Agent
+		data  string
+		keeps string
+	}{
+		{agentmcp.AgentClaude, `{"theme":"dark","mcpServers":null}`, `"theme"`},
+		{agentmcp.AgentHermes, "mcp_servers:\n  # kata:\n  #   command: kata\nmodel: example\n", "#   command: kata"},
+		{agentmcp.AgentCodex, "\ufeffmodel = \"example\"\n", "\ufeffmodel"},
+	} {
+		t.Run(string(tt.agent), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config")
+			require.NoError(t, os.WriteFile(path, []byte(tt.data), 0o600))
+			for _, changed := range []bool{true, false} {
+				result, err := agentmcp.Install(tt.agent, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{Command: "example"}})
+				require.NoError(t, err)
+				assert.Equal(t, changed, result.Changed)
+				assert.Contains(t, string(result.Data), tt.keeps)
+			}
+		})
+	}
+}
+
 func TestYAMLInheritedServers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	original := []byte(`defaults: &defaults

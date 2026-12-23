@@ -31,7 +31,7 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 		return nil, errors.New("MCP config must be a mapping")
 	}
 	servers := yamlMappingValue(root, "mcp_servers")
-	if servers.Kind == 0 {
+	if servers.Kind == 0 || servers.Tag == "!!null" {
 		// A new local mapping must retain servers inherited through a YAML
 		// merge key. The original merge source and its comments stay intact.
 		if err := servers.Encode(existing); err != nil {

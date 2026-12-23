@@ -110,6 +110,7 @@ func TestMarshalConfigInvalid(t *testing.T) {
 		{"invalid previous bearer name", "example", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com/mcp", PreviousBearerTokenEnvVar: "${APP_TOKEN}"}},
 		{"unsupported bearer", "example", agentmcp.AgentCursor, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "TOKEN"}},
 		{"conflicting bearer", "example", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "TOKEN", Headers: map[string]string{"authorization": "Bearer literal"}}},
+		{"gemini expands a password", "example", agentmcp.AgentGemini, agentmcp.Server{Command: "example", Env: map[string]string{"PASSWORD": "pa$word-123"}}},
 		{"invalid transport", "example", agentmcp.AgentCodex, agentmcp.Server{Transport: "unknown", URL: "https://example.com/mcp"}},
 	} {
 		t.Run(tt.label, func(t *testing.T) {
@@ -408,7 +409,6 @@ func TestInvalidConfigUnchanged(t *testing.T) {
 	}{
 		{agentmcp.AgentClaude, "null"},
 		{agentmcp.AgentClaude, `{"mcpServers":[]}`},
-		{agentmcp.AgentClaude, `{"mcpServers":null}`},
 		{agentmcp.AgentCodex, "mcp_servers = 12"},
 		{agentmcp.AgentHermes, "mcp_servers: []"},
 	} {
@@ -497,7 +497,7 @@ func TestSSE(t *testing.T) {
 		{agentmcp.AgentCopilot, `{"type":"sse","url":"https://example.com/events","tools":["*"]}`},
 		{agentmcp.AgentCursor, `{"url":"https://example.com/events"}`},
 		{agentmcp.AgentDroid, `{"type":"sse","url":"https://example.com/events"}`},
-		{agentmcp.AgentGemini, `{"url":"https://example.com/events"}`},
+		{agentmcp.AgentGemini, `{"type":"sse","url":"https://example.com/events"}`},
 		{agentmcp.AgentHermes, `{"transport":"sse","url":"https://example.com/events"}`},
 		{agentmcp.AgentQwen, `{"url":"https://example.com/events"}`},
 	} {

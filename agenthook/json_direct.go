@@ -61,8 +61,10 @@ func planDirectJSONConfig(
 	if err != nil {
 		return nil, false, err
 	}
+	var positions map[string]int
 	if hooksObject != nil {
-		if err := removeOwnedDirectJSONHooks(hooksObject, owner, path); err != nil {
+		positions, err = removeOwnedDirectJSONHooks(hooksObject, owner, path)
+		if err != nil {
 			return nil, false, err
 		}
 	}
@@ -80,7 +82,14 @@ func planDirectJSONConfig(
 			if err != nil {
 				return nil, false, err
 			}
-			hooksObject[hook.name] = append(existing, entries[i])
+			position, replaces := positions[hook.name]
+			if !replaces {
+				position = len(existing)
+			}
+			hooksObject[hook.name] = slices.Insert(existing, position, any(entries[i]))
+			if replaces {
+				positions[hook.name]++
+			}
 		}
 	}
 	after, err := marshalJSONConfig(root)
@@ -103,11 +112,14 @@ func directJSONVersionOne(value any) bool {
 	return ok && parsed.Cmp(big.NewRat(1, 1)) == 0
 }
 
-func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path string) error {
+// removeOwnedDirectJSONHooks returns the position of the first removed entry for
+// each event, so a reinstall does not move an application's hooks after others.
+func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path string) (map[string]int, error) {
+	positions := map[string]int{}
 	for event, raw := range hooks {
 		entries, ok := raw.([]any)
 		if !ok {
-			return fmt.Errorf("agent hook config %s event %q must be an array", path, event)
+			return nil, fmt.Errorf("agent hook config %s event %q must be an array", path, event)
 		}
 		kept := make([]any, 0, len(entries))
 		for _, rawEntry := range entries {
@@ -118,6 +130,9 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 			}
 			matcher, _ := entry["matcher"].(string)
 			if owner.owns(event, matcher, directText(entry), entry, nil) {
+				if _, found := positions[event]; !found {
+					positions[event] = len(kept)
+				}
 				continue
 			}
 			kept = append(kept, rawEntry)
@@ -128,7 +143,7 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 			hooks[event] = kept
 		}
 	}
-	return nil
+	return positions, nil
 }
 
 // directText reads a direct entry: each of its command, bash and powershell
