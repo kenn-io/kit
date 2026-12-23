@@ -15,6 +15,8 @@
 //   - A template element in HTML embedded in SVG or MathML can drop the rest
 //     of the document.
 //   - Text from table cells that aren't inside a table can run together.
+//   - A blockquote inside a table cell can leave "> " in the middle of a line,
+//     or mark the next cell's text on that line as quoted.
 package htmltext
 
 import (
