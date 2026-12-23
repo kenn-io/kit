@@ -60,6 +60,9 @@ func TestSearchFields(t *testing.T) {
 		{"prefix", "migrat", "tool migrate", func(root *cobra.Command) { root.AddCommand(runnable("migrate", "")) }},
 		{"case punctuation", "REVIEW!!!", "tool review", func(root *cobra.Command) { root.AddCommand(runnable("review", "")) }},
 		{"plural", "comments", "tool comment", func(root *cobra.Command) { root.AddCommand(runnable("comment", "")) }},
+		{"short plural", "prs", "tool review", func(root *cobra.Command) { root.AddCommand(runnable("review", "Review a pr")) }},
+		{"short prefix is no plural", "res", "tool restore", func(root *cobra.Command) { root.AddCommand(runnable("restore", "")) }},
+		{"ied suffix", "copied", "tool copy", func(root *cobra.Command) { root.AddCommand(runnable("copy", "")) }},
 		{"add gerund", "adding", "tool add", func(root *cobra.Command) { root.AddCommand(runnable("add", "")) }},
 		{"add past tense", "added", "tool add", func(root *cobra.Command) { root.AddCommand(runnable("add", "")) }},
 		{"ing suffix", "running", "tool run", func(root *cobra.Command) { root.AddCommand(runnable("run", "")) }},
@@ -138,6 +141,7 @@ func TestSearchExcludesAdapterByIdentity(t *testing.T) {
 
 func TestSearchRootNameMatchesNothing(t *testing.T) {
 	root := &cobra.Command{Use: "tool"}
+	root.PersistentFlags().String("config", "", "tool config file")
 	issue := &cobra.Command{Use: "issue"}
 	issue.AddCommand(runnable("close", "Close an issue"))
 	root.AddCommand(runnable("comment <ref>", "Add a comment"), runnable("version", "Print the version"), issue)

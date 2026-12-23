@@ -101,7 +101,8 @@ type FileOptions struct {
 	Path string
 
 	// DailyFilePrefix controls daily file names:
-	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app".
+	// <DailyFilePrefix>-YYYY-MM-DD.log. Empty means "app". A process that runs
+	// past midnight UTC continues in the next day's file.
 	DailyFilePrefix string
 
 	// MaxBytes rotates the log file when the active file would grow beyond
@@ -349,6 +350,7 @@ func buildFileHandler(
 	}
 
 	path := opts.Path
+	var daily func() string
 	if path == "" {
 		if opts.Dir == "" {
 			return "", nil, nil, errors.New("missing log directory or file path")
@@ -357,16 +359,17 @@ func buildFileHandler(
 		if prefix == "" {
 			prefix = defaultDailyFilePrefix
 		}
-		path = filepath.Join(
-			opts.Dir,
-			fmt.Sprintf("%s-%s.log", prefix, now().UTC().Format("2006-01-02")),
-		)
+		daily = func() string {
+			return filepath.Join(opts.Dir, fmt.Sprintf("%s-%s.log", prefix, now().UTC().Format("2006-01-02")))
+		}
+		path = daily()
 	}
 
 	file, err := openRotatingFile(path, opts.MaxBytes, opts.KeepRotated)
 	if err != nil {
 		return path, nil, nil, err
 	}
+	file.daily = daily
 
 	handler := slog.NewJSONHandler(file, handlerOpts)
 	return path, handler, file.Close, nil
@@ -379,6 +382,7 @@ type rotatingFile struct {
 	keepRotated int
 	file        *os.File
 	size        int64
+	daily       func() string // today's path, or nil for a fixed path
 }
 
 func openRotatingFile(path string, maxBytes int64, keepRotated int) (*rotatingFile, error) {
@@ -418,6 +422,7 @@ func (f *rotatingFile) Write(p []byte) (int, error) {
 	if f.file == nil {
 		return 0, os.ErrClosed
 	}
+	f.changeDayLocked()
 	if f.size > 0 && f.size+int64(len(p)) > f.maxBytes {
 		if err := f.rotateLocked(); err != nil {
 			return 0, err
@@ -426,6 +431,24 @@ func (f *rotatingFile) Write(p []byte) (int, error) {
 	n, err := f.file.Write(p)
 	f.size += int64(n)
 	return n, err
+}
+
+// changeDayLocked moves on to a new dated file. When that file cannot be opened,
+// the current one stays in use, so no record is lost.
+func (f *rotatingFile) changeDayLocked() {
+	if f.daily == nil {
+		return
+	}
+	path := f.daily()
+	if path == f.path {
+		return
+	}
+	next, err := openRotatingFile(path, f.maxBytes, f.keepRotated)
+	if err != nil {
+		return
+	}
+	_ = f.file.Close()
+	f.path, f.file, f.size = path, next.file, next.size
 }
 
 func (f *rotatingFile) Close() error {
