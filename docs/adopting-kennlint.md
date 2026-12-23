@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-23T13:46:09Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-23T19:42:20Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -117,13 +117,15 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
 4. Build the custom binary and run it:
 
    ```sh
-   go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.1 custom \
-     --destination . --name custom-gcl --version v2.13.1
+   go run go.kenn.io/fastgcl@v0.0.3 -destination . -name custom-gcl
    ./custom-gcl run ./...
    ```
 
-   Add `custom-gcl` to `.gitignore`. golangci-lint caches the build and skips it
-   when the plugin list is unchanged.
+   [fastgcl](https://github.com/kenn-io/fastgcl) builds golangci-lint with the
+   same linters and a faster engine. Each release supports one golangci-lint
+   version, which has to match `version` in `.custom-gcl.yml`.
+
+   Add `custom-gcl` to `.gitignore`.
 
 5. Wire the two commands into the repository's lint target and git
    hooks, and add a drift check to CI:
