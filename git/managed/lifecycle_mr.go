@@ -291,8 +291,10 @@ func CreateWorktreeFromMergeRequest(
 			var removeErr error
 			if added {
 				// A remote that cannot be fetched breaks git fetch --all.
+				// git remote remove would also delete same-named tracking
+				// refs that another worktree's configuration uses.
 				_, removeErr = runLifecycleGit(
-					context.WithoutCancel(ctx), root, "remote", "remove", remote,
+					context.WithoutCancel(ctx), root, "config", "--local", "--remove-section", "remote."+remote,
 				)
 			}
 			if ctx.Err() != nil {

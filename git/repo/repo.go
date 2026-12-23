@@ -148,8 +148,9 @@ func IsAncestor(ctx context.Context, path, ancestor, descendant string) (bool, e
 // HasUncommittedChanges reports whether path has staged, unstaged, or untracked
 // changes, including inside submodules, whatever its status configuration hides.
 func HasUncommittedChanges(ctx context.Context, path string) (bool, error) {
-	out, err := runner.Output(ctx, path, "status", "--porcelain",
-		"--untracked-files=normal", "--ignore-submodules=none")
+	// Set as configuration, untracked file reporting also applies in submodules.
+	out, err := runner.WithConfig("status.showUntrackedFiles", "normal").
+		Output(ctx, path, "status", "--porcelain", "--ignore-submodules=none")
 	if err != nil {
 		return false, fmt.Errorf("git status: %w", err)
 	}

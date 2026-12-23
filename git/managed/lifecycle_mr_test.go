@@ -1651,6 +1651,8 @@ func TestCreateWorktreeFromMergeRequestTrackingFetchFailureIsNonFatal(t *testing
 	headSHA := lifecycleGit(t, origin, "rev-parse", "gone-fork-work")
 	lifecycleGit(t, origin, "update-ref", "refs/pull/11/head", headSHA)
 	lifecycleGit(t, origin, "checkout", "-q", "main")
+	// Another worktree can define a remote with the same name for itself.
+	lifecycleGit(t, clone, "update-ref", "refs/remotes/mr-head/theirs", "HEAD")
 
 	dest := filepath.Join(t.TempDir(), "wt")
 	_, err := CreateWorktreeFromMergeRequest(
@@ -1670,6 +1672,7 @@ func TestCreateWorktreeFromMergeRequestTrackingFetchFailureIsNonFatal(t *testing
 		"tracking silently disabled when the fork fetch fails")
 	assert.Equal("origin", lifecycleGit(t, clone, "remote"),
 		"an unreachable fork remote would break git fetch --all")
+	assert.NotEmpty(lifecycleGit(t, clone, "rev-parse", "--verify", "refs/remotes/mr-head/theirs"))
 }
 
 func TestCreateWorktreeFromMergeRequestPropagatesTrackingRunnerFailure(
