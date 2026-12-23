@@ -52,8 +52,9 @@ jobs:
         run: |
           go mod tidy -diff
 
-      - name: Run golangci-lint
-        run: make lint
+      # On Windows this lints the packages that differ there and type checks the rest.
+      - name: Run golangci-lint for Linux and Windows
+        run: make lint LINT_GOOS=linux,windows
 
       - name: Check Markdown metadata
         if: github.event_name == 'pull_request'
@@ -61,11 +62,10 @@ jobs:
           FRONTMATTER_BASE: ${{ github.event.pull_request.base.sha }}
         run: make lint-frontmatter-changed
 
-      - name: Run lint, build, and vet for Windows
+      - name: Run build and vet for Windows
         env:
           GOOS: windows
         run: |
-          ./custom-gcl run ./...
           go build ./...
           go vet ./...
 
