@@ -13,14 +13,17 @@
 //
 // Some input has limits:
 //   - Convert returns an error if elements nest more than 512 deep.
-//   - A template element in HTML embedded in SVG or MathML can drop the rest
-//     of the document.
 //   - Text from table cells that aren't inside a table can run together.
 //   - A blockquote in a later table cell can leave "> " in the middle of a line.
+//   - In a document with a template in HTML embedded in SVG or MathML, table rows inside any template can appear in the output.
+//     Convert can also omit the contents of an existing <applet data-htmltext-template> element in such a document.
+//   - A self-closing HTML template inside SVG or MathML, or an existing
+//     <!--htmltext-end--> comment, can prevent recovery of the text that follows.
 package htmltext
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -43,13 +46,56 @@ type Options struct {
 // Convert returns the plain text of an HTML document or fragment. It returns an
 // error if the HTML parser fails.
 func Convert(source string, opts Options) (string, error) {
-	doc, err := html.Parse(strings.NewReader(source))
+	doc, err := parse(source)
 	if err != nil {
 		return "", err
 	}
 	w := writer{opts: opts}
 	w.walk(doc, false)
 	return w.String(), nil
+}
+
+var (
+	templateTag       = regexp.MustCompile(`(?i)(</?)(template[\t\n\f\r />])`)
+	markedTemplateTag = regexp.MustCompile(`(?i)(</?)applet data-htmltext-(template[\t\n\f\r />])`)
+	foreignTag        = regexp.MustCompile(`(?i)<(svg|math)[\t\n\f\r />]`)
+)
+
+// The parser can stop without an error at an HTML template inside SVG or
+// MathML. Retry only if it missed the final comment.
+func parse(source string) (*html.Node, error) {
+	if !templateTag.MatchString(source) || !foreignTag.MatchString(source) {
+		return html.Parse(strings.NewReader(source))
+	}
+	const end = "htmltext-end"
+	doc, err := html.Parse(strings.NewReader(source + "<!--" + end + "-->"))
+	if err != nil {
+		return nil, err
+	}
+	for n := range doc.Descendants() {
+		if n.Type == html.CommentNode && n.Data == end {
+			return doc, nil
+		}
+	}
+	// An applet keeps a block inside it from closing an enclosing paragraph.
+	// Leave the original spelling in place so literal tags can be restored.
+	const prefix = "applet data-htmltext-"
+	doc, err = html.Parse(strings.NewReader(templateTag.ReplaceAllString(source, "${1}"+prefix+"${2}")))
+	if err != nil {
+		return nil, err
+	}
+	for n := range doc.Descendants() {
+		if n.DataAtom == a.Applet && len(n.Attr) > 0 && n.Attr[0].Key == "data-htmltext-template" {
+			n.Data, n.DataAtom = "template", a.Template
+		}
+		if n.Type == html.TextNode {
+			n.Data = markedTemplateTag.ReplaceAllString(n.Data, "${1}${2}")
+		}
+		for i := range n.Attr {
+			n.Attr[i].Val = markedTemplateTag.ReplaceAllString(n.Attr[i].Val, "${1}${2}")
+		}
+	}
+	return doc, nil
 }
 
 func (w *writer) walk(n *html.Node, pre bool) {
