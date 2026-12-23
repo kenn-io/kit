@@ -83,7 +83,8 @@ func (d Descriptor) Generation() (vector.Generation, error) {
 // Matches reports whether a stored generation fingerprint belongs to this
 // descriptor: kit's own form from Generation, or one of Legacy. A consumer
 // keeps using a matching generation. A fingerprint that matches neither is a
-// different vector space or recipe and needs its own generation.
+// different vector space and needs its own generation. Matches does not detect
+// a changed input recipe or token limit; compare InputIdentity for that.
 func (d Descriptor) Matches(fingerprint string) (bool, error) {
 	if err := d.Validate(); err != nil {
 		return false, err

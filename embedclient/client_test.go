@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -355,6 +356,34 @@ func TestEmbedKeepsADeadlineThatHitsWhileReadingTheBody(t *testing.T) {
 	require.ErrorAs(t, err, &transport)
 }
 
+func TestEmbedSplitsOversizedResponses(t *testing.T) {
+	var sizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		input, ok := readBody(t, r)["input"].([]any)
+		assert.True(t, ok)
+		sizes = append(sizes, len(input))
+		items := make([]string, len(input))
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"index":%d,"embedding":[1,0]}`, i)
+		}
+		_, _ = fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(items, ","))
+	}))
+	t.Cleanup(srv.Close)
+	client, err := embedclient.New(embedclient.Options{
+		Model:      unitModel(),
+		Deployment: embedconfig.Deployment{BaseURL: srv.URL},
+		Batch:      embedconfig.Batch{Items: 4},
+		Transport:  embedconfig.Transport{MaxResponseBytes: 100},
+	})
+	require.NoError(t, err)
+
+	vectors, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b", "c", "d", "e", "f", "g", "h"})
+
+	require.NoError(t, err)
+	require.Len(t, vectors, 8)
+	require.Equal(t, []int{4, 2, 2, 2, 2}, sizes, "later requests start at the size that fits")
+}
+
 func TestEmbedRejectsOversizedResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
@@ -686,6 +715,7 @@ func TestEmbedClassifiesFailedResponses(t *testing.T) {
 			`{"error":"maximum context length is 8192 tokens"}`, embedclient.ReasonInputTooLong, false,
 		},
 		{"text body token overflow", http.StatusBadRequest, "token window overflow", embedclient.ReasonInputTooLong, false},
+		{"llama-server batch too small", http.StatusInternalServerError, `{"error":{"code":500,"message":"input (702 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"server_error"}}`, embedclient.ReasonInputTooLong, false},
 		{"payload too large", http.StatusRequestEntityTooLarge, "input too large", embedclient.ReasonInputTooLong, false},
 		{"payload too large without a body", http.StatusRequestEntityTooLarge, "", embedclient.ReasonInputTooLong, false},
 		{"payload too large invalid request", http.StatusRequestEntityTooLarge, `{"error":{"code":"invalid_request","message":"request body too large"}}`, embedclient.ReasonInvalidRequest, false},

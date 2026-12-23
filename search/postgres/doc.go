@@ -15,4 +15,9 @@
 // character-phrase or dictionary analyzer has to agree with the stored
 // tsvector. Pass phraseto_tsquery text that uses the same spacing, or pass a
 // trusted tsquery expression.
+//
+// PostgreSQL keeps at most 256 positions per word in a tsvector. With one word
+// per character, a common character reaches that within a few thousand
+// characters, and a phrase that stands later in the text is not found. Split
+// long text into several indexed rows.
 package postgres

@@ -102,7 +102,7 @@ func TestLookupEncodeFunc(t *testing.T) {
 				return
 			}
 			assert.Equal(t, "space", req.VectorSpace)
-			assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte("prefix: a"))), req.Inputs[0].SHA256)
+			assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte("prefix: \uFFFD"))), req.Inputs[0].SHA256)
 			_, _ = w.Write([]byte(`{"data":[{"index":1,"embedding":[3,4]}],"missing":[0]}`))
 			return
 		}
@@ -112,7 +112,7 @@ func TestLookupEncodeFunc(t *testing.T) {
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) || !assert.Len(t, req.Inputs, 1) {
 			return
 		}
-		assert.Equal(t, "prefix: a", req.Inputs[0].Text)
+		assert.Equal(t, "prefix: \uFFFD", req.Inputs[0].Text)
 		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,2]}]}`))
 	}))
 	t.Cleanup(server.Close)
@@ -120,7 +120,7 @@ func TestLookupEncodeFunc(t *testing.T) {
 	require.NoError(t, err)
 	enc, err := c.LookupEncodeFunc(embedconfig.RoleDocument, "space")
 	require.NoError(t, err)
-	got, err := enc(t.Context(), []string{"prefix: a", "b"})
+	got, err := enc(t.Context(), []string{"prefix: \xe9", "b"})
 	require.NoError(t, err)
 	assert.Equal(t, [][]float32{{1, 2}, {3, 4}}, got)
 	_, err = enc(t.Context(), []string{" "})

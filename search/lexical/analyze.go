@@ -41,6 +41,8 @@ func Literal() Analyzer {
 // CharacterPhrase returns adjacency analysis for Han, Hiragana, Katakana,
 // and Hangul. Index documents with IndexText so a unicode61-style tokenizer
 // emits one token per character. This is not Chinese word segmentation.
+// PostgreSQL limits how much text one row can index this way; see package
+// search/postgres.
 func CharacterPhrase() Analyzer {
 	return Analyzer{Identity: characterPhraseIdentity()}
 }

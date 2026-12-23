@@ -58,6 +58,7 @@ type Client struct {
 	ollamaRecovery bool
 	retry          Retry
 	hint           atomic.Int32 // inputs per request the server asked for; 0 means none
+	fit            atomic.Int32 // inputs per request whose response fits maxResponse; 0 means unknown
 	ignoreHint     bool         // Check sends real batches whatever the server asks
 }
 
@@ -231,7 +232,11 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
 	splitRefusal := !isRecoveryError && isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge || c.api == embedconfig.APIVertex && apiErr.Reason == ReasonInputTooLong)
-	if (!splittableTimeout(err) && !splitRefusal) || len(inputs) < 2 || ctx.Err() != nil {
+	oversized := !isRecoveryError && errors.Is(err, ErrResponseTooLarge)
+	if oversized {
+		c.lowerFit(len(inputs) / 2)
+	}
+	if (!splittableTimeout(err) && !splitRefusal && !oversized) || len(inputs) < 2 || ctx.Err() != nil {
 		return vectors, publicError(err)
 	}
 	return c.splitBatch(ctx, inputs, len(inputs)/2)
@@ -288,10 +293,14 @@ func textInputs(role embedconfig.Role, texts []string) ([]embedmodel.Content, er
 		if embedmodel.BlankText(text) {
 			return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
 		}
-		inputs[i] = embedmodel.Content{Role: role, Kind: embedmodel.KindText, Text: text}
+		inputs[i] = embedmodel.Content{Role: role, Kind: embedmodel.KindText, Text: validText(text)}
 	}
 	return inputs, nil
 }
+
+// validText replaces invalid UTF-8, which a JSON request cannot carry. The
+// service contract does the same, so one stray byte does not fail a batch.
+func validText(text string) string { return strings.ToValidUTF8(text, "\uFFFD") }
 
 type encoded struct {
 	index int
@@ -319,7 +328,7 @@ func (c *Client) prepare(inputs []embedmodel.Content, format bool) ([]encoded, e
 				return nil, fmt.Errorf("embed input %d: %w", i, vector.ErrEmptyEmbeddingInput)
 			}
 		}
-		out[i] = encoded{index: i, role: input.Role, text: text}
+		out[i] = encoded{index: i, role: input.Role, text: validText(text)}
 	}
 	return out, nil
 }

@@ -108,7 +108,8 @@ func Check(ctx context.Context, opts CheckOptions) []error {
 		code               string
 	}
 	cases := []badCase{
-		{"unknown model", "POST", fmt.Sprintf(`{"model":%q,"inputs":[{"role":"query","text":"a"}]}`, opts.Model+"-unknown"), 404, "model_not_found"},
+		// A suffix on opts.Model could name a repository the server tries to download.
+		{"unknown model", "POST", `{"model":"embedcheck-unknown-model","inputs":[{"role":"query","text":"a"}]}`, 404, "model_not_found"},
 		{"malformed", "POST", "{", 400, "invalid_request"},
 		{"empty inputs", "POST", fmt.Sprintf(`{"model":%q,"inputs":[]}`, opts.Model), 400, "invalid_request"},
 		{"bad role", "POST", fmt.Sprintf(`{"model":%q,"inputs":[{"role":"wrong","text":"a"}]}`, opts.Model), 400, "invalid_request"},
@@ -248,17 +249,20 @@ func (t *checkTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// closeVector compares directions. A GPU gives slightly different components
+// for the same text alone and in a batch.
 func closeVector(a, b []float32) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	var dot, normA, normB float64
 	for i, x := range a {
-		y := b[i]
-		if math.Abs(float64(x)-float64(y)) > 1e-5+1e-5*math.Max(math.Abs(float64(x)), math.Abs(float64(y))) {
-			return false
-		}
+		y := float64(b[i])
+		dot += float64(x) * y
+		normA += float64(x) * float64(x)
+		normB += y * y
 	}
-	return true
+	return dot >= 0.999*math.Sqrt(normA*normB)
 }
 
 func closeVectors(a, b [][]float32) bool {

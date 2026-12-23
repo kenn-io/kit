@@ -46,7 +46,7 @@ func (c *Client) LookupEncodeFunc(role embedconfig.Role, vectorSpace string) (ve
 			end := min(start+c.batchItems, len(inputs))
 			entries := make([]LookupInput, end-start)
 			for i := range entries {
-				hash := HashText(texts[start+i])
+				hash := HashText(inputs[start+i].Text)
 				entries[i] = LookupInput{role, hex.EncodeToString(hash[:])}
 			}
 			raw, missing, err := c.lookupBatch(ctx, vectorSpace, entries)
@@ -57,10 +57,10 @@ func (c *Client) LookupEncodeFunc(role embedconfig.Role, vectorSpace string) (ve
 			for _, i := range missing {
 				absent[i] = true
 				pos := start + i
-				if index, ok := distinct[texts[pos]]; ok {
+				if index, ok := distinct[inputs[pos].Text]; ok {
 					positions[index] = append(positions[index], pos)
 				} else {
-					distinct[texts[pos]] = len(misses)
+					distinct[inputs[pos].Text] = len(misses)
 					misses = append(misses, inputs[pos])
 					positions = append(positions, []int{pos})
 				}
@@ -109,7 +109,7 @@ func (c *Client) lookupBatch(ctx context.Context, vectorSpace string, entries []
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
 	splitRefusal := isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge)
-	if (splitRefusal || splittableTimeout(err)) && len(entries) > 1 && ctx.Err() == nil {
+	if (splitRefusal || splittableTimeout(err) || errors.Is(err, ErrResponseTooLarge)) && len(entries) > 1 && ctx.Err() == nil {
 		middle := len(entries) / 2
 		left, leftMissing, err := c.lookupBatch(ctx, vectorSpace, entries[:middle])
 		if err != nil {
