@@ -59,55 +59,54 @@ func withoutForeignTemplates(source string) string {
 	}
 	z := html.NewTokenizer(strings.NewReader(source))
 	var out strings.Builder
-	var foreign, integration, depth, offset, keep, opening int
-	var stripped bool
+	open, outer := []string{}, []string{} // open svg, math and integration point elements
+	var depth, offset, keep, opening int
 	for {
-		z.AllowCDATA(foreign > 0 && depth == 0)
+		z.AllowCDATA(inForeign(open))
 		kind := z.Next()
 		start := offset
 		offset += len(z.Raw())
 		if kind == html.ErrorToken {
-			if !stripped {
+			if keep == 0 {
 				return source
 			}
 			out.WriteString(source[keep:])
 			return out.String()
 		}
-		if foreign > 0 && kind == html.SelfClosingTagToken {
+		if len(open) > 0 && kind == html.SelfClosingTagToken {
 			z.NextIsNotRawText()
 		}
-		if kind != html.StartTagToken && kind != html.EndTagToken {
+		if kind != html.StartTagToken && kind != html.EndTagToken && kind != html.SelfClosingTagToken {
 			continue
 		}
-		name, _ := z.TagName()
-		switch string(name) {
-		case "foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml":
-			if foreign == 0 || depth > 0 {
-				continue
-			}
-			if kind == html.StartTagToken {
-				if string(name) == "title" && integration < foreign {
+		b, hasAttr := z.TagName()
+		name := string(b)
+		open = breakOut(z, kind, name, hasAttr, open)
+		if kind == html.SelfClosingTagToken {
+			continue
+		}
+		switch name {
+		case "svg", "math", "foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml":
+			if kind == html.EndTagToken {
+				for i := len(open) - 1; i >= 0; i-- {
+					if open[i] == name {
+						open = open[:i]
+						break
+					}
+				}
+			} else if len(open) > 0 || name == "svg" || name == "math" {
+				if name == "title" && inForeign(open) {
 					z.NextIsNotRawText()
 				}
-				integration++
-			} else if integration > 0 {
-				integration--
-			}
-		case "svg", "math":
-			if depth == 0 {
-				if kind == html.StartTagToken {
-					foreign++
-				} else if foreign > 0 {
-					foreign--
-				}
+				open = append(open, name)
 			}
 		case "template":
-			if foreign == 0 || integration == 0 {
-				continue
-			}
 			if kind == html.StartTagToken {
 				if depth == 0 {
-					opening = start
+					if len(open) == 0 || inForeign(open) {
+						continue
+					}
+					opening, outer, open = start, open, []string{""}
 				}
 				depth++
 			} else if depth > 0 {
@@ -116,12 +115,49 @@ func withoutForeignTemplates(source string) string {
 					out.WriteString(source[keep:opening])
 					// Keep adjacent text and character references separate.
 					out.WriteString("<!---->")
-					stripped = true
-					keep = offset
+					keep, open = offset, outer
 				}
 			}
 		}
 	}
+}
+
+// inForeign reports whether the innermost open element is SVG or MathML.
+func inForeign(open []string) bool {
+	return len(open) > 0 && (open[len(open)-1] == "svg" || open[len(open)-1] == "math")
+}
+
+// breakOut closes the open SVG and MathML elements if the HTML parser leaves
+// them at this tag.
+func breakOut(z *html.Tokenizer, kind html.TokenType, name string, hasAttr bool, open []string) []string {
+	var leaves bool
+	if kind == html.EndTagToken {
+		leaves = name == "p" || name == "br"
+	} else {
+		leaves = breakoutStart(z, name, hasAttr)
+	}
+	for leaves && inForeign(open) {
+		open = open[:len(open)-1]
+	}
+	return open
+}
+
+func breakoutStart(z *html.Tokenizer, name string, hasAttr bool) bool {
+	switch name {
+	case "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+		"h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr",
+		"ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var":
+		return true
+	case "font":
+		for hasAttr {
+			var key []byte
+			key, _, hasAttr = z.TagAttr()
+			if k := string(key); k == "color" || k == "face" || k == "size" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (w *writer) walk(n *html.Node, pre bool) {
