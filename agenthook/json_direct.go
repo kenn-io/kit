@@ -61,8 +61,10 @@ func planDirectJSONConfig(
 	if err != nil {
 		return nil, false, err
 	}
+	slots := hookSlots{}
 	if hooksObject != nil {
-		if err := removeOwnedDirectJSONHooks(hooksObject, owner, path); err != nil {
+		slots, err = removeOwnedDirectJSONHooks(hooksObject, owner, path)
+		if err != nil {
 			return nil, false, err
 		}
 	}
@@ -80,7 +82,7 @@ func planDirectJSONConfig(
 			if err != nil {
 				return nil, false, err
 			}
-			hooksObject[hook.name] = append(existing, entries[i])
+			hooksObject[hook.name] = slices.Insert(existing, slots.next(hook.name, len(existing)), any(entries[i]))
 		}
 	}
 	after, err := marshalJSONConfig(root)
@@ -103,11 +105,29 @@ func directJSONVersionOne(value any) bool {
 	return ok && parsed.Cmp(big.NewRat(1, 1)) == 0
 }
 
-func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path string) error {
+// hookSlots holds, for each event, where entries were removed from the list that
+// is left. A reinstall refills them, so it does not move hooks past others.
+type hookSlots map[string][]int
+
+// next returns where to insert the event's next hook into a list of length n.
+func (s hookSlots) next(event string, n int) int {
+	free := s[event]
+	if len(free) == 0 {
+		return n
+	}
+	for i := range free[1:] {
+		free[i+1]++ // The insertion moves the later slots.
+	}
+	s[event] = free[1:]
+	return free[0]
+}
+
+func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path string) (hookSlots, error) {
+	slots := hookSlots{}
 	for event, raw := range hooks {
 		entries, ok := raw.([]any)
 		if !ok {
-			return fmt.Errorf("agent hook config %s event %q must be an array", path, event)
+			return nil, fmt.Errorf("agent hook config %s event %q must be an array", path, event)
 		}
 		kept := make([]any, 0, len(entries))
 		for _, rawEntry := range entries {
@@ -118,6 +138,7 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 			}
 			matcher, _ := entry["matcher"].(string)
 			if owner.owns(event, matcher, directText(entry), entry, nil) {
+				slots[event] = append(slots[event], len(kept))
 				continue
 			}
 			kept = append(kept, rawEntry)
@@ -128,7 +149,7 @@ func removeOwnedDirectJSONHooks(hooks map[string]any, owner *ownership, path str
 			hooks[event] = kept
 		}
 	}
-	return nil
+	return slots, nil
 }
 
 // directText reads a direct entry: each of its command, bash and powershell
