@@ -17,6 +17,7 @@ func TestConvert(t *testing.T) {
 		{"blocks", "one<br>two<br><br><br>three", "one\ntwo\n\nthree"},
 		{"nested quotes", "reply<blockquote>one<blockquote>two<br>three</blockquote>four</blockquote>end", "reply\n> one\n> > two\n> > three\n> four\nend"},
 		{"quoted paragraphs", "<blockquote><p>one</p><p>two</p></blockquote>", "> one\n> \n> two"},
+		{"quoted paragraph boundaries", "before<blockquote><p>one</p></blockquote>after", "before\n\n> one\n\nafter"},
 		{"empty quote", "one<blockquote> </blockquote>two", "one\ntwo"},
 		{"cells", "<table><tr><td><p>a</p><p>b</p></td> <td><p>c</p></td></tr></table>", "a\n\nb\tc"},
 		{"empty cells", "<table><tr><td><td>B<td><td>D<tr><td><td>E</table>", "\tB\t\tD\n\tE"},
@@ -66,6 +67,7 @@ func TestExcluded(t *testing.T) {
 func TestKeepLinks(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
 		{"quoted table", "<blockquote><table><tr><th>Site<th>Count<tr><td><a href='https://example.org'>Home</a><td>2</table></blockquote>", "> Site\tCount\n> Home (https://example.org)\t2"},
+		{"quoted address", "<a href='https://example.org'><blockquote>https://example.org</blockquote></a>", "> https://example.org"},
 		{"paragraph", "<a href='https://example.org'><p>Read</p></a><p>Next</p>", "Read (https://example.org)\n\nNext"},
 		{"label", "<a href='https://example.org?a=1&amp;b=2'>site</a>", "site (https://example.org?a=1&b=2)"},
 		{"same", "<a href='http://example.org'> http://example.org </a>", "http://example.org"},

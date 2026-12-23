@@ -18,6 +18,7 @@
 package htmltext
 
 import (
+	"bytes"
 	"net/url"
 	"strings"
 	"unicode"
@@ -69,19 +70,18 @@ func (w *writer) walk(n *html.Node, pre bool) {
 		w.row(n, pre)
 		return
 	case a.Blockquote:
-		q := writer{opts: w.opts}
+		start := w.Len()
+		w.line(1)
 		for child := range n.ChildNodes() {
-			q.walk(child, pre)
+			w.walk(child, pre)
+		}
+		quote := strings.TrimLeft(string(w.Bytes()[start:]), "\n")
+		w.Truncate(w.Len() - len(quote))
+		for line := range strings.Lines(quote) {
+			w.WriteString("> ")
+			w.WriteString(line)
 		}
 		w.line(1)
-		if q.Len() > 0 {
-			w.flush()
-			for line := range strings.Lines(q.String()) {
-				w.WriteString("> ")
-				w.WriteString(line)
-			}
-			w.line(1)
-		}
 		return
 	case a.Img:
 		w.text(attr(n, "alt"))
@@ -115,16 +115,16 @@ func (w *writer) walk(n *html.Node, pre bool) {
 }
 
 func (w *writer) link(start int, address string) {
-	words := strings.TrimSpace(w.String()[start:])
+	words := strings.TrimSpace(string(w.Bytes()[start:]))
 	if words == "" {
 		w.text(" " + address + " ")
-	} else if words != address {
+	} else if strings.TrimLeft(words, "> ") != address {
 		w.WriteString(" (" + address + ")")
 	}
 }
 
 type writer struct {
-	strings.Builder
+	bytes.Buffer
 	lines int
 	space bool
 	opts  Options
