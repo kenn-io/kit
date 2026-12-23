@@ -42,8 +42,8 @@ func (c *Client) LookupEncodeFunc(role embedconfig.Role, vectorSpace string) (ve
 		var misses []embedmodel.Content
 		var positions [][]int
 		distinct := make(map[string]int)
-		for start, end := 0, 0; start < len(inputs); start = end {
-			end = min(start+c.fitItems(), len(inputs))
+		for start := 0; start < len(inputs); {
+			end := min(start+c.fitItems(), len(inputs))
 			entries := make([]LookupInput, end-start)
 			for i := range entries {
 				hash := HashText(inputs[start+i].Text)
@@ -74,6 +74,7 @@ func (c *Client) LookupEncodeFunc(role embedconfig.Role, vectorSpace string) (ve
 					out[start+i] = v
 				}
 			}
+			start = end
 		}
 		if len(misses) > 0 {
 			vectors, err := c.embed(ctx, misses, false)

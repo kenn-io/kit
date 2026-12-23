@@ -158,7 +158,7 @@ The check covers the request and response shape, indexes, sizes, encodings, batc
 
 ## Build a service
 
-A Go service can wrap any `embedclient.Backend` in `embedserver.Handler`, from `go.kenn.io/kennembed/embedserver` in the [Kennembed repository](https://github.com/kenn-io/kennembed), and mount it under `{base}/` to serve both routes. This example puts a service at `https://embed.example.com/v1` in front of a hosted embedding provider, such as one running on AWS:
+A Go service can wrap any `embedclient.Backend` in `embedserver.Handler`, from `github.com/kenn-io/kennembed/embedserver` in the [Kennembed repository](https://github.com/kenn-io/kennembed), and mount it under `{base}/` to serve both routes. This example puts a service at `https://embed.example.com/v1` in front of a hosted embedding provider, such as one running on AWS:
 
 1. Serve `POST /v1/embed`. Validate the request and return 400 or 404 as in the error table before calling the provider.
 2. Send each input's one payload to the provider, text or media, with no added text. Pass the role if the provider takes a task type.
