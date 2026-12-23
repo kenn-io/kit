@@ -114,7 +114,7 @@ func (w *writer) link(start int, address string) {
 	words := strings.TrimSpace(w.String()[start:])
 	if words == "" {
 		w.text(" " + address + " ")
-	} else if strings.TrimLeft(words, "> ") != address {
+	} else if strings.TrimLeft(words, "> \n") != address {
 		w.write(" ("+address+")", w.depth)
 	}
 }
@@ -125,8 +125,9 @@ type writer struct {
 	space bool
 	opts  Options
 
-	depth int // blockquotes around the current position
-	low   int // least depth since the last content, for blank lines
+	depth  int  // blockquotes around the current position
+	low    int  // least depth since the last content, for blank lines
+	quoted bool // whether the last line is inside a blockquote
 }
 
 // write appends s, marking each line that s starts with depth quote marks.
@@ -140,50 +141,55 @@ func (w *writer) write(s string, depth int) {
 // builder for that byte.
 func (w *writer) mark(depth int) *strings.Builder {
 	if w.Len() == 0 || w.String()[w.Len()-1] == '\n' {
-		for range depth {
-			w.WriteString("> ")
-		}
+		w.quoted = depth > 0
+		w.WriteString(strings.Repeat("> ", depth))
 	}
 	return &w.Builder
 }
 
 // row writes a table row, converting each cell on its own.
 func (w *writer) row(n *html.Node, pre bool) {
-	var cells []string
+	var cells []*writer
 	for cell := range n.ChildNodes() {
 		if cell.DataAtom == a.Td || cell.DataAtom == a.Th {
-			c := writer{opts: w.opts}
+			c := &writer{opts: w.opts}
 			c.walk(cell, pre)
-			cells = append(cells, c.String())
+			cells = append(cells, c)
 		}
 	}
-	if joined := joinCells(cells); joined != "" {
+	if joined := joinCells(cells); joined.Len() > 0 {
 		w.line(1)
 		w.flush()
-		w.write(joined, w.depth)
+		w.writeRow(joined)
 		w.line(1)
 	}
 }
 
+// writeRow writes a joined row, which stays quoted if it ends in a quoted cell.
+func (w *writer) writeRow(row *writer) {
+	w.write(row.String(), w.depth)
+	w.quoted = w.quoted || row.quoted
+}
+
 // joinCells joins the cells of a row, starting a new line after a quoted one.
-func joinCells(cells []string) string {
-	for len(cells) > 0 && cells[len(cells)-1] == "" {
+func joinCells(cells []*writer) *writer {
+	for len(cells) > 0 && cells[len(cells)-1].Len() == 0 {
 		cells = cells[:len(cells)-1]
 	}
-	var row strings.Builder
+	row := &writer{}
 	for i, cell := range cells {
-		row.WriteString(cell)
+		row.WriteString(cell.String())
+		row.quoted = cell.quoted
 		if i == len(cells)-1 {
 			break
 		}
-		last := cell[strings.LastIndexByte(cell, '\n')+1:]
-		if strings.HasPrefix(last, "> ") {
+		if cell.quoted {
 			row.WriteByte('\n')
 		} else {
 			row.WriteByte('\t')
 		}
 	}
-	return row.String()
+	return row
 }
 
 func (w *writer) line(n int) {

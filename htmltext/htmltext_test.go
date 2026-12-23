@@ -22,6 +22,8 @@ func TestConvert(t *testing.T) {
 		{"cells", "<table><tr><td><p>a</p><p>b</p></td> <td><p>c</p></td></tr></table>", "a\n\nb\tc"},
 		{"quotes within cells", "<table><tr><td><blockquote>a</blockquote>b<td>c<blockquote>d</blockquote><td>e<td>f</table>", "> a\nb\tc\n> d\ne\tf"},
 		{"quoted table cells", "<blockquote><table><tr><td><blockquote>c</blockquote><td><p>a</p><p>b</p></table></blockquote>", "> > c\n> a\n> \n> b"},
+		{"quote mark in cell text", "<table><tr><td>&gt; 5%<td>High</table>", "> 5%\tHigh"},
+		{"quote in nested table cell", "<table><tr><td><table><tr><td><blockquote>a</blockquote></table><td>b</table>", "> a\nb"},
 		{"empty cells", "<table><tr><td><td>B<td><td>D<tr><td><td>E</table>", "\tB\t\tD\n\tE"},
 		{"row edges", "<table><tr><td><p>A</p><tr><td>B<td></table>after", "A\nB\nafter"},
 		{"nested table", "<table><tr><td>A<td><table><tr><td>B<td>C<tr><td>D<td>E</table><td>F</table>", "A\tB\tC\nD\tE\tF"},
@@ -70,6 +72,7 @@ func TestKeepLinks(t *testing.T) {
 	for _, tt := range []struct{ name, source, want string }{
 		{"quoted table", "<blockquote><table><tr><th>Site<th>Count<tr><td><a href='https://example.org'>Home</a><td>2</table></blockquote>", "> Site\tCount\n> Home (https://example.org)\t2"},
 		{"quoted address", "<a href='https://example.org'><blockquote>https://example.org</blockquote></a>", "> https://example.org"},
+		{"quoted address after a paragraph", "<blockquote><p>See</p><p><a href='https://example.org'>https://example.org</a></p></blockquote>", "> See\n> \n> https://example.org"},
 		{"paragraph", "<a href='https://example.org'><p>Read</p></a><p>Next</p>", "Read (https://example.org)\n\nNext"},
 		{"label", "<a href='https://example.org?a=1&amp;b=2'>site</a>", "site (https://example.org?a=1&b=2)"},
 		{"same", "<a href='http://example.org'> http://example.org </a>", "http://example.org"},
