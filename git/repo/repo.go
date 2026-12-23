@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -158,7 +159,8 @@ func HasUncommittedChanges(ctx context.Context, path string) (bool, error) {
 }
 
 // WorktreePathForBranch returns the existing checkout path for branch when it
-// is checked out in a non-stale worktree.
+// is checked out in a non-stale worktree. It fails while a rebase or bisect of
+// branch is running, because git keeps the branch in use there.
 func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string, bool, error) {
 	if branch == "" {
 		return repoPath, true, nil
@@ -173,6 +175,7 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 		path, branch string
 	}
 	var entries []entry
+	var detached []string
 	var currentPath, currentBranch string
 	for line := range strings.SplitSeq(string(out), "\n") {
 		line = strings.TrimSpace(line)
@@ -181,9 +184,12 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			currentBranch = ""
 		} else if ref, ok := strings.CutPrefix(line, "branch "); ok {
 			currentBranch = strings.TrimPrefix(ref, "refs/heads/")
+		} else if line == "detached" {
+			detached = append(detached, currentPath)
 		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
 			// The folder may exist again, but it is not a worktree any more.
 			currentBranch = ""
+			detached = slices.DeleteFunc(detached, func(path string) bool { return path == currentPath })
 		} else if line == "" && currentPath != "" {
 			if currentBranch != "" {
 				entries = append(entries, entry{currentPath, currentBranch})
@@ -201,7 +207,26 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			}
 		}
 	}
-	return repoPath, false, nil
+	for _, path := range detached {
+		// A stale worktree has no git directory to ask for.
+		gitDir, err := runner.Output(opCtx, path, "rev-parse", "--absolute-git-dir")
+		if err == nil && branchInProgress(strings.TrimRight(string(gitDir), "\r\n"), branch) {
+			return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, path)
+		}
+	}
+	return repoPath, false, opCtx.Err()
+}
+
+// branchInProgress reports whether gitDir holds a rebase or bisect that started
+// on branch. Git detaches HEAD meanwhile and keeps the name in these files.
+func branchInProgress(gitDir, branch string) bool {
+	for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"} {
+		data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(name)))
+		if err == nil && strings.TrimPrefix(strings.TrimSpace(string(data)), "refs/heads/") == branch {
+			return true
+		}
+	}
+	return false
 }
 
 // HooksPath returns the effective hooks directory, resolving relative paths
