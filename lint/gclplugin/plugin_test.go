@@ -2,11 +2,13 @@ package gclplugin
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/golangci/plugin-module-register/register"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"go.kenn.io/kit/lint/errtext"
@@ -123,7 +125,7 @@ func TestDirectivePluginIsRegistered(t *testing.T) {
 }
 
 func TestOptionalAnalyzers(t *testing.T) {
-	names := []string{"cleanuporder", "errcollapse", "compatmarker", "detachedctx", "literaltimeout", "logdrop"}
+	names := []string{"cleanuporder", "errcollapse", "compatmarker", "detachedctx", "literaltimeout", "logdrop", "packagesize"}
 	p, err := New(map[string]any{"enable": names, "compatmarker": map[string]any{"current-version": "v1.2.0"}})
 	require.NoError(t, err)
 	assert.Subset(t, analyzerNames(t, p), names)
@@ -157,4 +159,25 @@ func TestLiteralTimeoutAllowSetting(t *testing.T) {
 		}
 	}
 	require.Fail(t, "the plugin did not build literaltimeout")
+}
+
+func TestPackagesizeSettings(t *testing.T) {
+	testdata, err := filepath.Abs(filepath.Join("..", "packagesize", "testdata"))
+	require.NoError(t, err)
+	build := func(ceilings ...string) ([]*analysis.Analyzer, error) {
+		p, err := New(map[string]any{
+			"enable":      []string{"packagesize"},
+			"packagesize": map[string]any{"max-lines": 20, "ceilings": ceilings},
+		})
+		require.NoError(t, err)
+		return p.BuildAnalyzers()
+	}
+	analyzers, err := build("allowed=25", "outgrown=24")
+	require.NoError(t, err)
+	i := slices.IndexFunc(analyzers, func(a *analysis.Analyzer) bool { return a.Name == "packagesize" })
+	require.GreaterOrEqual(t, i, 0)
+	analysistest.Run(t, testdata, analyzers[i], "large", "allowed", "outgrown")
+
+	_, err = build("allowed")
+	require.ErrorContains(t, err, "packagesize ceilings: want path=lines")
 }
