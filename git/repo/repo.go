@@ -78,16 +78,29 @@ func locate(ctx context.Context, path string) (location, error) {
 	out, err := runner.Output(ctx, path, "rev-parse",
 		"--git-path", "hooks", next, "--show-prefix", next,
 		"--path-format=absolute", "--git-dir", next, "--git-common-dir", next, "--show-toplevel")
+	loc, parseErr := parseLocation(string(out), next)
+	if parseErr != nil {
+		if err == nil {
+			err = parseErr
+		}
+		return location{}, fmt.Errorf("git rev-parse: %w", err)
+	}
+	return loc, nil
+}
+
+func parseLocation(out, next string) (location, error) {
 	var loc location
 	fields := []*string{&loc.hooks, &loc.prefix, &loc.gitDir, &loc.commonDir, &loc.topLevel}
-	for i, answer := range strings.Split(string(out), "\n"+next+"\n") {
+	for i, answer := range strings.SplitN(out, "\n"+next+"\n", len(fields)) {
 		*fields[i] = NormalizePath(answer)
 	}
 	if loc.commonDir == "" {
-		if err == nil {
-			err = fmt.Errorf("unexpected output %q", out)
-		}
-		return location{}, fmt.Errorf("git rev-parse: %w", err)
+		return location{}, fmt.Errorf("unexpected output %q", out)
+	}
+	// Before 2.31, Git echoes --path-format like any option it does not know,
+	// and then prints relative paths.
+	if !filepath.IsAbs(loc.gitDir) || !filepath.IsAbs(loc.commonDir) {
+		return location{}, errors.New("no absolute paths in the answer; Git 2.31 or later is required")
 	}
 	return loc, nil
 }

@@ -269,3 +269,24 @@ func TestDefaultBranchMatchesSeparateQuestions(t *testing.T) {
 		assertSameAnswer(t, "DefaultBranch", DefaultBranch, referenceDefaultBranch, filepath.Join(root, "missing"))
 	})
 }
+
+func TestLocationFromGitWithoutPathFormat(t *testing.T) {
+	t.Parallel()
+	const next = "--mark"
+	answers := func(answers ...string) string { return strings.Join(answers, "\n"+next+"\n") + "\n" }
+	root, err := filepath.Abs("checkout")
+	require.NoError(t, err)
+
+	loc, err := parseLocation(answers(".git/hooks", "", filepath.Join(root, ".git"), filepath.Join(root, ".git"), root), next)
+	require.NoError(t, err)
+	assert.Equal(t, root, loc.topLevel)
+
+	for name, out := range map[string]string{
+		"checkout":             answers(".git/hooks", "", "--path-format=absolute\n.git", ".git", root),
+		"folder in a checkout": answers("../.git/hooks", "sub/", "--path-format=absolute\n"+filepath.Join(root, ".git"), "../.git", root),
+		"linked worktree":      answers(filepath.Join(root, ".git", "hooks"), "", "--path-format=absolute\n"+filepath.Join(root, ".git", "worktrees", "wt"), filepath.Join(root, ".git"), root),
+	} {
+		_, err := parseLocation(out, next)
+		require.ErrorContains(t, err, "Git 2.31 or later is required", name)
+	}
+}
