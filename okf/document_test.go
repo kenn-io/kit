@@ -51,3 +51,22 @@ func TestEditMetadata(t *testing.T) {
 	assert.Nil(t, updated.Field("missing", "key"))
 	assert.Equal(t, body, string(updated.Body))
 }
+
+func TestMarshalKeepsCommentsAndByteOrderMark(t *testing.T) {
+	const page = "\ufeff--- \n# Owner: docs team\n\n# About the type\ntype: Guide\n\n# Last note\n---\n# Body\n"
+	doc, err := okf.Parse([]byte(page))
+	require.NoError(t, err)
+	for range 2 { // A second edit must not lose them either.
+		doc.Field("type").Value = "Reference"
+		data, err := doc.Marshal()
+		require.NoError(t, err)
+		text := string(data)
+		assert.True(t, strings.HasPrefix(text, "\ufeff---\n"), text)
+		for _, comment := range []string{"# Owner: docs team", "# About the type", "# Last note"} {
+			assert.Equal(t, 1, strings.Count(text, comment), text)
+		}
+		assert.True(t, strings.HasSuffix(text, "---\n# Body\n"), text)
+		doc, err = okf.Parse(data)
+		require.NoError(t, err)
+	}
+}

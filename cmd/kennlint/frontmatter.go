@@ -196,10 +196,26 @@ func runFrontmatter(ctx context.Context, args []string, stdout, stderr io.Writer
 
 func frontmatterPaths(root string, args []string) ([]string, error) {
 	var selected []string
+	// Git reports root with links resolved. Resolve the folder that leads to
+	// each argument too, but not the argument, which can be a link itself.
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	if cwd, err = pathresolve.EvalSymlinks(cwd); err != nil {
+		return nil, err
+	}
 	for _, arg := range args {
-		abs, err := filepath.Abs(arg)
-		if err != nil {
-			return nil, err
+		abs := filepath.Join(cwd, arg)
+		// On Windows, \repo\page.md and C:page.md are neither absolute nor
+		// relative to cwd.
+		if filepath.VolumeName(arg) != "" || strings.HasPrefix(filepath.ToSlash(arg), "/") {
+			if abs, err = filepath.Abs(arg); err != nil {
+				return nil, err
+			}
+			if folder, err := pathresolve.EvalSymlinks(filepath.Dir(abs)); err == nil {
+				abs = filepath.Join(folder, filepath.Base(abs))
+			}
 		}
 		rel, err := filepath.Rel(root, abs)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

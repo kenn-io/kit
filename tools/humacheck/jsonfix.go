@@ -20,8 +20,9 @@ const jsonV1FixedMessage = "rewrote the encoding/json (v1) import to encoding/js
 
 // rewriteJSONV1 switches every encoding/json import in src to
 // encoding/json/v2 and rewrites the call shapes that map one-to-one onto
-// v2: NewEncoder(w).Encode(v) becomes MarshalWrite(w, v),
-// NewDecoder(r).Decode(v) becomes UnmarshalRead(r, v), and
+// v2: NewEncoder(w).Encode(v) becomes MarshalEncode(jsontext.NewEncoder(w), v),
+// which still ends each value with a newline, NewDecoder(r).Decode(v) becomes
+// UnmarshalDecode(jsontext.NewDecoder(r), v), which still reads one value, and
 // MarshalIndent(v, prefix, indent) becomes Marshal with jsontext indent
 // options. Anything else the file used from v1 is left for the compiler to
 // point at: the user chose a blind swap over leaving files on v1. changed
@@ -65,18 +66,21 @@ func rewriteJSONV1(filename string, src []byte) (out []byte, changed bool, err e
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && len(call.Args) == 1 {
 			inner, ok := ast.Unparen(sel.X).(*ast.CallExpr)
 			if ok && len(inner.Args) == 1 {
-				pkgIdent := func() ast.Expr { return ast.Unparen(inner.Fun).(*ast.SelectorExpr).X }
+				stream := func(method, constructor string) {
+					needJSONText = true
+					c.Replace(&ast.CallExpr{
+						Fun: &ast.SelectorExpr{X: ast.Unparen(inner.Fun).(*ast.SelectorExpr).X, Sel: ast.NewIdent(method)},
+						Args: []ast.Expr{&ast.CallExpr{
+							Fun:  &ast.SelectorExpr{X: ast.NewIdent("jsontext"), Sel: ast.NewIdent(constructor)},
+							Args: inner.Args,
+						}, call.Args[0]},
+					})
+				}
 				switch {
 				case sel.Sel.Name == "Encode" && isJSON(inner.Fun, "NewEncoder"):
-					c.Replace(&ast.CallExpr{
-						Fun:  &ast.SelectorExpr{X: pkgIdent(), Sel: ast.NewIdent("MarshalWrite")},
-						Args: []ast.Expr{inner.Args[0], call.Args[0]},
-					})
+					stream("MarshalEncode", "NewEncoder")
 				case sel.Sel.Name == "Decode" && isJSON(inner.Fun, "NewDecoder"):
-					c.Replace(&ast.CallExpr{
-						Fun:  &ast.SelectorExpr{X: pkgIdent(), Sel: ast.NewIdent("UnmarshalRead")},
-						Args: []ast.Expr{inner.Args[0], call.Args[0]},
-					})
+					stream("UnmarshalDecode", "NewDecoder")
 				}
 			}
 			return true

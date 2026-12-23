@@ -61,6 +61,16 @@ func TestRenderWithoutOverlayIsCanonical(t *testing.T) {
 	assert.Equal([]string{"gofmt", "gofumpt"}, got.Formatters.Enable)
 }
 
+func TestRenderIgnoresEmptyOverlaySection(t *testing.T) {
+	canonical, err := Render(nil)
+	require.NoError(t, err)
+
+	got, err := Render([]byte("linters:\n  enable:\n    # - kennnolint\n"))
+
+	require.NoError(t, err)
+	assert.Equal(t, string(canonical), string(got))
+}
+
 func TestRenderMergesOverlay(t *testing.T) {
 	assert := assert.New(t)
 	overlay := []byte(`

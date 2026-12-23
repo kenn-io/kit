@@ -35,12 +35,14 @@ func run(pass *analysis.Pass, requireHelpers bool) (any, error) {
 	insp := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	for cursor := range insp.Root().Children() {
 		file := cursor.Node().(*ast.File)
-		checkNames(pass, cursor)
+		fixes := fixRanges{}
+		checkNames(pass, cursor, fixes)
 		if !requireHelpers || !strings.HasSuffix(pass.Fset.Position(file.Pos()).Filename, "_test.go") {
 			continue
 		}
 
 		imports := importNames(file)
+		imports.fixes = fixes
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || !isTestFuncDecl(fn, imports.testing) {
@@ -62,6 +64,7 @@ func run(pass *analysis.Pass, requireHelpers bool) (any, error) {
 
 type importSet struct {
 	testing map[string]struct{}
+	fixes   fixRanges
 }
 
 func importNames(file *ast.File) importSet {
@@ -190,11 +193,11 @@ func analyzeBody(pass *analysis.Pass, body *ast.BlockStmt, tName string, imports
 	hasRequireHelper := len(requireHelper.objs) > 0 && requireHelper.used
 
 	if len(assertCallPositions) >= 2 && !hasAssertHelper && !packageNeeded(pass, body, "assert", assertCallPositions) {
-		reportHelper(pass, body, tName, "assert", assertCallPositions, total, assertDiagnosticMessage)
+		reportHelper(pass, imports.fixes, body, tName, "assert", assertCallPositions, total, assertDiagnosticMessage)
 	}
 
 	if len(requireCallPositions) >= 2 && !hasRequireHelper && !packageNeeded(pass, body, "require", requireCallPositions) {
-		reportHelper(pass, body, tName, "require", requireCallPositions, total, requireDiagnosticMessage)
+		reportHelper(pass, imports.fixes, body, tName, "require", requireCallPositions, total, requireDiagnosticMessage)
 	}
 }
 

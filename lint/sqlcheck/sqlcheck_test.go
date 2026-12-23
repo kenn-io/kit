@@ -68,6 +68,7 @@ func TestScanIgnoresCommentsStringsAndOtherText(t *testing.T) {
 		"CREATE TABLE checks (id INT); SELECT * FROM checks WHERE checked = 1",
 		"CREATE TYPE money AS (amount INT, currency TEXT); CREATE TYPE t AS RANGE (subtype = int)",
 		"CHECK (unterminated",
+		"CREATE POLICY mine ON docs FOR INSERT TO app\n  WITH CHECK (owner = current_user)",
 		"",
 	} {
 		assert.Empty(Scan(sql), sql)

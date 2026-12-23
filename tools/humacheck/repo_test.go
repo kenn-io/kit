@@ -305,6 +305,14 @@ func TestMaskSource(t *testing.T) {
 	assert.Len(calls, len(src))
 	assert.Equal("a('/x');           \n              e(`/${w}`)\nf(\"g('/h')\")", code)
 	assert.Equal("a('  ');           \n              e(`     `)\nf(\"       \")", calls)
+
+	src = "<h1>The app's users</h1>\nfetch(\"/api/users\")"
+	_, calls = maskSource(src)
+	assert.Equal("<h1>The app's users</h1>\nfetch(\"          \")", calls, "an apostrophe does not open a string")
+
+	src = "<b id=\"a\nb\" className =\n \"px\npy\" onClick={() => fetch(\"/x\")}>"
+	_, calls = maskSource(src)
+	assert.Equal("<b id=\" \n \" className =\n \"  \n  \" onClick={() => fetch(\"  \")}>", calls, "an attribute can span lines")
 }
 
 func TestFirstArgumentEnd(t *testing.T) {

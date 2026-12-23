@@ -6,6 +6,7 @@
 package humacheck
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/token"
@@ -152,7 +153,10 @@ func Run(ctx context.Context, opts Options) ([]Diagnostic, error) {
 	if err := packageErrors(pkgs, deps); err != nil {
 		return nil, err
 	}
-	moduleDir := mainModuleDir(dir, pkgs)
+	moduleDir, err := mainModuleDir(dir, pkgs)
+	if err != nil {
+		return nil, err
+	}
 	if !inGit {
 		root = moduleDir
 		tracked, err = walkFiles(root)
@@ -230,19 +234,24 @@ func check(pkgs []*packages.Package, repo fs.FS, tracked []string, goModPath str
 }
 
 // mainModuleDir returns the directory of the main module the loaded
-// packages belong to, falling back to dir.
-func mainModuleDir(dir string, pkgs []*packages.Package) string {
-	moduleDir := dir
+// packages belong to, falling back to dir. The checks cover one module, so
+// packages from several modules of a workspace are an error, not a silent pass.
+func mainModuleDir(dir string, pkgs []*packages.Package) (string, error) {
+	moduleDir := ""
 	for _, pkg := range pkgs {
-		if pkg.Module != nil && pkg.Module.Main && pkg.Module.Dir != "" {
-			moduleDir = pkg.Module.Dir
-			break
+		if pkg.Module == nil || !pkg.Module.Main || pkg.Module.Dir == "" || pkg.Module.Dir == moduleDir {
+			continue
 		}
+		if moduleDir != "" {
+			return "", fmt.Errorf("packages belong to modules in %s and %s; run huma-check once for each module", moduleDir, pkg.Module.Dir)
+		}
+		moduleDir = pkg.Module.Dir
 	}
+	moduleDir = cmp.Or(moduleDir, dir)
 	if resolved, err := pathresolve.EvalSymlinks(moduleDir); err == nil {
 		moduleDir = resolved
 	}
-	return moduleDir
+	return moduleDir, nil
 }
 
 // stagedOverlay maps every tracked Go source or module file whose

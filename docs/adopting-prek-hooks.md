@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting prek Git hooks"
 description: "Give a repository commit and push hooks that run the same checks as CI, and tell contributors how to use them."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T14:01:51Z" }
 ---
 
 # Adopting prek Git hooks
@@ -78,8 +78,10 @@ tree, not a pushed commit. CI on the pull request stays the check that counts.
    require_serial = true
    ```
 
-   `files` skips the hook when the push changes nothing it checks. Use
-   `always_run = true` instead for a check that must run on every push.
+   `files` skips the hook when the push changes nothing it checks. It does not
+   see deleted files, so a push that only deletes Go files skips this hook and
+   leaves the check to CI. Use `always_run = true` instead for a check that must
+   run on every push.
 
 4. Pin prek where the repository pins its other tools, so contributors and CI
    agree on the version.
@@ -91,9 +93,9 @@ tree, not a pushed commit. CI on the pull request stays the check that counts.
    prek run --stage pre-push --from-ref origin/main --to-ref HEAD
    ```
 
-   The second command runs the push hooks without pushing. Say that hooks
-   that call `make` check the working tree, so uncommitted changes are
-   included.
+   The second command runs the push hooks without pushing. Say that staged
+   changes are included, but that prek sets unstaged changes aside while the
+   hooks run, so a fix has to be staged first.
 
 The kit repository's `prek.toml` and `Makefile` are a working example.
 
