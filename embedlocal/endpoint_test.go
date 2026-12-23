@@ -259,6 +259,7 @@ func TestEndpointReplacesStoppingServer(t *testing.T) {
 }
 
 func testStoppingServer(t *testing.T, start bool) {
+	t.Helper()
 	opts, ollama, _, ready := startupFixture(t, http.StatusOK)
 	ready()
 	if !start {

@@ -202,7 +202,11 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		// Keep the last log: it can hold the reason that server crashed. When
 		// another process blocks the rename, the new server appends to it.
 		if info, err := os.Lstat(path); err == nil && info.Size() > 0 {
-			_ = renamebusy.Replace(path, path+".1", renamebusy.DefaultTimeout)
+			wait := renamebusy.DefaultTimeout
+			if deadline, ok := ctx.Deadline(); ok {
+				wait = min(wait, time.Until(deadline)/4) // Leave time for the start.
+			}
+			_ = renamebusy.Replace(path, path+".1", wait)
 		}
 		log, err := fslink.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if current = err == nil; !current {
@@ -270,11 +274,17 @@ func probeOllama(ctx context.Context, origin, model string) bool {
 // listener before it removes its record and releases the owner lock, so an
 // unreachable one that still holds the lock is awaited until ctx ends.
 func findSettled(ctx context.Context, m daemon.Manager) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
+	var unreachable error
 	for {
 		rec, info, ok, err := m.Find(ctx)
 		if !errors.Is(err, daemon.ErrDaemonUnreachable) {
+			if err != nil && ctx.Err() != nil {
+				// Keep the PID and address of the server that never answered.
+				err = errors.Join(unreachable, err)
+			}
 			return rec, info, ok, err
 		}
+		unreachable = err
 		held, probeErr := ownerHeld(ctx, m.Store)
 		if probeErr != nil {
 			return rec, info, ok, errors.Join(err, probeErr)
