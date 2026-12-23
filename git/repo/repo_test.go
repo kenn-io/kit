@@ -95,6 +95,7 @@ func TestWorktreePathForBranchReportsRebaseAndBisect(t *testing.T) {
 	repo.Run("worktree", "add", "--detach", stale)
 	require.NoError(t, os.RemoveAll(stale))
 	require.NoError(t, os.Mkdir(stale, 0o755))
+	repo.Run("worktree", "lock", stale) // Otherwise Git calls it prunable.
 	repo.Run("bisect", "start")
 	repo.Checkout("-b", "other")
 	_, ok, err := WorktreePathForBranch(t.Context(), repo.Root, "main")

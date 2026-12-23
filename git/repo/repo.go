@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -239,7 +238,6 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
 			// The folder may exist again, but it is not a worktree any more.
 			currentBranch = ""
-			detached = slices.DeleteFunc(detached, func(path string) bool { return path == currentPath })
 		} else if line == "" && currentPath != "" {
 			if currentBranch != "" {
 				entries = append(entries, entry{currentPath, currentBranch})
@@ -260,30 +258,26 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 	if len(detached) == 0 {
 		return repoPath, false, nil
 	}
-	_, common, err := gitDirs(opCtx, repoPath)
+	repo, err := locate(opCtx, repoPath)
+	if err != nil {
+		return "", false, err
+	}
+	common, err := os.Stat(repo.commonDir)
 	if err != nil {
 		return "", false, err
 	}
 	for _, path := range detached {
-		// The folder can be gone, or hold another repository by now.
-		gitDir, pathCommon, err := gitDirs(opCtx, path)
-		if err == nil && os.SameFile(common, pathCommon) && operationOn(gitDir, branch) {
+		// The folder can be gone or hold another repository by now. A prefix
+		// means that Git found the checkout around it.
+		loc, err := locate(opCtx, path)
+		if err != nil || loc.prefix != "" || !operationOn(loc.gitDir, branch) {
+			continue
+		}
+		if other, err := os.Stat(loc.commonDir); err == nil && os.SameFile(common, other) {
 			return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, path)
 		}
 	}
 	return repoPath, false, opCtx.Err()
-}
-
-// gitDirs returns the git directory of the checkout at path, and the directory
-// that all worktrees of its repository share.
-func gitDirs(ctx context.Context, path string) (string, os.FileInfo, error) {
-	out, err := runner.Output(ctx, path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if err != nil {
-		return "", nil, fmt.Errorf("git rev-parse --git-common-dir: %w", err)
-	}
-	gitDir, commonDir, _ := strings.Cut(string(out), "\n")
-	common, err := os.Stat(NormalizePath(commonDir))
-	return NormalizePath(gitDir), common, err
 }
 
 // operationOn reports whether a rebase or bisect that started on branch is
