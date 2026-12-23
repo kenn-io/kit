@@ -27,11 +27,11 @@ func tokens(text string) []string {
 
 func fold(word string) string {
 	switch {
-	case len(word) > 4 && strings.HasSuffix(word, "ies"):
-		word = strings.TrimSuffix(word, "ies") + "y"
+	case len(word) > 4 && (strings.HasSuffix(word, "ies") || strings.HasSuffix(word, "ied")):
+		word = word[:len(word)-3] + "y"
 	case len(word) > 4 && (strings.HasSuffix(word, "ches") || strings.HasSuffix(word, "shes") || strings.HasSuffix(word, "xes") || strings.HasSuffix(word, "zes") || strings.HasSuffix(word, "sses") || strings.HasSuffix(word, "oes")):
 		word = word[:len(word)-2]
-	case len(word) > 3 && strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss") && !strings.HasSuffix(word, "us") && !strings.HasSuffix(word, "is"):
+	case len(word) > 2 && strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss") && !strings.HasSuffix(word, "us") && !strings.HasSuffix(word, "is"):
 		word = word[:len(word)-1]
 	}
 	inflected := false

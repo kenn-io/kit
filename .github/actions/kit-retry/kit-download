@@ -19,10 +19,11 @@ trap 'rm -f "$tmp"' EXIT
 attempt='
 curl --silent --show-error --fail --location --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1" || exit
 [ -n "$3" ] || exit 0
+# Hash standard input: a file name with a backslash changes the output format.
 if command -v sha256sum >/dev/null; then
-    actual=$(sha256sum "$2")
+    actual=$(sha256sum <"$2")
 else
-    actual=$(shasum -a 256 "$2")
+    actual=$(shasum -a 256 <"$2")
 fi
 actual=${actual%% *}
 expected=$(printf "%s" "$3" | tr "[:upper:]" "[:lower:]")

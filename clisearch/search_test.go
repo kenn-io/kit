@@ -138,6 +138,7 @@ func TestSearchExcludesAdapterByIdentity(t *testing.T) {
 
 func TestSearchRootNameMatchesNothing(t *testing.T) {
 	root := &cobra.Command{Use: "tool"}
+	root.PersistentFlags().String("config", "", "tool config file")
 	issue := &cobra.Command{Use: "issue"}
 	issue.AddCommand(runnable("close", "Close an issue"))
 	root.AddCommand(runnable("comment <ref>", "Add a comment"), runnable("version", "Print the version"), issue)
@@ -210,6 +211,14 @@ func TestSearchPrefixThresholdAndStopWords(t *testing.T) {
 		assert.Empty(t, clisearch.Search(root, query, 5, clisearch.Options{}), query)
 	}
 	require.Len(t, clisearch.Search(root, "mig", 5, clisearch.Options{}), 1)
+}
+
+func TestSearchFoldsShortWords(t *testing.T) {
+	root := &cobra.Command{Use: "tool"}
+	root.AddCommand(runnable("review", "Review a pr"), runnable("show", "Show an account ID"), runnable("copy", "Duplicate a file"))
+	for query, want := range map[string]string{"prs": "tool review", "ids": "tool show", "copied": "tool copy"} {
+		assert.Equal(t, []string{want}, paths(clisearch.Search(root, query, 5, clisearch.Options{})), query)
+	}
 }
 
 func TestSearchSynonyms(t *testing.T) {
