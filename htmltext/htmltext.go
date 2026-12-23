@@ -13,6 +13,8 @@
 //   - Convert returns an error if elements nest more than 512 deep.
 //   - Text from table cells that aren't inside a table can run together.
 //   - In a document with a template in HTML embedded in SVG or MathML, table rows inside any template can appear in the output.
+//   - A self-closing HTML template inside SVG or MathML, or an existing
+//     <!--htmltext-end--> comment, can prevent recovery of the text that follows.
 package htmltext
 
 import (
@@ -49,12 +51,13 @@ func Convert(source string, opts Options) (string, error) {
 	return w.String(), nil
 }
 
-var templateTag = regexp.MustCompile(`(?i)<(/?)template([\t\n\f\r />])`)
+var templateTag = regexp.MustCompile(`(?i)(</?)(template[\t\n\f\r />])`)
+var foreignTag = regexp.MustCompile(`(?i)<(svg|math)[\t\n\f\r />]`)
 
 // The parser can stop without an error at an HTML template inside SVG or
-// MathML. Retry with ordinary elements only if it missed the final comment.
+// MathML. Retry only if it missed the final comment.
 func parse(source string) (*html.Node, error) {
-	if !templateTag.MatchString(source) {
+	if !templateTag.MatchString(source) || !foreignTag.MatchString(source) {
 		return html.Parse(strings.NewReader(source))
 	}
 	const end = "htmltext-end"
@@ -67,7 +70,26 @@ func parse(source string) (*html.Node, error) {
 			return doc, nil
 		}
 	}
-	return html.Parse(strings.NewReader(templateTag.ReplaceAllString(source, "<${1}x-template${2}")))
+	// An applet keeps a block inside it from closing an enclosing paragraph.
+	// Leave the original spelling in place so literal tags can be restored.
+	const prefix = "applet data-htmltext-"
+	doc, err = html.Parse(strings.NewReader(templateTag.ReplaceAllString(source, "${1}"+prefix+"${2}")))
+	if err != nil {
+		return nil, err
+	}
+	restore := strings.NewReplacer("<"+prefix, "<", "</"+prefix, "</")
+	for n := range doc.Descendants() {
+		if n.DataAtom == a.Applet && len(n.Attr) > 0 && n.Attr[0].Key == "data-htmltext-template" {
+			n.Data, n.DataAtom = "template", a.Template
+		}
+		if n.Type == html.TextNode {
+			n.Data = restore.Replace(n.Data)
+		}
+		for i := range n.Attr {
+			n.Attr[i].Val = restore.Replace(n.Attr[i].Val)
+		}
+	}
+	return doc, nil
 }
 
 func (w *writer) walk(n *html.Node, pre bool) {
@@ -215,7 +237,7 @@ func destination(raw string) string {
 
 func excluded(n *html.Node) bool {
 	switch n.Data {
-	case "script", "style", "title", "template", "x-template", "noscript", "iframe", "noembed", "noframes", "rp", "audio", "video", "datalist":
+	case "script", "style", "title", "template", "noscript", "iframe", "noembed", "noframes", "rp", "audio", "video", "datalist":
 		return true
 	case "desc", "defs", "metadata", "symbol":
 		return n.Namespace == "svg"

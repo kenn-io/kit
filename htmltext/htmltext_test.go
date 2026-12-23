@@ -11,7 +11,14 @@ import (
 )
 
 func TestConvert(t *testing.T) {
+	const svg = "<svg><desc><template></template></desc></svg>"
 	for _, tt := range []struct{ name, source, want string }{
+		{"custom template element", "<x-template>visible</x-template>", "visible"},
+		{"template before unfinished comment", "<p>a</p><template><p>secret</template><p>ok</p><!-- unclosed", "a\n\nok"},
+		{"literal template in textarea", svg + "<textarea><Template></template></textarea>", "<Template></template>"},
+		{"literal template in alt", svg + `<img alt="<template>">`, "<template>"},
+		{"literal template in plaintext", svg + "<plaintext><template>", "<template>"},
+		{"block in paragraph template", "<p>one<template><div>secret</div></template>two</p>" + svg, "onetwo"},
 		{"ticket card", "<p>CPU < 5%</p><table><tr><th>Host<th>Load<tr><td>web<td>4%</table>", "CPU < 5%\n\nHost\tLoad\nweb\t4%"},
 		{"characters", " &amp; &#65; &#x42;&nbsp; \n&nbsp;<b>un</b>do ", "& A B undo"},
 		{"blocks", "one<br>two<br><br><br>three", "one\ntwo\n\nthree"},
