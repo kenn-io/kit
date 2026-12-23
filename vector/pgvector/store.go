@@ -211,7 +211,9 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 }
 
 // QueryGenerationWithPredicate applies a trusted source filter before the
-// candidate limit. The predicate refers to the documents table as d and uses
+// candidate limit. When a predicate is set and the vector index stops scanning
+// before it finds enough matches, the search runs again without the index, so a
+// short result means that no other current document matches. The predicate refers to the documents table as d and uses
 // anonymous ? placeholders.
 func (s *Store[K, G]) QueryGenerationWithPredicate(ctx context.Context, gen G, query vector.Vector, limit int, predicate sqlquery.Predicate) ([]vector.Hit[K], error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -256,7 +258,7 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 	if len(query) != row.dim {
 		return nil, false, fmt.Errorf("query has %d dimensions, expected %d", len(query), row.dim)
 	}
-	sqlText, args, err := s.candidateQuery(row, query, limit, predicate)
+	sqlText, args, err := s.candidateQuery(row, query, limit, predicate, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -269,7 +271,8 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 			return nil, true, nil
 		}
 	}
-	if !s.schema.SharedChunks && row.dim <= maxHNSWDimensions {
+	indexed := !s.schema.SharedChunks && row.dim <= maxHNSWDimensions
+	if indexed {
 		if callerTx {
 			queryLiteral, _ := args[0].(string)
 			previousEF, previousIterative, err := readHNSWSettings(ctx, tx, postgres.QuoteIdentifier(s.ext), queryLiteral)
@@ -285,19 +288,20 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 			return nil, false, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, sqlText, args...)
+	hits, err := queryHits[K](ctx, tx, sqlText, args)
 	if err != nil {
 		return nil, false, err
 	}
-	defer func() { _ = rows.Close() }()
-	hits, err := scanHits[K](rows)
-	if err != nil {
-		return nil, false, err
+	if indexed && len(hits) < limit && strings.TrimSpace(predicate.SQL) != "" {
+		// pgvector stops at its scan and memory limits even when the filter has
+		// removed every candidate so far.
+		sqlText, args, err = s.candidateQuery(row, query, limit, predicate, true)
+		if err != nil {
+			return nil, false, err
+		}
+		hits, err = queryHits[K](ctx, tx, sqlText, args)
 	}
-	if err = rows.Close(); err != nil {
-		return nil, false, err
-	}
-	return hits, false, nil
+	return hits, false, err
 }
 
 // ReadChunks reads raw stored vectors for docs in gen without joining the
@@ -502,7 +506,7 @@ func (s *Store[K, G]) lockChunks(ctx context.Context, tx *sql.Tx, gen G, row gen
 // the candidate limit. Default storage uses iterative scans where HNSW is
 // supported and exact search otherwise. Shared storage searches exactly
 // when the caller has not installed a vector index.
-func (s *Store[K, G]) candidateQuery(row generationRow, query vector.Vector, limit int, predicate sqlquery.Predicate) (string, []any, error) {
+func (s *Store[K, G]) candidateQuery(row generationRow, query vector.Vector, limit int, predicate sqlquery.Predicate, exact bool) (string, []any, error) {
 	id := row.id
 	ext, docs, key := postgres.QuoteIdentifier(s.ext), postgres.QuoteIdentifier(s.schema.DocsTable), postgres.QuoteIdentifier(s.schema.IDColumn)
 	ops := metricOps[row.metric]
@@ -527,16 +531,25 @@ func (s *Store[K, G]) candidateQuery(row generationRow, query vector.Vector, lim
 	limitArg := len(args) + 1
 	args = append(args, limit)
 	distance := fmt.Sprintf(`c.embedding OPERATOR(%s.%s) $1::%s.halfvec`, ext, ops.operator, ext)
+	order := distance
+	if exact {
+		order = "(" + distance + ") + 0" // An expression the vector index cannot serve.
+	}
 	filter := ""
 	if s.schema.SharedChunks {
 		filter = " AND c.generation_id=$2"
 	}
 	text := fmt.Sprintf(`SELECT candidate.doc_key,candidate.revision,candidate.score,candidate.chunk_index FROM (SELECT c.doc_key,stamp.revision,%s AS score,c.chunk_index FROM %s c JOIN %s d ON d.%s=c.doc_key JOIN %s stamp ON stamp.generation_id=$2 AND stamp.doc_key=d.%s WHERE stamp.revision IS NOT DISTINCT FROM d.%s%s%s ORDER BY %s LIMIT $%d) candidate ORDER BY candidate.score DESC,candidate.doc_key`,
-		fmt.Sprintf(ops.score, distance), s.chunkTable(id), docs, key, s.stamps(), key, postgres.QuoteIdentifier(s.schema.RevisionColumn), filter, predicateSQL, distance, limitArg)
+		fmt.Sprintf(ops.score, distance), s.chunkTable(id), docs, key, s.stamps(), key, postgres.QuoteIdentifier(s.schema.RevisionColumn), filter, predicateSQL, order, limitArg)
 	return text, args, nil
 }
 
-func scanHits[K comparable](rows *sql.Rows) ([]vector.Hit[K], error) {
+func queryHits[K comparable](ctx context.Context, tx *sql.Tx, text string, args []any) ([]vector.Hit[K], error) {
+	rows, err := tx.QueryContext(ctx, text, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
 	var hits []vector.Hit[K]
 	for rows.Next() {
 		var hit vector.Hit[K]

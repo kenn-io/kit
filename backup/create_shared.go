@@ -161,14 +161,18 @@ func preparePortableMetadata(
 	return metadataID, size, recipe, nil
 }
 
-func abandonSnapshotCapture(r *Repo, appender *PackAppender) error {
+func abandonSnapshotCapture(r *Repo, lock *RepoLock, appender *PackAppender) error {
 	appender.Abort()
 	if len(appender.newEntries) == 0 {
 		return nil
 	}
-	// WriteIndex is a short local write without a context. The create lock is
-	// still held, preventing Prune from removing the packs before indexing.
-	_, err := r.WriteIndex(appender.newEntries)
+	// WriteIndex is a short local write without a context. Never index packs
+	// after losing the create lock: Prune may have removed them, and the next
+	// create would then reuse data that is gone.
+	err := lock.refresh()
+	if err == nil {
+		_, err = r.WriteIndex(appender.newEntries)
+	}
 	if err != nil {
 		return fmt.Errorf("backup: indexing abandoned capture: %w", err)
 	}
@@ -176,7 +180,7 @@ func abandonSnapshotCapture(r *Repo, appender *PackAppender) error {
 }
 
 func sealSnapshotCapture(
-	ctx context.Context, r *Repo, appender *PackAppender, progress *progressEmitter,
+	ctx context.Context, r *Repo, lock *RepoLock, appender *PackAppender, progress *progressEmitter,
 ) (sealedCapture, error) {
 	if err := ctx.Err(); err != nil {
 		return sealedCapture{}, err
@@ -194,6 +198,9 @@ func sealSnapshotCapture(
 	}
 	newIndex := ""
 	if len(newEntries) > 0 {
+		if err := lock.refresh(); err != nil {
+			return sealedCapture{}, err
+		}
 		newIndex, err = r.WriteIndex(newEntries)
 		if err != nil {
 			return sealedCapture{}, err

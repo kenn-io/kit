@@ -10,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"go.kenn.io/kit/packstore"
 )
@@ -136,6 +137,11 @@ func classifyError(operation string, err error) error {
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
+	}
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorCode() == "NoSuchBucket" {
+		// The whole store is missing, not one object. A HEAD response has no
+		// body, so it cannot make this distinction.
+		return errors.Join(packstore.ErrStoreUnavailable, fmt.Errorf("s3store: %s: %w", operation, err))
 	}
 	switch statusCode(err) {
 	case http.StatusNotFound:

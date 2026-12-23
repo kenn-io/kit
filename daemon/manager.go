@@ -77,23 +77,32 @@ func (m Manager) Ensure(ctx context.Context, timeout time.Duration) (RuntimeReco
 		return RuntimeRecord{}, PingInfo{}, err
 	}
 	var lastErr error
-	for time.Now().Before(deadline) {
+	for {
 		rec, info, ok, err := m.Find(ctx)
-		if err != nil {
-			lastErr = err
-		} else if ok {
+		if ok && err == nil {
 			return rec, info, nil
+		}
+		// A lookup that the deadline cut short says nothing about the daemon.
+		if err != nil && ctx.Err() == nil {
+			lastErr = err
 		}
 		select {
 		case <-ctx.Done():
-			return RuntimeRecord{}, PingInfo{}, ctx.Err()
+			err := ctx.Err()
+			if errors.Is(err, context.DeadlineExceeded) {
+				within := "within " + timeout.String()
+				if limit, _ := ctx.Deadline(); limit.Before(deadline) {
+					within = "before the caller's deadline"
+				}
+				err = fmt.Errorf("daemon failed to start %s: %w", within, err)
+				if lastErr != nil {
+					err = fmt.Errorf("%w; last check: %w", err, lastErr)
+				}
+			}
+			return RuntimeRecord{}, PingInfo{}, err
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if lastErr != nil {
-		return RuntimeRecord{}, PingInfo{}, fmt.Errorf("daemon failed to start within %s: %w", timeout, lastErr)
-	}
-	return RuntimeRecord{}, PingInfo{}, fmt.Errorf("daemon failed to start within %s", timeout)
 }
 
 func (m Manager) lockStart(ctx context.Context) (func(), error) {

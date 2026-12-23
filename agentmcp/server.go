@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -22,6 +23,8 @@ const (
 // URL selects streamable HTTP and Command selects stdio. Use TransportSSE
 // explicitly for SSE endpoints; this package never guesses from a URL suffix.
 // Command, Args, and Env belong to stdio; URL and Headers belong to HTTP.
+// Gemini CLI expands $NAME in Args, Env, and Headers, so its profile refuses
+// that form. Use ${NAME} for a reference.
 type Server struct {
 	Transport Transport
 	Command   string
@@ -49,6 +52,10 @@ func validateURL(value string) error {
 	return nil
 }
 
+// geminiExpansion matches the bare $NAME form that Gemini CLI replaces with an
+// environment variable, or with nothing when the name is unknown.
+var geminiExpansion = regexp.MustCompile(`\$\w`)
+
 func (server Server) native(agent Agent) (map[string]any, error) {
 	entry := map[string]any{}
 	transport := server.Transport
@@ -63,6 +70,12 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 	}
 	if transport == TransportSSE && agent == AgentCodex {
 		return nil, errors.New("the Codex profile requires streamable HTTP or stdio")
+	}
+	if agent == AgentGemini {
+		values := slices.AppendSeq(slices.Clone(server.Args), maps.Values(server.Env))
+		if slices.ContainsFunc(slices.AppendSeq(values, maps.Values(server.Headers)), geminiExpansion.MatchString) {
+			return nil, errors.New("an MCP argument, environment value, or header contains $ before a name, which Gemini CLI would replace; pass an environment reference as ${NAME}")
+		}
 	}
 	for _, name := range []string{server.BearerTokenEnvVar, server.PreviousBearerTokenEnvVar} {
 		if name != "" && !bearerEnvName.MatchString(name) {
@@ -117,6 +130,10 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		}
 		if agent == AgentClaude || agent == AgentDroid || agent == AgentCopilot {
 			entry["type"] = string(transport)
+		}
+		if agent == AgentGemini && transport == TransportSSE {
+			// Gemini CLI reads a URL without a type as streamable HTTP.
+			entry["type"] = "sse"
 		}
 		if agent == AgentHermes && transport == TransportSSE {
 			entry["transport"] = "sse"

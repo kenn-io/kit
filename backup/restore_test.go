@@ -504,6 +504,29 @@ func TestLargePlainAttachmentCaptureVerifyRestore(t *testing.T) {
 	}
 }
 
+// Copy tools drop empty folders, and macOS adds "._" files on drives such as
+// exFAT. A repository must stay usable after both.
+func TestCopiedRepositoryStaysUsable(t *testing.T) {
+	require := require.New(t)
+	r, manifest := buildVerifyFixture(t)
+	pack := consolidatePruneFixture(t, r, 256<<10)
+	require.NoError(os.Remove(r.Path(locksDirName)))
+	require.NoError(os.Remove(r.Path(stagingDirName)))
+	for _, name := range []string{
+		r.Path(snapshotsDirName, "._"+manifest.SnapshotID+manifestExt),
+		r.Path(indexesDirName, "._"+pack+indexExt),
+		filepath.Join(filepath.Dir(r.packPath(pack, testPackExt)), "._"+pack+testPackExt),
+	} {
+		require.NoError(os.WriteFile(name, []byte("AppleDouble"), 0o600))
+	}
+
+	assertPrunedRestore(t, r, manifest.SnapshotID)
+
+	_, err := Prune(t.Context(), r, newTestApp(), PruneOptions{})
+	require.NoError(err)
+	assertPrunedRestore(t, r, manifest.SnapshotID)
+}
+
 func largeBackupStreamTestBytes(t *testing.T, fallback int64) int64 {
 	t.Helper()
 	value := os.Getenv("KIT_STREAM_TEST_BYTES")

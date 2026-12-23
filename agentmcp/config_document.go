@@ -14,6 +14,14 @@ import (
 )
 
 func planDocument(agent Agent, original []byte, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
+	bom := []byte("\ufeff")
+	if content, found := bytes.CutPrefix(original, bom); found && agent == AgentCodex {
+		result, err := planDocument(agent, content, name, entry, owned, replace, checkOnly)
+		if result.data != nil {
+			result.data = slices.Concat(bom, result.data)
+		}
+		return result, err
+	}
 	doc := map[string]any{}
 	if len(original) > 0 {
 		if agent == AgentCodex {
@@ -37,7 +45,7 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 		}
 	}
 	servers := map[string]any{}
-	if value, ok := doc["mcp_servers"]; ok {
+	if value, ok := doc["mcp_servers"]; ok && value != nil {
 		var valid bool
 		servers, valid = value.(map[string]any)
 		if !valid {

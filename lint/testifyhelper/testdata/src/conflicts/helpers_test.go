@@ -45,9 +45,9 @@ func TestReassignedByRange(t *testing.T) {
 
 func TestReassignedParameter(t *testing.T) {
 	real := t
-	t = &testing.T{}
+	(t) = &testing.T{}
 	assert.True(t, true)
-	t = real
+	(t) = real
 	assert.True(t, true)
 	assert.True(t, true)
 	assert.True(t, false) // want "test has 4 direct testify package calls"

@@ -27,6 +27,8 @@ export default function (omp) {
 			omp.on(native, async (event, ctx) => {
 				const notify = (message) => { ctx.ui?.notify?.(message, "error"); };
 				try {
+					// Pi can load this module from a shared directory. Only omp names an agent kind.
+					if (!ctx.agent?.kind) return;
 					if (name !== "PreToolUse" && (ctx.mode !== "tui" || ctx.agent?.kind !== "main")) return;
 					if (entry.matcher && entry.matcher !== event.toolName) return;
 					const data = makePayload(event, ctx);
@@ -48,6 +50,10 @@ export default function (omp) {
 						notify(message);
 						if (name === "PreToolUse") return { block: true, reason: message };
 						return;
+					}
+					// omp shows the model only the reason of a blocked call.
+					if (response.block && response.additionalContext) {
+						return { block: true, reason: [response.reason, response.additionalContext].filter(Boolean).join("\n\n") };
 					}
 					return response;
 				} catch (error) {

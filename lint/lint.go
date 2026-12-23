@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kit/lint/literaltimeout"
 	"go.kenn.io/kit/lint/logdrop"
 	"go.kenn.io/kit/lint/nohttpmux"
+	"go.kenn.io/kit/lint/packagesize"
 	"go.kenn.io/kit/lint/sleeptest"
 	"go.kenn.io/kit/lint/sqlcheck"
 	"go.kenn.io/kit/lint/sqlownership"
@@ -51,5 +52,6 @@ func OptionalAnalyzers() []*analysis.Analyzer {
 		errcollapse.Analyzer,
 		literaltimeout.Analyzer,
 		logdrop.Analyzer,
+		packagesize.Analyzer,
 	}
 }

@@ -27,8 +27,9 @@ type CheckOptions struct {
 
 func isUnsupported(err error) bool { return errors.Is(err, embedmodel.ErrUnsupportedContent) }
 
-// Check checks the HTTP contract. Vector comparisons allow 1e-5 absolute plus
-// 1e-5 relative error per component. It cannot judge media vector quality.
+// Check checks the HTTP contract. Comparing encodings allows 1e-5 absolute plus
+// 1e-5 relative error per component. Comparing an input alone and in a batch
+// requires a cosine similarity of 0.999. It cannot judge media vector quality.
 func Check(ctx context.Context, opts CheckOptions) []error {
 	var failures []error
 	fail := func(rule string, err any) {
@@ -72,7 +73,7 @@ func Check(ctx context.Context, opts CheckOptions) []error {
 			one, e := client.Encode(ctx, opts.Dimensions, inputs[i:i+1])
 			if e != nil {
 				fail("singleton", e)
-			} else if !closeVector(batch[i], one[0]) {
+			} else if !sameDirection(batch[i], one[0]) {
 				fail("batch consistency", "singleton differs")
 			}
 		}
@@ -108,7 +109,8 @@ func Check(ctx context.Context, opts CheckOptions) []error {
 		code               string
 	}
 	cases := []badCase{
-		{"unknown model", "POST", fmt.Sprintf(`{"model":%q,"inputs":[{"role":"query","text":"a"}]}`, opts.Model+"-unknown"), 404, "model_not_found"},
+		// A suffix on opts.Model could name a repository the server tries to download.
+		{"unknown model", "POST", `{"model":"embedcheck-unknown-model","inputs":[{"role":"query","text":"a"}]}`, 404, "model_not_found"},
 		{"malformed", "POST", "{", 400, "invalid_request"},
 		{"empty inputs", "POST", fmt.Sprintf(`{"model":%q,"inputs":[]}`, opts.Model), 400, "invalid_request"},
 		{"bad role", "POST", fmt.Sprintf(`{"model":%q,"inputs":[{"role":"wrong","text":"a"}]}`, opts.Model), 400, "invalid_request"},
@@ -246,6 +248,22 @@ func (t *checkTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp, nil
+}
+
+// sameDirection reports a cosine of at least 0.999. A GPU gives slightly
+// different components for the same text alone and in a batch.
+func sameDirection(a, b []float32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	var dot, normA, normB float64
+	for i, x := range a {
+		y := float64(b[i])
+		dot += float64(x) * y
+		normA += float64(x) * float64(x)
+		normB += y * y
+	}
+	return dot >= 0.999*math.Sqrt(normA*normB)
 }
 
 func closeVector(a, b []float32) bool {

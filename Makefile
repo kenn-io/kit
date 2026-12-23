@@ -1,5 +1,7 @@
-# .custom-gcl.yml owns the golangci-lint version so Renovate updates one place.
-GOLANGCI_LINT_VERSION ?= $(shell sed -n 's/^version: //p' .custom-gcl.yml)
+# fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
+# faster engine. Each fastgcl release supports exactly one golangci-lint version,
+# so update both together.
+FASTGCL_VERSION := v0.0.3
 CUSTOM_GCL_DIR ?= .
 CUSTOM_GCL := $(CUSTOM_GCL_DIR)/custom-gcl
 
@@ -29,14 +31,18 @@ clean:
 	rm -f custom-gcl
 
 # custom-gcl builds golangci-lint with the plugins in .custom-gcl.yml
-# (the kit analyzers from ./lint/gclplugin and nilaway). golangci-lint keeps
-# the build cached and skips it when nothing changed.
+# (the kit analyzers from ./lint/gclplugin and nilaway). It runs every time,
+# because the analyzers are part of this repository. The Go build cache makes
+# that quick when nothing changed.
 custom-gcl:
-	.github/actions/kit-retry/kit-retry 3 5 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) custom \
-		--destination $(CUSTOM_GCL_DIR) --name custom-gcl --version $(GOLANGCI_LINT_VERSION)
+	.github/actions/kit-retry/kit-retry 3 5 go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) \
+		-destination $(CUSTOM_GCL_DIR) -name custom-gcl
+
+# LINT_GOOS=linux,windows lints for several systems in one run.
+LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)
 
 lint-golangci: custom-gcl
-	$(CUSTOM_GCL) run ./...
+	$(CUSTOM_GCL) $(LINT_RUN) ./...
 
 nilaway: custom-gcl
 	$(CUSTOM_GCL) run --config .golangci.nilaway.yml ./...

@@ -43,6 +43,11 @@ func TestFrontmatterSelection(t *testing.T) {
 	assert.Empty(t, stdout.String())
 	assert.Equal(t, "docs/page with spaces.md: missing opening --- frontmatter delimiter\n", stderr.String())
 
+	rooted := filepath.Join(repo.Root, "docs", "page with spaces.md")
+	n, err = runFrontmatter(t.Context(), []string{strings.TrimPrefix(rooted, filepath.VolumeName(rooted))}, &stdout, &stderr)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "a rooted path without a drive letter selects its page")
+
 	link := filepath.Join(t.TempDir(), "link")
 	if os.Symlink(repo.Root, link) == nil {
 		for _, page := range []string{"docs/page with spaces.md", filepath.Join(link, "docs", "page with spaces.md")} {

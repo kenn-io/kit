@@ -94,6 +94,9 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   `internal/calltarget` do. The driver then builds it once per package. Such
   an analyzer must not be required by one that declares facts, which would run
   it on every dependency.
+- `packagesize` counts all lines that are built together, tests included and
+  generated files excluded. Keep the ceilings a ratchet: a listed package may
+  shrink, and raising its ceiling has to show up in a review.
 - Do not ask `astutil.IsTestFile` about every node. `astutil.PreorderFiles`
   skips whole files.
 - Diagnostic strings are asserted in fixture `// want` comments; change both

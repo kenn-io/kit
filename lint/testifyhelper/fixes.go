@@ -242,7 +242,7 @@ func reportHelper(pass *analysis.Pass, fixes fixRanges, body *ast.BlockStmt, tNa
 func reassigned(pass *analysis.Pass, root ast.Node, obj types.Object) bool {
 	found := false
 	changes := func(expr ast.Expr) {
-		if ident, ok := expr.(*ast.Ident); ok && pass.TypesInfo.Uses[ident] == obj {
+		if ident, ok := ast.Unparen(expr).(*ast.Ident); ok && pass.TypesInfo.Uses[ident] == obj {
 			found = true
 		}
 	}

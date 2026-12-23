@@ -74,6 +74,23 @@ func TestMoveWorktreeCapturesSuccessfulMoveAfterCancellation(t *testing.T) {
 	require.NoDirExists(t, destination)
 }
 
+func TestMoveWorktreeFromRefThatGitWarnsAbout(t *testing.T) {
+	t.Parallel()
+	root := initLifecycleRepo(t)
+	source := filepath.Join(t.TempDir(), "prepared")
+	lifecycleGit(t, root, "worktree", "add", "--detach", source, "HEAD")
+	lifecycleGit(t, root, "branch", "release")
+	lifecycleGit(t, root, "tag", "release")
+
+	result, err := MoveWorktreeOnDisk(t.Context(), MoveWorktreeOptions{
+		ProjectRoot: root, Source: source, Path: filepath.Join(t.TempDir(), "workspace"),
+		NewBranch: "topic", BaseRef: "release", Runner: lifecycleTestRunner(t),
+	})
+
+	require.NoError(t, err, "the ambiguous ref warning must not become part of the commit ID")
+	require.Equal(t, "topic", result.Branch)
+}
+
 func TestMoveWorktreeRejectsForeignPrimaryAndOccupiedTargets(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"primary", "foreign", "occupied", "failed move"} {

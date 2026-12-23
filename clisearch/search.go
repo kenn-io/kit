@@ -96,6 +96,9 @@ func documents(root *cobra.Command, skip func(*cobra.Command) bool) []document {
 	return docs
 }
 
+// flagField is the position of the flag text among a document's fields.
+const flagField = 4
+
 func indexCommand(root, cmd *cobra.Command) document {
 	usage := *cmd
 	usage.DisableFlagsInUseLine = true
@@ -112,6 +115,11 @@ func indexCommand(root, cmd *cobra.Command) document {
 	}
 	for i, text := range texts {
 		words := tokens(text)
+		if i == flagField {
+			// Inherited help such as "tool config file" would match every command.
+			names := tokens(root.Name())
+			words = slices.DeleteFunc(words, func(word string) bool { return slices.Contains(names, word) })
+		}
 		counts := make(map[string]int, len(words))
 		for _, word := range words {
 			counts[word]++

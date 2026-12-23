@@ -150,6 +150,68 @@ func TestQueryGenerationWithPredicateFiltersBeforeLimit(t *testing.T) {
 	assert.EqualValues(t, 7, hits[0].Revision)
 }
 
+func TestQueryGenerationWithPredicateFindsMatchesPastIndexScanLimit(t *testing.T) {
+	db, store := setup(t)
+	ctx := t.Context()
+	require.NoError(t, store.EnsureGeneration(ctx, "a", vector.Generation{Dimensions: 2}, vector.StateActive))
+	// Excluded vectors fan out from the query. The only match is opposite it, so
+	// the first index scan does not reach it.
+	const excluded = 200
+	for id := range int64(excluded + 1) {
+		body, angle := "excluded", float64(id)*(math.Pi/2)/excluded
+		if id == excluded {
+			body, angle = "match", math.Pi
+		}
+		_, err := db.ExecContext(ctx, `INSERT INTO docs VALUES ($1,$2,1)`, id, body)
+		require.NoError(t, err)
+		embedding := vector.Vector{float32(math.Cos(angle)), float32(math.Sin(angle))}
+		require.NoError(t, store.SaveVectors(ctx, "a", id, 1, []vector.ChunkVector{{Vector: embedding}}))
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	// Load the extension so that its settings exist, then force a short index scan.
+	for _, statement := range []string{
+		`SELECT '[1]'::public.halfvec`, `SET LOCAL hnsw.max_scan_tuples = 1`, `SET LOCAL enable_seqscan = off`, `SET LOCAL enable_sort = off`,
+	} {
+		_, err = tx.ExecContext(ctx, statement)
+		require.NoError(t, err)
+	}
+
+	hits, err := store.QueryGenerationWithPredicateTx(ctx, tx, "a", vector.Vector{1, 0}, 1, sqlquery.Predicate{SQL: "d.body = ?", Args: []any{"match"}})
+
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.EqualValues(t, excluded, hits[0].Doc)
+	assert.InDelta(t, -1, hits[0].Score, 1e-3)
+}
+
+func TestInstallConcurrently(t *testing.T) {
+	db := setupDB(t)
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE docs (id BIGINT PRIMARY KEY, body TEXT, revision INTEGER)`)
+	require.NoError(t, err)
+	schema := pgvector.Schema{DocsTable: "docs", IDColumn: "id", ContentColumn: "body", RevisionColumn: "revision", Prefix: "vectors"}
+	const workers = 4
+	// Open the connections first so that the installs overlap.
+	db.SetMaxIdleConns(workers)
+	var conns []*sql.Conn
+	for range workers {
+		conn, err := db.Conn(t.Context())
+		require.NoError(t, err)
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		require.NoError(t, conn.Close())
+	}
+	errs := make(chan error)
+	for range workers {
+		go func() { errs <- pgvector.Install(t.Context(), db, schema) }()
+	}
+	for range workers {
+		assert.NoError(t, <-errs)
+	}
+}
+
 func TestReclaimWaitsForQueryAndHandlesStaleGenerationList(t *testing.T) {
 	db, store := setupActiveStore(t)
 	db.SetMaxOpenConns(8)

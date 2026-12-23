@@ -207,8 +207,12 @@ func frontmatterPaths(root string, args []string) ([]string, error) {
 	}
 	for _, arg := range args {
 		abs := filepath.Join(cwd, arg)
-		if filepath.IsAbs(arg) {
-			abs = filepath.Clean(arg)
+		// On Windows, \repo\page.md and C:page.md are neither absolute nor
+		// relative to cwd.
+		if filepath.VolumeName(arg) != "" || strings.HasPrefix(filepath.ToSlash(arg), "/") {
+			if abs, err = filepath.Abs(arg); err != nil {
+				return nil, err
+			}
 			if folder, err := pathresolve.EvalSymlinks(filepath.Dir(abs)); err == nil {
 				abs = filepath.Join(folder, filepath.Base(abs))
 			}
