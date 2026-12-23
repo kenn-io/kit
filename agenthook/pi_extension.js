@@ -97,13 +97,15 @@ export default function (pi) {
 			}
 		});
 	// Pi's tool results carry no hidden context, so context goes to the model as
-	// a hidden message after the running tool calls. Pi takes one queued message
-	// per turn, so the context of all tools in a turn waits for turn_end.
+	// a hidden message once the tools of a turn are done. Without triggerTurn, Pi
+	// adds it to the next request instead of queueing it as a turn of its own.
+	// Pi 0.84.2 puts a message sent earlier between a tool call and its result:
+	// https://github.com/earendil-works/pi/issues/8537
 	const heldContext = [];
 	const addContext = (responses) => heldContext.push(...responses.map((response) => response.additionalContext).filter(Boolean));
-	const sendContext = () => {
+	const sendContext = (ctx) => {
 		const content = heldContext.splice(0).join("\n\n");
-		if (content) pi.sendMessage({ customType: "agenthook", content, display: false }, { deliverAs: "steer" });
+		if (content && !ctx.signal?.aborted) pi.sendMessage({ customType: "agenthook", content, display: false }, { triggerTurn: false });
 	};
 	const toolFields = (event) => ({ tool_name: event.toolName, tool_use_id: event.toolCallId, tool_input: event.input });
 
@@ -162,7 +164,7 @@ export default function (pi) {
 	// and cannot continue the run:
 	// https://github.com/earendil-works/pi/blob/v0.87.0/packages/coding-agent/src/core/extensions/types.ts
 	onTool("turn_end", async (event, ctx) => {
-		sendContext();
+		sendContext(ctx);
 		stopReported = false;
 		if (event.outcome !== "completed" || event.toolResults.length > 0 || event.continue || event.context.pendingMessages.length > 0) return;
 		const text = textOf(event.message.content);
