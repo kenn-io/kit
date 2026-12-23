@@ -9,10 +9,10 @@ import (
 )
 
 func TestContainsUnspaced(t *testing.T) {
-	for _, text := range []string{"搜索", "かな", "カナ", "검색", "fix แก้ไข", "ລາວ", "ខ្មែរ", "မြန်မာ", "๒๕๖๗", "໑", "១", "၁"} {
+	for _, text := range []string{"搜索", "かな", "カナ", "검색", "fix แก้ไข", "ລາວ", "ខ្មែរ", "မြန်မာ", "๒๕๖๗", "໑", "១", "၁", "０", "９"} {
 		assert.True(t, lexical.ContainsUnspaced(text), text)
 	}
-	for _, text := range []string{"", "café 42", "Москва", "、"} {
+	for _, text := range []string{"", "café 42", "Москва", "、", "／："} {
 		assert.False(t, lexical.ContainsUnspaced(text), text)
 	}
 }
