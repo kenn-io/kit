@@ -17,6 +17,7 @@ func TestConvert(t *testing.T) {
 		{"blocks", "one<br>two<br><br><br>three", "one\ntwo\n\nthree"},
 		{"cells", "<table><tr><td><p>a</p><p>b</p></td> <td><p>c</p></td></tr></table>", "a\n\nb\tc"},
 		{"empty cells", "<table><tr><td><td>B<td><td>D<tr><td><td>E</table>", "\tB\t\tD\n\tE"},
+		{"preformatted cell", "<table><tr><td><pre>x&#9;</pre></td></tr></table>", "x\t"},
 		{"row edges", "<table><tr><td><p>A</p><tr><td>B<td></table>after", "A\nB\nafter"},
 		{"nested table", "<table><tr><td>A<td><table><tr><td>B<td>C<tr><td>D<td>E</table><td>F</table>", "A\tB\tC\nD\tE\tF"},
 		{"pre", "<pre>\r\n  a\n\n\tb &lt; c  </pre>", "  a\n\n\tb < c  "},
