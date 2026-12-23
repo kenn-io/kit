@@ -62,7 +62,7 @@ func (w *writer) walk(n *html.Node, pre bool) {
 	if n.Type == html.ElementNode && excluded(n) {
 		return
 	}
-	if n.Namespace == "svg" && n.Data == "text" {
+	if !pre && n.Namespace == "svg" && n.Data == "text" {
 		w.text(" ")
 		defer w.text(" ")
 	}
