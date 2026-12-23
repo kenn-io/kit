@@ -242,11 +242,12 @@ func IsFileProtocolError(err error) bool {
 // and returns a binary patch against BaseSHA. It fails when a submodule has
 // uncommitted changes, because a patch of this repository cannot hold them.
 func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
-	if err := w.checkSubmodulesClean(ctx); err != nil {
-		return "", err
-	}
 	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "add", "-A", "--sparse"); err != nil {
 		return "", fmt.Errorf("git add in worktree: %w", err)
+	}
+	// Only a staged submodule without a conflict reports its uncommitted files.
+	if err := w.checkSubmodulesClean(ctx); err != nil {
+		return "", err
 	}
 	if w.BaseSHA != "" {
 		treeOut, err := w.runner.Output(ctx, w.Dir, "write-tree")

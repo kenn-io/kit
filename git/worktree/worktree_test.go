@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -98,6 +99,13 @@ func TestCapturePatchRejectsUncommittedSubmoduleChanges(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "my dep", file), []byte("edit\n"), 0o644))
 			_, err = wt.CapturePatch(t.Context())
 			require.ErrorContains(t, err, `"my dep"`)
+
+			entry := "160000 " + dep.Head() + " %d\tmy dep\n"
+			conflict := fmt.Sprintf("0 "+strings.Repeat("0", 40)+"\tmy dep\n"+entry+entry+entry, 1, 2, 3)
+			_, _, err = gitcmd.New().Run(t.Context(), wt.Dir, strings.NewReader(conflict), "update-index", "--index-info")
+			require.NoError(t, err)
+			_, err = wt.CapturePatch(t.Context())
+			require.ErrorContains(t, err, `"my dep"`, "a conflicted submodule can hold uncommitted files too")
 		})
 	}
 }
