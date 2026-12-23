@@ -180,7 +180,7 @@ func (s *Store[K, G]) covered(doc, stamp string) string {
 }
 
 // checkCatalog checks the columns used by the store without reading any rows.
-func checkCatalog(ctx context.Context, db *sql.DB, schema Schema) error {
+func checkCatalog(ctx context.Context, db queryer, schema Schema) error {
 	for _, table := range []struct{ name, columns string }{
 		{schema.DocsTable, postgres.QuoteIdentifier(schema.IDColumn) + "," + postgres.QuoteIdentifier(schema.ContentColumn) + "," + postgres.QuoteIdentifier(schema.RevisionColumn)},
 		{schema.Prefix + "_generations", "id,gen_key,fingerprint,dimension,state"},
@@ -193,7 +193,7 @@ func checkCatalog(ctx context.Context, db *sql.DB, schema Schema) error {
 	return nil
 }
 
-func checkTable(ctx context.Context, db *sql.DB, name, columns string) error {
+func checkTable(ctx context.Context, db queryer, name, columns string) error {
 	rows, err := db.QueryContext(ctx, "SELECT "+columns+" FROM "+postgres.QuoteIdentifier(name)+" WHERE false")
 	if err != nil {
 		return err

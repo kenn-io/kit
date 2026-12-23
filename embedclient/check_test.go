@@ -70,6 +70,9 @@ func independentService(w http.ResponseWriter, r *http.Request) {
 	data := make([]map[string]any, len(req.Inputs))
 	for i := range data {
 		var vec any = []float32{0.6, 0.8}
+		if len(data) == 1 {
+			vec = []float32{0.60005, 0.79996} // GPU rounding differs between batch sizes.
+		}
 		if req.Encoding == "base64" {
 			var raw [8]byte
 			binary.LittleEndian.PutUint32(raw[:4], math.Float32bits(0.6))
