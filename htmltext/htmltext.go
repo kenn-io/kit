@@ -75,18 +75,6 @@ func withoutForeignTemplates(source string) string {
 		}
 		if foreign > 0 && kind == html.SelfClosingTagToken {
 			z.NextIsNotRawText()
-			if integration > 0 && depth == 0 {
-				// The HTML parser ignores the slash and reads until an end tag.
-				name, _ := z.TagName()
-				switch string(name) {
-				case "script", "style", "title":
-					out.WriteString(source[keep:offset])
-					out.WriteString("</")
-					out.Write(name)
-					out.WriteByte('>')
-					keep = offset
-				}
-			}
 		}
 		if kind != html.StartTagToken && kind != html.EndTagToken {
 			continue
@@ -98,10 +86,10 @@ func withoutForeignTemplates(source string) string {
 				continue
 			}
 			if kind == html.StartTagToken {
-				integration++
-				if string(name) == "title" {
+				if string(name) == "title" && integration < foreign {
 					z.NextIsNotRawText()
 				}
+				integration++
 			} else if integration > 0 {
 				integration--
 			}
