@@ -2,7 +2,7 @@
 type: Guide
 title: "Embedding HTTP contract"
 description: "Implement and check a Kit embedding service."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T01:00:45Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T14:00:12Z" }
 ---
 
 # Embedding HTTP contract
@@ -56,7 +56,8 @@ A successful response has status 200 and a JSON body:
 - Every item must have an `index`, the zero-based position of its input in `inputs`. Indexes are unique and cover every input. Items may appear in any order.
 - `embedding` is a JSON array of numbers for `float`. For `base64`, it is a base64 string of little-endian float32 values.
 - Each vector has exactly the requested number of dimensions. Its values are finite float32 values and are not all zero.
-- An input gets the same vector within float32 rounding whether it is sent alone or in a batch, and with either encoding. Each component may differ by at most `1e-5 + 1e-5 * max(abs(a), abs(b))`.
+- An input gets the same vector with either encoding. Each component may differ by at most `1e-5 + 1e-5 * max(abs(a), abs(b))`.
+- An input sent alone and in a batch gets vectors with a cosine similarity of at least 0.999. A GPU rounds differently for different batch sizes.
 - Kit ignores the optional `object` and `usage` fields.
 - A service may send a `Kit-Batch-Items` header with a positive whole number. Kit clients then send at most that many inputs per request, never more than their own batch setting, until a later reply changes it. Kit reads the header only from successful responses.
 
@@ -157,7 +158,7 @@ The check covers the request and response shape, indexes, sizes, encodings, batc
 
 ## Build a service
 
-A Go service can wrap any `embedclient.Backend` in `embedserver.Handler` and mount it under `{base}/` to serve both routes. This example puts a service at `https://embed.example.com/v1` in front of a hosted embedding provider, such as one running on AWS:
+A Go service can wrap any `embedclient.Backend` in `embedserver.Handler`, from `go.kenn.io/kennembed/embedserver` in the [Kennembed repository](https://github.com/kenn-io/kennembed), and mount it under `{base}/` to serve both routes. This example puts a service at `https://embed.example.com/v1` in front of a hosted embedding provider, such as one running on AWS:
 
 1. Serve `POST /v1/embed`. Validate the request and return 400 or 404 as in the error table before calling the provider.
 2. Send each input's one payload to the provider, text or media, with no added text. Pass the role if the provider takes a task type.

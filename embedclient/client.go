@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	jsonv2 "encoding/json/v2"
 
@@ -298,9 +299,15 @@ func textInputs(role embedconfig.Role, texts []string) ([]embedmodel.Content, er
 	return inputs, nil
 }
 
-// validText replaces invalid UTF-8, which a JSON request cannot carry. The
-// service contract does the same, so one stray byte does not fail a batch.
-func validText(text string) string { return strings.ToValidUTF8(text, "\uFFFD") }
+// validText replaces each invalid UTF-8 byte with U+FFFD, because a JSON request
+// cannot carry it. The service contract and vector.Split do the same, so one
+// stray byte does not fail a batch.
+func validText(text string) string {
+	if utf8.ValidString(text) {
+		return text
+	}
+	return string([]rune(text))
+}
 
 type encoded struct {
 	index int

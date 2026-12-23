@@ -211,9 +211,9 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 }
 
 // QueryGenerationWithPredicate applies a trusted source filter before the
-// candidate limit. When the vector index stops scanning before it finds enough
-// matches, the search runs again without the index, so a short result means that
-// no other current document matches. The predicate refers to the documents table as d and uses
+// candidate limit. When a predicate is set and the vector index stops scanning
+// before it finds enough matches, the search runs again without the index, so a
+// short result means that no other current document matches. The predicate refers to the documents table as d and uses
 // anonymous ? placeholders.
 func (s *Store[K, G]) QueryGenerationWithPredicate(ctx context.Context, gen G, query vector.Vector, limit int, predicate sqlquery.Predicate) ([]vector.Hit[K], error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})

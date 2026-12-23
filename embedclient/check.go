@@ -27,8 +27,9 @@ type CheckOptions struct {
 
 func isUnsupported(err error) bool { return errors.Is(err, embedmodel.ErrUnsupportedContent) }
 
-// Check checks the HTTP contract. Vector comparisons allow 1e-5 absolute plus
-// 1e-5 relative error per component. It cannot judge media vector quality.
+// Check checks the HTTP contract. Comparing encodings allows 1e-5 absolute plus
+// 1e-5 relative error per component. Comparing an input alone and in a batch
+// requires a cosine similarity of 0.999. It cannot judge media vector quality.
 func Check(ctx context.Context, opts CheckOptions) []error {
 	var failures []error
 	fail := func(rule string, err any) {
@@ -72,7 +73,7 @@ func Check(ctx context.Context, opts CheckOptions) []error {
 			one, e := client.Encode(ctx, opts.Dimensions, inputs[i:i+1])
 			if e != nil {
 				fail("singleton", e)
-			} else if !closeVector(batch[i], one[0]) {
+			} else if !sameDirection(batch[i], one[0]) {
 				fail("batch consistency", "singleton differs")
 			}
 		}
@@ -249,9 +250,9 @@ func (t *checkTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// closeVector compares directions. A GPU gives slightly different components
-// for the same text alone and in a batch.
-func closeVector(a, b []float32) bool {
+// sameDirection reports a cosine of at least 0.999. A GPU gives slightly
+// different components for the same text alone and in a batch.
+func sameDirection(a, b []float32) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -263,6 +264,19 @@ func closeVector(a, b []float32) bool {
 		normB += y * y
 	}
 	return dot >= 0.999*math.Sqrt(normA*normB)
+}
+
+func closeVector(a, b []float32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i, x := range a {
+		y := b[i]
+		if math.Abs(float64(x)-float64(y)) > 1e-5+1e-5*math.Max(math.Abs(float64(x)), math.Abs(float64(y))) {
+			return false
+		}
+	}
+	return true
 }
 
 func closeVectors(a, b [][]float32) bool {

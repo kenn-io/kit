@@ -42,8 +42,8 @@ func (c *Client) LookupEncodeFunc(role embedconfig.Role, vectorSpace string) (ve
 		var misses []embedmodel.Content
 		var positions [][]int
 		distinct := make(map[string]int)
-		for start := 0; start < len(inputs); start += c.batchItems {
-			end := min(start+c.batchItems, len(inputs))
+		for start, end := 0, 0; start < len(inputs); start = end {
+			end = min(start+c.fitItems(), len(inputs))
 			entries := make([]LookupInput, end-start)
 			for i := range entries {
 				hash := HashText(inputs[start+i].Text)
@@ -109,7 +109,11 @@ func (c *Client) lookupBatch(ctx context.Context, vectorSpace string, entries []
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
 	splitRefusal := isAPIError && (requestLimited || apiErr.StatusCode == http.StatusRequestEntityTooLarge)
-	if (splitRefusal || splittableTimeout(err) || errors.Is(err, ErrResponseTooLarge)) && len(entries) > 1 && ctx.Err() == nil {
+	oversized := errors.Is(err, ErrResponseTooLarge)
+	if oversized {
+		c.lowerFit(len(entries) / 2)
+	}
+	if (splitRefusal || splittableTimeout(err) || oversized) && len(entries) > 1 && ctx.Err() == nil {
 		middle := len(entries) / 2
 		left, leftMissing, err := c.lookupBatch(ctx, vectorSpace, entries[:middle])
 		if err != nil {

@@ -366,6 +366,7 @@ func TestEmbedSplitsOversizedResponses(t *testing.T) {
 		for i := range items {
 			items[i] = fmt.Sprintf(`{"index":%d,"embedding":[1,0]}`, i)
 		}
+		w.Header().Set(embedclient.BatchItemsHeader, "4")
 		_, _ = fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(items, ","))
 	}))
 	t.Cleanup(srv.Close)
@@ -381,7 +382,7 @@ func TestEmbedSplitsOversizedResponses(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, vectors, 8)
-	require.Equal(t, []int{4, 2, 2, 2, 2}, sizes, "later requests start at the size that fits")
+	require.Equal(t, []int{4, 2, 2, 2, 2}, sizes, "a server hint must not raise the size again")
 }
 
 func TestEmbedRejectsOversizedResponse(t *testing.T) {
