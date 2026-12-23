@@ -11,13 +11,12 @@
 //
 // Some input has limits:
 //   - Convert returns an error if elements nest more than 512 deep.
-//   - A template element in HTML embedded in SVG or MathML can drop the rest
-//     of the document.
 //   - Text from table cells that aren't inside a table can run together.
 package htmltext
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -40,13 +39,75 @@ type Options struct {
 // Convert returns the plain text of an HTML document or fragment. It returns an
 // error if the HTML parser fails.
 func Convert(source string, opts Options) (string, error) {
-	doc, err := html.Parse(strings.NewReader(source))
+	doc, err := html.Parse(strings.NewReader(withoutForeignTemplates(source)))
 	if err != nil {
 		return "", err
 	}
 	w := writer{opts: opts}
 	w.walk(doc, false)
 	return w.String(), nil
+}
+
+var templateStart = regexp.MustCompile(`(?i)<template[\s\f/>]`)
+
+// The HTML parser stops at an HTML template inside SVG or MathML.
+// Skip those templates before parsing, keeping the original bytes around them.
+func withoutForeignTemplates(source string) string {
+	if !templateStart.MatchString(source) {
+		return source
+	}
+	z := html.NewTokenizer(strings.NewReader(source))
+	var out strings.Builder
+	var foreign, depth, offset, keep, opening int
+	for {
+		z.AllowCDATA(foreign > 0)
+		kind := z.Next()
+		start := offset
+		offset += len(z.Raw())
+		if kind == html.ErrorToken {
+			if keep == 0 {
+				return source
+			}
+			out.WriteString(source[keep:])
+			return out.String()
+		}
+		if kind != html.StartTagToken && kind != html.EndTagToken {
+			continue
+		}
+		name, _ := z.TagName()
+		switch string(name) {
+		case "title":
+			if foreign > 0 && kind == html.StartTagToken {
+				z.NextIsNotRawText()
+			}
+		case "svg", "math":
+			if depth == 0 {
+				if kind == html.StartTagToken {
+					foreign++
+				} else if foreign > 0 {
+					foreign--
+				}
+			}
+		case "template":
+			if foreign == 0 {
+				continue
+			}
+			if kind == html.StartTagToken {
+				if depth == 0 {
+					opening = start
+				}
+				depth++
+			} else if depth > 0 {
+				depth--
+				if depth == 0 {
+					out.WriteString(source[keep:opening])
+					// Keep adjacent text and character references separate.
+					out.WriteString("<!---->")
+					keep = offset
+				}
+			}
+		}
+	}
 }
 
 func (w *writer) walk(n *html.Node, pre bool) {
