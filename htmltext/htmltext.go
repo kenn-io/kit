@@ -1,9 +1,10 @@
 // Package htmltext converts HTML to plain text for display and search.
 //
 // A blank line separates paragraphs. A line break separates table rows and
-// other blocks, such as headings and list items, and a tab separates table
-// cells. Runs of whitespace become one space, except inside pre elements.
-// Images become their alt text.
+// other blocks, such as headings and list items. Tabs separate table cells.
+// Runs of whitespace become one space, except inside pre elements.
+// Images become their alt text. Each blockquote adds "> " to the start of
+// every line it contains.
 //
 // The output omits scripts, styles, the page title, templates, iframes,
 // noscript content, audio and video fallback content, and datalist options. It
@@ -12,6 +13,7 @@
 // Some input has limits:
 //   - Convert returns an error if elements nest more than 512 deep.
 //   - Text from table cells that aren't inside a table can run together.
+//   - A blockquote in a table cell can leave "> " mid-line or mark the next cell's text as quoted.
 //   - In a document with a template in HTML embedded in SVG or MathML, table rows inside any template can appear in the output.
 //     Convert can also omit the contents of an existing <applet data-htmltext-template> element in such a document.
 //   - A self-closing HTML template inside SVG or MathML, or an existing
@@ -99,7 +101,7 @@ func (w *writer) walk(n *html.Node, pre bool) {
 	if n.Type == html.TextNode {
 		if pre {
 			w.flush()
-			w.WriteString(n.Data)
+			w.write(n.Data, w.depth)
 		} else {
 			w.text(n.Data)
 		}
@@ -131,7 +133,7 @@ func (w *writer) walk(n *html.Node, pre bool) {
 	case a.Br:
 		if pre {
 			w.flush()
-			w.WriteByte('\n')
+			w.write("\n", w.depth)
 		} else {
 			w.line(min(2, w.lines+1))
 		}
@@ -145,6 +147,14 @@ func (w *writer) walk(n *html.Node, pre bool) {
 				defer w.link(w.Len(), address)
 			}
 		}
+	case a.Blockquote:
+		w.line(1)
+		w.depth++
+		defer func() {
+			w.depth--
+			w.low = min(w.low, w.depth)
+			w.line(1)
+		}()
 	default:
 		if block(tag) {
 			w.line(1)
@@ -157,11 +167,11 @@ func (w *writer) walk(n *html.Node, pre bool) {
 }
 
 func (w *writer) link(start int, address string) {
-	words := strings.TrimSpace(w.String()[start:])
+	words := strings.TrimSpace(strings.ReplaceAll(w.String()[start:], strings.Repeat("> ", w.depth), ""))
 	if words == "" {
 		w.text(" " + address + " ")
-	} else if words != address {
-		w.WriteString(" (" + address + ")")
+	} else if strings.TrimLeft(words, "> \n") != address {
+		w.mark(w.depth).WriteString(" (" + address + ")")
 	}
 }
 
@@ -170,6 +180,25 @@ type writer struct {
 	lines int
 	space bool
 	opts  Options
+
+	depth int // blockquotes around the current position
+	low   int // least depth since the last content, for blank lines
+}
+
+// write appends s, marking each line that s starts with depth quote marks.
+func (w *writer) write(s string, depth int) {
+	for line := range strings.Lines(s) {
+		w.mark(depth).WriteString(line)
+	}
+}
+
+// mark writes depth quote marks if the next byte starts a line. It returns the
+// builder for that byte.
+func (w *writer) mark(depth int) *strings.Builder {
+	if w.Len() == 0 || w.String()[w.Len()-1] == '\n' {
+		w.WriteString(strings.Repeat("> ", depth))
+	}
+	return &w.Builder
 }
 
 // row writes a table row, converting each cell on its own.
@@ -188,7 +217,7 @@ func (w *writer) row(n *html.Node, pre bool) {
 	if len(cells) > 0 {
 		w.line(1)
 		w.flush()
-		w.WriteString(strings.Join(cells, "\t"))
+		w.write(strings.Join(cells, "\t"), w.depth)
 		w.line(1)
 	}
 }
@@ -200,12 +229,12 @@ func (w *writer) line(n int) {
 func (w *writer) flush() {
 	if w.Len() > 0 {
 		if w.lines > 0 {
-			w.WriteString("\n\n"[:w.lines])
+			w.write("\n\n"[:w.lines], min(w.low, w.depth))
 		} else if w.space {
-			w.WriteByte(' ')
+			w.mark(w.depth).WriteByte(' ')
 		}
 	}
-	w.lines, w.space = 0, false
+	w.lines, w.space, w.low = 0, false, w.depth
 }
 
 func (w *writer) text(s string) {
@@ -217,7 +246,7 @@ func (w *writer) text(s string) {
 		if w.space || w.lines > 0 {
 			w.flush()
 		}
-		w.WriteRune(r)
+		w.mark(w.depth).WriteRune(r)
 	}
 }
 
@@ -266,7 +295,7 @@ func excluded(n *html.Node) bool {
 
 func block(tag a.Atom) bool {
 	switch tag {
-	case a.Address, a.Article, a.Aside, a.Blockquote, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Xmp, a.Section, a.Summary, a.Ul:
+	case a.Address, a.Article, a.Aside, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Xmp, a.Section, a.Summary, a.Ul:
 		return true
 	default:
 		return false
