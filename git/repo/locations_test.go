@@ -235,45 +235,33 @@ func TestLocationsMatchSeparateQuestions(t *testing.T) {
 }
 
 func TestDefaultBranchMatchesSeparateQuestions(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const originHead = "refs/remotes/origin/HEAD"
-	for name, setup := range map[string]func(t *testing.T, dir string){
-		"only main":   func(*testing.T, string) {},
-		"only master": func(t *testing.T, dir string) { git(t, dir, "branch", "-m", "master") },
-		"both":        func(t *testing.T, dir string) { git(t, dir, "branch", "master") },
-		"neither":     func(t *testing.T, dir string) { git(t, dir, "branch", "-m", "trunk") },
-		"below main":  func(t *testing.T, dir string) { git(t, dir, "branch", "-m", "main/feature") },
-		"tag main":    func(t *testing.T, dir string) { git(t, dir, "tag", "main"); git(t, dir, "branch", "-m", "trunk") },
-		"detached":    func(t *testing.T, dir string) { git(t, dir, "checkout", "-q", "--detach") },
-		"origin trunk": func(t *testing.T, dir string) {
-			git(t, dir, "update-ref", "refs/remotes/origin/trunk", "HEAD")
-			git(t, dir, "symbolic-ref", originHead, "refs/remotes/origin/trunk")
-		},
-		"origin nested": func(t *testing.T, dir string) {
-			git(t, dir, "update-ref", "refs/remotes/origin/team/trunk", "HEAD")
-			git(t, dir, "symbolic-ref", originHead, "refs/remotes/origin/team/trunk")
-		},
-		"origin gone": func(t *testing.T, dir string) { git(t, dir, "symbolic-ref", originHead, "refs/remotes/origin/gone") },
-		"origin gone, local kept": func(t *testing.T, dir string) {
-			git(t, dir, "branch", "trunk")
-			git(t, dir, "symbolic-ref", originHead, "refs/remotes/origin/trunk")
-		},
-		"origin points to a local branch": func(t *testing.T, dir string) {
-			git(t, dir, "branch", "trunk")
-			git(t, dir, "symbolic-ref", originHead, "refs/heads/trunk")
-		},
-		"origin is a commit": func(t *testing.T, dir string) { git(t, dir, "update-ref", originHead, "HEAD") },
-		"origin without HEAD": func(t *testing.T, dir string) {
-			git(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
-			git(t, dir, "branch", "-m", "trunk")
-		},
+	for name, setup := range map[string][][]string{
+		"only main":                       {},
+		"only master":                     {{"branch", "-m", "master"}},
+		"both":                            {{"branch", "master"}},
+		"neither":                         {{"branch", "-m", "trunk"}},
+		"below main":                      {{"branch", "-m", "main/feature"}},
+		"tag main":                        {{"tag", "main"}, {"branch", "-m", "trunk"}},
+		"detached":                        {{"checkout", "-q", "--detach"}},
+		"origin trunk":                    {{"update-ref", "refs/remotes/origin/trunk", "HEAD"}, {"symbolic-ref", originHead, "refs/remotes/origin/trunk"}},
+		"origin nested":                   {{"update-ref", "refs/remotes/origin/team/trunk", "HEAD"}, {"symbolic-ref", originHead, "refs/remotes/origin/team/trunk"}},
+		"origin gone":                     {{"symbolic-ref", originHead, "refs/remotes/origin/gone"}},
+		"origin gone, local kept":         {{"branch", "trunk"}, {"symbolic-ref", originHead, "refs/remotes/origin/trunk"}},
+		"origin points to a local branch": {{"branch", "trunk"}, {"symbolic-ref", originHead, "refs/heads/trunk"}},
+		"origin is a commit":              {{"update-ref", originHead, "HEAD"}},
+		"origin without HEAD":             {{"update-ref", "refs/remotes/origin/main", "HEAD"}, {"branch", "-m", "trunk"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := filepath.Join(root, strings.NewReplacer(" ", "-", ",", "").Replace(name))
 			git(t, root, "init", "-q", dir)
 			commitFile(t, dir, "file.txt")
-			setup(t, dir)
+			for _, args := range setup {
+				git(t, dir, args...)
+			}
 			assertSameAnswer(t, "DefaultBranch", DefaultBranch, referenceDefaultBranch, dir)
 		})
 	}
