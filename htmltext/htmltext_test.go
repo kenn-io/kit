@@ -45,6 +45,9 @@ func TestConvert(t *testing.T) {
 		{"SVG symbol", "<svg><symbol>hidden</symbol><text>visible</text></svg>", "visible"},
 		{"MathML annotation XML", "<math><annotation-xml>hidden</annotation-xml><mi>x</mi></math>", "x"},
 		{"plaintext", "a<plaintext>b", "a\nb"},
+		{"media fallback", "a<audio>No audio</audio><video><p>No video</p></video>b", "ab"},
+		{"datalist", "a<datalist><option>Red</option><option>Blue</option></datalist>b", "ab"},
+		{"SVG row", "<svg><tr><text>Sales</text></tr></svg>", "Sales"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := htmltext.Convert(tt.source, htmltext.Options{})
@@ -90,6 +93,8 @@ func TestKeepLinks(t *testing.T) {
 		{"credentials", "<a href='https://user@example.org'>words</a>", "words"},
 		{"no host", "<a href='https:///path'>words</a>", "words"},
 		{"unclosed", "<a href='http://a'>one <a href='http://b'>two", "one (http://a) two (http://b)"},
+		{"icon links", "<a href='https://a.example'></a><a href='https://b.example'></a>Unsubscribe", "https://a.example https://b.example Unsubscribe"},
+		{"wrapped address", "<a href=' https://exam\t\r\nple.org/a\nb '>site</a>", "site (https://example.org/ab)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := htmltext.Convert(tt.source, htmltext.Options{KeepLinks: true})

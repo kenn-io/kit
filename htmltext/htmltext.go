@@ -5,8 +5,9 @@
 // cells. Runs of whitespace become one space, except inside pre elements.
 // Images become their alt text.
 //
-// The output omits scripts, styles, the page title, templates, iframes, and
-// noscript content. It includes text hidden by CSS or the hidden attribute.
+// The output omits scripts, styles, the page title, templates, iframes,
+// noscript content, audio and video fallback content, and datalist options. It
+// includes text hidden by CSS or the hidden attribute.
 //
 // Some input has limits:
 //   - Convert returns an error if elements nest more than 512 deep.
@@ -44,11 +45,11 @@ func Convert(source string, opts Options) (string, error) {
 		return "", err
 	}
 	w := writer{opts: opts}
-	w.walk(doc, false, nil)
+	w.walk(doc, false)
 	return w.String(), nil
 }
 
-func (w *writer) walk(n *html.Node, pre bool, r *row) {
+func (w *writer) walk(n *html.Node, pre bool) {
 	if n.Type == html.TextNode {
 		if pre {
 			w.flush()
@@ -62,6 +63,10 @@ func (w *writer) walk(n *html.Node, pre bool, r *row) {
 		return
 	}
 	tag := n.DataAtom
+	if tag == a.Tr && n.Namespace == "" {
+		w.row(n, pre)
+		return
+	}
 	switch tag {
 	case a.Img:
 		w.text(attr(n, "alt"))
@@ -74,21 +79,6 @@ func (w *writer) walk(n *html.Node, pre bool, r *row) {
 			w.line(min(2, w.lines+1))
 		}
 		return
-	case a.Tr:
-		w.line(1)
-		r = &row{start: w.Len(), outerTabs: w.tabs, outerEdge: w.edge}
-		defer w.endRow(r)
-	case a.Td, a.Th:
-		if r != nil {
-			if r.cells > 0 {
-				w.tabs++
-				if w.Len() > r.start {
-					w.lines = 0
-				}
-			}
-			r.cells++
-			w.edge = true
-		}
 	case a.P:
 		w.line(2)
 		defer w.line(2)
@@ -105,61 +95,57 @@ func (w *writer) walk(n *html.Node, pre bool, r *row) {
 		}
 	}
 	for child := range n.ChildNodes() {
-		w.walk(child, pre || tag == a.Pre, r)
+		w.walk(child, pre || tag == a.Pre)
 	}
 }
 
 func (w *writer) link(start int, address string) {
 	words := strings.TrimSpace(w.String()[start:])
 	if words == "" {
-		w.text(address)
+		w.text(" " + address + " ")
 	} else if words != address {
 		w.WriteString(" (" + address + ")")
 	}
 }
 
-type row struct {
-	cells, start, outerTabs int
-	outerEdge               bool
-}
-
 type writer struct {
 	strings.Builder
-	lines, tabs int
-	space, edge bool
-	opts        Options
+	lines int
+	space bool
+	opts  Options
 }
 
-func (w *writer) endRow(r *row) {
-	if r.cells > 0 {
-		if w.Len() == r.start {
-			w.edge, w.tabs = r.outerEdge, r.outerTabs
-		} else {
-			w.edge, w.tabs = false, 0
-			w.lines = 1
+// row writes an HTML table row, converting each cell on its own.
+func (w *writer) row(n *html.Node, pre bool) {
+	var cells []string
+	for cell := range n.ChildNodes() {
+		if cell.DataAtom == a.Td || cell.DataAtom == a.Th {
+			c := writer{opts: w.opts}
+			c.walk(cell, pre)
+			cells = append(cells, c.String())
 		}
 	}
-	w.line(1)
+	if joined := strings.TrimRight(strings.Join(cells, "\t"), "\t"); joined != "" {
+		w.line(1)
+		w.flush()
+		w.WriteString(joined)
+		w.line(1)
+	}
 }
 
 func (w *writer) line(n int) {
-	if !w.edge {
-		w.lines = max(w.lines, n)
-	}
+	w.lines = max(w.lines, n)
 }
 
 func (w *writer) flush() {
 	if w.Len() > 0 {
 		if w.lines > 0 {
 			w.WriteString("\n\n"[:w.lines])
-		} else if w.space && w.tabs == 0 && !w.edge {
+		} else if w.space {
 			w.WriteByte(' ')
 		}
 	}
-	for range w.tabs {
-		w.WriteByte('\t')
-	}
-	w.lines, w.tabs, w.space, w.edge = 0, 0, false, false
+	w.lines, w.space = 0, false
 }
 
 func (w *writer) text(s string) {
@@ -168,7 +154,7 @@ func (w *writer) text(s string) {
 			w.space = true
 			continue
 		}
-		if w.space || w.lines > 0 || w.edge {
+		if w.space || w.lines > 0 {
 			w.flush()
 		}
 		w.WriteRune(r)
@@ -184,8 +170,11 @@ func attr(t *html.Node, key string) string {
 	return ""
 }
 
+// urlBreaks removes the characters browsers ignore anywhere in a URL.
+var urlBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")
+
 func destination(raw string) string {
-	raw = strings.TrimSpace(raw)
+	raw = strings.TrimSpace(urlBreaks.Replace(raw))
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil {
 		return ""
@@ -205,7 +194,7 @@ func destination(raw string) string {
 
 func excluded(n *html.Node) bool {
 	switch n.Data {
-	case "script", "style", "title", "template", "noscript", "iframe", "noembed", "noframes", "rp":
+	case "script", "style", "title", "template", "noscript", "iframe", "noembed", "noframes", "rp", "audio", "video", "datalist":
 		return true
 	case "desc", "defs", "metadata", "symbol":
 		return n.Namespace == "svg"
@@ -217,7 +206,7 @@ func excluded(n *html.Node) bool {
 
 func block(tag a.Atom) bool {
 	switch tag {
-	case a.Address, a.Article, a.Aside, a.Blockquote, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Xmp, a.Section, a.Summary, a.Ul:
+	case a.Address, a.Article, a.Aside, a.Blockquote, a.Caption, a.Center, a.Dd, a.Details, a.Dialog, a.Dir, a.Div, a.Dl, a.Dt, a.Fieldset, a.Figcaption, a.Figure, a.Footer, a.Form, a.H1, a.H2, a.H3, a.H4, a.H5, a.H6, a.Header, a.Hgroup, a.Hr, a.Legend, a.Li, a.Main, a.Menu, a.Nav, a.Ol, a.Optgroup, a.Option, a.Listing, a.Plaintext, a.Pre, a.Search, a.Table, a.Tr, a.Xmp, a.Section, a.Summary, a.Ul:
 		return true
 	default:
 		return false
