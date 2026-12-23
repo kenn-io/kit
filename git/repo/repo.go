@@ -174,6 +174,7 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 		path, branch string
 	}
 	var entries []entry
+	var detached []string
 	var currentPath, currentBranch string
 	for line := range strings.SplitSeq(string(out), "\n") {
 		line = strings.TrimSpace(line)
@@ -182,6 +183,8 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			currentBranch = ""
 		} else if ref, ok := strings.CutPrefix(line, "branch "); ok {
 			currentBranch = strings.TrimPrefix(ref, "refs/heads/")
+		} else if line == "detached" {
+			detached = append(detached, currentPath)
 		} else if line == "prunable" || strings.HasPrefix(line, "prunable ") {
 			// The folder may exist again, but it is not a worktree any more.
 			currentBranch = ""
@@ -202,47 +205,45 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			}
 		}
 	}
-	commonOut, err := runner.Output(opCtx, repoPath, "rev-parse", "--git-common-dir")
+	if len(detached) == 0 {
+		return repoPath, false, nil
+	}
+	_, common, err := gitDirs(opCtx, repoPath)
 	if err != nil {
-		return "", false, fmt.Errorf("git rev-parse --git-common-dir: %w", err)
+		return "", false, err
 	}
-	commonDir := NormalizePath(string(commonOut))
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(repoPath, commonDir)
-	}
-	if path := busyWorktree(commonDir, branch); path != "" {
-		return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, path)
-	}
-	return repoPath, false, nil
-}
-
-// busyWorktree returns the worktree where a rebase or bisect of branch is
-// running, or "". Git detaches HEAD meanwhile and keeps the branch name in the
-// worktree's own git directory.
-func busyWorktree(commonDir, branch string) string {
-	linked, _ := os.ReadDir(filepath.Join(commonDir, "worktrees")) // Absent without linked worktrees.
-	gitDirs := []string{commonDir}
-	for _, entry := range linked {
-		gitDirs = append(gitDirs, filepath.Join(commonDir, "worktrees", entry.Name()))
-	}
-	for _, gitDir := range gitDirs {
-		for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"} {
-			data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(name)))
-			if err != nil || strings.TrimPrefix(strings.TrimSpace(string(data)), "refs/heads/") != branch {
-				continue
-			}
-			dotGit := commonDir
-			if data, err := os.ReadFile(filepath.Join(gitDir, "gitdir")); err == nil {
-				if dotGit = NormalizePath(string(data)); !filepath.IsAbs(dotGit) {
-					dotGit = filepath.Join(gitDir, dotGit)
-				}
-			}
-			if _, err := os.Stat(dotGit); err == nil { // Skip a deleted worktree.
-				return filepath.Dir(dotGit)
-			}
+	for _, path := range detached {
+		// The folder can be gone, or hold another repository by now.
+		gitDir, pathCommon, err := gitDirs(opCtx, path)
+		if err == nil && os.SameFile(common, pathCommon) && operationOn(gitDir, branch) {
+			return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, path)
 		}
 	}
-	return ""
+	return repoPath, false, opCtx.Err()
+}
+
+// gitDirs returns the git directory of the checkout at path, and the directory
+// that all worktrees of its repository share.
+func gitDirs(ctx context.Context, path string) (string, os.FileInfo, error) {
+	out, err := runner.Output(ctx, path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return "", nil, fmt.Errorf("git rev-parse --git-common-dir: %w", err)
+	}
+	gitDir, commonDir, _ := strings.Cut(string(out), "\n")
+	common, err := os.Stat(NormalizePath(commonDir))
+	return NormalizePath(gitDir), common, err
+}
+
+// operationOn reports whether a rebase or bisect that started on branch is
+// running in gitDir. Git keeps the branch name there while HEAD is detached.
+func operationOn(gitDir, branch string) bool {
+	for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"} {
+		data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(name)))
+		if err == nil && strings.TrimPrefix(strings.TrimSpace(string(data)), "refs/heads/") == branch {
+			return true
+		}
+	}
+	return false
 }
 
 // HooksPath returns the effective hooks directory, resolving relative paths
