@@ -13,6 +13,13 @@ import (
 func TestConvert(t *testing.T) {
 	const svg = "<svg><desc><template></template></desc></svg>"
 	for _, tt := range []struct{ name, source, want string }{
+		{"SVG labels", "<svg><text>Revenue</text><text>Churn</text></svg>", "Revenue Churn"},
+		{"empty SVG label", "un<svg><text/></svg>do", "undo"},
+		{"SVG label with only a title", "un<svg><text><title>Hint</title></text></svg>do", "undo"},
+		{"SVG label in pre", "<pre>Total: <svg><text>5</text></svg> ok</pre>", "Total:  5  ok"},
+		{"adjacent SVG labels in pre", "<pre>  <svg><text>Revenue</text><text>Churn</text></svg>  </pre>", "   Revenue Churn   "},
+		{"SVG label spans", "<svg><text><tspan>Rev</tspan><tspan>enue</tspan></text></svg>", "Revenue"},
+		{"HTML text tags", "<text>Rev</text><text>enue</text>", "Revenue"},
 		{"custom template element", "<x-template>visible</x-template>", "visible"},
 		{"template before unfinished comment", "<p>a</p><template><p>secret</template><p>ok</p><!-- unclosed", "a\n\nok"},
 		{"literal applet example", svg + "<p>&lt;applet data-htmltext-example&gt;</p>", "<applet data-htmltext-example>"},
