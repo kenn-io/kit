@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
+	"go.kenn.io/kit/tui/internal/cellwidth"
 )
 
 const replacement = "\ufffd"
@@ -139,7 +140,7 @@ func writeSafeText(b *strings.Builder, s string, singleLine bool) {
 // single-line string s. ANSI sequences have zero width, wide characters and
 // grapheme clusters are accounted for, and invalid UTF-8 bytes count as U+FFFD.
 func DisplayWidth(s string) int {
-	return ansi.StringWidth(validUTF8(s))
+	return cellwidth.Width(validUTF8(s))
 }
 
 // Truncate returns s shortened to at most width terminal cells. If truncation
@@ -149,7 +150,9 @@ func Truncate(s string, width int, tail string) string {
 	if width <= 0 {
 		return ""
 	}
-	return ansi.Truncate(validUTF8(s), width, validUTF8(tail))
+	return cellwidth.Layout(validUTF8(s), validUTF8(tail), func(s, tail string) string {
+		return ansi.Truncate(s, width, tail)
+	})
 }
 
 // Wrap splits s into terminal lines no wider than width cells, preferring word
@@ -161,7 +164,9 @@ func Wrap(s string, width int) []string {
 	if width <= 0 {
 		return strings.Split(s, "\n")
 	}
-	return strings.Split(ansi.Wrap(s, width, ""), "\n")
+	return strings.Split(cellwidth.Layout(s, "", func(s, _ string) string {
+		return ansi.Wrap(s, width, "")
+	}), "\n")
 }
 
 func validUTF8(s string) string {

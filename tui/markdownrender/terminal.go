@@ -13,6 +13,7 @@ import (
 	"github.com/yuin/goldmark/v2/parser"
 	"github.com/yuin/goldmark/v2/text"
 
+	"go.kenn.io/kit/tui/internal/cellwidth"
 	"go.kenn.io/kit/tui/termtext"
 )
 
@@ -274,7 +275,7 @@ func expandTabs(code string) string {
 		column := 0
 		for part, rest, more := strings.Cut(line, "\t"); ; part, rest, more = strings.Cut(rest, "\t") {
 			out.WriteString(part)
-			column += ansi.StringWidth(part)
+			column += termtext.DisplayWidth(part)
 			if !more {
 				break
 			}
@@ -488,7 +489,15 @@ func (r terminalRenderer) renderInlineStyle(
 
 func (r terminalRenderer) wrap(value string, width int) string {
 	width = max(1, width)
-	return ansi.Hardwrap(ansi.Wordwrap(value, width, ""), width, true)
+	return cellwidth.Layout(value, "", func(s, _ string) string {
+		return ansi.Hardwrap(ansi.Wordwrap(s, width, ""), width, true)
+	})
+}
+
+func hardWrapLine(line string, width int) string {
+	return cellwidth.Layout(line, "", func(s, _ string) string {
+		return ansi.Hardwrap(s, width, true)
+	})
 }
 
 func hardWrapLines(value string, width int) string {
@@ -496,7 +505,7 @@ func hardWrapLines(value string, width int) string {
 	lines := strings.Split(strings.TrimRight(value, "\n"), "\n")
 	wrapped := make([]string, 0, len(lines))
 	for _, line := range lines {
-		wrapped = append(wrapped, strings.Split(ansi.Hardwrap(line, width, true), "\n")...)
+		wrapped = append(wrapped, strings.Split(hardWrapLine(line, width), "\n")...)
 	}
 	return strings.Join(wrapped, "\n")
 }
