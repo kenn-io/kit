@@ -77,8 +77,46 @@ func TestShellProfiles(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, string(data), tc.line)
 			assert.Contains(t, string(data), f.home)
+			assert.NotContains(t, string(out), "startup file")
 		})
 	}
+}
+
+func TestShellManualPath(t *testing.T) {
+	const advice = "add that line to your shell's startup file"
+	for _, tc := range []struct{ name, optOut string }{{"opt out", "1"}, {"unwritable profile", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			t.Setenv("SHELL", "/bin/bash")
+			t.Setenv("SAMPLE_NO_MODIFY_PATH", tc.optOut)
+			profile := filepath.Join(f.home, ".bashrc")
+			if tc.optOut == "" {
+				// A directory can't be appended to, even by root.
+				require.NoError(t, os.Mkdir(profile, 0o755))
+			}
+			out, err := shell(t, sample).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.Contains(t, string(out), advice)
+			if tc.optOut != "" {
+				assert.NoFileExists(t, profile)
+			}
+		})
+	}
+}
+
+func TestShellMissingDownloader(t *testing.T) {
+	fixture(t, runtime.GOOS)
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "uname", "mkdir", "mktemp", "grep", "cat", "rm"} {
+		path, err := exec.LookPath(tool)
+		require.NoError(t, err)
+		require.NoError(t, os.Symlink(path, filepath.Join(bin, tool)))
+	}
+	t.Setenv("PATH", bin)
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Neither curl nor wget is installed")
+	assert.Contains(t, string(out), "Installation failed")
 }
 
 func TestShellPreservesSignedBinary(t *testing.T) {

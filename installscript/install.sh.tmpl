@@ -38,6 +38,7 @@ fetch() {
                 wget "$@" -q -O "$output" "$url_to_fetch" &
             fi
         else
+            printf 'Neither curl nor wget is installed\n' >&2
             return 1
         fi
         pid=$!
@@ -165,16 +166,22 @@ configure_path() {
             set -- "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
         *) printf 'Add {{.Name}} to PATH in your shell startup file. For POSIX shells, add:\n  %s\n' "$line"; return 0 ;;
     esac
-    if enabled "${ {{- .Prefix}}_NO_MODIFY_PATH:-}"; then set --; fi
+    manual=
     for profile do
         if grep -qxF -- "$line" "$profile" 2>/dev/null; then continue; fi
-        if mkdir -p "$(dirname "$profile")" && printf '\n%s\n' "$line" >> "$profile"; then
+        if enabled "${ {{- .Prefix}}_NO_MODIFY_PATH:-}"; then
+            manual=1
+        elif mkdir -p "$(dirname "$profile")" && printf '\n%s\n' "$line" >> "$profile"; then
             printf 'Added {{.Name}} to PATH in %s\n' "$profile"
         else
             printf 'Could not update %s\n' "$profile" >&2
+            manual=1
         fi
     done
     printf 'To use {{.Name}} in this terminal, run:\n  %s\n' "$line"
+    if [ -n "$manual" ]; then
+        printf "To use {{.Name}} in new terminals, add that line to your shell's startup file.\n"
+    fi
 }
 
 main() {
