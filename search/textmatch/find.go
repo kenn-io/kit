@@ -2,11 +2,8 @@ package textmatch
 
 import (
 	"bytes"
-	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
 )
 
 // Find returns the first match of query as the half-open byte range
@@ -25,22 +22,19 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		return -1, 0, len(text)
 	}
 	fold := cases.Fold()
-	cache := make(map[rune]segment)
-	var current segment
-	var tail []byte
+	tail := make([]byte, 0, 64)
 	// Each folded byte points back to the start of its source segment.
-	origins := []int{}
+	origins := make([]int, 0, 64)
 	pos := 0
 	for pos < len(text) {
-		part, n, following := cachedNext(text[pos:], atEOF, fold, cache, current)
-		current = following
+		part, n := next(text[pos:], atEOF, fold)
 		tail = append(tail, part...)
 		for range len(part) {
 			origins = append(origins, pos)
 		}
 		pos += n
 		// Search in batches so we only shift the unmatched suffix once per batch.
-		if n != 0 && pos < len(text) && len(tail) < len(needle)+256 {
+		if n != 0 && pos < len(text) && len(tail) < 2*len(needle) {
 			continue
 		}
 		if i := bytes.Index(tail, needle); i >= 0 {
@@ -69,27 +63,4 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		}
 	}
 	return -1, 0, pos
-}
-
-type segment struct {
-	part     string
-	boundary bool
-}
-
-// Cache single-rune folds and carry the lookahead into the next call.
-// Reuse a fold only when the next rune starts a new NFC segment and
-// isn't a mark that next would attach to this one.
-func cachedNext(s string, eof bool, fold cases.Caser, cache map[rune]segment, current segment) (string, int, segment) {
-	r, n := utf8.DecodeRuneInString(s)
-	after, _ := utf8.DecodeRuneInString(s[n:])
-	following := cache[after]
-	if current.part != "" && following.boundary {
-		return current.part, n, following
-	}
-	part, size := next(s, eof, fold)
-	if size != n || r == utf8.RuneError {
-		return part, size, segment{}
-	}
-	cache[r] = segment{part, norm.NFC.PropertiesString(s).BoundaryBefore() && !unicode.Is(unicode.M, r)}
-	return part, size, following
 }

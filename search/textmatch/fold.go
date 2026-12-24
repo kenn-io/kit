@@ -32,12 +32,22 @@ func Fold(text string) string {
 // next returns a folded segment and its original byte length, or zero
 // when the caller needs more bytes to finish the segment.
 func next(s string, eof bool, fold cases.Caser) (string, int) {
-	if len(s) > 1 && s[0] < utf8.RuneSelf && s[1] < utf8.RuneSelf {
-		if s[0] >= 'A' && s[0] <= 'Z' {
-			i := s[0] - 'A'
+	r, size := utf8.DecodeRuneInString(s)
+	after, _ := utf8.DecodeRuneInString(s[size:])
+	if after < utf8.RuneSelf || simpleLetter(after) || size == len(s) && eof {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			i := r - 'A'
 			return "abcdefghijklmnopqrstuvwxyz"[i : i+1], 1
+		case r < utf8.RuneSelf:
+			return s[:1], 1
+		case r >= 0xc0 && r <= 0xff:
+			return latin[r-0xc0], size
+		case r >= 'Α' && r <= 'я':
+			return greekCyrillic[r-'Α'], size
+		case simpleLetter(r):
+			return s[:size], size
 		}
-		return s[:1], 1
 	}
 	n := norm.NFC.NextBoundaryInString(s, eof)
 	// NFC can finish a letter like q before a noncomposing accent.
@@ -55,6 +65,32 @@ func next(s string, eof bool, fold cases.Caser) (string, int) {
 		return "", 0
 	}
 	return foldSegment(s[:n], fold), n
+}
+
+// Build the small alphabets from the same rule as compound letters.
+var (
+	latin         = alphabet(0xc0, 0xff)
+	greekCyrillic = alphabet('Α', 'я')
+)
+
+func alphabet(first, last rune) []string {
+	fold := cases.Fold()
+	letters := make([]string, last-first+1)
+	for r := first; r <= last; r++ {
+		letters[r-first] = foldSegment(string(r), fold)
+	}
+	return letters
+}
+
+// These ranges start new NFC segments and contain no combining marks.
+// Outside the two alphabets above, each character folds to itself.
+func simpleLetter(r rune) bool {
+	return r >= 0xc0 && r <= 0xff ||
+		r >= 'Α' && r <= 'я' ||
+		r >= 0x4e00 && r <= 0x9fff ||
+		r >= 0x3041 && r <= 0x3096 ||
+		r >= 0x30a1 && r <= 0x30fa ||
+		r >= 0xac00 && r <= 0xd7a3
 }
 
 func foldSegment(s string, fold cases.Caser) string {

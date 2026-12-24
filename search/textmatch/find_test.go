@@ -53,6 +53,8 @@ func TestRanges(t *testing.T) {
 		{"", "１２", "12"},
 		{"a", "q\u0301", "q"},
 		{"За", "й", "й"},
+		{" ﾞ ｶ ", "_ｶﾞ", "_ｶ"},
+		{" ㅏ ㄱ ", "_ㄱㅏ", "_ㄱ"},
 	} {
 		text := strings.Repeat(tc.prefix+tc.hit, 2)
 		off := 0
@@ -94,19 +96,38 @@ func TestFoldRunes(t *testing.T) {
 	}
 }
 
-func BenchmarkFindNonEnglish(b *testing.B) {
-	const line = "В журнале нет новых сообщений. Η αναζήτηση ολοκληρώθηκε. 検索結果がありません。 Straße für Fußgänger.\n"
+func BenchmarkFind(b *testing.B) {
 	const size = 1 << 20
-	text := strings.Repeat(line, size/len(line)) + strings.Repeat(" ", size%len(line))
-	b.SetBytes(size)
-	for b.Loop() {
-		off := 0
-		for cut := 4096; cut <= len(text); cut += 4096 {
-			start, _, resume := textmatch.Find(text[off:cut], "отсутствует", cut == len(text))
-			if start != -1 {
-				b.Fatal("unexpected match")
-			}
-			off += resume
+	const line = "В журнале нет новых сообщений. Η αναζήτηση ολοκληρώθηκε. 検索結果がありません。 Straße für Fußgänger.\n"
+	var varied strings.Builder
+	for i := 0; varied.Len()+7 <= size; i++ {
+		varied.WriteRune('一' + rune(i%20992))
+		varied.WriteRune('а' + rune(i%32))
+		varied.WriteRune('α' + rune(i%25))
+	}
+	for _, tc := range []struct{ name, text, frequent string }{
+		{"Varied", varied.String() + strings.Repeat(" ", size-varied.Len()), "о"},
+		{"Repeated", strings.Repeat(line, size/len(line)) + strings.Repeat(" ", size%len(line)), "о"},
+		{"English", "Search through the latest messages in this conversation.", "e"},
+		{"Russian", "В журнале нет новых сообщений.", "о"},
+	} {
+		for _, query := range []string{"отсутствует", tc.frequent} {
+			b.Run(tc.name+"/"+query, func(b *testing.B) {
+				b.SetBytes(int64(len(tc.text)))
+				for b.Loop() {
+					off := 0
+					for cut := 0; cut < len(tc.text); {
+						cut = min(cut+4096, len(tc.text))
+						for off < cut {
+							start, _, resume := textmatch.Find(tc.text[off:cut], query, cut == len(tc.text))
+							off += resume
+							if start < 0 {
+								break
+							}
+						}
+					}
+				}
+			})
 		}
 	}
 }
