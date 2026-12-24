@@ -199,6 +199,19 @@ func TestShellRejectsBrokenUpgrade(t *testing.T) {
 	assert.Contains(t, string(out), "fallback")
 }
 
+func TestShellRunCheckOutput(t *testing.T) {
+	fixtureProgram(t, runtime.GOOS, runtime.GOARCH, []byte(`#!/bin/sh
+echo "sample usage"
+echo "missing library" >&2
+exit 1
+`))
+	out, err := shell(t, allOptions).CombinedOutput()
+	require.Error(t, err, "%s", out)
+	assert.Contains(t, string(out), "missing library")
+	assert.NotContains(t, string(out), "sample usage")
+	assert.NotContains(t, string(out), "unchanged")
+}
+
 func TestShellRejectsEmptyUpgrade(t *testing.T) {
 	f := fixtureProgram(t, runtime.GOOS, runtime.GOARCH, nil)
 	f.rejectBrokenUpgrade(t, shell(t, sample))
