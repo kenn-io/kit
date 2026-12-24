@@ -3,9 +3,9 @@
 - Before Claude's check runs Apple's git, check that developer tools are selected.
 - The exported event and tool vocabulary follows Claude Code. Agent-specific
   names belong in profiles; callers should not need native event names to
-  describe equivalent hooks. The `Interrupt` event is an exception: it keeps
-  Codex's own name, because Claude Code runs no hook when a user interrupts a
-  turn.
+  describe equivalent hooks.
+- Claude Code before 2.1.335 shows a settings warning at start for an
+  `Interrupt` hook and skips only that entry.
 - Handle must dispatch typed Claude Code inputs after normalizing field, event,
   and tool names. Preserve the complete normalized payload in CommonInput.Raw;
   agent-specific structural promotion belongs here rather than in consumers.

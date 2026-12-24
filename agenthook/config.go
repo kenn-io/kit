@@ -15,7 +15,7 @@ import (
 )
 
 // Hook describes one command registration using Claude Code event and matcher
-// names except for Codex's Interrupt. An empty matcher observes every invocation
+// names. An empty matcher observes every invocation
 // of the event. A zero timeout omits the timeout field. Script profiles default
 // to 60 seconds per command;
 // omp also applies its callback and decision-command limits. Other harnesses
