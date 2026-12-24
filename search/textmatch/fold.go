@@ -1,18 +1,7 @@
 // Package textmatch finds typed text in stored text when the two differ in
 // case, accents, or encoding.
 //
-// Case never matters. Latin and Greek letters match with or without accents,
-// ё matches е, ø matches o, đ matches d, ł matches l, and ß matches ss.
-// Full-width letters and digits match normal ones. Marks in other scripts
-// count, so か doesn't find がっこう and и doesn't find Зайка. Composed and
-// decomposed text give the same answer.
-//
-// A mark that never composes with its letter is matched as a separate
-// character: नमस finds नमस्ते, and क finds क़.
-//
-// Find locates a match in the original text, whole or read in pieces. Fold
-// returns a form that a database can store and search as a plain substring.
-// Both apply the same rule.
+// search/AGENTS.md states the matching rule.
 package textmatch
 
 import (
@@ -43,7 +32,7 @@ func Fold(text string) string {
 // next returns a folded segment and its original byte length, or zero
 // when the caller needs more bytes to finish the segment.
 func next(s string, eof bool, fold cases.Caser) (string, int) {
-	if s[0] < utf8.RuneSelf && (len(s) > 1 && s[1] < utf8.RuneSelf || len(s) == 1 && eof) {
+	if len(s) > 1 && s[0] < utf8.RuneSelf && s[1] < utf8.RuneSelf {
 		if s[0] >= 'A' && s[0] <= 'Z' {
 			i := s[0] - 'A'
 			return "abcdefghijklmnopqrstuvwxyz"[i : i+1], 1

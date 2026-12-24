@@ -39,20 +39,15 @@ execution-plan framework or an ORM.
 - Latin and Greek letters match with or without accents.
 - `ё` matches `е`, `ø` matches `o`, `đ` matches `d`, `ł` matches `l`, and `ß`
   matches `ss`.
-- Full-width letters and digits match normal ones. Full-width punctuation
-  doesn't.
+- Full-width letters and digits match normal ones.
 - Japanese `が` and `か`, Russian `й` and `и`, and marks in other scripts stay
   different, inside longer text too: `か` doesn't find "がっこう".
 - Composed and decomposed text give the same answer.
 - A mark that never composes with its letter matches as plain text does: `नमस`
   finds "नमस्ते", and `क` finds "क़". Keep this, so a word matches while it is
   being typed.
-- Part of a folded letter matches the whole letter: `s` finds "Maß" and the
-  range covers `ß`.
 - Agent tool input and output ignore letter case only. Regex and exact searches
   match as typed. Do not use `textmatch` for any of these.
-- `textmatch/textmatchtest/examples.json` lists the cases every implementation
-  must pass. Add a case there when the rule changes.
 
 ## Token edits
 
