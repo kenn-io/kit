@@ -33,7 +33,7 @@ var mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？
 
 // quotedRoot matches a Windows path without a drive, such as \Users\me, but not
 // a regular expression in a C# string, such as @"\d+".
-var quotedRoot = regexp.MustCompile(`^\\(?:\\|[\w .$-]{2,}\\)`)
+var quotedRoot = regexp.MustCompile(`^\\(?:\\|\.\\|[^\\*+?{}\[\]|^$]{2,}\\)`)
 
 // escapeMentions keeps Claude Code from sending a file that the prompt text
 // mentions, which it does even without tools. Mentions inside the working
@@ -55,17 +55,16 @@ func escapeMentions(text string) string {
 // the working folder: it is absolute, in the home folder, or has a parent step.
 func leavesFolder(text string) bool {
 	path := text[:min(len(text), 4096)] // Longer paths cannot be opened.
+	pattern := false
 	if quoted, ok := strings.CutPrefix(path, `"`); ok {
 		path, _, _ = strings.Cut(quoted, `"`)
-		if strings.HasPrefix(path, `\`) && !quotedRoot.MatchString(path) {
-			return false
-		}
+		pattern = strings.HasPrefix(path, `\`) && !quotedRoot.MatchString(path)
 	} else if end := strings.IndexFunc(path, unicode.IsSpace); end >= 0 {
 		path = path[:end]
 	}
 	path = strings.ReplaceAll(path, `\`, "/")
 	drive := len(path) > 1 && path[1] == ':' && unicode.IsLetter(rune(path[0]))
-	return drive || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") ||
+	return drive || strings.HasPrefix(path, "/") && !pattern || strings.HasPrefix(path, "~") ||
 		slices.Contains(strings.Split(path, "/"), "..")
 }
 

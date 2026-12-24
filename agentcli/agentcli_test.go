@@ -261,7 +261,8 @@ func TestClaudeKeepsOutsideMentionsLiteral(t *testing.T) {
 		"@property @app.route('/x') @@ -1 +1 @@":   "@property @app.route('/x') @@ -1 +1 @@",
 		"import a from '@/a' var r = @\"\\d+\"":    "import a from '@/a' var r = @\"\\d+\"",
 		"@readme、@src/../../key\u3000@../key":      "\\@readme、\\@src/../../key\u3000\\@../key",
-		"@\"\\Program Files\\key\"":                "\\@\"\\Program Files\\key\"",
+		"@\"\\资料\\key\" @\"\\C++\\..\\key\"":       "\\@\"\\资料\\key\" \\@\"\\C++\\..\\key\"",
+		"@\"\\Program Files (x86)\\key\"":          "\\@\"\\Program Files (x86)\\key\"",
 		"@\"a b/../../key\" @\"\\Users\\me\\key\"": "\\@\"a b/../../key\" \\@\"\\Users\\me\\key\"",
 		"git@example.com:../repo \\@/etc/passwd":   "git@example.com:../repo \\@/etc/passwd",
 	} {
