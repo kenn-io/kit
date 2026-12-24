@@ -15,7 +15,12 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 	if err := decoder.Decode(&doc); errors.Is(err, io.EOF) {
 		// A comments-only document has no YAML node to carry its comments.
 		// Preserve those original bytes and append the new mapping.
-		data, err := yaml.Marshal(map[string]any{"mcp_servers": map[string]any{name: entry}})
+		var section yaml.Node
+		if err := section.Encode(map[string]any{"mcp_servers": map[string]any{name: entry}}); err != nil {
+			return nil, err
+		}
+		quoteYAML11(&section)
+		data, err := yaml.Marshal(&section)
 		if err != nil {
 			return nil, err
 		}
@@ -43,6 +48,7 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 		if err := servers.Encode(existing); err != nil {
 			return nil, err
 		}
+		quoteYAML11(servers)
 	}
 	if servers.Kind != yaml.MappingNode {
 		return nil, errors.New("mcp_servers must be a direct YAML mapping")
@@ -52,6 +58,7 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 	if err := replacement.Encode(entry); err != nil {
 		return nil, err
 	}
+	quoteYAML11(&replacement)
 	// Comments on removed fields still belong to the user's config. Keep them
 	// above the replacement rather than dropping them with the old values.
 	replacement.HeadComment = strings.Join(yamlComments(target), "\n")
@@ -67,6 +74,17 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// quoteYAML11 quotes the strings = and <<, which have a special meaning in the
+// older YAML version that Hermes reads. It cannot load a file with a bare one.
+func quoteYAML11(node *yaml.Node) {
+	if node.Kind == yaml.ScalarNode && (node.Value == "=" || node.Value == "<<") {
+		node.Tag, node.Style = "!!str", yaml.DoubleQuotedStyle
+	}
+	for _, child := range node.Content {
+		quoteYAML11(child)
+	}
 }
 
 func yamlMappingValue(mapping *yaml.Node, key string) *yaml.Node {
