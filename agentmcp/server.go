@@ -199,7 +199,10 @@ func entryHasLiteralCredential(entry map[string]any) bool {
 
 func hasURLUser(value string) bool {
 	u, err := url.Parse(value)
-	return err == nil && u.User != nil
+	if err != nil {
+		return false
+	}
+	return u.User != nil
 }
 
 // credentialName matches header and environment variable names that usually
