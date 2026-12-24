@@ -7,27 +7,32 @@ import (
 	"strings"
 )
 
-var userInfo = regexp.MustCompile(`://[^\s/?#]*@`)
+var (
+	userInfo = regexp.MustCompile(`://[^\s/?#]*@`)
+	urlWord  = regexp.MustCompile(`\S+://\S+`)
+)
 
-// Text returns text with the user part of every valid URL in it replaced. A
-// token can stand in either half of that part, so neither is kept.
+// Text returns text with the user part of every URL in it replaced.
 func Text(text string) string {
-	return userInfo.ReplaceAllString(text, "://xxxxx@")
+	return urlWord.ReplaceAllStringFunc(text, URL)
 }
 
-// URL is Text for one argument, in which a prefix such as remote.origin.url=
-// may precede the URL. From a URL that is not valid, everything up to the last @
-// is hidden, because a password can hold any character.
+// URL returns one argument or word with the user part of the URLs in it
+// replaced. A prefix such as remote.origin.url= may precede a URL. A token can
+// stand in either half of the user part, so neither is kept. From a URL that is
+// not valid, everything up to the last @ is hidden, because a password can hold
+// any character.
 func URL(text string) string {
+	mask := func(text string) string { return userInfo.ReplaceAllString(text, "://xxxxx@") }
 	end := strings.LastIndex(text, "@")
 	for start := 0; ; {
 		next := strings.Index(text[start:], "://")
 		if next < 0 || start+next > end {
-			return Text(text)
+			return mask(text)
 		}
 		start += next + len("://")
 		if _, err := url.Parse("scheme://" + text[start:]); err != nil {
-			return Text(text[:start]) + "xxxxx" + text[end:]
+			return mask(text[:start]) + "xxxxx" + text[end:]
 		}
 	}
 }
