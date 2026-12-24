@@ -45,7 +45,7 @@ func TestInvocationContracts(t *testing.T) {
 		{agentcli.Agy, "conversation-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: "--classify"}, Model: "agy-test", Reasoning: agentcli.ReasoningMaximum, OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalBypass, DisableSkills: true}, []string{"agy", "--output-format", "stream-json", "--model", "agy-test", "--effort", "max", "--disable-slash-commands", "--dangerously-skip-permissions", "--conversation", "conversation-1"}},
 		{agentcli.Claude, "", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "sonnet", Reasoning: agentcli.ReasoningHigh, OutputFormat: agentcli.OutputJSONL, Schema: agentcli.JSONSchema{Inline: `{"type":"object"}`}, Approval: agentcli.ApprovalNever, AllowedTools: []string{"Read", "Glob"}, DeniedTools: []string{"Bash"}, DisableSkills: true}, []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--json-schema", `{"type":"object"}`, "--model", "sonnet", "--effort", "high", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Glob", "--disallowedTools", "Bash"}},
 		{agentcli.Gemini, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "gemini-test", OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalNever}, []string{"gemini", "--output-format", "stream-json", "--resume", "session-1", "--model", "gemini-test", "--approval-mode", "plan", "--prompt", ""}},
-		{agentcli.Copilot, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "copilot-test", Reasoning: agentcli.ReasoningXHigh, OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalBypass, DeniedTools: []string{"write"}, DisableBuiltInMCPs: true, DisableContextFiles: true}, []string{"copilot", "--silent", "--allow-all-tools", "--stream", "off", "--output-format", "json", "--resume=session-1", "--model", "copilot-test", "--reasoning-effort", "xhigh", "--allow-all", "--deny-tool", "write", "--disable-builtin-mcps", "--no-custom-instructions", "--prompt=" + prompt}},
+		{agentcli.Copilot, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: "- list item"}, Model: "copilot-test", Reasoning: agentcli.ReasoningXHigh, OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalBypass, DeniedTools: []string{"write"}, DisableBuiltInMCPs: true, DisableContextFiles: true}, []string{"copilot", "--silent", "--allow-all-tools", "--stream", "off", "--output-format", "json", "--resume=session-1", "--model", "copilot-test", "--reasoning-effort", "xhigh", "--allow-all", "--deny-tool", "write", "--disable-builtin-mcps", "--no-custom-instructions", "--prompt=- list item"}},
 		{agentcli.OpenCode, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "provider/model", OutputFormat: agentcli.OutputJSONL}, []string{"opencode", "run", "--format", "json", "--session", "session-1", "--model", "provider/model"}},
 		{agentcli.Cursor, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Model: "cursor-test", OutputFormat: agentcli.OutputJSONL, Approval: agentcli.ApprovalNever}, []string{"agent", "--print", "--output-format", "stream-json", "--resume", "session-1", "--model", "cursor-test", "--mode", "plan"}},
 		{agentcli.Kiro, "session-1", agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: prompt}, Reasoning: agentcli.ReasoningXHigh, Approval: agentcli.ApprovalBypass}, []string{"kiro-cli", "chat", "--no-interactive", "--resume-id", "session-1", "--effort", "xhigh", "--trust-all-tools", "--", prompt}},
@@ -255,11 +255,13 @@ func TestClaudeKeepsOutsideMentionsLiteral(t *testing.T) {
 	adapter, err := agentcli.NewClaude(agentcli.Command{})
 	require.NoError(t, err)
 	for text, want := range map[string]string{
-		"see @/etc/passwd\n@~/.netrc":            "see \\@/etc/passwd\n\\@~/.netrc",
-		"\u3000@\"/etc/my file\"":                "\u3000\\@\"/etc/my file\"",
-		"@../key @src/../../key @.. @C:\\key":    "\\@../key \\@src/../../key \\@.. \\@C:\\key",
-		"@property @app.route('/x') @@ -1 +1 @@": "@property @app.route('/x') @@ -1 +1 @@",
-		"git@example.com:../repo \\@/etc/passwd": "git@example.com:../repo \\@/etc/passwd",
+		"see @/etc/passwd\n@~/.netrc":              "see \\@/etc/passwd\n\\@~/.netrc",
+		"\u3000@\"/etc/my file\"":                  "\u3000\\@\"/etc/my file\"",
+		"@../key @src/../../key @.. @C:\\key":      "\\@../key \\@src/../../key \\@.. \\@C:\\key",
+		"@property @app.route('/x') @@ -1 +1 @@":   "@property @app.route('/x') @@ -1 +1 @@",
+		"import a from '@/a' var r = @\"\\d+\"":    "import a from '@/a' var r = @\"\\d+\"",
+		"@\"a b/../../key\" @\"\\Users\\me\\key\"": "\\@\"a b/../../key\" \\@\"\\Users\\me\\key\"",
+		"git@example.com:../repo \\@/etc/passwd":   "git@example.com:../repo \\@/etc/passwd",
 	} {
 		invocation, err := adapter.Start(agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: text}})
 		require.NoError(t, err)

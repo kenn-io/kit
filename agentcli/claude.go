@@ -26,8 +26,11 @@ var claudeCapabilities = Capabilities{
 }
 
 // outsideMention matches an @ mention of a path that can leave the working
-// folder: absolute, in the home folder, quoted, or with a parent step.
-var outsideMention = regexp.MustCompile(`(^|[^\w\\])@(["/\\~]|[A-Za-z]:|(?:\S*[/\\])?\.\.\B)`)
+// folder: absolute, in the home folder, or with a parent step. The characters
+// before it are those after which Claude Code 2.1.358 expands a mention.
+var outsideMention = regexp.MustCompile(`(^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@(` +
+	`[/\\~]|[A-Za-z]:|(?:\S*[/\\])?\.\.\B|` +
+	`"(?:[/~]|[A-Za-z]:|\\\\|\\[\w.$-]{2,}\\|(?:[^"\n]*[/\\])?\.\.[/\\]))`)
 
 // escapeMentions keeps Claude Code from sending a file that the prompt text
 // mentions, which it does even without tools. Mentions inside the working
