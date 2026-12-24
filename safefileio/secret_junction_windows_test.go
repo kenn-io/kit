@@ -36,12 +36,15 @@ func TestSecretWindowsJunctionBoundary(t *testing.T) {
 	assert.Equal(t, "secret", string(data))
 }
 
-func TestValidateTrustedDirFollowsJunction(t *testing.T) {
+func TestOpenTrustedDirFollowsJunction(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	require.NoError(t, safefileio.EnsurePrivateDir(target))
 	link := filepath.Join(dir, "junction")
 	require.NoError(t, fslink.CreateJunction(target, link))
-	require.NoError(t, safefileio.ValidateTrustedDir(link))
-	require.NoError(t, safefileio.ValidateTrustedDir(link+"\\"))
+	for _, path := range []string{link, link + "\\"} {
+		opened, err := safefileio.OpenTrustedDir(path)
+		require.NoError(t, err)
+		require.NoError(t, opened.Close())
+	}
 }
