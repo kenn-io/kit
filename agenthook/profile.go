@@ -29,7 +29,7 @@ const (
 	AgentQwen     Agent = "qwen"
 )
 
-// Event is a Claude Code lifecycle event name. Profiles translate events to
+// Event is a normalized lifecycle event name. Profiles translate events to
 // native names when a harness uses a different vocabulary.
 type Event string
 
@@ -53,7 +53,7 @@ const (
 const ToolBash = "Bash"
 
 // Profile describes the stable, user-visible properties of an agent hook
-// integration. SupportedEvents uses the Claude Code event vocabulary.
+// integration. SupportedEvents uses Claude Code names except for Codex's Interrupt.
 type Profile struct {
 	Agent             Agent
 	DisplayName       string

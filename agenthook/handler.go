@@ -9,7 +9,7 @@ import (
 	"reflect"
 )
 
-// Handler receives normalized, Claude-shaped hook events. Embed NoopHandler
+// Handler receives normalized hook events. Embed NoopHandler
 // and override only the event methods an application needs.
 type Handler interface {
 	SessionStart(context.Context, SessionStartInput) (SessionStartOutput, error)
@@ -80,7 +80,7 @@ func (NoopHandler) SessionEnd(context.Context, SessionEndInput) (SessionEndOutpu
 	return SessionEndOutput{}, nil
 }
 
-// Handle normalizes one native agent payload, dispatches its Claude event to
+// Handle normalizes one native agent payload, dispatches its event to
 // handler, and writes an agent-compatible hook response as JSON. Input must be
 // one finite JSON object that reaches EOF; payloads larger than 16 MiB are
 // rejected. Context cancellation governs handler execution, but cannot

@@ -269,6 +269,8 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"other applications and source files", "mixed", "trusted", "", CheckOK, "", "", 1, false, false},
 		{"symlinked native source", "symlink", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
 		{"wrong native identity", "wrong-index", "trusted", "", CheckUnknown, "didn't list all", "", 1, false, false},
+		{"unlisted interrupt", "no-interrupt", "trusted", "", CheckOK, "", "", 1, false, false},
+		{"untrusted interrupt", "interrupt", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
 		{"partial discovery", "partial", "trusted", "", CheckUnknown, "didn't list all", "", 1, false, false},
 		{"modified before outdated", "normal", "modified", ",\"async\":true", CheckModified, "", "", 1, false, false},
 		{"reviewed but outdated", "normal", "trusted", ",\"async\":true", CheckOutdated, "", "", 1, false, false},
@@ -322,6 +324,14 @@ func TestCheckCodexNativeStates(t *testing.T) {
 			commandJSON, err := json.Marshal(opts.Command)
 			require.NoError(t, err)
 			config := fmt.Sprintf(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":%s%s}]}]}}`, commandJSON, extra)
+			if tc.mode == "no-interrupt" {
+				opts.Hooks = append(opts.Hooks, Hook{Event: EventInterrupt})
+				config = fmt.Sprintf(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":%[1]s}]}],"Interrupt":[{"hooks":[{"type":"command","command":%[1]s}]}]}}`, commandJSON)
+			}
+			if tc.mode == "interrupt" {
+				opts.Hooks[0].Event = EventInterrupt
+				config = strings.Replace(config, "Stop", "Interrupt", 1)
+			}
 			if tc.mode == "partial" {
 				config = fmt.Sprintf(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":%s}]},{"hooks":[{"type":"command","command":%s}]}]}}`, commandJSON, commandJSON)
 			}
@@ -349,7 +359,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 			}
 			pathJSON, err := json.Marshal(source)
 			require.NoError(t, err)
-			keyJSON, err := json.Marshal(source + ":stop:0:0")
+			keyJSON, err := json.Marshal(source + ":" + strings.ToLower(string(opts.Hooks[0].Event)) + ":0:0")
 			require.NoError(t, err)
 			reply := fmt.Sprintf(`{"data":[{"cwd":"CWD","hooks":[{"source":"user","sourcePath":%s,"key":%s,"trustStatus":%q%s}],"errors":[]}]}`, pathJSON, keyJSON, tc.trust, enabled)
 			if tc.mode == "mixed" {
@@ -484,7 +494,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				assert.Contains(t, result.Reason, "this process can find their command")
 			}
 			count := 1
-			if tc.mode == "partial" {
+			if tc.mode == "partial" || tc.mode == "no-interrupt" {
 				count = 2
 			}
 			assert.Equal(t, count, result.HookCount)

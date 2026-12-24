@@ -117,7 +117,13 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	}
 	var matched []codexapp.Hook
 	states := make(map[string]bool)
-	count := 0
+	missing := make(map[int]bool)
+	// Codex before 0.150 omits Interrupt from hook discovery.
+	for i, registration := range owned {
+		if registration.event != string(EventInterrupt) {
+			missing[i] = true
+		}
+	}
 	for _, hook := range hooks {
 		if hook.Source != "user" || !sameConfigPath(hook.SourcePath, path) {
 			continue
@@ -126,12 +132,12 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 		if !ok {
 			continue
 		}
-		for _, registration := range owned {
+		for i, registration := range owned {
 			key := fmt.Sprintf("%s:%d:%d", strings.ToLower(registration.event), registration.group, registration.handlerIndex)
 			if strings.ReplaceAll(suffix, "_", "") != key {
 				continue
 			}
-			count++
+			delete(missing, i)
 			command, _ := registration.handler["command"].(string)
 			windows, _ := registration.handler["commandWindows"].(string)
 			if hook.Command != "" && (hook.Command == command || hook.Command == windows) {
@@ -149,7 +155,7 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 		}
 	}
 	codexapp.ReportHooks(ctx, cwd, matched)
-	if count != len(owned) {
+	if len(missing) != 0 {
 		return CheckUnknown, "Codex didn't list all of this application's installed hooks", "Open Codex and run /hooks to review the hooks", nil
 	}
 	for _, state := range []CheckState{CheckDisabled, CheckModified, CheckUntrusted} {
