@@ -79,8 +79,8 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 	wt := &Worktree{Dir: worktreeDir, Repo: repoPath, runner: runner}
 	defer func() {
 		if err != nil {
-			// Remove the partial worktree even when ctx ended the creation.
-			_ = wt.cleanup(context.WithoutCancel(ctx))
+			// Interrupted adds can leave Git's initializing lock. Force twice to remove it.
+			_ = wt.cleanup(context.WithoutCancel(ctx), true)
 		}
 	}()
 
@@ -127,11 +127,15 @@ func (w *Worktree) hasLFSFiles(ctx context.Context) bool {
 
 // Close removes the linked worktree and its directory.
 func (w *Worktree) Close(ctx context.Context) error {
-	return w.cleanup(ctx)
+	return w.cleanup(ctx, false)
 }
 
-func (w *Worktree) cleanup(ctx context.Context) error {
-	_, _, gitErr := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", "--", w.Dir)
+func (w *Worktree) cleanup(ctx context.Context, removeLocked bool) error {
+	args := []string{"worktree", "remove", "--force"}
+	if removeLocked {
+		args = append(args, "--force")
+	}
+	_, _, gitErr := w.runner.Run(ctx, w.Repo, nil, append(args, "--", w.Dir)...)
 	rmErr := os.RemoveAll(w.Dir)
 	if gitErr != nil {
 		return gitErr
