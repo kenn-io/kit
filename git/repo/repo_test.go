@@ -72,6 +72,37 @@ func TestWorktreePathForBranchSkipsStalePaths(t *testing.T) {
 	require.Equal(repo.Root, path)
 }
 
+func TestWorktreePathForBranchReportsRebaseAndBisect(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	feature := gittest.Repo{T: t, Root: repo.AddWorktree("feature"), Runner: repo.Runner}
+	feature.CommitFile("base.txt", "one\n", "one")
+	feature.CommitFile("base.txt", "two\n", "two")
+	repo.CommitFile("base.txt", "main\n", "main")
+
+	_, _, err := feature.RunRaw("rebase", "main")
+	require.Error(t, err, "the rebase must stop at a conflict")
+	_, _, err = WorktreePathForBranch(t.Context(), repo.Root, "feature")
+	require.ErrorContains(t, err, "feature is being rebased or bisected in "+feature.Root)
+	feature.Run("rebase", "--abort")
+
+	feature.Run("bisect", "start", "HEAD", "HEAD~2")
+	_, _, err = WorktreePathForBranch(t.Context(), repo.Root, "feature")
+	require.ErrorContains(t, err, "feature is being rebased or bisected in "+feature.Root)
+
+	// Git finds the enclosing checkout from a recreated worktree folder.
+	stale := filepath.Join(repo.Root, "stale")
+	repo.Run("worktree", "add", "--detach", stale)
+	require.NoError(t, os.RemoveAll(stale))
+	require.NoError(t, os.Mkdir(stale, 0o755))
+	repo.Run("worktree", "lock", stale) // Otherwise Git calls it prunable.
+	repo.Run("bisect", "start")
+	repo.Checkout("-b", "other")
+	_, ok, err := WorktreePathForBranch(t.Context(), repo.Root, "main")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
 func TestResolveRejectsPathNames(t *testing.T) {
 	t.Parallel()
 	repo := gittest.NewRepoWithCommit(t)
