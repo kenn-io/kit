@@ -93,3 +93,36 @@ func TestFoldRunes(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkFindNonEnglish(b *testing.B) {
+	const line = "В журнале нет новых сообщений. Η αναζήτηση ολοκληρώθηκε. 検索結果がありません。 Straße für Fußgänger.\n"
+	const size = 1 << 20
+	text := strings.Repeat(line, size/len(line)) + strings.Repeat(" ", size%len(line))
+	b.SetBytes(size)
+	for b.Loop() {
+		off := 0
+		for cut := 4096; cut <= len(text); cut += 4096 {
+			start, _, resume := textmatch.Find(text[off:cut], "отсутствует", cut == len(text))
+			if start != -1 {
+				b.Fatal("unexpected match")
+			}
+			off += resume
+		}
+	}
+}
+
+func TestFindAcrossBatches(t *testing.T) {
+	for _, tc := range []struct{ prefix, hit, query string }{
+		{"а", "ßй", "ssй"},
+		{"か", "か\u3099", "が"},
+		{"и", "и\u0306", "й"},
+		{"가", "각", "각"},
+	} {
+		prefix := strings.Repeat(tc.prefix, 259/len(tc.prefix))
+		text := prefix + tc.hit + prefix
+		start, end, resume := textmatch.Find(text, tc.query, false)
+		require.Equal(t, len(prefix), start)
+		require.Equal(t, len(prefix+tc.hit), end)
+		require.Equal(t, end, resume)
+	}
+}
