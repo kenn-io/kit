@@ -6,6 +6,7 @@ package textmatch
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -33,11 +34,20 @@ func Fold(text string) string {
 // when the caller needs more bytes to finish the segment.
 func next(s string, eof bool, fold cases.Caser) (string, int) {
 	if len(s) > 1 && s[0] < utf8.RuneSelf && s[1] < utf8.RuneSelf {
-		if s[0] >= 'A' && s[0] <= 'Z' {
-			i := s[0] - 'A'
-			return "abcdefghijklmnopqrstuvwxyz"[i : i+1], 1
+		return ascii(s), 1
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	after, _ := utf8.DecodeRuneInString(s[size:])
+	if after < utf8.RuneSelf || simpleLetter(after) || size == len(s) && eof {
+		if r < utf8.RuneSelf {
+			return ascii(s), 1
 		}
-		return s[:1], 1
+		if simpleLetter(r) {
+			if r < tableSize {
+				return letters()[r], size
+			}
+			return s[:size], size
+		}
 	}
 	n := norm.NFC.NextBoundaryInString(s, eof)
 	// NFC can finish a letter like q before a noncomposing accent.
@@ -55,6 +65,51 @@ func next(s string, eof bool, fold cases.Caser) (string, int) {
 		return "", 0
 	}
 	return foldSegment(s[:n], fold), n
+}
+
+func ascii(s string) string {
+	if s[0] >= 'A' && s[0] <= 'Z' {
+		i := s[0] - 'A'
+		return "abcdefghijklmnopqrstuvwxyz"[i : i+1]
+	}
+	return s[:1]
+}
+
+const tableSize = 0x2100
+
+// Cache only characters that can start a segment without joining the previous letter.
+var letters = sync.OnceValue(alphabet)
+
+func alphabet() []string {
+	fold := cases.Fold()
+	table := make([]string, tableSize)
+	for i := range table {
+		table[i] = singleFold(rune(i), fold)
+	}
+	return table
+}
+
+func singleFold(r rune, fold cases.Caser) string {
+	if r < utf8.RuneSelf || unicode.Is(unicode.M, r) || !norm.NFC.PropertiesString(string(r)).BoundaryBefore() {
+		return ""
+	}
+	return foldSegment(string(r), fold)
+}
+
+// The ranges beyond the table start new segments and fold to themselves.
+func simpleLetter(r rune) bool {
+	return r < tableSize && letters()[r] != "" ||
+		r >= 0x4e00 && r <= 0x9fff ||
+		cjkPunctuation(r) ||
+		r >= 0x3041 && r <= 0x3096 ||
+		r >= 0x30a0 && r <= 0x30ff ||
+		r >= 0xac00 && r <= 0xd7a3
+}
+
+func cjkPunctuation(r rune) bool {
+	return r >= 0x3000 && r <= 0x3029 ||
+		r >= 0xff01 && r <= 0xff0f ||
+		r >= 0xff1a && r <= 0xff20
 }
 
 func foldSegment(s string, fold cases.Caser) string {

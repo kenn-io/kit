@@ -22,9 +22,9 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		return -1, 0, len(text)
 	}
 	fold := cases.Fold()
-	var tail []byte
+	tail := make([]byte, 0, 64)
 	// Each folded byte points back to the start of its source segment.
-	origins := []int{}
+	origins := make([]int, 0, 64)
 	pos := 0
 	for pos < len(text) {
 		part, n := next(text[pos:], atEOF, fold)

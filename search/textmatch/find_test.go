@@ -53,6 +53,8 @@ func TestRanges(t *testing.T) {
 		{"", "１２", "12"},
 		{"a", "q\u0301", "q"},
 		{"За", "й", "й"},
+		{" ﾞ ｶ ", "_ｶﾞ", "_ｶ"},
+		{" ㅏ ㄱ ", "_ㄱㅏ", "_ㄱ"},
 	} {
 		text := strings.Repeat(tc.prefix+tc.hit, 2)
 		off := 0
@@ -90,6 +92,46 @@ func TestFoldRunes(t *testing.T) {
 		}
 		if again := textmatch.Fold(got); again != got {
 			require.Equal(t, got, again, "%U", r)
+		}
+	}
+}
+
+func BenchmarkFind(b *testing.B) {
+	const size = 1 << 20
+	const line = "В журнале нет новых сообщений. Η αναζήτηση ολοκληρώθηκε. 検索結果がありません。 Straße für Fußgänger.\n"
+	const samples = "Zażółć. Україна! שלום, עולם. رسالة، جديدة؟ 日本語。中文，한국어. हिन्दी ไทย عَرَبِيّ "
+	var varied strings.Builder
+	for i := 0; varied.Len()+7+len(samples) <= size; i++ {
+		if i%32 == 0 {
+			varied.WriteString(samples)
+		}
+		varied.WriteRune('一' + rune(i%20992))
+		varied.WriteRune('а' + rune(i%32))
+		varied.WriteRune('α' + rune(i%25))
+	}
+	for _, tc := range []struct{ name, text, frequent string }{
+		{"Varied", varied.String() + strings.Repeat(" ", size-varied.Len()), "о"},
+		{"Repeated", strings.Repeat(line, size/len(line)) + strings.Repeat(" ", size%len(line)), "о"},
+		{"English", "Search through the latest messages in this conversation.", "e"},
+		{"Russian", "В журнале нет новых сообщений.", "о"},
+	} {
+		for _, query := range []string{"отсутствует", tc.frequent} {
+			b.Run(tc.name+"/"+query, func(b *testing.B) {
+				b.SetBytes(int64(len(tc.text)))
+				for b.Loop() {
+					off := 0
+					for cut := 0; cut < len(tc.text); {
+						cut = min(cut+4096, len(tc.text))
+						for off < cut {
+							start, _, resume := textmatch.Find(tc.text[off:cut], query, cut == len(tc.text))
+							off += resume
+							if start < 0 {
+								break
+							}
+						}
+					}
+				}
+			})
 		}
 	}
 }
