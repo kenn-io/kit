@@ -38,10 +38,15 @@ func TestShellWithoutSort(t *testing.T) {
 	}{
 		{"program only", "false", nil, false},
 		{"optional extras absent", "true", nil, false},
-		{"both extras", "true", []string{"NOTICE", "LICENSE"}, false},
-		{"missing notice", "true", []string{"LICENSE"}, true},
-		{"duplicate license", "true", []string{"LICENSE", "LICENSE", "NOTICE"}, true},
-		{"unexpected file", "true", []string{"LICENSE", "NOTICE", "extra"}, true},
+		{"sample LICENSE NOTICE", "true", []string{"sample", "LICENSE", "NOTICE"}, false},
+		{"sample NOTICE LICENSE", "true", []string{"sample", "NOTICE", "LICENSE"}, false},
+		{"LICENSE sample NOTICE", "true", []string{"LICENSE", "sample", "NOTICE"}, false},
+		{"LICENSE NOTICE sample", "true", []string{"LICENSE", "NOTICE", "sample"}, false},
+		{"NOTICE sample LICENSE", "true", []string{"NOTICE", "sample", "LICENSE"}, false},
+		{"NOTICE LICENSE sample", "true", []string{"NOTICE", "LICENSE", "sample"}, false},
+		{"missing notice", "true", []string{"sample", "LICENSE"}, true},
+		{"duplicate license", "true", []string{"sample", "LICENSE", "LICENSE", "NOTICE"}, true},
+		{"unexpected file", "true", []string{"sample", "LICENSE", "NOTICE", "extra"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fixture(t, runtime.GOOS, tc.files...)

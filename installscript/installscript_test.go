@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,12 +199,12 @@ type installerFixture struct {
 	home, target, sums, filename string
 }
 
-func fixture(t *testing.T, goos string, extras ...string) installerFixture {
+func fixture(t *testing.T, goos string, files ...string) installerFixture {
 	t.Helper()
-	return fixtureArch(t, goos, runtime.GOARCH, extras...)
+	return fixtureArch(t, goos, runtime.GOARCH, files...)
 }
 
-func fixtureArch(t *testing.T, goos, arch string, extras ...string) installerFixture {
+func fixtureArch(t *testing.T, goos, arch string, files ...string) installerFixture {
 	t.Helper()
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
@@ -226,7 +227,7 @@ func fixtureArch(t *testing.T, goos, arch string, extras ...string) installerFix
 		require.NoError(t, err)
 		_, err = w.Write(data)
 		require.NoError(t, err)
-		for _, extra := range extras {
+		for _, extra := range files {
 			_, err := z.Create(extra)
 			require.NoError(t, err)
 		}
@@ -235,11 +236,17 @@ func fixtureArch(t *testing.T, goos, arch string, extras ...string) installerFix
 		gz, err := gzip.NewWriterLevel(&archive, gzip.BestSpeed)
 		require.NoError(t, err)
 		tw := tar.NewWriter(gz)
-		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data))}))
-		_, err = tw.Write(data)
-		require.NoError(t, err)
-		for _, extra := range extras {
-			require.NoError(t, tw.WriteHeader(&tar.Header{Name: extra, Mode: 0o644}))
+		if !slices.Contains(files, name) {
+			files = append([]string{name}, files...)
+		}
+		for _, file := range files {
+			if file != name {
+				require.NoError(t, tw.WriteHeader(&tar.Header{Name: file, Mode: 0o644}))
+				continue
+			}
+			require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data))}))
+			_, err = tw.Write(data)
+			require.NoError(t, err)
 		}
 		require.NoError(t, tw.Close())
 		require.NoError(t, gz.Close())
