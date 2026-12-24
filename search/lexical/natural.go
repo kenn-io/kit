@@ -25,8 +25,29 @@ type Natural struct {
 	Identity   Identity
 }
 
+func isQuestionWord(word string) bool {
+	if IsStopWord(word) {
+		return false
+	}
+	if i := strings.IndexAny(word, "'’"); i >= 0 {
+		switch word[i:] {
+		case "'s", "’s", "'d", "’d", "'re", "’re", "'ll", "’ll", "'ve", "’ve":
+			word = word[:i]
+		}
+	}
+	switch word {
+	case "what", "when", "where", "who", "whom", "whose", "which", "why", "how",
+		"was", "were", "did", "have", "has", "had", "much", "many",
+		"whats", "whens", "wheres", "whos", "whys", "hows":
+		return true
+	}
+	return false
+}
+
 // PrepareNatural quotes words, expands regular English forms, and requires
-// quoted phrases. Callers count matches with each CountTerm's Match expression.
+// quoted phrases. It drops stop words, then question words, as long as
+// other words or a quoted phrase remain after each step.
+// Callers count matches with each CountTerm's Match expression.
 // Chinese phrases stay literal, as in PreparePhrase.
 func (a Analyzer) PrepareNatural(text string) (Natural, error) {
 	if err := a.valid(); err != nil || strings.ContainsRune(text, 0) {
@@ -56,12 +77,14 @@ func (a Analyzer) PrepareNatural(text string) (Natural, error) {
 			normalized = append(normalized, word)
 		}
 	}
-	hasContent := len(result.Phrases) > 0 || slices.ContainsFunc(normalized, func(word string) bool { return !IsStopWord(word) })
-	for _, word := range normalized {
-		if !hasContent || !IsStopWord(word) {
-			result.Words = coalesce(result.Words, word)
-			result.CountTerms = coalesce(result.CountTerms, word)
+	for _, drop := range []func(string) bool{IsStopWord, isQuestionWord} {
+		if kept := slices.DeleteFunc(slices.Clone(normalized), drop); len(kept) > 0 || len(result.Phrases) > 0 {
+			normalized = kept
 		}
+	}
+	for _, word := range normalized {
+		result.Words = coalesce(result.Words, word)
+		result.CountTerms = coalesce(result.CountTerms, word)
 	}
 	for _, word := range phraseWords {
 		if word = normalize(word); hasLetterOrNumber(word) {
