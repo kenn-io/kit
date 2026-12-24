@@ -25,7 +25,7 @@ type Rules struct {
 	CaseSensitive func(table []string) bool
 }
 
-// Edit calls change with the settings decoded from data then returns a copy
+// Edit calls change with the settings decoded from data, then returns a copy
 // of data with only the edits it made. Edit returns no bytes on error.
 //
 // In doc, keys are lowercase unless CaseSensitive says otherwise. A list of
