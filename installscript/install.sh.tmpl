@@ -105,6 +105,11 @@ fallback() {
 }
 {{end}}
 install_release() {
+    trim_slashes "$install_dir"
+    if [ -e "$trimmed" ] && [ ! -d "$trimmed" ]; then
+        printf 'Cannot install: %s is not a directory. Move or delete it, then try again.\n' "$install_dir" >&2
+        return 1
+    fi
     tmpdir=$(mktemp -d) || return 1
     version={{if .PinnedRelease}}"${ {{- .Prefix}}_VERSION:-}"{{end}}
     if [ -z "$version" ]; then

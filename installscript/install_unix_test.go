@@ -86,15 +86,42 @@ func TestShellVerifyRejectsDownload(t *testing.T) {
 
 func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
-	dir := filepath.Dir(f.target)
+	dir := filepath.Dir(f.target) + `\new`
+	t.Setenv("SAMPLE_INSTALL_DIR", dir)
 	require.NoError(t, os.WriteFile(dir, nil, 0o600))
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\necho 'sudo called' >&2\nexit 1\n"), 0o700))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	out, err := shell(t, sample).CombinedOutput()
 	require.Error(t, err)
-	assert.Contains(t, string(out), "Cannot create "+dir)
+	assert.Contains(t, string(out), "Cannot install: "+dir+" is not a directory. Move or delete it, then try again.")
+	assert.NotContains(t, string(out), "Downloading")
 	assert.NotContains(t, string(out), "sudo called")
+
+	parent := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(parent, nil, 0o600))
+	child := filepath.Join(parent, "bin")
+	t.Setenv("SAMPLE_INSTALL_DIR", child)
+	out, err = shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Cannot create "+child)
+	assert.NotContains(t, string(out), "sudo called")
+}
+
+func TestShellFallbackWhenInstallDirIsFile(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	t.Setenv("SAMPLE_INSTALL_DIR", dir+"/")
+	out, err := shell(t, sample+`unix:
+  fallback: |
+    install_dir="$HOME/alternate"
+    mkdir "$install_dir" && touch "$install_dir/sample" && chmod +x "$install_dir/sample"
+`).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), dir+"/ is not a directory")
+	assert.NotContains(t, string(out), "Downloading")
+	assert.FileExists(t, filepath.Join(f.home, "alternate", "sample"))
 }
 
 func TestShellTempDirFailure(t *testing.T) {
@@ -118,8 +145,10 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
-	dir := filepath.Dir(f.target)
-	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	parent := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(parent, nil, 0o600))
+	dir := filepath.Join(parent, "bin")
+	t.Setenv("SAMPLE_INSTALL_DIR", dir)
 	out, err := shell(t, sample+`unix:
   user_only: true
   fallback: |
