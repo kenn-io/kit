@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	v2 "github.com/pelletier/go-toml/v2"
 	"go.kenn.io/kit/internal/ownership"
 	"gopkg.in/yaml.v3"
 )
@@ -17,7 +18,7 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	doc := map[string]any{}
 	if len(original) > 0 {
 		if agent == AgentCodex {
-			if _, err := toml.Decode(string(original), &doc); err != nil {
+			if err := v2.Unmarshal(bytes.TrimPrefix(original, []byte("\ufeff")), &doc); err != nil {
 				return plan{}, err
 			}
 		} else {

@@ -19,20 +19,24 @@ func newline(data []byte) string {
 }
 
 type statement struct {
-	key, spelling keyPath
-	kind          unstable.Kind
-	start, end    int // whole lines, including the final newline
-	lead          int // start of the comment lines directly above
-	tail          int // end of the last comment line before the next lead
-	section       int // number of key components supplied by the header
-	comments      string
+	key, spelling        keyPath
+	kind                 unstable.Kind
+	start, end           int // whole lines, including the final newline
+	lead                 int // start of the comment lines directly above
+	tail                 int // end of the last comment line before the next lead
+	section              int // number of key components supplied by the header
+	comments, inner      string
+	valueStart, valueEnd int
 }
 
-func nodeKey(base keyPath, n *unstable.Node) keyPath {
+func nodeKey(base keyPath, n *unstable.Node) (keyPath, int) {
+	var end int
 	for it := n.Key(); it.Next(); {
+		raw := it.Node().Raw
+		end = int(raw.Offset + raw.Length)
 		base = base.child(string(it.Node().Data))
 	}
-	return base
+	return base, end
 }
 
 func comments(n *unstable.Node, nl string) string {
@@ -63,11 +67,18 @@ func (r Rules) statements(data []byte) ([]statement, error) {
 		pos := int(it.Node().Raw.Offset)
 		s := statement{kind: n.Kind, start: bytes.LastIndexByte(data[:pos], '\n') + 1, comments: comments(n, nl)}
 		if n.Kind == unstable.KeyValue {
-			s.key = nodeKey(section, n)
+			var end int
+			s.key, end = nodeKey(section, n)
+			s.valueStart = end + bytes.IndexByte(data[end:], '=') + 1
+			for data[s.valueStart] == ' ' || data[s.valueStart] == '\t' {
+				s.valueStart++
+			}
+			s.inner = comments(n.Value(), nl)
 			s.section = len(section)
 			pos = int(n.Raw.Offset + n.Raw.Length)
+			s.valueEnd = pos
 		} else {
-			section = nodeKey(nil, n)
+			section, _ = nodeKey(nil, n)
 			s.key = section
 		}
 		s.end = len(data)
@@ -100,41 +111,21 @@ func (r Rules) statements(data []byte) ([]statement, error) {
 	return result, p.Error()
 }
 
-func valueRange(line []byte, n *unstable.Node) (int, int) {
-	it := n.Key()
-	var start int
-	for it.Next() {
-		r := it.Node().Raw
-		start = int(r.Offset + r.Length)
-	}
-	start += bytes.IndexByte(line[start:], '=') + 1
-	for line[start] == ' ' || line[start] == '\t' {
-		start++
-	}
-	return start, int(n.Raw.Offset + n.Raw.Length)
-}
-
-func (r Rules) editValue(line []byte, key keyPath, b any) ([]byte, error) {
-	p := unstable.Parser{KeepComments: true}
-	p.Reset(line)
-	if !p.NextExpression() {
-		return nil, p.Error()
-	}
-	n := p.Expression()
-	start, end := valueRange(line, n)
+func (r Rules) editValue(data []byte, s statement, b any) (string, error) {
+	start, end := s.valueStart, s.valueEnd
 	switch b.(type) {
 	case table, []table, []any:
 		var raw table
-		if err := toml.Unmarshal(append([]byte("x = "), line[start:end]...), &raw); err != nil {
-			return nil, err
+		if err := toml.Unmarshal(append([]byte("x = "), data[start:end]...), &raw); err != nil {
+			return "", err
 		}
-		b = r.spell(key, raw["x"], b)
+		b = r.spell(s.key, raw["x"], b)
 	}
 	val, err := encodeValue(b)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	return []byte(comments(n.Value(), newline(line)) + string(line[:start]) + val + string(line[end:])), nil
+	return s.inner + string(data[s.start:start]) + val + string(data[end:s.end]), nil
 }
 
 // leadStart returns the start of the comment lines directly above start. It

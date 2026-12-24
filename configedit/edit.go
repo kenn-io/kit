@@ -115,46 +115,121 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	// Replace existing assignments in one pass. Structural edits below
-	// need fresh offsets after insertions or changes to section boundaries.
-	pending := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		pending[k] = true
+	// Index assignments and insertion points once, including dotted parents.
+	assignments := map[string]statement{}
+	headers := map[string]keyPath{}
+	parents := map[string][]statement{}
+	for _, s := range ss {
+		if s.kind == unstable.KeyValue {
+			assignments[parser.Key(s.key).String()] = s
+			for i := s.section; i < len(s.key); i++ {
+				name := parser.Key(s.key[:i]).String()
+				parents[name] = append(parents[name], s)
+			}
+		} else {
+			name := parser.Key(s.key).String()
+			headers[name] = s.spelling
+			parents[name] = append(parents[name], s)
+		}
 	}
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	var structural []keyPath
+	nl := newline(data)
+	var collect func(keyPath, table, table, []string) error
+	collect = func(path keyPath, before, after table, fields []string) error {
+		var added strings.Builder
+		local := parents[parser.Key(path).String()]
+		if len(path) == 0 {
+			local = ss
+		}
+		pos, prefix := insertionPoint(data, local, path)
+		for _, k := range fields {
+			key := path.child(k)
+			name := parser.Key(key).String()
+			a, b := before[k], after[k]
+			if s, ok := assignments[name]; ok {
+				text := s.comments
+				if b != nil {
+					var err error
+					text, err = r.editValue(data, s, b)
+					if err != nil {
+						return fmt.Errorf("%s: %w", name, err)
+					}
+				}
+				edits = append(edits, edit{s.start, s.end, text})
+				continue
+			}
+			oldTable, wasTable := a.(table)
+			nextTable, isTable := b.(table)
+			_, isList := b.([]table)
+			if isTable && (wasTable || a == nil) {
+				if err := collect(key, oldTable, nextTable, changes(oldTable, nextTable)); err != nil {
+					return err
+				}
+			} else if a != nil || isList {
+				structural = append(structural, key)
+			} else {
+				val, err := encodeValue(b)
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				added.WriteString(parser.Key(prefix.child(k)).String() + " = " + val + nl)
+			}
+		}
+		if added.Len() > 0 {
+			text := added.String()
+			if pos < 0 {
+				name := slices.Clone(path)
+				for i := len(path) - 1; i > 0; i-- {
+					if header, ok := headers[parser.Key(path[:i]).String()]; ok {
+						copy(name, header)
+						break
+					}
+				}
+				text = "[" + parser.Key(name).String() + "]" + nl + text
+				pos = len(data) + 1
+			}
+			edits = append(edits, edit{pos, pos, text})
+		}
+		return nil
+	}
+	if err := collect(base, old, next, keys); err != nil {
+		return nil, err
+	}
+	// New sections follow insertions in existing sections, even at EOF.
+	slices.SortStableFunc(edits, func(a, b edit) int {
+		if a.start == b.start {
+			return a.end - b.end
+		}
+		return a.start - b.start
+	})
 	var out bytes.Buffer
 	pos := 0
-	for _, s := range ss {
-		if s.kind != unstable.KeyValue || len(s.key) != len(base)+1 || !parser.Key(base).IsPrefixOf(parser.Key(s.key)) {
-			continue
+	for _, e := range edits {
+		if e.start > len(data) {
+			e.start, e.end = len(data), len(data)
 		}
-		k := s.key[len(base)]
-		if !pending[k] {
-			continue
-		}
-		out.Write(data[pos:s.start])
-		if next[k] == nil {
-			out.WriteString(s.comments)
-		} else {
-			line, err := r.editValue(data[s.start:s.end:s.end], s.key, next[k])
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", parser.Key(s.key), err)
+		out.Write(data[pos:e.start])
+		if e.start == e.end && out.Len() > 0 && out.Bytes()[out.Len()-1] != '\n' {
+			out.WriteString(nl)
+			if e.end == len(data) {
+				e.text = strings.TrimSuffix(e.text, nl)
 			}
-			out.Write(line)
 		}
-		pos = s.end
-		delete(pending, k)
+		out.WriteString(e.text)
+		pos = e.end
 	}
-	if pos > 0 {
-		out.Write(data[pos:])
-		data = out.Bytes()
-	}
-	for _, k := range keys {
-		if !pending[k] {
-			continue
-		}
-		data, err = r.editSetting(data, base.child(k), old[k], next[k])
+	out.Write(data[pos:])
+	data = out.Bytes()
+	for _, key := range structural {
+		path := key[len(base):]
+		data, err = r.editSetting(data, key, lookup(old, path), lookup(next, path))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", parser.Key(base.child(k)), err)
+			return nil, fmt.Errorf("%s: %w", parser.Key(key), err)
 		}
 	}
 	return data, nil
@@ -166,17 +241,6 @@ func encodeValue(v any) (string, error) {
 		return "", err
 	}
 	return strings.TrimPrefix(strings.TrimSpace(buf.String()), "x = "), nil
-}
-
-func insert(data []byte, pos int, text string) []byte {
-	nl := newline(data)
-	if pos > 0 && data[pos-1] != '\n' {
-		text = nl + text
-		if pos == len(data) {
-			text = strings.TrimSuffix(text, nl)
-		}
-	}
-	return slices.Insert(data, pos, []byte(text)...)
 }
 
 func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
@@ -193,7 +257,7 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r.editSetting(data, key, nil, b)
+		return r.editTOML(data, key[:len(key)-1], nil, table{key[len(key)-1]: b})
 	}
 	if wasList || isList {
 		return r.editBlocks(data, ss, key, from, to)
@@ -219,14 +283,7 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 		}
 		return data, nil
 	}
-	if b == nil {
-		return data, nil
-	}
-	val, err := encodeValue(b)
-	if err != nil {
-		return nil, err
-	}
-	return insertSetting(data, ss, key, val)
+	return data, nil
 }
 
 // sectionName capitalizes a new section's parents as the file does. TOML is
@@ -244,8 +301,8 @@ func sectionName(ss []statement, key keyPath) string {
 	return parser.Key(name).String()
 }
 
-func insertSetting(data []byte, ss []statement, key keyPath, val string) ([]byte, error) {
-	base := key[:len(key)-1]
+func insertionPoint(data []byte, ss []statement, base keyPath) (int, keyPath) {
+	var prefix keyPath
 	pos, depth := -1, len(base)
 	if len(base) == 0 {
 		pos = len(data)
@@ -256,20 +313,14 @@ func insertSetting(data []byte, ss []statement, key keyPath, val string) ([]byte
 			break
 		}
 		if s.kind != unstable.KeyValue && parser.Key(base).Equals(parser.Key(s.key)) {
-			pos, depth = s.end, len(base)
+			pos, depth, prefix = s.end, len(base), nil
 		}
 		if s.kind == unstable.KeyValue && s.section <= len(base) && parser.Key(base).IsPrefixOf(parser.Key(s.key)) && (s.section == len(base) || depth < len(base) || pos < 0) {
 			pos, depth = s.end, s.section
-			key = append(slices.Clone(s.spelling[:len(base)]), key[len(base)])
+			prefix = s.spelling[depth:len(base)]
 		}
 	}
-	nl := newline(data)
-	prefix := ""
-	if pos < 0 {
-		pos = len(data)
-		prefix = "[" + sectionName(ss, base) + "]" + nl
-	}
-	return insert(data, pos, prefix+parser.Key(key[depth:]).String()+" = "+val+nl), nil
+	return pos, prefix
 }
 
 type rowBlock struct {

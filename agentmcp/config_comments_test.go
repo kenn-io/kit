@@ -205,3 +205,17 @@ func TestYAMLInheritedServers(t *testing.T) {
 	assert.Equal(t, map[string]any{"example": map[string]any{"command": "example"}, "other": map[string]any{"command": "other"}}, after["mcp_servers"])
 	assert.Contains(t, string(result.Data), "# inherited service note")
 }
+
+func TestCodexUpdateKeepsLocalTimes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	opts := agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{Command: "old"}}
+	_, err := agentmcp.Install(agentmcp.AgentCodex, opts)
+	require.NoError(t, err)
+	const header = "\ufeff[mcp_servers.example]\n"
+	const settings = "since = 1979-05-27 # keep\nat=07:32:00\nlocal=1979-05-27T07:32:00\n"
+	require.NoError(t, os.WriteFile(path, []byte(header+"command='old'\n"+settings), 0o600))
+	opts.Server.Command = "new"
+	result, err := agentmcp.Install(agentmcp.AgentCodex, opts)
+	require.NoError(t, err)
+	assert.Equal(t, header+"command='new'\n"+settings, string(result.Data))
+}

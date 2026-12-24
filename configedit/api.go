@@ -277,6 +277,9 @@ func (r Rules) spell(path keyPath, raw, next any) any {
 		return result
 	case []table:
 		rows, _ := asRows(raw)
+		if len(rows) == 0 {
+			return v
+		}
 		old := make([]table, len(rows))
 		for i, row := range rows {
 			old[i] = table{}

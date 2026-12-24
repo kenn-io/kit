@@ -26,7 +26,7 @@ var rules = configedit.Rules{
 }
 
 func section(root doc, path string) doc {
-	for _, k := range strings.Split(path, ".") {
+	for k := range strings.SplitSeq(path, ".") {
 		if root[k] == nil {
 			root[k] = doc{}
 		}
@@ -317,6 +317,20 @@ func TestChangeEveryRow(t *testing.T) {
 	check(t, []editCase{{"multiple settings", input.String(), func(d doc) {
 		for _, row := range d["agents"].([]doc) {
 			row["x"], row["y"] = 1, 2
+		}
+	}, want.String()}})
+}
+
+func TestAddSettingsAcrossTables(t *testing.T) {
+	var input, want strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&input, "[service%d]\nports = [\n  80, # old\n] # ports\n", i)
+		fmt.Fprintf(&want, "[service%d]\n# old\nports = [443] # ports\nenabled = true\nname = 'web'\n", i)
+	}
+	check(t, []editCase{{"update and insert", input.String(), func(d doc) {
+		for _, v := range d {
+			s := v.(doc)
+			s["ports"], s["enabled"], s["name"] = []int{443}, true, "web"
 		}
 	}, want.String()}})
 }
