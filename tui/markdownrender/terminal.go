@@ -39,6 +39,8 @@ const (
 type terminalRenderer struct {
 	source []byte
 	opts   Options
+	// links counts the bytes of link addresses drawn so far.
+	links *int
 }
 
 type listItemLine struct {
@@ -53,7 +55,7 @@ func renderMarkdownDocument(markdown string, opts Options) (string, error) {
 		extension.NewDefinitionListParser(),
 	))
 	document := p.Parse(source)
-	renderer := terminalRenderer{source: source, opts: opts}
+	renderer := terminalRenderer{source: source, opts: opts, links: new(int)}
 	out := strings.TrimRight(renderer.renderBlocks(document), "\n")
 	if out == "" {
 		return "", nil
@@ -513,13 +515,13 @@ func (r terminalRenderer) renderInlinesStyled(parent ast.Node, active inlineStyl
 			))
 		case *ast.Link:
 			out.WriteString(r.renderInlinesStyled(node, active))
-			if destination := visibleLinkDestination(node.Destination.Value(r.source)); destination != "" {
+			if destination := r.limitLink(visibleLinkDestination(node.Destination.Value(r.source))); destination != "" {
 				out.WriteByte(' ')
 				out.WriteString(ansiUnderlineOn + destination + ansiUnderlineOff)
 			}
 		case *ast.Image:
 			out.WriteString("[image: " + r.renderInlinesStyled(node, active) + "]")
-			if destination := termtext.SanitizeBlock(node.Destination.Value(r.source)); destination != "" {
+			if destination := r.limitLink(termtext.SanitizeBlock(node.Destination.Value(r.source))); destination != "" {
 				out.WriteByte(' ')
 				out.WriteString(destination)
 			}
@@ -562,6 +564,16 @@ func (r terminalRenderer) renderRawHTML(node *ast.RawHTML) string {
 		}
 	}
 	return stripHTMLTags(value)
+}
+
+// limitLink shortens link addresses once they add up to far more than the
+// document. A short reference can repeat a long address any number of times.
+func (r terminalRenderer) limitLink(destination string) string {
+	if *r.links > max(100_000, len(r.source)) {
+		return termtext.Truncate(destination, 40, "…")
+	}
+	*r.links += len(destination)
+	return destination
 }
 
 func visibleLinkDestination(destination string) string {

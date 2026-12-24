@@ -548,6 +548,8 @@ func TestRenderingCostStaysNearInputSize(t *testing.T) {
 		"tall cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 1000) + strings.Repeat("<br>", 400) + " | y |\n",
 		"table in quotes":  tableInQuotes,
 		"reference links":  "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 4000) + " | y |\n" + strings.Repeat("| [x][r] | y |\n", 400) + "\n[r]: https://example.com/" + strings.Repeat("p", 60) + "\n",
+		"long reference":   "| a |\n| --- |\n" + strings.Repeat("| [x][r] |\n", 1000) + "\n[r]: https://example.com/" + strings.Repeat("p", 4000) + "\n",
+		"references":       strings.Repeat("[x][r] ", 1000) + "\n\n[r]: https://example.com/" + strings.Repeat("p", 4000) + "\n",
 		"many columns":     strings.Repeat("| a ", 1000) + "|\n" + strings.Repeat("| - ", 1000) + "|\n" + strings.Repeat("| x |\n", 400),
 	} {
 		lines, err := RenderLines(input, Options{Width: 80})
