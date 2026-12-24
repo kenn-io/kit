@@ -29,9 +29,18 @@ func TestStripANSI(t *testing.T) {
 	}
 }
 
+func TestSanitizePreservesFlagAndArabicMarks(t *testing.T) {
+	const england = "🏴\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f"
+	const want = england + " \u0600١٢ \u06dd٣"
+	const in = "\u202b" + want + "\u202c"
+	assert.Equal(t, want, SanitizeLine(in))
+	assert.Equal(t, want, SanitizeBlock(in))
+	assert.Equal(t, want, SanitizeStyledBlock(in))
+}
+
 func TestSanitizePreservesJoinControls(t *testing.T) {
 	const in = "\u2066👩\u200d💻\u2069\u200b می\u200cروم\u202e"
-	const want = "👩\u200d💻 می\u200cروم"
+	const want = "👩\u200d💻\u200b می\u200cروم"
 	assert.Equal(t, want, SanitizeLine(in))
 	assert.Equal(t, want, SanitizeBlock(in))
 	assert.Equal(t, want, SanitizeStyledBlock(in))
@@ -57,7 +66,7 @@ func TestSanitizeBlock(t *testing.T) {
 		{name: "bounds incomplete SOS at newline", in: "before\x1bXpayload\nvisible warning", want: "before\nvisible warning"},
 		{name: "strips terminated multiline OSC", in: "before\x1b]0;line1\nline2\aafter", want: "beforeafter"},
 		{name: "strips C0 and C1 controls", in: "a\x00b\bc\rd\u0085e\x7f", want: "abcde"},
-		{name: "strips bidi and format controls", in: "safe\u202eevil\u2066text\u2069", want: "safeeviltext"},
+		{name: "strips bidi controls", in: "safe\u202eevil\u2066text\u2069", want: "safeeviltext"},
 		{name: "preserves tabs and newlines", in: "one\ttwo\nthree", want: "one\ttwo\nthree"},
 		{name: "replaces invalid UTF-8", in: "a\xffb\xc3", want: "a\ufffdb\ufffd"},
 		{name: "empty", in: "", want: ""},
@@ -82,7 +91,7 @@ func TestSanitizeLine(t *testing.T) {
 		{name: "plain text", in: "one line", want: "one line"},
 		{name: "replaces tabs and newlines", in: "one\ttwo\nthree", want: "one two three"},
 		{name: "strips carriage return", in: "fake\rreal", want: "fakereal"},
-		{name: "strips escapes and format controls", in: "a\x1b[31mb\x1b[0m\u202ec", want: "abc"},
+		{name: "strips escapes and bidi controls", in: "a\x1b[31mb\x1b[0m\u202ec", want: "abc"},
 		{name: "bounds incomplete OSC at newline", in: "before\x1b]0;title\nvisible", want: "before visible"},
 		{name: "replaces invalid UTF-8", in: "a\xffb", want: "a\ufffdb"},
 		{name: "empty", in: "", want: ""},
@@ -111,7 +120,7 @@ func TestSanitizeStyledBlock(t *testing.T) {
 		{name: "strips SGR with intermediate", in: "a\x1b[1 mb", want: "ab"},
 		{name: "strips non-SGR CSI", in: "a\x1b[2Jb", want: "ab"},
 		{name: "strips OSC and DCS", in: "a\x1b]0;title\a\x1bPdata\x1b\\b", want: "ab"},
-		{name: "strips controls and format runes", in: "a\rb\u202ec", want: "abc"},
+		{name: "strips controls and bidi marks", in: "a\rb\u202ec", want: "abc"},
 		{name: "preserves tabs and newlines", in: "one\ttwo\nthree", want: "one\ttwo\nthree"},
 		{name: "replaces invalid UTF-8", in: "a\xffb", want: "a\ufffdb"},
 	}
