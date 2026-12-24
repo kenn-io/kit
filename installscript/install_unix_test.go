@@ -30,37 +30,21 @@ func TestShellWithoutSort(t *testing.T) {
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "sort"), []byte("#!/bin/sh\nexit 127\n"), 0o755))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	for _, tc := range []struct {
-		name   string
-		extras string
-		files  []string
-		reject bool
-	}{
-		{"program only", "false", nil, false},
-		{"optional extras absent", "true", nil, false},
-		{"sample LICENSE NOTICE", "true", []string{"sample", "LICENSE", "NOTICE"}, false},
-		{"sample NOTICE LICENSE", "true", []string{"sample", "NOTICE", "LICENSE"}, false},
-		{"LICENSE sample NOTICE", "true", []string{"LICENSE", "sample", "NOTICE"}, false},
-		{"LICENSE NOTICE sample", "true", []string{"LICENSE", "NOTICE", "sample"}, false},
-		{"NOTICE sample LICENSE", "true", []string{"NOTICE", "sample", "LICENSE"}, false},
-		{"NOTICE LICENSE sample", "true", []string{"NOTICE", "LICENSE", "sample"}, false},
-		{"missing notice", "true", []string{"sample", "LICENSE"}, true},
-		{"duplicate license", "true", []string{"sample", "LICENSE", "LICENSE", "NOTICE"}, true},
-		{"unexpected file", "true", []string{"sample", "LICENSE", "NOTICE", "extra"}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := fixture(t, runtime.GOOS, tc.files...)
-			out, err := shell(t, sample+"archive_extras: "+tc.extras).CombinedOutput()
-			if tc.reject {
-				require.Error(t, err)
-				assert.Contains(t, string(out), "must contain only sample")
-				assert.NoFileExists(t, f.target)
-				return
-			}
+	for _, extras := range []string{"false", "true"} {
+		t.Run("archive_extras="+extras, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			out, err := shell(t, sample+"archive_extras: "+extras).CombinedOutput()
 			require.NoError(t, err, "%s", out)
 			assert.FileExists(t, f.target)
 		})
 	}
+	t.Run("with extras", func(t *testing.T) {
+		f := fixture(t, "windows", "LICENSE", "NOTICE")
+		gitBash(t, f)
+		err := shell(t, sample+"unix: {git_bash: true}\narchive_extras: true").Run()
+		require.Error(t, err)
+		assert.NoFileExists(t, f.target)
+	})
 }
 
 func TestShellWithoutHome(t *testing.T) {

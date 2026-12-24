@@ -138,18 +138,15 @@ install_release() {
     else
 {{end}}        entries=$(tar -tzf "$archive") || return 1
 {{if .Unix.GitBash}}    fi
-{{end}}{{if .ArchiveExtras}}    nl='
-'
-{{end}}    case "$entries" in
-        "$binary") ;;
-{{if .ArchiveExtras}}        "$binary${nl}LICENSE${nl}NOTICE"|"$binary${nl}NOTICE${nl}LICENSE") ;;
-        "LICENSE${nl}$binary${nl}NOTICE"|"NOTICE${nl}$binary${nl}LICENSE") ;;
-        "LICENSE${nl}NOTICE${nl}$binary"|"NOTICE${nl}LICENSE${nl}$binary") ;;
-{{end}}        *)
-            printf '%s must contain only %s{{if .ArchiveExtras}}, or also LICENSE and NOTICE{{end}}\n' "$filename" "$binary" >&2
-            return 1
-            ;;
-    esac
+{{end}}    expected=$binary
+{{if .ArchiveExtras}}    if [ "$entries" != "$binary" ]; then
+        entries=$(printf '%s\n' "$entries" | LC_ALL=C sort) || return 1
+        expected=$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort) || return 1
+    fi
+{{end}}    if [ "$entries" != "$expected" ]; then
+        printf '%s must contain only %s{{if .ArchiveExtras}}, or also LICENSE and NOTICE{{end}}\n' "$filename" "$binary" >&2
+        return 1
+    fi
 {{if .Unix.GitBash}}    if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
             unzip -q "$archive" "$binary" -d "$tmpdir" || return 1
