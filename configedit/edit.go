@@ -46,7 +46,7 @@ func matchRows(keys []string, old, next []table) []int {
 		matches[i] = -1
 	}
 	// Compare rows by their encoded TOML, which matches NaNs and tells 0.0 from
-	// -0.0, including in nested fields. Pair equal rows in file order.
+	// -0.0, including in nested fields. Prefer the same position among duplicates unless deleting rows.
 	for _, fields := range [][]string{nil, keys} {
 		key := func(row table) string {
 			if len(fields) > 0 {
@@ -76,9 +76,19 @@ func matchRows(keys []string, old, next []table) []int {
 		for i, row := range next {
 			if matches[i] < 0 {
 				k := key(row)
-				if ids := index[k]; len(ids) > 0 {
-					matches[i], used[ids[0]] = ids[0], true
-					index[k] = ids[1:]
+				ids := index[k]
+				for len(ids) > 0 && used[ids[0]] {
+					ids = ids[1:]
+				}
+				index[k] = ids
+				if len(ids) > 0 {
+					j := ids[0]
+					if len(next) >= len(old) && j != i {
+						if _, ok := slices.BinarySearch(ids, i); ok {
+							j = i
+						}
+					}
+					matches[i], used[j] = j, true
 				}
 			}
 		}
@@ -206,7 +216,8 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 	var out bytes.Buffer
 	pos := 0
 	for _, e := range edits {
-		if e.start > len(data) {
+		newSection := e.start > len(data)
+		if newSection {
 			e.start, e.end = len(data), len(data)
 		}
 		out.Write(data[pos:e.start])
@@ -215,6 +226,9 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 			if e.end == len(data) {
 				e.text = strings.TrimSuffix(e.text, nl)
 			}
+		}
+		if newSection {
+			spaceSection(&out, ss, nl, true)
 		}
 		out.WriteString(e.text)
 		pos = e.end
@@ -229,6 +243,22 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 		}
 	}
 	return data, nil
+}
+
+// Follow the last section break, using a blank line by default for new tables.
+func spaceSection(out *bytes.Buffer, ss []statement, nl string, blank bool) {
+	if out.Len() == 0 || bytes.HasSuffix(out.Bytes(), []byte(nl+nl)) {
+		return
+	}
+	for i := len(ss) - 1; i > 0; i-- {
+		if ss[i].kind != unstable.KeyValue {
+			blank = ss[i].lead > ss[i-1].tail
+			break
+		}
+	}
+	if blank {
+		out.WriteString(nl)
+	}
 }
 
 func encodeValue(v any) (string, error) {
@@ -346,6 +376,9 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 			}
 			if out.Len() > 0 && out.Bytes()[out.Len()-1] != '\n' {
 				out.WriteString(nl)
+			}
+			if j < 0 && slot == len(blocks) {
+				spaceSection(&out, ss, nl, len(blocks) == 0)
 			}
 			out.Write(row)
 			if pos < len(data) && !bytes.HasSuffix(row, []byte("\n")) {

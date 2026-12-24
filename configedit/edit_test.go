@@ -85,7 +85,9 @@ func TestSettings(t *testing.T) {
 		{"quoted section", "", func(d doc) { section(d, "agents")["a.b"] = doc{"enabled": true} }, "[agents.\"a.b\"]\nenabled = true\n"},
 		{"quoted key", "[\"web\"]\n\"theme\" = \"system\"", set("web.theme", "dark"), "[\"web\"]\n\"theme\" = 'dark'"},
 		{"dotted child", "[integrations]\ntasks.enabled = false\n", enable, "[integrations]\ntasks.enabled = true\n"},
-		{"missing child", "[integrations]\nother = true\n", enable, "[integrations]\nother = true\n[integrations.tasks]\nenabled = true\n"},
+		{"compact sections", "[a]\nx=1\n[b]\n", font, "[a]\nx=1\n[b]\n[Terminal]\nFont_Size = 14\n"},
+		{"spaced sections", "[a]\r\n\r\n[b]\r\n", font, "[a]\r\n\r\n[b]\r\n\r\n[Terminal]\r\nFont_Size = 14\r\n"},
+		{"missing child", "[integrations]\nother = true\n", enable, "[integrations]\nother = true\n\n[integrations.tasks]\nenabled = true\n"},
 		{"root sibling", "integrations.tasks.endpoint='x'\n[web]\n", enable, "integrations.tasks.endpoint='x'\nintegrations.tasks.enabled = true\n[web]\n"},
 		{"replace basic", "text=\"\"\"\n[web]\n# comment\n\"\"\" # keep\n", set("text", "new"), "text='new' # keep\n"},
 		{"crlf", "[Terminal]\r\nFont_Size=12\r\n", font, "[Terminal]\r\nFont_Size=14\r\n"},
@@ -94,7 +96,7 @@ func TestSettings(t *testing.T) {
 		{"delete and update adjacent settings", "remote_access=true\nrequire_auth=true\n", func(d doc) { delete(d, "remote_access"); d["require_auth"] = false }, "require_auth=false\n"},
 		{"escapes", "path = \"\\e\\x41\"\n", set("auth_token", "new"), "path = \"\\e\\x41\"\nauth_token = 'new'\n"},
 		{"table to value", "[web]\nx=1\n[web.theme] # mine\ndark=true\n", set("web.theme", "dark"), "[web]\nx=1\ntheme = 'dark'\n# mine\n"},
-		{"table to rows", "a=1\n[web]\nx=1\n", set("web", []doc{{"x": 2}}), "a=1\n[[web]]\nx = 2\n"},
+		{"table to rows", "a=1\n[web]\nx=1\n", set("web", []doc{{"x": 2}}), "a=1\n\n[[web]]\nx = 2\n"},
 		{"rows to value", "a=1\n[[web]]\nx=1\n", set("web", []string{"b"}), "a=1\nweb = ['b']\n"},
 		{"header", "\ufeff# title\n\n" + first, set("port", 80), "\ufeff# title\n\nport = 80\n" + first},
 	}
@@ -146,7 +148,8 @@ future = 1_000
 			if sms["sources"] == nil {
 				sms["sources"] = []doc{{"name": "phone", "drive": "work"}}
 			}
-		}, original + "[[synctech_sms.sources]]\ndrive = 'work'\nname = 'phone'\n"},
+		}, original + "\n[[synctech_sms.sources]]\ndrive = 'work'\nname = 'phone'\n"},
+		{"edit first duplicate", a + "# second\n" + a, func(d doc) { d["agents"].([]doc)[0]["extra"] = 2 }, strings.Replace(a, "extra=1", "extra=2", 1) + "# second\n" + a},
 		{"remove last", "[[agents]]\nkey='a'\n", set("agents", []doc{}), ""},
 		{"remove separated", a + middle + env + b, removeA, middle + b},
 		{"edit separated", a + middle + env + b, func(d doc) { d["agents"].([]doc)[0]["env"].(doc)["MODE"] = "new" }, a + middle + "[agents.env]\nMODE='new'\n" + b},
@@ -158,7 +161,7 @@ future = 1_000
 			}
 		}, a + "[[agents]]\nkey = 'c'\n" + b},
 		{"after multiline", action + second, func(d doc) { d["quick_actions"].([]doc)[1]["prompt"] = "new" }, action + strings.Replace(second, "'b'", "'new'", 1)},
-		{"append after disabled", repo + pause + "\n" + middle, add, repo + pause + "[[repos]]\nname = 'd'\nowner = 'acme'\n\n" + middle},
+		{"append after disabled", repo + pause + "\n" + middle, add, repo + pause + "\n[[repos]]\nname = 'd'\nowner = 'acme'\n\n" + middle},
 		{"replace path", "[[repos]]\nrepo_path='acme/one'\nfuture=42\n", func(d doc) { d["repos"].([]doc)[0]["repo_path"] = "acme/two" }, "[[repos]]\nrepo_path='acme/two'\nfuture=42\n"},
 		{"inline edit", "repos=[{Owner='a',Name='b',FutureKey=1,token_env='OLD'}]\n", func(d doc) { d["repos"].([]doc)[0]["token_env"] = "NEW" }, "repos=[{FutureKey = 1, Name = 'b', Owner = 'a', token_env = 'NEW'}]\n"},
 		{"inline append", "repos=[{owner='a',name='b',future=1}]\n", add, "repos=[{future = 1, name = 'b', owner = 'a'}, {name = 'd', owner = 'acme'}]\n"},
@@ -214,9 +217,9 @@ func TestNestedEdits(t *testing.T) {
 func TestInsertions(t *testing.T) {
 	const mixed = "[[agents]]\nkey='a'\n"
 	check(t, []editCase{
-		{"parent first", "", set("server", doc{"command": "new", "env": doc{"K": "v"}}), "[server]\ncommand = 'new'\n[server.env]\nK = 'v'\n"},
+		{"parent first", "", set("server", doc{"command": "new", "env": doc{"K": "v"}}), "[server]\ncommand = 'new'\n\n[server.env]\nK = 'v'\n"},
 		{"no final newline", "[web]\ntheme = \"system\"", set("web.density", "compact"), "[web]\ntheme = \"system\"\ndensity = 'compact'"},
-		{"no final newline on row", "port=1", set("agents", []doc{{"key": "a"}}), "port=1\n[[agents]]\nkey = 'a'\n"},
+		{"no final newline on row", "port=1", set("agents", []doc{{"key": "a"}}), "port=1\n\n[[agents]]\nkey = 'a'\n"},
 		{"last dotted in row", mixed + "env.MODE='old'\n", func(d doc) { delete(section(d["agents"].([]doc)[0], "env"), "MODE") }, mixed},
 	})
 }
