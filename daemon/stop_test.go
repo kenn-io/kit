@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync/atomic"
@@ -100,6 +101,8 @@ func TestStopStaleEndpointWithoutExited(t *testing.T) {
 			assert.Zero(t, requests)
 			if network == daemon.NetworkUnix {
 				require.NoError(t, err)
+				require.NoError(t, os.RemoveAll(filepath.Dir(rec.Address)))
+				require.NoError(t, daemon.Stop(t.Context(), rec, opts), "a daemon can remove its socket folder too")
 			} else {
 				require.ErrorIs(t, err, daemon.ErrDaemonUnreachable)
 			}
