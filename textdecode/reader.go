@@ -86,7 +86,9 @@ func NewReader(src io.Reader, label string, isHTML bool) (io.Reader, string, err
 	return enc.NewDecoder().Reader(src), name, nil
 }
 
-var metaCharset = regexp.MustCompile(`(?i)^(?:[^"]|"[^"]*")*?(?:^|[;\s])charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"';\s]+))`)
+// Only treat an apostrophe as an opening quote at the start of a parameter value.
+// Match the end too, so a missing charset can't cause a retry inside quotes.
+var metaCharset = regexp.MustCompile(`(?i)^(?:=\s*'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^"])*?(?:$|(?:^|[;\s])charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"';\s]+)))`)
 
 // DetermineEncoding also guesses when no declaration exists. Tokenize only
 // the prefix so callers can distinguish that case from an explicit label.
