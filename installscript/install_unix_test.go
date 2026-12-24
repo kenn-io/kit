@@ -197,7 +197,7 @@ func TestShellProfiles(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("ZDOTDIR", t.TempDir())
 	zshrc := filepath.Join(os.Getenv("ZDOTDIR"), ".zshrc")
-	require.NoError(t, os.WriteFile(zshrc, []byte("export PATH=/usr/bin:/bin\n"), 0o600))
+	require.NoError(t, os.WriteFile(zshrc, []byte("export PATH=$EMPTY_PATH\n"), 0o600))
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
 	require.NoError(t, os.WriteFile(f.sums, nil, 0o600))
 	for _, tc := range []struct{ shell, mode, profile, line string }{
@@ -219,10 +219,13 @@ func TestShellProfiles(t *testing.T) {
 			assert.Contains(t, string(data), f.home)
 			assert.NotContains(t, string(out), "startup file")
 			if tc.shell == "zsh" {
-				cmd := exec.CommandContext(t.Context(), "sh", "-c", `. "$HOME/.zshenv"; . "$ZDOTDIR/.zshrc"; command -v sample`)
-				out, err := cmd.CombinedOutput()
-				require.NoError(t, err, "%s", out)
-				assert.Equal(t, f.target, strings.TrimSpace(string(out)))
+				t.Setenv("EMPTY_PATH", t.TempDir())
+				for _, profiles := range []string{`. "$ZDOTDIR/.zshenv"`, `. "$ZDOTDIR/.zshenv"; . "$ZDOTDIR/.zshrc"`} {
+					cmd := exec.CommandContext(t.Context(), "sh", "-c", `PATH=$EMPTY_PATH; `+profiles+`; command -v sample`)
+					out, err := cmd.CombinedOutput()
+					require.NoError(t, err, "%s: %s", profiles, out)
+					assert.Equal(t, f.target, strings.TrimSpace(string(out)), profiles)
+				}
 			}
 		})
 	}
