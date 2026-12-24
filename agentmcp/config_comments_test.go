@@ -21,7 +21,7 @@ func TestDocumentCommentsSurviveRegistration(t *testing.T) {
 		comments []string
 	}{
 		{"toml sections", agentmcp.AgentCodex, `# user preferences
-model = 'example-model' # model note
+model   =    'example-model' # model note
 
 # service description
 [mcp_servers.example] # section note
@@ -36,7 +36,7 @@ MODE = "test" # variable note
 # another service
 [mcp_servers.other]
 command = 'other' # other note
-`, []string{"# user preferences", "# model note", "# service description", "# section note", "# command note", "# argument note", "# final argument note", "# env note", "# variable note", "# another service", "# other note"}},
+`, []string{"# user preferences", "model   =    'example-model' # model note", "# service description", "# section note", "# command note", "# argument note", "# final argument note", "# env note", "# variable note", "# another service", "# other note"}},
 		{"toml inline", agentmcp.AgentCodex, `# user preferences
 model = 'example-model'
 mcp_servers = { example = { command = "old", args = [
