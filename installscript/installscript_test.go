@@ -93,6 +93,22 @@ func powershell(t *testing.T, script []byte) *exec.Cmd {
 	return exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
 }
 
+func TestPowerShellStrictMode(t *testing.T) {
+	f := fixture(t, "windows")
+	t.Setenv("SAMPLE_VERSION", "")
+	script := renderPowerShell(t, sample)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest" {
+			http.Redirect(w, r, "/releases/tag/v1.2.3", http.StatusFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	body := strings.Replace(string(script), "https://github.com/$repo/releases/latest", server.URL+"/latest", 1)
+	out, err := powershell(t, []byte("Set-StrictMode -Version Latest\n"+body)).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.FileExists(t, f.target)
+}
+
 func TestPowerShellPreservesBackup(t *testing.T) {
 	for _, tc := range []struct {
 		name, settings, filename string
