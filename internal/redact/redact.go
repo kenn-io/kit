@@ -9,7 +9,8 @@ import (
 
 var (
 	userInfo = regexp.MustCompile(`://[^\s/?#]*@`)
-	urlWord  = regexp.MustCompile(`\S+://\S+`)
+	// Git puts quotes around a URL, which can contain spaces when it is not valid.
+	urlWord = regexp.MustCompile(`'[^'\n]*://[^'\n]*'|\S+://\S+`)
 )
 
 // Text returns text with the user part of every URL in it replaced.
