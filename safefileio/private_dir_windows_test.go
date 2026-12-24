@@ -291,6 +291,17 @@ func TestValidatePrivateDirRejectsBroadDACL(t *testing.T) {
 	))
 
 	require.Error(ValidatePrivateDir(dir))
+	require.ErrorContains(ValidateTrustedDir(dir), "unexpected principal")
+}
+
+func TestValidateTrustedDirAcceptsInheritedAccess(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "runtime")
+	require.NoError(t, EnsurePrivateDir(parent))
+	dir := filepath.Join(parent, "sockets")
+	require.ErrorIs(t, ValidateTrustedDir(dir), os.ErrNotExist)
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.Error(t, ValidatePrivateDir(dir), "the access list is inherited")
+	require.NoError(t, ValidateTrustedDir(dir))
 }
 
 func TestEnsurePrivateDirRejectsEmptyPath(t *testing.T) {

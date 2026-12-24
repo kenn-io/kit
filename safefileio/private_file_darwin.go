@@ -93,7 +93,7 @@ func validateDarwinACL(file *os.File, allowDeny bool) error {
 		}
 		// Darwin ACL_EXTENDED_DENY is 2; only restrictive entries can pass.
 		if tag != 2 {
-			return errors.New("safefileio: secret parent has an allowing ACL")
+			return errors.New("safefileio: directory has an allowing ACL")
 		}
 		entryID = ^uintptr(0) // Darwin ACL_NEXT_ENTRY is -1.
 	}

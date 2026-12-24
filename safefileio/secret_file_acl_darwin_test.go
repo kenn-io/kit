@@ -47,3 +47,17 @@ func TestSecretParentACLPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateDirACLPolicy(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	require.NoError(t, safefileio.EnsurePrivateDir(dir))
+	require.NoError(t, exec.CommandContext(t.Context(), "chmod", "+a", "everyone deny writeextattr", dir).Run())
+	require.NoError(t, safefileio.ValidatePrivateDir(dir))
+	link := dir + "-link"
+	require.NoError(t, os.Symlink(dir, link))
+	require.NoError(t, safefileio.ValidateTrustedDir(link))
+	require.NoError(t, exec.CommandContext(t.Context(), "chmod", "+a", "everyone allow list,search", dir).Run())
+	require.Error(t, safefileio.ValidatePrivateDir(dir))
+	require.ErrorContains(t, safefileio.ValidateTrustedDir(link), "allowing ACL")
+	require.Error(t, safefileio.EnsurePrivateDir(dir))
+}

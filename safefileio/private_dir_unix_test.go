@@ -114,3 +114,28 @@ func TestOpenCurrentUserFileRejectsNonRegularFile(t *testing.T) {
 	require.Error(err)
 	require.Nil(file)
 }
+
+func TestPrivateDirRejectsSymlinkWithTrailingSlash(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
+	require.NoError(t, os.Mkdir(target, 0o700))
+	require.NoError(t, os.Chmod(target, 0o755)) //nolint:gosec // The folder must not be private yet.
+	require.NoError(t, os.Symlink(target, link))
+	for _, suffix := range []string{"/", "//", "/.", "/./"} {
+		require.ErrorContains(t, safefileio.ValidatePrivateDir(link+suffix), "symlink")
+		require.ErrorContains(t, safefileio.EnsurePrivateDir(link+suffix), "symlink")
+	}
+	info, err := os.Stat(target)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+}
+
+func TestPrivateDirResolvesParentAfterLink(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "release", "current"), 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "project"), 0o700))
+	require.NoError(t, os.Symlink("../release/current", filepath.Join(dir, "project", "current")))
+	require.NoError(t, safefileio.EnsurePrivateDir(filepath.Join(dir, "project", "current")+"/../run/"))
+	require.DirExists(t, filepath.Join(dir, "release", "run"))
+	require.NoDirExists(t, filepath.Join(dir, "project", "run"))
+}
