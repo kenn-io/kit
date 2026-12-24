@@ -48,6 +48,39 @@ func TestShellUpgrade(t *testing.T) {
 	assert.True(t, os.SameFile(before, after))
 }
 
+func TestShellVerifyRejectsDownload(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	out, err := shell(t, sample+`unix:
+  verify: |
+    test -x "$program" || return 1
+    echo "Rejected $version" >&2
+    return 1
+`).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Rejected v1.2.3")
+	assert.NoFileExists(t, f.target)
+}
+
+func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	t.Setenv("SHELL", "/bin/bash")
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	out, err := shell(t, sample+`unix:
+  user_only: true
+  fallback: |
+    install_dir="$HOME/alternate"
+    mkdir "$install_dir" && cp "$program" "$install_dir/sample"
+`).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), "Cannot create "+dir)
+	cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", `source "$HOME/.bashrc"; command -v sample`)
+	out, err = cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Equal(t, filepath.Join(f.home, "alternate", "sample"), strings.TrimSpace(string(out)))
+}
+
 func TestShellOptions(t *testing.T) {
 	out, err := shell(t, allOptions, "-n").CombinedOutput()
 	require.NoError(t, err, "%s", out)

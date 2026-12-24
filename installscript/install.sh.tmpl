@@ -154,6 +154,11 @@ install_release() {
 {{end}}    [ -f "$program" ] && [ ! -L "$program" ] || return 1
     chmod +x "$program" || return 1
 {{if .Unix.Verify}}    verify || return 1
+{{end}}    if ! mkdir -p "$install_dir" 2>/dev/null{{if not .Unix.UserOnly}} && ! sudo mkdir -p "$install_dir"{{end}}; then
+        echo "Cannot create $install_dir" >&2
+        return 1
+    fi
+{{if not .Unix.UserOnly}}    if [ ! -w "$install_dir" ]; then sudo=sudo; fi
 {{end}}    staged=$($sudo mktemp "$install_dir/.$binary.XXXXXX") || return 1
     $sudo cp "$program" "$staged" || return 1
     $sudo chmod 755 "$staged" || return 1
@@ -223,12 +228,7 @@ main() {
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
-{{if not .Unix.UserOnly}}    if ! mkdir -p "$install_dir" 2>/dev/null; then
-        sudo mkdir -p "$install_dir" || fail "Cannot create $install_dir"
-    fi
-    if [ ! -w "$install_dir" ]; then sudo=sudo; fi
-{{else}}    mkdir -p "$install_dir" || fail "Cannot create $install_dir"
-{{end}}    pid= staged=
+    pid= staged=
     tmpdir=$(mktemp -d) || fail "Cannot create a temporary directory"
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM

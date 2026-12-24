@@ -217,10 +217,6 @@ func runInstallScripts(args []string, stdout, stderr io.Writer) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
-	switch strings.ToLower(filepath.Base(*path)) {
-	case "install.sh", "install.ps1":
-		return fmt.Errorf("config %s conflicts with a generated installer", *path)
-	}
 	data, err := os.ReadFile(*path)
 	if err != nil {
 		return err
