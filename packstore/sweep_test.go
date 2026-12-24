@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/pack"
 )
 
 func TestSweepOrphansRemovesOnlyUnreferencedLooseContent(t *testing.T) {
@@ -184,23 +186,30 @@ func sameShardContents(t *testing.T) ([]byte, []byte) {
 func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	interrupt := func(content string) Hash {
-		hash := writeMaintenanceLoose(t, layout, []byte(content))
+	interrupt := func(content string) (hash Hash, claim string) {
+		hash = writeMaintenanceLoose(t, layout, []byte(content))
 		path := layout.LoosePath(hash)
-		aside := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-01")
+		aside := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID())
 		require.NoError(t, os.Mkdir(aside, 0o700))
 		require.NoError(t, os.Rename(path, filepath.Join(aside, "claimed")))
-		return hash
+		return hash, filepath.Join(aside, "claimed")
 	}
-	orphan := interrupt("deleted content")
-	live := interrupt("content that is referenced again")
-	catalog.addLoose(live, layout.LoosePath(live))
-	rewritten := interrupt("content that was written again")
+	live := func(content string) (Hash, string) {
+		hash, claim := interrupt(content)
+		catalog.addLoose(hash, layout.LoosePath(hash))
+		return hash, claim
+	}
+	orphan, orphanClaim := interrupt("deleted content")
+	again, againClaim := live("content that is referenced again")
+	rewritten, rewrittenClaim := live("content that was written again")
 	writeMaintenanceLoose(t, layout, []byte("content that was written again"))
-	catalog.addLoose(rewritten, layout.LoosePath(rewritten))
-	damaged := interrupt("content whose new copy is damaged")
+	damaged, onlyGoodCopy := live("content whose new copy is damaged")
 	require.NoError(t, os.WriteFile(layout.LoosePath(damaged), []byte("damaged"), 0o600))
-	catalog.addLoose(damaged, layout.LoosePath(damaged))
+	replaced, foreign := interrupt("content that another program replaced")
+	require.NoError(t, os.WriteFile(foreign, []byte("foreign"), 0o600))
+	_, claim := interrupt("content in a folder that someone renamed")
+	renamed := filepath.Join(filepath.Dir(claim)+".keep", "claimed")
+	require.NoError(t, os.Rename(filepath.Dir(claim), filepath.Dir(renamed)))
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 
 	stats, err := maintainer.SweepOrphans(t.Context())
@@ -208,9 +217,13 @@ func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats.LooseOrphansRemoved)
 	assert.NoFileExists(t, layout.LoosePath(orphan))
-	assert.FileExists(t, layout.LoosePath(live))
-	left, err := filepath.Glob(filepath.Join(layout.Root(), "*", ".*.remove-*", "claimed"))
-	require.NoError(t, err)
-	require.Len(t, left, 1, "the only good copy stays")
-	assert.Contains(t, left[0], damaged.String())
+	assert.FileExists(t, layout.LoosePath(again))
+	assert.FileExists(t, layout.LoosePath(rewritten))
+	assert.NoFileExists(t, layout.LoosePath(replaced), "unverified content must not go back into the store")
+	for _, gone := range []string{orphanClaim, againClaim, rewrittenClaim} {
+		assert.NoDirExists(t, filepath.Dir(gone))
+	}
+	for _, kept := range []string{onlyGoodCopy, foreign, renamed} {
+		assert.FileExists(t, kept)
+	}
 }
