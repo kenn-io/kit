@@ -160,11 +160,12 @@ function Install-{{.Name}} {
 {{if .PinnedRelease}}    if ($env:{{.Prefix}}_RELEASE_BASE_URL) { $baseUrl = $env:{{.Prefix}}_RELEASE_BASE_URL.TrimEnd('/') }
 {{end}}{{if .Windows.Arm64Emulation}}    if ($architecture -eq 'arm64') {
         try {
-            Invoke-WebRequestCompat -Uri "$baseUrl/{{.Name}}_${versionNumber}_windows_arm64.zip" -Method Head | Out-Null
+            $probe = Invoke-WebRequestCompat -Uri "$baseUrl/{{.Name}}_${versionNumber}_windows_arm64.zip" -Method Head
+            $native = $probe.StatusCode -ge 200 -and $probe.StatusCode -lt 300
         } catch {
-            if ($_.Exception.Response.StatusCode -ne 404) { throw }
-            $architecture = 'amd64'
+            $native = $false
         }
+        if (-not $native) { $architecture = 'amd64' }
     }
 {{end}}    $archiveName = "{{.Name}}_${versionNumber}_windows_${architecture}.zip"
     $temporaryDirectory = Join-Path ([IO.Path]::GetTempPath()) "{{.Name}}-install-$([guid]::NewGuid())"

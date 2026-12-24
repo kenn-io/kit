@@ -61,6 +61,28 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestPowerShellArmProbeFailure(t *testing.T) {
+	ps := "powershell.exe"
+	if runtime.GOOS != "windows" {
+		ps = "pwsh"
+		if _, err := exec.LookPath(ps); err != nil {
+			t.Skip("PowerShell unavailable")
+		}
+	}
+	f := fixtureArch(t, "windows", "amd64")
+	_, script, err := installscript.Render([]byte(allOptions))
+	require.NoError(t, err)
+	body := strings.Replace(string(script), "function Get-Architecture {", "function Get-Architecture { return 'arm64';", 1)
+	body = strings.Replace(body, "return Invoke-WebRequest @parameters", "if ($Method -eq 'Head') { Write-Host 'Probe timed out'; throw 'timeout' }; return Invoke-WebRequest @parameters", 1)
+	path := filepath.Join(t.TempDir(), "install.ps1")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	cmd := exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), "Probe timed out")
+	require.FileExists(t, f.target)
+}
+
 func TestRenderInvalidPrefix(t *testing.T) {
 	for _, name := range []string{"my-app", "2app"} {
 		sh, ps, err := installscript.Render([]byte(strings.Replace(sample, "sample", name, 1)))
@@ -86,6 +108,11 @@ type installerFixture struct {
 
 func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
 	t.Helper()
+	return fixtureArch(t, goos, runtime.GOARCH, zipExtras...)
+}
+
+func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installerFixture {
+	t.Helper()
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
 	t.Setenv("SAMPLE_INSTALL_DIR", dir)
@@ -98,10 +125,10 @@ func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
 	require.NoError(t, err)
 	var archive bytes.Buffer
 	name := "sample"
-	platform := goos + "_" + runtime.GOARCH + ".tar.gz"
+	platform := goos + "_" + arch + ".tar.gz"
 	if goos == "windows" {
 		name += ".exe"
-		platform = "windows_" + runtime.GOARCH + ".zip"
+		platform = "windows_" + arch + ".zip"
 		z := zip.NewWriter(&archive)
 		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
 		require.NoError(t, err)

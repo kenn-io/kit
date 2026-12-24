@@ -83,6 +83,17 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	assert.Equal(t, filepath.Join(f.home, "alternate", "sample"), strings.TrimSpace(string(out)))
 }
 
+func TestShellNotExecutable(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "chmod"), []byte("#!/bin/sh\n/bin/chmod -x \"$2\"\n"), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Missing or not executable: "+f.target)
+	assert.NotContains(t, string(out), "Installed sample")
+}
+
 func TestShellClash(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	f.clash(t, shell(t, allOptions))

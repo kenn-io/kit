@@ -265,6 +265,8 @@ Installation failed. See https://github.com/{{.Repo}}/releases for available bui
 INSTALL_FAILURE
         exit 1
     fi
+    dest="$install_dir/$binary"
+    [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed {{.Name}} in %s\n' "$install_dir"
     configure_path
     cat <<'INSTALL_NEXT'
