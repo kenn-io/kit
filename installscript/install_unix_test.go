@@ -95,7 +95,9 @@ func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 
 func TestShellTempDirFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
-	t.Setenv("TMPDIR", filepath.Join(f.home, "missing"))
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "mktemp"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	out, err := shell(t, sample).CombinedOutput()
 	require.Error(t, err)
 	assert.Contains(t, string(out), "Installation failed.")
