@@ -318,7 +318,9 @@ func IsStopWord(word string) bool {
 
 // SplitUnspaced separates one unquoted field into ordinary words and literal
 // substrings. Fields without unspaced text are returned unchanged. Otherwise,
-// only leftover brackets, quotes, and sentence punctuation are dropped.
+// only leftover brackets, quotes, and sentence punctuation are dropped. Both
+// results can be empty, as for a lone Khmer mark "។", and callers must treat
+// that as matching nothing.
 func SplitUnspaced(field string) (ordinary, unspaced []string) {
 	if field == "" {
 		return nil, nil
