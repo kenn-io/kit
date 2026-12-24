@@ -29,7 +29,13 @@ func isQuestionWord(word string) bool {
 	if IsStopWord(word) {
 		return false
 	}
-	switch strings.TrimSuffix(strings.TrimSuffix(word, "'s"), "’s") {
+	if i := strings.IndexAny(word, "'’"); i >= 0 {
+		switch word[i:] {
+		case "'s", "’s", "'d", "’d", "'re", "’re", "'ll", "’ll", "'ve", "’ve":
+			word = word[:i]
+		}
+	}
+	switch word {
 	case "what", "when", "where", "who", "whom", "whose", "which", "why", "how",
 		"was", "were", "did", "have", "has", "had", "much", "many",
 		"whats", "whens", "wheres", "whos", "whys", "hows":

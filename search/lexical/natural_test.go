@@ -26,6 +26,7 @@ func TestPrepareNatural(t *testing.T) {
 		{"café v2", []string{"café", "v2"}, `"café" OR "v2"`, nil},
 		{"The invoice", []string{"invoice"}, "", nil},
 		{"When is the closing scheduled?", []string{"closing", "scheduled"}, "", nil},
+		{"Where'd the invoice go?", []string{"invoice", "go"}, "", nil},
 		{"What’s the total amount due?", []string{"total", "amount", "due"}, "", nil},
 		{"Whats the total amount due?", []string{"total", "amount", "due"}, "", nil},
 		{"who was it", []string{"who", "was"}, "", nil},
