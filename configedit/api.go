@@ -30,8 +30,8 @@ type Rules struct {
 //
 // Keys match exactly. A list of tables is a []map[string]any, whether written
 // as [[sections]] or inline. Setting it to an empty []map[string]any removes
-// it. An empty table that change adds is not written. Reordering existing
-// sections is unsupported.
+// it. Edit skips empty tables added to existing tables. Reordering
+// existing sections is unsupported.
 func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]byte, error) {
 	bom, data := splitBOM(data)
 	var raw table

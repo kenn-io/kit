@@ -142,6 +142,12 @@ future = 1_000
 			d["repos"] = append(rows, doc{"owner": "acme", "name": "d"})
 		}
 	}
+	insert := func(d doc) {
+		rows := d["agents"].([]doc)
+		if len(rows) == 2 {
+			d["agents"] = []doc{rows[0], {"key": "c"}, rows[1]}
+		}
+	}
 	check(t, []editCase{
 		{"add source after disabled entries", original, func(d doc) {
 			sms := section(d, "synctech_sms")
@@ -154,12 +160,10 @@ future = 1_000
 		{"remove separated", a + middle + env + b, removeA, middle + b},
 		{"edit separated", a + middle + env + b, func(d doc) { d["agents"].([]doc)[0]["env"].(doc)["MODE"] = "new" }, a + middle + "[agents.env]\nMODE='new'\n" + b},
 		{"survivor", a + b, func(d doc) { removeA(d); d["agents"].([]doc)[0]["command"] = []string{"new"} }, strings.Replace(b, "['b']", "['new']", 1)},
-		{"insert between", a + b, func(d doc) {
-			rows := d["agents"].([]doc)
-			if len(rows) == 2 {
-				d["agents"] = []doc{rows[0], {"key": "c"}, rows[1]}
-			}
-		}, a + "[[agents]]\nkey = 'c'\n" + b},
+		{"rename with empty table", "[[agents]]\nkey='a'\nempty = {}\n", func(d doc) { d["agents"].([]doc)[0]["key"] = "b" }, "[[agents]]\nempty = {}\nkey = 'b'\n"},
+		{"make duplicates identical", "[[agents]]\nkey='a'\nx=1\n[[agents]]\nkey='a'\nx=2\n", func(d doc) { d["agents"].([]doc)[0]["x"] = 2 }, "[[agents]]\nkey='a'\nx=2\n[[agents]]\nkey='a'\nx=2\n"},
+		{"insert between", a + b, insert, a + "[[agents]]\nkey = 'c'\n" + b},
+		{"insert between spaced rows", a + "\n" + b, insert, a + "\n[[agents]]\nkey = 'c'\n\n" + b},
 		{"after multiline", action + second, func(d doc) { d["quick_actions"].([]doc)[1]["prompt"] = "new" }, action + strings.Replace(second, "'b'", "'new'", 1)},
 		{"append after disabled", repo + pause + "\n" + middle, add, repo + pause + "\n[[repos]]\nname = 'd'\nowner = 'acme'\n\n" + middle},
 		{"replace path", "[[repos]]\nrepo_path='acme/one'\nfuture=42\n", func(d doc) { d["repos"].([]doc)[0]["repo_path"] = "acme/two" }, "[[repos]]\nrepo_path='acme/two'\nfuture=42\n"},

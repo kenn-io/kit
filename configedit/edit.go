@@ -44,6 +44,9 @@ func matchRows(keys []string, old, next []table) []int {
 	matches := make([]int, len(next))
 	for i := range matches {
 		matches[i] = -1
+		if len(next) >= len(old) && i < len(old) && equal(old[i], next[i]) {
+			matches[i], used[i] = i, true
+		}
 	}
 	// Compare rows by their encoded TOML, which matches NaNs and tells 0.0 from
 	// -0.0, including in nested fields. Prefer the same position among duplicates unless deleting rows.
@@ -76,18 +79,9 @@ func matchRows(keys []string, old, next []table) []int {
 		for i, row := range next {
 			if matches[i] < 0 {
 				k := key(row)
-				ids := index[k]
-				for len(ids) > 0 && used[ids[0]] {
-					ids = ids[1:]
-				}
-				index[k] = ids
-				if len(ids) > 0 {
+				if ids := index[k]; len(ids) > 0 {
 					j := ids[0]
-					if len(next) >= len(old) && j != i {
-						if _, ok := slices.BinarySearch(ids, i); ok {
-							j = i
-						}
-					}
+					index[k] = ids[1:]
 					matches[i], used[j] = j, true
 				}
 			}
@@ -179,7 +173,7 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 			if a == nil && b == nil {
 				continue
 			}
-			if isTable && (wasTable || a == nil) {
+			if isTable && (wasTable || a == nil && (before != nil || len(nextTable) > 0)) {
 				if err := collect(key, oldTable, nextTable, changes(oldTable, nextTable)); err != nil {
 					return err
 				}
@@ -377,7 +371,7 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 			if out.Len() > 0 && out.Bytes()[out.Len()-1] != '\n' {
 				out.WriteString(nl)
 			}
-			if j < 0 && slot == len(blocks) {
+			if (j < 0 && slot == len(blocks)) || (i > 0 && matches[i-1] < 0) {
 				spaceSection(&out, ss, nl, len(blocks) == 0)
 			}
 			out.Write(row)
