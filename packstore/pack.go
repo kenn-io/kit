@@ -1642,30 +1642,36 @@ func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirNam
 		return failed(err)
 	}
 	defer func() { _ = pin.Close() }()
-	// The open pin keeps the file's identity from being reused.
-	unchanged := func() bool {
+	// An open pin keeps the file's identity from being reused.
+	stillAt := func(pin identityPin, path string) bool {
 		verified, pinErr := pin.Stat()
-		current, err := snapshotPathIdentity(aside)
+		current, err := snapshotPathIdentity(path)
 		return pinErr == nil && err == nil && os.SameFile(verified, current)
 	}
 	if live {
 		if _, err := snapshotPathIdentity(path); errors.Is(err, fs.ErrNotExist) {
-			if !unchanged() {
+			if !stillAt(pin, aside) {
 				return 0, 0, nil
 			}
 			if err := publishLooseFile(aside, path); errors.Is(err, fs.ErrExist) {
 				return 0, 0, nil
 			} else if err != nil {
+				// A packed or compressed copy can still serve the content.
+				if _, _, readErr := m.store.ReadBounded(ctx, hash, m.limits.BlobBytes); readErr == nil {
+					return 0, 0, nil
+				}
 				return 0, 0, fmt.Errorf("packstore: put back content of an interrupted removal from %s: %w", aside, err)
 			}
 		} else if err != nil {
 			return 0, 0, nil
-		} else if copyPin, err := verify(path); err != nil || copyPin.Close() != nil {
+		} else if copyPin, err := verify(path); err != nil {
+			return 0, 0, nil
+		} else if intact := stillAt(copyPin, path); copyPin.Close() != nil || !intact {
 			return 0, 0, nil
 		}
 	}
 	// After a publish that had to rename, the next sweep removes the empty folder.
-	if !unchanged() {
+	if !stillAt(pin, aside) {
 		return 0, 0, nil
 	}
 	if err := removeLooseCanonicalFile(aside); err != nil && !errors.Is(err, fs.ErrNotExist) {

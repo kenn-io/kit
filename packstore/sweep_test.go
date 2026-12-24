@@ -232,7 +232,8 @@ func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 func TestSweepOrphansReportsContentItCannotPutBack(t *testing.T) {
 	layout := layoutForStoreTest(t)
 	catalog := newMaintenanceCatalog()
-	hash := writeMaintenanceLoose(t, layout, []byte("content that is referenced again"))
+	content := []byte(strings.Repeat("content that is referenced again", 100))
+	hash := writeMaintenanceLoose(t, layout, content)
 	path := layout.LoosePath(hash)
 	catalog.addLoose(hash, path)
 	claim := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID(), "claimed")
@@ -242,9 +243,25 @@ func TestSweepOrphansReportsContentItCannotPutBack(t *testing.T) {
 	t.Cleanup(func() { publishLooseFile = originalPublish })
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 
-	publishLooseFile = func(string, string) error { return fs.ErrPermission }
-	_, err := maintainer.SweepOrphans(t.Context())
+	loose, err := NewLooseStore(layout)
+	require.NoError(t, err)
+	refuse := func(string, string) error { return fs.ErrPermission }
+
+	publishLooseFile = refuse
+	_, err = maintainer.SweepOrphans(t.Context())
 	require.ErrorIs(t, err, fs.ErrPermission)
+	require.FileExists(t, claim)
+
+	// A compressed copy serves the content, so nothing is lost.
+	publishLooseFile = originalPublish
+	_, err = loose.WriteBytes(t.Context(), content, WriteOptions{
+		Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: true},
+	})
+	require.NoError(t, err)
+	require.FileExists(t, layout.CompressedLoosePath(hash))
+	publishLooseFile = refuse
+	_, err = maintainer.SweepOrphans(t.Context())
+	require.NoError(t, err)
 	require.FileExists(t, claim)
 
 	// Another program replaces the file while the sweep puts the content back.
