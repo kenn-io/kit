@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pathresolve"
+	"go.kenn.io/kit/safefileio"
 )
 
 // InstallOptions registers one caller-owned server name. A same-named entry is
@@ -173,7 +174,7 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 		}
 		published = err
 	}
-	if result.Changed {
+	if result.Changed || result.literalCredential && !isPrivate(result.ConfigPath) {
 		preserveMode := !result.literalCredential
 		if err := writeConfig(result.ConfigPath, result.Data, preserveMode, writeFile); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
@@ -197,6 +198,15 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 		return result, err
 	}
 	return result, published
+}
+
+func isPrivate(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	return safefileio.ValidatePrivateCurrentUserFile(file) == nil
 }
 
 func writeConfig(path string, data []byte, preserveMode bool, writeFile atomicWriter) error {

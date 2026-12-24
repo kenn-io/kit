@@ -174,7 +174,7 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 // reference.
 func entryHasLiteralCredential(entry map[string]any) bool {
 	for _, key := range []string{"url", "httpUrl"} {
-		if raw, ok := entry[key].(string); ok && hasURLUser(raw) {
+		if raw, ok := entry[key].(string); ok && urlHasCredential(raw) {
 			return true
 		}
 	}
@@ -197,12 +197,24 @@ func entryHasLiteralCredential(entry map[string]any) bool {
 	return false
 }
 
-func hasURLUser(value string) bool {
+// urlHasCredential reports whether value is a URL with a user part or with a
+// literal secret in its query, such as ?api_key=secret.
+func urlHasCredential(value string) bool {
 	u, err := url.Parse(value)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return false
 	}
-	return u.User != nil
+	if u.User != nil {
+		return true
+	}
+	for name, values := range u.Query() {
+		for _, value := range values {
+			if value != "" && !isPureEnvRef(value) && credentialName.MatchString(name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // credentialName matches header and environment variable names that usually
@@ -216,7 +228,7 @@ func isLiteralCredential(name, value string) bool {
 	if trimmed == "" || isPureEnvRef(trimmed) {
 		return false
 	}
-	return credentialName.MatchString(name) || hasURLUser(trimmed) ||
+	return credentialName.MatchString(name) || urlHasCredential(trimmed) ||
 		strings.HasPrefix(strings.ToLower(trimmed), "bearer ")
 }
 

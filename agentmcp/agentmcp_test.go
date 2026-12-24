@@ -211,7 +211,7 @@ func TestInstall(t *testing.T) {
 			ConfigPath: purePath,
 			Name:       "example",
 			Server: agentmcp.Server{
-				URL:     "https://example.com/mcp",
+				URL:     "https://example.com/mcp?mode=fast&token=${API_TOKEN}",
 				Headers: map[string]string{"Authorization": "Bearer ${API_TOKEN}"},
 			},
 		})
@@ -240,11 +240,21 @@ func TestInstall(t *testing.T) {
 			"environment": {Command: "example", Env: map[string]string{"GITHUB_TOKEN": "literal-secret"}},
 			"URL":         {Command: "example", Env: map[string]string{"DATABASE": "postgres://alice:literal-secret@localhost/db"}},
 			"header":      {URL: "https://example.com/mcp", Headers: map[string]string{"X-API-Key": "literal-secret"}},
+			"query":       {URL: "https://example.com/mcp?mode=fast&api_key=literal-secret"},
 		} {
 			path := filepath.Join(t.TempDir(), "config.json")
 			require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{}}`), 0o640))
-			_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: server})
+			opts := agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: server}
+			_, err := agentmcp.Install(agentmcp.AgentClaude, opts)
 			require.NoError(t, err, name)
+			assertPrivateConfigFile(t, path)
+
+			if runtime.GOOS != "windows" {
+				require.NoError(t, os.Chmod(path, 0o640))
+			}
+			result, err := agentmcp.Install(agentmcp.AgentClaude, opts)
+			require.NoError(t, err, name)
+			assert.False(t, result.Changed)
 			assertPrivateConfigFile(t, path)
 		}
 	})
