@@ -318,7 +318,7 @@ func IsStopWord(word string) bool {
 
 // SplitUnspaced separates one unquoted field into ordinary words and literal
 // substrings. Fields without unspaced text are returned unchanged. Otherwise,
-// pieces with no letter or number are dropped.
+// only leftover brackets, quotes, and sentence punctuation are dropped.
 func SplitUnspaced(field string) (ordinary, unspaced []string) {
 	if field == "" {
 		return nil, nil
@@ -329,7 +329,7 @@ func SplitUnspaced(field string) (ordinary, unspaced []string) {
 
 	const brackets = "\"'“”‘’「」『』《》〈〉【】（）()[]"
 	add := func(word string) {
-		if !hasLetterOrNumber(word) {
+		if strings.Trim(word, brackets+".:!?…．｡") == "" {
 			return
 		}
 		if ContainsUnspaced(word) {
