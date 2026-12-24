@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -15,6 +16,7 @@ func EnsurePrivateDir(path string) error {
 	if path == "" {
 		return errors.New("path is empty")
 	}
+	path = filepath.Clean(path) // Lstat follows a link before a slash.
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symlink", path)
@@ -69,7 +71,7 @@ func EnsurePrivateDir(path string) error {
 			return fmt.Errorf("%s is a symlink", path)
 		}
 	}
-	return nil
+	return validateDirAccess(path)
 }
 
 // EnsurePrivateDirShallow creates and secures path like EnsurePrivateDir.
@@ -83,6 +85,7 @@ func ValidatePrivateDir(path string) error {
 	if path == "" {
 		return errors.New("path is empty")
 	}
+	path = filepath.Clean(path) // Lstat follows a link before a slash.
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -103,7 +106,7 @@ func ValidatePrivateDir(path string) error {
 	if info.Mode().Perm() != 0o700 {
 		return fmt.Errorf("%s is not mode 0700", path)
 	}
-	return nil
+	return validateDirAccess(path)
 }
 
 // ValidatePrivateDirForWrite is unsupported outside Windows.

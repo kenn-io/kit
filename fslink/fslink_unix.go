@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"syscall"
 )
 
@@ -38,19 +39,17 @@ func linkDir(target, link string) (Kind, error) {
 }
 
 func openFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
-	file, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, perm)
-	if err != nil {
-		return nil, linkOpenError(path, err)
+	// A slash after a link opens its target despite O_NOFOLLOW.
+	if trimmed := strings.TrimRight(path, "/"); trimmed != path && trimmed != "" {
+		path = trimmed
+		flag |= syscall.O_DIRECTORY
 	}
-	return file, nil
+	return openNoFollow(path, flag, perm)
 }
 
-// openDirPath opens the directory at path without following a link in its
-// final component. O_DIRECTORY fails on a FIFO before the open could wait
-// for a writer.
-func openDirPath(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if errors.Is(err, syscall.ENOTDIR) {
+func openNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error) {
+	file, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, perm)
+	if flag&syscall.O_DIRECTORY != 0 && errors.Is(err, syscall.ENOTDIR) {
 		// Some kernels check O_DIRECTORY before O_NOFOLLOW; report a link
 		// as a link.
 		if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&fs.ModeSymlink != 0 {
@@ -61,6 +60,13 @@ func openDirPath(path string) (*os.File, error) {
 		return nil, linkOpenError(path, err)
 	}
 	return file, nil
+}
+
+// openDirPath opens the directory at path without following a link in its
+// final component. O_DIRECTORY fails on a FIFO before the open could wait
+// for a writer.
+func openDirPath(path string) (*os.File, error) {
+	return openNoFollow(path, syscall.O_RDONLY|syscall.O_DIRECTORY, 0)
 }
 
 func openRegular(path string) (*os.File, error) {

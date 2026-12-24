@@ -114,3 +114,15 @@ func TestOpenCurrentUserFileRejectsNonRegularFile(t *testing.T) {
 	require.Error(err)
 	require.Nil(file)
 }
+
+func TestPrivateDirRejectsSymlinkWithTrailingSlash(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	require.NoError(t, os.Symlink(target, link))
+	require.ErrorContains(t, safefileio.ValidatePrivateDir(link+"/"), "symlink")
+	require.ErrorContains(t, safefileio.EnsurePrivateDir(link+"/"), "symlink")
+	info, err := os.Stat(target)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+}

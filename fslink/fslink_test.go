@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -504,4 +505,21 @@ func assertFileContent(t *testing.T, path, want string) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, want, string(data))
+}
+
+func TestOpenFileRefusesFolderLinkWithTrailingSlash(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs privileges on Windows")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "target"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "file"), nil, 0o600))
+	require.NoError(t, os.Symlink("target", filepath.Join(dir, "link")))
+	_, err := fslink.OpenFile(filepath.Join(dir, "link")+"/", os.O_RDONLY, 0)
+	require.ErrorIs(t, err, fslink.ErrIsLink)
+	_, err = fslink.OpenFile(filepath.Join(dir, "file")+"/", os.O_RDONLY, 0)
+	require.Error(t, err, "a slash asks for a folder")
+	file, err := fslink.OpenFile(filepath.Join(dir, "target")+"/", os.O_RDONLY, 0)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 }
