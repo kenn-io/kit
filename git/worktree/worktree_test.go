@@ -1138,12 +1138,14 @@ func TestCreateSkipsHooksFromConfig(t *testing.T) {
 	t.Parallel()
 	repo := gittest.NewRepoWithCommit(t)
 	marker := filepath.Join(t.TempDir(), "ran")
-	repo.Config("hook.mark.x.command", "touch "+filepath.ToSlash(marker))
+	repo.Config("hook.mark.x.command", "touch '"+filepath.ToSlash(marker)+"'")
 	repo.Config("hook.mark.x.event", "post-checkout")
+	repo.Run("checkout", "-b", "other")
+	if os.Remove(marker) != nil {
+		t.Skip("this Git does not run hooks from its configuration")
+	}
 	newTestWorktree(t, repo, Options{})
 	assert.NoFileExists(t, marker)
-	repo.Run("checkout", "-b", "other")
-	assert.FileExists(t, marker, "Git itself runs the hook")
 }
 
 func TestCapturePatchLeavesOutGloballyIgnoredFiles(t *testing.T) {

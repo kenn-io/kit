@@ -301,6 +301,7 @@ func formatQuotedPaths(paths []string) string {
 // Files that the user's own core.excludesFile ignores stay out, as in git status.
 // Other user and system configuration, such as filters, does not apply.
 func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
+	original := w
 	runner, err := forwardUserConfig(ctx, w.runner, w.Dir, "path", "core.excludesFile")
 	if err != nil {
 		return "", err
@@ -320,7 +321,8 @@ func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 		return "", err
 	}
 	// Only a staged submodule without a conflict reports its uncommitted files.
-	if err := w.checkSubmodulesClean(ctx); err != nil {
+	// The forwarded setting would replace a submodule's own ignore file here.
+	if err := original.checkSubmodulesClean(ctx); err != nil {
 		return "", err
 	}
 	diff, err := w.diffStaged(ctx, "-p", "--binary")
@@ -706,6 +708,10 @@ func forwardUserConfig(ctx context.Context, runner gitcmd.Runner, dir, valueType
 		}
 	}
 	for _, key := range keys {
+		// The repository's own setting, or the caller's, comes first.
+		if _, err := runner.Output(ctx, dir, "config", "--get", key); err == nil {
+			continue
+		}
 		out, err := user.Output(ctx, dir, "config", "--type="+valueType, "--get", key)
 		if gitcmd.IsExitCode(err, 1) {
 			continue
@@ -713,7 +719,7 @@ func forwardUserConfig(ctx context.Context, runner gitcmd.Runner, dir, valueType
 		if err != nil {
 			return runner, fmt.Errorf("read %s: %w", key, err)
 		}
-		runner = runner.WithConfig(key, strings.TrimSpace(string(out)))
+		runner = runner.WithConfig(key, strings.TrimRight(string(out), "\r\n"))
 	}
 	return runner, nil
 }
