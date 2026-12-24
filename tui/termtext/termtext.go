@@ -98,10 +98,11 @@ func isStringEscape(seq string) bool {
 }
 
 // isTerminatedString reports whether seq is a string escape with its end mark.
-// Only such a sequence may span lines.
+// Only such a sequence may span lines. The one-byte mark 0x9c does not count: in
+// UTF-8 it is part of another character, such as a curly quote.
 func isTerminatedString(seq string) bool {
-	return isStringEscape(seq) &&
-		(strings.HasSuffix(seq, "\a") || strings.HasSuffix(seq, "\x1b\\") || strings.HasSuffix(seq, "\u009c") || strings.HasSuffix(seq, "\x9c"))
+	return isStringEscape(seq) && (strings.HasSuffix(seq, "\x1b\\") || strings.HasSuffix(seq, "\u009c") ||
+		ansi.HasOscPrefix(seq) && strings.HasSuffix(seq, "\a"))
 }
 
 func isSGR(seq string, state byte) bool {

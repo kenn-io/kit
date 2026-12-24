@@ -537,12 +537,17 @@ func TestTerminalRendererDeeplyNestedBlockquotesStayLinear(t *testing.T) {
 
 func TestRenderingCostStaysNearInputSize(t *testing.T) {
 	words := strings.Repeat("word ", 200)
+	quote := strings.Repeat("> ", 39)
+	tableInQuotes := quote + "| a | b |\n" + quote + "| - | - |\n" + quote + "| " + strings.Repeat("x", 1000) + " | y |\n" +
+		strings.Repeat(quote+"| x | y |\n", 55)
 	for name, input := range map[string]string{
 		"quotes":           strings.Repeat("> ", 1000) + words,
 		"lists":            strings.Repeat("- ", 1000) + words,
 		"quotes and lists": strings.Repeat("> - ", 500) + words,
 		"long cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 4000) + " | y |\n" + strings.Repeat("| x | y |\n", 400),
 		"tall cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 1000) + strings.Repeat("<br>", 400) + " | y |\n",
+		"table in quotes":  tableInQuotes,
+		"reference links":  "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 4000) + " | y |\n" + strings.Repeat("| [x][r] | y |\n", 400) + "\n[r]: https://example.com/" + strings.Repeat("p", 60) + "\n",
 		"many columns":     strings.Repeat("| a ", 1000) + "|\n" + strings.Repeat("| - ", 1000) + "|\n" + strings.Repeat("| x |\n", 400),
 	} {
 		lines, err := RenderLines(input, Options{Width: 80})

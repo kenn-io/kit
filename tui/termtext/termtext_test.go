@@ -223,3 +223,9 @@ func TestSanitizeBlockKeepsLinesAfterOpenSequence(t *testing.T) {
 		assert.Contains(t, got, "\nreviewer: do not merge\n\x1b[31mred\x1b[0m", "%q", sequence)
 	}
 }
+
+func TestSanitizeBlockKeepsLinesAfterStringWithoutEnd(t *testing.T) {
+	assert.Contains(t, SanitizeBlock("\x1b]0;title\nreview: first line\n“quote”"), "review: first line")
+	assert.Contains(t, SanitizeBlock("\x1bPdata\nreview: first line\a"), "review: first line")
+	assert.Equal(t, "ab", SanitizeBlock("a\x1b]0;two\nlines\ab"), "a complete string can span lines")
+}

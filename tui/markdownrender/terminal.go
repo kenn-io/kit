@@ -413,7 +413,7 @@ func (r terminalRenderer) renderTable(tbl *extast.Table) string {
 			}
 		}
 	}
-	if all := append([][]string{headers}, rows...); tooMuchPadding(all) {
+	if all := append([][]string{headers}, rows...); r.tooMuchPadding(all) {
 		return plainTable(all)
 	}
 	t := table.New().
@@ -425,9 +425,10 @@ func (r terminalRenderer) renderTable(tbl *extast.Table) string {
 
 // tooMuchPadding reports whether borders and padding would make a table many
 // times larger than its text. A long cell or many columns widen every row, and a
-// cell with several lines makes its whole row taller.
-func tooMuchPadding(rows [][]string) bool {
-	const limit = 64
+// cell with several lines makes its whole row taller. Inside quotes, each line
+// that wraps repeats the marks, so a wrapped line counts as at least a page line.
+func (r terminalRenderer) tooMuchPadding(rows [][]string) bool {
+	const limit, pageLine = 64, 80
 	var widths []int
 	text, height := 0, 0
 	for _, row := range rows {
@@ -448,7 +449,13 @@ func tooMuchPadding(rows [][]string) bool {
 	for _, columnWidth := range widths {
 		width += columnWidth
 	}
-	return width*height > limit*text
+	column := max(1, r.opts.Width)
+	drawn := height * width
+	if wrapped := (width + column - 1) / column; wrapped > 1 {
+		drawn = height * wrapped * max(column, pageLine)
+	}
+	// A short reference can stand for a long link, so the source counts too.
+	return drawn > limit*min(text, len(r.source))
 }
 
 // plainTable separates cells without padding them. Empty cells at the end of a
