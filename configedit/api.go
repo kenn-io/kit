@@ -75,7 +75,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 			return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(dup.path))
 		}
 	}
-	out, err := rules.editTOML(data, nil, old, next)
+	out, err := rules.editTOML(bytes.Clone(data), nil, old, next)
 	if err != nil {
 		return nil, err
 	}
