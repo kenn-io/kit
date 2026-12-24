@@ -180,3 +180,37 @@ func sameShardContents(t *testing.T) ([]byte, []byte) {
 		seen[shard] = content
 	}
 }
+
+func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	interrupt := func(content string) Hash {
+		hash := writeMaintenanceLoose(t, layout, []byte(content))
+		path := layout.LoosePath(hash)
+		aside := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-01")
+		require.NoError(t, os.Mkdir(aside, 0o700))
+		require.NoError(t, os.Rename(path, filepath.Join(aside, "claimed")))
+		return hash
+	}
+	orphan := interrupt("deleted content")
+	live := interrupt("content that is referenced again")
+	catalog.addLoose(live, layout.LoosePath(live))
+	rewritten := interrupt("content that was written again")
+	writeMaintenanceLoose(t, layout, []byte("content that was written again"))
+	catalog.addLoose(rewritten, layout.LoosePath(rewritten))
+	damaged := interrupt("content whose new copy is damaged")
+	require.NoError(t, os.WriteFile(layout.LoosePath(damaged), []byte("damaged"), 0o600))
+	catalog.addLoose(damaged, layout.LoosePath(damaged))
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+
+	stats, err := maintainer.SweepOrphans(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.LooseOrphansRemoved)
+	assert.NoFileExists(t, layout.LoosePath(orphan))
+	assert.FileExists(t, layout.LoosePath(live))
+	left, err := filepath.Glob(filepath.Join(layout.Root(), "*", ".*.remove-*", "claimed"))
+	require.NoError(t, err)
+	require.Len(t, left, 1, "the only good copy stays")
+	assert.Contains(t, left[0], damaged.String())
+}

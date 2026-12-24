@@ -112,6 +112,10 @@ type Repo struct {
 // directory that already contains a repository config.
 func Init(root string) (*Repo, error) {
 	if _, err := os.Stat(filepath.Join(root, repoConfigName)); err == nil {
+		data, err := readBoundedFile(filepath.Join(root, repoConfigName), maxRepoConfigBytes)
+		if err == nil && !strings.Contains(string(data), "repo_id") {
+			return nil, fmt.Errorf("backup: %s holds a %s that is not from a backup repository; choose an empty folder", root, repoConfigName)
+		}
 		return nil, fmt.Errorf("backup: repository already initialized at %s",
 			root)
 	}

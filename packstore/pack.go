@@ -1546,6 +1546,11 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 		if err != nil {
 			return removed, deferred, err
 		}
+		if m.restoreInterruptedRemovals(ctx, filepath.Join(m.layout.Root(), shard.Name()), files) {
+			if files, err = os.ReadDir(filepath.Join(m.layout.Root(), shard.Name())); err != nil {
+				return removed, deferred, err
+			}
+		}
 		for _, file := range files {
 			if err := ctx.Err(); err != nil {
 				return removed, deferred, err
@@ -1598,6 +1603,43 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 		}
 	}
 	return removed, deferred, nil
+}
+
+// restoreInterruptedRemovals puts back content that a killed process had moved
+// aside to remove, and reports whether it did. The usual rules then decide about
+// it, because the content can be referenced again by now. Whatever it cannot
+// put back or prove to be a copy stays for a later sweep.
+func (m *Maintainer) restoreInterruptedRemovals(ctx context.Context, shard string, files []os.DirEntry) bool {
+	restored := false
+	for _, file := range files {
+		name, _, ok := strings.Cut(strings.TrimPrefix(file.Name(), "."), ".remove-")
+		hash, encoding, canonical := parseCanonicalLooseName(name)
+		if !ok || !canonical || !file.IsDir() || ctx.Err() != nil {
+			continue
+		}
+		path, asideDir := filepath.Join(shard, name), filepath.Join(shard, file.Name())
+		aside := filepath.Join(asideDir, "claimed")
+		claimed, err := snapshotPathIdentity(aside)
+		if errors.Is(err, fs.ErrNotExist) {
+			_ = removeLooseRemovalAside(asideDir)
+			continue
+		}
+		if err != nil || !claimed.Mode().IsRegular() {
+			continue
+		}
+		if _, err := snapshotPathIdentity(path); errors.Is(err, fs.ErrNotExist) {
+			restored = restoreLooseRemovalClaim(path, aside, claimed) == nil || restored
+			continue
+		}
+		pin, _, err := verifyLoosePathPinned(ctx, path, hash, m.limits.BlobBytes, encoding, openLooseMaintenanceVerificationPin)
+		if err != nil {
+			continue
+		}
+		if pin.Close() == nil && removeLooseCanonicalFile(aside) == nil {
+			_ = removeLooseRemovalAside(asideDir)
+		}
+	}
+	return restored
 }
 
 func isLooseShard(name string) bool {

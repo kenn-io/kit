@@ -272,3 +272,10 @@ func TestOpenAndWriteConfigEnforceSizeLimit(t *testing.T) {
 	err = r.writeConfig(hugeCfg)
 	require.ErrorIs(t, err, errControlFileTooLarge)
 }
+
+func TestInitNamesUnrelatedConfig(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, repoConfigName), []byte("theme = 'dark'\n"), 0o600))
+	_, err := Init(root)
+	require.ErrorContains(t, err, "not from a backup repository")
+}
