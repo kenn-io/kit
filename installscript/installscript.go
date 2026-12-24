@@ -38,11 +38,12 @@ type settings struct {
 		Fallback string // sh commands that install another way when the release fails; set install_dir to the folder used.
 	}
 	Windows struct {
-		SkipChecksum   bool   `yaml:"skip_checksum"`   // Honor <NAME>_SKIP_CHECKSUM.
-		Arm64Emulation bool   `yaml:"arm64_emulation"` // Install the amd64 build on ARM when there is no arm64 build.
-		LocalAppData   bool   `yaml:"local_app_data"`  // Default to %LOCALAPPDATA%\Programs\<name>\bin instead of ~\.<name>\bin.
-		Verify         string // PowerShell commands that check $source; throw to reject it.
-		AfterUpgrade   string `yaml:"after_upgrade"` // Advice printed when the old program is still running.
+		SkipChecksum      bool   `yaml:"skip_checksum"`       // Honor <NAME>_SKIP_CHECKSUM.
+		Arm64Emulation    bool   `yaml:"arm64_emulation"`     // Install the amd64 build on ARM when the arm64 build probe fails.
+		LocalAppData      bool   `yaml:"local_app_data"`      // Default to %LOCALAPPDATA%\Programs\<name>\bin instead of ~\.<name>\bin.
+		CleanShortBackups bool   `yaml:"clean_short_backups"` // Stage as .<name>-<8 hex digits> and clean up matching .old backups.
+		Verify            string // PowerShell commands that check $source; throw to reject it.
+		AfterUpgrade      string `yaml:"after_upgrade"` // Advice printed when the old program is still running.
 	}
 }
 
@@ -68,8 +69,12 @@ func Render(data []byte) (unix, windows []byte, err error) {
 	if !validName.MatchString(s.Name) {
 		return nil, nil, errors.New("name must be a valid shell variable name")
 	}
-	render := func(name, source string) ([]byte, error) {
-		tmpl, err := template.New(name).Parse(source)
+	render := func(name, source string, quotes *strings.Replacer) ([]byte, error) {
+		lines := func(text string) []string {
+			text = strings.ReplaceAll(text, "\r\n", "\n")
+			return strings.Split(quotes.Replace(text), "\n")
+		}
+		tmpl, err := template.New(name).Funcs(template.FuncMap{"lines": lines}).Parse(source)
 		if err != nil {
 			return nil, err
 		}
@@ -79,10 +84,10 @@ func Render(data []byte) (unix, windows []byte, err error) {
 		}
 		return bytes.ReplaceAll(buf.Bytes(), []byte("\r\n"), []byte("\n")), nil
 	}
-	unix, err = render("install.sh", shell)
+	unix, err = render("install.sh", shell, strings.NewReplacer("'", `'\''`))
 	if err != nil {
 		return nil, nil, err
 	}
-	windows, err = render("install.ps1", powershell)
+	windows, err = render("install.ps1", powershell, strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛"))
 	return unix, windows, err
 }

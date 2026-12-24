@@ -44,6 +44,7 @@ unix:
 windows:
   skip_checksum: true
   arm64_emulation: true
+  clean_short_backups: true
   local_app_data: true
   verify: if (!(Test-Path $source)) { throw 'missing executable' }
   after_upgrade: Restart sample
@@ -59,6 +60,119 @@ func TestRender(t *testing.T) {
 	for _, script := range [][]byte{sh, ps} {
 		assert.NotContains(t, string(script), "\r")
 	}
+}
+
+func renderPowerShell(t *testing.T, settings string) []byte {
+	t.Helper()
+	_, script, err := installscript.Render([]byte(settings))
+	require.NoError(t, err)
+	return script
+}
+
+func powershell(t *testing.T, script []byte) *exec.Cmd {
+	t.Helper()
+	ps := "powershell.exe"
+	if runtime.GOOS != "windows" {
+		ps = "pwsh"
+		if _, err := exec.LookPath(ps); err != nil {
+			t.Skip("PowerShell unavailable")
+		}
+	}
+	path := filepath.Join(t.TempDir(), "install.ps1")
+	require.NoError(t, os.WriteFile(path, script, 0o600))
+	return exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
+}
+
+func TestPowerShellStagedName(t *testing.T) {
+	for _, tc := range []struct{ name, settings, pattern string }{
+		{"default", sample, `(?m)^stage=\.sample-install-[0-9a-f-]{36}\.exe\r?$`},
+		{"short", sample + "windows: {clean_short_backups: true}", `(?m)^stage=\.sample-[0-9a-f]{8}\r?$`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture(t, "windows")
+			script := string(renderPowerShell(t, tc.settings))
+			const copyFile = "Copy-Item -LiteralPath $source -Destination $staged"
+			script = strings.Replace(script, copyFile, copyFile+`
+        Write-Host "stage=$([IO.Path]::GetFileName($staged))"`, 1)
+			out, err := powershell(t, []byte(script)).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.Regexp(t, tc.pattern, string(out))
+		})
+	}
+}
+
+func TestPowerShellStrictMode(t *testing.T) {
+	f := fixture(t, "windows")
+	t.Setenv("SAMPLE_VERSION", "")
+	script := renderPowerShell(t, sample)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest" {
+			http.Redirect(w, r, "/releases/tag/v1.2.3", http.StatusFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	body := strings.Replace(string(script), "https://github.com/$repo/releases/latest", server.URL+"/latest", 1)
+	out, err := powershell(t, []byte("Set-StrictMode -Version Latest\n"+body)).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.FileExists(t, f.target)
+}
+
+func TestPowerShellPreservesBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings, filename string
+	}{
+		{"default", sample, ".sample-20261223.old"},
+		{"uppercase", allOptions, ".sample-ABCDEF12.old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, "windows")
+			backup := filepath.Join(filepath.Dir(f.target), tc.filename)
+			require.NoError(t, os.MkdirAll(filepath.Dir(backup), 0o755))
+			require.NoError(t, os.WriteFile(backup, nil, 0o600))
+			script := renderPowerShell(t, tc.settings)
+			out, err := powershell(t, script).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.FileExists(t, backup)
+		})
+	}
+}
+
+func TestPowerShellRestartAfterEarlierUpgrade(t *testing.T) {
+	f := fixture(t, "windows")
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(f.target, nil, 0o600))
+	backup := filepath.Join(dir, ".sample-install-12345678-1234-1234-1234-123456789abc.exe.old")
+	require.NoError(t, os.WriteFile(backup, nil, 0o600))
+	t.Setenv("LOCKED_BACKUP_NAME", filepath.Base(backup))
+	// Simulate Windows refusing to delete only the copy that's still running.
+	const lock = `
+function Remove-Item {
+    param([Parameter(ValueFromPipelineByPropertyName)][Alias('PSPath')]$LiteralPath, [switch]$Force, [switch]$Recurse)
+    process {
+        if ([System.IO.Path]::GetFileName($LiteralPath) -ne $env:LOCKED_BACKUP_NAME) {
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Force:$Force -Recurse:$Recurse
+        }
+    }
+}
+`
+	out, err := powershell(t, append([]byte(lock), renderPowerShell(t, allOptions)...)).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	backups, err := filepath.Glob(filepath.Join(dir, "*.old"))
+	require.NoError(t, err)
+	require.Equal(t, []string{backup}, backups)
+	assert.Contains(t, string(out), "Restart sample")
+}
+
+func TestPowerShellArmProbeFailure(t *testing.T) {
+	f := fixtureArch(t, "windows", "amd64")
+	script := renderPowerShell(t, allOptions)
+	body := strings.Replace(string(script), "function Get-Architecture {", "function Get-Architecture { return 'arm64';", 1)
+	body = strings.Replace(body, "return Invoke-WebRequest @parameters", "if ($Method -eq 'Head') { Write-Host 'Probe timed out'; throw 'timeout' }; return Invoke-WebRequest @parameters", 1)
+	out, err := powershell(t, []byte(body)).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), "Probe timed out")
+	require.FileExists(t, f.target)
 }
 
 func TestRenderInvalidPrefix(t *testing.T) {
@@ -86,6 +200,11 @@ type installerFixture struct {
 
 func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
 	t.Helper()
+	return fixtureArch(t, goos, runtime.GOARCH, zipExtras...)
+}
+
+func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installerFixture {
+	t.Helper()
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
 	t.Setenv("SAMPLE_INSTALL_DIR", dir)
@@ -98,10 +217,10 @@ func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
 	require.NoError(t, err)
 	var archive bytes.Buffer
 	name := "sample"
-	platform := goos + "_" + runtime.GOARCH + ".tar.gz"
+	platform := goos + "_" + arch + ".tar.gz"
 	if goos == "windows" {
 		name += ".exe"
-		platform = "windows_" + runtime.GOARCH + ".zip"
+		platform = "windows_" + arch + ".zip"
 		z := zip.NewWriter(&archive)
 		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
 		require.NoError(t, err)
@@ -181,4 +300,28 @@ func (f installerFixture) clash(t *testing.T, cmd *exec.Cmd) {
 	require.Error(t, err)
 	assert.Contains(t, string(out), "is a directory")
 	assert.NotContains(t, string(out), "fallback")
+}
+
+func TestRenderAdviceLines(t *testing.T) {
+	sh, ps, err := installscript.Render([]byte(`name: sample
+repo: example/sample
+url: https://example.org
+next_steps: |-
+  sample init
+
+  sample show '100% $HOME' ‘now’
+windows:
+  after_upgrade: |-
+    Restart ‚sample‛
+    sample status
+`))
+	require.NoError(t, err)
+	assert.Contains(t, string(sh), `printf '%s\n' 'sample init'
+    printf '%s\n' ''
+    printf '%s\n' 'sample show '\''100% $HOME'\'' ‘now’'`)
+	assert.Contains(t, string(ps), `Write-Info 'sample init'
+        Write-Info ''
+        Write-Info 'sample show ''100% $HOME'' ‘‘now’’'`)
+	assert.Contains(t, string(ps), `Write-WarningMessage 'Restart ‚‚sample‛‛'
+            Write-WarningMessage 'sample status'`)
 }

@@ -62,6 +62,19 @@ func TestShellVerifyRejectsDownload(t *testing.T) {
 	assert.NoFileExists(t, f.target)
 }
 
+func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\necho 'sudo called' >&2\nexit 1\n"), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Cannot create "+dir)
+	assert.NotContains(t, string(out), "sudo called")
+}
+
 func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
@@ -81,6 +94,17 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	out, err = cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.Equal(t, filepath.Join(f.home, "alternate", "sample"), strings.TrimSpace(string(out)))
+}
+
+func TestShellNotExecutable(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "chmod"), []byte("#!/bin/sh\n/bin/chmod -x \"$2\"\n"), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Missing or not executable: "+f.target)
+	assert.NotContains(t, string(out), "Installed sample")
 }
 
 func TestShellClash(t *testing.T) {
