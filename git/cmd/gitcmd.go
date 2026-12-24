@@ -351,8 +351,10 @@ func (r Runner) remoteURL(ctx context.Context, dir string, options []string, com
 		}
 	}
 	if command == "push" {
-		if head, err := git("symbolic-ref", "--quiet", "HEAD"); err == nil && remote == "" {
-			remote, _ = git("for-each-ref", "--format=%(push:remotename)", head)
+		if remote == "" {
+			if head, err := git("symbolic-ref", "--quiet", "HEAD"); err == nil {
+				remote, _ = git("for-each-ref", "--format=%(push:remotename)", head)
+			}
 		}
 		if remote == "" {
 			remote, _ = git("config", "--get", "remote.pushDefault")

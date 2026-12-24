@@ -529,10 +529,8 @@ func TestWithBasicAuthForURLScopesCredentials(t *testing.T) {
 }
 
 func TestWithBasicAuthAnswersOnlyTheNamedRemote(t *testing.T) {
-	var requests atomic.Int32
 	asked := func(header *atomic.Value) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
 			if auth := r.Header.Get("Authorization"); auth != "" {
 				header.Store(auth)
 			}
@@ -541,7 +539,11 @@ func TestWithBasicAuthAnswersOnlyTheNamedRemote(t *testing.T) {
 		})
 	}
 	var direct, redirected atomic.Value
-	target := httptest.NewServer(asked(&redirected))
+	var reached atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		asked(&redirected).ServeHTTP(w, r)
+	}))
 	t.Cleanup(target.Close)
 	mux := http.NewServeMux()
 	mux.Handle("/", asked(&direct))
@@ -558,10 +560,10 @@ func TestWithBasicAuthAnswersOnlyTheNamedRemote(t *testing.T) {
 	runner := New().WithBasicAuth("alice", "secret-token")
 
 	for _, args := range [][]string{{"ls-remote", "origin"}, {"fetch"}} {
-		before := requests.Load()
+		before := reached.Load()
 		_, _, err := runner.Run(t.Context(), dir, nil, args...)
 		require.Error(t, err)
-		assert.Greater(t, requests.Load(), before, "%v must reach the redirect target", args)
+		assert.Greater(t, reached.Load(), before, "%v must reach the redirect target", args)
 		assert.Nil(t, redirected.Load(), "%v sent credentials to the redirect target", args)
 	}
 	_, _, err := runner.Run(t.Context(), "", nil, "-C", dir, "ls-remote", "other")
