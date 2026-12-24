@@ -36,8 +36,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	bom, data := splitBOM(data)
 	var raw table
 	if err := toml.Unmarshal(data, &raw); err != nil {
-		var decodeErr *toml.DecodeError
-		if errors.As(err, &decodeErr) {
+		if decodeErr, ok := errors.AsType[*toml.DecodeError](err); ok {
 			line, column := decodeErr.Position()
 			return nil, fmt.Errorf("line %d, column %d: %w", line, column, err)
 		}
