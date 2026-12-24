@@ -111,7 +111,8 @@ install_release() {
         url=$(cat "$tmpdir/url") || return 1
         case "$url" in */releases/tag/*) version=${url##*/} ;; *) return 1 ;; esac
     fi
-{{if .PinnedRelease}}    printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Expected vX.Y.Z, got $version"
+{{if .PinnedRelease}}    case "$version" in *[!v0-9.]*) fail "Expected vX.Y.Z, got $version" ;; esac
+    printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Expected vX.Y.Z, got $version"
 {{end}}    base="$releases/download/$version"
 {{if .PinnedRelease}}    base="${ {{- .Prefix}}_RELEASE_BASE_URL:-$base}"
     base=${base%/}
@@ -123,18 +124,32 @@ install_release() {
 {{end}}    program="$tmpdir/$binary"
 {{if .Unix.GitBash}}    if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
+            entries=$(unzip -Z1 "$archive") || return 1
+        else
+            entries=$(ARCHIVE="$archive" powershell.exe -NoProfile -Command '
+                $ErrorActionPreference = "Stop"
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $zip = [IO.Compression.ZipFile]::OpenRead($env:ARCHIVE)
+                try { $zip.Entries.FullName } finally { $zip.Dispose() }
+            ') || return 1
+            entries=$(printf '%s' "$entries" | tr -d '\r')
+        fi
+    else
+{{end}}        entries=$(tar -tzf "$archive") || return 1
+{{if .Unix.GitBash}}    fi
+{{end}}    layout=$(printf '%s\n' "$entries" | LC_ALL=C sort)
+    if [ "$layout" != "$binary" ]{{if .ArchiveExtras}} && [ "$layout" != "$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort)" ]{{end}}; then
+        printf '%s must contain only %s{{if .ArchiveExtras}}, or also LICENSE and NOTICE{{end}}\n' "$filename" "$binary" >&2
+        return 1
+    fi
+{{if .Unix.GitBash}}    if [ "$os" = windows ]; then
+        if command -v unzip >/dev/null 2>&1; then
             unzip -q "$archive" "$binary" -d "$tmpdir" || return 1
         else
             ARCHIVE="$archive" OUT="$tmpdir" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $env:OUT -Force -ErrorAction Stop' || return 1
         fi
     else
-{{end}}        entries=$(tar -tzf "$archive") || return 1
-        layout=$(printf '%s\n' "$entries" | LC_ALL=C sort)
-        if [ "$layout" != "$binary" ]{{if .ArchiveExtras}} && [ "$layout" != "$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort)" ]{{end}}; then
-            printf '%s must contain only %s{{if .ArchiveExtras}}, or also LICENSE and NOTICE{{end}}\n' "$filename" "$binary" >&2
-            return 1
-        fi
-        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
+{{end}}        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
 {{if .Unix.GitBash}}    fi
 {{end}}    [ -f "$program" ] && [ ! -L "$program" ] || return 1
     chmod +x "$program" || return 1

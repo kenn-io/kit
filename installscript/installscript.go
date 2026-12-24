@@ -64,6 +64,9 @@ func Render(data []byte) (unix, windows []byte, err error) {
 	if !regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`).MatchString(s.Name) || !regexp.MustCompile(`^[\w.-]+/[\w.-]+$`).MatchString(s.Repo) {
 		return nil, nil, errors.New("name must use only letters, digits, and underscores and not start with a digit, and repo must be owner/repository")
 	}
+	if strings.TrimSpace(s.URL) == "" {
+		return nil, nil, errors.New("url is required")
+	}
 	switch s.Unix.Checksum {
 	case "", "required", "skippable", "optional", "none":
 	default:

@@ -52,6 +52,8 @@ windows:
 func TestRender(t *testing.T) {
 	_, _, err := installscript.Render([]byte(sample + "unix: {checksumm: none}"))
 	require.ErrorContains(t, err, "checksumm")
+	_, _, err = installscript.Render([]byte("name: sample\nrepo: example/sample\n"))
+	require.ErrorContains(t, err, "url")
 	sh, ps, err := installscript.Render([]byte(allOptions))
 	require.NoError(t, err)
 	for _, script := range [][]byte{sh, ps} {
@@ -74,7 +76,7 @@ type installerFixture struct {
 	home, target, sums, filename string
 }
 
-func fixture(t *testing.T, goos string) installerFixture {
+func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
 	t.Helper()
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
@@ -97,6 +99,10 @@ func fixture(t *testing.T, goos string) installerFixture {
 		require.NoError(t, err)
 		_, err = w.Write(data)
 		require.NoError(t, err)
+		for _, extra := range zipExtras {
+			_, err := z.Create(extra)
+			require.NoError(t, err)
+		}
 		require.NoError(t, z.Close())
 	} else {
 		gz, err := gzip.NewWriterLevel(&archive, gzip.BestSpeed)

@@ -187,10 +187,29 @@ func TestRunConfigRefusesSymlinkOutput(t *testing.T) {
 	assert.Equal(t, "keep\n", string(data))
 }
 
+const installerSettings = "name: sample\nrepo: example/sample\nurl: https://example.org\n"
+
+func TestInstallScriptsProtectsSettings(t *testing.T) {
+	for _, name := range []string{"install.sh", "install.ps1"} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(installerSettings), 0o600))
+		var stdout, stderr bytes.Buffer
+		require.NotZero(t, runCLI([]string{"install-scripts", "-config", path}, &stdout, &stderr))
+		assert.Contains(t, stderr.String(), "conflicts")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, installerSettings, string(data))
+		files, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Len(t, files, 1)
+	}
+}
+
 func TestInstallScriptsCheckReportsDrift(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "install.yml")
-	require.NoError(t, os.WriteFile(path, []byte("name: sample\nrepo: example/sample\n"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(installerSettings), 0o600))
 	args := []string{"install-scripts", "-config", path}
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, runCLI(args, &stdout, &stderr), stderr.String())

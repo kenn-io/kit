@@ -55,6 +55,35 @@ func TestShellOptions(t *testing.T) {
 	f.clash(t, shell(t, allOptions))
 }
 
+func TestShellMultilineVersion(t *testing.T) {
+	fixture(t, runtime.GOOS)
+	t.Setenv("SAMPLE_VERSION", "v1.2.3\nextra")
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Expected vX.Y.Z")
+	assert.NotContains(t, string(out), "Downloading")
+}
+
+func TestShellGitBashZipLayout(t *testing.T) {
+	f := fixture(t, "windows", "LICENSE", "NOTICE")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "uname"), []byte(`#!/bin/sh
+case "$1" in
+    -s) echo MINGW64_NT ;;
+    -m) echo `+runtime.GOARCH+` ;;
+esac
+`), 0o755))
+	const settings = sample + "unix: {git_bash: true}\n"
+	out, err := shell(t, settings).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "must contain only sample.exe")
+	assert.NoFileExists(t, f.target)
+	out, err = shell(t, settings+"archive_extras: true").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, f.target)
+}
+
 func TestShellProfiles(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("ZDOTDIR", f.home)
