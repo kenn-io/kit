@@ -239,6 +239,35 @@ func TestForgetDamagedManifestLastAndUnselected(t *testing.T) {
 	require.NoError(err)
 }
 
+func TestForgetWorksAroundLostManifest(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+	write := func(createdAt, parent string, depth int) string {
+		id, err := r.WriteManifest(testManifest(createdAt, parent, depth))
+		require.NoError(err)
+		return id
+	}
+	lost := write("2026-07-01T00:00:00Z", "", 0)
+	orphan := write("2026-07-02T00:00:00Z", lost, 1)
+	child := write("2026-07-03T00:00:00Z", orphan, 2)
+	good := write("2026-07-04T00:00:00Z", "", 0)
+	newer := write("2026-07-05T00:00:00Z", good, 1)
+	require.NoError(os.Remove(r.Path(snapshotsDirName, lost+manifestExt)))
+	forget := func(ids ...string) error {
+		_, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: ids})
+		return err
+	}
+
+	require.ErrorIs(forget(orphan), ErrSnapshotRequired, "the lost manifest may come back")
+	require.ErrorIs(forget(good, newer), ErrLastSnapshot, "only snapshots that cannot be restored would remain")
+	require.NoError(forget(newer))
+	require.NoError(forget(orphan, child))
+	remaining, err := r.ListSnapshots()
+	require.NoError(err)
+	require.Len(remaining, 1)
+	require.Equal(good, remaining[0].SnapshotID)
+}
+
 func TestForgetDamagedManifestUnblocksRepository(t *testing.T) {
 	require := require.New(t)
 	r := initTestRepo(t)

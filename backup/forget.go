@@ -42,7 +42,9 @@ type ForgetResult struct {
 
 // Forget removes selected snapshot manifests under the exclusive repository
 // lock. It rejects the entire selection if any retained SQLite incremental
-// snapshot needs a selected parent. Children are removed and directory-synced
+// snapshot needs a selected parent. A retained snapshot whose chain has lost a
+// manifest blocks only the parents that still exist below it, and does not count
+// as a recovery point. Children are removed and directory-synced
 // before parents, so interruption does not break the remaining recovery points.
 // Directory durability follows pack.SyncDir's platform contract.
 //
@@ -142,10 +144,16 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 		}
 		selected[id] = true
 	}
+	// A chain also ends at a manifest that is gone, or damaged and selected.
+	// Its snapshot cannot be restored any more, so it must not keep the user
+	// from removing it or others.
+	broken := false
 	load := func(id string) (*Manifest, error) {
 		m, err := loadManifest(snapshots, id)
 		if err != nil {
-			if _, damaged := errors.AsType[*damagedManifestError](err); selected[id] && damaged {
+			_, damaged := errors.AsType[*damagedManifestError](err)
+			if !existing[id] || selected[id] && damaged {
+				broken = true
 				return &Manifest{SnapshotID: id}, nil
 			}
 		}
@@ -160,10 +168,12 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 	depths := make(map[string]int, len(selected))
 	var order []string
 	dependents := make(map[string][]string)
+	removes, keeps := false, false // whether each side has a restorable snapshot
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		broken = false
 		m, err := load(id)
 		if err != nil {
 			return nil, err
@@ -172,6 +182,8 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 		if err != nil {
 			return nil, err
 		}
+		removes = removes || selected[m.SnapshotID] && !broken
+		keeps = keeps || !selected[m.SnapshotID] && !broken
 		if selected[m.SnapshotID] {
 			depths[m.SnapshotID] = len(chain)
 			order = append(order, m.SnapshotID)
@@ -187,6 +199,9 @@ func planForget(ctx context.Context, snapshots fs.FS, opts ForgetOptions) ([]str
 		if len(dependents[id]) > 0 {
 			return nil, fmt.Errorf("%w: %s is needed by %s", ErrSnapshotRequired, id, strings.Join(dependents[id], ", "))
 		}
+	}
+	if removes && !keeps && !opts.AllowEmpty {
+		return nil, fmt.Errorf("%w that can be restored", ErrLastSnapshot)
 	}
 	sort.SliceStable(order, func(i, j int) bool { return depths[order[i]] > depths[order[j]] })
 	return order, nil
