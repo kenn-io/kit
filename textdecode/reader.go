@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"mime"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -36,6 +36,8 @@ func lookup(label string) (encoding.Encoding, string) {
 		return nil, "us-ascii"
 	}
 	switch label {
+	case "cp932":
+		label = "shift_jis"
 	case "utf8mb4":
 		label = "utf-8"
 	case "latin-1":
@@ -49,13 +51,25 @@ func lookup(label string) (encoding.Encoding, string) {
 	case "big-5":
 		label = "big5"
 	}
-	return charset.Lookup(label)
+	enc, name := charset.Lookup(label)
+	if name == "replacement" {
+		return nil, ""
+	}
+	if enc == nil {
+		if fallback, _ := ianaindex.IANA.Encoding(label); fallback != nil {
+			return fallback, label
+		}
+	}
+	return enc, name
 }
 
 // NewReader uses a supported label first. Otherwise it checks for a UTF-8
 // or UTF-16 byte order mark, then, for HTML, a meta declaration in the first
 // 1024 bytes. It consumes a matching byte order mark.
 func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*Reader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	enc, name := lookup(label)
 	n := 3
 	if isHTML && name == "" {
@@ -64,9 +78,6 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 		n = 0
 	}
 	if n > 0 {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		prefix, err := io.ReadAll(io.LimitReader(src, int64(n)))
 		if err != nil {
 			return nil, fmt.Errorf("read charset prefix: %w", err)
@@ -74,7 +85,7 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 		for _, mark := range []struct{ prefix, name string }{
 			{"\xef\xbb\xbf", "utf-8"}, {"\xff\xfe", "utf-16le"}, {"\xfe\xff", "utf-16be"},
 		} {
-			genericUTF16 := strings.EqualFold(strings.TrimSpace(label), "utf-16") && strings.HasPrefix(mark.name, "utf-16")
+			genericUTF16 := name == "utf-16le" && !strings.EqualFold(strings.TrimSpace(label), "utf-16le") && mark.name == "utf-16be"
 			if (name == "" || name == mark.name || genericUTF16) && bytes.HasPrefix(prefix, []byte(mark.prefix)) {
 				enc, name = lookup(mark.name)
 				prefix = prefix[len(mark.prefix):]
@@ -94,6 +105,8 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 	}
 	return r, nil
 }
+
+var metaCharset = regexp.MustCompile(`(?i)(?:^|[;[:space:]])charset\s*=\s*['"]?([^'";[:space:]]+)`)
 
 // DetermineEncoding also guesses when no declaration exists. Tokenize only
 // the prefix so callers can distinguish that case from an explicit label.
@@ -123,8 +136,9 @@ func metaEncoding(prefix []byte) (encoding.Encoding, string) {
 				}
 			}
 			if label == "" && pragma {
-				_, params, _ := mime.ParseMediaType(content)
-				label = params["charset"]
+				if match := metaCharset.FindStringSubmatch(content); match != nil {
+					label = match[1]
+				}
 			}
 			enc, name := lookup(label)
 			if strings.HasPrefix(name, "utf-16") {

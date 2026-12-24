@@ -2,6 +2,7 @@ package textdecode
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"strings"
 	"testing"
@@ -97,4 +98,47 @@ func TestUTF16ByteOrder(t *testing.T) {
 	data, err := io.ReadAll(r)
 	require.NoError(t, err)
 	assert.Equal(t, "A", string(data))
+}
+
+func TestCharsetAliases(t *testing.T) {
+	for _, tc := range []struct{ label, raw, want string }{
+		{"cp850", "\x82", "é"}, {"cp932", "\x93\xfa", "日"}, {"cp936", "\xd6\xd0", "中"},
+		{"unicode", "\xfe\xff\x00A", "A"}, {"ucs-2", "\xfe\xff\x00A", "A"}, {"csunicode", "\xfe\xff\x00A", "A"},
+	} {
+		r, err := NewReader(t.Context(), strings.NewReader(tc.raw), tc.label, false)
+		require.NoError(t, err)
+		assert.NotEmpty(t, r.Charset, tc.label)
+		data, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, string(data), tc.label)
+	}
+}
+
+func TestReplacementLabels(t *testing.T) {
+	for _, label := range []string{"iso-2022-kr", "iso-2022-cn", "hz-gb-2312"} {
+		r, err := NewReader(t.Context(), strings.NewReader("café"), label, false)
+		require.NoError(t, err)
+		assert.Empty(t, r.Charset, label)
+		data, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, "café", string(data), label)
+	}
+}
+
+func TestMetaContent(t *testing.T) {
+	for _, content := range []string{"text/html; charset='windows-1251'", "charset=windows-1251", "text/html;; charset=windows-1251"} {
+		head := `<meta http-equiv="Content-Type" content="` + content + `">`
+		r, err := NewReader(t.Context(), strings.NewReader(head+"\xcf"), "iso-2022-kr", true)
+		require.NoError(t, err)
+		data, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, head+"П", string(data))
+	}
+}
+
+func TestCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := NewReader(ctx, strings.NewReader(""), "windows-1251", false)
+	require.ErrorIs(t, err, context.Canceled)
 }
