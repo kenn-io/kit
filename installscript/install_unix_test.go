@@ -97,6 +97,23 @@ func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	assert.NotContains(t, string(out), "sudo called")
 }
 
+func TestShellTempDirFailure(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "mktemp"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Installation failed.")
+
+	out, err = shell(t, sample+`unix:
+  fallback: |
+    mkdir -p "$GOBIN" && touch "$GOBIN/sample" && chmod +x "$GOBIN/sample"
+`).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, f.target)
+}
+
 func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
