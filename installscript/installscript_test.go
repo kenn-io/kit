@@ -136,13 +136,13 @@ func TestPowerShellRestartAfterEarlierUpgrade(t *testing.T) {
 	require.NoError(t, os.WriteFile(f.target, nil, 0o600))
 	backup := filepath.Join(dir, ".sample-install-12345678-1234-1234-1234-123456789abc.exe.old")
 	require.NoError(t, os.WriteFile(backup, nil, 0o600))
-	t.Setenv("LOCKED_BACKUP", backup)
+	t.Setenv("LOCKED_BACKUP_NAME", filepath.Base(backup))
 	// Simulate Windows refusing to delete only the copy that's still running.
 	const lock = `
 function Remove-Item {
     param([Parameter(ValueFromPipelineByPropertyName)][Alias('PSPath')]$LiteralPath, [switch]$Force, [switch]$Recurse)
     process {
-        if ((Convert-Path -LiteralPath $LiteralPath) -ne $env:LOCKED_BACKUP) {
+        if ([System.IO.Path]::GetFileName($LiteralPath) -ne $env:LOCKED_BACKUP_NAME) {
             Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Force:$Force -Recurse:$Recurse
         }
     }
