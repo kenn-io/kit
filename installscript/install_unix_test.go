@@ -29,7 +29,6 @@ func shell(t *testing.T, settings string) *exec.Cmd {
 func TestShellWithoutHome(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("HOME", "")
-	t.Setenv("SAMPLE_NO_MODIFY_PATH", "1")
 	t.Setenv("SAMPLE_INSTALL_DIR", "")
 	t.Setenv("SAMPLE_VERSION", "invalid")
 	const settings = sample + "unix: {user_only: true}"
