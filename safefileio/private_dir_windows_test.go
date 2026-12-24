@@ -67,7 +67,7 @@ func TestEnsurePrivateDirCreatesOwnedDirectory(t *testing.T) {
 
 	require.NoError(EnsurePrivateDir(dir))
 
-	ownerSID, err := currentWindowsOwnerSID()
+	userSID, err := currentWindowsUserSID()
 	require.NoError(err)
 	descriptor, err := windows.GetNamedSecurityInfo(
 		dir,
@@ -78,7 +78,7 @@ func TestEnsurePrivateDirCreatesOwnedDirectory(t *testing.T) {
 	owner, _, err := descriptor.Owner()
 	require.NoError(err)
 	require.NotNil(owner)
-	require.True(owner.Equals(ownerSID))
+	require.True(owner.Equals(userSID))
 }
 
 func TestValidatePrivateDirAcceptsPrivateDir(t *testing.T) {

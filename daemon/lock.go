@@ -129,13 +129,9 @@ func getDaemonLock(lockPath, action string, validated bool) (*daemonLock, error)
 			return nil, fmt.Errorf("prepare daemon lock dir: %w", err)
 		}
 	}
-	file, err := newLockFile(lockPath)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", action, err)
-	}
 	value, _ := daemonLocks.LoadOrStore(lockPath, &daemonLock{
 		local: semaphore.NewWeighted(1),
-		file:  file,
+		file:  flock.New(lockPath),
 	})
 	return value.(*daemonLock), nil
 }

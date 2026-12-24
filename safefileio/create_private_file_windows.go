@@ -20,9 +20,9 @@ type fileDispositionInfo struct {
 	DeleteFile bool
 }
 
-// CreatePrivateFile creates a new regular file at path, opened read-write,
-// whose protected DACL grants access only to the current user, LocalSystem,
-// and built-in Administrators from the moment it exists. It fails with an
+// CreatePrivateFile creates a regular file owned by the token user and opens it
+// read-write. Its protected DACL grants access only to the current user,
+// LocalSystem, and built-in Administrators from the moment it exists. It fails with an
 // error wrapping fs.ErrExist when anything, including a symlink or junction,
 // already exists at path. It never repairs an existing file.
 func CreatePrivateFile(path string) (*os.File, error) {

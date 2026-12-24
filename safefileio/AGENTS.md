@@ -23,6 +23,7 @@ callers responsible for their own file formats and higher-level policy.
   `EnsurePrivateDirShallow` skips writes only on an exact protected DACL match;
   use it for directories whose children hold no data.
   `ValidatePrivateDir` must report problems without repairing them.
+- On Windows, set the token user as owner of new private files and directories so the same user can open them without elevation.
 - Keep file ownership checks tied to current-user-only runtime state. On
   Windows, a file may also be owned by built-in Administrators when the caller
   has that group enabled. Private directories may also be owned by LocalSystem or built-in
