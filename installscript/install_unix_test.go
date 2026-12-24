@@ -27,13 +27,31 @@ func shell(t *testing.T, settings string) *exec.Cmd {
 }
 
 func TestShellWithoutSort(t *testing.T) {
-	for _, extras := range []string{"false", "true"} {
-		t.Run("archive_extras="+extras, func(t *testing.T) {
-			f := fixture(t, runtime.GOOS)
-			bin := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(bin, "sort"), []byte("#!/bin/sh\nexit 127\n"), 0o755))
-			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-			out, err := shell(t, sample+"archive_extras: "+extras).CombinedOutput()
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "sort"), []byte("#!/bin/sh\nexit 127\n"), 0o755))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, tc := range []struct {
+		name   string
+		extras string
+		files  []string
+		reject bool
+	}{
+		{"program only", "false", nil, false},
+		{"optional extras absent", "true", nil, false},
+		{"both extras", "true", []string{"NOTICE", "LICENSE"}, false},
+		{"missing notice", "true", []string{"LICENSE"}, true},
+		{"duplicate license", "true", []string{"LICENSE", "LICENSE", "NOTICE"}, true},
+		{"unexpected file", "true", []string{"LICENSE", "NOTICE", "extra"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS, tc.files...)
+			out, err := shell(t, sample+"archive_extras: "+tc.extras).CombinedOutput()
+			if tc.reject {
+				require.Error(t, err)
+				assert.Contains(t, string(out), "must contain only sample")
+				assert.NoFileExists(t, f.target)
+				return
+			}
 			require.NoError(t, err, "%s", out)
 			assert.FileExists(t, f.target)
 		})
