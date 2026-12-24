@@ -1,4 +1,6 @@
-// Package installscript renders standalone release installers from trusted YAML.
+// Package installscript renders an app's install.sh and install.ps1 from shared
+// templates and a YAML settings file. Settings go into the scripts unescaped, so
+// render only settings you trust.
 package installscript
 
 import (
@@ -21,33 +23,34 @@ var shell string
 var powershell string
 
 type settings struct {
-	Name          string // Executable basename and environment variable prefix.
-	Repo          string // GitHub owner/repository.
-	URL           string // Website serving install.sh and install.ps1.
-	NextSteps     string `yaml:"next_steps"`     // Literal instructions printed on success.
-	FailureHint   string `yaml:"failure_hint"`   // Alternative installation instructions.
-	PinnedRelease bool   `yaml:"pinned_release"` // Accept VERSION and RELEASE_BASE_URL overrides; require vX.Y.Z.
-	ArchiveExtras bool   `yaml:"archive_extras"` // Also allow LICENSE and NOTICE together.
+	Name          string // Program name. In capitals, it prefixes variables users set, such as <NAME>_INSTALL_DIR and <NAME>_NO_MODIFY_PATH.
+	Repo          string // GitHub repository, as owner/repository.
+	URL           string // Address that serves install.sh and install.ps1, without a trailing slash.
+	NextSteps     string `yaml:"next_steps"`     // Text printed as written after an install.
+	FailureHint   string `yaml:"failure_hint"`   // Another way to install, printed when install.sh fails.
+	PinnedRelease bool   `yaml:"pinned_release"` // Honor <NAME>_VERSION and <NAME>_RELEASE_BASE_URL, and require vX.Y.Z release tags.
+	ArchiveExtras bool   `yaml:"archive_extras"` // Allow archives that also hold both LICENSE and NOTICE.
 	Unix          struct {
-		Checksum string // required (default), skippable via SKIP_CHECKSUM, optional when unavailable, or none.
-		UserOnly bool   `yaml:"user_only"` // Default to ~/.local/bin and never elevate.
-		GitBash  bool   `yaml:"git_bash"`  // Support Windows zip releases.
-		Arm      bool   // Support 32-bit ARM.
-		Verify   string // Shell function body checking the extracted program.
-		Fallback string // Shell function body installing from source after a release failure.
+		Checksum string // required (default), skippable (honor <NAME>_SKIP_CHECKSUM), optional (warn when it can't be checked), or none.
+		UserOnly bool   `yaml:"user_only"` // Default to ~/.local/bin and never use sudo.
+		GitBash  bool   `yaml:"git_bash"`  // Install the Windows release under Git Bash, MSYS2, and Cygwin.
+		Arm      bool   // Allow 32-bit ARM.
+		Verify   string // sh commands that check $program; return nonzero to reject it.
+		Fallback string // sh commands that install another way when the release fails; set install_dir to the folder used.
 	}
 	Windows struct {
-		SkipChecksum   bool   `yaml:"skip_checksum"`   // Honor SKIP_CHECKSUM.
-		Arm64Emulation bool   `yaml:"arm64_emulation"` // Try amd64 when no native ARM build exists.
-		LocalAppData   bool   `yaml:"local_app_data"`  // Prefer LocalAppData/Programs over the home directory.
-		Verify         string // PowerShell statements checking the extracted program.
-		AfterUpgrade   string `yaml:"after_upgrade"` // Advice when the old executable is locked.
+		SkipChecksum   bool   `yaml:"skip_checksum"`   // Honor <NAME>_SKIP_CHECKSUM.
+		Arm64Emulation bool   `yaml:"arm64_emulation"` // Install the amd64 build on ARM when there is no arm64 build.
+		LocalAppData   bool   `yaml:"local_app_data"`  // Default to %LOCALAPPDATA%\Programs\<name>\bin instead of ~\.<name>\bin.
+		Verify         string // PowerShell commands that check $source; throw to reject it.
+		AfterUpgrade   string `yaml:"after_upgrade"` // Advice printed when the old program is still running.
 	}
 }
 
 func (s settings) Prefix() string { return strings.ToUpper(s.Name) }
 
-// Render returns LF-terminated sh and PowerShell installers for one settings document.
+// Render returns install.sh and install.ps1, with LF line endings, for one YAML settings
+// document. An unknown setting is an error.
 func Render(data []byte) (unix, windows []byte, err error) {
 	var s settings
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -56,15 +59,15 @@ func Render(data []byte) (unix, windows []byte, err error) {
 		return nil, nil, err
 	}
 	if !errors.Is(dec.Decode(new(yaml.Node)), io.EOF) {
-		return nil, nil, errors.New("expected one settings document")
+		return nil, nil, errors.New("settings must be a single YAML document")
 	}
 	if !regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`).MatchString(s.Name) || !regexp.MustCompile(`^[\w.-]+/[\w.-]+$`).MatchString(s.Repo) {
-		return nil, nil, errors.New("expected a program name and owner/repository")
+		return nil, nil, errors.New("name must use only letters, digits, and underscores and not start with a digit, and repo must be owner/repository")
 	}
 	switch s.Unix.Checksum {
 	case "", "required", "skippable", "optional", "none":
 	default:
-		return nil, nil, fmt.Errorf("unknown unix.checksum %q", s.Unix.Checksum)
+		return nil, nil, fmt.Errorf("unknown unix.checksum %q; use required, skippable, optional, or none", s.Unix.Checksum)
 	}
 	render := func(name, source string) ([]byte, error) {
 		tmpl, err := template.New(name).Parse(source)

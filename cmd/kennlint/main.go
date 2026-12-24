@@ -50,7 +50,7 @@ const usage = `usage:
                                              as a path to scan it.
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint stress -base REF [flags]          repeat tests added or edited since REF under the race detector
-  kennlint install-scripts [flags]           render or check release installers
+  kennlint install-scripts [flags]           write or check install.sh and install.ps1 from scripts/install.yml
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
   kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings
   kennlint profile [flags] [packages]        time each analyzer, split between packages and dependencies
@@ -209,8 +209,8 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 func runInstallScripts(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("kennlint install-scripts", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	path := flags.String("config", "scripts/install.yml", "installer settings")
-	check := flags.Bool("check", false, "check both installers instead of writing them")
+	path := flags.String("config", "scripts/install.yml", "installer settings file; install.sh and install.ps1 go in its directory")
+	check := flags.Bool("check", false, "fail if either installer is out of date instead of writing them")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -226,7 +226,7 @@ func runInstallScripts(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%s: %w", *path, err)
 	}
 	dir := filepath.Dir(*path)
-	drift := fmt.Errorf("installer is out of date; run kennlint install-scripts -config %s", *path)
+	drift := fmt.Errorf("installer is out of date; run kennlint install-scripts -config %s to regenerate it", *path)
 	if err := generatedFile(stdout, filepath.Join(dir, "install.sh"), unix, *check, 0o755, drift, atomicfile.WithPreserveMode()); err != nil {
 		return err
 	}
