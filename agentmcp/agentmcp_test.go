@@ -195,7 +195,9 @@ func TestInstall(t *testing.T) {
 		_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{
 			ConfigPath: path,
 			Name:       "example",
-			Server:     agentmcp.Server{Command: "example", Args: []string{"mcp"}},
+			Server: agentmcp.Server{Command: "example", Args: []string{"mcp"}, Env: map[string]string{
+				"GIT_AUTHOR_NAME": "Ada", "MAX_TOKENS": "4096", "SSH_AUTH_SOCK": "/run/agent.sock", "API_TOKEN": "${API_TOKEN}",
+			}},
 		})
 		require.NoError(t, err)
 		info, err := os.Stat(path)
@@ -537,14 +539,18 @@ func TestSSE(t *testing.T) {
 }
 
 func TestInstallQuotesYAML11SpecialStrings(t *testing.T) {
-	for _, initial := range []string{"", "# comment\n", "mcp_servers:\n  other:\n    command: other\n"} {
+	for _, initial := range []string{
+		"", "# comment\n", "mcp_servers:\n  other:\n    command: other\n",
+		"defaults: &defaults\n  mcp_servers:\n    other:\n      args: ['=', '<<']\n<<: *defaults\n",
+	} {
 		path := filepath.Join(t.TempDir(), "config.yaml")
 		require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
 		result, err := agentmcp.Install(agentmcp.AgentHermes, agentmcp.InstallOptions{
 			ConfigPath: path, Name: "example", Server: agentmcp.Server{Command: "example", Args: []string{"=", "<<"}},
 		})
 		require.NoError(t, err)
-		assert.Contains(t, string(result.Data), `"="`)
-		assert.Contains(t, string(result.Data), `"<<"`)
+		// PyYAML gives a bare = or << a special meaning and rejects the !!merge tag.
+		assert.NotRegexp(t, `(?m)- (?:=|<<|!!)`, string(result.Data))
+		assert.Contains(t, string(result.Data), `- "<<"`)
 	}
 }

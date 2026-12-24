@@ -203,8 +203,10 @@ func hasURLUser(value string) bool {
 }
 
 // credentialName matches header and environment variable names that usually
-// hold a secret, such as X-API-Key, GITHUB_TOKEN and Authorization.
-var credentialName = regexp.MustCompile(`(?i)auth|cookie|credential|key|passw|secret|token`)
+// hold a secret, such as X-API-Key, GITHUB_TOKEN and PGPASSWORD, but not
+// MAX_TOKENS or SSH_AUTH_SOCK.
+var credentialName = regexp.MustCompile(
+	`(?i)(?:api[_-]?key|authorization|passw(?:or)?d|passphrase|secret|token|(?:^|[_-])(?:auth|cookie|credentials?|key|pass|pat|pwd))$`)
 
 func isLiteralCredential(name, value string) bool {
 	trimmed := strings.TrimSpace(value)

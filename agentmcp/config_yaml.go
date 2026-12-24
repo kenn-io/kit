@@ -48,6 +48,7 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 		if err := servers.Encode(existing); err != nil {
 			return nil, err
 		}
+		quoteYAML11(servers)
 	}
 	if servers.Kind != yaml.MappingNode {
 		return nil, errors.New("mcp_servers must be a direct YAML mapping")
@@ -79,7 +80,7 @@ func editYAML(original []byte, name string, entry, existing map[string]any) ([]b
 // older YAML version that Hermes reads. It cannot load a file with a bare one.
 func quoteYAML11(node *yaml.Node) {
 	if node.Kind == yaml.ScalarNode && (node.Value == "=" || node.Value == "<<") {
-		node.Style = yaml.DoubleQuotedStyle
+		node.Tag, node.Style = "!!str", yaml.DoubleQuotedStyle
 	}
 	for _, child := range node.Content {
 		quoteYAML11(child)
