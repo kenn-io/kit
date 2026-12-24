@@ -205,7 +205,6 @@ configure_path() {
     esac
     manual=
     for profile do
-        if [ -z "$HOME" ]; then manual=1; break; fi
         if grep -qxF -- "$line" "$profile" 2>/dev/null; then continue; fi
         if enabled "${ {{- .Prefix}}_NO_MODIFY_PATH:-}"; then
             manual=1
