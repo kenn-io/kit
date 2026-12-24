@@ -269,7 +269,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"other applications and source files", "mixed", "trusted", "", CheckOK, "", "", 1, false, false},
 		{"symlinked native source", "symlink", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
 		{"wrong native identity", "wrong-index", "trusted", "", CheckUnknown, "didn't list all", "", 1, false, false},
-		{"unlisted interrupt", "no-interrupt", "trusted", "", CheckOK, "", "", 1, false, false},
+		{"unlisted interrupt", "no-interrupt", "trusted", "", CheckUnknown, "didn't list all", "", 1, false, false},
 		{"untrusted interrupt", "interrupt", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
 		{"partial discovery", "partial", "trusted", "", CheckUnknown, "didn't list all", "", 1, false, false},
 		{"modified before outdated", "normal", "modified", ",\"async\":true", CheckModified, "", "", 1, false, false},

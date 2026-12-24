@@ -118,11 +118,8 @@ func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegis
 	var matched []codexapp.Hook
 	states := make(map[string]bool)
 	missing := make(map[int]bool)
-	// Codex before 0.150 omits Interrupt from hook discovery.
-	for i, registration := range owned {
-		if registration.event != string(EventInterrupt) {
-			missing[i] = true
-		}
+	for i := range owned {
+		missing[i] = true
 	}
 	for _, hook := range hooks {
 		if hook.Source != "user" || !sameConfigPath(hook.SourcePath, path) {
