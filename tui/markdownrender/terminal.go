@@ -166,6 +166,7 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 		var markers strings.Builder
 		markers.WriteString(listMarker(list, item, itemNumber))
 		itemNumber++
+		itemList := list
 		// Join the markers of items that hold only one other item. Returning
 		// through each of them would copy the text once for every level.
 		for item.ChildCount() == 1 {
@@ -177,8 +178,8 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 			if !ok {
 				break
 			}
-			list, item = nested, only
-			markers.WriteString(listMarker(list, item, list.Start))
+			itemList, item = nested, only
+			markers.WriteString(listMarker(nested, only, nested.Start))
 		}
 		marker := markers.String()
 		indent := strings.Repeat(" ", indentWidth)
@@ -189,7 +190,7 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 			item,
 			continuationWidth,
 			max(1, r.opts.Width-continuationWidth),
-			!list.IsTight,
+			!itemList.IsTight,
 		)
 		if len(itemLines) == 0 {
 			lines = append(lines, indent+marker)

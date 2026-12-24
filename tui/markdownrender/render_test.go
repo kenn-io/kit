@@ -563,6 +563,9 @@ func TestRenderNestedListInFirstLine(t *testing.T) {
 	lines, err = RenderLines("- 3. - [x] item\n- next\n", Options{Width: 40})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"- 3. [x] item", "- next"}, lines)
+	lines, err = RenderLines("- 3. item\n- next\n", Options{Width: 40})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"- 3. item", "- next"}, lines)
 }
 
 func TestStripHTMLTags(t *testing.T) {
