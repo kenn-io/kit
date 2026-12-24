@@ -1001,7 +1001,7 @@ func TestHandleKeepsBlockWithoutUnsupportedFields(t *testing.T) {
 		{"gemini tool", AgentGemini, "BeforeTool", tool, `{"decision":"deny","reason":"production","continue":false,"stopReason":"stop"}`},
 		{"copilot tool", AgentCopilot, "PreToolUse", tool, `{"permissionDecision":"deny","permissionDecisionReason":"production"}`},
 		{"copilot permission keeps interrupt", AgentCopilot, "PermissionRequest", permissionHandler{output: PermissionRequestOutput{
-			CommonOutput: CommonOutput{SystemMessage: "x"}, Decision: &PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: "production", Interrupt: true},
+			CommonOutput: extras, Decision: &PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: "production", Interrupt: true},
 		}}, `{"behavior":"deny","message":"production","interrupt":true}`},
 		{"gemini prompt deny", AgentGemini, "BeforeAgent", promptHandler{output: UserPromptSubmitOutput{
 			Decision: DecisionDeny, Reason: "holds a key", SessionTitle: "title",
