@@ -310,7 +310,9 @@ func isCJK(r rune) bool {
 // IsStopWord reports whether a lowercase word is a common English stop word.
 func IsStopWord(word string) bool {
 	switch word {
-	case "a", "an", "the", "and", "or", "of", "to", "for", "from", "in", "on", "at", "by", "with", "as", "is", "are", "be", "i", "me", "my", "it", "this", "that", "how", "do", "does", "can", "please":
+	case "a", "an", "the", "and", "or", "of", "to", "for", "from", "in", "on", "at", "by", "with", "as", "is", "are", "be", "i", "me", "my", "it", "this", "that", "how", "do", "does", "can", "please",
+		"what", "when", "where", "who", "whom", "whose", "which", "why", "was", "were", "did", "have", "has", "had", "much", "many",
+		"what's", "when's", "where's", "who's", "why's", "how's", "what’s", "when’s", "where’s", "who’s", "why’s", "how’s":
 		return true
 	}
 	return false
