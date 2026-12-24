@@ -98,6 +98,22 @@ func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	assert.NotContains(t, string(out), "sudo called")
 }
 
+func TestShellFallbackWhenInstallDirIsFile(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	t.Setenv("SAMPLE_INSTALL_DIR", dir+"/")
+	out, err := shell(t, sample+`unix:
+  fallback: |
+    install_dir="$HOME/alternate"
+    mkdir "$install_dir" && touch "$install_dir/sample" && chmod +x "$install_dir/sample"
+`).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), dir+" is not a directory")
+	assert.NotContains(t, string(out), "Downloading")
+	assert.FileExists(t, filepath.Join(f.home, "alternate", "sample"))
+}
+
 func TestShellTempDirFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	bin := t.TempDir()

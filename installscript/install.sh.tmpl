@@ -105,6 +105,10 @@ fallback() {
 }
 {{end}}
 install_release() {
+    if [ -e "$install_dir" ] && [ ! -d "$install_dir" ]; then
+        echo "Cannot install: $install_dir is not a directory. Move or delete it, then try again." >&2
+        return 1
+    fi
     tmpdir=$(mktemp -d) || return 1
     version={{if .PinnedRelease}}"${ {{- .Prefix}}_VERSION:-}"{{end}}
     if [ -z "$version" ]; then
@@ -236,6 +240,8 @@ resolve_install_dir() {
 {{end}}    fi
     case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
     case "$install_dir" in *:*) fail "Install directory cannot contain ':': $install_dir" ;; esac
+    trim_slashes "$install_dir"
+    install_dir=$trimmed
 }
 
 main() {
@@ -253,9 +259,6 @@ main() {
 {{end}}        *) fail "Unsupported architecture: $(uname -m)" ;;
     esac
     resolve_install_dir
-    if [ -e "$install_dir" ] && [ ! -d "$install_dir" ]; then
-        fail "Cannot install: $install_dir is not a directory. Move or delete it, then try again."
-    fi
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
