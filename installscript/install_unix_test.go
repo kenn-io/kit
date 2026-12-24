@@ -97,6 +97,15 @@ func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	assert.Contains(t, string(out), "Cannot install: "+dir+" is not a directory. Move or delete it, then try again.")
 	assert.NotContains(t, string(out), "Downloading")
 	assert.NotContains(t, string(out), "sudo called")
+
+	parent := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(parent, nil, 0o600))
+	child := filepath.Join(parent, "bin")
+	t.Setenv("SAMPLE_INSTALL_DIR", child)
+	out, err = shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Cannot create "+child)
+	assert.NotContains(t, string(out), "sudo called")
 }
 
 func TestShellFallbackWhenInstallDirIsFile(t *testing.T) {
