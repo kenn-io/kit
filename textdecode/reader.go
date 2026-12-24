@@ -53,19 +53,29 @@ func lookup(label string) (encoding.Encoding, string) {
 }
 
 // NewReader streams UTF-8 and returns the selected charset. Without a supported
-// label, HTML uses a leading UTF-8 mark or a meta tag in the first 1024 bytes.
+// label, a UTF-16 byte order mark selects the encoding. HTML also honors
+// a leading UTF-8 mark or a meta tag in the first 1024 bytes.
 // If the charset is empty, UTF-8, or ASCII, only malformed UTF-8 bytes are
 // decoded as Windows-1252.
 func NewReader(src io.Reader, label string, isHTML bool) (io.Reader, string, error) {
 	enc, name := lookup(label)
-	if isHTML && name == "" {
-		prefix, err := io.ReadAll(io.LimitReader(src, 1024))
+	if name == "" {
+		limit := int64(2)
+		if isHTML {
+			limit = 1024
+		}
+		prefix, err := io.ReadAll(io.LimitReader(src, limit))
 		if err != nil {
 			return nil, "", fmt.Errorf("read charset prefix: %w", err)
 		}
-		if bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")) {
+		switch {
+		case bytes.HasPrefix(prefix, []byte("\xff\xfe")):
+			enc, name = unicode.UTF16(unicode.LittleEndian, unicode.UseBOM), "utf-16le"
+		case bytes.HasPrefix(prefix, []byte("\xfe\xff")):
+			enc, name = unicode.UTF16(unicode.BigEndian, unicode.UseBOM), "utf-16be"
+		case isHTML && bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")):
 			name = "utf-8"
-		} else {
+		case isHTML:
 			enc, name = metaEncoding(prefix)
 		}
 		src = io.MultiReader(bytes.NewReader(prefix), src)
@@ -76,7 +86,7 @@ func NewReader(src io.Reader, label string, isHTML bool) (io.Reader, string, err
 	return enc.NewDecoder().Reader(src), name, nil
 }
 
-var metaCharset = regexp.MustCompile(`(?i)charset\s*=\s*["']?([^"';\s]+)`)
+var metaCharset = regexp.MustCompile(`(?i)charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"';\s]+))`)
 
 // DetermineEncoding also guesses when no declaration exists. Tokenize only
 // the prefix so callers can distinguish that case from an explicit label.
@@ -104,7 +114,7 @@ func metaEncoding(prefix []byte) (encoding.Encoding, string) {
 			label := attrs["charset"]
 			if label == "" && strings.EqualFold(attrs["http-equiv"], "content-type") {
 				if match := metaCharset.FindStringSubmatch(attrs["content"]); match != nil {
-					label = match[1]
+					label = strings.Join(match[1:], "")
 				}
 			}
 			enc, name := lookup(label)

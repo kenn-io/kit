@@ -13,25 +13,49 @@ import (
 )
 
 func TestDeclared(t *testing.T) {
-	for _, tc := range []struct{ label, raw, want string }{
-		{"Windows-1251", "\xcf\xf0\xe8\xe2\xe5\xf2", "Привет"},
-		{"iso-8859-7", "\xc3\xe5\xe9\xe1", "Γεια"},
-		{"cp1250", "\xc8esk\xfd", "Český"},
-		{"Shift_JIS", "\x93\xfa\x96\x7b", "日本"},
-		{"iso-8859-1", "caf\xe9", "café"},
-		{"shift-jis", "\x93", "�"},
-		{"cp850", "\x82", "é"},
-		{"cp932", "\x93\xfa", "日"},
-		{"cp936", "\xd6\xd0", "中"},
+	for _, tc := range []struct{ label, raw, name, want string }{
+		{"Windows-1251", "\xcf\xf0\xe8\xe2\xe5\xf2", "windows-1251", "Привет"},
+		{"iso-8859-7", "\xc3\xe5\xe9\xe1", "iso-8859-7", "Γεια"},
+		{"cp1250", "\xc8esk\xfd", "windows-1250", "Český"},
+		{"Shift_JIS", "\x93\xfa\x96\x7b", "shift_jis", "日本"},
+		{"iso-8859-1", "caf\xe9", "windows-1252", "café"},
+		{"shift-jis", "\x93", "shift_jis", "�"},
+		{"cp850", "\x82", "ibm850", "é"},
+		{"cp932", "\x93\xfa", "shift_jis", "日"},
+		{"cp936", "\xd6\xd0", "gbk", "中"},
+		{"UTF-16", "\xfe\xff\x00A", "utf-16", "A"},
+		{"utf-16", "A\x00", "utf-16", "A"},
+		{"utf8mb4", "é", "utf-8", "é"},
+		{"hz-gb-2312", "~{VP~}", "hz-gb-2312", "中"},
+		{"cp-850", "\x82", "ibm850", "é"},
+		{"iso8859_7", "\xc3", "iso-8859-7", "Γ"},
+		{"8859-7", "\xc3", "iso-8859-7", "Γ"},
+		{"8859_7", "\xc3", "iso-8859-7", "Γ"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			r, name, err := NewReader(iotest.OneByteReader(strings.NewReader(tc.raw)), tc.label, false)
 			require.NoError(t, err)
-			assert.NotEmpty(t, name)
+			assert.Equal(t, tc.name, name)
 			data, err := io.ReadAll(r)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, string(data))
 		})
+	}
+}
+
+func TestUTF16Mark(t *testing.T) {
+	for _, tc := range []struct{ raw, name string }{
+		{"\xff\xfeA\x00", "utf-16le"},
+		{"\xfe\xff\x00A", "utf-16be"},
+	} {
+		for _, html := range []bool{false, true} {
+			r, name, err := NewReader(iotest.OneByteReader(strings.NewReader(tc.raw)), "unknown", html)
+			require.NoError(t, err)
+			assert.Equal(t, tc.name, name)
+			data, err := io.ReadAll(r)
+			require.NoError(t, err)
+			assert.Equal(t, "A", string(data))
+		}
 	}
 }
 
@@ -59,6 +83,8 @@ func TestHTML(t *testing.T) {
 		{"", "\ufeff" + meta, "utf-8", "Ï"},
 		{"", "<meta charset=utf-16>", "utf-8", "Ï"},
 		{"unknown", `<META content="text/html; charset=windows-1251" http-equiv="Content-Type"/>`, "windows-1251", "П"},
+		{"", `<meta http-equiv="Content-Type" content='charset=" windows-1251 "'>`, "windows-1251", "П"},
+		{"", `<meta http-equiv="Content-Type" content="charset='windows-1252;unknown'">`, "", "Ï"},
 		{"windows-1252", meta, "windows-1252", "Ï"},
 		{"utf-8", meta, "utf-8", "Ï"},
 		{"", "<!--" + meta + "-->é", "", "Ï"},
@@ -103,28 +129,6 @@ func TestMetaContent(t *testing.T) {
 		data, err := io.ReadAll(r)
 		require.NoError(t, err)
 		assert.Equal(t, head+"П", string(data))
-	}
-}
-
-func TestCanonicalCharset(t *testing.T) {
-	for _, tc := range []struct{ label, raw, name, want string }{
-		{"UTF-16", "\xfe\xff\x00A", "utf-16", "A"},
-		{"utf-16", "A\x00", "utf-16", "A"},
-		{"utf8mb4", "é", "utf-8", "é"},
-		{"hz-gb-2312", "~{VP~}", "hz-gb-2312", "中"},
-		{"cp-850", "\x82", "ibm850", "é"},
-		{"iso8859_7", "\xc3", "iso-8859-7", "Γ"},
-		{"8859-7", "\xc3", "iso-8859-7", "Γ"},
-		{"8859_7", "\xc3", "iso-8859-7", "Γ"},
-	} {
-		t.Run(tc.label, func(t *testing.T) {
-			r, name, err := NewReader(strings.NewReader(tc.raw), tc.label, false)
-			require.NoError(t, err)
-			assert.Equal(t, tc.name, name)
-			data, err := io.ReadAll(r)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, string(data))
-		})
 	}
 }
 
