@@ -41,6 +41,7 @@ const (
 	EventPostToolUseFailure Event = "PostToolUseFailure"
 	EventPermissionRequest  Event = "PermissionRequest"
 	EventNotification       Event = "Notification"
+	EventInterrupt          Event = "Interrupt"
 	EventStop               Event = "Stop"
 	EventSessionEnd         Event = "SessionEnd"
 )

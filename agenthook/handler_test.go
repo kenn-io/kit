@@ -15,6 +15,7 @@ type selectiveHandler struct {
 	NoopHandler
 	postToolUse *PostToolUseInput
 	postOutput  PostToolUseOutput
+	interrupt   *InterruptInput
 	stop        *StopInput
 }
 
@@ -26,6 +27,11 @@ func (h *selectiveHandler) PostToolUse(
 ) (PostToolUseOutput, error) {
 	h.postToolUse = &input
 	return h.postOutput, nil
+}
+
+func (h *selectiveHandler) Interrupt(_ context.Context, input InterruptInput) (InterruptOutput, error) {
+	h.interrupt = &input
+	return InterruptOutput{}, nil
 }
 
 func (h *selectiveHandler) Stop(
@@ -108,6 +114,19 @@ func TestHandleDispatchesMusePostToolUse(t *testing.T) {
 	assert.Equal("9cf6732f-d150-43e5-b962-cb4ca4d72b3b", input.TurnID)
 	assert.Contains(string(input.Raw), `"model_provider":"meta"`)
 	assert.JSONEq(`{"decision":"block","reason":"output rejected"}`, output.String())
+}
+
+func TestHandleDispatchesCodexInterrupt(t *testing.T) {
+	handler := &selectiveHandler{}
+	var output bytes.Buffer
+	input := strings.NewReader(`{"session_id":"c1","hook_event_name":"Interrupt","cwd":"/repo","turn_id":"t1"}`)
+	require.NoError(t, Handle(t.Context(), AgentCodex, input, &output, handler))
+	require.NotNil(t, handler.interrupt)
+	assert.Equal(t, EventInterrupt, handler.interrupt.HookEventName)
+	assert.Equal(t, "c1", handler.interrupt.SessionID)
+	assert.Equal(t, "/repo", handler.interrupt.CWD)
+	assert.Equal(t, "t1", handler.interrupt.TurnID)
+	assert.JSONEq(t, `{}`, output.String())
 }
 
 func TestHandleDispatchesTypedStop(t *testing.T) {

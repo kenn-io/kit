@@ -122,6 +122,11 @@ const (
 	NotificationAgentCompleted      NotificationType = "agent_completed"
 )
 
+// InterruptInput reports a turn interrupted by the Codex user.
+type InterruptInput struct {
+	CommonInput
+}
+
 // StopInput is the typed Claude Stop payload.
 type StopInput struct {
 	CommonInput
@@ -246,6 +251,9 @@ type PermissionRequestOutput struct {
 type NotificationOutput struct {
 	CommonOutput
 }
+
+// InterruptOutput acknowledges a Codex interruption.
+type InterruptOutput struct{}
 
 // StopOutput is the typed response from a Stop handler.
 type StopOutput struct {

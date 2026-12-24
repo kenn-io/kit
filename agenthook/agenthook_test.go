@@ -276,6 +276,7 @@ func TestInstallJSONPreservesOtherHooksAndReplacesOwnedHooks(t *testing.T) {
 		Marker: testMarker,
 		Hooks: []Hook{
 			{Event: EventPreToolUse, Matcher: ToolBash, Timeout: 2 * time.Second},
+			{Event: EventInterrupt},
 			{Event: EventStop, Timeout: 2 * time.Second},
 		},
 	}
@@ -300,11 +301,12 @@ func TestInstallJSONPreservesOtherHooksAndReplacesOwnedHooks(t *testing.T) {
 	require.NoError(decoder.Decode(&root))
 	assert.Equal(json.Number("9007199254740993"), root["sequence"])
 	hooks := root["hooks"].(map[string]any)
+	assert.Contains(hooks, "Interrupt")
 	assert.NotContains(hooks, "SessionStart")
 	assert.Contains(string(data), "keep-me")
 	assert.Contains(string(data), `"matcher": "^Bash$"`)
 	assert.Contains(string(data), `"commandWindows"`)
-	assert.Equal(2, strings.Count(string(data), `"command": "`+command+`"`))
+	assert.Equal(3, strings.Count(string(data), `"command": "`+command+`"`))
 
 	result, err = Install(AgentCodex, opts)
 	require.NoError(err)

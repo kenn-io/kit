@@ -19,6 +19,7 @@ type Handler interface {
 	PostToolUseFailure(context.Context, PostToolUseFailureInput) (PostToolUseFailureOutput, error)
 	PermissionRequest(context.Context, PermissionRequestInput) (PermissionRequestOutput, error)
 	Notification(context.Context, NotificationInput) (NotificationOutput, error)
+	Interrupt(context.Context, InterruptInput) (InterruptOutput, error)
 	Stop(context.Context, StopInput) (StopOutput, error)
 	SessionEnd(context.Context, SessionEndInput) (SessionEndOutput, error)
 }
@@ -65,6 +66,10 @@ func (NoopHandler) Notification(
 	NotificationInput,
 ) (NotificationOutput, error) {
 	return NotificationOutput{}, nil
+}
+
+func (NoopHandler) Interrupt(context.Context, InterruptInput) (InterruptOutput, error) {
+	return InterruptOutput{}, nil
 }
 
 func (NoopHandler) Stop(context.Context, StopInput) (StopOutput, error) {
@@ -186,6 +191,13 @@ func dispatch(
 			return handledOutput{}, err
 		}
 		output, err := handler.Notification(ctx, input)
+		return handledOutput{value: output}, err
+	case EventInterrupt:
+		var input InterruptInput
+		if err := decodeTypedInput(spec, event, payload, &input.CommonInput, &input); err != nil {
+			return handledOutput{}, err
+		}
+		output, err := handler.Interrupt(ctx, input)
 		return handledOutput{value: output}, err
 	case EventStop:
 		var input StopInput
