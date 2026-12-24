@@ -63,7 +63,7 @@ unverified() {
 {{end}}}
 
 verify_checksum() {
-{{if eq .Unix.Checksum "skippable"}}    if enabled "${ {{- .Prefix}}_SKIP_CHECKSUM:-}"; then
+{{if eq .Unix.Checksum "skippable"}}    if [ "${ {{- .Prefix}}_SKIP_CHECKSUM:-}" = 1 ]; then
         printf 'Warning: skipping checksum verification\n' >&2
         return 0
     fi

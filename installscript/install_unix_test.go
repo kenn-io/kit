@@ -58,12 +58,17 @@ func TestShellUpgrade(t *testing.T) {
 	require.NoError(t, os.WriteFile(f.sums, []byte(strings.Repeat("0", 64)+"  "+f.filename), 0o600))
 	before, err := os.Stat(f.target)
 	require.NoError(t, err)
-	out, err := shell(t, allOptions).CombinedOutput()
-	require.Error(t, err)
-	assert.Contains(t, string(out), "Checksum mismatch")
-	after, err := os.Stat(f.target)
-	require.NoError(t, err)
-	assert.True(t, os.SameFile(before, after))
+	for _, value := range []string{"", "true", "yes"} {
+		t.Run("SAMPLE_SKIP_CHECKSUM="+value, func(t *testing.T) {
+			t.Setenv("SAMPLE_SKIP_CHECKSUM", value)
+			out, err := shell(t, allOptions).CombinedOutput()
+			require.Error(t, err)
+			assert.Contains(t, string(out), "Checksum mismatch")
+			after, err := os.Stat(f.target)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(before, after))
+		})
+	}
 }
 
 func TestShellVerifyRejectsDownload(t *testing.T) {
@@ -200,7 +205,7 @@ func TestShellProfiles(t *testing.T) {
 	} {
 		t.Run(tc.shell, func(t *testing.T) {
 			t.Setenv("SHELL", "/bin/"+tc.shell)
-			t.Setenv("SAMPLE_SKIP_CHECKSUM", "yes")
+			t.Setenv("SAMPLE_SKIP_CHECKSUM", "1")
 			out, err := shell(t, sample+"unix: {checksum: "+tc.mode+"}").CombinedOutput()
 			require.NoError(t, err, "%s", out)
 			if tc.mode == "optional" {
