@@ -75,7 +75,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 			return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(dup.path))
 		}
 	}
-	out, err := rules.editTOML(bytes.Clone(data), nil, old, next)
+	out, err := rules.editTOML(data, nil, old, next)
 	if err != nil {
 		return nil, err
 	}
@@ -120,16 +120,7 @@ func removeEmptyLists(doc table) {
 
 func lookup(doc table, path keyPath) any {
 	var val any = doc
-	for i, k := range path {
-		if rows, ok := val.([]table); ok {
-			var values []any
-			for _, row := range rows {
-				if v := lookup(row, path[i:]); v != nil {
-					values = append(values, v)
-				}
-			}
-			return values
-		}
+	for _, k := range path {
 		m, ok := val.(table)
 		if !ok {
 			return val

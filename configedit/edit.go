@@ -116,14 +116,12 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 		return nil, err
 	}
 	assignments := map[string]statement{}
-	headers := map[string]keyPath{}
 	parents := map[string][]statement{}
 	for _, s := range ss {
 		name := parser.Key(s.key).String()
 		if s.kind == unstable.KeyValue {
 			assignments[name] = s
 		} else {
-			headers[name] = s.spelling
 			parents[name] = append(parents[name], s)
 		}
 		for i := 1; i < len(s.key); i++ {
@@ -162,11 +160,16 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 			oldTable, wasTable := a.(table)
 			nextTable, isTable := b.(table)
 			_, isList := b.([]table)
-			if wasTable && b == nil {
+			if wasTable && !isTable {
 				for _, s := range parents[name] {
 					edits = append(edits, edit{s.start, s.end, s.comments})
 				}
-			} else if isTable && (wasTable || a == nil) {
+				a = nil
+			}
+			if a == nil && b == nil {
+				continue
+			}
+			if isTable && (wasTable || a == nil) {
 				if err := collect(key, oldTable, nextTable, changes(oldTable, nextTable)); err != nil {
 					return err
 				}
@@ -183,14 +186,7 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 		if added.Len() > 0 {
 			text := added.String()
 			if pos < 0 {
-				name := slices.Clone(path)
-				for i := len(path) - 1; i > 0; i-- {
-					if header, ok := headers[parser.Key(path[:i]).String()]; ok {
-						copy(name, header)
-						break
-					}
-				}
-				text = "[" + parser.Key(name).String() + "]" + nl + text
+				text = "[" + sectionName(ss, path) + "]" + nl + text
 				pos = len(data) + 1
 			}
 			edits = slices.Insert(edits, at, edit{pos, pos, text})
@@ -248,28 +244,13 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, wasTable := a.(table)
-	from, wasList := a.([]table)
+	from, _ := a.([]table)
 	to, isList := b.([]table)
-	if wasTable && b == nil {
-		for _, s := range slices.Backward(ss) {
-			if parser.Key(key).IsPrefixOf(parser.Key(s.key)) {
-				data = slices.Replace(data, s.start, s.end, []byte(s.comments)...)
-			}
-		}
-		return data, nil
+	data, err = r.editBlocks(data, ss, key, from, to)
+	if err != nil || isList || b == nil {
+		return data, err
 	}
-	if (wasTable || wasList && !isList) && b != nil {
-		data, err = r.editSetting(data, key, a, nil)
-		if err != nil {
-			return nil, err
-		}
-		return r.editTOML(data, key[:len(key)-1], nil, table{key[len(key)-1]: b})
-	}
-	if wasList || isList {
-		return r.editBlocks(data, ss, key, from, to)
-	}
-	return data, nil
+	return r.editTOML(data, key[:len(key)-1], nil, table{key[len(key)-1]: b})
 }
 
 // sectionName capitalizes a new section's parents as the file does. TOML is
@@ -386,7 +367,7 @@ func rowBlocks(data []byte, ss []statement, key keyPath, matches []int) []rowBlo
 			order = order[1:]
 		}
 		if order[0] == i {
-			b.row = bytes.Clone(data[b.start:b.end])
+			b.row = data[b.start:b.end]
 		} else {
 			b.row = append(b.row, b.split(data, ss, b.moveStatement)...)
 		}
