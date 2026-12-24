@@ -535,6 +535,28 @@ func TestTerminalRendererDeeplyNestedBlockquotesStayLinear(t *testing.T) {
 	require.LessOrEqual(t, len(altLines), 120)
 }
 
+func TestRenderingCostStaysNearInputSize(t *testing.T) {
+	words := strings.Repeat("word ", 200)
+	for name, input := range map[string]string{
+		"quotes":           strings.Repeat("> ", 1000) + words,
+		"lists":            strings.Repeat("- ", 1000) + words,
+		"quotes and lists": strings.Repeat("> - ", 500) + words,
+		"long cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 4000) + " | y |\n" + strings.Repeat("| x | y |\n", 400),
+		"many columns":     strings.Repeat("| a ", 1000) + "|\n" + strings.Repeat("| - ", 1000) + "|\n" + strings.Repeat("| x |\n", 400),
+	} {
+		lines, err := RenderLines(input, Options{Width: 80})
+		require.NoError(t, err, name)
+		size := len(strings.Join(lines, "\n"))
+		assert.Less(t, size, 100*len(input), name)
+	}
+}
+
+func TestRenderNestedListInFirstLine(t *testing.T) {
+	lines, err := RenderLines("- - item\n  - next\n", Options{Width: 40})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"- - item", "  - next"}, lines)
+}
+
 func TestStripHTMLTags(t *testing.T) {
 	tests := []struct {
 		name string

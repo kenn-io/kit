@@ -111,10 +111,22 @@ func (r terminalRenderer) renderBlock(node ast.Node) string {
 }
 
 func (r terminalRenderer) renderBlockquote(node *ast.Blockquote, depth int) string {
+	// Skip quotes that hold only a quote: returning through each of them would
+	// copy the text once for every level.
+	for node.ChildCount() == 1 {
+		only, ok := node.FirstChild().(*ast.Blockquote)
+		if !ok {
+			break
+		}
+		node, depth = only, depth+1
+	}
 	const unit = "| "
 	unitWidth := ansi.StringWidth(unit)
-	prefix := strings.Repeat(unit, depth)
-	childWidth := max(1, r.opts.Width-depth*unitWidth)
+	// Marks past the page width would repeat on every line and leave no text
+	// column, so only those that fit are drawn.
+	marks := min(depth, max(0, (r.opts.Width-1)/unitWidth))
+	prefix := strings.Repeat(unit, marks)
+	childWidth := max(1, r.opts.Width-marks*unitWidth)
 	var out strings.Builder
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
 		var rendered string
@@ -127,7 +139,7 @@ func (r terminalRenderer) renderBlockquote(node *ast.Blockquote, depth int) stri
 			if block == "" {
 				continue
 			}
-			if _, isList := child.(*ast.List); !isList && r.opts.Width > depth*unitWidth {
+			if _, isList := child.(*ast.List); !isList && marks > 0 {
 				block = hardWrapLines(block, childWidth)
 			}
 			rendered = prefixLines(block, prefix)
@@ -165,7 +177,8 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 			}
 		}
 		indent := strings.Repeat(" ", indentWidth)
-		continuationWidth := indentWidth + ansi.StringWidth(marker)
+		// Like quote marks, the indent stops at the page width.
+		continuationWidth := min(indentWidth+ansi.StringWidth(marker), max(indentWidth, r.opts.Width-1))
 		continuation := strings.Repeat(" ", continuationWidth)
 		itemLines := r.renderListItem(
 			item,
@@ -177,7 +190,11 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 			lines = append(lines, indent+marker)
 			continue
 		}
-		lines = append(lines, indent+marker+itemLines[0].text)
+		first := itemLines[0].text
+		if itemLines[0].hasParentIndent {
+			first = strings.TrimPrefix(first, continuation)
+		}
+		lines = append(lines, indent+marker+first)
 		for _, line := range itemLines[1:] {
 			if line.text == "" {
 				lines = append(lines, "")
@@ -378,11 +395,41 @@ func (r terminalRenderer) renderTable(tbl *extast.Table) string {
 			}
 		}
 	}
+	if padded := paddedTableSize(headers, rows); padded > maxTablePadding*len(r.source) {
+		return plainTable(append([][]string{headers}, rows...))
+	}
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		Headers(headers...).
 		Rows(rows...)
 	return t.String()
+}
+
+// maxTablePadding bounds the drawn size of a table by the size of its document.
+// A long cell or many columns pad every row to the same width.
+const maxTablePadding = 64
+
+func paddedTableSize(headers []string, rows [][]string) int {
+	widths := make([]int, len(headers))
+	for _, row := range append(rows[:len(rows):len(rows)], headers) {
+		for i, cell := range row[:min(len(row), len(widths))] {
+			widths[i] = max(widths[i], ansi.StringWidth(cell))
+		}
+	}
+	rowWidth := 0
+	for _, width := range widths {
+		rowWidth += width + 1
+	}
+	return rowWidth * (len(rows) + 1)
+}
+
+// plainTable separates cells without padding them.
+func plainTable(rows [][]string) string {
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		lines[i] = strings.TrimRight(strings.Join(row, " | "), " |")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (r terminalRenderer) renderDefinitionList(list *extast.DefinitionList) string {

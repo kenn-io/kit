@@ -61,9 +61,9 @@ func sanitize(s string, singleLine, preserveSGR bool) string {
 		}
 
 		if isEscapeSequence(seq) {
-			if nextState != ansi.NormalState && isStringEscape(seq) {
-				// Bound unterminated OSC/DCS/APC/PM/SOS sequences at the first
-				// newline so trailing lines cannot be swallowed.
+			if nextState != ansi.NormalState {
+				// Bound every unterminated sequence at the first newline so
+				// trailing lines cannot be swallowed.
 				if nl := strings.IndexByte(seq, '\n'); nl >= 0 {
 					s = s[nl:]
 					state = ansi.NormalState
