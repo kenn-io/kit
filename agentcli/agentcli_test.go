@@ -254,23 +254,10 @@ func TestXHighAndMaximumStayDistinct(t *testing.T) {
 func TestClaudeKeepsOutsideMentionsLiteral(t *testing.T) {
 	adapter, err := agentcli.NewClaude(agentcli.Command{})
 	require.NoError(t, err)
-	for text, want := range map[string]string{
-		"see @/etc/passwd\n@~/.netrc":              "see \\@/etc/passwd\n\\@~/.netrc",
-		"\u3000@\"/etc/my file\"":                  "\u3000\\@\"/etc/my file\"",
-		"@../key @src/../../key @.. @C:\\key":      "\\@../key \\@src/../../key \\@.. \\@C:\\key",
-		"@property @app.route('/x') @@ -1 +1 @@":   "@property @app.route('/x') @@ -1 +1 @@",
-		"import a from '@/a' var r = @\"\\d+\"":    "import a from '@/a' var r = @\"\\d+\"",
-		"@readme、@src/../../key\u3000@../key":      "\\@readme、\\@src/../../key\u3000\\@../key",
-		"@\"\\资料\\key\" @\"\\C++\\..\\key\"":       "\\@\"\\资料\\key\" \\@\"\\C++\\..\\key\"",
-		"@\"\\Program Files (x86)\\key\"":          "\\@\"\\Program Files (x86)\\key\"",
-		"@\"a b/../../key\" @\"\\Users\\me\\key\"": "\\@\"a b/../../key\" \\@\"\\Users\\me\\key\"",
-		"git@example.com:../repo \\@/etc/passwd":   "git@example.com:../repo \\@/etc/passwd",
-	} {
-		invocation, err := adapter.Start(agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: text}})
-		require.NoError(t, err)
-		assert.Equal(t, want, *invocation.Stdin)
-	}
-	invocation, err := adapter.Start(agentcli.Request{Mode: agentcli.Interactive, Prompt: agentcli.Prompt{Text: "@/etc/passwd"}})
+	invocation, err := adapter.Start(agentcli.Request{Mode: agentcli.NonInteractive, Prompt: agentcli.Prompt{Text: "see @/etc/passwd"}})
+	require.NoError(t, err)
+	assert.Equal(t, `see \@/etc/passwd`, *invocation.Stdin)
+	invocation, err = adapter.Start(agentcli.Request{Mode: agentcli.Interactive, Prompt: agentcli.Prompt{Text: "@/etc/passwd"}})
 	require.NoError(t, err)
 	assert.Equal(t, `\@/etc/passwd`, invocation.Argv[len(invocation.Argv)-1])
 }

@@ -3,6 +3,7 @@ package agentcli
 import (
 	"fmt"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -31,19 +32,16 @@ var claudeCapabilities = Capabilities{
 // start, after white space, and after a few full-width marks.
 var mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@`)
 
-// quotedRoot matches a Windows path without a drive, such as \Users\me, but not
-// a regular expression in a C# string, such as @"\d+".
-var quotedRoot = regexp.MustCompile(`^\\(?:\\|\.\\|[^\\*+?{}\[\]|^$]{2,}\\)`)
-
 // escapeMentions keeps Claude Code from sending a file that the prompt text
 // mentions, which it does even without tools. Mentions inside the working
 // folder stay as written: they look like code, such as @property, and the
-// agent can read those files anyway.
-func escapeMentions(text string) string {
+// agent can read those files anyway. On Windows, that also changes C# strings
+// that start with a backslash, such as @"\d+".
+func escapeMentions(text string, windows bool) string {
 	var escaped strings.Builder
 	done := 0
 	for _, match := range mentionStart.FindAllStringIndex(text, -1) {
-		if leavesFolder(text[match[1]:]) {
+		if leavesFolder(text[match[1]:], windows) {
 			escaped.WriteString(text[done:match[1]-1] + `\@`)
 			done = match[1]
 		}
@@ -53,24 +51,26 @@ func escapeMentions(text string) string {
 
 // leavesFolder reports whether the path at the start of text can lead out of
 // the working folder: it is absolute, in the home folder, or has a parent step.
-func leavesFolder(text string) bool {
+func leavesFolder(text string, windows bool) bool {
 	path := text[:min(len(text), 4096)] // Longer paths cannot be opened.
-	pattern := false
 	if quoted, ok := strings.CutPrefix(path, `"`); ok {
 		path, _, _ = strings.Cut(quoted, `"`)
-		pattern = strings.HasPrefix(path, `\`) && !quotedRoot.MatchString(path)
 	} else if end := strings.IndexFunc(path, unicode.IsSpace); end >= 0 {
 		path = path[:end]
 	}
-	path = strings.ReplaceAll(path, `\`, "/")
-	drive := len(path) > 1 && path[1] == ':' && unicode.IsLetter(rune(path[0]))
-	return drive || strings.HasPrefix(path, "/") && !pattern || strings.HasPrefix(path, "~") ||
+	if windows {
+		path = strings.ReplaceAll(path, `\`, "/")
+		if len(path) > 1 && path[1] == ':' {
+			return true
+		}
+	}
+	return strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") ||
 		slices.Contains(strings.Split(path, "/"), "..")
 }
 
 func buildClaude(a *adapter, sessionID string, request Request) (Invocation, error) {
 	mode := request.Mode
-	request.Prompt.Text = escapeMentions(request.Prompt.Text)
+	request.Prompt.Text = escapeMentions(request.Prompt.Text, runtime.GOOS == "windows")
 	args := a.base()
 	if err := validateClaudeRequest(mode, request); err != nil {
 		return Invocation{}, err
