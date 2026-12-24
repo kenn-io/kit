@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -284,7 +285,9 @@ func (e Endpoint) HTTPClient(opts HTTPClientOptions) *http.Client {
 	if e.IsUnix() {
 		client.Transport = &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				if err := validateSocketDir(filepath.Dir(e.Address)); err != nil {
+				// Split keeps a link before "..", which Dir would resolve wrongly.
+				folder, _ := filepath.Split(e.Address)
+				if err := validateSocketDir(cmp.Or(folder, ".")); err != nil {
 					return nil, err
 				}
 				return (&net.Dialer{}).DialContext(ctx, NetworkUnix, e.Address)
