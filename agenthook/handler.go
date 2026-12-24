@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 )
 
 // Handler receives normalized, Claude-shaped hook events. Embed NoopHandler
@@ -300,34 +301,16 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 	if err := validateTypedOutput(event, output.value); err != nil {
 		return nil, fmt.Errorf("encode %s %s output: %w", spec.profile.DisplayName, event, err)
 	}
-	var (
-		response map[string]any
-		err      error
-	)
-	switch spec.responseFormat {
-	case responseAgy:
-		response, err = encodeAgyResponse(event, output.value)
-	case responseClaude:
-		response, err = encodeClaudeResponse(spec, event, output.value)
-	case responseCopilot:
-		response, err = encodeCopilotResponse(event, output.value)
-	case responseCursor:
-		response, err = encodeCursorResponse(event, output.value)
-	case responseGemini:
-		response, err = encodeGeminiResponse(event, output.value)
-	case responseHermes:
-		response, err = encodeHermesResponse(event, output.value)
-	case responseScript:
-		response, err = encodeScriptResponse(spec, event, output.value)
-	case responseObservational:
-		if !isZeroOutput(output.value) {
-			return nil, fmt.Errorf(
-				"%s does not support %s control output", spec.profile.DisplayName, event,
-			)
+	response, err := encodeAgentResponse(spec, event, output.value)
+	if err != nil {
+		// Several agents go ahead after a failed hook, so a field that this agent
+		// lacks must not cost a block, nor a request to stop that it supports.
+		for _, block := range blockOnly(output.value) {
+			if reduced, reducedErr := encodeAgentResponse(spec, event, block); reducedErr == nil {
+				response, err = reduced, nil
+				break
+			}
 		}
-		response = map[string]any{}
-	default:
-		err = errors.New("unsupported agent hook response format")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("encode %s %s output: %w", spec.profile.DisplayName, event, err)
@@ -337,6 +320,81 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 		return nil, fmt.Errorf("encode %s agent hook output: %w", event, err)
 	}
 	return append(data, '\n'), nil
+}
+
+func encodeAgentResponse(spec profileSpec, event Event, value any) (map[string]any, error) {
+	switch spec.responseFormat {
+	case responseAgy:
+		return encodeAgyResponse(event, value)
+	case responseClaude:
+		return encodeClaudeResponse(spec, event, value)
+	case responseCopilot:
+		return encodeCopilotResponse(event, value)
+	case responseCursor:
+		return encodeCursorResponse(event, value)
+	case responseGemini:
+		return encodeGeminiResponse(event, value)
+	case responseHermes:
+		return encodeHermesResponse(event, value)
+	case responseScript:
+		return encodeScriptResponse(spec, event, value)
+	case responseObservational:
+		if !isZeroOutput(value) {
+			return nil, errors.New("control output is unsupported")
+		}
+		return map[string]any{}, nil
+	default:
+		return nil, errors.New("unsupported agent hook response format")
+	}
+}
+
+// blockOnly returns value reduced to its block, first with and then without its
+// requests to end the whole run. It returns nothing when value does not stop a
+// prompt or a tool. A replaced tool output is no extra: without it, the agent
+// could read what the handler meant to hide.
+func blockOnly(value any) []any {
+	stop := func(output CommonOutput) CommonOutput {
+		if output.Continue == nil || *output.Continue {
+			return CommonOutput{}
+		}
+		return CommonOutput{Continue: output.Continue, StopReason: output.StopReason}
+	}
+	blocks := func(decision Decision) bool { return decision == DecisionBlock || decision == DecisionDeny }
+	switch output := value.(type) {
+	case UserPromptSubmitOutput:
+		if blocks(output.Decision) {
+			block := UserPromptSubmitOutput{Decision: output.Decision, Reason: output.Reason}
+			stopping := block
+			stopping.CommonOutput = stop(output.CommonOutput)
+			return []any{stopping, block}
+		}
+	case PreToolUseOutput:
+		if output.PermissionDecision == PermissionDecisionDeny {
+			block := PreToolUseOutput{PermissionDecision: output.PermissionDecision, PermissionDecisionReason: output.PermissionDecisionReason}
+			stopping := block
+			stopping.CommonOutput = stop(output.CommonOutput)
+			return []any{stopping, block}
+		}
+	case PermissionRequestOutput:
+		if output.Decision != nil && output.Decision.Behavior == PermissionBehaviorDeny {
+			block := PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: output.Decision.Message}
+			interrupting := block
+			interrupting.Interrupt = output.Decision.Interrupt
+			return []any{
+				PermissionRequestOutput{CommonOutput: stop(output.CommonOutput), Decision: &interrupting},
+				PermissionRequestOutput{Decision: &interrupting},
+				PermissionRequestOutput{Decision: &block},
+			}
+		}
+	case PostToolUseOutput:
+		if blocks(output.Decision) && len(output.UpdatedToolOutput) == 0 && len(output.UpdatedMCPToolOutput) == 0 {
+			block := PostToolUseOutput{Decision: output.Decision, Reason: output.Reason}
+			stopping := block
+			stopping.CommonOutput = stop(output.CommonOutput)
+			return []any{stopping, block}
+		}
+	}
+	return nil
 }
 
 func validateTypedOutput(event Event, value any) error {
@@ -354,7 +412,7 @@ func validateTypedOutput(event Event, value any) error {
 			)
 		}
 		if output.PermissionDecision == PermissionDecisionDeny &&
-			output.PermissionDecisionReason == "" {
+			strings.TrimSpace(output.PermissionDecisionReason) == "" {
 			return errors.New("deny output requires a reason")
 		}
 		if len(output.UpdatedInput) > 0 {
@@ -394,7 +452,7 @@ func validateDecision(event Event, decision Decision, reason string) error {
 	default:
 		return fmt.Errorf("%s output has invalid decision %q", event, decision)
 	}
-	if decision == DecisionBlock && reason == "" {
+	if decision == DecisionBlock && strings.TrimSpace(reason) == "" {
 		return fmt.Errorf("%s block output requires a reason", event)
 	}
 	return nil

@@ -1,12 +1,18 @@
 package agenthook
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 )
 
 func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]any, error) {
+	if spec.profile.Agent == AgentCodex {
+		if err := validateCodexOutput(event, value); err != nil {
+			return nil, err
+		}
+	}
 	response := map[string]any{}
 	specific := map[string]any{"hookEventName": event}
 	addSpecific := false
@@ -51,6 +57,12 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 		}
 		addCommonOutput(response, output.CommonOutput)
 		addDecision(response, output.Decision, output.Reason)
+		if spec.profile.Agent == AgentQwen && (output.Decision == DecisionBlock || output.Decision == DecisionDeny) && len(output.UpdatedToolOutput) == 0 {
+			// Without a replacement, Qwen withholds the result only for this combination:
+			// https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md#posttooluse
+			response["continue"] = false
+			response["stopReason"] = cmp.Or(output.StopReason, output.Reason)
+		}
 		addSpecific = addValue(specific, "additionalContext", output.AdditionalContext) || addSpecific
 		addSpecific = addRaw(specific, "updatedToolOutput", output.UpdatedToolOutput) || addSpecific
 		addSpecific = addRaw(specific, "updatedMCPToolOutput", output.UpdatedMCPToolOutput) || addSpecific
@@ -81,6 +93,42 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 		response["hookSpecificOutput"] = specific
 	}
 	return response, nil
+}
+
+// validateCodexOutput refuses fields for which Codex discards the whole answer,
+// a block included:
+// https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/output_parser.rs
+func validateCodexOutput(event Event, value any) error {
+	var common CommonOutput
+	unsupported := false
+	switch output := value.(type) {
+	case SessionStartOutput:
+		common = output.CommonOutput
+		unsupported = output.InitialUserMessage != "" || output.SessionTitle != "" || len(output.WatchPaths) > 0 || output.ReloadSkills
+	case UserPromptSubmitOutput:
+		common = output.CommonOutput
+		unsupported = output.SessionTitle != "" || output.SuppressOriginalPrompt
+	case PreToolUseOutput:
+		common = output.CommonOutput
+		unsupported = common.StopReason != "" || common.SuppressOutput
+	case PermissionRequestOutput:
+		common = output.CommonOutput
+		unsupported = common.Continue != nil && !*common.Continue || common.StopReason != "" || common.SuppressOutput
+		if decision := output.Decision; decision != nil {
+			unsupported = unsupported || len(decision.UpdatedInput) > 0 || len(decision.UpdatedPermissions) > 0 || decision.Interrupt
+		}
+	case PostToolUseOutput:
+		common = output.CommonOutput
+		stops := common.Continue != nil && !*common.Continue // Codex acts on it first.
+		unsupported = common.SuppressOutput && !stops || len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0
+	case StopOutput:
+		common = output.CommonOutput
+		unsupported = output.AdditionalContext != ""
+	}
+	if unsupported || common.TerminalSequence != "" {
+		return fmt.Errorf("unsupported %s output fields", event)
+	}
+	return nil
 }
 
 func validateClaudeStylePreToolUse(spec profileSpec, output PreToolUseOutput) error {
@@ -155,7 +203,13 @@ func encodeCopilotResponse(event Event, value any) (map[string]any, error) {
 			return nil, errors.New("unsupported PostToolUse output fields")
 		}
 		addValue(response, "additionalContext", output.AdditionalContext)
-		addRaw(response, "modifiedResult", output.UpdatedToolOutput)
+		if len(output.UpdatedToolOutput) > 0 {
+			result, err := copilotToolResult(output.UpdatedToolOutput)
+			if err != nil {
+				return nil, err
+			}
+			response["modifiedResult"] = result
+		}
 	case PostToolUseFailureOutput:
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
@@ -195,6 +249,26 @@ func encodeCopilotResponse(event Event, value any) (map[string]any, error) {
 		return nil, fmt.Errorf("unexpected typed output %T", value)
 	}
 	return response, nil
+}
+
+// copilotToolResult returns output in the only shape that Copilot applies. It
+// keeps the original tool output, without an error, for any other shape:
+// https://docs.github.com/en/copilot/reference/hooks-reference
+func copilotToolResult(output json.RawMessage) (any, error) {
+	var value any
+	if err := json.Unmarshal(output, &value); err != nil {
+		return nil, fmt.Errorf("updatedToolOutput: %w", err)
+	}
+	switch value := value.(type) {
+	case string:
+		return map[string]string{"resultType": "success", "textResultForLlm": value}, nil
+	case map[string]any:
+		_, hasText := value["textResultForLlm"].(string)
+		if resultType := value["resultType"]; hasText && (resultType == "success" || resultType == "failure") {
+			return output, nil
+		}
+	}
+	return nil, errors.New(`updatedToolOutput must be a string or an object with textResultForLlm and a resultType of "success" or "failure"`)
 }
 
 // encodeCursorResponse follows Cursor's native decision-bearing hook schemas:
@@ -278,6 +352,10 @@ func encodeGeminiResponse(event Event, value any) (map[string]any, error) {
 	case SessionStartOutput:
 		if err := addGeminiCommonOutput(response, output.CommonOutput); err != nil {
 			return nil, err
+		}
+		// https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md#sessionstart
+		if output.Continue != nil && !*output.Continue {
+			return nil, errors.New("SessionStart does not support continue=false")
 		}
 		if output.InitialUserMessage != "" || output.SessionTitle != "" ||
 			len(output.WatchPaths) > 0 || output.ReloadSkills {
