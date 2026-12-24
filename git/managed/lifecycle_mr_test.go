@@ -495,10 +495,9 @@ func TestCreateWorktreeFromMergeRequestIsolatesUntrustedTreeGitPrograms(t *testi
 
 	lifecycleGit(t, origin, "checkout", "-q", "-b", "untrusted-tree")
 	require.NoError(os.MkdirAll(filepath.Join(origin, ".githooks"), 0o755))
-	require.NoError(os.WriteFile(
+	require.NoError(writeExecutableFixtureFile(
 		filepath.Join(origin, ".githooks", "post-checkout"),
-		[]byte("#!/bin/sh\n: > "+hookMarker+"\n"), 0o755,
-	))
+		[]byte("#!/bin/sh\n: > "+hookMarker+"\n")))
 	require.NoError(os.WriteFile(
 		filepath.Join(origin, ".gitattributes"),
 		[]byte(
@@ -515,15 +514,13 @@ func TestCreateWorktreeFromMergeRequestIsolatesUntrustedTreeGitPrograms(t *testi
 	lifecycleGit(t, origin, "checkout", "-q", "main")
 
 	filterScript := filepath.Join(markers, "filter.sh")
-	require.NoError(os.WriteFile(
+	require.NoError(writeExecutableFixtureFile(
 		filterScript,
-		[]byte("#!/bin/sh\n: > "+filterMarker+"\ncat\n"), 0o755,
-	))
+		[]byte("#!/bin/sh\n: > "+filterMarker+"\ncat\n")))
 	fsmonitorScript := filepath.Join(markers, "fsmonitor.sh")
-	require.NoError(os.WriteFile(
+	require.NoError(writeExecutableFixtureFile(
 		fsmonitorScript,
-		[]byte("#!/bin/sh\n: > "+fsmonitorMarker+"\nprintf '0\\n'\n"), 0o755,
-	))
+		[]byte("#!/bin/sh\n: > "+fsmonitorMarker+"\nprintf '0\\n'\n")))
 	lifecycleGit(t, clone, "config", "core.hooksPath",
 		filepath.Join(dest, ".githooks"))
 	lifecycleGit(t, clone, "config", "core.fsmonitor", fsmonitorScript)
@@ -734,10 +731,9 @@ func TestCreateWorktreeFromMergeRequestDoesNotPATHSearchDriverHelpers(
 		filepath.Join(origin, "payload"), []byte("base\n"), 0o644,
 	))
 	for _, helper := range []string{"git", "sh"} {
-		require.NoError(os.WriteFile(
+		require.NoError(writeExecutableFixtureFile(
 			filepath.Join(origin, helper),
-			[]byte("#!/bin/sh\n: > \""+marker+"\"\nexit 0\n"), 0o755,
-		))
+			[]byte("#!/bin/sh\n: > \""+marker+"\"\nexit 0\n")))
 	}
 	lifecycleGit(t, origin, "add", ".gitattributes", "payload", "git", "sh")
 	lifecycleGit(t, origin, "commit", "-qm", "PATH driver base")
@@ -829,14 +825,12 @@ func TestMergeRequestRollbackRetainsIsolatedRunner(t *testing.T) {
 	filterMarker := filepath.Join(markers, "filter-ran")
 	fsmonitorScript := filepath.Join(markers, "fsmonitor.sh")
 	filterScript := filepath.Join(markers, "filter.sh")
-	require.NoError(os.WriteFile(
+	require.NoError(writeExecutableFixtureFile(
 		fsmonitorScript,
-		[]byte("#!/bin/sh\n: > \""+fsmonitorMarker+"\"\nprintf '0\\n'\n"), 0o755,
-	))
-	require.NoError(os.WriteFile(
+		[]byte("#!/bin/sh\n: > \""+fsmonitorMarker+"\"\nprintf '0\\n'\n")))
+	require.NoError(writeExecutableFixtureFile(
 		filterScript,
-		[]byte("#!/bin/sh\n: > \""+filterMarker+"\"\ncat\n"), 0o755,
-	))
+		[]byte("#!/bin/sh\n: > \""+filterMarker+"\"\ncat\n")))
 	globalConfig := filepath.Join(markers, "global.gitconfig")
 	require.NoError(os.WriteFile(globalConfig, []byte(
 		"[core]\n\tfsmonitor = "+fsmonitorScript+"\n"+
@@ -1113,7 +1107,7 @@ func TestCreateWorktreeFromMergeRequestDisablesConfiguredHooks(t *testing.T) {
 	lifecycleGit(t, origin, "checkout", "-q", "main")
 	marker := filepath.Join(t.TempDir(), "hook-ran")
 	hook := filepath.Join(t.TempDir(), "configured-hook")
-	require.NoError(os.WriteFile(hook, fmt.Appendf(nil, "#!/bin/sh\nprintf ran > %q\n", filepath.ToSlash(marker)), 0o755))
+	require.NoError(writeExecutableFixtureFile(hook, fmt.Appendf(nil, "#!/bin/sh\nprintf ran > %q\n", filepath.ToSlash(marker))))
 	lifecycleGit(t, clone, "config", "hook.import.command", filepath.ToSlash(hook))
 	for _, event := range []string{"post-checkout", "post-index-change", "reference-transaction"} {
 		lifecycleGit(t, clone, "config", "--add", "hook.import.event", event)
@@ -1732,9 +1726,9 @@ func TestCreateWorktreeFromMergeRequestHookFailureRollsBack(t *testing.T) {
 	lifecycleGit(t, origin, "checkout", "-q", "-b", "feature-x")
 	lifecycleGit(t, origin, "commit", "--allow-empty", "-m", "pr work")
 	lifecycleGit(t, origin, "checkout", "-q", "main")
-	require.NoError(os.WriteFile(
+	require.NoError(writeExecutableFixtureFile(
 		filepath.Join(clone, "setup.sh"),
-		[]byte("#!/bin/sh\nexit 5\n"), 0o755))
+		[]byte("#!/bin/sh\nexit 5\n")))
 
 	dest := filepath.Join(t.TempDir(), "wt")
 	_, err := CreateWorktreeFromMergeRequest(
@@ -1764,10 +1758,9 @@ func TestCreateWorktreeFromMergeRequestRejectsHookFromDestination(t *testing.T) 
 	assert := assert.New(t)
 	origin, clone := initOriginAndClone(t)
 	lifecycleGit(t, origin, "checkout", "-q", "-b", "hook-from-tree")
-	require.NoError(os.WriteFile(
+	require.NoError(writeExecutableFixtureFile(
 		filepath.Join(origin, "setup.sh"),
-		[]byte("#!/bin/sh\nexit 0\n"), 0o755,
-	))
+		[]byte("#!/bin/sh\nexit 0\n")))
 	lifecycleGit(t, origin, "add", "setup.sh")
 	lifecycleGit(t, origin, "commit", "-qm", "contributor hook")
 	lifecycleGit(t, origin, "checkout", "-q", "main")

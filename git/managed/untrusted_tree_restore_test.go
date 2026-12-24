@@ -19,8 +19,8 @@ func TestRestoreTrustedCheckoutRunsRepositoryHooksAgain(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "pre-commit-ran")
 	hooksDir := lifecycleGit(t, repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
 	require.NoError(os.MkdirAll(hooksDir, 0o755))
-	require.NoError(os.WriteFile(filepath.Join(hooksDir, "pre-commit"),
-		[]byte("#!/bin/sh\n: > '"+marker+"'\n"), 0o755)) //nolint:gosec // Git runs hooks only when executable.
+	require.NoError(writeExecutableFixtureFile(filepath.Join(hooksDir, "pre-commit"),
+		[]byte("#!/bin/sh\n: > '"+marker+"'\n"))) //nolint:gosec // Git runs hooks only when executable.
 	lifecycleGit(t, repo, "config", "filter.owned.clean", "cat")
 	lifecycleGit(t, repo, "config", "filter.owned.required", "true")
 	lifecycleGit(t, repo, "config", "merge.owned.driver", "true")
