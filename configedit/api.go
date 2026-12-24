@@ -17,7 +17,9 @@ import (
 type Rules struct {
 	// RowKeys maps a list's dotted path to the fields that identify a row, so
 	// Edit can update a changed row in place. In a list with no entry here, a
-	// changed row is deleted and written as a new one.
+	// changed row is deleted and written as a new one. Include a field that
+	// every row sets: rows that set none of these fields count as the same row
+	// and may inherit each other's comments.
 	RowKeys map[string][]string
 	// CaseSensitive reports whether the keys directly in the table at this path
 	// are case-sensitive, such as environment variable names. The root table's
@@ -28,9 +30,14 @@ type Rules struct {
 // Edit calls change with the settings decoded from data, then returns a copy
 // of data with only the edits it made. Edit returns no bytes on error.
 //
-// Edit lowercases keys in doc, including new keys, unless CaseSensitive says otherwise.
-// A list of tables is a []map[string]any, whether written as [[sections]] or inline;
-// setting it to an empty []map[string]any removes it.
+// Edit keeps every other line as written, except inside a value written inline
+// ([...] or {...}): changing anything in it rewrites that whole value on one
+// line, with its comments moved above it and every setting's value kept.
+//
+// Keys in doc are lowercase, and Edit lowercases keys that change adds, unless
+// CaseSensitive says otherwise. A list of tables is a []map[string]any, whether
+// written as [[sections]] or inline; setting it to an empty []map[string]any
+// removes it. An empty table that change adds is not written.
 //
 // Edit fails if change affects a setting that data assigns more than once with
 // different capitalization, such as Port and port.

@@ -37,15 +37,16 @@ func equal(a, b any) bool {
 
 // matchRows returns the index in old of each row in next, or -1 for a new row.
 // It pairs identical rows first, then rows whose keys fields are equal. It never
-// pairs by position, which could give a new row a deleted row's text.
+// pairs by position, which could give a new row a deleted row's text. Rows that
+// set none of the keys fields count as equal, so they can still pair that way.
 func matchRows(keys []string, old, next []table) []int {
 	used := make([]bool, len(old))
 	matches := make([]int, len(next))
 	for i := range matches {
 		matches[i] = -1
 	}
-	// Normalized TOML gives each row a stable key, including nested fields,
-	// NaNs, and signed zeros. Consume equal rows in file order.
+	// Compare rows by their encoded TOML, which matches NaNs and tells 0.0 from
+	// -0.0, including in nested fields. Pair equal rows in file order.
 	for _, fields := range [][]string{nil, keys} {
 		key := func(row table) string {
 			if len(fields) > 0 {
