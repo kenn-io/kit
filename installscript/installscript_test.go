@@ -190,7 +190,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		if os.Getenv("SAMPLE_READ_INPUT") == "1" {
-			if _, err := os.Stdin.Read(make([]byte, 1)); err != io.EOF {
+			// Closing PowerShell's input writer can emit a UTF-8 BOM.
+			input, err := io.ReadAll(os.Stdin)
+			if err != nil || len(input) != 0 && string(input) != "\uFEFF" {
 				os.Exit(1)
 			}
 		}
