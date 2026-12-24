@@ -97,8 +97,8 @@ func TestShellMultilineVersion(t *testing.T) {
 	assert.NotContains(t, string(out), "Downloading")
 }
 
-func TestShellGitBashZipLayout(t *testing.T) {
-	f := fixture(t, "windows", "LICENSE", "NOTICE")
+func gitBash(t *testing.T) string {
+	t.Helper()
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "uname"), []byte(`#!/bin/sh
@@ -107,6 +107,37 @@ case "$1" in
     -m) echo `+runtime.GOARCH+` ;;
 esac
 `), 0o755))
+	return bin
+}
+
+func TestShellGitBashDrivePath(t *testing.T) {
+	f := fixture(t, "windows")
+	bin := gitBash(t)
+	t.Setenv("SAMPLE_INSTALL_DIR", `C:\tools\sample`)
+	t.Setenv("UNIX_DIR", filepath.Dir(f.target))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "cygpath"), []byte(`#!/bin/sh
+[ "$1" = -u ] && [ "$2" = 'C:\tools\sample' ] && echo "$UNIX_DIR"
+`), 0o755))
+	out, err := shell(t, sample+"unix: {git_bash: true}\n").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, f.target)
+}
+
+func TestShellPathTrailingSlash(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	dir := filepath.Dir(f.target)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("SAMPLE_INSTALL_DIR", dir+"/")
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+	t.Setenv("SHELL", "/bin/bash")
+	out, err := shell(t, sample).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.NoFileExists(t, filepath.Join(f.home, ".bashrc"))
+}
+
+func TestShellGitBashZipLayout(t *testing.T) {
+	f := fixture(t, "windows", "LICENSE", "NOTICE")
+	gitBash(t)
 	const settings = sample + "unix: {git_bash: true}\n"
 	out, err := shell(t, settings).CombinedOutput()
 	require.Error(t, err)

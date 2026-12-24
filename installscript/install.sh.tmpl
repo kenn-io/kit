@@ -169,8 +169,25 @@ install_release() {
     staged=
 }
 
+trim_slashes() {
+    while [ "$1" != / ] && [ "${1%/}" != "$1" ]; do set -- "${1%/}"; done
+    trimmed=$1
+}
+
+on_path() {
+    trim_slashes "$install_dir"
+    dir=$trimmed
+    remaining=$PATH:
+    while [ -n "$remaining" ]; do
+        trim_slashes "${remaining%%:*}"
+        if [ "$trimmed" = "$dir" ]; then return 0; fi
+        remaining=${remaining#*:}
+    done
+    return 1
+}
+
 configure_path() {
-    case ":$PATH:" in *:"$install_dir":*) return 0 ;; esac
+    if on_path; then return 0; fi
     quoted="'$(printf '%s' "$install_dir" | sed "s/'/'\\\\''/g")'"
     line="case \":\$PATH:\" in *:$quoted:*) ;; *) export PATH=\"\$PATH\":$quoted ;; esac"
     case "${SHELL##*/}" in
@@ -204,6 +221,21 @@ configure_path() {
     fi
 }
 
+resolve_install_dir() {
+    install_dir="${ {{- .Prefix}}_INSTALL_DIR:-}"
+    if [ -z "$install_dir" ]; then
+        install_dir="$HOME/.local/bin"
+{{if not .Unix.UserOnly}}        if [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
+{{end}}{{if .Unix.GitBash}}    elif [ "$os" = windows ]; then
+        case "$install_dir" in
+            /*) ;;
+            *) install_dir=$(cygpath -u "$install_dir") || fail "Cannot convert {{.Prefix}}_INSTALL_DIR" ;;
+        esac
+{{end}}    fi
+    case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
+    case "$install_dir" in *:*) fail "Install directory cannot contain ':': $install_dir" ;; esac
+}
+
 main() {
     ext=tar.gz
     case "$(uname -s)" in
@@ -218,13 +250,7 @@ main() {
 {{if .Unix.Arm}}        armv7*|armhf) arch=arm ;;
 {{end}}        *) fail "Unsupported architecture: $(uname -m)" ;;
     esac
-    install_dir="${ {{- .Prefix}}_INSTALL_DIR:-}"
-    if [ -z "$install_dir" ]; then
-        install_dir="$HOME/.local/bin"
-{{if not .Unix.UserOnly}}        if [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
-{{end}}    fi
-    case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
-    case "$install_dir" in *:*) fail "Install directory cannot contain ':': $install_dir" ;; esac
+    resolve_install_dir
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
