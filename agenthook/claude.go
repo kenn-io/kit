@@ -21,7 +21,7 @@ func claudeProfile() profileSpec {
 			SupportedEvents: []Event{
 				EventSessionStart, EventUserPromptSubmit, EventPreToolUse,
 				EventPostToolUse, EventPostToolUseFailure, EventPermissionRequest,
-				EventNotification, EventStop, EventSessionEnd,
+				EventNotification, EventInterrupt, EventStop, EventSessionEnd,
 			},
 		},
 		formatNestedJSON,

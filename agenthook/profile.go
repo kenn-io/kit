@@ -53,7 +53,7 @@ const (
 const ToolBash = "Bash"
 
 // Profile describes the stable, user-visible properties of an agent hook
-// integration. SupportedEvents uses Claude Code names except for Codex's Interrupt.
+// integration. SupportedEvents uses Claude Code names.
 type Profile struct {
 	Agent             Agent
 	DisplayName       string

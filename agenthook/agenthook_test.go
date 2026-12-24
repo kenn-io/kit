@@ -157,12 +157,13 @@ func TestPlanInstallBuildsCommandFromExecutable(t *testing.T) {
 		Executable: "/opt/Example Agent/hook",
 		Arguments:  []string{"agent-hook", "run", "--source", "shared-agent-hook-test"},
 		Marker:     testMarker,
-		Hooks:      []Hook{{Event: EventSessionStart}},
+		Hooks:      []Hook{{Event: EventSessionStart}, {Event: EventInterrupt}},
 	})
 
 	require.NoError(t, err)
 	var root map[string]any
 	require.NoError(t, json.Unmarshal(result.Data, &root))
+	assert.Contains(t, root["hooks"], "Interrupt")
 	handler := root["hooks"].(map[string]any)["SessionStart"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
 	if runtime.GOOS == "windows" {
 		// A command string would reach Git Bash or PowerShell; exec form reaches neither.
