@@ -26,6 +26,20 @@ func shell(t *testing.T, settings string) *exec.Cmd {
 	return cmd
 }
 
+func TestShellWithoutSort(t *testing.T) {
+	for _, extras := range []string{"false", "true"} {
+		t.Run("archive_extras="+extras, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "sort"), []byte("#!/bin/sh\nexit 127\n"), 0o755))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			out, err := shell(t, sample+"archive_extras: "+extras).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.FileExists(t, f.target)
+		})
+	}
+}
+
 func TestShellWithoutHome(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("HOME", "")
