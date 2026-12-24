@@ -79,6 +79,18 @@ func lookup(label string) (encoding.Encoding, string) {
 	return fallback, strings.ToLower(canonical)
 }
 
+type contextReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
+}
+
 // NewReader uses a supported label first. Otherwise it checks for a UTF-8
 // or UTF-16 byte order mark, then, for HTML, a meta declaration in the first
 // 1024 bytes. It consumes a matching byte order mark.
@@ -86,6 +98,7 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	src = contextReader{ctx, src}
 	enc, name := lookup(label)
 	n := 3
 	if isHTML && name == "" {
@@ -119,6 +132,7 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 	} else {
 		r.Reader = enc.NewDecoder().Reader(src)
 	}
+	r.Reader = contextReader{ctx, r.Reader}
 	return r, nil
 }
 

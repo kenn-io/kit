@@ -176,3 +176,34 @@ func TestUnclosedMetaCharset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, head+"café", string(data))
 }
+
+type cancelAfterRead struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelAfterRead) Read(p []byte) (int, error) {
+	r.reads++
+	r.cancel()
+	return copy(p, "a"), nil
+}
+
+func TestCancelDuringPrefix(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	src := &cancelAfterRead{cancel: cancel}
+	_, err := NewReader(ctx, src, "", true)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, src.reads)
+}
+
+func TestCancelDuringDecode(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	src := &cancelAfterRead{cancel: cancel}
+	r, err := NewReader(ctx, src, "windows-1251", false)
+	require.NoError(t, err)
+	_, err = io.ReadAll(io.LimitReader(r, 10))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, src.reads)
+}
