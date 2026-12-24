@@ -10,8 +10,9 @@ function Install-{{.Name}} {
 
     function Test-EnvBool([string]$Name) {
         $value = [Environment]::GetEnvironmentVariable($Name)
-        return $value -match '^(1|true|yes)$'
-    }
+{{if .Windows.AnyValueSwitches}}        return [bool]$value
+{{else}}        return $value -match '^(1|true|yes)$'
+{{end}}    }
 
     function Get-Architecture {
         try {

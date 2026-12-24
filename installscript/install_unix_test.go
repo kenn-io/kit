@@ -92,7 +92,6 @@ func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	assert.NotContains(t, string(out), "sudo called")
 }
 
-
 func TestShellTempDirFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	bin := t.TempDir()
@@ -104,7 +103,7 @@ func TestShellTempDirFailure(t *testing.T) {
 
 	out, err = shell(t, sample+`unix:
   fallback: |
-    mkdir -p "$GOBIN" && touch "$GOBIN/sample"
+    mkdir -p "$GOBIN" && touch "$GOBIN/sample" && chmod +x "$GOBIN/sample"
 `).CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.FileExists(t, f.target)

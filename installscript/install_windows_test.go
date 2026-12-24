@@ -27,3 +27,15 @@ func TestPowerShellClash(t *testing.T) {
 	f := fixture(t, "windows")
 	f.clash(t, powershell(t, renderPowerShell(t, sample)))
 }
+
+func TestPowerShellAnyValueSwitches(t *testing.T) {
+	fixture(t, "windows")
+	t.Setenv("SAMPLE_SKIP_CHECKSUM", "0")
+	out, err := powershell(t, allOptions).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, string(out), "Checksum verified.")
+
+	out, err = powershell(t, allOptions+"  any_value_switches: true\n").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, string(out), "Skipping checksum verification.")
+}
