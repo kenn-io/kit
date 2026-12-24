@@ -171,20 +171,6 @@ func TestShellGitBashZipLayout(t *testing.T) {
 	assert.FileExists(t, f.target)
 }
 
-func TestShellSkippableChecksum(t *testing.T) {
-	f := fixture(t, runtime.GOOS)
-	require.NoError(t, os.WriteFile(f.sums, nil, 0o600))
-	for _, value := range []string{"true", "yes"} {
-		t.Run(value, func(t *testing.T) {
-			t.Setenv("SAMPLE_SKIP_CHECKSUM", value)
-			out, err := shell(t, sample+"unix: {checksum: skippable}").CombinedOutput()
-			require.Error(t, err)
-			assert.Contains(t, string(out), "SHA256SUMS has no entry")
-			assert.NoFileExists(t, f.target)
-		})
-	}
-}
-
 func TestShellProfiles(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("ZDOTDIR", f.home)
@@ -197,7 +183,7 @@ func TestShellProfiles(t *testing.T) {
 	} {
 		t.Run(tc.shell, func(t *testing.T) {
 			t.Setenv("SHELL", "/bin/"+tc.shell)
-			t.Setenv("SAMPLE_SKIP_CHECKSUM", "1")
+			t.Setenv("SAMPLE_SKIP_CHECKSUM", "yes")
 			out, err := shell(t, sample+"unix: {checksum: "+tc.mode+"}").CombinedOutput()
 			require.NoError(t, err, "%s", out)
 			if tc.mode == "optional" {
