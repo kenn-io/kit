@@ -438,7 +438,11 @@ func (r terminalRenderer) renderInlinesStyled(parent ast.Node, active inlineStyl
 				out.WriteString(destination)
 			}
 		case *ast.AutoLink:
-			label := termtext.SanitizeBlock(node.Label.Value(r.source))
+			value := node.Label
+			if r.opts.ShowRawHTML {
+				value = node.Text
+			}
+			label := termtext.SanitizeBlock(value.Value(r.source))
 			if strings.HasPrefix(node.Destination.Value(r.source), "mailto:") {
 				out.WriteString(label)
 			} else {
