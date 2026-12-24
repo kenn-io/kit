@@ -1,0 +1,184 @@
+package installscript_test
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/hometest"
+	"go.kenn.io/kit/installscript"
+)
+
+const sample = `name: sample
+repo: example/sample
+url: https://example.org
+next_steps: "Try 'sample' with $HOME"
+pinned_release: true
+`
+
+const allOptions = sample + `archive_extras: true
+failure_hint: Try the package manager
+unix:
+  checksum: skippable
+  user_only: true
+  git_bash: true
+  arm: true
+  verify: test -x "$program"
+  fallback: echo fallback
+windows:
+  skip_checksum: true
+  arm64_emulation: true
+  local_app_data: true
+  verify: if (!(Test-Path $source)) { throw 'missing executable' }
+  after_upgrade: Restart sample
+`
+
+func TestRender(t *testing.T) {
+	_, _, err := installscript.Render([]byte(sample + "unix: {checksumm: none}"))
+	require.ErrorContains(t, err, "checksumm")
+	_, _, err = installscript.Render([]byte("name: sample\nrepo: example/sample\n"))
+	require.ErrorContains(t, err, "url")
+	sh, ps, err := installscript.Render([]byte(allOptions))
+	require.NoError(t, err)
+	for _, script := range [][]byte{sh, ps} {
+		assert.NotContains(t, string(script), "\r")
+	}
+}
+
+func TestRenderInvalidPrefix(t *testing.T) {
+	for _, name := range []string{"my-app", "2app"} {
+		sh, ps, err := installscript.Render([]byte(strings.Replace(sample, "sample", name, 1)))
+		require.ErrorContains(t, err, "shell variable")
+		assert.Nil(t, sh)
+		assert.Nil(t, ps)
+	}
+}
+
+func TestSampleProcess(t *testing.T) {
+	if os.Getenv("SAMPLE_HELPER") != "1" {
+		return
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		fmt.Println("pong")
+	}
+}
+
+type installerFixture struct {
+	home, target, sums, filename string
+}
+
+func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
+	t.Helper()
+	home := hometest.Isolate(t)
+	dir := filepath.Join(home, "user's bin")
+	t.Setenv("SAMPLE_INSTALL_DIR", dir)
+	t.Setenv("SAMPLE_VERSION", "v1.2.3")
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "1")
+	t.Setenv("SAMPLE_SKIP_CHECKSUM", "")
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	var archive bytes.Buffer
+	name := "sample"
+	platform := goos + "_" + runtime.GOARCH + ".tar.gz"
+	if goos == "windows" {
+		name += ".exe"
+		platform = "windows_" + runtime.GOARCH + ".zip"
+		z := zip.NewWriter(&archive)
+		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		require.NoError(t, err)
+		_, err = w.Write(data)
+		require.NoError(t, err)
+		for _, extra := range zipExtras {
+			_, err := z.Create(extra)
+			require.NoError(t, err)
+		}
+		require.NoError(t, z.Close())
+	} else {
+		gz, err := gzip.NewWriterLevel(&archive, gzip.BestSpeed)
+		require.NoError(t, err)
+		tw := tar.NewWriter(gz)
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data))}))
+		_, err = tw.Write(data)
+		require.NoError(t, err)
+		require.NoError(t, tw.Close())
+		require.NoError(t, gz.Close())
+	}
+	filename := "sample_1.2.4_" + platform
+	old := "sample_1.2.3_" + platform
+	root := t.TempDir()
+	sums := filepath.Join(root, "SHA256SUMS")
+	require.NoError(t, os.WriteFile(filepath.Join(root, filename), archive.Bytes(), 0o600))
+	require.NoError(t, os.Link(filepath.Join(root, filename), filepath.Join(root, old)))
+	digest := sha256.Sum256(archive.Bytes())
+	require.NoError(t, os.WriteFile(sums, fmt.Appendf(nil, "%x  %s\n%x  %s\n", digest, old, digest, filename), 0o600))
+	server := httptest.NewServer(http.FileServer(http.Dir(root)))
+	t.Cleanup(server.Close)
+	t.Setenv("SAMPLE_RELEASE_BASE_URL", server.URL)
+	return installerFixture{home, filepath.Join(dir, name), sums, filename}
+}
+
+func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) {
+	t.Helper()
+	run := func() {
+		out, err := install().CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		assert.Contains(t, string(out), "Try 'sample' with $HOME")
+	}
+	run()
+	before, err := os.Stat(f.target)
+	require.NoError(t, err)
+	// Windows loads file identity by path on the first SameFile call.
+	require.True(t, os.SameFile(before, before))
+	cmd := exec.CommandContext(t.Context(), f.target, "-test.run=^TestSampleProcess$")
+	cmd.Env = append(os.Environ(), "SAMPLE_HELPER=1")
+	in, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	out, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = in.Close(); _ = cmd.Wait() })
+	reader := bufio.NewReader(out)
+	ping := func() {
+		_, err := io.WriteString(in, "ping\n")
+		require.NoError(t, err)
+		reply, err := reader.ReadString('\n')
+		require.NoError(t, err)
+		require.Equal(t, "pong", strings.TrimSpace(reply))
+	}
+	ping()
+	t.Setenv("SAMPLE_VERSION", "v1.2.4")
+	run()
+	ping()
+	after, err := os.Stat(f.target)
+	require.NoError(t, err)
+	assert.False(t, os.SameFile(before, after))
+}
+
+func (f installerFixture) clash(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(f.target, 0o755))
+	t.Setenv("SAMPLE_RELEASE_BASE_URL", "invalid")
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "is a directory")
+	assert.NotContains(t, string(out), "fallback")
+}

@@ -1,0 +1,245 @@
+//go:build unix
+
+package installscript_test
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/installscript"
+)
+
+func shell(t *testing.T, settings string) *exec.Cmd {
+	t.Helper()
+	script, _, err := installscript.Render([]byte(settings))
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), "sh")
+	cmd.Stdin = bytes.NewReader(script)
+	return cmd
+}
+
+func TestShellUpgrade(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	t.Setenv("SHELL", "/bin/bash")
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+	f.upgrade(t, func() *exec.Cmd { return shell(t, sample) })
+	for _, name := range []string{".bashrc", ".profile"} {
+		cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", `source "$1"; command -v sample`, "bash", filepath.Join(f.home, name))
+		cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		assert.Equal(t, f.target, strings.TrimSpace(string(out)))
+	}
+	require.NoError(t, os.WriteFile(f.sums, []byte(strings.Repeat("0", 64)+"  "+f.filename), 0o600))
+	before, err := os.Stat(f.target)
+	require.NoError(t, err)
+	out, err := shell(t, allOptions).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Checksum mismatch")
+	after, err := os.Stat(f.target)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(before, after))
+}
+
+func TestShellVerifyRejectsDownload(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	out, err := shell(t, sample+`unix:
+  verify: |
+    test -x "$program" || return 1
+    echo "Rejected $version" >&2
+    return 1
+`).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Rejected v1.2.3")
+	assert.NoFileExists(t, f.target)
+}
+
+func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	t.Setenv("SHELL", "/bin/bash")
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	out, err := shell(t, sample+`unix:
+  user_only: true
+  fallback: |
+    install_dir="$HOME/alternate"
+    mkdir "$install_dir" && cp "$program" "$install_dir/sample"
+`).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), "Cannot create "+dir)
+	cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", `source "$HOME/.bashrc"; command -v sample`)
+	cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
+	out, err = cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Equal(t, filepath.Join(f.home, "alternate", "sample"), strings.TrimSpace(string(out)))
+}
+
+func TestShellClash(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	f.clash(t, shell(t, allOptions))
+}
+
+func TestShellMultilineVersion(t *testing.T) {
+	fixture(t, runtime.GOOS)
+	t.Setenv("SAMPLE_VERSION", "v1.2.3\nextra")
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Expected vX.Y.Z")
+	assert.NotContains(t, string(out), "Downloading")
+}
+
+func gitBash(t *testing.T, f installerFixture) {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "uname"), []byte(`#!/bin/sh
+case "$1" in
+    -s) echo MINGW64_NT ;;
+    -m) echo `+runtime.GOARCH+` ;;
+esac
+`), 0o755))
+	t.Setenv("SAMPLE_INSTALL_DIR", `C:\tools\sample`)
+	t.Setenv("UNIX_DIR", filepath.Dir(f.target))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "cygpath"), []byte(`#!/bin/sh
+[ "$1" = -u ] && [ "$2" = 'C:\tools\sample' ] && echo "$UNIX_DIR"
+`), 0o755))
+}
+
+func TestShellGitBashSingleFileZip(t *testing.T) {
+	f := fixture(t, "windows")
+	gitBash(t, f)
+	out, err := shell(t, sample+"unix: {git_bash: true}\n").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, f.target)
+}
+
+func TestShellPathTrailingSlash(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	dir := filepath.Dir(f.target)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("SAMPLE_INSTALL_DIR", dir+"/")
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+	t.Setenv("SHELL", "/bin/bash")
+	out, err := shell(t, sample).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.NoFileExists(t, filepath.Join(f.home, ".bashrc"))
+}
+
+func TestShellGitBashZipLayout(t *testing.T) {
+	f := fixture(t, "windows", "LICENSE", "NOTICE")
+	gitBash(t, f)
+	const settings = sample + "unix: {git_bash: true}\n"
+	out, err := shell(t, settings).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "must contain only sample.exe")
+	assert.NoFileExists(t, f.target)
+	out, err = shell(t, settings+"archive_extras: true").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, f.target)
+}
+
+func TestShellProfiles(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	t.Setenv("ZDOTDIR", f.home)
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+	require.NoError(t, os.WriteFile(f.sums, nil, 0o600))
+	for _, tc := range []struct{ shell, mode, profile, line string }{
+		{"zsh", "skippable", ".zshenv", "export PATH="},
+		{"fish", "optional", ".config/fish/config.fish", "fish_add_path --append --path "},
+		{"bash", "none", ".bashrc", "export PATH="},
+	} {
+		t.Run(tc.shell, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/"+tc.shell)
+			t.Setenv("SAMPLE_SKIP_CHECKSUM", "yes")
+			out, err := shell(t, sample+"unix: {checksum: "+tc.mode+"}").CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			if tc.mode == "optional" {
+				assert.Contains(t, string(out), "integrity not verified")
+			}
+			data, err := os.ReadFile(filepath.Join(f.home, tc.profile))
+			require.NoError(t, err)
+			assert.Contains(t, string(data), tc.line)
+			assert.Contains(t, string(data), f.home)
+			assert.NotContains(t, string(out), "startup file")
+		})
+	}
+}
+
+func TestShellManualPath(t *testing.T) {
+	const advice = "add that line to your shell's startup file"
+	for _, tc := range []struct{ name, optOut string }{{"opt out", "1"}, {"unwritable profile", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			t.Setenv("SHELL", "/bin/bash")
+			t.Setenv("SAMPLE_NO_MODIFY_PATH", tc.optOut)
+			profile := filepath.Join(f.home, ".bashrc")
+			if tc.optOut == "" {
+				// A directory can't be appended to, even by root.
+				require.NoError(t, os.Mkdir(profile, 0o755))
+			}
+			out, err := shell(t, sample).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.Contains(t, string(out), advice)
+			if tc.optOut != "" {
+				assert.NoFileExists(t, profile)
+			}
+		})
+	}
+}
+
+func TestShellMissingDownloader(t *testing.T) {
+	fixture(t, runtime.GOOS)
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "uname", "mkdir", "mktemp", "grep", "cat", "rm"} {
+		path, err := exec.LookPath(tool)
+		require.NoError(t, err)
+		require.NoError(t, os.Symlink(path, filepath.Join(bin, tool)))
+	}
+	t.Setenv("PATH", bin)
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Neither curl nor wget is installed")
+	assert.Contains(t, string(out), "Installation failed")
+}
+
+func TestShellPreservesSignedBinary(t *testing.T) {
+	f := fixture(t, "darwin")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "uname"), []byte(`#!/bin/sh
+case "$1" in
+    -s) echo Darwin ;;
+    -m) echo `+runtime.GOARCH+` ;;
+esac
+`), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codesign"), []byte(`#!/bin/sh
+for arg do
+    if [ "$arg" = -f ]; then force=yes; fi
+    file=$arg
+done
+if [ "$force" = yes ]; then echo replaced > "$file"; fi
+touch "$HOME/signing-attempt"
+echo "already signed" >&2
+exit 1
+`), 0o755))
+	out, err := shell(t, sample).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.NotContains(t, string(out), "already signed")
+	assert.FileExists(t, filepath.Join(f.home, "signing-attempt"))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	want, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	got, err := os.ReadFile(f.target)
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(want, got))
+}

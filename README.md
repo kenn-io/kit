@@ -58,6 +58,9 @@ behavior, or provider workflows live here.
 - **Make captures reproducible.** `capturecheck` rejects PNG files that record
   when they were written, sets a stable environment for captured programs,
   and compares the output trees of two capture runs.
+- **Generate release installers.** `kennlint install-scripts` writes an app's
+  `install.sh` and `install.ps1` from shared templates and the app's
+  `scripts/install.yml`.
 - **Share development tooling.** `lint` owns the shared Go lint policy,
   `logging` builds reusable slog loggers, `openssh` orchestrates an OpenSSH
   client, `telemetry` wraps OpenTelemetry and anonymous usage events,
