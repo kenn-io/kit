@@ -213,7 +213,7 @@ function Install-{{.Name}} {
                 $process.Dispose()
             }
         } catch {
-            throw "Downloaded {{.Name}} cannot run on this machine: $_"
+            throw "The downloaded {{.Name}} cannot run on this computer, so it was not installed. Any version you already had is unchanged. Reason: $_"
         }
         # Windows can rename a running executable but can't overwrite it.
         $previous = $null

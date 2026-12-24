@@ -177,7 +177,7 @@ install_release() {
     fi
     # Run as the caller from the install directory: temporary storage may be noexec.
     if ! "$staged" --help </dev/null >/dev/null 2>&1; then
-        echo "Downloaded {{.Name}} cannot run on this machine." >&2
+        echo "The downloaded {{.Name}} cannot run on this computer, so it was not installed. Any version you already had is unchanged." >&2
         return 1
     fi
     $sudo mv -f "$staged" "$dest" || return 1
