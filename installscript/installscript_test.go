@@ -186,12 +186,41 @@ func TestRenderInvalidPrefix(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "--help" {
-		if filepath.Dir(os.Args[0]) != os.Getenv("SAMPLE_EXPECT_DIR") || os.Getenv("SAMPLE_BROKEN") == "1" {
+		if os.Getenv("SAMPLE_BROKEN") == "1" {
 			os.Exit(1)
+		}
+		if os.Getenv("SAMPLE_READ_INPUT") == "1" {
+			if _, err := os.Stdin.Read(make([]byte, 1)); err != io.EOF {
+				os.Exit(1)
+			}
 		}
 		return
 	}
 	os.Exit(m.Run())
+}
+
+func TestPowerShellClosesHelpInput(t *testing.T) {
+	fixture(t, "windows")
+	script := string(renderPowerShell(t, sample))
+	// Feed an accidentally open pipe before the installer waits for output.
+	// Otherwise the installer and the program would wait for each other.
+	const drain = "$process.StandardOutput.BaseStream.CopyTo"
+	body := strings.Replace(script, drain, `
+                try {
+                    $process.StandardInput.WriteLine('unexpected input')
+                    $process.StandardInput.Close()
+                } catch [ObjectDisposedException] {}
+                `+drain, 1)
+	require.NotEqual(t, script, body)
+	checkHelpInput(t, powershell(t, []byte(body)))
+}
+
+func checkHelpInput(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	t.Setenv("SAMPLE_READ_INPUT", "1")
+	cmd.Stdin = strings.NewReader("installer input\n")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 }
 
 func TestPowerShellRejectsBrokenUpgrade(t *testing.T) {
@@ -255,7 +284,6 @@ func fixtureProgram(t *testing.T, goos, arch string, data []byte, zipExtras ...s
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
 	t.Setenv("SAMPLE_INSTALL_DIR", dir)
-	t.Setenv("SAMPLE_EXPECT_DIR", dir)
 	t.Setenv("SAMPLE_VERSION", "v1.2.3")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "1")
 	t.Setenv("SAMPLE_SKIP_CHECKSUM", "")

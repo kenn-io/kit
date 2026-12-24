@@ -70,6 +70,13 @@ func TestShellWithoutHome(t *testing.T) {
 	assert.Contains(t, string(out), "add that line to your shell's startup file")
 }
 
+func TestShellClosesHelpInput(t *testing.T) {
+	fixture(t, runtime.GOOS)
+	script, _, err := installscript.Render([]byte(sample))
+	require.NoError(t, err)
+	checkHelpInput(t, exec.CommandContext(t.Context(), "sh", "-c", string(script)))
+}
+
 func TestShellUpgrade(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
