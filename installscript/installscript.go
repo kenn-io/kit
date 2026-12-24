@@ -22,7 +22,7 @@ var shell string
 var powershell string
 
 type settings struct {
-	Name          string // Program name. In capitals, it prefixes variables users set, such as <NAME>_INSTALL_DIR and <NAME>_NO_MODIFY_PATH.
+	Name          string // Program name. The program must exit 0 when run with --help, or the installers refuse it. In capitals, it prefixes variables users set, such as <NAME>_INSTALL_DIR and <NAME>_NO_MODIFY_PATH.
 	Repo          string // GitHub repository, as owner/repository.
 	URL           string // Address that serves install.sh and install.ps1, without a trailing slash.
 	NextSteps     string `yaml:"next_steps"`     // Text printed as written after an install.
