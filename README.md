@@ -35,6 +35,10 @@ behavior, or provider workflows live here.
   content-addressed store, `pack` implements the sealed-immutable pack
   container format, and `backup` snapshots metadata plus content-addressed
   file trees.
+- **Edit TOML without reformatting it.** `configedit` changes settings and list
+  rows, keeping comments and leaving unrelated lines as written. Changing a
+  value written inline (`[...]` or `{...}`) rewrites that whole value on one
+  line.
 - **Write files without corruption.** `atomicfile` writes so readers see old
   or new content, never a partial file; `safefileio` hardens file I/O for
   local runtime state.
