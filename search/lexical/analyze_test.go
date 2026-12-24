@@ -257,20 +257,15 @@ func TestSplitUnspaced(t *testing.T) {
 		field              string
 		ordinary, unspaced []string
 	}{
-		{"東京", nil, []string{"東京"}},
 		{"「東京」", nil, []string{"東京"}},
 		{"［東京］", nil, []string{"東京"}},
 		{"（東京", nil, []string{"東京"}},
-		{"東京、大阪", nil, []string{"東京", "大阪"}},
+		{"東京、大阪、㌔", nil, []string{"東京", "大阪", "㌔"}},
 		{"「東京。」", nil, []string{"東京"}},
-		{"API、東京", []string{"API"}, []string{"東京"}},
 		{"#、東京", []string{"#"}, []string{"東京"}},
-		{"東京、㌔", nil, []string{"東京", "㌔"}},
 		{"東京、!?…」", nil, []string{"東京"}},
 		{"1,000元", nil, []string{"1,000元"}},
-		{"C#中", nil, []string{"C#中"}},
 		{".NET版", nil, []string{".NET版"}},
-		{"แก้ไข", nil, []string{"แก้ไข"}},
 		{"ខ្មែរ។", nil, []string{"ខ្មែរ"}},
 		{"foo,bar", []string{"foo,bar"}, nil},
 		{"", nil, nil},

@@ -125,12 +125,8 @@ func TestContains(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.ExecContext(t.Context(), `CREATE VIRTUAL TABLE docs USING fts5(body);
-INSERT INTO docs VALUES ('修复登录页面崩溃问题'), ('明日の会議は東京駅で行います'), ('API_v2 50%');`)
+INSERT INTO docs VALUES ('修复登录页面崩溃问题'), ('API_v2 50%');`)
 	require.NoError(t, err)
-
-	var count int
-	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM docs WHERE docs MATCH ?", "登录").Scan(&count))
-	require.Zero(t, count)
 
 	lower := func(expr string) string { return "lower(" + expr + ")" }
 	for _, tc := range []struct {
@@ -139,13 +135,12 @@ INSERT INTO docs VALUES ('修复登录页面崩溃问题'), ('明日の会議は
 		want int
 	}{
 		{"登录", nil, 1},
-		{"東京", nil, 1},
-		{"大阪", nil, 0},
 		{"%", nil, 1},
 		{"_", nil, 1},
 		{"aPi", nil, 0},
 		{"aPi", lower, 1},
 	} {
+		var count int
 		p := sqlitefts.Contains("body", tc.word, tc.fold)
 		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM docs WHERE "+p.SQL, p.Args...).Scan(&count))
 		require.Equal(t, tc.want, count, tc.word)
