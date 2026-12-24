@@ -12,6 +12,7 @@ linters:
           # Test teardown must stop a component before removing what it uses.
           enable:
             - cleanuporder
+            - packagesize
     importas:
       alias:
         - pkg: go.kenn.io/kit/git/cmd
