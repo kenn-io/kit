@@ -15,8 +15,7 @@ func tokens(text string) []string {
 	split := words(text)
 	out := make([]string, 0, len(split))
 	for _, word := range split {
-		// Keep "why" searchable as a command name.
-		if word != "why" && lexical.IsStopWord(word) {
+		if lexical.IsStopWord(word) {
 			continue
 		}
 		out = append(out, fold(word))

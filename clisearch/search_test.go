@@ -30,7 +30,7 @@ func TestSearchFields(t *testing.T) {
 		build             func(*cobra.Command)
 	}{
 		{"name beats summary", "review", "tool review", func(root *cobra.Command) { root.AddCommand(runnable("review", ""), runnable("aaa", "review")) }},
-		{"question word command", "why", "tool why", func(root *cobra.Command) { root.AddCommand(runnable("why", "")) }},
+		{"question word command", "which", "tool which", func(root *cobra.Command) { root.AddCommand(runnable("which", "")) }},
 		{"alias", "erase", "tool delete", func(root *cobra.Command) {
 			cmd := runnable("delete", "")
 			cmd.Aliases = []string{"erase"}

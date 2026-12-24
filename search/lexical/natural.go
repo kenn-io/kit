@@ -25,6 +25,15 @@ type Natural struct {
 	Identity   Identity
 }
 
+func isContentWord(word string) bool {
+	switch word {
+	case "what", "when", "where", "who", "whom", "whose", "which", "why", "was", "were", "did", "have", "has", "had", "much", "many",
+		"what's", "when's", "where's", "who's", "why's", "how's", "what’s", "when’s", "where’s", "who’s", "why’s", "how’s":
+		return false
+	}
+	return !IsStopWord(word)
+}
+
 // PrepareNatural quotes words, expands regular English forms, and requires
 // quoted phrases. Callers count matches with each CountTerm's Match expression.
 // Chinese phrases stay literal, as in PreparePhrase.
@@ -56,9 +65,9 @@ func (a Analyzer) PrepareNatural(text string) (Natural, error) {
 			normalized = append(normalized, word)
 		}
 	}
-	hasContent := len(result.Phrases) > 0 || slices.ContainsFunc(normalized, func(word string) bool { return !IsStopWord(word) })
+	hasContent := len(result.Phrases) > 0 || slices.ContainsFunc(normalized, isContentWord)
 	for _, word := range normalized {
-		if !hasContent || !IsStopWord(word) {
+		if !hasContent || isContentWord(word) {
 			result.Words = coalesce(result.Words, word)
 			result.CountTerms = coalesce(result.CountTerms, word)
 		}
