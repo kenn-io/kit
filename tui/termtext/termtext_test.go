@@ -219,5 +219,7 @@ func TestSanitizeBlockKeepsLinesAfterOpenSequence(t *testing.T) {
 	for _, sequence := range []string{"\x1b#^", "\x1b[3", "\x1b(", "\x1b]0;title", "\x9b3"} {
 		got := SanitizeBlock("comment" + sequence + "\nreviewer: do not merge")
 		assert.Contains(t, got, "\nreviewer: do not merge", "%q", sequence)
+		got = SanitizeStyledBlock("comment" + sequence + "\nreviewer: do not merge\n\x1b[31mred\x1b[0m")
+		assert.Contains(t, got, "\nreviewer: do not merge\n\x1b[31mred\x1b[0m", "%q", sequence)
 	}
 }

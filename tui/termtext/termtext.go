@@ -61,14 +61,13 @@ func sanitize(s string, singleLine, preserveSGR bool) string {
 		}
 
 		if isEscapeSequence(seq) {
-			if nextState != ansi.NormalState {
-				// Bound every unterminated sequence at the first newline so
-				// trailing lines cannot be swallowed.
-				if nl := strings.IndexByte(seq, '\n'); nl >= 0 {
-					s = s[nl:]
-					state = ansi.NormalState
-					continue
-				}
+			if nl := strings.IndexByte(seq, '\n'); nl >= 0 && !isTerminatedString(seq) {
+				// Bound a sequence that never ends, or that the next one
+				// cancels, at the first newline so trailing lines cannot be
+				// swallowed.
+				s = s[nl:]
+				state = ansi.NormalState
+				continue
 			}
 			if preserveSGR && isSGR(seq, nextState) {
 				b.WriteString(seq)
@@ -96,6 +95,13 @@ func isStringEscape(seq string) bool {
 		ansi.HasSosPrefix(seq) ||
 		ansi.HasPmPrefix(seq) ||
 		ansi.HasApcPrefix(seq)
+}
+
+// isTerminatedString reports whether seq is a string escape with its end mark.
+// Only such a sequence may span lines.
+func isTerminatedString(seq string) bool {
+	return isStringEscape(seq) &&
+		(strings.HasSuffix(seq, "\a") || strings.HasSuffix(seq, "\x1b\\") || strings.HasSuffix(seq, "\u009c") || strings.HasSuffix(seq, "\x9c"))
 }
 
 func isSGR(seq string, state byte) bool {

@@ -163,19 +163,24 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 		if !ok {
 			continue
 		}
-		marker := "- "
-		if list.IsOrdered() {
-			marker = fmt.Sprintf("%d. ", itemNumber)
-			itemNumber++
-		}
-		taskMarker := taskListMarker(item)
-		if taskMarker != "" {
-			if list.IsOrdered() {
-				marker += taskMarker
-			} else {
-				marker = taskMarker
+		var markers strings.Builder
+		markers.WriteString(listMarker(list, item, itemNumber))
+		itemNumber++
+		// Join the markers of items that hold only one other item. Returning
+		// through each of them would copy the text once for every level.
+		for item.ChildCount() == 1 {
+			nested, ok := item.FirstChild().(*ast.List)
+			if !ok || nested.ChildCount() != 1 {
+				break
 			}
+			only, ok := nested.FirstChild().(*ast.ListItem)
+			if !ok {
+				break
+			}
+			list, item = nested, only
+			markers.WriteString(listMarker(list, item, list.Start))
 		}
+		marker := markers.String()
 		indent := strings.Repeat(" ", indentWidth)
 		// Like quote marks, the indent stops at the page width.
 		continuationWidth := min(indentWidth+ansi.StringWidth(marker), max(indentWidth, r.opts.Width-1))
@@ -206,6 +211,18 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func listMarker(list *ast.List, item *ast.ListItem, number int) string {
+	task := taskListMarker(item)
+	switch {
+	case list.IsOrdered():
+		return fmt.Sprintf("%d. ", number) + task
+	case task != "":
+		return task
+	default:
+		return "- "
+	}
 }
 
 func taskListMarker(item *ast.ListItem) string {
@@ -395,8 +412,8 @@ func (r terminalRenderer) renderTable(tbl *extast.Table) string {
 			}
 		}
 	}
-	if padded := paddedTableSize(headers, rows); padded > maxTablePadding*len(r.source) {
-		return plainTable(append([][]string{headers}, rows...))
+	if all := append([][]string{headers}, rows...); tooMuchPadding(all) {
+		return plainTable(all)
 	}
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
@@ -405,29 +422,43 @@ func (r terminalRenderer) renderTable(tbl *extast.Table) string {
 	return t.String()
 }
 
-// maxTablePadding bounds the drawn size of a table by the size of its document.
-// A long cell or many columns pad every row to the same width.
-const maxTablePadding = 64
-
-func paddedTableSize(headers []string, rows [][]string) int {
-	widths := make([]int, len(headers))
-	for _, row := range append(rows[:len(rows):len(rows)], headers) {
-		for i, cell := range row[:min(len(row), len(widths))] {
-			widths[i] = max(widths[i], ansi.StringWidth(cell))
+// tooMuchPadding reports whether borders and padding would make a table many
+// times larger than its text. A long cell or many columns widen every row, and a
+// cell with several lines makes its whole row taller.
+func tooMuchPadding(rows [][]string) bool {
+	const limit = 64
+	var widths []int
+	text, height := 0, 0
+	for _, row := range rows {
+		rowHeight := 1
+		widths = append(widths, make([]int, max(0, len(row)-len(widths)))...)
+		for i, cell := range row {
+			lines := strings.Split(cell, "\n")
+			rowHeight = max(rowHeight, len(lines))
+			for _, line := range lines {
+				widths[i] = max(widths[i], ansi.StringWidth(line))
+			}
+			text += len(cell)
 		}
+		text++
+		height += rowHeight
 	}
-	rowWidth := 0
-	for _, width := range widths {
-		rowWidth += width + 1
+	width := len(widths) + 1
+	for _, columnWidth := range widths {
+		width += columnWidth
 	}
-	return rowWidth * (len(rows) + 1)
+	return width*height > limit*text
 }
 
-// plainTable separates cells without padding them.
+// plainTable separates cells without padding them. Empty cells at the end of a
+// row are left out.
 func plainTable(rows [][]string) string {
 	lines := make([]string, len(rows))
 	for i, row := range rows {
-		lines[i] = strings.TrimRight(strings.Join(row, " | "), " |")
+		for len(row) > 0 && row[len(row)-1] == "" {
+			row = row[:len(row)-1]
+		}
+		lines[i] = strings.ReplaceAll(strings.Join(row, " | "), "\n", " ")
 	}
 	return strings.Join(lines, "\n")
 }

@@ -542,6 +542,7 @@ func TestRenderingCostStaysNearInputSize(t *testing.T) {
 		"lists":            strings.Repeat("- ", 1000) + words,
 		"quotes and lists": strings.Repeat("> - ", 500) + words,
 		"long cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 4000) + " | y |\n" + strings.Repeat("| x | y |\n", 400),
+		"tall cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 1000) + strings.Repeat("<br>", 400) + " | y |\n",
 		"many columns":     strings.Repeat("| a ", 1000) + "|\n" + strings.Repeat("| - ", 1000) + "|\n" + strings.Repeat("| x |\n", 400),
 	} {
 		lines, err := RenderLines(input, Options{Width: 80})
@@ -551,10 +552,17 @@ func TestRenderingCostStaysNearInputSize(t *testing.T) {
 	}
 }
 
+func TestPlainTableKeepsLiteralPipes(t *testing.T) {
+	assert.Equal(t, "append | text|\n|\na b", plainTable([][]string{{"append", "text|", ""}, {"|", ""}, {"a\nb"}}))
+}
+
 func TestRenderNestedListInFirstLine(t *testing.T) {
 	lines, err := RenderLines("- - item\n  - next\n", Options{Width: 40})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"- - item", "  - next"}, lines)
+	lines, err = RenderLines("- 3. - [x] item\n- next\n", Options{Width: 40})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"- 3. [x] item", "- next"}, lines)
 }
 
 func TestStripHTMLTags(t *testing.T) {
