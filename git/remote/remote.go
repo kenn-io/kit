@@ -99,7 +99,7 @@ func ValidateRemoteIdentity(id Identity, remoteURL string) error {
 	}
 	expectedRepo := strings.Trim(strings.TrimSpace(id.Owner)+"/"+strings.TrimSpace(id.Name), "/")
 	if !strings.EqualFold(actualRepo, expectedRepo) {
-		return fmt.Errorf("clone remote repo %q does not match configured repo %q", actualRepo, expectedRepo)
+		return fmt.Errorf("clone remote %q does not match configured repo %q", redact.URL(remoteURL), expectedRepo)
 	}
 	return nil
 }
@@ -115,7 +115,8 @@ func ValidateRemoteHost(expectedHost, remoteURL string) error {
 		return nil
 	}
 	if NormalizeHost(actualHost) != NormalizeHost(expectedHost) {
-		return fmt.Errorf("clone remote host %q does not match configured platform host %q", actualHost, expectedHost)
+		// The parsed host can be part of a password, so name the masked URL.
+		return fmt.Errorf("clone remote %q does not match configured platform host %q", redact.URL(remoteURL), expectedHost)
 	}
 	return nil
 }
@@ -152,7 +153,7 @@ func validateRemoteURLSyntax(remoteURL string) error {
 			return fmt.Errorf("remote URL %q has ambiguous host authority", redact.URL(remoteURL))
 		}
 		if strings.HasPrefix(u.Hostname(), "-") {
-			return fmt.Errorf("remote URL %q has invalid host %q", redact.URL(remoteURL), u.Hostname())
+			return fmt.Errorf("remote URL %q has a host that starts with a dash", redact.URL(remoteURL))
 		}
 		if u.User != nil && strings.HasPrefix(u.User.Username(), "-") {
 			return fmt.Errorf("remote URL %q has an invalid user", redact.URL(remoteURL))
