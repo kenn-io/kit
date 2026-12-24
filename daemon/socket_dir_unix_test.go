@@ -41,5 +41,7 @@ func TestHTTPClientRefusesSocketThatOthersCanPlant(t *testing.T) {
 
 	require.NoError(t, os.RemoveAll(dir))
 	require.ErrorContains(t, get(), "daemon socket folder", "a missing folder must not reach the dial")
-	require.NoError(t, safefileio.ValidateTrustedDir("/"), "a folder of root is fine")
+	rootDir, err := safefileio.OpenTrustedDir("/")
+	require.NoError(t, err, "a folder of root is fine")
+	require.NoError(t, rootDir.Close())
 }

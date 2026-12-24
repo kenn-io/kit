@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const openDirFlags = syscall.O_RDONLY
+
 func validateSecretAccess(*os.File) error       { return privateFileCreationSupported() }
 func validateSecretParentAccess(*os.File) error { return privateFileCreationSupported() }
 
