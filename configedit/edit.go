@@ -25,8 +25,9 @@ func sameRow(keys []string, a, b table) bool {
 	return len(keys) > 0
 }
 
-// Reserve exact matches before pairing edits. Never transfer a deleted row's
-// unknown settings to a new row just because it occupies the same slot.
+// matchRows returns the index in old of each row in next, or -1 for a new row.
+// It pairs identical rows first, then rows whose keys fields are equal. It never
+// pairs by position, which could give a new row a deleted row's text.
 func matchRows(keys []string, old, next []table) []int {
 	used := make([]bool, len(old))
 	matches := make([]int, len(next))
@@ -176,8 +177,8 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 	return insertSetting(data, ss, key, val)
 }
 
-// Use the file's spelling for the parent of a new section. In particular,
-// a differently cased header would detach children from their array row.
+// sectionName capitalizes a new section's parents as the file does. TOML is
+// case-sensitive, so [agents.env] would not belong to a row headed [[Agents]].
 func sectionName(ss []statement, key keyPath) string {
 	best := 0
 	name := slices.Clone(key)
@@ -224,8 +225,9 @@ type rowBlock struct {
 	row, rest []byte
 }
 
-// Keep unrelated sections in their slot. On deletion, keep the row's comments too.
-// Returns the comments after the last statement.
+// split calls emit for each of the row's statements, passing the end of the
+// previous one, and returns the text after the last. emit puts text that stays
+// in the row's old position, such as unrelated sections, in b.rest.
 func (b *rowBlock) split(data []byte, ss []statement, emit func([]byte, int, statement)) []byte {
 	pos := b.start
 	for _, s := range ss {
@@ -237,11 +239,13 @@ func (b *rowBlock) split(data []byte, ss []statement, emit func([]byte, int, sta
 	return data[pos:b.end]
 }
 
+// deleteStatement keeps the comments of a deleted statement.
 func (b *rowBlock) deleteStatement(data []byte, pos int, s statement) {
 	b.rest = append(b.rest, data[pos:s.start]...)
 	b.rest = append(b.rest, s.comments...)
 }
 
+// moveStatement moves a statement and the comments directly above it.
 func (b *rowBlock) moveStatement(data []byte, pos int, s statement) {
 	start := max(pos, s.lead)
 	b.rest = append(b.rest, data[pos:start]...)
@@ -294,7 +298,7 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 	matches := matchRows(r.RowKeys[strings.Join(key, ".")], old, next)
 	blocks := rowBlocks(data, ss, key, matches)
 	if len(blocks) != len(old) {
-		return nil, fmt.Errorf("cannot match rows in %s", parser.Key(key))
+		return nil, fmt.Errorf("cannot match the rows of %[1]s to its [[%[1]s]] sections", parser.Key(key))
 	}
 	var out bytes.Buffer
 	header := sectionName(ss, key)
@@ -314,7 +318,8 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 			out.Write(data)
 			pos = len(data)
 		}
-		// Fill each surviving slot with any insertions and the next matched row.
+		// Write any new rows, then the next matched row. The last pass writes the
+		// new rows that remain.
 		for i < len(matches) {
 			j := matches[i]
 			row, err := r.renderBlock(blocks, header, key, old, next[i], j, nl)

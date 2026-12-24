@@ -137,7 +137,8 @@ func (r Rules) editValue(line []byte, key keyPath, b any) ([]byte, error) {
 	return []byte(comments(n.Value(), newline(line)) + string(line[:start]) + val + string(line[end:])), nil
 }
 
-// leadStart stops at floor, the end of the previous statement, because a
+// leadStart returns the start of the comment lines directly above start. It
+// stops at floor, the end of the previous statement, because a
 // multiline string there can end with a line that looks like a comment.
 func leadStart(data []byte, floor, start int) int {
 	for start > floor {
@@ -150,8 +151,8 @@ func leadStart(data []byte, floor, start int) int {
 	return start
 }
 
-// tailEnd skips blank lines before limit, so commented-out entries and
-// settings stay with the statement they follow.
+// tailEnd returns the end of the last comment line before limit, or start if
+// there is none, so commented-out entries stay with the statement they follow.
 func tailEnd(data []byte, start, limit int) int {
 	last := bytes.LastIndexByte(data[start:limit], '#')
 	if last < 0 {

@@ -12,19 +12,28 @@ import (
 	"github.com/creachadair/tomledit/parser"
 )
 
-// Rules describes the application's naming and list conventions.
+// Rules says how an application identifies list rows and which keys are
+// case-sensitive.
 type Rules struct {
-	// RowKeys maps a dotted list path to the fields identifying a row.
+	// RowKeys maps a list's dotted path to the fields that identify a row, so
+	// Edit can update a changed row in place. In a list with no entry here, a
+	// changed row is deleted and written as a new one.
 	RowKeys map[string][]string
-	// CaseSensitive reports whether the keys directly in a table are user data.
-	// The root path is empty.
+	// CaseSensitive reports whether the keys directly in the table at this path
+	// are case-sensitive, such as environment variable names. The root table's
+	// path is empty. If CaseSensitive is nil, no keys are.
 	CaseSensitive func(table []string) bool
 }
 
-// Edit applies change to a decoded copy of data. Keys are lowercase unless
-// CaseSensitive says otherwise. Arrays of tables (including nonempty inline
-// lists of tables) are []map[string]any. An empty slice of maps removes a list.
-// Edit returns no bytes on error and never modifies data.
+// Edit calls change with the settings decoded from data then returns a copy
+// of data with only the edits it made. Edit returns no bytes on error.
+//
+// In doc, keys are lowercase unless CaseSensitive says otherwise. A list of
+// tables is a []map[string]any, whether written as [[sections]] or inline;
+// setting it to an empty []map[string]any removes it.
+//
+// Edit fails if change affects a setting that data assigns more than once with
+// different capitalization, such as Port and port.
 func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]byte, error) {
 	var bom string
 	for _, mark := range []string{"\ufeff", "\xff\xfe", "\xfe\xff"} {
@@ -53,11 +62,11 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	}
 	next, conflicts := rules.decode(values)
 	if len(conflicts) > 0 {
-		return nil, fmt.Errorf("multiple spellings of %s", parser.Key(conflicts[0]))
+		return nil, fmt.Errorf("the edit sets %s more than once with different capitalization", parser.Key(conflicts[0]))
 	}
 	for _, path := range duplicates {
 		if !reflect.DeepEqual(lookup(old, path), lookup(next, path)) {
-			return nil, fmt.Errorf("multiple spellings of %s", parser.Key(path))
+			return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(path))
 		}
 	}
 	out, err := rules.editTOML(bytes.Clone(data), nil, old, next)
@@ -66,14 +75,14 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	}
 	var check table
 	if _, err := toml.Decode(string(out), &check); err != nil {
-		return nil, fmt.Errorf("editing %s: %w", strings.Join(changes(old, next), ", "), err)
+		return nil, fmt.Errorf("editing %s produced invalid TOML: %w", strings.Join(changes(old, next), ", "), err)
 	}
 	got, remaining := rules.decode(check)
 	if !reflect.DeepEqual(duplicates, remaining) {
-		return nil, fmt.Errorf("ambiguous spelling after editing %s", strings.Join(changes(old, next), ", "))
+		return nil, fmt.Errorf("editing %s changed which settings appear more than once with different capitalization", strings.Join(changes(old, next), ", "))
 	}
 	if path := difference(nil, next, got); path != nil {
-		return nil, fmt.Errorf("could not preserve setting %s", parser.Key(path))
+		return nil, fmt.Errorf("edited TOML has the wrong value for %s", parser.Key(path))
 	}
 	return append([]byte(bom), out...), nil
 }
@@ -145,8 +154,8 @@ func (r Rules) decode(raw table) (table, []keyPath) {
 	return doc, duplicates
 }
 
-// Merge differently spelled sections, recording ambiguous assignments so
-// an edit can't silently overwrite both.
+// merge combines sections whose names differ only in case. It records settings
+// assigned more than once so Edit can refuse to change them.
 func (r Rules) merge(base keyPath, dst, src table, duplicates *[]keyPath) {
 	for _, name := range slices.Sorted(maps.Keys(src)) {
 		k := r.name(base, name)
@@ -217,7 +226,8 @@ func asRows(v any) ([]table, bool) {
 	return nil, false
 }
 
-// Restore names inside a value that has to be encoded as a whole.
+// spell restores the file's capitalization of keys inside a value that is
+// rewritten whole.
 func (r Rules) spell(path keyPath, raw, next any) any {
 	switch v := next.(type) {
 	case table:
@@ -234,7 +244,7 @@ func (r Rules) spell(path keyPath, raw, next any) any {
 			k := r.name(path, name)
 			if value, ok := v[k]; ok {
 				if counts[k] > 1 {
-					// Ambiguous assignments were checked before editing. Keep each original value.
+					// Edit refuses changes to a setting assigned more than once, so keep each original value.
 					result[name] = prior
 				} else {
 					result[name] = r.spell(path.child(k), prior, value)
