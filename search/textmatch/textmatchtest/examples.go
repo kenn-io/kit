@@ -1,6 +1,7 @@
 // Package textmatchtest lists the cases that every implementation of the
 // textmatch rule must pass, including searches that run in a database.
-// Implementations in other languages can read examples.json directly.
+// Implementations in other languages can read examples.json, but must test each
+// query and text in both NFC and NFD, as Examples does.
 package textmatchtest
 
 import (
