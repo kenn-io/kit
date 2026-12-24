@@ -259,10 +259,13 @@ func sectionName(ss []statement, key keyPath) string {
 	best := 0
 	name := slices.Clone(key)
 	for _, s := range ss {
-		n := len(s.key)
-		if s.kind != unstable.KeyValue && n > best && parser.Key(s.key).IsPrefixOf(parser.Key(key)) {
-			copy(name, s.spelling)
-			best = n
+		i := 0
+		for i < len(s.key) && i < len(key) && s.key[i] == key[i] {
+			i++
+		}
+		if i > best {
+			copy(name, s.spelling[:i])
+			best = i
 		}
 	}
 	return parser.Key(name).String()

@@ -230,6 +230,9 @@ func TestPreserveSpelling(t *testing.T) {
 	check(t, []editCase{
 		{"nested vector", "[vector]\nenabled=false\n" + nested, set("vector.enabled", true), "[vector]\nenabled=true\n" + nested},
 		{"dotted sibling", "Terminal.future=1\n", set("terminal.font_size", 14), "Terminal.future=1\nTerminal.font_size = 14\n"},
+		{"dotted parent", "Terminal.future=1\n", set("terminal.colors.fg", "red"), "Terminal.future=1\n[Terminal.colors]\nfg = 'red'\n"},
+		{"dotted parent in section", "[app]\nTerminal.future=1\n", set("app.terminal.colors.fg", "red"), "[app]\nTerminal.future=1\n[app.Terminal.colors]\nfg = 'red'\n"},
+		{"dotted list parent", "Terminal.future=1\n", set("terminal.list", []doc{{"key": "a"}}), "Terminal.future=1\n[[Terminal.list]]\nkey = 'a'\n"},
 		{"append matching case", repo, func(d doc) {
 			rows := d["repos"].([]doc)
 			if len(rows) == 1 {
