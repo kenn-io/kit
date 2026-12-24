@@ -138,12 +138,7 @@ install_release() {
     else
 {{end}}        entries=$(tar -tzf "$archive") || return 1
 {{if .Unix.GitBash}}    fi
-{{end}}    expected=$binary
-{{if .ArchiveExtras}}    if [ "$entries" != "$binary" ]; then
-        entries=$(printf '%s\n' "$entries" | LC_ALL=C sort)
-        expected=$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort)
-    fi
-{{end}}    if [ "$entries" != "$expected" ]; then
+{{end}}    if [ "$entries" != "$binary" ]{{if .ArchiveExtras}} && [ "$(printf '%s\n' "$entries" | LC_ALL=C sort)" != "$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort)" ]{{end}}; then
         printf '%s must contain only %s{{if .ArchiveExtras}}, or also LICENSE and NOTICE{{end}}\n' "$filename" "$binary" >&2
         return 1
     fi
