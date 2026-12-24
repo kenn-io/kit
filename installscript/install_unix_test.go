@@ -93,7 +93,7 @@ func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	out, err := shell(t, sample).CombinedOutput()
 	require.Error(t, err)
-	assert.Contains(t, string(out), dir+" is not a directory")
+	assert.Contains(t, string(out), "Cannot install: "+dir+" is not a directory. Move or delete it, then try again.")
 	assert.NotContains(t, string(out), "Downloading")
 	assert.NotContains(t, string(out), "sudo called")
 }
