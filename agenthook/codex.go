@@ -22,7 +22,7 @@ func codexProfile() profileSpec {
 			ConfigEnvironment: "CODEX_HOME", ConfigFilename: "hooks.json",
 			SupportedEvents: []Event{
 				EventSessionStart, EventUserPromptSubmit, EventPreToolUse,
-				EventPostToolUse, EventPermissionRequest, EventStop, EventSessionEnd,
+				EventPostToolUse, EventPermissionRequest, EventInterrupt, EventStop, EventSessionEnd,
 			},
 		},
 		formatNestedJSON,

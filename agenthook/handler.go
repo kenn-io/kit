@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Handler receives normalized, Claude-shaped hook events. Embed NoopHandler
+// Handler receives normalized hook events. Embed NoopHandler
 // and override only the event methods an application needs.
 type Handler interface {
 	SessionStart(context.Context, SessionStartInput) (SessionStartOutput, error)
@@ -20,6 +20,7 @@ type Handler interface {
 	PostToolUseFailure(context.Context, PostToolUseFailureInput) (PostToolUseFailureOutput, error)
 	PermissionRequest(context.Context, PermissionRequestInput) (PermissionRequestOutput, error)
 	Notification(context.Context, NotificationInput) (NotificationOutput, error)
+	Interrupt(context.Context, InterruptInput) (InterruptOutput, error)
 	Stop(context.Context, StopInput) (StopOutput, error)
 	SessionEnd(context.Context, SessionEndInput) (SessionEndOutput, error)
 }
@@ -68,6 +69,10 @@ func (NoopHandler) Notification(
 	return NotificationOutput{}, nil
 }
 
+func (NoopHandler) Interrupt(context.Context, InterruptInput) (InterruptOutput, error) {
+	return InterruptOutput{}, nil
+}
+
 func (NoopHandler) Stop(context.Context, StopInput) (StopOutput, error) {
 	return StopOutput{}, nil
 }
@@ -76,7 +81,7 @@ func (NoopHandler) SessionEnd(context.Context, SessionEndInput) (SessionEndOutpu
 	return SessionEndOutput{}, nil
 }
 
-// Handle normalizes one native agent payload, dispatches its Claude event to
+// Handle normalizes one native agent payload, dispatches its event to
 // handler, and writes an agent-compatible hook response as JSON. Input must be
 // one finite JSON object that reaches EOF; payloads larger than 16 MiB are
 // rejected. Context cancellation governs handler execution, but cannot
@@ -187,6 +192,13 @@ func dispatch(
 			return handledOutput{}, err
 		}
 		output, err := handler.Notification(ctx, input)
+		return handledOutput{value: output}, err
+	case EventInterrupt:
+		var input InterruptInput
+		if err := decodeTypedInput(spec, event, payload, &input.CommonInput, &input); err != nil {
+			return handledOutput{}, err
+		}
+		output, err := handler.Interrupt(ctx, input)
 		return handledOutput{value: output}, err
 	case EventStop:
 		var input StopInput

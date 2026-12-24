@@ -77,6 +77,8 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 		}
 	case NotificationOutput:
 		addCommonOutput(response, output.CommonOutput)
+	case InterruptOutput:
+		return response, nil
 	case StopOutput:
 		if err := validateClaudeStyleDecision(spec, event, output.Decision); err != nil {
 			return nil, err
