@@ -199,6 +199,22 @@ function Install-{{.Name}} {
 {{if .Windows.CleanShortBackups}}        $staged = Join-Path $installDirectory ".{{.Name}}-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 {{else}}        $staged = Join-Path $installDirectory ".{{.Name}}-install-$([guid]::NewGuid()).exe"
 {{end}}        Copy-Item -LiteralPath $source -Destination $staged
+        # Launch directly because short staging names have no .exe suffix.
+        $probe = [Diagnostics.ProcessStartInfo]::new($staged, '--help')
+        $probe.UseShellExecute = $false
+        $probe.RedirectStandardOutput = $true
+        try {
+            $process = [Diagnostics.Process]::Start($probe)
+            try {
+                $process.StandardOutput.BaseStream.CopyTo([IO.Stream]::Null)
+                $process.WaitForExit()
+                if ($process.ExitCode -ne 0) { throw "Exit code $($process.ExitCode)" }
+            } finally {
+                $process.Dispose()
+            }
+        } catch {
+            throw "Downloaded {{.Name}} cannot run on this machine: $_"
+        }
         # Windows can rename a running executable but can't overwrite it.
         $previous = $null
         try {

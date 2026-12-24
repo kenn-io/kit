@@ -184,6 +184,39 @@ func TestRenderInvalidPrefix(t *testing.T) {
 	}
 }
 
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "--help" {
+		if filepath.Dir(os.Args[0]) != os.Getenv("SAMPLE_EXPECT_DIR") || os.Getenv("SAMPLE_BROKEN") == "1" {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestPowerShellRejectsBrokenUpgrade(t *testing.T) {
+	f := fixture(t, "windows")
+	f.rejectBrokenUpgrade(t, powershell(t, renderPowerShell(t, sample)))
+}
+
+func (f installerFixture) rejectBrokenUpgrade(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(f.target, []byte("original"), 0o755))
+	t.Setenv("SAMPLE_BROKEN", "1")
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "%s", out)
+	assert.Contains(t, string(out), "cannot run")
+	assert.NotContains(t, string(out), "Installed ")
+	data, err := os.ReadFile(f.target)
+	require.NoError(t, err)
+	assert.Equal(t, "original", string(data))
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, files, 1)
+}
+
 func TestSampleProcess(t *testing.T) {
 	if os.Getenv("SAMPLE_HELPER") != "1" {
 		return
@@ -208,6 +241,7 @@ func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installer
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
 	t.Setenv("SAMPLE_INSTALL_DIR", dir)
+	t.Setenv("SAMPLE_EXPECT_DIR", dir)
 	t.Setenv("SAMPLE_VERSION", "v1.2.3")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "1")
 	t.Setenv("SAMPLE_SKIP_CHECKSUM", "")
@@ -222,7 +256,9 @@ func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installer
 		name += ".exe"
 		platform = "windows_" + arch + ".zip"
 		z := zip.NewWriter(&archive)
-		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		header := &zip.FileHeader{Name: name, Method: zip.Store}
+		header.SetMode(0o755)
+		w, err := z.CreateHeader(header)
 		require.NoError(t, err)
 		_, err = w.Write(data)
 		require.NoError(t, err)

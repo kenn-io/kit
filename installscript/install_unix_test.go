@@ -191,6 +191,14 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	assert.Equal(t, filepath.Join(f.home, "alternate", "sample"), strings.TrimSpace(string(out)))
 }
 
+func TestShellRejectsBrokenUpgrade(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	f.rejectBrokenUpgrade(t, shell(t, sample))
+	out, err := shell(t, allOptions).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.Contains(t, string(out), "fallback")
+}
+
 func TestShellNotExecutable(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	bin := t.TempDir()
@@ -198,7 +206,8 @@ func TestShellNotExecutable(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	out, err := shell(t, sample).CombinedOutput()
 	require.Error(t, err)
-	assert.Contains(t, string(out), "Missing or not executable: "+f.target)
+	assert.Contains(t, string(out), "cannot run")
+	assert.NoFileExists(t, f.target)
 	assert.NotContains(t, string(out), "Installed sample")
 }
 
