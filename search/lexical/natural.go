@@ -28,6 +28,7 @@ type Natural struct {
 func isContentWord(word string) bool {
 	switch word {
 	case "what", "when", "where", "who", "whom", "whose", "which", "why", "was", "were", "did", "have", "has", "had", "much", "many",
+		"whats", "whens", "wheres", "whos", "whys", "hows",
 		"what's", "when's", "where's", "who's", "why's", "how's", "what’s", "when’s", "where’s", "who’s", "why’s", "how’s":
 		return false
 	}
@@ -65,9 +66,15 @@ func (a Analyzer) PrepareNatural(text string) (Natural, error) {
 			normalized = append(normalized, word)
 		}
 	}
-	hasContent := len(result.Phrases) > 0 || slices.ContainsFunc(normalized, isContentWord)
+	keep := isContentWord
+	if len(result.Phrases) == 0 && !slices.ContainsFunc(normalized, keep) {
+		keep = func(word string) bool { return !IsStopWord(word) }
+		if !slices.ContainsFunc(normalized, keep) {
+			keep = func(string) bool { return true }
+		}
+	}
 	for _, word := range normalized {
-		if !hasContent || isContentWord(word) {
+		if keep(word) {
 			result.Words = coalesce(result.Words, word)
 			result.CountTerms = coalesce(result.CountTerms, word)
 		}
