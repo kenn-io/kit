@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var userInfo = regexp.MustCompile(`://[^\s/]*@`)
+var userInfo = regexp.MustCompile(`://[^\s/?#]*@`)
 
 // Text returns text with the user part of every valid URL in it replaced. A
 // token can stand in either half of that part, so neither is kept.

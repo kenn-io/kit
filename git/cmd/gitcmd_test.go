@@ -599,6 +599,7 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 	assert.Equal(t, "team.example", host("fetch"))
 	run("config", "remote.pushDefault", "origin")
 	assert.Equal(t, "push.example", host("push"))
+	assert.Equal(t, "origin.example", host("ls-remote", "-b", "origin"))
 	run("config", "url.https://mirror.example/.insteadOf", "mirror:")
 	assert.Equal(t, "mirror.example", host("ls-remote", "mirror:repo"))
 	dir = t.TempDir()
@@ -606,7 +607,7 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 }
 
 func TestGitErrorHidesURLCredentials(t *testing.T) {
-	err := &GitError{Args: []string{"ls-remote", "https://alice:secret-token@example.com/repo"}, Err: io.EOF, Stderr: "fatal: https://alice:secret-token@example.com/repo"}
+	err := &GitError{Args: []string{"ls-remote", "https://alice:secret/token@example.com/repo"}, Err: io.EOF, Stderr: "fatal: https://alice:secret/token@example.com/repo"}
 	assert.EqualError(t, err, "git ls-remote https://xxxxx@example.com/repo: EOF: fatal: https://xxxxx@example.com/repo")
 }
 

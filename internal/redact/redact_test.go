@@ -16,6 +16,7 @@ func TestURL(t *testing.T) {
 		"remote.origin.url=https://example.com/@scope/repo":     "remote.origin.url=https://example.com/@scope/repo",
 		"https://example.com/@scope/repo":                       "https://example.com/@scope/repo",
 		"http.https://example.com/.proxy=http://a:secret@proxy": "http.https://example.com/.proxy=http://xxxxx@proxy",
+		"https://example.com?email=a@b":                         "https://example.com?email=a@b",
 		"git@example.com:org/repo.git":                          "git@example.com:org/repo.git",
 	} {
 		assert.Equal(t, want, URL(text), text)

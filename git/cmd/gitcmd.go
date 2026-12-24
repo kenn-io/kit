@@ -331,11 +331,13 @@ func (r Runner) inferCredentialScope(ctx context.Context, dir string, args []str
 }
 
 // optionsWithValue lists options of the network commands whose value is the next
-// argument, which could look like the name of a remote.
+// argument, which could look like the name of a remote. -b and -s are missing,
+// because ls-remote -b and clone -s take no value.
 var optionsWithValue = []string{
-	"--shallow-exclude", "--shallow-since", "--depth", "--deepen", "--filter", "--refmap", "--negotiation-tip",
+	"--shallow-exclude", "--shallow-since", "--depth", "--deepen", "--filter", "--refmap",
+	"--negotiation-tip", "--negotiation-restrict", "--negotiation-include",
 	"--upload-pack", "--receive-pack", "--exec", "--server-option", "--push-option", "-o", "--jobs", "-j",
-	"--branch", "-b", "--origin", "--strategy", "-s", "--strategy-option", "-X", "--sort",
+	"--branch", "--origin", "--strategy", "--strategy-option", "-X", "--sort",
 }
 
 // remoteURL returns the URL that a git command without a plain URL among its
@@ -680,13 +682,16 @@ type GitError struct {
 
 func (e *GitError) Error() string {
 	args := make([]string, len(e.Args))
+	stderr := e.Stderr
 	for i, arg := range e.Args {
-		args[i] = redact.URL(arg)
+		if args[i] = redact.URL(arg); args[i] != arg {
+			stderr = strings.ReplaceAll(stderr, arg, args[i])
+		}
 	}
 	if e.Stderr == "" {
 		return fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
 	}
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, redact.Text(e.Stderr))
+	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, redact.Text(stderr))
 }
 
 func (e *GitError) Unwrap() error {
