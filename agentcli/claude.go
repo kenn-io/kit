@@ -60,7 +60,7 @@ func leavesFolder(text string, windows bool) bool {
 	}
 	if windows {
 		path = strings.ReplaceAll(path, `\`, "/")
-		if len(path) > 1 && path[1] == ':' {
+		if len(path) > 1 && path[1] == ':' && unicode.IsLetter(rune(path[0])) {
 			return true
 		}
 	}
