@@ -6,6 +6,7 @@ package textmatch
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -42,8 +43,8 @@ func next(s string, eof bool, fold cases.Caser) (string, int) {
 			return ascii(s), 1
 		}
 		if simpleLetter(r) {
-			if r < rune(len(letters)) {
-				return letters[r], size
+			if r < tableSize {
+				return letters()[r], size
 			}
 			return s[:size], size
 		}
@@ -74,12 +75,14 @@ func ascii(s string) string {
 	return s[:1]
 }
 
+const tableSize = 0x2100
+
 // Cache only characters that can start a segment without joining the previous letter.
-var letters = alphabet()
+var letters = sync.OnceValue(alphabet)
 
 func alphabet() []string {
 	fold := cases.Fold()
-	table := make([]string, 0x2100)
+	table := make([]string, tableSize)
 	for i := range table {
 		table[i] = singleFold(rune(i), fold)
 	}
@@ -95,7 +98,7 @@ func singleFold(r rune, fold cases.Caser) string {
 
 // The ranges beyond the table start new segments and fold to themselves.
 func simpleLetter(r rune) bool {
-	return r < rune(len(letters)) && letters[r] != "" ||
+	return r < tableSize && letters()[r] != "" ||
 		r >= 0x4e00 && r <= 0x9fff ||
 		cjkPunctuation(r) ||
 		r >= 0x3041 && r <= 0x3096 ||
