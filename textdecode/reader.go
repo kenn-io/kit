@@ -30,12 +30,22 @@ type Reader struct {
 
 var ascii, _ = ianaindex.MIME.Encoding("us-ascii")
 
+var isoAlias = regexp.MustCompile(`^(?:iso8859_|8859[-_])([0-9]+)$`)
+
 func lookup(label string) (encoding.Encoding, string) {
 	label = strings.ToLower(strings.TrimSpace(label))
 	if enc, _ := ianaindex.MIME.Encoding(label); label == "ascii" || enc == ascii {
 		return nil, "us-ascii"
 	}
 	switch label {
+	case "cp949":
+		label = "euc-kr"
+	case "cp950":
+		label = "big5"
+	case "cp874":
+		label = "windows-874"
+	case "cp-850":
+		label = "cp850"
 	case "cp932":
 		label = "shift_jis"
 	case "utf8mb4":
@@ -50,17 +60,23 @@ func lookup(label string) (encoding.Encoding, string) {
 		label = "euc-kr"
 	case "big-5":
 		label = "big5"
-	}
-	enc, name := charset.Lookup(label)
-	if name == "replacement" {
-		return nil, ""
-	}
-	if enc == nil {
-		if fallback, _ := ianaindex.IANA.Encoding(label); fallback != nil {
-			return fallback, label
+	default:
+		if match := isoAlias.FindStringSubmatch(label); match != nil {
+			label = "iso-8859-" + match[1]
 		}
 	}
-	return enc, name
+	if enc, name := charset.Lookup(label); enc != nil && name != "replacement" {
+		return enc, name
+	}
+	fallback, _ := ianaindex.IANA.Encoding(label)
+	if fallback == nil {
+		return nil, ""
+	}
+	canonical, _ := ianaindex.MIME.Name(fallback)
+	if enc, name := charset.Lookup(canonical); enc != nil && name != "replacement" {
+		return enc, name
+	}
+	return fallback, strings.ToLower(canonical)
 }
 
 // NewReader uses a supported label first. Otherwise it checks for a UTF-8
@@ -106,7 +122,7 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 	return r, nil
 }
 
-var metaCharset = regexp.MustCompile(`(?i)(?:^|[;[:space:]])charset\s*=\s*['"]?([^'";[:space:]]+)`)
+var metaCharset = regexp.MustCompile(`(?i)(?:^|[;[:space:]])charset\s*=\s*(?:'([^']+)'|"([^"]+)"|([^'";[:space:]]+))`)
 
 // DetermineEncoding also guesses when no declaration exists. Tokenize only
 // the prefix so callers can distinguish that case from an explicit label.
@@ -137,7 +153,7 @@ func metaEncoding(prefix []byte) (encoding.Encoding, string) {
 			}
 			if label == "" && pragma {
 				if match := metaCharset.FindStringSubmatch(content); match != nil {
-					label = match[1]
+					label = match[1] + match[2] + match[3]
 				}
 			}
 			enc, name := lookup(label)

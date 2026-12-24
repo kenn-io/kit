@@ -115,7 +115,7 @@ func TestCharsetAliases(t *testing.T) {
 }
 
 func TestReplacementLabels(t *testing.T) {
-	for _, label := range []string{"iso-2022-kr", "iso-2022-cn", "hz-gb-2312"} {
+	for _, label := range []string{"iso-2022-kr", "iso-2022-cn", "utf-7"} {
 		r, err := NewReader(t.Context(), strings.NewReader("café"), label, false)
 		require.NoError(t, err)
 		assert.Empty(t, r.Charset, label)
@@ -141,4 +141,38 @@ func TestCanceled(t *testing.T) {
 	cancel()
 	_, err := NewReader(ctx, strings.NewReader(""), "windows-1251", false)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestCanonicalCharset(t *testing.T) {
+	for _, tc := range []struct{ label, raw, name, want string }{
+		{"csUTF8", "\xef\xbb\xbf\xe9", "utf-8", "é"},
+		{"csUTF16LE", "\xff\xfeA\x00", "utf-16le", "A"},
+		{"hz-gb-2312", "~{VP~}", "hz-gb-2312", "中"},
+		{"cp949", "\xb0\xa1", "euc-kr", "가"},
+		{"cp950", "\xa4\xa4", "big5", "中"},
+		{"cp874", "\xa1", "windows-874", "ก"},
+		{"cp-850", "\x82", "ibm850", "é"},
+		{"iso8859_7", "\xc3", "iso-8859-7", "Γ"},
+		{"8859-7", "\xc3", "iso-8859-7", "Γ"},
+		{"8859_7", "\xc3", "iso-8859-7", "Γ"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			r, err := NewReader(t.Context(), strings.NewReader(tc.raw), tc.label, false)
+			require.NoError(t, err)
+			assert.Equal(t, tc.name, r.Charset)
+			data, err := io.ReadAll(r)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(data))
+		})
+	}
+}
+
+func TestUnclosedMetaCharset(t *testing.T) {
+	head := `<meta http-equiv="Content-Type" content="charset='windows-1251">`
+	r, err := NewReader(t.Context(), strings.NewReader(head+"café"), "", true)
+	require.NoError(t, err)
+	assert.Empty(t, r.Charset)
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, head+"café", string(data))
 }
