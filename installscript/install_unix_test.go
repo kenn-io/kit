@@ -86,7 +86,8 @@ func TestShellVerifyRejectsDownload(t *testing.T) {
 
 func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
-	dir := filepath.Dir(f.target)
+	dir := filepath.Dir(f.target) + `\new`
+	t.Setenv("SAMPLE_INSTALL_DIR", dir)
 	require.NoError(t, os.WriteFile(dir, nil, 0o600))
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\necho 'sudo called' >&2\nexit 1\n"), 0o700))
@@ -109,7 +110,7 @@ func TestShellFallbackWhenInstallDirIsFile(t *testing.T) {
     mkdir "$install_dir" && touch "$install_dir/sample" && chmod +x "$install_dir/sample"
 `).CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	assert.Contains(t, string(out), dir+" is not a directory")
+	assert.Contains(t, string(out), dir+"/ is not a directory")
 	assert.NotContains(t, string(out), "Downloading")
 	assert.FileExists(t, filepath.Join(f.home, "alternate", "sample"))
 }
