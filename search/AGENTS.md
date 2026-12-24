@@ -21,6 +21,13 @@ execution-plan framework or an ORM.
 - `PrepareAdvanced` returns caller syntax unchanged. Do not infer it from a
   leading quote.
 
+## Unspaced text
+
+- `SplitUnspaced` takes one typed word. Callers handle quoted phrases first.
+  Do not split ordinary words again; `foo,bar` stays whole.
+- `Contains` in `sqlitefts` and `postgres` scans every eligible row. Callers own
+  case and accent matching and pass it as `fold`.
+
 ## Token edits
 
 - `fuzzy.OneEdit` checks exactly one edit on valid UTF-8. Callers handle

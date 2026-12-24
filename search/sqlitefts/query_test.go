@@ -119,3 +119,30 @@ func TestBuildRejectsEmptyMatchText(t *testing.T) {
 		require.ErrorContains(t, err, "match text is empty")
 	}
 }
+
+func TestContains(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.ExecContext(t.Context(), `CREATE VIRTUAL TABLE docs USING fts5(body);
+INSERT INTO docs VALUES ('修复登录页面崩溃问题'), ('API_v2 50%');`)
+	require.NoError(t, err)
+
+	lower := func(expr string) string { return "lower(" + expr + ")" }
+	for _, tc := range []struct {
+		word string
+		fold func(string) string
+		want int
+	}{
+		{"登录", nil, 1},
+		{"%", nil, 1},
+		{"_", nil, 1},
+		{"aPi", nil, 0},
+		{"aPi", lower, 1},
+	} {
+		var count int
+		p := sqlitefts.Contains("body", tc.word, tc.fold)
+		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT count(*) FROM docs WHERE "+p.SQL, p.Args...).Scan(&count))
+		require.Equal(t, tc.want, count, tc.word)
+	}
+}

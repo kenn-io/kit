@@ -315,3 +315,46 @@ func IsStopWord(word string) bool {
 	}
 	return false
 }
+
+// SplitUnspaced separates one unquoted field into ordinary words and literal
+// substrings. Fields without unspaced text are returned unchanged. Otherwise,
+// only leftover brackets, quotes, and sentence punctuation are dropped. Both
+// results can be empty, as for a lone Khmer mark "។", and callers must treat
+// that as matching nothing.
+func SplitUnspaced(field string) (ordinary, unspaced []string) {
+	if field == "" {
+		return nil, nil
+	}
+	if !ContainsUnspaced(field) {
+		return []string{field}, nil
+	}
+
+	const brackets = "\"'“”‘’「」『』《》〈〉【】（）［］()[]"
+	add := func(word string) {
+		if strings.Trim(word, brackets+".:!?…．｡") == "" {
+			return
+		}
+		if ContainsUnspaced(word) {
+			word = strings.TrimLeft(word, brackets)
+			unspaced = append(unspaced, strings.TrimRight(word, brackets+".:!?…．｡"))
+		} else {
+			ordinary = append(ordinary, word)
+		}
+	}
+
+	start := 0
+	for i, r := range field {
+		if !strings.ContainsRune(",;，、；：。！？។៕၊။", r) ||
+			r == ',' && i > 0 && i+1 < len(field) && isASCIIDigit(field[i-1]) && isASCIIDigit(field[i+1]) {
+			continue
+		}
+		add(field[start:i])
+		start = i + utf8.RuneLen(r)
+	}
+	add(field[start:])
+	return ordinary, unspaced
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}

@@ -40,6 +40,13 @@
 // unsegmented, and the caller keeps the dictionary files. Index and query
 // preparation must use the same identity.
 //
+// SplitUnspaced finds the words that need a substring match because their
+// script puts no spaces between words. It takes one typed word, so callers
+// handle quoted phrases first. Ordinary words are not split again: "foo,bar"
+// stays whole. Pass each unspaced word to sqlitefts.Contains or
+// postgres.Contains, which need no second index but scan every eligible row.
+// Callers own case and accent matching through the fold argument.
+//
 // Intentional query syntax uses PrepareAdvanced and is not inferred from
 // punctuation.
 package lexical
