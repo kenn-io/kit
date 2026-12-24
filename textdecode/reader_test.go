@@ -89,6 +89,7 @@ func TestHTML(t *testing.T) {
 		{"unknown", `<META content="text/html; charset=windows-1251" http-equiv="Content-Type"/>`, "windows-1251", "П"},
 		{"", `<meta http-equiv="Content-Type" content='charset=" windows-1251 "'>`, "windows-1251", "П"},
 		{"", `<meta http-equiv="Content-Type" content="charset='windows-1252;unknown'">`, "", "Ï"},
+		{"", `<meta http-equiv="Content-Type" content='text/html; name="report; charset=windows-1251"; charset=utf-8'>`, "utf-8", "Ï"},
 		{"windows-1252", meta, "windows-1252", "Ï"},
 		{"utf-8", meta, "utf-8", "Ï"},
 		{"", "<!--" + meta + "-->é", "", "Ï"},
