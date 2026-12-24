@@ -44,6 +44,7 @@ unix:
 windows:
   skip_checksum: true
   arm64_emulation: true
+  clean_short_backups: true
   local_app_data: true
   verify: if (!(Test-Path $source)) { throw 'missing executable' }
   after_upgrade: Restart sample
@@ -61,7 +62,15 @@ func TestRender(t *testing.T) {
 	}
 }
 
-func TestPowerShellArmProbeFailure(t *testing.T) {
+func renderPowerShell(t *testing.T, settings string) []byte {
+	t.Helper()
+	_, script, err := installscript.Render([]byte(settings))
+	require.NoError(t, err)
+	return script
+}
+
+func powershell(t *testing.T, script []byte) *exec.Cmd {
+	t.Helper()
 	ps := "powershell.exe"
 	if runtime.GOOS != "windows" {
 		ps = "pwsh"
@@ -69,15 +78,28 @@ func TestPowerShellArmProbeFailure(t *testing.T) {
 			t.Skip("PowerShell unavailable")
 		}
 	}
+	path := filepath.Join(t.TempDir(), "install.ps1")
+	require.NoError(t, os.WriteFile(path, script, 0o600))
+	return exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
+}
+
+func TestPowerShellPreservesBackup(t *testing.T) {
+	f := fixture(t, "windows")
+	backup := filepath.Join(filepath.Dir(f.target), ".sample-20261223.old")
+	require.NoError(t, os.MkdirAll(filepath.Dir(backup), 0o755))
+	require.NoError(t, os.WriteFile(backup, nil, 0o600))
+	script := renderPowerShell(t, sample)
+	out, err := powershell(t, script).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.FileExists(t, backup)
+}
+
+func TestPowerShellArmProbeFailure(t *testing.T) {
 	f := fixtureArch(t, "windows", "amd64")
-	_, script, err := installscript.Render([]byte(allOptions))
-	require.NoError(t, err)
+	script := renderPowerShell(t, allOptions)
 	body := strings.Replace(string(script), "function Get-Architecture {", "function Get-Architecture { return 'arm64';", 1)
 	body = strings.Replace(body, "return Invoke-WebRequest @parameters", "if ($Method -eq 'Head') { Write-Host 'Probe timed out'; throw 'timeout' }; return Invoke-WebRequest @parameters", 1)
-	path := filepath.Join(t.TempDir(), "install.ps1")
-	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	cmd := exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
-	out, err := cmd.CombinedOutput()
+	out, err := powershell(t, []byte(body)).CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.Contains(t, string(out), "Probe timed out")
 	require.FileExists(t, f.target)

@@ -54,8 +54,8 @@ function Install-{{.Name}} {
     }
 
     function Get-LatestVersion {
-    {{if .PinnedRelease}}    if ($env:{{.Prefix}}_VERSION) { return $env:{{.Prefix}}_VERSION }
-    {{end}}
+{{if .PinnedRelease}}        if ($env:{{.Prefix}}_VERSION) { return $env:{{.Prefix}}_VERSION }
+{{end}}
 
         $latestUrl = "https://github.com/$repo/releases/latest"
         $response = Invoke-WebRequestCompat -Uri $latestUrl -Method Head
@@ -68,10 +68,10 @@ function Install-{{.Name}} {
 
     function Get-InstallDirectory {
         if ($env:{{.Prefix}}_INSTALL_DIR) { return $env:{{.Prefix}}_INSTALL_DIR }
-    {{if .Windows.LocalAppData}}    if ($env:LOCALAPPDATA) { return Join-Path $env:LOCALAPPDATA 'Programs\{{.Name}}\bin' }
+{{if .Windows.LocalAppData}}        if ($env:LOCALAPPDATA) { return Join-Path $env:LOCALAPPDATA 'Programs\{{.Name}}\bin' }
         return Join-Path $env:USERPROFILE '.local\bin'
-    {{else}}    return Join-Path $env:USERPROFILE '.{{.Name}}\bin'
-    {{end}}
+{{else}}        return Join-Path $env:USERPROFILE '.{{.Name}}\bin'
+{{end}}
     }
 
     function Add-ToUserPath([string]$Directory) {
@@ -160,12 +160,10 @@ function Install-{{.Name}} {
 {{if .PinnedRelease}}    if ($env:{{.Prefix}}_RELEASE_BASE_URL) { $baseUrl = $env:{{.Prefix}}_RELEASE_BASE_URL.TrimEnd('/') }
 {{end}}{{if .Windows.Arm64Emulation}}    if ($architecture -eq 'arm64') {
         try {
-            $probe = Invoke-WebRequestCompat -Uri "$baseUrl/{{.Name}}_${versionNumber}_windows_arm64.zip" -Method Head
-            $native = $probe.StatusCode -ge 200 -and $probe.StatusCode -lt 300
+            Invoke-WebRequestCompat -Uri "$baseUrl/{{.Name}}_${versionNumber}_windows_arm64.zip" -Method Head | Out-Null
         } catch {
-            $native = $false
+            $architecture = 'amd64'
         }
-        if (-not $native) { $architecture = 'amd64' }
     }
 {{end}}    $archiveName = "{{.Name}}_${versionNumber}_windows_${architecture}.zip"
     $temporaryDirectory = Join-Path ([IO.Path]::GetTempPath()) "{{.Name}}-install-$([guid]::NewGuid())"
@@ -213,7 +211,7 @@ function Install-{{.Name}} {
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
         Get-ChildItem -LiteralPath $installDirectory -Filter '.{{.Name}}-*.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^\.{{.Name}}-(?:[0-9a-f]{8}|install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' } |
+            Where-Object { $_.Name -match '^\.{{.Name}}-(?:{{if .Windows.CleanShortBackups}}[0-9a-f]{8}|{{end}}install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' } |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
 {{if .Windows.AfterUpgrade}}        if ($previous -and [IO.File]::Exists($previous)) {
