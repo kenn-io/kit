@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/kit/safefileio"
 )
 
 const (
@@ -287,8 +289,8 @@ func (e Endpoint) HTTPClient(opts HTTPClientOptions) *http.Client {
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				// Split keeps a link before "..", which Dir would resolve wrongly.
 				folder, _ := filepath.Split(e.Address)
-				if err := validateSocketDir(cmp.Or(folder, ".")); err != nil {
-					return nil, err
+				if err := safefileio.ValidateTrustedDir(cmp.Or(folder, ".")); err != nil {
+					return nil, fmt.Errorf("daemon socket folder: %w", err)
 				}
 				return (&net.Dialer{}).DialContext(ctx, NetworkUnix, e.Address)
 			},

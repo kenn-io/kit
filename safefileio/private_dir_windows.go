@@ -138,6 +138,45 @@ func ValidatePrivateDirForWrite(path string) error {
 	return validatePrivateDir(path, true)
 }
 
+// ValidateTrustedDir verifies that only the current user and Windows
+// administrative principals have access to the directory at path. Unlike a
+// private directory it may be a link or inherit its access list. It never
+// changes the directory.
+func ValidateTrustedDir(path string) error {
+	if path == "" {
+		return errors.New("path is empty")
+	}
+	path16, err := winpath.UTF16Ptr(path)
+	if err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(
+		path16,
+		windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	userSID, err := currentWindowsUserSID()
+	if err != nil {
+		return err
+	}
+	ownerSID, err := currentWindowsOwnerSID()
+	if err != nil {
+		return err
+	}
+	if err := verifyWindowsDirHandle(path, handle, userSID, ownerSID); err != nil {
+		return err
+	}
+	return verifyWindowsDACL(path, handle, userSID, ownerSID, false)
+}
+
 func validatePrivateDir(path string, forWrite bool) error {
 	if path == "" {
 		return errors.New("path is empty")

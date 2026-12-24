@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/safefileio"
 )
 
 func TestHTTPClientRefusesSocketThatOthersCanPlant(t *testing.T) {
@@ -36,5 +38,8 @@ func TestHTTPClientRefusesSocketThatOthersCanPlant(t *testing.T) {
 	require.NoError(t, get(), "others can read the folder but not place a socket")
 	require.NoError(t, os.Chmod(dir, 0o777))
 	require.ErrorContains(t, get(), "writable by other users")
-	require.NoError(t, validateSocketDir("/"), "a folder of root is fine")
+
+	require.NoError(t, os.RemoveAll(dir))
+	require.ErrorContains(t, get(), "daemon socket folder", "a missing folder must not reach the dial")
+	require.NoError(t, safefileio.ValidateTrustedDir("/"), "a folder of root is fine")
 }

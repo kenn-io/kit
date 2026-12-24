@@ -3,15 +3,16 @@ package safefileio
 import (
 	"fmt"
 	"os"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
-// validateDirAccess refuses a macOS access list that lets anyone in. Mode 0700
-// does not limit such a list.
+// validateDirAccess refuses a macOS access list that lets anyone in. The
+// mode does not limit such a list. O_SEARCH works without read permission.
 func validateDirAccess(path string) error {
-	dir, err := os.OpenFile(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	dir, err := os.OpenFile(path, unix.O_SEARCH|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return fmt.Errorf("open private dir: %w", err)
+		return fmt.Errorf("open directory: %w", err)
 	}
 	defer func() { _ = dir.Close() }()
 	if err := validateDarwinACL(dir, true); err != nil {
