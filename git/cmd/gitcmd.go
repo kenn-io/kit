@@ -118,9 +118,10 @@ func (r Runner) WithConfig(key, value string) Runner {
 //
 // The helper answers only for the protocol and host of the remote that the git
 // invocation uses: the HTTP or HTTPS URL in its arguments, or else the URL of
-// the configured remote that they name, or of origin. It answers nobody when
-// that remote is unknown or has another scheme. WithBasicAuthForURL avoids the
-// lookup. git credential itself gets an answer for any host.
+// the remote that they name, or of the one that Git picks by default. It
+// answers nobody when that remote is unknown or has another scheme.
+// WithBasicAuthForURL avoids the lookup. git credential itself gets an answer
+// for any host.
 func (r Runner) WithBasicAuth(username, password string) Runner {
 	r.basicAuth = &basicAuth{username: username, password: password}
 	return r
@@ -320,28 +321,50 @@ func (r Runner) inferCredentialScope(ctx context.Context, dir string, args []str
 		return "", "", nil
 	}
 	r.basicAuth = nil
-	options := slices.Clip(args[:command])
-	out, err := r.Output(ctx, dir, append(options, "remote")...)
+	rawURL, err := r.remoteURL(ctx, dir, args[:command:command], args[command], args[command+1:])
 	if err != nil {
 		return "", "", err
 	}
-	remotes := strings.Fields(string(out))
-	name := "origin"
-	for _, arg := range args[command+1:] {
-		if slices.Contains(remotes, arg) {
-			name = arg
+	return parseCredentialScope(rawURL)
+}
+
+// remoteURL returns the URL that a git command without a plain URL among its
+// operands contacts. Git applies insteadOf rules and picks an unnamed remote.
+func (r Runner) remoteURL(ctx context.Context, dir string, options []string, command string, operands []string) (string, error) {
+	git := func(args ...string) (string, error) {
+		out, err := r.Output(ctx, dir, append(options, args...)...)
+		return strings.TrimSpace(string(out)), err
+	}
+	names, err := git("remote")
+	if err != nil {
+		return "", err
+	}
+	remote := ""
+	for _, operand := range operands {
+		if slices.Contains(strings.Fields(names), operand) {
+			remote = operand
 			break
 		}
+		if strings.Contains(operand, ":") && !strings.HasPrefix(operand, "-") {
+			if expanded, err := git("ls-remote", "--get-url", operand); err == nil && expanded != operand {
+				return expanded, nil
+			}
+		}
 	}
-	lookup := append(options, "remote", "get-url")
-	if args[command] == "push" {
-		lookup = append(lookup, "--push")
+	if command == "push" {
+		if remote == "" {
+			if head, err := git("symbolic-ref", "--quiet", "HEAD"); err == nil {
+				remote, _ = git("for-each-ref", "--format=%(push:remotename)", head)
+			}
+		}
+		if remote != "" {
+			return git("remote", "get-url", "--push", remote)
+		}
 	}
-	out, err = r.Output(ctx, dir, append(lookup, name)...)
-	if err != nil {
-		return "", "", err
+	if remote == "" {
+		return git("ls-remote", "--get-url")
 	}
-	return parseCredentialScope(string(out))
+	return git("ls-remote", "--get-url", remote)
 }
 
 func validateCredentialValue(field, value string) error {

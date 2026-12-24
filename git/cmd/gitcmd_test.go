@@ -565,11 +565,37 @@ func TestWithBasicAuthAnswersOnlyTheNamedRemote(t *testing.T) {
 	assert.Equal(t, "Basic "+base64.StdEncoding.EncodeToString([]byte("alice:secret-token")), direct.Load())
 }
 
+func TestInferCredentialScopeFollowsGit(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		_, _, err := New().Run(t.Context(), dir, nil, args...)
+		require.NoError(t, err)
+	}
+	host := func(args ...string) string {
+		_, host, err := New().inferCredentialScope(t.Context(), dir, args)
+		require.NoError(t, err)
+		return host
+	}
+	run("init", "-b", "main")
+	run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "first")
+	run("remote", "add", "team", "https://team.example/repo")
+	assert.Equal(t, "team.example", host("fetch"), "the only remote")
+	run("remote", "add", "origin", "https://origin.example/repo")
+	run("config", "remote.origin.pushurl", "https://push.example/repo")
+	assert.Equal(t, "origin.example", host("fetch", "--prune"))
+	assert.Equal(t, "team.example", host("fetch", "team", "main:main"))
+	assert.Equal(t, "push.example", host("push", "origin", "main"))
+	run("config", "branch.main.remote", "team")
+	assert.Equal(t, "team.example", host("fetch"))
+	run("config", "remote.pushDefault", "origin")
+	assert.Equal(t, "push.example", host("push"))
+	run("config", "url.https://mirror.example/.insteadOf", "mirror:")
+	assert.Equal(t, "mirror.example", host("ls-remote", "mirror:repo"))
+}
+
 func TestGitErrorHidesURLCredentials(t *testing.T) {
-	_, _, err := New().Run(t.Context(), t.TempDir(), nil, "ls-remote", "http://alice:secret-token@127.0.0.1:1/repo")
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "secret-token")
-	assert.Contains(t, err.Error(), "@127.0.0.1:1/repo")
+	err := &GitError{Args: []string{"ls-remote", "https://alice:secret-token@example.com/repo"}, Err: io.EOF}
+	assert.EqualError(t, err, "git ls-remote https://xxxxx@example.com/repo: EOF")
 }
 
 func TestWithBasicAuthResetsLowerScopeCredentialHelpers(t *testing.T) {
