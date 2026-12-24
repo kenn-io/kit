@@ -126,7 +126,7 @@ func TestReplacementLabels(t *testing.T) {
 }
 
 func TestMetaContent(t *testing.T) {
-	for _, content := range []string{"text/html; charset='windows-1251'", "charset=windows-1251", "text/html;; charset=windows-1251"} {
+	for _, content := range []string{"text/html; charset='windows-1251'", "charset=windows-1251", "text/html;; charset=windows-1251", "text/html; x-charset=windows-1252; charset=windows-1251"} {
 		head := `<meta http-equiv="Content-Type" content="` + content + `">`
 		r, _, err := NewReader(strings.NewReader(head+"\xcf"), "iso-2022-kr", true)
 		require.NoError(t, err)
