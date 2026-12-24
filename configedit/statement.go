@@ -2,8 +2,6 @@ package configedit
 
 import (
 	"bytes"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -103,10 +101,6 @@ func (r Rules) statements(data []byte) ([]statement, error) {
 			limit = result[i+1].lead
 		}
 		result[i].tail = tailEnd(data, result[i].end, limit)
-	}
-	if err, ok := errors.AsType[*unstable.ParserError](p.Error()); ok {
-		pos := p.Shape(p.Range(err.Highlight)).Start
-		return nil, fmt.Errorf("line %d, column %d: %w", pos.Line, pos.Column, err)
 	}
 	return result, p.Error()
 }

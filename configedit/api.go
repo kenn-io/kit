@@ -2,11 +2,13 @@ package configedit
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/creachadair/tomledit/parser"
 	"github.com/pelletier/go-toml/v2"
@@ -42,13 +44,7 @@ type Rules struct {
 // Edit fails if change affects a setting that data assigns more than once with
 // different capitalization, such as Port and port.
 func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]byte, error) {
-	var bom string
-	for _, mark := range []string{"\ufeff", "\xff\xfe", "\xfe\xff"} {
-		if rest, ok := bytes.CutPrefix(data, []byte(mark)); ok {
-			bom, data = mark, rest
-			break
-		}
-	}
+	bom, data := splitBOM(data)
 	var raw table
 	if err := toml.Unmarshal(data, &raw); err != nil {
 		return nil, err
@@ -57,6 +53,9 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	doc, _ := rules.decode(raw)
 	if err := change(doc); err != nil {
 		return nil, err
+	}
+	if !utf8.ValidString(fmt.Sprint(doc)) {
+		return nil, errors.New("the edit sets text that isn't valid UTF-8")
 	}
 	removeEmptyLists(doc)
 	var buf bytes.Buffer
@@ -92,6 +91,15 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		return nil, fmt.Errorf("edited TOML has the wrong value for %s", parser.Key(path))
 	}
 	return append([]byte(bom), out...), nil
+}
+
+func splitBOM(data []byte) (string, []byte) {
+	for _, mark := range []string{"\ufeff", "\xff\xfe", "\xfe\xff"} {
+		if rest, ok := bytes.CutPrefix(data, []byte(mark)); ok {
+			return mark, rest
+		}
+	}
+	return "", data
 }
 
 func removeEmptyLists(doc table) {

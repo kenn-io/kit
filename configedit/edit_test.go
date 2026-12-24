@@ -277,6 +277,7 @@ func TestPreserveSpelling(t *testing.T) {
 func TestInsertions(t *testing.T) {
 	const mixed = "[[Agents]]\nKey='a'\n"
 	check(t, []editCase{
+		{"parent first", "", set("server", doc{"command": "new", "env": doc{"K": "v"}}), "[server]\ncommand = 'new'\n[server.env]\nK = 'v'\n"},
 		{"no final newline", "[web]\ntheme = \"system\"", set("web.density", "compact"), "[web]\ntheme = \"system\"\ndensity = 'compact'"},
 		{"no final newline on row", "port=1", set("agents", []doc{{"key": "a"}}), "port=1\n[[agents]]\nkey = 'a'"},
 		{"mixed case parent", mixed, func(d doc) { d["agents"].([]doc)[0]["env"] = doc{"MODE": "new"} }, mixed + "[Agents.env]\nMODE = 'new'\n"},
@@ -333,4 +334,43 @@ func TestAddSettingsAcrossTables(t *testing.T) {
 			s["ports"], s["enabled"], s["name"] = []int{443}, true, "web"
 		}
 	}, want.String()}})
+}
+
+func TestInvalidUTF8(t *testing.T) {
+	for _, row := range []doc{{"path": "/tmp/\xff"}, {"\xff": "value"}} {
+		out, err := configedit.Edit(nil, rules, func(d doc) error {
+			d["agents"] = []doc{row}
+			return nil
+		})
+		require.ErrorContains(t, err, "UTF-8")
+		assert.Nil(t, out)
+	}
+}
+
+func TestRemoveTables(t *testing.T) {
+	remove := func(n int) int {
+		t.Helper()
+		var input strings.Builder
+		input.WriteString("[keep]\nx=1\n")
+		for i := range n {
+			fmt.Fprintf(&input, "[service%d.env]\nx=1\n", i)
+		}
+		visits := 0
+		r := configedit.Rules{CaseSensitive: func(path []string) bool {
+			if slices.Equal(path, []string{"keep"}) {
+				visits++
+			}
+			return true
+		}}
+		out, err := configedit.Edit([]byte(input.String()), r, func(d doc) error {
+			for i := range n {
+				delete(d, fmt.Sprintf("service%d", i))
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "[keep]\nx=1\n", string(out))
+		return visits
+	}
+	assert.Equal(t, remove(1), remove(10))
 }

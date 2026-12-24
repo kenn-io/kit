@@ -115,23 +115,23 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	// Index assignments and insertion points once, including dotted parents.
 	assignments := map[string]statement{}
 	headers := map[string]keyPath{}
 	parents := map[string][]statement{}
 	for _, s := range ss {
+		name := parser.Key(s.key).String()
 		if s.kind == unstable.KeyValue {
-			assignments[parser.Key(s.key).String()] = s
-			for i := s.section; i < len(s.key); i++ {
-				name := parser.Key(s.key[:i]).String()
-				parents[name] = append(parents[name], s)
-			}
+			assignments[name] = s
 		} else {
-			name := parser.Key(s.key).String()
 			headers[name] = s.spelling
 			parents[name] = append(parents[name], s)
 		}
+		for i := 1; i < len(s.key); i++ {
+			name := parser.Key(s.key[:i]).String()
+			parents[name] = append(parents[name], s)
+		}
 	}
+	parents[""] = ss
 	type edit struct {
 		start, end int
 		text       string
@@ -142,11 +142,8 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 	var collect func(keyPath, table, table, []string) error
 	collect = func(path keyPath, before, after table, fields []string) error {
 		var added strings.Builder
-		local := parents[parser.Key(path).String()]
-		if len(path) == 0 {
-			local = ss
-		}
-		pos, prefix := insertionPoint(data, local, path)
+		at := len(edits)
+		pos, prefix := insertionPoint(data, parents[parser.Key(path).String()], path)
 		for _, k := range fields {
 			key := path.child(k)
 			name := parser.Key(key).String()
@@ -154,7 +151,6 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 			if s, ok := assignments[name]; ok {
 				text := s.comments
 				if b != nil {
-					var err error
 					text, err = r.editValue(data, s, b)
 					if err != nil {
 						return fmt.Errorf("%s: %w", name, err)
@@ -166,7 +162,11 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 			oldTable, wasTable := a.(table)
 			nextTable, isTable := b.(table)
 			_, isList := b.([]table)
-			if isTable && (wasTable || a == nil) {
+			if wasTable && b == nil {
+				for _, s := range parents[name] {
+					edits = append(edits, edit{s.start, s.end, s.comments})
+				}
+			} else if isTable && (wasTable || a == nil) {
 				if err := collect(key, oldTable, nextTable, changes(oldTable, nextTable)); err != nil {
 					return err
 				}
@@ -193,7 +193,7 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 				text = "[" + parser.Key(name).String() + "]" + nl + text
 				pos = len(data) + 1
 			}
-			edits = append(edits, edit{pos, pos, text})
+			edits = slices.Insert(edits, at, edit{pos, pos, text})
 		}
 		return nil
 	}
@@ -248,11 +248,18 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	old, wasTable := a.(table)
-	next, isTable := b.(table)
+	_, wasTable := a.(table)
 	from, wasList := a.([]table)
 	to, isList := b.([]table)
-	if (wasTable && !isTable || wasList && !isList) && b != nil {
+	if wasTable && b == nil {
+		for _, s := range slices.Backward(ss) {
+			if parser.Key(key).IsPrefixOf(parser.Key(s.key)) {
+				data = slices.Replace(data, s.start, s.end, []byte(s.comments)...)
+			}
+		}
+		return data, nil
+	}
+	if (wasTable || wasList && !isList) && b != nil {
 		data, err = r.editSetting(data, key, a, nil)
 		if err != nil {
 			return nil, err
@@ -261,27 +268,6 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 	}
 	if wasList || isList {
 		return r.editBlocks(data, ss, key, from, to)
-	}
-	if wasTable || isTable {
-		data, err = r.editTOML(data, key, old, next)
-		if err != nil || isTable {
-			return data, err
-		}
-		ss, err = r.statements(data)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range ss {
-			if parser.Key(key).IsPrefixOf(parser.Key(s.key)) && len(s.key) > len(key) {
-				return data, nil
-			}
-		}
-		for _, s := range slices.Backward(ss) {
-			if s.kind == unstable.Table && parser.Key(key).IsPrefixOf(parser.Key(s.key)) {
-				data = slices.Replace(data, s.start, s.end, []byte(s.comments)...)
-			}
-		}
-		return data, nil
 	}
 	return data, nil
 }
