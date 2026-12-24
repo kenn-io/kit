@@ -26,6 +26,8 @@ var declaredCases = []struct{ label, raw, name, want string }{
 	{"UTF-16", "\xfe\xff\x00A", "utf-16", "A"},
 	{"utf-16", "A\x00", "utf-16", "A"},
 	{"csUTF16", "A\x00", "utf-16", "A"},
+	{"unicode", "\xfe\xff\x04\x1f", "utf-16", "П"},
+	{"ucs-2", "\xfe\xff\x04\x1f", "utf-16", "П"},
 	{"", "\ufeffA", "utf-8", "\ufeffA"},
 	{"utf8mb4", "é", "utf-8", "é"},
 	{"hz-gb-2312", "~{VP~}", "hz-gb-2312", "中"},
@@ -163,6 +165,21 @@ func TestCancelDuringPrefix(t *testing.T) {
 	_, _, err := NewReader(ctx, src, "", true)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 1, src.reads)
+}
+
+func TestCancelWithBufferedText(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, _, err := NewReader(ctx, strings.NewReader("\xcf"), "windows-1251", false)
+	require.NoError(t, err)
+	var buf [1]byte
+	// Leave the second UTF-8 byte of П in the decoder.
+	_, err = io.ReadFull(r, buf[:])
+	require.NoError(t, err)
+	cancel()
+	n, err := r.Read(buf[:])
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, n)
 }
 
 func TestCancelDuringDecode(t *testing.T) {

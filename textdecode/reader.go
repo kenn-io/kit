@@ -17,6 +17,8 @@ import (
 	"golang.org/x/text/encoding/ianaindex"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
+
+	"go.kenn.io/kit/internal/contextio"
 )
 
 var ascii, _ = ianaindex.MIME.Encoding("us-ascii")
@@ -29,7 +31,7 @@ func lookup(label string) (encoding.Encoding, string) {
 		return nil, "us-ascii"
 	}
 	switch label {
-	case "utf-16", "csutf16":
+	case "utf-16", "csutf16", "unicode", "ucs-2":
 		return unicode.UTF16(unicode.LittleEndian, unicode.UseBOM), "utf-16"
 	case "cp-850":
 		label = "cp850"
@@ -53,18 +55,6 @@ func lookup(label string) (encoding.Encoding, string) {
 	return fallback, strings.ToLower(canonical)
 }
 
-type contextReader struct {
-	ctx context.Context
-	src io.Reader
-}
-
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.src.Read(p)
-}
-
 // NewReader streams UTF-8 and returns the selected charset. Without a supported
 // label, a UTF-8 or UTF-16 byte order mark selects the encoding. HTML also
 // honors a meta tag in the first 1024 bytes.
@@ -74,7 +64,7 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (i
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	src = contextReader{ctx, src}
+	src = &contextio.Reader{Context: ctx, Reader: src}
 	enc, name := lookup(label)
 	if name == "" {
 		limit := int64(3)
@@ -102,7 +92,7 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (i
 	} else {
 		src = enc.NewDecoder().Reader(src)
 	}
-	return contextReader{ctx, src}, name, nil
+	return &contextio.Reader{Context: ctx, Reader: src}, name, nil
 }
 
 var metaCharset = regexp.MustCompile(`(?i)(?:^|[;\s])charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"';\s]+))`)
