@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -13,8 +11,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-// Rules says how an application identifies list rows and which keys are
-// case-sensitive.
+// Rules says how an application identifies list rows.
 type Rules struct {
 	// RowKeys maps a list's dotted path to the fields that identify a row, so
 	// Edit can update a changed row in place. In a list with no entry here, a
@@ -22,10 +19,6 @@ type Rules struct {
 	// every row sets: rows that set none of these fields count as the same row
 	// and may inherit each other's comments.
 	RowKeys map[string][]string
-	// CaseSensitive reports whether the keys directly in the table at this path
-	// are case-sensitive, such as environment variable names. The root table's
-	// path is empty. If CaseSensitive is nil, no keys are.
-	CaseSensitive func(table []string) bool
 }
 
 // Edit calls change with the settings decoded from data, then returns a copy
@@ -35,24 +28,23 @@ type Rules struct {
 // ([...] or {...}): changing anything in it rewrites that whole value on one
 // line, with its comments moved above it and every setting's value kept.
 //
-// Keys in doc are lowercase, and Edit lowercases keys that change adds, unless
-// CaseSensitive says otherwise. A list of tables is a []map[string]any, whether
-// written as [[sections]] or inline; setting it to an empty []map[string]any
-// removes it. An empty table that change adds is not written.
-//
-// Edit fails if data assigns a setting more than once with
-// different capitalization, such as Port and port.
+// Keys match exactly. A list of tables is a []map[string]any, whether written
+// as [[sections]] or inline. Setting it to an empty []map[string]any removes
+// it. An empty table that change adds is not written. Reordering existing
+// sections is unsupported.
 func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]byte, error) {
 	bom, data := splitBOM(data)
 	var raw table
 	if err := toml.Unmarshal(data, &raw); err != nil {
+		var decodeErr *toml.DecodeError
+		if errors.As(err, &decodeErr) {
+			line, column := decodeErr.Position()
+			return nil, fmt.Errorf("line %d, column %d: %w", line, column, err)
+		}
 		return nil, err
 	}
-	old, duplicates := rules.decode(raw)
-	if len(duplicates) > 0 {
-		return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(duplicates[0]))
-	}
-	doc, _ := rules.decode(raw)
+	old := copyTable(raw)
+	doc := copyTable(raw)
 	if err := change(doc); err != nil {
 		return nil, err
 	}
@@ -68,10 +60,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	if err := toml.Unmarshal(buf.Bytes(), &values); err != nil {
 		return nil, err
 	}
-	next, conflicts := rules.decode(values)
-	if len(conflicts) > 0 {
-		return nil, fmt.Errorf("the edit sets %s more than once with different capitalization", parser.Key(conflicts[0]))
-	}
+	next := copyTable(values)
 	out, err := rules.editTOML(bytes.Clone(data), nil, old, next)
 	if err != nil {
 		return nil, err
@@ -80,11 +69,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	if err := toml.Unmarshal(out, &check); err != nil {
 		return nil, fmt.Errorf("editing %s produced invalid TOML: %w", strings.Join(changes(old, next), ", "), err)
 	}
-	got, remaining := rules.decode(check)
-	if len(remaining) > 0 {
-		return nil, fmt.Errorf("the edited file sets %s more than once with different capitalization", parser.Key(remaining[0]))
-	}
-	if path := difference(nil, next, got); path != nil {
+	if path := difference(nil, next, copyTable(check)); path != nil {
 		return nil, fmt.Errorf("edited TOML has the wrong value for %s", parser.Key(path))
 	}
 	return append([]byte(bom), out...), nil
@@ -151,134 +136,40 @@ func difference(base keyPath, want, got table) keyPath {
 	return nil
 }
 
-func (r Rules) name(base keyPath, k string) string {
-	if r.CaseSensitive != nil && r.CaseSensitive(base) {
-		return k
+// Copy the decoded values so the callback can mutate nested settings, and
+// expose arrays of tables as []table regardless of how they were written.
+func copyTable(src table) table {
+	dst := make(table, len(src))
+	for k, v := range src {
+		dst[k] = copyValue(v)
 	}
-	return strings.ToLower(k)
+	return dst
 }
 
-func (r Rules) copyRows(path keyPath, rows []table, duplicates *[]keyPath) []table {
-	result := make([]table, len(rows))
-	for i, row := range rows {
-		result[i] = table{}
-		r.merge(path, result[i], row, duplicates)
-
-	}
-	return result
-}
-
-func (r Rules) decode(raw table) (table, []keyPath) {
-	var duplicates []keyPath
-	doc := table{}
-	r.merge(nil, doc, raw, &duplicates)
-	return doc, duplicates
-}
-
-// merge combines sections whose names differ only in case. It records settings
-// assigned more than once so Edit can reject the file.
-func (r Rules) merge(base keyPath, dst, src table, duplicates *[]keyPath) {
-	for _, name := range slices.Sorted(maps.Keys(src)) {
-		k := r.name(base, name)
-		path := base.child(k)
-		v := src[name]
-		if child, ok := v.(table); ok {
-			m, exists := dst[k].(table)
-			if !exists {
-				m = table{}
-			}
-			r.merge(path, m, child, duplicates)
-			if exists {
-				continue
-			}
-			v = m
-		} else {
-			v = r.copyValue(path, v, duplicates)
-		}
-		if _, exists := dst[k]; exists {
-			*duplicates = append(*duplicates, path)
-		}
-		dst[k] = v
-	}
-}
-
-func (r Rules) copyValue(path keyPath, v any, duplicates *[]keyPath) any {
-	if rows, ok := asRows(v); ok {
-		return r.copyRows(path, rows, duplicates)
-	}
+func copyValue(v any) any {
 	switch x := v.(type) {
 	case table:
-		m := table{}
-		r.merge(path, m, x, duplicates)
-		return m
+		return copyTable(x)
 	case []any:
+		rows := make([]table, 0, len(x))
+		for _, elem := range x {
+			row, ok := elem.(table)
+			if !ok {
+				break
+			}
+			rows = append(rows, row)
+		}
+		if len(rows) > 0 && len(rows) == len(x) {
+			for i, row := range rows {
+				rows[i] = copyTable(row)
+			}
+			return rows
+		}
 		result := make([]any, len(x))
 		for i, elem := range x {
-			result[i] = r.copyValue(path, elem, duplicates)
+			result[i] = copyValue(elem)
 		}
 		return result
 	}
 	return v
-}
-
-func asRows(v any) ([]table, bool) {
-	switch a := v.(type) {
-	case []table:
-		return a, true
-	case []any:
-		if len(a) == 0 {
-			return nil, false
-		}
-		rows := make([]table, len(a))
-		for i, x := range a {
-			row, ok := x.(table)
-			if !ok {
-				return nil, false
-			}
-			rows[i] = row
-		}
-		return rows, true
-	}
-	return nil, false
-}
-
-// spell restores the file's capitalization of keys inside a value that is
-// rewritten whole.
-func (r Rules) spell(path keyPath, raw, next any) any {
-	switch v := next.(type) {
-	case table:
-		old, _ := raw.(table)
-		result := maps.Clone(v)
-		for name := range old {
-			delete(result, r.name(path, name))
-		}
-		for name, prior := range old {
-			k := r.name(path, name)
-			if value, ok := v[k]; ok {
-				result[name] = r.spell(path.child(k), prior, value)
-			}
-		}
-		return result
-	case []any:
-		old, _ := raw.([]any)
-		result := slices.Clone(v)
-		for i := range min(len(old), len(v)) {
-			result[i] = r.spell(path, old[i], v[i])
-		}
-		return result
-	case []table:
-		rows, _ := asRows(raw)
-		if len(rows) == 0 {
-			return v
-		}
-		old := r.copyRows(path, rows, new([]keyPath))
-		result := slices.Clone(v)
-		for i, j := range matchRows(r.RowKeys[strings.Join(path, ".")], old, v) {
-			if j >= 0 {
-				result[i] = r.spell(path, rows[j], v[i]).(table)
-			}
-		}
-		return result
-	}
-	return next
 }

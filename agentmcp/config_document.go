@@ -18,8 +18,7 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	if agent == AgentCodex {
 		var result plan
 		skip := errors.New("no write needed")
-		rules := configedit.Rules{CaseSensitive: func([]string) bool { return true }}
-		data, err := configedit.Edit(original, rules, func(doc map[string]any) error {
+		data, err := configedit.Edit(original, configedit.Rules{}, func(doc map[string]any) error {
 			var err error
 			result, err = planMapping(agent, original, doc, name, entry, owned, replace, checkOnly)
 			if err == nil && (checkOnly || !result.changed) {

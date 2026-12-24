@@ -2,10 +2,8 @@ package configedit
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
@@ -17,7 +15,7 @@ func newline(data []byte) string {
 }
 
 type statement struct {
-	key, spelling        keyPath
+	key                  keyPath
 	kind                 unstable.Kind
 	start, end           int // whole lines, including the final newline
 	lead                 int // start of the comment lines directly above
@@ -49,7 +47,7 @@ func comments(n *unstable.Node, nl string) string {
 	return out.String()
 }
 
-func (r Rules) statements(data []byte) ([]statement, error) {
+func statements(data []byte) ([]statement, error) {
 	p := unstable.Parser{KeepComments: true}
 	p.Reset(data)
 	var section keyPath
@@ -87,11 +85,6 @@ func (r Rules) statements(data []byte) ([]statement, error) {
 		if len(result) > 0 {
 			floor = result[len(result)-1].end
 		}
-		s.spelling = s.key
-		s.key = slices.Clone(s.key)
-		for i, k := range s.key {
-			s.key[i] = r.name(s.key[:i], k)
-		}
 		s.lead = leadStart(data, floor, s.start)
 		result = append(result, s)
 	}
@@ -105,16 +98,8 @@ func (r Rules) statements(data []byte) ([]statement, error) {
 	return result, p.Error()
 }
 
-func (r Rules) editValue(data []byte, s statement, b any) (string, error) {
+func editValue(data []byte, s statement, b any) (string, error) {
 	start, end := s.valueStart, s.valueEnd
-	switch b.(type) {
-	case table, []table, []any:
-		var raw table
-		if err := toml.Unmarshal(append([]byte("x = "), data[start:end]...), &raw); err != nil {
-			return "", err
-		}
-		b = r.spell(s.key, raw["x"], b)
-	}
 	val, err := encodeValue(b)
 	if err != nil {
 		return "", err

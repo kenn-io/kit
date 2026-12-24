@@ -111,7 +111,7 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 	if len(keys) == 0 {
 		return data, nil
 	}
-	ss, err := r.statements(data)
+	ss, err := statements(data)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 			if s, ok := assignments[name]; ok {
 				text := s.comments
 				if b != nil {
-					text, err = r.editValue(data, s, b)
+					text, err = editValue(data, s, b)
 					if err != nil {
 						return fmt.Errorf("%s: %w", name, err)
 					}
@@ -186,7 +186,7 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 		if added.Len() > 0 {
 			text := added.String()
 			if pos < 0 {
-				text = "[" + sectionName(ss, path) + "]" + nl + text
+				text = "[" + parser.Key(path).String() + "]" + nl + text
 				pos = len(data) + 1
 			}
 			edits = slices.Insert(edits, at, edit{pos, pos, text})
@@ -240,7 +240,7 @@ func encodeValue(v any) (string, error) {
 }
 
 func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
-	ss, err := r.statements(data)
+	ss, err := statements(data)
 	if err != nil {
 		return nil, err
 	}
@@ -251,24 +251,6 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 		return data, err
 	}
 	return r.editTOML(data, key[:len(key)-1], nil, table{key[len(key)-1]: b})
-}
-
-// sectionName capitalizes a new section's parents as the file does. TOML is
-// case-sensitive, so [agents.env] would not belong to a row headed [[Agents]].
-func sectionName(ss []statement, key keyPath) string {
-	best := 0
-	name := slices.Clone(key)
-	for _, s := range ss {
-		i := 0
-		for i < len(s.key) && i < len(key) && s.key[i] == key[i] {
-			i++
-		}
-		if i > best {
-			copy(name, s.spelling[:i])
-			best = i
-		}
-	}
-	return parser.Key(name).String()
 }
 
 func insertionPoint(data []byte, ss []statement, base keyPath) (int, keyPath) {
@@ -287,127 +269,78 @@ func insertionPoint(data []byte, ss []statement, base keyPath) (int, keyPath) {
 		}
 		if s.kind == unstable.KeyValue && s.section <= len(base) && parser.Key(base).IsPrefixOf(parser.Key(s.key)) && (s.section == len(base) || depth < len(base) || pos < 0) {
 			pos, depth = s.end, s.section
-			prefix = s.spelling[depth:len(base)]
+			prefix = s.key[depth:len(base)]
 		}
 	}
 	return pos, prefix
 }
 
 type rowBlock struct {
-	statement
-	row, rest []byte
+	start, end int
+	fields     []statement
 }
 
-// split calls emit for each of the row's statements, passing the end of the
-// previous one, and returns the text after the last. emit puts text that stays
-// in the row's old position, such as unrelated sections, in b.rest.
-func (b *rowBlock) split(data []byte, ss []statement, emit func([]byte, int, statement)) []byte {
-	pos := b.start
-	for _, s := range ss {
-		if s.start >= b.end {
-			break
-		}
-		if s.start >= pos && s.end <= b.end && parser.Key(b.key).IsPrefixOf(parser.Key(s.key)) {
-			emit(data, pos, s)
-			pos = s.end
-		}
-	}
-	return data[pos:b.end]
-}
-
-// deleteStatement keeps the comments of a deleted statement.
-func (b *rowBlock) deleteStatement(data []byte, pos int, s statement) {
-	b.rest = append(b.rest, data[pos:s.start]...)
-	b.rest = append(b.rest, s.comments...)
-}
-
-// moveStatement moves a statement and the comments directly above it.
-func (b *rowBlock) moveStatement(data []byte, pos int, s statement) {
-	start := max(pos, s.lead)
-	b.rest = append(b.rest, data[pos:start]...)
-	b.row = append(b.row, data[start:s.end]...)
-}
-
-func (r Rules) renderBlock(blocks []rowBlock, header string, key keyPath, old []table, next table, j int, nl string) ([]byte, error) {
-	if j < 0 {
-		return r.editTOML([]byte("[["+header+"]]"+nl), key, nil, next)
-	}
-	block := blocks[j]
-	return r.editTOML(block.row, block.key, old[j], next)
-}
-
-func rowBlocks(data []byte, ss []statement, key keyPath, matches []int) []rowBlock {
+func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []table) ([]byte, error) {
 	var blocks []rowBlock
 	for _, s := range ss {
 		if !parser.Key(key).IsPrefixOf(parser.Key(s.key)) {
 			continue
 		}
 		if len(s.key) == len(key) && s.kind == unstable.ArrayTable {
-			s.start = s.lead
-			blocks = append(blocks, rowBlock{statement: s})
+			blocks = append(blocks, rowBlock{start: s.lead})
 		}
 		if len(blocks) > 0 {
-			blocks[len(blocks)-1].end = s.tail
+			block := &blocks[len(blocks)-1]
+			block.end = s.tail
+			block.fields = append(block.fields, s)
 		}
 	}
-	kept := make([]bool, len(blocks))
-	for _, j := range matches {
-		if j >= 0 && j < len(blocks) {
-			kept[j] = true
-		}
-	}
-	order := matches
-	for i := range blocks {
-		b := &blocks[i]
-		for len(ss) > 0 && ss[0].start < b.start {
-			ss = ss[1:]
-		}
-		if !kept[i] {
-			b.rest = append(b.rest, b.split(data, ss, b.deleteStatement)...)
-			continue
-		}
-		for order[0] < 0 {
-			order = order[1:]
-		}
-		if order[0] == i {
-			b.row = data[b.start:b.end]
-		} else {
-			b.row = append(b.row, b.split(data, ss, b.moveStatement)...)
-		}
-		order = order[1:]
-	}
-	return blocks
-}
-
-func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []table) ([]byte, error) {
-	matches := matchRows(r.RowKeys[strings.Join(key, ".")], old, next)
-	blocks := rowBlocks(data, ss, key, matches)
 	if len(blocks) != len(old) {
 		return nil, fmt.Errorf("cannot match the rows of %[1]s to its [[%[1]s]] sections", parser.Key(key))
 	}
+	matches := matchRows(r.RowKeys[strings.Join(key, ".")], old, next)
+	kept := make([]bool, len(old))
+	for _, j := range matches {
+		if j >= 0 {
+			kept[j] = true
+		}
+	}
 	var out bytes.Buffer
-	header := sectionName(ss, key)
-	pos, i := 0, 0
 	nl := newline(data)
+	header := []byte("[[" + parser.Key(key).String() + "]]" + nl)
+	pos, i := 0, 0
 	for slot := 0; slot <= len(blocks); slot++ {
-		var rest []byte
 		if slot < len(blocks) {
 			block := blocks[slot]
 			out.Write(data[pos:block.start])
-			pos, rest = block.end, block.rest
-			if block.row == nil {
-				out.Write(rest)
+			pos = block.start
+			// Keep comments and unrelated sections when deleting a row.
+			if !kept[slot] {
+				for _, s := range block.fields {
+					out.Write(data[pos:s.start])
+					out.WriteString(s.comments)
+					pos = s.end
+				}
+				out.Write(data[pos:block.end])
+				pos = block.end
 				continue
 			}
 		} else if len(blocks) == 0 {
 			out.Write(data)
 			pos = len(data)
 		}
-		// Write any new rows, then the next matched row. The last pass writes the
-		// new rows that remain.
 		for i < len(matches) {
 			j := matches[i]
-			row, err := r.renderBlock(blocks, header, key, old, next[i], j, nl)
+			src := header
+			var before table
+			if j >= 0 {
+				if j != slot {
+					return nil, fmt.Errorf("cannot reorder [[%s]] sections", parser.Key(key))
+				}
+				pos = blocks[j].end
+				src, before = data[blocks[j].start:pos], old[j]
+			}
+			row, err := r.editTOML(src, key, before, next[i])
 			if err != nil {
 				return nil, err
 			}
@@ -415,12 +348,11 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 				out.WriteString(nl)
 			}
 			out.Write(row)
-			if (pos < len(data) || len(rest) > 0) && !bytes.HasSuffix(row, []byte("\n")) {
+			if pos < len(data) && !bytes.HasSuffix(row, []byte("\n")) {
 				out.WriteString(nl)
 			}
 			i++
 			if j >= 0 {
-				out.Write(rest)
 				break
 			}
 		}

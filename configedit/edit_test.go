@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"testing"
 
@@ -22,7 +21,6 @@ var rules = configedit.Rules{
 		"synctech_sms.sources":        {"name"},
 		"person.enrichment.providers": {"name"}, "groups.members": {"ids"},
 	},
-	CaseSensitive: func(path []string) bool { return len(path) > 0 && path[len(path)-1] == "env" },
 }
 
 func section(root doc, path string) doc {
@@ -74,16 +72,16 @@ func check(t *testing.T, cases []editCase) {
 }
 
 func TestSettings(t *testing.T) {
-	font := set("terminal.font_size", 14)
+	font := set("Terminal.Font_Size", 14)
 	enable := set("integrations.tasks.enabled", true)
 	const first = "# Local settings\n[vector]\nenabled = false"
 	const zoom = "port  = 8_091 # local\n[unknown]\nkeep = 1\n"
 	tests := []editCase{
-		{"split sections", "[terminal]\nfuture=1\n[Terminal]\nFont_Size=12\n", font, "[terminal]\nfuture=1\n[Terminal]\nFont_Size=14\n"},
+		{"distinct sections", "[terminal]\nfont_size=1\n[Terminal]\nFont_Size=12\n", font, "[terminal]\nfont_size=1\n[Terminal]\nFont_Size=14\n"},
 		{"remove table", "[shell] # personal\ncommand = ['bash'] # login\n[shell2]\nx=2\n", set("shell", nil), "# personal\n# login\n[shell2]\nx=2\n"},
 		{"reset", "airplane_mode = true # travel\n", set("airplane_mode", nil), "# travel\n"},
 		{"multiline array", "[shell]\ncommand = [\n# preferred\n'bash',\n]\n", set("shell.command", []string{"zsh"}), "[shell]\n# preferred\ncommand = ['zsh']\n"},
-		{"mixed inline", "web = { Theme = \"light\", FutureKey = 1 }\n", set("web.theme", "dark"), "web = {FutureKey = 1, Theme = 'dark'}\n"},
+		{"mixed inline", "web = { Theme = \"light\", FutureKey = 1 }\n", set("web.Theme", "dark"), "web = {FutureKey = 1, Theme = 'dark'}\n"},
 		{"quoted section", "", func(d doc) { section(d, "agents")["a.b"] = doc{"enabled": true} }, "[agents.\"a.b\"]\nenabled = true\n"},
 		{"quoted key", "[\"web\"]\n\"theme\" = \"system\"", set("web.theme", "dark"), "[\"web\"]\n\"theme\" = 'dark'"},
 		{"dotted child", "[integrations]\ntasks.enabled = false\n", enable, "[integrations]\ntasks.enabled = true\n"},
@@ -123,21 +121,13 @@ future = 1_000
 	const a = "[[agents]]\nkey='a'\ncommand=['a']\nextra=1\n"
 	const b = "# B\n[[agents]]\nkey='b'\ncommand=['b']\nextra=2\n"
 	const env = "[agents.env]\nMODE='old'\n"
-	const other = "# B environment\n[agents.env]\nMODE='other'\n"
 	const middle = "[terminal]\nfont_size=12\n"
 	const action = "[[quick_actions]]\nlabel='A'\nagent='cli'\nprompt='''\n# Steps\n# done'''\n"
 	const second = "# next\n[[quick_actions]]\nlabel='B'\nagent='cli'\nprompt='b'\n"
-	const deep = "[quick_actions.options]\nmodel='deep'\n"
 	const repo = "[[repos]]\nowner='acme'\nname='a'\nextra=1\n"
 	const pause = "# token_env='WORK'\n\n# [[repos]]\n# name='z'\n"
 	const provider = "[[person.enrichment.providers]]\nname='one'\nfuture=2\n"
 	const last = "[[person.enrichment.providers]]\nname='two'\n"
-	reverse := func(d doc) {
-		rows := d["agents"].([]doc)
-		if rows[0]["key"] == "a" {
-			slices.Reverse(rows)
-		}
-	}
 	removeA := func(d doc) {
 		rows := d["agents"].([]doc)
 		if rows[0]["key"] == "a" {
@@ -160,21 +150,14 @@ future = 1_000
 		{"remove last", "[[agents]]\nkey='a'\n", set("agents", []doc{}), ""},
 		{"remove separated", a + middle + env + b, removeA, middle + b},
 		{"edit separated", a + middle + env + b, func(d doc) { d["agents"].([]doc)[0]["env"].(doc)["MODE"] = "new" }, a + middle + "[agents.env]\nMODE='new'\n" + b},
-		{"interleaved", action + a + deep + env + b + second + other, reverse, action + b + other + deep + a + env + second},
 		{"survivor", a + b, func(d doc) { removeA(d); d["agents"].([]doc)[0]["command"] = []string{"new"} }, strings.Replace(b, "['b']", "['new']", 1)},
 		{"insert between", a + b, func(d doc) {
 			rows := d["agents"].([]doc)
 			if len(rows) == 2 {
-				d["agents"] = []doc{rows[1], {"key": "c"}, rows[0]}
+				d["agents"] = []doc{rows[0], {"key": "c"}, rows[1]}
 			}
-		}, b + "[[agents]]\nkey = 'c'\n" + a},
+		}, a + "[[agents]]\nkey = 'c'\n" + b},
 		{"after multiline", action + second, func(d doc) { d["quick_actions"].([]doc)[1]["prompt"] = "new" }, action + strings.Replace(second, "'b'", "'new'", 1)},
-		{"move multiline", action + second, func(d doc) {
-			rows := d["quick_actions"].([]doc)
-			if rows[0]["label"] == "A" {
-				slices.Reverse(rows)
-			}
-		}, second + action},
 		{"append after disabled", repo + pause + "\n" + middle, add, repo + pause + "[[repos]]\nname = 'd'\nowner = 'acme'\n\n" + middle},
 		{"replace path", "[[repos]]\nrepo_path='acme/one'\nfuture=42\n", func(d doc) { d["repos"].([]doc)[0]["repo_path"] = "acme/two" }, "[[repos]]\nrepo_path='acme/two'\nfuture=42\n"},
 		{"inline edit", "repos=[{Owner='a',Name='b',FutureKey=1,token_env='OLD'}]\n", func(d doc) { d["repos"].([]doc)[0]["token_env"] = "NEW" }, "repos=[{FutureKey = 1, Name = 'b', Owner = 'a', token_env = 'NEW'}]\n"},
@@ -186,13 +169,8 @@ future = 1_000
 }
 
 func TestRefusal(t *testing.T) {
-	data := []byte("[terminal]\nFont_Size=12\nfont_size=13\n")
-	out, err := configedit.Edit(data, rules, func(d doc) error { d["theme"] = "dark"; return nil })
-	require.ErrorContains(t, err, "terminal.font_size")
-	assert.Nil(t, out)
-
 	stop := errors.New("stop")
-	out, err = configedit.Edit(nil, rules, func(doc) error { return stop })
+	out, err := configedit.Edit(nil, rules, func(doc) error { return stop })
 	require.ErrorIs(t, err, stop)
 	assert.Nil(t, out)
 	for _, input := range []string{"[bad", "\xff\xfe", "\xfe\xff"} {
@@ -222,35 +200,23 @@ func TestFolderRules(t *testing.T) {
 	})
 }
 
-func TestPreserveSpelling(t *testing.T) {
+func TestNestedEdits(t *testing.T) {
 	const nested = "[vector.embeddings]\nmodel='local'\nquery_prefix=''\n[vector.embeddings.servers.local]\nmax_retries=0\n"
-	const repo = "[[Repos]]\r\nOwner='acme'\r\nName='one'\r\n"
 	const first = "[[agents]] # disabled\nkey='old' # temporary\n"
 	const last = "[[agents]]\nkey='new'\n"
 	check(t, []editCase{
 		{"nested vector", "[vector]\nenabled=false\n" + nested, set("vector.enabled", true), "[vector]\nenabled=true\n" + nested},
-		{"dotted sibling", "Terminal.future=1\n", set("terminal.font_size", 14), "Terminal.future=1\nTerminal.font_size = 14\n"},
-		{"dotted parent", "Terminal.future=1\n", set("terminal.colors.fg", "red"), "Terminal.future=1\n[Terminal.colors]\nfg = 'red'\n"},
-		{"dotted parent in section", "[app]\nTerminal.future=1\n", set("app.terminal.colors.fg", "red"), "[app]\nTerminal.future=1\n[app.Terminal.colors]\nfg = 'red'\n"},
-		{"dotted list parent", "Terminal.future=1\n", set("terminal.list", []doc{{"key": "a"}}), "Terminal.future=1\n[[Terminal.list]]\nkey = 'a'\n"},
-		{"append matching case", repo, func(d doc) {
-			rows := d["repos"].([]doc)
-			if len(rows) == 1 {
-				d["repos"] = append(rows, doc{"name": "two"})
-			}
-		}, repo + "[[Repos]]\r\nname = 'two'\r\n"},
 		{"remove row comments", first + last, func(d doc) { rows := d["agents"].([]doc); d["agents"] = rows[len(rows)-1:] }, "# disabled\n# temporary\n" + last},
 		{"nested array", "matrix = [[1,2],[3,4]]\n", func(d doc) { d["matrix"].([]any)[0].([]any)[0] = 5 }, "matrix = [[5, 2], [3, 4]]\n"},
 	})
 }
 
 func TestInsertions(t *testing.T) {
-	const mixed = "[[Agents]]\nKey='a'\n"
+	const mixed = "[[agents]]\nkey='a'\n"
 	check(t, []editCase{
 		{"parent first", "", set("server", doc{"command": "new", "env": doc{"K": "v"}}), "[server]\ncommand = 'new'\n[server.env]\nK = 'v'\n"},
 		{"no final newline", "[web]\ntheme = \"system\"", set("web.density", "compact"), "[web]\ntheme = \"system\"\ndensity = 'compact'"},
 		{"no final newline on row", "port=1", set("agents", []doc{{"key": "a"}}), "port=1\n[[agents]]\nkey = 'a'\n"},
-		{"mixed case parent", mixed, func(d doc) { d["agents"].([]doc)[0]["env"] = doc{"MODE": "new"} }, mixed + "[Agents.env]\nMODE = 'new'\n"},
 		{"last dotted in row", mixed + "env.MODE='old'\n", func(d doc) { delete(section(d["agents"].([]doc)[0], "env"), "MODE") }, mixed},
 	})
 }
@@ -261,11 +227,6 @@ func TestValueEdits(t *testing.T) {
 		{"signed zero", "x=0.0\n", set("x", math.Copysign(0, -1)), "x=-0.0\n"},
 		{"nan in row", "[[agents]]\nkey=nan\nx=1\n", func(d doc) { d["agents"].([]doc)[0]["x"] = 2 }, "[[agents]]\nkey=nan\nx=2\n"},
 		{"local values", "w={" + dates + ", title='a'}\n", set("w.title", "b"), "w={" + dates + ", title = 'b'}\n"},
-		{"new key", "", func(d doc) {
-			if d["agents"] == nil {
-				set("agents.MyAgent.Token", "test")(d)
-			}
-		}, "[agents.myagent]\ntoken = 'test'\n"},
 	})
 }
 

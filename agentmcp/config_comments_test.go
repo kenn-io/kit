@@ -216,3 +216,15 @@ func TestCodexUpdateKeepsLocalTimes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, header+"command='new'\n"+settings, string(result.Data))
 }
+
+func TestBadCodexConfigNamesLine(t *testing.T) {
+	for _, input := range []string{"a=1\nb=2\nc=\n", "a=1\nb=2\na=3\n"} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(path, []byte(input), 0o600))
+		_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{Command: "example"}})
+		require.ErrorContains(t, err, "line 3")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, input, string(data))
+	}
+}
