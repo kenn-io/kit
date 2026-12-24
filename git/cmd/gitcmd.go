@@ -330,14 +330,21 @@ func (r Runner) inferCredentialScope(ctx context.Context, dir string, args []str
 	return parseCredentialScope(rawURL)
 }
 
-// optionsWithValue lists options of the network commands whose value is the next
-// argument, which could look like the name of a remote. -b and -s are missing,
-// because ls-remote -b and clone -s take no value.
-var optionsWithValue = []string{
-	"--shallow-exclude", "--shallow-since", "--depth", "--deepen", "--filter", "--refmap",
-	"--negotiation-tip", "--negotiation-restrict", "--negotiation-include",
-	"--upload-pack", "--receive-pack", "--exec", "--server-option", "--push-option", "-o", "--jobs", "-j",
-	"--branch", "--origin", "--strategy", "--strategy-option", "-X", "--sort",
+// takesValue reports whether option of a network command has its value in the
+// next argument, which could look like the name of a remote.
+func takesValue(command, option string) bool {
+	switch option {
+	case "--shallow-exclude", "--shallow-since", "--depth", "--deepen", "--filter", "--refmap",
+		"--negotiation-tip", "--negotiation-restrict", "--negotiation-include",
+		"--upload-pack", "--receive-pack", "--exec", "--server-option", "--push-option", "-o", "--jobs", "-j",
+		"--branch", "--origin", "--strategy", "--strategy-option", "-X", "--sort":
+		return true
+	case "-b":
+		return command == "clone" // A flag of ls-remote.
+	case "-s":
+		return command == "pull" // A flag of clone.
+	}
+	return false
 }
 
 // remoteURL returns the URL that a git command without a plain URL among its
@@ -347,13 +354,20 @@ func (r Runner) remoteURL(ctx context.Context, dir string, options []string, com
 		out, err := r.Output(ctx, dir, append(options, args...)...)
 		return strings.TrimSpace(string(out)), err
 	}
+	switch command {
+	case "clone", "fetch", "lfs", "ls-remote", "pull", "push", "remote":
+	default:
+		// Other commands name no remote. In a partial clone, they can still
+		// download missing objects from the default one.
+		return git("ls-remote", "--get-url")
+	}
 	list, _ := git("remote") // Fails outside a repository, where a URL still works.
 	names := strings.Fields(list)
 	remote := ""
 	for i := 0; i < len(operands); i++ {
 		operand := operands[i]
 		if strings.HasPrefix(operand, "-") {
-			if slices.Contains(optionsWithValue, operand) {
+			if takesValue(command, operand) {
 				i++
 			}
 			continue

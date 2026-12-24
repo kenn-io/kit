@@ -600,8 +600,12 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 	run("config", "remote.pushDefault", "origin")
 	assert.Equal(t, "push.example", host("push"))
 	assert.Equal(t, "origin.example", host("ls-remote", "-b", "origin"))
+	assert.Equal(t, "origin.example", host("pull", "-s", "team", "origin", "main"))
 	run("config", "url.https://mirror.example/.insteadOf", "mirror:")
 	assert.Equal(t, "mirror.example", host("ls-remote", "mirror:repo"))
+	assert.Equal(t, "mirror.example", host("clone", "-b", "team", "mirror:repo"))
+	assert.Equal(t, "mirror.example", host("clone", "-s", "mirror:repo"))
+	assert.Equal(t, "team.example", host("add", "mirror:repo"), "files of a local command are not looked up")
 	dir = t.TempDir()
 	assert.Equal(t, "mirror.example", host("-c", "url.https://mirror.example/.insteadOf=mirror/", "ls-remote", "mirror/repo"), "outside a repository")
 }
