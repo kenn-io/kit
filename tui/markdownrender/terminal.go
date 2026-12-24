@@ -288,7 +288,11 @@ func expandTabs(code string) string {
 }
 
 func (r terminalRenderer) renderHTMLBlock(block *ast.HTMLBlock) string {
-	return r.wrap(stripHTMLTags(block.Value.Str(r.source)), r.opts.Width)
+	value := block.Value.Str(r.source)
+	if !r.opts.ShowRawHTML {
+		value = stripHTMLTags(value)
+	}
+	return r.wrap(value, r.opts.Width)
 }
 
 func stripHTMLTags(value string) string {
@@ -457,6 +461,9 @@ func (r terminalRenderer) renderInlinesStyled(parent ast.Node, active inlineStyl
 
 func (r terminalRenderer) renderRawHTML(node *ast.RawHTML) string {
 	value := node.Value.Str(r.source)
+	if r.opts.ShowRawHTML {
+		return value
+	}
 	trimmed := strings.TrimSpace(value)
 	if len(trimmed) >= 3 && trimmed[0] == '<' && trimmed[len(trimmed)-1] == '>' {
 		fields := strings.Fields(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
