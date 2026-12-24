@@ -1133,3 +1133,32 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		require.Error(t, err, "a missing base must not fall back to the agent's own commit")
 	})
 }
+
+func TestCreateSkipsHooksFromConfig(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	repo.Config("hook.mark.x.command", "touch "+filepath.ToSlash(marker))
+	repo.Config("hook.mark.x.event", "post-checkout")
+	newTestWorktree(t, repo, Options{})
+	assert.NoFileExists(t, marker)
+	repo.Run("checkout", "-b", "other")
+	assert.FileExists(t, marker, "Git itself runs the hook")
+}
+
+func TestCapturePatchLeavesOutGloballyIgnoredFiles(t *testing.T) {
+	home := hometest.Isolate(t)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "ignore"), []byte("local-secrets.env\n"), 0o600))
+	config := filepath.Join(home, "config")
+	require.NoError(t, os.WriteFile(config, []byte("[core]\n\texcludesFile = ~/ignore\n"), 0o600))
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	repo := gittest.NewRepoWithCommit(t)
+	repo.Run("config", "--unset-all", "core.excludesFile") // The fixture hides the user's file.
+	wt := newTestWorktree(t, repo, Options{})
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "local-secrets.env"), []byte("secret\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "new.txt"), []byte("new\n"), 0o600))
+	patch, err := wt.CapturePatch(t.Context())
+	require.NoError(t, err)
+	assert.Contains(t, patch, "new.txt")
+	assert.NotContains(t, patch, "secret")
+}

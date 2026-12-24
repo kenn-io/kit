@@ -85,7 +85,10 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 		}
 	}()
 
-	addRunner := runner.WithConfig("core.hooksPath", os.DevNull)
+	addRunner, err := withoutHooks(ctx, runner, repoPath)
+	if err != nil {
+		return nil, err
+	}
 	if _, _, err := addRunner.Run(ctx, repoPath, nil, "worktree", "add", "--detach", "--", worktreeDir, ref); err != nil {
 		_ = os.RemoveAll(worktreeDir)
 		return nil, fmt.Errorf("git worktree add: %w", err)
@@ -103,6 +106,22 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 		wt.BaseSHA = wt.ResolveBaseSHA(ctx)
 	}
 	return wt, nil
+}
+
+// withoutHooks turns off hook files, and the hooks that the configuration
+// defines by name.
+func withoutHooks(ctx context.Context, runner gitcmd.Runner, repoPath string) (gitcmd.Runner, error) {
+	runner = runner.WithConfig("core.hooksPath", os.DevNull)
+	out, err := runner.Output(ctx, repoPath, "config", "--null", "--name-only", "--get-regexp", `^hook\..*\.`)
+	if err != nil && !gitcmd.IsExitCode(err, 1) {
+		return runner, fmt.Errorf("list configured hooks: %w", err)
+	}
+	for key := range strings.SplitSeq(string(out), "\x00") {
+		if name, ok := strings.CutPrefix(key, "hook."); ok {
+			runner = runner.WithConfig("hook."+name[:strings.LastIndex(name, ".")]+".enabled", "false")
+		}
+	}
+	return runner, nil
 }
 
 func (w *Worktree) hasSubmodules(ctx context.Context) bool {
@@ -278,7 +297,15 @@ func formatQuotedPaths(paths []string) string {
 // repository or new gitlink (mode 160000) that is not registered in .gitmodules.
 // It also fails when a submodule has uncommitted changes, because a patch of
 // this repository cannot hold them.
+//
+// Files that the user's own core.excludesFile ignores stay out, as in git status.
+// Other user and system configuration, such as filters, does not apply.
 func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
+	runner, err := forwardUserConfig(ctx, w.runner, w.Dir, "path", "core.excludesFile")
+	if err != nil {
+		return "", err
+	}
+	w = &Worktree{Dir: w.Dir, Repo: w.Repo, BaseSHA: w.BaseSHA, runner: runner}
 	if err := w.checkUntrackedEmbeddedRepos(ctx); err != nil {
 		return "", err
 	}
@@ -655,9 +682,16 @@ func diagnosticRunner(runner gitcmd.Runner) gitcmd.Runner {
 }
 
 // withCheckoutLineEndings forwards the line-ending settings from the user's
-// global and system git config, which runner hides. Git for Windows sets
-// core.autocrlf there, and git apply needs it to match a CRLF checkout.
+// global and system git config. Git for Windows sets core.autocrlf there, and
+// git apply needs it to match a CRLF checkout.
 func withCheckoutLineEndings(ctx context.Context, runner gitcmd.Runner, root string) (gitcmd.Runner, error) {
+	// A key without a value means true.
+	return forwardUserConfig(ctx, runner, root, "bool-or-str", "core.autocrlf", "core.eol")
+}
+
+// forwardUserConfig gives runner the named settings from the user's global and
+// system git config, which runner hides.
+func forwardUserConfig(ctx context.Context, runner gitcmd.Runner, dir, valueType string, keys ...string) (gitcmd.Runner, error) {
 	user := runner
 	user.NullGlobalConfig = false
 	user.NoSystemConfig = false
@@ -671,9 +705,8 @@ func withCheckoutLineEndings(ctx context.Context, runner gitcmd.Runner, root str
 			user.Env = append(user.Env, entry)
 		}
 	}
-	for _, key := range []string{"core.autocrlf", "core.eol"} {
-		// A key without a value means true.
-		out, err := user.Output(ctx, root, "config", "--type=bool-or-str", "--get", key)
+	for _, key := range keys {
+		out, err := user.Output(ctx, dir, "config", "--type="+valueType, "--get", key)
 		if gitcmd.IsExitCode(err, 1) {
 			continue
 		}
