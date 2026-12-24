@@ -233,6 +233,19 @@ func TestInstall(t *testing.T) {
 		require.NoError(t, err)
 		assertPrivateConfigFile(t, fallbackPath)
 	})
+	t.Run("literal secret outside Authorization tightens permissions", func(t *testing.T) {
+		for name, server := range map[string]agentmcp.Server{
+			"environment": {Command: "example", Env: map[string]string{"GITHUB_TOKEN": "literal-secret"}},
+			"URL":         {Command: "example", Env: map[string]string{"DATABASE": "postgres://alice:literal-secret@localhost/db"}},
+			"header":      {URL: "https://example.com/mcp", Headers: map[string]string{"X-API-Key": "literal-secret"}},
+		} {
+			path := filepath.Join(t.TempDir(), "config.json")
+			require.NoError(t, os.WriteFile(path, []byte(`{"mcpServers":{}}`), 0o640))
+			_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: server})
+			require.NoError(t, err, name)
+			assertPrivateConfigFile(t, path)
+		}
+	})
 	t.Run("merged update retaining literal authorization tightens permissions", func(t *testing.T) {
 		for _, tc := range []struct {
 			agent     agentmcp.Agent
@@ -521,4 +534,17 @@ func TestSSE(t *testing.T) {
 	_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{Transport: agentmcp.TransportSSE, URL: "https://example.com/events"}})
 	require.Error(t, err)
 	assert.NoFileExists(t, path)
+}
+
+func TestInstallQuotesYAML11SpecialStrings(t *testing.T) {
+	for _, initial := range []string{"", "# comment\n", "mcp_servers:\n  other:\n    command: other\n"} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
+		result, err := agentmcp.Install(agentmcp.AgentHermes, agentmcp.InstallOptions{
+			ConfigPath: path, Name: "example", Server: agentmcp.Server{Command: "example", Args: []string{"=", "<<"}},
+		})
+		require.NoError(t, err)
+		assert.Contains(t, string(result.Data), `"="`)
+		assert.Contains(t, string(result.Data), `"<<"`)
+	}
 }
