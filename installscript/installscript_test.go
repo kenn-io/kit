@@ -84,14 +84,23 @@ func powershell(t *testing.T, script []byte) *exec.Cmd {
 }
 
 func TestPowerShellPreservesBackup(t *testing.T) {
-	f := fixture(t, "windows")
-	backup := filepath.Join(filepath.Dir(f.target), ".sample-20261223.old")
-	require.NoError(t, os.MkdirAll(filepath.Dir(backup), 0o755))
-	require.NoError(t, os.WriteFile(backup, nil, 0o600))
-	script := renderPowerShell(t, sample)
-	out, err := powershell(t, script).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.FileExists(t, backup)
+	for _, tc := range []struct {
+		name, settings, filename string
+	}{
+		{"default", sample, ".sample-20261223.old"},
+		{"uppercase", allOptions, ".sample-ABCDEF12.old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, "windows")
+			backup := filepath.Join(filepath.Dir(f.target), tc.filename)
+			require.NoError(t, os.MkdirAll(filepath.Dir(backup), 0o755))
+			require.NoError(t, os.WriteFile(backup, nil, 0o600))
+			script := renderPowerShell(t, tc.settings)
+			out, err := powershell(t, script).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.FileExists(t, backup)
+		})
+	}
 }
 
 func TestPowerShellArmProbeFailure(t *testing.T) {

@@ -211,7 +211,7 @@ function Install-{{.Name}} {
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
         Get-ChildItem -LiteralPath $installDirectory -Filter '.{{.Name}}-*.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^\.{{.Name}}-(?:{{if .Windows.CleanShortBackups}}[0-9a-f]{8}|{{end}}install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' } |
+            Where-Object { $_.Name -cmatch '^\.{{.Name}}-(?:{{if .Windows.CleanShortBackups}}[0-9a-f]{8}|{{end}}install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' } |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
 {{if .Windows.AfterUpgrade}}        if ($previous -and [IO.File]::Exists($previous)) {
