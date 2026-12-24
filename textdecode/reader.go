@@ -28,7 +28,7 @@ func lookup(label string) (encoding.Encoding, string) {
 		return nil, "us-ascii"
 	}
 	switch label {
-	case "utf-16":
+	case "utf-16", "csutf16":
 		return unicode.UTF16(unicode.LittleEndian, unicode.UseBOM), "utf-16"
 	case "cp-850":
 		label = "cp850"
@@ -53,14 +53,14 @@ func lookup(label string) (encoding.Encoding, string) {
 }
 
 // NewReader streams UTF-8 and returns the selected charset. Without a supported
-// label, a UTF-16 byte order mark selects the encoding. HTML also honors
-// a leading UTF-8 mark or a meta tag in the first 1024 bytes.
+// label, a UTF-8 or UTF-16 byte order mark selects the encoding. HTML also
+// honors a meta tag in the first 1024 bytes.
 // If the charset is empty, UTF-8, or ASCII, only malformed UTF-8 bytes are
 // decoded as Windows-1252.
 func NewReader(src io.Reader, label string, isHTML bool) (io.Reader, string, error) {
 	enc, name := lookup(label)
 	if name == "" {
-		limit := int64(2)
+		limit := int64(3)
 		if isHTML {
 			limit = 1024
 		}
@@ -73,7 +73,7 @@ func NewReader(src io.Reader, label string, isHTML bool) (io.Reader, string, err
 			enc, name = unicode.UTF16(unicode.LittleEndian, unicode.UseBOM), "utf-16le"
 		case bytes.HasPrefix(prefix, []byte("\xfe\xff")):
 			enc, name = unicode.UTF16(unicode.BigEndian, unicode.UseBOM), "utf-16be"
-		case isHTML && bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")):
+		case bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")):
 			name = "utf-8"
 		case isHTML:
 			enc, name = metaEncoding(prefix)

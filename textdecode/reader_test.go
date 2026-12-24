@@ -12,26 +12,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var declaredCases = []struct{ label, raw, name, want string }{
+	{"Windows-1251", "\xcf\xf0\xe8\xe2\xe5\xf2", "windows-1251", "Привет"},
+	{"iso-8859-7", "\xc3\xe5\xe9\xe1", "iso-8859-7", "Γεια"},
+	{"cp1250", "\xc8esk\xfd", "windows-1250", "Český"},
+	{"Shift_JIS", "\x93\xfa\x96\x7b", "shift_jis", "日本"},
+	{"iso-8859-1", "caf\xe9", "windows-1252", "café"},
+	{"shift-jis", "\x93", "shift_jis", "�"},
+	{"cp850", "\x82", "ibm850", "é"},
+	{"cp932", "\x93\xfa", "shift_jis", "日"},
+	{"cp936", "\xd6\xd0", "gbk", "中"},
+	{"UTF-16", "\xfe\xff\x00A", "utf-16", "A"},
+	{"utf-16", "A\x00", "utf-16", "A"},
+	{"csUTF16", "A\x00", "utf-16", "A"},
+	{"", "\ufeffA", "utf-8", "\ufeffA"},
+	{"utf8mb4", "é", "utf-8", "é"},
+	{"hz-gb-2312", "~{VP~}", "hz-gb-2312", "中"},
+	{"cp-850", "\x82", "ibm850", "é"},
+	{"iso8859_7", "\xc3", "iso-8859-7", "Γ"},
+	{"8859-7", "\xc3", "iso-8859-7", "Γ"},
+	{"8859_7", "\xc3", "iso-8859-7", "Γ"},
+}
+
 func TestDeclared(t *testing.T) {
-	for _, tc := range []struct{ label, raw, name, want string }{
-		{"Windows-1251", "\xcf\xf0\xe8\xe2\xe5\xf2", "windows-1251", "Привет"},
-		{"iso-8859-7", "\xc3\xe5\xe9\xe1", "iso-8859-7", "Γεια"},
-		{"cp1250", "\xc8esk\xfd", "windows-1250", "Český"},
-		{"Shift_JIS", "\x93\xfa\x96\x7b", "shift_jis", "日本"},
-		{"iso-8859-1", "caf\xe9", "windows-1252", "café"},
-		{"shift-jis", "\x93", "shift_jis", "�"},
-		{"cp850", "\x82", "ibm850", "é"},
-		{"cp932", "\x93\xfa", "shift_jis", "日"},
-		{"cp936", "\xd6\xd0", "gbk", "中"},
-		{"UTF-16", "\xfe\xff\x00A", "utf-16", "A"},
-		{"utf-16", "A\x00", "utf-16", "A"},
-		{"utf8mb4", "é", "utf-8", "é"},
-		{"hz-gb-2312", "~{VP~}", "hz-gb-2312", "中"},
-		{"cp-850", "\x82", "ibm850", "é"},
-		{"iso8859_7", "\xc3", "iso-8859-7", "Γ"},
-		{"8859-7", "\xc3", "iso-8859-7", "Γ"},
-		{"8859_7", "\xc3", "iso-8859-7", "Γ"},
-	} {
+	for _, tc := range declaredCases {
 		t.Run(tc.label, func(t *testing.T) {
 			r, name, err := NewReader(iotest.OneByteReader(strings.NewReader(tc.raw)), tc.label, false)
 			require.NoError(t, err)
