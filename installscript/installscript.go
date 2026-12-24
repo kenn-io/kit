@@ -41,7 +41,7 @@ type settings struct {
 		SkipChecksum      bool   `yaml:"skip_checksum"`       // Honor <NAME>_SKIP_CHECKSUM.
 		Arm64Emulation    bool   `yaml:"arm64_emulation"`     // Install the amd64 build on ARM when the arm64 build probe fails.
 		LocalAppData      bool   `yaml:"local_app_data"`      // Default to %LOCALAPPDATA%\Programs\<name>\bin instead of ~\.<name>\bin.
-		CleanShortBackups bool   `yaml:"clean_short_backups"` // Remove .<name>-<8 hex digits>.old files left by earlier installers.
+		CleanShortBackups bool   `yaml:"clean_short_backups"` // Stage as .<name>-<8 hex digits> and clean up matching .old backups.
 		Verify            string // PowerShell commands that check $source; throw to reject it.
 		AfterUpgrade      string `yaml:"after_upgrade"` // Advice printed when the old program is still running.
 	}

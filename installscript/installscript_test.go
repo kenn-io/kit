@@ -93,6 +93,24 @@ func powershell(t *testing.T, script []byte) *exec.Cmd {
 	return exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
 }
 
+func TestPowerShellStagedName(t *testing.T) {
+	for _, tc := range []struct{ name, settings, pattern string }{
+		{"default", sample, `(?m)^stage=\.sample-install-[0-9a-f-]{36}\.exe\r?$`},
+		{"short", sample + "windows: {clean_short_backups: true}", `(?m)^stage=\.sample-[0-9a-f]{8}\r?$`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture(t, "windows")
+			script := string(renderPowerShell(t, tc.settings))
+			const copyFile = "Copy-Item -LiteralPath $source -Destination $staged"
+			script = strings.Replace(script, copyFile, copyFile+`
+        Write-Host "stage=$([IO.Path]::GetFileName($staged))"`, 1)
+			out, err := powershell(t, []byte(script)).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.Regexp(t, tc.pattern, string(out))
+		})
+	}
+}
+
 func TestPowerShellStrictMode(t *testing.T) {
 	f := fixture(t, "windows")
 	t.Setenv("SAMPLE_VERSION", "")

@@ -195,8 +195,9 @@ function Install-{{.Name}} {
 {{if .Windows.Verify}}        # Check the downloaded $source, release $version, before it is installed. Throw to reject it.
 {{.Windows.Verify}}
 {{end}}
-        $staged = Join-Path $installDirectory ".{{.Name}}-install-$([guid]::NewGuid()).exe"
-        Copy-Item -LiteralPath $source -Destination $staged
+{{if .Windows.CleanShortBackups}}        $staged = Join-Path $installDirectory ".{{.Name}}-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+{{else}}        $staged = Join-Path $installDirectory ".{{.Name}}-install-$([guid]::NewGuid()).exe"
+{{end}}        Copy-Item -LiteralPath $source -Destination $staged
         # Windows can rename a running executable but can't overwrite it.
         $previous = $null
         try {
