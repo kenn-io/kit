@@ -38,9 +38,15 @@ func TestShellWithoutHome(t *testing.T) {
 
 	t.Setenv("SAMPLE_VERSION", "v1.2.3")
 	t.Setenv("SAMPLE_INSTALL_DIR", filepath.Dir(f.target))
+	t.Setenv("SHELL", "/bin/fish")
+	t.Setenv("XDG_CONFIG_HOME", f.home)
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
 	out, err = shell(t, settings).CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.FileExists(t, f.target)
+	assert.NoFileExists(t, filepath.Join(f.home, "fish", "config.fish"))
+	assert.Contains(t, string(out), "fish_add_path --append --path")
+	assert.Contains(t, string(out), "add that line to your shell's startup file")
 }
 
 func TestShellUpgrade(t *testing.T) {
