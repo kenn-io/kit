@@ -994,12 +994,21 @@ func TestHandleKeepsBlockWithoutUnsupportedFields(t *testing.T) {
 		handler Handler
 		want    string
 	}{
-		{"codex prompt", AgentCodex, "UserPromptSubmit", prompt, `{"decision":"block","reason":"holds a key"}`},
+		{"codex prompt", AgentCodex, "UserPromptSubmit", prompt, `{"decision":"block","reason":"holds a key","continue":false,"stopReason":"stop"}`},
 		{"codex tool", AgentCodex, "PreToolUse", tool, `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"production"}}`},
 		{"codex permission", AgentCodex, "PermissionRequest", permission, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"production"}}}`},
-		{"codex result", AgentCodex, "PostToolUse", post, `{"decision":"block","reason":"holds a key"}`},
-		{"gemini tool", AgentGemini, "BeforeTool", tool, `{"decision":"deny","reason":"production"}`},
+		{"codex result", AgentCodex, "PostToolUse", post, `{"decision":"block","reason":"holds a key","continue":false,"stopReason":"stop"}`},
+		{"gemini tool", AgentGemini, "BeforeTool", tool, `{"decision":"deny","reason":"production","continue":false,"stopReason":"stop"}`},
 		{"copilot tool", AgentCopilot, "PreToolUse", tool, `{"permissionDecision":"deny","permissionDecisionReason":"production"}`},
+		{"copilot permission keeps interrupt", AgentCopilot, "PermissionRequest", permissionHandler{output: PermissionRequestOutput{
+			CommonOutput: CommonOutput{SystemMessage: "x"}, Decision: &PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: "production", Interrupt: true},
+		}}, `{"behavior":"deny","message":"production","interrupt":true}`},
+		{"gemini prompt deny", AgentGemini, "BeforeAgent", promptHandler{output: UserPromptSubmitOutput{
+			Decision: DecisionDeny, Reason: "holds a key", SessionTitle: "title",
+		}}, `{"decision":"deny","reason":"holds a key"}`},
+		{"codex stop", AgentCodex, "PostToolUse", &selectiveHandler{postOutput: PostToolUseOutput{
+			CommonOutput: CommonOutput{Continue: &stop, StopReason: "stop", SuppressOutput: true},
+		}}, `{"continue":false,"stopReason":"stop","suppressOutput":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output bytes.Buffer
@@ -1023,6 +1032,8 @@ func TestHandlePostToolUseReachesTheModel(t *testing.T) {
 		{name: "codex block with replacement", agent: AgentCodex, output: PostToolUseOutput{Decision: DecisionBlock, Reason: "r", UpdatedToolOutput: redacted}, wantErr: "unsupported PostToolUse output fields"},
 		{name: "copilot text", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: redacted}, want: `{"modifiedResult":{"resultType":"success","textResultForLlm":"[redacted]"}}`},
 		{name: "copilot result", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: json.RawMessage(`{"resultType":"failure","textResultForLlm":""}`)}, want: `{"modifiedResult":{"resultType":"failure","textResultForLlm":""}}`},
+		{name: "copilot null", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: json.RawMessage(`null`)}, wantErr: "textResultForLlm"},
+		{name: "qwen block with replacement", agent: AgentQwen, output: PostToolUseOutput{Decision: DecisionBlock, Reason: "r", UpdatedToolOutput: json.RawMessage(`{"llmContent":"x"}`)}, want: `{"decision":"block","reason":"r","hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"llmContent":"x"}}}`},
 		{name: "copilot other shape", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: json.RawMessage(`{"stdout":"[redacted]"}`)}, wantErr: "textResultForLlm"},
 		{name: "qwen block", agent: AgentQwen, output: PostToolUseOutput{Decision: DecisionBlock, Reason: "holds a key"}, want: `{"decision":"block","reason":"holds a key","continue":false,"stopReason":"holds a key"}`},
 	} {

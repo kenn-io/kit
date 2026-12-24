@@ -57,8 +57,8 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 		}
 		addCommonOutput(response, output.CommonOutput)
 		addDecision(response, output.Decision, output.Reason)
-		if spec.profile.Agent == AgentQwen && (output.Decision == DecisionBlock || output.Decision == DecisionDeny) {
-			// Qwen withholds the result only for this combination:
+		if spec.profile.Agent == AgentQwen && (output.Decision == DecisionBlock || output.Decision == DecisionDeny) && len(output.UpdatedToolOutput) == 0 {
+			// Without a replacement, Qwen withholds the result only for this combination:
 			// https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md#posttooluse
 			response["continue"] = false
 			response["stopReason"] = cmp.Or(output.StopReason, output.Reason)
@@ -119,7 +119,8 @@ func validateCodexOutput(event Event, value any) error {
 		}
 	case PostToolUseOutput:
 		common = output.CommonOutput
-		unsupported = common.SuppressOutput || len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0
+		stops := common.Continue != nil && !*common.Continue // Codex acts on it first.
+		unsupported = common.SuppressOutput && !stops || len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0
 	case StopOutput:
 		common = output.CommonOutput
 		unsupported = output.AdditionalContext != ""
@@ -254,18 +255,20 @@ func encodeCopilotResponse(event Event, value any) (map[string]any, error) {
 // keeps the original tool output, without an error, for any other shape:
 // https://docs.github.com/en/copilot/reference/hooks-reference
 func copilotToolResult(output json.RawMessage) (any, error) {
-	var text string
-	if json.Unmarshal(output, &text) == nil {
-		return map[string]string{"resultType": "success", "textResultForLlm": text}, nil
+	var value any
+	if err := json.Unmarshal(output, &value); err != nil {
+		return nil, fmt.Errorf("updatedToolOutput: %w", err)
 	}
-	var result struct {
-		ResultType       string  `json:"resultType"`
-		TextResultForLlm *string `json:"textResultForLlm"`
+	switch value := value.(type) {
+	case string:
+		return map[string]string{"resultType": "success", "textResultForLlm": value}, nil
+	case map[string]any:
+		_, hasText := value["textResultForLlm"].(string)
+		if resultType := value["resultType"]; hasText && (resultType == "success" || resultType == "failure") {
+			return output, nil
+		}
 	}
-	if err := json.Unmarshal(output, &result); err != nil || result.ResultType == "" || result.TextResultForLlm == nil {
-		return nil, errors.New("updatedToolOutput must be a string or an object with resultType and textResultForLlm")
-	}
-	return output, nil
+	return nil, errors.New(`updatedToolOutput must be a string or an object with textResultForLlm and a resultType of "success" or "failure"`)
 }
 
 // encodeCursorResponse follows Cursor's native decision-bearing hook schemas:

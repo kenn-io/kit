@@ -304,10 +304,15 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 	response, err := encodeAgentResponse(spec, event, output.value)
 	if err != nil {
 		// Several agents go ahead after a failed hook, so a field that this agent
-		// lacks must not cost a block.
-		if block := blockOnly(output.value); block != nil {
+		// lacks must not cost a block, nor a request to stop that it supports.
+		for _, stop := range []bool{true, false} {
+			block := blockOnly(output.value, stop)
+			if block == nil {
+				break
+			}
 			if reduced, reducedErr := encodeAgentResponse(spec, event, block); reducedErr == nil {
 				response, err = reduced, nil
+				break
 			}
 		}
 	}
@@ -348,25 +353,38 @@ func encodeAgentResponse(spec profileSpec, event Event, value any) (map[string]a
 }
 
 // blockOnly returns value reduced to its block, or nil when it does not stop a
-// prompt or a tool. A replaced tool output is no extra: without it, the agent
-// could read what the handler meant to hide.
-func blockOnly(value any) any {
+// prompt or a tool. With stop, a request to end the whole run stays too. A
+// replaced tool output is no extra: without it, the agent could read what the
+// handler meant to hide.
+func blockOnly(value any, stop bool) any {
+	common := func(output CommonOutput) CommonOutput {
+		if !stop || output.Continue == nil || *output.Continue {
+			return CommonOutput{}
+		}
+		return CommonOutput{Continue: output.Continue, StopReason: output.StopReason}
+	}
+	blocks := func(decision Decision) bool { return decision == DecisionBlock || decision == DecisionDeny }
 	switch output := value.(type) {
 	case UserPromptSubmitOutput:
-		if output.Decision == DecisionBlock {
-			return UserPromptSubmitOutput{Decision: output.Decision, Reason: output.Reason}
+		if blocks(output.Decision) {
+			return UserPromptSubmitOutput{CommonOutput: common(output.CommonOutput), Decision: output.Decision, Reason: output.Reason}
 		}
 	case PreToolUseOutput:
 		if output.PermissionDecision == PermissionDecisionDeny {
-			return PreToolUseOutput{PermissionDecision: output.PermissionDecision, PermissionDecisionReason: output.PermissionDecisionReason}
+			return PreToolUseOutput{
+				CommonOutput:       common(output.CommonOutput),
+				PermissionDecision: output.PermissionDecision, PermissionDecisionReason: output.PermissionDecisionReason,
+			}
 		}
 	case PermissionRequestOutput:
 		if output.Decision != nil && output.Decision.Behavior == PermissionBehaviorDeny {
-			return PermissionRequestOutput{Decision: &PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: output.Decision.Message}}
+			return PermissionRequestOutput{CommonOutput: common(output.CommonOutput), Decision: &PermissionRequestDecision{
+				Behavior: PermissionBehaviorDeny, Message: output.Decision.Message, Interrupt: stop && output.Decision.Interrupt,
+			}}
 		}
 	case PostToolUseOutput:
-		if output.Decision == DecisionBlock && len(output.UpdatedToolOutput) == 0 && len(output.UpdatedMCPToolOutput) == 0 {
-			return PostToolUseOutput{Decision: output.Decision, Reason: output.Reason}
+		if blocks(output.Decision) && len(output.UpdatedToolOutput) == 0 && len(output.UpdatedMCPToolOutput) == 0 {
+			return PostToolUseOutput{CommonOutput: common(output.CommonOutput), Decision: output.Decision, Reason: output.Reason}
 		}
 	}
 	return nil
