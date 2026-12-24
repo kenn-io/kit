@@ -725,7 +725,7 @@ func TestWithBasicAuthRemovesCredentialResponseAfterGitFailure(t *testing.T) {
 
 	pathEnv := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	t.Setenv("PATH", pathEnv)
-	runner := New().WithBasicAuth("alice", "secret-token")
+	runner := New().WithBasicAuthForURL("https://example.com/repo", "alice", "secret-token")
 	runner.Env = []string{"PATH=" + pathEnv}
 	_, _, err := runner.Run(t.Context(), "", nil, "version")
 	require.Error(err)
