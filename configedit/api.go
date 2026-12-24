@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -41,7 +40,7 @@ type Rules struct {
 // written as [[sections]] or inline; setting it to an empty []map[string]any
 // removes it. An empty table that change adds is not written.
 //
-// Edit fails if change affects a setting that data assigns more than once with
+// Edit fails if data assigns a setting more than once with
 // different capitalization, such as Port and port.
 func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]byte, error) {
 	bom, data := splitBOM(data)
@@ -50,6 +49,9 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		return nil, err
 	}
 	old, duplicates := rules.decode(raw)
+	if len(duplicates) > 0 {
+		return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(duplicates[0]))
+	}
 	doc, _ := rules.decode(raw)
 	if err := change(doc); err != nil {
 		return nil, err
@@ -68,12 +70,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	}
 	next, conflicts := rules.decode(values)
 	if len(conflicts) > 0 {
-		return nil, fmt.Errorf("the edit sets %s more than once with different capitalization", parser.Key(conflicts[0].path))
-	}
-	for _, dup := range duplicates {
-		if !rules.preserveDuplicate(old, next, dup) {
-			return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(dup.path))
-		}
+		return nil, fmt.Errorf("the edit sets %s more than once with different capitalization", parser.Key(conflicts[0]))
 	}
 	out, err := rules.editTOML(bytes.Clone(data), nil, old, next)
 	if err != nil {
@@ -84,8 +81,8 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		return nil, fmt.Errorf("editing %s produced invalid TOML: %w", strings.Join(changes(old, next), ", "), err)
 	}
 	got, remaining := rules.decode(check)
-	if !reflect.DeepEqual(duplicates, remaining) {
-		return nil, fmt.Errorf("editing %s changed which settings appear more than once with different capitalization", strings.Join(changes(old, next), ", "))
+	if len(remaining) > 0 {
+		return nil, fmt.Errorf("the edited file sets %s more than once with different capitalization", parser.Key(remaining[0]))
 	}
 	if path := difference(nil, next, got); path != nil {
 		return nil, fmt.Errorf("edited TOML has the wrong value for %s", parser.Key(path))
@@ -162,62 +159,26 @@ func (r Rules) name(base keyPath, k string) string {
 	return strings.ToLower(k)
 }
 
-type duplicate struct {
-	path keyPath
-	rows []int // Innermost row first, recorded as copyRows returns.
-}
-
-func (r Rules) copyRows(path keyPath, rows []table, duplicates *[]duplicate) []table {
+func (r Rules) copyRows(path keyPath, rows []table, duplicates *[]keyPath) []table {
 	result := make([]table, len(rows))
 	for i, row := range rows {
-		start := len(*duplicates)
 		result[i] = table{}
 		r.merge(path, result[i], row, duplicates)
-		for j := start; j < len(*duplicates); j++ {
-			d := &(*duplicates)[j]
-			d.rows = append(d.rows, i)
-		}
+
 	}
 	return result
 }
 
-// Follow the same rows through the edit and record their new positions for
-// the final comparison with the decoded output.
-func (r Rules) preserveDuplicate(old, next table, dup duplicate) bool {
-	var a, b any = old, next
-	for i, k := range dup.path {
-		if rows, ok := a.([]table); ok {
-			updated, _ := b.([]table)
-			keys := r.RowKeys[strings.Join(dup.path[:i], ".")]
-			last := len(dup.rows) - 1
-			if last < 0 || dup.rows[last] >= len(rows) {
-				return false
-			}
-			j := slices.Index(matchRows(keys, rows, updated), dup.rows[last])
-			if j < 0 {
-				return false
-			}
-			a, b = rows[dup.rows[last]], updated[j]
-			dup.rows[last] = j
-			dup.rows = dup.rows[:last]
-		}
-		left, _ := a.(table)
-		right, _ := b.(table)
-		a, b = left[k], right[k]
-	}
-	return equal(a, b)
-}
-
-func (r Rules) decode(raw table) (table, []duplicate) {
-	var duplicates []duplicate
+func (r Rules) decode(raw table) (table, []keyPath) {
+	var duplicates []keyPath
 	doc := table{}
 	r.merge(nil, doc, raw, &duplicates)
 	return doc, duplicates
 }
 
 // merge combines sections whose names differ only in case. It records settings
-// assigned more than once so Edit can refuse to change them.
-func (r Rules) merge(base keyPath, dst, src table, duplicates *[]duplicate) {
+// assigned more than once so Edit can reject the file.
+func (r Rules) merge(base keyPath, dst, src table, duplicates *[]keyPath) {
 	for _, name := range slices.Sorted(maps.Keys(src)) {
 		k := r.name(base, name)
 		path := base.child(k)
@@ -236,13 +197,13 @@ func (r Rules) merge(base keyPath, dst, src table, duplicates *[]duplicate) {
 			v = r.copyValue(path, v, duplicates)
 		}
 		if _, exists := dst[k]; exists {
-			*duplicates = append(*duplicates, duplicate{path: path})
+			*duplicates = append(*duplicates, path)
 		}
 		dst[k] = v
 	}
 }
 
-func (r Rules) copyValue(path keyPath, v any, duplicates *[]duplicate) any {
+func (r Rules) copyValue(path keyPath, v any, duplicates *[]keyPath) any {
 	if rows, ok := asRows(v); ok {
 		return r.copyRows(path, rows, duplicates)
 	}
@@ -289,22 +250,13 @@ func (r Rules) spell(path keyPath, raw, next any) any {
 	case table:
 		old, _ := raw.(table)
 		result := maps.Clone(v)
-		counts := map[string]int{}
 		for name := range old {
-			counts[r.name(path, name)]++
-		}
-		for k := range counts {
-			delete(result, k)
+			delete(result, r.name(path, name))
 		}
 		for name, prior := range old {
 			k := r.name(path, name)
 			if value, ok := v[k]; ok {
-				if counts[k] > 1 {
-					// Edit refuses changes to a setting assigned more than once, so keep each original value.
-					result[name] = prior
-				} else {
-					result[name] = r.spell(path.child(k), prior, value)
-				}
+				result[name] = r.spell(path.child(k), prior, value)
 			}
 		}
 		return result
@@ -320,11 +272,7 @@ func (r Rules) spell(path keyPath, raw, next any) any {
 		if len(rows) == 0 {
 			return v
 		}
-		old := make([]table, len(rows))
-		for i, row := range rows {
-			old[i] = table{}
-			r.merge(path, old[i], row, new([]duplicate))
-		}
+		old := r.copyRows(path, rows, new([]keyPath))
 		result := slices.Clone(v)
 		for i, j := range matchRows(r.RowKeys[strings.Join(path, ".")], old, v) {
 			if j >= 0 {

@@ -99,7 +99,6 @@ func TestSettings(t *testing.T) {
 		{"table to rows", "a=1\n[web]\nx=1\n", set("web", []doc{{"x": 2}}), "a=1\n[[web]]\nx = 2\n"},
 		{"rows to value", "a=1\n[[web]]\nx=1\n", set("web", []string{"b"}), "a=1\nweb = ['b']\n"},
 		{"header", "\ufeff# title\n\n" + first, set("port", 80), "\ufeff# title\n\nport = 80\n" + first},
-		{"insert beside duplicate root keys", "Port=1\nport=2\n", set("x", 1), "Port=1\nport=2\nx = 1\n"},
 	}
 	for _, mark := range []string{"\xff\xfe", "\xfe\xff"} {
 		tests = append(tests, editCase{fmt.Sprintf("prefix %x", mark), mark, func(doc) {}, mark})
@@ -191,20 +190,12 @@ future = 1_000
 
 func TestRefusal(t *testing.T) {
 	data := []byte("[terminal]\nFont_Size=12\nfont_size=13\n")
-	out, err := configedit.Edit(data, rules, func(d doc) error { section(d, "terminal")["font_size"] = 14; return nil })
+	out, err := configedit.Edit(data, rules, func(d doc) error { d["theme"] = "dark"; return nil })
 	require.ErrorContains(t, err, "terminal.font_size")
 	assert.Nil(t, out)
 
-	const duplicate = "[[agents]]\nkey='a'\nPort=1\nport=2\n"
-	out, err = configedit.Edit([]byte(duplicate), rules, func(d doc) error {
-		d["agents"].([]doc)[0]["port"] = 3
-		return nil
-	})
-	require.ErrorContains(t, err, "agents.port")
-	assert.Nil(t, out)
-
 	stop := errors.New("stop")
-	out, err = configedit.Edit(data, rules, func(doc) error { return stop })
+	out, err = configedit.Edit(nil, rules, func(doc) error { return stop })
 	require.ErrorIs(t, err, stop)
 	assert.Nil(t, out)
 	out, err = configedit.Edit([]byte("[bad"), rules, func(doc) error { return nil })
@@ -240,7 +231,6 @@ func TestPreserveSpelling(t *testing.T) {
 	check(t, []editCase{
 		{"nested vector", "[vector]\nenabled=false\n" + nested, set("vector.enabled", true), "[vector]\nenabled=true\n" + nested},
 		{"dotted sibling", "Terminal.future=1\n", set("terminal.font_size", 14), "Terminal.future=1\nTerminal.font_size = 14\n"},
-		{"inline duplicates", "web={Port=1,port=2,theme='x'}\n", set("web.theme", "y"), "web={Port = 1, port = 2, theme = 'y'}\n"},
 		{"append matching case", repo, func(d doc) {
 			rows := d["repos"].([]doc)
 			if len(rows) == 1 {
@@ -260,24 +250,6 @@ func TestInsertions(t *testing.T) {
 		{"no final newline on row", "port=1", set("agents", []doc{{"key": "a"}}), "port=1\n[[agents]]\nkey = 'a'"},
 		{"mixed case parent", mixed, func(d doc) { d["agents"].([]doc)[0]["env"] = doc{"MODE": "new"} }, mixed + "[Agents.env]\nMODE = 'new'\n"},
 		{"last dotted in row", mixed + "env.MODE='old'\n", func(d doc) { delete(section(d["agents"].([]doc)[0], "env"), "MODE") }, mixed},
-	})
-}
-
-func TestDuplicateInAnotherRow(t *testing.T) {
-	const a = "[[agents]]\nkey='a'\nPort=1\nport=2\n"
-	const b = "[[agents]]\nkey='b'\nport=3\n"
-	check(t, []editCase{
-		{"change", a + b, func(d doc) { d["agents"].([]doc)[1]["port"] = 4 }, a + "[[agents]]\nkey='b'\nport=4\n"},
-		{"remove", b + a, func(d doc) {
-			rows := d["agents"].([]doc)
-			d["agents"] = rows[len(rows)-1:]
-		}, a},
-		{"add", a, func(d doc) {
-			rows := d["agents"].([]doc)
-			if len(rows) == 1 {
-				d["agents"] = append(rows, doc{"key": "b", "port": 3})
-			}
-		}, a + "[[agents]]\nkey = 'b'\nport = 3\n"},
 	})
 }
 
