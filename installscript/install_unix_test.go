@@ -62,6 +62,19 @@ func TestShellVerifyRejectsDownload(t *testing.T) {
 	assert.NoFileExists(t, f.target)
 }
 
+func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\necho 'sudo called' >&2\nexit 1\n"), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := shell(t, sample).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Cannot create "+dir)
+	assert.NotContains(t, string(out), "sudo called")
+}
+
 func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")

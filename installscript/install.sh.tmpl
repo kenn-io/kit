@@ -154,7 +154,7 @@ install_release() {
 {{end}}    [ -f "$program" ] || return 1
     chmod +x "$program" || return 1
 {{if .Unix.Verify}}    verify || return 1
-{{end}}    if ! mkdir -p "$install_dir" 2>/dev/null{{if not .Unix.UserOnly}} && ! sudo mkdir -p "$install_dir"{{end}}; then
+{{end}}    if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
     fi
