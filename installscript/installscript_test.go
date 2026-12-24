@@ -62,16 +62,6 @@ func TestRender(t *testing.T) {
 	}
 }
 
-func TestRenderSingleQuotes(t *testing.T) {
-	settings := strings.ReplaceAll(allOptions, "Try 'sample' with $HOME", "Try 'sample' ‘now’")
-	settings = strings.ReplaceAll(settings, "Restart sample", "Restart ‚sample‛")
-	sh, ps, err := installscript.Render([]byte(settings))
-	require.NoError(t, err)
-	assert.Contains(t, string(sh), `'Try '\''sample'\'' ‘now’'`)
-	assert.Contains(t, string(ps), "Write-Info 'Try ''sample'' ‘‘now’’'")
-	assert.Contains(t, string(ps), "Write-WarningMessage 'Restart ‚‚sample‛‛'")
-}
-
 func renderPowerShell(t *testing.T, settings string) []byte {
 	t.Helper()
 	_, script, err := installscript.Render([]byte(settings))
@@ -319,19 +309,19 @@ url: https://example.org
 next_steps: |-
   sample init
 
-  sample show '100% $HOME'
+  sample show '100% $HOME' ‘now’
 windows:
   after_upgrade: |-
-    Restart 'sample'
+    Restart ‚sample‛
     sample status
 `))
 	require.NoError(t, err)
 	assert.Contains(t, string(sh), `printf '%s\n' 'sample init'
     printf '%s\n' ''
-    printf '%s\n' 'sample show '\''100% $HOME'\'''`)
+    printf '%s\n' 'sample show '\''100% $HOME'\'' ‘now’'`)
 	assert.Contains(t, string(ps), `Write-Info 'sample init'
         Write-Info ''
-        Write-Info 'sample show ''100% $HOME'''`)
-	assert.Contains(t, string(ps), `Write-WarningMessage 'Restart ''sample'''
+        Write-Info 'sample show ''100% $HOME'' ‘‘now’’'`)
+	assert.Contains(t, string(ps), `Write-WarningMessage 'Restart ‚‚sample‛‛'
             Write-WarningMessage 'sample status'`)
 }
