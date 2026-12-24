@@ -201,7 +201,7 @@ func entryHasLiteralCredential(entry map[string]any) bool {
 // literal secret in its query, such as ?api_key=secret.
 func urlHasCredential(value string) bool {
 	u, err := url.Parse(value)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Scheme == "" {
 		return false
 	}
 	if u.User != nil {

@@ -239,6 +239,7 @@ func TestInstall(t *testing.T) {
 		for name, server := range map[string]agentmcp.Server{
 			"environment": {Command: "example", Env: map[string]string{"GITHUB_TOKEN": "literal-secret"}},
 			"URL":         {Command: "example", Env: map[string]string{"DATABASE": "postgres://alice:literal-secret@localhost/db"}},
+			"socket":      {Command: "example", Env: map[string]string{"DATABASE": "postgres:///db?host=/run/pg&password=literal-secret"}},
 			"header":      {URL: "https://example.com/mcp", Headers: map[string]string{"X-API-Key": "literal-secret"}},
 			"query":       {URL: "https://example.com/mcp?mode=fast&api_key=literal-secret"},
 		} {
