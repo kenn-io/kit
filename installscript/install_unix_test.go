@@ -4,12 +4,14 @@ package installscript_test
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -197,6 +199,18 @@ func TestShellRejectsBrokenUpgrade(t *testing.T) {
 	out, err := shell(t, allOptions).CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.Contains(t, string(out), "fallback")
+}
+
+func TestShellRunCheckTimeout(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	script, _, err := installscript.Render([]byte(sample + "unix:\n  fallback: echo fallback; exit 1\n"))
+	require.NoError(t, err)
+	script = bytes.ReplaceAll(script, []byte("sleep 60"), []byte("sleep 1"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	out := f.rejectHangingUpgrade(t, exec.CommandContext(ctx, "sh", "-c", string(script)))
+	require.NoError(t, ctx.Err())
+	assert.Contains(t, out, "fallback")
 }
 
 func TestShellRunCheckOutput(t *testing.T) {

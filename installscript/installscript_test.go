@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,6 +73,11 @@ func renderPowerShell(t *testing.T, settings string) []byte {
 
 func powershell(t *testing.T, script []byte) *exec.Cmd {
 	t.Helper()
+	return powershellContext(t, t.Context(), script)
+}
+
+func powershellContext(t *testing.T, ctx context.Context, script []byte) *exec.Cmd {
+	t.Helper()
 	ps := "powershell.exe"
 	if runtime.GOOS != "windows" {
 		ps = "pwsh"
@@ -80,7 +87,7 @@ func powershell(t *testing.T, script []byte) *exec.Cmd {
 	}
 	path := filepath.Join(t.TempDir(), "install.ps1")
 	require.NoError(t, os.WriteFile(path, script, 0o600))
-	return exec.CommandContext(t.Context(), ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
+	return exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path)
 }
 
 func TestPowerShellStagedName(t *testing.T) {
@@ -186,12 +193,42 @@ func TestRenderInvalidPrefix(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "--help" {
+		if marker := os.Getenv("SAMPLE_HANG"); marker != "" {
+			if _, err := os.Stdin.Read(make([]byte, 1)); err == io.EOF {
+				if err := os.WriteFile(marker, nil, 0o600); err != nil {
+					panic(err)
+				}
+			}
+			// Hold stdout open, but eventually succeed if the installer never stops us.
+			time.Sleep(4 * time.Second)
+			return
+		}
 		if filepath.Dir(os.Args[0]) != os.Getenv("SAMPLE_EXPECT_DIR") || os.Getenv("SAMPLE_BROKEN") == "1" {
 			os.Exit(1)
 		}
 		return
 	}
 	os.Exit(m.Run())
+}
+
+func TestPowerShellRunCheckTimeout(t *testing.T) {
+	f := fixture(t, "windows")
+	script := bytes.ReplaceAll(renderPowerShell(t, sample), []byte("60000"), []byte("1000"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	f.rejectHangingUpgrade(t, powershellContext(t, ctx, script))
+	require.NoError(t, ctx.Err())
+}
+
+func (f installerFixture) rejectHangingUpgrade(t *testing.T, cmd *exec.Cmd) string {
+	t.Helper()
+	marker := filepath.Join(t.TempDir(), "stdin-closed")
+	t.Setenv("SAMPLE_HANG", marker)
+	cmd.Stdin = strings.NewReader("installer input\n")
+	cmd.WaitDelay = time.Second
+	out := f.rejectUpgrade(t, cmd)
+	assert.FileExists(t, marker)
+	return out
 }
 
 func TestPowerShellRejectsBrokenUpgrade(t *testing.T) {
@@ -206,20 +243,26 @@ func TestPowerShellRejectsInvalidExecutable(t *testing.T) {
 
 func (f installerFixture) rejectBrokenUpgrade(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
+	t.Setenv("SAMPLE_BROKEN", "1")
+	f.rejectUpgrade(t, cmd)
+}
+
+func (f installerFixture) rejectUpgrade(t *testing.T, cmd *exec.Cmd) string {
+	t.Helper()
 	dir := filepath.Dir(f.target)
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	require.NoError(t, os.WriteFile(f.target, []byte("original"), 0o755))
-	t.Setenv("SAMPLE_BROKEN", "1")
 	out, err := cmd.CombinedOutput()
-	require.Error(t, err, "%s", out)
+	assert.Error(t, err, "%s", out)
 	assert.Contains(t, string(out), "cannot run")
 	assert.NotContains(t, string(out), "Installed ")
 	data, err := os.ReadFile(f.target)
 	require.NoError(t, err)
-	assert.Equal(t, "original", string(data))
+	assert.True(t, string(data) == "original", "installer replaced the original program")
 	files, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Len(t, files, 1)
+	return string(out)
 }
 
 func TestSampleProcess(t *testing.T) {
