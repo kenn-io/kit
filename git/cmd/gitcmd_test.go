@@ -578,7 +578,9 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 		require.NoError(t, err)
 	}
 	host := func(args ...string) string {
-		_, host, err := New().inferCredentialScope(t.Context(), dir, args)
+		runner := New()
+		runner.StdoutLimit, runner.StderrLimit = 3, 3 // They belong to the caller's command.
+		_, host, err := runner.inferCredentialScope(t.Context(), dir, args)
 		require.NoError(t, err)
 		return host
 	}
@@ -590,6 +592,7 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 	run("config", "remote.origin.pushurl", "https://push.example/repo")
 	assert.Equal(t, "push.example", host("push", "--all"))
 	assert.Equal(t, "origin.example", host("fetch", "--prune"))
+	assert.Equal(t, "origin.example", host("fetch", "--shallow-exclude", "team", "origin"))
 	assert.Equal(t, "team.example", host("fetch", "team", "main:main"))
 	assert.Equal(t, "push.example", host("push", "origin", "main"))
 	run("config", "branch.main.remote", "team")
@@ -603,8 +606,8 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 }
 
 func TestGitErrorHidesURLCredentials(t *testing.T) {
-	err := &GitError{Args: []string{"ls-remote", "https://alice:secret-token@example.com/repo"}, Err: io.EOF}
-	assert.EqualError(t, err, "git ls-remote https://xxxxx@example.com/repo: EOF")
+	err := &GitError{Args: []string{"ls-remote", "https://alice:secret-token@example.com/repo"}, Err: io.EOF, Stderr: "fatal: https://alice:secret-token@example.com/repo"}
+	assert.EqualError(t, err, "git ls-remote https://xxxxx@example.com/repo: EOF: fatal: https://xxxxx@example.com/repo")
 }
 
 func TestWithBasicAuthResetsLowerScopeCredentialHelpers(t *testing.T) {

@@ -322,11 +322,20 @@ func (r Runner) inferCredentialScope(ctx context.Context, dir string, args []str
 		return "", "", nil
 	}
 	r.basicAuth = nil
+	r.StdoutLimit, r.StderrLimit = 0, 0 // The caller set them for its own command.
 	rawURL, err := r.remoteURL(ctx, dir, args[:command:command], args[command], args[command+1:])
 	if err != nil {
 		return "", "", err
 	}
 	return parseCredentialScope(rawURL)
+}
+
+// optionsWithValue lists options of the network commands whose value is the next
+// argument, which could look like the name of a remote.
+var optionsWithValue = []string{
+	"--shallow-exclude", "--shallow-since", "--depth", "--deepen", "--filter", "--refmap", "--negotiation-tip",
+	"--upload-pack", "--receive-pack", "--exec", "--server-option", "--push-option", "-o", "--jobs", "-j",
+	"--branch", "-b", "--origin", "--strategy", "-s", "--strategy-option", "-X", "--sort",
 }
 
 // remoteURL returns the URL that a git command without a plain URL among its
@@ -339,15 +348,20 @@ func (r Runner) remoteURL(ctx context.Context, dir string, options []string, com
 	list, _ := git("remote") // Fails outside a repository, where a URL still works.
 	names := strings.Fields(list)
 	remote := ""
-	for _, operand := range operands {
+	for i := 0; i < len(operands); i++ {
+		operand := operands[i]
+		if strings.HasPrefix(operand, "-") {
+			if slices.Contains(optionsWithValue, operand) {
+				i++
+			}
+			continue
+		}
 		if slices.Contains(names, operand) {
 			remote = operand
 			break
 		}
-		if !strings.HasPrefix(operand, "-") {
-			if expanded, err := git("ls-remote", "--get-url", operand); err == nil && expanded != operand {
-				return expanded, nil
-			}
+		if expanded, err := git("ls-remote", "--get-url", operand); err == nil && expanded != operand {
+			return expanded, nil
 		}
 	}
 	if command == "push" {
@@ -672,7 +686,7 @@ func (e *GitError) Error() string {
 	if e.Stderr == "" {
 		return fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
 	}
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, e.Stderr)
+	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, redact.Text(e.Stderr))
 }
 
 func (e *GitError) Unwrap() error {

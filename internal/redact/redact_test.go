@@ -8,15 +8,21 @@ import (
 
 func TestURL(t *testing.T) {
 	for text, want := range map[string]string{
-		"https://alice:secret@example.com/a@b":              "https://xxxxx@example.com/a@b",
-		"https://token@example.com/repo":                    "https://xxxxx@example.com/repo",
-		"https://alice:se/cret@example.com/repo":            "https://xxxxx@example.com/repo",
-		"https://alice:se cret\n@example.com":               "https://xxxxx@example.com",
-		"remote.origin.url=https://a:secret@example.com/":   "remote.origin.url=https://xxxxx@example.com/",
-		"remote.origin.url=https://example.com/@scope/repo": "remote.origin.url=https://example.com/@scope/repo",
-		"https://example.com/@scope/repo":                   "https://example.com/@scope/repo",
-		"git@example.com:org/repo.git":                      "git@example.com:org/repo.git",
+		"https://alice:secret@example.com/a@b":                  "https://xxxxx@example.com/a@b",
+		"https://token@example.com/repo":                        "https://xxxxx@example.com/repo",
+		"https://alice:se/cret@example.com/repo":                "https://xxxxx@example.com/repo",
+		"https://alice:se cret\n@example.com":                   "https://xxxxx@example.com",
+		"remote.origin.url=https://a:secret@example.com/":       "remote.origin.url=https://xxxxx@example.com/",
+		"remote.origin.url=https://example.com/@scope/repo":     "remote.origin.url=https://example.com/@scope/repo",
+		"https://example.com/@scope/repo":                       "https://example.com/@scope/repo",
+		"http.https://example.com/.proxy=http://a:secret@proxy": "http.https://example.com/.proxy=http://xxxxx@proxy",
+		"git@example.com:org/repo.git":                          "git@example.com:org/repo.git",
 	} {
 		assert.Equal(t, want, URL(text), text)
 	}
+}
+
+func TestText(t *testing.T) {
+	assert.Equal(t, "fatal: https://xxxxx@one.example/a@b\nhint: ssh://xxxxx@two.example:22/ me@example.com",
+		Text("fatal: https://a:secret@one.example/a@b\nhint: ssh://token@two.example:22/ me@example.com"))
 }
