@@ -329,7 +329,7 @@ func SplitUnspaced(field string) (ordinary, unspaced []string) {
 		return []string{field}, nil
 	}
 
-	const brackets = "\"'“”‘’「」『』《》〈〉【】（）()[]"
+	const brackets = "\"'“”‘’「」『』《》〈〉【】（）［］()[]"
 	add := func(word string) {
 		if strings.Trim(word, brackets+".:!?…．｡") == "" {
 			return

@@ -259,6 +259,7 @@ func TestSplitUnspaced(t *testing.T) {
 	}{
 		{"東京", nil, []string{"東京"}},
 		{"「東京」", nil, []string{"東京"}},
+		{"［東京］", nil, []string{"東京"}},
 		{"（東京", nil, []string{"東京"}},
 		{"東京、大阪", nil, []string{"東京", "大阪"}},
 		{"「東京。」", nil, []string{"東京"}},
