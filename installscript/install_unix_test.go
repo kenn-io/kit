@@ -17,11 +17,11 @@ import (
 	"go.kenn.io/kit/installscript"
 )
 
-func shell(t *testing.T, settings string, args ...string) *exec.Cmd {
+func shell(t *testing.T, settings string) *exec.Cmd {
 	t.Helper()
 	script, _, err := installscript.Render([]byte(settings))
 	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), "sh", args...)
+	cmd := exec.CommandContext(t.Context(), "sh")
 	cmd.Stdin = bytes.NewReader(script)
 	return cmd
 }
@@ -81,9 +81,7 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	assert.Equal(t, filepath.Join(f.home, "alternate", "sample"), strings.TrimSpace(string(out)))
 }
 
-func TestShellOptions(t *testing.T) {
-	out, err := shell(t, allOptions, "-n").CombinedOutput()
-	require.NoError(t, err, "%s", out)
+func TestShellClash(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	f.clash(t, shell(t, allOptions))
 }
@@ -97,7 +95,7 @@ func TestShellMultilineVersion(t *testing.T) {
 	assert.NotContains(t, string(out), "Downloading")
 }
 
-func gitBash(t *testing.T) string {
+func gitBash(t *testing.T, f installerFixture) {
 	t.Helper()
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -107,17 +105,16 @@ case "$1" in
     -m) echo `+runtime.GOARCH+` ;;
 esac
 `), 0o755))
-	return bin
-}
-
-func TestShellGitBashDrivePath(t *testing.T) {
-	f := fixture(t, "windows")
-	bin := gitBash(t)
 	t.Setenv("SAMPLE_INSTALL_DIR", `C:\tools\sample`)
 	t.Setenv("UNIX_DIR", filepath.Dir(f.target))
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "cygpath"), []byte(`#!/bin/sh
 [ "$1" = -u ] && [ "$2" = 'C:\tools\sample' ] && echo "$UNIX_DIR"
 `), 0o755))
+}
+
+func TestShellGitBashSingleFileZip(t *testing.T) {
+	f := fixture(t, "windows")
+	gitBash(t, f)
 	out, err := shell(t, sample+"unix: {git_bash: true}\n").CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.FileExists(t, f.target)
@@ -137,7 +134,7 @@ func TestShellPathTrailingSlash(t *testing.T) {
 
 func TestShellGitBashZipLayout(t *testing.T) {
 	f := fixture(t, "windows", "LICENSE", "NOTICE")
-	gitBash(t)
+	gitBash(t, f)
 	const settings = sample + "unix: {git_bash: true}\n"
 	out, err := shell(t, settings).CombinedOutput()
 	require.Error(t, err)

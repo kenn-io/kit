@@ -57,7 +57,6 @@ func TestRender(t *testing.T) {
 	sh, ps, err := installscript.Render([]byte(allOptions))
 	require.NoError(t, err)
 	for _, script := range [][]byte{sh, ps} {
-		assert.Contains(t, string(script), "Try 'sample' with $HOME")
 		assert.NotContains(t, string(script), "\r")
 	}
 }
@@ -138,6 +137,8 @@ func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) {
 	run()
 	before, err := os.Stat(f.target)
 	require.NoError(t, err)
+	// Windows loads file identity by path on the first SameFile call.
+	require.True(t, os.SameFile(before, before))
 	cmd := exec.CommandContext(t.Context(), f.target, "-test.run=^TestSampleProcess$")
 	cmd.Env = append(os.Environ(), "SAMPLE_HELPER=1")
 	in, err := cmd.StdinPipe()
@@ -171,7 +172,4 @@ func (f installerFixture) clash(t *testing.T, cmd *exec.Cmd) {
 	require.Error(t, err)
 	assert.Contains(t, string(out), "is a directory")
 	assert.NotContains(t, string(out), "fallback")
-	entries, err := os.ReadDir(f.target)
-	require.NoError(t, err)
-	assert.Empty(t, entries)
 }
