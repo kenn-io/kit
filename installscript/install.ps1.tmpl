@@ -210,11 +210,15 @@ function Install-{{.Name}} {
         }
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
-        Get-ChildItem -LiteralPath $installDirectory -Filter '.{{.Name}}-*.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -cmatch '^\.{{.Name}}-(?:{{if .Windows.CleanShortBackups}}[0-9a-f]{8}|{{end}}install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' } |
-            Remove-Item -Force -ErrorAction SilentlyContinue
+        $backups = Get-ChildItem -LiteralPath $installDirectory -Filter '.{{.Name}}-*.old' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch '^\.{{.Name}}-(?:{{if .Windows.CleanShortBackups}}[0-9a-f]{8}|{{end}}install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
+{{if .Windows.AfterUpgrade}}        $restart = $false
+{{end}}        foreach ($backup in $backups) {
+            Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue
+{{if .Windows.AfterUpgrade}}            if ([IO.File]::Exists($backup.FullName)) { $restart = $true }
+{{end}}        }
 
-{{if .Windows.AfterUpgrade}}        if ($previous -and [IO.File]::Exists($previous)) {
+{{if .Windows.AfterUpgrade}}        if ($restart) {
 {{range lines .Windows.AfterUpgrade}}            Write-WarningMessage '{{.}}'
 {{end}}        }
 {{end}}        Write-Info "Installed $destination"

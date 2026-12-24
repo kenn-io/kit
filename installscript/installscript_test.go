@@ -103,6 +103,33 @@ func TestPowerShellPreservesBackup(t *testing.T) {
 	}
 }
 
+func TestPowerShellRestartAfterEarlierUpgrade(t *testing.T) {
+	f := fixture(t, "windows")
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(f.target, nil, 0o600))
+	backup := filepath.Join(dir, ".sample-install-12345678-1234-1234-1234-123456789abc.exe.old")
+	require.NoError(t, os.WriteFile(backup, nil, 0o600))
+	t.Setenv("LOCKED_BACKUP", backup)
+	// Simulate Windows refusing to delete only the copy that's still running.
+	const lock = `
+function Remove-Item {
+    param([Parameter(ValueFromPipelineByPropertyName)][Alias('PSPath')]$LiteralPath, [switch]$Force, [switch]$Recurse)
+    process {
+        if ((Convert-Path -LiteralPath $LiteralPath) -ne $env:LOCKED_BACKUP) {
+            Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Force:$Force -Recurse:$Recurse
+        }
+    }
+}
+`
+	out, err := powershell(t, append([]byte(lock), renderPowerShell(t, allOptions)...)).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	backups, err := filepath.Glob(filepath.Join(dir, "*.old"))
+	require.NoError(t, err)
+	require.Equal(t, []string{backup}, backups)
+	assert.Contains(t, string(out), "Restart sample")
+}
+
 func TestPowerShellArmProbeFailure(t *testing.T) {
 	f := fixtureArch(t, "windows", "amd64")
 	script := renderPowerShell(t, allOptions)
