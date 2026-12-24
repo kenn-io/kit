@@ -654,7 +654,12 @@ func (e *GitError) Error() string {
 	if e.Stderr == "" {
 		return fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
 	}
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, redact.Text(stderr))
+	if errors.Is(e.Err, ErrStderrLimitExceeded) {
+		stderr = redact.CutText(stderr)
+	} else {
+		stderr = redact.Text(stderr)
+	}
+	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, stderr)
 }
 
 func (e *GitError) Unwrap() error {
