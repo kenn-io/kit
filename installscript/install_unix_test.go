@@ -93,7 +93,8 @@ func TestShellDirectoryFailureWithoutSudo(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	out, err := shell(t, sample).CombinedOutput()
 	require.Error(t, err)
-	assert.Contains(t, string(out), "Cannot create "+dir)
+	assert.Contains(t, string(out), dir+" is not a directory")
+	assert.NotContains(t, string(out), "Downloading")
 	assert.NotContains(t, string(out), "sudo called")
 }
 
@@ -118,8 +119,10 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
-	dir := filepath.Dir(f.target)
-	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	parent := filepath.Dir(f.target)
+	require.NoError(t, os.WriteFile(parent, nil, 0o600))
+	dir := filepath.Join(parent, "bin")
+	t.Setenv("SAMPLE_INSTALL_DIR", dir)
 	out, err := shell(t, sample+`unix:
   user_only: true
   fallback: |
