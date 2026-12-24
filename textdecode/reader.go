@@ -141,7 +141,8 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 	return r, nil
 }
 
-var metaCharset = regexp.MustCompile(`(?i)(?:^|[;[:space:]])charset\s*=\s*(?:'([^']+)'|"([^"]+)"|([^'";[:space:]]+))`)
+// Skip quoted parameter values before looking for a charset inside content.
+var metaCharset = regexp.MustCompile(`(?i)"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:^|[;[:space:]])charset\s*=\s*(?:'([^']+)'|"([^"]+)"|([^'";[:space:]]+))`)
 
 // DetermineEncoding also guesses when no declaration exists. Tokenize only
 // the prefix so callers can distinguish that case from an explicit label.
@@ -171,8 +172,11 @@ func metaEncoding(prefix []byte) (encoding.Encoding, string) {
 				}
 			}
 			if label == "" && pragma {
-				if match := metaCharset.FindStringSubmatch(content); match != nil {
+				for _, match := range metaCharset.FindAllStringSubmatch(content, -1) {
 					label = match[1] + match[2] + match[3]
+					if label != "" {
+						break
+					}
 				}
 			}
 			enc, name := lookup(label)

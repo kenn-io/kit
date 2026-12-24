@@ -226,3 +226,26 @@ func TestIncompatibleMetaCharset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, body, string(data))
 }
+
+func TestMetaAttributePrecedence(t *testing.T) {
+	for _, head := range []string{
+		`<meta charset="windows-1251" CHARSET="utf-8">`,
+		`<meta http-equiv="Content-Type" http-equiv="refresh" content="charset=windows-1251">`,
+		`<meta http-equiv="Content-Type" content="charset=windows-1251" content="charset=utf-8">`,
+	} {
+		r, err := NewReader(t.Context(), strings.NewReader(head+"\xcf"), "", true)
+		require.NoError(t, err)
+		data, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, head+"П", string(data))
+	}
+}
+
+func TestMetaQuotedParameter(t *testing.T) {
+	const body = `<meta http-equiv="Content-Type" content='text/html; name="report; charset=windows-1251"; charset=utf-8'>café`
+	r, err := NewReader(t.Context(), strings.NewReader(body), "", true)
+	require.NoError(t, err)
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(data))
+}
