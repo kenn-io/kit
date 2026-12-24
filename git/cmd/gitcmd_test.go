@@ -529,8 +529,10 @@ func TestWithBasicAuthForURLScopesCredentials(t *testing.T) {
 }
 
 func TestWithBasicAuthAnswersOnlyTheNamedRemote(t *testing.T) {
+	var requests atomic.Int32
 	asked := func(header *atomic.Value) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
 			if auth := r.Header.Get("Authorization"); auth != "" {
 				header.Store(auth)
 			}
@@ -556,8 +558,10 @@ func TestWithBasicAuthAnswersOnlyTheNamedRemote(t *testing.T) {
 	runner := New().WithBasicAuth("alice", "secret-token")
 
 	for _, args := range [][]string{{"ls-remote", "origin"}, {"fetch"}} {
+		before := requests.Load()
 		_, _, err := runner.Run(t.Context(), dir, nil, args...)
 		require.Error(t, err)
+		assert.Greater(t, requests.Load(), before, "%v must reach the redirect target", args)
 		assert.Nil(t, redirected.Load(), "%v sent credentials to the redirect target", args)
 	}
 	_, _, err := runner.Run(t.Context(), "", nil, "-C", dir, "ls-remote", "other")
@@ -582,6 +586,7 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 	assert.Equal(t, "team.example", host("fetch"), "the only remote")
 	run("remote", "add", "origin", "https://origin.example/repo")
 	run("config", "remote.origin.pushurl", "https://push.example/repo")
+	assert.Equal(t, "push.example", host("push", "--all"))
 	assert.Equal(t, "origin.example", host("fetch", "--prune"))
 	assert.Equal(t, "team.example", host("fetch", "team", "main:main"))
 	assert.Equal(t, "push.example", host("push", "origin", "main"))
@@ -591,6 +596,8 @@ func TestInferCredentialScopeFollowsGit(t *testing.T) {
 	assert.Equal(t, "push.example", host("push"))
 	run("config", "url.https://mirror.example/.insteadOf", "mirror:")
 	assert.Equal(t, "mirror.example", host("ls-remote", "mirror:repo"))
+	dir = t.TempDir()
+	assert.Equal(t, "mirror.example", host("-c", "url.https://mirror.example/.insteadOf=mirror/", "ls-remote", "mirror/repo"), "outside a repository")
 }
 
 func TestGitErrorHidesURLCredentials(t *testing.T) {

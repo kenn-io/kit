@@ -13,6 +13,7 @@ package gitcmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -335,31 +336,31 @@ func (r Runner) remoteURL(ctx context.Context, dir string, options []string, com
 		out, err := r.Output(ctx, dir, append(options, args...)...)
 		return strings.TrimSpace(string(out)), err
 	}
-	names, err := git("remote")
-	if err != nil {
-		return "", err
-	}
+	list, _ := git("remote") // Fails outside a repository, where a URL still works.
+	names := strings.Fields(list)
 	remote := ""
 	for _, operand := range operands {
-		if slices.Contains(strings.Fields(names), operand) {
+		if slices.Contains(names, operand) {
 			remote = operand
 			break
 		}
-		if strings.Contains(operand, ":") && !strings.HasPrefix(operand, "-") {
+		if !strings.HasPrefix(operand, "-") {
 			if expanded, err := git("ls-remote", "--get-url", operand); err == nil && expanded != operand {
 				return expanded, nil
 			}
 		}
 	}
 	if command == "push" {
+		if head, err := git("symbolic-ref", "--quiet", "HEAD"); err == nil && remote == "" {
+			remote, _ = git("for-each-ref", "--format=%(push:remotename)", head)
+		}
 		if remote == "" {
-			if head, err := git("symbolic-ref", "--quiet", "HEAD"); err == nil {
-				remote, _ = git("for-each-ref", "--format=%(push:remotename)", head)
-			}
+			remote, _ = git("config", "--get", "remote.pushDefault")
 		}
-		if remote != "" {
-			return git("remote", "get-url", "--push", remote)
+		if remote == "" && len(names) == 1 {
+			remote = names[0]
 		}
+		return git("remote", "get-url", "--push", cmp.Or(remote, "origin"))
 	}
 	if remote == "" {
 		return git("ls-remote", "--get-url")
