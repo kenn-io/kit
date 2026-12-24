@@ -157,6 +157,8 @@ future = 1_000
 		}, original + "\n[[synctech_sms.sources]]\ndrive = 'work'\nname = 'phone'\n"},
 		{"edit first duplicate", a + "# second\n" + a, func(d doc) { d["agents"].([]doc)[0]["extra"] = 2 }, strings.Replace(a, "extra=1", "extra=2", 1) + "# second\n" + a},
 		{"remove last", "[[agents]]\nkey='a'\n", set("agents", []doc{}), ""},
+		{"remove first duplicate", a + b + a, removeA, b + a},
+		{"remove first shared key", a + b + a, func(d doc) { removeA(d); d["agents"].([]doc)[1]["extra"] = 3 }, b + strings.Replace(a, "extra=1", "extra=3", 1)},
 		{"remove separated", a + middle + env + b, removeA, middle + b},
 		{"edit separated", a + middle + env + b, func(d doc) { d["agents"].([]doc)[0]["env"].(doc)["MODE"] = "new" }, a + middle + "[agents.env]\nMODE='new'\n" + b},
 		{"survivor", a + b, func(d doc) { removeA(d); d["agents"].([]doc)[0]["command"] = []string{"new"} }, strings.Replace(b, "['b']", "['new']", 1)},

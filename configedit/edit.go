@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/creachadair/tomledit/parser"
+	"github.com/BurntSushi/toml"
 	v2 "github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 )
@@ -48,41 +48,27 @@ func matchRows(keys []string, old, next []table) []int {
 			matches[i], used[i] = i, true
 		}
 	}
-	// Compare rows by their encoded TOML, which matches NaNs and tells 0.0 from
-	// -0.0, including in nested fields. Prefer the same position among duplicates unless deleting rows.
-	for _, fields := range [][]string{nil, keys} {
-		key := func(row table) string {
-			if len(fields) > 0 {
-				id := table{}
-				for _, k := range fields {
-					if v, ok := row[k]; ok {
-						id[k] = v
-					}
-				}
-				row = id
-			}
-			text, err := encodeValue(row)
-			if err != nil {
-				return ""
-			}
-			return text
-		}
-		index := make(map[string][]int, len(old))
-		for j, row := range old {
-			if !used[j] {
-				k := key(row)
-				if k != "" {
-					index[k] = append(index[k], j)
-				}
+	sameKeys := func(a, b table) bool {
+		for _, k := range keys {
+			if !equal(a[k], b[k]) {
+				return false
 			}
 		}
+		return true
+	}
+	for _, same := range []func(table, table) bool{func(a, b table) bool { return equal(a, b) }, sameKeys} {
+		start := 0
 		for i, row := range next {
-			if matches[i] < 0 {
-				k := key(row)
-				if ids := index[k]; len(ids) > 0 {
-					j := ids[0]
-					index[k] = ids[1:]
-					matches[i], used[j] = j, true
+			if matches[i] >= 0 {
+				start = matches[i] + 1
+				continue
+			}
+			// Prefer a duplicate after the last match. Wrap to detect reorders.
+			for offset := range old {
+				j := (start + offset) % len(old)
+				if !used[j] && same(old[j], row) {
+					matches[i], used[j], start = j, true, j+1
+					break
 				}
 			}
 		}
@@ -96,6 +82,12 @@ func matchRows(keys []string, old, next []table) []int {
 type keyPath []string
 
 func (p keyPath) child(k string) keyPath { return append(slices.Clip(p), k) }
+func (p keyPath) String() string         { return toml.Key(p).String() }
+
+func (p keyPath) hasPrefix(prefix keyPath) bool {
+	return len(p) >= len(prefix) && slices.Equal(p[:len(prefix)], prefix)
+}
+
 func changes(old, next table) []string {
 	keys := maps.Clone(next)
 	if keys == nil {
@@ -122,14 +114,14 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 	assignments := map[string]statement{}
 	parents := map[string][]statement{}
 	for _, s := range ss {
-		name := parser.Key(s.key).String()
+		name := s.key.String()
 		if s.kind == unstable.KeyValue {
 			assignments[name] = s
 		} else {
 			parents[name] = append(parents[name], s)
 		}
 		for i := 1; i < len(s.key); i++ {
-			name := parser.Key(s.key[:i]).String()
+			name := s.key[:i].String()
 			parents[name] = append(parents[name], s)
 		}
 	}
@@ -145,10 +137,10 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 	collect = func(path keyPath, before, after table, fields []string) error {
 		var added strings.Builder
 		at := len(edits)
-		pos, prefix := insertionPoint(data, parents[parser.Key(path).String()], path)
+		pos, prefix := insertionPoint(data, parents[path.String()], path)
 		for _, k := range fields {
 			key := path.child(k)
-			name := parser.Key(key).String()
+			name := key.String()
 			a, b := before[k], after[k]
 			if s, ok := assignments[name]; ok {
 				text := s.comments
@@ -184,13 +176,13 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 				if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
-				added.WriteString(parser.Key(prefix.child(k)).String() + " = " + val + nl)
+				added.WriteString(prefix.child(k).String() + " = " + val + nl)
 			}
 		}
 		if added.Len() > 0 {
 			text := added.String()
 			if pos < 0 {
-				text = "[" + parser.Key(path).String() + "]" + nl + text
+				text = "[" + path.String() + "]" + nl + text
 				pos = len(data) + 1
 			}
 			edits = slices.Insert(edits, at, edit{pos, pos, text})
@@ -233,7 +225,7 @@ func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, err
 		path := key[len(base):]
 		data, err = r.editSetting(data, key, lookup(old, path), lookup(next, path))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", parser.Key(key), err)
+			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 	}
 	return data, nil
@@ -288,10 +280,10 @@ func insertionPoint(data []byte, ss []statement, base keyPath) (int, keyPath) {
 			pos = min(pos, s.lead)
 			break
 		}
-		if s.kind != unstable.KeyValue && parser.Key(base).Equals(parser.Key(s.key)) {
+		if s.kind != unstable.KeyValue && slices.Equal(base, s.key) {
 			pos, depth, prefix = s.end, len(base), nil
 		}
-		if s.kind == unstable.KeyValue && s.section <= len(base) && parser.Key(base).IsPrefixOf(parser.Key(s.key)) && (s.section == len(base) || depth < len(base) || pos < 0) {
+		if s.kind == unstable.KeyValue && s.section <= len(base) && s.key.hasPrefix(base) && (s.section == len(base) || depth < len(base) || pos < 0) {
 			pos, depth = s.end, s.section
 			prefix = s.key[depth:len(base)]
 		}
@@ -307,7 +299,7 @@ type rowBlock struct {
 func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []table) ([]byte, error) {
 	var blocks []rowBlock
 	for _, s := range ss {
-		if !parser.Key(key).IsPrefixOf(parser.Key(s.key)) {
+		if !s.key.hasPrefix(key) {
 			continue
 		}
 		if len(s.key) == len(key) && s.kind == unstable.ArrayTable {
@@ -320,7 +312,7 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 		}
 	}
 	if len(blocks) != len(old) {
-		return nil, fmt.Errorf("cannot match the rows of %[1]s to its [[%[1]s]] sections", parser.Key(key))
+		return nil, fmt.Errorf("cannot match the rows of %[1]s to its [[%[1]s]] sections", key)
 	}
 	matches := matchRows(r.RowKeys[strings.Join(key, ".")], old, next)
 	kept := make([]bool, len(old))
@@ -331,7 +323,7 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 	}
 	var out bytes.Buffer
 	nl := newline(data)
-	header := []byte("[[" + parser.Key(key).String() + "]]" + nl)
+	header := []byte("[[" + key.String() + "]]" + nl)
 	pos, i := 0, 0
 	for slot := 0; slot <= len(blocks); slot++ {
 		if slot < len(blocks) {
@@ -359,7 +351,7 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 			var before table
 			if j >= 0 {
 				if j != slot {
-					return nil, fmt.Errorf("cannot reorder [[%s]] sections", parser.Key(key))
+					return nil, fmt.Errorf("cannot reorder [[%s]] sections", key)
 				}
 				pos = blocks[j].end
 				src, before = data[blocks[j].start:pos], old[j]

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/creachadair/tomledit/parser"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -69,7 +68,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		return nil, fmt.Errorf("editing %s produced invalid TOML: %w", strings.Join(changes(old, next), ", "), err)
 	}
 	if path := difference(nil, next, copyTable(check)); path != nil {
-		return nil, fmt.Errorf("edited TOML has the wrong value for %s", parser.Key(path))
+		return nil, fmt.Errorf("edited TOML has the wrong value for %s", path)
 	}
 	return append([]byte(bom), out...), nil
 }
