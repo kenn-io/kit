@@ -1,0 +1,29 @@
+package agentcli
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestEscapeMentions(t *testing.T) {
+	for text, want := range map[string]string{
+		"see @/etc/passwd\n@~/.netrc":            "see \\@/etc/passwd\n\\@~/.netrc",
+		"\u3000@\"/etc/my file\"。@/key":          "\u3000\\@\"/etc/my file\"。\\@/key",
+		"@../key @src/../../key @..":             "\\@../key \\@src/../../key \\@..",
+		"@\"a b/../../key\"":                     "\\@\"a b/../../key\"",
+		"@readme @src/a\u3000@../key":            "@readme @src/a\u3000\\@../key",
+		"@readme、@src/../../key":                 "\\@readme、\\@src/../../key",
+		"@app.route('/x') @@ -1 +1 @@":           "@app.route('/x') @@ -1 +1 @@",
+		"import a from '@/a'":                    "import a from '@/a'",
+		"git@example.com:../repo \\@/etc/passwd": "git@example.com:../repo \\@/etc/passwd",
+	} {
+		assert.Equal(t, want, escapeMentions(text, false))
+		assert.Equal(t, want, escapeMentions(text, true))
+	}
+	for _, path := range []string{`C:\key`, `"C:key"`, `\key`, `"\a\key"`, `"\Users/me/key"`, `"\Program Files (x86)\key"`, `"\\host\key"`, `"src\..\..\key"`} {
+		assert.Equal(t, `see \@`+path, escapeMentions("see @"+path, true))
+	}
+	code := `var digits = @"\d+";`
+	assert.Equal(t, code, escapeMentions(code, false), "a backslash is no separator here")
+}
