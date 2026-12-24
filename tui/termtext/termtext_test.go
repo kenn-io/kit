@@ -132,16 +132,6 @@ func TestSanitizeStyledBlock(t *testing.T) {
 	}
 }
 
-func TestPrependedMarks(t *testing.T) {
-	s := SanitizeLine("a\u06dd1\u070f界")
-	assert.Equal(t, 4, DisplayWidth(s))
-	assert.Equal(t, "a", Truncate(s, 1, ""))
-	assert.Equal(t, "a\u06dd1", Truncate(s, 2, ""))
-	assert.Equal(t, "a\u06002", Truncate(s, 2, "\u06002"))
-	assert.Equal(t, []string{"a\u06dd1", "\u070f界"}, Wrap(s, 2))
-	assert.Equal(t, []string{"αβ", "\u06dd1海界"}, Wrap("αβ\n\u06dd1海界", 5))
-}
-
 func TestDisplayWidth(t *testing.T) {
 	tests := []struct {
 		name string

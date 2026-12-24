@@ -9,7 +9,6 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
-	"go.kenn.io/kit/tui/internal/cellwidth"
 	"go.kenn.io/kit/tui/termtext"
 )
 
@@ -23,7 +22,7 @@ func unsafeTerminalRune(r rune) bool {
 	if r == '\n' || r == '\t' {
 		return false
 	}
-	return unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && !cellwidth.IsMark(r))
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 var terminalControlEntityPattern = regexp.MustCompile(
@@ -99,7 +98,7 @@ func ANSIWrappedLines(rendered string, width int) []string {
 		// Glamour word-wraps prose to width but leaves preformatted content
 		// (code blocks, long URLs, table cells, and stack traces) at its natural
 		// width. Hardwrap preserves all content across display rows.
-		lines = append(lines, strings.Split(hardWrapLine(line, width), "\n")...)
+		lines = append(lines, strings.Split(ansi.Hardwrap(line, width, true), "\n")...)
 	}
 	return lines
 }

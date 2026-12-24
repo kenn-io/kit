@@ -325,13 +325,6 @@ func TestTerminalRendererPreservesOrderedTaskMarker(t *testing.T) {
 	assert.Equal(t, "2. [x] done\n3. [ ] pending\n", got)
 }
 
-func TestRenderLinesWrapsPrependedMarks(t *testing.T) {
-	lines, err := RenderLines("ab\u06dd1", Options{Width: 2})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"ab", "\u06dd1"}, lines)
-	assert.Equal(t, []string{"ab", "\u070f1"}, ANSIWrappedLines("ab\u070f1", 2))
-}
-
 func TestANSIWrappedLinesPreservesVisibleContent(t *testing.T) {
 	rendered := "\x1b[31mカタabcdef\x1b[0m"
 	lines := ANSIWrappedLines(rendered, 4)
