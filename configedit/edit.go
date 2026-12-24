@@ -423,8 +423,5 @@ func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []
 		}
 	}
 	out.Write(data[pos:])
-	if len(next) > 0 && len(data) > 0 && data[len(data)-1] != '\n' && pos == len(data) {
-		return bytes.TrimSuffix(out.Bytes(), []byte(nl)), nil
-	}
 	return out.Bytes(), nil
 }

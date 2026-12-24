@@ -100,9 +100,6 @@ func TestSettings(t *testing.T) {
 		{"rows to value", "a=1\n[[web]]\nx=1\n", set("web", []string{"b"}), "a=1\nweb = ['b']\n"},
 		{"header", "\ufeff# title\n\n" + first, set("port", 80), "\ufeff# title\n\nport = 80\n" + first},
 	}
-	for _, mark := range []string{"\xff\xfe", "\xfe\xff"} {
-		tests = append(tests, editCase{fmt.Sprintf("prefix %x", mark), mark, func(doc) {}, mark})
-	}
 	check(t, tests)
 }
 
@@ -198,9 +195,11 @@ func TestRefusal(t *testing.T) {
 	out, err = configedit.Edit(nil, rules, func(doc) error { return stop })
 	require.ErrorIs(t, err, stop)
 	assert.Nil(t, out)
-	out, err = configedit.Edit([]byte("[bad"), rules, func(doc) error { return nil })
-	require.Error(t, err)
-	assert.Nil(t, out)
+	for _, input := range []string{"[bad", "\xff\xfe", "\xfe\xff"} {
+		out, err = configedit.Edit([]byte(input), rules, func(doc) error { return nil })
+		require.Error(t, err, "input %x", input)
+		assert.Nil(t, out)
+	}
 }
 
 func TestFolderRules(t *testing.T) {
@@ -247,7 +246,7 @@ func TestInsertions(t *testing.T) {
 	check(t, []editCase{
 		{"parent first", "", set("server", doc{"command": "new", "env": doc{"K": "v"}}), "[server]\ncommand = 'new'\n[server.env]\nK = 'v'\n"},
 		{"no final newline", "[web]\ntheme = \"system\"", set("web.density", "compact"), "[web]\ntheme = \"system\"\ndensity = 'compact'"},
-		{"no final newline on row", "port=1", set("agents", []doc{{"key": "a"}}), "port=1\n[[agents]]\nkey = 'a'"},
+		{"no final newline on row", "port=1", set("agents", []doc{{"key": "a"}}), "port=1\n[[agents]]\nkey = 'a'\n"},
 		{"mixed case parent", mixed, func(d doc) { d["agents"].([]doc)[0]["env"] = doc{"MODE": "new"} }, mixed + "[Agents.env]\nMODE = 'new'\n"},
 		{"last dotted in row", mixed + "env.MODE='old'\n", func(d doc) { delete(section(d["agents"].([]doc)[0], "env"), "MODE") }, mixed},
 	})

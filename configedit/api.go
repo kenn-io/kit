@@ -91,10 +91,9 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 }
 
 func splitBOM(data []byte) (string, []byte) {
-	for _, mark := range []string{"\ufeff", "\xff\xfe", "\xfe\xff"} {
-		if rest, ok := bytes.CutPrefix(data, []byte(mark)); ok {
-			return mark, rest
-		}
+	const mark = "\ufeff"
+	if rest, ok := bytes.CutPrefix(data, []byte(mark)); ok {
+		return mark, rest
 	}
 	return "", data
 }
