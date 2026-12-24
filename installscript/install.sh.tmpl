@@ -269,9 +269,7 @@ INSTALL_FAILURE
     [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed {{.Name}} in %s\n' "$install_dir"
     configure_path
-    cat <<'INSTALL_NEXT'
-{{.NextSteps}}
-INSTALL_NEXT
-}
+{{range lines .NextSteps}}    printf '%s\n' '{{.}}'
+{{end}}}
 
 main "$@"

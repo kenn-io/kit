@@ -240,3 +240,27 @@ func (f installerFixture) clash(t *testing.T, cmd *exec.Cmd) {
 	assert.Contains(t, string(out), "is a directory")
 	assert.NotContains(t, string(out), "fallback")
 }
+
+func TestRenderAdviceLines(t *testing.T) {
+	sh, ps, err := installscript.Render([]byte(`name: sample
+repo: example/sample
+url: https://example.org
+next_steps: |-
+  sample init
+
+  sample show '100% $HOME'
+windows:
+  after_upgrade: |-
+    Restart 'sample'
+    sample status
+`))
+	require.NoError(t, err)
+	assert.Contains(t, string(sh), `printf '%s\n' 'sample init'
+    printf '%s\n' ''
+    printf '%s\n' 'sample show '\''100% $HOME'\'''`)
+	assert.Contains(t, string(ps), `Write-Info 'sample init'
+        Write-Info ''
+        Write-Info 'sample show ''100% $HOME'''`)
+	assert.Contains(t, string(ps), `Write-WarningMessage 'Restart ''sample'''
+            Write-WarningMessage 'sample status'`)
+}
