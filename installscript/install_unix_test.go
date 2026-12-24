@@ -231,7 +231,7 @@ func TestShellProfiles(t *testing.T) {
 				for _, profiles := range []string{`. "$ZDOTDIR/.zshenv"`, interactive, interactive + `; . "$ZDOTDIR/.zlogin"`} {
 					cmd := exec.CommandContext(t.Context(), "sh", "-c", `PATH=$EMPTY_PATH; `+profiles+`; command -v sample`)
 					out, err := cmd.CombinedOutput()
-					assert.NoError(t, err, "%s: %s", profiles, out)
+					require.NoError(t, err, "%s: %s", profiles, out)
 					assert.Equal(t, f.target, strings.TrimSpace(string(out)), profiles)
 				}
 			}
