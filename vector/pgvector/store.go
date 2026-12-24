@@ -292,9 +292,9 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 	if err != nil {
 		return nil, false, err
 	}
-	if indexed && len(hits) < limit && strings.TrimSpace(predicate.SQL) != "" {
-		// pgvector stops at its scan and memory limits even when the filter has
-		// removed every candidate so far.
+	if indexed && len(hits) < limit {
+		// pgvector stops at its scan and memory limits even when the filter, or
+		// the check for outdated vectors, has removed every candidate so far.
 		sqlText, args, err = s.candidateQuery(row, query, limit, predicate, true)
 		if err != nil {
 			return nil, false, err
