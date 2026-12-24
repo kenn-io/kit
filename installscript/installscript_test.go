@@ -61,6 +61,15 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestRenderInvalidPrefix(t *testing.T) {
+	for _, name := range []string{"my-app", "2app"} {
+		sh, ps, err := installscript.Render([]byte(strings.Replace(sample, "sample", name, 1)))
+		require.ErrorContains(t, err, "shell variable")
+		assert.Nil(t, sh)
+		assert.Nil(t, ps)
+	}
+}
+
 func TestSampleProcess(t *testing.T) {
 	if os.Getenv("SAMPLE_HELPER") != "1" {
 		return

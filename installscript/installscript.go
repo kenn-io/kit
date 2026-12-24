@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"text/template"
 
@@ -45,6 +46,8 @@ type settings struct {
 	}
 }
 
+var validName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
 func (s settings) Prefix() string { return strings.ToUpper(s.Name) }
 
 // Render returns install.sh and install.ps1, with LF line endings, for one YAML settings
@@ -61,6 +64,9 @@ func Render(data []byte) (unix, windows []byte, err error) {
 	}
 	if s.Name == "" || s.Repo == "" || strings.TrimSpace(s.URL) == "" {
 		return nil, nil, errors.New("name, repo, and url are required")
+	}
+	if !validName.MatchString(s.Name) {
+		return nil, nil, errors.New("name must be a valid shell variable name")
 	}
 	render := func(name, source string) ([]byte, error) {
 		tmpl, err := template.New(name).Parse(source)
