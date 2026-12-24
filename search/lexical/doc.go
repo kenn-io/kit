@@ -45,7 +45,10 @@
 // handle quoted phrases first. Ordinary words are not split again: "foo,bar"
 // stays whole. Pass each unspaced word to sqlitefts.Contains or
 // postgres.Contains, which need no second index but scan every eligible row.
-// Callers own case and accent matching through the fold argument.
+// Callers choose the matching; ordinary text uses textmatch. The fold
+// argument receives SQL expressions, so textmatch.Fold can't be passed as it.
+// Store Fold(text) and search it for Fold(word) with a nil fold, or register
+// Fold as a SQL function and have fold call it.
 //
 // Intentional query syntax uses PrepareAdvanced and is not inferred from
 // punctuation.
