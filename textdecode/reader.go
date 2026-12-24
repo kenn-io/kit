@@ -3,6 +3,7 @@ package textdecode
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"regexp"
@@ -52,12 +53,28 @@ func lookup(label string) (encoding.Encoding, string) {
 	return fallback, strings.ToLower(canonical)
 }
 
+type contextReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
+}
+
 // NewReader streams UTF-8 and returns the selected charset. Without a supported
 // label, a UTF-8 or UTF-16 byte order mark selects the encoding. HTML also
 // honors a meta tag in the first 1024 bytes.
 // If the charset is empty, UTF-8, or ASCII, only malformed UTF-8 bytes are
 // decoded as Windows-1252.
-func NewReader(src io.Reader, label string, isHTML bool) (io.Reader, string, error) {
+func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (io.Reader, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	src = contextReader{ctx, src}
 	enc, name := lookup(label)
 	if name == "" {
 		limit := int64(3)
@@ -81,14 +98,14 @@ func NewReader(src io.Reader, label string, isHTML bool) (io.Reader, string, err
 		src = io.MultiReader(bytes.NewReader(prefix), src)
 	}
 	if enc == nil || name == "utf-8" {
-		return transform.NewReader(src, &recovery{}), name, nil
+		src = transform.NewReader(src, &recovery{})
+	} else {
+		src = enc.NewDecoder().Reader(src)
 	}
-	return enc.NewDecoder().Reader(src), name, nil
+	return contextReader{ctx, src}, name, nil
 }
 
-// Only treat an apostrophe as an opening quote at the start of a parameter value.
-// Match the end too, so a missing charset can't cause a retry inside quotes.
-var metaCharset = regexp.MustCompile(`(?i)^(?:=\s*'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^"])*?(?:$|(?:^|[;\s])charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"';\s]+)))`)
+var metaCharset = regexp.MustCompile(`(?i)(?:^|[;\s])charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"';\s]+))`)
 
 // DetermineEncoding also guesses when no declaration exists. Tokenize only
 // the prefix so callers can distinguish that case from an explicit label.
@@ -109,9 +126,7 @@ func metaEncoding(prefix []byte) (encoding.Encoding, string) {
 			for more {
 				key, val, next := z.TagAttr()
 				more = next
-				if _, seen := attrs[string(key)]; !seen {
-					attrs[string(key)] = string(val)
-				}
+				attrs[string(key)] = string(val)
 			}
 			label := attrs["charset"]
 			if label == "" && strings.EqualFold(attrs["http-equiv"], "content-type") {
