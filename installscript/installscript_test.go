@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -184,6 +186,125 @@ func TestRenderInvalidPrefix(t *testing.T) {
 	}
 }
 
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "hold-stdout" {
+		client := http.Client{Timeout: 15 * time.Second}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, os.Getenv("SAMPLE_HOLD_STDOUT"), nil)
+		if err != nil {
+			os.Exit(1)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			os.Exit(1)
+		}
+		resp.Body.Close()
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--help" {
+		if os.Getenv("SAMPLE_HOLD_STDOUT") != "" {
+			child := exec.CommandContext(context.Background(), os.Getenv("SAMPLE_CHILD"), "hold-stdout")
+			child.Stdout = os.Stdout
+			if err := child.Start(); err != nil {
+				os.Exit(1)
+			}
+			return
+		}
+		if os.Getenv("SAMPLE_BROKEN") == "1" {
+			os.Exit(1)
+		}
+		if os.Getenv("SAMPLE_READ_INPUT") == "1" {
+			// Closing PowerShell's input writer can emit a UTF-8 BOM.
+			input, err := io.ReadAll(os.Stdin)
+			if err != nil || len(input) != 0 && string(input) != "\uFEFF" {
+				os.Exit(1)
+			}
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestPowerShellIgnoresInheritedHelpOutput(t *testing.T) {
+	fixture(t, "windows")
+	// Hold stdout until the installer returns. The client's deadline breaks
+	// the deadlock if the installer waits for EOF instead of the help process.
+	connected := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(connected)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			assert.Fail(t, "child disconnected before the installer returned")
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("SAMPLE_CHILD", exe)
+	t.Setenv("SAMPLE_HOLD_STDOUT", server.URL)
+	out, err := powershell(t, renderPowerShell(t, sample)).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	select {
+	case <-connected:
+	case <-time.After(15 * time.Second):
+		require.Fail(t, "help child did not connect")
+	}
+}
+
+func TestPowerShellClosesHelpInput(t *testing.T) {
+	fixture(t, "windows")
+	script := string(renderPowerShell(t, sample))
+	// Feed an accidentally open pipe before the installer waits for output.
+	// Otherwise the installer and the program would wait for each other.
+	const drain = "[void]$process.StandardOutput.BaseStream.CopyToAsync"
+	body := strings.Replace(script, drain, `
+                try {
+                    $process.StandardInput.WriteLine('unexpected input')
+                    $process.StandardInput.Close()
+                } catch [ObjectDisposedException] {}
+                `+drain, 1)
+	require.NotEqual(t, script, body)
+	checkHelpInput(t, powershell(t, []byte(body)))
+}
+
+func checkHelpInput(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	t.Setenv("SAMPLE_READ_INPUT", "1")
+	cmd.Stdin = strings.NewReader("installer input\n")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+}
+
+func TestPowerShellRejectsBrokenUpgrade(t *testing.T) {
+	f := fixture(t, "windows")
+	f.rejectBrokenUpgrade(t, powershell(t, renderPowerShell(t, sample)))
+}
+
+func TestPowerShellRejectsInvalidExecutable(t *testing.T) {
+	f := fixtureProgram(t, "windows", runtime.GOARCH, []byte{0, 1, 2, 3})
+	f.rejectBrokenUpgrade(t, powershell(t, renderPowerShell(t, sample)))
+}
+
+func (f installerFixture) rejectBrokenUpgrade(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(f.target, []byte("original"), 0o755))
+	t.Setenv("SAMPLE_BROKEN", "1")
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "%s", out)
+	assert.Contains(t, string(out), "cannot run")
+	assert.NotContains(t, string(out), "Installed ")
+	data, err := os.ReadFile(f.target)
+	require.NoError(t, err)
+	assert.Equal(t, "original", string(data))
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, files, 1)
+}
+
 func TestSampleProcess(t *testing.T) {
 	if os.Getenv("SAMPLE_HELPER") != "1" {
 		return
@@ -205,16 +326,21 @@ func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
 
 func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installerFixture {
 	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	return fixtureProgram(t, goos, arch, data, zipExtras...)
+}
+
+func fixtureProgram(t *testing.T, goos, arch string, data []byte, zipExtras ...string) installerFixture {
+	t.Helper()
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
 	t.Setenv("SAMPLE_INSTALL_DIR", dir)
 	t.Setenv("SAMPLE_VERSION", "v1.2.3")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "1")
 	t.Setenv("SAMPLE_SKIP_CHECKSUM", "")
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	data, err := os.ReadFile(exe)
-	require.NoError(t, err)
 	var archive bytes.Buffer
 	name := "sample"
 	platform := goos + "_" + arch + ".tar.gz"
@@ -222,7 +348,9 @@ func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installer
 		name += ".exe"
 		platform = "windows_" + arch + ".zip"
 		z := zip.NewWriter(&archive)
-		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		header := &zip.FileHeader{Name: name, Method: zip.Store}
+		header.SetMode(0o755)
+		w, err := z.CreateHeader(header)
 		require.NoError(t, err)
 		_, err = w.Write(data)
 		require.NoError(t, err)
