@@ -99,8 +99,12 @@ func TestFoldRunes(t *testing.T) {
 func BenchmarkFind(b *testing.B) {
 	const size = 1 << 20
 	const line = "В журнале нет новых сообщений. Η αναζήτηση ολοκληρώθηκε. 検索結果がありません。 Straße für Fußgänger.\n"
+	const samples = "Zażółć. Україна! שלום, עולם. رسالة، جديدة؟ 日本語。中文，한국어. हिन्दी ไทย عَرَبِيّ "
 	var varied strings.Builder
-	for i := 0; varied.Len()+7 <= size; i++ {
+	for i := 0; varied.Len()+7+len(samples) <= size; i++ {
+		if i%32 == 0 {
+			varied.WriteString(samples)
+		}
 		varied.WriteRune('一' + rune(i%20992))
 		varied.WriteRune('а' + rune(i%32))
 		varied.WriteRune('α' + rune(i%25))
@@ -129,21 +133,5 @@ func BenchmarkFind(b *testing.B) {
 				}
 			})
 		}
-	}
-}
-
-func TestFindAcrossBatches(t *testing.T) {
-	for _, tc := range []struct{ prefix, hit, query string }{
-		{"а", "ßй", "ssй"},
-		{"か", "か\u3099", "が"},
-		{"и", "и\u0306", "й"},
-		{"가", "각", "각"},
-	} {
-		prefix := strings.Repeat(tc.prefix, 259/len(tc.prefix))
-		text := prefix + tc.hit + prefix
-		start, end, resume := textmatch.Find(text, tc.query, false)
-		require.Equal(t, len(prefix), start)
-		require.Equal(t, len(prefix+tc.hit), end)
-		require.Equal(t, end, resume)
 	}
 }

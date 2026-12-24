@@ -32,20 +32,19 @@ func Fold(text string) string {
 // next returns a folded segment and its original byte length, or zero
 // when the caller needs more bytes to finish the segment.
 func next(s string, eof bool, fold cases.Caser) (string, int) {
+	if len(s) > 1 && s[0] < utf8.RuneSelf && s[1] < utf8.RuneSelf {
+		return ascii(s), 1
+	}
 	r, size := utf8.DecodeRuneInString(s)
 	after, _ := utf8.DecodeRuneInString(s[size:])
 	if after < utf8.RuneSelf || simpleLetter(after) || size == len(s) && eof {
-		switch {
-		case r >= 'A' && r <= 'Z':
-			i := r - 'A'
-			return "abcdefghijklmnopqrstuvwxyz"[i : i+1], 1
-		case r < utf8.RuneSelf:
-			return s[:1], 1
-		case r >= 0xc0 && r <= 0xff:
-			return latin[r-0xc0], size
-		case r >= 'Α' && r <= 'я':
-			return greekCyrillic[r-'Α'], size
-		case simpleLetter(r):
+		if r < utf8.RuneSelf {
+			return ascii(s), 1
+		}
+		if simpleLetter(r) {
+			if r < rune(len(letters)) {
+				return letters[r], size
+			}
 			return s[:size], size
 		}
 	}
@@ -67,30 +66,47 @@ func next(s string, eof bool, fold cases.Caser) (string, int) {
 	return foldSegment(s[:n], fold), n
 }
 
-// Build the small alphabets from the same rule as compound letters.
-var (
-	latin         = alphabet(0xc0, 0xff)
-	greekCyrillic = alphabet('Α', 'я')
-)
-
-func alphabet(first, last rune) []string {
-	fold := cases.Fold()
-	letters := make([]string, last-first+1)
-	for r := first; r <= last; r++ {
-		letters[r-first] = foldSegment(string(r), fold)
+func ascii(s string) string {
+	if s[0] >= 'A' && s[0] <= 'Z' {
+		i := s[0] - 'A'
+		return "abcdefghijklmnopqrstuvwxyz"[i : i+1]
 	}
-	return letters
+	return s[:1]
 }
 
-// These ranges start new NFC segments and contain no combining marks.
-// Outside the two alphabets above, each character folds to itself.
+// Cache only characters that can start a segment without joining the previous letter.
+var letters = alphabet()
+
+func alphabet() []string {
+	fold := cases.Fold()
+	table := make([]string, 0x2100)
+	for i := range table {
+		table[i] = singleFold(rune(i), fold)
+	}
+	return table
+}
+
+func singleFold(r rune, fold cases.Caser) string {
+	if r < utf8.RuneSelf || unicode.Is(unicode.M, r) || !norm.NFC.PropertiesString(string(r)).BoundaryBefore() {
+		return ""
+	}
+	return foldSegment(string(r), fold)
+}
+
+// The ranges beyond the table start new segments and fold to themselves.
 func simpleLetter(r rune) bool {
-	return r >= 0xc0 && r <= 0xff ||
-		r >= 'Α' && r <= 'я' ||
+	return r < rune(len(letters)) && letters[r] != "" ||
 		r >= 0x4e00 && r <= 0x9fff ||
+		cjkPunctuation(r) ||
 		r >= 0x3041 && r <= 0x3096 ||
-		r >= 0x30a1 && r <= 0x30fa ||
+		r >= 0x30a0 && r <= 0x30ff ||
 		r >= 0xac00 && r <= 0xd7a3
+}
+
+func cjkPunctuation(r rune) bool {
+	return r >= 0x3000 && r <= 0x3029 ||
+		r >= 0xff01 && r <= 0xff0f ||
+		r >= 0xff1a && r <= 0xff20
 }
 
 func foldSegment(s string, fold cases.Caser) string {

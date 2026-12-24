@@ -28,34 +28,24 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 	pos := 0
 	for pos < len(text) {
 		part, n := next(text[pos:], atEOF, fold)
+		if n == 0 {
+			break
+		}
 		tail = append(tail, part...)
 		for range len(part) {
 			origins = append(origins, pos)
 		}
 		pos += n
-		// Search in batches so we only shift the unmatched suffix once per batch.
-		if n != 0 && pos < len(text) && len(tail) < 2*len(needle) {
+		if len(tail) < len(needle) {
 			continue
 		}
 		if i := bytes.Index(tail, needle); i >= 0 {
-			// Include the entire last segment even if only part of it matched.
-			for j := i + len(needle); j < len(origins); j++ {
-				if origins[j] != origins[j-1] {
-					return origins[i], origins[j], origins[j]
-				}
-			}
 			return origins[i], pos, pos
 		}
 		// Only a suffix shorter than the query can still match.
-		if len(tail) < len(needle) {
-			break
-		}
 		drop := len(tail) - len(needle) + 1
 		tail = tail[:copy(tail, tail[drop:])]
 		origins = origins[:copy(origins, origins[drop:])]
-		if n == 0 {
-			break
-		}
 	}
 	for i := range tail {
 		if bytes.HasPrefix(needle, tail[i:]) {
