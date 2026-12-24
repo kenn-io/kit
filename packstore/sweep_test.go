@@ -2,6 +2,7 @@ package packstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -226,4 +227,36 @@ func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 	for _, kept := range []string{onlyGoodCopy, foreign, renamed} {
 		assert.FileExists(t, kept)
 	}
+}
+
+func TestSweepOrphansReportsContentItCannotPutBack(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	hash := writeMaintenanceLoose(t, layout, []byte("content that is referenced again"))
+	path := layout.LoosePath(hash)
+	catalog.addLoose(hash, path)
+	claim := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID(), "claimed")
+	require.NoError(t, os.Mkdir(filepath.Dir(claim), 0o700))
+	require.NoError(t, os.Rename(path, claim))
+	originalPublish := publishLooseFile
+	t.Cleanup(func() { publishLooseFile = originalPublish })
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+
+	publishLooseFile = func(string, string) error { return fs.ErrPermission }
+	_, err := maintainer.SweepOrphans(t.Context())
+	require.ErrorIs(t, err, fs.ErrPermission)
+	require.FileExists(t, claim)
+
+	// Another program replaces the file while the sweep puts the content back.
+	foreign := filepath.Join(t.TempDir(), "foreign")
+	require.NoError(t, os.WriteFile(foreign, []byte("foreign"), 0o600))
+	publishLooseFile = func(from, to string) error {
+		return errors.Join(originalPublish(from, to), os.Remove(from), os.Rename(foreign, from))
+	}
+	_, err = maintainer.SweepOrphans(t.Context())
+	require.NoError(t, err)
+	assert.FileExists(t, path)
+	kept, err := os.ReadFile(claim)
+	require.NoError(t, err)
+	assert.Equal(t, "foreign", string(kept))
 }

@@ -278,4 +278,9 @@ func TestInitNamesUnrelatedConfig(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, repoConfigName), []byte("remote_repo_id = 'x'\n[other]\nrepo_id = 'y'\n"), 0o600))
 	_, err := Init(root)
 	require.ErrorContains(t, err, "not from a backup repository")
+
+	root = t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, repoConfigName), 0o700))
+	_, err = Init(root)
+	require.ErrorContains(t, err, "not from a backup repository")
 }

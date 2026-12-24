@@ -111,10 +111,14 @@ type Repo struct {
 // Init creates a new empty repository at root. It refuses to reuse a
 // directory that already contains a repository config.
 func Init(root string) (*Repo, error) {
-	if _, err := os.Stat(filepath.Join(root, repoConfigName)); err == nil {
-		var cfg RepoConfig
-		data, err := readBoundedFile(filepath.Join(root, repoConfigName), maxRepoConfigBytes)
-		if err == nil && toml.Unmarshal(data, &cfg) == nil && cfg.RepoID == "" {
+	if info, err := os.Stat(filepath.Join(root, repoConfigName)); err == nil {
+		foreign := !info.Mode().IsRegular() // Reading a named pipe could block.
+		if !foreign {
+			var cfg RepoConfig
+			data, err := readBoundedFile(filepath.Join(root, repoConfigName), maxRepoConfigBytes)
+			foreign = err == nil && toml.Unmarshal(data, &cfg) == nil && cfg.RepoID == ""
+		}
+		if foreign {
 			return nil, fmt.Errorf("backup: %s holds a %s that is not from a backup repository; choose an empty folder", root, repoConfigName)
 		}
 		return nil, fmt.Errorf("backup: repository already initialized at %s",

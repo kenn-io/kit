@@ -1551,9 +1551,9 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 				return removed, deferred, err
 			}
 			if file.IsDir() {
-				interruptedRemoved, interruptedDeferred := m.finishInterruptedRemoval(ctx, shard.Name(), file.Name(), refs)
+				interruptedRemoved, interruptedDeferred, err := m.finishInterruptedRemoval(ctx, shard.Name(), file.Name(), refs)
 				removed, deferred = removed+interruptedRemoved, deferred+interruptedDeferred
-				if err := ctx.Err(); err != nil {
+				if err := cmp.Or(ctx.Err(), err); err != nil {
 					return removed, deferred, err
 				}
 				continue
@@ -1611,54 +1611,72 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 // finishInterruptedRemoval handles content that a killed process had moved
 // aside to remove. It acts only on content whose hash it has verified: that goes
 // back when it is referenced again and has no good copy, and is removed
-// otherwise. Anything else, such as a file that replaced the content, stays.
-func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirName string, refs map[Hash]Reference) (removed, deferred int) {
+// otherwise. Anything else, such as a file that replaced the content, stays. It
+// returns an error only when it cannot put back content that is still needed.
+func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirName string, refs map[Hash]Reference) (removed, deferred int, err error) {
 	name, id, ok := strings.Cut(strings.TrimPrefix(dirName, "."), ".remove-")
 	hash, encoding, canonical := parseCanonicalLooseName(name)
 	if !ok || !canonical || dirName != "."+name+".remove-"+id || !pack.IsValidPackID(id) || hash.String()[:2] != shard {
-		return 0, 0
+		return 0, 0, nil
 	}
 	path := filepath.Join(m.layout.Root(), shard, name)
 	asideDir := filepath.Join(m.layout.Root(), shard, dirName)
 	aside := filepath.Join(asideDir, "claimed")
 	_, live := refs[hash]
 	// Only content that nothing references counts as deferred.
-	failed := func(err error) (int, int) {
+	failed := func(err error) (int, int, error) {
 		if !live && errors.Is(err, fs.ErrPermission) {
-			return 0, 1
+			return 0, 1, nil
 		}
-		return 0, 0
+		return 0, 0, nil
 	}
-	verify := func(path string) error {
+	verify := func(path string) (identityPin, error) {
 		pin, _, err := verifyLoosePathPinned(ctx, path, hash, m.limits.BlobBytes, encoding, openLooseMaintenanceVerificationPin)
-		if err != nil {
-			return err
-		}
-		return pin.Close()
+		return pin, err
 	}
-	if err := verify(aside); errors.Is(err, fs.ErrNotExist) {
+	pin, err := verify(aside)
+	if errors.Is(err, fs.ErrNotExist) {
 		_ = removeLooseRemovalAside(asideDir)
-		return 0, 0
+		return 0, 0, nil
 	} else if err != nil {
 		return failed(err)
 	}
+	defer func() { _ = pin.Close() }()
+	// The open pin keeps the file's identity from being reused.
+	unchanged := func() bool {
+		verified, pinErr := pin.Stat()
+		current, err := snapshotPathIdentity(aside)
+		return pinErr == nil && err == nil && os.SameFile(verified, current)
+	}
 	if live {
 		if _, err := snapshotPathIdentity(path); errors.Is(err, fs.ErrNotExist) {
-			if err := publishLooseFile(aside, path); err != nil {
-				return failed(err)
+			if !unchanged() {
+				return 0, 0, nil
 			}
-		} else if err != nil || verify(path) != nil {
-			return 0, 0
+			if err := publishLooseFile(aside, path); errors.Is(err, fs.ErrExist) {
+				return 0, 0, nil
+			} else if err != nil {
+				return 0, 0, fmt.Errorf("packstore: put back content of an interrupted removal from %s: %w", aside, err)
+			}
+		} else if err != nil {
+			return 0, 0, nil
+		} else if copyPin, err := verify(path); err != nil || copyPin.Close() != nil {
+			return 0, 0, nil
 		}
+	}
+	// After a publish that had to rename, the next sweep removes the empty folder.
+	if !unchanged() {
+		return 0, 0, nil
 	}
 	if err := removeLooseCanonicalFile(aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return failed(err)
 	}
+	_ = pin.Close() // On Windows an open file keeps its folder.
 	_ = removeLooseRemovalAside(asideDir)
 	if live {
-		return 0, 0
+		return 0, 0, nil
 	}
-	return 1, 0
+	return 1, 0, nil
 }
 
 func isLooseShard(name string) bool {
