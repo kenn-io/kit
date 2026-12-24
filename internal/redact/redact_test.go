@@ -29,6 +29,10 @@ func TestText(t *testing.T) {
 		Text("fatal: unable to access 'https://alice:se/cret@example.com/repo/': URL rejected, see me@example.com"))
 	assert.Equal(t, "fatal: unable to access 'https://xxxxx@example.com/repo/': URL rejected, see me@example.com",
 		Text("fatal: unable to access 'https://alice:se cret@example.com/repo/': URL rejected, see me@example.com"))
+	assert.Equal(t, "fatal: unable to access 'https://xxxxx@example.com/repo/': Could not resolve host 'example.com'",
+		Text("fatal: unable to access 'https://alice:se'cret@example.com/repo/': Could not resolve host 'example.com'"))
+	assert.Equal(t, "fatal: unable to access 'https://xxxxx@example.com/repo/': URL rejected",
+		Text("fatal: unable to access 'https://alice:se' cr/et@example.com/repo/': URL rejected"))
 	assert.Equal(t, "fatal: https://xxxxx@one.example/a@b\nhint: ssh://xxxxx@two.example:22/ me@example.com",
 		Text("fatal: https://a:secret@one.example/a@b\nhint: ssh://token@two.example:22/ me@example.com"))
 }
