@@ -176,41 +176,12 @@ install_release() {
         $sudo codesign -s - "$staged" >/dev/null 2>&1 || true
     fi
     # Run as the caller from the install directory: temporary storage may be noexec.
-    if [ ! -s "$staged" ] || ! can_run "$staged"; then
+    if [ ! -s "$staged" ] || ! "$staged" --help </dev/null >/dev/null; then
         echo "The downloaded {{.Name}} cannot run on this computer, so it was not installed." >&2
         return 1
     fi
     $sudo mv -f "$staged" "$dest" || return 1
     staged=
-}
-
-# Check in the background so cleanup can stop it when the script is interrupted.
-can_run() {
-    run_help "$1" &
-    pid=$!
-    wait "$pid"
-    status=$?
-    pid=
-    return "$status"
-}
-
-# Run $1 --help with no input for at most 60 seconds. macOS has no timeout command.
-# Call this only with &: it traps TERM and exits, and cleanup's kill must reach it.
-run_help() {
-    "$1" --help </dev/null >/dev/null &
-    check=$!
-    {
-        sleep 60 &
-        timer=$!
-        trap 'kill "$timer"; exit' TERM
-        wait "$timer" && kill -9 "$check"
-    } >/dev/null 2>&1 &
-    watchdog=$!
-    trap 'kill -9 "$check"; kill "$watchdog"; exit 1' TERM
-    wait "$check"
-    status=$?
-    kill "$watchdog" 2>/dev/null
-    exit "$status"
 }
 
 trim_slashes() {

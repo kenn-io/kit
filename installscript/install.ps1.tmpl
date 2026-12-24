@@ -136,33 +136,6 @@ function Install-{{.Name}} {
         }
     }
 
-    # Run --help with no input for at most 60 seconds. The output is read in the
-    # background and not awaited, since a child process can keep the pipe open.
-    function Invoke-HelpCheck([string]$Path) {
-        # Launch directly because short staging names have no .exe suffix.
-        $probe = [Diagnostics.ProcessStartInfo]::new($Path, '--help')
-        $probe.UseShellExecute = $false
-        $probe.RedirectStandardInput = $true
-        $probe.RedirectStandardOutput = $true
-        $process = [Diagnostics.Process]::Start($probe)
-        try {
-            $process.StandardInput.Close()
-            $null = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
-            # Wait in short steps so Ctrl-C can stop the script.
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            while (-not $process.WaitForExit(100)) {
-                if ($timer.ElapsedMilliseconds -ge 60000) { throw 'No response after 60 seconds' }
-            }
-            if ($process.ExitCode -ne 0) { throw "Exit code $($process.ExitCode)" }
-        } finally {
-            if (-not $process.HasExited) {
-                $process.Kill()
-                $process.WaitForExit()
-            }
-            $process.Dispose()
-        }
-    }
-
     $ErrorActionPreference = 'Stop'
     # Windows PowerShell 5.1 spends most of the download drawing its progress bar.
     $ProgressPreference = 'SilentlyContinue'
@@ -226,8 +199,21 @@ function Install-{{.Name}} {
 {{if .Windows.CleanShortBackups}}        $staged = Join-Path $installDirectory ".{{.Name}}-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 {{else}}        $staged = Join-Path $installDirectory ".{{.Name}}-install-$([guid]::NewGuid()).exe"
 {{end}}        Copy-Item -LiteralPath $source -Destination $staged
+        # Launch directly because short staging names have no .exe suffix.
+        $probe = [Diagnostics.ProcessStartInfo]::new($staged, '--help')
+        $probe.UseShellExecute = $false
+        $probe.RedirectStandardInput = $true
+        $probe.RedirectStandardOutput = $true
         try {
-            Invoke-HelpCheck $staged
+            $process = [Diagnostics.Process]::Start($probe)
+            try {
+                $process.StandardInput.Close()
+                $process.StandardOutput.BaseStream.CopyTo([IO.Stream]::Null)
+                $process.WaitForExit()
+                if ($process.ExitCode -ne 0) { throw "Exit code $($process.ExitCode)" }
+            } finally {
+                $process.Dispose()
+            }
         } catch {
             throw "The downloaded {{.Name}} cannot run on this computer, so it was not installed. Any version you already had is unchanged. Reason: $_"
         }
