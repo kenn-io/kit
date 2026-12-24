@@ -102,8 +102,12 @@ func TestUTF16ByteOrder(t *testing.T) {
 
 func TestCharsetAliases(t *testing.T) {
 	for _, tc := range []struct{ label, raw, want string }{
-		{"cp850", "\x82", "é"}, {"cp932", "\x93\xfa", "日"}, {"cp936", "\xd6\xd0", "中"},
-		{"unicode", "\xfe\xff\x00A", "A"}, {"ucs-2", "\xfe\xff\x00A", "A"}, {"csunicode", "\xfe\xff\x00A", "A"},
+		{"cp850", "\x82", "é"},
+		{"cp932", "\x93\xfa", "日"},
+		{"cp936", "\xd6\xd0", "中"},
+		{"unicode", "\xfe\xff\x00A", "A"},
+		{"ucs-2", "\xfe\xff\x00A", "A"},
+		{"csunicode", "\xfe\xff\x00A", "A"},
 	} {
 		r, err := NewReader(t.Context(), strings.NewReader(tc.raw), tc.label, false)
 		require.NoError(t, err)

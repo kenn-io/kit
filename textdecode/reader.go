@@ -152,6 +152,8 @@ func metaEncoding(prefix []byte) (encoding.Encoding, string) {
 		switch z.Next() {
 		case html.ErrorToken:
 			return nil, ""
+		case html.TextToken, html.EndTagToken, html.CommentToken, html.DoctypeToken:
+			continue
 		case html.StartTagToken, html.SelfClosingTagToken:
 			tag, more := z.TagName()
 			if string(tag) != "meta" {
