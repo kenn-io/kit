@@ -1553,6 +1553,9 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			if file.IsDir() {
 				interruptedRemoved, interruptedDeferred := m.finishInterruptedRemoval(ctx, shard.Name(), file.Name(), refs)
 				removed, deferred = removed+interruptedRemoved, deferred+interruptedDeferred
+				if err := ctx.Err(); err != nil {
+					return removed, deferred, err
+				}
 				continue
 			}
 			if file.Type().IsRegular() && (strings.HasPrefix(file.Name(), looseRestorePrefix) || m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix)) {
@@ -1618,6 +1621,14 @@ func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirNam
 	path := filepath.Join(m.layout.Root(), shard, name)
 	asideDir := filepath.Join(m.layout.Root(), shard, dirName)
 	aside := filepath.Join(asideDir, "claimed")
+	_, live := refs[hash]
+	// Only content that nothing references counts as deferred.
+	failed := func(err error) (int, int) {
+		if !live && errors.Is(err, fs.ErrPermission) {
+			return 0, 1
+		}
+		return 0, 0
+	}
 	verify := func(path string) error {
 		pin, _, err := verifyLoosePathPinned(ctx, path, hash, m.limits.BlobBytes, encoding, openLooseMaintenanceVerificationPin)
 		if err != nil {
@@ -1628,23 +1639,20 @@ func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirNam
 	if err := verify(aside); errors.Is(err, fs.ErrNotExist) {
 		_ = removeLooseRemovalAside(asideDir)
 		return 0, 0
-	} else if errors.Is(err, fs.ErrPermission) {
-		return 0, 1
 	} else if err != nil {
-		return 0, 0
+		return failed(err)
 	}
-	_, live := refs[hash]
 	if live {
 		if _, err := snapshotPathIdentity(path); errors.Is(err, fs.ErrNotExist) {
 			if err := publishLooseFile(aside, path); err != nil {
-				return 0, 1
+				return failed(err)
 			}
 		} else if err != nil || verify(path) != nil {
 			return 0, 0
 		}
 	}
 	if err := removeLooseCanonicalFile(aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, 1
+		return failed(err)
 	}
 	_ = removeLooseRemovalAside(asideDir)
 	if live {
