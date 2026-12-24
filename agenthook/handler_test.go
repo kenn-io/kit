@@ -973,3 +973,84 @@ func TestHandleRejectsUnsupportedClaudeStylePreToolUseControls(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleKeepsBlockWithoutUnsupportedFields(t *testing.T) {
+	stop := false
+	extras := CommonOutput{Continue: &stop, StopReason: "stop", SuppressOutput: true, TerminalSequence: "x"}
+	prompt := promptHandler{output: UserPromptSubmitOutput{
+		CommonOutput: extras, Decision: DecisionBlock, Reason: "holds a key", SessionTitle: "title", SuppressOriginalPrompt: true,
+	}}
+	tool := preToolHandler{output: PreToolUseOutput{
+		CommonOutput: extras, PermissionDecision: PermissionDecisionDeny, PermissionDecisionReason: "production", AdditionalContext: "context",
+	}}
+	permission := permissionHandler{output: PermissionRequestOutput{
+		CommonOutput: extras, Decision: &PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: "production", Interrupt: true},
+	}}
+	post := &selectiveHandler{postOutput: PostToolUseOutput{CommonOutput: extras, Decision: DecisionBlock, Reason: "holds a key"}}
+	for _, tc := range []struct {
+		name    string
+		agent   Agent
+		event   string
+		handler Handler
+		want    string
+	}{
+		{"codex prompt", AgentCodex, "UserPromptSubmit", prompt, `{"decision":"block","reason":"holds a key"}`},
+		{"codex tool", AgentCodex, "PreToolUse", tool, `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"production"}}`},
+		{"codex permission", AgentCodex, "PermissionRequest", permission, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"production"}}}`},
+		{"codex result", AgentCodex, "PostToolUse", post, `{"decision":"block","reason":"holds a key"}`},
+		{"gemini tool", AgentGemini, "BeforeTool", tool, `{"decision":"deny","reason":"production"}`},
+		{"copilot tool", AgentCopilot, "PreToolUse", tool, `{"permissionDecision":"deny","permissionDecisionReason":"production"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			payload := `{"session_id":"s1","prompt":"p","tool_name":"Bash","tool_input":{},"tool_response":{},"hook_event_name":"` + tc.event + `"}`
+			require.NoError(t, Handle(t.Context(), tc.agent, strings.NewReader(payload), &output, tc.handler))
+			assert.JSONEq(t, tc.want, output.String())
+		})
+	}
+}
+
+func TestHandlePostToolUseReachesTheModel(t *testing.T) {
+	redacted := json.RawMessage(`"[redacted]"`)
+	for _, tc := range []struct {
+		name    string
+		agent   Agent
+		output  PostToolUseOutput
+		want    string
+		wantErr string
+	}{
+		{name: "codex replacement", agent: AgentCodex, output: PostToolUseOutput{UpdatedToolOutput: redacted}, wantErr: "unsupported PostToolUse output fields"},
+		{name: "codex block with replacement", agent: AgentCodex, output: PostToolUseOutput{Decision: DecisionBlock, Reason: "r", UpdatedToolOutput: redacted}, wantErr: "unsupported PostToolUse output fields"},
+		{name: "copilot text", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: redacted}, want: `{"modifiedResult":{"resultType":"success","textResultForLlm":"[redacted]"}}`},
+		{name: "copilot result", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: json.RawMessage(`{"resultType":"failure","textResultForLlm":""}`)}, want: `{"modifiedResult":{"resultType":"failure","textResultForLlm":""}}`},
+		{name: "copilot other shape", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: json.RawMessage(`{"stdout":"[redacted]"}`)}, wantErr: "textResultForLlm"},
+		{name: "qwen block", agent: AgentQwen, output: PostToolUseOutput{Decision: DecisionBlock, Reason: "holds a key"}, want: `{"decision":"block","reason":"holds a key","continue":false,"stopReason":"holds a key"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			err := Handle(t.Context(), tc.agent, strings.NewReader(`{"session_id":"s1","tool_name":"Bash","tool_input":{},"tool_response":{},"hook_event_name":"PostToolUse"}`),
+				&output, &selectiveHandler{postOutput: tc.output})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, output.String())
+		})
+	}
+}
+
+func TestHandleReadsCopilotPermissionRequest(t *testing.T) {
+	var output bytes.Buffer
+	require.NoError(t, Handle(t.Context(), AgentCopilot, strings.NewReader(
+		`{"hookName":"permissionRequest","sessionId":"s1","cwd":"/repo","toolName":"bash","toolInput":{"command":"ls"}}`), &output, NoopHandler{}))
+	assert.JSONEq(t, `{}`, output.String())
+}
+
+func TestHandleRejectsGeminiSessionStop(t *testing.T) {
+	stop := false
+	var output bytes.Buffer
+	err := Handle(t.Context(), AgentGemini, strings.NewReader(`{"session_id":"s1","source":"startup","hook_event_name":"SessionStart"}`),
+		&output, sessionStartHandler{output: SessionStartOutput{CommonOutput: CommonOutput{Continue: &stop}}})
+	require.ErrorContains(t, err, "continue=false")
+}

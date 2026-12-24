@@ -14,6 +14,9 @@
   return an error for unsupported control output; never silently downgrade a
   security decision to observational success. Every profile must explicitly
   select a response format; the zero value is intentionally invalid.
+- When an unsupported field accompanies a block of a prompt or tool, encode the
+  block alone instead of failing: several agents go ahead after a failed hook.
+  A replaced tool output is not dropped that way.
 - Handle requires a finite input reader that reaches EOF. Its context governs
   handler execution but cannot interrupt reads from an arbitrary `io.Reader`;
   do not introduce a goroutine-backed reader shim that can leak on cancellation.

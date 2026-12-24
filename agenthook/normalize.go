@@ -42,6 +42,11 @@ func normalize(agent Agent, input io.Reader) ([]byte, error) {
 	}
 
 	promoteAliases(payload)
+	if agent == AgentCopilot {
+		// permissionRequest names its event here:
+		// https://docs.github.com/en/copilot/reference/hooks-reference
+		promoteFirst(payload, "hook_event_name", payload, "hookName")
+	}
 	if agent == AgentAgy {
 		if err := promoteAgyFields(payload); err != nil {
 			return nil, fmt.Errorf("normalize Antigravity CLI hook payload: %w", err)
@@ -74,6 +79,9 @@ func normalize(agent Agent, input io.Reader) ([]byte, error) {
 		}
 	}
 	if err := normalizePayloadString(payload, "hook_event_name", func(value string) string {
+		if agent == AgentCopilot && value == "permissionRequest" {
+			return string(EventPermissionRequest)
+		}
 		return canonicalEventName(spec, value)
 	}); err != nil {
 		return nil, fmt.Errorf("normalize %s hook payload: %w", spec.profile.DisplayName, err)
