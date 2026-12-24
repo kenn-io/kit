@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,7 +186,24 @@ func TestRenderInvalidPrefix(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "hold-stdout" {
+		client := http.Client{Timeout: 15 * time.Second}
+		resp, err := client.Get(os.Getenv("SAMPLE_HOLD_STDOUT"))
+		if err != nil {
+			os.Exit(1)
+		}
+		resp.Body.Close()
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--help" {
+		if os.Getenv("SAMPLE_HOLD_STDOUT") != "" {
+			child := exec.Command(os.Getenv("SAMPLE_CHILD"), "hold-stdout")
+			child.Stdout = os.Stdout
+			if err := child.Start(); err != nil {
+				os.Exit(1)
+			}
+			return
+		}
 		if os.Getenv("SAMPLE_BROKEN") == "1" {
 			os.Exit(1)
 		}
@@ -201,12 +219,41 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestPowerShellIgnoresInheritedHelpOutput(t *testing.T) {
+	fixture(t, "windows")
+	// Hold stdout until the installer returns. The client's deadline breaks
+	// the deadlock if the installer waits for EOF instead of the help process.
+	connected := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(connected)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			t.Error("child disconnected before the installer returned")
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("SAMPLE_CHILD", exe)
+	t.Setenv("SAMPLE_HOLD_STDOUT", server.URL)
+	out, err := powershell(t, renderPowerShell(t, sample)).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	select {
+	case <-connected:
+	case <-time.After(15 * time.Second):
+		t.Fatal("help child did not connect")
+	}
+}
+
 func TestPowerShellClosesHelpInput(t *testing.T) {
 	fixture(t, "windows")
 	script := string(renderPowerShell(t, sample))
 	// Feed an accidentally open pipe before the installer waits for output.
 	// Otherwise the installer and the program would wait for each other.
-	const drain = "$process.StandardOutput.BaseStream.CopyTo"
+	const drain = "[void]$process.StandardOutput.BaseStream.CopyToAsync"
 	body := strings.Replace(script, drain, `
                 try {
                     $process.StandardInput.WriteLine('unexpected input')
