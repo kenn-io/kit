@@ -28,6 +28,10 @@ func CanonicalEndpoint(raw string, trustPrivateNetwork bool, subject string) (st
 	prefix := subjectPrefix(subject)
 	parsed, err := parseEndpoint(strings.TrimSpace(raw))
 	if err != nil {
+		if strings.Contains(raw, "@") {
+			// The parser quotes its input, which can hold a password.
+			return "", fmt.Errorf("%sendpoint is invalid", prefix)
+		}
 		return "", fmt.Errorf("%sendpoint is invalid: %w", prefix, err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {

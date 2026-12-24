@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"go.kenn.io/kit/internal/redact"
 )
 
 // Identity identifies a repository on a forge host.
@@ -124,49 +126,49 @@ func validateRemoteURLSyntax(remoteURL string) error {
 		return nil
 	}
 	if strings.ContainsAny(remoteURL, "\r\n\x00") {
-		return fmt.Errorf("remote URL %q contains a control character", remoteURL)
+		return fmt.Errorf("remote URL %q contains a control character", redact.URL(remoteURL))
 	}
 	if scheme, rest, ok := strings.Cut(remoteURL, "://"); ok {
 		if strings.ContainsRune(remoteURL, '#') {
-			return fmt.Errorf("remote URL %q must not contain a fragment", remoteURL)
+			return fmt.Errorf("remote URL %q must not contain a fragment", redact.URL(remoteURL))
 		}
 		lowerScheme := strings.ToLower(scheme)
 		if (lowerScheme == "ssh" || lowerScheme == "git+ssh" || lowerScheme == "ssh+git") && strings.ContainsRune(remoteURL, '?') {
-			return fmt.Errorf("ssh remote URL %q must not contain a query string", remoteURL)
+			return fmt.Errorf("ssh remote URL %q must not contain a query string", redact.URL(remoteURL))
 		}
 		authority, _, _ := strings.Cut(rest, "/")
 		if strings.ContainsAny(authority, `%?\`) {
-			return fmt.Errorf("remote URL %q contains an ambiguous authority", remoteURL)
+			return fmt.Errorf("remote URL %q contains an ambiguous authority", redact.URL(remoteURL))
 		}
 		u, err := url.Parse(remoteURL)
 		if err != nil || u.Host == "" {
-			return fmt.Errorf("invalid remote URL %q", remoteURL)
+			return fmt.Errorf("invalid remote URL %q", redact.URL(remoteURL))
 		}
 		rawHost := authority
 		if at := strings.LastIndex(rawHost, "@"); at >= 0 {
 			rawHost = rawHost[at+1:]
 		}
 		if rawHost != u.Host {
-			return fmt.Errorf("remote URL %q has ambiguous host authority", remoteURL)
+			return fmt.Errorf("remote URL %q has ambiguous host authority", redact.URL(remoteURL))
 		}
 		if strings.HasPrefix(u.Hostname(), "-") {
-			return fmt.Errorf("remote URL %q has invalid host %q", remoteURL, u.Hostname())
+			return fmt.Errorf("remote URL %q has invalid host %q", redact.URL(remoteURL), u.Hostname())
 		}
 		if u.User != nil && strings.HasPrefix(u.User.Username(), "-") {
-			return fmt.Errorf("remote URL %q has invalid user %q", remoteURL, u.User.Username())
+			return fmt.Errorf("remote URL %q has an invalid user", redact.URL(remoteURL))
 		}
 		return nil
 	}
 	if prefix, _, ok := strings.Cut(remoteURL, ":"); ok && !strings.Contains(prefix, "/") {
 		if strings.ContainsAny(prefix, "%?#\\ \t") {
-			return fmt.Errorf("remote URL %q contains an ambiguous host prefix", remoteURL)
+			return fmt.Errorf("remote URL %q contains an ambiguous host prefix", redact.URL(remoteURL))
 		}
 		host := prefix
 		if at := strings.LastIndex(host, "@"); at >= 0 {
 			host = host[at+1:]
 		}
 		if host == "" || strings.HasPrefix(host, "-") {
-			return fmt.Errorf("remote URL %q has invalid host %q", remoteURL, host)
+			return fmt.Errorf("remote URL %q has invalid host %q", redact.URL(remoteURL), host)
 		}
 	}
 	return nil

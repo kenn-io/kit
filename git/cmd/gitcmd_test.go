@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,6 +526,50 @@ func TestWithBasicAuthForURLScopesCredentials(t *testing.T) {
 		require.Error(err)
 		assert.NotContains(string(stdout), "secret-token")
 	})
+}
+
+func TestWithBasicAuthAnswersOnlyTheNamedRemote(t *testing.T) {
+	asked := func(header *atomic.Value) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if auth := r.Header.Get("Authorization"); auth != "" {
+				header.Store(auth)
+			}
+			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		})
+	}
+	var direct, redirected atomic.Value
+	target := httptest.NewServer(asked(&redirected))
+	t.Cleanup(target.Close)
+	mux := http.NewServeMux()
+	mux.Handle("/", asked(&direct))
+	mux.Handle("/moved/", http.RedirectHandler(target.URL+"/repo/info/refs?service=git-upload-pack", http.StatusFound))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init"}, {"remote", "add", "origin", server.URL + "/moved"}, {"remote", "add", "other", server.URL + "/repo"},
+	} {
+		_, _, err := New().Run(t.Context(), dir, nil, args...)
+		require.NoError(t, err)
+	}
+	runner := New().WithBasicAuth("alice", "secret-token")
+
+	for _, args := range [][]string{{"ls-remote", "origin"}, {"fetch"}} {
+		_, _, err := runner.Run(t.Context(), dir, nil, args...)
+		require.Error(t, err)
+		assert.Nil(t, redirected.Load(), "%v sent credentials to the redirect target", args)
+	}
+	_, _, err := runner.Run(t.Context(), "", nil, "-C", dir, "ls-remote", "other")
+	require.Error(t, err)
+	assert.Equal(t, "Basic "+base64.StdEncoding.EncodeToString([]byte("alice:secret-token")), direct.Load())
+}
+
+func TestGitErrorHidesURLCredentials(t *testing.T) {
+	_, _, err := New().Run(t.Context(), t.TempDir(), nil, "ls-remote", "http://alice:secret-token@127.0.0.1:1/repo")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "secret-token")
+	assert.Contains(t, err.Error(), "@127.0.0.1:1/repo")
 }
 
 func TestWithBasicAuthResetsLowerScopeCredentialHelpers(t *testing.T) {
