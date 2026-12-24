@@ -62,6 +62,16 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestRenderSingleQuotes(t *testing.T) {
+	settings := strings.ReplaceAll(allOptions, "Try 'sample' with $HOME", "Try 'sample' ‘now’")
+	settings = strings.ReplaceAll(settings, "Restart sample", "Restart ‚sample‛")
+	sh, ps, err := installscript.Render([]byte(settings))
+	require.NoError(t, err)
+	assert.Contains(t, string(sh), `'Try '\''sample'\'' ‘now’'`)
+	assert.Contains(t, string(ps), "Write-Info 'Try ''sample'' ‘‘now’’'")
+	assert.Contains(t, string(ps), "Write-WarningMessage 'Restart ‚‚sample‛‛'")
+}
+
 func renderPowerShell(t *testing.T, settings string) []byte {
 	t.Helper()
 	_, script, err := installscript.Render([]byte(settings))

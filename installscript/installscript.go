@@ -69,10 +69,10 @@ func Render(data []byte) (unix, windows []byte, err error) {
 	if !validName.MatchString(s.Name) {
 		return nil, nil, errors.New("name must be a valid shell variable name")
 	}
-	render := func(name, source, escapedQuote string) ([]byte, error) {
+	render := func(name, source string, quotes *strings.Replacer) ([]byte, error) {
 		lines := func(text string) []string {
 			text = strings.ReplaceAll(text, "\r\n", "\n")
-			return strings.Split(strings.ReplaceAll(text, "'", escapedQuote), "\n")
+			return strings.Split(quotes.Replace(text), "\n")
 		}
 		tmpl, err := template.New(name).Funcs(template.FuncMap{"lines": lines}).Parse(source)
 		if err != nil {
@@ -84,10 +84,10 @@ func Render(data []byte) (unix, windows []byte, err error) {
 		}
 		return bytes.ReplaceAll(buf.Bytes(), []byte("\r\n"), []byte("\n")), nil
 	}
-	unix, err = render("install.sh", shell, `'\''`)
+	unix, err = render("install.sh", shell, strings.NewReplacer("'", `'\''`))
 	if err != nil {
 		return nil, nil, err
 	}
-	windows, err = render("install.ps1", powershell, "''")
+	windows, err = render("install.ps1", powershell, strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛"))
 	return unix, windows, err
 }
