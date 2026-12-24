@@ -140,8 +140,8 @@ install_release() {
 {{if .Unix.GitBash}}    fi
 {{end}}    expected=$binary
 {{if .ArchiveExtras}}    if [ "$entries" != "$binary" ]; then
-        entries=$(printf '%s\n' "$entries" | LC_ALL=C sort) || return 1
-        expected=$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort) || return 1
+        entries=$(printf '%s\n' "$entries" | LC_ALL=C sort)
+        expected=$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort)
     fi
 {{end}}    if [ "$entries" != "$expected" ]; then
         printf '%s must contain only %s{{if .ArchiveExtras}}, or also LICENSE and NOTICE{{end}}\n' "$filename" "$binary" >&2
