@@ -570,7 +570,12 @@ func (r terminalRenderer) renderRawHTML(node *ast.RawHTML) string {
 // document. A short reference can repeat a long address any number of times.
 func (r terminalRenderer) limitLink(destination string) string {
 	if *r.links > max(100_000, len(r.source)) {
-		return termtext.Truncate(destination, 40, "…")
+		short := termtext.Truncate(destination, 40, "…")
+		// Combining marks take no column, so bound the bytes as well.
+		if len(short) > 200 {
+			short = strings.ToValidUTF8(short[:200], "") + "…"
+		}
+		return short
 	}
 	*r.links += len(destination)
 	return destination
