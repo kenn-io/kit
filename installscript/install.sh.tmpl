@@ -223,10 +223,11 @@ configure_path() {
 
 resolve_install_dir() {
     install_dir="${ {{- .Prefix}}_INSTALL_DIR:-}"
-    if [ -z "$install_dir" ]; then
+{{if not .Unix.UserOnly}}    if [ -z "$install_dir" ] && [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
+{{end}}    if [ -z "$install_dir" ]; then
+        [ -n "$HOME" ] || fail "Set HOME or {{.Prefix}}_INSTALL_DIR to choose an install directory."
         install_dir="$HOME/.local/bin"
-{{if not .Unix.UserOnly}}        if [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
-{{end}}{{if .Unix.GitBash}}    elif [ "$os" = windows ]; then
+{{if .Unix.GitBash}}    elif [ "$os" = windows ]; then
         case "$install_dir" in
             /*) ;;
             *) install_dir=$(cygpath -u "$install_dir") || fail "Cannot convert {{.Prefix}}_INSTALL_DIR" ;;

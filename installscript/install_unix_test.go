@@ -26,6 +26,23 @@ func shell(t *testing.T, settings string) *exec.Cmd {
 	return cmd
 }
 
+func TestShellWithoutHome(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	t.Setenv("HOME", "")
+	t.Setenv("SAMPLE_INSTALL_DIR", "")
+	t.Setenv("SAMPLE_VERSION", "invalid")
+	const settings = sample + "unix: {user_only: true}"
+	out, err := shell(t, settings).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "Set HOME or SAMPLE_INSTALL_DIR to choose an install directory.")
+
+	t.Setenv("SAMPLE_VERSION", "v1.2.3")
+	t.Setenv("SAMPLE_INSTALL_DIR", filepath.Dir(f.target))
+	out, err = shell(t, settings).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, f.target)
+}
+
 func TestShellUpgrade(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
