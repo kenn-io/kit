@@ -220,10 +220,18 @@ func TestShellProfiles(t *testing.T) {
 			assert.NotContains(t, string(out), "startup file")
 			if tc.shell == "zsh" {
 				t.Setenv("EMPTY_PATH", t.TempDir())
-				for _, profiles := range []string{`. "$ZDOTDIR/.zshenv"`, `. "$ZDOTDIR/.zshenv"; . "$ZDOTDIR/.zshrc"`} {
+				rc, err := os.ReadFile(zshrc)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(zshrc, append(rc, "export PATH=$EMPTY_PATH\n"...), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("ZDOTDIR"), ".zlogin"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
+				out, err := shell(t, sample+"unix: {checksum: "+tc.mode+"}").CombinedOutput()
+				require.NoError(t, err, "%s", out)
+				assert.NotContains(t, string(out), ".zshenv")
+				const interactive = `. "$ZDOTDIR/.zshenv"; . "$ZDOTDIR/.zshrc"`
+				for _, profiles := range []string{`. "$ZDOTDIR/.zshenv"`, interactive, interactive + `; . "$ZDOTDIR/.zlogin"`} {
 					cmd := exec.CommandContext(t.Context(), "sh", "-c", `PATH=$EMPTY_PATH; `+profiles+`; command -v sample`)
 					out, err := cmd.CombinedOutput()
-					require.NoError(t, err, "%s: %s", profiles, out)
+					assert.NoError(t, err, "%s: %s", profiles, out)
 					assert.Equal(t, f.target, strings.TrimSpace(string(out)), profiles)
 				}
 			}
