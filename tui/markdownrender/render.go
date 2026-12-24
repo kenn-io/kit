@@ -16,6 +16,8 @@ import (
 type Options struct {
 	Width               int
 	CodeBlockBackground *string
+	// ShowRawHTML displays inline and block HTML literally, including <br>.
+	ShowRawHTML bool
 }
 
 func unsafeTerminalRune(r rune) bool {
