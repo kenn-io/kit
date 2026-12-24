@@ -207,3 +207,22 @@ func TestCancelDuringDecode(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 1, src.reads)
 }
+
+func TestExplicitLittleEndianAlias(t *testing.T) {
+	r, err := NewReader(t.Context(), strings.NewReader("\xfe\xffA\x00"), "csUTF16LE", false)
+	require.NoError(t, err)
+	assert.Equal(t, "utf-16le", r.Charset)
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, "\ufffeA", string(data))
+}
+
+func TestIncompatibleMetaCharset(t *testing.T) {
+	const body = "<meta charset=cp037>café"
+	r, err := NewReader(t.Context(), strings.NewReader(body), "", true)
+	require.NoError(t, err)
+	assert.Empty(t, r.Charset)
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(data))
+}

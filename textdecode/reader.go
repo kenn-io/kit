@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/ianaindex"
+	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 )
 
@@ -111,11 +112,15 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (*
 		if err != nil {
 			return nil, fmt.Errorf("read charset prefix: %w", err)
 		}
+		genericUTF16 := false
+		if name == "utf-16le" {
+			declared, _ := ianaindex.IANA.Encoding(strings.TrimSpace(label))
+			genericUTF16 = declared != unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM)
+		}
 		for _, mark := range []struct{ prefix, name string }{
 			{"\xef\xbb\xbf", "utf-8"}, {"\xff\xfe", "utf-16le"}, {"\xfe\xff", "utf-16be"},
 		} {
-			genericUTF16 := name == "utf-16le" && !strings.EqualFold(strings.TrimSpace(label), "utf-16le") && mark.name == "utf-16be"
-			if (name == "" || name == mark.name || genericUTF16) && bytes.HasPrefix(prefix, []byte(mark.prefix)) {
+			if (name == "" || name == mark.name || genericUTF16 && mark.name == "utf-16be") && bytes.HasPrefix(prefix, []byte(mark.prefix)) {
 				enc, name = lookup(mark.name)
 				prefix = prefix[len(mark.prefix):]
 				break
@@ -173,6 +178,13 @@ func metaEncoding(prefix []byte) (encoding.Encoding, string) {
 			enc, name := lookup(label)
 			if strings.HasPrefix(name, "utf-16") {
 				return lookup("utf-8")
+			}
+			// The declaration itself must still read as HTML in this encoding.
+			if enc != nil {
+				const tag = "<meta charset=utf-8>"
+				if decoded, err := enc.NewDecoder().String(tag); err != nil || decoded != tag {
+					continue
+				}
 			}
 			if name != "" {
 				return enc, name
