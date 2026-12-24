@@ -121,6 +121,33 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 	var plan string
 	require.NoError(t, tx.QueryRowContext(t.Context(), "EXPLAIN "+filtered.SQL, filtered.Args...).Scan(&plan))
 	assert.NotEmpty(t, plan)
+
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO docs (id, tenant, title, body, revision, embedding) VALUES
+		('ja', 't1', 'API', '明日の会議は東京駅で行います', 1, '[0,1]'),
+		('zh', 't1', 'web', '修复登录页面崩溃问题', 1, '[0,1]')`)
+	require.NoError(t, err)
+
+	lower := func(expr string) string { return "lower(" + expr + ")" }
+	for _, tc := range []struct {
+		predicate sqlquery.Predicate
+		id        string
+	}{
+		{postgres.Contains("d.body", "東京", nil), "ja"},
+		{postgres.Contains("d.body", "登录", nil), "zh"},
+		{postgres.Contains("d.title", "aPi", lower), "ja"},
+	} {
+		q, err := postgres.BuildLexical(postgres.LexicalRequest{
+			Mapping:         postgres.LexicalMapping{SourceTable: "docs", SourceKey: "id", Vector: "'all'::tsvector"},
+			TSQuery:         "'all'::tsquery",
+			RevisionColumn:  "revision",
+			SourcePredicate: tc.predicate,
+			CandidateLimit:  10,
+		})
+		require.NoError(t, err)
+		rows := scanVector(t, tx, q)
+		require.Len(t, rows, 1)
+		assert.Equal(t, tc.id, rows[0].id)
+	}
 }
 
 type lexicalRow struct {

@@ -251,3 +251,28 @@ func TestLiteralMatchDoesNotParsePunctuation(t *testing.T) {
 		assert.Equal(t, 1, n, query)
 	}
 }
+
+func TestSplitUnspaced(t *testing.T) {
+	for _, tc := range []struct {
+		field              string
+		ordinary, unspaced []string
+	}{
+		{"東京", nil, []string{"東京"}},
+		{"「東京」", nil, []string{"東京"}},
+		{"（東京", nil, []string{"東京"}},
+		{"東京、大阪", nil, []string{"東京", "大阪"}},
+		{"「東京。」", nil, []string{"東京"}},
+		{"API、東京", []string{"API"}, []string{"東京"}},
+		{"1,000元", nil, []string{"1,000元"}},
+		{"C#中", nil, []string{"C#中"}},
+		{".NET版", nil, []string{".NET版"}},
+		{"แก้ไข", nil, []string{"แก้ไข"}},
+		{"ខ្មែរ។", nil, []string{"ខ្មែរ"}},
+		{"foo,bar", []string{"foo,bar"}, nil},
+		{"", nil, nil},
+	} {
+		ordinary, unspaced := lexical.SplitUnspaced(tc.field)
+		assert.Equal(t, tc.ordinary, ordinary, tc.field)
+		assert.Equal(t, tc.unspaced, unspaced, tc.field)
+	}
+}
