@@ -78,7 +78,8 @@ databases, command parsing, and shutdown policy belong to the caller.
   - `Stop` removes no files.
 - Unix sockets and runtime records must live under private current-user
   directories.
-- Runtime records are written with `atomicfile.WriteFile` (mode 0644, fsynced).
+- Write runtime records with `atomicfile.WriteFile` (fsynced, mode 0644 on Unix).
+  On Windows, create records, tokens, and locks with the user's SID as owner so a normal process can open them after an elevated launch.
   Its `.<name>.tmp-*` staging files and the write-check probe must stay outside
   the `<prefix>.<pid>.json` namespace that `List` and `CleanupDead` match, so
   leftovers are never read or removed as records.

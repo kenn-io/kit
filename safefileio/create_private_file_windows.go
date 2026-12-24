@@ -90,11 +90,16 @@ func privateSecurityAttributes(userSID *windows.SID, inheritance uint32) (*windo
 	}
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-	// SetDACL writes acl into the absolute descriptor inside Win32 code without
-	// a Go GC write barrier. Keep acl pinned until ToSelfRelative copies it inline.
+	// Win32 stores both pointers without a Go write barrier until ToSelfRelative.
 	pinner.Pin(acl)
+	pinner.Pin(userSID)
 	descriptor, err := windows.NewSecurityDescriptor()
 	if err != nil {
+		return nil, err
+	}
+	// The elevated token's default owner can be Administrators, which the
+	// same user's non-elevated token cannot use to establish ownership.
+	if err := descriptor.SetOwner(userSID, false); err != nil {
 		return nil, err
 	}
 	if err := descriptor.SetDACL(acl, true, false); err != nil {
