@@ -195,7 +195,9 @@ func TestShellGitBashZipLayout(t *testing.T) {
 
 func TestShellProfiles(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
-	t.Setenv("ZDOTDIR", f.home)
+	t.Setenv("ZDOTDIR", t.TempDir())
+	zshrc := filepath.Join(os.Getenv("ZDOTDIR"), ".zshrc")
+	require.NoError(t, os.WriteFile(zshrc, []byte("export PATH=/usr/bin:/bin\n"), 0o600))
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
 	require.NoError(t, os.WriteFile(f.sums, nil, 0o600))
 	for _, tc := range []struct{ shell, mode, profile, line string }{
@@ -216,6 +218,12 @@ func TestShellProfiles(t *testing.T) {
 			assert.Contains(t, string(data), tc.line)
 			assert.Contains(t, string(data), f.home)
 			assert.NotContains(t, string(out), "startup file")
+			if tc.shell == "zsh" {
+				cmd := exec.CommandContext(t.Context(), "sh", "-c", `. "$HOME/.zshenv"; . "$ZDOTDIR/.zshrc"; command -v sample`)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+				assert.Equal(t, f.target, strings.TrimSpace(string(out)))
+			}
 		})
 	}
 }
