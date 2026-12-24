@@ -470,7 +470,7 @@ func TestCredentialResponseRejectsProtocolDelimitersBeforeCreatingFile(t *testin
 
 func TestWithBasicAuthKeepsSecretOutOfCommandEnvironment(t *testing.T) {
 	assert := assert.New(t)
-	env := captureGitEnv(t, New().WithBasicAuth("alice", "secret-token"))
+	env := captureGitEnv(t, New().WithBasicAuthForURL("https://example.com/repo", "alice", "secret-token"))
 
 	for _, secret := range []string{
 		"alice",
@@ -595,9 +595,11 @@ func TestCredentialScopes(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, configured, scopes)
 	}
-	scopes, err := runner.credentialScopes(t.Context(), dir, []string{"fetch", "https://other.example/repo"})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"https://other.example"}, scopes)
+	for _, args := range [][]string{{"fetch", "https://other.example/repo"}, {"push", "--repo=https://other.example/repo"}} {
+		scopes, err := runner.credentialScopes(t.Context(), dir, args)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"https://other.example"}, scopes)
+	}
 }
 
 func TestGitErrorHidesURLCredentials(t *testing.T) {
@@ -697,7 +699,7 @@ func TestWithBasicAuthRemovesCredentialResponseAfterRun(t *testing.T) {
 	t.Setenv("TMP", tempDir)
 	t.Setenv("TEMP", tempDir)
 
-	captureGitEnv(t, New().WithBasicAuth("alice", "secret-token"))
+	captureGitEnv(t, New().WithBasicAuthForURL("https://example.com/repo", "alice", "secret-token"))
 
 	responses, err := filepath.Glob(filepath.Join(tempDir, "gitcmd-credential-response-*"))
 	require.NoError(t, err)

@@ -284,6 +284,9 @@ func parseCredentialScope(rawURL string) (protocol, host string, err error) {
 func inferCredentialScopeFromArgs(args []string) (protocol, host string) {
 	var found bool
 	for _, arg := range args {
+		if name, value, ok := strings.Cut(arg, "="); ok && (name == "--repo" || name == "--remote") {
+			arg = value // Of push and archive.
+		}
 		lower := strings.ToLower(arg)
 		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 			continue
