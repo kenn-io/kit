@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -188,7 +189,11 @@ func TestRenderInvalidPrefix(t *testing.T) {
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == "hold-stdout" {
 		client := http.Client{Timeout: 15 * time.Second}
-		resp, err := client.Get(os.Getenv("SAMPLE_HOLD_STDOUT"))
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, os.Getenv("SAMPLE_HOLD_STDOUT"), nil)
+		if err != nil {
+			os.Exit(1)
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			os.Exit(1)
 		}
@@ -197,7 +202,7 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--help" {
 		if os.Getenv("SAMPLE_HOLD_STDOUT") != "" {
-			child := exec.Command(os.Getenv("SAMPLE_CHILD"), "hold-stdout")
+			child := exec.CommandContext(context.Background(), os.Getenv("SAMPLE_CHILD"), "hold-stdout")
 			child.Stdout = os.Stdout
 			if err := child.Start(); err != nil {
 				os.Exit(1)
@@ -230,7 +235,7 @@ func TestPowerShellIgnoresInheritedHelpOutput(t *testing.T) {
 		select {
 		case <-release:
 		case <-r.Context().Done():
-			t.Error("child disconnected before the installer returned")
+			assert.Fail(t, "child disconnected before the installer returned")
 		}
 	}))
 	defer server.Close()
@@ -244,7 +249,7 @@ func TestPowerShellIgnoresInheritedHelpOutput(t *testing.T) {
 	select {
 	case <-connected:
 	case <-time.After(15 * time.Second):
-		t.Fatal("help child did not connect")
+		require.Fail(t, "help child did not connect")
 	}
 }
 
