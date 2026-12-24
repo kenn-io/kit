@@ -29,6 +29,14 @@ func TestStripANSI(t *testing.T) {
 	}
 }
 
+func TestSanitizePreservesJoinControls(t *testing.T) {
+	const in = "\u2066👩\u200d💻\u2069\u200b می\u200cروم\u202e"
+	const want = "👩\u200d💻 می\u200cروم"
+	assert.Equal(t, want, SanitizeLine(in))
+	assert.Equal(t, want, SanitizeBlock(in))
+	assert.Equal(t, want, SanitizeStyledBlock(in))
+}
+
 func TestSanitizeBlock(t *testing.T) {
 	tests := []struct {
 		name string
