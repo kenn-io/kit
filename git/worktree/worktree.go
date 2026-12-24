@@ -79,8 +79,9 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 	wt := &Worktree{Dir: worktreeDir, Repo: repoPath, runner: runner}
 	defer func() {
 		if err != nil {
-			// Remove the partial worktree even when ctx ended the creation.
-			_ = wt.cleanup(context.WithoutCancel(ctx))
+			// Interrupted adds can leave Git's initializing lock. Force twice to remove it.
+			_, _, _ = runner.Run(context.WithoutCancel(ctx), repoPath, nil, "worktree", "remove", "--force", "--force", "--", worktreeDir)
+			_ = os.RemoveAll(worktreeDir)
 		}
 	}()
 

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,32 @@ import (
 	gittest "go.kenn.io/kit/git/test"
 	"go.kenn.io/kit/hometest"
 )
+
+func TestCreateCanceledDuringCheckout(t *testing.T) {
+	repo := gittest.NewRepoWithCommit(t)
+	repo.CommitFile(".gitattributes", "base.txt filter=slow\n", "filter checkout")
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("FILTER_STARTED", marker)
+	repo.Config("filter.slow.smudge", `touch "$FILTER_STARTED" && sleep 30`)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	parent := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Create(ctx, repo.Root, "HEAD", Options{ParentDir: parent})
+		done <- err
+	}()
+	started := assert.Eventually(t, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	err := <-done
+	if started {
+		require.Error(t, err)
+		assert.Len(t, ParsePorcelain(repo.Run("worktree", "list", "--porcelain")), 1)
+	}
+}
 
 func TestCreateCaptureAndApplyPatch(t *testing.T) {
 	require := require.New(t)
