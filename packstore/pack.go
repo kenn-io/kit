@@ -1535,6 +1535,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 	if err != nil {
 		return 0, 0, err
 	}
+	var restoreErr error // Reported last, so it does not stop the sweep.
 	for _, shard := range entries {
 		if err := ctx.Err(); err != nil {
 			return removed, deferred, err
@@ -1553,9 +1554,10 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			if file.IsDir() {
 				interruptedRemoved, interruptedDeferred, err := m.finishInterruptedRemoval(ctx, shard.Name(), file.Name(), refs)
 				removed, deferred = removed+interruptedRemoved, deferred+interruptedDeferred
-				if err := cmp.Or(ctx.Err(), err); err != nil {
+				if err := ctx.Err(); err != nil {
 					return removed, deferred, err
 				}
+				restoreErr = errors.Join(restoreErr, err)
 				continue
 			}
 			if file.Type().IsRegular() && (strings.HasPrefix(file.Name(), looseRestorePrefix) || m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix)) {
@@ -1605,7 +1607,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			}
 		}
 	}
-	return removed, deferred, nil
+	return removed, deferred, restoreErr
 }
 
 // finishInterruptedRemoval handles content that a killed process had moved
@@ -1648,6 +1650,13 @@ func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirNam
 		current, err := snapshotPathIdentity(path)
 		return pinErr == nil && err == nil && os.SameFile(verified, current)
 	}
+	blocked := func(err error) (int, int, error) {
+		// A packed or compressed copy can still serve the content.
+		if _, _, readErr := m.store.ReadBounded(ctx, hash, m.limits.BlobBytes); readErr == nil {
+			return 0, 0, nil
+		}
+		return 0, 0, fmt.Errorf("packstore: put back content of an interrupted removal from %s: %w", aside, err)
+	}
 	if live {
 		if _, err := snapshotPathIdentity(path); errors.Is(err, fs.ErrNotExist) {
 			if !stillAt(pin, aside) {
@@ -1656,16 +1665,12 @@ func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirNam
 			if err := publishLooseFile(aside, path); errors.Is(err, fs.ErrExist) {
 				return 0, 0, nil
 			} else if err != nil {
-				// A packed or compressed copy can still serve the content.
-				if _, _, readErr := m.store.ReadBounded(ctx, hash, m.limits.BlobBytes); readErr == nil {
-					return 0, 0, nil
-				}
-				return 0, 0, fmt.Errorf("packstore: put back content of an interrupted removal from %s: %w", aside, err)
+				return blocked(err)
 			}
 		} else if err != nil {
-			return 0, 0, nil
+			return blocked(err)
 		} else if copyPin, err := verify(path); err != nil {
-			return 0, 0, nil
+			return blocked(err)
 		} else if intact := stillAt(copyPin, path); copyPin.Close() != nil || !intact {
 			return 0, 0, nil
 		}

@@ -215,7 +215,7 @@ func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 
 	stats, err := maintainer.SweepOrphans(t.Context())
 
-	require.NoError(t, err)
+	require.ErrorContains(t, err, onlyGoodCopy, "someone must replace the damaged copy")
 	assert.Equal(t, 1, stats.LooseOrphansRemoved)
 	assert.NoFileExists(t, layout.LoosePath(orphan))
 	assert.FileExists(t, layout.LoosePath(again))

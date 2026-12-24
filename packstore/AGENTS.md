@@ -118,3 +118,7 @@
   references it, and both remove nothing when the reference inventory is
   incomplete. An orphan without removal permission is counted as deferred and
   skipped, so it cannot block reclaiming the orphans after it.
+- The same sweep finishes removals that a killed process left in
+  `.<name>.remove-<id>/claimed`. It acts only on content whose hash it verified.
+  When needed content cannot go back and no other copy can be read, it keeps the
+  file and returns an error after the rest of the sweep.
