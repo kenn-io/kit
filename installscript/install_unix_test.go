@@ -33,6 +33,7 @@ func TestShellUpgrade(t *testing.T) {
 	f.upgrade(t, func() *exec.Cmd { return shell(t, sample) })
 	for _, name := range []string{".bashrc", ".profile"} {
 		cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", `source "$1"; command -v sample`, "bash", filepath.Join(f.home, name))
+		cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 		assert.Equal(t, f.target, strings.TrimSpace(string(out)))
@@ -76,6 +77,7 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 	assert.Contains(t, string(out), "Cannot create "+dir)
 	cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", `source "$HOME/.bashrc"; command -v sample`)
+	cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
 	out, err = cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.Equal(t, filepath.Join(f.home, "alternate", "sample"), strings.TrimSpace(string(out)))
