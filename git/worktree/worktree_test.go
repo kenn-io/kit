@@ -44,7 +44,7 @@ func TestCreateCanceledDuringCheckout(t *testing.T) {
 	err := <-done
 	if started {
 		require.Error(t, err)
-		assert.Equal(t, 1, strings.Count(repo.Run("worktree", "list", "--porcelain"), "worktree "))
+		assert.Len(t, ParsePorcelain(repo.Run("worktree", "list", "--porcelain")), 1)
 	}
 }
 
