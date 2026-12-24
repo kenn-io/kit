@@ -41,12 +41,17 @@ func TestShellUpgrade(t *testing.T) {
 	require.NoError(t, os.WriteFile(f.sums, []byte(strings.Repeat("0", 64)+"  "+f.filename), 0o600))
 	before, err := os.Stat(f.target)
 	require.NoError(t, err)
-	out, err := shell(t, allOptions).CombinedOutput()
-	require.Error(t, err)
-	assert.Contains(t, string(out), "Checksum mismatch")
-	after, err := os.Stat(f.target)
-	require.NoError(t, err)
-	assert.True(t, os.SameFile(before, after))
+	for _, value := range []string{"", "true", "yes"} {
+		t.Run("SAMPLE_SKIP_CHECKSUM="+value, func(t *testing.T) {
+			t.Setenv("SAMPLE_SKIP_CHECKSUM", value)
+			out, err := shell(t, allOptions).CombinedOutput()
+			require.Error(t, err)
+			assert.Contains(t, string(out), "Checksum mismatch")
+			after, err := os.Stat(f.target)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(before, after))
+		})
+	}
 }
 
 func TestShellVerifyRejectsDownload(t *testing.T) {
@@ -169,21 +174,6 @@ func TestShellGitBashZipLayout(t *testing.T) {
 	out, err = shell(t, settings+"archive_extras: true").CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.FileExists(t, f.target)
-}
-
-func TestShellSkippableChecksum(t *testing.T) {
-	f := fixture(t, runtime.GOOS)
-	t.Setenv("SAMPLE_VERSION", "v1.2.4")
-	require.NoError(t, os.WriteFile(f.sums, []byte(strings.Repeat("0", 64)+"  "+f.filename), 0o600))
-	for _, value := range []string{"true", "yes"} {
-		t.Run(value, func(t *testing.T) {
-			t.Setenv("SAMPLE_SKIP_CHECKSUM", value)
-			out, err := shell(t, sample+"unix: {checksum: skippable}").CombinedOutput()
-			require.Error(t, err)
-			assert.Contains(t, string(out), "Checksum mismatch")
-			assert.NoFileExists(t, f.target)
-		})
-	}
 }
 
 func TestShellProfiles(t *testing.T) {

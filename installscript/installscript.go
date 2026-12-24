@@ -30,7 +30,7 @@ type settings struct {
 	PinnedRelease bool   `yaml:"pinned_release"` // Honor <NAME>_VERSION and <NAME>_RELEASE_BASE_URL, and require vX.Y.Z release tags.
 	ArchiveExtras bool   `yaml:"archive_extras"` // Allow archives that also hold both LICENSE and NOTICE.
 	Unix          struct {
-		Checksum string // required (default), skippable (honor <NAME>_SKIP_CHECKSUM), optional (warn when it can't be checked), or none.
+		Checksum string // required (default), skippable (skip only when <NAME>_SKIP_CHECKSUM=1), optional (warn when it can't be checked), or none.
 		UserOnly bool   `yaml:"user_only"` // Default to ~/.local/bin and never use sudo.
 		GitBash  bool   `yaml:"git_bash"`  // Install the Windows release under Git Bash, MSYS2, and Cygwin.
 		Arm      bool   // Allow 32-bit ARM.
