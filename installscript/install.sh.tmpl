@@ -1,0 +1,225 @@
+#!/bin/sh
+# Usage: curl -fsSL {{.URL}}/install.sh | sh
+releases=https://github.com/{{.Repo}}/releases
+binary={{.Name}}
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+enabled() { case "$1" in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac; }
+
+cleanup() {
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+    fi
+    if [ -n "$staged" ]; then $sudo rm -f "$staged"; fi
+    rm -rf "$tmpdir"
+}
+
+# Keep the transfer PID so an interrupted pipeline doesn't leave it running.
+fetch() {
+    url_to_fetch=$1 kind=$3 output=$2
+    for attempt in 1 2 3; do
+        if command -v curl >/dev/null 2>&1; then
+            case "$kind" in
+                latest) set -- -sI -o /dev/null -w '%{url_effective}' ;;
+                archive) set -- --progress-bar -o "$output" ;;
+                *) set -- -s -o "$output" ;;
+            esac
+            curl -fSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$@" "$url_to_fetch" > "$tmpdir/url" &
+        elif command -v wget >/dev/null 2>&1; then
+            case "$(wget --version 2>/dev/null)" in
+                *"GNU Wget"*) set -- --dns-timeout=15 --connect-timeout=15 --read-timeout=30 --tries=1 ;;
+                *) set -- -T 30 ;;
+            esac
+            if [ "$kind" = latest ]; then
+                wget "$@" --spider -S "$url_to_fetch" 2>"$tmpdir/headers" &
+            else
+                wget "$@" -q -O "$output" "$url_to_fetch" &
+            fi
+        else
+            return 1
+        fi
+        pid=$!
+        if wait "$pid"; then
+            pid=
+            if [ -f "$tmpdir/headers" ] && [ "$kind" = latest ]; then
+                awk 'tolower($1)=="location:" {url=$2} END {sub(/\r$/, "", url); print url}' "$tmpdir/headers" > "$tmpdir/url"
+            fi
+            return 0
+        fi
+        pid=
+        [ "$attempt" != 3 ] || return 1
+        printf 'Could not download %s; retrying in 2s...\n' "$url_to_fetch" >&2
+        sleep 2
+    done
+}
+{{if ne .Unix.Checksum "none"}}
+unverified() {
+{{if eq .Unix.Checksum "optional"}}    printf 'Warning: %s; integrity not verified\n' "$1" >&2
+{{else}}    printf '%s\n' "$1" >&2
+    return 1
+{{end}}}
+
+verify_checksum() {
+{{if eq .Unix.Checksum "skippable"}}    if enabled "${ {{- .Prefix}}_SKIP_CHECKSUM:-}"; then
+        printf 'Warning: skipping checksum verification\n' >&2
+        return 0
+    fi
+{{end}}    if ! fetch "$base/SHA256SUMS" "$tmpdir/sums" sums; then
+        unverified "Cannot download SHA256SUMS"
+        return $?
+    fi
+    expected=$(awk -v file="$filename" '{
+        sub(/\r$/, ""); sub(/^\*/, "", $2); sub(/^\.\//, "", $2)
+        if ($2==file) {count++; hash=$1}
+    } END {if (count>1) exit 1; print tolower(hash)}' "$tmpdir/sums") || fail "Duplicate checksum for $filename"
+    if [ -z "$expected" ]; then
+        unverified "No checksum for $filename"
+        return $?
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum < "$archive") || return 1
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 < "$archive") || return 1
+    else
+        unverified "No SHA-256 tool available"
+        return $?
+    fi
+    [ "$expected" = "${actual%% *}" ] || fail "Checksum mismatch for $filename"
+}
+{{end}}
+{{if .Unix.Verify}}# Check $program before installing $version. Return nonzero on failure.
+verify() {
+{{.Unix.Verify}}
+}
+{{end}}
+{{if .Unix.Fallback}}# Set install_dir to the folder used by the fallback. Honor an explicit
+# install directory via GOBIN; otherwise use Go's own default.
+fallback() {
+    if [ -n "${ {{- .Prefix}}_INSTALL_DIR:-}" ]; then export GOBIN="$install_dir"; fi
+{{.Unix.Fallback}}
+}
+{{end}}
+install_release() {
+    version={{if .PinnedRelease}}"${ {{- .Prefix}}_VERSION:-}"{{end}}
+    if [ -z "$version" ]; then
+        fetch "$releases/latest" /dev/null latest || return 1
+        url=$(cat "$tmpdir/url") || return 1
+        case "$url" in */releases/tag/*) version=${url##*/} ;; *) return 1 ;; esac
+    fi
+{{if .PinnedRelease}}    printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || fail "Expected vX.Y.Z, got $version"
+{{end}}    base="$releases/download/$version"
+{{if .PinnedRelease}}    base="${ {{- .Prefix}}_RELEASE_BASE_URL:-$base}"
+    base=${base%/}
+{{end}}    filename="{{.Name}}_${version#v}_${os}_$arch.$ext"
+    archive="$tmpdir/release.$ext"
+    printf 'Downloading %s...\n' "$filename"
+    fetch "$base/$filename" "$archive" archive || return 1
+{{if ne .Unix.Checksum "none"}}    verify_checksum || return 1
+{{end}}    program="$tmpdir/$binary"
+{{if .Unix.GitBash}}    if [ "$os" = windows ]; then
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$archive" "$binary" -d "$tmpdir" || return 1
+        else
+            ARCHIVE="$archive" OUT="$tmpdir" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $env:OUT -Force -ErrorAction Stop' || return 1
+        fi
+    else
+{{end}}        entries=$(tar -tzf "$archive") || return 1
+        layout=$(printf '%s\n' "$entries" | LC_ALL=C sort)
+        if [ "$layout" != "$binary" ]{{if .ArchiveExtras}} && [ "$layout" != "$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort)" ]{{end}}; then
+            printf 'Unexpected archive contents for %s\n' "$filename" >&2
+            return 1
+        fi
+        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
+{{if .Unix.GitBash}}    fi
+{{end}}    [ -f "$program" ] && [ ! -L "$program" ] || return 1
+    chmod +x "$program" || return 1
+{{if .Unix.Verify}}    verify || return 1
+{{end}}    staged=$($sudo mktemp "$install_dir/.$binary.XXXXXX") || return 1
+    $sudo cp "$program" "$staged" || return 1
+    $sudo chmod 755 "$staged" || return 1
+    if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
+        $sudo codesign -f -s - "$staged" || return 1
+    fi
+    [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory"
+    $sudo mv -f "$staged" "$dest" || return 1
+    staged=
+}
+
+configure_path() {
+    case ":$PATH:" in *:"$install_dir":*) return 0 ;; esac
+    quoted="'$(printf '%s' "$install_dir" | sed "s/'/'\\\\''/g")'"
+    line="case \":\$PATH:\" in *:$quoted:*) ;; *) export PATH=\"\$PATH\":$quoted ;; esac"
+    case "${SHELL##*/}" in
+        bash)
+            for profile in .bash_profile .bash_login .profile; do
+                if [ -f "$HOME/$profile" ] && [ -r "$HOME/$profile" ]; then break; fi
+            done
+            set -- "$HOME/.bashrc" "$HOME/$profile" ;;
+        zsh) set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" ;;
+        fish)
+            quoted=$(printf '%s' "$install_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
+            line="fish_add_path --append --path '$quoted'"
+            set -- "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
+        *) printf 'Configure PATH manually. For POSIX shells, run:\n  %s\n' "$line"; return 0 ;;
+    esac
+    if enabled "${ {{- .Prefix}}_NO_MODIFY_PATH:-}"; then set --; fi
+    for profile do
+        if grep -qxF -- "$line" "$profile" 2>/dev/null; then continue; fi
+        if mkdir -p "$(dirname "$profile")" && printf '\n%s\n' "$line" >> "$profile"; then
+            printf 'Added {{.Name}} to PATH in %s\n' "$profile"
+        else
+            printf 'Could not update %s\n' "$profile" >&2
+        fi
+    done
+    printf 'Run in your current shell:\n  %s\n' "$line"
+}
+
+main() {
+    ext=tar.gz
+    case "$(uname -s)" in
+        Darwin) os=darwin ;;
+        Linux) os=linux ;;
+{{if .Unix.GitBash}}        MINGW*|MSYS*|CYGWIN*) os=windows; binary=$binary.exe; ext=zip ;;
+{{end}}        *) fail "Unsupported operating system" ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+{{if .Unix.Arm}}        armv7*|armhf) arch=arm ;;
+{{end}}        *) fail "Unsupported architecture" ;;
+    esac
+    install_dir="${ {{- .Prefix}}_INSTALL_DIR:-}"
+    if [ -z "$install_dir" ]; then
+        install_dir="$HOME/.local/bin"
+{{if not .Unix.UserOnly}}        if [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
+{{end}}    fi
+    case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
+    case "$install_dir" in *:*) fail "Install directory cannot contain ':': $install_dir" ;; esac
+    dest="$install_dir/$binary"
+    [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory"
+    sudo=
+{{if not .Unix.UserOnly}}    if ! mkdir -p "$install_dir" 2>/dev/null; then
+        sudo mkdir -p "$install_dir" || fail "Cannot create $install_dir"
+    fi
+    if [ ! -w "$install_dir" ]; then sudo=sudo; fi
+{{else}}    mkdir -p "$install_dir" || fail "Cannot create $install_dir"
+{{end}}    pid= staged=
+    tmpdir=$(mktemp -d) || fail "Cannot create temporary directory"
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    if ! install_release{{if .Unix.Fallback}} && ! fallback{{end}}; then
+        cat >&2 <<'INSTALL_FAILURE'
+Installation failed. See https://github.com/{{.Repo}}/releases for available builds.
+{{.FailureHint}}
+INSTALL_FAILURE
+        exit 1
+    fi
+    printf 'Installed {{.Name}} in %s\n' "$install_dir"
+    configure_path
+    cat <<'INSTALL_NEXT'
+{{.NextSteps}}
+INSTALL_NEXT
+}
+
+main "$@"

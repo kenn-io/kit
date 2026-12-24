@@ -186,3 +186,24 @@ func TestRunConfigRefusesSymlinkOutput(t *testing.T) {
 	require.NoError(t, readErr)
 	assert.Equal(t, "keep\n", string(data))
 }
+
+func TestInstallScriptsCheckReportsDrift(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "install.yml")
+	require.NoError(t, os.WriteFile(path, []byte("name: sample\nrepo: example/sample\n"), 0o600))
+	args := []string{"install-scripts", "-config", path}
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, runCLI(args, &stdout, &stderr), stderr.String())
+	for _, name := range []string{"install.sh", "install.ps1"} {
+		file := filepath.Join(dir, name)
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.NotEmpty(t, data)
+		require.NoError(t, os.WriteFile(file, bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n")), 0o600))
+	}
+	args = append(args, "-check")
+	require.Equal(t, 0, runCLI(args, &stdout, &stderr), stderr.String())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "install.ps1"), []byte("stale"), 0o600))
+	assert.Equal(t, 1, runCLI(args, &stdout, &stderr))
+	assert.Contains(t, stderr.String(), "install.ps1")
+}

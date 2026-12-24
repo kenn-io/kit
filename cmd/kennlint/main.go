@@ -8,6 +8,7 @@
 //	kennlint benchfiles [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
 //	kennlint stress -base REF [-cap 10m]
+//	kennlint install-scripts [-config FILE] [-check]
 //	kennlint config [-overlay FILE] [-out FILE] [-check]
 //	kennlint baseline {generate|check} [flags] REPORT...
 //	kennlint profile [-tags LIST] [-disable LIST] [-parallel] [-cpuprofile FILE] [packages]
@@ -32,6 +33,7 @@ import (
 	"golang.org/x/tools/go/analysis/multichecker"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/installscript"
 	"go.kenn.io/kit/lint"
 	"go.kenn.io/kit/lint/config"
 	"go.kenn.io/kit/lint/sqlcheck"
@@ -48,6 +50,7 @@ const usage = `usage:
                                              as a path to scan it.
   kennlint frontmatter [flags] [path ...]    check tracked Markdown metadata
   kennlint stress -base REF [flags]          repeat tests added or edited since REF under the race detector
+  kennlint install-scripts [flags]           render or check release installers
   kennlint config [flags]                    render .golangci.yml from the canonical config and an overlay
   kennlint baseline {generate|check} [flags] REPORT...   record or check unsuppressed findings
   kennlint profile [flags] [packages]        time each analyzer, split between packages and dependencies
@@ -140,6 +143,11 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "kennlint baseline: %v\n", err)
 			return 1
 		}
+	case "install-scripts":
+		if err := runInstallScripts(args[1:], stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "kennlint install-scripts: %v\n", err)
+			return 1
+		}
 	case "config":
 		if err := runConfig(args[1:], stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "kennlint config: %v\n", err)
@@ -191,27 +199,57 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	switch {
-	case *outPath == "-":
+	if *outPath == "-" {
 		_, err := stdout.Write(rendered)
 		return err
-	case *check:
-		current, err := os.ReadFile(*outPath)
+	}
+	return generatedFile(stdout, *outPath, rendered, *check, 0o644, fmt.Errorf("%w; run kennlint config to regenerate it from %s", errDrift, *overlayPath))
+}
+
+func runInstallScripts(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("kennlint install-scripts", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	path := flags.String("config", "scripts/install.yml", "installer settings")
+	check := flags.Bool("check", false, "check both installers instead of writing them")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", flags.Args())
+	}
+	data, err := os.ReadFile(*path)
+	if err != nil {
+		return err
+	}
+	unix, windows, err := installscript.Render(data)
+	if err != nil {
+		return fmt.Errorf("%s: %w", *path, err)
+	}
+	dir := filepath.Dir(*path)
+	drift := fmt.Errorf("installer is out of date; run kennlint install-scripts -config %s", *path)
+	if err := generatedFile(stdout, filepath.Join(dir, "install.sh"), unix, *check, 0o755, drift, atomicfile.WithPreserveMode()); err != nil {
+		return err
+	}
+	return generatedFile(stdout, filepath.Join(dir, "install.ps1"), windows, *check, 0o644, drift, atomicfile.WithPreserveMode())
+}
+
+func generatedFile(stdout io.Writer, path string, rendered []byte, check bool, mode fs.FileMode, drift error, opts ...atomicfile.Option) error {
+	if check {
+		current, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("reading %s: %w", *outPath, err)
+			return fmt.Errorf("reading %s: %w", path, err)
 		}
 		// Git can check the file out with CRLF line endings.
 		if !bytes.Equal(bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n")), rendered) {
-			return fmt.Errorf("%s: %w; run kennlint config to regenerate it from %s", *outPath, errDrift, *overlayPath)
+			return fmt.Errorf("%s: %w", path, drift)
 		}
-		return nil
-	default:
-		if err := atomicfile.WriteFile(*outPath, rendered, atomicfile.WithCreatePerm(0o644)); err != nil {
-			return fmt.Errorf("writing %s: %w", *outPath, err)
-		}
-		fmt.Fprintf(stdout, "wrote %s\n", *outPath)
 		return nil
 	}
+	if err := atomicfile.WriteFile(path, rendered, append(opts, atomicfile.WithCreatePerm(mode))...); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	fmt.Fprintf(stdout, "wrote %s\n", path)
+	return nil
 }
 
 var defaultSkipDirs = []string{".git", "node_modules"}
