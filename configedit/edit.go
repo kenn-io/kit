@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,13 +17,22 @@ import (
 
 type table = map[string]any
 
-func sameRow(keys []string, a, b table) bool {
-	for _, k := range keys {
-		if !reflect.DeepEqual(a[k], b[k]) {
-			return false
-		}
+func equal(a, b any) bool {
+	switch x := a.(type) {
+	case float64:
+		y, ok := b.(float64)
+		return ok && (math.Float64bits(x) == math.Float64bits(y) || math.IsNaN(x) && math.IsNaN(y))
+	case table:
+		y, ok := b.(table)
+		return ok && maps.EqualFunc(x, y, equal)
+	case []table:
+		y, ok := b.([]table)
+		return ok && slices.EqualFunc(x, y, func(a, b table) bool { return equal(a, b) })
+	case []any:
+		y, ok := b.([]any)
+		return ok && slices.EqualFunc(x, y, equal)
 	}
-	return len(keys) > 0
+	return reflect.DeepEqual(a, b)
 }
 
 // matchRows returns the index in old of each row in next, or -1 for a new row.
@@ -34,21 +44,45 @@ func matchRows(keys []string, old, next []table) []int {
 	for i := range matches {
 		matches[i] = -1
 	}
-	for _, match := range []func(table, table) bool{
-		func(a, b table) bool { return reflect.DeepEqual(a, b) },
-		func(a, b table) bool { return sameRow(keys, a, b) },
-	} {
-		for i, row := range next {
-			if matches[i] >= 0 {
-				continue
+	// Normalized TOML gives each row a stable key, including nested fields,
+	// NaNs, and signed zeros. Consume equal rows in file order.
+	for _, fields := range [][]string{nil, keys} {
+		key := func(row table) string {
+			if len(fields) > 0 {
+				id := table{}
+				for _, k := range fields {
+					if v, ok := row[k]; ok {
+						id[k] = v
+					}
+				}
+				row = id
 			}
-			for j, prior := range old {
-				if !used[j] && match(row, prior) {
-					matches[i] = j
-					used[j] = true
-					break
+			text, err := encodeValue(row)
+			if err != nil {
+				return ""
+			}
+			return text
+		}
+		index := make(map[string][]int, len(old))
+		for j, row := range old {
+			if !used[j] {
+				k := key(row)
+				if k != "" {
+					index[k] = append(index[k], j)
 				}
 			}
+		}
+		for i, row := range next {
+			if matches[i] < 0 {
+				k := key(row)
+				if ids := index[k]; len(ids) > 0 {
+					matches[i], used[ids[0]] = ids[0], true
+					index[k] = ids[1:]
+				}
+			}
+		}
+		if len(keys) == 0 {
+			break
 		}
 	}
 	return matches
@@ -57,13 +91,6 @@ func matchRows(keys []string, old, next []table) []int {
 type keyPath []string
 
 func (p keyPath) child(k string) keyPath { return append(slices.Clip(p), k) }
-func (p keyPath) hasPrefix(q keyPath) bool {
-	if len(p) < len(q) {
-		return false
-	}
-	return slices.Equal(p[:len(q)], q)
-}
-
 func changes(old, next table) []string {
 	keys := maps.Clone(next)
 	if keys == nil {
@@ -71,7 +98,7 @@ func changes(old, next table) []string {
 	}
 	maps.Copy(keys, old)
 	for k := range keys {
-		if reflect.DeepEqual(old[k], next[k]) {
+		if equal(old[k], next[k]) {
 			delete(keys, k)
 		}
 	}
@@ -79,8 +106,51 @@ func changes(old, next table) []string {
 }
 
 func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, error) {
-	for _, k := range changes(old, next) {
-		var err error
+	keys := changes(old, next)
+	if len(keys) == 0 {
+		return data, nil
+	}
+	ss, err := r.statements(data)
+	if err != nil {
+		return nil, err
+	}
+	// Replace existing assignments in one pass. Structural edits below
+	// need fresh offsets after insertions or changes to section boundaries.
+	pending := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		pending[k] = true
+	}
+	var out bytes.Buffer
+	pos := 0
+	for _, s := range ss {
+		if s.kind != unstable.KeyValue || len(s.key) != len(base)+1 || !parser.Key(base).IsPrefixOf(parser.Key(s.key)) {
+			continue
+		}
+		k := s.key[len(base)]
+		if !pending[k] {
+			continue
+		}
+		out.Write(data[pos:s.start])
+		if next[k] == nil {
+			out.WriteString(s.comments)
+		} else {
+			line, err := r.editValue(data[s.start:s.end:s.end], s.key, next[k])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", parser.Key(s.key), err)
+			}
+			out.Write(line)
+		}
+		pos = s.end
+		delete(pending, k)
+	}
+	if pos > 0 {
+		out.Write(data[pos:])
+		data = out.Bytes()
+	}
+	for _, k := range keys {
+		if !pending[k] {
+			continue
+		}
 		data, err = r.editSetting(data, base.child(k), old[k], next[k])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", parser.Key(base.child(k)), err)
@@ -117,25 +187,6 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 	next, isTable := b.(table)
 	from, wasList := a.([]table)
 	to, isList := b.([]table)
-	found := false
-	for _, s := range slices.Backward(ss) {
-		if len(s.key) != len(key) || !s.key.hasPrefix(key) || s.kind != unstable.KeyValue {
-			continue
-		}
-		found = true
-		if b == nil {
-			data = slices.Replace(data, s.start, s.end, []byte(s.comments)...)
-		} else {
-			line, err := r.editValue(data[s.start:s.end:s.end], key, b)
-			if err != nil {
-				return nil, err
-			}
-			data = slices.Replace(data, s.start, s.end, line...)
-		}
-	}
-	if found {
-		return data, nil
-	}
 	if (wasTable && !isTable || wasList && !isList) && b != nil {
 		data, err = r.editSetting(data, key, a, nil)
 		if err != nil {
@@ -156,12 +207,12 @@ func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
 			return nil, err
 		}
 		for _, s := range ss {
-			if s.key.hasPrefix(key) && len(s.key) > len(key) {
+			if parser.Key(key).IsPrefixOf(parser.Key(s.key)) && len(s.key) > len(key) {
 				return data, nil
 			}
 		}
 		for _, s := range slices.Backward(ss) {
-			if s.kind == unstable.Table && s.key.hasPrefix(key) {
+			if s.kind == unstable.Table && parser.Key(key).IsPrefixOf(parser.Key(s.key)) {
 				data = slices.Replace(data, s.start, s.end, []byte(s.comments)...)
 			}
 		}
@@ -184,7 +235,7 @@ func sectionName(ss []statement, key keyPath) string {
 	name := slices.Clone(key)
 	for _, s := range ss {
 		n := len(s.key)
-		if s.kind != unstable.KeyValue && n > best && key.hasPrefix(s.key) {
+		if s.kind != unstable.KeyValue && n > best && parser.Key(s.key).IsPrefixOf(parser.Key(key)) {
 			copy(name, s.spelling)
 			best = n
 		}
@@ -203,10 +254,10 @@ func insertSetting(data []byte, ss []statement, key keyPath, val string) ([]byte
 			pos = min(pos, s.lead)
 			break
 		}
-		if s.kind != unstable.KeyValue && len(s.key) == len(base) && s.key.hasPrefix(base) {
+		if s.kind != unstable.KeyValue && parser.Key(base).Equals(parser.Key(s.key)) {
 			pos, depth = s.end, len(base)
 		}
-		if s.kind == unstable.KeyValue && s.section <= len(base) && s.key.hasPrefix(base) && (s.section == len(base) || depth < len(base) || pos < 0) {
+		if s.kind == unstable.KeyValue && s.section <= len(base) && parser.Key(base).IsPrefixOf(parser.Key(s.key)) && (s.section == len(base) || depth < len(base) || pos < 0) {
 			pos, depth = s.end, s.section
 			key = append(slices.Clone(s.spelling[:len(base)]), key[len(base)])
 		}
@@ -231,7 +282,10 @@ type rowBlock struct {
 func (b *rowBlock) split(data []byte, ss []statement, emit func([]byte, int, statement)) []byte {
 	pos := b.start
 	for _, s := range ss {
-		if s.start >= pos && s.end <= b.end && s.key.hasPrefix(b.key) {
+		if s.start >= b.end {
+			break
+		}
+		if s.start >= pos && s.end <= b.end && parser.Key(b.key).IsPrefixOf(parser.Key(s.key)) {
 			emit(data, pos, s)
 			pos = s.end
 		}
@@ -263,7 +317,7 @@ func (r Rules) renderBlock(blocks []rowBlock, header string, key keyPath, old []
 func rowBlocks(data []byte, ss []statement, key keyPath, matches []int) []rowBlock {
 	var blocks []rowBlock
 	for _, s := range ss {
-		if !s.key.hasPrefix(key) {
+		if !parser.Key(key).IsPrefixOf(parser.Key(s.key)) {
 			continue
 		}
 		if len(s.key) == len(key) && s.kind == unstable.ArrayTable {
@@ -274,10 +328,19 @@ func rowBlocks(data []byte, ss []statement, key keyPath, matches []int) []rowBlo
 			blocks[len(blocks)-1].end = s.tail
 		}
 	}
+	kept := make([]bool, len(blocks))
+	for _, j := range matches {
+		if j >= 0 && j < len(blocks) {
+			kept[j] = true
+		}
+	}
 	order := matches
 	for i := range blocks {
 		b := &blocks[i]
-		if !slices.Contains(matches, i) {
+		for len(ss) > 0 && ss[0].start < b.start {
+			ss = ss[1:]
+		}
+		if !kept[i] {
 			b.rest = append(b.rest, b.split(data, ss, b.deleteStatement)...)
 			continue
 		}

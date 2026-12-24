@@ -179,6 +179,9 @@ func TestEmptyServersSection(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, changed, result.Changed)
 				assert.Contains(t, string(result.Data), tt.keeps)
+				if tt.agent == agentmcp.AgentCodex {
+					assert.True(t, bytes.HasPrefix(result.Data, []byte(tt.data)))
+				}
 			}
 		})
 	}

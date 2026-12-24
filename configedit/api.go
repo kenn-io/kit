@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BurntSushi/toml"
 	"github.com/creachadair/tomledit/parser"
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Rules says how an application identifies list rows and which keys are
@@ -28,8 +28,8 @@ type Rules struct {
 // Edit calls change with the settings decoded from data, then returns a copy
 // of data with only the edits it made. Edit returns no bytes on error.
 //
-// In doc, keys are lowercase unless CaseSensitive says otherwise. A list of
-// tables is a []map[string]any, whether written as [[sections]] or inline;
+// Edit lowercases keys in doc, including new keys, unless CaseSensitive says otherwise.
+// A list of tables is a []map[string]any, whether written as [[sections]] or inline;
 // setting it to an empty []map[string]any removes it.
 //
 // Edit fails if change affects a setting that data assigns more than once with
@@ -43,7 +43,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		}
 	}
 	var raw table
-	if _, err := toml.Decode(string(data), &raw); err != nil {
+	if err := toml.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
 	old, duplicates := rules.decode(raw)
@@ -57,7 +57,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		return nil, err
 	}
 	var values table
-	if _, err := toml.Decode(buf.String(), &values); err != nil {
+	if err := toml.Unmarshal(buf.Bytes(), &values); err != nil {
 		return nil, err
 	}
 	next, conflicts := rules.decode(values)
@@ -65,7 +65,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		return nil, fmt.Errorf("the edit sets %s more than once with different capitalization", parser.Key(conflicts[0]))
 	}
 	for _, path := range duplicates {
-		if !reflect.DeepEqual(lookup(old, path), lookup(next, path)) {
+		if !equal(lookup(old, path), lookup(next, path)) {
 			return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(path))
 		}
 	}
@@ -74,7 +74,7 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 		return nil, err
 	}
 	var check table
-	if _, err := toml.Decode(string(out), &check); err != nil {
+	if err := toml.Unmarshal(out, &check); err != nil {
 		return nil, fmt.Errorf("editing %s produced invalid TOML: %w", strings.Join(changes(old, next), ", "), err)
 	}
 	got, remaining := rules.decode(check)
@@ -105,7 +105,16 @@ func removeEmptyLists(doc table) {
 
 func lookup(doc table, path keyPath) any {
 	var val any = doc
-	for _, k := range path {
+	for i, k := range path {
+		if rows, ok := val.([]table); ok {
+			var values []any
+			for _, row := range rows {
+				if v := lookup(row, path[i:]); v != nil {
+					values = append(values, v)
+				}
+			}
+			return values
+		}
 		m, ok := val.(table)
 		if !ok {
 			return val

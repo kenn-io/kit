@@ -2,6 +2,8 @@ package configedit_test
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -280,4 +282,41 @@ func TestInsertions(t *testing.T) {
 		{"mixed case parent", mixed, func(d doc) { d["agents"].([]doc)[0]["env"] = doc{"MODE": "new"} }, mixed + "[Agents.env]\nMODE = 'new'\n"},
 		{"last dotted in row", mixed + "env.MODE='old'\n", func(d doc) { delete(section(d["agents"].([]doc)[0], "env"), "MODE") }, mixed},
 	})
+}
+
+func TestValueEdits(t *testing.T) {
+	const dates = "date = 1979-05-27, local = 1979-05-27T07:32:00, time = 07:32:00"
+	const duplicate = "[[agents]]\nkey='a'\nPort=1\nport=2\n"
+	check(t, []editCase{
+		{"signed zero", "x=0.0\n", set("x", math.Copysign(0, -1)), "x=-0.0\n"},
+		{"nan", "x=nan\ny=1\n", set("y", 2), "x=nan\ny=2\n"},
+		{"nan in row", "[[agents]]\nkey=nan\nx=1\n", func(d doc) { d["agents"].([]doc)[0]["x"] = 2 }, "[[agents]]\nkey=nan\nx=2\n"},
+		{"local values", "w={" + dates + ", title='a'}\n", set("w.title", "b"), "w={" + dates + ", title = 'b'}\n"},
+		{"other row", duplicate + "[[agents]]\nkey='b'\nx=1\n", func(d doc) { d["agents"].([]doc)[1]["x"] = 2 }, duplicate + "[[agents]]\nkey='b'\nx=2\n"},
+		{"sibling prefix", "[web]\nx=1\n[website]\nx=2\n", set("web", nil), "[website]\nx=2\n"},
+		{"new key", "", func(d doc) {
+			if d["agents"] == nil {
+				set("agents.MyAgent.Token", "test")(d)
+			}
+		}, "[agents.myagent]\ntoken = 'test'\n"},
+	})
+	out, err := configedit.Edit([]byte(duplicate), rules, func(d doc) error {
+		d["agents"].([]doc)[0]["port"] = 3
+		return nil
+	})
+	require.ErrorContains(t, err, "agents.port")
+	assert.Nil(t, out)
+}
+
+func TestChangeEveryRow(t *testing.T) {
+	var input, want strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&input, "[[agents]]\nkey='agent%d'\nx = 0 # x\ny=0\n", i)
+		fmt.Fprintf(&want, "[[agents]]\nkey='agent%d'\nx = 1 # x\ny=2\n", i)
+	}
+	check(t, []editCase{{"multiple settings", input.String(), func(d doc) {
+		for _, row := range d["agents"].([]doc) {
+			row["x"], row["y"] = 1, 2
+		}
+	}, want.String()}})
 }

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BurntSushi/toml"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
@@ -125,7 +125,7 @@ func (r Rules) editValue(line []byte, key keyPath, b any) ([]byte, error) {
 	switch b.(type) {
 	case table, []table, []any:
 		var raw table
-		if _, err := toml.Decode("x = "+string(line[start:end]), &raw); err != nil {
+		if err := toml.Unmarshal(append([]byte("x = "), line[start:end]...), &raw); err != nil {
 			return nil, err
 		}
 		b = r.spell(key, raw["x"], b)
