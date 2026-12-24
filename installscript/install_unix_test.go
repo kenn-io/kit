@@ -199,6 +199,20 @@ func TestShellRejectsBrokenUpgrade(t *testing.T) {
 	assert.Contains(t, string(out), "fallback")
 }
 
+func TestShellRejectsEmptyUpgrade(t *testing.T) {
+	f := fixtureProgram(t, runtime.GOOS, runtime.GOARCH, nil)
+	f.rejectBrokenUpgrade(t, shell(t, sample))
+}
+
+func TestShellFallbackWithoutProgram(t *testing.T) {
+	f := fixtureProgram(t, runtime.GOOS, runtime.GOARCH, nil)
+	out, err := shell(t, allOptions).CombinedOutput()
+	require.Error(t, err)
+	assert.Contains(t, string(out), "fallback")
+	assert.Contains(t, string(out), "Missing or not executable: "+f.target)
+	assert.NotContains(t, string(out), "Installed sample")
+}
+
 func TestShellNotExecutable(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	bin := t.TempDir()

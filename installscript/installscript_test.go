@@ -199,6 +199,11 @@ func TestPowerShellRejectsBrokenUpgrade(t *testing.T) {
 	f.rejectBrokenUpgrade(t, powershell(t, renderPowerShell(t, sample)))
 }
 
+func TestPowerShellRejectsInvalidExecutable(t *testing.T) {
+	f := fixtureProgram(t, "windows", runtime.GOARCH, []byte{0, 1, 2, 3})
+	f.rejectBrokenUpgrade(t, powershell(t, renderPowerShell(t, sample)))
+}
+
 func (f installerFixture) rejectBrokenUpgrade(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	dir := filepath.Dir(f.target)
@@ -238,6 +243,15 @@ func fixture(t *testing.T, goos string, zipExtras ...string) installerFixture {
 
 func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installerFixture {
 	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	data, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	return fixtureProgram(t, goos, arch, data, zipExtras...)
+}
+
+func fixtureProgram(t *testing.T, goos, arch string, data []byte, zipExtras ...string) installerFixture {
+	t.Helper()
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
 	t.Setenv("SAMPLE_INSTALL_DIR", dir)
@@ -245,10 +259,6 @@ func fixtureArch(t *testing.T, goos, arch string, zipExtras ...string) installer
 	t.Setenv("SAMPLE_VERSION", "v1.2.3")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "1")
 	t.Setenv("SAMPLE_SKIP_CHECKSUM", "")
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	data, err := os.ReadFile(exe)
-	require.NoError(t, err)
 	var archive bytes.Buffer
 	name := "sample"
 	platform := goos + "_" + arch + ".tar.gz"
