@@ -285,6 +285,24 @@ func TestInsertions(t *testing.T) {
 	})
 }
 
+func TestDuplicateInAnotherRow(t *testing.T) {
+	const a = "[[agents]]\nkey='a'\nPort=1\nport=2\n"
+	const b = "[[agents]]\nkey='b'\nport=3\n"
+	check(t, []editCase{
+		{"change", a + b, func(d doc) { d["agents"].([]doc)[1]["port"] = 4 }, a + "[[agents]]\nkey='b'\nport=4\n"},
+		{"remove", b + a, func(d doc) {
+			rows := d["agents"].([]doc)
+			d["agents"] = rows[len(rows)-1:]
+		}, a},
+		{"add", a, func(d doc) {
+			rows := d["agents"].([]doc)
+			if len(rows) == 1 {
+				d["agents"] = append(rows, doc{"key": "b", "port": 3})
+			}
+		}, a + "[[agents]]\nkey = 'b'\nport = 3\n"},
+	})
+}
+
 func TestValueEdits(t *testing.T) {
 	const dates = "date = 1979-05-27, local = 1979-05-27T07:32:00, time = 07:32:00"
 	const duplicate = "[[agents]]\nkey='a'\nPort=1\nport=2\n"

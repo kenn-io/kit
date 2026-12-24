@@ -68,11 +68,11 @@ func Edit(data []byte, rules Rules, change func(doc map[string]any) error) ([]by
 	}
 	next, conflicts := rules.decode(values)
 	if len(conflicts) > 0 {
-		return nil, fmt.Errorf("the edit sets %s more than once with different capitalization", parser.Key(conflicts[0]))
+		return nil, fmt.Errorf("the edit sets %s more than once with different capitalization", parser.Key(conflicts[0].path))
 	}
-	for _, path := range duplicates {
-		if !equal(lookup(old, path), lookup(next, path)) {
-			return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(path))
+	for _, dup := range duplicates {
+		if !rules.preserveDuplicate(old, next, dup) {
+			return nil, fmt.Errorf("the file sets %s more than once with different capitalization", parser.Key(dup.path))
 		}
 	}
 	out, err := rules.editTOML(bytes.Clone(data), nil, old, next)
@@ -171,8 +171,54 @@ func (r Rules) name(base keyPath, k string) string {
 	return strings.ToLower(k)
 }
 
-func (r Rules) decode(raw table) (table, []keyPath) {
-	var duplicates []keyPath
+type duplicate struct {
+	path keyPath
+	rows []int // Innermost row first, recorded as copyRows returns.
+}
+
+func (r Rules) copyRows(path keyPath, rows []table, duplicates *[]duplicate) []table {
+	result := make([]table, len(rows))
+	for i, row := range rows {
+		start := len(*duplicates)
+		result[i] = table{}
+		r.merge(path, result[i], row, duplicates)
+		for j := start; j < len(*duplicates); j++ {
+			d := &(*duplicates)[j]
+			d.rows = append(d.rows, i)
+		}
+	}
+	return result
+}
+
+// Follow the same rows through the edit and record their new positions for
+// the final comparison with the decoded output.
+func (r Rules) preserveDuplicate(old, next table, dup duplicate) bool {
+	var a, b any = old, next
+	for i, k := range dup.path {
+		if rows, ok := a.([]table); ok {
+			updated, _ := b.([]table)
+			keys := r.RowKeys[strings.Join(dup.path[:i], ".")]
+			last := len(dup.rows) - 1
+			if last < 0 || dup.rows[last] >= len(rows) {
+				return false
+			}
+			j := slices.Index(matchRows(keys, rows, updated), dup.rows[last])
+			if j < 0 {
+				return false
+			}
+			a, b = rows[dup.rows[last]], updated[j]
+			dup.rows[last] = j
+			dup.rows = dup.rows[:last]
+		}
+		left, _ := a.(table)
+		right, _ := b.(table)
+		a, b = left[k], right[k]
+	}
+	return equal(a, b)
+}
+
+func (r Rules) decode(raw table) (table, []duplicate) {
+	var duplicates []duplicate
 	doc := table{}
 	r.merge(nil, doc, raw, &duplicates)
 	return doc, duplicates
@@ -180,7 +226,7 @@ func (r Rules) decode(raw table) (table, []keyPath) {
 
 // merge combines sections whose names differ only in case. It records settings
 // assigned more than once so Edit can refuse to change them.
-func (r Rules) merge(base keyPath, dst, src table, duplicates *[]keyPath) {
+func (r Rules) merge(base keyPath, dst, src table, duplicates *[]duplicate) {
 	for _, name := range slices.Sorted(maps.Keys(src)) {
 		k := r.name(base, name)
 		path := base.child(k)
@@ -199,20 +245,15 @@ func (r Rules) merge(base keyPath, dst, src table, duplicates *[]keyPath) {
 			v = r.copyValue(path, v, duplicates)
 		}
 		if _, exists := dst[k]; exists {
-			*duplicates = append(*duplicates, path)
+			*duplicates = append(*duplicates, duplicate{path: path})
 		}
 		dst[k] = v
 	}
 }
 
-func (r Rules) copyValue(path keyPath, v any, duplicates *[]keyPath) any {
+func (r Rules) copyValue(path keyPath, v any, duplicates *[]duplicate) any {
 	if rows, ok := asRows(v); ok {
-		result := make([]table, len(rows))
-		for i, row := range rows {
-			result[i] = table{}
-			r.merge(path, result[i], row, duplicates)
-		}
-		return result
+		return r.copyRows(path, rows, duplicates)
 	}
 	switch x := v.(type) {
 	case table:
@@ -291,7 +332,7 @@ func (r Rules) spell(path keyPath, raw, next any) any {
 		old := make([]table, len(rows))
 		for i, row := range rows {
 			old[i] = table{}
-			r.merge(path, old[i], row, new([]keyPath))
+			r.merge(path, old[i], row, new([]duplicate))
 		}
 		result := slices.Clone(v)
 		for i, j := range matchRows(r.RowKeys[strings.Join(path, ".")], old, v) {
