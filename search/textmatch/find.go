@@ -6,11 +6,16 @@ import (
 	"golang.org/x/text/cases"
 )
 
-// Find returns the first match as a half-open byte range in text.
-// A miss (including an empty query) returns start = -1. To continue,
-// keep text[resume:], append the next piece, and set atEOF on the last
-// piece. After a match resume is end. Ranges include the entire original
-// letter even when only part of its folded form matched.
+// Find returns the first match of query as the half-open byte range
+// text[start:end]. The range covers whole letters with their accents, even
+// when only part of a letter matched: s in "Maß" returns the range of ß.
+// On a miss, and for an empty query, start is -1 and end is meaningless.
+//
+// To search text that arrives in pieces, set atEOF only on the last one.
+// Until then Find leaves the final letter unread, because its accent may be in
+// the next piece. Keep text[resume:], append the next piece, and call Find
+// again. Offsets are relative to the text passed in that call. After a match
+// resume is end, which is where to look for the next one.
 func Find(text, query string, atEOF bool) (start, end, resume int) {
 	needle := Fold(query)
 	if needle == "" {

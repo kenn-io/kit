@@ -1,4 +1,6 @@
-// Package textmatchtest provides shared examples for search implementations.
+// Package textmatchtest lists the cases that every implementation of the
+// textmatch rule must pass, including searches that run in a database.
+// Implementations in other languages can read examples.json directly.
 package textmatchtest
 
 import (
@@ -18,7 +20,8 @@ type Example struct {
 	Match bool   `json:"match"`
 }
 
-// Examples varies the normalization of the query and text independently.
+// Examples returns each case in examples.json with the query and the text each
+// composed and decomposed.
 func Examples() []Example {
 	var examples, out []Example
 	if err := json.Unmarshal(data, &examples); err != nil {

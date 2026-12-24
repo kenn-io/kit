@@ -1,4 +1,18 @@
-// Package textmatch compares ordinary search text across scripts.
+// Package textmatch finds typed text in stored text when the two differ in
+// case, accents, or encoding.
+//
+// Case never matters. Latin and Greek letters match with or without accents,
+// ё matches е, ø matches o, đ matches d, ł matches l, and ß matches ss.
+// Full-width letters and digits match normal ones. Marks in other scripts
+// count, so か doesn't find がっこう and и doesn't find Зайка. Composed and
+// decomposed text give the same answer.
+//
+// A mark that never composes with its letter is matched as a separate
+// character: नमस finds नमस्ते, and क finds क़.
+//
+// Find locates a match in the original text, whole or read in pieces. Fold
+// returns a form that a database can store and search as a plain substring.
+// Both apply the same rule.
 package textmatch
 
 import (
@@ -11,7 +25,9 @@ import (
 	"golang.org/x/text/width"
 )
 
-// Fold returns the form to store and compare for substring searches.
+// Fold returns the form to store and compare for substring searches. Fold both
+// sides: text matches query when Fold(text) contains a nonempty Fold(query).
+// Offsets in the result don't apply to text; use Find for those.
 func Fold(text string) string {
 	var out strings.Builder
 	out.Grow(len(text))
