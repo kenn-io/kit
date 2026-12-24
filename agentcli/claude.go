@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -24,8 +25,21 @@ var claudeCapabilities = Capabilities{
 	DisableSessionStorage: true,
 }
 
+// outsideMention matches an @ mention of a path that can leave the working
+// folder: absolute, in the home folder, quoted, or with a parent step.
+var outsideMention = regexp.MustCompile(`(^|[^\w\\])@(["/\\~]|[A-Za-z]:|(?:\S*[/\\])?\.\.\B)`)
+
+// escapeMentions keeps Claude Code from sending a file that the prompt text
+// mentions, which it does even without tools. Mentions inside the working
+// folder stay as written: they look like code, such as @property, and the
+// agent can read those files anyway.
+func escapeMentions(text string) string {
+	return outsideMention.ReplaceAllString(text, `$1\@$2`)
+}
+
 func buildClaude(a *adapter, sessionID string, request Request) (Invocation, error) {
 	mode := request.Mode
+	request.Prompt.Text = escapeMentions(request.Prompt.Text)
 	args := a.base()
 	if err := validateClaudeRequest(mode, request); err != nil {
 		return Invocation{}, err

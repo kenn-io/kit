@@ -61,7 +61,8 @@ func buildCopilot(a *adapter, sessionID string, request Request) (Invocation, er
 		return Invocation{}, fmt.Errorf("build %s invocation: agent does not support prompt file arguments", Copilot)
 	}
 	if request.Prompt.Text != "" {
-		args = append(args, "--prompt", request.Prompt.Text)
+		// A separate value that starts with a dash would be read as options.
+		args = append(args, "--prompt="+request.Prompt.Text)
 	}
 	return Invocation{Argv: args}, nil
 }
