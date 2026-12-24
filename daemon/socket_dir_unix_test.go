@@ -13,7 +13,7 @@ import (
 )
 
 func TestHTTPClientRefusesSocketThatOthersCanPlant(t *testing.T) {
-	dir, err := os.MkdirTemp("", "kit-sock-") // Short enough for a socket path.
+	dir, err := os.MkdirTemp("", "kit-sock-") //nolint:usetesting // t.TempDir can be too long for a socket path.
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	endpoint := Endpoint{Network: NetworkUnix, Address: filepath.Join(dir, "d.sock")}

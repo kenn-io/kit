@@ -3,10 +3,11 @@
 package safefileio
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -16,7 +17,7 @@ func EnsurePrivateDir(path string) error {
 	if path == "" {
 		return errors.New("path is empty")
 	}
-	path = filepath.Clean(path) // Lstat follows a link before a slash.
+	path = withoutTrailingSlash(path)
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symlink", path)
@@ -74,6 +75,15 @@ func EnsurePrivateDir(path string) error {
 	return validateDirAccess(path)
 }
 
+// withoutTrailingSlash names the folder itself, because Lstat follows a link
+// before "/" or "/.". The rest of path stays: a link before ".." matters.
+func withoutTrailingSlash(path string) string {
+	for len(path) > 1 && (strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.")) {
+		path = strings.TrimSuffix(strings.TrimSuffix(path, "."), "/")
+	}
+	return cmp.Or(path, "/")
+}
+
 // EnsurePrivateDirShallow creates and secures path like EnsurePrivateDir.
 func EnsurePrivateDirShallow(path string) error {
 	return EnsurePrivateDir(path)
@@ -85,7 +95,7 @@ func ValidatePrivateDir(path string) error {
 	if path == "" {
 		return errors.New("path is empty")
 	}
-	path = filepath.Clean(path) // Lstat follows a link before a slash.
+	path = withoutTrailingSlash(path)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
