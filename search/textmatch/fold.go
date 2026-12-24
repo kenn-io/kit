@@ -45,7 +45,8 @@ func Fold(text string) string {
 func next(s string, eof bool, fold cases.Caser) (string, int) {
 	if s[0] < utf8.RuneSelf && (len(s) > 1 && s[1] < utf8.RuneSelf || len(s) == 1 && eof) {
 		if s[0] >= 'A' && s[0] <= 'Z' {
-			return string(s[0] + 32), 1
+			i := s[0] - 'A'
+			return "abcdefghijklmnopqrstuvwxyz"[i : i+1], 1
 		}
 		return s[:1], 1
 	}
@@ -56,7 +57,7 @@ func next(s string, eof bool, fold cases.Caser) (string, int) {
 			return "", 0
 		}
 		r, size := utf8.DecodeRuneInString(s[n:])
-		if !unicode.Is(unicode.Mn, r) {
+		if !unicode.Is(unicode.M, r) {
 			break
 		}
 		n += size

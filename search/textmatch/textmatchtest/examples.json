@@ -22,6 +22,7 @@
   {"query":"й","text":"Зайка","match":true},
   {"query":"q","text":"q́","match":true},
   {"query":"नमस","text":"नमस्ते","match":true},
+  {"query":"ಕೊ","text":"ಕೊ","match":true},
   {"query":"s","text":"Maß","match":true},
   {"query":"か","text":"がっこう","match":false},
   {"query":"が","text":"かぎ","match":false},
