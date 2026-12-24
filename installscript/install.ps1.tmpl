@@ -142,7 +142,6 @@ function Install-{{.Name}} {
     }
 
     $installDirectory = Get-InstallDirectory
-    if ($installDirectory.Contains(';')) { throw "Install directory cannot contain ';': $installDirectory" }
     $installDirectory = (New-Item -ItemType Directory -Path $installDirectory -Force).FullName
     $destination = Join-Path $installDirectory $binaryName
     if (Test-Path -LiteralPath $destination -PathType Container) {

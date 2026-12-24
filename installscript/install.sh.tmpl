@@ -151,7 +151,7 @@ install_release() {
     else
 {{end}}        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
 {{if .Unix.GitBash}}    fi
-{{end}}    [ -f "$program" ] && [ ! -L "$program" ] || return 1
+{{end}}    [ -f "$program" ] || return 1
     chmod +x "$program" || return 1
 {{if .Unix.Verify}}    verify || return 1
 {{end}}    if ! mkdir -p "$install_dir" 2>/dev/null{{if not .Unix.UserOnly}} && ! sudo mkdir -p "$install_dir"{{end}}; then

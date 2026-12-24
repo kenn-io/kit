@@ -7,9 +7,7 @@ import (
 	"bytes"
 	_ "embed"
 	"errors"
-	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"text/template"
 
@@ -61,16 +59,8 @@ func Render(data []byte) (unix, windows []byte, err error) {
 	if !errors.Is(dec.Decode(new(yaml.Node)), io.EOF) {
 		return nil, nil, errors.New("settings must be a single YAML document")
 	}
-	if !regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`).MatchString(s.Name) || !regexp.MustCompile(`^[\w.-]+/[\w.-]+$`).MatchString(s.Repo) {
-		return nil, nil, errors.New("name must use only letters, digits, and underscores and not start with a digit, and repo must be owner/repository")
-	}
-	if strings.TrimSpace(s.URL) == "" {
-		return nil, nil, errors.New("url is required")
-	}
-	switch s.Unix.Checksum {
-	case "", "required", "skippable", "optional", "none":
-	default:
-		return nil, nil, fmt.Errorf("unknown unix.checksum %q; use required, skippable, optional, or none", s.Unix.Checksum)
+	if s.Name == "" || s.Repo == "" || strings.TrimSpace(s.URL) == "" {
+		return nil, nil, errors.New("name, repo, and url are required")
 	}
 	render := func(name, source string) ([]byte, error) {
 		tmpl, err := template.New(name).Parse(source)
