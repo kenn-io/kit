@@ -194,16 +194,24 @@ func TestInstallScriptsCheckReportsDrift(t *testing.T) {
 	args := []string{"install-scripts", "-config", path}
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, runCLI(args, &stdout, &stderr), stderr.String())
-	for _, name := range []string{"install.sh", "install.ps1"} {
+	args = append(args, "-check")
+	convert := func(name string) {
+		t.Helper()
 		file := filepath.Join(dir, name)
 		data, err := os.ReadFile(file)
 		require.NoError(t, err)
 		require.NotEmpty(t, data)
 		require.NoError(t, os.WriteFile(file, bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n")), 0o600))
 	}
-	args = append(args, "-check")
-	require.Equal(t, 0, runCLI(args, &stdout, &stderr), stderr.String())
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "install.ps1"), []byte("stale"), 0o600))
+	ps := filepath.Join(dir, "install.ps1")
+	require.NoError(t, os.WriteFile(ps, []byte("stale"), 0o600))
 	assert.Equal(t, 1, runCLI(args, &stdout, &stderr))
 	assert.Contains(t, stderr.String(), "install.ps1")
+	stderr.Reset()
+	require.Equal(t, 0, runCLI(args[:len(args)-1], &stdout, &stderr), stderr.String())
+	convert("install.ps1")
+	require.Equal(t, 0, runCLI(args, &stdout, &stderr), stderr.String())
+	convert("install.sh")
+	assert.Equal(t, 1, runCLI(args, &stdout, &stderr))
+	assert.Contains(t, stderr.String(), "install.sh")
 }

@@ -149,6 +149,9 @@ function Install-{{.Name}} {
         throw "Cannot install: $destination is a directory. Move or delete it, then try again."
     }
     $architecture = Get-Architecture
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    }
     $version = Get-LatestVersion
 {{if .PinnedRelease}}    if ($version -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
         throw "Expected vX.Y.Z, got $version"
@@ -189,9 +192,6 @@ function Install-{{.Name}} {
         Assert-ZipLayout -Path $archive
         [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $temporaryDirectory)
         $source = Join-Path $temporaryDirectory $binaryName
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-            throw "The release archive does not contain $binaryName"
-        }
 
 {{if .Windows.Verify}}        # Check the downloaded $source, release $version, before it is installed. Throw to reject it.
 {{.Windows.Verify}}
@@ -212,8 +212,8 @@ function Install-{{.Name}} {
         }
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
-        Get-ChildItem -LiteralPath $installDirectory -Filter '.{{.Name}}-install-*.exe.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^\.{{.Name}}-install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe\.old$' } |
+        Get-ChildItem -LiteralPath $installDirectory -Filter '.{{.Name}}-*.old' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\.{{.Name}}-(?:[0-9a-f]{8}|install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' } |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
 {{if .Windows.AfterUpgrade}}        if ($previous -and [IO.File]::Exists($previous)) {

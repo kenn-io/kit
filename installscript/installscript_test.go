@@ -74,7 +74,7 @@ type installerFixture struct {
 	home, target, sums, filename string
 }
 
-func fixture(t *testing.T, windows bool) installerFixture {
+func fixture(t *testing.T, goos string) installerFixture {
 	t.Helper()
 	home := hometest.Isolate(t)
 	dir := filepath.Join(home, "user's bin")
@@ -88,8 +88,8 @@ func fixture(t *testing.T, windows bool) installerFixture {
 	require.NoError(t, err)
 	var archive bytes.Buffer
 	name := "sample"
-	platform := runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
-	if windows {
+	platform := goos + "_" + runtime.GOARCH + ".tar.gz"
+	if goos == "windows" {
 		name += ".exe"
 		platform = "windows_" + runtime.GOARCH + ".zip"
 		z := zip.NewWriter(&archive)

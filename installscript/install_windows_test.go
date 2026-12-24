@@ -21,11 +21,20 @@ func powershell(t *testing.T, settings string) *exec.Cmd {
 }
 
 func TestPowerShellUpgrade(t *testing.T) {
-	f := fixture(t, true)
+	f := fixture(t, "windows")
+	dir := filepath.Dir(f.target)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	backup := filepath.Join(dir, ".sample-deadbeef.old")
+	other := filepath.Join(dir, ".sample-keepthis.old")
+	for _, path := range []string{backup, other} {
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+	}
 	f.upgrade(t, func() *exec.Cmd { return powershell(t, allOptions) })
+	require.NoFileExists(t, backup)
+	require.FileExists(t, other)
 }
 
 func TestPowerShellClash(t *testing.T) {
-	f := fixture(t, true)
+	f := fixture(t, "windows")
 	f.clash(t, powershell(t, sample))
 }

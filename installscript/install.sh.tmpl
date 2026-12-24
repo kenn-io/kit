@@ -142,9 +142,8 @@ install_release() {
     $sudo cp "$program" "$staged" || return 1
     $sudo chmod 755 "$staged" || return 1
     if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
-        $sudo codesign -f -s - "$staged" || return 1
+        $sudo codesign -s - "$staged" >/dev/null 2>&1 || true
     fi
-    [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     $sudo mv -f "$staged" "$dest" || return 1
     staged=
 }

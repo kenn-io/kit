@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ func shell(t *testing.T, settings string, args ...string) *exec.Cmd {
 }
 
 func TestShellUpgrade(t *testing.T) {
-	f := fixture(t, false)
+	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
 	f.upgrade(t, func() *exec.Cmd { return shell(t, sample) })
@@ -50,12 +51,12 @@ func TestShellUpgrade(t *testing.T) {
 func TestShellOptions(t *testing.T) {
 	out, err := shell(t, allOptions, "-n").CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	f := fixture(t, false)
+	f := fixture(t, runtime.GOOS)
 	f.clash(t, shell(t, allOptions))
 }
 
 func TestShellProfiles(t *testing.T) {
-	f := fixture(t, false)
+	f := fixture(t, runtime.GOOS)
 	t.Setenv("ZDOTDIR", f.home)
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
 	require.NoError(t, os.WriteFile(f.sums, nil, 0o600))
@@ -78,4 +79,37 @@ func TestShellProfiles(t *testing.T) {
 			assert.Contains(t, string(data), f.home)
 		})
 	}
+}
+
+func TestShellPreservesSignedBinary(t *testing.T) {
+	f := fixture(t, "darwin")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "uname"), []byte(`#!/bin/sh
+case "$1" in
+    -s) echo Darwin ;;
+    -m) echo `+runtime.GOARCH+` ;;
+esac
+`), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codesign"), []byte(`#!/bin/sh
+for arg do
+    if [ "$arg" = -f ]; then force=yes; fi
+    file=$arg
+done
+if [ "$force" = yes ]; then echo replaced > "$file"; fi
+touch "$HOME/signing-attempt"
+echo "already signed" >&2
+exit 1
+`), 0o755))
+	out, err := shell(t, sample).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.NotContains(t, string(out), "already signed")
+	assert.FileExists(t, filepath.Join(f.home, "signing-attempt"))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	want, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	got, err := os.ReadFile(f.target)
+	require.NoError(t, err)
+	assert.True(t, bytes.Equal(want, got))
 }

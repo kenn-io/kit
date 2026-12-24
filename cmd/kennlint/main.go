@@ -203,7 +203,7 @@ func runConfig(args []string, stdout, stderr io.Writer) error {
 		_, err := stdout.Write(rendered)
 		return err
 	}
-	return generatedFile(stdout, *outPath, rendered, *check, 0o644, fmt.Errorf("%w; run kennlint config to regenerate it from %s", errDrift, *overlayPath))
+	return generatedFile(stdout, *outPath, rendered, *check, true, 0o644, fmt.Errorf("%w; run kennlint config to regenerate it from %s", errDrift, *overlayPath))
 }
 
 func runInstallScripts(args []string, stdout, stderr io.Writer) error {
@@ -227,20 +227,23 @@ func runInstallScripts(args []string, stdout, stderr io.Writer) error {
 	}
 	dir := filepath.Dir(*path)
 	drift := fmt.Errorf("installer is out of date; run kennlint install-scripts -config %s to regenerate it", *path)
-	if err := generatedFile(stdout, filepath.Join(dir, "install.sh"), unix, *check, 0o755, drift, atomicfile.WithPreserveMode()); err != nil {
+	if err := generatedFile(stdout, filepath.Join(dir, "install.sh"), unix, *check, false, 0o755, drift, atomicfile.WithPreserveMode()); err != nil {
 		return err
 	}
-	return generatedFile(stdout, filepath.Join(dir, "install.ps1"), windows, *check, 0o644, drift, atomicfile.WithPreserveMode())
+	return generatedFile(stdout, filepath.Join(dir, "install.ps1"), windows, *check, true, 0o644, drift, atomicfile.WithPreserveMode())
 }
 
-func generatedFile(stdout io.Writer, path string, rendered []byte, check bool, mode fs.FileMode, drift error, opts ...atomicfile.Option) error {
+func generatedFile(stdout io.Writer, path string, rendered []byte, check, allowCRLF bool, mode fs.FileMode, drift error, opts ...atomicfile.Option) error {
 	if check {
 		current, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", path, err)
 		}
-		// Git can check the file out with CRLF line endings.
-		if !bytes.Equal(bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n")), rendered) {
+		// Shell scripts need LF even on a CRLF checkout.
+		if allowCRLF {
+			current = bytes.ReplaceAll(current, []byte("\r\n"), []byte("\n"))
+		}
+		if !bytes.Equal(current, rendered) {
 			return fmt.Errorf("%s: %w", path, drift)
 		}
 		return nil
