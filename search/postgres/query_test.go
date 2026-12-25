@@ -102,3 +102,16 @@ func TestBuildersRejectAPlaceholderArgumentMismatch(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "source predicate has 0 placeholders and 1 args")
 }
+
+func TestContainsBindsOnlyPlaceholdersWithCustomFold(t *testing.T) {
+	stripQuestionMarks := func(expr string) string { return "translate(" + expr + ", '?', '')" }
+	contains := postgres.Contains("d.body", "alpha", stripQuestionMarks)
+	q, err := postgres.BuildLexical(postgres.LexicalRequest{
+		Mapping: postgres.LexicalMapping{SourceTable: "docs", SourceKey: "id", Vector: "d.body_tsv"},
+		Config:  "simple", Query: postgres.QueryPlain, Text: "alpha",
+		SourcePredicate: contains, CandidateLimit: 1,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, q.SQL, "translate($3::text, '?', '')")
+	assert.Equal(t, []any{"alpha"}, contains.Args)
+}

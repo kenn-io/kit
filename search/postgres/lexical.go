@@ -223,5 +223,5 @@ func Contains(column, word string, fold func(string) string) sqlquery.Predicate 
 	if fold != nil {
 		column, value = fold(column), fold(value)
 	}
-	return sqlquery.Predicate{SQL: "strpos(" + column + ", " + value + ") > 0", Args: slices.Repeat([]any{word}, strings.Count(value, "?"))}
+	return sqlquery.Predicate{SQL: "strpos(" + column + ", " + value + ") > 0", Args: slices.Repeat([]any{word}, strings.Count(value, "?::text"))}
 }
