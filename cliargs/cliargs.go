@@ -18,11 +18,15 @@ const HelpOnlyAnnotation = "cliargsHelpOnly"
 // A command that sets no Args takes none: an extra word fails with an error
 // naming it. A command that takes words must set Args, such as
 // cobra.ArbitraryArgs if it checks them itself. This includes a command with
-// DisableFlagParsing that passes its arguments on.
+// DisableFlagParsing that passes its arguments on. Under a command with
+// subcommands, the error also lists close subcommand names.
 //
 // Cobra prints help and succeeds when a group with no action is given an
 // unknown subcommand, so RefuseExtra gives each such group a help action and
-// an Args check that reports the word, with any close subcommand names.
+// an Args check that reports the word. A bare group therefore now runs
+// persistent pre-run hooks and required-flag checks. A hook that can fail
+// should return nil for commands marked with HelpOnlyAnnotation; required
+// persistent flags still apply.
 //
 // A root with subcommands is left as is, because Cobra already reports its
 // unknown commands, and so is the help command.
@@ -48,8 +52,13 @@ func refuseExtra(cmd *cobra.Command) {
 		cmd.Args = unknownSubcommand
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	}
-	if cmd.Args == nil && (cmd.HasParent() || !cmd.HasSubCommands()) {
-		cmd.Args = cobra.NoArgs
+	if cmd.Args == nil {
+		switch {
+		case !cmd.HasSubCommands():
+			cmd.Args = cobra.NoArgs
+		case cmd.HasParent():
+			cmd.Args = unknownSubcommand
+		}
 	}
 	for _, child := range cmd.Commands() {
 		refuseExtra(child)

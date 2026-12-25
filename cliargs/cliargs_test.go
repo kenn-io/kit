@@ -24,6 +24,8 @@ func TestRefuseExtra(t *testing.T) {
 		{args: "community list", wantRan: "list"},
 		{args: "community lst", wantErr: "unknown command \"lst\" for \"tool community\"\n\nDid you mean this?\n\tlist"},
 		{args: "community zzz", wantErr: `unknown command "zzz" for "tool community"`},
+		{args: "remote", wantRan: "remote"},
+		{args: "remote ad", wantErr: "unknown command \"ad\" for \"tool remote\"\n\nDid you mean this?\n\tadd"},
 		{args: "completion bsh", wantErr: "unknown command \"bsh\" for \"tool completion\"\n\nDid you mean this?\n\tbash\n\tfish\n\tzsh"},
 		{args: "help community list"},
 		{args: "puase", wantErr: "unknown command \"puase\" for \"tool\"\n\nDid you mean this?\n\tpause\n"},
@@ -37,7 +39,9 @@ func TestRefuseExtra(t *testing.T) {
 			root := &cobra.Command{Use: "tool", SilenceUsage: true, SilenceErrors: true}
 			community := &cobra.Command{Use: "community"}
 			community.AddCommand(&cobra.Command{Use: "list", Run: record})
-			root.AddCommand(community,
+			remote := &cobra.Command{Use: "remote", Run: record}
+			remote.AddCommand(&cobra.Command{Use: "add", Run: record})
+			root.AddCommand(community, remote,
 				&cobra.Command{Use: "pause", Run: record},
 				&cobra.Command{Use: "show", Args: cobra.ArbitraryArgs, Run: record})
 			// Some tools create help early to group or document it.
