@@ -56,7 +56,7 @@ behavior, or provider workflows live here.
   system, and `pathresolve` canonicalizes paths for containment checks.
 - **Stop a program and everything it started.** [`processtree`](processtree/)
   runs a command so that canceling or timing out also stops its helper
-  programs, and returns within a set time even if one holds the output open.
+  programs, and returns within a time you set even if one holds the output open.
 - **Keep JSON numbers exact.** [`jsonexact`](jsonexact/) preserves numeric
   literals decoded into `any` without rounding IDs through `float64`.
 - **Work with time.** `civiltime` gives the instants that make

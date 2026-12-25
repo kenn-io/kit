@@ -1,18 +1,16 @@
 // Package processtree stops a program together with everything it started.
 //
-// [Run] runs a command and stops its process tree when the context ends: a
-// Job Object on Windows, a process group on Linux and macOS. A [Tree] gives a
-// caller that starts and waits on its own the same containment.
+// [Run] runs a command and stops its process tree when the context is done.
+// Use [Tree] to start, wait for, and stop the command yourself. The tree is a
+// Job Object on Windows and a process group on Linux and macOS, where a helper
+// that moves to its own process group is not stopped.
 //
 // After a cancel, Run returns within [Options.Grace] plus cmd.WaitDelay. A
-// zero WaitDelay sets no bound: a helper that holds the output open after the
-// program exited can block Run past the cancel. A zero Grace kills at once.
+// zero Grace kills at once. A zero WaitDelay sets no bound, so a helper that
+// holds the output open can block Run past the cancel.
 //
 // Send output to cmd.Stdout and cmd.Stderr, not to StdoutPipe or StderrPipe,
 // which WaitDelay does not reliably close.
-//
-// On Linux and macOS, a helper that moves to its own process group is not
-// stopped.
 package processtree
 
 import (
@@ -21,15 +19,14 @@ import (
 	"time"
 )
 
-// Tree owns platform process-tree containment for one command.
+// Tree is one command and the processes it starts.
 type Tree struct {
 	cmd      *exec.Cmd
 	platform platformTree
 }
 
-// New prepares cmd for a race-free contained start where the platform
-// supports it. Callers must call Close whenever New succeeds, including when
-// Start returns an error.
+// New prepares cmd to start in its own process tree, changing cmd.SysProcAttr.
+// Call Close whenever New succeeds, even if Start fails.
 func New(cmd *exec.Cmd) (*Tree, error) {
 	platform, err := newPlatformTree(cmd)
 	if err != nil {
@@ -38,26 +35,24 @@ func New(cmd *exec.Cmd) (*Tree, error) {
 	return &Tree{cmd: cmd, platform: platform}, nil
 }
 
-// Start starts the prepared command and establishes its containment before it
-// can spawn descendants.
+// Start starts the command, placing it in the tree before it can start other
+// processes.
 func (t *Tree) Start() error {
 	return t.platform.start(t.cmd)
 }
 
-// Wait waits for the direct process and its configured I/O copying to finish.
+// Wait is cmd.Wait. It does not wait for the rest of the tree.
 func (t *Tree) Wait() error {
 	return t.cmd.Wait()
 }
 
-// Alive reports whether any process in the contained tree is still running,
-// including descendants that outlived the direct process. A process that
-// escaped containment does not count.
+// Alive reports whether any process in the tree is still running, even if the
+// command itself has exited.
 func (t *Tree) Alive() bool {
 	return t.platform.alive(t.cmd)
 }
 
-// Close releases the platform containment resources. On platforms whose
-// containment is kill-on-close, any remaining descendants are terminated.
+// Close kills whatever is still running in the tree and releases its resources.
 func (t *Tree) Close() error {
 	return t.platform.close()
 }
@@ -67,7 +62,9 @@ func (t *Tree) release() error {
 	return t.platform.release()
 }
 
-// TerminateWithGrace terminates the contained process tree after grace.
+// TerminateWithGrace sends the tree SIGTERM, waits up to grace for it to end,
+// then kills what is left. Windows sends no signal, so the tree gets grace to
+// end by itself.
 func (t *Tree) TerminateWithGrace(grace time.Duration) error {
 	return terminateWithGrace(
 		func() error { return t.platform.terminate(t.cmd) },

@@ -10,22 +10,20 @@ import (
 
 // Options changes how [Run] stops a command's process tree.
 type Options struct {
-	// Grace is how long a canceled program has to end after being asked,
-	// before it is killed. Windows has no way to ask, so it kills at once.
+	// Grace is how long a canceled process tree has to end after SIGTERM
+	// before it is killed. Windows ignores it and kills at once.
 	Grace time.Duration
-	// LeaveRunning keeps what the program leaves behind when it ends without
-	// ctx being done, such as a background service. Canceling still stops
-	// everything.
+	// LeaveRunning keeps what the program leaves behind, such as a background
+	// service, unless ctx is done.
 	LeaveRunning bool
 }
 
-// Run is cmd.Run, except that ctx ending stops the program and everything it
-// started, and that what is still running when the program ends is stopped
-// unless opts.LeaveRunning is set. cmd must come from
-// consolewindow.CommandContext or exec.CommandContext with the same ctx. Run
-// replaces cmd.Cancel; the caller sets cmd.WaitDelay to bound the wait for
-// held output. The error is the one cmd.Run would return, including
-// [exec.ErrWaitDelay], joined with any cleanup error.
+// Run is like cmd.Run, but stops the whole process tree when ctx is done, and
+// stops whatever the program leaves running unless opts.LeaveRunning is set.
+//
+// Create cmd with consolewindow.CommandContext or [exec.CommandContext] and the
+// same ctx. Run replaces cmd.Cancel. It returns the error cmd.Run would,
+// including [exec.ErrWaitDelay], joined with any cleanup error.
 func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	tree, err := New(cmd)
 	if err != nil {
