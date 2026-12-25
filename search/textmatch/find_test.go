@@ -1,6 +1,7 @@
 package textmatch_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -96,6 +97,25 @@ func TestFoldRunes(t *testing.T) {
 	}
 }
 
+func TestFindLongQuery(t *testing.T) {
+	const word = "ошибка "
+	query := strings.Repeat(word, 20) + "Maß"
+	// The words before the match share its beginning, and its last letter folds
+	// to more than one byte.
+	for _, lead := range []int{0, 1, 7, 19, 20, 21, 50} {
+		before := strings.Repeat(word, lead)
+		text := before + query + "e\u0301" + strings.Repeat(word, 50)
+		for _, q := range []string{query, query[:len(query)-len("ß")] + "s"} {
+			start, end, resume := textmatch.Find(text, q, true)
+			want := len(before + query)
+			require.Equal(t, []int{len(before), want, want}, []int{start, end, resume}, "lead %d, %q", lead, q)
+		}
+		start, _, resume := textmatch.Find(before+query[:len(word)*20], query, false)
+		require.Equal(t, -1, start, "lead %d", lead)
+		require.Equal(t, len(before), resume, "lead %d", lead)
+	}
+}
+
 func BenchmarkFind(b *testing.B) {
 	const size = 1 << 20
 	const line = "В журнале нет новых сообщений. Η αναζήτηση ολοκληρώθηκε. 検索結果がありません。 Straße für Fußgänger.\n"
@@ -130,6 +150,32 @@ func BenchmarkFind(b *testing.B) {
 							}
 						}
 					}
+				}
+			})
+		}
+	}
+
+	// One call over text that ends with a long message, so a query is read to
+	// the end and MB/s shows whether its length slows the search.
+	var message strings.Builder
+	for i := 0; message.Len() < 4000; i++ {
+		fmt.Fprintf(&message, "error %d: connection refused. ", i)
+	}
+	text := strings.Repeat(line, size/len(line)) + message.String()
+	for _, n := range []int{10, 100, 1000, 4000} {
+		match := text[len(text)-n:]
+		for _, tc := range []struct {
+			name, query string
+			found       bool
+		}{
+			{"match", match, true},
+			{"absent", match[:n-1] + "!", false},
+		} {
+			b.Run(fmt.Sprintf("Long/%d/%s", n, tc.name), func(b *testing.B) {
+				b.SetBytes(int64(len(text)))
+				for b.Loop() {
+					start, _, _ := textmatch.Find(text, tc.query, true)
+					require.Equal(b, tc.found, start >= 0)
 				}
 			})
 		}

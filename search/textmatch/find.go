@@ -1,10 +1,6 @@
 package textmatch
 
-import (
-	"bytes"
-
-	"golang.org/x/text/cases"
-)
+import "golang.org/x/text/cases"
 
 // Find returns the first match of query as the half-open byte range
 // text[start:end]. The range covers whole letters with their accents, even
@@ -17,40 +13,59 @@ import (
 // again. Offsets are relative to the text passed in that call. After a match
 // resume is end, which is where to look for the next one.
 func Find(text, query string, atEOF bool) (start, end, resume int) {
-	needle := []byte(Fold(query))
+	needle := Fold(query)
 	if len(needle) == 0 {
 		return -1, 0, len(text)
 	}
 	fold := cases.Fold()
-	tail := make([]byte, 0, 64)
-	// Each folded byte points back to the start of its source segment.
-	origins := make([]int, 0, 64)
+	// Knuth-Morris-Pratt reads each folded byte once, so a longer query doesn't
+	// make the text slower to search.
+	var short [64]int
+	table := short[:]
+	if 2*len(needle) > len(short) {
+		table = make([]int, 2*len(needle))
+	}
+	// border[i] is the longest shorter prefix of needle that ends needle[:i+1].
+	// origins is a ring of where each of the last len(needle) bytes came from:
+	// the start of its source segment.
+	border, origins := table[:len(needle)], table[len(needle):2*len(needle)]
+	for i, k := 1, 0; i < len(needle); i++ {
+		for k > 0 && needle[i] != needle[k] {
+			k = border[k-1]
+		}
+		if needle[i] == needle[k] {
+			k++
+		}
+		border[i] = k
+	}
+	// matched counts the bytes of needle that end the text read so far, and
+	// slot is the oldest place in origins.
+	matched, slot := 0, 0
 	pos := 0
 	for pos < len(text) {
 		part, n := next(text[pos:], atEOF, fold)
 		if n == 0 {
 			break
 		}
-		tail = append(tail, part...)
-		for range len(part) {
-			origins = append(origins, pos)
+		for i := range len(part) {
+			origins[slot] = pos
+			if slot++; slot == len(needle) {
+				slot = 0
+			}
+			for matched > 0 && part[i] != needle[matched] {
+				matched = border[matched-1]
+			}
+			if part[i] == needle[matched] {
+				matched++
+			}
+			if matched == len(needle) {
+				return origins[slot], pos + n, pos + n
+			}
 		}
 		pos += n
-		if len(tail) < len(needle) {
-			continue
-		}
-		if i := bytes.Index(tail, needle); i >= 0 {
-			return origins[i], pos, pos
-		}
-		// Only a suffix shorter than the query can still match.
-		drop := len(tail) - len(needle) + 1
-		tail = tail[:copy(tail, tail[drop:])]
-		origins = origins[:copy(origins, origins[drop:])]
 	}
-	for i := range tail {
-		if bytes.HasPrefix(needle, tail[i:]) {
-			return -1, 0, origins[i]
-		}
+	if matched > 0 {
+		return -1, 0, origins[(slot-matched+len(needle))%len(needle)]
 	}
 	return -1, 0, pos
 }
