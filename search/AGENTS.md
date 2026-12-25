@@ -33,8 +33,10 @@ execution-plan framework or an ORM.
 - `Contains` in `sqlitefts` and `postgres` scans every eligible row. Callers
   choose the matching; ordinary text uses `textmatch`.
 - `fold` receives SQL expressions, so `textmatch.Fold` can't be passed as it.
-  Store `Fold(text)` and search it for `Fold(word)` with a nil `fold`, or
-  register `Fold` as a SQL function and have `fold` call it.
+  On PostgreSQL pass `postgres.Fold`; a stored function takes its body from
+  `postgres.FoldBody`. With `sqlitefts`, store `Fold(text)` and search it for
+  `Fold(word)` with a nil `fold`, or register `Fold` as a SQL function and have
+  `fold` call it.
 
 ## Matching rule
 
@@ -51,6 +53,8 @@ execution-plan framework or an ORM.
 - A mark that never composes with its letter matches as plain text does: `नमस`
   finds "नमस्ते", and `क` finds "क़". Keep this, so a word matches while it is
   being typed.
+- PostgreSQL's form of the rule is derived from `textmatch.Fold` when the
+  program runs. Never edit its SQL by hand.
 - Agent tool input and output ignore letter case only. Regex and exact searches
   match as typed. Do not use `textmatch` for any of these.
 

@@ -3,6 +3,7 @@ package postgres
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/search/sqlquery"
@@ -216,11 +217,16 @@ func tsQueryFunc(mode TextQuery, text, tsquery string) (string, error) {
 
 // Contains matches word literally anywhere in a trusted column expression.
 // A non-nil fold wraps both SQL expressions for case or accent matching.
-// It must use its argument exactly once.
+// It may repeat its argument.
 func Contains(column, word string, fold func(string) string) sqlquery.Predicate {
-	value := "?::text"
+	value, own := "?::text", 0
 	if fold != nil {
-		column, value = fold(column), fold(value)
+		column, value, own = fold(column), fold(value), placeholderCount(fold("NULL::text"))
 	}
-	return sqlquery.Predicate{SQL: "strpos(" + column + ", " + value + ") > 0", Args: []any{word}}
+	return sqlquery.Predicate{SQL: "strpos(" + column + ", " + value + ") > 0", Args: slices.Repeat([]any{word}, placeholderCount(value)-own)}
+}
+
+func placeholderCount(fragment string) int {
+	_, n := RebasePlaceholders(fragment, 0)
+	return n
 }
