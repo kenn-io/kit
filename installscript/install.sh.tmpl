@@ -294,9 +294,7 @@ main() {
     resolve_install_dir
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
-{{if .Unix.AfterUpgrade}}    replaced=
-    if [ -f "$dest" ]; then replaced=$dest; fi
-{{end}}    sudo=
+    sudo=
     pid= staged= tmpdir={{if .Unix.Fallback}} rejected={{end}}
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
@@ -311,7 +309,7 @@ INSTALL_FAILURE
     [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed {{.Name}} in %s\n' "$install_dir"
     configure_path
-{{if .Unix.AfterUpgrade}}    if [ "$replaced" = "$dest" ] && pgrep -a -x "$binary" >/dev/null 2>&1; then
+{{if .Unix.AfterUpgrade}}    if pgrep -a -x "$binary" >/dev/null 2>&1; then
 {{range lines .Unix.AfterUpgrade}}        printf '%s\n' '{{.}}'
 {{end}}    fi
 {{end}}{{range lines .NextSteps}}    printf '%s\n' '{{.}}'
