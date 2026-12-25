@@ -23,10 +23,10 @@ const HelpOnlyAnnotation = "cliargsHelpOnly"
 //
 // Cobra prints help and succeeds when a group with no action is given an
 // unknown subcommand, so RefuseExtra gives each such group a help action and
-// an Args check that reports the word. A bare group therefore now runs
-// persistent pre-run hooks and required-flag checks. A hook that can fail
-// should return nil for commands marked with HelpOnlyAnnotation; required
-// persistent flags still apply.
+// an Args check that reports the word. Running such a group by itself to see its
+// help then runs persistent hooks and fails if a required flag is missing. A
+// hook that can fail should return nil for commands marked with
+// HelpOnlyAnnotation.
 //
 // A root with subcommands is left as is, because Cobra already reports its
 // unknown commands, and so is the help command.
