@@ -36,11 +36,14 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 			origins = append(origins, pos)
 		}
 		pos += n
-		if len(tail) < len(needle) {
-			continue
+		// Only a match ending in the new part hasn't been searched for.
+		from := max(0, len(tail)-len(part)-len(needle)+1)
+		if i := bytes.Index(tail[from:], needle); i >= 0 {
+			return origins[from+i], pos, pos
 		}
-		if i := bytes.Index(tail, needle); i >= 0 {
-			return origins[i], pos, pos
+		// Trimming at twice the query's length copies each byte at most once.
+		if len(tail) < 2*len(needle) {
+			continue
 		}
 		// Only a suffix shorter than the query can still match.
 		drop := len(tail) - len(needle) + 1

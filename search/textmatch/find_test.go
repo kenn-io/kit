@@ -1,6 +1,7 @@
 package textmatch_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -96,6 +97,25 @@ func TestFoldRunes(t *testing.T) {
 	}
 }
 
+func TestFindLongQuery(t *testing.T) {
+	const word = "ошибка "
+	query := strings.Repeat(word, 20) + "Maß"
+	// The words before the match share its beginning, and its last letter folds
+	// to more than one byte.
+	for _, lead := range []int{0, 1, 7, 19, 20, 21, 50} {
+		before := strings.Repeat(word, lead)
+		text := before + query + "e\u0301" + strings.Repeat(word, 50)
+		for _, q := range []string{query, query[:len(query)-len("ß")] + "s"} {
+			start, end, resume := textmatch.Find(text, q, true)
+			want := len(before + query)
+			require.Equal(t, []int{len(before), want, want}, []int{start, end, resume}, "lead %d, %q", lead, q)
+		}
+		start, _, resume := textmatch.Find(before+query[:len(word)*20], query, false)
+		require.Equal(t, -1, start, "lead %d", lead)
+		require.Equal(t, len(before), resume, "lead %d", lead)
+	}
+}
+
 func BenchmarkFind(b *testing.B) {
 	const size = 1 << 20
 	const line = "В журнале нет новых сообщений. Η αναζήτηση ολοκληρώθηκε. 検索結果がありません。 Straße für Fußgänger.\n"
@@ -130,6 +150,33 @@ func BenchmarkFind(b *testing.B) {
 							}
 						}
 					}
+				}
+			})
+		}
+	}
+
+	// One call over log lines that each begin like the queries do. A line's
+	// number ends it, so the last bytes occur once: the search reads all the
+	// text and MB/s shows whether the query's length slows it.
+	var log strings.Builder
+	for i := 0; log.Len() < size; i++ {
+		fmt.Fprintf(&log, "connection refused: error %d\n", i)
+	}
+	text := log.String()
+	for _, n := range []int{10, 100, 1000, 4000} {
+		match := text[len(text)-n:]
+		for _, tc := range []struct {
+			name, query string
+			found       bool
+		}{
+			{"match", match, true},
+			{"absent", match[:n-1] + "!", false},
+		} {
+			b.Run(fmt.Sprintf("Long/%d/%s", n, tc.name), func(b *testing.B) {
+				b.SetBytes(int64(len(text)))
+				for b.Loop() {
+					start, _, _ := textmatch.Find(text, tc.query, true)
+					require.Equal(b, tc.found, start >= 0)
 				}
 			})
 		}
