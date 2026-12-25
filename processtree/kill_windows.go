@@ -11,11 +11,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// KillOnCancel makes canceling cmd's context kill the program and what it
-// started. Call it before cmd.Start, on a cmd from [exec.CommandContext]. What
-// the program leaves after exiting by itself keeps running. A helper whose
-// parent exited before the cancel can be missed; [Run] has no such gap. It does
-// nothing to a command that has started a process.
+// KillOnCancel makes canceling cmd's context kill the program and its helpers.
+// Call it before Start, on a cmd from [exec.CommandContext]; on a started cmd
+// it does nothing. What the program leaves after exiting by itself keeps
+// running. Unlike [Run], it can miss a helper whose parent exited first.
 func KillOnCancel(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		return

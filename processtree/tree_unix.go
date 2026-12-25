@@ -13,10 +13,9 @@ type platformTree struct {
 	pgid int
 }
 
-// KillOnCancel makes canceling cmd's context kill its whole process group. Call
-// it before cmd.Start, on a cmd from [exec.CommandContext]. What the program
-// leaves after exiting by itself keeps running. It does nothing to a command
-// that has started a process.
+// KillOnCancel makes canceling cmd's context kill its process group. Call it
+// before Start, on a cmd from [exec.CommandContext]; on a started cmd it does
+// nothing. What the program leaves after exiting by itself keeps running.
 func KillOnCancel(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		return

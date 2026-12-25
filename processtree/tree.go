@@ -27,12 +27,11 @@ import (
 
 // Tree is one command and the processes it starts.
 //
-// The cancel that [exec.CommandContext] sets kills only the program. To stop
-// the whole tree, set cmd.Cancel to call Cancel, and set cmd.WaitDelay, before
-// Start. os/exec stops calling cmd.Cancel once the program exits. To reach
-// helpers left then, once Start succeeds also call Cancel from
-// [context.AfterFunc] until Wait returns, and let a running call finish before
-// Close. [Run] does this.
+// The cancel that [exec.CommandContext] sets kills only the program. Before
+// Start, set cmd.Cancel to call Cancel, and set cmd.WaitDelay. os/exec stops
+// calling it once the program exits. To reach helpers left then, also call
+// Cancel from [context.AfterFunc], from when Start succeeds until Wait returns,
+// and let a running call finish before Close. [Run] does this.
 type Tree struct {
 	cmd      *exec.Cmd
 	platform platformTree
@@ -94,8 +93,7 @@ func (t *Tree) TerminateWithGrace(grace time.Duration) error {
 }
 
 // Cancel is TerminateWithGrace for cmd.Cancel: it returns [os.ErrProcessDone]
-// when nothing was left to stop, so os/exec keeps the result of a program that
-// had already exited.
+// when nothing was left, so os/exec keeps an exited program's result.
 func (t *Tree) Cancel(grace time.Duration) error {
 	return terminateWithGrace(
 		func() error { return t.platform.terminate(t.cmd) },
