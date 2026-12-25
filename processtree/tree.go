@@ -28,16 +28,11 @@ import (
 // Tree is one command and the processes it starts.
 //
 // The cancel that [exec.CommandContext] sets kills only the program. To stop
-// the whole tree when a context ends, create cmd with exec.CommandContext, and
-// before Start set cmd.WaitDelay and set cmd.Cancel to return
-// [os.ErrProcessDone] when Alive reports false, and otherwise to call
-// TerminateWithGrace.
-//
-// os/exec stops calling cmd.Cancel once the program exits, so a context that
-// ends after that does not reach a helper, even one holding the output open. To
-// cover this, also run the same function with [context.AfterFunc] until Wait
-// returns, and let a call already running finish before Close. Or use [Run],
-// which does this.
+// the whole tree, set cmd.Cancel to call Cancel, and set cmd.WaitDelay, before
+// Start. os/exec stops calling cmd.Cancel once the program exits. To reach
+// helpers left then, once Start succeeds also call Cancel from
+// [context.AfterFunc] until Wait returns, and let a running call finish before
+// Close. [Run] does this.
 type Tree struct {
 	cmd      *exec.Cmd
 	platform platformTree
@@ -73,7 +68,7 @@ func (t *Tree) Alive() bool {
 }
 
 // Close kills whatever is still running in the tree and releases its resources.
-// Do not call Alive or TerminateWithGrace after Close.
+// Do not call Alive, Cancel, or TerminateWithGrace after Close.
 func (t *Tree) Close() error {
 	return t.platform.close()
 }
@@ -92,16 +87,16 @@ func (t *Tree) release() error {
 // would take the full grace, except on macOS when nothing in the group was
 // still running as the call began.
 func (t *Tree) TerminateWithGrace(grace time.Duration) error {
-	if err := t.cancel(grace); !errors.Is(err, os.ErrProcessDone) {
+	if err := t.Cancel(grace); !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
 	return nil
 }
 
-// cancel is TerminateWithGrace as cmd.Cancel wants it: it returns
-// [os.ErrProcessDone] when nothing was left to stop, so os/exec keeps the
-// result of a program that had already exited.
-func (t *Tree) cancel(grace time.Duration) error {
+// Cancel is TerminateWithGrace for cmd.Cancel: it returns [os.ErrProcessDone]
+// when nothing was left to stop, so os/exec keeps the result of a program that
+// had already exited.
+func (t *Tree) Cancel(grace time.Duration) error {
 	return terminateWithGrace(
 		func() error { return t.platform.terminate(t.cmd) },
 		func() bool { return t.platform.alive(t.cmd) },

@@ -61,6 +61,6 @@ func TestCancelReportsAnExitedProcessAsDone(t *testing.T) {
 	require.NoError(t, cmd.Start())
 	require.NoError(t, cmd.Wait())
 
-	require.ErrorIs(t, tree.cancel(time.Millisecond), os.ErrProcessDone)
+	require.ErrorIs(t, tree.Cancel(time.Millisecond), os.ErrProcessDone)
 	require.NoError(t, tree.TerminateWithGrace(time.Millisecond))
 }

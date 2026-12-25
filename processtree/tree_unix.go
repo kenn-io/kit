@@ -15,8 +15,12 @@ type platformTree struct {
 
 // KillOnCancel makes canceling cmd's context kill its whole process group. Call
 // it before cmd.Start, on a cmd from [exec.CommandContext]. What the program
-// leaves after exiting by itself keeps running.
+// leaves after exiting by itself keeps running. It does nothing to a command
+// that has started a process.
 func KillOnCancel(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		return
+	}
 	tree, _ := newPlatformTree(cmd) // It cannot fail here.
 	cmd.Cancel = func() error { return tree.kill(cmd) }
 }

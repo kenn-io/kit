@@ -14,12 +14,18 @@ import (
 // KillOnCancel makes canceling cmd's context kill the program and what it
 // started. Call it before cmd.Start, on a cmd from [exec.CommandContext]. What
 // the program leaves after exiting by itself keeps running. A helper whose
-// parent exited before the cancel can be missed; [Run] has no such gap.
+// parent exited before the cancel can be missed; [Run] has no such gap. It does
+// nothing to a command that has started a process.
 func KillOnCancel(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		return
+	}
 	cmd.Cancel = func() error {
-		// Stop descendants before the program. Starting taskkill here can
-		// exhaust its cancellation budget on a busy host and leave helpers
-		// running.
+		if cmd.Process == nil {
+			return nil
+		}
+		// Stop descendants before the program. Starting taskkill here can exhaust
+		// its cancellation budget on a busy host and leave helpers running.
 		err := killDescendants(uint32(cmd.Process.Pid))
 		return errors.Join(err, cmd.Process.Kill())
 	}

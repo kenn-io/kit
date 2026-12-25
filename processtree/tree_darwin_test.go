@@ -22,7 +22,7 @@ func TestAGroupOfExitedProcessesIsDone(t *testing.T) {
 		return errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.EPERM)
 	}, testTimeout, time.Millisecond)
 
-	require.ErrorIs(t, tree.cancel(time.Millisecond), os.ErrProcessDone)
+	require.ErrorIs(t, tree.Cancel(time.Millisecond), os.ErrProcessDone)
 	require.NoError(t, tree.Close())
 	require.NoError(t, tree.Wait())
 }

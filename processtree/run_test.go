@@ -114,7 +114,7 @@ func TestAProgramCanceledWhileItStartsIsStopped(t *testing.T) {
 			return err
 		}
 		defer func() { err = errors.Join(err, tree.Close()) }()
-		cmd.Cancel = func() error { return tree.TerminateWithGrace(0) }
+		cmd.Cancel = func() error { return tree.Cancel(0) }
 		if err := tree.Start(); err != nil {
 			return err
 		}
@@ -197,6 +197,22 @@ func TestStartingAStartedCommandLeavesItRunning(t *testing.T) {
 			helper.requireGone(t)
 		})
 	}
+}
+
+func TestKillOnCancelKeepsTheCancelOfAStartedCommand(t *testing.T) {
+	h := newHelpers(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := command(ctx, h, helperRole)
+	require.NoError(t, cmd.Start())
+	// The error is expected: the test cancels the helper.
+	t.Cleanup(func() { _ = cmd.Wait() })
+	helper := h.accept(t, 1)[helperRole]
+
+	KillOnCancel(cmd)
+	cancel()
+
+	helper.requireGone(t)
 }
 
 func TestKillOnCancelStopsWhatTheProgramStarted(t *testing.T) {
