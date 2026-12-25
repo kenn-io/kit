@@ -2,7 +2,7 @@
 type: Reference
 title: Kit threat model
 description: Trust boundaries, attacker models, caller responsibilities, and explicit non-goals across go.kenn.io/kit packages.
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-24T10:12:12Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-25T21:30:00Z" }
 ---
 
 # Kit threat model
