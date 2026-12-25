@@ -221,7 +221,7 @@ func tsQueryFunc(mode TextQuery, text, tsquery string) (string, error) {
 func Contains(column, word string, fold func(string) string) sqlquery.Predicate {
 	value, own := "?::text", 0
 	if fold != nil {
-		column, value, own = fold(column), fold(value), placeholderCount(fold(""))
+		column, value, own = fold(column), fold(value), placeholderCount(fold("NULL::text"))
 	}
 	return sqlquery.Predicate{SQL: "strpos(" + column + ", " + value + ") > 0", Args: slices.Repeat([]any{word}, placeholderCount(value)-own)}
 }
