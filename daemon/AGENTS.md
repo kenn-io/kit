@@ -76,6 +76,9 @@ databases, command parsing, and shutdown policy belong to the caller.
   - When set, only `Exited` confirms exit.
   - Otherwise, a refused connection or another PID answering ends the wait.
   - `Stop` removes no files.
+- `Endpoint.HTTPClient` connects through the open socket folder it checked, so
+  a link or parent folder swapped after the check cannot redirect a token. Do
+  not connect by path there. Systems other than Linux, macOS, and Windows still do.
 - Unix sockets and runtime records must live under private current-user
   directories.
 - Runtime records are written with `atomicfile.WriteFile` (mode 0644, fsynced).

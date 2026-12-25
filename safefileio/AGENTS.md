@@ -23,9 +23,11 @@ callers responsible for their own file formats and higher-level policy.
   `EnsurePrivateDirShallow` skips writes only on an exact protected DACL match;
   use it for directories whose children hold no data.
   `ValidatePrivateDir` must report problems without repairing them.
-- `ValidateTrustedDir` is the weaker check for a folder this module does not own,
+- `OpenTrustedDir` is the weaker check for a folder this module does not own,
   such as a service manager's socket folder: only the current user and
   administrators may add files, but links, root ownership, and Unix read bits pass.
+  It follows links and does not check parent folders, so callers must reach files
+  through the returned handle, never through the path again.
 - Keep file ownership checks tied to current-user-only runtime state. On
   Windows, a file may also be owned by built-in Administrators when the caller
   has that group enabled. Private directories may also be owned by LocalSystem or built-in

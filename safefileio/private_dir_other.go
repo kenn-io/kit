@@ -35,7 +35,7 @@ func ValidatePrivateDirForWrite(path string) error {
 	return ValidatePrivateDir(path)
 }
 
-// ValidateTrustedDir fails closed like ValidatePrivateDir.
-func ValidateTrustedDir(path string) error {
-	return ValidatePrivateDir(path)
+// OpenTrustedDir fails closed like ValidatePrivateDir.
+func OpenTrustedDir(path string) (*os.File, error) {
+	return nil, ValidatePrivateDir(path)
 }
