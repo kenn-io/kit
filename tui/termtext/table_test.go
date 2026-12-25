@@ -30,7 +30,7 @@ func TestWriteTable(t *testing.T) {
 		{
 			name: "zero-width value",
 			rows: [][]string{{"a", "\u200b", "x"}, {"xx", "xx", "x"}},
-			want: "a\u200b       x\nxx  xx  x\n",
+			want: "a   \u200b    x\nxx  xx  x\n",
 		},
 	}
 
@@ -52,6 +52,15 @@ func TestWriteTableMatchesTabwriterForPlainValues(t *testing.T) {
 		{name: "empty cells", rows: [][]string{{"", "ID", "AGE"}, {"a", "", "2d"}, {"b", "7", ""}}},
 		{name: "leading spaces", rows: [][]string{{"  x", "1"}, {"xx", "  2"}}},
 		{name: "uneven rows", rows: [][]string{{"a", "b", "c"}, {"a much longer note"}, {}, {"dddd", "e"}}},
+		{name: "short row between longer rows", rows: [][]string{
+			{"a", "b", "c", "d"},
+			{"a much longer value", "b", "c", "d"},
+			{"a", "bbbbbbb", "c"},
+			{"x", "y"},
+			{"dddd", "ee", "f", "g"},
+			{"d", "eeeeeeeeee", "ffffff", "g"},
+			{"d", "e", "f", "g"},
+		}},
 		{name: "no rows"},
 	}
 

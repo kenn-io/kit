@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 )
 
 // WriteTable writes rows to w as left-aligned columns, two spaces apart. It
@@ -17,45 +16,41 @@ import (
 // SanitizeLine cleans each value, which keeps it on its row and removes any
 // color.
 func WriteTable(w io.Writer, rows [][]string) error {
-	// tabwriter counts runes, so it lays out a stand-in for each value that has
-	// one rune per terminal cell.
-	const standIn = "x"
+	const gap = 2
 
 	cells := make([][]string, len(rows))
-	var layout strings.Builder
-	tw := tabwriter.NewWriter(&layout, 0, 0, 2, ' ', 0)
+	widths := make([][]int, len(rows))
+	columns := 0
 	for i, row := range rows {
 		cells[i] = make([]string, len(row))
-		standIns := make([]string, len(row))
+		widths[i] = make([]int, len(row))
 		for j, value := range row {
 			cells[i][j] = SanitizeLine(value)
-			standIns[j] = strings.Repeat(standIn, DisplayWidth(cells[i][j]))
+			widths[i][j] = DisplayWidth(cells[i][j])
 		}
-		if _, err := fmt.Fprintln(tw, strings.Join(standIns, "\t")); err != nil {
-			return fmt.Errorf("lay out table: %w", err)
-		}
-	}
-	if err := tw.Flush(); err != nil {
-		return fmt.Errorf("lay out table: %w", err)
+		columns = max(columns, len(row))
 	}
 
-	// Values may contain the stand-in letter, so swap them in by position.
-	rest := layout.String()
+	// A column runs over adjacent rows that have a value after it, and each
+	// such run is padded to its own widest value.
+	for j := range columns - 1 {
+		for start := 0; start < len(cells); start++ {
+			end, widest := start, 0
+			for ; end < len(cells) && j < len(cells[end])-1; end++ {
+				widest = max(widest, widths[end][j])
+			}
+			for ; start < end; start++ {
+				cells[start][j] += strings.Repeat(" ", widest-widths[start][j]+gap)
+			}
+		}
+	}
+
 	var table strings.Builder
 	for _, row := range cells {
 		for _, value := range row {
-			width := DisplayWidth(value)
-			if width > 0 {
-				gap := strings.Index(rest, standIn)
-				table.WriteString(rest[:gap])
-				rest = rest[gap:]
-			}
 			table.WriteString(value)
-			rest = rest[width:]
 		}
-		end := strings.IndexByte(rest, '\n') + 1
-		table.WriteString(rest[:end])
-		rest = rest[end:]
+		table.WriteByte('\n')
 	}
 
 	if _, err := io.WriteString(w, table.String()); err != nil {
