@@ -522,7 +522,7 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 			require.NoError(t, os.Mkdir(cfg, 0o755))
 			// The background program outlives zsh, holding every descriptor it was given.
 			pids := filepath.Join(f.home, "pids")
-			zshenv := "echo noise\ncat\nsleep 60 >/dev/null 2>&1 &!\necho $! >>$HOME/pids\nZDOTDIR=$HOME/cfg\n" + tc.zshenv
+			zshenv := "echo noise\n/bin/cat\n/bin/sleep 60 >/dev/null 2>&1 &!\necho $! >>$HOME/pids\nZDOTDIR=$HOME/cfg\n" + tc.zshenv
 			require.NoError(t, os.WriteFile(filepath.Join(start, ".zshenv"), []byte(zshenv), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(cfg, ".zshrc"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
 			notes := filepath.Join(f.home, "notes")
@@ -548,7 +548,10 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 				modes = nil
 			}
 			for _, mode := range modes {
-				out, err = exec.CommandContext(t.Context(), zsh, append(mode, `command -v sample`)...).Output()
+				cmd := exec.CommandContext(t.Context(), zsh, append(mode, `command -v sample`)...)
+				// The installer appends its folder, and macOS has its own sample program.
+				cmd.Env = append(cmd.Environ(), "PATH="+os.Getenv("EMPTY_PATH"))
+				out, err = cmd.Output()
 				require.NoError(t, err, "%v: %s", mode, out)
 				assert.Equal(t, "noise\n"+f.target, strings.TrimSpace(string(out)), mode)
 			}
