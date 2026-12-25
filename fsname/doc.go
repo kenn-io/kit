@@ -8,7 +8,8 @@
 // or manifest entry, that some OS cannot materialize. Check never renames: a
 // name that is not portable is an error. The rules come from
 // github.com/spf13/pathologize, plus Windows console device names it does not
-// yet cover. Check, Clean, Join, CheckPath and CheckRelPath are lexical and
+// yet cover. Use UnquoteWindowsPath on a path a user typed or pasted. Check,
+// Clean, Join, CheckPath, CheckRelPath and UnquoteWindowsPath are lexical and
 // never touch the file system.
 //
 // Remote and RemoteFile are the only functions that touch the file system.
