@@ -20,7 +20,9 @@ type Options struct {
 	// before it is killed. Windows ignores it and kills at once.
 	Grace time.Duration
 	// LeaveRunning keeps what the program leaves behind, such as a background
-	// service, unless ctx is done.
+	// service, unless ctx is done. If cmd's output goes through a pipe, as when
+	// cmd.Stdout is a buffer, the service must redirect its own output, or it
+	// loses the pipe when Run returns.
 	LeaveRunning bool
 }
 
