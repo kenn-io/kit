@@ -34,6 +34,9 @@ behavior, or provider workflows live here.
   [`agentsetup`](agentsetup/) supplies hook lifecycle commands and runs
   idempotent setup items with readiness reports, and
   `clisearch` finds runnable commands from task descriptions.
+- **Refuse stray words.** `cliargs` returns an error when a command is given a
+  word it doesn't take, such as `tool pause ../other-repo`, or a misspelled
+  subcommand, except under Cobra's `help`.
 - **Refuse blank options.** `cliflag` returns an error when an option you name
   is set to a blank value, such as `--account "$ACCOUNT"` with `ACCOUNT` unset.
 - **Store content safely.** `packstore` keeps a mixed loose-and-packed

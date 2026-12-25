@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/cliargs"
 	"go.kenn.io/kit/clisearch"
 )
 
@@ -225,6 +226,14 @@ func TestSearchPrefersCommandNamedByStopWord(t *testing.T) {
 
 	root.AddCommand(runnable("copy-from", ""), runnable("copy-to", ""))
 	assert.Equal(t, []string{"tool copy-to", "tool copy-from"}, paths(clisearch.Search(root, "copy-to", 5, clisearch.Options{})))
+}
+
+func TestSearchSkipsHelpOnlyGroups(t *testing.T) {
+	root, group := &cobra.Command{Use: "tool"}, &cobra.Command{Use: "needle"}
+	group.AddCommand(runnable("on", "needle"))
+	root.AddCommand(group)
+	cliargs.RefuseExtra(root)
+	assert.Equal(t, []string{"tool needle on"}, paths(clisearch.Search(root, "needle", 5, clisearch.Options{})))
 }
 
 func TestSearchSynonyms(t *testing.T) {
