@@ -42,5 +42,5 @@ func blank(value pflag.Value) bool {
 		items := list.GetSlice()
 		return len(items) == 0 || slices.ContainsFunc(items, isBlank)
 	}
-	return isBlank(value.String())
+	return isBlank(value.String()) || value.Type() == "ip" && value.String() == "<nil>" || value.Type() == "ipNetSlice" && value.String() == "[]"
 }
