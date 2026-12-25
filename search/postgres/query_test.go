@@ -104,7 +104,7 @@ func TestBuildersRejectAPlaceholderArgumentMismatch(t *testing.T) {
 }
 
 func TestContainsBindsOnlyPlaceholdersWithCustomFold(t *testing.T) {
-	stripQuestionMarks := func(expr string) string { return "translate(" + expr + ", '?', '')" }
+	stripQuestionMarks := func(expr string) string { return "translate(" + expr + ", '?::text', '')" }
 	contains := postgres.Contains("d.body", "alpha", stripQuestionMarks)
 	q, err := postgres.BuildLexical(postgres.LexicalRequest{
 		Mapping: postgres.LexicalMapping{SourceTable: "docs", SourceKey: "id", Vector: "d.body_tsv"},
@@ -112,6 +112,6 @@ func TestContainsBindsOnlyPlaceholdersWithCustomFold(t *testing.T) {
 		SourcePredicate: contains, CandidateLimit: 1,
 	})
 	require.NoError(t, err)
-	assert.Contains(t, q.SQL, "translate($3::text, '?', '')")
+	assert.Contains(t, q.SQL, "translate($3::text, '?::text', '')")
 	assert.Equal(t, []any{"alpha"}, contains.Args)
 }
