@@ -4,6 +4,7 @@ package installscript_test
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -488,22 +489,44 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 	if err != nil {
 		t.Skip("zsh is not installed")
 	}
-	f := fixture(t, runtime.GOOS)
-	t.Setenv("ZDOTDIR", "") // Restores the caller's value after the test.
-	require.NoError(t, os.Unsetenv("ZDOTDIR"))
-	t.Setenv("SHELL", zsh)
-	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
-	t.Setenv("EMPTY_PATH", t.TempDir())
-	cfg := filepath.Join(f.home, "cfg")
-	require.NoError(t, os.Mkdir(cfg, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(f.home, ".zshenv"), []byte("echo noise\ncat\nZDOTDIR=$HOME/cfg\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(cfg, ".zshrc"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
-	out, err := shell(t, sample).CombinedOutput()
-	require.NoError(t, err, "%s", out)
+	// initial is the folder an exported ZDOTDIR names before .zshenv changes it.
+	for _, tc := range []struct{ name, initial string }{{"unset", ""}, {"redirected", "initial"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			start := f.home
+			t.Setenv("ZDOTDIR", "") // Restores the caller's value after the test.
+			if tc.initial == "" {
+				require.NoError(t, os.Unsetenv("ZDOTDIR"))
+			} else {
+				start = filepath.Join(f.home, tc.initial)
+				require.NoError(t, os.Mkdir(start, 0o755))
+				t.Setenv("ZDOTDIR", start)
+			}
+			t.Setenv("SHELL", zsh)
+			t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+			t.Setenv("EMPTY_PATH", t.TempDir())
+			cfg := filepath.Join(f.home, "cfg")
+			require.NoError(t, os.Mkdir(cfg, 0o755))
+			// The background program outlives zsh, holding every descriptor it was given.
+			pids := filepath.Join(f.home, "pids")
+			zshenv := "echo noise\ncat\nsleep 60 >/dev/null 2>&1 &!\necho $! >>$HOME/pids\nZDOTDIR=$HOME/cfg\n"
+			require.NoError(t, os.WriteFile(filepath.Join(start, ".zshenv"), []byte(zshenv), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(cfg, ".zshrc"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
+			t.Cleanup(func() {
+				_ = exec.CommandContext(context.WithoutCancel(t.Context()), "sh", "-c", `kill $(cat "$1")`, "sh", pids).Run()
+			})
+			out, err := shell(t, sample).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.NoError(t, exec.CommandContext(t.Context(), "sh", "-c", `kill -0 $(cat "$1")`, "sh", pids).Run(),
+				"the installer waited for a program .zshenv started")
 
-	out, err = exec.CommandContext(t.Context(), zsh, "-i", "-c", `command -v sample`).Output()
-	require.NoError(t, err, "%s", out)
-	assert.Equal(t, "noise\n"+f.target, strings.TrimSpace(string(out)))
+			for _, mode := range [][]string{{"-c"}, {"-i", "-c"}} {
+				out, err = exec.CommandContext(t.Context(), zsh, append(mode, `command -v sample`)...).Output()
+				require.NoError(t, err, "%v: %s", mode, out)
+				assert.Equal(t, "noise\n"+f.target, strings.TrimSpace(string(out)), mode)
+			}
+		})
+	}
 }
 
 func TestShellManualPath(t *testing.T) {
