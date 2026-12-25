@@ -20,8 +20,10 @@ FUSE versus local kernel), not whether a path is portable.
   the caller asks kit to derive a name from outside data.
 - `Check(name)` succeeds exactly when `Clean(name) == name` and name is a
   single element other than "." or "..". Keep the two in lockstep.
-- Do not use these functions on full host paths or on names restored from a
-  backup: those must keep their exact names and use `filepath.IsLocal`.
+- Do not use `Check`, `Clean`, `Join` or `CheckRelPath` on full host paths;
+  `CheckPath` and `UnquoteWindowsPath` take those. Use none of these six on
+  names restored from a backup: those must keep their exact names and use
+  `filepath.IsLocal`.
 - The rules come from `github.com/spf13/pathologize`. Names it misses
   (`CONIN$`, `CONOUT$`) are added here; remove an addition once pathologize
   covers it instead of keeping both.
