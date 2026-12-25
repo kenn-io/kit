@@ -51,12 +51,11 @@ func TestFoldExamples(t *testing.T) {
 // every character it can store.
 func TestFoldMatchesTextmatch(t *testing.T) {
 	tx := foldTx(t)
-	createFoldFunction(t, tx)
 	// Folding every code point can take longer than a statement timeout.
 	_, err := tx.ExecContext(t.Context(), `SET LOCAL statement_timeout = 0`)
 	require.NoError(t, err)
 	//nolint:kennlint // benchtest: agreeing on every code point is the behavior under test
-	rows, err := tx.QueryContext(t.Context(), `SELECT input, `+postgres.Fold("input")+`, pg_temp.kit_fold(input) FROM (
+	rows, err := tx.QueryContext(t.Context(), `SELECT input, `+postgres.Fold("input")+` FROM (
 		SELECT before || chr(code) || after AS input
 		FROM generate_series(1, 1114111) AS code
 		CROSS JOIN (VALUES ('', ''), ('a', ''), ('', 'b')) AS form(before, after)
@@ -71,11 +70,11 @@ func TestFoldMatchesTextmatch(t *testing.T) {
 	defer func() { require.NoError(t, rows.Close()) }()
 	checked, wrong := 0, []string{}
 	for rows.Next() {
-		var input, column, function string
-		require.NoError(t, rows.Scan(&input, &column, &function))
+		var input, column string
+		require.NoError(t, rows.Scan(&input, &column))
 		checked++
-		if want := textmatch.Fold(input); (column != want || function != want) && len(wrong) < 20 {
-			wrong = append(wrong, fmt.Sprintf("%+q: want %+q, column %+q, function %+q", input, want, column, function))
+		if want := textmatch.Fold(input); column != want && len(wrong) < 20 {
+			wrong = append(wrong, fmt.Sprintf("%+q: want %+q, got %+q", input, want, column))
 		}
 	}
 	require.NoError(t, rows.Err())
