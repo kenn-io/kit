@@ -387,3 +387,133 @@ func TestInstallFallbackWhenBundleLacksProbeGPU(t *testing.T) {
 	assert.Equal(t, GPUPackFailed, inst.GPUPack.Status)
 	require.ErrorContains(t, inst.GPUPack.Err, "probe GPU")
 }
+
+func TestInstallSkipGPUPacks(t *testing.T) {
+	libName, wheelBytes, wheelDigest := makePackWheelFixture(t)
+	newPack := func(t *testing.T) (embedassets.GPUPack, *http.Client, *int, func(context.Context, string) (packPlan, error)) {
+		t.Helper()
+		var hits int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits++
+			_, _ = w.Write(wheelBytes)
+		}))
+		t.Cleanup(server.Close)
+		pack := embedassets.GPUPack{
+			Name:    embedassets.PackTensorRTRTX,
+			Kind:    embedassets.PackKindORTPlugin,
+			GOOS:    runtime.GOOS,
+			GOARCH:  runtime.GOARCH,
+			Library: libName,
+			Archives: []embedassets.Asset{{
+				Name:   "plugin.whl",
+				URL:    server.URL + "/plugin.whl",
+				Digest: wheelDigest,
+				Size:   int64(len(wheelBytes)),
+			}},
+		}
+		planner := func(_ context.Context, bundle string) (packPlan, error) {
+			return planPacksFromList(t.Context(), bundle, []embedassets.GPUPack{pack}), nil
+		}
+		return pack, server.Client(), &hits, planner
+	}
+
+	t.Run("ready bundle with missing model skips pack", func(t *testing.T) {
+		client, _, assets, _, _ := installFixture(t, "", nil)
+		var modelBytes int64
+		for _, a := range assets {
+			modelBytes += a.Size
+		}
+		dir := t.TempDir()
+		pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
+		require.NoError(t, os.MkdirAll(pinned, 0o700))
+		for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
+			mode := os.FileMode(0o600)
+			if name == embedassets.ExecutableName() {
+				mode = 0o700
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(pinned, name), []byte("stub"), mode))
+		}
+		pack, _, packHits, planner := newPack(t)
+
+		var confirms []int64
+		inst, err := installWithPackPlanner(t.Context(), InstallOptions{
+			DataDir:      dir,
+			SkipGPUPacks: true,
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				confirms = append(confirms, size)
+				return true, nil
+			},
+		}, client, nil, assets, planner)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{modelBytes}, confirms)
+		assert.Equal(t, 0, *packHits)
+		assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackDeclined}, inst.GPUPack)
+		missing, err := embedassets.MissingModel(testModelDir(dir), assets, true)
+		require.NoError(t, err)
+		assert.Empty(t, missing)
+	})
+
+	t.Run("fresh install skips pack", func(t *testing.T) {
+		client, bundle, assets, _, _ := installFixture(t, "", nil)
+		var modelBytes int64
+		for _, a := range assets {
+			modelBytes += a.Size
+		}
+		pack, _, packHits, planner := newPack(t)
+
+		var confirms []int64
+		dir := t.TempDir()
+		inst, err := installWithPackPlanner(t.Context(), InstallOptions{
+			DataDir:      dir,
+			SkipGPUPacks: true,
+			Confirm: func(_ context.Context, size int64) (bool, error) {
+				confirms = append(confirms, size)
+				return true, nil
+			},
+		}, client, bundle, assets, planner)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{bundleSize(t, bundle) + modelBytes}, confirms)
+		assert.Equal(t, 0, *packHits)
+		assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackDeclined}, inst.GPUPack)
+		assert.NoDirExists(t, embedassets.GPUPackDir(filepath.Dir(inst.Executable), pack.Name))
+	})
+
+	t.Run("already installed pack stays cached", func(t *testing.T) {
+		dir := t.TempDir()
+		pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
+		require.NoError(t, os.MkdirAll(pinned, 0o700))
+		for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
+			mode := os.FileMode(0o600)
+			if name == embedassets.ExecutableName() {
+				mode = 0o700
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(pinned, name), []byte("stub"), mode))
+		}
+		modelDir := testModelDir(dir)
+		require.NoError(t, os.MkdirAll(modelDir, 0o700))
+		modelBytes := []byte("verified-model")
+		modelSum := sha256.Sum256(modelBytes)
+		modelAsset := embedassets.Asset{
+			Name:   "model.onnx",
+			Digest: hex.EncodeToString(modelSum[:]),
+			Size:   int64(len(modelBytes)),
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(modelDir, modelAsset.Name), modelBytes, 0o600))
+
+		pack, packClient, packHits, planner := newPack(t)
+		require.NoError(t, embedassets.DownloadAndExtractPack(t.Context(), packClient, pinned, t.TempDir(), pack, nil))
+		*packHits = 0
+
+		inst, err := installWithPackPlanner(t.Context(), InstallOptions{
+			DataDir:      dir,
+			SkipGPUPacks: true,
+			Confirm: func(context.Context, int64) (bool, error) {
+				require.FailNow(t, "cached install must not prompt")
+				return false, nil
+			},
+		}, packClient, nil, []embedassets.Asset{modelAsset}, planner)
+		require.NoError(t, err)
+		assert.Equal(t, 0, *packHits)
+		assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackCached}, inst.GPUPack)
+	})
+}

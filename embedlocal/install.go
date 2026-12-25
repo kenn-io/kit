@@ -54,6 +54,10 @@ type InstallOptions struct {
 	// bundle, face model files, and GPU packs. It excludes model prefetches,
 	// whose approximate size is included in Confirm.
 	Progress func(downloaded, total int64)
+	// SkipGPUPacks skips installing missing optional GPU packs instead of
+	// prompting for or downloading them. Already-installed or reusable packs
+	// are still reported as cached; missing packs are reported as declined.
+	SkipGPUPacks bool
 }
 
 // downloadProgress reports bytes written through it to an app's callback.
@@ -208,6 +212,21 @@ func installWithHooks(
 	}
 	if err := validateModelSelector(opts.Model); err != nil {
 		return Installation{}, err
+	}
+	if opts.SkipGPUPacks && planPacks != nil {
+		basePlanPacks := planPacks
+		planPacks = func(ctx context.Context, bundle string) (packPlan, error) {
+			plan, err := basePlanPacks(ctx, bundle)
+			if err != nil {
+				return plan, err
+			}
+			if len(plan.missing) > 0 {
+				plan.missing = nil
+				plan.bytes = 0
+				plan.result.Status = GPUPackDeclined
+			}
+			return plan, nil
+		}
 	}
 	dir, err := filepath.Abs(opts.DataDir)
 	if err != nil {
