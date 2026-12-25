@@ -56,7 +56,7 @@ func writeASCII(out *strings.Builder, s string) {
 	for i := range len(s) {
 		if s[i] >= 'A' && s[i] <= 'Z' {
 			out.WriteString(s[start:i])
-			out.WriteString(ascii(s[i:]))
+			out.WriteByte(s[i] + 'a' - 'A')
 			start = i + 1
 		}
 	}
