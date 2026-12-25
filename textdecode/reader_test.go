@@ -28,7 +28,7 @@ var declaredCases = []struct{ label, raw, name, want string }{
 	{"csUTF16", "A\x00", "utf-16", "A"},
 	{"unicode", "\xfe\xff\x04\x1f", "utf-16", "П"},
 	{"ucs-2", "\xfe\xff\x04\x1f", "utf-16", "П"},
-	{"", "\ufeffA", "utf-8", "\ufeffA"},
+	{"", "\ufeffA", "utf-8", "A"},
 	{"utf8mb4", "é", "utf-8", "é"},
 	{"hz-gb-2312", "~{VP~}", "hz-gb-2312", "中"},
 	{"cp-850", "\x82", "ibm850", "é"},
@@ -50,10 +50,11 @@ func TestDeclared(t *testing.T) {
 	}
 }
 
-func TestUTF16Mark(t *testing.T) {
+func TestByteOrderMark(t *testing.T) {
 	for _, tc := range []struct{ raw, name string }{
 		{"\xff\xfeA\x00", "utf-16le"},
 		{"\xfe\xff\x00A", "utf-16be"},
+		{"\ufeffA", "utf-8"},
 	} {
 		for _, html := range []bool{false, true} {
 			r, name, err := NewReader(t.Context(), iotest.OneByteReader(strings.NewReader(tc.raw)), "unknown", html)
@@ -103,7 +104,7 @@ func TestHTML(t *testing.T) {
 		assert.Equal(t, tc.name, name)
 		data, err := io.ReadAll(r)
 		require.NoError(t, err)
-		assert.Equal(t, tc.head+tc.want, string(data))
+		assert.Equal(t, strings.TrimPrefix(tc.head, "\ufeff")+tc.want, string(data))
 	}
 }
 
