@@ -200,10 +200,43 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 
 func TestShellRejectsBrokenUpgrade(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
-	f.rejectBrokenUpgrade(t, shell(t, sample))
-	out, err := shell(t, allOptions).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	assert.Contains(t, string(out), "fallback")
+	f.rejectBrokenUpgrade(t, shell(t, allOptions))
+}
+
+func TestShellRejectedDownloadSkipsFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, verify, reason string
+		sums                 func(path string) error
+	}{
+		{"no SHA256SUMS", "true", "Could not download SHA256SUMS", os.Remove},
+		{"no checksum entry", "true", "SHA256SUMS has no entry", func(path string) error { return os.Truncate(path, 0) }},
+		{"app check", "echo Rejected >&2; return 1", "Rejected", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			skipRetryDelay(t)
+			require.NoError(t, os.MkdirAll(filepath.Dir(f.target), 0o755))
+			require.NoError(t, os.WriteFile(f.target, []byte("original"), 0o755))
+			if tc.sums != nil {
+				require.NoError(t, tc.sums(f.sums))
+			}
+			out, err := shell(t, sample+"unix:\n  fallback: echo fallback\n  verify: |\n    "+tc.verify).CombinedOutput()
+			require.Error(t, err, "%s", out)
+			assert.Contains(t, string(out), tc.reason)
+			assert.Contains(t, string(out), "Installation failed.")
+			assert.NotContains(t, string(out), "fallback")
+			data, err := os.ReadFile(f.target)
+			require.NoError(t, err)
+			assert.Equal(t, "original", string(data))
+		})
+	}
+}
+
+func skipRetryDelay(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "sleep"), []byte("#!/bin/sh\n"), 0o755))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 }
 
 func TestShellRunCheckOutput(t *testing.T) {
@@ -225,7 +258,9 @@ func TestShellRejectsEmptyUpgrade(t *testing.T) {
 }
 
 func TestShellFallbackWithoutProgram(t *testing.T) {
-	f := fixtureProgram(t, runtime.GOOS, runtime.GOARCH, nil)
+	f := fixture(t, runtime.GOOS)
+	skipRetryDelay(t)
+	t.Setenv("SAMPLE_VERSION", "v9.9.9") // No such release to download.
 	out, err := shell(t, allOptions).CombinedOutput()
 	require.Error(t, err)
 	assert.Contains(t, string(out), "fallback")

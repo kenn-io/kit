@@ -96,9 +96,9 @@ verify() {
 {{.Unix.Verify}}
 }
 {{end}}
-{{if .Unix.Fallback}}# Install another way when the release can't be installed. GOBIN is set when the
-# user chose an install directory. Set install_dir to the folder used, since
-# PATH gets that folder.
+{{if .Unix.Fallback}}# Install another way when the release can't be installed, unless the download
+# failed a check or won't run. GOBIN is set when the user chose an install
+# directory. Set install_dir to the folder used, since PATH gets that folder.
 fallback() {
     if [ -n "${ {{- .Prefix}}_INSTALL_DIR:-}" ]; then export GOBIN="$install_dir"; fi
 {{.Unix.Fallback}}
@@ -126,7 +126,7 @@ install_release() {
     archive="$tmpdir/release.$ext"
     printf 'Downloading %s...\n' "$filename"
     fetch "$base/$filename" "$archive" archive || return 1
-{{if ne .Unix.Checksum "none"}}    verify_checksum || return 1
+{{if ne .Unix.Checksum "none"}}    verify_checksum || { rejected=1; return 1; }
 {{end}}    program="$tmpdir/$binary"
 {{if .Unix.GitBash}}    if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
@@ -163,7 +163,7 @@ install_release() {
 {{if .Unix.GitBash}}    fi
 {{end}}    [ -f "$program" ] || return 1
     chmod +x "$program" || return 1
-{{if .Unix.Verify}}    verify || return 1
+{{if .Unix.Verify}}    verify || { rejected=1; return 1; }
 {{end}}    if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
@@ -178,6 +178,7 @@ install_release() {
     # Run as the caller from the install directory: temporary storage may be noexec.
     if [ ! -s "$staged" ] || ! "$staged" --help </dev/null >/dev/null; then
         echo "The downloaded {{.Name}} cannot run on this computer, so it was not installed." >&2
+        rejected=1
         return 1
     fi
     $sudo mv -f "$staged" "$dest" || return 1
@@ -274,10 +275,10 @@ main() {
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
-    pid= staged= tmpdir=
+    pid= staged= tmpdir= rejected=
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
-    if ! install_release{{if .Unix.Fallback}} && ! fallback{{end}}; then
+    if ! install_release{{if .Unix.Fallback}} && { [ -n "$rejected" ] || ! fallback; }{{end}}; then
         cat >&2 <<'INSTALL_FAILURE'
 Installation failed. See https://github.com/{{.Repo}}/releases for available builds.
 {{.FailureHint}}
