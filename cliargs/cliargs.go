@@ -29,7 +29,7 @@ const HelpOnlyAnnotation = "cliargsHelpOnly"
 // HelpOnlyAnnotation.
 //
 // A root with subcommands is left as is, because Cobra already reports its
-// unknown commands, and so is the help command.
+// unknown commands unless TraverseChildren is set, and so is the help command.
 //
 // Call it once, after adding every command and configuring completion and
 // output. It creates Cobra's completion command early to check its words too,
