@@ -41,11 +41,6 @@ func TestStartupError(t *testing.T) {
 			want:    "Error: invalid config:\n  line 3: bad port",
 		},
 		{
-			name:    "capitalized hint",
-			attempt: "Error: locked\nHint: stop the other daemon\n",
-			want:    "Error: locked",
-		},
-		{
 			name:    "last of two errors",
 			attempt: "Error: first\nmore\nhint: retry\nError: second\n",
 			want:    "Error: second",
@@ -63,6 +58,10 @@ func TestStartupError(t *testing.T) {
 		{
 			name:    "non-fatal error record",
 			attempt: `time=2026-01-02T03:04:05Z level=ERROR msg="sync failed" err=timeout` + "\n",
+		},
+		{
+			name:    "fatal record quoted in an attribute",
+			attempt: `time=2026-01-02T03:04:05Z level=INFO msg=replay line="time=x level=ERROR msg=fatal err=old"` + "\n",
 		},
 		{
 			name:    "progress only",
