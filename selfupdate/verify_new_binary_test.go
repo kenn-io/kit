@@ -78,12 +78,19 @@ func newBinaryArgs(outcome string, extra ...string) []string {
 // installs it over an existing binary with verifyArgs.
 func installTestExecutable(ctx context.Context, t *testing.T, verifyArgs []string) (dstPath string, executable []byte, err error) {
 	t.Helper()
-	require := require.New(t)
-
 	self, err := os.Executable()
-	require.NoError(err)
+	require.NoError(t, err)
 	executable, err = os.ReadFile(self)
-	require.NoError(err)
+	require.NoError(t, err)
+	dstPath, err = installNewBinary(ctx, t, executable, verifyArgs)
+	return dstPath, executable, err
+}
+
+// installNewBinary serves an archive holding newBinary and installs it over an
+// existing binary with verifyArgs.
+func installNewBinary(ctx context.Context, t *testing.T, newBinary []byte, verifyArgs []string) (dstPath string, err error) {
+	t.Helper()
+	require := require.New(t)
 
 	binaryName := "tool"
 	if runtime.GOOS == "windows" {
@@ -91,7 +98,7 @@ func installTestExecutable(ctx context.Context, t *testing.T, verifyArgs []strin
 	}
 	tmpDir := t.TempDir()
 	archivePath := filepath.Join(tmpDir, "tool_1.2.0.tar.gz")
-	createTarGz(t, archivePath, []archiveEntry{{Name: binaryName, Content: string(executable), Mode: 0o755}})
+	createTarGz(t, archivePath, []archiveEntry{{Name: binaryName, Content: string(newBinary), Mode: 0o755}})
 	checksum, err := HashFile(archivePath)
 	require.NoError(err)
 	payload := SignaturePayload(SignatureMetadata{
@@ -132,7 +139,20 @@ func installTestExecutable(ctx context.Context, t *testing.T, verifyArgs []strin
 		Size:          int64(len(archive)),
 		Checksum:      checksum,
 	}, InstallOptions{DestinationPath: dstPath, VerifyArgs: verifyArgs})
-	return dstPath, executable, err
+	return dstPath, err
+}
+
+func TestInstallKeepsInstalledBinaryWhenNewBinaryCannotStart(t *testing.T) {
+	t.Parallel()
+
+	dstPath, err := installNewBinary(t.Context(), t, []byte("not a program"), nil)
+
+	require.ErrorContains(t, err, "new binary failed to run; kept the installed binary")
+	var startErr *os.PathError
+	require.ErrorAs(t, err, &startErr)
+	got, readErr := os.ReadFile(dstPath)
+	require.NoError(t, readErr)
+	assert.Equal(t, "old-binary", string(got))
 }
 
 func TestInstallKeepsInstalledBinaryWhenNewBinaryFailsToRun(t *testing.T) {

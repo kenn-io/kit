@@ -1037,9 +1037,15 @@ func TestInstallDownloadsVerifiesAndInstalls(t *testing.T) {
 		binaryName += ".exe"
 	}
 
+	// Install runs the new binary, so serve a real one.
+	self, err := os.Executable()
+	require.NoError(err)
+	newBinary, err := os.ReadFile(self)
+	require.NoError(err)
+
 	tmpDir := t.TempDir()
 	archivePath := filepath.Join(tmpDir, "tool_1.2.0_linux_amd64.tar.gz")
-	createTarGz(t, archivePath, []archiveEntry{{Name: binaryName, Content: "new-binary", Mode: 0o755}})
+	createTarGz(t, archivePath, []archiveEntry{{Name: binaryName, Content: string(newBinary), Mode: 0o755}})
 	checksum, err := HashFile(archivePath)
 	if err != nil {
 		require.FailNow(err.Error())
@@ -1102,8 +1108,8 @@ func TestInstallDownloadsVerifiesAndInstalls(t *testing.T) {
 	if err != nil {
 		require.FailNow(err.Error())
 	}
-	if string(got) != "new-binary" {
-		require.FailNow(fmt.Sprintf("installed content = %q", got))
+	if !bytes.Equal(newBinary, got) {
+		require.FailNow("installed bytes differ from the new binary")
 	}
 	if lastProgress != int64(len(archiveBytes)) {
 		require.FailNow(fmt.Sprintf("last progress = %d", lastProgress))
