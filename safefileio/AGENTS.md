@@ -23,6 +23,7 @@ callers responsible for their own file formats and higher-level policy.
   `EnsurePrivateDirShallow` skips writes only on an exact protected DACL match;
   use it for directories whose children hold no data.
   `ValidatePrivateDir` must report problems without repairing them.
+- On Windows, set the token user as owner of new private files and directories so the same user can open them without elevation.
 - `ValidateTrustedDir` is the weaker check for a folder this module does not own,
   such as a service manager's socket folder: only the current user and
   administrators may add files, but links, root ownership, and Unix read bits pass.

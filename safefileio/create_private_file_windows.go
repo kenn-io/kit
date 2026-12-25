@@ -20,9 +20,9 @@ type fileDispositionInfo struct {
 	DeleteFile bool
 }
 
-// CreatePrivateFile creates a new regular file at path, opened read-write,
-// whose protected DACL grants access only to the current user, LocalSystem,
-// and built-in Administrators from the moment it exists. It fails with an
+// CreatePrivateFile creates a regular file owned by the token user and opens it
+// read-write. Its protected DACL grants access only to the current user,
+// LocalSystem, and built-in Administrators from the moment it exists. It fails with an
 // error wrapping fs.ErrExist when anything, including a symlink or junction,
 // already exists at path. It never repairs an existing file.
 func CreatePrivateFile(path string) (*os.File, error) {
@@ -90,11 +90,16 @@ func privateSecurityAttributes(userSID *windows.SID, inheritance uint32) (*windo
 	}
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-	// SetDACL writes acl into the absolute descriptor inside Win32 code without
-	// a Go GC write barrier. Keep acl pinned until ToSelfRelative copies it inline.
+	// Win32 stores both pointers without a Go write barrier until ToSelfRelative.
 	pinner.Pin(acl)
+	pinner.Pin(userSID)
 	descriptor, err := windows.NewSecurityDescriptor()
 	if err != nil {
+		return nil, err
+	}
+	// The elevated token's default owner can be Administrators, which the
+	// same user's non-elevated token cannot use to establish ownership.
+	if err := descriptor.SetOwner(userSID, false); err != nil {
 		return nil, err
 	}
 	if err := descriptor.SetDACL(acl, true, false); err != nil {
