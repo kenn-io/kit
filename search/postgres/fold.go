@@ -22,6 +22,9 @@ import (
 // expr once, so expr may be a column, a placeholder, or a larger expression,
 // and Fold can be passed to Contains.
 //
+// The two match except for text with more than 30 combining marks in a row,
+// where textmatch.Fold inserts U+034F and the SQL doesn't.
+//
 // The database must use UTF8, and the server must have ICU, which is
 // PostgreSQL's default build.
 //
