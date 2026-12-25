@@ -56,8 +56,8 @@ func lookup(label string) (encoding.Encoding, string) {
 }
 
 // NewReader streams UTF-8 and returns the selected charset. Without a supported
-// label, a UTF-8 or UTF-16 byte order mark selects the encoding. HTML also
-// honors a meta tag in the first 1024 bytes.
+// label, a UTF-8 or UTF-16 byte order mark selects the encoding and is left out
+// of the text. HTML also honors a meta tag in the first 1024 bytes.
 // If the charset is empty, UTF-8, or ASCII, only malformed UTF-8 bytes are
 // decoded as Windows-1252.
 func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (io.Reader, string, error) {
@@ -81,7 +81,7 @@ func NewReader(ctx context.Context, src io.Reader, label string, isHTML bool) (i
 		case bytes.HasPrefix(prefix, []byte("\xfe\xff")):
 			enc, name = unicode.UTF16(unicode.BigEndian, unicode.UseBOM), "utf-16be"
 		case bytes.HasPrefix(prefix, []byte("\xef\xbb\xbf")):
-			name = "utf-8"
+			name, prefix = "utf-8", prefix[3:]
 		case isHTML:
 			enc, name = metaEncoding(prefix)
 		}
