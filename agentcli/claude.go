@@ -2,7 +2,11 @@ package agentcli
 
 import (
 	"fmt"
+	"regexp"
+	"runtime"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // NewClaude returns an adapter with the configured executable and arguments.
@@ -24,8 +28,49 @@ var claudeCapabilities = Capabilities{
 	DisableSessionStorage: true,
 }
 
+// mentionStart matches an @ where Claude Code 2.1.358 expands a mention: at the
+// start, after white space, and after a few full-width marks.
+var mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@`)
+
+// escapeMentions keeps Claude Code from sending a file that the prompt text
+// mentions, which it does even without tools. Mentions inside the working
+// folder stay as written: they look like code, such as @property, and the
+// agent can read those files anyway. On Windows, that also changes C# strings
+// that start with a backslash, such as @"\d+".
+func escapeMentions(text string, windows bool) string {
+	var escaped strings.Builder
+	done := 0
+	for _, match := range mentionStart.FindAllStringIndex(text, -1) {
+		if leavesFolder(text[match[1]:], windows) {
+			escaped.WriteString(text[done:match[1]-1] + `\@`)
+			done = match[1]
+		}
+	}
+	return escaped.String() + text[done:]
+}
+
+// leavesFolder reports whether the path at the start of text can lead out of
+// the working folder: it is absolute, in the home folder, or has a parent step.
+func leavesFolder(text string, windows bool) bool {
+	path := text[:min(len(text), 4096)] // Longer paths cannot be opened.
+	if quoted, ok := strings.CutPrefix(path, `"`); ok {
+		path, _, _ = strings.Cut(quoted, `"`)
+	} else if end := strings.IndexFunc(path, unicode.IsSpace); end >= 0 {
+		path = path[:end]
+	}
+	if windows {
+		path = strings.ReplaceAll(path, `\`, "/")
+		if len(path) > 1 && path[1] == ':' && unicode.IsLetter(rune(path[0])) {
+			return true
+		}
+	}
+	return strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") ||
+		slices.Contains(strings.Split(path, "/"), "..")
+}
+
 func buildClaude(a *adapter, sessionID string, request Request) (Invocation, error) {
 	mode := request.Mode
+	request.Prompt.Text = escapeMentions(request.Prompt.Text, runtime.GOOS == "windows")
 	args := a.base()
 	if err := validateClaudeRequest(mode, request); err != nil {
 		return Invocation{}, err

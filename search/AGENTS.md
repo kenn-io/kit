@@ -21,6 +21,39 @@ execution-plan framework or an ORM.
 - `PrepareAdvanced` returns caller syntax unchanged. Do not infer it from a
   leading quote.
 
+## Phrase quotes
+
+- `lexical.StraightQuotes` is the one rule for which marks quote a phrase. Apps
+  that parse queries themselves call it first; do not keep a second list.
+
+## Unspaced text
+
+- `SplitUnspaced` takes one typed word. Callers handle quoted phrases first.
+  Do not split ordinary words again; `foo,bar` stays whole.
+- `Contains` in `sqlitefts` and `postgres` scans every eligible row. Callers
+  choose the matching; ordinary text uses `textmatch`.
+- `fold` receives SQL expressions, so `textmatch.Fold` can't be passed as it.
+  Store `Fold(text)` and search it for `Fold(word)` with a nil `fold`, or
+  register `Fold` as a SQL function and have `fold` call it.
+
+## Matching rule
+
+- `textmatch` holds the one rule for ordinary text. Both the typed and the
+  stored text are folded, so `Müller` finds "Muller" too.
+- Letter case never matters, in any script.
+- Latin and Greek letters match with or without accents.
+- `ё` matches `е`, `ø` matches `o`, `đ` matches `d`, `ł` matches `l`, and `ß`
+  matches `ss`.
+- Full-width letters and digits match normal ones.
+- Japanese `が` and `か`, Russian `й` and `и`, and marks in other scripts stay
+  different, inside longer text too: `か` doesn't find "がっこう".
+- Composed and decomposed text give the same answer.
+- A mark that never composes with its letter matches as plain text does: `नमस`
+  finds "नमस्ते", and `क` finds "क़". Keep this, so a word matches while it is
+  being typed.
+- Agent tool input and output ignore letter case only. Regex and exact searches
+  match as typed. Do not use `textmatch` for any of these.
+
 ## Token edits
 
 - `fuzzy.OneEdit` checks exactly one edit on valid UTF-8. Callers handle

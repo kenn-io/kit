@@ -19,7 +19,7 @@ require (
 	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/windows v0.2.2
-	github.com/creachadair/tomledit v0.0.29
+	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/ebitengine/purego v0.11.3
 	github.com/fsouza/fake-gcs-server v1.56.1
@@ -36,6 +36,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/odvcencio/gotreesitter v0.59.0
 	github.com/oklog/ulid/v2 v2.1.2
+	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/posthog/posthog-go v1.44.1
 	github.com/ryanrolds/sqlclosecheck v0.6.0
 	github.com/shirou/gopsutil/v4 v4.26.11
@@ -102,7 +103,6 @@ require (
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
-	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/dnephin/pflag v1.0.7 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect

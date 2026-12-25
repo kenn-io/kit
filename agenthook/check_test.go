@@ -386,6 +386,25 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, timing.caller)
 				defer cancel()
 			}
+			// Expire only the first attempt after its helper blocks in config/read.
+			// Spending the real attempt limit here leaves too little of the total
+			// budget for the retry's process startup on loaded CI runners.
+			attemptDeadline := make(chan func(), 1)
+			if tc.name == "retry first timeout" {
+				start := codexStart
+				t.Cleanup(func() { codexStart = start })
+				first := true
+				codexStart = func(ctx context.Context, executable, cwd string, limit time.Duration) (*codexapp.Client, error) {
+					if first {
+						first = false
+						attemptCtx, expire := withManualDeadline(ctx)
+						t.Cleanup(expire)
+						attemptDeadline <- expire
+						ctx = attemptCtx
+					}
+					return start(ctx, executable, cwd, limit)
+				}
+			}
 			var result CheckResult
 			if tc.cancelDuringCleanup {
 				var cancel context.CancelCauseFunc
@@ -408,9 +427,11 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					require.FailNow(t, "cancellation must finish the check")
 				}
-			} else if tc.expireDuringRPC {
+			} else if tc.expireDuringRPC || tc.name == "retry first timeout" {
 				var expire func()
-				ctx, expire = withManualDeadline(ctx)
+				if tc.expireDuringRPC {
+					ctx, expire = withManualDeadline(ctx)
+				}
 				finished := make(chan struct{})
 				var checkResult CheckResult
 				var checkErr error
@@ -418,6 +439,13 @@ func TestCheckCodexNativeStates(t *testing.T) {
 					checkResult, checkErr = Check(ctx, AgentCodex, opts)
 					close(finished)
 				}()
+				if tc.name == "retry first timeout" {
+					select {
+					case expire = <-attemptDeadline:
+					case <-finished:
+						require.FailNow(t, "check returned before starting its first attempt", checkResult.Reason)
+					}
+				}
 				defer func() {
 					expire()
 					<-finished
@@ -435,7 +463,11 @@ func TestCheckCodexNativeStates(t *testing.T) {
 					require.FailNow(t, "the caller deadline must bound the native check")
 				}
 				result, err = checkResult, checkErr
-				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
+				if tc.expireDuringRPC {
+					require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
+				} else {
+					require.NoError(t, ctx.Err(), "only the first attempt should expire")
+				}
 			} else if tc.name == "retry deadline" {
 				// Guard against a check that ignores its deadline.
 				ctx, cancel := context.WithCancel(ctx)

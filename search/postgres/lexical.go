@@ -213,3 +213,14 @@ func tsQueryFunc(mode TextQuery, text, tsquery string) (string, error) {
 		return "", fmt.Errorf("postgres: unknown text query %q", mode)
 	}
 }
+
+// Contains matches word literally anywhere in a trusted column expression.
+// A non-nil fold wraps both SQL expressions for case or accent matching.
+// It must use its argument exactly once.
+func Contains(column, word string, fold func(string) string) sqlquery.Predicate {
+	value := "?::text"
+	if fold != nil {
+		column, value = fold(column), fold(value)
+	}
+	return sqlquery.Predicate{SQL: "strpos(" + column + ", " + value + ") > 0", Args: []any{word}}
+}

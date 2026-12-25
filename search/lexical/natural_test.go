@@ -25,7 +25,12 @@ func TestPrepareNatural(t *testing.T) {
 		{"the of", []string{"the", "of"}, `"the" OR "of"`, nil},
 		{"café v2", []string{"café", "v2"}, `"café" OR "v2"`, nil},
 		{"The invoice", []string{"invoice"}, "", nil},
-		{`"connection reset" the`, nil, `"connection reset"`, nil},
+		{"When is the closing scheduled?", []string{"closing", "scheduled"}, "", nil},
+		{"Where'd the invoice go?", []string{"invoice", "go"}, "", nil},
+		{"What’s the total amount due?", []string{"total", "amount", "due"}, "", nil},
+		{"Whats the total amount due?", []string{"total", "amount", "due"}, "", nil},
+		{"who was it", []string{"who", "was"}, "", nil},
+		{`"connection reset" the what`, nil, `"connection reset"`, nil},
 		{"invoices invoice test tests", []string{"invoices", "test"}, "", nil},
 		{"map mappings", []string{"map"}, "", nil},
 		{"try trie tries", []string{"try"}, "", bodies},
@@ -38,6 +43,16 @@ func TestPrepareNatural(t *testing.T) {
 		{`"first phrase" "second phrase"`, nil, `"first phrase" AND "second phrase"`, nil},
 		{"“invoice rounding”", nil, `"invoice rounding"`, nil},
 		{"„invoice rounding“ retry", []string{"retry"}, `"invoice rounding"`, nil},
+		{"«invoice rounding»", nil, `"invoice rounding"`, nil},
+		{"«\u00a0invoice rounding\u202f»", nil, `"invoice rounding"`, nil},
+		{`"Home » Settings"`, nil, `"Home » Settings"`, nil},
+		{"“Home « Settings”", nil, `"Home « Settings"`, nil},
+		{"Profile » Privacy » Cookies", []string{"profile", "privacy", "cookies"}, "", nil},
+		{"Back » «release notes»", []string{"back"}, `"release notes"`, nil},
+		{"Settings » Privacy «release notes»", []string{"settings", "privacy"}, `"release notes"`, nil},
+		{"«“release notes”»", nil, `"release notes"`, nil},
+		{`5" «release notes»`, []string{"5", "release", "notes"}, "", nil},
+		{`5" screen «release notes»`, []string{"5", "screen", "release", "notes"}, "", nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			got, err := lexical.Literal().PrepareNatural(tc.query)
@@ -64,6 +79,13 @@ func TestPrepareNatural(t *testing.T) {
 	}
 	_, err = (lexical.Analyzer{}).PrepareNatural("invoice")
 	require.Error(t, err)
+}
+
+func TestStraightQuotes(t *testing.T) {
+	assert.Equal(t, `"a" "b" "c" "d" ‘e’ ‹f›`, lexical.StraightQuotes(`“a” „b“ «c» "d" ‘e’ ‹f›`))
+	for _, text := range []string{`a » b » c`, `a « b`, `» "a « b"`, `5" «release notes»`} {
+		assert.Equal(t, text, lexical.StraightQuotes(text))
+	}
 }
 
 func TestNaturalForms(t *testing.T) {

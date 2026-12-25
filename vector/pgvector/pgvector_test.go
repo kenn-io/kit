@@ -184,6 +184,14 @@ func TestQueryGenerationWithPredicateFindsMatchesPastIndexScanLimit(t *testing.T
 	require.Len(t, hits, 1)
 	assert.EqualValues(t, excluded, hits[0].Doc)
 	assert.InDelta(t, -1, hits[0].Score, 1e-3)
+
+	// Vectors that wait for a new embedding are skipped in the same way.
+	_, err = tx.ExecContext(ctx, `UPDATE docs SET revision = 2 WHERE body = 'excluded'`)
+	require.NoError(t, err)
+	hits, err = store.QueryGenerationWithPredicateTx(ctx, tx, "a", vector.Vector{1, 0}, 1, sqlquery.Predicate{})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.EqualValues(t, excluded, hits[0].Doc)
 }
 
 func TestInstallConcurrently(t *testing.T) {

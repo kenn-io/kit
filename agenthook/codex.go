@@ -22,7 +22,7 @@ func codexProfile() profileSpec {
 			ConfigEnvironment: "CODEX_HOME", ConfigFilename: "hooks.json",
 			SupportedEvents: []Event{
 				EventSessionStart, EventUserPromptSubmit, EventPreToolUse,
-				EventPostToolUse, EventPermissionRequest, EventStop, EventSessionEnd,
+				EventPostToolUse, EventPermissionRequest, EventInterrupt, EventStop, EventSessionEnd,
 			},
 		},
 		formatNestedJSON,
@@ -42,6 +42,7 @@ func codexProfile() profileSpec {
 
 var (
 	codexCheckTimeout = 28 * time.Second
+	codexStart        = codexapp.Start
 	codexAttemptLimit = codexapp.ColdStartLimit
 )
 
@@ -81,7 +82,7 @@ func transientCodexError(err error) bool {
 }
 
 func checkCodexAttempt(ctx context.Context, path, cwd string, owned []ownedRegistration) (CheckState, string, string, error) {
-	client, err := codexapp.Start(ctx, codexapp.Executable(ctx), cwd, codexAttemptLimit)
+	client, err := codexStart(ctx, codexapp.Executable(ctx), cwd, codexAttemptLimit)
 	if err != nil {
 		state, reason, step := codexFailure(err, "Check Codex app-server startup and retry")
 		return state, reason, step, err

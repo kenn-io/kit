@@ -18,9 +18,9 @@ func StripANSI(s string) string {
 }
 
 // SanitizeBlock prepares untrusted text for multiline terminal output. It
-// removes terminal escape sequences, Unicode controls, and format characters,
-// while preserving tabs and newlines. Invalid UTF-8 bytes are replaced with
-// U+FFFD.
+// removes terminal escape sequences, bidirectional controls, and other control
+// characters except tabs and newlines. It preserves other Unicode format characters.
+// Invalid UTF-8 bytes are replaced with U+FFFD.
 func SanitizeBlock(s string) string {
 	return sanitize(s, false, false)
 }
@@ -32,9 +32,8 @@ func SanitizeLine(s string) string {
 }
 
 // SanitizeStyledBlock prepares trusted renderer output for a terminal. It
-// preserves only complete SGR color and attribute sequences, removing other
-// terminal escape sequences, Unicode controls, and format characters. Tabs
-// and newlines are preserved.
+// applies SanitizeBlock's rules but preserves complete SGR color and
+// attribute sequences.
 //
 // Do not use this function to claim that arbitrary styled text is safe or
 // faithful: SGR can still conceal or visually alter text. Use SanitizeBlock
@@ -128,7 +127,7 @@ func writeSafeText(b *strings.Builder, s string, singleLine bool) {
 				b.WriteRune(r)
 			}
 		default:
-			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 				continue
 			}
 			b.WriteRune(r)

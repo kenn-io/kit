@@ -15,6 +15,8 @@
   rules do not live in the schema.
 - `lint/gclplugin` registers the analyzers as the `kennlint` golangci-lint
   module plugin.
+- `kennlint install-scripts` writes an app's `install.sh` and `install.ps1`.
+  Fix installers in the `installscript` templates, never in the generated files.
 - `cmd/kennlint` runs analyzers, renders or checks configuration, and checks
   GitHub Actions workflow YAML with `kennlint workflows` (and its
   `workflow-retries` alias), forbidding `pull_request_target` triggers via

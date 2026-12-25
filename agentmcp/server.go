@@ -169,27 +169,26 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 }
 
 // entryHasLiteralCredential reports whether a merged server config entry embeds
-// a literal credential (such as an Authorization header or URL userinfo) rather
-// than a pure environment variable reference.
+// a literal credential (such as an Authorization header, a token in its
+// environment, or URL userinfo) rather than a pure environment variable
+// reference.
 func entryHasLiteralCredential(entry map[string]any) bool {
 	for _, key := range []string{"url", "httpUrl"} {
-		if raw, ok := entry[key].(string); ok && raw != "" {
-			if u, err := url.Parse(raw); err == nil && u.User != nil {
-				return true
-			}
+		if raw, ok := entry[key].(string); ok && urlHasCredential(raw) {
+			return true
 		}
 	}
-	for _, key := range []string{"headers", "http_headers"} {
-		switch headers := entry[key].(type) {
+	for _, key := range []string{"headers", "http_headers", "env"} {
+		switch values := entry[key].(type) {
 		case map[string]string:
-			for name, value := range headers {
-				if headerHasLiteralCredential(name, value) {
+			for name, value := range values {
+				if isLiteralCredential(name, value) {
 					return true
 				}
 			}
 		case map[string]any:
-			for name, raw := range headers {
-				if value, ok := raw.(string); ok && headerHasLiteralCredential(name, value) {
+			for name, raw := range values {
+				if value, ok := raw.(string); ok && isLiteralCredential(name, value) {
 					return true
 				}
 			}
@@ -198,12 +197,38 @@ func entryHasLiteralCredential(entry map[string]any) bool {
 	return false
 }
 
-func headerHasLiteralCredential(name, value string) bool {
+// urlHasCredential reports whether value is a URL with a user part or with a
+// literal secret in its query, such as ?api_key=secret.
+func urlHasCredential(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme == "" {
+		return false
+	}
+	if u.User != nil {
+		return true
+	}
+	for name, values := range u.Query() {
+		for _, value := range values {
+			if value != "" && !isPureEnvRef(value) && credentialName.MatchString(name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// credentialName matches header and environment variable names that usually
+// hold a secret, such as X-API-Key, GITHUB_TOKEN and PGPASSWORD, but not
+// MAX_TOKENS or SSH_AUTH_SOCK.
+var credentialName = regexp.MustCompile(
+	`(?i)(?:api[_-]?key|authorization|passw(?:or)?d|passphrase|secret|token|(?:^|[_-])(?:auth|cookie|credentials?|key|pass|pat|pwd))$`)
+
+func isLiteralCredential(name, value string) bool {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || isPureEnvRef(trimmed) {
 		return false
 	}
-	return strings.EqualFold(name, "Authorization") ||
+	return credentialName.MatchString(name) || urlHasCredential(trimmed) ||
 		strings.HasPrefix(strings.ToLower(trimmed), "bearer ")
 }
 

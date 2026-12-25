@@ -9,19 +9,50 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitenv "go.kenn.io/kit/git/env"
 	gittest "go.kenn.io/kit/git/test"
+	"go.kenn.io/kit/hometest"
 )
+
+func TestCreateCanceledDuringCheckout(t *testing.T) {
+	repo := gittest.NewRepoWithCommit(t)
+	repo.CommitFile(".gitattributes", "base.txt filter=slow\n", "filter checkout")
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("FILTER_STARTED", marker)
+	repo.Config("filter.slow.smudge", `touch "$FILTER_STARTED" && sleep 30`)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	parent := t.TempDir()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Create(ctx, repo.Root, "HEAD", Options{ParentDir: parent})
+		done <- err
+	}()
+	started := assert.Eventually(t, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	err := <-done
+	if started {
+		require.Error(t, err)
+		assert.Len(t, ParsePorcelain(repo.Run("worktree", "list", "--porcelain")), 1)
+	}
+}
 
 func TestCreateCaptureAndApplyPatch(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 	repo := gittest.NewRepoWithCommit(t)
+	repo.Config("core.autocrlf", "false")
 
 	wt, err := Create(ctx, repo.Root, "HEAD", Options{ParentDir: t.TempDir()})
 	if err != nil {
@@ -55,6 +86,129 @@ func TestCreateCaptureAndApplyPatch(t *testing.T) {
 	err = CheckPatch(ctx, repo.Root, patch)
 	require.Error(err, "patch should conflict after being applied")
 	require.ErrorAs(err, new(*PatchConflictError))
+}
+
+func TestCapturePatchIncludesFilesOutsideSparseCheckout(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	repo.CommitFile("app/a.txt", "a\n", "add app")
+	repo.CommitFile("lib/b.txt", "b\n", "add lib")
+	repo.Run("sparse-checkout", "set", "app")
+	wt := newTestWorktree(t, repo, Options{})
+
+	require.NoError(t, os.MkdirAll(filepath.Join(wt.Dir, "lib"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "lib", "b.txt"), []byte("changed\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "lib", "new.txt"), []byte("new\n"), 0o644))
+	patch, err := wt.CapturePatch(t.Context())
+
+	require.NoError(t, err)
+	assert.Contains(t, patch, "+changed")
+	assert.Contains(t, patch, "b/lib/new.txt")
+}
+
+func TestCapturePatchRejectsUncommittedSubmoduleChanges(t *testing.T) {
+	t.Parallel()
+	for name, file := range map[string]string{"modified": "base.txt", "untracked": "new.txt"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := gittest.NewRepoWithCommit(t)
+			dep := gittest.NewRepoWithCommit(t)
+			repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "my dep")
+			repo.Run("commit", "-m", "add submodule")
+			wt := newTestWorktree(t, repo, Options{InitSubmodules: true})
+			_, err := gitcmd.New().Output(t.Context(), filepath.Join(wt.Dir, "my dep"), "config", "status.showUntrackedFiles", "no")
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "base.txt"), []byte("changed\n"), 0o644))
+			patch, err := wt.CapturePatch(t.Context())
+			require.NoError(t, err, "a clean submodule must not block capture")
+			require.Contains(t, patch, "+changed")
+
+			require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "my dep", file), []byte("edit\n"), 0o644))
+			_, err = wt.CapturePatch(t.Context())
+			require.ErrorContains(t, err, `"my dep"`)
+
+			entry := "160000 " + dep.Head() + " %d\tmy dep\n"
+			conflict := fmt.Sprintf("0 "+strings.Repeat("0", 40)+"\tmy dep\n"+entry+entry+entry, 1, 2, 3)
+			_, _, err = gitcmd.New().Run(t.Context(), wt.Dir, strings.NewReader(conflict), "update-index", "--index-info")
+			require.NoError(t, err)
+			_, err = wt.CapturePatch(t.Context())
+			require.ErrorContains(t, err, `"my dep"`, "a conflicted submodule can hold uncommitted files too")
+		})
+	}
+}
+
+func TestApplyPatchFromSubfolderKeepsWholePatch(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	repo.Config("core.autocrlf", "false")
+	repo.Config("apply.whitespace", "fix")
+	repo.CommitFile("sub/b.txt", "b\n", "add sub")
+	repo.WriteFile("base.txt", "changed  \n")
+	repo.WriteFile("sub/b.txt", "changed\n")
+	patch, _, err := repo.RunRaw("diff", "--binary")
+	require.NoError(t, err)
+	repo.Checkout("--", ".")
+	sub := filepath.Join(repo.Root, "sub")
+
+	require.NoError(t, ApplyPatch(t.Context(), sub, string(patch)))
+
+	assertFile(t, repo, "base.txt", "changed  \n")
+	assertFile(t, repo, "sub/b.txt", "changed\n")
+	repo.Checkout("--", "sub")
+	require.ErrorAs(t, CheckPatch(t.Context(), sub, string(patch)), new(*PatchConflictError),
+		"base.txt conflicts although it is outside sub")
+}
+
+func TestApplyPatchToCRLFCheckoutFromUserConfig(t *testing.T) {
+	for _, tc := range []struct{ name, file, config string }{
+		{"home", ".gitconfig", "[core]\n\tautocrlf = true\n"},
+		{"chosen file", "chosen", "[core]\n\tautocrlf = true\n"},
+		{"key without value", ".gitconfig", "[core]\n\tautocrlf\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := hometest.Isolate(t)
+			config := filepath.Join(home, tc.file)
+			require.NoError(t, os.WriteFile(config, []byte(tc.config), 0o600))
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_CONFIG_GLOBAL", config)
+			if tc.file == ".gitconfig" {
+				require.NoError(t, os.Unsetenv("GIT_CONFIG_GLOBAL"))
+			}
+			testApplyPatchToCRLFCheckout(t)
+		})
+	}
+}
+
+func testApplyPatchToCRLFCheckout(t *testing.T) {
+	t.Helper()
+	repo := gittest.NewRepoWithCommit(t)
+	repo.WriteFile("base.txt", "changed\n")
+	patch, _, err := repo.RunRaw("diff", "--binary")
+	require.NoError(t, err)
+	repo.WriteFile("base.txt", "base\r\n")
+
+	require.NoError(t, CheckPatch(t.Context(), repo.Root, string(patch)))
+	require.NoError(t, ApplyPatch(t.Context(), repo.Root, string(patch)))
+
+	assertFile(t, repo, "base.txt", "changed\r\n")
+}
+
+func newTestWorktree(t *testing.T, repo *gittest.Repo, opts Options) *Worktree {
+	t.Helper()
+	opts.ParentDir = t.TempDir()
+	wt, err := Create(t.Context(), repo.Root, "HEAD", opts)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, wt.Close(context.Background())) //nolint:usetesting // Cleanup runs after the test context is canceled.
+	})
+	return wt
+}
+
+func assertFile(t *testing.T, repo *gittest.Repo, name, want string) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(repo.Root, name))
+	require.NoError(t, err)
+	assert.Equal(t, want, string(got), name)
 }
 
 func TestGitmodulesFileProtocolDetection(t *testing.T) {

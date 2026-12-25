@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/kit/safefileio"
 )
 
 const (
@@ -272,7 +275,8 @@ type HTTPClientOptions struct {
 }
 
 // HTTPClient returns a client configured to dial the endpoint. It refuses HTTP
-// redirects so requests cannot be sent to a different host.
+// redirects so requests cannot be sent to a different host. It also refuses a
+// Unix socket in a folder where another user could have placed it.
 func (e Endpoint) HTTPClient(opts HTTPClientOptions) *http.Client {
 	client := &http.Client{
 		Timeout: opts.Timeout,
@@ -283,6 +287,11 @@ func (e Endpoint) HTTPClient(opts HTTPClientOptions) *http.Client {
 	if e.IsUnix() {
 		client.Transport = &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				// Split keeps a link before "..", which Dir would resolve wrongly.
+				folder, _ := filepath.Split(e.Address)
+				if err := safefileio.ValidateTrustedDir(cmp.Or(folder, ".")); err != nil {
+					return nil, fmt.Errorf("daemon socket folder: %w", err)
+				}
 				return (&net.Dialer{}).DialContext(ctx, NetworkUnix, e.Address)
 			},
 			DisableKeepAlives:     opts.DisableKeepAlives,

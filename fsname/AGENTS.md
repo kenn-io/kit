@@ -4,9 +4,10 @@
 
 `fsname/` decides whether a single file or directory name is portable across
 modern operating systems and file systems, and derives a portable name from an
-outside string. `Check`, `Clean`, `Join`, `CheckPath` and `CheckRelPath` are
-lexical: they never touch the file system. Link and open safety belong to
-`fslink/`.
+outside string. `UnquoteWindowsPath` removes the quotes around a path a user
+pasted on Windows. `Check`, `Clean`, `Join`, `CheckPath`, `CheckRelPath` and
+`UnquoteWindowsPath` are lexical: they never touch the file system. Link and
+open safety belong to `fslink/`.
 
 `Remote` and `RemoteFile` are the only functions that touch the file system.
 They report where the containing file system lives (network or user-space
@@ -19,8 +20,10 @@ FUSE versus local kernel), not whether a path is portable.
   the caller asks kit to derive a name from outside data.
 - `Check(name)` succeeds exactly when `Clean(name) == name` and name is a
   single element other than "." or "..". Keep the two in lockstep.
-- Do not use these functions on full host paths or on names restored from a
-  backup: those must keep their exact names and use `filepath.IsLocal`.
+- Do not use `Check`, `Clean`, `Join` or `CheckRelPath` on full host paths;
+  `CheckPath` and `UnquoteWindowsPath` take those. Use none of these six on
+  names restored from a backup: those must keep their exact names and use
+  `filepath.IsLocal`.
 - The rules come from `github.com/spf13/pathologize`. Names it misses
   (`CONIN$`, `CONOUT$`) are added here; remove an addition once pathologize
   covers it instead of keeping both.

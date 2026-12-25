@@ -211,10 +211,10 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 }
 
 // QueryGenerationWithPredicate applies a trusted source filter before the
-// candidate limit. When a predicate is set and the vector index stops scanning
-// before it finds enough matches, the search runs again without the index, so a
-// short result means that no other current document matches. The predicate refers to the documents table as d and uses
-// anonymous ? placeholders.
+// candidate limit. When the vector index stops scanning before it finds enough
+// current matches, the search runs again without the index, so a short result
+// means that no other current document matches. The predicate refers to the
+// documents table as d and uses anonymous ? placeholders.
 func (s *Store[K, G]) QueryGenerationWithPredicate(ctx context.Context, gen G, query vector.Vector, limit int, predicate sqlquery.Predicate) ([]vector.Hit[K], error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -292,9 +292,9 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 	if err != nil {
 		return nil, false, err
 	}
-	if indexed && len(hits) < limit && strings.TrimSpace(predicate.SQL) != "" {
-		// pgvector stops at its scan and memory limits even when the filter has
-		// removed every candidate so far.
+	if indexed && len(hits) < limit {
+		// pgvector stops at its scan and memory limits even when the filter, or
+		// the check for outdated vectors, has removed every candidate so far.
 		sqlText, args, err = s.candidateQuery(row, query, limit, predicate, true)
 		if err != nil {
 			return nil, false, err

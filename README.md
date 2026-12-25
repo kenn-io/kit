@@ -21,19 +21,34 @@ behavior, or provider workflows live here.
 
 ## What you can do
 
+- **Decode text as UTF-8.** [`textdecode`](textdecode/) streams text using a supplied charset or an HTML declaration.
+- **Shorten text without breaking a character.** [`textcut`](textcut/) cuts
+  text to a limit in bytes or code points, keeping accented letters and emoji
+  whole.
 - **Turn HTML into plain text.** [`htmltext`](htmltext/) keeps paragraph
   breaks, table rows and cells, and image alt text. It can also add web and
   email addresses after link text.
+- **Line up terminal tables.** [`termtext`](tui/termtext/) writes columns that
+  stay aligned when values contain Japanese, Chinese, or emoji.
 - **Build agent-aware CLIs.** `agentcli` builds command lines for supported
   coding-agent CLIs, `agenthook` installs hooks into agent harnesses,
   `agentmcp` registers MCP servers in agent configuration files,
   [`agentsetup`](agentsetup/) supplies hook lifecycle commands and runs
   idempotent setup items with readiness reports, and
   `clisearch` finds runnable commands from task descriptions.
+- **Refuse stray words.** `cliargs` returns an error when a command is given a
+  word it doesn't take, such as `tool pause ../other-repo`, or a misspelled
+  subcommand, except under Cobra's `help`.
+- **Refuse blank options.** `cliflag` returns an error when an option you name
+  is set to a blank value, such as `--account "$ACCOUNT"` with `ACCOUNT` unset.
 - **Store content safely.** `packstore` keeps a mixed loose-and-packed
   content-addressed store, `pack` implements the sealed-immutable pack
   container format, and `backup` snapshots metadata plus content-addressed
   file trees.
+- **Edit TOML without reformatting it.** `configedit` changes settings and list
+  rows, keeping comments and leaving unrelated lines as written. Changing a
+  value written inline (`[...]` or `{...}`) rewrites that whole value on one
+  line.
 - **Write files without corruption.** `atomicfile` writes so readers see old
   or new content, never a partial file; `safefileio` hardens file I/O for
   local runtime state.
@@ -49,6 +64,9 @@ behavior, or provider workflows live here.
 - **Handle filesystems portably.** `fslink` classifies and creates symlinks
   and Windows junctions, `fsname` cleans names for every modern OS and file
   system, and `pathresolve` canonicalizes paths for containment checks.
+- **Stop a program and everything it started.** [`processtree`](processtree/)
+  runs a command so that canceling or timing out also stops its helper
+  programs, and returns within a time you set even if one holds the output open.
 - **Keep JSON numbers exact.** [`jsonexact`](jsonexact/) preserves numeric
   literals decoded into `any` without rounding IDs through `float64`.
 - **Work with time.** `civiltime` gives the instants that make
@@ -58,6 +76,9 @@ behavior, or provider workflows live here.
 - **Make captures reproducible.** `capturecheck` rejects PNG files that record
   when they were written, sets a stable environment for captured programs,
   and compares the output trees of two capture runs.
+- **Generate release installers.** `kennlint install-scripts` writes an app's
+  `install.sh` and `install.ps1` from shared templates and the app's
+  `scripts/install.yml`.
 - **Share development tooling.** `lint` owns the shared Go lint policy,
   `logging` builds reusable slog loggers, `openssh` orchestrates an OpenSSH
   client, `telemetry` wraps OpenTelemetry and anonymous usage events,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/cliargs"
 )
 
 type field struct {
@@ -98,7 +99,8 @@ func documents(root *cobra.Command, skip func(*cobra.Command) bool) []document {
 			if cmd.Parent() == root && (cmd.Name() == "help" || cmd.Name() == "completion") {
 				return
 			}
-			if cmd.Runnable() && (skip == nil || !skip(cmd)) {
+			if cmd.Runnable() && cmd.Annotations[cliargs.HelpOnlyAnnotation] == "" &&
+				(skip == nil || !skip(cmd)) {
 				docs = append(docs, indexCommand(root, cmd))
 			}
 		}

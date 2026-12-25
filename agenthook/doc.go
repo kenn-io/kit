@@ -1,8 +1,8 @@
 // Package agenthook installs command hooks into supported agent harnesses and
 // normalizes their input for Claude Code-style hook handlers.
 //
-// Its public event and matcher vocabulary follows Claude Code. Agent profiles
-// translate that vocabulary to the native config path, event names, tool names,
+// Public event and matcher names follow Claude Code.
+// Agent profiles translate those names to the native config path, events, tools,
 // and file format used by each harness. This lets applications describe one set
 // of lifecycle hooks while support for new agents stays centralized in kit.
 // Profiles are provided for Antigravity CLI (agy), Claude Code, Codex, GitHub

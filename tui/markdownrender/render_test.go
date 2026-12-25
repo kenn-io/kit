@@ -166,6 +166,20 @@ func TestTerminalRendererDoesNotAddMailtoToAutolinkedEmail(t *testing.T) {
 	assert.Equal(t, "user@example.com\n", got)
 }
 
+func TestTerminalRendererShowsRawHTMLPreservesAutolinkBrackets(t *testing.T) {
+	const input = "Vec<std::io::Error> ssh <user@host> https://example.com user@example.com\n"
+	got, err := Render(input, Options{Width: 100, ShowRawHTML: true})
+	require.NoError(t, err)
+	assert.Equal(t, input, termtext.StripANSI(got))
+}
+
+func TestTerminalRendererShowsRawHTML(t *testing.T) {
+	const inline = "Run kata show <ref> under /home/<user>/x, Vec<u8>, <API_KEY>, and <br>"
+	got, err := Render(inline+"\n\n<div>hello\x1b]2;unsafe\x07</div>\n", Options{Width: 100, ShowRawHTML: true})
+	require.NoError(t, err)
+	assert.Equal(t, inline+"\n\n<div>hello</div>\n", got)
+}
+
 func TestTerminalRendererKeepsHTMLBlockText(t *testing.T) {
 	got, err := renderMarkdownDocument(
 		"<div>hello <strong>world</strong></div>\n", Options{Width: 80},

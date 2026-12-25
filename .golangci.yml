@@ -153,6 +153,7 @@ linters:
           # Test teardown must stop a component before removing what it uses.
           enable:
             - cleanuporder
+            - packagesize
   exclusions:
     generated: lax
     presets:

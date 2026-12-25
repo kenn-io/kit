@@ -148,10 +148,10 @@ type InstallOptions struct {
 	ArchiveBinaryName string
 	TempDir           string
 	Progress          func(downloaded, total int64)
-	// VerifyArgs, when set, runs the new binary with these arguments before it
-	// replaces the installed one. If it cannot run, for example because it
-	// needs newer system libraries than the host has, the installed binary
-	// stays in place and Install returns its output.
+	// VerifyArgs are the arguments the new binary runs with before it
+	// replaces the installed one; empty means --help. If that run fails, for
+	// example because the binary needs newer system libraries than the host
+	// has, the installed binary stays in place and Install returns its output.
 	VerifyArgs []string
 }
 
@@ -338,10 +338,11 @@ func (c Client) Install(ctx context.Context, info *Info, opts InstallOptions) er
 		archiveBinaryName = executableName(c.BinaryName)
 	}
 
-	var verify func(string) error
-	if len(opts.VerifyArgs) > 0 {
-		verify = func(path string) error { return binaryprobe.RunDiscard(ctx, path, opts.VerifyArgs) }
+	verifyArgs := opts.VerifyArgs
+	if len(verifyArgs) == 0 {
+		verifyArgs = []string{"--help"}
 	}
+	verify := func(path string) error { return binaryprobe.RunDiscard(ctx, path, verifyArgs) }
 	return InstallArchive(archivePath, info.Checksum, dstPath, InstallArchiveOptions{
 		Verify:                 verify,
 		ArchiveBinaryName:      archiveBinaryName,

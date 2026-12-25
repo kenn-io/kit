@@ -122,6 +122,14 @@ const (
 	NotificationAgentCompleted      NotificationType = "agent_completed"
 )
 
+// InterruptInput reports an interrupted turn.
+// Claude Code needs 2.1.335; older versions warn at startup and skip the hook.
+// Since 0.150, Codex defaults Interrupt hooks to a 1s timeout and caps it at 3s.
+// https://github.com/openai/codex/blob/rust-v0.150.0/codex-rs/hooks/src/engine/discovery.rs#L727-L740
+type InterruptInput struct {
+	CommonInput
+}
+
 // StopInput is the typed Claude Stop payload.
 type StopInput struct {
 	CommonInput
@@ -246,6 +254,9 @@ type PermissionRequestOutput struct {
 type NotificationOutput struct {
 	CommonOutput
 }
+
+// InterruptOutput acknowledges an interruption.
+type InterruptOutput struct{}
 
 // StopOutput is the typed response from a Stop handler.
 type StopOutput struct {

@@ -24,6 +24,9 @@ callers responsible for their own file formats and higher-level policy.
   use it for directories whose children hold no data.
   `ValidatePrivateDir` must report problems without repairing them.
 - On Windows, set the token user as owner of new private files and directories so the same user can open them without elevation.
+- `ValidateTrustedDir` is the weaker check for a folder this module does not own,
+  such as a service manager's socket folder: only the current user and
+  administrators may add files, but links, root ownership, and Unix read bits pass.
 - Keep file ownership checks tied to current-user-only runtime state. On
   Windows, a file may also be owned by built-in Administrators when the caller
   has that group enabled. Private directories may also be owned by LocalSystem or built-in

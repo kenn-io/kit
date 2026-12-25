@@ -1,0 +1,381 @@
+// Package configedit changes TOML settings without reformatting unrelated lines.
+package configedit
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"math"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+	v2 "github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
+)
+
+type table = map[string]any
+
+func equal(a, b any) bool {
+	switch x := a.(type) {
+	case float64:
+		y, ok := b.(float64)
+		return ok && (math.Float64bits(x) == math.Float64bits(y) || math.IsNaN(x) && math.IsNaN(y))
+	case table:
+		y, ok := b.(table)
+		return ok && maps.EqualFunc(x, y, equal)
+	case []table:
+		y, ok := b.([]table)
+		return ok && slices.EqualFunc(x, y, func(a, b table) bool { return equal(a, b) })
+	case []any:
+		y, ok := b.([]any)
+		return ok && slices.EqualFunc(x, y, equal)
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// matchRows returns the index in old of each row in next, or -1 for a new row.
+// It pairs identical rows first, then rows whose keys fields are equal. It never
+// pairs by position, which could give a new row a deleted row's text. Rows that
+// set none of the keys fields count as equal, so they can still pair that way.
+func matchRows(keys []string, old, next []table) []int {
+	used := make([]bool, len(old))
+	matches := make([]int, len(next))
+	for i := range matches {
+		matches[i] = -1
+		if len(next) >= len(old) && i < len(old) && equal(old[i], next[i]) {
+			matches[i], used[i] = i, true
+		}
+	}
+	sameKeys := func(a, b table) bool {
+		for _, k := range keys {
+			if !equal(a[k], b[k]) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, same := range []func(table, table) bool{func(a, b table) bool { return equal(a, b) }, sameKeys} {
+		start := 0
+		for i, row := range next {
+			if matches[i] >= 0 {
+				start = matches[i] + 1
+				continue
+			}
+			// Prefer a duplicate after the last match. Wrap to detect reorders.
+			for offset := range old {
+				j := (start + offset) % len(old)
+				if !used[j] && same(old[j], row) {
+					matches[i], used[j], start = j, true, j+1
+					break
+				}
+			}
+		}
+		if len(keys) == 0 {
+			break
+		}
+	}
+	return matches
+}
+
+type keyPath []string
+
+func (p keyPath) child(k string) keyPath { return append(slices.Clip(p), k) }
+func (p keyPath) String() string         { return toml.Key(p).String() }
+
+func (p keyPath) hasPrefix(prefix keyPath) bool {
+	return len(p) >= len(prefix) && slices.Equal(p[:len(prefix)], prefix)
+}
+
+func changes(old, next table) []string {
+	keys := maps.Clone(next)
+	if keys == nil {
+		keys = table{}
+	}
+	maps.Copy(keys, old)
+	for k := range keys {
+		if equal(old[k], next[k]) {
+			delete(keys, k)
+		}
+	}
+	return slices.Sorted(maps.Keys(keys))
+}
+
+func (r Rules) editTOML(data []byte, base keyPath, old, next table) ([]byte, error) {
+	keys := changes(old, next)
+	if len(keys) == 0 {
+		return data, nil
+	}
+	ss, err := statements(data)
+	if err != nil {
+		return nil, err
+	}
+	assignments := map[string]statement{}
+	parents := map[string][]statement{}
+	for _, s := range ss {
+		name := s.key.String()
+		if s.kind == unstable.KeyValue {
+			assignments[name] = s
+		} else {
+			parents[name] = append(parents[name], s)
+		}
+		for i := 1; i < len(s.key); i++ {
+			name := s.key[:i].String()
+			parents[name] = append(parents[name], s)
+		}
+	}
+	parents[""] = ss
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	var structural []keyPath
+	nl := newline(data)
+	var collect func(keyPath, table, table, []string) error
+	collect = func(path keyPath, before, after table, fields []string) error {
+		var added strings.Builder
+		at := len(edits)
+		pos, prefix := insertionPoint(data, parents[path.String()], path)
+		for _, k := range fields {
+			key := path.child(k)
+			name := key.String()
+			a, b := before[k], after[k]
+			if s, ok := assignments[name]; ok {
+				text := s.comments
+				if b != nil {
+					text, err = editValue(data, s, b)
+					if err != nil {
+						return fmt.Errorf("%s: %w", name, err)
+					}
+				}
+				edits = append(edits, edit{s.start, s.end, text})
+				continue
+			}
+			oldTable, wasTable := a.(table)
+			nextTable, isTable := b.(table)
+			_, isList := b.([]table)
+			if wasTable && !isTable {
+				for _, s := range parents[name] {
+					edits = append(edits, edit{s.start, s.end, s.comments})
+				}
+				a = nil
+			}
+			if a == nil && b == nil {
+				continue
+			}
+			if isTable && (wasTable || a == nil && (before != nil || len(nextTable) > 0)) {
+				if err := collect(key, oldTable, nextTable, changes(oldTable, nextTable)); err != nil {
+					return err
+				}
+			} else if a != nil || isList {
+				structural = append(structural, key)
+			} else {
+				val, err := encodeValue(b)
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				added.WriteString(prefix.child(k).String() + " = " + val + nl)
+			}
+		}
+		if added.Len() > 0 {
+			text := added.String()
+			if pos < 0 {
+				text = "[" + path.String() + "]" + nl + text
+				pos = len(data) + 1
+			}
+			edits = slices.Insert(edits, at, edit{pos, pos, text})
+		}
+		return nil
+	}
+	if err := collect(base, old, next, keys); err != nil {
+		return nil, err
+	}
+	// New sections follow insertions in existing sections, even at EOF.
+	slices.SortStableFunc(edits, func(a, b edit) int {
+		if a.start == b.start {
+			return a.end - b.end
+		}
+		return a.start - b.start
+	})
+	var out bytes.Buffer
+	pos := 0
+	for _, e := range edits {
+		newSection := e.start > len(data)
+		if newSection {
+			e.start, e.end = len(data), len(data)
+		}
+		out.Write(data[pos:e.start])
+		if e.start == e.end && out.Len() > 0 && out.Bytes()[out.Len()-1] != '\n' {
+			out.WriteString(nl)
+			if e.end == len(data) {
+				e.text = strings.TrimSuffix(e.text, nl)
+			}
+		}
+		if newSection {
+			spaceSection(&out, ss, nl, true)
+		}
+		out.WriteString(e.text)
+		pos = e.end
+	}
+	out.Write(data[pos:])
+	data = out.Bytes()
+	for _, key := range structural {
+		path := key[len(base):]
+		data, err = r.editSetting(data, key, lookup(old, path), lookup(next, path))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	return data, nil
+}
+
+// Follow the last section break, using a blank line by default for new tables.
+func spaceSection(out *bytes.Buffer, ss []statement, nl string, blank bool) {
+	if out.Len() == 0 || bytes.HasSuffix(out.Bytes(), []byte(nl+nl)) {
+		return
+	}
+	for i := len(ss) - 1; i > 0; i-- {
+		if ss[i].kind != unstable.KeyValue {
+			blank = ss[i].lead > ss[i-1].tail
+			break
+		}
+	}
+	if blank {
+		out.WriteString(nl)
+	}
+}
+
+func encodeValue(v any) (string, error) {
+	var buf bytes.Buffer
+	if err := v2.NewEncoder(&buf).SetTablesInline(true).Encode(table{"x": v}); err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(strings.TrimSpace(buf.String()), "x = "), nil
+}
+
+func (r Rules) editSetting(data []byte, key keyPath, a, b any) ([]byte, error) {
+	ss, err := statements(data)
+	if err != nil {
+		return nil, err
+	}
+	from, _ := a.([]table)
+	to, isList := b.([]table)
+	data, err = r.editBlocks(data, ss, key, from, to)
+	if err != nil || isList || b == nil {
+		return data, err
+	}
+	return r.editTOML(data, key[:len(key)-1], nil, table{key[len(key)-1]: b})
+}
+
+func insertionPoint(data []byte, ss []statement, base keyPath) (int, keyPath) {
+	var prefix keyPath
+	pos, depth := -1, len(base)
+	if len(base) == 0 {
+		pos = len(data)
+	}
+	for _, s := range ss {
+		if len(base) == 0 && s.kind != unstable.KeyValue {
+			pos = min(pos, s.lead)
+			break
+		}
+		if s.kind != unstable.KeyValue && slices.Equal(base, s.key) {
+			pos, depth, prefix = s.end, len(base), nil
+		}
+		if s.kind == unstable.KeyValue && s.section <= len(base) && s.key.hasPrefix(base) && (s.section == len(base) || depth < len(base) || pos < 0) {
+			pos, depth = s.end, s.section
+			prefix = s.key[depth:len(base)]
+		}
+	}
+	return pos, prefix
+}
+
+type rowBlock struct {
+	start, end int
+	fields     []statement
+}
+
+func (r Rules) editBlocks(data []byte, ss []statement, key keyPath, old, next []table) ([]byte, error) {
+	var blocks []rowBlock
+	for _, s := range ss {
+		if !s.key.hasPrefix(key) {
+			continue
+		}
+		if len(s.key) == len(key) && s.kind == unstable.ArrayTable {
+			blocks = append(blocks, rowBlock{start: s.lead})
+		}
+		if len(blocks) > 0 {
+			block := &blocks[len(blocks)-1]
+			block.end = s.tail
+			block.fields = append(block.fields, s)
+		}
+	}
+	if len(blocks) != len(old) {
+		return nil, fmt.Errorf("cannot match the rows of %[1]s to its [[%[1]s]] sections", key)
+	}
+	matches := matchRows(r.RowKeys[strings.Join(key, ".")], old, next)
+	kept := make([]bool, len(old))
+	for _, j := range matches {
+		if j >= 0 {
+			kept[j] = true
+		}
+	}
+	var out bytes.Buffer
+	nl := newline(data)
+	header := []byte("[[" + key.String() + "]]" + nl)
+	pos, i := 0, 0
+	for slot := 0; slot <= len(blocks); slot++ {
+		if slot < len(blocks) {
+			block := blocks[slot]
+			out.Write(data[pos:block.start])
+			pos = block.start
+			// Keep comments and unrelated sections when deleting a row.
+			if !kept[slot] {
+				for _, s := range block.fields {
+					out.Write(data[pos:s.start])
+					out.WriteString(s.comments)
+					pos = s.end
+				}
+				out.Write(data[pos:block.end])
+				pos = block.end
+				continue
+			}
+		} else if len(blocks) == 0 {
+			out.Write(data)
+			pos = len(data)
+		}
+		for i < len(matches) {
+			j := matches[i]
+			src := header
+			var before table
+			if j >= 0 {
+				if j != slot {
+					return nil, fmt.Errorf("cannot reorder [[%s]] sections", key)
+				}
+				pos = blocks[j].end
+				src, before = data[blocks[j].start:pos], old[j]
+			}
+			row, err := r.editTOML(src, key, before, next[i])
+			if err != nil {
+				return nil, err
+			}
+			if out.Len() > 0 && out.Bytes()[out.Len()-1] != '\n' {
+				out.WriteString(nl)
+			}
+			if (j < 0 && slot == len(blocks)) || (i > 0 && matches[i-1] < 0) {
+				spaceSection(&out, ss, nl, len(blocks) == 0)
+			}
+			out.Write(row)
+			if pos < len(data) && !bytes.HasSuffix(row, []byte("\n")) {
+				out.WriteString(nl)
+			}
+			i++
+			if j >= 0 {
+				break
+			}
+		}
+	}
+	out.Write(data[pos:])
+	return out.Bytes(), nil
+}

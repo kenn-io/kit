@@ -9,41 +9,49 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"go.kenn.io/kit/configedit"
 	"go.kenn.io/kit/internal/ownership"
 	"gopkg.in/yaml.v3"
 )
 
 func planDocument(agent Agent, original []byte, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
-	bom := []byte("\ufeff")
-	if content, found := bytes.CutPrefix(original, bom); found && agent == AgentCodex {
-		result, err := planDocument(agent, content, name, entry, owned, replace, checkOnly)
-		if result.data != nil {
-			result.data = slices.Concat(bom, result.data)
+	if agent == AgentCodex {
+		var result plan
+		skip := errors.New("no write needed")
+		data, err := configedit.Edit(original, configedit.Rules{}, func(doc map[string]any) error {
+			var err error
+			result, err = planMapping(agent, original, doc, name, entry, owned, replace, checkOnly)
+			if err == nil && (checkOnly || !result.changed) {
+				return skip
+			}
+			return err
+		})
+		if errors.Is(err, skip) {
+			return result, nil
 		}
+		result.data = data
 		return result, err
 	}
 	doc := map[string]any{}
 	if len(original) > 0 {
-		if agent == AgentCodex {
-			if _, err := toml.Decode(string(original), &doc); err != nil {
-				return plan{}, err
-			}
-		} else {
-			decoder := yaml.NewDecoder(bytes.NewReader(original))
-			if err := decoder.Decode(&doc); errors.Is(err, io.EOF) {
-				doc = map[string]any{}
-			} else if err != nil {
-				return plan{}, err
-			}
-			var extra yaml.Node
-			if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-				return plan{}, errors.New("MCP config must contain one YAML document")
-			}
+		decoder := yaml.NewDecoder(bytes.NewReader(original))
+		if err := decoder.Decode(&doc); errors.Is(err, io.EOF) {
+			doc = map[string]any{}
+		} else if err != nil {
+			return plan{}, err
+		}
+		var extra yaml.Node
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			return plan{}, errors.New("MCP config must contain one YAML document")
 		}
 		if doc == nil {
 			return plan{}, errors.New("MCP config must be a mapping")
 		}
 	}
+	return planMapping(agent, original, doc, name, entry, owned, replace, checkOnly)
+}
+
+func planMapping(agent Agent, original []byte, doc map[string]any, name string, entry map[string]any, owned string, replace, checkOnly bool) (plan, error) {
 	servers := map[string]any{}
 	if value, ok := doc["mcp_servers"]; ok && value != nil {
 		var valid bool
@@ -94,12 +102,13 @@ func planDocument(agent Agent, original []byte, name string, entry map[string]an
 	if checkOnly {
 		return result, nil
 	}
-	var err error
-	if agent == AgentHermes {
-		result.data, err = editYAML(original, name, entry, servers)
-	} else {
-		result.data, err = editTOML(original, name, entry)
+	if agent == AgentCodex {
+		servers[name] = entry
+		doc["mcp_servers"] = servers
+		return result, nil
 	}
+	var err error
+	result.data, err = editYAML(original, name, entry, servers)
 	return result, err
 }
 

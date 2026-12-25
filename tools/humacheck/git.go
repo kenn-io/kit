@@ -34,6 +34,7 @@ func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 // are returned as errors.
 func gitTopLevel(ctx context.Context, dir string) (root string, ok bool, err error) {
 	cmd := gitCommand(ctx, dir, "rev-parse", "--show-toplevel")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C") // The message is matched below.
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
