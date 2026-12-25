@@ -63,6 +63,42 @@ func TestRefuseExtra(t *testing.T) {
 	}
 }
 
+func TestRefuseExtraChecksRunnableRoot(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantRan bool
+		wantErr string
+	}{
+		{name: "no words", args: []string{}, wantRan: true},
+		{name: "after terminator", args: []string{"--", "extra"}, wantErr: `unknown command "extra" for "tool"`},
+		{name: "empty word", args: []string{""}, wantErr: "unknown command \"\" for \"tool\"\n\nDid you mean this?\n\tadd\n\tcompletion"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var ran bool
+			root := &cobra.Command{
+				Use: "tool", SilenceUsage: true, SilenceErrors: true,
+				Run: func(*cobra.Command, []string) { ran = true },
+			}
+			root.AddCommand(&cobra.Command{Use: "add", Run: func(*cobra.Command, []string) {}})
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			cliargs.RefuseExtra(root)
+			root.SetArgs(tt.args)
+
+			err := root.ExecuteContext(t.Context())
+
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tt.wantErr)
+			}
+			assert.Equal(t, tt.wantRan, ran)
+		})
+	}
+}
+
 func TestRefuseExtraMarksHelpOnlyGroups(t *testing.T) {
 	root := &cobra.Command{Use: "tool"}
 	group := &cobra.Command{Use: "group"}

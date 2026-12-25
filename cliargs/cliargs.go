@@ -28,8 +28,9 @@ const HelpOnlyAnnotation = "cliargsHelpOnly"
 // hook that can fail should return nil for commands marked with
 // HelpOnlyAnnotation.
 //
-// A root with subcommands is left as is, because Cobra already reports its
-// unknown commands unless TraverseChildren is set, and so is the help command.
+// A root with subcommands and no action is left as is, because Cobra already
+// reports its unknown commands unless TraverseChildren is set, and so is the
+// help command.
 //
 // Call it once, after adding every command and configuring completion and
 // output. It creates Cobra's completion command early to check its words too,
@@ -56,7 +57,7 @@ func refuseExtra(cmd *cobra.Command) {
 		switch {
 		case !cmd.HasSubCommands():
 			cmd.Args = cobra.NoArgs
-		case cmd.HasParent():
+		case cmd.HasParent() || cmd.Runnable():
 			cmd.Args = unknownSubcommand
 		}
 	}
