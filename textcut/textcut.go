@@ -1,9 +1,10 @@
-// Package textcut shortens text without splitting a letter or emoji. A whole
-// character is a Unicode extended grapheme cluster (UAX #29).
+// Package textcut shortens text without splitting a character, meaning a
+// Unicode extended grapheme cluster (UAX #29), such as an accented letter or
+// an emoji.
 //
-// The functions add no ending: a caller that appends one subtracts its length
-// from the limit. They leave invalid UTF-8 bytes as they are. For terminal
-// columns, use tui/termtext.
+// To append "..." or another ending, subtract its length from the limit first.
+// Invalid UTF-8 bytes are kept unchanged. To fit text to terminal columns, use
+// tui/termtext.
 package textcut
 
 import (
@@ -12,8 +13,8 @@ import (
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
-// PrefixBytes returns the longest prefix of s made of whole characters that is
-// at most limit bytes long.
+// PrefixBytes returns as many whole characters from the start of s as fit in
+// limit bytes.
 func PrefixBytes(s string, limit int) string {
 	if len(s) <= limit {
 		return s
@@ -25,8 +26,8 @@ func PrefixBytes(s string, limit int) string {
 	return s[:end]
 }
 
-// PrefixRunes returns the longest prefix of s made of whole characters that is
-// at most limit code points long.
+// PrefixRunes returns as many whole characters from the start of s as fit in
+// limit code points.
 func PrefixRunes(s string, limit int) string {
 	end, count := 0, 0
 	for clusters := graphemes.FromString(s); clusters.Next(); end = clusters.End() {

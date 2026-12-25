@@ -22,8 +22,9 @@ behavior, or provider workflows live here.
 ## What you can do
 
 - **Decode text as UTF-8.** [`textdecode`](textdecode/) streams text using a supplied charset or an HTML declaration.
-- **Shorten text without breaking a character.** [`textcut`](textcut/) keeps
-  whole letters and emoji within a limit in bytes or code points.
+- **Shorten text without breaking a character.** [`textcut`](textcut/) cuts
+  text to a limit in bytes or code points, keeping accented letters and emoji
+  whole.
 - **Turn HTML into plain text.** [`htmltext`](htmltext/) keeps paragraph
   breaks, table rows and cells, and image alt text. It can also add web and
   email addresses after link text.
