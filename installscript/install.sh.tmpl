@@ -212,7 +212,6 @@ configure_path() {
     if on_path; then return 0; fi
     quoted="'$(printf '%s' "$install_dir" | sed "s/'/'\\\\''/g")'"
     line="case \":\$PATH:\" in *:$quoted:*) ;; *) export PATH=\"\$PATH\":$quoted ;; esac"
-    manual=
     case "${SHELL##*/}" in
         bash)
             for profile in .bash_profile .bash_login .profile; do
@@ -225,11 +224,11 @@ configure_path() {
             line="fish_add_path --append --path '$quoted'"
             set -- "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" ;;
         *)
-            printf 'In sh, ksh, and similar shells, run this to use {{.Name}} in this terminal:\n  %s\n' "$line"
-            printf "To use {{.Name}} in new terminals, add that line to your shell's startup file.\n"
-            printf 'In other shells, such as tcsh, add %s to PATH yourself instead.\n' "$install_dir"
+            printf "In sh, ksh, and similar shells, run this line to use {{.Name}} in this terminal, and add it to your shell's startup file for new terminals:\n  %s\n" "$line"
+            printf "In other shells, such as tcsh, add %s to PATH both in this terminal and in your shell's startup file.\n" "$install_dir"
             return 0 ;;
     esac
+    manual=
     if [ -z "$HOME" ]; then
         manual=1
         set --

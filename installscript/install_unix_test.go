@@ -502,14 +502,15 @@ func TestShellManualPath(t *testing.T) {
 			out, err := shell(t, sample).CombinedOutput()
 			require.NoError(t, err, "%s", out)
 			if tc.name == "other shell" {
-				assert.Contains(t, string(out), "In sh, ksh, and similar shells, run this to use sample in this terminal:\n  case ")
-				assert.Contains(t, string(out), "In other shells, such as tcsh, add "+filepath.Dir(f.target)+" to PATH yourself instead.")
+				assert.Contains(t, string(out), "In sh, ksh, and similar shells, run this line to use sample in this terminal, and add it to your shell's startup file for new terminals:\n  case ")
+				assert.Contains(t, string(out), "In other shells, such as tcsh, add "+filepath.Dir(f.target)+" to PATH both in this terminal and in your shell's startup file.")
+				assert.NotContains(t, string(out), advice)
 				assert.NotContains(t, string(out), "To use sample in this terminal, run:")
 			} else {
 				assert.Contains(t, string(out), "To use sample in this terminal, run:")
 				assert.NotContains(t, string(out), "tcsh")
+				assert.Contains(t, string(out), advice)
 			}
-			assert.Contains(t, string(out), advice)
 			if tc.name != "unwritable profile" {
 				assert.NoFileExists(t, profile)
 				assert.NoFileExists(t, filepath.Join(f.home, ".profile"))
