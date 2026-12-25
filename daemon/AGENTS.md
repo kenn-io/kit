@@ -128,6 +128,8 @@ databases, command parsing, and shutdown policy belong to the caller.
   invent application launch commands.
 - `StartDetached` reaps the child itself, so a caller cannot call `Wait`. A
   caller that needs to know the child died during startup uses `Exited`.
+- `StartupError` reads only from the caller's offset and never falls back to
+  the last line, which may be a hint or progress.
 - Windows detached children use `DETACHED_PROCESS`, not `CREATE_NO_WINDOW`.
   Hidden consoles expose `CONIN$`, which can make terminal-probing libraries
   block forever at daemon startup. Non-interactive console-subsystem

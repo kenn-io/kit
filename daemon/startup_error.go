@@ -1,0 +1,49 @@
+package daemon
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+// StartupError returns the error a daemon logged during one start attempt.
+// offset is the log's size just before the child starts, and only what follows
+// it is read. The result starts at the last line that begins with "Error:" or
+// is a text log record with level=ERROR msg=fatal, and runs up to a following
+// "hint:" or "Hint:" line. It is empty when there is no such line.
+//
+// Any process writing to the log after offset counts, so the caller must keep
+// other writers off it during the attempt. The result is raw log text, so the
+// caller decides where it may be shown.
+func StartupError(logPath string, offset int64) (string, error) {
+	file, err := os.Open(logPath)
+	if err != nil {
+		return "", fmt.Errorf("open startup log: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return "", fmt.Errorf("seek startup log %s: %w", logPath, err)
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return "", fmt.Errorf("read startup log: %w", err)
+	}
+
+	var block []string
+	collecting := false
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimRight(line, "\r\n")
+		trimmed := strings.TrimLeft(line, " ")
+		switch {
+		case strings.HasPrefix(line, "Error:"), strings.Contains(line, " level=ERROR msg=fatal "):
+			block, collecting = block[:0], true
+		case strings.HasPrefix(trimmed, "hint:"), strings.HasPrefix(trimmed, "Hint:"):
+			collecting = false
+		}
+		if collecting {
+			block = append(block, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(block, "\n")), nil
+}
