@@ -3,10 +3,16 @@ package processtree
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"time"
 )
+
+// defaultWaitDelay is cmd.WaitDelay for a caller that set none, so a program
+// left holding the output open cannot block Run.
+const defaultWaitDelay = time.Second
 
 // Options changes how [Run] stops a command's process tree.
 type Options struct {
@@ -22,8 +28,9 @@ type Options struct {
 // stops whatever the program leaves running unless opts.LeaveRunning is set.
 //
 // Create cmd with consolewindow.CommandContext or [exec.CommandContext] and the
-// same ctx. Run replaces cmd.Cancel. It returns the error cmd.Run would,
-// including [exec.ErrWaitDelay], joined with any cleanup error.
+// same ctx. Run replaces cmd.Cancel, and sets a zero cmd.WaitDelay to one
+// second. It returns the error cmd.Run would, including [exec.ErrWaitDelay],
+// joined with any cleanup error.
 func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	tree, err := New(cmd)
 	if err != nil {
@@ -35,16 +42,29 @@ func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	if runtime.GOOS == "windows" {
 		grace = 0
 	}
-	cmd.Cancel = func() error { return tree.TerminateWithGrace(grace) }
+	stop := sync.OnceValue(func() error { return tree.cancel(grace) })
+	cmd.Cancel = stop
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = defaultWaitDelay
+	}
 	if err := tree.Start(); err != nil {
 		return err
 	}
-	// On Windows, a cancel that lands before the program joins its job finds
-	// the job empty and stops nothing.
-	if runtime.GOOS == "windows" && ctx.Err() != nil {
-		err = tree.TerminateWithGrace(0)
+	// os/exec stops calling cmd.Cancel once the program exits, though what it
+	// started may still hold the output open.
+	stopped := make(chan struct{})
+	unwatch := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		_ = stop() // Read below, once Wait returns.
+	})
+	err = tree.Wait()
+	if !unwatch() {
+		<-stopped
+		// Wait already reports the error when os/exec called stop too.
+		if stopErr := stop(); !errors.Is(stopErr, os.ErrProcessDone) && !errors.Is(err, stopErr) {
+			err = withCleanup(err, stopErr)
+		}
 	}
-	err = withCleanup(tree.Wait(), err)
 	if opts.LeaveRunning && ctx.Err() == nil {
 		err = withCleanup(err, tree.release())
 	}

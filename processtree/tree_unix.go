@@ -4,6 +4,7 @@ package processtree
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -16,7 +17,10 @@ func newPlatformTree(cmd *exec.Cmd) (platformTree, error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.Setpgid = true
+	// Setsid already starts a new group, and Setpgid on top of it fails.
+	if !cmd.SysProcAttr.Setsid {
+		cmd.SysProcAttr.Setpgid = true
+	}
 	return platformTree{}, nil
 }
 
@@ -34,7 +38,10 @@ func (t *platformTree) close() error {
 	}
 	pgid := t.pgid
 	t.pgid = 0
-	return signal(-pgid, syscall.SIGKILL)
+	if err := signal(-pgid, syscall.SIGKILL); !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
 }
 
 func (t *platformTree) release() error {
@@ -70,7 +77,7 @@ func (*platformTree) alive(cmd *exec.Cmd) bool {
 func signal(pid int, sig syscall.Signal) error {
 	err := syscall.Kill(pid, sig)
 	if errors.Is(err, syscall.ESRCH) {
-		return nil
+		return os.ErrProcessDone
 	}
 	return err
 }

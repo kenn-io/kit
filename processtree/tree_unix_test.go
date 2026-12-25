@@ -3,6 +3,7 @@
 package processtree
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -34,7 +35,14 @@ func TestTreeTerminateWithGraceExitedProcess(t *testing.T) {
 	require.NoError(t, tree.TerminateWithGrace(time.Millisecond))
 }
 
-func TestExitedProcessSignalsAreSuccessful(t *testing.T) {
+func TestNewStartsACommandInItsOwnSession(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "true")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	require.NoError(t, Run(t.Context(), cmd, Options{}))
+}
+
+func TestCancelReportsAnExitedProcessAsDone(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "true")
 	tree, err := New(cmd)
 	require.NoError(t, err)
@@ -42,6 +50,6 @@ func TestExitedProcessSignalsAreSuccessful(t *testing.T) {
 	require.NoError(t, cmd.Start())
 	require.NoError(t, cmd.Wait())
 
-	require.NoError(t, tree.platform.terminate(cmd))
-	require.NoError(t, tree.platform.kill(cmd))
+	require.ErrorIs(t, tree.cancel(time.Millisecond), os.ErrProcessDone)
+	require.NoError(t, tree.TerminateWithGrace(time.Millisecond))
 }

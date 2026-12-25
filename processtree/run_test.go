@@ -3,6 +3,7 @@ package processtree
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -67,14 +68,16 @@ func TestRunAfterTheProgramExitsWhileAHelperHoldsItsOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		leaveRunning bool
+		waitDelay    time.Duration
 	}{
-		{"stops the helper", false},
-		{"leaves the helper running", true},
+		{"stops the helper", false, 100 * time.Millisecond},         //nolint:kennlint // deadlinetest: the held pipe must outlast WaitDelay
+		{"leaves the helper running", true, 100 * time.Millisecond}, //nolint:kennlint // deadlinetest: the held pipe must outlast WaitDelay
+		{"bounds the wait when the caller set none", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelpers(t)
 			cmd := command(t.Context(), h, exitingRole)
-			cmd.WaitDelay = 100 * time.Millisecond //nolint:kennlint // deadlinetest: the held pipe must outlast WaitDelay
+			cmd.WaitDelay = tc.waitDelay
 
 			err := Run(t.Context(), cmd, Options{LeaveRunning: tc.leaveRunning})
 
@@ -85,6 +88,69 @@ func TestRunAfterTheProgramExitsWhileAHelperHoldsItsOutput(t *testing.T) {
 				return
 			}
 			peers[helperRole].requireGone(t)
+		})
+	}
+}
+
+func TestRunStopsAHelperWhenCanceledAfterTheProgramExited(t *testing.T) {
+	h := newHelpers(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := command(ctx, h, exitingRole)
+
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cmd, Options{LeaveRunning: true}) }()
+	peers := h.accept(t, 2)
+	peers[exitingRole].requireGone(t)
+	cancel()
+
+	// The error depends on whether os/exec saw the exit before the cancel.
+	_ = result(t, done)
+	peers[helperRole].requireGone(t)
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestAProgramCanceledWhileItStartsIsStopped(t *testing.T) {
+	run := func(ctx context.Context, cmd *exec.Cmd) error { return Run(ctx, cmd, Options{}) }
+	// A caller that runs the tree itself wires its own cancel.
+	byTree := func(_ context.Context, cmd *exec.Cmd) (err error) {
+		tree, err := New(cmd)
+		if err != nil {
+			return err
+		}
+		defer func() { err = withCleanup(err, tree.Close()) }()
+		cmd.Cancel = func() error { return tree.TerminateWithGrace(0) }
+		if err := tree.Start(); err != nil {
+			return err
+		}
+		return tree.Wait()
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context, *exec.Cmd) error
+	}{
+		{"by Run", run},
+		{"by a Tree caller", byTree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHelpers(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cmd := command(ctx, h, helperRole)
+			// os/exec reads the input as soon as the process exists.
+			cmd.Stdin = readerFunc(func([]byte) (int, error) {
+				cancel()
+				return 0, io.EOF
+			})
+
+			done := make(chan error, 1)
+			go func() { done <- tc.run(ctx, cmd) }()
+
+			var exit *exec.ExitError
+			require.ErrorAs(t, result(t, done), &exit)
 		})
 	}
 }

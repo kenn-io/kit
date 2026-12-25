@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -14,6 +15,9 @@ import (
 
 type platformTree struct {
 	job windows.Handle
+	// mu is held while the program starts, so a cancel cannot find the job
+	// still empty or kill the program before it is resumed.
+	mu *sync.Mutex
 }
 
 func newPlatformTree(cmd *exec.Cmd) (platformTree, error) {
@@ -29,7 +33,7 @@ func newPlatformTree(cmd *exec.Cmd) (platformTree, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
-	return platformTree{job: job}, nil
+	return platformTree{job: job, mu: &sync.Mutex{}}, nil
 }
 
 func setJobLimits(job windows.Handle, flags uint32) error {
@@ -49,22 +53,29 @@ func (t *platformTree) release() error {
 }
 
 func (t *platformTree) start(cmd *exec.Cmd) error {
+	if err := t.startInJob(cmd); err != nil {
+		// Unlocked: failStart waits for the command, and so for a cancel.
+		return t.failStart(cmd, err)
+	}
+	return nil
+}
+
+func (t *platformTree) startInJob(cmd *exec.Cmd) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if err := cmd.Start(); err != nil {
-		return errors.Join(err, t.close())
+		return err
 	}
 	var assignErr error
 	if err := cmd.Process.WithHandle(func(handle uintptr) {
 		assignErr = windows.AssignProcessToJobObject(t.job, windows.Handle(handle))
 	}); err != nil {
-		return t.failStart(cmd, err)
+		return err
 	}
 	if assignErr != nil {
-		return t.failStart(cmd, assignErr)
+		return assignErr
 	}
-	if err := resumeProcess(cmd.Process.Pid); err != nil {
-		return t.failStart(cmd, err)
-	}
-	return nil
+	return resumeProcess(cmd.Process.Pid)
 }
 
 func (t *platformTree) failStart(cmd *exec.Cmd, cause error) error {
@@ -127,9 +138,20 @@ func (t *platformTree) close() error {
 	return windows.CloseHandle(job)
 }
 
-func (*platformTree) terminate(_ *exec.Cmd) error { return nil }
+// terminate has no signal to send; it only reports an empty job.
+func (t *platformTree) terminate(cmd *exec.Cmd) error {
+	if !t.alive(cmd) {
+		return os.ErrProcessDone
+	}
+	return nil
+}
 
 func (t *platformTree) kill(cmd *exec.Cmd) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.job == 0 || cmd.Process == nil {
+		return nil
+	}
 	err := windows.TerminateJobObject(t.job, 1)
 	if err == nil {
 		return nil
@@ -139,6 +161,8 @@ func (t *platformTree) kill(cmd *exec.Cmd) error {
 }
 
 func (t *platformTree) alive(_ *exec.Cmd) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.job == 0 {
 		return false
 	}

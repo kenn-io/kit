@@ -6,8 +6,7 @@
 // that moves to its own process group is not stopped.
 //
 // After a cancel, Run returns within [Options.Grace] plus cmd.WaitDelay. A
-// zero Grace kills at once. A zero WaitDelay sets no bound, so a helper that
-// holds the output open can block Run past the cancel.
+// zero Grace kills at once, and Run treats a zero WaitDelay as one second.
 //
 // Send output to cmd.Stdout and cmd.Stderr, not to StdoutPipe or StderrPipe,
 // which WaitDelay does not reliably close.
@@ -15,6 +14,7 @@ package processtree
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"time"
 )
@@ -67,6 +67,16 @@ func (t *Tree) release() error {
 // then kills what is left. Windows sends no signal, so the tree gets grace to
 // end by itself.
 func (t *Tree) TerminateWithGrace(grace time.Duration) error {
+	if err := t.cancel(grace); !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
+}
+
+// cancel is TerminateWithGrace as cmd.Cancel wants it: it returns
+// [os.ErrProcessDone] when nothing was left to stop, so os/exec keeps the
+// result of a program that had already exited.
+func (t *Tree) cancel(grace time.Duration) error {
 	return terminateWithGrace(
 		func() error { return t.platform.terminate(t.cmd) },
 		func() bool { return t.platform.alive(t.cmd) },
@@ -82,7 +92,9 @@ func terminateWithGrace(
 	grace time.Duration,
 ) error {
 	var errs []error
-	if err := terminate(); err != nil {
+	if err := terminate(); errors.Is(err, os.ErrProcessDone) {
+		return err
+	} else if err != nil {
 		errs = append(errs, err)
 	}
 	deadline := time.Now().Add(grace)
@@ -90,7 +102,7 @@ func terminateWithGrace(
 		time.Sleep(10 * time.Millisecond)
 	}
 	if alive() {
-		if err := kill(); err != nil {
+		if err := kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			errs = append(errs, err)
 		}
 	}

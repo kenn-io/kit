@@ -75,6 +75,16 @@ func TestKillProcessExitedWithStillActiveCode(t *testing.T) {
 	require.Equal(t, 259, exitErr.ExitCode())
 }
 
+func TestTreeKillWithoutAProcessOrJobDoesNothing(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "cmd", "/c", "exit", "0")
+	tree, err := New(cmd)
+	require.NoError(t, err)
+
+	require.NoError(t, tree.platform.kill(cmd))
+	require.NoError(t, tree.Close())
+	require.NoError(t, tree.platform.kill(cmd))
+}
+
 func TestTreeAttachFailureKillsAndReapsSuspendedProcess(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "cmd", "/c", "exit", "0")
 	tree, err := New(cmd)
