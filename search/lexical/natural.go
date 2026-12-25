@@ -3,6 +3,7 @@ package lexical
 import (
 	"cmp"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -44,6 +45,28 @@ func isQuestionWord(word string) bool {
 	return false
 }
 
+var (
+	curlyQuotes = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
+	// The first branch takes a quoted phrase, or all text after an unclosed
+	// quote, so a guillemet there cannot open or close a pair.
+	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
+)
+
+// StraightQuotes turns the marks “ ” „ into the straight quote ", and does the
+// same for a «…» pair that holds no quote mark or other guillemet. A pair inside
+// a quoted phrase or after an unclosed " stays as it is, as do unpaired marks
+// such as those in Settings » Privacy.
+// Apps that parse queries themselves call it first, so these marks quote a
+// phrase there as they do in PrepareNatural.
+func StraightQuotes(text string) string {
+	return guillemetPairs.ReplaceAllStringFunc(curlyQuotes.Replace(text), func(match string) string {
+		if strings.HasPrefix(match, `"`) {
+			return match
+		}
+		return `"` + match[len("«"):len(match)-len("»")] + `"`
+	})
+}
+
 // PrepareNatural quotes words, expands regular English forms, and requires
 // quoted phrases. It drops stop words, then question words, as long as
 // other words or a quoted phrase remain after each step.
@@ -56,7 +79,7 @@ func (a Analyzer) PrepareNatural(text string) (Natural, error) {
 	segmentHan := a.Identity.Kind == KindChinese && !containsKanaOrHangul(text)
 	result := Natural{Identity: a.Identity}
 	var words, phraseWords []string
-	segments := strings.Split(strings.NewReplacer("“", `"`, "”", `"`, "„", `"`).Replace(text), `"`)
+	segments := strings.Split(StraightQuotes(text), `"`)
 	for i, segment := range segments {
 		if i%2 == 0 || i == len(segments)-1 {
 			words = append(words, strings.Fields(segment)...)

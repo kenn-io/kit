@@ -21,6 +21,11 @@ execution-plan framework or an ORM.
 - `PrepareAdvanced` returns caller syntax unchanged. Do not infer it from a
   leading quote.
 
+## Phrase quotes
+
+- `lexical.StraightQuotes` is the one rule for which marks quote a phrase. Apps
+  that parse queries themselves call it first; do not keep a second list.
+
 ## Unspaced text
 
 - `SplitUnspaced` takes one typed word. Callers handle quoted phrases first.
