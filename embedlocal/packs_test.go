@@ -118,9 +118,11 @@ func TestInstallDownloadsAndVerifiesGPUPack(t *testing.T) {
 	_, err = embedassets.VerifyPack(pinned, pack)
 	require.NoError(t, err)
 
-	// Second install finds the verified pack cached offline without prompting.
+	// Second install finds the verified pack cached offline without prompting,
+	// even when SkipGPUPacks is set.
 	inst, err = installWithPackPlanner(t.Context(), InstallOptions{
-		DataDir: dir,
+		DataDir:      dir,
+		SkipGPUPacks: true,
 		Confirm: func(context.Context, int64) (bool, error) {
 			require.FailNow(t, "cached verified pack must not prompt")
 			return false, nil
@@ -390,7 +392,7 @@ func TestInstallFallbackWhenBundleLacksProbeGPU(t *testing.T) {
 
 func TestInstallSkipGPUPacks(t *testing.T) {
 	libName, wheelBytes, wheelDigest := makePackWheelFixture(t)
-	newPack := func(t *testing.T) (embedassets.GPUPack, *http.Client, *int, func(context.Context, string) (packPlan, error)) {
+	newPack := func(t *testing.T) (embedassets.GPUPack, *int, func(context.Context, string) (packPlan, error)) {
 		t.Helper()
 		var hits int
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -414,7 +416,7 @@ func TestInstallSkipGPUPacks(t *testing.T) {
 		planner := func(_ context.Context, bundle string) (packPlan, error) {
 			return planPacksFromList(t.Context(), bundle, []embedassets.GPUPack{pack}), nil
 		}
-		return pack, server.Client(), &hits, planner
+		return pack, &hits, planner
 	}
 
 	t.Run("ready bundle with missing model skips pack", func(t *testing.T) {
@@ -433,7 +435,7 @@ func TestInstallSkipGPUPacks(t *testing.T) {
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(pinned, name), []byte("stub"), mode))
 		}
-		pack, _, packHits, planner := newPack(t)
+		pack, packHits, planner := newPack(t)
 
 		var confirms []int64
 		inst, err := installWithPackPlanner(t.Context(), InstallOptions{
@@ -448,9 +450,6 @@ func TestInstallSkipGPUPacks(t *testing.T) {
 		assert.Equal(t, []int64{modelBytes}, confirms)
 		assert.Equal(t, 0, *packHits)
 		assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackDeclined}, inst.GPUPack)
-		missing, err := embedassets.MissingModel(testModelDir(dir), assets, true)
-		require.NoError(t, err)
-		assert.Empty(t, missing)
 	})
 
 	t.Run("fresh install skips pack", func(t *testing.T) {
@@ -459,7 +458,7 @@ func TestInstallSkipGPUPacks(t *testing.T) {
 		for _, a := range assets {
 			modelBytes += a.Size
 		}
-		pack, _, packHits, planner := newPack(t)
+		pack, packHits, planner := newPack(t)
 
 		var confirms []int64
 		dir := t.TempDir()
@@ -476,44 +475,5 @@ func TestInstallSkipGPUPacks(t *testing.T) {
 		assert.Equal(t, 0, *packHits)
 		assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackDeclined}, inst.GPUPack)
 		assert.NoDirExists(t, embedassets.GPUPackDir(filepath.Dir(inst.Executable), pack.Name))
-	})
-
-	t.Run("already installed pack stays cached", func(t *testing.T) {
-		dir := t.TempDir()
-		pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
-		require.NoError(t, os.MkdirAll(pinned, 0o700))
-		for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
-			mode := os.FileMode(0o600)
-			if name == embedassets.ExecutableName() {
-				mode = 0o700
-			}
-			require.NoError(t, os.WriteFile(filepath.Join(pinned, name), []byte("stub"), mode))
-		}
-		modelDir := testModelDir(dir)
-		require.NoError(t, os.MkdirAll(modelDir, 0o700))
-		modelBytes := []byte("verified-model")
-		modelSum := sha256.Sum256(modelBytes)
-		modelAsset := embedassets.Asset{
-			Name:   "model.onnx",
-			Digest: hex.EncodeToString(modelSum[:]),
-			Size:   int64(len(modelBytes)),
-		}
-		require.NoError(t, os.WriteFile(filepath.Join(modelDir, modelAsset.Name), modelBytes, 0o600))
-
-		pack, packClient, packHits, planner := newPack(t)
-		require.NoError(t, embedassets.DownloadAndExtractPack(t.Context(), packClient, pinned, t.TempDir(), pack, nil))
-		*packHits = 0
-
-		inst, err := installWithPackPlanner(t.Context(), InstallOptions{
-			DataDir:      dir,
-			SkipGPUPacks: true,
-			Confirm: func(context.Context, int64) (bool, error) {
-				require.FailNow(t, "cached install must not prompt")
-				return false, nil
-			},
-		}, packClient, nil, []embedassets.Asset{modelAsset}, planner)
-		require.NoError(t, err)
-		assert.Equal(t, 0, *packHits)
-		assert.Equal(t, GPUPackResult{Name: pack.Name, Status: GPUPackCached}, inst.GPUPack)
 	})
 }

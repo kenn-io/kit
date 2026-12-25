@@ -55,8 +55,9 @@ type InstallOptions struct {
 	// whose approximate size is included in Confirm.
 	Progress func(downloaded, total int64)
 	// SkipGPUPacks skips installing missing optional GPU packs instead of
-	// prompting for or downloading them. Already-installed or reusable packs
-	// are still reported as cached; missing packs are reported as declined.
+	// prompting for, downloading, or requiring and extracting them from
+	// SourceDir. Already-installed or reusable packs are still reported as
+	// cached; missing packs are reported as declined.
 	SkipGPUPacks bool
 }
 
