@@ -20,7 +20,6 @@ func WriteTable(w io.Writer, rows [][]string) error {
 
 	cells := make([][]string, len(rows))
 	widths := make([][]int, len(rows))
-	columns := 0
 	for i, row := range rows {
 		cells[i] = make([]string, len(row))
 		widths[i] = make([]int, len(row))
@@ -28,19 +27,22 @@ func WriteTable(w io.Writer, rows [][]string) error {
 			cells[i][j] = SanitizeLine(value)
 			widths[i][j] = DisplayWidth(cells[i][j])
 		}
-		columns = max(columns, len(row))
 	}
 
 	// A column runs over adjacent rows that have a value after it, and each
-	// such run is padded to its own widest value.
-	for j := range columns - 1 {
-		for start := 0; start < len(cells); start++ {
-			end, widest := start, 0
+	// such run is padded to its own widest value. A run is handled from its top
+	// row, so each value is visited a fixed number of times.
+	for i, row := range cells {
+		for j := range len(row) - 1 {
+			if i > 0 && j < len(cells[i-1])-1 {
+				continue
+			}
+			end, widest := i, 0
 			for ; end < len(cells) && j < len(cells[end])-1; end++ {
 				widest = max(widest, widths[end][j])
 			}
-			for ; start < end; start++ {
-				cells[start][j] += strings.Repeat(" ", widest-widths[start][j]+gap)
+			for k := i; k < end; k++ {
+				cells[k][j] += strings.Repeat(" ", widest-widths[k][j]+gap)
 			}
 		}
 	}
