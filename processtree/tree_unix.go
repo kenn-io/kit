@@ -17,8 +17,8 @@ type platformTree struct {
 // it before cmd.Start, on a cmd from [exec.CommandContext]. What the program
 // leaves after exiting by itself keeps running.
 func KillOnCancel(cmd *exec.Cmd) {
-	_, _ = newPlatformTree(cmd) // It cannot fail here.
-	cmd.Cancel = func() error { return signal(-cmd.Process.Pid, syscall.SIGKILL) }
+	tree, _ := newPlatformTree(cmd) // It cannot fail here.
+	cmd.Cancel = func() error { return tree.kill(cmd) }
 }
 
 func newPlatformTree(cmd *exec.Cmd) (platformTree, error) {

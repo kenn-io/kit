@@ -32,6 +32,12 @@ import (
 // before Start set cmd.WaitDelay and set cmd.Cancel to return
 // [os.ErrProcessDone] when Alive reports false, and otherwise to call
 // TerminateWithGrace.
+//
+// os/exec stops calling cmd.Cancel once the program exits, so a context that
+// ends after that does not reach a helper, even one holding the output open. To
+// cover this, also run the same function with [context.AfterFunc] until Wait
+// returns, and let a call already running finish before Close. Or use [Run],
+// which does this.
 type Tree struct {
 	cmd      *exec.Cmd
 	platform platformTree
