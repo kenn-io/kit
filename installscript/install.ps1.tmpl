@@ -198,7 +198,7 @@ function Install-{{.Name}} {
 {{end}}
 {{if .Windows.CleanShortBackups}}        $staged = Join-Path $installDirectory ".{{.Name}}-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 {{else}}        # Windows asks for administrator rights to run some programs with "install",
-        # "setup", "update", or "patch" in their file name, so keep those words out.
+        # "setup", or "update" in their file name, so keep those words out.
         $staged = Join-Path $installDirectory ".{{.Name}}-$([guid]::NewGuid()).exe"
 {{end}}        Copy-Item -LiteralPath $source -Destination $staged
         # Launch directly because short staging names have no .exe suffix.
