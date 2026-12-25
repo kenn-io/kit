@@ -35,13 +35,12 @@ func StartupError(logPath string, offset int64) (string, error) {
 	collecting := false
 	for line := range strings.Lines(string(data)) {
 		line = strings.TrimRight(line, "\r\n")
-		trimmed := strings.TrimLeft(line, " ")
 		// The first " level=" is the record's own; later ones are attribute text.
 		_, record, _ := strings.Cut(line, " level=")
 		switch {
 		case strings.HasPrefix(line, "Error:"), strings.HasPrefix(record, "ERROR msg=fatal "):
 			block, collecting = block[:0], true
-		case strings.HasPrefix(trimmed, "hint:"):
+		case strings.HasPrefix(line, "hint:"):
 			collecting = false
 		}
 		if collecting {

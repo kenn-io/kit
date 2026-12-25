@@ -37,7 +37,7 @@ func TestStartupError(t *testing.T) {
 		},
 		{
 			name:    "later lines are kept up to a hint",
-			attempt: "starting\nError: invalid config:\n  line 3: bad port\n  hint: fix the file\nstopped\n",
+			attempt: "starting\nError: invalid config:\n  line 3: bad port\nhint: fix the file\nstopped\n",
 			want:    "Error: invalid config:\n  line 3: bad port",
 		},
 		{
