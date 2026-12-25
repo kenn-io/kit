@@ -115,3 +115,9 @@ func TestContainsBindsOnlyPlaceholdersWithCustomFold(t *testing.T) {
 	assert.Contains(t, q.SQL, "translate($3::text, '?::text', '')")
 	assert.Equal(t, []any{"alpha"}, contains.Args)
 }
+
+func TestContainsLeavesCustomFoldPlaceholdersToTheCaller(t *testing.T) {
+	withOption := func(expr string) string { return "my_fold(" + expr + ", ?)" }
+	contains := postgres.Contains("d.body", "alpha", withOption)
+	assert.Equal(t, []any{"alpha"}, contains.Args)
+}
