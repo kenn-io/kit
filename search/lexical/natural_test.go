@@ -43,6 +43,9 @@ func TestPrepareNatural(t *testing.T) {
 		{`"first phrase" "second phrase"`, nil, `"first phrase" AND "second phrase"`, nil},
 		{"“invoice rounding”", nil, `"invoice rounding"`, nil},
 		{"„invoice rounding“ retry", []string{"retry"}, `"invoice rounding"`, nil},
+		{"«invoice rounding»", nil, `"invoice rounding"`, nil},
+		{"»invoice rounding« retry", []string{"retry"}, `"invoice rounding"`, nil},
+		{"«\u00a0invoice rounding\u202f»", nil, `"invoice rounding"`, nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			got, err := lexical.Literal().PrepareNatural(tc.query)
@@ -69,6 +72,10 @@ func TestPrepareNatural(t *testing.T) {
 	}
 	_, err = (lexical.Analyzer{}).PrepareNatural("invoice")
 	require.Error(t, err)
+}
+
+func TestStraightQuotes(t *testing.T) {
+	assert.Equal(t, `"a" "b" "c" "d" ‘e’ ‹f›`, lexical.StraightQuotes(`“a” „b“ «c» "d" ‘e’ ‹f›`))
 }
 
 func TestNaturalForms(t *testing.T) {

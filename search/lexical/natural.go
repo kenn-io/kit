@@ -44,9 +44,17 @@ func isQuestionWord(word string) bool {
 	return false
 }
 
+var straightQuotes = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`, "«", `"`, "»", `"`)
+
+// StraightQuotes turns the marks “ ” „ « » into the straight quote ".
+// Apps that parse queries themselves call it first, so these marks quote a
+// phrase there as they do in PrepareNatural.
+func StraightQuotes(text string) string { return straightQuotes.Replace(text) }
+
 // PrepareNatural quotes words, expands regular English forms, and requires
 // quoted phrases. It drops stop words, then question words, as long as
 // other words or a quoted phrase remain after each step.
+// StraightQuotes says which marks quote a phrase.
 // Callers count matches with each CountTerm's Match expression.
 // Chinese phrases stay literal, as in PreparePhrase.
 func (a Analyzer) PrepareNatural(text string) (Natural, error) {
@@ -56,7 +64,7 @@ func (a Analyzer) PrepareNatural(text string) (Natural, error) {
 	segmentHan := a.Identity.Kind == KindChinese && !containsKanaOrHangul(text)
 	result := Natural{Identity: a.Identity}
 	var words, phraseWords []string
-	segments := strings.Split(strings.NewReplacer("“", `"`, "”", `"`, "„", `"`).Replace(text), `"`)
+	segments := strings.Split(StraightQuotes(text), `"`)
 	for i, segment := range segments {
 		if i%2 == 0 || i == len(segments)-1 {
 			words = append(words, strings.Fields(segment)...)
