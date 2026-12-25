@@ -8,9 +8,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// HelpOnlyAnnotation is the annotation RefuseExtra sets to "true" on a command
-// group that had no action of its own. Such a group is now runnable, so usage
-// templates and command listings can read this to keep treating it as a group.
+// HelpOnlyAnnotation is the annotation RefuseExtra sets to "true" on each
+// command group it makes runnable only to print help. Usage templates and
+// command listings can read it to keep treating the command as a group.
 const HelpOnlyAnnotation = "cliargsHelpOnly"
 
 // RefuseExtra makes the tree under root refuse words that no command takes.
@@ -28,8 +28,8 @@ const HelpOnlyAnnotation = "cliargsHelpOnly"
 // unknown commands, and so is the help command.
 //
 // Call it once, after adding every command and configuring completion and
-// output: it creates Cobra's completion command so that group is checked too,
-// and that command keeps the output writer it is created with.
+// output. It creates Cobra's completion command early to check its words too,
+// and completion scripts go to the output writer set at that point.
 func RefuseExtra(root *cobra.Command) {
 	root.InitDefaultCompletionCmd()
 	refuseExtra(root)
