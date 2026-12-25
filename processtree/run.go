@@ -17,7 +17,8 @@ const defaultWaitDelay = time.Second
 // Options changes how [Run] stops a command's process tree.
 type Options struct {
 	// Grace is how long a canceled process tree has to end after SIGTERM
-	// before it is killed. Windows ignores it and kills at once.
+	// before it is killed. A negative Grace counts as zero. Windows ignores it
+	// and kills at once.
 	Grace time.Duration
 	// LeaveRunning keeps what the program leaves behind, such as a background
 	// service, unless ctx is done. If cmd's output goes through a pipe, as when
