@@ -190,10 +190,9 @@ var foldTemplate = sync.OnceValue(func() string {
 		` END COLLATE "default"`
 })
 
-// bracketExpression matches any of runes, none of which is ASCII punctuation.
+// bracketExpression matches any of runes, which are in order and hold no ASCII
+// punctuation.
 func bracketExpression(runes []rune) string {
-	slices.Sort(runes)
-	runes = slices.Compact(runes)
 	var class strings.Builder
 	class.WriteByte('[')
 	for i := 0; i < len(runes); {
