@@ -22,3 +22,14 @@ func TestSimpleLetters(t *testing.T) {
 		require.Equal(t, foldSegment(s, fold), Fold(s), "%U", r)
 	}
 }
+
+func TestFoldASCIIRuns(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"\x00Z\x7f", "\x00z\x7f"},
+		{"Plain ASCII, 123", "plain ascii, 123"},
+		{"E\u0301", "e"},
+		{"ABC\xffDEF", "abc\ufffddef"},
+	} {
+		require.Equal(t, tc.want, Fold(tc.text), "%q", tc.text)
+	}
+}
