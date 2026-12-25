@@ -31,19 +31,19 @@ func StartupError(logPath string, offset int64) (string, error) {
 		return "", fmt.Errorf("read startup log: %w", err)
 	}
 
-	block, collecting := "", false
+	block, collecting := []byte(nil), false
 	for line := range strings.Lines(string(data)) {
 		// The first " level=" is the record's own; later ones are attribute text.
 		_, record, _ := strings.Cut(line, " level=")
 		switch {
 		case strings.HasPrefix(line, "Error:"), strings.HasPrefix(record, "ERROR msg=fatal "):
-			block, collecting = "", true
+			block, collecting = block[:0], true
 		case strings.HasPrefix(line, "hint:"):
 			collecting = false
 		}
 		if collecting {
-			block += line
+			block = append(block, line...)
 		}
 	}
-	return strings.TrimSpace(block), nil
+	return strings.TrimSpace(string(block)), nil
 }
