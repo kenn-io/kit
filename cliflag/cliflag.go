@@ -10,11 +10,11 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// RejectBlank returns an error naming the first of the given options that was
-// set to a blank value, such as --account "$ACCOUNT" with ACCOUNT unset, which
-// a command would otherwise read as no filter at all. A value of only spaces is
-// blank, and so is a list that is empty or holds a blank item. An option left
-// off the command line passes.
+// RejectBlank returns an error for the first named option that was set to a
+// blank value. With ACCOUNT unset, --account "$ACCOUNT" is blank, and a command
+// that reads it as no filter would search every account. A value of only
+// whitespace is blank, and so is a list that is empty or holds a blank item. An
+// option left off the command line passes.
 //
 // Call it after flag parsing, from PreRunE or RunE. Every name must be a flag
 // of cmd, including inherited ones; an unknown name is an error.
@@ -25,7 +25,7 @@ func RejectBlank(cmd *cobra.Command, names ...string) error {
 			return fmt.Errorf("reject blank --%s: no such flag", name)
 		}
 		if flag.Changed && blank(flag.Value) {
-			return fmt.Errorf("invalid --%s: empty value", name)
+			return fmt.Errorf("invalid --%s: blank value", name)
 		}
 	}
 	return nil

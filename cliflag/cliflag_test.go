@@ -17,12 +17,12 @@ func TestRejectBlank(t *testing.T) {
 	}{
 		{name: "left out"},
 		{name: "value", args: []string{"--account", "a", "--tag", "b,c", "--repo", "d"}},
-		{name: "empty", args: []string{"--account", ""}, wantErr: "invalid --account: empty value"},
-		{name: "spaces", args: []string{"--account=  "}, wantErr: "invalid --account: empty value"},
-		{name: "inherited", args: []string{"--project="}, wantErr: "invalid --project: empty value"},
-		{name: "empty list", args: []string{"--tag", ""}, wantErr: "invalid --tag: empty value"},
-		{name: "blank list item", args: []string{"--tag", "a, "}, wantErr: "invalid --tag: empty value"},
-		{name: "blank repeated item", args: []string{"--repo", "", "--repo", "a"}, wantErr: "invalid --repo: empty value"},
+		{name: "empty", args: []string{"--account", ""}, wantErr: "invalid --account: blank value"},
+		{name: "spaces", args: []string{"--account=  "}, wantErr: "invalid --account: blank value"},
+		{name: "inherited", args: []string{"--project="}, wantErr: "invalid --project: blank value"},
+		{name: "empty list", args: []string{"--tag", ""}, wantErr: "invalid --tag: blank value"},
+		{name: "blank list item", args: []string{"--tag", "a, "}, wantErr: "invalid --tag: blank value"},
+		{name: "blank repeated item", args: []string{"--repo", "", "--repo", "a"}, wantErr: "invalid --repo: blank value"},
 		{name: "unnamed option", args: []string{"--note", ""}},
 	}
 	for _, tt := range tests {
