@@ -13,6 +13,14 @@ type platformTree struct {
 	pgid int
 }
 
+// KillOnCancel makes canceling cmd's context kill its whole process group. Call
+// it before cmd.Start, on a cmd from [exec.CommandContext]. What the program
+// leaves after exiting by itself keeps running.
+func KillOnCancel(cmd *exec.Cmd) {
+	_, _ = newPlatformTree(cmd) // It cannot fail here.
+	cmd.Cancel = func() error { return signal(-cmd.Process.Pid, syscall.SIGKILL) }
+}
+
 func newPlatformTree(cmd *exec.Cmd) (platformTree, error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}

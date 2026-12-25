@@ -14,6 +14,8 @@
 //
 // Send output to cmd.Stdout and cmd.Stderr, not to StdoutPipe or StderrPipe,
 // which WaitDelay does not reliably close.
+//
+// Use [KillOnCancel] for a command that other code starts.
 package processtree
 
 import (
@@ -24,6 +26,12 @@ import (
 )
 
 // Tree is one command and the processes it starts.
+//
+// The cancel that [exec.CommandContext] sets kills only the program. To stop
+// the whole tree when a context ends, create cmd with exec.CommandContext, and
+// before Start set cmd.WaitDelay and set cmd.Cancel to return
+// [os.ErrProcessDone] when Alive reports false, and otherwise to call
+// TerminateWithGrace.
 type Tree struct {
 	cmd      *exec.Cmd
 	platform platformTree

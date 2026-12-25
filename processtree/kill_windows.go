@@ -1,6 +1,6 @@
 //go:build windows
 
-package gitcmd
+package processtree
 
 import (
 	"errors"
@@ -9,45 +9,45 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	"go.kenn.io/kit/consolewindow"
 )
 
-func prepareGitCommand(cmd *exec.Cmd, hideConsoleWindow bool) {
-	if hideConsoleWindow {
-		consolewindow.Hide(cmd)
-	}
+// KillOnCancel makes canceling cmd's context kill the program and what it
+// started. Call it before cmd.Start, on a cmd from [exec.CommandContext]. What
+// the program leaves after exiting by itself keeps running. A helper whose
+// parent exited before the cancel can be missed; [Run] has no such gap.
+func KillOnCancel(cmd *exec.Cmd) {
 	cmd.Cancel = func() error {
-		// Stop descendants before Git. Starting taskkill here can exhaust its
-		// cancellation budget on a busy host and leave HTTP helpers running.
-		err := killGitDescendants(uint32(cmd.Process.Pid))
+		// Stop descendants before the program. Starting taskkill here can
+		// exhaust its cancellation budget on a busy host and leave helpers
+		// running.
+		err := killDescendants(uint32(cmd.Process.Pid))
 		return errors.Join(err, cmd.Process.Kill())
 	}
 }
 
-type gitWindowsProcess struct {
+type windowsProcess struct {
 	pid     uint32
 	created int64
 }
 
-func killGitDescendants(pid uint32) error {
+func killDescendants(pid uint32) error {
 	root, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return fmt.Errorf("open Git process: %w", err)
+		return fmt.Errorf("open process: %w", err)
 	}
 	defer func() { _ = windows.CloseHandle(root) }()
 	var created, exited, kernel, user windows.Filetime
 	if err := windows.GetProcessTimes(root, &created, &exited, &kernel, &user); err != nil {
-		return fmt.Errorf("read Git process creation time: %w", err)
+		return fmt.Errorf("read process creation time: %w", err)
 	}
-	children, err := snapshotGitProcesses()
+	children, err := snapshotProcesses()
 	if err != nil {
 		return err
 	}
-	return killGitChildren(pid, int64(uint64(created.HighDateTime)<<32|uint64(created.LowDateTime)), children)
+	return killChildren(pid, int64(uint64(created.HighDateTime)<<32|uint64(created.LowDateTime)), children)
 }
 
-func snapshotGitProcesses() (map[uint32][]gitWindowsProcess, error) {
+func snapshotProcesses() (map[uint32][]windowsProcess, error) {
 	// Unlike Toolhelp, this snapshot includes creation times. Retain those
 	// identities even when an intermediate process exits before cancellation.
 	buffer := make([]byte, 64<<10)
@@ -59,15 +59,15 @@ func snapshotGitProcesses() (map[uint32][]gitWindowsProcess, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("snapshot Git subprocesses: %w", err)
+			return nil, fmt.Errorf("snapshot subprocesses: %w", err)
 		}
 		break
 	}
-	children := make(map[uint32][]gitWindowsProcess)
+	children := make(map[uint32][]windowsProcess)
 	for offset := uint32(0); ; {
 		entry := (*windows.SYSTEM_PROCESS_INFORMATION)(unsafe.Pointer(&buffer[offset]))
 		parent := uint32(entry.InheritedFromUniqueProcessID)
-		children[parent] = append(children[parent], gitWindowsProcess{pid: uint32(entry.UniqueProcessID), created: entry.CreateTime})
+		children[parent] = append(children[parent], windowsProcess{pid: uint32(entry.UniqueProcessID), created: entry.CreateTime})
 		if entry.NextEntryOffset == 0 {
 			return children, nil
 		}
@@ -75,34 +75,34 @@ func snapshotGitProcesses() (map[uint32][]gitWindowsProcess, error) {
 	}
 }
 
-func killGitChildren(parent uint32, parentCreated int64, children map[uint32][]gitWindowsProcess) error {
+func killChildren(parent uint32, parentCreated int64, children map[uint32][]windowsProcess) error {
 	descendants := children[parent]
 	delete(children, parent)
 	var result error
 	for _, child := range descendants {
-		// Parent IDs can outlive their processes and then be reused by Git.
+		// Parent IDs can outlive their processes and then be reused by the program.
 		if child.created < parentCreated {
 			continue
 		}
 		// Traverse first: an exited intermediate helper can still have live
 		// descendants, whose captured identities remain valid.
-		result = errors.Join(result, killGitChildren(child.pid, child.created, children), killGitChild(child))
+		result = errors.Join(result, killChildren(child.pid, child.created, children), killChild(child))
 	}
 	return result
 }
 
-func killGitChild(child gitWindowsProcess) error {
+func killChild(child windowsProcess) error {
 	process, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, child.pid)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 			return nil // The child already exited.
 		}
-		return fmt.Errorf("open Git subprocess %d: %w", child.pid, err)
+		return fmt.Errorf("open subprocess %d: %w", child.pid, err)
 	}
 	defer func() { _ = windows.CloseHandle(process) }()
 	var created, exited, kernel, user windows.Filetime
 	if err := windows.GetProcessTimes(process, &created, &exited, &kernel, &user); err != nil {
-		return fmt.Errorf("read Git subprocess %d creation time: %w", child.pid, err)
+		return fmt.Errorf("read subprocess %d creation time: %w", child.pid, err)
 	}
 	// Keep the handle open through termination, and reject a reused PID.
 	if int64(uint64(created.HighDateTime)<<32|uint64(created.LowDateTime)) != child.created {
@@ -111,7 +111,7 @@ func killGitChild(child gitWindowsProcess) error {
 	if err := windows.TerminateProcess(process, 1); err != nil {
 		state, waitErr := windows.WaitForSingleObject(process, 0)
 		if waitErr != nil || state != windows.WAIT_OBJECT_0 {
-			return errors.Join(fmt.Errorf("stop Git subprocess %d: %w", child.pid, err), waitErr)
+			return errors.Join(fmt.Errorf("stop subprocess %d: %w", child.pid, err), waitErr)
 		}
 	}
 	return nil
