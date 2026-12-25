@@ -55,12 +55,16 @@ func writeASCII(out *strings.Builder, s string) {
 	start := 0
 	for i := range len(s) {
 		if s[i] >= 'A' && s[i] <= 'Z' {
-			out.WriteString(s[start:i])
+			if i > start {
+				out.WriteString(s[start:i])
+			}
 			out.WriteByte(s[i] + 'a' - 'A')
 			start = i + 1
 		}
 	}
-	out.WriteString(s[start:])
+	if start < len(s) {
+		out.WriteString(s[start:])
+	}
 }
 
 // next returns a folded segment and its original byte length, or zero
