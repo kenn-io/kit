@@ -37,6 +37,10 @@ type Options struct {
 // ctx.Err() rather than nil when ctx ends after the program exits and Run stops
 // what it left running.
 func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
+	// Refuse before cmd.Cancel is replaced, so a running command stays cancelable.
+	if cmd.Process != nil {
+		return errors.New("exec: already started")
+	}
 	tree, err := New(cmd)
 	if err != nil {
 		return err
@@ -47,7 +51,7 @@ func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	if runtime.GOOS == "windows" {
 		grace = 0
 	}
-	stop := sync.OnceValue(func() error { return tree.cancel(grace) })
+	stop := sync.OnceValue(func() error { return tree.Cancel(grace) })
 	cmd.Cancel = stop
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = defaultWaitDelay
