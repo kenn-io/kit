@@ -191,28 +191,13 @@ func TestStartingAStartedCommandLeavesItRunning(t *testing.T) {
 			helper := h.accept(t, 1)[helperRole]
 
 			require.ErrorContains(t, again(), "already started")
+			KillOnCancel(cmd)
 
 			helper.requireRunning(t)
 			cancel()
 			helper.requireGone(t)
 		})
 	}
-}
-
-func TestKillOnCancelKeepsTheCancelOfAStartedCommand(t *testing.T) {
-	h := newHelpers(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	cmd := command(ctx, h, helperRole)
-	require.NoError(t, cmd.Start())
-	// The error is expected: the test cancels the helper.
-	t.Cleanup(func() { _ = cmd.Wait() })
-	helper := h.accept(t, 1)[helperRole]
-
-	KillOnCancel(cmd)
-	cancel()
-
-	helper.requireGone(t)
 }
 
 func TestKillOnCancelStopsWhatTheProgramStarted(t *testing.T) {

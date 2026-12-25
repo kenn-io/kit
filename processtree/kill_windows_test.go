@@ -32,11 +32,10 @@ func init() {
 	}
 }
 
-func TestKillOnCancelAfterIntermediateExit(t *testing.T) {
+func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	h := newHelpers(t)
 	cmd := command(t.Context(), h, grandparentRole)
 	cmd.Stdout = nil // Wait must return while the helper lives.
-	KillOnCancel(cmd)
 	require.NoError(t, cmd.Start())
 	defer func() {
 		if cmd.ProcessState == nil {
@@ -50,14 +49,21 @@ func TestKillOnCancelAfterIntermediateExit(t *testing.T) {
 	require.NoError(t, err)
 	rootPID := uint32(cmd.Process.Pid)
 	var rootCreated int64
-	for _, child := range children[uint32(os.Getpid())] {
-		if child.pid == rootPID {
-			rootCreated = child.created
+	var self windowsProcess
+	for _, siblings := range children {
+		for _, process := range siblings {
+			switch process.pid {
+			case rootPID:
+				rootCreated = process.created
+			case uint32(os.Getpid()):
+				self = process
+			}
 		}
 	}
 	require.NotZero(t, rootCreated)
+	require.NotZero(t, self.created)
 	// A process from an earlier owner of the root's PID can retain that parent ID.
-	children[rootPID] = append(children[rootPID], windowsProcess{pid: uint32(os.Getpid()), created: rootCreated - 1})
+	children[rootPID] = append(children[rootPID], self)
 	// The root can also have a console host, which has no children.
 	var intermediates []windowsProcess
 	for _, child := range children[rootPID] {
@@ -67,7 +73,7 @@ func TestKillOnCancelAfterIntermediateExit(t *testing.T) {
 	}
 	require.Len(t, intermediates, 1)
 	middle := intermediates[0]
-	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, middle.pid)
+	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, middle.pid)
 	require.NoError(t, err)
 	defer func() {
 		if handle != 0 {
@@ -79,9 +85,7 @@ func TestKillOnCancelAfterIntermediateExit(t *testing.T) {
 	replacement := middle
 	replacement.created++
 	require.NoError(t, killChild(replacement))
-	state, err := windows.WaitForSingleObject(handle, 1000)
-	require.NoError(t, err)
-	require.Equal(t, uint32(windows.WAIT_TIMEOUT), state)
+	peers[programRole].requireRunning(t)
 
 	require.NoError(t, windows.TerminateProcess(handle, 1))
 	require.Error(t, cmd.Wait())
