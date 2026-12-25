@@ -66,7 +66,7 @@ var foldTemplate = sync.OnceValue(func() string {
 	// PostgreSQL 16 normalizes with Unicode 15, and a server may not lowercase a
 	// letter newer than that, so those are listed in both cases.
 	serverKnows := rangetable.Assigned("15.0.0")
-	var needsFold, letters, marks []rune
+	var needsFold, letters, marks, checked []rune
 	mapped := map[rune]string{}
 	for r := rune(1); r <= unicode.MaxRune; r++ {
 		// Characters with no name (unassigned or private) and Han ideographs have
@@ -75,6 +75,7 @@ var foldTemplate = sync.OnceValue(func() string {
 			unicode.Is(unicode.Unified_Ideograph, r) {
 			continue
 		}
+		checked = append(checked, r)
 		s := string(r)
 		folded, lowered := textmatch.Fold(s), lower.String(s)
 		if unicode.Is(unicode.Mn, r) {
@@ -109,21 +110,30 @@ var foldTemplate = sync.OnceValue(func() string {
 	// translate() lists: common letters, full-width letters and digits, and
 	// newer and other scripts' letters.
 	var from, to, wideFrom, wideTo, rareFrom, rareTo strings.Builder
-	var expansions [][2]string // letters that fold to several
-	wide, rare := map[rune]bool{}, map[rune]bool{}
+	var expansions, wideReplaces, accentReplaces [][2]string
+	wide, rare, accentMap := map[rune]bool{}, map[rune]bool{}, map[rune]string{}
 	for _, letter := range slices.Sorted(maps.Keys(mapped)) {
 		folded := mapped[letter]
 		switch {
 		case utf8.RuneCountInString(folded) > 1:
 			expansions = append(expansions, [2]string{string(letter), folded})
+			if letter == 'ß' {
+				accentReplaces = append(accentReplaces, [2]string{string(letter), folded})
+				accentMap[letter] = folded
+			}
 		case unicode.Is(serverKnows, letter) && width.LookupRune(letter).Kind() == width.EastAsianFullwidth:
 			wide[letter] = true
 			wideFrom.WriteRune(letter)
 			wideTo.WriteString(folded)
+			wideReplaces = append(wideReplaces, [2]string{string(letter), folded})
 		case unicode.In(letter, unicode.Latin, unicode.Greek, unicode.Common, unicode.Inherited) &&
 			unicode.Is(serverKnows, letter):
 			from.WriteRune(letter)
 			to.WriteString(folded)
+			if !unicode.Is(unicode.M, letter) {
+				accentReplaces = append(accentReplaces, [2]string{string(letter), folded})
+				accentMap[letter] = folded
+			}
 		default:
 			rare[letter] = true
 			rareFrom.WriteRune(letter)
@@ -131,7 +141,7 @@ var foldTemplate = sync.OnceValue(func() string {
 		}
 	}
 
-	var needsMapping, needsWideOrRare, needsRare []rune
+	var needsMapping, needsWide, needsWideOrRare, needsRare []rune
 	isMapped := func(r rune) bool {
 		_, ok := mapped[r]
 		return ok
@@ -145,12 +155,63 @@ var foldTemplate = sync.OnceValue(func() string {
 		if strings.ContainsFunc(decomposed, isMapped) || strings.ContainsFunc(lowered, isMapped) {
 			needsMapping = append(needsMapping, r)
 		}
+		holdsWide := strings.ContainsFunc(decomposed, isWide) || strings.ContainsFunc(lowered, isWide)
+		if holdsWide {
+			needsWide = append(needsWide, r)
+		}
 		holdsRare := strings.ContainsFunc(decomposed, isRare) || strings.ContainsFunc(lowered, isRare)
 		if holdsRare {
 			needsRare = append(needsRare, r)
 		}
-		if holdsRare || strings.ContainsFunc(decomposed, isWide) || strings.ContainsFunc(lowered, isWide) {
+		if holdsRare || holdsWide {
 			needsWideOrRare = append(needsWideOrRare, r)
+		}
+	}
+
+	applyMap := func(s string, m map[rune]string) string {
+		var out strings.Builder
+		for _, r := range s {
+			if rep, ok := m[r]; ok {
+				out.WriteString(rep)
+			} else {
+				out.WriteRune(r)
+			}
+		}
+		return out.String()
+	}
+	wideMap := map[rune]string{}
+	for r := range wide {
+		wideMap[r] = mapped[r]
+	}
+	yoWideFold := func(s string) string {
+		return applyMap(strings.ReplaceAll(lower.String(s), "ё", "е"), wideMap)
+	}
+	accentFold := func(s string) string {
+		stripped := strings.Map(func(r rune) rune {
+			if r >= '\u0300' && r <= '\u036f' {
+				return -1
+			}
+			return r
+		}, norm.NFD.String(s))
+		return applyMap(lower.String(stripped), accentMap)
+	}
+	var notYoWide, notAccented []rune
+	for _, r := range checked {
+		s := string(r)
+		// Marks, characters that join the one before, and characters the server
+		// may not know always fall through to the general branches.
+		alwaysExclude := unicode.Is(unicode.M, r) ||
+			!norm.NFC.PropertiesString(s).BoundaryBefore() ||
+			!unicode.Is(serverKnows, r)
+		if alwaysExclude ||
+			yoWideFold(s) != textmatch.Fold(s) ||
+			yoWideFold("a"+s) != textmatch.Fold("a"+s) {
+			notYoWide = append(notYoWide, r)
+		}
+		if alwaysExclude ||
+			accentFold(s) != textmatch.Fold(s) ||
+			accentFold("a"+s) != textmatch.Fold("a"+s) {
+			notAccented = append(notAccented, r)
 		}
 	}
 
@@ -158,10 +219,17 @@ var foldTemplate = sync.OnceValue(func() string {
 	// column from changing the result, or from rejecting the regexps. Every
 	// function of it below inherits the collation.
 	const value = foldParam + ` COLLATE "und-x-icu"`
-	// holds tests whether the value has any of runes.
+	// holds is true when the value has none of runes.
 	holds := func(runes []rune) string {
 		return value + " !~ " + quoteASCII(bracketExpression(runes))
 	}
+	yoWide := "replace(lower(" + value + "), " + quoteASCII("ё") + ", " + quoteASCII("е") + ")"
+	yoWideBranch := "CASE WHEN " + holds(needsWide) + " THEN " + yoWide +
+		" ELSE " + replaceAll(yoWide, wideReplaces) + " END"
+	accented := "lower(regexp_replace(normalize(" + value + ", NFD), " +
+		quoteASCII("[\u0300-\u036f]+") + ", '', 'g'))"
+	accentedBranch := "CASE WHEN " + holds(needsMapping) + " THEN " + accented +
+		" ELSE " + replaceAll(accented, accentReplaces) + " END"
 	// All marks after Latin and Greek letters go.
 	stripped := "regexp_replace(normalize(" + value + ", NFD), " +
 		quoteASCII("("+bracketExpression(letters)+")"+bracketExpression(marks)+"+") + ", " +
@@ -179,16 +247,23 @@ var foldTemplate = sync.OnceValue(func() string {
 		" WHEN " + holds(needsRare) + " THEN " + quoteASCII(from.String()+wideFrom.String()) +
 		" ELSE " + quoteASCII(from.String()+wideFrom.String()+rareFrom.String()) +
 		" END, " + quoteASCII(to.String()+wideTo.String()+rareTo.String()) + ")"
-	for _, e := range expansions {
-		translated = "replace(" + translated + ", " + quoteASCII(e[0]) + ", " + quoteASCII(e[1]) + ")"
-	}
+	translated = replaceAll(translated, expansions)
 	// The last COLLATE keeps "und-x-icu" out of the caller's comparisons.
 	return "CASE WHEN octet_length(" + foldParam + ") = char_length(" + foldParam + ") OR " +
 		holds(needsFold) + " THEN lower(" + value + ")" +
+		" WHEN " + holds(notYoWide) + " THEN " + yoWideBranch +
+		" WHEN " + holds(notAccented) + " THEN " + accentedBranch +
 		" WHEN " + holds(needsMapping) + " THEN normalize(" + stripped + ", NFC)" +
 		" ELSE normalize(" + translated + ", NFC)" +
 		` END COLLATE "default"`
 })
+
+func replaceAll(expr string, pairs [][2]string) string {
+	for _, p := range pairs {
+		expr = "replace(" + expr + ", " + quoteASCII(p[0]) + ", " + quoteASCII(p[1]) + ")"
+	}
+	return expr
+}
 
 // bracketExpression matches any of runes, which are in order and hold no ASCII
 // punctuation.

@@ -65,6 +65,20 @@ func TestFoldMatchesTextmatch(t *testing.T) {
 		-- Full-width letters beside a common mapped letter and a rare one.
 		UNION ALL SELECT U&'\FF21\00D8'
 		UNION ALL SELECT U&'\FF21\0531'
+		-- Combinations that cross the fast and general branches.
+		UNION ALL SELECT U&'\FF21\0451'
+		UNION ALL SELECT U&'\FF21\304C'
+		UNION ALL SELECT U&'\00E9\0439'
+		UNION ALL SELECT U&'\00E9\304C'
+		UNION ALL SELECT U&'\00E9\FF21'
+		UNION ALL SELECT U&'\00E9\00DF'
+		UNION ALL SELECT U&'\00DF\0451'
+		UNION ALL SELECT U&'\03C2\00E9'
+		UNION ALL SELECT U&'\FB01\00E9'
+		UNION ALL SELECT U&'\00E9\0323'
+		UNION ALL SELECT U&'\0451a\03A3'
+		UNION ALL SELECT U&'\00E9a\03A3'
+		UNION ALL SELECT U&'\FF21a\03A3'
 	) AS inputs`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
@@ -78,7 +92,7 @@ func TestFoldMatchesTextmatch(t *testing.T) {
 		}
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+4, checked)
+	assert.Equal(t, 3*(int(unicode.MaxRune)-2048)+17, checked)
 	assert.Empty(t, wrong)
 }
 
