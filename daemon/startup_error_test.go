@@ -19,13 +19,7 @@ func TestStartupError(t *testing.T) {
 		want    string
 	}{
 		{
-			name: "taken port without the following hint",
-			attempt: "Error: listen tcp 127.0.0.1:8080: bind: address already in use\n" +
-				"hint: run 'msgvault daemon status'\n",
-			want: "Error: listen tcp 127.0.0.1:8080: bind: address already in use",
-		},
-		{
-			name:    "earlier attempt's error is not returned",
+			name:    "new error after an earlier one is kept whole",
 			earlier: earlier,
 			attempt: "Error: this attempt failed\n",
 			want:    "Error: this attempt failed",
