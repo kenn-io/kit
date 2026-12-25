@@ -41,7 +41,8 @@ func (t *Tree) Start() error {
 	return t.platform.start(t.cmd)
 }
 
-// Wait is cmd.Wait. It does not wait for the rest of the tree.
+// Wait is cmd.Wait: it waits for the command and its output copying, not for the
+// rest of the tree.
 func (t *Tree) Wait() error {
 	return t.cmd.Wait()
 }
