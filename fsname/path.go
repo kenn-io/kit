@@ -70,7 +70,7 @@ func CheckRelPath(rel string) error {
 // UnquoteWindowsPath removes one pair of double quotes surrounding a path a
 // user typed or pasted on Windows, where Explorer's "Copy as path" adds them
 // and a Windows file name cannot contain one. Other hosts allow quotes in file
-// names, so there path is returned unchanged.
+// names, so there path is returned unchanged. Trim surrounding space first.
 func UnquoteWindowsPath(path string) string {
 	return unquotePath(path, runtime.GOOS == "windows")
 }
