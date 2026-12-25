@@ -143,6 +143,7 @@ install_release() {
             entries=$(printf '%s' "$entries" | tr -d '\r')
         fi
     else
+{{end}}{{if .Unix.Fallback}}        command -v tar >/dev/null 2>&1 || rejected= # As above.
 {{end}}        entries=$(tar -tzf "$archive") || return 1
 {{if .Unix.GitBash}}    fi
 {{end}}    expected=$binary

@@ -248,19 +248,26 @@ func TestShellRejectedDownloadSkipsFallback(t *testing.T) {
 	}
 }
 
-func TestShellFallbackWithoutChecksumTool(t *testing.T) {
-	fixture(t, runtime.GOOS)
-	bin := t.TempDir()
-	for _, tool := range []string{"sh", "uname", "mktemp", "grep", "cat", "rm", "awk", "curl"} {
-		path, err := exec.LookPath(tool)
-		require.NoError(t, err)
-		require.NoError(t, os.Symlink(path, filepath.Join(bin, tool)))
+func TestShellFallbackWithoutTool(t *testing.T) {
+	for _, tc := range []struct{ name, checksum, reason string }{
+		{"checksum", "required", "Neither sha256sum nor shasum is installed"},
+		{"tar", "none", "tar"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture(t, runtime.GOOS)
+			bin := t.TempDir()
+			for _, tool := range []string{"sh", "uname", "mktemp", "grep", "cat", "rm", "awk", "curl"} {
+				path, err := exec.LookPath(tool)
+				require.NoError(t, err)
+				require.NoError(t, os.Symlink(path, filepath.Join(bin, tool)))
+			}
+			t.Setenv("PATH", bin)
+			out, err := shell(t, sample+"unix: {checksum: "+tc.checksum+", fallback: echo fallback}").CombinedOutput()
+			require.Error(t, err, "%s", out) // The stub fallback installs nothing.
+			assert.Contains(t, string(out), tc.reason)
+			assert.Contains(t, string(out), "fallback")
+		})
 	}
-	t.Setenv("PATH", bin)
-	out, err := shell(t, sample+"unix: {fallback: echo fallback}").CombinedOutput()
-	require.Error(t, err, "%s", out) // The stub fallback installs nothing.
-	assert.Contains(t, string(out), "Neither sha256sum nor shasum is installed")
-	assert.Contains(t, string(out), "fallback")
 }
 
 func skipRetryDelay(t *testing.T) {
