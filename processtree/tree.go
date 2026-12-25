@@ -8,6 +8,10 @@
 // After a cancel, Run returns within [Options.Grace] plus cmd.WaitDelay. A
 // zero Grace kills at once, and Run treats a zero WaitDelay as one second.
 //
+// On Linux and macOS, Ctrl-C in the terminal does not reach the tree, so cancel
+// ctx on interrupt, for example with [os/signal.NotifyContext]. The program and
+// its helpers cannot prompt on the terminal.
+//
 // Send output to cmd.Stdout and cmd.Stderr, not to StdoutPipe or StderrPipe,
 // which WaitDelay does not reliably close.
 package processtree
@@ -48,12 +52,14 @@ func (t *Tree) Wait() error {
 }
 
 // Alive reports whether any process in the tree is still running, even if the
-// command itself has exited.
+// command itself has exited. On Linux and macOS, an exited command counts as
+// running until it has been waited for.
 func (t *Tree) Alive() bool {
 	return t.platform.alive(t.cmd)
 }
 
 // Close kills whatever is still running in the tree and releases its resources.
+// Do not call Alive or TerminateWithGrace after Close.
 func (t *Tree) Close() error {
 	return t.platform.close()
 }
@@ -66,6 +72,10 @@ func (t *Tree) release() error {
 // TerminateWithGrace sends the tree SIGTERM, waits up to grace for it to end,
 // then kills what is left. Windows sends no signal, so the tree gets grace to
 // end by itself.
+//
+// On Linux and macOS, call it while Wait is running in another goroutine. An
+// exited command that has not been waited for counts as running, so the call
+// would take the full grace.
 func (t *Tree) TerminateWithGrace(grace time.Duration) error {
 	if err := t.cancel(grace); !errors.Is(err, os.ErrProcessDone) {
 		return err
