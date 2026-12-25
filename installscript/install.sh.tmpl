@@ -142,7 +142,7 @@ install_release() {
                 $zip = [IO.Compression.ZipFile]::OpenRead($env:ARCHIVE)
                 try { $zip.Entries.FullName } finally { $zip.Dispose() }
             ') || return 1
-            entries=$(printf '%s' "$entries" | tr -d '\r')
+            entries=$(printf '%s' "$entries" | tr -d '\r') || return 1
         fi
     else
 {{end}}        entries=$(tar -tzf "$archive") || return 1

@@ -285,11 +285,15 @@ func TestShellFallbackAfterBrokenTool(t *testing.T) {
 		{"powershell", "windows", "", map[string]string{
 			"powershell.exe": `case "$*" in *OpenRead*) echo sample.exe; exit ;; esac; ` + broken,
 		}},
+		{"tr", "windows", "", map[string]string{
+			"powershell.exe": "echo sample.exe",
+			"tr":             broken,
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fixture(t, tc.goos)
 			checksum := "required"
-			if tc.name == "powershell" {
+			if tc.stubs["powershell.exe"] != "" {
 				checksum = "none"                                                      // Not every system has sha256sum to link.
 				onlyTools(t, "sh", "mktemp", "grep", "cat", "rm", "awk", "curl", "tr") // No unzip.
 			}
