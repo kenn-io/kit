@@ -18,20 +18,24 @@ import (
 )
 
 // Fold returns a SQL expression that folds the text expression expr as
-// textmatch.Fold does, whatever the locale of the database or of expr. It uses
-// expr once, so expr may be a column, a placeholder, or a larger expression,
-// and Fold can be passed to Contains.
+// textmatch.Fold does, whatever the locale of the database or of expr. It
+// repeats expr, so a ? in expr needs its argument once for each repetition, as
+// Contains, which Fold can be passed to, supplies.
 //
 // The two match except for text with more than 30 combining marks in a row,
-// where textmatch.Fold inserts U+034F and the SQL doesn't.
+// where textmatch.Fold inserts U+034F and the SQL doesn't. SQL also differs
+// from textmatch.Fold on combining sequences newer than the server's Unicode
+// version, which it neither composes nor reorders.
 //
 // The database must use UTF8, and the server must have ICU, which is
 // PostgreSQL's default build.
 //
-// The result holds a subquery, so it can't appear in an index expression or a
-// generated column. Those need a function made from FoldBody.
+// Use a function made from FoldBody in index expressions and generated columns,
+// so that a kit update can't change them.
 func Fold(expr string) string {
-	return "(SELECT " + FoldBody("v") + " FROM (SELECT " + expr + " AS v) AS typed)"
+	// The round trip through cstring drops the collation the body ends with,
+	// which a caller's own COLLATE would otherwise conflict with.
+	return "textin(textout(" + FoldBody("("+expr+")") + "))"
 }
 
 // FoldBody returns the body of a SQL function that folds its text parameter

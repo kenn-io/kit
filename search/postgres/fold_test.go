@@ -121,6 +121,39 @@ func TestFoldIgnoresColumnLocale(t *testing.T) {
 	assert.False(t, function.Valid)
 }
 
+// An app searching a large table needs folding to leave PostgreSQL free to
+// scan it in parallel.
+func TestContainsFoldScansInParallel(t *testing.T) {
+	tx := foldTx(t)
+	for _, statement := range []string{
+		// Parallel workers can't read temporary tables.
+		`CREATE TABLE kit_fold_parallel (body text NOT NULL)`,
+		`INSERT INTO kit_fold_parallel SELECT 'Отчёт ' || n FROM generate_series(1, 100) AS n`,
+		`ANALYZE kit_fold_parallel`,
+		`SET LOCAL max_parallel_workers_per_gather = 2`,
+		`SET LOCAL min_parallel_table_scan_size = 0`,
+		`SET LOCAL parallel_setup_cost = 0`,
+		`SET LOCAL parallel_tuple_cost = 0`,
+	} {
+		_, err := tx.ExecContext(t.Context(), statement)
+		require.NoError(t, err)
+	}
+	contains := postgres.Contains("body", "отчет", postgres.Fold)
+	where, _ := postgres.RebasePlaceholders(contains.SQL, 0)
+	rows, err := tx.QueryContext(t.Context(),
+		`EXPLAIN (COSTS OFF) SELECT body FROM kit_fold_parallel WHERE `+where, contains.Args...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var plan []string
+	for rows.Next() {
+		var line string
+		require.NoError(t, rows.Scan(&line))
+		plan = append(plan, line)
+	}
+	require.NoError(t, rows.Err())
+	assert.Contains(t, strings.Join(plan, "\n"), "Parallel Seq Scan")
+}
+
 // foldTx returns a transaction that is rolled back when the test ends.
 func foldTx(t *testing.T) *sql.Tx {
 	t.Helper()
