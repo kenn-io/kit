@@ -220,12 +220,12 @@ configure_path() {
             set -- "$HOME/.bashrc" "$HOME/$profile" ;;
         zsh)
             # .zshenv can set ZDOTDIR without exporting it, so ask zsh. The answer
-            # goes through descriptor 3, apart from whatever .zshenv prints, into a
-            # file, so a program .zshenv leaves running can't stall the installer.
+            # goes into the file named by $1, apart from whatever .zshenv prints, so
+            # a program .zshenv leaves running can't stall the installer.
             # /dev/null keeps .zshenv from reading the rest of this script.
             [ -n "$tmpdir" ] || tmpdir=$(mktemp -d)
             zdotdir=
-            if [ -n "$tmpdir" ] && "$SHELL" -c 'print -r -- "${ZDOTDIR:-$HOME}" >&3' 3>"$tmpdir/zdotdir" >/dev/null 2>&1 </dev/null; then
+            if [ -n "$tmpdir" ] && "$SHELL" -c 'builtin print -r -- "${ZDOTDIR:-$HOME}" >|"$1"' zsh "$tmpdir/zdotdir" >/dev/null 2>&1 </dev/null; then
                 zdotdir=$(cat "$tmpdir/zdotdir")
             fi
             zdotdir=${zdotdir:-${ZDOTDIR:-$HOME}}

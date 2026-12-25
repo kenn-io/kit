@@ -490,7 +490,12 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 		t.Skip("zsh is not installed")
 	}
 	// initial is the folder an exported ZDOTDIR names before .zshenv changes it.
-	for _, tc := range []struct{ name, initial string }{{"unset", ""}, {"redirected", "initial"}} {
+	for _, tc := range []struct{ name, initial, zshenv string }{
+		{name: "unset"},
+		{name: "redirected", initial: "initial"},
+		{name: "descriptor 3 reused", zshenv: "exec 3>/dev/null\n"},
+		{name: "print redefined", zshenv: "print() { :; }\n"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fixture(t, runtime.GOOS)
 			start := f.home
@@ -509,7 +514,7 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 			require.NoError(t, os.Mkdir(cfg, 0o755))
 			// The background program outlives zsh, holding every descriptor it was given.
 			pids := filepath.Join(f.home, "pids")
-			zshenv := "echo noise\ncat\nsleep 60 >/dev/null 2>&1 &!\necho $! >>$HOME/pids\nZDOTDIR=$HOME/cfg\n"
+			zshenv := "echo noise\ncat\nsleep 60 >/dev/null 2>&1 &!\necho $! >>$HOME/pids\nZDOTDIR=$HOME/cfg\n" + tc.zshenv
 			require.NoError(t, os.WriteFile(filepath.Join(start, ".zshenv"), []byte(zshenv), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(cfg, ".zshrc"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
 			t.Cleanup(func() {
@@ -517,14 +522,15 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 			})
 			out, err := shell(t, sample).CombinedOutput()
 			require.NoError(t, err, "%s", out)
-			require.NoError(t, exec.CommandContext(t.Context(), "sh", "-c", `kill -0 $(cat "$1")`, "sh", pids).Run(),
-				"the installer waited for a program .zshenv started")
 
 			for _, mode := range [][]string{{"-c"}, {"-i", "-c"}} {
 				out, err = exec.CommandContext(t.Context(), zsh, append(mode, `command -v sample`)...).Output()
 				require.NoError(t, err, "%v: %s", mode, out)
 				assert.Equal(t, "noise\n"+f.target, strings.TrimSpace(string(out)), mode)
 			}
+			// A dead process here means the installer outlasted its sleep.
+			require.NoError(t, exec.CommandContext(t.Context(), "sh", "-c", `kill -0 $(cat "$1")`, "sh", pids).Run(),
+				"the installer waited for a program .zshenv started")
 		})
 	}
 }
