@@ -51,7 +51,7 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		tail = tail[:copy(tail, tail[drop:])]
 		origins = origins[:copy(origins, origins[drop:])]
 	}
-	for i := max(0, len(tail)-len(needle)+1); i < len(tail); i++ {
+	for i := range tail {
 		if bytes.HasPrefix(needle, tail[i:]) {
 			return -1, 0, origins[i]
 		}
