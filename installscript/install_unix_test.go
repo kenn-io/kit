@@ -82,7 +82,8 @@ func TestShellUpgrade(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
-	f.upgrade(t, func() *exec.Cmd { return shell(t, sample) })
+	out := f.upgrade(t, func() *exec.Cmd { return shell(t, sample+"unix: {after_upgrade: Restart sample}") })
+	assert.Contains(t, out, "Restart sample")
 	for _, name := range []string{".bashrc", ".profile"} {
 		cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", `source "$1"; command -v sample`, "bash", filepath.Join(f.home, name))
 		cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
@@ -104,6 +105,17 @@ func TestShellUpgrade(t *testing.T) {
 			assert.True(t, os.SameFile(before, after))
 		})
 	}
+}
+
+func TestShellNoRestartAdvice(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "pgrep"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := shell(t, sample+"unix: {after_upgrade: Restart sample}").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, f.target)
+	assert.NotContains(t, string(out), "Restart sample")
 }
 
 func TestShellVerifyRejectsDownload(t *testing.T) {

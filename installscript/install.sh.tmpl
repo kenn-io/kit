@@ -309,7 +309,10 @@ INSTALL_FAILURE
     [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed {{.Name}} in %s\n' "$install_dir"
     configure_path
-{{range lines .NextSteps}}    printf '%s\n' '{{.}}'
+{{if .Unix.AfterUpgrade}}    if pgrep -x "$binary" >/dev/null 2>&1; then
+{{range lines .Unix.AfterUpgrade}}        printf '%s\n' '{{.}}'
+{{end}}    fi
+{{end}}{{range lines .NextSteps}}    printf '%s\n' '{{.}}'
 {{end}}}
 
 main "$@"
