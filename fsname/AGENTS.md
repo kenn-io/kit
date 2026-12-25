@@ -4,9 +4,10 @@
 
 `fsname/` decides whether a single file or directory name is portable across
 modern operating systems and file systems, and derives a portable name from an
-outside string. `Check`, `Clean`, `Join`, `CheckPath` and `CheckRelPath` are
-lexical: they never touch the file system. Link and open safety belong to
-`fslink/`.
+outside string. `UnquoteWindowsPath` removes the quotes around a path a user
+pasted on Windows. `Check`, `Clean`, `Join`, `CheckPath`, `CheckRelPath` and
+`UnquoteWindowsPath` are lexical: they never touch the file system. Link and
+open safety belong to `fslink/`.
 
 `Remote` and `RemoteFile` are the only functions that touch the file system.
 They report where the containing file system lives (network or user-space

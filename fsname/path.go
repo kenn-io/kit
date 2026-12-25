@@ -67,6 +67,22 @@ func CheckRelPath(rel string) error {
 	return nil
 }
 
+// UnquoteWindowsPath removes one pair of double quotes surrounding a path a
+// user typed or pasted on Windows, where Explorer's "Copy as path" adds them
+// and a Windows file name cannot contain one. Other hosts allow quotes in file
+// names, so there path is returned unchanged.
+func UnquoteWindowsPath(path string) string {
+	return unquotePath(path, runtime.GOOS == "windows")
+}
+
+// unquotePath is UnquoteWindowsPath with the host made explicit.
+func unquotePath(path string, windows bool) string {
+	if windows && len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
+		return path[1 : len(path)-1]
+	}
+	return path
+}
+
 // checkPath is CheckPath with the host made explicit, so tests cover the
 // Windows rules on every platform.
 func checkPath(path string, windows bool, cfg pathConfig) error {
