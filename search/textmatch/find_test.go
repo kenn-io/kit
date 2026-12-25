@@ -155,13 +155,14 @@ func BenchmarkFind(b *testing.B) {
 		}
 	}
 
-	// One call over text that ends with a long message, so a query is read to
-	// the end and MB/s shows whether its length slows the search.
-	var message strings.Builder
-	for i := 0; message.Len() < 4000; i++ {
-		fmt.Fprintf(&message, "error %d: connection refused. ", i)
+	// One call over log lines that each begin like the queries do. A line's
+	// number ends it, so the last bytes occur once: the search reads all the
+	// text and MB/s shows whether the query's length slows it.
+	var log strings.Builder
+	for i := 0; log.Len() < size; i++ {
+		fmt.Fprintf(&log, "connection refused: error %d\n", i)
 	}
-	text := strings.Repeat(line, size/len(line)) + message.String()
+	text := log.String()
 	for _, n := range []int{10, 100, 1000, 4000} {
 		match := text[len(text)-n:]
 		for _, tc := range []struct {

@@ -41,8 +41,7 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		if i := bytes.Index(tail[from:], needle); i >= 0 {
 			return origins[from+i], pos, pos
 		}
-		// Trimming at twice the query's length copies each byte about once, so
-		// a long query doesn't make the text slower to search.
+		// Trimming at twice the query's length copies each byte at most once.
 		if len(tail) < 2*len(needle) {
 			continue
 		}
