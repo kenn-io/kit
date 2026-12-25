@@ -84,8 +84,9 @@ verify_checksum() {
     elif command -v shasum >/dev/null 2>&1; then
         actual=$(shasum -a 256 < "$archive") || return 1
     else
-        unverified "Neither sha256sum nor shasum is installed"
-        return $?
+        unverified "Neither sha256sum nor shasum is installed" && return 0
+{{if .Unix.Fallback}}        rejected= # Nothing was checked, so the download wasn't refused.
+{{end}}        return 1
     fi
     [ "$expected" = "${actual%% *}" ] || fail "Checksum mismatch for $filename"
 }
@@ -126,7 +127,8 @@ install_release() {
     archive="$tmpdir/release.$ext"
     printf 'Downloading %s...\n' "$filename"
     fetch "$base/$filename" "$archive" archive || return 1
-{{if ne .Unix.Checksum "none"}}    verify_checksum || { rejected=1; return 1; }
+{{if .Unix.Fallback}}    rejected=1 # Until it passes the checks below, a failure refuses the download.
+{{end}}{{if ne .Unix.Checksum "none"}}    verify_checksum || return 1
 {{end}}    program="$tmpdir/$binary"
 {{if .Unix.GitBash}}    if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
@@ -163,7 +165,8 @@ install_release() {
 {{if .Unix.GitBash}}    fi
 {{end}}    [ -f "$program" ] || return 1
     chmod +x "$program" || return 1
-{{if .Unix.Verify}}    verify || { rejected=1; return 1; }
+{{if .Unix.Verify}}    verify || return 1
+{{end}}{{if .Unix.Fallback}}    rejected=
 {{end}}    if ! mkdir -p "$install_dir" 2>/dev/null; then
         echo "Cannot create $install_dir" >&2
         return 1
@@ -178,8 +181,8 @@ install_release() {
     # Run as the caller from the install directory: temporary storage may be noexec.
     if [ ! -s "$staged" ] || ! "$staged" --help </dev/null >/dev/null; then
         echo "The downloaded {{.Name}} cannot run on this computer, so it was not installed." >&2
-        rejected=1
-        return 1
+{{if .Unix.Fallback}}        rejected=1
+{{end}}        return 1
     fi
     $sudo mv -f "$staged" "$dest" || return 1
     staged=
@@ -275,7 +278,7 @@ main() {
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
-    pid= staged= tmpdir= rejected=
+    pid= staged= tmpdir={{if .Unix.Fallback}} rejected={{end}}
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     if ! install_release{{if .Unix.Fallback}} && { [ -n "$rejected" ] || ! fallback; }{{end}}; then

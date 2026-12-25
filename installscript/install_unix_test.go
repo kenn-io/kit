@@ -205,22 +205,38 @@ func TestShellRejectsBrokenUpgrade(t *testing.T) {
 
 func TestShellRejectedDownloadSkipsFallback(t *testing.T) {
 	for _, tc := range []struct {
-		name, verify, reason string
-		sums                 func(path string) error
+		name, checksum, verify, reason string
+		setup                          func(t *testing.T, f installerFixture)
 	}{
-		{"no SHA256SUMS", "true", "Could not download SHA256SUMS", os.Remove},
-		{"no checksum entry", "true", "SHA256SUMS has no entry", func(path string) error { return os.Truncate(path, 0) }},
-		{"app check", "echo Rejected >&2; return 1", "Rejected", nil},
+		{"no SHA256SUMS", "required", "true", "Could not download SHA256SUMS", func(t *testing.T, f installerFixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(f.sums))
+		}},
+		{"no checksum entry", "required", "true", "SHA256SUMS has no entry", func(t *testing.T, f installerFixture) {
+			t.Helper()
+			require.NoError(t, os.Truncate(f.sums, 0))
+		}},
+		{"damaged archive", "none", "true", "Downloading", func(t *testing.T, f installerFixture) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(f.sums), f.filename), []byte("damaged"), 0o600))
+		}},
+		{"unexpected file", "required", "true", "must contain only sample", func(t *testing.T, _ installerFixture) {
+			t.Helper()
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "tar"), []byte("#!/bin/sh\nprintf 'sample\\nextra\\n'\n"), 0o755))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		}},
+		{"app check", "required", "echo Rejected >&2; return 1", "Rejected", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fixture(t, runtime.GOOS)
 			skipRetryDelay(t)
 			require.NoError(t, os.MkdirAll(filepath.Dir(f.target), 0o755))
 			require.NoError(t, os.WriteFile(f.target, []byte("original"), 0o755))
-			if tc.sums != nil {
-				require.NoError(t, tc.sums(f.sums))
+			if tc.setup != nil {
+				tc.setup(t, f)
 			}
-			out, err := shell(t, sample+"unix:\n  fallback: echo fallback\n  verify: |\n    "+tc.verify).CombinedOutput()
+			out, err := shell(t, sample+"unix:\n  checksum: "+tc.checksum+"\n  fallback: echo fallback\n  verify: |\n    "+tc.verify).CombinedOutput()
 			require.Error(t, err, "%s", out)
 			assert.Contains(t, string(out), tc.reason)
 			assert.Contains(t, string(out), "Installation failed.")
@@ -230,6 +246,21 @@ func TestShellRejectedDownloadSkipsFallback(t *testing.T) {
 			assert.Equal(t, "original", string(data))
 		})
 	}
+}
+
+func TestShellFallbackWithoutChecksumTool(t *testing.T) {
+	fixture(t, runtime.GOOS)
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "uname", "mktemp", "grep", "cat", "rm", "awk", "curl"} {
+		path, err := exec.LookPath(tool)
+		require.NoError(t, err)
+		require.NoError(t, os.Symlink(path, filepath.Join(bin, tool)))
+	}
+	t.Setenv("PATH", bin)
+	out, err := shell(t, sample+"unix: {fallback: echo fallback}").CombinedOutput()
+	require.Error(t, err, "%s", out) // The stub fallback installs nothing.
+	assert.Contains(t, string(out), "Neither sha256sum nor shasum is installed")
+	assert.Contains(t, string(out), "fallback")
 }
 
 func skipRetryDelay(t *testing.T) {
