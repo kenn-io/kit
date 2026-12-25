@@ -110,29 +110,29 @@ var foldTemplate = sync.OnceValue(func() string {
 	// translate() lists: common letters, full-width letters and digits, and
 	// newer and other scripts' letters.
 	var from, to, wideFrom, wideTo, rareFrom, rareTo strings.Builder
-	var expansions, wideReplaces, accentReplaces [][2]string
-	wide, rare, accentMap := map[rune]bool{}, map[rune]bool{}, map[rune]string{}
+	// Each letter followed by what replaces it. Letters in expansions fold to
+	// several.
+	var expansions, wideReplaces, accentReplaces []string
+	wide, rare := map[rune]bool{}, map[rune]bool{}
 	for _, letter := range slices.Sorted(maps.Keys(mapped)) {
 		folded := mapped[letter]
 		switch {
 		case utf8.RuneCountInString(folded) > 1:
-			expansions = append(expansions, [2]string{string(letter), folded})
+			expansions = append(expansions, string(letter), folded)
 			if letter == 'ß' {
-				accentReplaces = append(accentReplaces, [2]string{string(letter), folded})
-				accentMap[letter] = folded
+				accentReplaces = append(accentReplaces, string(letter), folded)
 			}
 		case unicode.Is(serverKnows, letter) && width.LookupRune(letter).Kind() == width.EastAsianFullwidth:
 			wide[letter] = true
 			wideFrom.WriteRune(letter)
 			wideTo.WriteString(folded)
-			wideReplaces = append(wideReplaces, [2]string{string(letter), folded})
+			wideReplaces = append(wideReplaces, string(letter), folded)
 		case unicode.In(letter, unicode.Latin, unicode.Greek, unicode.Common, unicode.Inherited) &&
 			unicode.Is(serverKnows, letter):
 			from.WriteRune(letter)
 			to.WriteString(folded)
 			if !unicode.Is(unicode.M, letter) {
-				accentReplaces = append(accentReplaces, [2]string{string(letter), folded})
-				accentMap[letter] = folded
+				accentReplaces = append(accentReplaces, string(letter), folded)
 			}
 		default:
 			rare[letter] = true
@@ -168,23 +168,10 @@ var foldTemplate = sync.OnceValue(func() string {
 		}
 	}
 
-	applyMap := func(s string, m map[rune]string) string {
-		var out strings.Builder
-		for _, r := range s {
-			if rep, ok := m[r]; ok {
-				out.WriteString(rep)
-			} else {
-				out.WriteRune(r)
-			}
-		}
-		return out.String()
-	}
-	wideMap := map[rune]string{}
-	for r := range wide {
-		wideMap[r] = mapped[r]
-	}
+	foldWide := strings.NewReplacer(wideReplaces...)
+	foldAccentMapped := strings.NewReplacer(accentReplaces...)
 	yoWideFold := func(s string) string {
-		return applyMap(strings.ReplaceAll(lower.String(s), "ё", "е"), wideMap)
+		return foldWide.Replace(strings.ReplaceAll(lower.String(s), "ё", "е"))
 	}
 	accentStripped := func(s string) string {
 		return lower.String(strings.Map(func(r rune) rune {
@@ -209,7 +196,7 @@ var foldTemplate = sync.OnceValue(func() string {
 			notYoWide = append(notYoWide, r)
 		}
 		stripped, strippedAfterA := accentStripped(s), accentStripped("a"+s)
-		accented, accentedAfterA := applyMap(stripped, accentMap), applyMap(strippedAfterA, accentMap)
+		accented, accentedAfterA := foldAccentMapped.Replace(stripped), foldAccentMapped.Replace(strippedAfterA)
 		if alwaysExclude || accented != folded || accentedAfterA != afterA {
 			notAccented = append(notAccented, r)
 		} else if accented != stripped || accentedAfterA != strippedAfterA {
@@ -260,9 +247,9 @@ var foldTemplate = sync.OnceValue(func() string {
 		` END COLLATE "default"`
 })
 
-func replaceAll(expr string, pairs [][2]string) string {
-	for _, p := range pairs {
-		expr = "replace(" + expr + ", " + quoteASCII(p[0]) + ", " + quoteASCII(p[1]) + ")"
+func replaceAll(expr string, oldnew []string) string {
+	for i := 0; i < len(oldnew); i += 2 {
+		expr = "replace(" + expr + ", " + quoteASCII(oldnew[i]) + ", " + quoteASCII(oldnew[i+1]) + ")"
 	}
 	return expr
 }
