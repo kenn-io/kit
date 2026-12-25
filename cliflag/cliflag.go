@@ -19,6 +19,10 @@ import (
 //
 // Call it after flag parsing, from PreRunE or RunE. Every name must be a flag
 // of cmd, including inherited ones; an unknown name is an error.
+//
+// Do not name an option backed by a function (Func, BoolFunc, or Go's
+// flag.Func). Its value can't be read, so it is always reported blank. Reject
+// blanks in its callback instead.
 func RejectBlank(cmd *cobra.Command, names ...string) error {
 	for _, name := range names {
 		flag := cmd.Flags().Lookup(name)
