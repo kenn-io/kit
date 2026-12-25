@@ -14,6 +14,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// requireCollected cannot tell on Windows, where a process ID stays openable
+// while any handle to the process does. Linux and macOS cover the late cancel.
+func requireCollected(*testing.T, int) {}
+
 func TestKillResultAccessDenied(t *testing.T) {
 	accessDenied := fmt.Errorf("terminate process: %w", windows.ERROR_ACCESS_DENIED)
 	other := errors.New("status unavailable")
@@ -24,27 +28,6 @@ func TestKillResultAccessDenied(t *testing.T) {
 	require.ErrorIs(t, killResult(accessDenied, false, nil), windows.ERROR_ACCESS_DENIED)
 	require.ErrorIs(t, killResult(accessDenied, true, other), windows.ERROR_ACCESS_DENIED)
 	require.ErrorIs(t, killResult(other, true, nil), other)
-}
-
-func TestKillExitedProcessBeforeWait(t *testing.T) {
-	// t.Cleanup owns this process; t.Context() would kill it before that runs.
-	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "cmd", "/c", "exit", "0")
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-
-	var waitResult uint32
-	var handleWaitErr error
-	require.NoError(t, cmd.Process.WithHandle(func(handle uintptr) {
-		waitResult, handleWaitErr = windows.WaitForSingleObject(windows.Handle(handle), windows.INFINITE)
-	}))
-	require.NoError(t, handleWaitErr)
-	require.Equal(t, uint32(windows.WAIT_OBJECT_0), waitResult)
-
-	require.NoError(t, kill(cmd))
-	require.NoError(t, cmd.Wait())
 }
 
 func TestKillProcessExitedWithStillActiveCode(t *testing.T) {

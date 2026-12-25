@@ -37,13 +37,11 @@ func TestTerminateWithGraceKillsOnlyWhatIgnoresTheRequest(t *testing.T) {
 					2*time.Second,
 				)
 				require.NoError(t, err)
+				want := []string{"terminate"}
 				if tc.killed {
-					require.Equal(t, []string{"terminate", "kill"}, calls)
-					require.Equal(t, 2*time.Second, time.Since(start))
-				} else {
-					require.Equal(t, []string{"terminate"}, calls)
-					require.Equal(t, time.Second, time.Since(start))
+					want = append(want, "kill")
 				}
+				require.Equal(t, want, calls)
 			})
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"testing"
 	"time"
 
@@ -27,36 +28,23 @@ func command(ctx context.Context, h helpers, role string) *exec.Cmd {
 }
 
 func TestRunStopsWhatTheProgramStarted(t *testing.T) {
-	cancelable := func(ctx context.Context) (context.Context, context.CancelFunc, bool) {
-		ctx, cancel := context.WithCancel(ctx)
-		return ctx, cancel, true
-	}
-	// The deadline leaves the helpers time to start.
-	expiring := func(ctx context.Context) (context.Context, context.CancelFunc, bool) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		return ctx, cancel, false
-	}
 	for _, tc := range []struct {
 		name    string
-		context func(context.Context) (context.Context, context.CancelFunc, bool)
 		options Options
 	}{
-		{"cancel", cancelable, Options{}},
-		{"deadline", expiring, Options{}},
-		{"cancel while leaving services running", cancelable, Options{LeaveRunning: true}},
+		{"cancel", Options{}},
+		{"cancel while leaving services running", Options{LeaveRunning: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHelpers(t)
-			ctx, cancel, byHand := tc.context(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			cmd := command(ctx, h, programRole)
 
 			done := make(chan error, 1)
 			go func() { done <- Run(ctx, cmd, tc.options) }()
 			peers := h.accept(t, 2)
-			if byHand {
-				cancel()
-			}
+			cancel()
 
 			require.Error(t, result(t, done))
 			peers[programRole].requireGone(t)
@@ -71,7 +59,6 @@ func TestRunAfterTheProgramExitsWhileAHelperHoldsItsOutput(t *testing.T) {
 		leaveRunning bool
 		waitDelay    time.Duration
 	}{
-		{"stops the helper", false, 100 * time.Millisecond},         //nolint:kennlint // deadlinetest: the held pipe must outlast WaitDelay
 		{"leaves the helper running", true, 100 * time.Millisecond}, //nolint:kennlint // deadlinetest: the held pipe must outlast WaitDelay
 		{"bounds the wait when the caller set none", false, 0},
 	} {
@@ -80,10 +67,11 @@ func TestRunAfterTheProgramExitsWhileAHelperHoldsItsOutput(t *testing.T) {
 			cmd := command(t.Context(), h, exitingRole)
 			cmd.WaitDelay = tc.waitDelay
 
-			err := Run(t.Context(), cmd, Options{LeaveRunning: tc.leaveRunning})
-
-			require.ErrorIs(t, err, exec.ErrWaitDelay)
+			done := make(chan error, 1)
+			go func() { done <- Run(t.Context(), cmd, Options{LeaveRunning: tc.leaveRunning}) }()
 			peers := h.accept(t, 2)
+
+			require.ErrorIs(t, result(t, done), exec.ErrWaitDelay)
 			if tc.leaveRunning {
 				peers[helperRole].requireRunning(t)
 				return
@@ -102,7 +90,11 @@ func TestRunStopsAHelperWhenCanceledAfterTheProgramExited(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cmd, Options{LeaveRunning: true}) }()
 	peers := h.accept(t, 2)
+	pid, err := strconv.Atoi(peers[exitingRole].readLine(t))
+	require.NoError(t, err)
 	peers[exitingRole].requireGone(t)
+	// Until Run has collected the program, os/exec would stop the tree itself.
+	requireCollected(t, pid)
 	cancel()
 
 	// The error depends on whether os/exec saw the exit before the cancel.

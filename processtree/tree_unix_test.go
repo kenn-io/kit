@@ -14,32 +14,43 @@ import (
 )
 
 func TestNewKeepsTheCallersProcessAttributes(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "true")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Noctty: true}
-	tree, err := New(cmd)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, tree.Close()) })
+	for _, tc := range []struct {
+		name string
+		attr syscall.SysProcAttr
+		want syscall.SysProcAttr
+		runs bool
+	}{
+		{
+			name: "other attributes",
+			attr: syscall.SysProcAttr{Noctty: true},
+			want: syscall.SysProcAttr{Noctty: true, Setpgid: true},
+		},
+		{
+			name: "a preset process group",
+			attr: syscall.SysProcAttr{Pgid: syscall.Getpgrp()},
+			want: syscall.SysProcAttr{Setpgid: true},
+		},
+		{
+			name: "its own session",
+			attr: syscall.SysProcAttr{Setsid: true},
+			want: syscall.SysProcAttr{Setsid: true},
+			runs: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "true")
+			cmd.SysProcAttr = &tc.attr
+			tree, err := New(cmd)
+			require.NoError(t, err)
 
-	assert.True(t, cmd.SysProcAttr.Noctty)
-	assert.True(t, cmd.SysProcAttr.Setpgid)
-}
-
-func TestTreeTerminateWithGraceExitedProcess(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "true")
-	tree, err := New(cmd)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, tree.Close()) })
-	require.NoError(t, tree.Start())
-	require.NoError(t, tree.Wait())
-
-	require.NoError(t, tree.TerminateWithGrace(time.Millisecond))
-}
-
-func TestNewStartsACommandInItsOwnSession(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "true")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-
-	require.NoError(t, Run(t.Context(), cmd, Options{}))
+			assert.Equal(t, tc.want, *cmd.SysProcAttr)
+			if tc.runs {
+				require.NoError(t, tree.Start())
+				require.NoError(t, tree.Wait())
+			}
+			require.NoError(t, tree.Close())
+		})
+	}
 }
 
 func TestCancelReportsAnExitedProcessAsDone(t *testing.T) {

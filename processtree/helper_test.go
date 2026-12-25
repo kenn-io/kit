@@ -3,6 +3,7 @@ package processtree
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -58,6 +59,8 @@ func runHelper(role string) {
 	case programRole:
 		startHelper(nil)
 	case exitingRole:
+		// Lets the test tell when this process has been collected.
+		_, _ = fmt.Fprintln(conn, os.Getpid())
 		startHelper(nil)
 		return
 	case helperRole:
