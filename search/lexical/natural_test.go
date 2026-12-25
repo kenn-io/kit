@@ -44,11 +44,15 @@ func TestPrepareNatural(t *testing.T) {
 		{"“invoice rounding”", nil, `"invoice rounding"`, nil},
 		{"„invoice rounding“ retry", []string{"retry"}, `"invoice rounding"`, nil},
 		{"«invoice rounding»", nil, `"invoice rounding"`, nil},
-		{"»invoice rounding« retry", []string{"retry"}, `"invoice rounding"`, nil},
 		{"«\u00a0invoice rounding\u202f»", nil, `"invoice rounding"`, nil},
 		{`"Home » Settings"`, nil, `"Home » Settings"`, nil},
 		{"“Home « Settings”", nil, `"Home « Settings"`, nil},
 		{"Profile » Privacy » Cookies", []string{"profile", "privacy", "cookies"}, "", nil},
+		{"Back » «release notes»", []string{"back"}, `"release notes"`, nil},
+		{"Settings » Privacy «release notes»", []string{"settings", "privacy"}, `"release notes"`, nil},
+		{"«“release notes”»", nil, `"release notes"`, nil},
+		{`5" «release notes»`, []string{"5", "release", "notes"}, "", nil},
+		{`5" screen «release notes»`, []string{"5", "screen", "release", "notes"}, "", nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			got, err := lexical.Literal().PrepareNatural(tc.query)
@@ -79,7 +83,7 @@ func TestPrepareNatural(t *testing.T) {
 
 func TestStraightQuotes(t *testing.T) {
 	assert.Equal(t, `"a" "b" "c" "d" ‘e’ ‹f›`, lexical.StraightQuotes(`“a” „b“ «c» "d" ‘e’ ‹f›`))
-	for _, text := range []string{`a » b » c`, `a « b`, `» "a « b"`} {
+	for _, text := range []string{`a » b » c`, `a « b`, `» "a « b"`, `5" «release notes»`} {
 		assert.Equal(t, text, lexical.StraightQuotes(text))
 	}
 }

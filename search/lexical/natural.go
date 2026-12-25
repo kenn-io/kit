@@ -47,14 +47,15 @@ func isQuestionWord(word string) bool {
 
 var (
 	curlyQuotes = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
-	// The first branch takes a quoted phrase whole, so a guillemet inside it
-	// cannot open or close a pair.
-	guillemetPairs = regexp.MustCompile(`"[^"]*"|«(?:"[^"]*"|[^«»"])*»|»(?:"[^"]*"|[^«»"])*«`)
+	// The first branch takes a quoted phrase, or all text after an unclosed
+	// quote, so a guillemet there cannot open or close a pair.
+	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
 )
 
 // StraightQuotes turns the marks “ ” „ into the straight quote ", and does the
-// same for a «…» or »…« pair outside a quoted phrase. Other guillemets, such as
-// those in Settings » Privacy, stay as they are.
+// same for a «…» pair that holds no quote mark or other guillemet. A pair inside
+// a quoted phrase or after an unclosed " stays as it is, as do unpaired marks
+// such as those in Settings » Privacy.
 // Apps that parse queries themselves call it first, so these marks quote a
 // phrase there as they do in PrepareNatural.
 func StraightQuotes(text string) string {
@@ -69,7 +70,6 @@ func StraightQuotes(text string) string {
 // PrepareNatural quotes words, expands regular English forms, and requires
 // quoted phrases. It drops stop words, then question words, as long as
 // other words or a quoted phrase remain after each step.
-// StraightQuotes says which marks quote a phrase.
 // Callers count matches with each CountTerm's Match expression.
 // Chinese phrases stay literal, as in PreparePhrase.
 func (a Analyzer) PrepareNatural(text string) (Natural, error) {
