@@ -225,8 +225,8 @@ configure_path() {
             # /dev/null keeps .zshenv from reading the rest of this script.
             [ -n "$tmpdir" ] || tmpdir=$(mktemp -d)
             zdotdir=
-            if [ -n "$tmpdir" ] && kit_zdotdir_out="$tmpdir/zdotdir" "$SHELL" -c 'builtin print -r -- "${ZDOTDIR:-$HOME}" >|"$kit_zdotdir_out"' >/dev/null 2>&1 </dev/null; then
-                zdotdir=$(cat "$tmpdir/zdotdir")
+            if [ -n "$tmpdir" ] && kit_zdotdir_out="$(cd "$tmpdir" && pwd)/zdotdir" "$SHELL" -c '\builtin print -r -- "${ZDOTDIR:-$HOME}" >|"$kit_zdotdir_out"' >/dev/null 2>&1 </dev/null; then
+                zdotdir=$(cat "$tmpdir/zdotdir" 2>/dev/null)
             fi
             zdotdir=${zdotdir:-${ZDOTDIR:-$HOME}}
             set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" "$zdotdir/.zshenv" "$zdotdir/.zshrc" "$zdotdir/.zlogin" ;;
