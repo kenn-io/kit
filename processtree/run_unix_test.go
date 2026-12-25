@@ -55,6 +55,25 @@ func TestRunReturnsWithinWaitDelayOfAHelperItCannotStop(t *testing.T) {
 	peers[helperRole].requireRunning(t)
 }
 
+func TestRunStopsAProgramGivenAProcessGroup(t *testing.T) {
+	h := newHelpers(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := command(ctx, h, programRole)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pgid: syscall.Getpgrp()}
+	// The default bound, so a program that outlives the cancel is still reaped.
+	cmd.WaitDelay = 0
+
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cmd, Options{}) }()
+	peers := h.accept(t, 2)
+	cancel()
+
+	require.Error(t, result(t, done))
+	peers[programRole].requireGone(t)
+	peers[helperRole].requireGone(t)
+}
+
 func TestRunLetsACanceledProgramCleanUp(t *testing.T) {
 	h := newHelpers(t)
 	ctx, cancel := context.WithCancel(t.Context())

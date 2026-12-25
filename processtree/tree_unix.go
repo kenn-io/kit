@@ -19,7 +19,7 @@ func newPlatformTree(cmd *exec.Cmd) (platformTree, error) {
 	}
 	// Setsid already starts a new group, and Setpgid on top of it fails.
 	if !cmd.SysProcAttr.Setsid {
-		cmd.SysProcAttr.Setpgid = true
+		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Pgid = true, 0
 	}
 	return platformTree{}, nil
 }
