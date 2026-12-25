@@ -62,6 +62,8 @@ func TestRender(t *testing.T) {
 	for _, script := range [][]byte{sh, ps} {
 		assert.NotContains(t, string(script), "\r")
 	}
+	assert.NotContains(t, string(sh), "pgrep")
+	assert.NotContains(t, string(sh), "replaced")
 }
 
 func renderPowerShell(t *testing.T, settings string) []byte {
@@ -460,7 +462,7 @@ windows:
 	assert.Contains(t, string(sh), `printf '%s\n' 'sample init'
     printf '%s\n' ''
     printf '%s\n' 'sample show '\''100% $HOME'\'' ‘now’'`)
-	assert.Contains(t, string(sh), `    if pgrep -x "$binary" >/dev/null 2>&1; then
+	assert.Contains(t, string(sh), `    if [ "$replaced" = "$dest" ] && pgrep -a -x "$binary" >/dev/null 2>&1; then
         printf '%s\n' 'Restart '\''sample'\'''
         printf '%s\n' 'sample status'
     fi`)

@@ -3,8 +3,10 @@
 package installscript_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,12 +111,41 @@ func TestShellUpgrade(t *testing.T) {
 
 func TestShellNoRestartAdvice(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
+	require.NoError(t, os.MkdirAll(filepath.Dir(f.target), 0o755))
+	require.NoError(t, os.WriteFile(f.target, nil, 0o755))
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "pgrep"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	out, err := shell(t, sample+"unix: {after_upgrade: Restart sample}").CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	assert.FileExists(t, f.target)
+	assert.NotContains(t, string(out), "Restart sample")
+}
+
+func TestShellOtherInstall(t *testing.T) {
+	f := fixture(t, runtime.GOOS)
+	const settings = sample + "unix: {after_upgrade: Restart sample}"
+	out, err := shell(t, settings).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	cmd := exec.CommandContext(t.Context(), f.target, "-test.run=^TestSampleProcess$")
+	cmd.Env = append(os.Environ(), "SAMPLE_HELPER=1")
+	in, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = in.Close(); _ = cmd.Wait() })
+	_, err = io.WriteString(in, "ping\n")
+	require.NoError(t, err)
+	reply, err := bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "pong", strings.TrimSpace(reply))
+
+	otherDir := filepath.Join(f.home, "other bin")
+	t.Setenv("SAMPLE_INSTALL_DIR", otherDir)
+	out, err = shell(t, settings).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.FileExists(t, filepath.Join(otherDir, "sample"))
 	assert.NotContains(t, string(out), "Restart sample")
 }
 
