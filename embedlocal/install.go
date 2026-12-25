@@ -217,15 +217,12 @@ func installWithHooks(
 		basePlanPacks := planPacks
 		planPacks = func(ctx context.Context, bundle string) (packPlan, error) {
 			plan, err := basePlanPacks(ctx, bundle)
-			if err != nil {
-				return plan, err
-			}
 			if len(plan.missing) > 0 {
 				plan.missing = nil
 				plan.bytes = 0
 				plan.result.Status = GPUPackDeclined
 			}
-			return plan, nil
+			return plan, err
 		}
 	}
 	dir, err := filepath.Abs(opts.DataDir)
