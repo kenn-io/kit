@@ -1,0 +1,73 @@
+// Package cliargs checks the words typed after a command.
+package cliargs
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+// HelpOnlyAnnotation is the annotation RefuseExtra sets to "true" on a command
+// group that had no action of its own. Such a group is now runnable, so usage
+// templates and command listings can read this to keep treating it as a group.
+const HelpOnlyAnnotation = "cliargsHelpOnly"
+
+// RefuseExtra makes the tree under root refuse words that no command takes.
+//
+// A command that sets no Args takes none: an extra word fails with an error
+// naming it. A command that takes words must set Args, such as
+// cobra.ArbitraryArgs if it checks them itself. This includes a command with
+// DisableFlagParsing that passes its arguments on.
+//
+// Cobra prints help and succeeds when a group with no action is given an
+// unknown subcommand, so RefuseExtra gives each such group a help action and
+// an Args check that reports the word, with any close subcommand names.
+//
+// A root with subcommands is left as is, because Cobra already reports its
+// unknown commands, and so is the help command.
+//
+// Call it once, after adding every command and configuring completion and
+// output: it creates Cobra's completion command so that group is checked too,
+// and that command keeps the output writer it is created with.
+func RefuseExtra(root *cobra.Command) {
+	root.InitDefaultCompletionCmd()
+	refuseExtra(root)
+}
+
+func refuseExtra(cmd *cobra.Command) {
+	// Cobra's help command takes a command path and sets no Args.
+	if cmd.Name() == "help" && cmd.Parent() == cmd.Root() {
+		return
+	}
+	if cmd.HasParent() && cmd.HasSubCommands() && !cmd.Runnable() {
+		if cmd.Annotations == nil {
+			cmd.Annotations = make(map[string]string)
+		}
+		cmd.Annotations[HelpOnlyAnnotation] = "true"
+		cmd.Args = unknownSubcommand
+		cmd.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+	}
+	if cmd.Args == nil && (cmd.HasParent() || !cmd.HasSubCommands()) {
+		cmd.Args = cobra.NoArgs
+	}
+	for _, child := range cmd.Commands() {
+		refuseExtra(child)
+	}
+}
+
+// unknownSubcommand is cobra.NoArgs with the suggestions Cobra adds only at
+// the root.
+func unknownSubcommand(cmd *cobra.Command, args []string) error {
+	err := cobra.NoArgs(cmd, args)
+	if err == nil || cmd.DisableSuggestions {
+		return err
+	}
+	if cmd.SuggestionsMinimumDistance <= 0 {
+		cmd.SuggestionsMinimumDistance = 2 // Cobra's root default
+	}
+	if suggestions := cmd.SuggestionsFor(args[0]); len(suggestions) > 0 {
+		return fmt.Errorf("%w\n\nDid you mean this?\n\t%s", err, strings.Join(suggestions, "\n\t"))
+	}
+	return err
+}

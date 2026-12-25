@@ -11,7 +11,7 @@
 - Built-in skips prune subtrees: hidden and deprecated commands and the
   annotated NewCommand group at any depth, help and completion only as root
   children. Options.Skip excludes a node only. Root and non-runnable groups are
-  never results. Consumers own environment-specific skips.
+  never results, nor are the groups cliargs made runnable. Consumers own environment-specific skips.
 - Index parent paths below the searched root, so the tool's own name does not
   match every command.
 - Preserve the exported API and JSON tags. NewCommand owns only --limit;
