@@ -2,7 +2,10 @@
 // Unicode extended grapheme cluster (UAX #29), such as an accented letter or
 // an emoji.
 //
-// To append "..." or another ending, subtract its length from the limit first.
+// To add an ending such as "..." when s is over the limit, cut s to the limit
+// minus the ending's length, then append the ending. If the ending itself is
+// over the limit, cut s to the limit and leave the ending off.
+//
 // Invalid UTF-8 bytes are kept unchanged. To fit text to terminal columns, use
 // tui/termtext.
 package textcut
