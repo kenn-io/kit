@@ -29,6 +29,9 @@ func PrefixBytes(s string, limit int) string {
 // PrefixRunes returns as many whole characters from the start of s as fit in
 // limit code points.
 func PrefixRunes(s string, limit int) string {
+	if len(s) <= limit { // no string has more code points than bytes
+		return s
+	}
 	end, count := 0, 0
 	for clusters := graphemes.FromString(s); clusters.Next(); end = clusters.End() {
 		count += utf8.RuneCountInString(clusters.Value())
