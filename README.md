@@ -31,6 +31,8 @@ behavior, or provider workflows live here.
   [`agentsetup`](agentsetup/) supplies hook lifecycle commands and runs
   idempotent setup items with readiness reports, and
   `clisearch` finds runnable commands from task descriptions.
+- **Refuse blank options.** `cliflag` stops a command when a named option was
+  given a blank value, as `--account "$ACCOUNT"` does with `ACCOUNT` unset.
 - **Store content safely.** `packstore` keeps a mixed loose-and-packed
   content-addressed store, `pack` implements the sealed-immutable pack
   container format, and `backup` snapshots metadata plus content-addressed
