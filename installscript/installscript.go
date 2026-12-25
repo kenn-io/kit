@@ -35,7 +35,7 @@ type settings struct {
 		GitBash  bool   `yaml:"git_bash"`  // Install the Windows release under Git Bash, MSYS2, and Cygwin.
 		Arm      bool   // Allow 32-bit ARM.
 		Verify   string // sh commands that check $program; return nonzero to reject it.
-		Fallback string // sh commands that install another way when the release fails; set install_dir to the folder used.
+		Fallback string // sh commands that install another way when the release can't be installed, unless it failed a check or won't run; set install_dir to the folder used.
 	}
 	Windows struct {
 		SkipChecksum      bool   `yaml:"skip_checksum"`       // Honor <NAME>_SKIP_CHECKSUM.

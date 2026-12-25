@@ -200,10 +200,136 @@ func TestShellFallbackAfterDirectoryFailure(t *testing.T) {
 
 func TestShellRejectsBrokenUpgrade(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
-	f.rejectBrokenUpgrade(t, shell(t, sample))
-	out, err := shell(t, allOptions).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	assert.Contains(t, string(out), "fallback")
+	f.rejectBrokenUpgrade(t, shell(t, allOptions))
+}
+
+func TestShellRejectedDownloadSkipsFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, checksum, verify, reason string
+		setup                          func(t *testing.T, f installerFixture)
+	}{
+		{"no SHA256SUMS", "required", "true", "Could not download SHA256SUMS", func(t *testing.T, f installerFixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(f.sums))
+		}},
+		{"no checksum entry", "required", "true", "SHA256SUMS has no entry", func(t *testing.T, f installerFixture) {
+			t.Helper()
+			require.NoError(t, os.Truncate(f.sums, 0))
+		}},
+		{"unexpected file", "required", "true", "must contain only sample", func(t *testing.T, _ installerFixture) {
+			t.Helper()
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "tar"), []byte("#!/bin/sh\nprintf 'sample\\nextra\\n'\n"), 0o755))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		}},
+		{"app check", "required", "echo Rejected >&2; return 1", "Rejected", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			skipRetryDelay(t)
+			require.NoError(t, os.MkdirAll(filepath.Dir(f.target), 0o755))
+			require.NoError(t, os.WriteFile(f.target, []byte("original"), 0o755))
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			out, err := shell(t, sample+"unix:\n  checksum: "+tc.checksum+"\n  fallback: echo fallback\n  verify: |\n    "+tc.verify).CombinedOutput()
+			require.Error(t, err, "%s", out)
+			assert.Contains(t, string(out), tc.reason)
+			assert.Contains(t, string(out), "Installation failed.")
+			assert.NotContains(t, string(out), "fallback")
+			data, err := os.ReadFile(f.target)
+			require.NoError(t, err)
+			assert.Equal(t, "original", string(data))
+		})
+	}
+}
+
+func TestShellFallbackWithoutTool(t *testing.T) {
+	for _, tc := range []struct {
+		name, checksum, reason string
+		tools                  []string
+	}{
+		{"checksum", "required", "Neither sha256sum nor shasum is installed", nil},
+		{"tar", "none", "tar: (command )?not found", nil},
+		{"gzip", "required", "gzip: Cannot exec", []string{"tar", "sha256sum"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "gzip" && runtime.GOOS != "linux" {
+				t.Skip("only GNU tar runs a separate gzip")
+			}
+			fixture(t, runtime.GOOS)
+			onlyTools(t, append(tc.tools, "sh", "uname", "mktemp", "grep", "cat", "rm", "awk", "curl")...)
+			out, err := shell(t, sample+"unix: {checksum: "+tc.checksum+", fallback: echo fallback}").CombinedOutput()
+			require.Error(t, err, "%s", out) // The stub fallback installs nothing.
+			assert.Regexp(t, tc.reason, string(out))
+			assert.Contains(t, string(out), "fallback")
+		})
+	}
+}
+
+// A tool that breaks, say on a full disk, hasn't found anything wrong with the download.
+func TestShellFallbackAfterBrokenTool(t *testing.T) {
+	const broken = "echo 'disk full' >&2; exit 1"
+	for _, tc := range []struct {
+		name, goos, settings string
+		stubs                map[string]string
+	}{
+		{"hash", runtime.GOOS, "", map[string]string{"sha256sum": broken}},
+		{"extract", runtime.GOOS, "", map[string]string{"tar": `[ "$1" = -tzf ] && echo sample && exit; ` + broken}},
+		{"chmod", runtime.GOOS, "", map[string]string{"chmod": broken}},
+		{"sort", runtime.GOOS, "archive_extras: true\n", map[string]string{
+			"tar":  `printf 'sample\nLICENSE\nNOTICE\n'`,
+			"sort": broken,
+		}},
+		{"unzip", "windows", "", map[string]string{"unzip": `[ "$1" = -Z1 ] && echo sample.exe && exit; ` + broken}},
+		{"powershell", "windows", "", map[string]string{
+			"powershell.exe": `case "$*" in *OpenRead*) echo sample.exe; exit ;; esac; ` + broken,
+		}},
+		{"tr", "windows", "", map[string]string{
+			"powershell.exe": "echo sample.exe",
+			"tr":             broken,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, tc.goos)
+			checksum := "required"
+			if tc.stubs["powershell.exe"] != "" {
+				checksum = "none"                                                      // Not every system has sha256sum to link.
+				onlyTools(t, "sh", "mktemp", "grep", "cat", "rm", "awk", "curl", "tr") // No unzip.
+			}
+			if tc.goos == "windows" {
+				gitBash(t, f)
+			}
+			bin := t.TempDir()
+			for tool, body := range tc.stubs {
+				require.NoError(t, os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			out, err := shell(t, sample+tc.settings+"unix: {git_bash: true, fallback: echo fallback, checksum: "+checksum+"}").CombinedOutput()
+			require.Error(t, err, "%s", out) // The stub fallback installs nothing.
+			assert.Contains(t, string(out), "disk full")
+			assert.Contains(t, string(out), "fallback")
+		})
+	}
+}
+
+// onlyTools leaves just the named programs on PATH.
+func onlyTools(t *testing.T, tools ...string) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, tool := range tools {
+		path, err := exec.LookPath(tool)
+		require.NoError(t, err)
+		require.NoError(t, os.Symlink(path, filepath.Join(bin, tool)))
+	}
+	t.Setenv("PATH", bin)
+}
+
+func skipRetryDelay(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "sleep"), []byte("#!/bin/sh\n"), 0o755))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 }
 
 func TestShellRunCheckOutput(t *testing.T) {
@@ -225,7 +351,9 @@ func TestShellRejectsEmptyUpgrade(t *testing.T) {
 }
 
 func TestShellFallbackWithoutProgram(t *testing.T) {
-	f := fixtureProgram(t, runtime.GOOS, runtime.GOARCH, nil)
+	f := fixture(t, runtime.GOOS)
+	skipRetryDelay(t)
+	t.Setenv("SAMPLE_VERSION", "v9.9.9") // No such release to download.
 	out, err := shell(t, allOptions).CombinedOutput()
 	require.Error(t, err)
 	assert.Contains(t, string(out), "fallback")
@@ -379,13 +507,7 @@ func TestShellManualPath(t *testing.T) {
 
 func TestShellMissingDownloader(t *testing.T) {
 	fixture(t, runtime.GOOS)
-	bin := t.TempDir()
-	for _, tool := range []string{"sh", "uname", "mkdir", "mktemp", "grep", "cat", "rm"} {
-		path, err := exec.LookPath(tool)
-		require.NoError(t, err)
-		require.NoError(t, os.Symlink(path, filepath.Join(bin, tool)))
-	}
-	t.Setenv("PATH", bin)
+	onlyTools(t, "sh", "uname", "mkdir", "mktemp", "grep", "cat", "rm")
 	out, err := shell(t, sample).CombinedOutput()
 	require.Error(t, err)
 	assert.Contains(t, string(out), "Neither curl nor wget is installed")
