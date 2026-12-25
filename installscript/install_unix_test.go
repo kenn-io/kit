@@ -4,6 +4,7 @@ package installscript_test
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -479,6 +480,84 @@ func TestShellProfiles(t *testing.T) {
 					assert.Equal(t, f.target, strings.TrimSpace(string(out)), profiles)
 				}
 			}
+		})
+	}
+}
+
+func TestShellUnexportedZdotdir(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	// initial is the folder an exported ZDOTDIR names before .zshenv changes it.
+	for _, tc := range []struct {
+		name, initial, zshenv, tmpdir string
+		// exits is set when .zshenv ends every zsh, so no new shell runs commands.
+		exits bool
+	}{
+		{name: "unset"},
+		{name: "redirected", initial: "initial"},
+		{name: "descriptor 3 reused", zshenv: "exec 3>/dev/null\n"},
+		{name: "print redefined", zshenv: "print() { :; }\n"},
+		{name: "arguments replaced", zshenv: "set -- $HOME/notes\n"},
+		{name: "builtin aliased", zshenv: "alias builtin=echo\n"},
+		{name: "relative TMPDIR", tmpdir: "tmp", zshenv: "cd /\n"},
+		{name: "exits", zshenv: "exit 0\n", exits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			start := f.home
+			t.Setenv("ZDOTDIR", "") // Restores the caller's value after the test.
+			if tc.initial == "" {
+				require.NoError(t, os.Unsetenv("ZDOTDIR"))
+			} else {
+				start = filepath.Join(f.home, tc.initial)
+				require.NoError(t, os.Mkdir(start, 0o755))
+				t.Setenv("ZDOTDIR", start)
+			}
+			t.Setenv("SHELL", zsh)
+			t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+			t.Setenv("EMPTY_PATH", t.TempDir())
+			cfg := filepath.Join(f.home, "cfg")
+			require.NoError(t, os.Mkdir(cfg, 0o755))
+			// The background program outlives zsh, holding every descriptor it was given.
+			pids := filepath.Join(f.home, "pids")
+			zshenv := "echo noise\n/bin/cat\n/bin/sleep 60 >/dev/null 2>&1 &!\necho $! >>$HOME/pids\nZDOTDIR=$HOME/cfg\n" + tc.zshenv
+			require.NoError(t, os.WriteFile(filepath.Join(start, ".zshenv"), []byte(zshenv), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(cfg, ".zshrc"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
+			notes := filepath.Join(f.home, "notes")
+			require.NoError(t, os.WriteFile(notes, []byte("keep\n"), 0o600))
+			t.Cleanup(func() {
+				_ = exec.CommandContext(context.WithoutCancel(t.Context()), "sh", "-c", `kill $(cat "$1")`, "sh", pids).Run()
+			})
+			cmd := shell(t, sample)
+			if tc.tmpdir != "" {
+				cmd.Dir = f.home
+				require.NoError(t, os.Mkdir(filepath.Join(f.home, tc.tmpdir), 0o755))
+				cmd.Env = append(cmd.Environ(), "TMPDIR="+tc.tmpdir)
+			}
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.NotContains(t, string(out), "No such file")
+			data, err := os.ReadFile(notes)
+			require.NoError(t, err)
+			assert.Equal(t, "keep\n", string(data))
+
+			modes := [][]string{{"-c"}, {"-i", "-c"}}
+			if tc.exits {
+				modes = nil
+			}
+			for _, mode := range modes {
+				cmd := exec.CommandContext(t.Context(), zsh, append(mode, `command -v sample`)...)
+				// The installer appends its folder, and macOS has its own sample program.
+				cmd.Env = append(cmd.Environ(), "PATH="+os.Getenv("EMPTY_PATH"))
+				out, err = cmd.Output()
+				require.NoError(t, err, "%v: %s", mode, out)
+				assert.Equal(t, "noise\n"+f.target, strings.TrimSpace(string(out)), mode)
+			}
+			// A dead process here means the installer outlasted its sleep.
+			require.NoError(t, exec.CommandContext(t.Context(), "sh", "-c", `kill -0 $(cat "$1")`, "sh", pids).Run(),
+				"the installer waited for a program .zshenv started")
 		})
 	}
 }
