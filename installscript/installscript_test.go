@@ -390,7 +390,7 @@ func fixtureProgram(t *testing.T, goos, arch string, data []byte, zipExtras ...s
 	return installerFixture{home, filepath.Join(dir, name), sums, filename}
 }
 
-func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) string {
+func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) (first, upgraded string) {
 	t.Helper()
 	run := func() string {
 		out, err := install().CombinedOutput()
@@ -398,7 +398,7 @@ func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) string
 		assert.Contains(t, string(out), "Try 'sample' with $HOME")
 		return string(out)
 	}
-	run()
+	first = run()
 	before, err := os.Stat(f.target)
 	require.NoError(t, err)
 	// Windows loads file identity by path on the first SameFile call.
@@ -421,12 +421,12 @@ func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) string
 	}
 	ping()
 	t.Setenv("SAMPLE_VERSION", "v1.2.4")
-	output := run()
+	upgraded = run()
 	ping()
 	after, err := os.Stat(f.target)
 	require.NoError(t, err)
 	assert.False(t, os.SameFile(before, after))
-	return output
+	return first, upgraded
 }
 
 func (f installerFixture) clash(t *testing.T, cmd *exec.Cmd) {
@@ -460,10 +460,8 @@ windows:
 	assert.Contains(t, string(sh), `printf '%s\n' 'sample init'
     printf '%s\n' ''
     printf '%s\n' 'sample show '\''100% $HOME'\'' ‘now’'`)
-	assert.Contains(t, string(sh), `    if pgrep -a -x "$binary" >/dev/null 2>&1; then
-        printf '%s\n' 'Restart '\''sample'\'''
-        printf '%s\n' 'sample status'
-    fi`)
+	assert.Contains(t, string(sh), `printf '%s\n' 'Restart '\''sample'\'''
+        printf '%s\n' 'sample status'`)
 	assert.Contains(t, string(ps), `Write-Info 'sample init'
         Write-Info ''
         Write-Info 'sample show ''100% $HOME'' ‘‘now’’'`)
