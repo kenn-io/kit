@@ -483,6 +483,29 @@ func TestShellProfiles(t *testing.T) {
 	}
 }
 
+func TestShellUnexportedZdotdir(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	f := fixture(t, runtime.GOOS)
+	t.Setenv("ZDOTDIR", "") // Restores the caller's value after the test.
+	require.NoError(t, os.Unsetenv("ZDOTDIR"))
+	t.Setenv("SHELL", zsh)
+	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+	t.Setenv("EMPTY_PATH", t.TempDir())
+	cfg := filepath.Join(f.home, "cfg")
+	require.NoError(t, os.Mkdir(cfg, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(f.home, ".zshenv"), []byte("echo noise\ncat\nZDOTDIR=$HOME/cfg\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(cfg, ".zshrc"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
+	out, err := shell(t, sample).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	out, err = exec.CommandContext(t.Context(), zsh, "-i", "-c", `command -v sample`).Output()
+	require.NoError(t, err, "%s", out)
+	assert.Equal(t, "noise\n"+f.target, strings.TrimSpace(string(out)))
+}
+
 func TestShellManualPath(t *testing.T) {
 	const advice = "add that line to your shell's startup file"
 	for _, tc := range []struct{ name, shell, optOut string }{
