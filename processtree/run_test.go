@@ -3,6 +3,7 @@ package processtree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -121,7 +122,7 @@ func TestAProgramCanceledWhileItStartsIsStopped(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer func() { err = withCleanup(err, tree.Close()) }()
+		defer func() { err = errors.Join(err, tree.Close()) }()
 		cmd.Cancel = func() error { return tree.TerminateWithGrace(0) }
 		if err := tree.Start(); err != nil {
 			return err

@@ -3,7 +3,6 @@ package processtree
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -32,14 +31,14 @@ type Options struct {
 //
 // Create cmd with consolewindow.CommandContext or [exec.CommandContext] and the
 // same ctx. Run replaces cmd.Cancel, and sets a zero cmd.WaitDelay to one
-// second. It returns the error cmd.Run would, including [exec.ErrWaitDelay],
-// joined with any cleanup error.
+// second. Its error wraps the one cmd.Run would return, including
+// [exec.ErrWaitDelay], and any cleanup error.
 func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	tree, err := New(cmd)
 	if err != nil {
 		return err
 	}
-	defer func() { err = withCleanup(err, tree.Close()) }()
+	defer func() { err = errors.Join(err, tree.Close()) }()
 
 	grace := opts.Grace
 	if runtime.GOOS == "windows" {
@@ -58,27 +57,14 @@ func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	stopped := make(chan struct{})
 	unwatch := context.AfterFunc(ctx, func() {
 		defer close(stopped)
-		_ = stop() // Read below, once Wait returns.
+		_ = stop() // Close kills, and reports, whatever this could not stop.
 	})
 	err = tree.Wait()
 	if !unwatch() {
 		<-stopped
-		// Wait already reports the error when os/exec called stop too.
-		if stopErr := stop(); !errors.Is(stopErr, os.ErrProcessDone) && !errors.Is(err, stopErr) {
-			err = withCleanup(err, stopErr)
-		}
 	}
 	if opts.LeaveRunning && ctx.Err() == nil {
-		err = withCleanup(err, tree.release())
+		err = errors.Join(err, tree.release())
 	}
 	return err
-}
-
-// withCleanup keeps err itself when cleanup succeeded, so callers can compare
-// or type-assert it as they would the error from cmd.Run.
-func withCleanup(err, cleanup error) error {
-	if cleanup == nil {
-		return err
-	}
-	return errors.Join(err, cleanup)
 }
