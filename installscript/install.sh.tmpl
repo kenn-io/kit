@@ -7,6 +7,8 @@ binary={{.Name}}
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 enabled() { case "$1" in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac; }
 
+{{define "broken"}}{ {{if .Unix.Fallback}}rejected=; {{end}}return 1; }{{end -}}
+
 cleanup() {
     if [ -n "$pid" ]; then
         kill "$pid" 2>/dev/null
@@ -79,14 +81,14 @@ verify_checksum() {
         unverified "SHA256SUMS has no entry for $filename"
         return $?
     fi
-    if command -v sha256sum >/dev/null 2>&1; then
+{{if .Unix.Fallback}}    rejected= # From here a mismatch exits, and a broken or missing tool refuses nothing.
+{{end}}    if command -v sha256sum >/dev/null 2>&1; then
         actual=$(sha256sum < "$archive") || return 1
     elif command -v shasum >/dev/null 2>&1; then
         actual=$(shasum -a 256 < "$archive") || return 1
     else
-        unverified "Neither sha256sum nor shasum is installed" && return 0
-{{if .Unix.Fallback}}        rejected= # Nothing was checked, so the download wasn't refused.
-{{end}}        return 1
+        unverified "Neither sha256sum nor shasum is installed"
+        return $?
     fi
     [ "$expected" = "${actual%% *}" ] || fail "Checksum mismatch for $filename"
 }
@@ -127,9 +129,9 @@ install_release() {
     archive="$tmpdir/release.$ext"
     printf 'Downloading %s...\n' "$filename"
     fetch "$base/$filename" "$archive" archive || return 1
-{{if .Unix.Fallback}}    rejected=1 # Until it passes the checks below, a failure refuses the download.
-{{end}}{{if ne .Unix.Checksum "none"}}    verify_checksum || return 1
-{{end}}    program="$tmpdir/$binary"
+{{if ne .Unix.Checksum "none"}}{{if .Unix.Fallback}}    rejected=1 # A failed or missing required checksum refuses the download.
+{{end}}    verify_checksum || return 1
+{{end}}    {{if .Unix.Fallback}}rejected= {{end}}program="$tmpdir/$binary"
 {{if .Unix.GitBash}}    if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
             entries=$(unzip -Z1 "$archive") || return 1
@@ -143,7 +145,6 @@ install_release() {
             entries=$(printf '%s' "$entries" | tr -d '\r')
         fi
     else
-{{end}}{{if .Unix.Fallback}}        command -v tar >/dev/null 2>&1 || rejected= # As above.
 {{end}}        entries=$(tar -tzf "$archive") || return 1
 {{if .Unix.GitBash}}    fi
 {{end}}    expected=$binary
@@ -151,21 +152,22 @@ install_release() {
         entries=$(printf '%s\n' "$entries" | LC_ALL=C sort) || return 1
         expected=$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort) || return 1
     fi
+{{end}}{{if .Unix.Fallback}}    rejected=1 # Until it passes the checks below, a failure refuses the download.
 {{end}}    if [ "$entries" != "$expected" ]; then
         printf '%s must contain only %s{{if .ArchiveExtras}}, or also LICENSE and NOTICE{{end}}\n' "$filename" "$binary" >&2
         return 1
     fi
 {{if .Unix.GitBash}}    if [ "$os" = windows ]; then
         if command -v unzip >/dev/null 2>&1; then
-            unzip -q "$archive" "$binary" -d "$tmpdir" || return 1
+            unzip -q "$archive" "$binary" -d "$tmpdir" || {{template "broken" .}}
         else
-            ARCHIVE="$archive" OUT="$tmpdir" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $env:OUT -Force -ErrorAction Stop' || return 1
+            ARCHIVE="$archive" OUT="$tmpdir" powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath $env:OUT -Force -ErrorAction Stop' || {{template "broken" .}}
         fi
     else
-{{end}}        tar -xzf "$archive" -C "$tmpdir" "$binary" || return 1
+{{end}}        tar -xzf "$archive" -C "$tmpdir" "$binary" || {{template "broken" .}}
 {{if .Unix.GitBash}}    fi
 {{end}}    [ -f "$program" ] || return 1
-    chmod +x "$program" || return 1
+    chmod +x "$program" || {{template "broken" .}}
 {{if .Unix.Verify}}    verify || return 1
 {{end}}{{if .Unix.Fallback}}    rejected=
 {{end}}    if ! mkdir -p "$install_dir" 2>/dev/null; then
