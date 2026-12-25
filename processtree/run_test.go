@@ -97,8 +97,7 @@ func TestRunStopsAHelperWhenCanceledAfterTheProgramExited(t *testing.T) {
 	requireCollected(t, pid)
 	cancel()
 
-	// The error depends on whether os/exec saw the exit before the cancel.
-	_ = result(t, done)
+	require.ErrorIs(t, result(t, done), context.Canceled)
 	peers[helperRole].requireGone(t)
 }
 

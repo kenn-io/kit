@@ -3,6 +3,7 @@ package processtree
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -32,7 +33,9 @@ type Options struct {
 // Create cmd with consolewindow.CommandContext or [exec.CommandContext] and the
 // same ctx. Run replaces cmd.Cancel, and sets a zero cmd.WaitDelay to one
 // second. Its error wraps the one cmd.Run would return, including
-// [exec.ErrWaitDelay], and any cleanup error.
+// [exec.ErrWaitDelay], and any cleanup error. Unlike cmd.Run, it returns
+// ctx.Err() rather than nil when ctx ends after the program exits and Run stops
+// what it left running.
 func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	tree, err := New(cmd)
 	if err != nil {
@@ -54,14 +57,12 @@ func Run(ctx context.Context, cmd *exec.Cmd, opts Options) (err error) {
 	}
 	// os/exec stops calling cmd.Cancel once the program exits, though what it
 	// started may still hold the output open.
-	stopped := make(chan struct{})
-	unwatch := context.AfterFunc(ctx, func() {
-		defer close(stopped)
-		_ = stop() // Close kills, and reports, whatever this could not stop.
-	})
+	stopped := make(chan error)
+	// Close kills, and reports, whatever this could not stop.
+	unwatch := context.AfterFunc(ctx, func() { stopped <- stop() })
 	err = tree.Wait()
-	if !unwatch() {
-		<-stopped
+	if !unwatch() && !errors.Is(<-stopped, os.ErrProcessDone) && err == nil {
+		err = ctx.Err() // The output may be cut off.
 	}
 	if opts.LeaveRunning && ctx.Err() == nil {
 		err = errors.Join(err, tree.release())
