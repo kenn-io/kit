@@ -86,7 +86,11 @@ func TestFoldMatchesTextmatch(t *testing.T) {
 func TestFoldIgnoresColumnLocale(t *testing.T) {
 	tx := foldTx(t)
 	createFoldFunction(t, tx)
-	for _, collation := range []string{"C", "tr-x-icu"} {
+	// A case-insensitive column, on which regexps fail without another collation.
+	_, err := tx.ExecContext(t.Context(),
+		`CREATE COLLATION kit_fold_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`)
+	require.NoError(t, err)
+	for _, collation := range []string{"C", "tr-x-icu", "kit_fold_ci"} {
 		t.Run(collation, func(t *testing.T) {
 			table := postgres.QuoteIdentifier("locale_" + collation)
 			_, err := tx.ExecContext(t.Context(),

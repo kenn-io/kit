@@ -147,22 +147,23 @@ var foldTemplate = sync.OnceValue(func() string {
 		}
 	}
 
+	// Reading the value in the root locale keeps the locale of its database or
+	// column from changing the result, or from rejecting the regexps. Every
+	// function of it below inherits the collation.
+	const value = foldParam + ` COLLATE "und-x-icu"`
 	// holds tests whether the value has any of runes.
 	holds := func(runes []rune) string {
-		return foldParam + " !~ " + quoteASCII(bracketExpression(runes))
+		return value + " !~ " + quoteASCII(bracketExpression(runes))
 	}
-	// Lowercasing in the root locale keeps Turkish and C databases and columns
-	// from changing the result.
-	lowercase := func(expr string) string { return "lower(" + expr + ` COLLATE "und-x-icu")` }
 	// All marks after Latin and Greek letters go.
-	stripped := "regexp_replace(normalize(" + foldParam + ", NFD), " +
+	stripped := "regexp_replace(normalize(" + value + ", NFD), " +
 		quoteASCII("("+bracketExpression(letters)+")"+bracketExpression(marks)+"+") + ", " +
 		quoteASCII(`\1`) + ", 'g')"
 	// So does the diaeresis of ё. Reversed, a lookahead finds every diaeresis of
 	// an е, however many marks sit between them.
 	stripped = "reverse(regexp_replace(reverse(" + stripped + "), " +
 		quoteASCII("\u0308(?="+bracketExpression(marks)+"*[еЕ])") + ", '', 'g'))"
-	stripped = lowercase(stripped)
+	stripped = "lower(" + stripped + ")"
 	// translate() scans its whole list for every character, so the full-width
 	// letters and the rare ones, which are most of the list, are in it only for
 	// values that hold one. It ignores the unused end of the longer to list.
@@ -176,7 +177,7 @@ var foldTemplate = sync.OnceValue(func() string {
 	}
 	// The last COLLATE keeps "und-x-icu" out of the caller's comparisons.
 	return "CASE WHEN octet_length(" + foldParam + ") = char_length(" + foldParam + ") OR " +
-		holds(needsFold) + " THEN " + lowercase(foldParam) +
+		holds(needsFold) + " THEN lower(" + value + ")" +
 		" WHEN " + holds(needsMapping) + " THEN normalize(" + stripped + ", NFC)" +
 		" ELSE normalize(" + translated + ", NFC)" +
 		` END COLLATE "default"`
