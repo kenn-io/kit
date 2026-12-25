@@ -197,7 +197,9 @@ function Install-{{.Name}} {
 {{.Windows.Verify}}
 {{end}}
 {{if .Windows.CleanShortBackups}}        $staged = Join-Path $installDirectory ".{{.Name}}-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-{{else}}        $staged = Join-Path $installDirectory ".{{.Name}}-install-$([guid]::NewGuid()).exe"
+{{else}}        # Windows asks for administrator rights to run some programs with "install",
+        # "setup", "update", or "patch" in their file name, so keep those words out.
+        $staged = Join-Path $installDirectory ".{{.Name}}-$([guid]::NewGuid()).exe"
 {{end}}        Copy-Item -LiteralPath $source -Destination $staged
         # Launch directly because short staging names have no .exe suffix.
         $probe = [Diagnostics.ProcessStartInfo]::new($staged, '--help')
@@ -234,7 +236,7 @@ function Install-{{.Name}} {
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
         $backups = Get-ChildItem -LiteralPath $installDirectory -Filter '.{{.Name}}-*.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -cmatch '^\.{{.Name}}-(?:{{if .Windows.CleanShortBackups}}[0-9a-f]{8}|{{end}}install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
+            Where-Object { $_.Name -cmatch '^\.{{.Name}}-(?:{{if .Windows.CleanShortBackups}}[0-9a-f]{8}|{{end}}(?:install-)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
 {{if .Windows.AfterUpgrade}}        $restart = $false
 {{end}}        foreach ($backup in $backups) {
             Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue

@@ -87,7 +87,7 @@ func powershell(t *testing.T, script []byte) *exec.Cmd {
 
 func TestPowerShellStagedName(t *testing.T) {
 	for _, tc := range []struct{ name, settings, pattern string }{
-		{"default", sample, `(?m)^stage=\.sample-install-[0-9a-f-]{36}\.exe\r?$`},
+		{"default", sample, `(?m)^stage=\.sample-[0-9a-f-]{36}\.exe\r?$`},
 		{"short", sample + "windows: {clean_short_backups: true}", `(?m)^stage=\.sample-[0-9a-f]{8}\r?$`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -140,15 +140,20 @@ func TestPowerShellPreservesBackup(t *testing.T) {
 }
 
 func TestPowerShellRestartAfterEarlierUpgrade(t *testing.T) {
-	f := fixture(t, "windows")
-	dir := filepath.Dir(f.target)
-	require.NoError(t, os.MkdirAll(dir, 0o755))
-	require.NoError(t, os.WriteFile(f.target, nil, 0o600))
-	backup := filepath.Join(dir, ".sample-install-12345678-1234-1234-1234-123456789abc.exe.old")
-	require.NoError(t, os.WriteFile(backup, nil, 0o600))
-	t.Setenv("LOCKED_BACKUP_NAME", filepath.Base(backup))
-	// Simulate Windows refusing to delete only the copy that's still running.
-	const lock = `
+	for _, filename := range []string{
+		".sample-12345678-1234-1234-1234-123456789abc.exe.old",
+		".sample-install-12345678-1234-1234-1234-123456789abc.exe.old",
+	} {
+		t.Run(filename, func(t *testing.T) {
+			f := fixture(t, "windows")
+			dir := filepath.Dir(f.target)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			require.NoError(t, os.WriteFile(f.target, nil, 0o600))
+			backup := filepath.Join(dir, filename)
+			require.NoError(t, os.WriteFile(backup, nil, 0o600))
+			t.Setenv("LOCKED_BACKUP_NAME", filepath.Base(backup))
+			// Simulate Windows refusing to delete only the copy that's still running.
+			const lock = `
 function Remove-Item {
     param([Parameter(ValueFromPipelineByPropertyName)][Alias('PSPath')]$LiteralPath, [switch]$Force, [switch]$Recurse)
     process {
@@ -158,12 +163,14 @@ function Remove-Item {
     }
 }
 `
-	out, err := powershell(t, append([]byte(lock), renderPowerShell(t, allOptions)...)).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	backups, err := filepath.Glob(filepath.Join(dir, "*.old"))
-	require.NoError(t, err)
-	require.Equal(t, []string{backup}, backups)
-	assert.Contains(t, string(out), "Restart sample")
+			out, err := powershell(t, append([]byte(lock), renderPowerShell(t, allOptions)...)).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			backups, err := filepath.Glob(filepath.Join(dir, "*.old"))
+			require.NoError(t, err)
+			require.Equal(t, []string{backup}, backups)
+			assert.Contains(t, string(out), "Restart sample")
+		})
+	}
 }
 
 func TestPowerShellArmProbeFailure(t *testing.T) {
