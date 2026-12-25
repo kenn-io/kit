@@ -485,21 +485,35 @@ func TestShellProfiles(t *testing.T) {
 
 func TestShellManualPath(t *testing.T) {
 	const advice = "add that line to your shell's startup file"
-	for _, tc := range []struct{ name, optOut string }{{"opt out", "1"}, {"unwritable profile", ""}} {
+	for _, tc := range []struct{ name, shell, optOut string }{
+		{"opt out", "bash", "1"},
+		{"unwritable profile", "bash", ""},
+		{"other shell", "sh", ""},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fixture(t, runtime.GOOS)
-			t.Setenv("SHELL", "/bin/bash")
+			t.Setenv("SHELL", "/bin/"+tc.shell)
 			t.Setenv("SAMPLE_NO_MODIFY_PATH", tc.optOut)
 			profile := filepath.Join(f.home, ".bashrc")
-			if tc.optOut == "" {
+			if tc.name == "unwritable profile" {
 				// A directory can't be appended to, even by root.
 				require.NoError(t, os.Mkdir(profile, 0o755))
 			}
 			out, err := shell(t, sample).CombinedOutput()
 			require.NoError(t, err, "%s", out)
-			assert.Contains(t, string(out), advice)
-			if tc.optOut != "" {
+			if tc.name == "other shell" {
+				assert.Contains(t, string(out), "In sh, ksh, and similar shells, run this line to use sample in this terminal, and add it to your shell's startup file for new terminals:\n  case ")
+				assert.Contains(t, string(out), "In other shells, such as tcsh, add "+filepath.Dir(f.target)+" to PATH both in this terminal and in your shell's startup file.")
+				assert.NotContains(t, string(out), advice)
+				assert.NotContains(t, string(out), "To use sample in this terminal, run:")
+			} else {
+				assert.Contains(t, string(out), "To use sample in this terminal, run:")
+				assert.NotContains(t, string(out), "tcsh")
+				assert.Contains(t, string(out), advice)
+			}
+			if tc.name != "unwritable profile" {
 				assert.NoFileExists(t, profile)
+				assert.NoFileExists(t, filepath.Join(f.home, ".profile"))
 			}
 		})
 	}
