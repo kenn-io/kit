@@ -495,6 +495,7 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 		{name: "redirected", initial: "initial"},
 		{name: "descriptor 3 reused", zshenv: "exec 3>/dev/null\n"},
 		{name: "print redefined", zshenv: "print() { :; }\n"},
+		{name: "arguments replaced", zshenv: "set -- $HOME/notes\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fixture(t, runtime.GOOS)
@@ -517,11 +518,16 @@ func TestShellUnexportedZdotdir(t *testing.T) {
 			zshenv := "echo noise\ncat\nsleep 60 >/dev/null 2>&1 &!\necho $! >>$HOME/pids\nZDOTDIR=$HOME/cfg\n" + tc.zshenv
 			require.NoError(t, os.WriteFile(filepath.Join(start, ".zshenv"), []byte(zshenv), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(cfg, ".zshrc"), []byte("export PATH=$EMPTY_PATH\n"), 0o600))
+			notes := filepath.Join(f.home, "notes")
+			require.NoError(t, os.WriteFile(notes, []byte("keep\n"), 0o600))
 			t.Cleanup(func() {
 				_ = exec.CommandContext(context.WithoutCancel(t.Context()), "sh", "-c", `kill $(cat "$1")`, "sh", pids).Run()
 			})
 			out, err := shell(t, sample).CombinedOutput()
 			require.NoError(t, err, "%s", out)
+			data, err := os.ReadFile(notes)
+			require.NoError(t, err)
+			assert.Equal(t, "keep\n", string(data))
 
 			for _, mode := range [][]string{{"-c"}, {"-i", "-c"}} {
 				out, err = exec.CommandContext(t.Context(), zsh, append(mode, `command -v sample`)...).Output()
