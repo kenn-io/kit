@@ -186,32 +186,34 @@ var foldTemplate = sync.OnceValue(func() string {
 	yoWideFold := func(s string) string {
 		return applyMap(strings.ReplaceAll(lower.String(s), "ё", "е"), wideMap)
 	}
-	accentFold := func(s string) string {
-		stripped := strings.Map(func(r rune) rune {
+	accentStripped := func(s string) string {
+		return lower.String(strings.Map(func(r rune) rune {
 			if r >= '\u0300' && r <= '\u036f' {
 				return -1
 			}
 			return r
-		}, norm.NFD.String(s))
-		return applyMap(lower.String(stripped), accentMap)
+		}, norm.NFD.String(s)))
 	}
-	var notYoWide, notAccented []rune
+	var notYoWide, notAccented, needsAccent []rune
 	for _, r := range checked {
 		s := string(r)
-		// Marks, characters that join the one before, and characters the server
-		// may not know always fall through to the general branches.
+		folded, afterA := textmatch.Fold(s), textmatch.Fold("a"+s)
+		// Marks, characters that join the one before, and newer characters that
+		// folding changes always fall through to the general branches.
 		alwaysExclude := unicode.Is(unicode.M, r) ||
 			!norm.NFC.PropertiesString(s).BoundaryBefore() ||
-			!unicode.Is(serverKnows, r)
+			(folded != s && !unicode.Is(serverKnows, r))
 		if alwaysExclude ||
-			yoWideFold(s) != textmatch.Fold(s) ||
-			yoWideFold("a"+s) != textmatch.Fold("a"+s) {
+			yoWideFold(s) != folded ||
+			yoWideFold("a"+s) != afterA {
 			notYoWide = append(notYoWide, r)
 		}
-		if alwaysExclude ||
-			accentFold(s) != textmatch.Fold(s) ||
-			accentFold("a"+s) != textmatch.Fold("a"+s) {
+		stripped, strippedAfterA := accentStripped(s), accentStripped("a"+s)
+		accented, accentedAfterA := applyMap(stripped, accentMap), applyMap(strippedAfterA, accentMap)
+		if alwaysExclude || accented != folded || accentedAfterA != afterA {
 			notAccented = append(notAccented, r)
+		} else if accented != stripped || accentedAfterA != strippedAfterA {
+			needsAccent = append(needsAccent, r)
 		}
 	}
 
@@ -228,7 +230,7 @@ var foldTemplate = sync.OnceValue(func() string {
 		" ELSE " + replaceAll(yoWide, wideReplaces) + " END"
 	accented := "lower(regexp_replace(normalize(" + value + ", NFD), " +
 		quoteASCII("[\u0300-\u036f]+") + ", '', 'g'))"
-	accentedBranch := "CASE WHEN " + holds(needsMapping) + " THEN " + accented +
+	accentedBranch := "CASE WHEN " + holds(needsAccent) + " THEN " + accented +
 		" ELSE " + replaceAll(accented, accentReplaces) + " END"
 	// All marks after Latin and Greek letters go.
 	stripped := "regexp_replace(normalize(" + value + ", NFD), " +

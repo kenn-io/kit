@@ -23,6 +23,92 @@ func TestFoldBodyIsSafeToPaste(t *testing.T) {
 		"first non-ASCII or control byte")
 }
 
+func TestFoldFastPathBranches(t *testing.T) {
+	tx := foldTx(t)
+	guards := topLevelCaseGuards(t, postgres.FoldBody("input"))
+	require.Len(t, guards, 4, "expected lower, yo-wide, accented, and general-strip guards")
+	query := "SELECT CASE" +
+		" WHEN " + guards[0] + " THEN 'lower'" +
+		" WHEN " + guards[1] + " THEN 'yo-wide'" +
+		" WHEN " + guards[2] + " THEN 'accented'" +
+		" WHEN " + guards[3] + " THEN 'general-strip'" +
+		" ELSE 'general-translate' END FROM (SELECT $1::text AS input) AS v"
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "ascii", input: "Hello world", want: "lower"},
+		{name: "unicode 15.1+ caseless emoji", input: "Hello \U0001fae9", want: "lower"},
+		{name: "russian yo", input: "Отчёт", want: "yo-wide"},
+		{name: "russian yo with unicode 15.1+ emoji", input: "Отчёт \U0001fae9", want: "yo-wide"},
+		{name: "full-width", input: "日本語ＡＢＣ１２３", want: "yo-wide"},
+		{name: "full-width with unicode 15.1+ emoji", input: "ＡＢＣ \U0001fae9", want: "yo-wide"},
+		{name: "accented", input: "Café Über Straße", want: "accented"},
+		{name: "accented with unicode 15.1+ emoji", input: "Café \U0001fae9", want: "accented"},
+		{name: "nfd mark falls through", input: "Cafe\u0301", want: "general-strip"},
+		{name: "accented with cyrillic short i falls through", input: "Café й", want: "general-strip"},
+		{name: "mixed accented and full-width falls through", input: "Café Ａ", want: "general-translate"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			require.NoError(t, tx.QueryRowContext(t.Context(), query, tc.input).Scan(&got))
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// topLevelCaseGuards extracts the WHEN conditions of the outermost CASE in sql.
+func topLevelCaseGuards(t *testing.T, sql string) []string {
+	t.Helper()
+	var guards []string
+	depth, whenStart := 0, -1
+	inQuote := false
+	for i := 0; i < len(sql); {
+		if inQuote {
+			if sql[i] == '\'' {
+				inQuote = false
+			}
+			i++
+			continue
+		}
+		if sql[i] == '\'' {
+			inQuote = true
+			i++
+			continue
+		}
+		if isIdentByte(sql[i]) {
+			start := i
+			for i < len(sql) && isIdentByte(sql[i]) {
+				i++
+			}
+			switch sql[start:i] {
+			case "CASE":
+				depth++
+			case "END":
+				depth--
+			case "WHEN":
+				if depth == 1 {
+					whenStart = i
+				}
+			case "THEN":
+				if depth == 1 && whenStart >= 0 {
+					guards = append(guards, strings.TrimSpace(sql[whenStart:start]))
+					whenStart = -1
+				}
+			}
+			continue
+		}
+		i++
+	}
+	return guards
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
 func TestFoldExamples(t *testing.T) {
 	tx := foldTx(t)
 	_, err := tx.ExecContext(t.Context(),
