@@ -26,7 +26,7 @@ behavior, or provider workflows live here.
   breaks, table rows and cells, and image alt text. It can also add web and
   email addresses after link text.
 - **Line up terminal tables.** [`termtext`](tui/termtext/) writes columns that
-  stay aligned with Japanese, Chinese, or emoji values.
+  stay aligned when values contain Japanese, Chinese, or emoji.
 - **Build agent-aware CLIs.** `agentcli` builds command lines for supported
   coding-agent CLIs, `agenthook` installs hooks into agent harnesses,
   `agentmcp` registers MCP servers in agent configuration files,

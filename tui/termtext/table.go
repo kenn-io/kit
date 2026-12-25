@@ -7,9 +7,15 @@ import (
 	"text/tabwriter"
 )
 
-// WriteTable writes rows to w as left-aligned columns, two spaces apart, laid
-// out as text/tabwriter would but measured in terminal cells. Each value is
-// passed through SanitizeLine, so it stays on its row and loses any color.
+// WriteTable writes rows to w as left-aligned columns, two spaces apart. It
+// measures values in terminal cells, so wide characters stay aligned.
+//
+// Uneven rows follow text/tabwriter's rules. A row's last value does not widen
+// its column, and a row that ends early splits the table: the columns from its
+// last value onward are aligned separately above and below it.
+//
+// SanitizeLine cleans each value, which keeps it on its row and removes any
+// color.
 func WriteTable(w io.Writer, rows [][]string) error {
 	// tabwriter counts runes, so it lays out a stand-in for each value that has
 	// one rune per terminal cell.
