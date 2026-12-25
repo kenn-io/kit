@@ -168,3 +168,37 @@ func TestTreeAliveWhileDescendantOutlivesProcess(t *testing.T) {
 
 	require.True(t, tree.Alive(), "the descendant should keep the tree alive after its parent exits")
 }
+
+func TestStartingAStartedCommandLeavesItRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(*testing.T, *exec.Cmd) (again func() error)
+	}{
+		{"Run", func(t *testing.T, cmd *exec.Cmd) func() error {
+			t.Helper()
+			require.NoError(t, cmd.Start())
+			return func() error { return Run(t.Context(), cmd, Options{}) }
+		}},
+		{"Tree.Start", func(t *testing.T, cmd *exec.Cmd) func() error {
+			t.Helper()
+			tree, err := New(cmd)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, tree.Close()) })
+			require.NoError(t, tree.Start())
+			return tree.Start
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHelpers(t)
+			cmd := command(t.Context(), h, helperRole)
+			again := tc.start(t, cmd)
+			// The error is expected: the test's context ends the helper.
+			t.Cleanup(func() { _ = cmd.Wait() })
+			helper := h.accept(t, 1)[helperRole]
+
+			require.ErrorContains(t, again(), "already started")
+
+			helper.requireRunning(t)
+		})
+	}
+}

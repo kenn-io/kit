@@ -53,29 +53,29 @@ func (t *platformTree) release() error {
 }
 
 func (t *platformTree) start(cmd *exec.Cmd) error {
-	if err := t.startInJob(cmd); err != nil {
-		// Unlocked: failStart waits for the command, and so for a cancel.
-		return t.failStart(cmd, err)
+	startErr, setupErr := t.startInJob(cmd)
+	if setupErr == nil {
+		return startErr
 	}
-	return nil
+	return t.failStart(cmd, setupErr) // Unlocked: it waits for the command, and so for a cancel.
 }
 
-func (t *platformTree) startInJob(cmd *exec.Cmd) error {
+func (t *platformTree) startInJob(cmd *exec.Cmd) (startErr, setupErr error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := cmd.Start(); err != nil {
-		return err
+		return err, nil
 	}
 	var assignErr error
 	if err := cmd.Process.WithHandle(func(handle uintptr) {
 		assignErr = windows.AssignProcessToJobObject(t.job, windows.Handle(handle))
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	if assignErr != nil {
-		return assignErr
+		return nil, assignErr
 	}
-	return resumeProcess(cmd.Process.Pid)
+	return nil, resumeProcess(cmd.Process.Pid)
 }
 
 func (t *platformTree) failStart(cmd *exec.Cmd, cause error) error {
