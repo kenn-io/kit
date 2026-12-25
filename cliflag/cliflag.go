@@ -13,8 +13,9 @@ import (
 // RejectBlank returns an error for the first named option that was set to a
 // blank value. With ACCOUNT unset, --account "$ACCOUNT" is blank, and a command
 // that reads it as no filter would search every account. A value of only
-// whitespace is blank, and so is a list that is empty or holds a blank item. An
-// option left off the command line passes.
+// whitespace is blank, and so is a list that is empty or holds a blank item
+// after parsing. In --tag a --tag "", a StringSlice option drops the empty
+// repeat, so it passes. An option left off the command line passes.
 //
 // Call it after flag parsing, from PreRunE or RunE. Every name must be a flag
 // of cmd, including inherited ones; an unknown name is an error.
