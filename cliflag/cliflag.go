@@ -14,8 +14,12 @@ import (
 // blank value. With ACCOUNT unset, --account "$ACCOUNT" is blank, and a command
 // that reads it as no filter would search every account. A value of only
 // whitespace is blank, and so is a list that is empty or holds a blank item
-// after parsing. In --tag a --tag "", a StringSlice option drops the empty
-// repeat, so it passes. An option left off the command line passes.
+// after parsing. An option left off the command line passes.
+//
+// It can't see an empty value that parsing drops. A StringSlice, IPSlice,
+// IPNetSlice, or BoolSlice option drops an empty repeat, so --tag a --tag ""
+// and --tag "" --tag a both pass. An IP option ignores an empty value, so
+// --ip "" passes if the option has a default or an earlier value.
 //
 // Call it after flag parsing, from PreRunE or RunE. Every name must be a flag
 // of cmd, including inherited ones; an unknown name is an error.
