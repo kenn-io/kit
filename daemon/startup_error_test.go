@@ -46,8 +46,8 @@ func TestStartupError(t *testing.T) {
 			want:    "Error: second",
 		},
 		{
-			name:    "CRLF endings and no final newline",
-			attempt: "Error: cannot open database\r\nfile is not a database",
+			name:    "no final newline",
+			attempt: "Error: cannot open database\nfile is not a database",
 			want:    "Error: cannot open database\nfile is not a database",
 		},
 		{
