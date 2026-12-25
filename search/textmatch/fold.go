@@ -23,11 +23,44 @@ func Fold(text string) string {
 	out.Grow(len(text))
 	fold := cases.Fold()
 	for len(text) > 0 {
+		if n := asciiRun(text); n > 0 {
+			writeASCII(&out, text[:n])
+			text = text[n:]
+			continue
+		}
 		part, n := next(text, true, fold)
 		out.WriteString(part)
 		text = text[n:]
 	}
 	return out.String()
+}
+
+// asciiRun returns the length of the leading ASCII bytes that only need
+// lowercasing. It excludes the last one before non-ASCII, which an accent can
+// join.
+func asciiRun(s string) int {
+	n := 0
+	for n < len(s) && s[n] < utf8.RuneSelf {
+		n++
+	}
+	if n > 0 && n < len(s) {
+		n--
+	}
+	return n
+}
+
+// writeASCII writes s, which is all ASCII, in lowercase. It copies the bytes
+// between capitals together and allocates nothing of its own.
+func writeASCII(out *strings.Builder, s string) {
+	start := 0
+	for i := range len(s) {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			out.WriteString(s[start:i])
+			out.WriteString(ascii(s[i:]))
+			start = i + 1
+		}
+	}
+	out.WriteString(s[start:])
 }
 
 // next returns a folded segment and its original byte length, or zero
