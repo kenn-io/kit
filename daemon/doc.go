@@ -37,8 +37,9 @@
 // waits for exit with a timeout. StopOptions.Proof is required for TCP records
 // in every process scope; StopOptions.Exited alone decides exit when set.
 //
-// A caller waiting on a detached child learns from StartDetachedOptions.Exited
-// that it died, and can then read the error it logged with StartupError.
+// StartDetachedOptions.Exited tells a caller waiting on a detached child that
+// the child exited. The caller can then use StartupError to read the error the
+// child logged.
 //
 // Application-specific server setup, database wiring, auth policy, CLI
 // commands, and shutdown behavior remain in the owning tool.

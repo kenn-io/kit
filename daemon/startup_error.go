@@ -10,12 +10,13 @@ import (
 // StartupError returns the error a daemon logged during one start attempt.
 // offset is the log's size just before the child starts, and only what follows
 // it is read. The result starts at the last line that begins with "Error:" or
-// is a text log record with level=ERROR msg=fatal, and runs up to a following
-// "hint:" or "Hint:" line. It is empty when there is no such line.
+// is a text log record with level=ERROR msg=fatal. It ends before the next line
+// that starts with "hint:" or "Hint:", or at the end of the log. It is empty
+// when no error line is found.
 //
-// Any process writing to the log after offset counts, so the caller must keep
-// other writers off it during the attempt. The result is raw log text, so the
-// caller decides where it may be shown.
+// StartupError can't tell which process wrote a line, so the caller must keep
+// other writers off the log during the attempt. The result is unredacted log
+// text, so the caller decides where it may be shown.
 func StartupError(logPath string, offset int64) (string, error) {
 	file, err := os.Open(logPath)
 	if err != nil {
