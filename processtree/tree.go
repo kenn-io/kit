@@ -75,7 +75,8 @@ func (t *Tree) release() error {
 //
 // On Linux and macOS, call it while Wait is running in another goroutine. An
 // exited command that has not been waited for counts as running, so the call
-// would take the full grace.
+// would take the full grace, except on macOS when nothing in the group was
+// still running as the call began.
 func (t *Tree) TerminateWithGrace(grace time.Duration) error {
 	if err := t.cancel(grace); !errors.Is(err, os.ErrProcessDone) {
 		return err

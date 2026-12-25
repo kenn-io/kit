@@ -76,7 +76,7 @@ func (*platformTree) alive(cmd *exec.Cmd) bool {
 
 func signal(pid int, sig syscall.Signal) error {
 	err := syscall.Kill(pid, sig)
-	if errors.Is(err, syscall.ESRCH) {
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) && groupExited(-pid) {
 		return os.ErrProcessDone
 	}
 	return err
