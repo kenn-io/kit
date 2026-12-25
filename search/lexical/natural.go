@@ -3,6 +3,7 @@ package lexical
 import (
 	"cmp"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -44,12 +45,26 @@ func isQuestionWord(word string) bool {
 	return false
 }
 
-var straightQuotes = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`, "«", `"`, "»", `"`)
+var (
+	curlyQuotes = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
+	// The first branch takes a quoted phrase whole, so a guillemet inside it
+	// cannot open or close a pair.
+	guillemetPairs = regexp.MustCompile(`"[^"]*"|«(?:"[^"]*"|[^«»"])*»|»(?:"[^"]*"|[^«»"])*«`)
+)
 
-// StraightQuotes turns the marks “ ” „ « » into the straight quote ".
+// StraightQuotes turns the marks “ ” „ into the straight quote ", and does the
+// same for a «…» or »…« pair outside a quoted phrase. Other guillemets, such as
+// those in Settings » Privacy, stay as they are.
 // Apps that parse queries themselves call it first, so these marks quote a
 // phrase there as they do in PrepareNatural.
-func StraightQuotes(text string) string { return straightQuotes.Replace(text) }
+func StraightQuotes(text string) string {
+	return guillemetPairs.ReplaceAllStringFunc(curlyQuotes.Replace(text), func(match string) string {
+		if strings.HasPrefix(match, `"`) {
+			return match
+		}
+		return `"` + match[len("«"):len(match)-len("»")] + `"`
+	})
+}
 
 // PrepareNatural quotes words, expands regular English forms, and requires
 // quoted phrases. It drops stop words, then question words, as long as
