@@ -1037,6 +1037,37 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		require.ErrorContains(t, err, `new commit of submodule "libs/dep"`, "the commit can no longer be checked")
 	})
 
+	t.Run("submodule commit hidden by its ignore setting", func(t *testing.T) {
+		t.Parallel()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "dep")
+		repo.Run("config", "-f", ".gitmodules", "submodule.dep.ignore", "all")
+		repo.Run("commit", "-am", "add submodule")
+		wt := newTestWorktree(t, repo, Options{InitSubmodules: true})
+		_, err := wt.CapturePatch(t.Context())
+		require.NoError(t, err)
+
+		repo.Run("-C", filepath.Join(wt.Dir, "dep"), "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail,
+			"commit", "--allow-empty", "-m", "advance submodule")
+		_, err = wt.CapturePatch(t.Context())
+		require.ErrorContains(t, err, `new commit of submodule "dep" is not staged`)
+	})
+
+	t.Run("moved submodule that is not initialized", func(t *testing.T) {
+		t.Parallel()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "dep")
+		repo.Run("commit", "-m", "add submodule")
+		wt := newTestWorktree(t, repo, Options{})
+		repo.Run("-C", wt.Dir, "mv", "dep", "moved")
+
+		patch, err := wt.CapturePatch(t.Context())
+		require.NoError(t, err)
+		assert.Contains(t, patch, "moved")
+	})
+
 	t.Run("existing gitlink without gitmodules", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
@@ -1161,6 +1192,15 @@ func TestCreateSkipsHooksFromConfig(t *testing.T) {
 	repo.Run("checkout", "-b", "other")
 	if os.Remove(marker) != nil {
 		t.Skip("this Git does not run hooks from its configuration")
+	}
+	repo.Run("-c", "hook.post-checkout.enabled=false", "checkout", "-b", "third")
+	if os.Remove(marker) != nil { // Git 2.54 cannot turn off all hooks of an event.
+		included := filepath.Join(t.TempDir(), "config")
+		repo.Config("includeIf.gitdir:**/worktrees/**.path", filepath.ToSlash(included))
+		for _, event := range []string{"post-checkout", "post-index-change", "reference-transaction"} {
+			repo.Run("config", "-f", included, "--add", "hook.inner.event", event)
+		}
+		repo.Run("config", "-f", included, "hook.inner.command", "touch '"+filepath.ToSlash(marker)+"'")
 	}
 	newTestWorktree(t, repo, Options{})
 	assert.NoFileExists(t, marker)

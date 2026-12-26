@@ -115,6 +115,11 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 // defines by name.
 func withoutHooks(ctx context.Context, runner gitcmd.Runner, repoPath string) (gitcmd.Runner, error) {
 	runner = runner.WithConfig("core.hooksPath", os.DevNull)
+	// A conditional include can define hooks for the new worktree only, which the
+	// list below does not show. Git 2.54 has just the switch for each name.
+	for _, event := range []string{"post-checkout", "post-index-change", "reference-transaction"} {
+		runner = runner.WithConfig("hook."+event+".enabled", "false")
+	}
 	out, err := runner.Output(ctx, repoPath, "config", "--null", "--name-only", "--get-regexp", `^hook\..*\.`)
 	if err != nil && !gitcmd.IsExitCode(err, 1) {
 		return runner, fmt.Errorf("list configured hooks: %w", err)
@@ -586,6 +591,9 @@ func parseUntrackedEmbeddedRepos(statusOut []byte) []string {
 func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink) error {
 	var local []string
 	for _, link := range gitlinks {
+		if link.moved {
+			continue
+		}
 		dir := filepath.Join(w.Dir, filepath.FromSlash(link.path))
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
 			// Git can still have its commits, for example after a deinit.
@@ -610,10 +618,13 @@ func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink
 type gitlink struct {
 	path, commit string
 	added        bool
+	// moved means that the base has the same commit at a path that is now gone.
+	moved bool
 }
 
 func parseGitlinks(rawDiff []byte) []gitlink {
 	var links []gitlink
+	removed := map[string]bool{}
 	fields := bytes.Split(rawDiff, []byte{0})
 	for i := 0; i+1 < len(fields); i++ {
 		header := string(fields[i])
@@ -630,12 +641,18 @@ func parseGitlinks(rawDiff []byte) []gitlink {
 		if newMode == "160000" && pathField != "" {
 			links = append(links, gitlink{path: pathField, commit: parts[3], added: oldMode != "160000"})
 		}
+		if oldMode == "160000" && newMode == "000000" {
+			removed[parts[2]] = true
+		}
+	}
+	for i := range links {
+		links[i].moved = links[i].added && removed[links[i].commit]
 	}
 	return links
 }
 
 // checkSubmodulesClean returns an error naming submodules with modified or
-// untracked files.
+// untracked files, or with a commit that git add left out.
 func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
 	// A submodule's own configuration can hide its untracked files.
 	runner := w.runner.WithConfig("status.showUntrackedFiles", "normal")
@@ -644,18 +661,25 @@ func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("git status in worktree: %w", err)
 	}
-	var dirty []string
+	var dirty, unstaged []string
 	for entry := range strings.SplitSeq(string(out), "\x00") {
 		// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>, where <sub> is
 		// S<commit><modified><untracked> for a submodule.
 		fields := strings.SplitN(entry, " ", 9)
-		if len(fields) == 9 && fields[0] == "1" && strings.HasPrefix(fields[2], "S") &&
-			strings.ContainsAny(fields[2], "MU") {
-			dirty = append(dirty, strconv.Quote(fields[8]))
+		if len(fields) != 9 || fields[0] != "1" || !strings.HasPrefix(fields[2], "S") {
+			continue
+		}
+		if strings.ContainsAny(fields[2], "MU") {
+			dirty = append(dirty, fields[8])
+		} else if fields[2][1] == 'C' {
+			unstaged = append(unstaged, fields[8])
 		}
 	}
+	if len(unstaged) > 0 {
+		return fmt.Errorf("new commit of submodule %s is not staged, because its ignore setting hides it from git add", formatQuotedPaths(unstaged))
+	}
 	if len(dirty) > 0 {
-		return fmt.Errorf("uncommitted changes in submodule %s cannot be captured in a patch", strings.Join(dirty, ", "))
+		return fmt.Errorf("uncommitted changes in submodule %s cannot be captured in a patch", formatQuotedPaths(dirty))
 	}
 	return nil
 }
