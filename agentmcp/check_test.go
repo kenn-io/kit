@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -114,7 +113,6 @@ func TestCheckCodexSelectedExecutable(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("KIT_MCP_CHECK_HELPER", "codex")
 	t.Setenv("KIT_MCP_CHECK_REPLY", `{"data":[{"name":"example","tools":{"search":{}}}]}`)
-	t.Setenv("KIT_MCP_CHECK_THREAD_CONFIG", `{"mcp_servers":{}}`)
 	server := agentmcp.Server{Command: "example"}
 	_, err = agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: server})
 	require.NoError(t, err)
@@ -164,24 +162,23 @@ func TestCheckCodex(t *testing.T) {
 		expired     bool
 		config      string
 		next        string
+		origin      string
 	}{
 		// Matching config must reach the probe despite extra settings and explicit defaults.
-		{"matching config with user settings and effective defaults", `{"data":[{"name":"example","tools":{}}]}`, agentmcp.CheckOK, 0, "Codex returned the server's tools", false, "[mcp_servers.example]\ncommand='example'\nenabled=true\nargs=[]\nenv={}\nrequired=true\nstartup_timeout_sec=30\nenv_vars=[{name='HOME',source='local'}]\ntools={search={approval_mode='auto'}}\n[mcp_servers.other]\ncommand='other'\n", ""},
-		{"catalog readiness", `{"data":[{"name":"example","tools":{"ping":{}}}]}`, agentmcp.CheckUnknown, 0, "Codex couldn't confirm the server's tools are current", false, "[mcp_servers.example]\ncommand='example'\nstartup_readiness='catalog'\n", "Inspect the server in the agent"},
-		{"deadline", "", agentmcp.CheckUnknown, 0, "context deadline exceeded; server startup may need longer", true, "", "Retry once the server is ready"},
-		{"tools", `{"data":[{"name":"example","tools":{"search":{},"read":{}},"toolsError":null}]}`, agentmcp.CheckOK, 2, "Codex returned the server's tools", false, "", ""},
-		{"incomplete server status", `{"data":[{"name":"example"}]}`, agentmcp.CheckUnknown, 0, "Codex couldn't confirm the server's tools are current", false, "", "Inspect the server in the agent"},
-		{"tools error reported", `{"data":[{"name":"example","tools":{},"toolsError":"MCP startup failed: handshaking with MCP server failed: connection closed: initialize response"}]}`, agentmcp.CheckFailed, 0, "MCP startup failed: handshaking with MCP server failed: connection closed: initialize response", false, "", "Correct the server error and retry"},
-		{"server absent from reply", `{"data":[]}`, agentmcp.CheckUnknown, 0, "Codex didn't report this MCP server", false, "", "Inspect the server in the agent"},
+		{"matching config with user settings and effective defaults", `{"data":[{"name":"example","tools":{}}]}`, agentmcp.CheckOK, 0, "Codex returned the server's tools", false, "[mcp_servers.example]\ncommand='example'\nenabled=true\nargs=[]\nenv={}\nrequired=true\nstartup_timeout_sec=30\nenv_vars=[{name='HOME',source='local'}]\ntools={search={approval_mode='auto'}}\n", "", ""},
+		{"catalog readiness", `{"data":[{"name":"example","tools":{"ping":{}}}]}`, agentmcp.CheckUnknown, 0, "Codex couldn't confirm the server's tools are current", false, "[mcp_servers.example]\ncommand='example'\nstartup_readiness='catalog'\n", "Inspect the server in the agent", ""},
+		{"deadline", "", agentmcp.CheckUnknown, 0, "context deadline exceeded; server startup may need longer", true, "", "Retry once the server is ready", ""},
+		{"tools", `{"data":[{"name":"example","tools":{"search":{},"read":{}},"toolsError":null}]}`, agentmcp.CheckOK, 2, "Codex returned the server's tools", false, "", "", ""},
+		{"incomplete server status", `{"data":[{"name":"example"}]}`, agentmcp.CheckUnknown, 0, "Codex couldn't confirm the server's tools are current", false, "", "Inspect the server in the agent", ""},
+		{"tools error reported", `{"data":[{"name":"example","tools":{},"toolsError":"MCP startup failed: handshaking with MCP server failed: connection closed: initialize response"}]}`, agentmcp.CheckFailed, 0, "MCP startup failed: handshaking with MCP server failed: connection closed: initialize response", false, "", "Correct the server error and retry", ""},
+		{"server absent from reply", `{"data":[]}`, agentmcp.CheckUnknown, 0, "Codex didn't report this MCP server", false, "", "Inspect the server in the agent", ""},
+		{"project replaces server", `{"data":[{"name":"example","tools":{}}]}`, agentmcp.CheckUnknown, 0, "the current project's Codex config changes this MCP server", false, "", "Inspect the server in the agent", `"mcp_servers.example.command":{"name":{"type":"project"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CODEX_HOME", t.TempDir())
 			t.Setenv("KIT_MCP_CHECK_HELPER", "codex")
 			t.Setenv("KIT_MCP_CHECK_REPLY", tc.reply)
-			t.Setenv("KIT_MCP_CHECK_THREAD_CONFIG", `{"mcp_servers":{}}`)
-			if strings.Contains(tc.config, "mcp_servers.other") {
-				t.Setenv("KIT_MCP_CHECK_THREAD_CONFIG", `{"mcp_servers":{"other":{"enabled":false}}}`)
-			}
+			t.Setenv("KIT_MCP_CHECK_ORIGIN", tc.origin)
 			_, err := agentmcp.Install(agentmcp.AgentCodex, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "example"}})
 			require.NoError(t, err)
 			if tc.config != "" {

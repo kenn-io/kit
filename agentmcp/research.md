@@ -2,7 +2,7 @@
 type: Explanation
 title: "MCP registration research"
 description: "Research on MCP server registration formats and discovery across agent tools."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T15:10:04Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T15:22:11Z" }
 ---
 
 # MCP registration research
@@ -170,10 +170,13 @@ status loads system, user, and runtime settings
 [without discovering a project](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/src/config_manager.rs#L245-L258)
 and starts the server in the Codex home folder, where a server that needs a
 project fails. Check therefore opens an ephemeral thread in the current folder,
-which needs no login, and passes its `threadId`. A thread starts every enabled
-server, so Check disables the user's other servers in the thread's `config`.
-Codex 0.180.0 confirms each point. When Codex refuses the thread, Check asks
-without one.
+which needs no login, and passes its `threadId`. A thread runs trusted hooks and
+starts every enabled server of the user and project configs, so Check reads the
+effective config with `config/read` and turns the rest off in the thread's
+`config`. A required server that fails stops `thread/start` without a status, so
+the thread makes it optional. When a project layer changes the server, Check
+returns `unknown`, because it would not test the user's registration. Codex
+0.180.0 confirms each point.
 Check compares only the connection fields represented by `Server`, plus
 `enabled = false`; explicit `enabled = true`, empty `args`, and empty `env` match
 their defaults. Check and `Install` share one merge: extra user settings, env
