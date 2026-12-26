@@ -390,7 +390,7 @@ func fixtureProgram(t *testing.T, goos, arch string, data []byte, zipExtras ...s
 	return installerFixture{home, filepath.Join(dir, name), sums, filename}
 }
 
-func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) (first, upgraded string) {
+func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) string {
 	t.Helper()
 	run := func() string {
 		out, err := install().CombinedOutput()
@@ -398,7 +398,7 @@ func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) (first
 		assert.Contains(t, string(out), "Try 'sample' with $HOME")
 		return string(out)
 	}
-	first = run()
+	run()
 	before, err := os.Stat(f.target)
 	require.NoError(t, err)
 	// Windows loads file identity by path on the first SameFile call.
@@ -421,12 +421,12 @@ func (f installerFixture) upgrade(t *testing.T, install func() *exec.Cmd) (first
 	}
 	ping()
 	t.Setenv("SAMPLE_VERSION", "v1.2.4")
-	upgraded = run()
+	output := run()
 	ping()
 	after, err := os.Stat(f.target)
 	require.NoError(t, err)
 	assert.False(t, os.SameFile(before, after))
-	return first, upgraded
+	return output
 }
 
 func (f installerFixture) clash(t *testing.T, cmd *exec.Cmd) {
