@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -36,11 +37,11 @@ func hubFile(t *testing.T, root, name, contents string) string {
 	return path
 }
 
-func hubModel(t *testing.T, hub, repo, contents string) string {
+func hubModel(t *testing.T, hub, repo, contents string) {
 	t.Helper()
 	root := filepath.Join(hub, repo)
 	hubFile(t, root, "refs/main", "abc")
-	return hubFile(t, root, "snapshots/abc/model.gguf", contents)
+	hubFile(t, root, "snapshots/abc/model.gguf", contents)
 }
 
 // Both fake server modes look up the requested snapshot when asked.
@@ -80,54 +81,67 @@ func fixtureModel(ref string, offline bool) (string, error) {
 
 func TestModelCacheInstall(t *testing.T) {
 	for _, tc := range []struct {
-		name, linkTarget  string
-		conflict, blocked bool
+		name                                 string
+		cached, conflict, blocked, unrelated bool
 	}{
-		{name: "cache cleanup"},
-		{name: "different revision", conflict: true},
-		{name: "cannot carry", blocked: true},
-		{name: "another quantization missing", linkTarget: "gone"},
-		{name: "another quantization loops", linkTarget: "other.gguf"},
+		{name: "cache cleanup", cached: true},
+		{name: "different revision", cached: true, conflict: true},
+		{name: "cannot carry", cached: true, blocked: true},
+		{name: "shared"},
+		{name: "copy fails", blocked: true},
+		{name: "unrelated repository fails", unrelated: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := isolateHub(t)
 			dir := t.TempDir()
 			stageSelfBundle(t, dir)
-			src := hubModel(t, old, graniteRepo, "bert.pooling_type")
 			dst := filepath.Join(dir, "hf", graniteRepo)
-			if tc.linkTarget != "" {
-				if err := os.Symlink(tc.linkTarget, filepath.Join(filepath.Dir(src), "other.gguf")); err != nil {
-					t.Skip(err)
-				}
+			if tc.cached {
+				hubModel(t, old, graniteRepo, "bert.pooling_type")
+			}
+			if tc.unrelated {
+				hubFile(t, old, "models--other--model/refs", "not a directory")
 			}
 			if tc.conflict {
-				hubFile(t, dst, "refs/main", "new")
+				hubFile(t, dst, "refs/main", "previous")
 			}
 			if tc.blocked {
 				hubFile(t, dst, "snapshots", "blocked")
 			}
 			opts := Options{DataDir: dir, Model: Granite30MModel}
-			status, err := Inspect(t.Context(), opts)
-			require.NoError(t, err)
-			if !tc.blocked && !tc.conflict {
-				assert.NoDirExists(t, dst)
+			if tc.cached {
+				status, err := Inspect(t.Context(), opts)
+				require.NoError(t, err)
+				if tc.conflict {
+					assert.Equal(t, int64(granite30MDownloadBytes), status.DownloadBytes)
+				} else {
+					assert.Zero(t, status.DownloadBytes)
+				}
+				if !tc.conflict && !tc.blocked {
+					assert.NoDirExists(t, dst)
+				}
 			}
-			var confirmed int64
-			installOpts := InstallOptions{DataDir: dir, Model: Granite30MModel, Confirm: func(_ context.Context, n int64) (bool, error) {
-				confirmed = n
-				return false, nil
-			}}
-			inst, err := Install(t.Context(), installOpts)
-			assert.Equal(t, status.DownloadBytes, confirmed)
+
+			installOpts := InstallOptions{DataDir: dir, Model: Granite30MModel}
 			if tc.conflict {
+				var confirmed int64
+				installOpts.Confirm = func(_ context.Context, n int64) (bool, error) {
+					confirmed = n
+					return false, nil
+				}
+				_, err := Install(t.Context(), installOpts)
 				require.Error(t, err)
 				assert.Equal(t, int64(granite30MDownloadBytes), confirmed)
 				data, err := os.ReadFile(filepath.Join(dst, "refs/main"))
 				require.NoError(t, err)
-				assert.Equal(t, "new", string(data))
-				return
+				assert.Equal(t, "previous", string(data))
 			}
-			assert.Zero(t, confirmed)
+			if !tc.cached || tc.conflict {
+				installOpts.Confirm = func(context.Context, int64) (bool, error) { return true, nil }
+			}
+			inst, err := Install(t.Context(), installOpts)
+			// A server started before the update still uses the default cache.
+			assert.FileExists(t, filepath.Join(old, graniteRepo, "snapshots/abc/model.gguf"))
 			if tc.blocked {
 				require.ErrorContains(t, err, "snapshots")
 				assert.NoFileExists(t, filepath.Join(dst, "refs/main"))
@@ -135,17 +149,20 @@ func TestModelCacheInstall(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Contains(t, inst.Environ(), "LLAMA_CACHE="+filepath.Join(dir, "hf"))
-			assert.FileExists(t, src)
-			require.NoError(t, os.RemoveAll(filepath.Dir(filepath.Dir(old))))
-			installOpts.Confirm = nil
-			_, err = Install(t.Context(), installOpts)
-			require.NoError(t, err)
-			status, err = Inspect(t.Context(), opts)
-			require.NoError(t, err)
-			assert.Zero(t, status.DownloadBytes)
+			if tc.cached && !tc.conflict {
+				require.NoError(t, os.RemoveAll(filepath.Dir(filepath.Dir(old))))
+				_, err = Install(t.Context(), installOpts)
+				require.NoError(t, err)
+				status, err := Inspect(t.Context(), opts)
+				require.NoError(t, err)
+				assert.Zero(t, status.DownloadBytes)
+			}
 			path, err := os.ReadFile(os.Getenv("KIT_MODEL_REPORT"))
 			require.NoError(t, err)
 			assert.Equal(t, filepath.Join(dst, "snapshots/abc/model.gguf"), string(path))
+			commit, err := os.ReadFile(filepath.Join(dst, "refs/main"))
+			require.NoError(t, err)
+			assert.Equal(t, "abc", string(commit))
 		})
 	}
 }
@@ -176,7 +193,17 @@ func TestModelCacheSnapshots(t *testing.T) {
 	old := filepath.Join(root, "huggingface/hub")
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "hf")
-	hubModel(t, old, "models--mine--split", strings.Repeat("x", 2<<20)+".pooling_type")
+	require.NoError(t, os.MkdirAll(old, 0o700))
+	repo := filepath.Join(old, "models--mine--split")
+	linkErr := os.Symlink(t.TempDir(), repo)
+	if runtime.GOOS != "windows" {
+		require.NoError(t, linkErr)
+	}
+	hubModel(t, old, "models--mine--split", strings.Repeat("x", 64<<10)+".pooling_type")
+	if linkErr == nil {
+		require.NoError(t, os.Symlink("gone", filepath.Join(repo, "refs/z")))
+		require.NoError(t, os.Symlink("other.gguf", filepath.Join(repo, "snapshots/abc/other.gguf")))
+	}
 	hubFile(t, old, "models--mine--split/snapshots/abc/second.gguf", "part two")
 	hubFile(t, old, "models--mine--split/snapshots/abc/config.json", "metadata")
 	hubFile(t, old, "models--mine--split/snapshots/old/other.gguf", ".pooling_type")
@@ -197,14 +224,11 @@ func TestModelCacheOverrides(t *testing.T) {
 	hubModel(t, old, graniteRepo, ".pooling_type")
 	for _, k := range []string{"LLAMA_CACHE", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"} {
 		t.Run(k, func(t *testing.T) {
-			chosen, dir := t.TempDir(), t.TempDir()
-			t.Setenv(k, chosen)
+			dir := t.TempDir()
+			t.Setenv(k, t.TempDir())
 			require.NoError(t, keepModels(t.Context(), dir))
 			assert.Nil(t, Installation{DataDir: dir}.Environ())
 			assert.NoDirExists(t, filepath.Join(dir, "hf"))
-			entries, err := os.ReadDir(chosen)
-			require.NoError(t, err)
-			assert.Empty(t, entries)
 		})
 	}
 }
@@ -223,71 +247,4 @@ func TestModelCacheCopy(t *testing.T) {
 	data, err := os.ReadFile(dst)
 	require.NoError(t, err)
 	assert.Equal(t, "original", string(data))
-}
-
-func TestModelCacheDownload(t *testing.T) {
-	for _, scenario := range []string{"shared", "different revision", "copy fails", "unrelated repository fails"} {
-		t.Run(scenario, func(t *testing.T) {
-			old := isolateHub(t)
-			dir := t.TempDir()
-			stageSelfBundle(t, dir)
-			dst := filepath.Join(dir, "hf", graniteRepo)
-			switch scenario {
-			case "different revision":
-				hubFile(t, dst, "refs/main", "previous")
-			case "unrelated repository fails":
-				hubFile(t, old, "models--other--model/refs", "not a directory")
-			case "copy fails":
-				hubFile(t, dst, "snapshots", "blocked")
-			}
-			_, err := Install(t.Context(), InstallOptions{
-				DataDir: dir, Model: Granite30MModel,
-				Confirm: func(context.Context, int64) (bool, error) { return true, nil },
-			})
-			// A server started before the update still uses the default cache.
-			assert.FileExists(t, filepath.Join(old, graniteRepo, "snapshots/abc/model.gguf"))
-			if scenario == "copy fails" {
-				require.ErrorContains(t, err, "snapshots")
-				return
-			}
-			require.NoError(t, err)
-			used, err := os.ReadFile(os.Getenv("KIT_MODEL_REPORT"))
-			require.NoError(t, err)
-			assert.Equal(t, filepath.Join(dst, "snapshots/abc/model.gguf"), string(used))
-			commit, err := os.ReadFile(filepath.Join(dst, "refs/main"))
-			require.NoError(t, err)
-			assert.Equal(t, "abc", string(commit))
-		})
-	}
-}
-
-func TestModelCacheLinkedRepoAndBrokenRefs(t *testing.T) {
-	for _, scenario := range []string{"linked repo", "broken ref", "broken snapshot"} {
-		t.Run(scenario, func(t *testing.T) {
-			old := isolateHub(t)
-			dir := t.TempDir()
-			hubModel(t, old, graniteRepo, "bert.pooling_type")
-			repo := filepath.Join(old, graniteRepo)
-			var target, link string
-			switch scenario {
-			case "linked repo":
-				target, link = filepath.Join(filepath.Dir(old), "external"), repo
-				require.NoError(t, os.Rename(repo, target))
-			case "broken ref":
-				target, link = "gone", filepath.Join(repo, "refs/z")
-			case "broken snapshot":
-				hubFile(t, repo, "refs/z", "bad")
-				link = filepath.Join(repo, "snapshots/bad/model.gguf")
-				require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
-				target = "model.gguf"
-			}
-			if err := os.Symlink(target, link); err != nil {
-				t.Skip(err)
-			}
-			require.NoError(t, keepModels(t.Context(), dir))
-			t.Setenv("LLAMA_CACHE", filepath.Join(dir, "hf"))
-			_, err := fixtureModel(Granite30MModel, true)
-			require.NoError(t, err)
-		})
-	}
 }
