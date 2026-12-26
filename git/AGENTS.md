@@ -104,8 +104,12 @@ specific application or forge workflow.
   check misses: another worktree of the repository inside the folder, and
   untracked files that `status.showUntrackedFiles` hides. Other content of
   ignored folders is disposable, as in Git, including clones and worktrees of
-  other repositories; finding those would need a walk of every folder. Once files are being deleted, the caller's
-  cancellation no longer applies, because Git rejects a half-deleted worktree.
+  other repositories; finding those would need a walk of every folder.
+- Removal lets Git delete the files, also with `Force`. Never add a recursive
+  delete of our own: a path or an old registration can lead to a folder that is
+  not the worktree. A folder without its `.git` file is left to the user.
+- Once Git deletes files, the caller's cancellation no longer applies, because
+  Git rejects a half-deleted worktree.
 - Isolated creation disables configured Git hooks with command-scoped settings
   before creating refs, then persists those settings in the new worktree.
   Re-read configuration after attachment to cover branch-conditional hooks.

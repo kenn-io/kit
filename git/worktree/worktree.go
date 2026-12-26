@@ -134,7 +134,7 @@ func (w *Worktree) Close(ctx context.Context) error {
 
 func (w *Worktree) cleanup(ctx context.Context) error {
 	// Git drops the registration even when it cannot delete a read-only folder.
-	_, _ = removetree.MakeWritable(w.Dir)
+	_ = removetree.MakeWritable(w.Dir)
 	_, _, gitErr := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", "--", w.Dir)
 	rmErr := os.RemoveAll(w.Dir)
 	if gitErr != nil {

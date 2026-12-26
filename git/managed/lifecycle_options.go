@@ -566,20 +566,6 @@ func (r *RemoveWorktreeResult) inspectRemovedArtifacts(path, registration string
 	return errors.Join(errs...)
 }
 
-// registeredGitFile returns the path that Git recorded for the .git file of a
-// linked worktree, without resolving links.
-func registeredGitFile(registration string) (string, error) {
-	data, err := fslink.ReadFile(filepath.Join(registration, "gitdir"))
-	if err != nil {
-		return "", err
-	}
-	target := strings.TrimSpace(string(data))
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(registration, target)
-	}
-	return target, nil
-}
-
 func removalRegistration(ctx context.Context, root, path string) (string, error) {
 	common, err := lifecycleCommonGitDir(ctx, root)
 	if err != nil {
@@ -597,12 +583,16 @@ func removalRegistration(ctx context.Context, root, path string) (string, error)
 			continue
 		}
 		registration := filepath.Join(common, "worktrees", entry.Name())
-		target, err := registeredGitFile(registration)
+		data, err := fslink.ReadFile(filepath.Join(registration, "gitdir"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return "", err
+		}
+		target := strings.TrimSpace(string(data))
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(registration, target)
 		}
 		// Resolve the checkout path before appending .git: when the checkout
 		// is gone, resolving its missing .git path cannot reach a linked parent.

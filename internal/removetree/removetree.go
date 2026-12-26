@@ -3,33 +3,31 @@
 package removetree
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 )
 
 // MakeWritable lets the owner write to every folder under root that the owner
-// can read and search, and reports whether it changed one. Another folder may
-// hold files that nobody could check before the deletion, so it stays closed.
-// MakeWritable does not follow links.
-func MakeWritable(root string) (changed bool, err error) {
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+// can read and search. It returns an error for a folder that the owner cannot
+// read, because nobody could check its files before the deletion. It does not
+// follow links.
+func MakeWritable(root string) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // Another process deleted it.
+		}
 		if err != nil || !entry.IsDir() {
 			return err
 		}
 		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		mode := info.Mode()
-		if mode.Perm()&0o700 != 0o500 {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		if err := os.Chmod(path, mode|0o200); err != nil {
+		if err != nil || info.Mode().Perm()&0o700 != 0o500 {
 			return err
 		}
-		changed = true
-		return nil
+		return os.Chmod(path, info.Mode()|0o200)
 	})
-	return changed, err
 }

@@ -556,9 +556,9 @@ type RemoveWorktreeOptions struct {
 	// when RemoveBranch is set. An empty Branch requires a detached worktree and
 	// makes RemoveBranch a no-op.
 	Branch string
-	// Force removes a worktree that has uncommitted changes, is locked,
-	// contains another worktree of the repository, or has lost its .git file, for example in an
-	// interrupted removal. Without Force, the removal of each is refused.
+	// Force removes a worktree that has uncommitted changes, is locked, or
+	// contains another worktree of the repository. Without Force, the removal of
+	// each is refused.
 	Force        bool
 	RemoveBranch bool
 	// Branches lists refs authorized for cleanup independently of Branch.
@@ -567,7 +567,7 @@ type RemoveWorktreeOptions struct {
 	// TeardownScript, when set, runs in the worktree before removal.
 	// Relative paths resolve against ProjectRoot and must stay inside the
 	// project tree. A non-zero exit aborts the removal. The hook is
-	// skipped when the worktree path or its .git file is already gone.
+	// skipped when the worktree path is already gone.
 	TeardownScript string
 	// WorktreeName is the display name exported to hook scripts; defaults
 	// to Branch.
@@ -628,16 +628,7 @@ func RemoveWorktreeFromDisk(
 	if statErr == nil && !info.IsDir() {
 		return RemoveWorktreeResult{}, fmt.Errorf("worktree path is not a directory: %s", path)
 	}
-	intact := pathExists
 	if pathExists {
-		if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
-			if !opts.Force {
-				return RemoveWorktreeResult{}, fmt.Errorf("worktree has no .git file, and its remaining files need force to remove: %s", path)
-			}
-			intact = false
-		}
-	}
-	if intact {
 		err = verifyRemovalTarget(ctx, root, path, branch)
 	} else {
 		err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
@@ -649,16 +640,8 @@ func RemoveWorktreeFromDisk(
 	if err != nil {
 		return RemoveWorktreeResult{}, err
 	}
-	if pathExists && !intact {
-		// Only the location still identifies this folder. A link that replaced
-		// one of its parents can lead to files that are not the worktree's.
-		gitFile, err := registeredGitFile(registration)
-		if err != nil {
-			return RemoveWorktreeResult{}, err
-		}
-		if !pathsEqualForGOOS(canonicalizePath(path), filepath.Dir(gitFile), runtime.GOOS) {
-			return RemoveWorktreeResult{}, fmt.Errorf("worktree path now leads to another folder: %s", path)
-		}
+	if pathWithinRoot(canonicalizePath(path), registration) {
+		return RemoveWorktreeResult{}, fmt.Errorf("worktree contains the repository itself: %s", path)
 	}
 	result := RemoveWorktreeResult{Remaining: RollbackResult{Path: path, Registration: registration}}
 	for _, removal := range branches {
@@ -668,13 +651,13 @@ func RemoveWorktreeFromDisk(
 	if !pathExists {
 		result.CheckoutRemoved, result.Remaining.Path = true, ""
 	}
-	if hookScript != "" && intact {
+	if hookScript != "" && pathExists {
 		if hookErr := runLifecycleHook(ctx, hookScript, root, path, branch, opts.WorktreeName, opts.HookEnvironmentPrefix); hookErr != nil {
 			return result, hookErr
 		}
 		result.HookRan, result.HookScript = true, hookScript
 	}
-	if intact {
+	if pathExists {
 		err = verifyRemovalTarget(ctx, root, path, branch)
 	} else {
 		err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
@@ -682,7 +665,7 @@ func RemoveWorktreeFromDisk(
 	if err != nil {
 		return result, err
 	}
-	if intact && !opts.Force {
+	if pathExists && !opts.Force {
 		if err := refuseNestedWorktree(ctx, root, path); err != nil {
 			return result, err
 		}
@@ -698,17 +681,15 @@ func RemoveWorktreeFromDisk(
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	if pathExists {
+		// Git drops the registration even when it cannot delete every folder.
+		if err := removetree.MakeWritable(path); err != nil {
+			return result, fmt.Errorf("prepare worktree folders for removal: %w", err)
+		}
+	}
 	// A removal that stops halfway leaves a folder that Git no longer accepts.
 	removeCtx, cancelRemove := context.WithTimeout(context.WithoutCancel(ctx), worktreeRemovalTimeout)
 	defer cancelRemove()
-	if pathExists && !intact {
-		// Git refuses a folder without a .git file, but not a missing folder.
-		_, _ = removetree.MakeWritable(path)
-		if err := os.RemoveAll(path); err != nil {
-			return result, fmt.Errorf("remove worktree files: %w", err)
-		}
-		pathExists = false
-	}
 	args := []string{"worktree", "remove"}
 	if opts.Force {
 		// Git requires force twice to remove a locked worktree.
@@ -724,13 +705,6 @@ func RemoveWorktreeFromDisk(
 	}
 	out, removeErr := runLifecycleGit(removeCtx, root, args...)
 	inspectErr := result.inspectRemovedArtifacts(path, registration)
-	if removeErr != nil && result.RegistrationRemoved && !result.CheckoutRemoved {
-		// Git accepted the removal, but read-only folders stopped it.
-		if changed, _ := removetree.MakeWritable(path); changed {
-			removeErr = os.RemoveAll(path)
-			inspectErr = result.inspectRemovedArtifacts(path, registration)
-		}
-	}
 	if removeErr != nil || inspectErr != nil {
 		return result, errors.Join(classifyWorktreeGitError(out, removeErr), inspectErr)
 	}
@@ -840,6 +814,10 @@ func verifyRemovalTargetRepository(ctx context.Context, root, path, expectedBran
 	if err := verifyRegisteredRemovalTarget(ctx, root, path, expectedBranch); err != nil {
 		return err
 	}
+	// Without this file, Git would look for a repository in the parent folders.
+	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("worktree has no .git file, so Git cannot check or remove its files; check and delete the folder yourself, then try again: %s", path)
+	}
 	rootCommon, err := lifecycleCommonGitDir(ctx, root)
 	if err != nil {
 		return err
@@ -857,8 +835,8 @@ func verifyRemovalTargetRepository(ctx context.Context, root, path, expectedBran
 }
 
 // refuseNestedWorktree returns an error when path contains the folder of
-// another worktree of the repository. Git does not look for one, and does not see its files when
-// the repository ignores the folder.
+// another worktree of the repository. Git does not look for one, and does not
+// see its files when the repository ignores the folder.
 func refuseNestedWorktree(ctx context.Context, root, path string) error {
 	out, err := runLifecycleGit(ctx, root, "worktree", "list", "--porcelain", "-z")
 	if err != nil {

@@ -517,37 +517,36 @@ func TestRemovalFinishesAfterCancellation(t *testing.T) {
 	assert.True(t, result.RegistrationRemoved)
 }
 
-func TestForceRemovesInterruptedRemoval(t *testing.T) {
+func TestForceKeepsFolderWithoutGitFile(t *testing.T) {
 	t.Parallel()
 	root := initLifecycleRepo(t)
-	parent := filepath.Join(t.TempDir(), "worktrees")
-	path := filepath.Join(parent, "checkout")
+	path := filepath.Join(t.TempDir(), "checkout")
 	lifecycleGit(t, root, "worktree", "add", "-b", "topic", path)
 	require.NoError(t, os.Remove(filepath.Join(path, ".git")))
-	opts := RemoveWorktreeOptions{ProjectRoot: root, Path: path, Branch: "topic", RemoveBranch: true, Runner: lifecycleTestRunner(t)}
+	opts := RemoveWorktreeOptions{ProjectRoot: root, Path: path, Branch: "topic", RemoveBranch: true, Force: true, Runner: lifecycleTestRunner(t)}
 	_, err := RemoveWorktreeFromDisk(t.Context(), opts)
-	require.ErrorContains(t, err, "need force")
+	require.ErrorContains(t, err, "no .git file")
 	assert.DirExists(t, path)
 
-	opts.Force = true
-	if runtime.GOOS != "windows" {
-		moved, other := parent+"-moved", t.TempDir()
-		require.NoError(t, os.Rename(parent, moved))
-		require.NoError(t, os.Mkdir(filepath.Join(other, "checkout"), 0o700))
-		require.NoError(t, os.Symlink(other, parent))
-		_, err = RemoveWorktreeFromDisk(t.Context(), opts)
-		require.ErrorContains(t, err, "leads to another folder")
-		assert.DirExists(t, filepath.Join(other, "checkout"))
-		require.NoError(t, os.Remove(parent))
-		require.NoError(t, os.Rename(moved, parent))
-	}
-
+	require.NoError(t, os.RemoveAll(path))
 	result, err := RemoveWorktreeFromDisk(t.Context(), opts)
 	require.NoError(t, err)
-	assert.True(t, result.CheckoutRemoved)
-	assert.True(t, result.RegistrationRemoved)
 	assert.Equal(t, []string{"topic"}, result.BranchesRemoved)
-	assert.NoDirExists(t, path)
+}
+
+func TestForceKeepsRepositoryInsideWorktree(t *testing.T) {
+	t.Parallel()
+	root := initLifecycleRepo(t)
+	path := filepath.Join(t.TempDir(), "checkout")
+	lifecycleGit(t, root, "worktree", "add", "-b", "topic", path)
+	inside := filepath.Join(path, "repo")
+	require.NoError(t, os.Rename(root, inside))
+	lifecycleGit(t, inside, "worktree", "repair", path)
+	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot: inside, Path: path, Branch: "topic", Force: true, Runner: lifecycleTestRunner(t),
+	})
+	require.ErrorContains(t, err, "contains the repository itself")
+	assert.DirExists(t, filepath.Join(inside, ".git", "objects"))
 }
 
 func TestRemovalDeletesReadOnlyFolders(t *testing.T) {
@@ -588,9 +587,15 @@ func TestRemovalKeepsUnreadableFolders(t *testing.T) {
 	require.NoError(t, os.WriteFile(work, []byte("not committed"), 0o600))
 	require.NoError(t, os.Chmod(closed, 0o100))
 	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
-	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
-		ProjectRoot: root, Path: path, Branch: "topic", Runner: lifecycleTestRunner(t),
-	})
-	require.Error(t, err)
-	assert.FileExists(t, work)
+	opts := RemoveWorktreeOptions{ProjectRoot: root, Path: path, Branch: "topic", Runner: lifecycleTestRunner(t)}
+	for _, opts.Force = range []bool{false, true} {
+		_, err := RemoveWorktreeFromDisk(t.Context(), opts)
+		require.Error(t, err)
+		assert.FileExists(t, work)
+	}
+
+	require.NoError(t, os.Chmod(closed, 0o700))
+	_, err := RemoveWorktreeFromDisk(t.Context(), opts)
+	require.NoError(t, err, "Git must still know the worktree")
+	assert.NoDirExists(t, path)
 }
