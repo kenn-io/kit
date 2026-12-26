@@ -402,16 +402,16 @@ func TestCreateLFS(t *testing.T) {
 			t.Cleanup(func() {
 				require.NoError(t, wt.Close(context.Background())) //nolint:usetesting // Cleanup runs after the test context is canceled.
 			})
-			var env, pull bool
+			var version, pull bool
 			for _, args := range starts()[before:] {
 				for i := 0; i+1 < len(args); i++ {
 					if args[i] == "lfs" {
-						env = env || args[i+1] == "env"
+						version = version || args[i+1] == "version"
 						pull = pull || args[i+1] == "pull"
 					}
 				}
 			}
-			require.Equal(t, name != "unmatched attributes", env)
+			require.Equal(t, name != "unmatched attributes", version)
 			require.Equal(t, name == "tracked file", pull)
 			if name == "tracked file" {
 				data, readErr := os.ReadFile(filepath.Join(wt.Dir, "data.bin"))
@@ -1024,12 +1024,17 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		require.NoError(t, err)
 
 		_, err = wt.CapturePatch(ctx)
-		require.ErrorContains(t, err, `new commits in submodule "libs/dep"`, "the commit exists only in this worktree")
+		require.ErrorContains(t, err, `new commit of submodule "libs/dep"`, "the commit exists only in this worktree")
 		_, _, err = runner.Run(ctx, subDir, nil, "push", "origin", "HEAD:refs/heads/advanced")
 		require.NoError(t, err)
 		patch, err := wt.CapturePatch(ctx)
 		require.NoError(t, err)
 		assert.Contains(t, patch, "Subproject commit")
+
+		_, _, err = runner.Run(ctx, wt.Dir, nil, "submodule", "deinit", "--force", "libs/dep")
+		require.NoError(t, err)
+		_, err = wt.CapturePatch(ctx)
+		require.ErrorContains(t, err, `new commit of submodule "libs/dep"`, "the commit can no longer be checked")
 	})
 
 	t.Run("existing gitlink without gitmodules", func(t *testing.T) {

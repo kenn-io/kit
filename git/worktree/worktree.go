@@ -174,13 +174,11 @@ func (w *Worktree) ResolveBaseSHA(ctx context.Context) string {
 // PullLFS runs git lfs pull. It does nothing when git-lfs is not available, so
 // the checkout then keeps LFS pointer files.
 func (w *Worktree) PullLFS(ctx context.Context) error {
-	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "env"); err != nil {
+	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "version"); err != nil {
 		return ctx.Err()
 	}
-	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "pull"); err != nil {
-		return fmt.Errorf("git lfs pull: %w", err)
-	}
-	return nil
+	_, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "pull")
+	return err
 }
 
 // InitSubmodules initializes submodules while limiting file:// protocol
@@ -583,14 +581,19 @@ func parseUntrackedEmbeddedRepos(statusOut []byte) []string {
 	return paths
 }
 
-// checkSubmoduleCommits returns an error naming submodules whose new commit is
-// only in this worktree. The patch would hold just the commit's ID.
+// checkSubmoduleCommits returns an error naming submodules whose new commit may
+// be only in this worktree. The patch would hold just the commit's ID.
 func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink) error {
 	var local []string
 	for _, link := range gitlinks {
 		dir := filepath.Join(w.Dir, filepath.FromSlash(link.path))
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
-			continue // Not checked out, so it holds no commits.
+			if link.added {
+				continue // Never checked out, so it holds no commits.
+			}
+			// Git can still have its commits, for example after a deinit.
+			local = append(local, link.path)
+			continue
 		}
 		out, err := w.runner.Output(ctx, dir, "rev-list", "--max-count=1", link.commit, "--not", "--remotes")
 		if err != nil {
@@ -601,7 +604,7 @@ func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink
 		}
 	}
 	if len(local) > 0 {
-		return fmt.Errorf("new commits in submodule %s are not on its remote and cannot be captured in a patch", formatQuotedPaths(local))
+		return fmt.Errorf("new commit of submodule %s was not found on a branch of its remote, and a patch cannot hold it", formatQuotedPaths(local))
 	}
 	return nil
 }
