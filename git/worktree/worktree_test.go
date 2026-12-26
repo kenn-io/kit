@@ -441,10 +441,13 @@ func TestCreateResolvesSymbolicRefs(t *testing.T) {
 
 func TestInitSubmodulesKeepsCredentialsOnParentServers(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	nested := gittest.NewRepoWithCommit(t)
+	dep := gittest.NewRepoWithCommit(t)
+	files := http.NewServeMux()
+	files.Handle("/nested/", http.StripPrefix("/nested/", http.FileServer(http.Dir(nested.GitDir))))
+	files.Handle("/dep/", http.StripPrefix("/dep/", http.FileServer(http.Dir(dep.GitDir))))
 	serve := func(private string) (*httptest.Server, *atomic.Bool) {
 		var gotCredentials atomic.Bool
-		files := http.FileServer(http.Dir(root))
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _, ok := r.BasicAuth()
 			if ok {
@@ -462,25 +465,18 @@ func TestInitSubmodulesKeepsCredentialsOnParentServers(t *testing.T) {
 	}
 	own, ownGot := serve("/")
 	other, otherGot := serve("/nested")
-	publish := func(repo *gittest.Repo, name string) {
-		bare := filepath.Join(root, name)
-		repo.Run("clone", "--bare", repo.Root, bare)
-		repo.Run("--git-dir="+bare, "update-server-info")
-	}
 	addSubmodule := func(repo *gittest.Repo, name, url, head string) {
 		repo.Run("config", "-f", ".gitmodules", "submodule."+name+".path", name)
 		repo.Run("config", "-f", ".gitmodules", "submodule."+name+".url", url)
 		repo.Run("update-index", "--add", "--cacheinfo", "160000,"+head+","+name)
 	}
 
-	nested := gittest.NewRepoWithCommit(t)
-	publish(nested, "nested")
-	dep := gittest.NewRepoWithCommit(t)
+	nested.Run("update-server-info")
 	addSubmodule(dep, "a-own", own.URL+"/nested", nested.Head())
 	addSubmodule(dep, "b-other", other.URL+"/nested", nested.Head())
 	dep.Run("add", ".gitmodules")
 	dep.Run("commit", "-m", "add nested submodules")
-	publish(dep, "dep")
+	dep.Run("update-server-info")
 	repo := gittest.NewRepoWithCommit(t)
 	addSubmodule(repo, "dep", other.URL+"/dep", dep.Head())
 	repo.Run("add", ".gitmodules")

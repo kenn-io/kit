@@ -165,7 +165,7 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("detect submodule protocol requirements: %w", err)
 	}
-	if err := w.submoduleUpdate(ctx, w.Dir, allowFileProtocol, false); err != nil {
+	if err := w.submoduleUpdate(ctx, allowFileProtocol); err != nil {
 		return err
 	}
 	paths, err := ListSubmodulePaths(ctx, w.runner, w.Dir)
@@ -183,7 +183,10 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 			}
 			return fmt.Errorf("inspect submodule %q: %w", subPath, err)
 		}
-		err := w.submoduleUpdate(ctx, subDir, false, true)
+		// Run it here and not in the submodule: basic auth goes to the servers in
+		// this repository's configuration, and a submodule's own remote comes from
+		// a tracked .gitmodules file.
+		err := w.submoduleUpdate(ctx, false, "--recursive", "--", ":(literal)"+filepath.ToSlash(subPath))
 		if err != nil && !IsFileProtocolError(err) {
 			return err
 		}
@@ -191,16 +194,13 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 	return nil
 }
 
-func (w *Worktree) submoduleUpdate(ctx context.Context, repoPath string, allowFileProtocol, recursive bool) error {
-	runner := diagnosticRunner(w.runner).WithCredentialServersFrom(w.Dir)
+func (w *Worktree) submoduleUpdate(ctx context.Context, allowFileProtocol bool, extraArgs ...string) error {
+	runner := diagnosticRunner(w.runner)
 	if allowFileProtocol {
 		runner = runner.WithConfig("protocol.file.allow", "always")
 	}
-	args := []string{"submodule", "update", "--init"}
-	if recursive {
-		args = append(args, "--recursive")
-	}
-	if _, _, err := runner.Run(ctx, repoPath, nil, args...); err != nil {
+	args := append([]string{"submodule", "update", "--init"}, extraArgs...)
+	if _, _, err := runner.Run(ctx, w.Dir, nil, args...); err != nil {
 		return fmt.Errorf("git submodule update: %w", err)
 	}
 	return nil
