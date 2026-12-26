@@ -38,7 +38,8 @@ func execVec(ctx context.Context, tx *sql.Tx, query string, args ...any) (sql.Re
 
 // warmRowLookup makes sqlite-vec prepare its row lookup on db's connection, so
 // that a longer query that reads stored vectors can be canceled safely; see
-// execVec. It has no effect on the other connections of a *sql.DB.
+// execVec. SQLite drops the lookup when the schema changes, for example in
+// EnsureGeneration on another connection, so only a transaction keeps it.
 func (s *Store[K, G]) warmRowLookup(ctx context.Context, db sqlquery.Queryer, ordinal int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -57,20 +58,20 @@ func (s *Store[K, G]) warmRowLookup(ctx context.Context, db sqlquery.Queryer, or
 }
 
 // queryCandidates runs a search statement of this store. An inner-product
-// search reads every stored vector, so it needs a warmed connection. The
+// search reads every stored vector, so it needs a warmed transaction. The
 // caller closes the rows and then calls release.
 func (s *Store[K, G]) queryCandidates(ctx context.Context, layout generationLayout, query string, args ...any) (rows *sql.Rows, release func(), err error) {
 	if layout.metric != vector.MetricInnerProduct {
 		rows, err = s.db.QueryContext(ctx, query, args...)
 		return rows, func() {}, err
 	}
-	conn, err := s.db.Conn(ctx)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, nil, err
 	}
-	release = func() { _ = conn.Close() }
-	if err = s.warmRowLookup(ctx, conn, layout.ordinal); err == nil {
-		rows, err = conn.QueryContext(ctx, query, args...)
+	release = func() { _ = tx.Rollback() }
+	if err = s.warmRowLookup(ctx, tx, layout.ordinal); err == nil {
+		rows, err = tx.QueryContext(ctx, query, args...)
 	}
 	if err != nil {
 		release()

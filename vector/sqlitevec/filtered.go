@@ -44,8 +44,8 @@ type FilteredQuery struct {
 //
 // Generation lookup and execution use the caller's handle, which can be one
 // transaction. Execute the returned query on the same handle. When its context
-// can be canceled, that handle must be a transaction or a *sql.Conn: canceling
-// the first vector lookup on another pooled connection can crash sqlite-vec.
+// can be canceled, that handle must be a transaction: canceling the first
+// vector lookup on another pooled connection can crash sqlite-vec.
 // Outer queries must specify their own ordering and preserve argument order.
 func (s *Store[K, G]) BuildFilteredQuery(ctx context.Context, db sqlquery.Queryer, gen G, query vector.Vector, q FilteredQuery) (sqlquery.Query, error) {
 	if q.ResultLimit <= 0 {

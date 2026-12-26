@@ -100,7 +100,7 @@ type CandidateQuery struct {
 // lookup and the returned query can share one transaction. It does not use
 // the store's own connection. Execute the returned query on the same handle.
 // For an inner-product generation with a cancelable context, that handle must
-// be a transaction or a *sql.Conn, for the reason given on BuildFilteredQuery.
+// be a transaction, for the reason given on BuildFilteredQuery.
 // A short result does not establish exhaustion; QueryGenerationWindow exposes
 // the raw boundary when a caller needs to expand the candidate window.
 func (s *Store[K, G]) BuildCandidateQuery(ctx context.Context, db sqlquery.Queryer, gen G, query vector.Vector, q CandidateQuery) (sqlquery.Query, error) {
