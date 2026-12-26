@@ -585,16 +585,18 @@ func TestRemovalKeepsUnreadableFolders(t *testing.T) {
 	require.NoError(t, os.Mkdir(closed, 0o700))
 	work := filepath.Join(closed, "work.txt")
 	require.NoError(t, os.WriteFile(work, []byte("not committed"), 0o600))
-	require.NoError(t, os.Chmod(closed, 0o100))
 	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
 	opts := RemoveWorktreeOptions{ProjectRoot: root, Path: path, Branch: "topic", Runner: lifecycleTestRunner(t)}
-	for _, opts.Force = range []bool{false, true} {
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("/closed/\n"), 0o600))
+	for _, mode := range []os.FileMode{0o100, 0o400} {
+		require.NoError(t, os.Chmod(closed, mode))
+		opts.Force = mode == 0o400
 		_, err := RemoveWorktreeFromDisk(t.Context(), opts)
 		require.Error(t, err)
-		assert.FileExists(t, work)
 	}
 
 	require.NoError(t, os.Chmod(closed, 0o700))
+	assert.FileExists(t, work)
 	_, err := RemoveWorktreeFromDisk(t.Context(), opts)
 	require.NoError(t, err, "Git must still know the worktree")
 	assert.NoDirExists(t, path)

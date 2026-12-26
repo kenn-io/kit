@@ -597,7 +597,8 @@ type RemoveWorktreeResult struct {
 // runs the optional teardown hook, removes the worktree (or prunes the
 // stale registration when the path is already gone), and optionally
 // deletes the branch. Once it starts to delete files, it finishes that step
-// even if ctx is canceled.
+// even if ctx is canceled. It never deletes a folder without a .git file, which
+// a killed removal can leave behind; it succeeds once that folder is gone.
 func RemoveWorktreeFromDisk(
 	ctx context.Context, opts RemoveWorktreeOptions,
 ) (RemoveWorktreeResult, error) {
@@ -678,14 +679,14 @@ func RemoveWorktreeFromDisk(
 			return result, fmt.Errorf("worktree contains modified or untracked files: %s", path)
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
 	if pathExists {
 		// Git drops the registration even when it cannot delete every folder.
 		if err := removetree.MakeWritable(path); err != nil {
 			return result, fmt.Errorf("prepare worktree folders for removal: %w", err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	// A removal that stops halfway leaves a folder that Git no longer accepts.
 	removeCtx, cancelRemove := context.WithTimeout(context.WithoutCancel(ctx), worktreeRemovalTimeout)
@@ -816,7 +817,7 @@ func verifyRemovalTargetRepository(ctx context.Context, root, path, expectedBran
 	}
 	// Without this file, Git would look for a repository in the parent folders.
 	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("worktree has no .git file, so Git cannot check or remove its files; check and delete the folder yourself, then try again: %s", path)
+		return fmt.Errorf("worktree has no .git file, so Git cannot check its files; an interrupted removal can cause this: %s", path)
 	}
 	rootCommon, err := lifecycleCommonGitDir(ctx, root)
 	if err != nil {
