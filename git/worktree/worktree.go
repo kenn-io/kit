@@ -588,9 +588,6 @@ func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink
 	for _, link := range gitlinks {
 		dir := filepath.Join(w.Dir, filepath.FromSlash(link.path))
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
-			if link.added {
-				continue // Never checked out, so it holds no commits.
-			}
 			// Git can still have its commits, for example after a deinit.
 			local = append(local, link.path)
 			continue
