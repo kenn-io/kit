@@ -138,6 +138,19 @@ func (r Runner) WithBasicAuthForURL(rawURL, username, password string) Runner {
 	return r
 }
 
+// WithCredentialServersFrom returns a copy of r that looks up the servers for
+// WithBasicAuth in the configuration of the repository at repoDir, whichever
+// directory a command runs in. Use it for commands inside a submodule, whose
+// own remote comes from a tracked .gitmodules file.
+func (r Runner) WithCredentialServersFrom(repoDir string) Runner {
+	if r.basicAuth != nil {
+		auth := *r.basicAuth
+		auth.configDir = repoDir
+		r.basicAuth = &auth
+	}
+	return r
+}
+
 // Command constructs a git command in dir.
 //
 // Command cannot be used with WithBasicAuth because callers would not have a
@@ -257,6 +270,8 @@ type basicAuth struct {
 	hasScope bool
 	username string
 	password string
+	// configDir replaces the command's directory when looking up servers.
+	configDir string
 }
 
 func parseCredentialScope(rawURL string) (protocol, host string, err error) {
@@ -323,6 +338,9 @@ func (r Runner) credentialScopes(ctx context.Context, dir string, args []string)
 	}
 	if command >= len(args) || args[command] == "credential" {
 		return nil, nil
+	}
+	if r.basicAuth != nil && r.basicAuth.configDir != "" {
+		dir = r.basicAuth.configDir
 	}
 	r.basicAuth = nil
 	r.StdoutLimit, r.StderrLimit = 0, 0 // The caller set them for its own command.

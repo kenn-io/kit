@@ -603,8 +603,8 @@ func TestCredentialScopes(t *testing.T) {
 }
 
 func TestGitErrorHidesURLCredentials(t *testing.T) {
-	err := &GitError{Args: []string{"ls-remote", "https://alice:secret/token@example.com/repo"}, Err: io.EOF, Stderr: "fatal: https://alice:secret/token@example.com/repo"}
-	require.EqualError(t, err, "git ls-remote https://xxxxx@example.com/repo: EOF: fatal: https://xxxxx@example.com/repo")
+	err := &GitError{Args: []string{"ls-remote", "https://alice:secret/token@example.com/repo"}, Err: io.EOF, Stderr: "fatal: https://bob:other/token@example.com/moved"}
+	require.EqualError(t, err, "git ls-remote https://xxxxx@example.com/repo: EOF: fatal: https://xxxxx@example.com/moved")
 	err = &GitError{Args: []string{"fetch", "origin"}, Err: ErrStderrLimitExceeded, Stderr: "fatal: unable to access 'https://alice:sec"}
 	assert.EqualError(t, err, "git fetch origin: git stderr limit exceeded: fatal: unable to access 'https://xxxxx")
 }

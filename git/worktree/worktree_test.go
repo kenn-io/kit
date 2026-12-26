@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -434,6 +437,62 @@ func TestCreateResolvesSymbolicRefs(t *testing.T) {
 		return slices.Contains(args, "rev-parse")
 	}))
 	require.NoError(t, wt.Close(t.Context()))
+}
+
+func TestInitSubmodulesKeepsCredentialsOnParentServers(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	serve := func(private string) (*httptest.Server, *atomic.Bool) {
+		var gotCredentials atomic.Bool
+		files := http.FileServer(http.Dir(root))
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, ok := r.BasicAuth()
+			if ok {
+				gotCredentials.Store(true)
+			}
+			if !ok && strings.HasPrefix(r.URL.Path, private) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			files.ServeHTTP(w, r)
+		}))
+		t.Cleanup(server.Close)
+		return server, &gotCredentials
+	}
+	own, ownGot := serve("/")
+	other, otherGot := serve("/nested")
+	publish := func(repo *gittest.Repo, name string) {
+		bare := filepath.Join(root, name)
+		repo.Run("clone", "--bare", repo.Root, bare)
+		repo.Run("--git-dir="+bare, "update-server-info")
+	}
+	addSubmodule := func(repo *gittest.Repo, name, url, head string) {
+		repo.Run("config", "-f", ".gitmodules", "submodule."+name+".path", name)
+		repo.Run("config", "-f", ".gitmodules", "submodule."+name+".url", url)
+		repo.Run("update-index", "--add", "--cacheinfo", "160000,"+head+","+name)
+	}
+
+	nested := gittest.NewRepoWithCommit(t)
+	publish(nested, "nested")
+	dep := gittest.NewRepoWithCommit(t)
+	addSubmodule(dep, "a-own", own.URL+"/nested", nested.Head())
+	addSubmodule(dep, "b-other", other.URL+"/nested", nested.Head())
+	dep.Run("add", ".gitmodules")
+	dep.Run("commit", "-m", "add nested submodules")
+	publish(dep, "dep")
+	repo := gittest.NewRepoWithCommit(t)
+	addSubmodule(repo, "dep", other.URL+"/dep", dep.Head())
+	repo.Run("add", ".gitmodules")
+	repo.Run("commit", "-m", "add submodule")
+	repo.Run("remote", "add", "origin", own.URL+"/repo")
+
+	_, err := Create(t.Context(), repo.Root, "HEAD", Options{
+		ParentDir: t.TempDir(), InitSubmodules: true, Runner: gitcmd.New().WithBasicAuth("alice", "secret-token"),
+	})
+	require.ErrorContains(t, err, "b-other")
+	assert.True(t, ownGot.Load(), "the parent's server must get the credentials for a nested submodule")
+	assert.False(t, otherGot.Load(), "a server that only .gitmodules names must not get the credentials")
 }
 
 func TestListSubmodulePathsPreservesLiteralNamesWithoutShellExpansion(t *testing.T) {

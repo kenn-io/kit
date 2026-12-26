@@ -192,7 +192,7 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 }
 
 func (w *Worktree) submoduleUpdate(ctx context.Context, repoPath string, allowFileProtocol, recursive bool) error {
-	runner := diagnosticRunner(w.runner)
+	runner := diagnosticRunner(w.runner).WithCredentialServersFrom(w.Dir)
 	if allowFileProtocol {
 		runner = runner.WithConfig("protocol.file.allow", "always")
 	}
