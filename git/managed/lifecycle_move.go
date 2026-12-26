@@ -77,6 +77,10 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	if err = verifyRemovalTargetRepository(ctx, root, source, branch); err != nil {
 		return empty, err
 	}
+	// Git would keep the old path of a worktree inside this one.
+	if err = refuseNestedWorktree(ctx, root, source); err != nil {
+		return empty, err
+	}
 	isolated, err := worktreeIsIsolated(ctx, source)
 	if err != nil {
 		return empty, err
