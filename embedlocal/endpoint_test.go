@@ -417,6 +417,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	_ = os.Setenv("LLAMA_CACHE", "test-only")
 	os.Exit(m.Run())
 }
 
@@ -473,6 +474,14 @@ func runServer(args []string) int {
 	mux := http.NewServeMux()
 	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: Version}))
 	stop := make(chan struct{})
+	mux.HandleFunc("GET /v1/fixture", func(w http.ResponseWriter, r *http.Request) {
+		path, err := fixtureModel(r.URL.Query().Get("model"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprint(w, path)
+	})
 	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		w.(http.Flusher).Flush()

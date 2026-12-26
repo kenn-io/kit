@@ -5,6 +5,10 @@
 // Hugging Face cache (at install for Nomic, Granite 30M, and Nemotron 3.5 8B
 // when selected, or on first use for other models) or loaded directly from a
 // local GGUF file or Ollama store. Face models use pinned ONNX downloads.
+// Install and Endpoint keep search and image chat GGUFs in DataDir/hf,
+// including snapshots from the default Hugging Face cache. A server run
+// by hand uses that cache unless given Installation.Environ or an explicit
+// LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or HF_HOME.
 // Set SourceDir to install completely offline from a local directory
 // containing the pinned upstream files.
 package embedlocal
@@ -80,6 +84,10 @@ type Installation struct {
 	// Its zero value means the host needs no separate pack.
 	GPUPack GPUPackResult
 }
+
+// Environ returns the environment for running Executable, or nil to inherit
+// the caller's model directory settings. Assign it to exec.Cmd.Env.
+func (i Installation) Environ() []string { return modelEnv(i.DataDir) }
 
 // GPUPackResult reports installation, not which engine a running model uses.
 // When Err is set the base installation is still usable.
@@ -166,26 +174,31 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	return installWithHooks(ctx, opts, client, resolveBundle, assets, defaultPackPlanner(opts.Model), nil)
 }
 
-// textModelMissing reports whether the text model ref still needs downloading.
-// Without a ready bundle it always does; otherwise the installed server looks
-// for it offline. A canceled ctx is an error, and so is exit status 2, which
-// kennembed uses for usage and configuration errors.
-func textModelMissing(
-	ctx context.Context,
-	resolve func(ctx context.Context, executable, ref string, offline bool) error,
-	ready bool,
-	executable, ref string,
-) (bool, error) {
+type modelResolver func(ctx context.Context, executable, ref string, offline bool, env []string) error
+
+// Inspect can count an old copy without writing. Install must have made it
+// available to the server before it can report success.
+func textModelMissing(ctx context.Context, resolve modelResolver, ready bool, inst Installation, ref string, carryErr error) (bool, error) {
 	if !ready {
 		return true, nil
 	}
-	if err := resolve(ctx, executable, ref, true); err != nil {
+	env := inst.Environ()
+	for _, probe := range [][]string{env, nil} {
+		err := resolve(ctx, inst.Executable, ref, true, probe)
+		if err == nil {
+			if probe == nil && env != nil {
+				return false, carryErr
+			}
+			return false, nil
+		}
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
 			return false, err
 		}
-		return true, ctx.Err()
+		if ctx.Err() != nil || probe == nil || !canReuseOld(inst.DataDir, ref) {
+			break
+		}
 	}
-	return false, nil
+	return true, ctx.Err()
 }
 
 func installWithPackPlanner(
@@ -206,7 +219,7 @@ func installWithHooks(
 	resolveBundle func() (embedassets.Bundle, error),
 	assets []embedassets.Asset,
 	planPacks func(context.Context, string) (packPlan, error),
-	prefetchModel func(ctx context.Context, executable, ref string, offline bool) error,
+	prefetchModel modelResolver,
 ) (Installation, error) {
 	if opts.DataDir == "" {
 		return Installation{}, errors.New("install embeddings: DataDir is required")
@@ -288,10 +301,18 @@ func installWithHooks(
 			return Installation{}, err
 		}
 	}
+	carryErr := keepModels(ctx, dir)
+	if ctx.Err() != nil {
+		return Installation{}, ctx.Err()
+	}
+	// A model added during the scan may only resolve in the old folder.
+	if carryErr == nil {
+		carryErr = errors.New("install embeddings: model still available only in the old Hugging Face cache")
+	}
 	prefetchRef := prefetchModelRef(opts)
 	needPrefetch := false
 	if prefetchModel != nil && prefetchRef != "" {
-		needPrefetch, err = textModelMissing(ctx, prefetchModel, ready, result.Executable, prefetchRef)
+		needPrefetch, err = textModelMissing(ctx, prefetchModel, ready, result, prefetchRef, carryErr)
 		if err != nil {
 			return Installation{}, err
 		}
@@ -539,16 +560,14 @@ func installWithHooks(
 		// On a fresh install the bundle was not yet available for the initial
 		// offline check; re-check offline before downloading in case the HF
 		// cache already holds the model.
-		alreadyCached := false
 		if !ready {
-			if err := prefetchModel(ctx, result.Executable, prefetchRef, true); err == nil {
-				alreadyCached = true
-			} else if ctx.Err() != nil {
-				return Installation{}, ctx.Err()
+			needPrefetch, err = textModelMissing(ctx, prefetchModel, true, result, prefetchRef, carryErr)
+			if err != nil {
+				return Installation{}, err
 			}
 		}
-		if !alreadyCached {
-			if err := prefetchModel(ctx, result.Executable, prefetchRef, false); err != nil {
+		if needPrefetch {
+			if err := prefetchModel(ctx, result.Executable, prefetchRef, false, result.Environ()); err != nil {
 				return Installation{}, err
 			}
 		}
@@ -598,7 +617,7 @@ func prefetchDownloadBytes(ref string) int64 {
 	return info.DownloadBytes
 }
 
-func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {
+func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool, env []string) error {
 	args := []string{"--resolve-model", ref}
 	if offline {
 		args = append(args, "--offline")
@@ -610,6 +629,7 @@ func resolveModelSubprocess(ctx context.Context, executable, ref string, offline
 		}
 	}
 	cmd := consolewindow.CommandContext(ctx, exe, args...)
+	cmd.Env = env
 	if filepath.IsAbs(exe) {
 		cmd.Dir = filepath.Dir(exe)
 	} else {

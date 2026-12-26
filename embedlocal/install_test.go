@@ -1051,6 +1051,13 @@ func runResolveModelHelper(args []string) int {
 		fmt.Fprintln(os.Stderr, "kennembed.toml: unknown key")
 		return 2
 	}
+	if report := os.Getenv("KIT_MODEL_REPORT"); report != "" {
+		path, err := fixtureModel(*ref)
+		if err != nil || os.WriteFile(report, []byte(path), 0o600) != nil {
+			return 1
+		}
+		return 0
+	}
 	cacheDir := os.Getenv("KIT_EMBEDLOCAL_TEST_CACHE")
 	if cacheDir == "" {
 		fmt.Fprintln(os.Stderr, "KIT_EMBEDLOCAL_TEST_CACHE is required")
@@ -1322,7 +1329,7 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 		}
 		var confirms []int64
 		var prefetches []string
-		prefetch := func(_ context.Context, exe, ref string, offline bool) error {
+		prefetch := func(_ context.Context, exe, ref string, offline bool, _ []string) error {
 			assert.FileExists(t, exe)
 			prefetches = append(prefetches, fmt.Sprintf("%s offline=%t", ref, offline))
 			if offline {
@@ -1391,7 +1398,7 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 					}
 				}
 				prefetchCalled := false
-				_, err := installWithHooks(t.Context(), opts, client, bundle, nil, nil, func(context.Context, string, string, bool) error {
+				_, err := installWithHooks(t.Context(), opts, client, bundle, nil, nil, func(context.Context, string, string, bool, []string) error {
 					prefetchCalled = true
 					return errors.New("prefetch must not be called")
 				})

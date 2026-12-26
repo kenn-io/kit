@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T13:54:42Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-26T22:08:17Z" }
 ---
 
 # Installing the local embedding server
@@ -84,7 +84,7 @@ Text embeddings run on `llama.cpp` (`b13171`) on every engine (CUDA, Metal, Vulk
 Clients name a text model in the `model` field of `/v1/embeddings` or `/v1/embed`, in one of four ways:
 
 1. **Default aliases:** `nomic-embed-text`, `nomic-embed-text:latest`, and `nomic-embed-text:v1.5` always resolve to `nomic-ai/nomic-embed-text-v1.5-GGUF:F16`. No setting changes what they mean, so two clients that send the same name get vectors from the same model. To use another model, name it in the request, or set a default model (below).
-2. **Hugging Face reference (`<user>/<repo>[:quant]`):** Resolved and downloaded through `llama.cpp`'s own `libllama-common` downloader (`common/download.h` and `common/hf-cache.h` at `b13171`) via a small C shim library (`libkennembed-hf`) shipped beside `libllama`. Behavior—quant tag resolution, default quant selection, split GGUFs, SHA-256 verification, and cache layout—matches `llama-server -hf` identically. A model fetched by `llama-server -hf X` is found offline by `kennembed`, and vice versa.
+2. **Hugging Face reference (`<user>/<repo>[:quant]`):** Resolved and downloaded through `llama.cpp`'s own `libllama-common` downloader (`common/download.h` and `common/hf-cache.h` at `b13171`) via a small C shim library (`libkennembed-hf`) shipped beside `libllama`. Behavior—quant tag resolution, default quant selection, split GGUFs, SHA-256 verification, and cache layout—matches `llama-server -hf` identically. Both programs can reuse a download when they use the same model directory.
 3. **Local file path (any extension or extensionless):** Any file path on disk (for example `/models/model.gguf`, a split GGUF first shard `model-00001-of-00002.gguf`, or an extensionless Ollama blob `blobs/sha256-<hex>`). Files are identified by the 4-byte `GGUF` magic header rather than by filename extension; non-GGUF files are rejected with a clear error. On Windows, network share paths (`\\server\share\...`, `//server/share/...`) are refused with HTTP 400 before any file access, so a request cannot make the server send your Windows credentials to another machine; copy the model to a local disk instead. Local paths bypass the Hugging Face shim completely and require no network.
 4. **Ollama local store (`ollama:<name>[:tag]`):** Resolves models straight from Ollama's local store, read-only and in place, with no running Ollama server required. Follows Ollama's manifest and name parsing rules (default registry `registry.ollama.ai`, default namespace `library`, implicit `:latest` tag, `hf.co/...` names, `manifests-v2` and legacy `manifests`, `application/vnd.ollama.image.model` layer, and `blobs/sha256-<hex>`). Reads `OLLAMA_MODELS` and defaults to `~/.ollama/models`. Ollama's Linux service runs as its own user and stores models in `/usr/share/ollama/.ollama/models`; set `OLLAMA_MODELS` to that folder for `kennembed`, and make sure your user can read it. `kennembed` never writes to, locks, or copies into Ollama's store. Non-GGUF model layers (such as safetensors or MLX weights) are rejected with a clear error.
 
@@ -193,12 +193,16 @@ Kit’s Go client automatically waits and retries when local Kennembed is busy. 
 
 ### Hugging Face environment variables
 
+Apps using `embedlocal` store models in `~/.kenn/embeddings/hf` (or `DataDir/hf`) so clearing the system cache leaves search available offline. If you set `LLAMA_CACHE`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `HF_HOME`, apps keep using your chosen folder instead.
+
+Without an override, installation and server startup reuse referenced snapshots from the default Hugging Face cache under `XDG_CACHE_HOME` or `~/.cache`. They hard-link or copy all GGUF files in snapshots with pooling metadata and in the image chat model's snapshots. The original files stay in place. A server you start by hand keeps the default cache. To use the app's models, set `LLAMA_CACHE` to the same `hf` directory or assign `installation.Environ()` to `exec.Cmd.Env` in Go.
+
 For Hugging Face references resolved through `libllama-common` (`b13171`), `kennembed` passes `llama.cpp`'s own environment variables through unchanged:
 
 - **Cache directory** (`common/hf-cache.cpp` `hf_cache::get_cache_directory()`): checked in order `LLAMA_CACHE`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, `HF_HOME` (`$HF_HOME/hub`), `XDG_CACHE_HOME` (`$XDG_CACHE_HOME/huggingface/hub`), falling back to `~/.cache/huggingface/hub` (`%USERPROFILE%\.cache\huggingface\hub` on Windows).
 - **Endpoint / mirror override** (`common/download.cpp` `get_model_endpoint()`): `MODEL_ENDPOINT`, falling back to `HF_ENDPOINT` (defaults to `https://huggingface.co/`).
 - **Authentication** (`common/arg.cpp` / `hfshim.cpp`): `HF_TOKEN`.
-- **Offline mode** (`common/download.cpp` / `hfshim.cpp`): `LLAMA_ARG_OFFLINE=1` (or `true`/`yes`/`on`). Already-cached models in `LLAMA_CACHE` or the Hugging Face hub cache also resolve offline first before any network check.
+- **Offline mode** (`common/download.cpp` / `hfshim.cpp`): `LLAMA_ARG_OFFLINE=1` (or `true`/`yes`/`on`). Kennembed checks only the selected model directory before trying the network.
 
 ## Offline installation (behind a firewall)
 
