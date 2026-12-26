@@ -12,6 +12,8 @@ import (
 
 func TestConvert(t *testing.T) {
 	const svg = "<svg><desc><template></template></desc></svg>"
+	tenMarks := strings.Repeat("> ", 10)
+	fourQuotes := strings.Repeat("<blockquote>", 4)
 	for _, tt := range []struct{ name, source, want string }{
 		{"SVG labels", "<svg><text>Revenue</text><text>Churn</text></svg>", "Revenue Churn"},
 		{"empty SVG label", "un<svg><text/></svg>do", "undo"},
@@ -34,6 +36,8 @@ func TestConvert(t *testing.T) {
 		{"quoted paragraphs", "before<blockquote><p>one</p><p>two</p></blockquote>after", "before\n\n> one\n> \n> two\n\nafter"},
 		{"quoted leading breaks", "<blockquote><pre><br>old</pre></blockquote>", "> \n> old"},
 		{"empty quote", "one<blockquote> </blockquote>two", "one\ntwo"},
+		{"closing deep quotes", strings.Repeat("<blockquote>", 12) + "in" + strings.Repeat("</blockquote>", 11) + "mid</blockquote>out", tenMarks + "in\n> mid\nout"},
+		{"deep quotes across tables", strings.Repeat(fourQuotes+"<table><tr><td>", 2) + fourQuotes + "c", tenMarks + "c"},
 		{"cells", "<table><tr><td><p>a</p><p>b</p></td> <td><p>c</p></td></tr></table>", "a\n\nb\tc"},
 		{"quoted table cells", "<blockquote><table><tr><td><blockquote>c</blockquote><td><p>a</p><p>b</p></table></blockquote>", "> > c\ta\n> \n> b"},
 		{"empty cells", "<table><tr><td><td>B<td><td>D<tr><td><td>E</table>", "\tB\t\tD\n\tE"},
