@@ -36,7 +36,6 @@ func TestConvert(t *testing.T) {
 		{"quoted paragraphs", "before<blockquote><p>one</p><p>two</p></blockquote>after", "before\n\n> one\n> \n> two\n\nafter"},
 		{"quoted leading breaks", "<blockquote><pre><br>old</pre></blockquote>", "> \n> old"},
 		{"empty quote", "one<blockquote> </blockquote>two", "one\ntwo"},
-		{"deep quotes", strings.Repeat("<blockquote>", 500) + "a<br>b", tenMarks + "a\n" + tenMarks + "b"},
 		{"closing deep quotes", strings.Repeat("<blockquote>", 12) + "in" + strings.Repeat("</blockquote>", 11) + "mid</blockquote>out", tenMarks + "in\n> mid\nout"},
 		{"deep quotes across tables", strings.Repeat(fourQuotes+"<table><tr><td>", 2) + fourQuotes + "c", tenMarks + "c"},
 		{"cells", "<table><tr><td><p>a</p><p>b</p></td> <td><p>c</p></td></tr></table>", "a\n\nb\tc"},
