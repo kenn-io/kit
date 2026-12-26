@@ -2429,3 +2429,43 @@ func TestFetchAndDownloadEnforceSizeBounds(t *testing.T) {
 	_, err = client.downloadFile(t.Context(), srv.URL+"/asset", filepath.Join(t.TempDir(), "asset"), 0, false, nil)
 	require.ErrorContains(t, err, "maximum allowed size")
 }
+
+func TestDefaultClientLimitsOnlySilenceDuringDownload(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pause time.Duration
+		err   string
+	}{
+		"slow":    {pause: 20 * time.Second},
+		"stalled": {pause: time.Hour, err: "no data received for 30s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					for range 4 {
+						_, _ = io.WriteString(w, "data")
+						_ = http.NewResponseController(w).Flush()
+						select {
+						case <-time.After(tc.pause):
+						case <-r.Context().Done():
+							return
+						}
+					}
+				}))
+				original := http.DefaultTransport
+				http.DefaultTransport = server.Client().Transport
+				defer func() { http.DefaultTransport = original }()
+
+				dest := filepath.Join(t.TempDir(), "asset")
+				_, err := (Client{}).downloadFile(t.Context(), server.URL, dest, 0, false, nil)
+				if tc.err != "" {
+					require.ErrorContains(t, err, tc.err)
+					return
+				}
+				require.NoError(t, err)
+				data, err := os.ReadFile(dest)
+				require.NoError(t, err)
+				assert.Equal(t, strings.Repeat("data", 4), string(data))
+			})
+		})
+	}
+}
