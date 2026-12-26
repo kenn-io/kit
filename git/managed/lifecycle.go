@@ -557,7 +557,7 @@ type RemoveWorktreeOptions struct {
 	// makes RemoveBranch a no-op.
 	Branch string
 	// Force removes a worktree that has uncommitted changes, is locked,
-	// contains another worktree, or has lost its .git file, for example in an
+	// contains another worktree of the repository, or has lost its .git file, for example in an
 	// interrupted removal. Without Force, the removal of each is refused.
 	Force        bool
 	RemoveBranch bool
@@ -857,7 +857,7 @@ func verifyRemovalTargetRepository(ctx context.Context, root, path, expectedBran
 }
 
 // refuseNestedWorktree returns an error when path contains the folder of
-// another worktree. Git does not look for one, and does not see its files when
+// another worktree of the repository. Git does not look for one, and does not see its files when
 // the repository ignores the folder.
 func refuseNestedWorktree(ctx context.Context, root, path string) error {
 	out, err := runLifecycleGit(ctx, root, "worktree", "list", "--porcelain", "-z")

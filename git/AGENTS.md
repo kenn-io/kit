@@ -100,9 +100,11 @@ specific application or forge workflow.
   policy. Capture evidence after confirmed success with a bounded context
   independent of caller cancellation, then report cancellation and apply cleanup.
   A failed or unknown process outcome grants no cleanup authority.
-- Removal without `Force` never deletes uncommitted work, also when Git's own
-  check misses it: another worktree inside the folder, or untracked files that
-  `status.showUntrackedFiles` hides. Once files are being deleted, the caller's
+- Removal without `Force` refuses two kinds of uncommitted work that Git's own
+  check misses: another worktree of the repository inside the folder, and
+  untracked files that `status.showUntrackedFiles` hides. Other content of
+  ignored folders is disposable, as in Git, including clones and worktrees of
+  other repositories; finding those would need a walk of every folder. Once files are being deleted, the caller's
   cancellation no longer applies, because Git rejects a half-deleted worktree.
 - Isolated creation disables configured Git hooks with command-scoped settings
   before creating refs, then persists those settings in the new worktree.
