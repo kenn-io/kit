@@ -79,7 +79,7 @@ func keepModels(ctx context.Context, dir string) error {
 			return ctx.Err()
 		}
 		name := entry.Name()
-		if strings.HasPrefix(name, "models--") && (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0) {
+		if strings.HasPrefix(name, "models--") {
 			if err := keepRepo(ctx, filepath.Join(old, name), filepath.Join(dir, "hf", name)); err != nil {
 				failures = append(failures, fmt.Errorf("keep %s: %w", name, err))
 			}
@@ -98,32 +98,20 @@ func keepRepo(ctx context.Context, src, dst string) error {
 	}
 	publish := make(map[string][]byte)
 	for _, ref := range refs {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if ref.IsDir() {
-			continue
-		}
 		data, err := os.ReadFile(filepath.Join(src, "refs", ref.Name()))
 		if err != nil {
 			continue // llama.cpp skips unreadable refs.
 		}
 		commit := strings.TrimSpace(string(data))
-		if !filepath.IsLocal(commit) || filepath.Base(commit) != commit || commit == "." {
+		if !filepath.IsLocal(commit) {
 			continue
 		}
 		snapshot := filepath.Join("snapshots", commit)
 		files, err := modelFiles(ctx, filepath.Join(src, snapshot), filepath.Base(src) == modelFolder(VisionModel))
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			continue
 		}
 		for name, target := range files {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			path := filepath.Join(dst, snapshot, name)
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				return err
@@ -141,9 +129,6 @@ func keepRepo(ctx context.Context, src, dst string) error {
 		}
 	}
 	for name, data := range publish {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		if err := os.MkdirAll(filepath.Join(dst, "refs"), 0o700); err != nil {
 			return err
 		}
@@ -158,9 +143,6 @@ func keepRepo(ctx context.Context, src, dst string) error {
 func modelFiles(ctx context.Context, root string, keep bool) (map[string]string, error) {
 	files := make(map[string]string)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		if err != nil || ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
@@ -169,11 +151,7 @@ func modelFiles(ctx context.Context, root string, keep bool) (map[string]string,
 		}
 		target, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			return nil // A broken link must not hide other files in the snapshot.
-		}
-		info, err := os.Stat(target)
-		if err != nil || !info.Mode().IsRegular() {
-			return err
+			return nil //nolint:nilerr // A broken link must not hide other files in the snapshot.
 		}
 		files[strings.TrimPrefix(path, root+string(filepath.Separator))] = target
 		if !keep {
@@ -224,7 +202,7 @@ func copyModel(ctx context.Context, src, dst string) error {
 	}
 	defer os.Remove(tmp.Name())
 	_, err = io.Copy(tmp, &contextio.Reader{Context: ctx, Reader: f})
-	if err := errors.Join(err, tmp.Close(), ctx.Err()); err != nil {
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
 	if err := atomicfile.PublishNoReplace(tmp.Name(), dst); !errors.Is(err, fs.ErrExist) {

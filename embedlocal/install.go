@@ -313,10 +313,6 @@ func installWithHooks(
 	if ctx.Err() != nil {
 		return Installation{}, ctx.Err()
 	}
-	// A model added during the scan may only resolve in the old folder.
-	if carryErr == nil {
-		carryErr = errors.New("install embeddings: model still available only in the old Hugging Face cache")
-	}
 	prefetchRef := prefetchModelRef(opts)
 	needPrefetch := false
 	if prefetchModel != nil && prefetchRef != "" {
@@ -594,9 +590,6 @@ func downloadModel(ctx context.Context, resolve modelResolver, inst Installation
 	}
 	// Other repositories can fail to copy. Check the requested model directly.
 	_ = keepModels(ctx, inst.DataDir)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	missing, err := probeModel(ctx, resolve, inst, ref, env)
 	if err != nil || !missing {
 		return err
