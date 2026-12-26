@@ -219,6 +219,36 @@ func TestModelCacheSnapshots(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dst, "models--Qwen--Qwen3-VL-2B-Instruct-GGUF/snapshots/abc/model.gguf"))
 }
 
+func TestModelCacheLinkedSnapshot(t *testing.T) {
+	old := isolateHub(t)
+	dir := t.TempDir()
+	repo := filepath.Join(old, graniteRepo)
+	hubFile(t, repo, "refs/main", "abc")
+	hubFile(t, repo, "snapshots/real/model.gguf", "bert.pooling_type")
+	err := os.Symlink(filepath.Join(repo, "snapshots/real"), filepath.Join(repo, "snapshots/abc"))
+	if err != nil && runtime.GOOS == "windows" {
+		t.Skip(err)
+	}
+	require.NoError(t, err)
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "snapshots/abc/model.gguf"))
+	assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "refs/main"))
+}
+
+func TestModelCacheUnreadableSibling(t *testing.T) {
+	old := isolateHub(t)
+	dir := t.TempDir()
+	hubModel(t, old, graniteRepo, "bert.pooling_type")
+	path := hubFile(t, filepath.Join(old, graniteRepo), "snapshots/abc/first.gguf", "other")
+	require.NoError(t, os.Chmod(path, 0))
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("file remains readable")
+	}
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "snapshots/abc/model.gguf"))
+	assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "refs/main"))
+}
+
 func TestModelCacheOverrides(t *testing.T) {
 	old := isolateHub(t)
 	hubModel(t, old, graniteRepo, ".pooling_type")

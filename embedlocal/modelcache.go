@@ -142,7 +142,7 @@ func keepRepo(ctx context.Context, src, dst string) error {
 // Keep every shard and quantization when one file identifies the snapshot.
 func modelFiles(ctx context.Context, root string, keep bool) (map[string]string, error) {
 	files := make(map[string]string)
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root+string(filepath.Separator), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
@@ -155,9 +155,9 @@ func modelFiles(ctx context.Context, root string, keep bool) (map[string]string,
 		}
 		files[strings.TrimPrefix(path, root+string(filepath.Separator))] = target
 		if !keep {
-			keep, err = hasPooling(ctx, target)
+			keep, _ = hasPooling(ctx, target)
 		}
-		return err
+		return ctx.Err()
 	})
 	if !keep {
 		return nil, err
