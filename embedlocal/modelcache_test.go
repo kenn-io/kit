@@ -245,8 +245,22 @@ func TestModelCacheUnreadableSibling(t *testing.T) {
 		t.Skip("file remains readable")
 	}
 	require.NoError(t, keepModels(t.Context(), dir))
+	assert.NoFileExists(t, filepath.Join(dir, "hf", graniteRepo, "snapshots/abc/first.gguf"))
 	assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "snapshots/abc/model.gguf"))
 	assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "refs/main"))
+	t.Run("copy", func(t *testing.T) {
+		dir, err := os.MkdirTemp("/dev/shm", "model-cache-*") //nolint:usetesting // Needs another filesystem.
+		if err != nil {
+			t.Skip("no shared memory filesystem", err)
+		}
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+		if os.Link(path, filepath.Join(dir, "probe")) == nil {
+			t.Skip("hard links work across these folders")
+		}
+		require.NoError(t, keepModels(t.Context(), dir))
+		assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "snapshots/abc/model.gguf"))
+		assert.FileExists(t, filepath.Join(dir, "hf", graniteRepo, "refs/main"))
+	})
 }
 
 func TestModelCacheOverrides(t *testing.T) {

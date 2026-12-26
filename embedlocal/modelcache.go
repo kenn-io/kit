@@ -149,9 +149,9 @@ func modelFiles(ctx context.Context, root string, keep bool) (map[string]string,
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(path), ".gguf") {
 			return nil
 		}
-		target, err := filepath.EvalSymlinks(path)
+		target, err := readableTarget(path)
 		if err != nil {
-			return nil //nolint:nilerr // A broken link must not hide other files in the snapshot.
+			return nil //nolint:nilerr // A broken or unreadable file must not hide other files in the snapshot.
 		}
 		files[strings.TrimPrefix(path, root+string(filepath.Separator))] = target
 		if !keep {
@@ -163,6 +163,18 @@ func modelFiles(ctx context.Context, root string, keep bool) (map[string]string,
 		return nil, err
 	}
 	return files, err
+}
+
+func readableTarget(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		return "", err
+	}
+	return target, f.Close()
 }
 
 func hasPooling(ctx context.Context, path string) (bool, error) {
