@@ -475,7 +475,7 @@ func runServer(args []string) int {
 	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: Version}))
 	stop := make(chan struct{})
 	mux.HandleFunc("GET /v1/fixture", func(w http.ResponseWriter, r *http.Request) {
-		path, err := fixtureModel(r.URL.Query().Get("model"))
+		path, err := fixtureModel(r.URL.Query().Get("model"), true)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return

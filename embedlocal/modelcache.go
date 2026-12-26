@@ -79,7 +79,7 @@ func keepModels(ctx context.Context, dir string) error {
 			return ctx.Err()
 		}
 		name := entry.Name()
-		if entry.IsDir() && strings.HasPrefix(name, "models--") {
+		if strings.HasPrefix(name, "models--") && (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0) {
 			if err := keepRepo(ctx, filepath.Join(old, name), filepath.Join(dir, "hf", name)); err != nil {
 				failures = append(failures, fmt.Errorf("keep %s: %w", name, err))
 			}
@@ -98,12 +98,15 @@ func keepRepo(ctx context.Context, src, dst string) error {
 	}
 	publish := make(map[string][]byte)
 	for _, ref := range refs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if ref.IsDir() {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(src, "refs", ref.Name()))
 		if err != nil {
-			return err
+			continue // llama.cpp skips unreadable refs.
 		}
 		commit := strings.TrimSpace(string(data))
 		if !filepath.IsLocal(commit) || filepath.Base(commit) != commit || commit == "." {
@@ -112,7 +115,10 @@ func keepRepo(ctx context.Context, src, dst string) error {
 		snapshot := filepath.Join("snapshots", commit)
 		files, err := modelFiles(ctx, filepath.Join(src, snapshot), filepath.Base(src) == modelFolder(VisionModel))
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
 		}
 		for name, target := range files {
 			if err := ctx.Err(); err != nil {

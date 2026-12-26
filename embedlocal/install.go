@@ -184,21 +184,29 @@ func textModelMissing(ctx context.Context, resolve modelResolver, ready bool, in
 	}
 	env := inst.Environ()
 	for _, probe := range [][]string{env, nil} {
-		err := resolve(ctx, inst.Executable, ref, true, probe)
-		if err == nil {
+		missing, err := probeModel(ctx, resolve, inst, ref, probe)
+		if err != nil {
+			return missing, err
+		}
+		if !missing {
 			if probe == nil && env != nil {
 				return false, carryErr
 			}
 			return false, nil
 		}
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
-			return false, err
-		}
-		if ctx.Err() != nil || probe == nil || !canReuseOld(inst.DataDir, ref) {
+		if probe == nil || !canReuseOld(inst.DataDir, ref) {
 			break
 		}
 	}
 	return true, ctx.Err()
+}
+
+func probeModel(ctx context.Context, resolve modelResolver, inst Installation, ref string, env []string) (bool, error) {
+	err := resolve(ctx, inst.Executable, ref, true, env)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
+		return false, err
+	}
+	return err != nil, ctx.Err()
 }
 
 func installWithPackPlanner(
@@ -567,12 +575,32 @@ func installWithHooks(
 			}
 		}
 		if needPrefetch {
-			if err := prefetchModel(ctx, result.Executable, prefetchRef, false, result.Environ()); err != nil {
+			if err := downloadModel(ctx, prefetchModel, result, prefetchRef); err != nil {
 				return Installation{}, err
 			}
 		}
 	}
 	return result, nil
+}
+
+func downloadModel(ctx context.Context, resolve modelResolver, inst Installation, ref string) error {
+	// An already running server may still read the default Hugging Face cache.
+	if err := resolve(ctx, inst.Executable, ref, false, nil); err != nil {
+		return err
+	}
+	env := inst.Environ()
+	if env == nil {
+		return nil
+	}
+	if err := keepModels(ctx, inst.DataDir); err != nil {
+		return err
+	}
+	missing, err := probeModel(ctx, resolve, inst, ref, env)
+	if err != nil || !missing {
+		return err
+	}
+	// An existing ref may select a different revision. Let llama.cpp update it.
+	return resolve(ctx, inst.Executable, ref, false, env)
 }
 
 func isOfflineEnv() bool {
