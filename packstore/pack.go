@@ -1627,7 +1627,7 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			}
 		}
 	}
-	return removed, deferred, nil
+	return removed, deferred, ctx.Err()
 }
 
 // parseLooseRemovalAside reads the name of a folder from makeLooseRemovalAside.
