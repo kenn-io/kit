@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +49,20 @@ func TestCreateCanceledDuringCheckout(t *testing.T) {
 		require.Error(t, err)
 		assert.Len(t, ParsePorcelain(repo.Run("worktree", "list", "--porcelain")), 1)
 	}
+}
+
+// TestMain hides the developer's Git config, because ApplyPatch follows its
+// line-ending settings.
+func TestMain(m *testing.M) {
+	for key, value := range map[string]string{
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL":   filepath.Join(os.TempDir(), "kit-no-such-directory", "gitconfig"),
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			panic(err)
+		}
+	}
+	m.Run()
 }
 
 func TestCreateCaptureAndApplyPatch(t *testing.T) {
@@ -191,17 +208,6 @@ func testApplyPatchToCRLFCheckout(t *testing.T) {
 	require.NoError(t, ApplyPatch(t.Context(), repo.Root, string(patch)))
 
 	assertFile(t, repo, "base.txt", "changed\r\n")
-}
-
-func newTestWorktree(t *testing.T, repo *gittest.Repo, opts Options) *Worktree {
-	t.Helper()
-	opts.ParentDir = t.TempDir()
-	wt, err := Create(t.Context(), repo.Root, "HEAD", opts)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, wt.Close(context.Background())) //nolint:usetesting // Cleanup runs after the test context is canceled.
-	})
-	return wt
 }
 
 func assertFile(t *testing.T, repo *gittest.Repo, name, want string) {
@@ -436,6 +442,58 @@ func TestCreateResolvesSymbolicRefs(t *testing.T) {
 	require.NoError(t, wt.Close(t.Context()))
 }
 
+func TestInitSubmodulesKeepsCredentialsOnParentServers(t *testing.T) {
+	t.Parallel()
+	nested := gittest.NewRepoWithCommit(t)
+	dep := gittest.NewRepoWithCommit(t)
+	files := http.NewServeMux()
+	files.Handle("/nested/", http.StripPrefix("/nested/", http.FileServer(http.Dir(nested.GitDir))))
+	files.Handle("/dep/", http.StripPrefix("/dep/", http.FileServer(http.Dir(dep.GitDir))))
+	serve := func(private string) (*httptest.Server, *atomic.Bool) {
+		var gotCredentials atomic.Bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _, ok := r.BasicAuth()
+			if ok {
+				gotCredentials.Store(true)
+			}
+			if !ok && strings.HasPrefix(r.URL.Path, private) {
+				w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			files.ServeHTTP(w, r)
+		}))
+		t.Cleanup(server.Close)
+		return server, &gotCredentials
+	}
+	own, ownGot := serve("/")
+	other, otherGot := serve("/nested")
+	addSubmodule := func(repo *gittest.Repo, name, url, head string) {
+		repo.Run("config", "-f", ".gitmodules", "submodule."+name+".path", name)
+		repo.Run("config", "-f", ".gitmodules", "submodule."+name+".url", url)
+		repo.Run("update-index", "--add", "--cacheinfo", "160000,"+head+","+name)
+	}
+
+	nested.Run("update-server-info")
+	addSubmodule(dep, "a-own", own.URL+"/nested", nested.Head())
+	addSubmodule(dep, "b-other", other.URL+"/nested", nested.Head())
+	dep.Run("add", ".gitmodules")
+	dep.Run("commit", "-m", "add nested submodules")
+	dep.Run("update-server-info")
+	repo := gittest.NewRepoWithCommit(t)
+	addSubmodule(repo, "dep", other.URL+"/dep", dep.Head())
+	repo.Run("add", ".gitmodules")
+	repo.Run("commit", "-m", "add submodule")
+	repo.Run("remote", "add", "origin", own.URL+"/repo")
+
+	_, err := Create(t.Context(), repo.Root, "HEAD", Options{
+		ParentDir: t.TempDir(), InitSubmodules: true, Runner: gitcmd.New().WithBasicAuth("alice", "secret-token"),
+	})
+	require.ErrorContains(t, err, "b-other")
+	assert.True(t, ownGot.Load(), "the parent's server must get the credentials for a nested submodule")
+	assert.False(t, otherGot.Load(), "a server that only .gitmodules names must not get the credentials")
+}
+
 func TestListSubmodulePathsPreservesLiteralNamesWithoutShellExpansion(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -504,4 +562,599 @@ func TestCloseDeletesReadOnlyFolders(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o500), info.Mode().Perm(), "a linked folder must keep its mode")
 	}
+}
+
+func newTestWorktree(t *testing.T, repo *gittest.Repo, opts Options) *Worktree {
+	t.Helper()
+	if opts.ParentDir == "" {
+		opts.ParentDir = t.TempDir()
+	}
+	wt, err := Create(t.Context(), repo.Root, "HEAD", opts)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, wt.Close(context.Background())) //nolint:usetesting // Cleanup runs after the test context is canceled.
+	})
+	return wt
+}
+
+func initNestedRepo(t *testing.T, dir string, withCommit bool) *gittest.Repo {
+	t.Helper()
+	nested := gittest.NewRepo(t, gittest.Options{
+		Dir:           dir,
+		InitArgs:      []string{"init", "-b", "main"},
+		ConfigureUser: true,
+	})
+	if withCommit {
+		nested.CommitFile("inside.txt", "nested content\n", "nested commit")
+	}
+	return nested
+}
+
+func TestCapturePatchRejectsEmbeddedRepos(t *testing.T) {
+	t.Parallel()
+
+	t.Run("untracked repo with commit and recovery", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "base.txt"), []byte("updated\n"), 0o644))
+		initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+		assert.Contains(t, err.Error(), `"pkg"`)
+
+		// Pre-stage check should leave the worktree index unmutated.
+		staged, err := gitcmd.New().Output(ctx, wt.Dir, "diff", "--cached", "--name-only")
+		require.NoError(t, err)
+		assert.Empty(t, string(staged))
+
+		// Removing the nested .git turns pkg/ into a plain folder whose files are captured.
+		require.NoError(t, os.RemoveAll(filepath.Join(wt.Dir, "pkg", ".git")))
+		patch, err = wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		require.NoError(t, ApplyPatch(ctx, repo.Root, patch))
+
+		gotBase, err := os.ReadFile(filepath.Join(repo.Root, "base.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "updated\n", string(gotBase))
+
+		gotInside, err := os.ReadFile(filepath.Join(repo.Root, "pkg", "inside.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "nested content\n", string(gotInside))
+	})
+
+	t.Run("git clone into new folder", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		source := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		_, _, err := gitcmd.New().Run(ctx, wt.Dir, nil, "clone", source.Root, "cloned")
+		require.NoError(t, err)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"cloned"}, embeddedErr.Paths)
+	})
+
+	t.Run("unborn repo with and without files", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		withFile := initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), false)
+		withFile.WriteFile("draft.txt", "draft\n")
+		initNestedRepo(t, filepath.Join(wt.Dir, "empty"), false)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"empty", "pkg"}, embeddedErr.Paths)
+		assert.Contains(t, err.Error(), `"empty"`)
+		assert.Contains(t, err.Error(), `"pkg"`)
+	})
+
+	t.Run("deep nested paths and spaces", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		initNestedRepo(t, filepath.Join(wt.Dir, "my repo"), true)
+		initNestedRepo(t, filepath.Join(wt.Dir, "a", "b", "pkg"), true)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"a/b/pkg", "my repo"}, embeddedErr.Paths)
+	})
+
+	t.Run("nested linked worktree with dot-git file", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		other := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		linkedDir := filepath.Join(wt.Dir, "linked")
+		other.Run("worktree", "add", "--detach", linkedDir, "HEAD")
+		t.Cleanup(func() {
+			_, _, _ = other.Runner.Run(context.Background(), other.Root, nil, "worktree", "remove", "--force", linkedDir) //nolint:usetesting // Cleanup runs after the test context is canceled.
+		})
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"linked"}, embeddedErr.Paths)
+	})
+
+	t.Run("folder with symlinked dot-git", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		if runtime.GOOS == "windows" {
+			t.Skip("creating directory symlinks on Windows requires elevated privileges")
+		}
+		repo := gittest.NewRepoWithCommit(t)
+		other := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		symDir := filepath.Join(wt.Dir, "symgit")
+		require.NoError(t, os.MkdirAll(symDir, 0o755))
+		require.NoError(t, os.Symlink(other.GitDir, filepath.Join(symDir, ".git")))
+		require.NoError(t, os.WriteFile(filepath.Join(symDir, "inside.txt"), []byte("data\n"), 0o644))
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"symgit"}, embeddedErr.Paths)
+	})
+
+	t.Run("already staged embedded repo", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		nested := initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+		_, _, err := gitcmd.New().Run(ctx, wt.Dir, nil, "add", "pkg")
+		require.NoError(t, err)
+		nested.WriteFile("draft.txt", "draft\n")
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+	})
+
+	t.Run("already committed embedded repo in worktree", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		initNestedRepo(t, filepath.Join(wt.Dir, "deep", "pkg"), true)
+		runner := gitcmd.New()
+		_, _, err := runner.Run(ctx, wt.Dir, nil, "add", "deep/pkg")
+		require.NoError(t, err)
+		_, _, err = runner.Run(ctx, wt.Dir, nil, "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail, "commit", "-m", "commit nested repo")
+		require.NoError(t, err)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"deep/pkg"}, embeddedErr.Paths)
+	})
+
+	t.Run("staged embedded repo with ignoreSubmodules config", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		repo.Config("diff.ignoreSubmodules", "all")
+		wt := newTestWorktree(t, repo, Options{})
+		initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+		_, _, err := gitcmd.New().Run(ctx, wt.Dir, nil, "add", "pkg")
+		require.NoError(t, err)
+
+		for _, base := range []string{wt.BaseSHA, ""} {
+			wt.BaseSHA = base
+			_, err := wt.CapturePatch(ctx)
+			var embeddedErr *EmbeddedRepoError
+			require.ErrorAs(t, err, &embeddedErr, "base %q", base)
+			assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+		}
+	})
+
+	t.Run("non-exact gitmodules path is rejected", func(t *testing.T) {
+		t.Parallel()
+		for _, rawPath := range []string{"./pkg", "pkg/", "./pkg/"} {
+			t.Run(rawPath, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				repo := gittest.NewRepoWithCommit(t)
+				wt := newTestWorktree(t, repo, Options{})
+
+				gm := fmt.Sprintf("[submodule \"pkg\"]\n\tpath = %s\n\turl = https://example.com/pkg.git\n", rawPath)
+				require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
+				initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+
+				patch, err := wt.CapturePatch(ctx)
+				require.Empty(t, patch)
+				var embeddedErr *EmbeddedRepoError
+				require.ErrorAs(t, err, &embeddedErr)
+				assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+			})
+		}
+	})
+
+	t.Run("weak gitmodules entries without url or superseded path are rejected", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			gm   string
+		}{
+			{
+				name: "missing url",
+				gm:   "[submodule \"pkg\"]\n\tpath = pkg\n",
+			},
+			{
+				name: "superseded duplicate path",
+				gm:   "[submodule \"pkg\"]\n\tpath = pkg\n\tpath = other\n\turl = https://example.com/pkg.git\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				repo := gittest.NewRepoWithCommit(t)
+				wt := newTestWorktree(t, repo, Options{})
+
+				require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(tc.gm), 0o644))
+				initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+
+				patch, err := wt.CapturePatch(ctx)
+				require.Empty(t, patch)
+				var embeddedErr *EmbeddedRepoError
+				require.ErrorAs(t, err, &embeddedErr)
+				assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+			})
+		}
+	})
+
+	t.Run("gitignored gitmodules does not register gitlink", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		repo.CommitFile(".gitignore", ".gitmodules\n", "ignore gitmodules")
+		wt := newTestWorktree(t, repo, Options{})
+
+		gm := "[submodule \"pkg\"]\n\tpath = pkg\n\turl = https://example.com/pkg.git\n\tignore = all\n"
+		require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
+		initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+	})
+
+	t.Run("malformed gitmodules error names candidate folder", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte("[broken\n"), 0o644))
+		initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		require.ErrorContains(t, err, `"pkg"`)
+		require.ErrorContains(t, err, ".gitmodules")
+	})
+
+	t.Run("untracked nested repo still detected when existing submodule index is corrupt", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "libs/dep")
+		repo.Run("commit", "-m", "add submodule")
+
+		wt := newTestWorktree(t, repo, Options{InitSubmodules: true})
+		subGitDir, err := gitcmd.New().Output(ctx, filepath.Join(wt.Dir, "libs", "dep"), "rev-parse", "--git-dir")
+		require.NoError(t, err)
+		resolvedSubGitDir := filepath.Clean(strings.TrimSpace(string(subGitDir)))
+		if !filepath.IsAbs(resolvedSubGitDir) {
+			resolvedSubGitDir = filepath.Join(wt.Dir, "libs", "dep", resolvedSubGitDir)
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(resolvedSubGitDir, "index"), []byte("corrupt"), 0o644))
+
+		initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+	})
+
+	t.Run("tracked file replaced by nested repo", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		repo.CommitFile("pkg", "regular file\n", "add file pkg")
+		wt := newTestWorktree(t, repo, Options{})
+
+		require.NoError(t, os.Remove(filepath.Join(wt.Dir, "pkg")))
+		initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+	})
+
+	t.Run("overrides showUntrackedFiles and handles staged rename", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		repo.Config("status.showUntrackedFiles", "no")
+		repo.Config("diff.ignoreSubmodules", "all")
+		wt := newTestWorktree(t, repo, Options{})
+
+		_, _, err := gitcmd.New().Run(ctx, wt.Dir, nil, "mv", "base.txt", "renamed.txt")
+		require.NoError(t, err)
+		initNestedRepo(t, filepath.Join(wt.Dir, "pkg"), true)
+		staged, err := gitcmd.New().Output(ctx, wt.Dir, "write-tree")
+		require.NoError(t, err)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.Empty(t, patch)
+		var embeddedErr *EmbeddedRepoError
+		require.ErrorAs(t, err, &embeddedErr)
+		assert.Equal(t, []string{"pkg"}, embeddedErr.Paths)
+		after, err := gitcmd.New().Output(ctx, wt.Dir, "write-tree")
+		require.NoError(t, err)
+		assert.Equal(t, string(staged), string(after), "a rejected capture must not stage anything")
+	})
+}
+
+func TestCapturePatchReadsGitmodulesUnderRelativeParentDir(t *testing.T) {
+	repo := gittest.NewRepoWithCommit(t)
+	t.Chdir(repo.Root)
+	require.NoError(t, os.Mkdir("worktrees", 0o755))
+	wt := newTestWorktree(t, repo, Options{ParentDir: "worktrees"})
+	gm := "[submodule \"dep\"]\n\tpath = dep\n\turl = https://example.com/dep.git\n"
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
+	nested := initNestedRepo(t, filepath.Join(wt.Dir, "dep"), true)
+
+	patch, err := wt.CapturePatch(t.Context())
+	require.NoError(t, err)
+	assert.Contains(t, patch, "Subproject commit")
+
+	_, _, err = gitcmd.New().Run(t.Context(), wt.Dir, nil, "reset", "-q")
+	require.NoError(t, err)
+	nested.WriteFile("draft.txt", "draft\n")
+	_, err = wt.CapturePatch(t.Context())
+	require.ErrorContains(t, err, "uncommitted changes in submodule", "the patch cannot hold draft.txt")
+}
+
+func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
+	t.Parallel()
+
+	t.Run("plain untracked directory and staged rename", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		_, _, err := gitcmd.New().Run(ctx, wt.Dir, nil, "mv", "base.txt", "renamed.txt")
+		require.NoError(t, err)
+		nestedFile := filepath.Join(wt.Dir, "pkg", "sub", "hello.txt")
+		require.NoError(t, os.MkdirAll(filepath.Dir(nestedFile), 0o755))
+		require.NoError(t, os.WriteFile(nestedFile, []byte("hello\n"), 0o644))
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		require.NoError(t, ApplyPatch(ctx, repo.Root, patch))
+
+		got, err := os.ReadFile(filepath.Join(repo.Root, "pkg", "sub", "hello.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "hello\n", string(got))
+		assert.FileExists(t, filepath.Join(repo.Root, "renamed.txt"))
+	})
+
+	t.Run("symlink to external git repository", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		if runtime.GOOS == "windows" {
+			t.Skip("creating symlinks on Windows requires elevated privileges")
+		}
+		repo := gittest.NewRepoWithCommit(t)
+		external := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		require.NoError(t, os.Symlink(external.Root, filepath.Join(wt.Dir, "repo-link")))
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		require.NoError(t, ApplyPatch(ctx, repo.Root, patch))
+
+		target, err := os.Readlink(filepath.Join(repo.Root, "repo-link"))
+		require.NoError(t, err)
+		assert.Equal(t, external.Root, target)
+	})
+
+	t.Run("gitignored nested repository", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		repo.CommitFile(".gitignore", "scratch/\n", "ignore scratch")
+		wt := newTestWorktree(t, repo, Options{})
+
+		initNestedRepo(t, filepath.Join(wt.Dir, "scratch", "pkg"), true)
+		require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "base.txt"), []byte("kept\n"), 0o644))
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		assert.NotContains(t, patch, "scratch/pkg")
+		require.NoError(t, ApplyPatch(ctx, repo.Root, patch))
+
+		got, err := os.ReadFile(filepath.Join(repo.Root, "base.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "kept\n", string(got))
+	})
+
+	t.Run("existing submodule updated to new commit", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "libs/dep")
+		repo.Run("commit", "-m", "add submodule")
+
+		wt := newTestWorktree(t, repo, Options{InitSubmodules: true})
+		subDir := filepath.Join(wt.Dir, "libs", "dep")
+		require.NoError(t, os.WriteFile(filepath.Join(subDir, "extra.txt"), []byte("v2\n"), 0o644))
+		runner := gitcmd.New()
+		_, _, err := runner.Run(ctx, subDir, nil, "add", "extra.txt")
+		require.NoError(t, err)
+		_, _, err = runner.Run(ctx, subDir, nil, "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail, "commit", "-m", "advance submodule")
+		require.NoError(t, err)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		assert.Contains(t, patch, "Subproject commit")
+	})
+
+	t.Run("existing gitlink without gitmodules", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		repo.Run("update-index", "--add", "--cacheinfo", "160000,"+dep.Head()+",dep")
+		repo.Run("commit", "-m", "add bare gitlink")
+
+		wt := newTestWorktree(t, repo, Options{})
+		require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "base.txt"), []byte("changed\n"), 0o644))
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		require.NoError(t, ApplyPatch(ctx, repo.Root, patch))
+		got, err := os.ReadFile(filepath.Join(repo.Root, "base.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "changed\n", string(got))
+	})
+
+	t.Run("new submodule added via git submodule add", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		runner := gitcmd.New().WithConfig("protocol.file.allow", "always")
+		_, _, err := runner.Run(ctx, wt.Dir, nil, "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "libs/dep")
+		require.NoError(t, err)
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		assert.Contains(t, patch, ".gitmodules")
+		assert.Contains(t, patch, "Subproject commit")
+	})
+
+	t.Run("untracked nested repo registered in gitmodules with exact path and ignore=all", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			clearBaseSH bool
+		}{
+			{name: "with BaseSHA"},
+			{name: "cached fallback", clearBaseSH: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				repo := gittest.NewRepoWithCommit(t)
+				wt := newTestWorktree(t, repo, Options{})
+				if tc.clearBaseSH {
+					wt.BaseSHA = ""
+				}
+
+				gm := "[submodule \"custom\"]\n\tpath = libs/dep\n\turl = https://example.com/dep.git\n\tignore = all\n"
+				require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
+				initNestedRepo(t, filepath.Join(wt.Dir, "libs", "dep"), true)
+
+				patch, err := wt.CapturePatch(ctx)
+				require.NoError(t, err)
+				assert.Contains(t, patch, ".gitmodules")
+				assert.Contains(t, patch, "Subproject commit")
+			})
+		}
+	})
+
+	t.Run("git init inside already tracked folder still captures new files", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		repo.CommitFile("tracked/existing.txt", "existing\n", "add tracked folder")
+		wt := newTestWorktree(t, repo, Options{})
+
+		trackedDir := filepath.Join(wt.Dir, "tracked")
+		initNestedRepo(t, trackedDir, true)
+		require.NoError(t, os.WriteFile(filepath.Join(trackedDir, "added.txt"), []byte("added\n"), 0o644))
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		require.NoError(t, ApplyPatch(ctx, repo.Root, patch))
+
+		got, err := os.ReadFile(filepath.Join(repo.Root, "tracked", "added.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "added\n", string(got))
+	})
+
+	t.Run("clean worktree and reverted commit return empty patch", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := gittest.NewRepoWithCommit(t)
+		wt := newTestWorktree(t, repo, Options{})
+
+		patch, err := wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, patch)
+
+		require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "base.txt"), []byte("temp\n"), 0o644))
+		runner := gitcmd.New()
+		_, _, err = runner.Run(ctx, wt.Dir, nil, "add", "base.txt")
+		require.NoError(t, err)
+		_, _, err = runner.Run(ctx, wt.Dir, nil, "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail, "commit", "-m", "temp")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "base.txt"), []byte("base\n"), 0o644))
+
+		patch, err = wt.CapturePatch(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, patch)
+
+		wt.BaseSHA = strings.Repeat("1", 40)
+		_, err = wt.CapturePatch(ctx)
+		require.Error(t, err, "a missing base must not fall back to the agent's own commit")
+	})
 }

@@ -162,3 +162,10 @@ func TestOrigin(t *testing.T) {
 		assert.Equal(t, tc.want, got)
 	}
 }
+
+func TestCanonicalEndpointErrorHidesPassword(t *testing.T) {
+	_, err := endpointpolicy.CanonicalEndpoint("https://alice:se/cret@example.com:port", false, "")
+	require.EqualError(t, err, "endpoint is invalid: not a valid URL")
+	var parseErr *url.Error
+	require.ErrorAs(t, err, &parseErr)
+}

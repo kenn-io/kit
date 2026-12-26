@@ -111,6 +111,7 @@ func TestMarshalConfigInvalid(t *testing.T) {
 		{"unsupported bearer", "example", agentmcp.AgentCursor, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "TOKEN"}},
 		{"conflicting bearer", "example", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "TOKEN", Headers: map[string]string{"authorization": "Bearer literal"}}},
 		{"gemini expands a password", "example", agentmcp.AgentGemini, agentmcp.Server{Command: "example", Env: map[string]string{"PASSWORD": "pa$word-123"}}},
+		{"qwen expands an argument", "example", agentmcp.AgentQwen, agentmcp.Server{Command: "example", Args: []string{"cost-$HOME"}}},
 		{"invalid transport", "example", agentmcp.AgentCodex, agentmcp.Server{Transport: "unknown", URL: "https://example.com/mcp"}},
 	} {
 		t.Run(tt.label, func(t *testing.T) {
@@ -216,6 +217,12 @@ func TestInstall(t *testing.T) {
 			},
 		})
 		require.NoError(t, err)
+		_, err = agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{
+			ConfigPath: purePath,
+			Name:       "arguments",
+			Server:     agentmcp.Server{Command: "example", Args: []string{"--token=${API_TOKEN}", "--token", "${API_TOKEN}", "--token", "--verbose"}},
+		})
+		require.NoError(t, err)
 		if runtime.GOOS != "windows" {
 			info, err := os.Stat(purePath)
 			require.NoError(t, err)
@@ -241,6 +248,8 @@ func TestInstall(t *testing.T) {
 			"URL":         {Command: "example", Env: map[string]string{"DATABASE": "postgres://alice:literal-secret@localhost/db"}},
 			"socket":      {Command: "example", Env: map[string]string{"DATABASE": "postgres:///db?host=/run/pg&password=literal-secret"}},
 			"header":      {URL: "https://example.com/mcp", Headers: map[string]string{"X-API-Key": "literal-secret"}},
+			"argument":    {Command: "example", Args: []string{"--mode=fast", "postgres://alice:literal-secret@localhost/db"}},
+			"flag":        {Command: "example", Args: []string{"--api-key", "literal-secret"}},
 			"query":       {URL: "https://example.com/mcp?mode=fast&api_key=literal-secret"},
 		} {
 			path := filepath.Join(t.TempDir(), "config.json")

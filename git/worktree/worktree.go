@@ -168,7 +168,7 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("detect submodule protocol requirements: %w", err)
 	}
-	if err := w.submoduleUpdate(ctx, w.Dir, allowFileProtocol, false); err != nil {
+	if err := w.submoduleUpdate(ctx, allowFileProtocol); err != nil {
 		return err
 	}
 	paths, err := ListSubmodulePaths(ctx, w.runner, w.Dir)
@@ -186,7 +186,10 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 			}
 			return fmt.Errorf("inspect submodule %q: %w", subPath, err)
 		}
-		err := w.submoduleUpdate(ctx, subDir, false, true)
+		// Run it here and not in the submodule: basic auth goes to the servers in
+		// this repository's configuration, and a submodule's own remote comes from
+		// a tracked .gitmodules file.
+		err := w.submoduleUpdate(ctx, false, "--recursive", "--", ":(literal)"+filepath.ToSlash(subPath))
 		if err != nil && !IsFileProtocolError(err) {
 			return err
 		}
@@ -194,16 +197,13 @@ func (w *Worktree) InitSubmodules(ctx context.Context) error {
 	return nil
 }
 
-func (w *Worktree) submoduleUpdate(ctx context.Context, repoPath string, allowFileProtocol, recursive bool) error {
+func (w *Worktree) submoduleUpdate(ctx context.Context, allowFileProtocol bool, extraArgs ...string) error {
 	runner := diagnosticRunner(w.runner)
 	if allowFileProtocol {
 		runner = runner.WithConfig("protocol.file.allow", "always")
 	}
-	args := []string{"submodule", "update", "--init"}
-	if recursive {
-		args = append(args, "--recursive")
-	}
-	if _, _, err := runner.Run(ctx, repoPath, nil, args...); err != nil {
+	args := append([]string{"submodule", "update", "--init"}, extraArgs...)
+	if _, _, err := runner.Run(ctx, w.Dir, nil, args...); err != nil {
 		return fmt.Errorf("git submodule update: %w", err)
 	}
 	return nil
@@ -242,32 +242,323 @@ func IsFileProtocolError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "transport 'file' not allowed") //nolint:kennlint // errtext: git stderr text is the only signal for this denial
 }
 
+// EmbeddedRepoError indicates that CapturePatch found one or more embedded git
+// repositories or new gitlinks that are not registered in .gitmodules.
+//
+// Removing the nested .git directory turns an untracked embedded repository into
+// ordinary files. If the path was already staged as a gitlink, callers must also
+// remove the staged index entry (for example with `git rm -f --cached <path>`)
+// before retrying CapturePatch.
+type EmbeddedRepoError struct {
+	// Paths are the repository-relative slash-separated paths of the
+	// unregistered embedded repositories or gitlinks, sorted lexicographically.
+	Paths []string
+}
+
+func (e *EmbeddedRepoError) Error() string {
+	if len(e.Paths) == 0 {
+		return "embedded git repository not in .gitmodules"
+	}
+	if len(e.Paths) == 1 {
+		return "embedded git repository not in .gitmodules: " + strconv.Quote(e.Paths[0])
+	}
+	return "embedded git repositories not in .gitmodules: " + formatQuotedPaths(e.Paths)
+}
+
+func formatQuotedPaths(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = strconv.Quote(p)
+	}
+	return strings.Join(quoted, ", ")
+}
+
 // CapturePatch stages all changes, including those outside a sparse checkout,
-// and returns a binary patch against BaseSHA. It fails when a submodule has
-// uncommitted changes, because a patch of this repository cannot hold them.
+// and returns a binary patch against BaseSHA, or against HEAD when BaseSHA is
+// empty.
+//
+// It returns *EmbeddedRepoError when the worktree introduces an embedded git
+// repository or new gitlink (mode 160000) that is not registered in .gitmodules.
+// It also fails when a submodule has uncommitted changes, because a patch of
+// this repository cannot hold them.
 func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
+	if err := w.checkUntrackedEmbeddedRepos(ctx); err != nil {
+		return "", err
+	}
 	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "add", "-A", "--sparse"); err != nil {
 		return "", fmt.Errorf("git add in worktree: %w", err)
+	}
+	raw, err := w.diffStaged(ctx, "--raw", "-z", "--no-renames")
+	if err != nil {
+		return "", err
+	}
+	if err := w.checkNewGitlinks(ctx, raw); err != nil {
+		return "", err
 	}
 	// Only a staged submodule without a conflict reports its uncommitted files.
 	if err := w.checkSubmodulesClean(ctx); err != nil {
 		return "", err
 	}
+	diff, err := w.diffStaged(ctx, "-p", "--binary")
+	return string(diff), err
+}
+
+// diffStaged compares the index with BaseSHA, or with HEAD when it is empty.
+func (w *Worktree) diffStaged(ctx context.Context, format ...string) ([]byte, error) {
+	args := []string{"diff", "--cached"}
 	if w.BaseSHA != "" {
-		treeOut, err := w.runner.Output(ctx, w.Dir, "write-tree")
-		if err == nil {
-			tree := strings.TrimSpace(string(treeOut))
-			diff, err := w.runner.Output(ctx, w.Dir, "diff-tree", "-p", "--binary", w.BaseSHA, tree)
-			if err == nil && len(diff) > 0 {
-				return string(diff), nil
+		args = []string{"diff-index", "--cached", w.BaseSHA}
+	}
+	args = slices.Insert(args, 2, append(format, "--ignore-submodules=none")...)
+	out, err := w.runner.Output(ctx, w.Dir, args...)
+	if err != nil {
+		return nil, fmt.Errorf("git diff in worktree: %w", err)
+	}
+	return out, nil
+}
+
+func (w *Worktree) checkUntrackedEmbeddedRepos(ctx context.Context) error {
+	// --ignore-submodules=all skips scanning existing populated submodules while
+	// still reporting untracked embedded repositories as "?? <dir>/".
+	out, err := w.runner.Output(ctx, w.Dir, "status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=all")
+	if err != nil {
+		return fmt.Errorf("git status in worktree: %w", err)
+	}
+	candidates := parseUntrackedEmbeddedRepos(out)
+	if len(candidates) == 0 {
+		return nil
+	}
+	unregistered, err := w.filterUnregisteredGitlinks(ctx, candidates, w.registeredWorktreeSubmodulePaths, true)
+	if err != nil {
+		return err
+	}
+	if len(unregistered) > 0 {
+		return &EmbeddedRepoError{Paths: unregistered}
+	}
+	return nil
+}
+
+func (w *Worktree) checkNewGitlinks(ctx context.Context, rawDiff []byte) error {
+	candidates := parseNewGitlinks(rawDiff)
+	if len(candidates) == 0 {
+		return nil
+	}
+	unregistered, err := w.filterUnregisteredGitlinks(ctx, candidates, w.registeredStagedSubmodulePaths, false)
+	if err != nil {
+		return err
+	}
+	if len(unregistered) > 0 {
+		return &EmbeddedRepoError{Paths: unregistered}
+	}
+	return nil
+}
+
+func (w *Worktree) filterUnregisteredGitlinks(
+	ctx context.Context,
+	candidates []string,
+	registeredFn func(context.Context) (map[string]struct{}, error),
+	checkBase bool,
+) ([]string, error) {
+	sorted := slices.Clone(candidates)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+
+	registered, err := registeredFn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("check embedded git repositories (%s): %w", formatQuotedPaths(sorted), err)
+	}
+	remaining := make([]string, 0, len(sorted))
+	for _, p := range sorted {
+		if _, ok := registered[p]; !ok {
+			remaining = append(remaining, p)
+		}
+	}
+	if len(remaining) == 0 || !checkBase {
+		return remaining, nil
+	}
+
+	baseGitlinks, err := w.baseGitlinkPaths(ctx, remaining)
+	if err != nil {
+		return nil, fmt.Errorf("check embedded git repositories (%s): %w", formatQuotedPaths(remaining), err)
+	}
+	unregistered := make([]string, 0, len(remaining))
+	for _, p := range remaining {
+		if _, ok := baseGitlinks[p]; !ok {
+			unregistered = append(unregistered, p)
+		}
+	}
+	return unregistered, nil
+}
+
+const gitmodulesSubmodulePattern = `^submodule\..*\.(path|url)$`
+
+func (w *Worktree) registeredWorktreeSubmodulePaths(ctx context.Context) (map[string]struct{}, error) {
+	info, err := os.Lstat(filepath.Join(w.Dir, ".gitmodules"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat .gitmodules: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	out, err := w.runner.Output(ctx, w.Dir, "config", "--no-includes", "--file", ".gitmodules", "--null", "--get-regexp", gitmodulesSubmodulePattern)
+	if err != nil {
+		if gitcmd.IsExitCode(err, 1) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read .gitmodules: %w", err)
+	}
+	return parseGitmodulesSubmodulePaths(out), nil
+}
+
+func (w *Worktree) registeredStagedSubmodulePaths(ctx context.Context) (map[string]struct{}, error) {
+	out, err := w.runner.Output(ctx, w.Dir, "ls-files", "-z", "--stage", "--", ".gitmodules")
+	if err != nil {
+		return nil, fmt.Errorf("inspect staged .gitmodules: %w", err)
+	}
+	if !hasRegularIndexBlob(out) {
+		return nil, nil
+	}
+	out, err = w.runner.Output(ctx, w.Dir, "config", "--no-includes", "--blob", ":0:.gitmodules", "--null", "--get-regexp", gitmodulesSubmodulePattern)
+	if err != nil {
+		if gitcmd.IsExitCode(err, 1) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read staged .gitmodules: %w", err)
+	}
+	return parseGitmodulesSubmodulePaths(out), nil
+}
+
+func hasRegularIndexBlob(lsFilesOut []byte) bool {
+	for entry := range bytes.SplitSeq(lsFilesOut, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, _, ok := bytes.Cut(entry, []byte{'\t'})
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(string(meta))
+		if len(fields) >= 3 && (fields[0] == "100644" || fields[0] == "100755") && fields[2] == "0" {
+			return true
+		}
+	}
+	return false
+}
+
+func parseGitmodulesSubmodulePaths(out []byte) map[string]struct{} {
+	pathsByName := make(map[string]string)
+	hasURL := make(map[string]bool)
+	for entry := range bytes.SplitSeq(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		keyBytes, valBytes, ok := bytes.Cut(entry, []byte{'\n'})
+		if !ok {
+			continue
+		}
+		rest, ok := strings.CutPrefix(string(keyBytes), "submodule.")
+		if !ok {
+			continue
+		}
+		val := string(valBytes)
+		if name, ok := strings.CutSuffix(rest, ".path"); ok && name != "" {
+			pathsByName[name] = val
+		} else if name, ok := strings.CutSuffix(rest, ".url"); ok && name != "" {
+			hasURL[name] = val != ""
+		}
+	}
+	paths := make(map[string]struct{}, len(pathsByName))
+	for name, p := range pathsByName {
+		if p != "" && hasURL[name] {
+			paths[p] = struct{}{}
+		}
+	}
+	return paths
+}
+
+func (w *Worktree) baseGitlinkPaths(ctx context.Context, candidates []string) (map[string]struct{}, error) {
+	baseRef := w.BaseSHA
+	if baseRef == "" {
+		if _, err := w.runner.Output(ctx, w.Dir, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+			if gitcmd.IsExitCode(err, 1) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("resolve HEAD in worktree: %w", err)
+		}
+		baseRef = "HEAD"
+	}
+	args := make([]string, 0, len(candidates)+5)
+	args = append(args, "ls-tree", "-r", "-z", baseRef, "--")
+	for _, p := range candidates {
+		args = append(args, ":(literal)"+p)
+	}
+	out, err := w.runner.Output(ctx, w.Dir, args...)
+	if err != nil {
+		return nil, fmt.Errorf("git ls-tree in worktree: %w", err)
+	}
+	gitlinks := make(map[string]struct{})
+	for entry := range bytes.SplitSeq(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, pathBytes, ok := bytes.Cut(entry, []byte{'\t'})
+		if !ok || len(pathBytes) == 0 {
+			continue
+		}
+		mode, _, ok := bytes.Cut(meta, []byte{' '})
+		if !ok || string(mode) != "160000" {
+			continue
+		}
+		gitlinks[string(pathBytes)] = struct{}{}
+	}
+	return gitlinks, nil
+}
+
+func parseUntrackedEmbeddedRepos(statusOut []byte) []string {
+	var paths []string
+	entries := bytes.Split(statusOut, []byte{0})
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
+		if len(entry) < 4 || entry[2] != ' ' {
+			continue
+		}
+		x, y := entry[0], entry[1]
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			i++
+			continue
+		}
+		if x == '?' && y == '?' {
+			if trimmed, ok := strings.CutSuffix(string(entry[3:]), "/"); ok && trimmed != "" {
+				paths = append(paths, trimmed)
 			}
 		}
 	}
-	diff, err := w.runner.Output(ctx, w.Dir, "diff", "--cached", "--binary")
-	if err != nil {
-		return "", fmt.Errorf("git diff in worktree: %w", err)
+	return paths
+}
+
+func parseNewGitlinks(rawDiff []byte) []string {
+	var paths []string
+	fields := bytes.Split(rawDiff, []byte{0})
+	for i := 0; i+1 < len(fields); i++ {
+		header := string(fields[i])
+		if !strings.HasPrefix(header, ":") {
+			continue
+		}
+		parts := strings.Fields(header[1:])
+		if len(parts) < 5 {
+			continue
+		}
+		oldMode, newMode := parts[0], parts[1]
+		i++
+		pathField := string(fields[i])
+		if oldMode != "160000" && newMode == "160000" && pathField != "" {
+			paths = append(paths, pathField)
+		}
 	}
-	return string(diff), nil
+	return paths
 }
 
 // checkSubmodulesClean returns an error naming submodules with modified or

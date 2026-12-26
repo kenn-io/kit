@@ -106,8 +106,8 @@ SELECT %s
 // SaveVectors replaces doc's chunk vectors for gen and stamps the document
 // as embedded for gen, all in one transaction. When the schema names a
 // revision column, the stamp is conditional on revision still matching the
-// document's current value; on a mismatch nothing is persisted and the
-// returned error wraps vector.ErrStale.
+// document's current value. On a mismatch, or when the document is gone,
+// nothing is persisted and the returned error wraps vector.ErrStale.
 func (s *Store[K, G]) SaveVectors(ctx context.Context, gen G, doc K, revision any, vectors []vector.ChunkVector) error {
 	return s.SaveDocuments(ctx, gen, []Document[K]{{Doc: doc, Revision: revision, Vectors: vectors}})
 }
@@ -127,7 +127,7 @@ func (s *Store[K, G]) SaveDocuments(ctx context.Context, gen G, docs []Document[
 	if len(docs) == 0 {
 		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin save vectors: %w", err)
 	}
@@ -143,7 +143,9 @@ func (s *Store[K, G]) SaveDocuments(ctx context.Context, gen G, docs []Document[
 
 // SaveDocumentsTx saves several documents for gen inside the caller's
 // transaction, so callers can combine catalog fencing with vector writes
-// atomically. Roll back tx on any error.
+// atomically. Roll back tx on any error. Under WAL, start tx with a write or
+// use _txlock=immediate: SQLite's busy timeout does not cover a transaction
+// that reads first and finds another commit when it writes.
 func (s *Store[K, G]) SaveDocumentsTx(ctx context.Context, tx *sql.Tx, gen G, docs []Document[K]) error {
 	if tx == nil {
 		return errors.New("sqlitevec: nil transaction")
@@ -191,7 +193,7 @@ func (s *Store[K, G]) saveDocumentTx(ctx context.Context, tx *sql.Tx, gen G, ord
 		if err != nil {
 			return fmt.Errorf("serialize vector: %w", err)
 		}
-		res, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s (embedding) VALUES (%s)`, s.vecTable(ordinal), expr), value)
+		res, err := execVec(ctx, tx, fmt.Sprintf(`INSERT INTO %s (embedding) VALUES (%s)`, s.vecTable(ordinal), expr), value)
 		if err != nil {
 			return fmt.Errorf("insert vector: %w", err)
 		}
@@ -226,22 +228,10 @@ func (s *Store[K, G]) saveDocumentTx(ctx context.Context, tx *sql.Tx, gen G, ord
 		return fmt.Errorf("stamp embed generation rows: %w", err)
 	}
 	if stamped == 0 {
-		if s.schema.RevisionColumn != "" {
-			exists, err := s.docExists(ctx, tx, doc)
-			if err != nil {
-				return err
-			}
-			if exists {
-				// The document changed between scan and save. Roll back so
-				// the stale vectors are not stamped over the newer content;
-				// the document stays pending and is re-read next run.
-				return fmt.Errorf("document %v: %w", doc, vector.ErrStale)
-			}
-		}
-		// The source row vanished between scan and save (or the key is
-		// wrong). Roll back rather than commit vectors with no document,
-		// which QueryGeneration would otherwise surface as orphan hits.
-		return fmt.Errorf("document %v not present in %s; vectors not persisted", doc, s.schema.DocsTable)
+		// The document changed between scan and save. Roll back so the stale
+		// vectors are not stamped over the newer content; the document stays
+		// pending and is re-read next run.
+		return fmt.Errorf("document %v: %w", doc, vector.ErrStale)
 	}
 	stampRevision := revision
 	if s.schema.RevisionColumn != "" {
@@ -270,7 +260,7 @@ ON CONFLICT(ordinal, doc_key) DO UPDATE SET revision = excluded.revision`, s.sta
 // it the orphaned vectors keep occupying KNN result slots even though
 // QueryGeneration filters them out of hits.
 func (s *Store[K, G]) DeleteVectors(ctx context.Context, doc K) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin delete vectors: %w", err)
 	}
@@ -308,7 +298,9 @@ SELECT CASE WHEN %s THEN 0 ELSE 1 END
 	var invalidated int
 	err := tx.QueryRowContext(ctx, query, doc).Scan(&invalidated)
 	if err == sql.ErrNoRows {
-		return false, fmt.Errorf("document %v not present in %s; vectors not persisted", doc, s.schema.DocsTable)
+		// The source row vanished between scan and save (or the key is wrong).
+		// Roll back rather than commit vectors with no document.
+		return false, fmt.Errorf("document %v not present in %s: %w", doc, s.schema.DocsTable, vector.ErrStale)
 	}
 	if err != nil {
 		return false, fmt.Errorf("read embed generation: %w", err)
@@ -322,7 +314,7 @@ func (s *Store[K, G]) deleteGenerationVectors(ctx context.Context, tx *sql.Tx, o
 		return err
 	}
 	for _, rowid := range rowids {
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE rowid = ?`, s.vecTable(ordinal)), rowid); err != nil {
+		if _, err := execVec(ctx, tx, fmt.Sprintf(`DELETE FROM %s WHERE rowid = ?`, s.vecTable(ordinal)), rowid); err != nil {
 			return fmt.Errorf("delete stale vector: %w", err)
 		}
 	}
@@ -356,7 +348,7 @@ func (s *Store[K, G]) deleteDocumentVectors(ctx context.Context, tx *sql.Tx, doc
 	}
 
 	for _, ref := range refs {
-		if _, err := tx.ExecContext(ctx,
+		if _, err := execVec(ctx, tx,
 			fmt.Sprintf(`DELETE FROM %s WHERE rowid = ?`, s.vecTable(ref.ordinal)), ref.rowid); err != nil {
 			return fmt.Errorf("delete vector: %w", err)
 		}
@@ -370,19 +362,6 @@ func (s *Store[K, G]) deleteDocumentVectors(ctx context.Context, tx *sql.Tx, doc
 		return fmt.Errorf("delete revision stamps: %w", err)
 	}
 	return nil
-}
-
-func (s *Store[K, G]) docExists(ctx context.Context, tx *sql.Tx, doc K) (bool, error) {
-	var one int
-	err := tx.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT 1 FROM %s WHERE %s = ?`, s.schema.DocsTable, s.schema.IDColumn), doc).Scan(&one)
-	if err == sql.ErrNoRows {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("check document %v: %w", doc, err)
-	}
-	return true, nil
 }
 
 func (s *Store[K, G]) docRowids(ctx context.Context, tx txQuerier, ordinal int64, doc K) ([]int64, error) {
@@ -468,10 +447,11 @@ func (s *Store[K, G]) QueryGeneration(ctx context.Context, gen G, query vector.V
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, s.queryGenerationSQL(layout, scanned), append(queryArgs, limit, layout.ordinal)...)
+	rows, release, err := s.queryCandidates(ctx, layout, s.queryGenerationSQL(layout, scanned), append(queryArgs, limit, layout.ordinal)...)
 	if err != nil {
 		return nil, fmt.Errorf("query generation: %w", err)
 	}
+	defer release()
 	defer func() { _ = rows.Close() }()
 
 	var hits []vector.Hit[K]

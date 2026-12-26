@@ -2,6 +2,7 @@ package agentmcp_test
 
 import (
 	"bufio"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
@@ -30,8 +31,22 @@ func runCheckHelper(mode string) int {
 		return 3
 	}
 	request, err := testserver.Read(input)
-	if err != nil || request.Method != "mcpServerStatus/list" || request.Params["serverName"] != "example" || len(request.Params) != 1 {
+	cwd, _ := os.Getwd()
+	if err != nil || request.Method != "config/read" || request.Params["cwd"] != cwd || request.Params["includeLayers"] != true {
 		return 4
+	}
+	fmt.Printf("{\"id\":%d,\"result\":{\"config\":{\"mcp_servers\":{\"example\":{},\"other\":{}}},\"layers\":[%s]}}\n", request.ID, os.Getenv("KIT_MCP_CHECK_LAYERS"))
+	request, err = testserver.Read(input)
+	config, _ := json.Marshal(request.Params["config"], json.Deterministic(true))
+	if err != nil || request.Method != "thread/start" || request.Params["ephemeral"] != true || request.Params["cwd"] != cwd ||
+		string(config) != `{"features":{"hooks":false,"plugins":false},"mcp_servers":{"example":{"required":false},"other":{"enabled":false}}}` {
+		return 5
+	}
+	fmt.Printf("{\"id\":%d,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n", request.ID)
+	request, err = testserver.Read(input)
+	if err != nil || request.Method != "mcpServerStatus/list" || request.Params["serverName"] != "example" ||
+		request.Params["threadId"] != "thread-1" || len(request.Params) != 2 {
+		return 6
 	}
 	fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, os.Getenv("KIT_MCP_CHECK_REPLY"))
 	_, _ = io.Copy(io.Discard, os.Stdin)

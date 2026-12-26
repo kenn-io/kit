@@ -89,6 +89,9 @@ type Client struct {
 	CurrentVersion string
 	CacheDir       string
 
+	// HTTPClient replaces the default client, which allows 30 seconds for each
+	// request. For the release asset, that limit covers only the time without
+	// any data.
 	HTTPClient *http.Client
 	Clock      func() time.Time
 
@@ -1309,15 +1312,37 @@ func (c Client) fetchChecksumFromAssets(ctx context.Context, checksumsAssets []*
 }
 
 func (c Client) downloadFile(ctx context.Context, url, dest string, totalSize int64, requireHTTPSRedirects bool, progress func(downloaded, total int64)) (string, error) {
+	// The default client limits the whole request, which would stop a large
+	// download on a slow connection. Limit only the time without any data.
+	watchdog := func() (stop func() bool) { return func() bool { return true } }
+	stalled := fmt.Errorf("no data received for %s: %w", defaultHTTPTimeout, context.DeadlineExceeded)
+	if c.HTTPClient == nil {
+		c.HTTPClient = &http.Client{}
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		watchdog = func() func() bool {
+			return time.AfterFunc(defaultHTTPTimeout, func() { cancel(stalled) }).Stop
+		}
+	}
+	// HTTP/2 reports the watchdog only as a canceled context.
+	downloadErr := func(err error) error {
+		if errors.Is(context.Cause(ctx), stalled) {
+			return stalled
+		}
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", c.userAgent())
 
+	stop := watchdog()
 	resp, err := c.doHTTPRequest(req, requireHTTPSRedirects)
+	stop()
 	if err != nil {
-		return "", err
+		return "", downloadErr(err)
 	}
 	defer resp.Body.Close()
 
@@ -1335,7 +1360,9 @@ func (c Client) downloadFile(ctx context.Context, url, dest string, totalSize in
 	var downloaded int64
 	buf := make([]byte, 32*1024)
 	for {
+		stop := watchdog()
 		n, readErr := resp.Body.Read(buf)
+		stop()
 		if n > 0 {
 			if _, err := writer.Write(buf[:n]); err != nil {
 				_ = out.Close()
@@ -1359,7 +1386,7 @@ func (c Client) downloadFile(ctx context.Context, url, dest string, totalSize in
 		}
 		if readErr != nil {
 			_ = out.Close()
-			return "", readErr
+			return "", downloadErr(readErr)
 		}
 	}
 	if err := out.Close(); err != nil {

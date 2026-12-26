@@ -20,6 +20,10 @@ pipeline. Preserve these invariants when changing it.
   register the extension for their chosen driver; CGO settings do not choose
   a driver. Keep the modernc consumer test in a separate package so a mattn
   test import cannot conceal a link dependency.
+- `sqlitevec` never passes a cancelable context to a statement that writes a
+  `vec0` table or looks up its rows, because an interrupt there can crash the
+  process: use `execVec` for writes and `warmRowLookup` before long reads. Start
+  its write transactions with `beginWrite`, so the busy timeout applies.
 
 ## Encoded vectors must be usable for cosine distance
 

@@ -205,7 +205,7 @@ SELECT gen_key, fingerprint, dimension, state, %s
 // Reclaiming a generation that is not retired fails and deletes nothing.
 // A second call after a successful reclaim succeeds.
 func (s *Store[K, G]) Reclaim(ctx context.Context, gen G) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin generation reclamation: %w", err)
 	}
