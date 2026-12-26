@@ -1052,6 +1052,14 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 			"commit", "--allow-empty", "-m", "advance submodule")
 		_, err = wt.CapturePatch(t.Context())
 		require.ErrorContains(t, err, `new commit of submodule "dep" is not staged`)
+
+		// git add leaves a conflict in an ignored submodule unresolved.
+		head := repo.Run("-C", filepath.Join(wt.Dir, "dep"), "rev-parse", "HEAD")
+		index := fmt.Sprintf("0 %040d\tdep\n160000 %s 1\tdep\n160000 %s 2\tdep\n160000 %s 3\tdep\n", 0, dep.Head(), dep.Head(), head)
+		_, _, err = gitcmd.New().Run(t.Context(), wt.Dir, strings.NewReader(index), "update-index", "--index-info")
+		require.NoError(t, err)
+		_, err = wt.CapturePatch(t.Context())
+		require.ErrorContains(t, err, `new commit of submodule "dep" is not staged`)
 	})
 
 	t.Run("moved submodule that is not initialized", func(t *testing.T) {
@@ -1062,6 +1070,9 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		repo.Run("commit", "-m", "add submodule")
 		wt := newTestWorktree(t, repo, Options{})
 		repo.Run("-C", wt.Dir, "mv", "dep", "moved")
+		if runtime.GOOS != "windows" {
+			require.NoError(t, os.Symlink("moved", filepath.Join(wt.Dir, "dep")))
+		}
 
 		patch, err := wt.CapturePatch(t.Context())
 		require.NoError(t, err)
@@ -1202,7 +1213,13 @@ func TestCreateSkipsHooksFromConfig(t *testing.T) {
 		}
 		repo.Run("config", "-f", included, "hook.inner.command", "touch '"+filepath.ToSlash(marker)+"'")
 	}
-	newTestWorktree(t, repo, Options{})
+	dep := gittest.NewRepoWithCommit(t)
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "dep")
+	repo.Run("commit", "-m", "add submodule")
+	_ = os.Remove(marker)
+	runner := gitcmd.New().WithConfig("hook.all.event", "post-checkout").
+		WithConfig("hook.all.command", "touch '"+filepath.ToSlash(marker)+"'")
+	newTestWorktree(t, repo, Options{InitSubmodules: true, Runner: runner})
 	assert.NoFileExists(t, marker)
 }
 

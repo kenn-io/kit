@@ -56,8 +56,8 @@ type Options struct {
 }
 
 // Create creates a detached worktree at ref, or Options.BaseSHA when set.
-// Hooks are disabled for worktree add so user hooks do not run in internal
-// automation checkouts.
+// No hooks run while it creates the worktree, so user hooks do not run in
+// internal automation checkouts.
 func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktree, err error) {
 	if ref == "" {
 		return nil, errors.New("ref must not be empty")
@@ -86,11 +86,11 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 		}
 	}()
 
-	addRunner, err := withoutHooks(ctx, runner, repoPath)
+	wt.runner, err = withoutHooks(ctx, runner, repoPath)
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := addRunner.Run(ctx, repoPath, nil, "worktree", "add", "--detach", "--", worktreeDir, ref); err != nil {
+	if _, _, err := wt.runner.Run(ctx, repoPath, nil, "worktree", "add", "--detach", "--", worktreeDir, ref); err != nil {
 		_ = os.RemoveAll(worktreeDir)
 		return nil, fmt.Errorf("git worktree add: %w", err)
 	}
@@ -108,6 +108,7 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 	if wt.BaseSHA == "" {
 		wt.BaseSHA = wt.ResolveBaseSHA(ctx)
 	}
+	wt.runner = runner
 	return wt, nil
 }
 
@@ -308,7 +309,8 @@ func formatQuotedPaths(paths []string) string {
 // repository or new gitlink (mode 160000) that is not registered in .gitmodules.
 // It also fails when a submodule has uncommitted changes, or points to a commit
 // that none of its remote-tracking branches contains, because a patch of this
-// repository cannot hold them.
+// repository cannot hold them. A new commit of a submodule that is not checked
+// out cannot be checked, so it fails too.
 //
 // Files that the user's own core.excludesFile ignores stay out, as in git status.
 // Other user and system configuration, such as filters, does not apply.
@@ -618,7 +620,8 @@ func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink
 type gitlink struct {
 	path, commit string
 	added        bool
-	// moved means that the base has the same commit at a path that is now gone.
+	// moved means that the base has the same commit at a path that no longer is a
+	// submodule.
 	moved bool
 }
 
@@ -641,7 +644,7 @@ func parseGitlinks(rawDiff []byte) []gitlink {
 		if newMode == "160000" && pathField != "" {
 			links = append(links, gitlink{path: pathField, commit: parts[3], added: oldMode != "160000"})
 		}
-		if oldMode == "160000" && newMode == "000000" {
+		if oldMode == "160000" && newMode != "160000" {
 			removed[parts[2]] = true
 		}
 	}
@@ -666,6 +669,12 @@ func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
 		// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>, where <sub> is
 		// S<commit><modified><untracked> for a submodule.
 		fields := strings.SplitN(entry, " ", 9)
+		// git add resolves every conflict, except in a submodule that it ignores:
+		// u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+		if conflict := strings.SplitN(entry, " ", 11); len(conflict) == 11 && conflict[0] == "u" {
+			unstaged = append(unstaged, conflict[10])
+			continue
+		}
 		if len(fields) != 9 || fields[0] != "1" || !strings.HasPrefix(fields[2], "S") {
 			continue
 		}
