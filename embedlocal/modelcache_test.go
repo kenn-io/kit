@@ -80,13 +80,14 @@ func fixtureModel(ref string, offline bool) (string, error) {
 
 func TestModelCacheInstall(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		conflict, blocked, dead bool
+		name, linkTarget  string
+		conflict, blocked bool
 	}{
 		{name: "cache cleanup"},
 		{name: "different revision", conflict: true},
 		{name: "cannot carry", blocked: true},
-		{name: "another quantization missing", dead: true},
+		{name: "another quantization missing", linkTarget: "gone"},
+		{name: "another quantization loops", linkTarget: "other.gguf"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := isolateHub(t)
@@ -94,8 +95,8 @@ func TestModelCacheInstall(t *testing.T) {
 			stageSelfBundle(t, dir)
 			src := hubModel(t, old, graniteRepo, "bert.pooling_type")
 			dst := filepath.Join(dir, "hf", graniteRepo)
-			if tc.dead {
-				if err := os.Symlink("gone", filepath.Join(filepath.Dir(src), "other.gguf")); err != nil {
+			if tc.linkTarget != "" {
+				if err := os.Symlink(tc.linkTarget, filepath.Join(filepath.Dir(src), "other.gguf")); err != nil {
 					t.Skip(err)
 				}
 			}

@@ -168,11 +168,8 @@ func modelFiles(ctx context.Context, root string, keep bool) (map[string]string,
 			return nil
 		}
 		target, err := filepath.EvalSymlinks(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		if err != nil {
-			return err
+			return nil // A broken link must not hide other files in the snapshot.
 		}
 		info, err := os.Stat(target)
 		if err != nil || !info.Mode().IsRegular() {
