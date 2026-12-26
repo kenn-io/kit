@@ -354,7 +354,7 @@ func TestCreateSubmodules(t *testing.T) {
 
 func TestCreateLFS(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"tracked file", "unmatched attributes", "missing git-lfs"} {
+	for _, name := range []string{"tracked file", "unmatched attributes", "missing git-lfs", "missing content"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if name == "missing git-lfs" && runtime.GOOS == "windows" {
@@ -362,7 +362,7 @@ func TestCreateLFS(t *testing.T) {
 			}
 			repo := gittest.NewRepoWithCommit(t)
 			_, _, lfsErr := repo.RunRaw("lfs", "version")
-			if name == "tracked file" {
+			if name == "tracked file" || name == "missing content" {
 				if lfsErr != nil {
 					t.Skip("git-lfs is unavailable")
 				}
@@ -379,6 +379,9 @@ func TestCreateLFS(t *testing.T) {
 					require.Contains(t, repo.Run("show", "HEAD:data.bin"), "version https://git-lfs.github.com/spec/v1\n")
 				}
 			}
+			if name == "missing content" {
+				require.NoError(t, os.RemoveAll(filepath.Join(repo.GitDir, "lfs")))
+			}
 			runner, starts := traceRunner(t)
 			// Leave pointers during checkout so PullLFS must hydrate the file.
 			runner = runner.WithEnv(append(runner.Env, "GIT_LFS_SKIP_SMUDGE=1"))
@@ -391,6 +394,10 @@ func TestCreateLFS(t *testing.T) {
 			}
 			before := len(starts())
 			wt, err := Create(t.Context(), repo.Root, "HEAD", Options{ParentDir: t.TempDir(), PullLFS: true, Runner: runner})
+			if name == "missing content" {
+				require.ErrorContains(t, err, "git lfs pull")
+				return
+			}
 			require.NoError(t, err)
 			t.Cleanup(func() {
 				require.NoError(t, wt.Close(context.Background())) //nolint:usetesting // Cleanup runs after the test context is canceled.
@@ -920,6 +927,7 @@ func TestCapturePatchReadsGitmodulesUnderRelativeParentDir(t *testing.T) {
 	gm := "[submodule \"dep\"]\n\tpath = dep\n\turl = https://example.com/dep.git\n"
 	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
 	nested := initNestedRepo(t, filepath.Join(wt.Dir, "dep"), true)
+	nested.Run("update-ref", "refs/remotes/origin/main", "HEAD") // The remote has the commit.
 
 	patch, err := wt.CapturePatch(t.Context())
 	require.NoError(t, err)
@@ -1015,6 +1023,10 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		_, _, err = runner.Run(ctx, subDir, nil, "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail, "commit", "-m", "advance submodule")
 		require.NoError(t, err)
 
+		_, err = wt.CapturePatch(ctx)
+		require.ErrorContains(t, err, `new commits in submodule "libs/dep"`, "the commit exists only in this worktree")
+		_, _, err = runner.Run(ctx, subDir, nil, "push", "origin", "HEAD:refs/heads/advanced")
+		require.NoError(t, err)
 		patch, err := wt.CapturePatch(ctx)
 		require.NoError(t, err)
 		assert.Contains(t, patch, "Subproject commit")
@@ -1076,7 +1088,8 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 
 				gm := "[submodule \"custom\"]\n\tpath = libs/dep\n\turl = https://example.com/dep.git\n\tignore = all\n"
 				require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
-				initNestedRepo(t, filepath.Join(wt.Dir, "libs", "dep"), true)
+				initNestedRepo(t, filepath.Join(wt.Dir, "libs", "dep"), true).
+					Run("update-ref", "refs/remotes/origin/main", "HEAD") // The remote has the commit.
 
 				patch, err := wt.CapturePatch(ctx)
 				require.NoError(t, err)

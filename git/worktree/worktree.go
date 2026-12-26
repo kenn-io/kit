@@ -45,7 +45,8 @@ type Options struct {
 	// Create skips initialization when the checkout has no .gitmodules or gitlinks.
 	InitSubmodules bool
 	// PullLFS runs git lfs pull when git-lfs is installed for the checkout.
-	// Create skips the pull when no tracked files have the filter=lfs attribute.
+	// Create skips the pull when no tracked files have the filter=lfs attribute,
+	// and fails when the pull does.
 	PullLFS bool
 	// BaseSHA is the full commit ID the caller already resolved ref to. When set,
 	// Create checks out this commit instead of ref and skips resolving HEAD.
@@ -99,7 +100,9 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 		}
 	}
 	if opts.PullLFS && wt.hasLFSFiles(ctx) {
-		wt.PullLFS(ctx)
+		if err := wt.PullLFS(ctx); err != nil {
+			return nil, err
+		}
 	}
 	wt.BaseSHA = opts.BaseSHA
 	if wt.BaseSHA == "" {
@@ -168,11 +171,16 @@ func (w *Worktree) ResolveBaseSHA(ctx context.Context) string {
 	return strings.TrimSpace(string(out))
 }
 
-// PullLFS runs git lfs pull when git-lfs is available for the checkout.
-func (w *Worktree) PullLFS(ctx context.Context) {
-	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "env"); err == nil {
-		_, _, _ = w.runner.Run(ctx, w.Dir, nil, "lfs", "pull")
+// PullLFS runs git lfs pull. It does nothing when git-lfs is not available, so
+// the checkout then keeps LFS pointer files.
+func (w *Worktree) PullLFS(ctx context.Context) error {
+	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "env"); err != nil {
+		return ctx.Err()
 	}
+	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "pull"); err != nil {
+		return fmt.Errorf("git lfs pull: %w", err)
+	}
+	return nil
 }
 
 // InitSubmodules initializes submodules while limiting file:// protocol
@@ -295,8 +303,9 @@ func formatQuotedPaths(paths []string) string {
 //
 // It returns *EmbeddedRepoError when the worktree introduces an embedded git
 // repository or new gitlink (mode 160000) that is not registered in .gitmodules.
-// It also fails when a submodule has uncommitted changes, because a patch of
-// this repository cannot hold them.
+// It also fails when a submodule has uncommitted changes, or points to a commit
+// that none of its remote-tracking branches contains, because a patch of this
+// repository cannot hold them.
 //
 // Files that the user's own core.excludesFile ignores stay out, as in git status.
 // Other user and system configuration, such as filters, does not apply.
@@ -317,12 +326,16 @@ func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := w.checkNewGitlinks(ctx, raw); err != nil {
+	gitlinks := parseGitlinks(raw)
+	if err := w.checkNewGitlinks(ctx, gitlinks); err != nil {
 		return "", err
 	}
 	// Only a staged submodule without a conflict reports its uncommitted files.
 	// The forwarded setting would replace a submodule's own ignore file here.
 	if err := original.checkSubmodulesClean(ctx); err != nil {
+		return "", err
+	}
+	if err := w.checkSubmoduleCommits(ctx, gitlinks); err != nil {
 		return "", err
 	}
 	diff, err := w.diffStaged(ctx, "-p", "--binary")
@@ -364,8 +377,13 @@ func (w *Worktree) checkUntrackedEmbeddedRepos(ctx context.Context) error {
 	return nil
 }
 
-func (w *Worktree) checkNewGitlinks(ctx context.Context, rawDiff []byte) error {
-	candidates := parseNewGitlinks(rawDiff)
+func (w *Worktree) checkNewGitlinks(ctx context.Context, gitlinks []gitlink) error {
+	var candidates []string
+	for _, link := range gitlinks {
+		if link.added {
+			candidates = append(candidates, link.path)
+		}
+	}
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -565,8 +583,37 @@ func parseUntrackedEmbeddedRepos(statusOut []byte) []string {
 	return paths
 }
 
-func parseNewGitlinks(rawDiff []byte) []string {
-	var paths []string
+// checkSubmoduleCommits returns an error naming submodules whose new commit is
+// only in this worktree. The patch would hold just the commit's ID.
+func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink) error {
+	var local []string
+	for _, link := range gitlinks {
+		dir := filepath.Join(w.Dir, filepath.FromSlash(link.path))
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
+			continue // Not checked out, so it holds no commits.
+		}
+		out, err := w.runner.Output(ctx, dir, "rev-list", "--max-count=1", link.commit, "--not", "--remotes")
+		if err != nil {
+			return fmt.Errorf("check commit of submodule %q: %w", link.path, err)
+		}
+		if len(out) > 0 {
+			local = append(local, link.path)
+		}
+	}
+	if len(local) > 0 {
+		return fmt.Errorf("new commits in submodule %s are not on its remote and cannot be captured in a patch", formatQuotedPaths(local))
+	}
+	return nil
+}
+
+// gitlink is a submodule entry that differs from the base.
+type gitlink struct {
+	path, commit string
+	added        bool
+}
+
+func parseGitlinks(rawDiff []byte) []gitlink {
+	var links []gitlink
 	fields := bytes.Split(rawDiff, []byte{0})
 	for i := 0; i+1 < len(fields); i++ {
 		header := string(fields[i])
@@ -580,11 +627,11 @@ func parseNewGitlinks(rawDiff []byte) []string {
 		oldMode, newMode := parts[0], parts[1]
 		i++
 		pathField := string(fields[i])
-		if oldMode != "160000" && newMode == "160000" && pathField != "" {
-			paths = append(paths, pathField)
+		if newMode == "160000" && pathField != "" {
+			links = append(links, gitlink{path: pathField, commit: parts[3], added: oldMode != "160000"})
 		}
 	}
-	return paths
+	return links
 }
 
 // checkSubmodulesClean returns an error naming submodules with modified or
