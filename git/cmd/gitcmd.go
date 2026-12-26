@@ -30,6 +30,7 @@ import (
 
 	gitenv "go.kenn.io/kit/git/env"
 	"go.kenn.io/kit/git/internal/shellquote"
+	"go.kenn.io/kit/internal/redact"
 	"go.kenn.io/kit/pathenv"
 )
 
@@ -115,10 +116,11 @@ func (r Runner) WithConfig(key, value string) Runner {
 // short-lived git credential helper that reads them from a user-only,
 // non-executable response file, cleaned up when the command finishes.
 //
-// When the git invocation names a single HTTP or HTTPS remote URL in its
-// arguments, the helper answers only for that URL's protocol and host. Use
-// WithBasicAuthForURL when the remote URL is configured by name rather than
-// passed on the command line.
+// When the git invocation names a single HTTP or HTTPS URL in its arguments, the
+// helper answers only for that URL's protocol and host. Otherwise it answers for
+// the servers in the repository's configuration, such as its remotes, and not
+// for another server that one of them redirects to. Use WithBasicAuthForURL to
+// limit it to one server. git credential itself gets an answer for any host.
 func (r Runner) WithBasicAuth(username, password string) Runner {
 	r.basicAuth = &basicAuth{username: username, password: password}
 	return r
@@ -282,6 +284,9 @@ func parseCredentialScope(rawURL string) (protocol, host string, err error) {
 func inferCredentialScopeFromArgs(args []string) (protocol, host string) {
 	var found bool
 	for _, arg := range args {
+		if name, value, ok := strings.Cut(arg, "="); ok && (name == "--repo" || name == "--remote") {
+			arg = value // Of push and archive.
+		}
 		lower := strings.ToLower(arg)
 		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 			continue
@@ -297,6 +302,51 @@ func inferCredentialScopeFromArgs(args []string) (protocol, host string) {
 		}
 	}
 	return protocol, host
+}
+
+// credentialScopes returns the servers, as protocol://host, that may get the
+// credentials: the one that args name with a URL, or else every server in the
+// repository's own configuration. Git also asks for credentials in the name of
+// a server that another one redirects to, which must not get them. No scope at
+// all means any server.
+func (r Runner) credentialScopes(ctx context.Context, dir string, args []string) ([]string, error) {
+	if protocol, host := inferCredentialScopeFromArgs(args); host != "" {
+		return []string{protocol + "://" + host}, nil
+	}
+	command := 0
+	for command < len(args) && strings.HasPrefix(args[command], "-") {
+		switch args[command] {
+		case "-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace":
+			command++
+		}
+		command++
+	}
+	if command >= len(args) || args[command] == "credential" {
+		return nil, nil
+	}
+	r.basicAuth = nil
+	r.StdoutLimit, r.StderrLimit = 0, 0 // The caller set them for its own command.
+	// Remotes, their push and LFS addresses, and the targets of insteadOf rules.
+	out, err := r.Output(ctx, dir, append(args[:command:command],
+		"config", "--null", "--get-regexp", `^(remote\..*url|lfs\..*url|url\..*insteadof)$`)...)
+	if err != nil {
+		return nil, fmt.Errorf("find the servers that git may use: %w", err)
+	}
+	var scopes []string
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		if base, ok := strings.CutPrefix(key, "url."); ok {
+			value = base[:max(0, strings.LastIndex(base, "."))]
+		}
+		if protocol, host, err := parseCredentialScope(value); err == nil {
+			scopes = append(scopes, protocol+"://"+host)
+		}
+	}
+	if len(scopes) == 0 {
+		return nil, errors.New("the git configuration names no HTTP server")
+	}
+	slices.Sort(scopes)
+	return slices.Compact(scopes), nil
 }
 
 func validateCredentialValue(field, value string) error {
@@ -337,17 +387,15 @@ func (a basicAuth) credentialResponse() (string, func(), error) {
 	return path, cleanup, nil
 }
 
-func credentialHelper(path, scopeProtocol, scopeHost string) string {
-	if scopeProtocol == "" || scopeHost == "" {
-		return `!f() { ` +
-			`while IFS= read -r line && [ -n "$line" ]; do :; done; ` +
-			`if [ "$1" = get ]; then ` +
-			`while IFS= read -r line; do printf '%s\n' "$line"; done < ` + shellquote.Single(path) + `; ` +
-			`fi; ` +
-			`}; f`
+func credentialHelper(path string, scopes []string) string {
+	servers := "*"
+	if len(scopes) > 0 {
+		quoted := make([]string, len(scopes))
+		for i, scope := range scopes {
+			quoted[i] = shellquote.Single(scope)
+		}
+		servers = strings.Join(quoted, "|")
 	}
-	wantProto := shellquote.Single(scopeProtocol)
-	wantHost := shellquote.Single(scopeHost)
 	return `!f() { ` +
 		`req_proto=""; req_host=""; ` +
 		`while IFS= read -r line && [ -n "$line" ]; do ` +
@@ -358,9 +406,9 @@ func credentialHelper(path, scopeProtocol, scopeHost string) string {
 		`done; ` +
 		`if [ "$req_proto" = http ]; then req_host="${req_host%:80}"; fi; ` +
 		`if [ "$req_proto" = https ]; then req_host="${req_host%:443}"; fi; ` +
-		`if [ "$1" = get ] && [ "$req_proto" = ` + wantProto + ` ] && [ "$req_host" = ` + wantHost + ` ]; then ` +
-		`while IFS= read -r line; do printf '%s\n' "$line"; done < ` + shellquote.Single(path) + `; ` +
-		`fi; ` +
+		`if [ "$1" = get ]; then case "$req_proto://$req_host" in ` + servers + `) ` +
+		`while IFS= read -r line; do printf '%s\n' "$line"; done < ` + shellquote.Single(path) + ` ;; ` +
+		`esac; fi; ` +
 		`}; f`
 }
 
@@ -507,12 +555,14 @@ func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]st
 	}
 	config = append(config, r.Config...)
 	if r.basicAuth != nil {
-		var scopeProtocol, scopeHost string
+		var scopes []string
 		var scopeErr error
 		if r.basicAuth.hasScope {
-			scopeProtocol, scopeHost, scopeErr = parseCredentialScope(r.basicAuth.scopeURL)
+			var protocol, host string
+			protocol, host, scopeErr = parseCredentialScope(r.basicAuth.scopeURL)
+			scopes = []string{protocol + "://" + host}
 		} else {
-			scopeProtocol, scopeHost = inferCredentialScopeFromArgs(args)
+			scopes, scopeErr = r.credentialScopes(ctx, dir, args)
 		}
 		var helper string
 		if scopeErr != nil {
@@ -520,7 +570,7 @@ func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]st
 		} else if responsePath, cleanupResponse, err := r.basicAuth.credentialResponse(); err != nil {
 			helper = `!f() { echo "gitcmd basic auth helper setup failed" >&2; exit 1; }; f`
 		} else {
-			helper = credentialHelper(responsePath, scopeProtocol, scopeHost)
+			helper = credentialHelper(responsePath, scopes)
 			cleanup = cleanupResponse
 		}
 		// Reset any lower-scope credential helpers so credentials are neither
@@ -594,10 +644,22 @@ type GitError struct {
 }
 
 func (e *GitError) Error() string {
-	if e.Stderr == "" {
-		return fmt.Sprintf("git %s: %v", strings.Join(e.Args, " "), e.Err)
+	args := make([]string, len(e.Args))
+	stderr := e.Stderr
+	for i, arg := range e.Args {
+		if args[i] = redact.URL(arg); args[i] != arg {
+			stderr = strings.ReplaceAll(stderr, arg, args[i])
+		}
 	}
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(e.Args, " "), e.Err, e.Stderr)
+	if e.Stderr == "" {
+		return fmt.Sprintf("git %s: %v", strings.Join(args, " "), e.Err)
+	}
+	if errors.Is(e.Err, ErrStderrLimitExceeded) {
+		stderr = redact.CutText(stderr)
+	} else {
+		stderr = redact.Text(stderr)
+	}
+	return fmt.Sprintf("git %s: %v: %s", strings.Join(args, " "), e.Err, stderr)
 }
 
 func (e *GitError) Unwrap() error {

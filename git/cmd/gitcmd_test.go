@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -469,7 +470,7 @@ func TestCredentialResponseRejectsProtocolDelimitersBeforeCreatingFile(t *testin
 
 func TestWithBasicAuthKeepsSecretOutOfCommandEnvironment(t *testing.T) {
 	assert := assert.New(t)
-	env := captureGitEnv(t, New().WithBasicAuth("alice", "secret-token"))
+	env := captureGitEnv(t, New().WithBasicAuthForURL("https://example.com/repo", "alice", "secret-token"))
 
 	for _, secret := range []string{
 		"alice",
@@ -525,6 +526,87 @@ func TestWithBasicAuthForURLScopesCredentials(t *testing.T) {
 		require.Error(err)
 		assert.NotContains(string(stdout), "secret-token")
 	})
+}
+
+func TestWithBasicAuthDoesNotFollowRedirects(t *testing.T) {
+	asked := func(header *atomic.Value) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if auth := r.Header.Get("Authorization"); auth != "" {
+				header.Store(auth)
+			}
+			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		})
+	}
+	var direct, redirected atomic.Value
+	var reached atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		asked(&redirected).ServeHTTP(w, r)
+	}))
+	t.Cleanup(target.Close)
+	mux := http.NewServeMux()
+	mux.Handle("/", asked(&direct))
+	mux.Handle("/moved/", http.RedirectHandler(target.URL+"/repo/info/refs?service=git-upload-pack", http.StatusFound))
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init"}, {"remote", "add", "origin", server.URL + "/moved"}, {"remote", "add", "other", server.URL + "/repo"},
+	} {
+		_, _, err := New().Run(t.Context(), dir, nil, args...)
+		require.NoError(t, err)
+	}
+	runner := New().WithBasicAuth("alice", "secret-token")
+
+	for _, args := range [][]string{{"ls-remote", "origin"}, {"fetch"}} {
+		before := reached.Load()
+		_, _, err := runner.Run(t.Context(), dir, nil, args...)
+		require.Error(t, err)
+		assert.Greater(t, reached.Load(), before, "%v must reach the redirect target", args)
+		assert.Nil(t, redirected.Load(), "%v sent credentials to the redirect target", args)
+	}
+	_, _, err := runner.Run(t.Context(), "", nil, "-C", dir, "ls-remote", "other")
+	require.Error(t, err)
+	assert.Equal(t, "Basic "+base64.StdEncoding.EncodeToString([]byte("alice:secret-token")), direct.Load())
+}
+
+func TestCredentialScopes(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		_, _, err := New().Run(t.Context(), dir, nil, args...)
+		require.NoError(t, err)
+	}
+	runner := New()
+	runner.StdoutLimit, runner.StderrLimit = 3, 3 // They belong to the caller's command.
+	run("init")
+	_, err := runner.credentialScopes(t.Context(), dir, []string{"fetch"})
+	require.Error(t, err, "without a known server, nobody gets the credentials")
+
+	run("remote", "add", "origin", "https://User@Origin.example:443/repo")
+	run("remote", "add", "team", "git@team.example:repo")
+	run("config", "remote.team.pushurl", "http://push.example:8080/repo")
+	run("config", "lfs.url", "https://lfs.example/repo")
+	run("config", "url.https://mirror.example/.insteadOf", "mirror:")
+	run("config", "submodule.dep.url", "https://submodule.example/repo")
+	configured := []string{"http://push.example:8080", "https://lfs.example", "https://mirror.example", "https://origin.example"}
+	for _, args := range [][]string{{"fetch"}, {"-C", dir, "push", "team"}, {"--config-env", "a.b=PATH", "add", "file"}} {
+		scopes, err := runner.credentialScopes(t.Context(), dir, args)
+		require.NoError(t, err)
+		assert.Equal(t, configured, scopes)
+	}
+	for _, args := range [][]string{{"fetch", "https://other.example/repo"}, {"push", "--repo=https://other.example/repo"}} {
+		scopes, err := runner.credentialScopes(t.Context(), dir, args)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"https://other.example"}, scopes)
+	}
+}
+
+func TestGitErrorHidesURLCredentials(t *testing.T) {
+	err := &GitError{Args: []string{"ls-remote", "https://alice:secret/token@example.com/repo"}, Err: io.EOF, Stderr: "fatal: https://bob:other/token@example.com/moved"}
+	require.EqualError(t, err, "git ls-remote https://xxxxx@example.com/repo: EOF: fatal: https://xxxxx@example.com/moved")
+	err = &GitError{Args: []string{"fetch", "origin"}, Err: ErrStderrLimitExceeded, Stderr: "fatal: unable to access 'https://alice:sec"}
+	assert.EqualError(t, err, "git fetch origin: git stderr limit exceeded: fatal: unable to access 'https://xxxxx")
 }
 
 func TestWithBasicAuthResetsLowerScopeCredentialHelpers(t *testing.T) {
@@ -619,7 +701,7 @@ func TestWithBasicAuthRemovesCredentialResponseAfterRun(t *testing.T) {
 	t.Setenv("TMP", tempDir)
 	t.Setenv("TEMP", tempDir)
 
-	captureGitEnv(t, New().WithBasicAuth("alice", "secret-token"))
+	captureGitEnv(t, New().WithBasicAuthForURL("https://example.com/repo", "alice", "secret-token"))
 
 	responses, err := filepath.Glob(filepath.Join(tempDir, "gitcmd-credential-response-*"))
 	require.NoError(t, err)
@@ -645,7 +727,7 @@ func TestWithBasicAuthRemovesCredentialResponseAfterGitFailure(t *testing.T) {
 
 	pathEnv := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	t.Setenv("PATH", pathEnv)
-	runner := New().WithBasicAuth("alice", "secret-token")
+	runner := New().WithBasicAuthForURL("https://example.com/repo", "alice", "secret-token")
 	runner.Env = []string{"PATH=" + pathEnv}
 	_, _, err := runner.Run(t.Context(), "", nil, "version")
 	require.Error(err)

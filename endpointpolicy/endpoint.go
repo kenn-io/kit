@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+// maskedError hides the text of a parse error, which quotes input that can hold
+// a password.
+type maskedError struct{ err error }
+
+func (maskedError) Error() string   { return "not a valid URL" }
+func (e maskedError) Unwrap() error { return e.err }
+
 // CanonicalEndpoint returns the identity and request form of raw.
 // Subject labels errors (for example, "catalog"); an empty subject gives
 // generic endpoint errors. Subject never affects acceptance or formatting.
@@ -28,6 +35,9 @@ func CanonicalEndpoint(raw string, trustPrivateNetwork bool, subject string) (st
 	prefix := subjectPrefix(subject)
 	parsed, err := parseEndpoint(strings.TrimSpace(raw))
 	if err != nil {
+		if strings.Contains(raw, "@") {
+			err = maskedError{err}
+		}
 		return "", fmt.Errorf("%sendpoint is invalid: %w", prefix, err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {

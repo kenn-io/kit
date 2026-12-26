@@ -100,3 +100,18 @@ func TestValidateRemoteHostRejectsAmbiguousAuthorities(t *testing.T) {
 	}
 	require.NoError(t, ValidateRemoteHost("github.com:22", "ssh://git@github.com:22/acme/widget.git"))
 }
+
+func TestValidationErrorsHidePasswords(t *testing.T) {
+	id := Identity{Host: "example.com", Owner: "acme", Name: "widget"}
+	for _, remoteURL := range []string{
+		"https://example.com/secret@example.com/acme/widget",
+		"https://alice:123/secret@example.com/acme/widget",
+		"https://-secret/x@example.com/acme/widget",
+		"https://alice:secret@example.com/acme/other",
+	} {
+		err := ValidateRemoteIdentity(id, remoteURL)
+		require.ErrorContains(t, err, "https://xxxxx@example.com/acme/", remoteURL)
+		require.NotContains(t, err.Error(), "secret", remoteURL)
+		require.NotContains(t, err.Error(), "alice", remoteURL)
+	}
+}
