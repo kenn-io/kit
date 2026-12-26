@@ -118,10 +118,10 @@
   references it, and both remove nothing when the reference inventory is
   incomplete. An orphan without removal permission is counted as deferred and
   skipped, so it cannot block reclaiming the orphans after it.
-- The same sweep undoes removals that a killed process left in
-  `.<name>.remove-<id>/claimed`: the file goes back to its name, and the next
-  sweep decides about it. Do not decide about the set-aside file itself; every
-  such rule needed its own handling of damaged, unreadable and oversized files.
-  When another file has the name, delete the set-aside copy only if that file
-  is good. If needed content cannot go back and no other copy can be read, the
-  sweep returns an error after the rest of its work.
+- The same sweep handles removals that a killed process left in
+  `.<name>.remove-<id>/claimed`. It deletes unreferenced content without
+  verifying it, like any other orphan. Referenced content goes back only when it
+  is verified, because a damaged file at the name can hide a good copy; if a file
+  has the name, the set-aside copy goes only when that file is good. When needed
+  content cannot go back and no other copy can be read, the sweep returns an
+  error after the rest of its work.
