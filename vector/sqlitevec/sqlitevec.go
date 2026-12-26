@@ -286,13 +286,19 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 		return err
 	}
 	fingerprint := model.Fingerprint()
+	if state == StateRetired {
+		// Needs no write lock, so it also works on a read-only handle.
+		if current, found, err := s.generationState(ctx, s.db, gen); err == nil && found && current == StateRetired {
+			return nil
+		}
+	}
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin ensure generation: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	current, found, err := s.generationStateTx(ctx, tx, gen)
+	current, found, err := s.generationState(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
@@ -370,7 +376,7 @@ func (s *Store[K, G]) SetGenerationState(ctx context.Context, gen G, state State
 		return fmt.Errorf("begin set generation state: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	current, found, err := s.generationStateTx(ctx, tx, gen)
+	current, found, err := s.generationState(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
@@ -391,11 +397,11 @@ func (s *Store[K, G]) SetGenerationState(ctx context.Context, gen G, state State
 	return nil
 }
 
-// generationStateTx reads gen's state inside tx. found is false when gen was
+// generationState reads gen's state on db. found is false when gen was
 // never ensured.
-func (s *Store[K, G]) generationStateTx(ctx context.Context, tx *sql.Tx, gen G) (State, bool, error) {
+func (s *Store[K, G]) generationState(ctx context.Context, db rowQueryer, gen G) (State, bool, error) {
 	var state string
-	err := tx.QueryRowContext(ctx, fmt.Sprintf(
+	err := db.QueryRowContext(ctx, fmt.Sprintf(
 		`SELECT state FROM %s WHERE gen_key = ?`, s.generationsTable()), gen).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil

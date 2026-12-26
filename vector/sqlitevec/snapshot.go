@@ -1,6 +1,7 @@
 package sqlitevec
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/binary"
@@ -218,9 +219,11 @@ func (s *Store[K, G]) ReadChunks(ctx context.Context, q sqlquery.Queryer, gen G,
 }
 
 func (s *Store[K, G]) readChunksOn(ctx context.Context, q sqlquery.Queryer, ordinal int64, dimension int, doc K) ([]vector.ChunkVector, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	q, release, err := pinConn(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("read chunks for %v: %w", doc, err)
 	}
+	defer release()
 	// Not canceled for the reason in execVec. One document has few rows.
 	rows, err := q.QueryContext(context.WithoutCancel(ctx), fmt.Sprintf(`
 SELECT c.chunk_index, v.embedding
@@ -246,7 +249,10 @@ SELECT c.chunk_index, v.embedding
 		}
 		chunks = append(chunks, cv)
 	}
-	return chunks, rows.Err()
+	if err := cmp.Or(rows.Err(), ctx.Err()); err != nil {
+		return nil, fmt.Errorf("read chunks for %v: %w", doc, err)
+	}
+	return chunks, nil
 }
 
 // decodeVector decodes sqlite-vec's little-endian float32 blob and checks

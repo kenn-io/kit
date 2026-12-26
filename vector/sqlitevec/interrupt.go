@@ -1,6 +1,7 @@
 package sqlitevec
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -20,7 +21,8 @@ func (s *Store[K, G]) beginWrite(ctx context.Context) (*sql.Tx, error) {
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET state = state WHERE 0`, s.generationsTable())); err != nil {
 		_ = tx.Rollback()
-		return nil, err
+		// A driver can report the busy timeout after ctx has ended.
+		return nil, cmp.Or(ctx.Err(), err)
 	}
 	return tx, nil
 }
@@ -36,14 +38,30 @@ func execVec(ctx context.Context, tx *sql.Tx, query string, args ...any) (sql.Re
 	return tx.ExecContext(context.WithoutCancel(ctx), query, args...)
 }
 
+// pinConn returns a single connection when db is a pool, so that waiting for a
+// connection can be canceled even when the statement must not be.
+func pinConn(ctx context.Context, db sqlquery.Queryer) (pinned sqlquery.Queryer, release func(), err error) {
+	pool, ok := db.(*sql.DB)
+	if !ok {
+		return db, func() {}, ctx.Err()
+	}
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, func() { _ = conn.Close() }, nil
+}
+
 // warmRowLookup makes sqlite-vec prepare its row lookup on db's connection, so
 // that a longer query that reads stored vectors can be canceled safely; see
 // execVec. SQLite drops the lookup when the schema changes, for example in
 // EnsureGeneration on another connection, so only a transaction keeps it.
 func (s *Store[K, G]) warmRowLookup(ctx context.Context, db sqlquery.Queryer, ordinal int64) error {
-	if err := ctx.Err(); err != nil {
+	db, release, err := pinConn(ctx, db)
+	if err != nil {
 		return err
 	}
+	defer release()
 	rows, err := db.QueryContext(context.WithoutCancel(ctx), fmt.Sprintf(`SELECT embedding FROM %s WHERE rowid = 0`, s.vecTable(ordinal)))
 	if err != nil {
 		return fmt.Errorf("sqlitevec: prepare vector lookup: %w", err)
@@ -65,13 +83,23 @@ func (s *Store[K, G]) queryCandidates(ctx context.Context, layout generationLayo
 		rows, err = s.db.QueryContext(ctx, query, args...)
 		return rows, func() {}, err
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	release = func() { _ = tx.Rollback() }
-	if err = s.warmRowLookup(ctx, tx, layout.ordinal); err == nil {
-		rows, err = tx.QueryContext(ctx, query, args...)
+	// BeginTx would close the connection on cancellation, which erases an
+	// in-memory database, and _txlock=immediate would make it take the write
+	// lock.
+	finish := context.WithoutCancel(ctx)
+	release = func() {
+		_, _ = conn.ExecContext(finish, "ROLLBACK")
+		_ = conn.Close()
+	}
+	if _, err = conn.ExecContext(finish, "BEGIN DEFERRED"); err == nil {
+		err = s.warmRowLookup(ctx, conn, layout.ordinal)
+	}
+	if err == nil {
+		rows, err = conn.QueryContext(ctx, query, args...)
 	}
 	if err != nil {
 		release()
