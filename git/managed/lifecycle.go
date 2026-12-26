@@ -1072,8 +1072,8 @@ func resolveWorktreeDestination(
 		}
 		dest = abs
 	} else {
-		base := strings.TrimSpace(baseDir)
-		if base == "" {
+		base := baseDir
+		if strings.TrimSpace(base) == "" {
 			base = root + "-worktrees"
 		}
 		if err := os.MkdirAll(base, 0o755); err != nil {
