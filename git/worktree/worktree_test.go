@@ -480,3 +480,28 @@ func TestCreateTreatsDashPrefixedRefAsRefNotOption(t *testing.T) {
 	_, err := Create(t.Context(), repo.Root, "--force", Options{ParentDir: t.TempDir()})
 	require.ErrorContains(t, err, "invalid reference")
 }
+
+func TestCloseDeletesReadOnlyFolders(t *testing.T) {
+	repo := gittest.NewRepoWithCommit(t)
+	wt, err := Create(t.Context(), repo.Root, "HEAD", Options{ParentDir: t.TempDir()})
+	require.NoError(t, err)
+	outside := t.TempDir()
+	require.NoError(t, os.Chmod(outside, 0o500)) //nolint:gosec // The test needs a read-only folder.
+	cache := filepath.Join(wt.Dir, "cache")
+	require.NoError(t, os.Mkdir(cache, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cache, "go.mod"), nil, 0o400))
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Symlink(outside, filepath.Join(cache, "link")))
+	}
+	require.NoError(t, os.Chmod(cache, 0o500))       //nolint:gosec // The test needs a read-only folder.
+	t.Cleanup(func() { _ = os.Chmod(cache, 0o700) }) //nolint:gosec // Lets the test's own cleanup work when Close fails.
+
+	require.NoError(t, wt.Close(t.Context()))
+	assert.NoDirExists(t, wt.Dir)
+	assert.NotContains(t, repo.Run("worktree", "list"), filepath.Base(wt.Dir))
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(outside)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o500), info.Mode().Perm(), "a linked folder must keep its mode")
+	}
+}

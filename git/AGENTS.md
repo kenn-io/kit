@@ -86,6 +86,10 @@ specific application or forge workflow.
   private directory and registration evidence. Preserve artifacts if evidence
   is incomplete. Never delete an acquired branch after it advances, or continue
   branch cleanup after failed checkout removal. Report partial removal effects.
+- Removal without `Force` never deletes uncommitted work, also when Git's own
+  check misses it: another worktree inside the folder, or untracked files that
+  `status.showUntrackedFiles` hides. Once files are being deleted, the caller's
+  cancellation no longer applies, because Git rejects a half-deleted worktree.
   After a branch deletion error, inspect its effect with a bounded context
   independent of caller cancellation, retain the error, and stop further cleanup.
   Capture directory identities at acquisition time: Windows `os.Stat` can defer

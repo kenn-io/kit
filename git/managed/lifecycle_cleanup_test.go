@@ -461,3 +461,101 @@ func TestRemoveBranchAfterRegistrationCleanup(t *testing.T) {
 		})
 	}
 }
+
+func TestRemovalWithoutForceKeepsUncommittedWork(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"nested worktree in an ignored folder", "untracked file that status hides"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := initLifecycleRepo(t)
+			outer := filepath.Join(t.TempDir(), "outer")
+			lifecycleGit(t, root, "worktree", "add", "-b", "outer", outer)
+			work := filepath.Join(outer, "work.txt")
+			if name == "nested worktree in an ignored folder" {
+				require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("/inner/\n"), 0o600))
+				inner := filepath.Join(outer, "inner")
+				lifecycleGit(t, root, "worktree", "add", "-b", "inner", inner)
+				work = filepath.Join(inner, "work.txt")
+				_, err := MoveWorktreeOnDisk(t.Context(), MoveWorktreeOptions{ProjectRoot: root, Source: outer, Path: filepath.Join(t.TempDir(), "moved")})
+				require.ErrorContains(t, err, "contains another worktree")
+			} else {
+				lifecycleGit(t, root, "config", "status.showUntrackedFiles", "no")
+			}
+			require.NoError(t, os.WriteFile(work, []byte("not committed"), 0o600))
+			opts := RemoveWorktreeOptions{ProjectRoot: root, Path: outer, Branch: "outer", Runner: lifecycleTestRunner(t)}
+			_, err := RemoveWorktreeFromDisk(t.Context(), opts)
+			require.Error(t, err)
+			assert.FileExists(t, work)
+
+			opts.Force = true
+			_, err = RemoveWorktreeFromDisk(t.Context(), opts)
+			require.NoError(t, err)
+			assert.NoDirExists(t, outer)
+		})
+	}
+}
+
+func TestRemovalFinishesAfterCancellation(t *testing.T) {
+	t.Parallel()
+	root := initLifecycleRepo(t)
+	path := filepath.Join(t.TempDir(), "checkout")
+	lifecycleGit(t, root, "worktree", "add", "-b", "topic", path)
+	ctx, cancel := context.WithCancel(t.Context())
+	result, err := RemoveWorktreeFromDisk(ctx, RemoveWorktreeOptions{
+		ProjectRoot: root, Path: path, Branch: "topic", Runner: lifecycleTestRunner(t),
+		RunGit: func(ctx context.Context, runner gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+			if len(args) > 1 && args[0] == "worktree" && args[1] == "remove" {
+				cancel()
+			}
+			stdout, stderr, err := runner.Run(ctx, dir, nil, args...)
+			return append(stdout, stderr...), err
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, result.CheckoutRemoved)
+	assert.True(t, result.RegistrationRemoved)
+}
+
+func TestForceRemovesInterruptedRemoval(t *testing.T) {
+	t.Parallel()
+	root := initLifecycleRepo(t)
+	path := filepath.Join(t.TempDir(), "checkout")
+	lifecycleGit(t, root, "worktree", "add", "-b", "topic", path)
+	require.NoError(t, os.Remove(filepath.Join(path, ".git")))
+	opts := RemoveWorktreeOptions{ProjectRoot: root, Path: path, Branch: "topic", RemoveBranch: true, Runner: lifecycleTestRunner(t)}
+	_, err := RemoveWorktreeFromDisk(t.Context(), opts)
+	require.ErrorContains(t, err, "need force")
+	assert.DirExists(t, path)
+
+	opts.Force = true
+	result, err := RemoveWorktreeFromDisk(t.Context(), opts)
+	require.NoError(t, err)
+	assert.True(t, result.CheckoutRemoved)
+	assert.True(t, result.RegistrationRemoved)
+	assert.Equal(t, []string{"topic"}, result.BranchesRemoved)
+	assert.NoDirExists(t, path)
+}
+
+func TestRemovalDeletesReadOnlyFolders(t *testing.T) {
+	t.Parallel()
+	root := initLifecycleRepo(t)
+	path := filepath.Join(t.TempDir(), "checkout")
+	lifecycleGit(t, root, "worktree", "add", "-b", "topic", path)
+	makeReadOnlyCache(t, path)
+	result, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot: root, Path: path, Branch: "topic", Force: true, RemoveBranch: true, Runner: lifecycleTestRunner(t),
+	})
+	require.NoError(t, err)
+	assert.True(t, result.RegistrationRemoved)
+	assert.NoDirExists(t, path)
+}
+
+func makeReadOnlyCache(t *testing.T, dir string) {
+	t.Helper()
+	cache := filepath.Join(dir, "cache", "module")
+	require.NoError(t, os.MkdirAll(cache, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cache, "go.mod"), nil, 0o400))
+	require.NoError(t, os.Chmod(cache, 0o500))
+	// Let the test's own cleanup work when the removal fails.
+	t.Cleanup(func() { _ = os.Chmod(cache, 0o700) })
+}

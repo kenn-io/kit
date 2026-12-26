@@ -21,6 +21,7 @@ import (
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitenv "go.kenn.io/kit/git/env"
+	"go.kenn.io/kit/internal/removetree"
 )
 
 // Worktree is a temporary linked worktree. Call Close when finished.
@@ -132,12 +133,13 @@ func (w *Worktree) Close(ctx context.Context) error {
 }
 
 func (w *Worktree) cleanup(ctx context.Context) error {
-	_, _, gitErr := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", "--", w.Dir)
-	rmErr := os.RemoveAll(w.Dir)
-	if gitErr != nil {
-		return gitErr
+	// Git drops the registration even when it cannot delete a read-only folder,
+	// so delete the folder first.
+	if err := removetree.RemoveAll(w.Dir); err != nil {
+		return err
 	}
-	return rmErr
+	_, _, err := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", "--", w.Dir)
+	return err
 }
 
 // ResolveBaseSHA resolves the worktree HEAD. It returns "" on failure.
