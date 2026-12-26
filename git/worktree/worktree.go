@@ -133,13 +133,14 @@ func (w *Worktree) Close(ctx context.Context) error {
 }
 
 func (w *Worktree) cleanup(ctx context.Context) error {
-	// Git drops the registration even when it cannot delete a read-only folder,
-	// so delete the folder first.
-	if err := removetree.RemoveAll(w.Dir); err != nil {
-		return err
+	// Git drops the registration even when it cannot delete a read-only folder.
+	_, _ = removetree.MakeWritable(w.Dir)
+	_, _, gitErr := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", "--", w.Dir)
+	rmErr := os.RemoveAll(w.Dir)
+	if gitErr != nil {
+		return gitErr
 	}
-	_, _, err := w.runner.Run(ctx, w.Repo, nil, "worktree", "remove", "--force", "--", w.Dir)
-	return err
+	return rmErr
 }
 
 // ResolveBaseSHA resolves the worktree HEAD. It returns "" on failure.

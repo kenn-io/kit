@@ -642,6 +642,9 @@ func RemoveWorktreeFromDisk(
 	} else {
 		err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
 	}
+	if err == nil && pathExists && !intact {
+		err = refuseForeignFolder(ctx, root, path)
+	}
 	if err != nil {
 		return RemoveWorktreeResult{}, err
 	}
@@ -675,6 +678,14 @@ func RemoveWorktreeFromDisk(
 		if err := refuseNestedWorktree(ctx, root, path); err != nil {
 			return result, err
 		}
+		// Git's own check misses untracked files that the user's config hides.
+		dirty, err := WorktreeIsDirty(ctx, path)
+		if err != nil {
+			return result, err
+		}
+		if dirty {
+			return result, fmt.Errorf("worktree contains modified or untracked files: %s", path)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -684,7 +695,8 @@ func RemoveWorktreeFromDisk(
 	defer cancelRemove()
 	if pathExists && !intact {
 		// Git refuses a folder without a .git file, but not a missing folder.
-		if err := removetree.RemoveAll(path); err != nil {
+		_, _ = removetree.MakeWritable(path)
+		if err := os.RemoveAll(path); err != nil {
 			return result, fmt.Errorf("remove worktree files: %w", err)
 		}
 		pathExists = false
@@ -702,9 +714,7 @@ func RemoveWorktreeFromDisk(
 		// Git resolves links only while the parent folder exists.
 		args = append(args, canonicalizePath(path))
 	}
-	// Git's own check for uncommitted work must see untracked files.
-	runner := lifecycleRunner(ctx).WithConfig("status.showUntrackedFiles", "normal")
-	out, removeErr := runLifecycleGitWithRunner(removeCtx, runner, root, args...)
+	out, removeErr := runLifecycleGit(removeCtx, root, args...)
 	inspectErr := result.inspectRemovedArtifacts(path, registration)
 	if removeErr != nil && result.RegistrationRemoved && !result.CheckoutRemoved {
 		// Git accepted the removal, but read-only folders stopped it.
@@ -842,22 +852,40 @@ func verifyRemovalTargetRepository(ctx context.Context, root, path, expectedBran
 // another worktree. Git does not look for one, and does not see its files when
 // the repository ignores the folder.
 func refuseNestedWorktree(ctx context.Context, root, path string) error {
-	out, err := runLifecycleGit(ctx, root, "worktree", "list", "--porcelain")
+	out, err := runLifecycleGit(ctx, root, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return fmt.Errorf("list registered worktrees: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	outer := comparableWorktreePath(path)
-	for _, entry := range gitworktree.ParsePorcelain(string(out)) {
-		inner := comparableWorktreePath(entry.Path)
+	for field := range strings.SplitSeq(string(out), "\x00") {
+		nested, ok := strings.CutPrefix(field, "worktree ")
+		if !ok {
+			continue
+		}
+		inner := comparableWorktreePath(nested)
 		if inner == outer || !pathWithinRoot(outer, inner) {
 			continue
 		}
-		if _, err := os.Lstat(entry.Path); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(nested); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		return fmt.Errorf("worktree %s contains another worktree: %s", path, entry.Path)
+		return fmt.Errorf("worktree %s contains another worktree: %s", path, nested)
 	}
 	return nil
+}
+
+// refuseForeignFolder returns an error when path, a folder without a .git file,
+// lies in another repository, for example because a parent folder is now a link.
+func refuseForeignFolder(ctx context.Context, root, path string) error {
+	rootCommon, err := lifecycleCommonGitDir(ctx, root)
+	if err != nil {
+		return err
+	}
+	common, err := lifecycleCommonGitDir(ctx, path)
+	if err == nil && !pathsEqualForGOOS(rootCommon, common, runtime.GOOS) {
+		return fmt.Errorf("worktree path belongs to a different repository: %s", path)
+	}
+	return ctx.Err()
 }
 
 func pathsEqualForGOOS(left, right, goos string) bool {

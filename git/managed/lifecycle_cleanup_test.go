@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -528,6 +529,12 @@ func TestForceRemovesInterruptedRemoval(t *testing.T) {
 	assert.DirExists(t, path)
 
 	opts.Force = true
+	lifecycleGit(t, filepath.Dir(path), "init")
+	_, err = RemoveWorktreeFromDisk(t.Context(), opts)
+	require.ErrorContains(t, err, "different repository")
+	assert.DirExists(t, path)
+	require.NoError(t, os.RemoveAll(filepath.Join(filepath.Dir(path), ".git")))
+
 	result, err := RemoveWorktreeFromDisk(t.Context(), opts)
 	require.NoError(t, err)
 	assert.True(t, result.CheckoutRemoved)
@@ -558,4 +565,25 @@ func makeReadOnlyCache(t *testing.T, dir string) {
 	require.NoError(t, os.Chmod(cache, 0o500))
 	// Let the test's own cleanup work when the removal fails.
 	t.Cleanup(func() { _ = os.Chmod(cache, 0o700) })
+}
+
+func TestRemovalKeepsUnreadableFolders(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folder permissions that apply to the current user")
+	}
+	root := initLifecycleRepo(t)
+	path := filepath.Join(t.TempDir(), "checkout")
+	lifecycleGit(t, root, "worktree", "add", "-b", "topic", path)
+	closed := filepath.Join(path, "closed")
+	require.NoError(t, os.Mkdir(closed, 0o700))
+	work := filepath.Join(closed, "work.txt")
+	require.NoError(t, os.WriteFile(work, []byte("not committed"), 0o600))
+	require.NoError(t, os.Chmod(closed, 0o100))
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot: root, Path: path, Branch: "topic", Runner: lifecycleTestRunner(t),
+	})
+	require.Error(t, err)
+	assert.FileExists(t, work)
 }
