@@ -1315,15 +1315,22 @@ func (c Client) downloadFile(ctx context.Context, url, dest string, totalSize in
 	// The default client limits the whole request, which would stop a large
 	// download on a slow connection. Limit only the time without any data.
 	watchdog := func() (stop func() bool) { return func() bool { return true } }
+	stalled := fmt.Errorf("no data received for %s: %w", defaultHTTPTimeout, context.DeadlineExceeded)
 	if c.HTTPClient == nil {
 		c.HTTPClient = &http.Client{}
 		var cancel context.CancelCauseFunc
 		ctx, cancel = context.WithCancelCause(ctx)
 		defer cancel(nil)
-		stalled := fmt.Errorf("no data received for %s: %w", defaultHTTPTimeout, context.DeadlineExceeded)
 		watchdog = func() func() bool {
 			return time.AfterFunc(defaultHTTPTimeout, func() { cancel(stalled) }).Stop
 		}
+	}
+	// HTTP/2 reports the watchdog only as a canceled context.
+	downloadErr := func(err error) error {
+		if errors.Is(context.Cause(ctx), stalled) {
+			return stalled
+		}
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -1335,7 +1342,7 @@ func (c Client) downloadFile(ctx context.Context, url, dest string, totalSize in
 	resp, err := c.doHTTPRequest(req, requireHTTPSRedirects)
 	stop()
 	if err != nil {
-		return "", err
+		return "", downloadErr(err)
 	}
 	defer resp.Body.Close()
 
@@ -1379,7 +1386,7 @@ func (c Client) downloadFile(ctx context.Context, url, dest string, totalSize in
 		}
 		if readErr != nil {
 			_ = out.Close()
-			return "", readErr
+			return "", downloadErr(readErr)
 		}
 	}
 	if err := out.Close(); err != nil {

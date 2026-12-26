@@ -2432,11 +2432,12 @@ func TestFetchAndDownloadEnforceSizeBounds(t *testing.T) {
 
 func TestDefaultClientLimitsOnlySilenceDuringDownload(t *testing.T) {
 	for name, tc := range map[string]struct {
-		pause time.Duration
-		err   string
+		pause       time.Duration
+		http2, fail bool
 	}{
-		"slow":    {pause: 20 * time.Second},
-		"stalled": {pause: time.Hour, err: "no data received for 30s"},
+		"slow":              {pause: 20 * time.Second},
+		"stalled":           {pause: time.Hour, fail: true},
+		"stalled on HTTP/2": {pause: time.Hour, fail: true, http2: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -2451,14 +2452,20 @@ func TestDefaultClientLimitsOnlySilenceDuringDownload(t *testing.T) {
 						}
 					}
 				}))
+				server.EnableHTTP2 = tc.http2
+				url := "http://example.com"
+				if tc.http2 {
+					url = "https://example.com"
+				}
 				original := http.DefaultTransport
 				http.DefaultTransport = server.Client().Transport
 				defer func() { http.DefaultTransport = original }()
 
 				dest := filepath.Join(t.TempDir(), "asset")
-				_, err := (Client{}).downloadFile(t.Context(), server.URL, dest, 0, false, nil)
-				if tc.err != "" {
-					require.ErrorContains(t, err, tc.err)
+				_, err := (Client{}).downloadFile(t.Context(), url, dest, 0, false, nil)
+				if tc.fail {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+					require.ErrorContains(t, err, "no data received for 30s")
 					return
 				}
 				require.NoError(t, err)
