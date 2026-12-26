@@ -593,7 +593,7 @@ func parseUntrackedEmbeddedRepos(statusOut []byte) []string {
 func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink) error {
 	var local []string
 	for _, link := range gitlinks {
-		if link.moved {
+		if link.inBase {
 			continue
 		}
 		dir := filepath.Join(w.Dir, filepath.FromSlash(link.path))
@@ -620,14 +620,14 @@ func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink
 type gitlink struct {
 	path, commit string
 	added        bool
-	// moved means that the base has the same commit at a path that no longer is a
-	// submodule.
-	moved bool
+	// inBase means that a submodule had this commit in the base, for example at
+	// another path, so the commit is not new.
+	inBase bool
 }
 
 func parseGitlinks(rawDiff []byte) []gitlink {
 	var links []gitlink
-	removed := map[string]bool{}
+	baseCommits := map[string]bool{}
 	fields := bytes.Split(rawDiff, []byte{0})
 	for i := 0; i+1 < len(fields); i++ {
 		header := string(fields[i])
@@ -644,12 +644,12 @@ func parseGitlinks(rawDiff []byte) []gitlink {
 		if newMode == "160000" && pathField != "" {
 			links = append(links, gitlink{path: pathField, commit: parts[3], added: oldMode != "160000"})
 		}
-		if oldMode == "160000" && newMode != "160000" {
-			removed[parts[2]] = true
+		if oldMode == "160000" {
+			baseCommits[parts[2]] = true
 		}
 	}
 	for i := range links {
-		links[i].moved = links[i].added && removed[links[i].commit]
+		links[i].inBase = baseCommits[links[i].commit]
 	}
 	return links
 }

@@ -1067,7 +1067,9 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		repo := gittest.NewRepoWithCommit(t)
 		dep := gittest.NewRepoWithCommit(t)
 		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "dep")
-		repo.Run("commit", "-m", "add submodule")
+		dep.CommitFile("next.txt", "next\n", "next")
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "other")
+		repo.Run("commit", "-m", "add submodules")
 		wt := newTestWorktree(t, repo, Options{})
 		repo.Run("-C", wt.Dir, "mv", "dep", "moved")
 		if runtime.GOOS != "windows" {
@@ -1077,6 +1079,11 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		patch, err := wt.CapturePatch(t.Context())
 		require.NoError(t, err)
 		assert.Contains(t, patch, "moved")
+
+		repo.Run("-C", wt.Dir, "rm", "other")
+		repo.Run("-C", wt.Dir, "mv", "moved", "other")
+		_, err = wt.CapturePatch(t.Context())
+		require.NoError(t, err, "it replaced another submodule")
 	})
 
 	t.Run("existing gitlink without gitmodules", func(t *testing.T) {
