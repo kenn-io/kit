@@ -46,7 +46,8 @@ type Options struct {
 	// Create skips initialization when the checkout has no .gitmodules or gitlinks.
 	InitSubmodules bool
 	// PullLFS runs git lfs pull when git-lfs is installed for the checkout.
-	// Create skips the pull when no tracked files have the filter=lfs attribute.
+	// Create skips the pull when no tracked files have the filter=lfs attribute,
+	// and fails when the pull does.
 	PullLFS bool
 	// BaseSHA is the full commit ID the caller already resolved ref to. When set,
 	// Create checks out this commit instead of ref and skips resolving HEAD.
@@ -56,8 +57,8 @@ type Options struct {
 }
 
 // Create creates a detached worktree at ref, or Options.BaseSHA when set.
-// Hooks are disabled for worktree add so user hooks do not run in internal
-// automation checkouts.
+// No hooks run while it creates the worktree, so user hooks do not run in
+// internal automation checkouts.
 func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktree, err error) {
 	if ref == "" {
 		return nil, errors.New("ref must not be empty")
@@ -86,8 +87,11 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 		}
 	}()
 
-	addRunner := runner.WithConfig("core.hooksPath", os.DevNull)
-	if _, _, err := addRunner.Run(ctx, repoPath, nil, "worktree", "add", "--detach", "--", worktreeDir, ref); err != nil {
+	wt.runner, err = withoutHooks(ctx, runner, repoPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := wt.runner.Run(ctx, repoPath, nil, "worktree", "add", "--detach", "--", worktreeDir, ref); err != nil {
 		_ = os.RemoveAll(worktreeDir)
 		return nil, fmt.Errorf("git worktree add: %w", err)
 	}
@@ -97,13 +101,37 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 		}
 	}
 	if opts.PullLFS && wt.hasLFSFiles(ctx) {
-		wt.PullLFS(ctx)
+		if err := wt.PullLFS(ctx); err != nil {
+			return nil, err
+		}
 	}
 	wt.BaseSHA = opts.BaseSHA
 	if wt.BaseSHA == "" {
 		wt.BaseSHA = wt.ResolveBaseSHA(ctx)
 	}
+	wt.runner = runner
 	return wt, nil
+}
+
+// withoutHooks turns off hook files, and the hooks that the configuration
+// defines by name.
+func withoutHooks(ctx context.Context, runner gitcmd.Runner, repoPath string) (gitcmd.Runner, error) {
+	runner = runner.WithConfig("core.hooksPath", os.DevNull)
+	// A conditional include can define hooks for the new worktree only, which the
+	// list below does not show. Git 2.54 has just the switch for each name.
+	for _, event := range []string{"post-checkout", "post-index-change", "reference-transaction"} {
+		runner = runner.WithConfig("hook."+event+".enabled", "false")
+	}
+	out, err := runner.Output(ctx, repoPath, "config", "--null", "--name-only", "--get-regexp", `^hook\..*\.`)
+	if err != nil && !gitcmd.IsExitCode(err, 1) {
+		return runner, fmt.Errorf("list configured hooks: %w", err)
+	}
+	for key := range strings.SplitSeq(string(out), "\x00") {
+		if name, ok := strings.CutPrefix(key, "hook."); ok {
+			runner = runner.WithConfig("hook."+name[:strings.LastIndex(name, ".")]+".enabled", "false")
+		}
+	}
+	return runner, nil
 }
 
 func (w *Worktree) hasSubmodules(ctx context.Context) bool {
@@ -152,11 +180,14 @@ func (w *Worktree) ResolveBaseSHA(ctx context.Context) string {
 	return strings.TrimSpace(string(out))
 }
 
-// PullLFS runs git lfs pull when git-lfs is available for the checkout.
-func (w *Worktree) PullLFS(ctx context.Context) {
-	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "env"); err == nil {
-		_, _, _ = w.runner.Run(ctx, w.Dir, nil, "lfs", "pull")
+// PullLFS runs git lfs pull. It does nothing when git-lfs is not available, so
+// the checkout then keeps LFS pointer files.
+func (w *Worktree) PullLFS(ctx context.Context) error {
+	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "version"); err != nil {
+		return ctx.Err()
 	}
+	_, _, err := w.runner.Run(ctx, w.Dir, nil, "lfs", "pull")
+	return err
 }
 
 // InitSubmodules initializes submodules while limiting file:// protocol
@@ -279,9 +310,20 @@ func formatQuotedPaths(paths []string) string {
 //
 // It returns *EmbeddedRepoError when the worktree introduces an embedded git
 // repository or new gitlink (mode 160000) that is not registered in .gitmodules.
-// It also fails when a submodule has uncommitted changes, because a patch of
-// this repository cannot hold them.
+// It also fails when a submodule has uncommitted changes, or points to a commit
+// that none of its remote-tracking branches contains, because a patch of this
+// repository cannot hold them. A new commit of a submodule that is not checked
+// out cannot be checked, so it fails too.
+//
+// Files that the user's own core.excludesFile ignores stay out, as in git status.
+// Other user and system configuration, such as filters, does not apply.
 func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
+	original := w
+	runner, err := forwardUserConfig(ctx, w.runner, w.Dir, "path", "core.excludesFile")
+	if err != nil {
+		return "", err
+	}
+	w = &Worktree{Dir: w.Dir, Repo: w.Repo, BaseSHA: w.BaseSHA, runner: runner}
 	if err := w.checkUntrackedEmbeddedRepos(ctx); err != nil {
 		return "", err
 	}
@@ -292,11 +334,16 @@ func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := w.checkNewGitlinks(ctx, raw); err != nil {
+	gitlinks := parseGitlinks(raw)
+	if err := w.checkNewGitlinks(ctx, gitlinks); err != nil {
 		return "", err
 	}
 	// Only a staged submodule without a conflict reports its uncommitted files.
-	if err := w.checkSubmodulesClean(ctx); err != nil {
+	// The forwarded setting would replace a submodule's own ignore file here.
+	if err := original.checkSubmodulesClean(ctx); err != nil {
+		return "", err
+	}
+	if err := w.checkSubmoduleCommits(ctx, gitlinks); err != nil {
 		return "", err
 	}
 	diff, err := w.diffStaged(ctx, "-p", "--binary")
@@ -338,8 +385,13 @@ func (w *Worktree) checkUntrackedEmbeddedRepos(ctx context.Context) error {
 	return nil
 }
 
-func (w *Worktree) checkNewGitlinks(ctx context.Context, rawDiff []byte) error {
-	candidates := parseNewGitlinks(rawDiff)
+func (w *Worktree) checkNewGitlinks(ctx context.Context, gitlinks []gitlink) error {
+	var candidates []string
+	for _, link := range gitlinks {
+		if link.added {
+			candidates = append(candidates, link.path)
+		}
+	}
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -539,8 +591,46 @@ func parseUntrackedEmbeddedRepos(statusOut []byte) []string {
 	return paths
 }
 
-func parseNewGitlinks(rawDiff []byte) []string {
-	var paths []string
+// checkSubmoduleCommits returns an error naming submodules whose new commit may
+// be only in this worktree. The patch would hold just the commit's ID.
+func (w *Worktree) checkSubmoduleCommits(ctx context.Context, gitlinks []gitlink) error {
+	var local []string
+	for _, link := range gitlinks {
+		if link.inBase {
+			continue
+		}
+		dir := filepath.Join(w.Dir, filepath.FromSlash(link.path))
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
+			// Git can still have its commits, for example after a deinit.
+			local = append(local, link.path)
+			continue
+		}
+		out, err := w.runner.Output(ctx, dir, "rev-list", "--max-count=1", link.commit, "--not", "--remotes")
+		if err != nil {
+			return fmt.Errorf("check commit of submodule %q: %w", link.path, err)
+		}
+		if len(out) > 0 {
+			local = append(local, link.path)
+		}
+	}
+	if len(local) > 0 {
+		return fmt.Errorf("new commit of submodule %s was not found on a branch of its remote, and a patch cannot hold it", formatQuotedPaths(local))
+	}
+	return nil
+}
+
+// gitlink is a submodule entry that differs from the base.
+type gitlink struct {
+	path, commit string
+	added        bool
+	// inBase means that a submodule had this commit in the base, for example at
+	// another path, so the commit is not new.
+	inBase bool
+}
+
+func parseGitlinks(rawDiff []byte) []gitlink {
+	var links []gitlink
+	baseCommits := map[string]bool{}
 	fields := bytes.Split(rawDiff, []byte{0})
 	for i := 0; i+1 < len(fields); i++ {
 		header := string(fields[i])
@@ -554,15 +644,21 @@ func parseNewGitlinks(rawDiff []byte) []string {
 		oldMode, newMode := parts[0], parts[1]
 		i++
 		pathField := string(fields[i])
-		if oldMode != "160000" && newMode == "160000" && pathField != "" {
-			paths = append(paths, pathField)
+		if newMode == "160000" && pathField != "" {
+			links = append(links, gitlink{path: pathField, commit: parts[3], added: oldMode != "160000"})
+		}
+		if oldMode == "160000" {
+			baseCommits[parts[2]] = true
 		}
 	}
-	return paths
+	for i := range links {
+		links[i].inBase = baseCommits[links[i].commit]
+	}
+	return links
 }
 
 // checkSubmodulesClean returns an error naming submodules with modified or
-// untracked files.
+// untracked files, or with a commit that git add left out.
 func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
 	// A submodule's own configuration can hide its untracked files.
 	runner := w.runner.WithConfig("status.showUntrackedFiles", "normal")
@@ -571,18 +667,31 @@ func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("git status in worktree: %w", err)
 	}
-	var dirty []string
+	var dirty, unstaged []string
 	for entry := range strings.SplitSeq(string(out), "\x00") {
 		// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>, where <sub> is
 		// S<commit><modified><untracked> for a submodule.
 		fields := strings.SplitN(entry, " ", 9)
-		if len(fields) == 9 && fields[0] == "1" && strings.HasPrefix(fields[2], "S") &&
-			strings.ContainsAny(fields[2], "MU") {
-			dirty = append(dirty, strconv.Quote(fields[8]))
+		// git add resolves every conflict, except in a submodule that it ignores:
+		// u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+		if conflict := strings.SplitN(entry, " ", 11); len(conflict) == 11 && conflict[0] == "u" {
+			unstaged = append(unstaged, conflict[10])
+			continue
+		}
+		if len(fields) != 9 || fields[0] != "1" || !strings.HasPrefix(fields[2], "S") {
+			continue
+		}
+		if strings.ContainsAny(fields[2], "MU") {
+			dirty = append(dirty, fields[8])
+		} else if fields[2][1] == 'C' {
+			unstaged = append(unstaged, fields[8])
 		}
 	}
+	if len(unstaged) > 0 {
+		return fmt.Errorf("new commit of submodule %s is not staged, because its ignore setting hides it from git add", formatQuotedPaths(unstaged))
+	}
 	if len(dirty) > 0 {
-		return fmt.Errorf("uncommitted changes in submodule %s cannot be captured in a patch", strings.Join(dirty, ", "))
+		return fmt.Errorf("uncommitted changes in submodule %s cannot be captured in a patch", formatQuotedPaths(dirty))
 	}
 	return nil
 }
@@ -658,9 +767,16 @@ func diagnosticRunner(runner gitcmd.Runner) gitcmd.Runner {
 }
 
 // withCheckoutLineEndings forwards the line-ending settings from the user's
-// global and system git config, which runner hides. Git for Windows sets
-// core.autocrlf there, and git apply needs it to match a CRLF checkout.
+// global and system git config. Git for Windows sets core.autocrlf there, and
+// git apply needs it to match a CRLF checkout.
 func withCheckoutLineEndings(ctx context.Context, runner gitcmd.Runner, root string) (gitcmd.Runner, error) {
+	// A key without a value means true.
+	return forwardUserConfig(ctx, runner, root, "bool-or-str", "core.autocrlf", "core.eol")
+}
+
+// forwardUserConfig gives runner the named settings from the user's global and
+// system git config, which runner hides.
+func forwardUserConfig(ctx context.Context, runner gitcmd.Runner, dir, valueType string, keys ...string) (gitcmd.Runner, error) {
 	user := runner
 	user.NullGlobalConfig = false
 	user.NoSystemConfig = false
@@ -674,16 +790,19 @@ func withCheckoutLineEndings(ctx context.Context, runner gitcmd.Runner, root str
 			user.Env = append(user.Env, entry)
 		}
 	}
-	for _, key := range []string{"core.autocrlf", "core.eol"} {
-		// A key without a value means true.
-		out, err := user.Output(ctx, root, "config", "--type=bool-or-str", "--get", key)
+	for _, key := range keys {
+		// The repository's own setting, or the caller's, comes first.
+		if _, err := runner.Output(ctx, dir, "config", "--get", key); err == nil {
+			continue
+		}
+		out, err := user.Output(ctx, dir, "config", "--type="+valueType, "--get", key)
 		if gitcmd.IsExitCode(err, 1) {
 			continue
 		}
 		if err != nil {
 			return runner, fmt.Errorf("read %s: %w", key, err)
 		}
-		runner = runner.WithConfig(key, strings.TrimSpace(string(out)))
+		runner = runner.WithConfig(key, strings.TrimRight(string(out), "\r\n"))
 	}
 	return runner, nil
 }

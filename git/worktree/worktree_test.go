@@ -354,7 +354,7 @@ func TestCreateSubmodules(t *testing.T) {
 
 func TestCreateLFS(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"tracked file", "unmatched attributes", "missing git-lfs"} {
+	for _, name := range []string{"tracked file", "unmatched attributes", "missing git-lfs", "missing content"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if name == "missing git-lfs" && runtime.GOOS == "windows" {
@@ -362,7 +362,7 @@ func TestCreateLFS(t *testing.T) {
 			}
 			repo := gittest.NewRepoWithCommit(t)
 			_, _, lfsErr := repo.RunRaw("lfs", "version")
-			if name == "tracked file" {
+			if name == "tracked file" || name == "missing content" {
 				if lfsErr != nil {
 					t.Skip("git-lfs is unavailable")
 				}
@@ -379,6 +379,9 @@ func TestCreateLFS(t *testing.T) {
 					require.Contains(t, repo.Run("show", "HEAD:data.bin"), "version https://git-lfs.github.com/spec/v1\n")
 				}
 			}
+			if name == "missing content" {
+				require.NoError(t, os.RemoveAll(filepath.Join(repo.GitDir, "lfs")))
+			}
 			runner, starts := traceRunner(t)
 			// Leave pointers during checkout so PullLFS must hydrate the file.
 			runner = runner.WithEnv(append(runner.Env, "GIT_LFS_SKIP_SMUDGE=1"))
@@ -391,20 +394,24 @@ func TestCreateLFS(t *testing.T) {
 			}
 			before := len(starts())
 			wt, err := Create(t.Context(), repo.Root, "HEAD", Options{ParentDir: t.TempDir(), PullLFS: true, Runner: runner})
+			if name == "missing content" {
+				require.ErrorContains(t, err, "git lfs pull")
+				return
+			}
 			require.NoError(t, err)
 			t.Cleanup(func() {
 				require.NoError(t, wt.Close(context.Background())) //nolint:usetesting // Cleanup runs after the test context is canceled.
 			})
-			var env, pull bool
+			var version, pull bool
 			for _, args := range starts()[before:] {
 				for i := 0; i+1 < len(args); i++ {
 					if args[i] == "lfs" {
-						env = env || args[i+1] == "env"
+						version = version || args[i+1] == "version"
 						pull = pull || args[i+1] == "pull"
 					}
 				}
 			}
-			require.Equal(t, name != "unmatched attributes", env)
+			require.Equal(t, name != "unmatched attributes", version)
 			require.Equal(t, name == "tracked file", pull)
 			if name == "tracked file" {
 				data, readErr := os.ReadFile(filepath.Join(wt.Dir, "data.bin"))
@@ -945,6 +952,7 @@ func TestCapturePatchReadsGitmodulesUnderRelativeParentDir(t *testing.T) {
 	gm := "[submodule \"dep\"]\n\tpath = dep\n\turl = https://example.com/dep.git\n"
 	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
 	nested := initNestedRepo(t, filepath.Join(wt.Dir, "dep"), true)
+	nested.Run("update-ref", "refs/remotes/origin/main", "HEAD") // The remote has the commit.
 
 	patch, err := wt.CapturePatch(t.Context())
 	require.NoError(t, err)
@@ -1040,9 +1048,67 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		_, _, err = runner.Run(ctx, subDir, nil, "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail, "commit", "-m", "advance submodule")
 		require.NoError(t, err)
 
+		_, err = wt.CapturePatch(ctx)
+		require.ErrorContains(t, err, `new commit of submodule "libs/dep"`, "the commit exists only in this worktree")
+		_, _, err = runner.Run(ctx, subDir, nil, "push", "origin", "HEAD:refs/heads/advanced")
+		require.NoError(t, err)
 		patch, err := wt.CapturePatch(ctx)
 		require.NoError(t, err)
 		assert.Contains(t, patch, "Subproject commit")
+
+		_, _, err = runner.Run(ctx, wt.Dir, nil, "submodule", "deinit", "--force", "libs/dep")
+		require.NoError(t, err)
+		_, err = wt.CapturePatch(ctx)
+		require.ErrorContains(t, err, `new commit of submodule "libs/dep"`, "the commit can no longer be checked")
+	})
+
+	t.Run("submodule commit hidden by its ignore setting", func(t *testing.T) {
+		t.Parallel()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "dep")
+		repo.Run("config", "-f", ".gitmodules", "submodule.dep.ignore", "all")
+		repo.Run("commit", "-am", "add submodule")
+		wt := newTestWorktree(t, repo, Options{InitSubmodules: true})
+		_, err := wt.CapturePatch(t.Context())
+		require.NoError(t, err)
+
+		repo.Run("-C", filepath.Join(wt.Dir, "dep"), "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail,
+			"commit", "--allow-empty", "-m", "advance submodule")
+		_, err = wt.CapturePatch(t.Context())
+		require.ErrorContains(t, err, `new commit of submodule "dep" is not staged`)
+
+		// git add leaves a conflict in an ignored submodule unresolved.
+		head := repo.Run("-C", filepath.Join(wt.Dir, "dep"), "rev-parse", "HEAD")
+		index := fmt.Sprintf("0 %040d\tdep\n160000 %s 1\tdep\n160000 %s 2\tdep\n160000 %s 3\tdep\n", 0, dep.Head(), dep.Head(), head)
+		_, _, err = gitcmd.New().Run(t.Context(), wt.Dir, strings.NewReader(index), "update-index", "--index-info")
+		require.NoError(t, err)
+		_, err = wt.CapturePatch(t.Context())
+		require.ErrorContains(t, err, `new commit of submodule "dep" is not staged`)
+	})
+
+	t.Run("moved submodule that is not initialized", func(t *testing.T) {
+		t.Parallel()
+		repo := gittest.NewRepoWithCommit(t)
+		dep := gittest.NewRepoWithCommit(t)
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "dep")
+		dep.CommitFile("next.txt", "next\n", "next")
+		repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "other")
+		repo.Run("commit", "-m", "add submodules")
+		wt := newTestWorktree(t, repo, Options{})
+		repo.Run("-C", wt.Dir, "mv", "dep", "moved")
+		if runtime.GOOS != "windows" {
+			require.NoError(t, os.Symlink("moved", filepath.Join(wt.Dir, "dep")))
+		}
+
+		patch, err := wt.CapturePatch(t.Context())
+		require.NoError(t, err)
+		assert.Contains(t, patch, "moved")
+
+		repo.Run("-C", wt.Dir, "rm", "other")
+		repo.Run("-C", wt.Dir, "mv", "moved", "other")
+		_, err = wt.CapturePatch(t.Context())
+		require.NoError(t, err, "it replaced another submodule")
 	})
 
 	t.Run("existing gitlink without gitmodules", func(t *testing.T) {
@@ -1101,7 +1167,8 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 
 				gm := "[submodule \"custom\"]\n\tpath = libs/dep\n\turl = https://example.com/dep.git\n\tignore = all\n"
 				require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, ".gitmodules"), []byte(gm), 0o644))
-				initNestedRepo(t, filepath.Join(wt.Dir, "libs", "dep"), true)
+				initNestedRepo(t, filepath.Join(wt.Dir, "libs", "dep"), true).
+					Run("update-ref", "refs/remotes/origin/main", "HEAD") // The remote has the commit.
 
 				patch, err := wt.CapturePatch(ctx)
 				require.NoError(t, err)
@@ -1157,4 +1224,50 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		_, err = wt.CapturePatch(ctx)
 		require.Error(t, err, "a missing base must not fall back to the agent's own commit")
 	})
+}
+
+func TestCreateSkipsHooksFromConfig(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	repo.Config("hook.mark.x.command", "touch '"+filepath.ToSlash(marker)+"'")
+	repo.Config("hook.mark.x.event", "post-checkout")
+	repo.Run("checkout", "-b", "other")
+	if os.Remove(marker) != nil {
+		t.Skip("this Git does not run hooks from its configuration")
+	}
+	repo.Run("-c", "hook.post-checkout.enabled=false", "checkout", "-b", "third")
+	if os.Remove(marker) != nil { // Git 2.54 cannot turn off all hooks of an event.
+		included := filepath.Join(t.TempDir(), "config")
+		repo.Config("includeIf.gitdir:**/worktrees/**.path", filepath.ToSlash(included))
+		for _, event := range []string{"post-checkout", "post-index-change", "reference-transaction"} {
+			repo.Run("config", "-f", included, "--add", "hook.inner.event", event)
+		}
+		repo.Run("config", "-f", included, "hook.inner.command", "touch '"+filepath.ToSlash(marker)+"'")
+	}
+	dep := gittest.NewRepoWithCommit(t)
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "dep")
+	repo.Run("commit", "-m", "add submodule")
+	_ = os.Remove(marker)
+	runner := gitcmd.New().WithConfig("hook.all.event", "post-checkout").
+		WithConfig("hook.all.command", "touch '"+filepath.ToSlash(marker)+"'")
+	newTestWorktree(t, repo, Options{InitSubmodules: true, Runner: runner})
+	assert.NoFileExists(t, marker)
+}
+
+func TestCapturePatchLeavesOutGloballyIgnoredFiles(t *testing.T) {
+	home := hometest.Isolate(t)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "ignore"), []byte("local-secrets.env\n"), 0o600))
+	config := filepath.Join(home, "config")
+	require.NoError(t, os.WriteFile(config, []byte("[core]\n\texcludesFile = ~/ignore\n"), 0o600))
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	repo := gittest.NewRepoWithCommit(t)
+	repo.Run("config", "--unset-all", "core.excludesFile") // The fixture hides the user's file.
+	wt := newTestWorktree(t, repo, Options{})
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "local-secrets.env"), []byte("secret\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "new.txt"), []byte("new\n"), 0o600))
+	patch, err := wt.CapturePatch(t.Context())
+	require.NoError(t, err)
+	assert.Contains(t, patch, "new.txt")
+	assert.NotContains(t, patch, "secret")
 }
