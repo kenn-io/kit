@@ -111,6 +111,8 @@ func runHelper() int {
 			} else {
 				fmt.Printf("{\"id\":%d,\"error\":{\"code\":-1,\"message\":\"write failed\"}}\n", request.ID)
 			}
+		case "thread/start":
+			fmt.Printf("{\"id\":%d,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}\n", request.ID)
 		case "mcpServerStatus/list":
 			fmt.Printf("{\"id\":%d,\"result\":%s}\n", request.ID, `{"data":[{"name":"example","tools":{},"toolsError":null}]}`)
 		default:

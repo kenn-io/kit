@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 
 	"go.kenn.io/kit/internal/codexapp"
@@ -40,7 +41,11 @@ func checkCodex(ctx context.Context, name string, config codexConfig, result Che
 			ToolsError *string                   `json:"toolsError"`
 		} `json:"data"`
 	}
-	if err := client.Call("mcpServerStatus/list", map[string]any{"serverName": name}, &listed); err != nil {
+	params := map[string]any{"serverName": name}
+	if thread, err := startCodexThread(client, name, config); err == nil {
+		params["threadId"] = thread
+	}
+	if err := client.Call("mcpServerStatus/list", params, &listed); err != nil {
 		return checkProbeError(err, result)
 	}
 	for _, server := range listed.Data {
@@ -59,4 +64,32 @@ func checkCodex(ctx context.Context, name string, config codexConfig, result Che
 	}
 	result.Reason = "Codex didn't report this MCP server"
 	return result
+}
+
+// startCodexThread opens a session that Codex does not save. Without one, Codex
+// starts the server in its own home folder, where a server that needs a project
+// fails. A session starts every configured server, so the others are disabled.
+func startCodexThread(client *codexapp.Client, name string, config codexConfig) (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	servers := map[string]any{}
+	for other := range config.Servers {
+		if other != name {
+			servers[other] = map[string]any{"enabled": false}
+		}
+	}
+	var started struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	err = client.Call("thread/start", map[string]any{
+		"cwd": cwd, "ephemeral": true, "config": map[string]any{"mcp_servers": servers},
+	}, &started)
+	if err == nil && started.Thread.ID == "" {
+		err = errors.New("codex thread/start: missing thread ID")
+	}
+	return started.Thread.ID, err
 }

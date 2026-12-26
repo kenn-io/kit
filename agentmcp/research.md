@@ -2,7 +2,7 @@
 type: Explanation
 title: "MCP registration research"
 description: "Research on MCP server registration formats and discovery across agent tools."
-generated: { by: codex/gpt-6.2-astra, at: "2026-11-19T10:49:55Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T15:10:04Z" }
 ---
 
 # MCP registration research
@@ -167,7 +167,13 @@ a tool catalog, including an empty one, reports success with its count. With
 [`startup_readiness = "catalog"`](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/config/src/mcp_types.rs#L247-L255),
 Codex may return a cached catalog, so the result is `unknown`. Without a thread,
 status loads system, user, and runtime settings
-[without discovering a project](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/src/config_manager.rs#L245-L258).
+[without discovering a project](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/src/config_manager.rs#L245-L258)
+and starts the server in the Codex home folder, where a server that needs a
+project fails. Check therefore opens an ephemeral thread in the current folder,
+which needs no login, and passes its `threadId`. A thread starts every enabled
+server, so Check disables the user's other servers in the thread's `config`.
+Codex 0.180.0 confirms each point. When Codex refuses the thread, Check asks
+without one.
 Check compares only the connection fields represented by `Server`, plus
 `enabled = false`; explicit `enabled = true`, empty `args`, and empty `env` match
 their defaults. Check and `Install` share one merge: extra user settings, env

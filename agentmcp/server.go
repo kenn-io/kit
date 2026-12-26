@@ -23,8 +23,9 @@ const (
 // URL selects streamable HTTP and Command selects stdio. Use TransportSSE
 // explicitly for SSE endpoints; this package never guesses from a URL suffix.
 // Command, Args, and Env belong to stdio; URL and Headers belong to HTTP.
-// Gemini CLI expands $NAME in Args, Env, and Headers, so its profile refuses
-// that form. Use ${NAME} for a reference.
+// Gemini CLI and Qwen Code expand $NAME in Args, Env, and Headers, so their
+// profiles refuse that form. ${NAME} is a reference: most clients replace it
+// with the environment variable, so it cannot be passed as literal text.
 type Server struct {
 	Transport Transport
 	Command   string
@@ -52,9 +53,9 @@ func validateURL(value string) error {
 	return nil
 }
 
-// geminiExpansion matches the bare $NAME form that Gemini CLI replaces with an
-// environment variable, or with nothing when the name is unknown.
-var geminiExpansion = regexp.MustCompile(`\$\w`)
+// bareExpansion matches the $NAME form that Gemini CLI and Qwen Code replace
+// with an environment variable. Gemini CLI removes an unknown name.
+var bareExpansion = regexp.MustCompile(`\$\w`)
 
 func (server Server) native(agent Agent) (map[string]any, error) {
 	entry := map[string]any{}
@@ -71,10 +72,10 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 	if transport == TransportSSE && agent == AgentCodex {
 		return nil, errors.New("the Codex profile requires streamable HTTP or stdio")
 	}
-	if agent == AgentGemini {
+	if agent == AgentGemini || agent == AgentQwen {
 		values := slices.AppendSeq(slices.Clone(server.Args), maps.Values(server.Env))
-		if slices.ContainsFunc(slices.AppendSeq(values, maps.Values(server.Headers)), geminiExpansion.MatchString) {
-			return nil, errors.New("an MCP argument, environment value, or header contains $ before a name, which Gemini CLI would replace; pass an environment reference as ${NAME}")
+		if slices.ContainsFunc(slices.AppendSeq(values, maps.Values(server.Headers)), bareExpansion.MatchString) {
+			return nil, errors.New("an MCP argument, environment value, or header contains $ before a name, which the client would replace; pass an environment reference as ${NAME}")
 		}
 	}
 	for _, name := range []string{server.BearerTokenEnvVar, server.PreviousBearerTokenEnvVar} {
@@ -192,6 +193,32 @@ func entryHasLiteralCredential(entry map[string]any) bool {
 					return true
 				}
 			}
+		}
+	}
+	switch args := entry["args"].(type) {
+	case []string:
+		return argsHaveCredential(args)
+	case []any:
+		values := make([]string, len(args))
+		for i, raw := range args {
+			values[i], _ = raw.(string)
+		}
+		return argsHaveCredential(values)
+	}
+	return false
+}
+
+// argsHaveCredential recognizes a URL with a credential and a value for a flag
+// or variable whose name usually holds a secret, as --token=x, --token x, or
+// TOKEN=x.
+func argsHaveCredential(args []string) bool {
+	for i, arg := range args {
+		name, value, joined := strings.Cut(arg, "=")
+		if !joined && strings.HasPrefix(arg, "-") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+			value = args[i+1]
+		}
+		if urlHasCredential(arg) || isLiteralCredential(name, value) {
+			return true
 		}
 	}
 	return false
