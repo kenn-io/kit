@@ -35,9 +35,7 @@ func ParsePorcelain(output string) []PorcelainEntry {
 			line = strings.TrimSuffix(line, "\r")
 			switch {
 			case strings.HasPrefix(line, "worktree "):
-				entry.Path = decodePorcelainValue(
-					strings.TrimSpace(strings.TrimPrefix(line, "worktree ")),
-				)
+				entry.Path = decodePorcelainValue(strings.TrimPrefix(line, "worktree "))
 			case strings.HasPrefix(line, "HEAD "):
 				entry.Head = strings.TrimSpace(strings.TrimPrefix(line, "HEAD "))
 			case strings.HasPrefix(line, "branch "):

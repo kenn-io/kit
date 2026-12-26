@@ -601,3 +601,20 @@ func TestRemovalKeepsUnreadableFolders(t *testing.T) {
 	require.NoError(t, err, "Git must still know the worktree")
 	assert.NoDirExists(t, path)
 }
+
+func TestRemovalKeepsSpacesInPath(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops spaces at the end of a name")
+	}
+	root := initLifecycleRepo(t)
+	path := filepath.Join(t.TempDir(), "checkout")
+	lifecycleGit(t, root, "worktree", "add", "--detach", path)
+	lifecycleGit(t, root, "worktree", "add", "--detach", path+" ")
+	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot: root, Path: path + " ", Force: true, Runner: lifecycleTestRunner(t),
+	})
+	require.NoError(t, err)
+	assert.DirExists(t, path)
+	assert.NoDirExists(t, path+" ")
+}
