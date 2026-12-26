@@ -520,7 +520,8 @@ func TestRemovalFinishesAfterCancellation(t *testing.T) {
 func TestForceRemovesInterruptedRemoval(t *testing.T) {
 	t.Parallel()
 	root := initLifecycleRepo(t)
-	path := filepath.Join(t.TempDir(), "checkout")
+	parent := filepath.Join(t.TempDir(), "worktrees")
+	path := filepath.Join(parent, "checkout")
 	lifecycleGit(t, root, "worktree", "add", "-b", "topic", path)
 	require.NoError(t, os.Remove(filepath.Join(path, ".git")))
 	opts := RemoveWorktreeOptions{ProjectRoot: root, Path: path, Branch: "topic", RemoveBranch: true, Runner: lifecycleTestRunner(t)}
@@ -529,11 +530,17 @@ func TestForceRemovesInterruptedRemoval(t *testing.T) {
 	assert.DirExists(t, path)
 
 	opts.Force = true
-	lifecycleGit(t, filepath.Dir(path), "init")
-	_, err = RemoveWorktreeFromDisk(t.Context(), opts)
-	require.ErrorContains(t, err, "different repository")
-	assert.DirExists(t, path)
-	require.NoError(t, os.RemoveAll(filepath.Join(filepath.Dir(path), ".git")))
+	if runtime.GOOS != "windows" {
+		moved, other := parent+"-moved", t.TempDir()
+		require.NoError(t, os.Rename(parent, moved))
+		require.NoError(t, os.Mkdir(filepath.Join(other, "checkout"), 0o700))
+		require.NoError(t, os.Symlink(other, parent))
+		_, err = RemoveWorktreeFromDisk(t.Context(), opts)
+		require.ErrorContains(t, err, "leads to another folder")
+		assert.DirExists(t, filepath.Join(other, "checkout"))
+		require.NoError(t, os.Remove(parent))
+		require.NoError(t, os.Rename(moved, parent))
+	}
 
 	result, err := RemoveWorktreeFromDisk(t.Context(), opts)
 	require.NoError(t, err)

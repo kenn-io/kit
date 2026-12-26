@@ -642,15 +642,23 @@ func RemoveWorktreeFromDisk(
 	} else {
 		err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
 	}
-	if err == nil && pathExists && !intact {
-		err = refuseForeignFolder(ctx, root, path)
-	}
 	if err != nil {
 		return RemoveWorktreeResult{}, err
 	}
 	registration, err := removalRegistration(ctx, root, path)
 	if err != nil {
 		return RemoveWorktreeResult{}, err
+	}
+	if pathExists && !intact {
+		// Only the location still identifies this folder. A link that replaced
+		// one of its parents can lead to files that are not the worktree's.
+		gitFile, err := registeredGitFile(registration)
+		if err != nil {
+			return RemoveWorktreeResult{}, err
+		}
+		if !pathsEqualForGOOS(canonicalizePath(path), filepath.Dir(gitFile), runtime.GOOS) {
+			return RemoveWorktreeResult{}, fmt.Errorf("worktree path now leads to another folder: %s", path)
+		}
 	}
 	result := RemoveWorktreeResult{Remaining: RollbackResult{Path: path, Registration: registration}}
 	for _, removal := range branches {
@@ -872,20 +880,6 @@ func refuseNestedWorktree(ctx context.Context, root, path string) error {
 		return fmt.Errorf("worktree %s contains another worktree: %s", path, nested)
 	}
 	return nil
-}
-
-// refuseForeignFolder returns an error when path, a folder without a .git file,
-// lies in another repository, for example because a parent folder is now a link.
-func refuseForeignFolder(ctx context.Context, root, path string) error {
-	rootCommon, err := lifecycleCommonGitDir(ctx, root)
-	if err != nil {
-		return err
-	}
-	common, err := lifecycleCommonGitDir(ctx, path)
-	if err == nil && !pathsEqualForGOOS(rootCommon, common, runtime.GOOS) {
-		return fmt.Errorf("worktree path belongs to a different repository: %s", path)
-	}
-	return ctx.Err()
 }
 
 func pathsEqualForGOOS(left, right, goos string) bool {
