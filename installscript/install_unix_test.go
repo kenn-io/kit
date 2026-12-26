@@ -82,7 +82,8 @@ func TestShellUpgrade(t *testing.T) {
 	f := fixture(t, runtime.GOOS)
 	t.Setenv("SHELL", "/bin/bash")
 	t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
-	f.upgrade(t, func() *exec.Cmd { return shell(t, sample) })
+	out := f.upgrade(t, func() *exec.Cmd { return shell(t, sample+"unix: {after_upgrade: Restart sample}") })
+	assert.Contains(t, out, "Restart sample")
 	for _, name := range []string{".bashrc", ".profile"} {
 		cmd := exec.CommandContext(t.Context(), "bash", "--noprofile", "--norc", "-c", `source "$1"; command -v sample`, "bash", filepath.Join(f.home, name))
 		cmd.Env = append(os.Environ(), "PATH="+t.TempDir())
