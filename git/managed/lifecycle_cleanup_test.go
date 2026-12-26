@@ -88,6 +88,37 @@ func TestDeferredCheckoutRollbackPreservesChanges(t *testing.T) {
 	}
 }
 
+// A caller keeps a record of the branch while the result names one, so a branch
+// that Git never created must not appear.
+func TestCanceledAddReportsBranchOnlyIfItExists(t *testing.T) {
+	t.Parallel()
+	for _, exists := range []bool{false, true} {
+		t.Run(map[bool]string{false: "not created", true: "created"}[exists], func(t *testing.T) {
+			t.Parallel()
+			root := initLifecycleRepo(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result, err := CreateWorktreeOnDisk(ctx, CreateWorktreeOptions{
+				ProjectRoot: root, Path: filepath.Join(t.TempDir(), "checkout"), Branch: "topic", Runner: lifecycleTestRunner(t),
+				RunGit: func(ctx context.Context, runner gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+					if len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
+						if exists {
+							lifecycleGit(t, root, "branch", "topic")
+						}
+						cancel()
+					}
+					return runner.Output(ctx, dir, args...)
+				},
+			})
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Empty(t, result.Path)
+			assert.Equal(t, exists, result.BranchCreated)
+			assert.Equal(t, exists, result.Branch != "")
+		})
+	}
+}
+
 // Serialize branch-existence inspection after canceled or output-limited deletion.
 func TestCleanupReportsBranchDeletedBeforeExecutionError(t *testing.T) {
 	for _, failure := range []string{"output-limit", "cancellation"} {

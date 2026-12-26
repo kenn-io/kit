@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -392,7 +393,10 @@ func failedWorktreeAdd(ctx context.Context, root, path, branch string, created b
 		result.Path, result.ownedPath = "", ""
 	}
 	if created {
-		if exists, err := localBranchExists(ctx, root, branch); err == nil && !exists {
+		// A canceled add must still learn whether Git created the branch.
+		inspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if exists, err := localBranchExists(inspectCtx, root, branch); err == nil && !exists {
 			result.Branch, result.ownedBranch, result.BranchCreated, result.ownedBranchCreated = "", "", false, false
 		}
 	} else if result.Path == "" {
