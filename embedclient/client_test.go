@@ -613,6 +613,7 @@ func TestEmbedSplitsRequestLimit(t *testing.T) {
 		{"rejected key", 401, `{"error":{"message":"invalid api key"}}`, false, embedclient.ReasonCredentials},
 		{"unrecognized refusal", 400, `{"error":{"message":"invalid request"}}`, false, embedclient.ReasonUnknown},
 		{"too many inputs", 400, `{"error":{"message":"Too many inputs. The max number of inputs is 2048."}}`, true, embedclient.ReasonUnknown},
+		{"Mistral tokens per batch", 400, `{"message":"Too many tokens overall, split into more batches.","code":"3210"}`, true, embedclient.ReasonUnknown},
 		{"tokens per request", 400, `{"error":{"message":"Requested 400000 tokens, max 300000 tokens per request","code":null}}`, true, embedclient.ReasonUnknown},
 		{"voyage batch tokens", 400, "max allowed tokens per submitted batch", true, embedclient.ReasonUnknown},
 		{"voyage response", 400, `{"detail":"Request to model 'voyage-3-large' failed. The max allowed tokens per submitted batch is 120000. Your batch has 128810 tokens after truncation. Please lower the number of tokens in the batch."}`, true, embedclient.ReasonUnknown},

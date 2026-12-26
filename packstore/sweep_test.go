@@ -2,6 +2,7 @@ package packstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/pack"
 )
 
 func TestSweepOrphansRemovesOnlyUnreferencedLooseContent(t *testing.T) {
@@ -179,4 +182,98 @@ func sameShardContents(t *testing.T) ([]byte, []byte) {
 		}
 		seen[shard] = content
 	}
+}
+
+func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	interrupt := func(content string) (hash Hash, claim string) {
+		hash = writeMaintenanceLoose(t, layout, []byte(content))
+		path := layout.LoosePath(hash)
+		aside := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID())
+		require.NoError(t, os.Mkdir(aside, 0o700))
+		require.NoError(t, os.Rename(path, filepath.Join(aside, "claimed")))
+		return hash, filepath.Join(aside, "claimed")
+	}
+	live := func(content string) (Hash, string) {
+		hash, claim := interrupt(content)
+		catalog.addLoose(hash, layout.LoosePath(hash))
+		return hash, claim
+	}
+	orphan, orphanClaim := interrupt("deleted content")
+	again, againClaim := live("content that is referenced again")
+	rewritten, rewrittenClaim := live("content that was written again")
+	writeMaintenanceLoose(t, layout, []byte("content that was written again"))
+	damaged, onlyGoodCopy := live("content whose new copy is damaged")
+	require.NoError(t, os.WriteFile(layout.LoosePath(damaged), []byte("damaged"), 0o600))
+	replaced, foreign := interrupt("content that another program replaced")
+	require.NoError(t, os.WriteFile(foreign, []byte("foreign"), 0o600))
+	_, claim := interrupt("content in a folder that someone renamed")
+	renamed := filepath.Join(filepath.Dir(claim)+".keep", "claimed")
+	require.NoError(t, os.Rename(filepath.Dir(claim), filepath.Dir(renamed)))
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+
+	stats, err := maintainer.SweepOrphans(t.Context())
+
+	require.ErrorContains(t, err, onlyGoodCopy, "someone must replace the damaged copy")
+	assert.Equal(t, 1, stats.LooseOrphansRemoved)
+	assert.NoFileExists(t, layout.LoosePath(orphan))
+	assert.FileExists(t, layout.LoosePath(again))
+	assert.FileExists(t, layout.LoosePath(rewritten))
+	assert.NoFileExists(t, layout.LoosePath(replaced), "unverified content must not go back into the store")
+	for _, gone := range []string{orphanClaim, againClaim, rewrittenClaim} {
+		assert.NoDirExists(t, filepath.Dir(gone))
+	}
+	for _, kept := range []string{onlyGoodCopy, foreign, renamed} {
+		assert.FileExists(t, kept)
+	}
+}
+
+func TestSweepOrphansReportsContentItCannotPutBack(t *testing.T) {
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := []byte(strings.Repeat("content that is referenced again", 100))
+	hash := writeMaintenanceLoose(t, layout, content)
+	path := layout.LoosePath(hash)
+	catalog.addLoose(hash, path)
+	claim := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID(), "claimed")
+	require.NoError(t, os.Mkdir(filepath.Dir(claim), 0o700))
+	require.NoError(t, os.Rename(path, claim))
+	originalPublish := publishLooseFile
+	t.Cleanup(func() { publishLooseFile = originalPublish })
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+
+	loose, err := NewLooseStore(layout)
+	require.NoError(t, err)
+	refuse := func(string, string) error { return fs.ErrPermission }
+
+	publishLooseFile = refuse
+	_, err = maintainer.SweepOrphans(t.Context())
+	require.ErrorIs(t, err, fs.ErrPermission)
+	require.FileExists(t, claim)
+
+	// A compressed copy serves the content, so nothing is lost.
+	publishLooseFile = originalPublish
+	_, err = loose.WriteBytes(t.Context(), content, WriteOptions{
+		Durability: AtomicPublication, Dedup: VerifyFullHash, Compression: LooseCompressionOptions{Enabled: true},
+	})
+	require.NoError(t, err)
+	require.FileExists(t, layout.CompressedLoosePath(hash))
+	publishLooseFile = refuse
+	_, err = maintainer.SweepOrphans(t.Context())
+	require.NoError(t, err)
+	require.FileExists(t, claim)
+
+	// Another program replaces the file while the sweep puts the content back.
+	foreign := filepath.Join(t.TempDir(), "foreign")
+	require.NoError(t, os.WriteFile(foreign, []byte("foreign"), 0o600))
+	publishLooseFile = func(from, to string) error {
+		return errors.Join(originalPublish(from, to), os.Remove(from), os.Rename(foreign, from))
+	}
+	_, err = maintainer.SweepOrphans(t.Context())
+	require.NoError(t, err)
+	assert.FileExists(t, path)
+	kept, err := os.ReadFile(claim)
+	require.NoError(t, err)
+	assert.Equal(t, "foreign", string(kept))
 }
