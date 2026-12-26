@@ -286,13 +286,19 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 		return err
 	}
 	fingerprint := model.Fingerprint()
-	tx, err := s.db.BeginTx(ctx, nil)
+	if state == StateRetired {
+		// Needs no write lock, so it also works on a read-only handle.
+		if current, found, err := s.generationState(ctx, s.db, gen); err == nil && found && current == StateRetired {
+			return nil
+		}
+	}
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin ensure generation: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	current, found, err := s.generationStateTx(ctx, tx, gen)
+	current, found, err := s.generationState(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
@@ -309,9 +315,7 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	}
 	if !hasMetric && metric != vector.MetricCosine {
 		// Retry adding the column once when New could not add it (for example
-		// because the handle was temporarily busy or query_only). Under WAL,
-		// a concurrent commit before this write may still return
-		// SQLITE_BUSY_SNAPSHOT and surface a clear error. Do not cache
+		// because the handle was temporarily busy). Do not cache
 		// s.metricColumn until tx.Commit() succeeds because SQLite rolls back
 		// DDL on transaction abort.
 		if _, alterErr := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN metric TEXT`, s.generationsTable())); alterErr == nil {
@@ -367,12 +371,12 @@ WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.
 // generation cannot leave retired, because Reclaim may already have dropped
 // its vectors. Activate is the checked way to publish a generation.
 func (s *Store[K, G]) SetGenerationState(ctx context.Context, gen G, state State) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin set generation state: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	current, found, err := s.generationStateTx(ctx, tx, gen)
+	current, found, err := s.generationState(ctx, tx, gen)
 	if err != nil {
 		return err
 	}
@@ -393,11 +397,11 @@ func (s *Store[K, G]) SetGenerationState(ctx context.Context, gen G, state State
 	return nil
 }
 
-// generationStateTx reads gen's state inside tx. found is false when gen was
+// generationState reads gen's state on db. found is false when gen was
 // never ensured.
-func (s *Store[K, G]) generationStateTx(ctx context.Context, tx *sql.Tx, gen G) (State, bool, error) {
+func (s *Store[K, G]) generationState(ctx context.Context, db rowQueryer, gen G) (State, bool, error) {
 	var state string
-	err := tx.QueryRowContext(ctx, fmt.Sprintf(
+	err := db.QueryRowContext(ctx, fmt.Sprintf(
 		`SELECT state FROM %s WHERE gen_key = ?`, s.generationsTable()), gen).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
