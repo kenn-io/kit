@@ -124,7 +124,7 @@ func writeHookScript(t *testing.T, dir, outFile string, exitCode int) string {
 	if exitCode != 0 {
 		body += "echo boom >&2\nexit " + string(rune('0'+exitCode)) + "\n"
 	}
-	require.NoError(t, os.WriteFile(script, []byte(body), 0o755))
+	require.NoError(t, writeExecutableFixtureFile(script, []byte(body)))
 	return script
 }
 
@@ -260,9 +260,8 @@ func TestCreateWorktreeOnDiskRejectsSymlinkedHookEscape(t *testing.T) {
 	repo := initLifecycleRepo(t)
 
 	outside := filepath.Join(t.TempDir(), "outside.sh")
-	require.NoError(os.WriteFile(
-		outside, []byte("#!/bin/sh\nexit 0\n"), 0o755,
-	))
+	require.NoError(writeExecutableFixtureFile(
+		outside, []byte("#!/bin/sh\nexit 0\n")))
 	link := filepath.Join(repo, "hook-link.sh")
 	require.NoError(os.Symlink(outside, link))
 
@@ -298,7 +297,7 @@ func TestCreateWorktreeOnDiskUsesExecutionPolicy(t *testing.T) {
 	assert := assert.New(t)
 	repo := initLifecycleRepo(t)
 	hook := filepath.Join(repo, "setup.sh")
-	require.NoError(os.WriteFile(hook, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(writeExecutableFixtureFile(hook, []byte("#!/bin/sh\nexit 0\n")))
 
 	gitRuns := 0
 	hookRuns := 0
@@ -550,7 +549,7 @@ func TestCreateWorktreeOnDiskRunsSetupHook(t *testing.T) {
 	inRepo := filepath.Join(repo, "setup.sh")
 	data, err := os.ReadFile(script)
 	require.NoError(err)
-	require.NoError(os.WriteFile(inRepo, data, 0o755))
+	require.NoError(writeExecutableFixtureFile(inRepo, data))
 
 	dest := filepath.Join(t.TempDir(), "wt")
 	var hookDir string
@@ -588,7 +587,7 @@ func TestLifecycleHookStripsRepositoryBindingEnvironment(t *testing.T) {
 	assert := assert.New(t)
 	repo := initLifecycleRepo(t)
 	script := filepath.Join(repo, "setup.sh")
-	require.NoError(os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	require.NoError(writeExecutableFixtureFile(script, []byte("#!/bin/sh\nexit 0\n")))
 	t.Setenv("GIT_DIR", "/wrong/repository")
 	t.Setenv("GIT_WORK_TREE", "/wrong/worktree")
 	t.Setenv("GIT_INDEX_FILE", "/wrong/index")
@@ -627,7 +626,7 @@ func TestCreateWorktreeOnDiskRollsBackWhenSetupHookFails(t *testing.T) {
 	inRepo := filepath.Join(repo, "setup.sh")
 	data, err := os.ReadFile(script)
 	require.NoError(err)
-	require.NoError(os.WriteFile(inRepo, data, 0o755))
+	require.NoError(writeExecutableFixtureFile(inRepo, data))
 
 	dest := filepath.Join(t.TempDir(), "wt")
 	_, err = CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
@@ -656,9 +655,8 @@ func TestCreateWorktreeOnDiskKeepsPreexistingBranchOnHookFailure(t *testing.T) {
 	repo := initLifecycleRepo(t)
 	lifecycleGit(t, repo, "branch", "existing")
 	script := filepath.Join(repo, "setup.sh")
-	require.NoError(os.WriteFile(
-		script, []byte("#!/bin/sh\nexit 1\n"), 0o755,
-	))
+	require.NoError(writeExecutableFixtureFile(
+		script, []byte("#!/bin/sh\nexit 1\n")))
 
 	dest := filepath.Join(t.TempDir(), "wt")
 	_, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
@@ -892,7 +890,7 @@ func TestRemoveWorktreeFromDiskRunsTeardownHookFirst(t *testing.T) {
 	inRepo := filepath.Join(repo, "teardown.sh")
 	data, err := os.ReadFile(script)
 	require.NoError(err)
-	require.NoError(os.WriteFile(inRepo, data, 0o755))
+	require.NoError(writeExecutableFixtureFile(inRepo, data))
 
 	var hookDir string
 	result, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
@@ -1047,9 +1045,8 @@ func TestRemoveWorktreeFromDiskAbortsWhenTeardownHookFails(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "wt")
 	lifecycleGit(t, repo, "worktree", "add", "-b", "feature", dest)
 	script := filepath.Join(repo, "teardown.sh")
-	require.NoError(os.WriteFile(
-		script, []byte("#!/bin/sh\necho nope >&2\nexit 2\n"), 0o755,
-	))
+	require.NoError(writeExecutableFixtureFile(
+		script, []byte("#!/bin/sh\necho nope >&2\nexit 2\n")))
 
 	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
 		ProjectRoot:    repo,
@@ -1073,7 +1070,7 @@ func TestLifecycleHookPreservesContextCancellation(t *testing.T) {
 	assert := assert.New(t)
 	repo := initLifecycleRepo(t)
 	script := filepath.Join(repo, "hook")
-	require.NoError(os.WriteFile(script, []byte("fixture"), 0o755))
+	require.NoError(writeExecutableFixtureFile(script, []byte("fixture")))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 

@@ -246,7 +246,7 @@ func TestUntrustedTreeMergeDriverFailsWhenResolvedGitDisappears(t *testing.T) {
 	)
 
 	gitCopy := filepath.Join(t.TempDir(), "git")
-	require.NoError(os.WriteFile(gitCopy, nil, 0o755))
+	require.NoError(writeExecutableFixtureFile(gitCopy, nil))
 	lifecycleGit(t, fixture.worktree, "config", "--worktree",
 		"merge.owned.driver", safeMergeDriverCommand(gitCopy,
 			worktreeConfig(t, fixture.worktree, "core.hooksPath")))
@@ -428,7 +428,7 @@ func TestUntrustedTreeMergeDriverTreatsMergeFile255AsOperationError(t *testing.T
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = merge-file ]; then echo simulated-output-failure >&2; exit 255; fi\n" +
 		"exec " + shellquote.Single(gitPath) + " \"$@\"\n"
-	require.NoError(os.WriteFile(simulator, []byte(script), 0o755))
+	require.NoError(writeExecutableFixtureFile(simulator, []byte(script)))
 	require.NoError(os.Chmod(simulator, 0o755))
 	lifecycleGit(t, fixture.worktree, "config", "--worktree",
 		"merge.owned.driver", safeMergeDriverCommand(simulator,
@@ -464,7 +464,7 @@ func TestUntrustedTreeMergeDriverTreatsMergeFileCrashAsOperationError(t *testing
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = merge-file ]; then kill -KILL $$; fi\n" +
 		"exec " + shellquote.Single(gitPath) + " \"$@\"\n"
-	require.NoError(os.WriteFile(simulator, []byte(script), 0o755))
+	require.NoError(writeExecutableFixtureFile(simulator, []byte(script)))
 	require.NoError(os.Chmod(simulator, 0o755))
 	lifecycleGit(t, fixture.worktree, "config", "--worktree",
 		"merge.owned.driver", safeMergeDriverCommand(simulator,

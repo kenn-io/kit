@@ -152,3 +152,6 @@ specific application or forge workflow.
 - Tests must not read or mutate global Git config. Set needed identity and
   configuration inside the fixture.
 - Prefer testify assertions for new and changed checks.
+- In managed-worktree tests, write executable fixtures with
+  `writeExecutableFixtureFile` so concurrent forks cannot inherit a writable
+  descriptor and prevent the script from executing after the writer closes.
