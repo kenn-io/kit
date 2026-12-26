@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"strings"
 
 	"go.kenn.io/kit/internal/codexapp"
 )
@@ -43,8 +42,8 @@ func checkCodex(ctx context.Context, name string, config codexConfig, result Che
 		} `json:"data"`
 	}
 	thread, err := startCodexThread(client, name)
-	if errors.Is(err, errProjectServer) {
-		result.Reason = errProjectServer.Error()
+	if errors.Is(err, errServerOverride) {
+		result.Reason = errServerOverride.Error()
 		return result
 	}
 	if err != nil {
@@ -71,12 +70,12 @@ func checkCodex(ctx context.Context, name string, config codexConfig, result Che
 	return result
 }
 
-var errProjectServer = errors.New("the current project's Codex config changes this MCP server")
+var errServerOverride = errors.New("another Codex config, such as the project's, changes this MCP server")
 
 // startCodexThread opens a session that Codex does not save. Without one, Codex
 // starts the server in its own home folder, where a server that needs a project
-// fails. A session also runs hooks and starts every server in the user and
-// project configs, so everything but the checked server is turned off. That
+// fails. A session also runs hooks and starts every server of the configs and
+// plugins, so everything but the checked server is turned off. That
 // server is made optional, because Codex reports no status for a session that
 // a required server stopped.
 func startCodexThread(client *codexapp.Client, name string) (string, error) {
@@ -88,18 +87,22 @@ func startCodexThread(client *codexapp.Client, name string) (string, error) {
 		Config struct {
 			Servers map[string]jsontext.Value `json:"mcp_servers"`
 		} `json:"config"`
-		Origins map[string]struct {
+		Layers []struct {
 			Name struct {
 				Type string `json:"type"`
 			} `json:"name"`
-		} `json:"origins"`
+			Config struct {
+				Servers map[string]jsontext.Value `json:"mcp_servers"`
+			} `json:"config"`
+			DisabledReason string `json:"disabledReason"`
+		} `json:"layers"`
 	}
-	if err := client.Call("config/read", map[string]any{"cwd": cwd}, &effective); err != nil {
+	if err := client.Call("config/read", map[string]any{"cwd": cwd, "includeLayers": true}, &effective); err != nil {
 		return "", err
 	}
-	for key, origin := range effective.Origins {
-		if origin.Name.Type == "project" && strings.HasPrefix(key, "mcp_servers."+name+".") {
-			return "", errProjectServer
+	for _, layer := range effective.Layers {
+		if _, ok := layer.Config.Servers[name]; ok && layer.Name.Type != "user" && layer.DisabledReason == "" {
+			return "", errServerOverride
 		}
 	}
 	servers := map[string]any{name: map[string]any{"required": false}}
@@ -115,7 +118,7 @@ func startCodexThread(client *codexapp.Client, name string) (string, error) {
 	}
 	err = client.Call("thread/start", map[string]any{
 		"cwd": cwd, "ephemeral": true,
-		"config": map[string]any{"features": map[string]any{"hooks": false}, "mcp_servers": servers},
+		"config": map[string]any{"features": map[string]any{"hooks": false, "plugins": false}, "mcp_servers": servers},
 	}, &started)
 	if err == nil && started.Thread.ID == "" {
 		err = errors.New("codex thread/start: missing thread ID")

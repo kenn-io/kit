@@ -171,11 +171,12 @@ status loads system, user, and runtime settings
 and starts the server in the Codex home folder, where a server that needs a
 project fails. Check therefore opens an ephemeral thread in the current folder,
 which needs no login, and passes its `threadId`. A thread runs trusted hooks and
-starts every enabled server of the user and project configs, so Check reads the
+starts every enabled server of the configs and plugins, so Check reads the
 effective config with `config/read` and turns the rest off in the thread's
 `config`. A required server that fails stops `thread/start` without a status, so
-the thread makes it optional. When a project layer changes the server, Check
-returns `unknown`, because it would not test the user's registration. Codex
+the thread makes it optional. When an active layer other than the user's names
+the server, Check returns `unknown`, because it would not test the user's
+registration. `origins` cannot show this, as it omits an empty array. Codex
 0.180.0 confirms each point.
 Check compares only the connection fields represented by `Server`, plus
 `enabled = false`; explicit `enabled = true`, empty `args`, and empty `env` match
