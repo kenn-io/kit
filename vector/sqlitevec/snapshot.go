@@ -237,7 +237,7 @@ SELECT c.chunk_index, v.embedding
 	defer func() { _ = rows.Close() }()
 
 	var chunks []vector.ChunkVector
-	for rows.Next() {
+	for ctx.Err() == nil && rows.Next() {
 		var cv vector.ChunkVector
 		var blob []byte
 		if err := rows.Scan(&cv.ChunkIndex, &blob); err != nil {
