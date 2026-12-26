@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -819,4 +820,156 @@ func TestPageRunProblemsDoesNotOverflowStartPage(t *testing.T) {
 		hashes:   hashes,
 	})
 	assert.Empty(t, problems)
+}
+
+func TestUnprovenRuns(t *testing.T) {
+	blobA, blobB := pack.ComputeBlobID([]byte("a")), pack.ComputeBlobID([]byte("b"))
+	const pageSize = 512
+	// hashTable gives page i the hash whose bytes all equal ids[i].
+	hashTable := func(ids ...byte) []byte {
+		var out []byte
+		for _, id := range ids {
+			out = append(out, bytes.Repeat([]byte{id}, pageHashSize)...)
+		}
+		return out
+	}
+	proven := &snapshotPages{
+		pages: &PageMap{
+			PageSize: pageSize, PageCount: 4, Blobs: []pack.BlobID{blobA},
+			Runs: []PageRun{{StartPage: 0, PageCount: 4}},
+		},
+		hashes: hashTable(1, 2, 3, 4),
+	}
+	split := []PageRun{
+		{StartPage: 0, PageCount: 1, BlobIndex: 1},
+		{StartPage: 1, PageCount: 1, BlobIndex: 0},
+		{StartPage: 2, PageCount: 2, BlobIndex: 1, BlobOffset: 2 * pageSize},
+	}
+	tests := []struct {
+		name     string
+		pageSize uint32
+		blobs    []pack.BlobID
+		runs     []PageRun
+		hashes   []byte
+		want     []PageRun
+	}{
+		{
+			name: "same pages", blobs: []pack.BlobID{blobA},
+			runs: []PageRun{{PageCount: 4}}, hashes: hashTable(1, 2, 3, 4),
+		},
+		{
+			name: "same pages split around a new blob", blobs: []pack.BlobID{blobB, blobA},
+			runs: split, hashes: hashTable(1, 9, 3, 4),
+			want: []PageRun{{StartPage: 1, PageCount: 1, BlobIndex: 0}},
+		},
+		{
+			name: "grown database", blobs: []pack.BlobID{blobA},
+			runs: []PageRun{{PageCount: 6}}, hashes: hashTable(1, 2, 3, 4, 5, 6),
+			want: []PageRun{{StartPage: 4, PageCount: 2, BlobOffset: 4 * pageSize}},
+		},
+		{
+			name: "different expected hash", blobs: []pack.BlobID{blobA},
+			runs: []PageRun{{PageCount: 4}}, hashes: hashTable(1, 2, 9, 4),
+			want: []PageRun{{PageCount: 4}},
+		},
+		{
+			name: "different offset in the same blob", blobs: []pack.BlobID{blobA},
+			runs: []PageRun{{PageCount: 4, BlobOffset: pageSize}}, hashes: hashTable(1, 2, 3, 4),
+			want: []PageRun{{PageCount: 4, BlobOffset: pageSize}},
+		},
+		{
+			name: "different blob", blobs: []pack.BlobID{blobB},
+			runs: []PageRun{{PageCount: 4}}, hashes: hashTable(1, 2, 3, 4),
+			want: []PageRun{{PageCount: 4}},
+		},
+		{
+			name: "different page size", pageSize: 1024, blobs: []pack.BlobID{blobA},
+			runs: []PageRun{{PageCount: 4}}, hashes: hashTable(1, 2, 3, 4),
+			want: []PageRun{{PageCount: 4}},
+		},
+		{
+			name: "hash table too short", blobs: []pack.BlobID{blobA},
+			runs: []PageRun{{PageCount: 4}}, hashes: hashTable(1, 2, 3),
+			want: []PageRun{{PageCount: 4}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			size := tt.pageSize
+			if size == 0 {
+				size = pageSize
+			}
+			current := &snapshotPages{
+				pages: &PageMap{
+					PageSize: size, PageCount: tt.runs[len(tt.runs)-1].StartPage + uint64(tt.runs[len(tt.runs)-1].PageCount),
+					Blobs: tt.blobs, Runs: tt.runs,
+				},
+				hashes: tt.hashes,
+			}
+			assert.Equal(t, tt.want, current.unprovenRuns(proven))
+		})
+	}
+}
+
+// TestVerifyChecksOnlyChangedPagesOfLaterSnapshots drives verifySnapshot the
+// way Verify does and inspects which page runs are left to reread.
+func TestVerifyChecksOnlyChangedPagesOfLaterSnapshots(t *testing.T) {
+	require := require.New(t)
+	r := initTestRepo(t)
+	dbPath, attachmentsDir, dataDir, db := seedBackupFixture(t)
+	opts := createOpts(dbPath, attachmentsDir, dataDir, t.TempDir())
+	first, err := Create(t.Context(), r, newTestApp(), opts)
+	require.NoError(err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO notes (created_at) VALUES ('2026-01-02T00:00:00Z')`)
+	require.NoError(err)
+	second, err := Create(t.Context(), r, newTestApp(), opts)
+	require.NoError(err)
+
+	st := newTestVerifyState(t, r, false)
+	st.verifySnapshot(first)
+	require.NoError(st.drainContentReads(t.Context()))
+	st.checkPageRuns()
+	st.verifySnapshot(second)
+	require.NotEmpty(st.pendingRunChecks, "the changed page must be checked")
+	require.NoError(st.drainContentReads(t.Context()))
+	require.Empty(st.pendingRunChecks, "no page of an earlier snapshot is read again")
+	st.checkPageRuns()
+	require.Empty(st.result.Problems)
+}
+
+// TestVerifyReportsBadPageHashInEverySnapshot covers the two ways that reusing
+// an earlier snapshot could hide damage: a later snapshot that expects a
+// different hash, and an earlier snapshot that failed itself.
+func TestVerifyReportsBadPageHashInEverySnapshot(t *testing.T) {
+	r, m := buildVerifyFixture(t)
+	for _, tt := range []struct {
+		name   string
+		forged []bool
+		want   int
+	}{
+		{name: "forged after a proven snapshot", forged: []bool{false, true}, want: 1},
+		{name: "forged in both snapshots", forged: []bool{true, true}, want: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			st := newTestVerifyState(t, r, false)
+			hm, pm := st.checkHashMapChain(m), st.checkPageMapChain(m)
+			require.NotNil(hm)
+			require.NotNil(pm)
+			for _, forged := range tt.forged {
+				hashes := bytes.Clone(hm.Hashes)
+				if forged {
+					hashes[0] ^= 0xff
+				}
+				st.checkPageMapBlobs(m, pm)
+				st.queuePageRunChecks(m, pm, &PageHashMap{PageSize: hm.PageSize, PageCount: hm.PageCount, Hashes: hashes})
+				require.NoError(st.drainContentReads(t.Context()))
+				st.checkPageRuns()
+			}
+			require.Len(st.result.Problems, tt.want)
+			for _, problem := range st.result.Problems {
+				require.Contains(problem.Detail, "page 0 ")
+			}
+		})
+	}
 }

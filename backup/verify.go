@@ -242,6 +242,14 @@ type verifyState struct {
 	// its bytes are still in memory; leftovers (blobs memoized by an earlier
 	// snapshot's drain) are re-read afterward by checkPageRuns.
 	pendingRunChecks map[pack.BlobID][]pageRunCheck
+	// provenPages is the latest snapshot whose every page matched its page
+	// hash. The next snapshot skips the pages it shares with it, so --all does
+	// not reread the database once per snapshot. currentPages is the snapshot
+	// being checked, and replaces provenPages only if pageRunsFailed stays
+	// false. Only these two page maps and hash tables are kept in memory.
+	provenPages    *snapshotPages
+	currentPages   *snapshotPages
+	pageRunsFailed bool
 	// drainDone/drainTotal drive full-mode progress: blobs processed and
 	// blobs queued, cumulative across every drain in the run so a multi-
 	// snapshot verify never moves backward. Guarded by mu while workers run.
@@ -281,6 +289,61 @@ type pageRunCheck struct {
 	run        PageRun
 	pageSize   uint32
 	hashes     []byte
+}
+
+// snapshotPages is one snapshot's materialized page map and page-hash table.
+type snapshotPages struct {
+	pages  *PageMap
+	hashes []byte
+}
+
+// coversPages reports whether the hash table has an entry for every page, so
+// that a clean check proves the whole snapshot.
+func (p *snapshotPages) coversPages() bool {
+	return uint64(len(p.hashes))/pageHashSize >= p.pages.PageCount
+}
+
+// unprovenRuns returns the parts of p's runs that proven does not already
+// vouch for. A page is vouched for when both snapshots map it to the same
+// bytes of the same blob and expect the same hash. Both run lists are sorted
+// and do not overlap, so one sweep compares them.
+func (p *snapshotPages) unprovenRuns(proven *snapshotPages) []PageRun {
+	if proven == nil || !p.coversPages() || p.pages.PageSize != proven.pages.PageSize {
+		return p.pages.Runs
+	}
+	pageSize := uint64(p.pages.PageSize)
+	var out []PageRun
+	next := 0
+	for _, run := range p.pages.Runs {
+		emit := func(from, to uint64) {
+			if from < to {
+				out = append(out, PageRun{
+					StartPage:  from,
+					PageCount:  uint32(to - from),
+					BlobIndex:  run.BlobIndex,
+					BlobOffset: run.BlobOffset + (from-run.StartPage)*pageSize,
+				})
+			}
+		}
+		start, end := run.StartPage, run.StartPage+uint64(run.PageCount)
+		old := proven.pages.Runs
+		for next < len(old) && old[next].StartPage+uint64(old[next].PageCount) <= start {
+			next++
+		}
+		for i := next; i < len(old) && old[i].StartPage < end; i++ {
+			from := max(start, old[i].StartPage)
+			to := min(end, old[i].StartPage+uint64(old[i].PageCount))
+			if p.pages.Blobs[run.BlobIndex] != proven.pages.Blobs[old[i].BlobIndex] ||
+				run.BlobOffset+(from-run.StartPage)*pageSize != old[i].BlobOffset+(from-old[i].StartPage)*pageSize ||
+				!bytes.Equal(p.hashes[from*pageHashSize:to*pageHashSize], proven.hashes[from*pageHashSize:to*pageHashSize]) {
+				continue
+			}
+			emit(start, from)
+			start = to
+		}
+		emit(start, end)
+	}
+	return out
 }
 
 func (s *verifyState) closeReaders() {
@@ -554,6 +617,7 @@ func (s *verifyState) verifyGroupBlob(
 		defer s.mu.Unlock()
 		s.problem(rd.snapshotID, detail)
 		s.readVerdict[rd.id] = detail
+		s.pageRunsFailed = true
 		s.drainDone++
 		s.emitDrainProgressLocked()
 	}
@@ -621,6 +685,7 @@ func (s *verifyState) verifyGroupBlob(
 	defer s.mu.Unlock()
 	for _, detail := range details {
 		s.problem(rd.snapshotID, detail)
+		s.pageRunsFailed = true
 	}
 	s.drainDone++
 	s.emitDrainProgressLocked()
@@ -657,13 +722,18 @@ func (s *verifyState) checkListedSizes() {
 // must not verify cleanly and then fail restore mid-materialization. Run blob
 // indexes were already validated against the blob table during decode. hm is
 // nil when the hash-map chain failed (already a Problem); bounds are still
-// checked.
+// checked. Pages already proven in an earlier snapshot are not queued again.
 func (s *verifyState) queuePageRunChecks(m *Manifest, pm *PageMap, hm *PageHashMap) {
 	var hashes []byte
 	if hm != nil {
 		hashes = hm.Hashes
 	}
-	for _, run := range pm.Runs {
+	current := &snapshotPages{pages: pm, hashes: hashes}
+	s.pageRunsFailed = false
+	if current.coversPages() {
+		s.currentPages = current
+	}
+	for _, run := range current.unprovenRuns(s.provenPages) {
 		id := pm.Blobs[run.BlobIndex]
 		s.pendingRunChecks[id] = append(s.pendingRunChecks[id], pageRunCheck{
 			snapshotID: m.SnapshotID, run: run, pageSize: pm.PageSize, hashes: hashes,
@@ -721,27 +791,34 @@ func pageRunProblems(id pack.BlobID, raw []byte, c pageRunCheck) []string {
 // checkPageRuns runs the queued page-run checks that the drain did not
 // already handle: runs backed by blobs whose bytes were memoized by an
 // earlier snapshot's drain and therefore not re-read this time. Those blobs
-// are re-read here (cheap relative to the drain, and only shared blobs under
-// --all reach this path). Blobs whose read failed (or never ran, on a
-// canceled drain) are skipped: their read problem is the more fundamental
+// are re-read here. Only pages that a snapshot maps or hashes differently from
+// the last proven one reach this path. Blobs whose read failed (or never ran,
+// on a canceled drain) are skipped: their read problem is the more fundamental
 // report.
 func (s *verifyState) checkPageRuns() {
 	for id, checks := range s.pendingRunChecks {
 		verdict, read := s.readVerdict[id]
 		if !read || verdict != "" {
+			s.pageRunsFailed = true
 			continue
 		}
 		raw, ok := s.blob(id, checks[0].snapshotID, true)
 		if !ok {
+			s.pageRunsFailed = true
 			continue
 		}
 		for _, c := range checks {
 			for _, detail := range pageRunProblems(id, raw, c) {
 				s.problem(c.snapshotID, detail)
+				s.pageRunsFailed = true
 			}
 		}
 	}
 	clear(s.pendingRunChecks)
+	if s.currentPages != nil && !s.pageRunsFailed {
+		s.provenPages = s.currentPages
+	}
+	s.currentPages = nil
 }
 
 // emitDrainProgressLocked reports the current drain's blob progress and

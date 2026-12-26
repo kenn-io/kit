@@ -26,6 +26,35 @@ func BenchmarkQuickVerifyAll(b *testing.B) {
 	}
 }
 
+// BenchmarkFullVerifyAll measures a history in which each snapshot changes one
+// row, so nearly all database pages are shared.
+func BenchmarkFullVerifyAll(b *testing.B) {
+	for _, count := range []int{5, 40} {
+		b.Run(fmt.Sprintf("snapshots=%d", count), func(b *testing.B) {
+			r, err := Init(filepath.Join(b.TempDir(), "repo"))
+			require.NoError(b, err)
+			dbPath, attachmentsDir, dataDir, db := seedBackupFixture(b)
+			opts := createOpts(dbPath, attachmentsDir, dataDir, b.TempDir())
+			_, err = db.ExecContext(b.Context(), `
+				WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 8000)
+				INSERT INTO notes (created_at) SELECT hex(randomblob(2000)) FROM n`)
+			require.NoError(b, err)
+			for range count {
+				_, err = db.ExecContext(b.Context(), `INSERT INTO notes (created_at) VALUES ('2026-01-01T00:00:00Z')`)
+				require.NoError(b, err)
+				_, err = Create(b.Context(), r, newTestApp(), opts)
+				require.NoError(b, err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				result, err := Verify(b.Context(), r, newTestApp(), VerifyOptions{All: true, Jobs: 1})
+				require.NoError(b, err)
+				require.Empty(b, result.Problems)
+			}
+		})
+	}
+}
+
 func BenchmarkQuickVerifyBlobLookup(b *testing.B) {
 	for _, count := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprintf("entries=%d", count), func(b *testing.B) {
