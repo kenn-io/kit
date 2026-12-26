@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-26T22:17:24Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-26T23:03:32Z" }
 ---
 
 # Installing the local embedding server
@@ -257,7 +257,7 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 To adopt a new release, review its generated `bundles.go` against the archives and checksums and replace `embedlocal/embedassets/bundles.go` with it. Check a fresh install before releasing Kit. The installer verifies the archive size and SHA-256.
 
-The current pin, [kennembed/v0.3.0](https://github.com/kenn-io/kit/releases/tag/kennembed/v0.3.0), serves protocol 2 and supports `--resolve-model` and `--version-json`. It rejects non-loopback `Host` and `Origin` headers and requires `Content-Type: application/json` on embedding and face requests.
+The current pin, [v0.4.0](https://github.com/kenn-io/kennembed/releases/tag/v0.4.0), serves protocol 2 and supports `--resolve-model` and `--version-json`. It rejects non-loopback `Host` and `Origin` headers and requires `Content-Type: application/json` on embedding and face requests.
 
 Run `kennembed --version-json` to inspect a bundle without starting the server or loading its configuration. The bundle workflow checks this record after extracting the native archive. It reports the version without the `v`, the full commit, the source revision’s timestamp (not the build time), and the distribution: `github-release` for tags or `github-artifact` for pull request builds. Developer builds omit the distribution and bundle version.
 

@@ -4,7 +4,7 @@
 // other blocks, such as headings and list items. Tabs separate table cells.
 // Runs of whitespace become one space, except inside pre elements.
 // Images become their alt text. Each blockquote adds "> " to the start of
-// every line it contains.
+// every line it contains, up to 10 levels.
 //
 // The output omits scripts, styles, the page title, templates, iframes,
 // noscript content, audio and video fallback content, and datalist options. It
@@ -149,9 +149,10 @@ func (w *writer) walk(n *html.Node, pre bool) {
 		}
 	case a.Blockquote:
 		w.line(1)
-		w.depth++
+		depth := w.depth
+		w.depth = min(depth+1, maxQuotes-w.outer)
 		defer func() {
-			w.depth--
+			w.depth = depth
 			w.low = min(w.low, w.depth)
 			w.line(1)
 		}()
@@ -175,13 +176,17 @@ func (w *writer) link(start int, address string) {
 	}
 }
 
+// Quote marks repeat on every line, so unlimited nesting can exhaust memory.
+const maxQuotes = 10
+
 type writer struct {
 	strings.Builder
 	lines int
 	space bool
 	opts  Options
 
-	depth int // blockquotes around the current position
+	outer int // quote marks added by enclosing writers
+	depth int // quote marks this writer adds at the current position
 	low   int // least depth since the last content, for blank lines
 }
 
@@ -206,7 +211,7 @@ func (w *writer) row(n *html.Node, pre bool) {
 	var cells []string
 	for cell := range n.ChildNodes() {
 		if cell.DataAtom == a.Td || cell.DataAtom == a.Th {
-			c := writer{opts: w.opts}
+			c := writer{opts: w.opts, outer: w.outer + w.depth}
 			c.walk(cell, pre)
 			cells = append(cells, c.String())
 		}
