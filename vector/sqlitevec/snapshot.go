@@ -218,7 +218,11 @@ func (s *Store[K, G]) ReadChunks(ctx context.Context, q sqlquery.Queryer, gen G,
 }
 
 func (s *Store[K, G]) readChunksOn(ctx context.Context, q sqlquery.Queryer, ordinal int64, dimension int, doc K) ([]vector.ChunkVector, error) {
-	rows, err := q.QueryContext(ctx, fmt.Sprintf(`
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Not canceled for the reason in execVec. One document has few rows.
+	rows, err := q.QueryContext(context.WithoutCancel(ctx), fmt.Sprintf(`
 SELECT c.chunk_index, v.embedding
   FROM %s c
   JOIN %s v ON v.rowid = c.vec_rowid

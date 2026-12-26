@@ -99,6 +99,8 @@ type CandidateQuery struct {
 // BuildCandidateQuery reads gen's layout on db, the caller's handle, so the
 // lookup and the returned query can share one transaction. It does not use
 // the store's own connection. Execute the returned query on the same handle.
+// For an inner-product generation with a cancelable context, that handle must
+// be a transaction or a *sql.Conn, for the reason given on BuildFilteredQuery.
 // A short result does not establish exhaustion; QueryGenerationWindow exposes
 // the raw boundary when a caller needs to expand the candidate window.
 func (s *Store[K, G]) BuildCandidateQuery(ctx context.Context, db sqlquery.Queryer, gen G, query vector.Vector, q CandidateQuery) (sqlquery.Query, error) {
@@ -129,6 +131,11 @@ func (s *Store[K, G]) BuildCandidateQuery(ctx context.Context, db sqlquery.Query
 	}
 	if len(query) != layout.dimension {
 		return sqlquery.Query{}, fmt.Errorf("query has %d dimensions, generation expects %d", len(query), layout.dimension)
+	}
+	if layout.metric == vector.MetricInnerProduct {
+		if err := s.warmRowLookup(ctx, db, layout.ordinal); err != nil {
+			return sqlquery.Query{}, err
+		}
 	}
 	ordinal := layout.ordinal
 	text := s.candidateCTEs(layout, projection.String(), predicate, false, false)
@@ -185,10 +192,11 @@ SELECT doc_key, chunk_index, revision, distance, 0 AS is_probe, vec_rowid FROM c
 UNION ALL
 SELECT NULL, NULL, NULL, distance, 1, rowid FROM ranked WHERE raw_rank = ?
 ORDER BY is_probe, distance, vec_rowid`
-	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit, limit)...)
+	rows, release, err := s.queryCandidates(ctx, layout, text, append(queryArgs, limit+1, layout.ordinal, limit, limit)...)
 	if err != nil {
 		return Window[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
+	defer release()
 	defer func() { _ = rows.Close() }()
 	var out Window[K]
 	for rows.Next() {
@@ -240,10 +248,11 @@ func (s *Store[K, G]) QueryGenerationPrefixWindow(ctx context.Context, gen G, qu
 SELECT candidates.doc_key, candidates.chunk_index, candidates.revision, ranked.distance, ranked.raw_rank
 FROM ranked LEFT JOIN candidates ON candidates.vec_rowid = ranked.rowid
 ORDER BY ranked.raw_rank`
-	rows, err := s.db.QueryContext(ctx, text, append(queryArgs, limit+1, layout.ordinal, limit+1)...)
+	rows, release, err := s.queryCandidates(ctx, layout, text, append(queryArgs, limit+1, layout.ordinal, limit+1)...)
 	if err != nil {
 		return PrefixWindow[K]{}, fmt.Errorf("query generation window: %w", err)
 	}
+	defer release()
 	defer func() { _ = rows.Close() }()
 	out := PrefixWindow[K]{neighbors: make([]windowNeighbor[K], 0)}
 	for rows.Next() {

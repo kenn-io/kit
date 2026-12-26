@@ -286,7 +286,7 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 		return err
 	}
 	fingerprint := model.Fingerprint()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin ensure generation: %w", err)
 	}
@@ -309,9 +309,7 @@ func (s *Store[K, G]) EnsureGeneration(ctx context.Context, gen G, model vector.
 	}
 	if !hasMetric && metric != vector.MetricCosine {
 		// Retry adding the column once when New could not add it (for example
-		// because the handle was temporarily busy or query_only). Under WAL,
-		// a concurrent commit before this write may still return
-		// SQLITE_BUSY_SNAPSHOT and surface a clear error. Do not cache
+		// because the handle was temporarily busy). Do not cache
 		// s.metricColumn until tx.Commit() succeeds because SQLite rolls back
 		// DDL on transaction abort.
 		if _, alterErr := tx.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN metric TEXT`, s.generationsTable())); alterErr == nil {
@@ -367,7 +365,7 @@ WHERE fingerprint = excluded.fingerprint AND dimension = excluded.dimension`, s.
 // generation cannot leave retired, because Reclaim may already have dropped
 // its vectors. Activate is the checked way to publish a generation.
 func (s *Store[K, G]) SetGenerationState(ctx context.Context, gen G, state State) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginWrite(ctx)
 	if err != nil {
 		return fmt.Errorf("begin set generation state: %w", err)
 	}
