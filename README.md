@@ -130,6 +130,13 @@ its own Go documentation and package-level agent guidance.
 
 Coding agents working in this repository should read [AGENTS.md](AGENTS.md).
 
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
+
 ## License
 
 kit is licensed under the [Apache License, Version 2.0](LICENSE).
