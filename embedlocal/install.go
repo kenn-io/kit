@@ -592,7 +592,9 @@ func downloadModel(ctx context.Context, resolve modelResolver, inst Installation
 	if env == nil {
 		return nil
 	}
-	if err := keepModels(ctx, inst.DataDir); err != nil {
+	// Other repositories can fail to copy. Check the requested model directly.
+	_ = keepModels(ctx, inst.DataDir)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	missing, err := probeModel(ctx, resolve, inst, ref, env)

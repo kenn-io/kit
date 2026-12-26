@@ -225,7 +225,7 @@ func TestModelCacheCopy(t *testing.T) {
 }
 
 func TestModelCacheDownload(t *testing.T) {
-	for _, scenario := range []string{"shared", "different revision", "copy fails"} {
+	for _, scenario := range []string{"shared", "different revision", "copy fails", "unrelated repository fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			old := isolateHub(t)
 			dir := t.TempDir()
@@ -234,6 +234,8 @@ func TestModelCacheDownload(t *testing.T) {
 			switch scenario {
 			case "different revision":
 				hubFile(t, dst, "refs/main", "previous")
+			case "unrelated repository fails":
+				hubFile(t, old, "models--other--model/refs", "not a directory")
 			case "copy fails":
 				hubFile(t, dst, "snapshots", "blocked")
 			}

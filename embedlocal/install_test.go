@@ -1053,7 +1053,11 @@ func runResolveModelHelper(args []string) int {
 	}
 	if report := os.Getenv("KIT_MODEL_REPORT"); report != "" {
 		path, err := fixtureModel(*ref, *offline)
-		if err != nil || os.WriteFile(report, []byte(path), 0o600) != nil {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if os.WriteFile(report, []byte(path), 0o600) != nil {
 			return 1
 		}
 		return 0
