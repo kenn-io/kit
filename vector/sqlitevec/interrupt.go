@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 
 	"go.kenn.io/kit/search/sqlquery"
@@ -15,13 +16,13 @@ import (
 // another connection commits before its first write; the busy timeout applies
 // only while waiting for the lock.
 func (s *Store[K, G]) beginWrite(ctx context.Context) (*sql.Tx, error) {
+	// A driver can report the busy timeout after ctx has ended.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, cmp.Or(ctx.Err(), err)
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE %s SET state = state WHERE 0`, s.generationsTable())); err != nil {
 		_ = tx.Rollback()
-		// A driver can report the busy timeout after ctx has ended.
 		return nil, cmp.Or(ctx.Err(), err)
 	}
 	return tx, nil
@@ -91,13 +92,18 @@ func (s *Store[K, G]) queryCandidates(ctx context.Context, layout generationLayo
 	// in-memory database, and _txlock=immediate would make it take the write
 	// lock.
 	finish := context.WithoutCancel(ctx)
+	if _, err := conn.ExecContext(finish, "BEGIN DEFERRED"); err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
 	release = func() {
-		_, _ = conn.ExecContext(finish, "ROLLBACK")
+		if _, err := conn.ExecContext(finish, "ROLLBACK"); err != nil {
+			// Drop the connection, or its next user gets the open transaction.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
 		_ = conn.Close()
 	}
-	if _, err = conn.ExecContext(finish, "BEGIN DEFERRED"); err == nil {
-		err = s.warmRowLookup(ctx, conn, layout.ordinal)
-	}
+	err = s.warmRowLookup(ctx, conn, layout.ordinal)
 	if err == nil {
 		rows, err = conn.QueryContext(ctx, query, args...)
 	}
