@@ -39,6 +39,8 @@ const (
 type terminalRenderer struct {
 	source []byte
 	opts   Options
+	// links counts the bytes of link addresses drawn so far.
+	links *int
 }
 
 type listItemLine struct {
@@ -53,7 +55,7 @@ func renderMarkdownDocument(markdown string, opts Options) (string, error) {
 		extension.NewDefinitionListParser(),
 	))
 	document := p.Parse(source)
-	renderer := terminalRenderer{source: source, opts: opts}
+	renderer := terminalRenderer{source: source, opts: opts, links: new(int)}
 	out := strings.TrimRight(renderer.renderBlocks(document), "\n")
 	if out == "" {
 		return "", nil
@@ -111,10 +113,22 @@ func (r terminalRenderer) renderBlock(node ast.Node) string {
 }
 
 func (r terminalRenderer) renderBlockquote(node *ast.Blockquote, depth int) string {
+	// Skip quotes that hold only a quote: returning through each of them would
+	// copy the text once for every level.
+	for node.ChildCount() == 1 {
+		only, ok := node.FirstChild().(*ast.Blockquote)
+		if !ok {
+			break
+		}
+		node, depth = only, depth+1
+	}
 	const unit = "| "
 	unitWidth := ansi.StringWidth(unit)
-	prefix := strings.Repeat(unit, depth)
-	childWidth := max(1, r.opts.Width-depth*unitWidth)
+	// Marks past the page width would repeat on every line and leave no text
+	// column, so only those that fit are drawn.
+	marks := min(depth, max(0, (r.opts.Width-1)/unitWidth))
+	prefix := strings.Repeat(unit, marks)
+	childWidth := max(1, r.opts.Width-marks*unitWidth)
 	var out strings.Builder
 	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
 		var rendered string
@@ -127,7 +141,7 @@ func (r terminalRenderer) renderBlockquote(node *ast.Blockquote, depth int) stri
 			if block == "" {
 				continue
 			}
-			if _, isList := child.(*ast.List); !isList && r.opts.Width > depth*unitWidth {
+			if _, isList := child.(*ast.List); !isList && marks > 0 {
 				block = hardWrapLines(block, childWidth)
 			}
 			rendered = prefixLines(block, prefix)
@@ -151,33 +165,44 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 		if !ok {
 			continue
 		}
-		marker := "- "
-		if list.IsOrdered() {
-			marker = fmt.Sprintf("%d. ", itemNumber)
-			itemNumber++
-		}
-		taskMarker := taskListMarker(item)
-		if taskMarker != "" {
-			if list.IsOrdered() {
-				marker += taskMarker
-			} else {
-				marker = taskMarker
+		var markers strings.Builder
+		markers.WriteString(listMarker(list, item, itemNumber))
+		itemNumber++
+		itemList := list
+		// Join the markers of items that hold only one other item. Returning
+		// through each of them would copy the text once for every level.
+		for item.ChildCount() == 1 {
+			nested, ok := item.FirstChild().(*ast.List)
+			if !ok || nested.ChildCount() != 1 {
+				break
 			}
+			only, ok := nested.FirstChild().(*ast.ListItem)
+			if !ok {
+				break
+			}
+			itemList, item = nested, only
+			markers.WriteString(listMarker(nested, only, nested.Start))
 		}
+		marker := markers.String()
 		indent := strings.Repeat(" ", indentWidth)
-		continuationWidth := indentWidth + ansi.StringWidth(marker)
+		// Like quote marks, the indent stops at the page width.
+		continuationWidth := min(indentWidth+ansi.StringWidth(marker), max(indentWidth, r.opts.Width-1))
 		continuation := strings.Repeat(" ", continuationWidth)
 		itemLines := r.renderListItem(
 			item,
 			continuationWidth,
 			max(1, r.opts.Width-continuationWidth),
-			!list.IsTight,
+			!itemList.IsTight,
 		)
 		if len(itemLines) == 0 {
 			lines = append(lines, indent+marker)
 			continue
 		}
-		lines = append(lines, indent+marker+itemLines[0].text)
+		first := itemLines[0].text
+		if itemLines[0].hasParentIndent {
+			first = strings.TrimPrefix(first, continuation)
+		}
+		lines = append(lines, indent+marker+first)
 		for _, line := range itemLines[1:] {
 			if line.text == "" {
 				lines = append(lines, "")
@@ -189,6 +214,18 @@ func (r terminalRenderer) renderList(list *ast.List, indentWidth int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func listMarker(list *ast.List, item *ast.ListItem, number int) string {
+	task := taskListMarker(item)
+	switch {
+	case list.IsOrdered():
+		return fmt.Sprintf("%d. ", number) + task
+	case task != "":
+		return task
+	default:
+		return "- "
+	}
 }
 
 func taskListMarker(item *ast.ListItem) string {
@@ -378,11 +415,62 @@ func (r terminalRenderer) renderTable(tbl *extast.Table) string {
 			}
 		}
 	}
+	if all := append([][]string{headers}, rows...); r.tooMuchPadding(all) {
+		return plainTable(all)
+	}
 	t := table.New().
 		Border(lipgloss.RoundedBorder()).
 		Headers(headers...).
 		Rows(rows...)
 	return t.String()
+}
+
+// tooMuchPadding reports whether borders and padding would make a table many
+// times larger than its text. A long cell or many columns widen every row, and a
+// cell with several lines makes its whole row taller. Inside quotes, each line
+// that wraps repeats the marks, so a wrapped line counts as at least a page line.
+func (r terminalRenderer) tooMuchPadding(rows [][]string) bool {
+	const limit, pageLine = 64, 80
+	var widths []int
+	text, height := 0, 0
+	for _, row := range rows {
+		rowHeight := 1
+		widths = append(widths, make([]int, max(0, len(row)-len(widths)))...)
+		for i, cell := range row {
+			lines := strings.Split(cell, "\n")
+			rowHeight = max(rowHeight, len(lines))
+			for _, line := range lines {
+				widths[i] = max(widths[i], ansi.StringWidth(line))
+			}
+			text += len(cell)
+		}
+		text++
+		height += rowHeight
+	}
+	width := len(widths) + 1
+	for _, columnWidth := range widths {
+		width += columnWidth
+	}
+	column := max(1, r.opts.Width)
+	drawn := height * width
+	if wrapped := (width + column - 1) / column; wrapped > 1 {
+		drawn = height * wrapped * max(column, pageLine)
+	}
+	// A short reference can stand for a long link, so the source counts too.
+	return drawn > limit*min(text, len(r.source))
+}
+
+// plainTable separates cells without padding them. Empty cells at the end of a
+// row are left out.
+func plainTable(rows [][]string) string {
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		for len(row) > 0 && row[len(row)-1] == "" {
+			row = row[:len(row)-1]
+		}
+		lines[i] = strings.ReplaceAll(strings.Join(row, " | "), "\n", " ")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (r terminalRenderer) renderDefinitionList(list *extast.DefinitionList) string {
@@ -427,13 +515,13 @@ func (r terminalRenderer) renderInlinesStyled(parent ast.Node, active inlineStyl
 			))
 		case *ast.Link:
 			out.WriteString(r.renderInlinesStyled(node, active))
-			if destination := visibleLinkDestination(node.Destination.Value(r.source)); destination != "" {
+			if destination := r.limitLink(visibleLinkDestination(node.Destination.Value(r.source))); destination != "" {
 				out.WriteByte(' ')
 				out.WriteString(ansiUnderlineOn + destination + ansiUnderlineOff)
 			}
 		case *ast.Image:
 			out.WriteString("[image: " + r.renderInlinesStyled(node, active) + "]")
-			if destination := termtext.SanitizeBlock(node.Destination.Value(r.source)); destination != "" {
+			if destination := r.limitLink(termtext.SanitizeBlock(node.Destination.Value(r.source))); destination != "" {
 				out.WriteByte(' ')
 				out.WriteString(destination)
 			}
@@ -476,6 +564,21 @@ func (r terminalRenderer) renderRawHTML(node *ast.RawHTML) string {
 		}
 	}
 	return stripHTMLTags(value)
+}
+
+// limitLink shortens link addresses once they add up to far more than the
+// document. A short reference can repeat a long address any number of times.
+func (r terminalRenderer) limitLink(destination string) string {
+	if *r.links > max(100_000, len(r.source)) {
+		short := termtext.Truncate(destination, 40, "…")
+		// Combining marks take no column, so bound the bytes as well.
+		if len(short) > 200 {
+			short = strings.ToValidUTF8(short[:200], "") + "…"
+		}
+		return short
+	}
+	*r.links += len(destination)
+	return destination
 }
 
 func visibleLinkDestination(destination string) string {

@@ -535,6 +535,47 @@ func TestTerminalRendererDeeplyNestedBlockquotesStayLinear(t *testing.T) {
 	require.LessOrEqual(t, len(altLines), 120)
 }
 
+func TestRenderingCostStaysNearInputSize(t *testing.T) {
+	words := strings.Repeat("word ", 200)
+	quote := strings.Repeat("> ", 39)
+	tableInQuotes := quote + "| a | b |\n" + quote + "| - | - |\n" + quote + "| " + strings.Repeat("x", 1000) + " | y |\n" +
+		strings.Repeat(quote+"| x | y |\n", 55)
+	for name, input := range map[string]string{
+		"quotes":           strings.Repeat("> ", 1000) + words,
+		"lists":            strings.Repeat("- ", 1000) + words,
+		"quotes and lists": strings.Repeat("> - ", 500) + words,
+		"long cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 4000) + " | y |\n" + strings.Repeat("| x | y |\n", 400),
+		"tall cell":        "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 1000) + strings.Repeat("<br>", 400) + " | y |\n",
+		"table in quotes":  tableInQuotes,
+		"reference links":  "| a | b |\n| --- | --- |\n| " + strings.Repeat("x", 4000) + " | y |\n" + strings.Repeat("| [x][r] | y |\n", 400) + "\n[r]: https://example.com/" + strings.Repeat("p", 60) + "\n",
+		"long reference":   "| a |\n| --- |\n" + strings.Repeat("| [x][r] |\n", 1000) + "\n[r]: https://example.com/" + strings.Repeat("p", 4000) + "\n",
+		"references":       strings.Repeat("[x][r] ", 1000) + "\n\n[r]: https://example.com/" + strings.Repeat("p", 4000) + "\n",
+		"combining marks":  strings.Repeat("[x][r] ", 1000) + "\n\n[r]: https://example.com/e" + strings.Repeat("\u0301", 2000) + "\n",
+		"many columns":     strings.Repeat("| a ", 1000) + "|\n" + strings.Repeat("| - ", 1000) + "|\n" + strings.Repeat("| x |\n", 400),
+	} {
+		lines, err := RenderLines(input, Options{Width: 80})
+		require.NoError(t, err, name)
+		size := len(strings.Join(lines, "\n"))
+		assert.Less(t, size, 100*len(input), name)
+	}
+}
+
+func TestPlainTableKeepsLiteralPipes(t *testing.T) {
+	assert.Equal(t, "append | text|\n|\na b", plainTable([][]string{{"append", "text|", ""}, {"|", ""}, {"a\nb"}}))
+}
+
+func TestRenderNestedListInFirstLine(t *testing.T) {
+	lines, err := RenderLines("- - item\n  - next\n", Options{Width: 40})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"- - item", "  - next"}, lines)
+	lines, err = RenderLines("- 3. - [x] item\n- next\n", Options{Width: 40})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"- 3. [x] item", "- next"}, lines)
+	lines, err = RenderLines("- 3. item\n- next\n", Options{Width: 40})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"- 3. item", "- next"}, lines)
+}
+
 func TestStripHTMLTags(t *testing.T) {
 	tests := []struct {
 		name string

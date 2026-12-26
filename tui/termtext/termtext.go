@@ -61,14 +61,13 @@ func sanitize(s string, singleLine, preserveSGR bool) string {
 		}
 
 		if isEscapeSequence(seq) {
-			if nextState != ansi.NormalState && isStringEscape(seq) {
-				// Bound unterminated OSC/DCS/APC/PM/SOS sequences at the first
-				// newline so trailing lines cannot be swallowed.
-				if nl := strings.IndexByte(seq, '\n'); nl >= 0 {
-					s = s[nl:]
-					state = ansi.NormalState
-					continue
-				}
+			if nl := strings.IndexByte(seq, '\n'); nl >= 0 && !isTerminatedString(seq) {
+				// Bound a sequence that never ends, or that the next one
+				// cancels, at the first newline so trailing lines cannot be
+				// swallowed.
+				s = s[nl:]
+				state = ansi.NormalState
+				continue
 			}
 			if preserveSGR && isSGR(seq, nextState) {
 				b.WriteString(seq)
@@ -96,6 +95,14 @@ func isStringEscape(seq string) bool {
 		ansi.HasSosPrefix(seq) ||
 		ansi.HasPmPrefix(seq) ||
 		ansi.HasApcPrefix(seq)
+}
+
+// isTerminatedString reports whether seq is a string escape with its end mark.
+// Only such a sequence may span lines. The one-byte mark 0x9c does not count: in
+// UTF-8 it is part of another character, such as a curly quote.
+func isTerminatedString(seq string) bool {
+	return isStringEscape(seq) && (strings.HasSuffix(seq, "\x1b\\") || strings.HasSuffix(seq, "\u009c") ||
+		ansi.HasOscPrefix(seq) && strings.HasSuffix(seq, "\a"))
 }
 
 func isSGR(seq string, state byte) bool {

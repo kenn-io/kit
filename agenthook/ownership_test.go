@@ -1012,3 +1012,9 @@ func TestCodexHookStatusMessagePlaceholder(t *testing.T) {
 	require.NotContains(t, string(result.Data), "placeholder")
 	assert.Contains(t, string(result.Data), `"statusMessage": "My label"`)
 }
+
+func TestForeignHookStringHidesControlCharacters(t *testing.T) {
+	hook := ForeignHook{Event: "Stop\x1b]52;c;eA==\a", Command: "run", ManagedBy: "x\x1b[2J"}
+	assert.NotContains(t, hook.String(), "\x1b")
+	assert.Equal(t, `Stop "run" (managed by skillshare)`, ForeignHook{Event: "Stop", Command: "run", ManagedBy: "skillshare"}.String())
+}

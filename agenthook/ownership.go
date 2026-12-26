@@ -10,6 +10,7 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -36,7 +37,7 @@ type ForeignHook struct {
 // String names the hook by event, commands, matcher, and manager, so entries
 // that differ only by matcher stay distinguishable.
 func (h ForeignHook) String() string {
-	s := fmt.Sprintf("%s %q", h.Event, h.Command)
+	s := fmt.Sprintf("%s %q", printable(h.Event), h.Command)
 	if h.CommandWindows != "" {
 		s += fmt.Sprintf(" (Windows %q)", h.CommandWindows)
 	}
@@ -44,9 +45,18 @@ func (h ForeignHook) String() string {
 		s += fmt.Sprintf(" (matcher %q)", h.Matcher)
 	}
 	if h.ManagedBy != "" {
-		s += " (managed by " + h.ManagedBy + ")"
+		s += " (managed by " + printable(h.ManagedBy) + ")"
 	}
 	return s
+}
+
+// printable quotes text that could change a terminal. A project's config can
+// hold any characters.
+func printable(text string) string {
+	if quoted := strconv.Quote(text); quoted != `"`+text+`"` {
+		return quoted
+	}
+	return text
 }
 
 // ownership decides which marker entries install and uninstall may replace or
