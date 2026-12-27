@@ -74,7 +74,7 @@ func TestHandleSpeaksCursor(t *testing.T) {
 }
 
 func TestCursorReadsCommandsThatLookLikeComments(t *testing.T) {
-	const command = "/opt/hook --server http://127.0.0.1:7373 ///x/* " + testMarker
+	const command = "/opt/hook --server http://127.0.0.1:7373 ///x/*value*/ " + testMarker
 	path := filepath.Join(t.TempDir(), "hooks.json")
 	// An earlier kit wrote this config, which stops every hook in it.
 	require.NoError(t, os.WriteFile(path, []byte(`{
