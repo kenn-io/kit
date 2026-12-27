@@ -17,10 +17,13 @@ type Status struct {
 	OllamaAvailable bool
 	// Installing means an installer holds the lock and has staged approved work.
 	Installing bool
-	// DownloadBytes estimates downloads for missing pinned files, a pinned
-	// bundle upgrade, and a text model that Install would prefetch. Zero means
-	// none are needed; Install still verifies contents before reuse. Other text
-	// models are resolved through llama.cpp's Hugging Face cache on demand.
+	// Installed means Inspect found a usable server and the required model
+	// files. Install still verifies them. Inspect skips text models that
+	// Install doesn't prefetch, including when LLAMA_ARG_OFFLINE is set.
+	Installed bool
+	// DownloadBytes estimates missing files and any server upgrade, even
+	// when Installed is true. It excludes GPU files. Use the byte count
+	// passed to Confirm for approval, which can exceed this estimate.
 	DownloadBytes int64
 }
 
@@ -78,6 +81,7 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 	if err != nil {
 		return Status{}, err
 	}
+	status.Installed = ready
 	if !ready || older {
 		asset, err := embedassets.CurrentBundleAsset()
 		if err != nil {
@@ -89,6 +93,9 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 		missing, err := embedassets.MissingModel(modelDir, assets, false)
 		if err != nil {
 			return Status{}, err
+		}
+		if len(embedassets.RequiredAssets(missing)) > 0 {
+			status.Installed = false
 		}
 		for _, asset := range missing {
 			status.DownloadBytes += asset.Size
@@ -104,6 +111,7 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 			return Status{}, err
 		}
 		if missing {
+			status.Installed = false
 			status.DownloadBytes += prefetchDownloadBytes(ref)
 		}
 	}
