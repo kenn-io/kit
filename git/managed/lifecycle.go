@@ -939,12 +939,13 @@ func lifecycleCommonGitDir(ctx context.Context, path string) (string, error) {
 	return filepath.Clean(common), nil
 }
 
+// absRequired keeps spaces around the path, because they can tell two folders
+// apart.
 func absRequired(raw, label string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if strings.TrimSpace(raw) == "" {
 		return "", fmt.Errorf("%s is required", label)
 	}
-	abs, err := filepath.Abs(trimmed)
+	abs, err := filepath.Abs(raw)
 	if err != nil {
 		return "", fmt.Errorf("resolve %s: %w", label, err)
 	}
@@ -1065,14 +1066,14 @@ func resolveWorktreeDestination(
 ) (string, error) {
 	var dest string
 	if strings.TrimSpace(explicitPath) != "" {
-		abs, err := filepath.Abs(strings.TrimSpace(explicitPath))
+		abs, err := filepath.Abs(explicitPath)
 		if err != nil {
 			return "", fmt.Errorf("resolve worktree path: %w", err)
 		}
 		dest = abs
 	} else {
-		base := strings.TrimSpace(baseDir)
-		if base == "" {
+		base := baseDir
+		if strings.TrimSpace(base) == "" {
 			base = root + "-worktrees"
 		}
 		if err := os.MkdirAll(base, 0o755); err != nil {
