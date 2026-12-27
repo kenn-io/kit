@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/tailscale/hujson"
 )
@@ -35,34 +34,41 @@ func droidProfile() profileSpec {
 	return spec
 }
 
-// liftDroidHooks makes root, read from path, hold Droid's events at the top level
-// and reports whether it did. Droid reads them there in hooks.json, and under
-// "hooks" only in its settings files:
+// liftDroidHooks makes root, read from path, hold Droid's events at the top level,
+// where Droid reads them in hooks.json:
 // https://docs.factory.ai/docs/harness/hooks#configuration
 //
-// Kit used to write them under "hooks" in hooks.json too, where Droid ignores
-// them, so move those up. Writing the file can turn off hooks the user has
+// Kit used to write them under "hooks", as in Droid's settings files. Droid ignores
+// those, so move them up. Writing hooks.json can turn off hooks the user has
 // elsewhere, so copy these in: the older hooks/hooks.json, which Droid reads only
 // while hooks.json is absent, and settings.json's entries for each event that
-// hooks.json starts to define.
-func liftDroidHooks(root map[string]any, path string, exists bool, hooks []nativeHook, uninstall bool) (bool, error) {
-	if strings.HasPrefix(filepath.Base(path), "settings.") {
-		return false, nil
+// hooks.json starts to define. It returns settings.json's hooks.
+func liftDroidHooks(root map[string]any, path string, exists bool, hooks []nativeHook, uninstall bool) (map[string]any, error) {
+	settingsPath := filepath.Join(filepath.Dir(path), "settings.json")
+	settings, err := readDroidJSON(settingsPath)
+	if err != nil {
+		return nil, err
+	}
+	inSettings, err := jsonHooksObject(settings, settingsPath, false)
+	if err != nil {
+		return nil, err
 	}
 	nested, err := jsonHooksObject(root, path, false)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	delete(root, "hooks")
 	var older map[string]any
 	if len(root) == 0 && (nested != nil || !exists && !uninstall) {
 		if older, err = readDroidJSON(filepath.Join(filepath.Dir(path), "hooks", "hooks.json")); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
 	if nested == nil {
 		// Droid was reading the older file, which already replaced settings.json.
 		maps.Copy(root, older)
+		older = nil
+	} else if older["hooksDisabled"] == true {
 		older = nil
 	}
 	added := map[string]bool{}
@@ -76,22 +82,8 @@ func liftDroidHooks(root map[string]any, path string, exists bool, hooks []nativ
 			added[hook.name] = true
 		}
 	}
-	if len(added) == 0 {
-		return true, nil
-	}
-	settingsPath := filepath.Join(filepath.Dir(path), "settings.json")
-	settings, err := readDroidJSON(settingsPath)
-	if err != nil {
-		return false, err
-	}
-	inSettings, err := jsonHooksObject(settings, settingsPath, false)
-	if err != nil {
-		return false, err
-	}
+	delete(added, "hooksDisabled")
 	for event := range added {
-		if event == "hooksDisabled" {
-			continue
-		}
 		sources := []map[string]any{root, older, nested}
 		if _, defined := root[event]; !defined {
 			sources[0] = inSettings
@@ -100,7 +92,7 @@ func liftDroidHooks(root map[string]any, path string, exists bool, hooks []nativ
 		for _, source := range sources {
 			more, err := jsonEventEntries(source, event, path)
 			if err != nil {
-				return false, err
+				return nil, err
 			}
 			entries = append(entries, more...)
 		}
@@ -108,7 +100,7 @@ func liftDroidHooks(root map[string]any, path string, exists bool, hooks []nativ
 			root[event] = entries
 		}
 	}
-	return true, nil
+	return inSettings, nil
 }
 
 // readDroidJSON reads a config that kit does not write, so its comments are fine.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -38,9 +39,11 @@ func planNestedJSONConfig(
 	if !uninstall && len(root) == 0 {
 		maps.Copy(root, spec.newConfigFields)
 	}
-	topLevel := false
-	if spec.profile.Agent == AgentDroid {
-		if topLevel, err = liftDroidHooks(root, path, exists, hooks, uninstall); err != nil {
+	// Droid's settings files keep the events under "hooks".
+	topLevel := spec.profile.Agent == AgentDroid && !strings.HasPrefix(filepath.Base(path), "settings.")
+	var inSettings map[string]any
+	if topLevel {
+		if inSettings, err = liftDroidHooks(root, path, exists, hooks, uninstall); err != nil {
 			return nil, false, err
 		}
 	}
@@ -52,6 +55,13 @@ func planNestedJSONConfig(
 		},
 	); err != nil {
 		return nil, false, err
+	}
+	if uninstall {
+		for event, entries := range inSettings {
+			if reflect.DeepEqual(root[event], entries) {
+				delete(root, event) // Give settings.json the event back.
+			}
+		}
 	}
 	after, err := marshalJSONConfig(root)
 	if err != nil {
@@ -333,7 +343,9 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		if len(keptEntries) == 0 {
-			delete(hooks, event)
+			if len(entries) > 0 || !policy.topLevel { // Droid's empty list turns off settings.json's.
+				delete(hooks, event)
+			}
 		} else {
 			hooks[event] = keptEntries
 		}

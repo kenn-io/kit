@@ -79,6 +79,7 @@ func TestDroidKeepsEveryHookItRuns(t *testing.T) {
 			for event, raw := range root {
 				var groups []struct{ Hooks []struct{ Command string } }
 				require.NoError(t, json.Unmarshal(raw, &groups), event)
+				got[event] = nil
 				for _, group := range groups {
 					for _, handler := range group.Hooks {
 						got[event] = append(got[event], handler.Command)
