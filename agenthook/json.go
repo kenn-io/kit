@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -38,13 +39,29 @@ func planNestedJSONConfig(
 	if !uninstall && len(root) == 0 {
 		maps.Copy(root, spec.newConfigFields)
 	}
+	// Droid's settings files keep the events under "hooks".
+	topLevel := spec.profile.Agent == AgentDroid && !strings.HasPrefix(filepath.Base(path), "settings.")
+	var inSettings map[string]any
+	if topLevel {
+		if inSettings, err = liftDroidHooks(root, path, exists, hooks, uninstall); err != nil {
+			return nil, false, err
+		}
+	}
 	if err := applyNestedJSONHooks(
 		root, path, owner, command, commandWindows, argv, hooks, uninstall, dir, nestedPolicy{
+			topLevel:      topLevel,
 			codex:         spec.profile.Agent == AgentCodex,
 			preserveMoved: !replaceMoved && (spec.profile.Agent == AgentClaude || spec.profile.Agent == AgentCodex),
 		},
 	); err != nil {
 		return nil, false, err
+	}
+	if uninstall {
+		for event, entries := range inSettings {
+			if event != "hooksDisabled" && reflect.DeepEqual(root[event], entries) {
+				delete(root, event) // Give settings.json the event back.
+			}
+		}
 	}
 	after, err := marshalJSONConfig(root)
 	if err != nil {
@@ -58,7 +75,7 @@ func planNestedJSONConfig(
 }
 
 // applyNestedJSONHooks replaces the commands owner claims in root's
-// Claude-style hooks object, or removes them on uninstall, where hooks only
+// Claude-style hooks object, or in root itself when policy says so, or removes them on uninstall, where hooks only
 // name the entries to adopt.
 func applyNestedJSONHooks(
 	root map[string]any,
@@ -69,9 +86,12 @@ func applyNestedJSONHooks(
 	hooks []nativeHook,
 	uninstall bool, dir string, policy nestedPolicy,
 ) error {
-	hooksObject, err := jsonHooksObject(root, path, !uninstall)
-	if err != nil {
-		return err
+	hooksObject := root
+	if !policy.topLevel {
+		var err error
+		if hooksObject, err = jsonHooksObject(root, path, !uninstall); err != nil {
+			return err
+		}
 	}
 	if hooksObject == nil {
 		return nil
@@ -197,6 +217,9 @@ func jsonEventEntries(hooks map[string]any, event, path string) ([]any, error) {
 // A slot keeps its handler when only a resolving executable path differs.
 func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[string]any, owner *ownership, path, dir string, policy nestedPolicy) error {
 	for event, raw := range hooks {
+		if policy.topLevel && event == "hooksDisabled" {
+			continue // Droid's off switch sits beside the events.
+		}
 		entries, ok := raw.([]any)
 		if !ok {
 			return fmt.Errorf("agent hook config %s event %q must be an array", path, event)
@@ -323,7 +346,9 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		if len(keptEntries) == 0 {
-			delete(hooks, event)
+			if len(entries) > 0 || !policy.topLevel { // Droid's empty list turns off settings.json's.
+				delete(hooks, event)
+			}
 		} else {
 			hooks[event] = keptEntries
 		}
@@ -423,6 +448,7 @@ func searchHookPath(dir, executable string) error {
 }
 
 type nestedPolicy struct {
+	topLevel      bool // the config's top level holds the events
 	codex         bool
 	preserveMoved bool
 }

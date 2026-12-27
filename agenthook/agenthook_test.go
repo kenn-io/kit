@@ -78,6 +78,7 @@ func TestPlanInstallDefaultsToEveryProfileEvent(t *testing.T) {
 	assert.Contains(string(result.Data), `"PreToolUse"`)
 	assert.Contains(string(result.Data), `"PostToolUse"`)
 	assert.Contains(string(result.Data), `"Stop"`)
+	assert.Contains(string(result.Data), `"SessionStart"`)
 }
 
 func TestBuildCommandQuotesNativeAndWindowsArguments(t *testing.T) {
