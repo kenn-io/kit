@@ -65,7 +65,9 @@
 // Nested JSON reinstalls retain the group and handler positions of existing
 // event/matcher registrations. Changed matchers reuse single-handler groups
 // in the same event, and new registrations append after existing groups.
-// Removing registrations can renumber later hooks.
+// Codex remembers approvals by position, so removing a group there leaves an
+// empty one while later groups follow it. A handler removed from a group that it
+// shares still renumbers the handlers after it.
 //
 // For example, install an application's Hermes hooks with a stable marker:
 //

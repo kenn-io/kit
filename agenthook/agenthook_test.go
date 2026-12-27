@@ -372,6 +372,18 @@ func TestInstallJSONUpdatesKeepOtherHooks(t *testing.T) {
 			hooks:  []Hook{{Event: EventPreToolUse, Matcher: "first", Timeout: 2 * time.Second}},
 			after:  `[{"custom":"keep","matcher":"first","hooks":[` + updated + `,` + foreign + `]}]`,
 		},
+		{
+			name:   "removed group leaves its position",
+			before: `[{"hooks":[` + old + `]},{"hooks":[` + foreign + `]},{"matcher":"last","hooks":[` + old + `]}]`,
+			hooks:  []Hook{{Event: EventStop, Timeout: 2 * time.Second}},
+			after:  `[{"hooks":[]},{"hooks":[` + foreign + `]}],"Stop":[{"hooks":[` + updated + `]}]`,
+		},
+		{
+			name:   "new group takes a free position",
+			before: `[{"hooks":[]},{"hooks":[` + foreign + `]}]`,
+			hooks:  []Hook{{Event: EventPreToolUse, Timeout: 2 * time.Second}},
+			after:  `[{"hooks":[` + updated + `]},{"hooks":[` + foreign + `]}]`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -884,6 +896,43 @@ hooks:
 	require.NoError(err)
 	assert.Contains(string(data), "keep-me")
 	assert.NotContains(string(data), testMarker)
+}
+
+func TestInstallHermesKeepsMergedHooksAndComments(t *testing.T) {
+	const command = "/opt/hook " + testMarker
+	for _, tc := range []struct{ name, config, comment, guards string }{
+		{"hooks from a merge key", "shared: &shared\n  hooks:\n    pre_tool_call:\n      - command: guard.sh\n<<: *shared\n", "", "guard.sh"},
+		{"event from a merge key", "shared: &shared\n  pre_tool_call:\n    - command: guard.sh\nhooks:\n  <<: *shared\n", "", "guard.sh"},
+		{"only comments", "# model: test-model\n\n# hooks: none", "# model: test-model\n\n# hooks: none\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
+			opts := InstallOptions{ConfigPath: path, Command: command, Marker: testMarker, Hooks: []Hook{{Event: EventPreToolUse}, {Event: EventStop}}}
+			guards := func() string {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Contains(t, string(data), tc.comment)
+				var root struct {
+					Hooks map[string][]struct{ Command string }
+				}
+				require.NoError(t, yaml.Unmarshal(data, &root))
+				var commands []string
+				for _, hook := range root.Hooks["pre_tool_call"] {
+					commands = append(commands, hook.Command)
+				}
+				return strings.Join(commands, ",")
+			}
+
+			_, err := Install(AgentHermes, opts)
+			require.NoError(t, err)
+			assert.Equal(t, strings.TrimPrefix(tc.guards+","+command, ","), guards())
+
+			_, err = Uninstall(AgentHermes, opts)
+			require.NoError(t, err)
+			assert.Equal(t, tc.guards, guards())
+		})
+	}
 }
 
 func TestPlanUninstallHermesPreservesUnrelatedHookNodes(t *testing.T) {

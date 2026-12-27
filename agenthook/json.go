@@ -292,6 +292,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 			}
 		}
 		keptEntries := make([]any, 0, len(entries))
+		emptied := false
 		for _, rawEntry := range entries {
 			entry, ok := rawEntry.(map[string]any)
 			if ok && entry["hooks"] != nil {
@@ -303,6 +304,10 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 					}
 				}
 				if len(kept) == 0 && len(handlers) > 0 {
+					if policy.codex {
+						emptied = true
+						keptEntries = append(keptEntries, map[string]any{"hooks": []any{}})
+					}
 					continue
 				}
 				entry["hooks"] = kept
@@ -315,9 +320,16 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 					copyStatusMessage(hook["hooks"].([]any)[0].(map[string]any), displaced[0])
 					displaced = displaced[1:]
 				}
-				keptEntries = append(keptEntries, hook)
+				if free := slices.IndexFunc(keptEntries, emptyCodexGroup); policy.codex && free >= 0 {
+					keptEntries[free] = hook
+				} else {
+					keptEntries = append(keptEntries, hook)
+				}
 				keepJSONHook(owner, event, hook, hook["hooks"].([]any)[0])
 			}
+		}
+		for emptied && len(keptEntries) > 0 && emptyCodexGroup(keptEntries[len(keptEntries)-1]) {
+			keptEntries = keptEntries[:len(keptEntries)-1]
 		}
 		if len(keptEntries) == 0 {
 			delete(hooks, event)
@@ -334,6 +346,15 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 		}
 	}
 	return nil
+}
+
+// emptyCodexGroup reports whether entry is the empty group that stands in for a
+// removed one. Codex remembers which hooks the user approved by their position:
+// https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/discovery.rs
+func emptyCodexGroup(entry any) bool {
+	group, _ := entry.(map[string]any)
+	handlers, ok := group["hooks"].([]any)
+	return ok && len(group) == 1 && len(handlers) == 0
 }
 
 // keepJSONHook records a handler the written config holds in entry.
