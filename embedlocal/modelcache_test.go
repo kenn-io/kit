@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,6 +78,134 @@ func fixtureModel(ref string, offline bool) (string, error) {
 	path := filepath.Join(root, "snapshots", string(commit), "model.gguf")
 	_, err = os.Stat(path)
 	return path, err
+}
+
+func TestModelCacheSkipsUnchangedChatModel(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	const repo = "models--other--chat"
+	const pooled = "bert.pooling_type"
+	hubModel(t, old, repo, strings.Repeat("x", len(pooled)))
+	src := filepath.Join(old, repo, "snapshots", "abc", "model.gguf")
+	dst := filepath.Join(dir, "hf", repo, "snapshots", "abc", "model.gguf")
+	info, err := os.Stat(src)
+	require.NoError(t, err)
+	require.NoError(t, keepModels(t.Context(), dir))
+
+	// Make a reread observable without changing the file's size or timestamp.
+	require.NoError(t, os.WriteFile(src, []byte(pooled), 0o600))
+	require.NoError(t, os.Chtimes(src, info.ModTime(), info.ModTime()))
+	require.NoError(t, keepModels(t.Context(), dir))
+	require.NoFileExists(t, dst)
+
+	later := info.ModTime().Add(time.Minute)
+	require.NoError(t, os.Chtimes(src, later, later))
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.FileExists(t, dst)
+}
+
+type cancelAfterModelMark struct {
+	context.Context
+	cancel context.CancelFunc
+	marks  string
+	checks int
+}
+
+func (c *cancelAfterModelMark) Err() error {
+	if _, err := os.Stat(c.marks); err == nil {
+		c.cancel()
+		c.checks++
+	}
+	return c.Context.Err()
+}
+
+func TestModelCacheStopsBetweenShards(t *testing.T) {
+	checks := func(shards int) int {
+		t.Helper()
+		root := t.TempDir()
+		for i := range shards {
+			hubFile(t, root, strings.Repeat("a", i+1)+".gguf", "weights")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		marks := filepath.Join(t.TempDir(), "not-search")
+		scan := &cancelAfterModelMark{Context: ctx, cancel: cancel, marks: marks}
+		_, err := modelFiles(scan, root, t.TempDir(), marks, false, false)
+		require.ErrorIs(t, err, context.Canceled)
+		return scan.checks
+	}
+	// Each extra shard opened after cancellation would check the context before reading.
+	assert.Equal(t, checks(2), checks(8))
+}
+
+func TestModelCacheRetriesCanceledScan(t *testing.T) {
+	target := hubFile(t, t.TempDir(), "model.gguf", "bert.pooling_type")
+	marks := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.False(t, isSearchModel(ctx, target, marks))
+	assert.True(t, isSearchModel(t.Context(), target, marks))
+}
+
+func TestModelCacheChecksFirstShardFirst(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	hubModel(t, old, graniteRepo, "bert.pooling_type")
+	snapshot := filepath.Join(graniteRepo, "snapshots", "abc")
+	shards := []string{"weights-02.gguf", "weights-03.gguf", "weights-04.gguf"}
+	for _, name := range shards {
+		hubFile(t, old, filepath.Join(snapshot, name), "weights")
+	}
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.NoDirExists(t, filepath.Join(dir, "not-search"))
+	for _, name := range shards {
+		assert.FileExists(t, filepath.Join(dir, "hf", snapshot, name))
+	}
+}
+
+func TestModelCacheRetainedSnapshot(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	const pooled = "bert.pooling_type"
+	hubModel(t, old, graniteRepo, pooled)
+	require.NoError(t, keepModels(t.Context(), dir))
+
+	snapshot := filepath.Join(graniteRepo, "snapshots", "abc")
+	hubFile(t, old, filepath.Join(snapshot, "model.gguf"), strings.Repeat("x", len(pooled)))
+	// Staging a replacement ref changes the directory timestamp even if main survives.
+	refs := filepath.Join(dir, "hf", graniteRepo, "refs")
+	before := time.Unix(1700000000, 0)
+	require.NoError(t, os.Chtimes(refs, before, before))
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.NoDirExists(t, filepath.Join(dir, "not-search"))
+	info, err := os.Stat(refs)
+	require.NoError(t, err)
+	assert.Equal(t, before, info.ModTime())
+
+	hubFile(t, old, filepath.Join(snapshot, "model.gguf"), pooled)
+	hubFile(t, old, filepath.Join(snapshot, "shard.gguf"), "weights")
+	require.NoError(t, keepModels(t.Context(), dir))
+	require.FileExists(t, filepath.Join(dir, "hf", snapshot, "shard.gguf"))
+
+	ref := filepath.Join(refs, "main")
+	require.NoError(t, os.Remove(ref))
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.FileExists(t, ref)
+}
+
+func TestModelCachePartialChatSnapshot(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	const repo = "models--other--chat"
+	snapshot := filepath.Join(repo, "snapshots", "abc")
+	dst := filepath.Join(dir, "hf")
+	hubModel(t, old, repo, "chat")
+	hubFile(t, old, filepath.Join(snapshot, "shard.gguf"), "weights")
+	hubFile(t, dst, filepath.Join(snapshot, "model.gguf"), "chat")
+	ref := hubFile(t, dst, filepath.Join(repo, "refs", "main"), "abc")
+	require.NoError(t, keepModels(t.Context(), dir))
+	require.NoFileExists(t, filepath.Join(dst, snapshot, "shard.gguf"))
+
+	require.NoError(t, os.Remove(ref))
+	hubFile(t, dst, filepath.Join(snapshot, "shard.gguf"), "weights")
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.NoFileExists(t, ref)
 }
 
 func TestModelCacheInstall(t *testing.T) {

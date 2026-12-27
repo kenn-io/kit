@@ -3,12 +3,15 @@ package embedlocal
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -74,13 +77,14 @@ func keepModels(ctx context.Context, dir string) error {
 		return err
 	}
 	var failures []error
+	marks := filepath.Join(dir, "not-search")
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		name := entry.Name()
 		if strings.HasPrefix(name, "models--") {
-			if err := keepRepo(ctx, filepath.Join(old, name), filepath.Join(dir, "hf", name)); err != nil {
+			if err := keepRepo(ctx, filepath.Join(old, name), filepath.Join(dir, "hf", name), marks); err != nil {
 				failures = append(failures, fmt.Errorf("keep %s: %w", name, err))
 			}
 		}
@@ -88,7 +92,7 @@ func keepModels(ctx context.Context, dir string) error {
 	return errors.Join(failures...)
 }
 
-func keepRepo(ctx context.Context, src, dst string) error {
+func keepRepo(ctx context.Context, src, dst, marks string) error {
 	refs, err := os.ReadDir(filepath.Join(src, "refs"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -107,7 +111,8 @@ func keepRepo(ctx context.Context, src, dst string) error {
 			continue
 		}
 		snapshot := filepath.Join("snapshots", commit)
-		files, err := modelFiles(ctx, filepath.Join(src, snapshot), filepath.Base(src) == modelFolder(VisionModel))
+		_, refErr := os.Stat(filepath.Join(dst, "refs", ref.Name()))
+		files, err := modelFiles(ctx, filepath.Join(src, snapshot), filepath.Join(dst, snapshot), marks, filepath.Base(src) == modelFolder(VisionModel), refErr == nil)
 		if err != nil {
 			continue
 		}
@@ -140,7 +145,7 @@ func keepRepo(ctx context.Context, src, dst string) error {
 }
 
 // Keep every shard and quantization when one file identifies the snapshot.
-func modelFiles(ctx context.Context, root string, keep bool) (map[string]string, error) {
+func modelFiles(ctx context.Context, root, dst, marks string, keep, complete bool) (map[string]string, error) {
 	files := make(map[string]string)
 	err := filepath.WalkDir(root+string(filepath.Separator), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
@@ -153,16 +158,26 @@ func modelFiles(ctx context.Context, root string, keep bool) (map[string]string,
 		if err != nil {
 			return nil //nolint:nilerr // A broken or unreadable file must not hide other files in the snapshot.
 		}
-		files[strings.TrimPrefix(path, root+string(filepath.Separator))] = target
-		if !keep {
-			keep, _ = hasPooling(ctx, target)
+		name := strings.TrimPrefix(path, root+string(filepath.Separator))
+		files[name] = target
+		if complete {
+			_, err := os.Stat(filepath.Join(dst, name))
+			complete = err == nil
 		}
 		return ctx.Err()
 	})
-	if !keep {
+	if err != nil || complete {
 		return nil, err
 	}
-	return files, err
+	if keep {
+		return files, nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if ctx.Err() != nil || isSearchModel(ctx, files[name], marks) {
+			return files, ctx.Err()
+		}
+	}
+	return nil, ctx.Err()
 }
 
 func readableTarget(path string) (string, error) {
@@ -175,6 +190,26 @@ func readableTarget(path string) (string, error) {
 		return "", err
 	}
 	return target, f.Close()
+}
+
+func isSearchModel(ctx context.Context, target, marks string) bool {
+	info, err := os.Stat(target)
+	if err != nil {
+		return false
+	}
+	key := fmt.Sprintf("%s\x00%d\x00%d", target, info.Size(), info.ModTime().UnixNano())
+	mark := filepath.Join(marks, fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
+	if _, err := os.Stat(mark); err == nil {
+		return false
+	}
+	pooled, err := hasPooling(ctx, target)
+	// A failed scan must be retried. A missing mark only costs another scan.
+	if err == nil && !pooled {
+		if os.MkdirAll(marks, 0o700) == nil {
+			_ = os.WriteFile(mark, nil, 0o600)
+		}
+	}
+	return pooled
 }
 
 func hasPooling(ctx context.Context, path string) (bool, error) {
