@@ -34,6 +34,25 @@ func TestInspectModelDataDir(t *testing.T) {
 	}
 }
 
+func TestInspectOfflineMissingModels(t *testing.T) {
+	isolateHub(t)
+	t.Setenv("LLAMA_ARG_OFFLINE", "1")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	// Only the caller's working directory contains a file named like the repository.
+	t.Chdir(t.TempDir())
+	hubFile(t, ".", "org/model", "GGUF")
+	refs := []string{"org/model"}
+	for _, model := range textModels {
+		refs = append(refs, model.Name)
+	}
+	for _, ref := range refs {
+		got, err := Inspect(t.Context(), Options{DataDir: dir, Model: ref, SkipOllama: true})
+		require.NoError(t, err)
+		assert.True(t, got.ModelBlocked, ref)
+	}
+}
+
 func TestInspectModelOnInstalledServer(t *testing.T) {
 	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
@@ -65,6 +84,7 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 		{Granite30MModel, "1", true, false},
 		{EmbeddingGemma300MModel, "1", false, true},
 		{"./models/missing.gguf", "1", false, false},
+		{"models/missing.gguf", "1", false, false},
 		{"ollama:demo", "1", false, false},
 		{"someone/embed-GGUF:Q8_0", "", false, false},
 	} {
