@@ -171,7 +171,7 @@ func modelFiles(ctx context.Context, root, dst, marks string, keep, complete boo
 		return files, nil
 	}
 	for _, target := range files {
-		if isSearchModel(ctx, target, marks) {
+		if ctx.Err() != nil || isSearchModel(ctx, target, marks) {
 			return files, ctx.Err()
 		}
 	}

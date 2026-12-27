@@ -103,6 +103,36 @@ func TestModelCacheSkipsUnchangedChatModel(t *testing.T) {
 	assert.FileExists(t, dst)
 }
 
+type cancelAfterModelMark struct {
+	context.Context
+	cancel context.CancelFunc
+	marks  string
+	checks int
+}
+
+func (c *cancelAfterModelMark) Err() error {
+	if _, err := os.Stat(c.marks); err == nil {
+		c.cancel()
+		c.checks++
+	}
+	return c.Context.Err()
+}
+
+func TestModelCacheStopsBetweenShards(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a.gguf", "b.gguf", "c.gguf", "d.gguf"} {
+		hubFile(t, root, name, "weights")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	marks := filepath.Join(t.TempDir(), "not-search")
+	scan := &cancelAfterModelMark{Context: ctx, cancel: cancel, marks: marks}
+	_, err := modelFiles(scan, root, t.TempDir(), marks, false, false)
+	require.ErrorIs(t, err, context.Canceled)
+	// Each additional shard scan would check the context again before reading.
+	assert.LessOrEqual(t, scan.checks, 2)
+}
+
 func TestModelCacheRetriesCanceledScan(t *testing.T) {
 	target := hubFile(t, t.TempDir(), "model.gguf", "bert.pooling_type")
 	marks := t.TempDir()
