@@ -20,6 +20,12 @@ type Status struct {
 	// Installed means Inspect found a usable server and the required model
 	// files. Install still verifies them.
 	Installed bool
+	// ModelBlocked means the server's files are present, the model check
+	// didn't find a Hugging Face model, and offline mode
+	// (LLAMA_ARG_OFFLINE) stops the download. A server that fails to run
+	// the check counts as not finding the model. Local paths, Ollama
+	// references, missing server files, and timed-out checks leave this false.
+	ModelBlocked bool
 	// DownloadBytes estimates missing files and any server upgrade, even
 	// when Installed is true. It excludes GPU files and models that
 	// Install doesn't prefetch. Use the byte count
@@ -111,6 +117,9 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 		}
 		if missing {
 			status.Installed = false
+			if ready && probeCtx.Err() == nil && isOfflineEnv() {
+				status.ModelBlocked = embedassets.IsValidHFRef(ref) && !embedassets.IsLocalGGUFPath(ref)
+			}
 			if prefetch := prefetchModelRef(InstallOptions{Model: opts.Model}); prefetch != "" {
 				status.DownloadBytes += prefetchDownloadBytes(prefetch)
 			}
