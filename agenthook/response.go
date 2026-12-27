@@ -1,17 +1,17 @@
 package agenthook
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]any, error) {
-	if spec.profile.Agent == AgentCodex {
-		if err := validateCodexOutput(event, value); err != nil {
-			return nil, err
-		}
+	if err := validateClaudeStyleOutput(spec, event, value); err != nil {
+		return nil, err
 	}
 	response := map[string]any{}
 	specific := map[string]any{"hookEventName": event}
@@ -97,10 +97,29 @@ func encodeClaudeResponse(spec profileSpec, event Event, value any) (map[string]
 	return response, nil
 }
 
-// validateCodexOutput refuses fields for which Codex discards the whole answer,
-// a block included:
+// validateClaudeStyleOutput refuses fields that the agent would ignore. Codex
+// and Muse Code discard the whole answer for them, a block included:
 // https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/output_parser.rs
-func validateCodexOutput(event Event, value any) error {
+// Muse Code documents no answer format; these rules come from running 1.5.5.
+func validateClaudeStyleOutput(spec profileSpec, event Event, value any) error {
+	agent := spec.profile.Agent
+	if output, ok := value.(SessionStartOutput); ok && (agent == AgentClaude || agent == AgentQwen) &&
+		output.Continue != nil && !*output.Continue {
+		// https://code.claude.com/docs/en/hooks#decision-control
+		return fmt.Errorf("%s does not support continue=false on SessionStart", spec.profile.DisplayName)
+	}
+	muse := agent == AgentMuse
+	if output, ok := value.(PostToolUseOutput); ok && (muse || agent == AgentCodex || agent == AgentDroid) &&
+		(len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0) {
+		return fmt.Errorf("unsupported %s output fields", event)
+	}
+	if output, ok := value.(PostToolUseOutput); ok && agent == AgentQwen && !isBlock(output.Decision) &&
+		len(output.UpdatedMCPToolOutput) > 0 && len(output.UpdatedToolOutput) == 0 {
+		return errors.New("Qwen Code reads only updatedToolOutput, also for MCP tools")
+	}
+	if !muse && agent != AgentCodex {
+		return nil
+	}
 	var common CommonOutput
 	unsupported := false
 	switch output := value.(type) {
@@ -112,20 +131,26 @@ func validateCodexOutput(event Event, value any) error {
 		unsupported = output.SessionTitle != "" || output.SuppressOriginalPrompt
 	case PreToolUseOutput:
 		common = output.CommonOutput
-		unsupported = common.StopReason != "" || common.SuppressOutput
+		unsupported = common.StopReason != "" || common.SuppressOutput && !muse || common.Continue != nil && muse
 	case PermissionRequestOutput:
 		common = output.CommonOutput
-		unsupported = common.Continue != nil && !*common.Continue || common.StopReason != "" || common.SuppressOutput
+		unsupported = common.Continue != nil && (muse || !*common.Continue) || common.StopReason != "" || common.SuppressOutput && !muse
 		if decision := output.Decision; decision != nil {
 			unsupported = unsupported || len(decision.UpdatedInput) > 0 || len(decision.UpdatedPermissions) > 0 || decision.Interrupt
 		}
 	case PostToolUseOutput:
 		common = output.CommonOutput
 		stops := common.Continue != nil && !*common.Continue // Codex acts on it first.
-		unsupported = common.SuppressOutput && !stops || len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0
+		unsupported = common.SuppressOutput && !stops && !muse
 	case StopOutput:
 		common = output.CommonOutput
 		unsupported = output.AdditionalContext != ""
+	case PostToolUseFailureOutput:
+		common = output.CommonOutput
+	case NotificationOutput:
+		common = output.CommonOutput
+	case SessionEndOutput:
+		common = output.CommonOutput
 	}
 	if unsupported || common.TerminalSequence != "" {
 		return fmt.Errorf("unsupported %s output fields", event)
@@ -171,6 +196,9 @@ func validateClaudeStyleDecision(spec profileSpec, event Event, decision Decisio
 	)
 }
 
+// encodeCopilotResponse writes Copilot CLI's own fields. Its reference leaves out
+// the prompt answers, the context of PreToolUse, and the block of a tool result,
+// which 1.0.129 all honors.
 func encodeCopilotResponse(event Event, value any) (map[string]any, error) {
 	response := map[string]any{}
 	switch output := value.(type) {
@@ -184,16 +212,24 @@ func encodeCopilotResponse(event Event, value any) (map[string]any, error) {
 		}
 		addValue(response, "additionalContext", output.AdditionalContext)
 	case UserPromptSubmitOutput:
-		if !isZeroOutput(output) {
-			return nil, errors.New("UserPromptSubmit output is observational")
+		if err := requireEmptyCommon(output.CommonOutput); err != nil {
+			return nil, err
 		}
+		if output.SessionTitle != "" || output.SuppressOriginalPrompt {
+			return nil, errors.New("unsupported UserPromptSubmit output fields")
+		}
+		if err := addCopilotBlock(response, event, output.Decision, output.Reason); err != nil {
+			return nil, err
+		}
+		addValue(response, "additionalContext", output.AdditionalContext)
 	case PreToolUseOutput:
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
 		}
-		if output.AdditionalContext != "" || output.PermissionDecision == PermissionDecisionDefer {
+		if output.PermissionDecision == PermissionDecisionDefer {
 			return nil, errors.New("unsupported PreToolUse output fields")
 		}
+		addValue(response, "additionalContext", output.AdditionalContext)
 		addValue(response, "permissionDecision", output.PermissionDecision)
 		addValue(response, "permissionDecisionReason", output.PermissionDecisionReason)
 		addRaw(response, "modifiedArgs", output.UpdatedInput)
@@ -201,8 +237,11 @@ func encodeCopilotResponse(event Event, value any) (map[string]any, error) {
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
 		}
-		if output.Decision != "" || output.Reason != "" || len(output.UpdatedMCPToolOutput) > 0 {
+		if len(output.UpdatedMCPToolOutput) > 0 {
 			return nil, errors.New("unsupported PostToolUse output fields")
+		}
+		if err := addCopilotBlock(response, event, output.Decision, output.Reason); err != nil {
+			return nil, err
 		}
 		addValue(response, "additionalContext", output.AdditionalContext)
 		if len(output.UpdatedToolOutput) > 0 {
@@ -251,6 +290,14 @@ func encodeCopilotResponse(event Event, value any) (map[string]any, error) {
 		return nil, fmt.Errorf("unexpected typed output %T", value)
 	}
 	return response, nil
+}
+
+func addCopilotBlock(response map[string]any, event Event, decision Decision, reason string) error {
+	if decision != DecisionBlock && (decision != "" || reason != "") {
+		return fmt.Errorf("Copilot %s supports only a block decision", event)
+	}
+	addDecision(response, decision, reason)
+	return nil
 }
 
 // copilotToolResult returns output in the only shape that Copilot applies. It
@@ -542,6 +589,38 @@ func addRaw(response map[string]any, key string, value json.RawMessage) bool {
 	}
 	response[key] = value
 	return true
+}
+
+// matchToolOutput gives replaced output the shape of the tool's own result. In any
+// other shape, Claude Code ignores it, so the model reads the original, and Qwen
+// Code withholds the output:
+// https://code.claude.com/docs/en/hooks#posttooluse-decision-control
+// https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md#replacing-the-tool-output
+func matchToolOutput(agent Agent, tool string, value any) (any, error) {
+	output, ok := value.(PostToolUseOutput)
+	if !ok || len(output.UpdatedToolOutput) == 0 {
+		return value, nil
+	}
+	text := bytes.HasPrefix(bytes.TrimSpace(output.UpdatedToolOutput), []byte(`"`))
+	shaped := map[string]any{}
+	switch {
+	case agent == AgentQwen && text:
+		shaped["llmContent"] = output.UpdatedToolOutput
+	case agent == AgentClaude && tool == ToolBash:
+		shaped = map[string]any{"stdout": "", "stderr": "", "interrupted": false, "isImage": false}
+		if text {
+			shaped["stdout"] = output.UpdatedToolOutput
+		} else if err := json.Unmarshal(output.UpdatedToolOutput, &shaped); err != nil {
+			return nil, fmt.Errorf("updatedToolOutput: %w", err)
+		}
+	case agent == AgentClaude && text && !strings.HasPrefix(tool, "mcp__"):
+		return nil, fmt.Errorf("Claude Code ignores plain text as the output of %s; replace it with an object shaped like tool_response", tool)
+	default:
+		return value, nil
+	}
+	var err error
+	output.UpdatedToolOutput, err = json.Marshal(shaped)
+	return output, err
 }
 
 func validateJSONObject(value json.RawMessage) error {

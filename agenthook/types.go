@@ -231,9 +231,14 @@ type PreToolUseOutput struct {
 // PostToolUseOutput is the typed response from a PostToolUse handler.
 type PostToolUseOutput struct {
 	CommonOutput
-	Decision             Decision
-	Reason               string
-	AdditionalContext    string
+	Decision          Decision
+	Reason            string
+	AdditionalContext string
+	// UpdatedToolOutput replaces what the model reads. A JSON string works for
+	// Bash in Claude Code, and for every tool in Copilot CLI and Qwen Code; other
+	// values must have the shape the agent expects. The other agents refuse it.
+	// A block hides the result in Codex, Copilot CLI, Gemini CLI, Muse Code, and
+	// Qwen Code; Claude Code and Droid show the original beside the reason.
 	UpdatedToolOutput    json.RawMessage
 	UpdatedMCPToolOutput json.RawMessage
 }

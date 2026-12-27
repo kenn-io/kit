@@ -143,6 +143,7 @@ func Handle(
 
 type handledOutput struct {
 	value any
+	tool  string // the tool of a PostToolUse event
 }
 
 func dispatch(
@@ -180,7 +181,7 @@ func dispatch(
 			return handledOutput{}, err
 		}
 		output, err := handler.PostToolUse(ctx, input)
-		return handledOutput{value: output}, err
+		return handledOutput{value: output, tool: input.ToolName}, err
 	case EventPostToolUseFailure:
 		var input PostToolUseFailureInput
 		if err := decodeTypedInput(spec, event, payload, &input.CommonInput, &input); err != nil {
@@ -322,12 +323,23 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 	if err := validateTypedOutput(event, output.value); err != nil {
 		return nil, fmt.Errorf("encode %s %s output: %w", spec.profile.DisplayName, event, err)
 	}
-	response, err := encodeAgentResponse(spec, event, output.value)
+	encode := func(value any) (map[string]any, error) {
+		value, err := matchToolOutput(spec.profile.Agent, output.tool, value)
+		if err != nil {
+			return nil, err
+		}
+		return encodeAgentResponse(spec, event, value)
+	}
+	value := withDefaultReason(output.value)
+	response, err := encode(value)
 	if err != nil {
 		// Several agents go ahead after a failed hook, so a field that this agent
 		// lacks must not cost a block, nor a request to stop that it supports.
-		for _, block := range blockOnly(output.value) {
-			if reduced, reducedErr := encodeAgentResponse(spec, event, block); reducedErr == nil {
+		for _, essential := range essentialOutput(value) {
+			if isZeroOutput(essential) {
+				continue
+			}
+			if reduced, reducedErr := encode(essential); reducedErr == nil {
 				response, err = reduced, nil
 				break
 			}
@@ -369,33 +381,65 @@ func encodeAgentResponse(spec profileSpec, event Event, value any) (map[string]a
 	}
 }
 
-// blockOnly returns value reduced to its block, first with and then without its
-// requests to end the whole run. It returns nothing when value does not stop a
-// prompt or a tool. A replaced tool output is no extra: without it, the agent
-// could read what the handler meant to hide.
-func blockOnly(value any) []any {
+func isBlock(decision Decision) bool { return decision == DecisionBlock || decision == DecisionDeny }
+
+// withDefaultReason fills in a missing reason. Some agents refuse a block without
+// one, and go ahead.
+func withDefaultReason(value any) any {
+	reason := func(blocked bool, given string) string {
+		if blocked && strings.TrimSpace(given) == "" {
+			return "Blocked by hook"
+		}
+		return given
+	}
+	switch output := value.(type) {
+	case UserPromptSubmitOutput:
+		output.Reason = reason(isBlock(output.Decision), output.Reason)
+		return output
+	case PreToolUseOutput:
+		output.PermissionDecisionReason = reason(output.PermissionDecision == PermissionDecisionDeny, output.PermissionDecisionReason)
+		return output
+	case PostToolUseOutput:
+		output.Reason = reason(isBlock(output.Decision), output.Reason)
+		return output
+	case StopOutput:
+		output.Reason = reason(isBlock(output.Decision), output.Reason)
+		return output
+	}
+	return value
+}
+
+// essentialOutput returns value reduced to its block, its replaced tool output, and
+// its request to end the whole run, and then the same without that request. Only an
+// answer that ends the run goes without its replaced tool output: otherwise the
+// agent could read what the handler meant to hide. A result that is empty holds
+// nothing essential.
+func essentialOutput(value any) []any {
 	stop := func(output CommonOutput) CommonOutput {
 		if output.Continue == nil || *output.Continue {
 			return CommonOutput{}
 		}
 		return CommonOutput{Continue: output.Continue, StopReason: output.StopReason}
 	}
-	blocks := func(decision Decision) bool { return decision == DecisionBlock || decision == DecisionDeny }
 	switch output := value.(type) {
+	case SessionStartOutput:
+		return []any{SessionStartOutput{CommonOutput: stop(output.CommonOutput)}}
 	case UserPromptSubmitOutput:
-		if blocks(output.Decision) {
-			block := UserPromptSubmitOutput{Decision: output.Decision, Reason: output.Reason}
-			stopping := block
-			stopping.CommonOutput = stop(output.CommonOutput)
-			return []any{stopping, block}
+		var kept UserPromptSubmitOutput
+		if isBlock(output.Decision) {
+			kept.Decision, kept.Reason = output.Decision, output.Reason
 		}
+		stopping := kept
+		stopping.CommonOutput = stop(output.CommonOutput)
+		return []any{stopping, kept}
 	case PreToolUseOutput:
+		var kept PreToolUseOutput
 		if output.PermissionDecision == PermissionDecisionDeny {
-			block := PreToolUseOutput{PermissionDecision: output.PermissionDecision, PermissionDecisionReason: output.PermissionDecisionReason}
-			stopping := block
-			stopping.CommonOutput = stop(output.CommonOutput)
-			return []any{stopping, block}
+			kept.PermissionDecision, kept.PermissionDecisionReason = output.PermissionDecision, output.PermissionDecisionReason
 		}
+		stopping := kept
+		stopping.CommonOutput = stop(output.CommonOutput)
+		return []any{stopping, kept}
 	case PermissionRequestOutput:
 		if output.Decision != nil && output.Decision.Behavior == PermissionBehaviorDeny {
 			block := PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: output.Decision.Message}
@@ -408,12 +452,27 @@ func blockOnly(value any) []any {
 			}
 		}
 	case PostToolUseOutput:
-		if blocks(output.Decision) && len(output.UpdatedToolOutput) == 0 && len(output.UpdatedMCPToolOutput) == 0 {
-			block := PostToolUseOutput{Decision: output.Decision, Reason: output.Reason}
-			stopping := block
-			stopping.CommonOutput = stop(output.CommonOutput)
-			return []any{stopping, block}
+		kept := PostToolUseOutput{UpdatedToolOutput: output.UpdatedToolOutput, UpdatedMCPToolOutput: output.UpdatedMCPToolOutput}
+		if isBlock(output.Decision) {
+			kept.Decision, kept.Reason = output.Decision, output.Reason
 		}
+		stopping := kept
+		stopping.CommonOutput = stop(output.CommonOutput)
+		if stopping.Continue == nil {
+			return []any{kept}
+		}
+		stopOnly := stopping
+		stopOnly.UpdatedToolOutput, stopOnly.UpdatedMCPToolOutput = nil, nil
+		return []any{stopping, stopOnly, kept}
+	case PostToolUseFailureOutput:
+		return []any{PostToolUseFailureOutput{CommonOutput: stop(output.CommonOutput)}}
+	case StopOutput:
+		// A block keeps the agent working, so never drop a request to end the run.
+		kept := StopOutput{CommonOutput: stop(output.CommonOutput)}
+		if isBlock(output.Decision) {
+			kept.Decision, kept.Reason = output.Decision, output.Reason
+		}
+		return []any{kept}
 	}
 	return nil
 }
@@ -421,7 +480,7 @@ func blockOnly(value any) []any {
 func validateTypedOutput(event Event, value any) error {
 	switch output := value.(type) {
 	case UserPromptSubmitOutput:
-		return validateDecision(event, output.Decision, output.Reason)
+		return validateDecision(event, output.Decision)
 	case PreToolUseOutput:
 		switch output.PermissionDecision {
 		case "", PermissionDecisionAllow, PermissionDecisionDeny,
@@ -432,17 +491,13 @@ func validateTypedOutput(event Event, value any) error {
 				event, output.PermissionDecision,
 			)
 		}
-		if output.PermissionDecision == PermissionDecisionDeny &&
-			strings.TrimSpace(output.PermissionDecisionReason) == "" {
-			return errors.New("deny output requires a reason")
-		}
 		if len(output.UpdatedInput) > 0 {
 			if err := validateJSONObject(output.UpdatedInput); err != nil {
 				return fmt.Errorf("PreToolUse updatedInput must be a JSON object: %w", err)
 			}
 		}
 	case PostToolUseOutput:
-		return validateDecision(event, output.Decision, output.Reason)
+		return validateDecision(event, output.Decision)
 	case PermissionRequestOutput:
 		if output.Decision == nil {
 			return nil
@@ -462,19 +517,16 @@ func validateTypedOutput(event Event, value any) error {
 			}
 		}
 	case StopOutput:
-		return validateDecision(event, output.Decision, output.Reason)
+		return validateDecision(event, output.Decision)
 	}
 	return nil
 }
 
-func validateDecision(event Event, decision Decision, reason string) error {
+func validateDecision(event Event, decision Decision) error {
 	switch decision {
 	case "", DecisionAllow, DecisionDeny, DecisionBlock:
 	default:
 		return fmt.Errorf("%s output has invalid decision %q", event, decision)
-	}
-	if decision == DecisionBlock && strings.TrimSpace(reason) == "" {
-		return fmt.Errorf("%s block output requires a reason", event)
 	}
 	return nil
 }
