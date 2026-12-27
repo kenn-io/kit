@@ -200,6 +200,30 @@ func TestAdoptionAgyScopeAndCheck(t *testing.T) {
 	}
 }
 
+// Kit v0.52 wrote Codex's Windows command for cmd.exe and kept no record of it.
+func TestInstallAdoptsFormerWindowsCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	opts := InstallOptions{ConfigPath: path, Executable: "/opt/Example App/hook", Arguments: []string{"run", testMarker}, Marker: testMarker, Hooks: []Hook{{Event: EventStop}}}
+	former, err := BuildCommand(opts.Executable, opts.Arguments...)
+	require.NoError(t, err)
+	data, err := json.Marshal(map[string]any{"hooks": map[string]any{"Stop": []any{map[string]any{"hooks": []any{
+		map[string]any{"type": "command", "command": former.Native, "commandWindows": former.Windows},
+	}}}}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+
+	result, err := Install(AgentCodex, opts)
+
+	require.NoError(t, err)
+	assert.True(t, result.Changed)
+	var root map[string]any
+	require.NoError(t, json.Unmarshal(result.Data, &root))
+	groups := root["hooks"].(map[string]any)["Stop"].([]any)
+	require.Len(t, groups, 1)
+	handler := groups[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	assert.Equal(t, former.PowerShell, handler["commandWindows"])
+}
+
 func TestAdoptionPreservedQuotedHookUninstalls(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX executable stub")

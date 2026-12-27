@@ -80,6 +80,9 @@ const (
 	windowsCommandNone windowsCommandStyle = iota
 	windowsCommandNested
 	windowsCommandPowerShell
+	// windowsCommandNativePowerShell writes one command field, which the
+	// harness runs in PowerShell on Windows.
+	windowsCommandNativePowerShell
 	// windowsCommandExec writes an executable and its arguments as separate
 	// fields on Windows, so no shell parses them.
 	windowsCommandExec

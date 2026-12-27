@@ -1,6 +1,7 @@
 package agenthook
 
 import (
+	"cmp"
 	"errors"
 	"runtime"
 	"strings"
@@ -14,6 +15,10 @@ type Commands struct {
 	POSIX      string
 	Windows    string
 	PowerShell string
+
+	// shared is PowerShell with plain words unquoted, for profiles whose only
+	// command field also holds the ownership marker.
+	shared string
 }
 
 // BuildCommand quotes an executable and arguments for agent hook config. It
@@ -27,16 +32,28 @@ func BuildCommand(executable string, arguments ...string) (Commands, error) {
 	posix := make([]string, 0, len(argv))
 	windows := make([]string, 0, len(argv))
 	powerShell := make([]string, 0, len(argv))
-	for _, arg := range argv {
+	shared := make([]string, 0, len(argv))
+	for i, arg := range argv {
 		posix = append(posix, quotePOSIXArgument(arg))
 		windows = append(windows, quoteWindowsArgument(arg))
-		powerShell = append(powerShell, quotePowerShellArgument(arg))
+		quoted := quotePowerShellArgument(arg)
+		powerShell = append(powerShell, quoted)
+		plain := arg != "" && strings.IndexFunc(arg, func(r rune) bool { return r != '=' && unsafePOSIXArgumentRune(r) }) == -1
+		if i > 0 && plain && (arg[0] != '-' || !strings.ContainsAny(arg, ".:")) {
+			quoted = arg // PowerShell splits a bare -name.value or -name:value.
+		}
+		shared = append(shared, quoted)
+	}
+	if strings.ContainsAny(executable, "=;,") && !strings.HasPrefix(windows[0], `"`) {
+		// cmd.exe ends an unquoted program name at these characters.
+		windows[0] = `"` + executable + `"`
 	}
 	commands := Commands{
 		Native:     strings.Join(posix, " "),
 		POSIX:      strings.Join(posix, " "),
 		Windows:    strings.Join(windows, " "),
 		PowerShell: "& " + strings.Join(powerShell, " "),
+		shared:     "& " + strings.Join(shared, " "),
 	}
 	if runtime.GOOS == "windows" {
 		commands.Native = commands.Windows
@@ -75,9 +92,33 @@ func profileCommands(spec profileSpec, commands Commands) (native, windows strin
 	case windowsCommandPowerShell:
 		native = commands.POSIX
 		windows = commands.PowerShell
+	case windowsCommandNativePowerShell:
+		if runtime.GOOS == "windows" {
+			native = cmp.Or(commands.shared, commands.PowerShell, commands.Native)
+		}
 	default:
 	}
 	return native, windows
+}
+
+// formerHandler returns the command fields that earlier kit versions wrote for
+// opts, or nil when they are the same or unknown. An unrecorded hook in that form
+// is still the application's.
+func formerHandler(spec profileSpec, opts InstallOptions) map[string]any {
+	commands, err := BuildCommand(opts.Executable, opts.Arguments...)
+	if err != nil {
+		return nil
+	}
+	switch spec.windowsCommandStyle {
+	case windowsCommandNested:
+		return map[string]any{"command": commands.Native, "commandWindows": commands.Windows}
+	case windowsCommandNativePowerShell, windowsCommandExec:
+		if runtime.GOOS == "windows" {
+			return map[string]any{"command": commands.Windows}
+		}
+	default:
+	}
+	return nil
 }
 
 func quotePOSIXArgument(arg string) string {

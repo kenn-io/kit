@@ -56,6 +56,9 @@ func planDirectJSONConfig(
 			entry["command"] = command
 		}
 		owner.want(hook.name, hook.matcher, directText(entry))
+		if owner.former != nil {
+			owner.adopt(hook.name, hook.matcher, directText(owner.former))
+		}
 		entries[i] = entry
 	}
 	hooksObject, err := jsonHooksObject(root, path, !uninstall)

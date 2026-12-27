@@ -22,6 +22,8 @@ func cursorProfile() profileSpec {
 	// https://cursor.com/docs/hooks.md#beforesubmitprompt
 	// https://cursor.com/docs/hooks.md#per-script-configuration-options
 	spec.responseFormat = responseCursor
+	// https://cursor.com/docs/hooks.md#command-based-hooks
+	spec.windowsCommandStyle = windowsCommandNativePowerShell
 	spec.failClosedEvents = []Event{EventUserPromptSubmit, EventPreToolUse}
 	spec.requireVersion = true
 	// Cursor sessionStart omits source, while sessionEnd requires reason:

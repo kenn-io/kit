@@ -68,6 +68,7 @@ type ownership struct {
 	adoptable     map[string]bool
 	adoptableArgs map[string]bool
 	matchArgs     bool
+	former        map[string]any // handler fields earlier kit versions wrote
 	claimed       map[string]bool
 	kept          map[string]bool
 	replace       bool
@@ -87,7 +88,7 @@ func newOwnership(spec profileSpec, configPath string, opts InstallOptions) (*ow
 	if err != nil {
 		return nil, err
 	}
-	return &ownership{marker: opts.Marker, path: path, owned: owned, replace: opts.ReplaceForeign, matchArgs: opts.AdoptMatchingArguments}, nil
+	return &ownership{marker: opts.Marker, path: path, owned: owned, replace: opts.ReplaceForeign, matchArgs: opts.AdoptMatchingArguments, former: formerHandler(spec, opts)}, nil
 }
 
 func entryHash(event, matcher, command string) string {
