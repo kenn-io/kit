@@ -45,6 +45,16 @@ func TestInspectOlderServer(t *testing.T) {
 	assert.False(t, got.Installed)
 }
 
+func TestInspectRelativeModel(t *testing.T) {
+	isolateHub(t)
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	hubFile(t, dir, "models/local.gguf", "GGUF")
+	got, err := Inspect(t.Context(), Options{DataDir: dir, Model: "./models/local.gguf"})
+	require.NoError(t, err)
+	assert.True(t, got.Installed)
+}
+
 func TestInspectWithoutPrefetch(t *testing.T) {
 	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
 	t.Setenv("LLAMA_ARG_OFFLINE", "")

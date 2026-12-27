@@ -1333,8 +1333,8 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 		}
 		var confirms []int64
 		var prefetches []string
-		prefetch := func(_ context.Context, exe, ref string, offline bool, _ []string) error {
-			assert.FileExists(t, exe)
+		prefetch := func(_ context.Context, inst Installation, ref string, offline bool, _ []string) error {
+			assert.FileExists(t, inst.Executable)
 			prefetches = append(prefetches, fmt.Sprintf("%s offline=%t", ref, offline))
 			if offline {
 				return errors.New("cache miss")
@@ -1402,7 +1402,7 @@ func TestInstallPrefetchSkipsAndFreshInstallOrder(t *testing.T) {
 					}
 				}
 				prefetchCalled := false
-				_, err := installWithHooks(t.Context(), opts, client, bundle, nil, nil, func(context.Context, string, string, bool, []string) error {
+				_, err := installWithHooks(t.Context(), opts, client, bundle, nil, nil, func(context.Context, Installation, string, bool, []string) error {
 					prefetchCalled = true
 					return errors.New("prefetch must not be called")
 				})

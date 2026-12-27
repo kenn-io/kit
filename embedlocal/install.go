@@ -174,7 +174,7 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	return installWithHooks(ctx, opts, client, resolveBundle, assets, defaultPackPlanner(opts.Model), nil)
 }
 
-type modelResolver func(ctx context.Context, executable, ref string, offline bool, env []string) error
+type modelResolver func(ctx context.Context, inst Installation, ref string, offline bool, env []string) error
 
 // Inspect can count an old copy without writing. Install must have made it
 // available to the server before it can report success.
@@ -202,7 +202,7 @@ func textModelMissing(ctx context.Context, resolve modelResolver, ready bool, in
 }
 
 func probeModel(ctx context.Context, resolve modelResolver, inst Installation, ref string, env []string) (bool, error) {
-	err := resolve(ctx, inst.Executable, ref, true, env)
+	err := resolve(ctx, inst, ref, true, env)
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
 		return false, err
 	}
@@ -581,7 +581,7 @@ func installWithHooks(
 
 func downloadModel(ctx context.Context, resolve modelResolver, inst Installation, ref string) error {
 	// An already running server may still read the default Hugging Face cache.
-	if err := resolve(ctx, inst.Executable, ref, false, nil); err != nil {
+	if err := resolve(ctx, inst, ref, false, nil); err != nil {
 		return err
 	}
 	env := inst.Environ()
@@ -595,7 +595,7 @@ func downloadModel(ctx context.Context, resolve modelResolver, inst Installation
 		return err
 	}
 	// An existing ref may select a different revision. Let llama.cpp update it.
-	return resolve(ctx, inst.Executable, ref, false, env)
+	return resolve(ctx, inst, ref, false, env)
 }
 
 func isOfflineEnv() bool {
@@ -640,12 +640,12 @@ func prefetchDownloadBytes(ref string) int64 {
 	return info.DownloadBytes
 }
 
-func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool, env []string) error {
+func resolveModelSubprocess(ctx context.Context, inst Installation, ref string, offline bool, env []string) error {
 	args := []string{"--resolve-model", ref}
 	if offline {
 		args = append(args, "--offline")
 	}
-	exe := executable
+	exe := inst.Executable
 	if !filepath.IsAbs(exe) && strings.ContainsAny(exe, `/\`) {
 		if abs, err := filepath.Abs(exe); err == nil {
 			exe = abs
@@ -653,11 +653,7 @@ func resolveModelSubprocess(ctx context.Context, executable, ref string, offline
 	}
 	cmd := consolewindow.CommandContext(ctx, exe, args...)
 	cmd.Env = env
-	if filepath.IsAbs(exe) {
-		cmd.Dir = filepath.Dir(exe)
-	} else {
-		cmd.Dir = os.TempDir()
-	}
+	cmd.Dir = inst.DataDir
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
