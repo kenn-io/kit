@@ -130,6 +130,12 @@
 //
 //	err := agenthook.Handle(ctx, agent, os.Stdin, os.Stdout, hooks{})
 //
+// Cursor also runs hooks from Claude Code's settings. Handle ignores Cursor's
+// events for AgentClaude, so a hook installed only for Claude Code does not
+// protect Cursor; install it for Cursor too. In a trusted project, Copilot CLI runs
+// the hooks in .claude/settings.json beside its own, so a project hook installed
+// for both agents sees each event twice.
+//
 // Handle translates native fields before typed dispatch, then translates the
 // typed Claude-style output into the invoking harness's response format.
 // CommonInput.Raw keeps the complete normalized payload so handlers can inspect

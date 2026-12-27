@@ -273,23 +273,33 @@ func copilotToolResult(output json.RawMessage) (any, error) {
 	return nil, errors.New(`updatedToolOutput must be a string or an object with textResultForLlm and a resultType of "success" or "failure"`)
 }
 
-// encodeCursorResponse follows Cursor's native decision-bearing hook schemas:
-// https://cursor.com/docs/hooks.md#pretooluse
-// https://cursor.com/docs/hooks.md#beforesubmitprompt
+// encodeCursorResponse follows Cursor's native hook schemas:
+// https://cursor.com/docs/hooks.md#hook-events
+// They leave out additional_context for preToolUse and beforeSubmitPrompt, which
+// CLI 2026.12.23 honors.
 func encodeCursorResponse(event Event, value any) (map[string]any, error) {
 	response := map[string]any{}
 	if isZeroOutput(value) {
 		return response, nil
 	}
 	switch output := value.(type) {
+	case SessionStartOutput:
+		if err := requireEmptyCommon(output.CommonOutput); err != nil {
+			return nil, err
+		}
+		if output.InitialUserMessage != "" || output.SessionTitle != "" ||
+			len(output.WatchPaths) > 0 || output.ReloadSkills {
+			return nil, errors.New("unsupported SessionStart output fields")
+		}
+		addValue(response, "additional_context", output.AdditionalContext)
 	case UserPromptSubmitOutput:
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
 		}
-		if output.AdditionalContext != "" || output.SessionTitle != "" ||
-			output.SuppressOriginalPrompt {
+		if output.SessionTitle != "" || output.SuppressOriginalPrompt {
 			return nil, errors.New("unsupported UserPromptSubmit output fields")
 		}
+		addValue(response, "additional_context", output.AdditionalContext)
 		switch output.Decision {
 		case DecisionBlock:
 			response["continue"] = false
@@ -307,9 +317,7 @@ func encodeCursorResponse(event Event, value any) (map[string]any, error) {
 		if err := requireEmptyCommon(output.CommonOutput); err != nil {
 			return nil, err
 		}
-		if output.AdditionalContext != "" {
-			return nil, errors.New("unsupported PreToolUse output fields")
-		}
+		addValue(response, "additional_context", output.AdditionalContext)
 		switch output.PermissionDecision {
 		case PermissionDecisionAllow:
 			response["permission"] = "allow"
@@ -329,6 +337,27 @@ func encodeCursorResponse(event Event, value any) (map[string]any, error) {
 			return nil, errors.New("PreToolUse reason requires a deny decision")
 		}
 		addRaw(response, "updated_input", output.UpdatedInput)
+	case PostToolUseOutput:
+		if err := requireEmptyCommon(output.CommonOutput); err != nil {
+			return nil, err
+		}
+		if output.Decision != "" || output.Reason != "" || len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0 {
+			return nil, errors.New("unsupported PostToolUse output fields")
+		}
+		addValue(response, "additional_context", output.AdditionalContext)
+	case PostToolUseFailureOutput:
+		if err := requireEmptyCommon(output.CommonOutput); err != nil {
+			return nil, err
+		}
+		addValue(response, "additional_context", output.AdditionalContext)
+	case StopOutput:
+		if err := requireEmptyCommon(output.CommonOutput); err != nil {
+			return nil, err
+		}
+		if output.Decision != DecisionBlock || output.AdditionalContext != "" {
+			return nil, errors.New("unsupported Stop output fields")
+		}
+		response["followup_message"] = output.Reason
 	default:
 		return nil, fmt.Errorf("Cursor does not support %s control output", event)
 	}
