@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/hometest"
 )
 
@@ -47,6 +48,13 @@ func hubModel(t *testing.T, hub, repo, contents string) {
 
 // Both fake server modes look up the requested snapshot when asked.
 func fixtureModel(ref string, offline bool) (string, error) {
+	if path, local, err := embedassets.LocalModelPath(ref); local {
+		if err != nil {
+			return "", err
+		}
+		_, err = os.Stat(path)
+		return path, err
+	}
 	hub := os.Getenv("LLAMA_CACHE")
 	if hub == "" {
 		home, err := os.UserHomeDir()

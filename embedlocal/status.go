@@ -17,10 +17,13 @@ type Status struct {
 	OllamaAvailable bool
 	// Installing means an installer holds the lock and has staged approved work.
 	Installing bool
-	// DownloadBytes estimates downloads for missing pinned files, a pinned
-	// bundle upgrade, and a text model that Install would prefetch. Zero means
-	// none are needed; Install still verifies contents before reuse. Other text
-	// models are resolved through llama.cpp's Hugging Face cache on demand.
+	// Installed means Inspect found a usable server and the required model
+	// files. Install still verifies them.
+	Installed bool
+	// DownloadBytes estimates missing files and any server upgrade, even
+	// when Installed is true. It excludes GPU files and models that
+	// Install doesn't prefetch. Use the byte count
+	// passed to Confirm for approval, which can exceed this estimate.
 	DownloadBytes int64
 }
 
@@ -28,10 +31,9 @@ type Status struct {
 // It probes local Ollama for at most 500 milliseconds when Model is empty or a
 // nomic-embed-text* alias, DefaultModel is empty or Nomic, and SkipOllama is
 // false. A full Nomic Hugging Face reference does not trigger the probe.
-// For a text model that Install prefetches, it runs an
-// installed server offline to look for the model for at most 10 seconds and
-// counts the model as missing on timeout. The
-// snapshot is advisory; another installer can publish files later. DataDir
+// For models other than faces, it runs the installed server offline for up
+// to 10 seconds and counts the model as missing on timeout.
+// The snapshot is advisory; another installer can publish files later. DataDir
 // defaults to DefaultDir. Executable is ignored.
 func Inspect(ctx context.Context, opts Options) (Status, error) {
 	return inspect(ctx, opts, "http://127.0.0.1:11434", 10*time.Second)
@@ -78,6 +80,7 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 	if err != nil {
 		return Status{}, err
 	}
+	status.Installed = ready
 	if !ready || older {
 		asset, err := embedassets.CurrentBundleAsset()
 		if err != nil {
@@ -90,11 +93,14 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 		if err != nil {
 			return Status{}, err
 		}
+		if len(embedassets.RequiredAssets(missing)) > 0 {
+			status.Installed = false
+		}
 		for _, asset := range missing {
 			status.DownloadBytes += asset.Size
 		}
-	}
-	if ref := prefetchModelRef(InstallOptions{Model: opts.Model}); ref != "" {
+	} else {
+		ref, _ := embedassets.ResolveTextModelRef(strings.TrimSpace(opts.Model))
 		executable := filepath.Join(bundle, embedassets.ExecutableName())
 		probeCtx, cancel := context.WithTimeout(ctx, modelTimeout)
 		defer cancel()
@@ -104,7 +110,10 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 			return Status{}, err
 		}
 		if missing {
-			status.DownloadBytes += prefetchDownloadBytes(ref)
+			status.Installed = false
+			if prefetch := prefetchModelRef(InstallOptions{Model: opts.Model}); prefetch != "" {
+				status.DownloadBytes += prefetchDownloadBytes(prefetch)
+			}
 		}
 	}
 	wantDefault, err := canonicalDefault(opts.DefaultModel)

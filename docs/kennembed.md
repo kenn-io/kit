@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-26T23:03:32Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-27T05:19:56Z" }
 ---
 
 # Installing the local embedding server
@@ -247,9 +247,11 @@ Native acceptance uses the public astronaut sources and explicit person boxes un
 
 Missing or corrupt model assets return HTTP 424 with the installation error; clients can install the requested model and retry.
 
-Call `embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir})` before offering a download. It reports `OllamaAvailable`, `Installing`, and approximate `DownloadBytes` independently. The byte count adds each incomplete face model file's pinned size (when `FaceModel` is requested), the pinned platform archive size when the selected bundle needs an upgrade or repair, including when an older text bundle can still run, and the Nomic or offered model download when one is selected and the installed server, run offline, doesn't find it. Zero means a suitable bundle, the required pinned files (by type and size), and any such model are present; `Install` still verifies file contents, including same-size corruption. With `LLAMA_ARG_OFFLINE` set, no text model is downloaded or counted, so zero doesn't show the model is present.
+Call `embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir, Model: model})` before offering a download. Use `Installed` to show whether inspection found a usable server and the required files for the selected model. Inspection checks file types and sizes. It checks text models even when `LLAMA_ARG_OFFLINE` is set or the model isn’t in the built-in table. A timed-out model check reports `Installed: false` even if the model is cached.
 
-Inspection checks the install lock with a shared reader that coexists with other inspections. `Installing` means an installer holds the exclusive lock and has a staging directory for approved work. Waiting for confirmation and leftover staging from an interrupted install report idle. Inspection leaves missing directories absent and existing files untouched. The snapshot is advisory because another installer may publish files afterward. For all built-in text models in the table, `Inspect` runs the installed server offline to look for the model for at most 10 seconds and counts the model as missing on timeout. When `Model` is empty or a `nomic-embed-text*` alias, `DefaultModel` is empty or Nomic, and `SkipOllama` is false, the only network request probes local Ollama for the requested tag, with a 500 millisecond deadline and redirects refused. The full Nomic Hugging Face reference does not trigger the probe. Caller cancellation returns an error. Apps keep ownership of their enabled setting, configured endpoint, provider labels, and indexing progress.
+`DownloadBytes` estimates the size of missing files and includes a server upgrade even when the older server works. It excludes GPU files and models that `Install` doesn't prefetch. `Install` verifies contents and may request a download even when `Installed` is true. To reuse the installation without downloading, omit `Confirm` or decline. To download an upgrade or GPU files, approve the byte count passed to `Confirm`, which can exceed the estimate.
+
+Inspection checks the install lock with a shared reader that coexists with other inspections. `Installing` means an installer holds the exclusive lock and has a staging directory for approved work. Waiting for confirmation and leftover staging from an interrupted install report idle. Inspection leaves missing directories absent and existing files untouched. The snapshot is advisory because another installer may publish files afterward. For models other than faces, `Inspect` runs the installed server offline to look for the model for at most 10 seconds and counts the model as missing on timeout. When `Model` is empty or a `nomic-embed-text*` alias, `DefaultModel` is empty or Nomic, and `SkipOllama` is false, `OllamaAvailable` reports the result of probing local Ollama for the requested tag, with a 500 millisecond deadline and redirects refused. The full Nomic Hugging Face reference does not trigger the probe. Caller cancellation returns an error. Apps keep ownership of their enabled setting, configured endpoint, provider labels, and indexing progress.
 
 ## Developing and releasing kennembed
 

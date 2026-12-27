@@ -18,6 +18,22 @@ import (
 	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
+func TestInspectModelDataDir(t *testing.T) {
+	isolateHub(t)
+	t.Setenv("KENNEMBED_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	hubFile(t, dir, "glm-ocr/GLM-OCR-Q8_0.gguf", "GGUF")
+	hubFile(t, dir, "models/local.gguf", "GGUF")
+	for _, model := range []string{"ggml-org/GLM-OCR-GGUF:Q8_0", "./models/local.gguf"} {
+		t.Run(model, func(t *testing.T) {
+			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: model})
+			require.NoError(t, err)
+			assert.True(t, got.Installed)
+		})
+	}
+}
+
 func TestInspectModelOnInstalledServer(t *testing.T) {
 	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
@@ -27,9 +43,10 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 
 	got, err := Inspect(t.Context(), opts)
 	require.NoError(t, err)
+	assert.False(t, got.Installed)
 	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
 
-	_, err = Install(t.Context(), InstallOptions{
+	current, err := Install(t.Context(), InstallOptions{
 		DataDir: dir,
 		Model:   Granite30MModel,
 		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
@@ -37,7 +54,25 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	require.NoError(t, err)
 	got, err = Inspect(t.Context(), opts)
 	require.NoError(t, err)
+	assert.True(t, got.Installed)
 	assert.Zero(t, got.DownloadBytes)
+
+	for _, tc := range []struct {
+		model, offline string
+		installed      bool
+	}{
+		{Granite30MModel, "1", true},
+		{EmbeddingGemma300MModel, "1", false},
+		{"someone/embed-GGUF:Q8_0", "", false},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			t.Setenv("LLAMA_ARG_OFFLINE", tc.offline)
+			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.model})
+			require.NoError(t, err)
+			assert.Equal(t, tc.installed, got.Installed)
+			assert.Zero(t, got.DownloadBytes)
+		})
+	}
 
 	t.Setenv("KIT_EMBEDLOCAL_TEST_BAD_CONFIG", "1")
 	_, err = Inspect(t.Context(), opts)
@@ -55,7 +90,18 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	//nolint:kennlint // deadlinetest: expiry is asserted against a real hung subprocess
 	got, err = inspect(t.Context(), opts, "", 100*time.Millisecond)
 	require.NoError(t, err)
+	assert.False(t, got.Installed)
 	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
+	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "")
+
+	t.Run("older server", func(t *testing.T) {
+		older := filepath.Join(dir, "bin", "v0.0.2")
+		require.NoError(t, os.Rename(filepath.Dir(current.Executable), older))
+		got, err := Inspect(t.Context(), opts)
+		require.NoError(t, err)
+		assert.True(t, got.Installed)
+		assert.Equal(t, bundleSize(t, embedassets.CurrentBundle), got.DownloadBytes)
+	})
 }
 
 func TestInspectFiles(t *testing.T) {
@@ -70,6 +116,7 @@ func TestInspectFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name, selected, installed string
 		bundle, model             bool
+		wantInstalled             bool
 		cached, otherCached       string
 		bytes                     int64
 	}{
@@ -77,7 +124,7 @@ func TestInspectFiles(t *testing.T) {
 		{name: "complete text bundle", bundle: true},
 		{name: "faces missing from text installation", selected: FaceModel, bundle: true, bytes: totalFaceBytes},
 		{name: "text complete with face installation", selected: TextModel, installed: FaceModel, bundle: true, model: true},
-		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true},
+		{name: "faces complete", selected: FaceModel, installed: FaceModel, bundle: true, model: true, wantInstalled: true},
 		{name: "cached text default", cached: "v0.0.2", bytes: bundleDownloadBytes},
 		{name: "cached text explicit", selected: TextModel, cached: "v0.0.2", bytes: bundleDownloadBytes},
 		{name: "cached text latest alias", selected: "nomic-embed-text:latest", cached: "v0.0.2", bytes: bundleDownloadBytes},
@@ -128,7 +175,7 @@ func TestInspectFiles(t *testing.T) {
 				// A missing or placeholder server cannot report a cached model.
 				want += defaultModelDownloadBytes
 			}
-			assert.Equal(t, Status{DownloadBytes: want}, got)
+			assert.Equal(t, Status{Installed: tc.wantInstalled, DownloadBytes: want}, got)
 			if tc.name == "missing directory" {
 				assert.NoDirExists(t, dir)
 			}
