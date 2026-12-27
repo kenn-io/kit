@@ -45,6 +45,18 @@ func TestInspectOlderServer(t *testing.T) {
 	assert.False(t, got.Installed)
 }
 
+func TestInspectModelDataDir(t *testing.T) {
+	isolateHub(t)
+	t.Setenv("KENNEMBED_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	hubFile(t, dir, "glm-ocr/GLM-OCR-Q8_0.gguf", "GGUF")
+	hubFile(t, dir, "glm-ocr/mmproj-GLM-OCR-Q8_0.gguf", "GGUF")
+	got, err := Inspect(t.Context(), Options{DataDir: dir, Model: "ggml-org/GLM-OCR-GGUF:Q8_0"})
+	require.NoError(t, err)
+	assert.True(t, got.Installed)
+}
+
 func TestInspectRelativeModel(t *testing.T) {
 	isolateHub(t)
 	dir := t.TempDir()

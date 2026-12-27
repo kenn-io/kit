@@ -641,7 +641,7 @@ func prefetchDownloadBytes(ref string) int64 {
 }
 
 func resolveModelSubprocess(ctx context.Context, inst Installation, ref string, offline bool, env []string) error {
-	args := []string{"--resolve-model", ref}
+	args := []string{"--resolve-model", ref, "--data-dir", inst.DataDir}
 	if offline {
 		args = append(args, "--offline")
 	}

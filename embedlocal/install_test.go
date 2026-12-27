@@ -1043,6 +1043,7 @@ func TestInstallFromSourceDirOffline(t *testing.T) {
 func runResolveModelHelper(args []string) int {
 	flags := pflag.NewFlagSet("kennembed", pflag.ContinueOnError)
 	ref := flags.String("resolve-model", "", "")
+	dataDir := flags.String("data-dir", os.Getenv("KENNEMBED_DATA_DIR"), "")
 	offline := flags.Bool("offline", false, "")
 	if flags.Parse(args) != nil || *ref == "" {
 		return 2
@@ -1052,6 +1053,9 @@ func runResolveModelHelper(args []string) int {
 		return 2
 	}
 	if report := os.Getenv("KIT_MODEL_REPORT"); report != "" {
+		if *ref == "ggml-org/GLM-OCR-GGUF:Q8_0" {
+			*ref = filepath.Join(*dataDir, "glm-ocr", "GLM-OCR-Q8_0.gguf")
+		}
 		path, err := fixtureModel(*ref, *offline)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
