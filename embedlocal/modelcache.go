@@ -109,7 +109,11 @@ func keepRepo(ctx context.Context, src, dst, marks string) error {
 			continue
 		}
 		snapshot := filepath.Join("snapshots", commit)
-		files, err := modelFiles(ctx, filepath.Join(src, snapshot), marks, filepath.Base(src) == modelFolder(VisionModel))
+		keep := filepath.Base(src) == modelFolder(VisionModel)
+		if info, err := os.Stat(filepath.Join(dst, snapshot)); err == nil && info.IsDir() {
+			keep = true
+		}
+		files, err := modelFiles(ctx, filepath.Join(src, snapshot), marks, keep)
 		if err != nil {
 			continue
 		}

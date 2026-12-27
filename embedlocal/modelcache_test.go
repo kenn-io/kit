@@ -103,6 +103,27 @@ func TestModelCacheSkipsUnchangedChatModel(t *testing.T) {
 	assert.FileExists(t, dst)
 }
 
+func TestModelCacheRetriesCanceledScan(t *testing.T) {
+	target := hubFile(t, t.TempDir(), "model.gguf", "bert.pooling_type")
+	marks := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.False(t, isSearchModel(ctx, target, marks))
+	assert.True(t, isSearchModel(t.Context(), target, marks))
+}
+
+func TestModelCacheRetainedSnapshot(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	hubModel(t, old, graniteRepo, "bert.pooling_type")
+	require.NoError(t, keepModels(t.Context(), dir))
+
+	snapshot := filepath.Join(graniteRepo, "snapshots", "abc")
+	require.NoError(t, os.Remove(filepath.Join(old, snapshot, "model.gguf")))
+	hubFile(t, old, filepath.Join(snapshot, "shard.gguf"), "weights")
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.FileExists(t, filepath.Join(dir, "hf", snapshot, "shard.gguf"))
+}
+
 func TestModelCacheInstall(t *testing.T) {
 	for _, tc := range []struct {
 		name                                 string
