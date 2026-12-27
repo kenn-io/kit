@@ -106,6 +106,12 @@ func planHermesConfig(
 		if !uninstall {
 			for _, hook := range hooks {
 				retainedEvents[hook.name] = struct{}{}
+				if inherited := yamlResolvedField(hooksNode, hook.name); inherited != nil && inherited.Tag != "!!null" && yamlField(hooksNode, hook.name) == nil {
+					// A new list replaces the one from a merge key, so start with a copy.
+					hooksNode.Content = append(hooksNode.Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: hook.name}, cloneResolvedYAMLNode(inherited),
+					)
+				}
 			}
 		}
 		slots, err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents)
@@ -296,9 +302,6 @@ func insertHermesHookNode(hooks *yaml.Node, slots hookSlots, event string, hook 
 	entries := yamlField(hooks, event)
 	if entries == nil {
 		entries = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-		if inherited := yamlResolvedField(hooks, event); inherited != nil && inherited.Tag != "!!null" {
-			entries = cloneResolvedYAMLNode(inherited)
-		}
 		hooks.Content = append(hooks.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: event},
 			entries,

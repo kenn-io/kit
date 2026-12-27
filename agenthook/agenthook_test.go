@@ -903,6 +903,7 @@ func TestInstallHermesKeepsMergedHooksAndComments(t *testing.T) {
 	for _, tc := range []struct{ name, config, comment, guards string }{
 		{"hooks from a merge key", "shared: &shared\n  hooks:\n    pre_tool_call:\n      - command: guard.sh\n<<: *shared\n", "", "guard.sh"},
 		{"event from a merge key", "shared: &shared\n  pre_tool_call:\n    - command: guard.sh\nhooks:\n  <<: *shared\n", "", "guard.sh"},
+		{"own hook from a merge key", "shared: &shared\n  pre_tool_call:\n    - command: guard.sh\n    - command: " + command + "\nhooks:\n  <<: *shared\n", "", "guard.sh"},
 		{"only comments", "# model: test-model\n\n# hooks: none", "# model: test-model\n\n# hooks: none\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
