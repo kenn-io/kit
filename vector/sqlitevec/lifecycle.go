@@ -203,7 +203,8 @@ SELECT gen_key, fingerprint, dimension, state, %s
 // Reclaim drops a retired generation's vec0 table, chunk rows, and stamps.
 // The generation row stays, so the caller can still see that it existed.
 // Reclaiming a generation that is not retired fails and deletes nothing.
-// A second call after a successful reclaim succeeds.
+// A second call after a successful reclaim succeeds. Canceling ctx does not stop
+// the drop of the vec0 table once it has started.
 func (s *Store[K, G]) Reclaim(ctx context.Context, gen G) error {
 	tx, err := s.beginWrite(ctx)
 	if err != nil {
@@ -224,7 +225,7 @@ func (s *Store[K, G]) Reclaim(ctx context.Context, gen G) error {
 	if State(state) != StateRetired {
 		return fmt.Errorf("generation %v is %s; reclaim only a retired generation", gen, state)
 	}
-	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+s.vecTable(ordinal)); err != nil {
+	if _, err := execVec(ctx, tx, `DROP TABLE IF EXISTS `+s.vecTable(ordinal)); err != nil {
 		return fmt.Errorf("drop retired vectors for generation %v: %w", gen, err)
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE ordinal = ?`, s.chunksTable()), ordinal); err != nil {

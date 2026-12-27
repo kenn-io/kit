@@ -67,6 +67,28 @@ func TestCancellationDoesNotCrashSQLiteVec(t *testing.T) {
 	}
 }
 
+// A canceled Reclaim must not break the vec0 table for later calls on the same
+// connection. Like the test above, one run can miss the moment.
+func TestStoreWorksAfterCanceledReclaim(t *testing.T) {
+	db, store := setup(t)
+	db.SetMaxOpenConns(1)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id, body) VALUES (1, 'a cat')`)
+	require.NoError(t, err)
+	for i := range 100 {
+		gen := int64(i + 1)
+		require.NoError(t, store.EnsureGeneration(t.Context(), gen, vector.Generation{Model: "m", Dimensions: 3}, sqlitevec.StateBuilding))
+		require.NoError(t, store.SaveVectors(t.Context(), gen, 1, nil, []vector.ChunkVector{{Vector: vector.Vector{1, 2, 3}}}))
+		require.NoError(t, store.SetGenerationState(t.Context(), gen, sqlitevec.StateRetired))
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Duration(i)*8*time.Microsecond)
+		_ = store.Reclaim(ctx, gen)
+		cancel()
+
+		require.NoError(t, store.DeleteVectors(t.Context(), 1))
+		require.NoError(t, store.Reclaim(t.Context(), gen))
+	}
+}
+
 func TestFillSkipsDocumentDeletedMeanwhile(t *testing.T) {
 	db, store := setup(t)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id, body) VALUES (1, 'a cat'), (2, 'a dog')`)

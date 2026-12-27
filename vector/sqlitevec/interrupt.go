@@ -28,10 +28,11 @@ func (s *Store[K, G]) beginWrite(ctx context.Context) (*sql.Tx, error) {
 	return tx, nil
 }
 
-// execVec writes one row of a vec0 table without passing on cancellation.
-// sqlite-vec prepares its row statements on first use in each connection. An
-// interrupt during that step makes it use a null pointer, which ends the
-// whole process.
+// execVec writes one row of a vec0 table, or drops the table, without passing on
+// cancellation. sqlite-vec prepares its row statements on first use in each
+// connection. An interrupt during that step makes it use a null pointer, which
+// ends the whole process. An interrupted drop leaves the connection with a
+// broken table, and a later call that uses it crashes the same way.
 func execVec(ctx context.Context, tx *sql.Tx, query string, args ...any) (sql.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
