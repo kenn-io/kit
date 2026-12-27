@@ -64,6 +64,7 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	}{
 		{Granite30MModel, "1", true, false},
 		{EmbeddingGemma300MModel, "1", false, true},
+		{"./models/missing.gguf", "1", false, false},
 		{"someone/embed-GGUF:Q8_0", "", false, false},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
