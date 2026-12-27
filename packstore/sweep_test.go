@@ -189,11 +189,7 @@ func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 	catalog := newMaintenanceCatalog()
 	interrupt := func(content string) (hash Hash, claim string) {
 		hash = writeMaintenanceLoose(t, layout, []byte(content))
-		path := layout.LoosePath(hash)
-		aside := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID())
-		require.NoError(t, os.Mkdir(aside, 0o700))
-		require.NoError(t, os.Rename(path, filepath.Join(aside, "claimed")))
-		return hash, filepath.Join(aside, "claimed")
+		return hash, interruptRemoval(t, layout.LoosePath(hash))
 	}
 	live := func(content string) (Hash, string) {
 		hash, claim := interrupt(content)
@@ -201,13 +197,17 @@ func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 		return hash, claim
 	}
 	orphan, orphanClaim := interrupt("deleted content")
+	_, damagedOrphan := interrupt("deleted content that is damaged")
+	require.NoError(t, os.WriteFile(damagedOrphan, []byte("damaged"), 0o600))
 	again, againClaim := live("content that is referenced again")
 	rewritten, rewrittenClaim := live("content that was written again")
 	writeMaintenanceLoose(t, layout, []byte("content that was written again"))
-	damaged, onlyGoodCopy := live("content whose new copy is damaged")
-	require.NoError(t, os.WriteFile(layout.LoosePath(damaged), []byte("damaged"), 0o600))
-	replaced, foreign := interrupt("content that another program replaced")
-	require.NoError(t, os.WriteFile(foreign, []byte("foreign"), 0o600))
+	replaced, onlyGoodCopy := live("content whose new copy is damaged")
+	require.NoError(t, os.WriteFile(layout.LoosePath(replaced), []byte("damaged"), 0o600))
+	damaged, damagedClaim := live("content that is damaged")
+	require.NoError(t, os.WriteFile(damagedClaim, []byte("damaged"), 0o600))
+	staging := filepath.Join(filepath.Dir(layout.LoosePath(replaced)), looseRestorePrefix+"partial")
+	require.NoError(t, os.WriteFile(staging, nil, 0o600))
 	_, claim := interrupt("content in a folder that someone renamed")
 	renamed := filepath.Join(filepath.Dir(claim)+".keep", "claimed")
 	require.NoError(t, os.Rename(filepath.Dir(claim), filepath.Dir(renamed)))
@@ -215,18 +215,29 @@ func TestSweepOrphansFinishesInterruptedRemovals(t *testing.T) {
 
 	stats, err := maintainer.SweepOrphans(t.Context())
 
-	require.ErrorContains(t, err, onlyGoodCopy, "someone must replace the damaged copy")
-	assert.Equal(t, 1, stats.LooseOrphansRemoved)
+	require.ErrorContains(t, err, filepath.Dir(onlyGoodCopy), "someone must replace the damaged copy")
+	require.ErrorContains(t, err, filepath.Dir(damagedClaim), "the content is lost")
+	assert.Equal(t, 2, stats.LooseOrphansRemoved)
 	assert.NoFileExists(t, layout.LoosePath(orphan))
 	assert.FileExists(t, layout.LoosePath(again))
 	assert.FileExists(t, layout.LoosePath(rewritten))
-	assert.NoFileExists(t, layout.LoosePath(replaced), "unverified content must not go back into the store")
-	for _, gone := range []string{orphanClaim, againClaim, rewrittenClaim} {
+	assert.NoFileExists(t, layout.LoosePath(damaged), "a damaged file can hide a good copy")
+	for _, gone := range []string{orphanClaim, damagedOrphan, againClaim, rewrittenClaim} {
 		assert.NoDirExists(t, filepath.Dir(gone))
 	}
-	for _, kept := range []string{onlyGoodCopy, foreign, renamed} {
+	for _, kept := range []string{onlyGoodCopy, damagedClaim, renamed} {
 		assert.FileExists(t, kept)
 	}
+	assert.NoFileExists(t, staging, "the error must not stop the cleanup of temporary files")
+}
+
+// interruptRemoval leaves path as a removal that was killed halfway does.
+func interruptRemoval(t *testing.T, path string) (claim string) {
+	t.Helper()
+	claim = filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID(), "claimed")
+	require.NoError(t, os.Mkdir(filepath.Dir(claim), 0o700))
+	require.NoError(t, os.Rename(path, claim))
+	return claim
 }
 
 func TestSweepOrphansReportsContentItCannotPutBack(t *testing.T) {
@@ -236,11 +247,9 @@ func TestSweepOrphansReportsContentItCannotPutBack(t *testing.T) {
 	hash := writeMaintenanceLoose(t, layout, content)
 	path := layout.LoosePath(hash)
 	catalog.addLoose(hash, path)
-	claim := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".remove-"+pack.NewPackID(), "claimed")
-	require.NoError(t, os.Mkdir(filepath.Dir(claim), 0o700))
-	require.NoError(t, os.Rename(path, claim))
-	originalPublish := publishLooseFile
-	t.Cleanup(func() { publishLooseFile = originalPublish })
+	claim := interruptRemoval(t, path)
+	originalPublish, originalSync := publishLooseFile, pack.SyncDir
+	t.Cleanup(func() { publishLooseFile, pack.SyncDir = originalPublish, originalSync })
 	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
 
 	loose, err := NewLooseStore(layout)
@@ -264,16 +273,11 @@ func TestSweepOrphansReportsContentItCannotPutBack(t *testing.T) {
 	require.NoError(t, err)
 	require.FileExists(t, claim)
 
-	// Another program replaces the file while the sweep puts the content back.
-	foreign := filepath.Join(t.TempDir(), "foreign")
-	require.NoError(t, os.WriteFile(foreign, []byte("foreign"), 0o600))
-	publishLooseFile = func(from, to string) error {
-		return errors.Join(originalPublish(from, to), os.Remove(from), os.Rename(foreign, from))
-	}
+	// The set-aside name stays until the restored one is on disk.
+	publishLooseFile = os.Link
+	pack.SyncDir = func(string) error { return errors.New("disk error") }
 	_, err = maintainer.SweepOrphans(t.Context())
 	require.NoError(t, err)
 	assert.FileExists(t, path)
-	kept, err := os.ReadFile(claim)
-	require.NoError(t, err)
-	assert.Equal(t, "foreign", string(kept))
+	assert.FileExists(t, claim)
 }

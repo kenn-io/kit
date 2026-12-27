@@ -186,15 +186,13 @@ func (m *Maintainer) Pack(ctx context.Context, opts PackOptions) (PackStats, err
 		}
 	}
 	var staging []string
-	if err := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging, countedCorrupt); err != nil {
-		return stats, err
-	}
-	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
+	sweepErr := m.sweepLoose(ctx, refs, inventory.Complete, &stats, &staging, countedCorrupt)
+	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete && sweepErr == nil)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		stats.Staging.Truncated = true
 		err = nil
 	}
-	return stats, err
+	return stats, errors.Join(sweepErr, err)
 }
 
 // verificationProgress tracks one pass through a bounded verification sweep.
@@ -1535,7 +1533,8 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 	if err != nil {
 		return 0, 0, err
 	}
-	var restoreErr error // Reported last, so it does not stop the sweep.
+	var asideErr error // Reported at the end, so it does not stop the sweep.
+	defer func() { err = errors.Join(err, asideErr) }()
 	for _, shard := range entries {
 		if err := ctx.Err(); err != nil {
 			return removed, deferred, err
@@ -1552,12 +1551,33 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 				return removed, deferred, err
 			}
 			if file.IsDir() {
-				interruptedRemoved, interruptedDeferred, err := m.finishInterruptedRemoval(ctx, shard.Name(), file.Name(), refs)
-				removed, deferred = removed+interruptedRemoved, deferred+interruptedDeferred
-				if err := ctx.Err(); err != nil {
-					return removed, deferred, err
+				asideDir := filepath.Join(m.layout.Root(), shard.Name(), file.Name())
+				hash, encoding, ok := parseLooseRemovalAside(shard.Name(), file.Name())
+				if !ok {
+					continue
 				}
-				restoreErr = errors.Join(restoreErr, err)
+				if _, live := refs[hash]; !live {
+					asideRemoved, err := removeLooseRemovalClaim(asideDir)
+					if asideRemoved {
+						removed++
+					}
+					if errors.Is(err, fs.ErrPermission) {
+						deferred++
+					} else {
+						asideErr = errors.Join(asideErr, err)
+					}
+					continue
+				}
+				if err := m.restoreInterruptedRemoval(ctx, hash, encoding, asideDir); err != nil {
+					// A packed or compressed copy can still serve the content.
+					_, _, readErr := m.store.ReadBounded(ctx, hash, m.limits.BlobBytes)
+					if err := ctx.Err(); err != nil {
+						return removed, deferred, err
+					}
+					if readErr != nil {
+						asideErr = errors.Join(asideErr, fmt.Errorf("packstore: put back content of an interrupted removal from %s: %w", asideDir, err))
+					}
+				}
 				continue
 			}
 			if file.Type().IsRegular() && (strings.HasPrefix(file.Name(), looseRestorePrefix) || m.layout.staging == StagingSameDirectory && strings.HasPrefix(file.Name(), looseWritePrefix)) {
@@ -1607,87 +1627,69 @@ func (m *Maintainer) removeLooseOrphans(ctx context.Context, refs map[Hash]Refer
 			}
 		}
 	}
-	return removed, deferred, restoreErr
+	return removed, deferred, ctx.Err()
 }
 
-// finishInterruptedRemoval handles content that a killed process had moved
-// aside to remove. It acts only on content whose hash it has verified: that goes
-// back when it is referenced again and has no good copy, and is removed
-// otherwise. Anything else, such as a file that replaced the content, stays. It
-// returns an error only when it cannot put back content that is still needed.
-func (m *Maintainer) finishInterruptedRemoval(ctx context.Context, shard, dirName string, refs map[Hash]Reference) (removed, deferred int, err error) {
+// parseLooseRemovalAside reads the name of a folder from makeLooseRemovalAside.
+func parseLooseRemovalAside(shard, dirName string) (Hash, LooseEncoding, bool) {
 	name, id, ok := strings.Cut(strings.TrimPrefix(dirName, "."), ".remove-")
 	hash, encoding, canonical := parseCanonicalLooseName(name)
-	if !ok || !canonical || dirName != "."+name+".remove-"+id || !pack.IsValidPackID(id) || hash.String()[:2] != shard {
-		return 0, 0, nil
-	}
-	path := filepath.Join(m.layout.Root(), shard, name)
-	asideDir := filepath.Join(m.layout.Root(), shard, dirName)
+	return hash, encoding, ok && canonical && dirName == "."+name+".remove-"+id && pack.IsValidPackID(id) && hash.String()[:2] == shard
+}
+
+// removeLooseRemovalClaim deletes the file that a removal set aside in asideDir,
+// and the folder.
+func removeLooseRemovalClaim(asideDir string) (removed bool, err error) {
 	aside := filepath.Join(asideDir, "claimed")
-	_, live := refs[hash]
-	// Only content that nothing references counts as deferred.
-	failed := func(err error) (int, int, error) {
-		if !live && errors.Is(err, fs.ErrPermission) {
-			return 0, 1, nil
-		}
-		return 0, 0, nil
+	info, err := snapshotPathIdentity(aside)
+	if err == nil && !info.Mode().IsRegular() {
+		return false, nil
 	}
-	verify := func(path string) (identityPin, error) {
-		pin, _, err := verifyLoosePathPinned(ctx, path, hash, m.limits.BlobBytes, encoding, openLooseMaintenanceVerificationPin)
-		return pin, err
+	if err == nil {
+		err = removeLooseCanonicalFile(aside)
 	}
-	pin, err := verify(aside)
-	if errors.Is(err, fs.ErrNotExist) {
-		_ = removeLooseRemovalAside(asideDir)
-		return 0, 0, nil
-	} else if err != nil {
-		return failed(err)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
 	}
-	defer func() { _ = pin.Close() }()
-	// An open pin keeps the file's identity from being reused.
-	stillAt := func(pin identityPin, path string) bool {
-		verified, pinErr := pin.Stat()
-		current, err := snapshotPathIdentity(path)
-		return pinErr == nil && err == nil && os.SameFile(verified, current)
-	}
-	blocked := func(err error) (int, int, error) {
-		// A packed or compressed copy can still serve the content.
-		if _, _, readErr := m.store.ReadBounded(ctx, hash, m.limits.BlobBytes); readErr == nil {
-			return 0, 0, nil
-		}
-		return 0, 0, fmt.Errorf("packstore: put back content of an interrupted removal from %s: %w", aside, err)
-	}
-	if live {
-		if _, err := snapshotPathIdentity(path); errors.Is(err, fs.ErrNotExist) {
-			if !stillAt(pin, aside) {
-				return 0, 0, nil
-			}
-			if err := publishLooseFile(aside, path); errors.Is(err, fs.ErrExist) {
-				return 0, 0, nil
-			} else if err != nil {
-				return blocked(err)
-			}
-		} else if err != nil {
-			return blocked(err)
-		} else if copyPin, err := verify(path); err != nil {
-			return blocked(err)
-		} else if intact := stillAt(copyPin, path); copyPin.Close() != nil || !intact {
-			return 0, 0, nil
-		}
-	}
-	// After a publish that had to rename, the next sweep removes the empty folder.
-	if !stillAt(pin, aside) {
-		return 0, 0, nil
-	}
-	if err := removeLooseCanonicalFile(aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return failed(err)
-	}
-	_ = pin.Close() // On Windows an open file keeps its folder.
 	_ = removeLooseRemovalAside(asideDir)
-	if live {
-		return 0, 0, nil
+	return err == nil, nil
+}
+
+// restoreInterruptedRemoval puts back content that a killed process had set
+// aside in asideDir to remove, and that is referenced again. It verifies the
+// content first, because a damaged file at the name can hide a good copy.
+func (m *Maintainer) restoreInterruptedRemoval(ctx context.Context, hash Hash, encoding LooseEncoding, asideDir string) error {
+	verify := func(path string) error {
+		pin, _, err := verifyLoosePathPinned(ctx, path, hash, m.limits.BlobBytes, encoding, openLooseMaintenanceVerificationPin)
+		if err != nil {
+			return err
+		}
+		return pin.Close()
 	}
-	return 1, 0, nil
+	path := m.layout.LoosePath(hash)
+	if encoding == LooseEncodingZstd {
+		path = m.layout.CompressedLoosePath(hash)
+	}
+	aside := filepath.Join(asideDir, "claimed")
+	if err := verify(aside); errors.Is(err, fs.ErrNotExist) {
+		_ = removeLooseRemovalAside(asideDir)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := publishLooseFile(aside, path); errors.Is(err, fs.ErrExist) {
+		if err := verify(path); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	// The name must be on disk before the set-aside one goes.
+	if err := pack.SyncDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	_, err := removeLooseRemovalClaim(asideDir)
+	return err
 }
 
 func isLooseShard(name string) bool {
@@ -1850,6 +1852,7 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 		return stats, err
 	}
 	var staging []string
+	var sweepErr error
 	if !inventory.Complete {
 		stats.Suppressed = true
 	} else {
@@ -1857,17 +1860,14 @@ func (m *Maintainer) SweepOrphans(ctx context.Context) (OrphanSweepStats, error)
 		for _, reference := range inventory.References {
 			refs[reference.Hash] = reference
 		}
-		stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, err = m.removeLooseOrphans(ctx, refs, &staging)
-		if err != nil {
-			return stats, err
-		}
+		stats.LooseOrphansRemoved, stats.LooseOrphansDeferred, sweepErr = m.removeLooseOrphans(ctx, refs, &staging)
 	}
-	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete)
+	stats.Staging, err = sweepLooseStagingCollected(ctx, m.layout, staging, inventory.Complete && sweepErr == nil)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		stats.Staging.Truncated = true
 		err = nil
 	}
-	return stats, err
+	return stats, errors.Join(sweepErr, err)
 }
 
 // hasCanonicalLooseCandidate is an authorization-free, no-follow preflight.
