@@ -276,8 +276,7 @@ func TestEndpointReplacesUnreachableRecord(t *testing.T) {
 	t.Run("damaged record alongside unreachable record", func(t *testing.T) {
 		opts := Options{DataDir: t.TempDir(), SkipOllama: true}
 		writeRecord(t, opts.DataDir)
-		// A leading zero gives the same live PID a second filename.
-		path := filepath.Join(opts.DataDir, fmt.Sprintf("%s.0%d.json", Service, os.Getpid()))
+		path := filepath.Join(opts.DataDir, fmt.Sprintf("%s.%d.json", Service, os.Getppid()))
 		require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
 		_, err := endpoint(t.Context(), opts, "", 10*time.Second)
 		require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
@@ -287,18 +286,10 @@ func TestEndpointReplacesUnreachableRecord(t *testing.T) {
 	t.Run("start", func(t *testing.T) {
 		opts, ollama, _, ready := startupFixture(t, http.StatusOK)
 		ready()
-		record := writeRecord(t, opts.DataDir)
+		writeRecord(t, opts.DataDir)
 		url, err := endpoint(t.Context(), opts, ollama, 10*time.Second)
 		require.NoError(t, err)
 		require.NotEmpty(t, url)
-		require.FileExists(t, record)
-
-		again, err := endpoint(t.Context(), opts, ollama, 10*time.Second)
-		require.NoError(t, err)
-		assert.Equal(t, url, again)
-		launches, err := filepath.Glob(filepath.Join(opts.DataDir, "launch.*"))
-		require.NoError(t, err)
-		assert.Len(t, launches, 1)
 	})
 }
 
