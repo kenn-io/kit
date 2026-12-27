@@ -20,6 +20,10 @@ type Status struct {
 	// Installed means Inspect found a usable server and the required model
 	// files. Install still verifies them.
 	Installed bool
+	// ModelBlocked means the server reported the model missing and
+	// LLAMA_ARG_OFFLINE prevents downloading it. An unavailable server
+	// or a timed-out check leaves this false.
+	ModelBlocked bool
 	// DownloadBytes estimates missing files and any server upgrade, even
 	// when Installed is true. It excludes GPU files and models that
 	// Install doesn't prefetch. Use the byte count
@@ -111,6 +115,7 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 		}
 		if missing {
 			status.Installed = false
+			status.ModelBlocked = ready && probeCtx.Err() == nil && isOfflineEnv()
 			if prefetch := prefetchModelRef(InstallOptions{Model: opts.Model}); prefetch != "" {
 				status.DownloadBytes += prefetchDownloadBytes(prefetch)
 			}

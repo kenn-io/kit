@@ -44,6 +44,7 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	got, err := Inspect(t.Context(), opts)
 	require.NoError(t, err)
 	assert.False(t, got.Installed)
+	assert.False(t, got.ModelBlocked)
 	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
 
 	current, err := Install(t.Context(), InstallOptions{
@@ -58,18 +59,19 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	assert.Zero(t, got.DownloadBytes)
 
 	for _, tc := range []struct {
-		model, offline string
-		installed      bool
+		model, offline     string
+		installed, blocked bool
 	}{
-		{Granite30MModel, "1", true},
-		{EmbeddingGemma300MModel, "1", false},
-		{"someone/embed-GGUF:Q8_0", "", false},
+		{Granite30MModel, "1", true, false},
+		{EmbeddingGemma300MModel, "1", false, true},
+		{"someone/embed-GGUF:Q8_0", "", false, false},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			t.Setenv("LLAMA_ARG_OFFLINE", tc.offline)
 			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.model})
 			require.NoError(t, err)
 			assert.Equal(t, tc.installed, got.Installed)
+			assert.Equal(t, tc.blocked, got.ModelBlocked)
 			assert.Zero(t, got.DownloadBytes)
 		})
 	}
@@ -87,12 +89,29 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	// The cached model is reported found only after the hang, so the 0 above
 	// becomes the model size only if the check is cut off.
 	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "1")
-	//nolint:kennlint // deadlinetest: expiry is asserted against a real hung subprocess
-	got, err = inspect(t.Context(), opts, "", 100*time.Millisecond)
-	require.NoError(t, err)
-	assert.False(t, got.Installed)
-	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
+	for _, tc := range []struct {
+		offline string
+		bytes   int64
+	}{
+		{"", granite30MDownloadBytes},
+		{"1", 0},
+	} {
+		t.Run("timeout offline="+tc.offline, func(t *testing.T) {
+			t.Setenv("LLAMA_ARG_OFFLINE", tc.offline)
+			//nolint:kennlint // deadlinetest: expiry is asserted against a real hung subprocess
+			got, err := inspect(t.Context(), opts, "", 100*time.Millisecond)
+			require.NoError(t, err)
+			assert.Equal(t, Status{DownloadBytes: tc.bytes}, got)
+		})
+	}
 	t.Setenv("KIT_EMBEDLOCAL_TEST_HANG_OFFLINE", "")
+
+	t.Run("missing server", func(t *testing.T) {
+		t.Setenv("LLAMA_ARG_OFFLINE", "1")
+		got, err := Inspect(t.Context(), Options{DataDir: t.TempDir(), Model: EmbeddingGemma300MModel})
+		require.NoError(t, err)
+		assert.Equal(t, Status{DownloadBytes: bundleSize(t, embedassets.CurrentBundle)}, got)
+	})
 
 	t.Run("older server", func(t *testing.T) {
 		older := filepath.Join(dir, "bin", "v0.0.2")
@@ -100,7 +119,13 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 		got, err := Inspect(t.Context(), opts)
 		require.NoError(t, err)
 		assert.True(t, got.Installed)
+		assert.False(t, got.ModelBlocked)
 		assert.Equal(t, bundleSize(t, embedassets.CurrentBundle), got.DownloadBytes)
+
+		t.Setenv("LLAMA_ARG_OFFLINE", "1")
+		got, err = Inspect(t.Context(), Options{DataDir: dir, Model: EmbeddingGemma300MModel})
+		require.NoError(t, err)
+		assert.Equal(t, Status{ModelBlocked: true, DownloadBytes: bundleSize(t, embedassets.CurrentBundle)}, got)
 	})
 }
 
