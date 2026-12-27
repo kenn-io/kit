@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -90,10 +91,27 @@ func planDirectJSONConfig(
 		return nil, false, fmt.Errorf("encode agent hook config %s: %w", path, err)
 	}
 	changed := !bytes.Equal(before, after)
+	if spec.profile.Agent == AgentCursor {
+		after = hideCursorComments(after)
+		// An earlier kit may have written the same config in the form that Cursor misreads.
+		if current, err := os.ReadFile(path); err == nil && !bytes.Equal(current, hideCursorComments(current)) {
+			changed = true
+		}
+	}
 	if uninstall && !exists {
 		changed = false
 	}
 	return after, changed, nil
+}
+
+// hideCursorComments escapes "//" and "/*" in the strings of a JSON config.
+// Cursor deletes what looks like a comment before it parses the file, inside
+// strings too, and then runs none of the user's hooks.
+func hideCursorComments(config []byte) []byte {
+	for range 2 { // The second pass finds the pairs that overlap one, as in "///".
+		config = bytes.ReplaceAll(config, []byte("//"), []byte(`/\/`))
+	}
+	return bytes.ReplaceAll(config, []byte("/*"), []byte(`/\u002a`))
 }
 
 func directJSONVersionOne(value any) bool {

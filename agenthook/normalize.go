@@ -47,6 +47,11 @@ func normalize(agent Agent, input io.Reader) ([]byte, error) {
 		// https://docs.github.com/en/copilot/reference/hooks-reference
 		promoteFirst(payload, "hook_event_name", payload, "hookName")
 	}
+	if agent == AgentCursor {
+		if err := promoteCursorFields(payload); err != nil {
+			return nil, fmt.Errorf("normalize Cursor hook payload: %w", err)
+		}
+	}
 	if agent == AgentAgy {
 		if err := promoteAgyFields(payload); err != nil {
 			return nil, fmt.Errorf("normalize Antigravity CLI hook payload: %w", err)
@@ -122,6 +127,40 @@ func promoteAliases(payload map[string]json.RawMessage) {
 	for _, alias := range aliases {
 		promoteFirst(payload, alias.canonical, payload, alias.native...)
 	}
+}
+
+// promoteCursorFields maps Cursor's own fields:
+// https://cursor.com/docs/hooks.md#common-schema
+func promoteCursorFields(payload map[string]json.RawMessage) error {
+	promoteFirst(payload, "error", payload, "error_message")
+	var fields struct {
+		CWD            string   `json:"cwd"`
+		WorkspaceRoots []string `json:"workspace_roots"`
+		LoopCount      int      `json:"loop_count"`
+		Duration       *float64 `json:"duration"`
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	set := func(name string, value any) {
+		if err == nil {
+			payload[name], err = json.Marshal(value)
+		}
+	}
+	if fields.CWD == "" && len(fields.WorkspaceRoots) > 0 {
+		set("cwd", fields.WorkspaceRoots[0])
+	}
+	if fields.LoopCount > 0 {
+		set("stop_hook_active", true)
+	}
+	if _, exists := payload["duration_ms"]; !exists && fields.Duration != nil {
+		set("duration_ms", int64(*fields.Duration)) // Cursor sends fractions of a millisecond.
+	}
+	return err
 }
 
 // promoteAgyFields maps agy's camelCase fields and nested toolCall:

@@ -109,13 +109,22 @@ func Handle(
 	}
 
 	var envelope struct {
-		HookEventName Event `json:"hook_event_name"`
+		HookEventName Event  `json:"hook_event_name"`
+		CursorVersion string `json:"cursor_version"`
 	}
 	if err := json.Unmarshal(payload, &envelope); err != nil {
 		return fmt.Errorf("decode normalized agent hook payload: %w", err)
 	}
 	if envelope.HookEventName == "" {
 		return errors.New("normalized agent hook payload missing hook_event_name")
+	}
+
+	if agent == AgentClaude && envelope.CursorVersion != "" {
+		// Cursor also runs Claude Code's hooks. Leave its events to the hook
+		// installed for Cursor, so none is reported twice or as Claude Code's:
+		// https://cursor.com/docs/reference/third-party-hooks.md
+		_, err := io.WriteString(output, "{}\n")
+		return err
 	}
 
 	result, err := dispatch(ctx, handler, spec, envelope.HookEventName, payload)
