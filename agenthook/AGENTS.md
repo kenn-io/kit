@@ -36,6 +36,10 @@
   timeout units, timeout fields, failure policy, and cross-platform command
   fields. Decision-bearing Cursor registrations are fail-closed because Cursor
   otherwise allows the operation when a hook crashes or emits invalid JSON.
+- Droid keeps events at the top level of `hooks.json`, and under `hooks` only in its
+  settings files. An event in `hooks.json` turns off the same event in
+  `settings.json`, and the file itself turns off the older `hooks/hooks.json`, so
+  install copies those hooks in first.
 - Script profiles (Pi, OpenCode, omp) own one kit-named module. Edit only its delimited
   registration block, refuse a file without that block, rewrite the runtime
   on every write, delete the module when uninstall removes its last hook, and
