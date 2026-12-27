@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,6 +78,29 @@ func fixtureModel(ref string, offline bool) (string, error) {
 	path := filepath.Join(root, "snapshots", string(commit), "model.gguf")
 	_, err = os.Stat(path)
 	return path, err
+}
+
+func TestModelCacheSkipsUnchangedChatModel(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	const repo = "models--other--chat"
+	const pooled = "bert.pooling_type"
+	hubModel(t, old, repo, strings.Repeat("x", len(pooled)))
+	src := filepath.Join(old, repo, "snapshots", "abc", "model.gguf")
+	dst := filepath.Join(dir, "hf", repo, "snapshots", "abc", "model.gguf")
+	info, err := os.Stat(src)
+	require.NoError(t, err)
+	require.NoError(t, keepModels(t.Context(), dir))
+
+	// Make a reread observable without changing the file's size or timestamp.
+	require.NoError(t, os.WriteFile(src, []byte(pooled), 0o600))
+	require.NoError(t, os.Chtimes(src, info.ModTime(), info.ModTime()))
+	require.NoError(t, keepModels(t.Context(), dir))
+	require.NoFileExists(t, dst)
+
+	later := info.ModTime().Add(time.Minute)
+	require.NoError(t, os.Chtimes(src, later, later))
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.FileExists(t, dst)
 }
 
 func TestModelCacheInstall(t *testing.T) {
