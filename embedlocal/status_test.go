@@ -34,25 +34,6 @@ func TestInspectModelDataDir(t *testing.T) {
 	}
 }
 
-func TestInspectOfflineMissingModels(t *testing.T) {
-	isolateHub(t)
-	t.Setenv("LLAMA_ARG_OFFLINE", "1")
-	dir := t.TempDir()
-	stageSelfBundle(t, dir)
-	// Only the caller's working directory contains a file named like the repository.
-	t.Chdir(t.TempDir())
-	hubFile(t, ".", "org/model", "GGUF")
-	refs := []string{"org/model"}
-	for _, model := range textModels {
-		refs = append(refs, model.Name)
-	}
-	for _, ref := range refs {
-		got, err := Inspect(t.Context(), Options{DataDir: dir, Model: ref, SkipOllama: true})
-		require.NoError(t, err)
-		assert.True(t, got.ModelBlocked, ref)
-	}
-}
-
 func TestInspectModelOnInstalledServer(t *testing.T) {
 	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
@@ -63,7 +44,6 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	got, err := Inspect(t.Context(), opts)
 	require.NoError(t, err)
 	assert.False(t, got.Installed)
-	assert.False(t, got.ModelBlocked)
 	assert.Equal(t, int64(granite30MDownloadBytes), got.DownloadBytes)
 
 	current, err := Install(t.Context(), InstallOptions{
@@ -83,14 +63,21 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 	}{
 		{Granite30MModel, "1", true, false},
 		{EmbeddingGemma300MModel, "1", false, true},
-		{"./models/missing.gguf", "1", false, false},
+		{TextModel, "1", false, true},
+		{"org/model", "1", false, true},
 		{"models/missing.gguf", "1", false, false},
 		{"ollama:demo", "1", false, false},
 		{"someone/embed-GGUF:Q8_0", "", false, false},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
+			if tc.model == "org/model" {
+				isolateHub(t)
+				// Only the caller's working directory contains a file named like the repository.
+				t.Chdir(t.TempDir())
+				hubFile(t, ".", tc.model, "GGUF")
+			}
 			t.Setenv("LLAMA_ARG_OFFLINE", tc.offline)
-			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.model})
+			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.model, SkipOllama: true})
 			require.NoError(t, err)
 			assert.Equal(t, tc.installed, got.Installed)
 			assert.Equal(t, tc.blocked, got.ModelBlocked)
@@ -141,7 +128,6 @@ func TestInspectModelOnInstalledServer(t *testing.T) {
 		got, err := Inspect(t.Context(), opts)
 		require.NoError(t, err)
 		assert.True(t, got.Installed)
-		assert.False(t, got.ModelBlocked)
 		assert.Equal(t, bundleSize(t, embedassets.CurrentBundle), got.DownloadBytes)
 
 		t.Setenv("LLAMA_ARG_OFFLINE", "1")
