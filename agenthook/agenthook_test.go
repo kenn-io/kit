@@ -132,6 +132,13 @@ func TestBuildCommandQuotesWindowsShellMetacharacters(t *testing.T) {
 	)
 }
 
+func TestBuildCommandQuotesCmdProgramDelimiters(t *testing.T) {
+	commands, err := BuildCommand(`C:\a=b\hook.exe`, "--source=x", "run")
+
+	require.NoError(t, err)
+	assert.Equal(t, `"C:\a=b\hook.exe" --source=x run`, commands.Windows)
+}
+
 func TestNestedProfilesWritePowerShellCommand(t *testing.T) {
 	for _, agent := range []Agent{AgentCodex, AgentMuse} {
 		t.Run(string(agent), func(t *testing.T) {

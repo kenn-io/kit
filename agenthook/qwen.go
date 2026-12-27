@@ -24,6 +24,10 @@ func qwenProfile() profileSpec {
 	// Qwen documents Claude-compatible JSON output for hook control:
 	// https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md#json-output
 	spec.responseFormat = responseClaude
+	// Without args, Windows Qwen Code runs the command in cmd.exe with its quotes
+	// escaped, or in Git Bash, which strips backslashes:
+	// https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md
+	spec.windowsCommandStyle = windowsCommandExec
 	spec.timeoutUnit = time.Millisecond
 	// Qwen SessionStart and SessionEnd require source and reason:
 	// https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md#sessionstart

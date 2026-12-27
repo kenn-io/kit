@@ -42,9 +42,23 @@ func posixHookWords(command string) ([]string, error) {
 	return words, nil
 }
 
-// nativeHookWords splits a command the agent runs through the host's shell,
-// which is cmd.exe on Windows as it is for Antigravity.
-func nativeHookWords(command string) ([]string, error) { return agyHookWords(command) }
+// nativeHookWords splits a command the agent runs through the host's shell.
+// On Windows that is cmd.exe, or PowerShell for a command that starts with "& ",
+// which no other shell accepts.
+func nativeHookWords(command string) ([]string, error) {
+	if strings.HasPrefix(command, "& ") {
+		return powerShellHookWords(command)
+	}
+	return agyHookWords(command)
+}
+
+// nestedHookWords splits the command field of a nested handler.
+func nestedHookWords(command string) ([]string, error) {
+	if strings.HasPrefix(command, "& ") {
+		return powerShellHookWords(command)
+	}
+	return posixHookWords(command)
+}
 
 // executableName returns an executable's file name without its directory. A
 // Windows command also drops its extension and folds case, since Windows runs
