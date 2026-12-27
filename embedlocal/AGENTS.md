@@ -3,6 +3,7 @@
 - Keep this package free of native inference dependencies so discovery callers can use it without loading a model.
 - Keep the `search-by-meaning` marker exactly `yes\n`; older readers accept only those bytes.
 - `Version` is `"2"` for any-GGUF multi-model servers; discovery never reuses older `"1"` servers.
+- Treat an unanswered record as no server if the owner lock was free and a second lookup reports only unreachable records. Leave the record on disk.
 - Report optional GPU pack outcomes through `Installation.GPUPack` even when the base installation succeeds. Offline source errors and cancellation still fail the installation.
 - Use `DataDir/hf` for server starts unless `LLAMA_CACHE`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `HF_HOME` selects a folder.
 - Retain referenced search and image chat GGUF snapshots from the default cache before install checks and startup, including models named only in requests.

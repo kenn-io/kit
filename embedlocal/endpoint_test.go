@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/porttest"
 )
 
 func TestEndpointOllamaFallback(t *testing.T) {
@@ -251,6 +252,45 @@ func TestEndpointJoinStartup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEndpointReplacesUnreachableRecord(t *testing.T) {
+	writeRecord := func(t *testing.T, dir string) string {
+		t.Helper()
+		store := daemon.RuntimeStore{Dir: dir, Prefix: Service}
+		// Our live PID makes discovery probe the address instead of pruning the record.
+		ep := daemon.Endpoint{Network: daemon.NetworkTCP, Address: porttest.RefusedAddr()}
+		path, err := store.Write(daemon.NewRuntimeRecord(Service, Version, ep))
+		require.NoError(t, err)
+		return path
+	}
+
+	t.Run("discovery only", func(t *testing.T) {
+		opts := Options{DataDir: t.TempDir(), SkipOllama: true}
+		record := writeRecord(t, opts.DataDir)
+		_, err := endpoint(t.Context(), opts, "", 10*time.Second)
+		require.ErrorIs(t, err, ErrNotFound)
+		assert.FileExists(t, record)
+	})
+
+	t.Run("damaged record alongside unreachable record", func(t *testing.T) {
+		opts := Options{DataDir: t.TempDir(), SkipOllama: true}
+		writeRecord(t, opts.DataDir)
+		path := filepath.Join(opts.DataDir, fmt.Sprintf("%s.%d.json", Service, os.Getppid()))
+		require.NoError(t, os.WriteFile(path, []byte("{broken"), 0o600))
+		_, err := endpoint(t.Context(), opts, "", 10*time.Second)
+		require.ErrorIs(t, err, daemon.ErrRuntimeRecordDamaged)
+		require.ErrorIs(t, err, daemon.ErrDaemonUnreachable)
+	})
+
+	t.Run("start", func(t *testing.T) {
+		opts, ollama, _, ready := startupFixture(t, http.StatusOK)
+		ready()
+		writeRecord(t, opts.DataDir)
+		url, err := endpoint(t.Context(), opts, ollama, 10*time.Second)
+		require.NoError(t, err)
+		require.NotEmpty(t, url)
+	})
 }
 
 func TestEndpointReplacesStoppingServer(t *testing.T) {
