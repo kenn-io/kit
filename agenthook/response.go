@@ -113,7 +113,7 @@ func validateClaudeStyleOutput(spec profileSpec, event Event, value any) error {
 		(len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0) {
 		return fmt.Errorf("unsupported %s output fields", event)
 	}
-	if output, ok := value.(PostToolUseOutput); ok && agent == AgentQwen &&
+	if output, ok := value.(PostToolUseOutput); ok && agent == AgentQwen && !isBlock(output.Decision) &&
 		len(output.UpdatedMCPToolOutput) > 0 && len(output.UpdatedToolOutput) == 0 {
 		return errors.New("Qwen Code reads only updatedToolOutput, also for MCP tools")
 	}
