@@ -45,6 +45,35 @@ func TestInspectOlderServer(t *testing.T) {
 	assert.False(t, got.Installed)
 }
 
+func TestInspectWithoutPrefetch(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	dir := t.TempDir()
+	stageSelfBundle(t, dir)
+	_, err := Install(t.Context(), InstallOptions{DataDir: dir, Model: Granite30MModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+	require.NoError(t, err)
+
+	release, err := (daemon.RuntimeStore{Dir: dir, Prefix: installLockPrefix}).AcquireStartLock(t.Context())
+	require.NoError(t, err)
+	defer release()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, installStagePrefix+"active"), 0o700))
+	for _, tc := range []struct {
+		model, offline string
+		installed      bool
+	}{
+		{Granite30MModel, "1", true},
+		{EmbeddingGemma300MModel, "1", false},
+		{"someone/embed-GGUF:Q8_0", "", false},
+		{"ollama:not-pulled", "", false},
+		{filepath.Join(dir, "missing.gguf"), "", false},
+	} {
+		t.Setenv("LLAMA_ARG_OFFLINE", tc.offline)
+		got, err := Inspect(t.Context(), Options{DataDir: dir, Model: tc.model})
+		require.NoError(t, err, tc.model)
+		assert.Equal(t, Status{Installing: true, Installed: tc.installed}, got, tc.model)
+	}
+}
+
 func TestInspectModelOnInstalledServer(t *testing.T) {
 	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
 	t.Setenv("LLAMA_ARG_OFFLINE", "")
