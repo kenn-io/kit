@@ -14,6 +14,7 @@ func TestAdoptionExecutableCase(t *testing.T) {
 	}{
 		{"windows folds directory, extension, and case", "/old/tool", `& 'C:\old\Tool.EXE'`, "/new/tool", `& 'D:\new\tool'`, true},
 		{"other windows executable", "/old/tool", `& 'C:\old\other.exe'`, "/new/tool", `& 'D:\new\tool.exe'`, false},
+		{"powershell command alone", `& 'C:\old\Tool.EXE'`, `& 'C:\old\Tool.EXE'`, `& 'D:\new\tool'`, `& 'D:\new\tool'`, true},
 		{"posix case", "/old/Tool", `& 'C:\old\tool'`, "/new/tool", `& 'D:\new\tool'`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

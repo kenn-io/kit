@@ -139,6 +139,13 @@ func TestBuildCommandQuotesCmdProgramDelimiters(t *testing.T) {
 	assert.Equal(t, `"C:\a=b\hook.exe" --source=x run`, commands.Windows)
 }
 
+func TestBuildCommandKeepsPlainPowerShellWordsBare(t *testing.T) {
+	commands, err := BuildCommand(`C:\Users\O'Brien\hook.exe`, "run", "--source", "com.example.hook", "--id=a", "--x.y", "a b")
+
+	require.NoError(t, err)
+	assert.Equal(t, `& 'C:\Users\O''Brien\hook.exe' run --source com.example.hook --id=a '--x.y' 'a b'`, commands.shared)
+}
+
 func TestNestedProfilesWritePowerShellCommand(t *testing.T) {
 	for _, agent := range []Agent{AgentCodex, AgentMuse} {
 		t.Run(string(agent), func(t *testing.T) {

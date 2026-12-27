@@ -375,7 +375,7 @@ func nestedText(raw any) hookText {
 	}
 	text := shellText(command)
 	text.variants = []func() ([]string, error){commandVariant(handler, "command", nestedHookWords), commandVariant(handler, "commandWindows", powerShellHookWords)}
-	text.fold = []bool{false, true}
+	text.fold = []bool{strings.HasPrefix(command, "& "), true}
 	text.printKey = "shell\x00" + command + "\x00win\x00" + windows
 	text.windows = windows
 	if windows != "" {

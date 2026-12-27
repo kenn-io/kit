@@ -38,11 +38,9 @@ func BuildCommand(executable string, arguments ...string) (Commands, error) {
 		windows = append(windows, quoteWindowsArgument(arg))
 		quoted := quotePowerShellArgument(arg)
 		powerShell = append(powerShell, quoted)
-		if i > 0 && arg != "" && strings.IndexFunc(arg, func(r rune) bool {
-			// PowerShell splits a bare -name.value or -name:value.
-			return r == '.' || r == ':' || unsafePOSIXArgumentRune(r)
-		}) == -1 {
-			quoted = arg
+		plain := arg != "" && strings.IndexFunc(arg, func(r rune) bool { return r != '=' && unsafePOSIXArgumentRune(r) }) == -1
+		if i > 0 && plain && (arg[0] != '-' || !strings.ContainsAny(arg, ".:")) {
+			quoted = arg // PowerShell splits a bare -name.value or -name:value.
 		}
 		shared = append(shared, quoted)
 	}
