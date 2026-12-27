@@ -5,6 +5,10 @@
 // Hugging Face cache (at install for Nomic, Granite 30M, and Nemotron 3.5 8B
 // when selected, or on first use for other models) or loaded directly from a
 // local GGUF file or Ollama store. Face models use pinned ONNX downloads.
+// Install and Endpoint keep search and image chat GGUFs in DataDir/hf,
+// including snapshots from the default Hugging Face cache. A server run
+// by hand uses that cache unless given Installation.Environ or an explicit
+// LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or HF_HOME.
 // Set SourceDir to install completely offline from a local directory
 // containing the pinned upstream files.
 package embedlocal
@@ -80,6 +84,10 @@ type Installation struct {
 	// Its zero value means the host needs no separate pack.
 	GPUPack GPUPackResult
 }
+
+// Environ returns the environment for running Executable, or nil to inherit
+// the caller's model directory settings. Assign it to exec.Cmd.Env.
+func (i Installation) Environ() []string { return modelEnv(i.DataDir) }
 
 // GPUPackResult reports installation, not which engine a running model uses.
 // When Err is set the base installation is still usable.
@@ -166,26 +174,39 @@ func install(ctx context.Context, opts InstallOptions, client *http.Client, reso
 	return installWithHooks(ctx, opts, client, resolveBundle, assets, defaultPackPlanner(opts.Model), nil)
 }
 
-// textModelMissing reports whether the text model ref still needs downloading.
-// Without a ready bundle it always does; otherwise the installed server looks
-// for it offline. A canceled ctx is an error, and so is exit status 2, which
-// kennembed uses for usage and configuration errors.
-func textModelMissing(
-	ctx context.Context,
-	resolve func(ctx context.Context, executable, ref string, offline bool) error,
-	ready bool,
-	executable, ref string,
-) (bool, error) {
+type modelResolver func(ctx context.Context, executable, ref string, offline bool, env []string) error
+
+// Inspect can count an old copy without writing. Install must have made it
+// available to the server before it can report success.
+func textModelMissing(ctx context.Context, resolve modelResolver, ready bool, inst Installation, ref string, carryErr error) (bool, error) {
 	if !ready {
 		return true, nil
 	}
-	if err := resolve(ctx, executable, ref, true); err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
-			return false, err
+	env := inst.Environ()
+	for _, probe := range [][]string{env, nil} {
+		missing, err := probeModel(ctx, resolve, inst, ref, probe)
+		if err != nil {
+			return missing, err
 		}
-		return true, ctx.Err()
+		if !missing {
+			if probe == nil && env != nil {
+				return false, carryErr
+			}
+			return false, nil
+		}
+		if probe == nil || !canReuseOld(inst.DataDir, ref) {
+			break
+		}
 	}
-	return false, nil
+	return true, ctx.Err()
+}
+
+func probeModel(ctx context.Context, resolve modelResolver, inst Installation, ref string, env []string) (bool, error) {
+	err := resolve(ctx, inst.Executable, ref, true, env)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 {
+		return false, err
+	}
+	return err != nil, ctx.Err()
 }
 
 func installWithPackPlanner(
@@ -206,7 +227,7 @@ func installWithHooks(
 	resolveBundle func() (embedassets.Bundle, error),
 	assets []embedassets.Asset,
 	planPacks func(context.Context, string) (packPlan, error),
-	prefetchModel func(ctx context.Context, executable, ref string, offline bool) error,
+	prefetchModel modelResolver,
 ) (Installation, error) {
 	if opts.DataDir == "" {
 		return Installation{}, errors.New("install embeddings: DataDir is required")
@@ -288,10 +309,14 @@ func installWithHooks(
 			return Installation{}, err
 		}
 	}
+	carryErr := keepModels(ctx, dir)
+	if ctx.Err() != nil {
+		return Installation{}, ctx.Err()
+	}
 	prefetchRef := prefetchModelRef(opts)
 	needPrefetch := false
 	if prefetchModel != nil && prefetchRef != "" {
-		needPrefetch, err = textModelMissing(ctx, prefetchModel, ready, result.Executable, prefetchRef)
+		needPrefetch, err = textModelMissing(ctx, prefetchModel, ready, result, prefetchRef, carryErr)
 		if err != nil {
 			return Installation{}, err
 		}
@@ -539,21 +564,38 @@ func installWithHooks(
 		// On a fresh install the bundle was not yet available for the initial
 		// offline check; re-check offline before downloading in case the HF
 		// cache already holds the model.
-		alreadyCached := false
 		if !ready {
-			if err := prefetchModel(ctx, result.Executable, prefetchRef, true); err == nil {
-				alreadyCached = true
-			} else if ctx.Err() != nil {
-				return Installation{}, ctx.Err()
+			needPrefetch, err = textModelMissing(ctx, prefetchModel, true, result, prefetchRef, carryErr)
+			if err != nil {
+				return Installation{}, err
 			}
 		}
-		if !alreadyCached {
-			if err := prefetchModel(ctx, result.Executable, prefetchRef, false); err != nil {
+		if needPrefetch {
+			if err := downloadModel(ctx, prefetchModel, result, prefetchRef); err != nil {
 				return Installation{}, err
 			}
 		}
 	}
 	return result, nil
+}
+
+func downloadModel(ctx context.Context, resolve modelResolver, inst Installation, ref string) error {
+	// An already running server may still read the default Hugging Face cache.
+	if err := resolve(ctx, inst.Executable, ref, false, nil); err != nil {
+		return err
+	}
+	env := inst.Environ()
+	if env == nil {
+		return nil
+	}
+	// Other repositories can fail to copy. Check the requested model directly.
+	_ = keepModels(ctx, inst.DataDir)
+	missing, err := probeModel(ctx, resolve, inst, ref, env)
+	if err != nil || !missing {
+		return err
+	}
+	// An existing ref may select a different revision. Let llama.cpp update it.
+	return resolve(ctx, inst.Executable, ref, false, env)
 }
 
 func isOfflineEnv() bool {
@@ -598,7 +640,7 @@ func prefetchDownloadBytes(ref string) int64 {
 	return info.DownloadBytes
 }
 
-func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool) error {
+func resolveModelSubprocess(ctx context.Context, executable, ref string, offline bool, env []string) error {
 	args := []string{"--resolve-model", ref}
 	if offline {
 		args = append(args, "--offline")
@@ -610,6 +652,7 @@ func resolveModelSubprocess(ctx context.Context, executable, ref string, offline
 		}
 	}
 	cmd := consolewindow.CommandContext(ctx, exe, args...)
+	cmd.Env = env
 	if filepath.IsAbs(exe) {
 		cmd.Dir = filepath.Dir(exe)
 	} else {

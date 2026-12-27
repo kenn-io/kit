@@ -99,7 +99,7 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 		probeCtx, cancel := context.WithTimeout(ctx, modelTimeout)
 		defer cancel()
 		// A timed-out check reports missing; caller cancellation is returned below.
-		missing, err := textModelMissing(probeCtx, resolveModelSubprocess, ready, executable, ref)
+		missing, err := textModelMissing(probeCtx, resolveModelSubprocess, ready, Installation{DataDir: dir, Executable: executable}, ref, nil)
 		if err != nil && probeCtx.Err() == nil {
 			return Status{}, err
 		}

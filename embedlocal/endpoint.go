@@ -244,10 +244,13 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 			}
 			executable = absExecutable
 		}
+		// A failure in one repository must not block unrelated models.
+		_ = keepModels(ctx, opts.DataDir)
 		err = daemon.StartDetached(ctx, daemon.StartDetachedOptions{
 			Executable: executable,
 			Args:       args,
 			Dir:        opts.DataDir,
+			Env:        modelEnv(opts.DataDir),
 			Stderr:     log,
 			Exited:     func(err error) { exited <- err },
 		})

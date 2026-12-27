@@ -19,6 +19,13 @@
 // after the first successful reply; on a GPU it keeps BatchItems and batches
 // across requests.
 //
+// Install and newly started servers use DataDir/hf for Hugging Face models.
+// They retain referenced GGUF snapshots with pooling metadata and the image
+// chat model from the default cache, leaving the originals in place. Setting
+// LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or HF_HOME overrides
+// this behavior. A manually started server keeps llama.cpp's default cache.
+// Use Installation.Environ when running the installed executable directly.
+//
 // TextModels lists the offered models and their indexing estimates. TextInfoFor
 // also describes Nomic, the empty-name default. CPUDefaultModel and
 // GPUDefaultModel recommend Granite 30M and EmbeddingGemma 300M; callers opt
