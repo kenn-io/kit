@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -170,8 +172,8 @@ func modelFiles(ctx context.Context, root, dst, marks string, keep, complete boo
 	if keep {
 		return files, nil
 	}
-	for _, target := range files {
-		if ctx.Err() != nil || isSearchModel(ctx, target, marks) {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if ctx.Err() != nil || isSearchModel(ctx, files[name], marks) {
 			return files, ctx.Err()
 		}
 	}

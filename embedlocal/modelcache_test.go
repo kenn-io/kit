@@ -146,6 +146,21 @@ func TestModelCacheRetriesCanceledScan(t *testing.T) {
 	assert.True(t, isSearchModel(t.Context(), target, marks))
 }
 
+func TestModelCacheChecksFirstShardFirst(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	hubModel(t, old, graniteRepo, "bert.pooling_type")
+	snapshot := filepath.Join(graniteRepo, "snapshots", "abc")
+	shards := []string{"weights-02.gguf", "weights-03.gguf", "weights-04.gguf"}
+	for _, name := range shards {
+		hubFile(t, old, filepath.Join(snapshot, name), "weights")
+	}
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.NoDirExists(t, filepath.Join(dir, "not-search"))
+	for _, name := range shards {
+		assert.FileExists(t, filepath.Join(dir, "hf", snapshot, name))
+	}
+}
+
 func TestModelCacheRetainedSnapshot(t *testing.T) {
 	old, dir := isolateHub(t), t.TempDir()
 	const pooled = "bert.pooling_type"
