@@ -320,11 +320,7 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 					copyStatusMessage(hook["hooks"].([]any)[0].(map[string]any), displaced[0])
 					displaced = displaced[1:]
 				}
-				if free := slices.IndexFunc(keptEntries, emptyCodexGroup); policy.codex && free >= 0 {
-					keptEntries[free] = hook
-				} else {
-					keptEntries = append(keptEntries, hook)
-				}
+				keptEntries = append(keptEntries, hook)
 				keepJSONHook(owner, event, hook, hook["hooks"].([]any)[0])
 			}
 		}
@@ -349,7 +345,8 @@ func reconcileOwnedJSONHooks(hooks map[string]any, desired map[string][]map[stri
 }
 
 // emptyCodexGroup reports whether entry is the empty group that stands in for a
-// removed one. Codex remembers which hooks the user approved by their position:
+// removed one. Codex remembers which hooks the user approved or disabled by their
+// position, so no other hook may take that place:
 // https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/discovery.rs
 func emptyCodexGroup(entry any) bool {
 	group, _ := entry.(map[string]any)

@@ -66,8 +66,8 @@
 // event/matcher registrations. Changed matchers reuse single-handler groups
 // in the same event, and new registrations append after existing groups.
 // Codex remembers approvals by position, so removing a group there leaves an
-// empty one while later groups follow it. A handler removed from a group that it
-// shares still renumbers the handlers after it.
+// empty one while later groups follow it, and new groups still append. A handler
+// removed from a group that it shares renumbers the handlers after it.
 //
 // For example, install an application's Hermes hooks with a stable marker:
 //

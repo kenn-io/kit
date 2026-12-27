@@ -379,10 +379,10 @@ func TestInstallJSONUpdatesKeepOtherHooks(t *testing.T) {
 			after:  `[{"hooks":[]},{"hooks":[` + foreign + `]}],"Stop":[{"hooks":[` + updated + `]}]`,
 		},
 		{
-			name:   "new group takes a free position",
+			name:   "new group leaves a free position alone",
 			before: `[{"hooks":[]},{"hooks":[` + foreign + `]}]`,
 			hooks:  []Hook{{Event: EventPreToolUse, Timeout: 2 * time.Second}},
-			after:  `[{"hooks":[` + updated + `]},{"hooks":[` + foreign + `]}]`,
+			after:  `[{"hooks":[]},{"hooks":[` + foreign + `]},{"hooks":[` + updated + `]}]`,
 		},
 	}
 	for _, tt := range tests {

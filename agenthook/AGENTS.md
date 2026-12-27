@@ -119,8 +119,9 @@
 - Do not silently enable an agent's hook auto-approval setting. Setup may record
   Codex trust only for hooks it wrote in that run, after a terminal prompt lists
   their commands and gets an explicit yes, or through `agentsetup.ApproveNewCodexHooks` after an app consent screen. Check never writes trust.
-- Codex keys hook approval by group and handler position. Replace a removed group
-  with `{"hooks": []}` while later groups follow it, and fill such a group first.
+- Codex keys a hook's approval and its off switch by group and handler position.
+  Replace a removed group with `{"hooks": []}` while later groups follow it, and
+  never put another hook there.
 - Codex Check reports its validated workspace through setup's internal hook
   callback before returning Missing, even when no hooks are installed.
 - Antigravity CLI Check inspects the selected user or workspace hooks file
