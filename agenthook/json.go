@@ -58,7 +58,7 @@ func planNestedJSONConfig(
 	}
 	if uninstall {
 		for event, entries := range inSettings {
-			if reflect.DeepEqual(root[event], entries) {
+			if event != "hooksDisabled" && reflect.DeepEqual(root[event], entries) {
 				delete(root, event) // Give settings.json the event back.
 			}
 		}
