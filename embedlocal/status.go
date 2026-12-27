@@ -20,9 +20,12 @@ type Status struct {
 	// Installed means Inspect found a usable server and the required model
 	// files. Install still verifies them.
 	Installed bool
-	// ModelBlocked means the server reported the model missing and
-	// LLAMA_ARG_OFFLINE prevents downloading it. An unavailable server
-	// or a timed-out check leaves this false.
+	// ModelBlocked means the server's files are present, the model check
+	// didn't find the model before timing out, and offline mode
+	// (LLAMA_ARG_OFFLINE) stops the download. A server that fails to run
+	// the check counts as not finding the model. Missing server files or a
+	// timed-out check leave this false. A missing local model file also
+	// sets it, though unsetting LLAMA_ARG_OFFLINE won't download that file.
 	ModelBlocked bool
 	// DownloadBytes estimates missing files and any server upgrade, even
 	// when Installed is true. It excludes GPU files and models that
