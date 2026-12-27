@@ -65,11 +65,16 @@ type writtenHandler struct {
 
 func firstHandler(t *testing.T, data []byte) writtenHandler {
 	t.Helper()
-	var root struct {
-		Hooks map[string][]writtenHandler `json:"hooks"`
-	}
+	var root map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(data, &root))
-	for _, entries := range root.Hooks {
+	if hooks, ok := root["hooks"]; ok { // Droid keeps its events at the top level.
+		require.NoError(t, json.Unmarshal(hooks, &root))
+		delete(root, "hooks")
+		delete(root, "version")
+	}
+	for _, raw := range root {
+		var entries []writtenHandler
+		require.NoError(t, json.Unmarshal(raw, &entries))
 		require.NotEmpty(t, entries)
 		if len(entries[0].Hooks) > 0 {
 			return entries[0].Hooks[0]
