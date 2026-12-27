@@ -295,8 +295,8 @@ func probeOllama(ctx context.Context, origin, model string) bool {
 // findSettled looks for a running server. A server that is stopping closes its
 // listener before it removes its record and releases the owner lock, so an
 // unreachable one that still holds the lock is awaited until ctx ends.
-// If the lock was free and the record still doesn't answer on a second
-// lookup, treat it as not found.
+// If the lock was free, treat an unanswered record as not found unless
+// the second lookup also reports a damaged record.
 func findSettled(ctx context.Context, m daemon.Manager) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
 	var unreachable error
 	for {
@@ -315,7 +315,7 @@ func findSettled(ctx context.Context, m daemon.Manager) (daemon.RuntimeRecord, d
 		}
 		if !held {
 			rec, info, ok, err = m.Find(ctx)
-			if errors.Is(err, daemon.ErrDaemonUnreachable) {
+			if errors.Is(err, daemon.ErrDaemonUnreachable) && !errors.Is(err, daemon.ErrRuntimeRecordDamaged) {
 				return daemon.RuntimeRecord{}, daemon.PingInfo{}, false, nil
 			}
 			return rec, info, ok, err
