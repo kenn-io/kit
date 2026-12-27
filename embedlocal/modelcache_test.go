@@ -129,6 +129,22 @@ func TestModelCacheRetainedSnapshot(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, "hf", snapshot, "shard.gguf"))
 }
 
+func TestModelCacheLeavesCompleteChatSnapshotAlone(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	const repo = "models--other--chat"
+	hubModel(t, old, repo, "chat")
+	hubModel(t, filepath.Join(dir, "hf"), repo, "chat")
+
+	// Staging a replacement ref changes the directory timestamp even if main survives.
+	refs := filepath.Join(dir, "hf", repo, "refs")
+	before := time.Unix(1700000000, 0)
+	require.NoError(t, os.Chtimes(refs, before, before))
+	require.NoError(t, keepModels(t.Context(), dir))
+	info, err := os.Stat(refs)
+	require.NoError(t, err)
+	assert.Equal(t, before, info.ModTime())
+}
+
 func TestModelCachePartialChatSnapshot(t *testing.T) {
 	old, dir := isolateHub(t), t.TempDir()
 	const repo = "models--other--chat"

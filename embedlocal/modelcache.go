@@ -164,10 +164,10 @@ func modelFiles(ctx context.Context, root, dst, marks string, keep, complete boo
 		}
 		return ctx.Err()
 	})
-	if err != nil {
+	if err != nil || complete {
 		return nil, err
 	}
-	if keep || complete {
+	if keep {
 		return files, nil
 	}
 	for _, target := range files {
