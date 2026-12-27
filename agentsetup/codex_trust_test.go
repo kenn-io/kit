@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,6 +58,25 @@ func TestConfirmHooks(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, out.Close())
 	assert.False(t, confirmHooks(t.Context(), strings.NewReader("y\n"), out, "example setup", hooks))
+}
+
+// dropStopGroup deletes a hook group as another tool would, so later ones move up.
+func dropStopGroup(path string, index int) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var config struct {
+		Hooks map[string][]any `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return err
+	}
+	config.Hooks["Stop"] = slices.Delete(config.Hooks["Stop"], index, index+1)
+	if data, err = json.Marshal(config); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
 }
 
 func TestTrustCodexConformance(t *testing.T) {
@@ -163,7 +183,7 @@ func TestTrustCodexConformance(t *testing.T) {
 			t.Cleanup(func() { isTerminal = previous })
 			opts := Options{Agents: []string{"codex"}, SetupCommand: "example agent setup", Items: func(string) ([]Item, error) {
 				return []Item{{Name: "custom hook", Install: func(context.Context) error {
-					if _, err := agenthook.Uninstall(agenthook.AgentCodex, agenthook.InstallOptions{Marker: first.Marker}); err != nil {
+					if err := dropStopGroup(filepath.Join(dir, "hooks.json"), 1); err != nil {
 						return err
 					}
 					if _, err := agenthook.Install(agenthook.AgentCodex, outside); err != nil {

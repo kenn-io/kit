@@ -106,6 +106,12 @@ func planHermesConfig(
 		if !uninstall {
 			for _, hook := range hooks {
 				retainedEvents[hook.name] = struct{}{}
+				if inherited := yamlResolvedField(hooksNode, hook.name); inherited != nil && inherited.Tag != "!!null" && yamlField(hooksNode, hook.name) == nil {
+					// A new list replaces the one from a merge key, so start with a copy.
+					hooksNode.Content = append(hooksNode.Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: hook.name}, cloneResolvedYAMLNode(inherited),
+					)
+				}
 			}
 		}
 		slots, err := removeOwnedHermesHookNodes(root, hooksNode, owner, path, retainedEvents)
@@ -447,7 +453,12 @@ func readHermesConfig(path string) (*yaml.Node, bool, error) {
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var document yaml.Node
-	if err := decoder.Decode(&document); err != nil {
+	if err := decoder.Decode(&document); errors.Is(err, io.EOF) {
+		// The file holds only comments. Keep them above the new content.
+		empty := emptyYAMLDocument()
+		empty.HeadComment = strings.TrimSpace(string(data))
+		return empty, true, nil
+	} else if err != nil {
 		return nil, false, fmt.Errorf("decode Hermes config %s: %w", path, err)
 	}
 	var trailing yaml.Node
@@ -478,10 +489,13 @@ func yamlMappingField(root *yaml.Node, key, path string, create bool) (*yaml.Nod
 			return nil, nil
 		}
 		value = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		if inherited := yamlResolvedField(root, key); inherited != nil && inherited.Tag != "!!null" {
+			// The new field replaces the one from a merge key, so start with a copy.
+			value = cloneResolvedYAMLNode(inherited)
+		}
 		root.Content = append(root.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value,
 		)
-		return value, nil
 	}
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("Hermes config %s field %q must be an object", path, key)
