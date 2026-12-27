@@ -1020,6 +1020,9 @@ func TestHandleKeepsBlockWithoutUnsupportedFields(t *testing.T) {
 		{"gemini end of run", AgentGemini, "BeforeTool", preToolHandler{output: PreToolUseOutput{
 			CommonOutput: CommonOutput{Continue: &stop, StopReason: "stop"}, AdditionalContext: "context",
 		}}, `{"continue":false,"stopReason":"stop"}`},
+		{"claude end of run with an unusable replacement", AgentClaude, "PostToolUse", &selectiveHandler{postOutput: PostToolUseOutput{
+			CommonOutput: CommonOutput{Continue: &stop, StopReason: "stop"}, UpdatedToolOutput: json.RawMessage(`"[redacted]"`),
+		}}, `{"continue":false,"stopReason":"stop"}`},
 		{"muse tool", AgentMuse, "PreToolUse", tool, `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"production"}}`},
 		{"muse permission", AgentMuse, "PermissionRequest", permission, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"production"}}}`},
 		{"copilot prompt", AgentCopilot, "UserPromptSubmit", prompt, `{"decision":"block","reason":"holds a key"}`},
@@ -1036,7 +1039,11 @@ func TestHandleKeepsBlockWithoutUnsupportedFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output bytes.Buffer
-			payload := `{"session_id":"s1","prompt":"p","tool_name":"Bash","tool_input":{},"tool_response":{},"hook_event_name":"` + tc.event + `"}`
+			toolName := "Bash"
+			if tc.agent == AgentClaude {
+				toolName = "Read"
+			}
+			payload := `{"session_id":"s1","prompt":"p","tool_name":"` + toolName + `","tool_input":{},"tool_response":{},"hook_event_name":"` + tc.event + `"}`
 			require.NoError(t, Handle(t.Context(), tc.agent, strings.NewReader(payload), &output, tc.handler))
 			assert.JSONEq(t, tc.want, output.String())
 		})

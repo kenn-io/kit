@@ -314,11 +314,15 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 	if err := validateTypedOutput(event, output.value); err != nil {
 		return nil, fmt.Errorf("encode %s %s output: %w", spec.profile.DisplayName, event, err)
 	}
-	value, err := matchToolOutput(spec.profile.Agent, output.tool, withDefaultReason(output.value))
-	if err != nil {
-		return nil, fmt.Errorf("encode %s %s output: %w", spec.profile.DisplayName, event, err)
+	encode := func(value any) (map[string]any, error) {
+		value, err := matchToolOutput(spec.profile.Agent, output.tool, value)
+		if err != nil {
+			return nil, err
+		}
+		return encodeAgentResponse(spec, event, value)
 	}
-	response, err := encodeAgentResponse(spec, event, value)
+	value := withDefaultReason(output.value)
+	response, err := encode(value)
 	if err != nil {
 		// Several agents go ahead after a failed hook, so a field that this agent
 		// lacks must not cost a block, nor a request to stop that it supports.
@@ -326,7 +330,7 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 			if isZeroOutput(essential) {
 				continue
 			}
-			if reduced, reducedErr := encodeAgentResponse(spec, event, essential); reducedErr == nil {
+			if reduced, reducedErr := encode(essential); reducedErr == nil {
 				response, err = reduced, nil
 				break
 			}
@@ -397,9 +401,10 @@ func withDefaultReason(value any) any {
 }
 
 // essentialOutput returns value reduced to its block, its replaced tool output, and
-// its request to end the whole run, and then the same without that request. A
-// replaced tool output is never dropped: without it, the agent could read what the
-// handler meant to hide. A result that is empty holds nothing essential.
+// its request to end the whole run, and then the same without that request. Only an
+// answer that ends the run goes without its replaced tool output: otherwise the
+// agent could read what the handler meant to hide. A result that is empty holds
+// nothing essential.
 func essentialOutput(value any) []any {
 	stop := func(output CommonOutput) CommonOutput {
 		if output.Continue == nil || *output.Continue {
@@ -444,7 +449,14 @@ func essentialOutput(value any) []any {
 		}
 		stopping := kept
 		stopping.CommonOutput = stop(output.CommonOutput)
-		return []any{stopping, kept}
+		if stopping.Continue == nil {
+			return []any{kept}
+		}
+		stopOnly := stopping
+		stopOnly.UpdatedToolOutput, stopOnly.UpdatedMCPToolOutput = nil, nil
+		return []any{stopping, stopOnly, kept}
+	case PostToolUseFailureOutput:
+		return []any{PostToolUseFailureOutput{CommonOutput: stop(output.CommonOutput)}}
 	case StopOutput:
 		// A block keeps the agent working, so never drop a request to end the run.
 		kept := StopOutput{CommonOutput: stop(output.CommonOutput)}
