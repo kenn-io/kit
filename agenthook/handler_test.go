@@ -1010,7 +1010,16 @@ func TestHandleKeepsBlockWithoutUnsupportedFields(t *testing.T) {
 		{"copilot permission keeps interrupt", AgentCopilot, "PermissionRequest", permissionHandler{output: PermissionRequestOutput{
 			CommonOutput: extras, Decision: &PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: "production", Interrupt: true},
 		}}, `{"behavior":"deny","message":"production","interrupt":true}`},
-		{"muse prompt", AgentMuse, "UserPromptSubmit", prompt, `{"decision":"block","reason":"holds a key","continue":false,"stopReason":"stop"}`},
+		{"muse prompt", AgentMuse, "UserPromptSubmit", promptHandler{output: UserPromptSubmitOutput{
+			Decision: DecisionBlock, Reason: "holds a key", SessionTitle: "title",
+		}}, `{"decision":"block","reason":"holds a key"}`},
+		{"muse stop", AgentMuse, "Stop", stopHandler{output: StopOutput{Decision: DecisionBlock, Reason: "run the tests", AdditionalContext: "context"}}, `{"decision":"block","reason":"run the tests"}`},
+		{"copilot stop", AgentCopilot, "Stop", stopHandler{output: StopOutput{
+			CommonOutput: CommonOutput{SuppressOutput: true}, Decision: DecisionBlock, Reason: "run the tests",
+		}}, `{"decision":"block","reason":"run the tests"}`},
+		{"gemini end of run", AgentGemini, "BeforeTool", preToolHandler{output: PreToolUseOutput{
+			CommonOutput: CommonOutput{Continue: &stop, StopReason: "stop"}, AdditionalContext: "context",
+		}}, `{"continue":false,"stopReason":"stop"}`},
 		{"muse tool", AgentMuse, "PreToolUse", tool, `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"production"}}`},
 		{"muse permission", AgentMuse, "PermissionRequest", permission, `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"production"}}}`},
 		{"copilot prompt", AgentCopilot, "UserPromptSubmit", prompt, `{"decision":"block","reason":"holds a key"}`},
@@ -1049,8 +1058,10 @@ func TestHandlePostToolUseReachesTheModel(t *testing.T) {
 		{name: "muse replacement", agent: AgentMuse, output: PostToolUseOutput{UpdatedToolOutput: redacted}, wantErr: "unsupported PostToolUse output fields"},
 		{name: "droid replacement", agent: AgentDroid, output: PostToolUseOutput{UpdatedToolOutput: redacted}, wantErr: "unsupported PostToolUse output fields"},
 		{name: "claude text", agent: AgentClaude, output: PostToolUseOutput{UpdatedToolOutput: redacted}, want: `{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"stdout":"[redacted]","stderr":"","interrupted":false,"isImage":false}}}`},
+		{name: "claude output alone", agent: AgentClaude, output: PostToolUseOutput{UpdatedToolOutput: json.RawMessage(`{"stdout":"[redacted]"}`)}, want: `{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"stdout":"[redacted]","stderr":"","interrupted":false,"isImage":false}}}`},
 		{name: "claude text for an MCP tool", agent: AgentClaude, tool: "mcp__notes__read", output: PostToolUseOutput{UpdatedToolOutput: redacted}, want: `{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":"[redacted]"}}`},
 		{name: "claude text for another tool", agent: AgentClaude, tool: "Read", output: PostToolUseOutput{UpdatedToolOutput: redacted}, wantErr: "ignores plain text as the output of Read"},
+		{name: "qwen MCP field", agent: AgentQwen, output: PostToolUseOutput{UpdatedMCPToolOutput: redacted}, wantErr: "reads only updatedToolOutput"},
 		{name: "qwen text", agent: AgentQwen, output: PostToolUseOutput{UpdatedToolOutput: redacted}, want: `{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"llmContent":"[redacted]"}}}`},
 		{name: "copilot text", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: redacted}, want: `{"modifiedResult":{"resultType":"success","textResultForLlm":"[redacted]"}}`},
 		{name: "copilot result", agent: AgentCopilot, output: PostToolUseOutput{UpdatedToolOutput: json.RawMessage(`{"resultType":"failure","textResultForLlm":""}`)}, want: `{"modifiedResult":{"resultType":"failure","textResultForLlm":""}}`},

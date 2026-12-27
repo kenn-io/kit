@@ -30,7 +30,7 @@ func museProfile() profileSpec {
 	// https://dev.meta.ai/docs/muse-code/configuration#settings-file
 	spec.configEnvSubdir = "muse"
 	spec.newConfigFields = map[string]any{"schema_version": 1}
-	// Muse honors Claude's JSON response contract and sends SessionStart source
+	// Muse reads Claude's JSON answers, without some fields, and sends SessionStart source
 	// and SessionEnd reason. It rejects Claude's exec form ("command" plus
 	// "args") but accepts commandWindows.
 	spec.responseFormat = responseClaude

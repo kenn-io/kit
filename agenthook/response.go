@@ -113,6 +113,10 @@ func validateClaudeStyleOutput(spec profileSpec, event Event, value any) error {
 		(len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0) {
 		return fmt.Errorf("unsupported %s output fields", event)
 	}
+	if output, ok := value.(PostToolUseOutput); ok && agent == AgentQwen &&
+		len(output.UpdatedMCPToolOutput) > 0 && len(output.UpdatedToolOutput) == 0 {
+		return errors.New("Qwen Code reads only updatedToolOutput, also for MCP tools")
+	}
 	if !muse && agent != AgentCodex {
 		return nil
 	}
@@ -141,6 +145,12 @@ func validateClaudeStyleOutput(spec profileSpec, event Event, value any) error {
 	case StopOutput:
 		common = output.CommonOutput
 		unsupported = output.AdditionalContext != ""
+	case PostToolUseFailureOutput:
+		common = output.CommonOutput
+	case NotificationOutput:
+		common = output.CommonOutput
+	case SessionEndOutput:
+		common = output.CommonOutput
 	}
 	if unsupported || common.TerminalSequence != "" {
 		return fmt.Errorf("unsupported %s output fields", event)
@@ -552,27 +562,32 @@ func addRaw(response map[string]any, key string, value json.RawMessage) bool {
 	return true
 }
 
-// matchToolOutput puts replaced output given as plain text in the shape of the
-// tool's own result. In any other shape, Claude Code ignores it, so the model
-// reads the original, and Qwen Code withholds the output:
+// matchToolOutput gives replaced output the shape of the tool's own result. In any
+// other shape, Claude Code ignores it, so the model reads the original, and Qwen
+// Code withholds the output:
 // https://code.claude.com/docs/en/hooks#posttooluse-decision-control
 // https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/hooks.md#replacing-the-tool-output
 func matchToolOutput(agent Agent, tool string, value any) (any, error) {
 	output, ok := value.(PostToolUseOutput)
-	text := bytes.TrimSpace(output.UpdatedToolOutput)
-	if !ok || !bytes.HasPrefix(text, []byte(`"`)) {
+	if !ok || len(output.UpdatedToolOutput) == 0 {
 		return value, nil
 	}
-	var shaped any
+	text := bytes.HasPrefix(bytes.TrimSpace(output.UpdatedToolOutput), []byte(`"`))
+	shaped := map[string]any{}
 	switch {
-	case agent == AgentQwen:
-		shaped = map[string]any{"llmContent": json.RawMessage(text)}
-	case agent != AgentClaude || strings.HasPrefix(tool, "mcp__"):
-		return value, nil
-	case tool == ToolBash:
-		shaped = map[string]any{"stdout": json.RawMessage(text), "stderr": "", "interrupted": false, "isImage": false}
-	default:
+	case agent == AgentQwen && text:
+		shaped["llmContent"] = output.UpdatedToolOutput
+	case agent == AgentClaude && tool == ToolBash:
+		shaped = map[string]any{"stdout": "", "stderr": "", "interrupted": false, "isImage": false}
+		if text {
+			shaped["stdout"] = output.UpdatedToolOutput
+		} else if err := json.Unmarshal(output.UpdatedToolOutput, &shaped); err != nil {
+			return nil, fmt.Errorf("updatedToolOutput: %w", err)
+		}
+	case agent == AgentClaude && text && !strings.HasPrefix(tool, "mcp__"):
 		return nil, fmt.Errorf("Claude Code ignores plain text as the output of %s; replace it with an object shaped like tool_response", tool)
+	default:
+		return value, nil
 	}
 	var err error
 	output.UpdatedToolOutput, err = json.Marshal(shaped)

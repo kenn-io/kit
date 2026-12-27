@@ -16,10 +16,10 @@
   return an error for unsupported control output; never silently downgrade a
   security decision to observational success. Every profile must explicitly
   select a response format; the zero value is intentionally invalid.
-- When an unsupported field accompanies a block of a prompt or tool, or a
-  replaced tool output, encode the block and the replacement alone instead of
-  failing: several agents go ahead after a failed hook. Never drop a replacement
-  that way. A block without a reason gets a default one.
+- When an unsupported field accompanies a block, a replaced tool output, or a
+  request to end the run, encode those alone instead of failing: several agents go
+  ahead after a failed hook. Never drop a replacement that way. A block without a
+  reason gets a default one.
 - Refuse a field that an agent ignores. Codex and Muse Code go further and discard
   the whole answer, a block included.
 - Handle requires a finite input reader that reaches EOF. Its context governs

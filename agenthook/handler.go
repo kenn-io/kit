@@ -322,8 +322,11 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 	if err != nil {
 		// Several agents go ahead after a failed hook, so a field that this agent
 		// lacks must not cost a block, nor a request to stop that it supports.
-		for _, block := range essentialOutput(value) {
-			if reduced, reducedErr := encodeAgentResponse(spec, event, block); reducedErr == nil {
+		for _, essential := range essentialOutput(value) {
+			if isZeroOutput(essential) {
+				continue
+			}
+			if reduced, reducedErr := encodeAgentResponse(spec, event, essential); reducedErr == nil {
 				response, err = reduced, nil
 				break
 			}
@@ -393,10 +396,10 @@ func withDefaultReason(value any) any {
 	return value
 }
 
-// essentialOutput returns value reduced to its block or replaced tool output,
-// first with and then without its requests to end the whole run. It returns
-// nothing when value has neither. A replaced tool output is never dropped:
-// without it, the agent could read what the handler meant to hide.
+// essentialOutput returns value reduced to its block, its replaced tool output, and
+// its request to end the whole run, and then the same without that request. A
+// replaced tool output is never dropped: without it, the agent could read what the
+// handler meant to hide. A result that is empty holds nothing essential.
 func essentialOutput(value any) []any {
 	stop := func(output CommonOutput) CommonOutput {
 		if output.Continue == nil || *output.Continue {
@@ -405,20 +408,24 @@ func essentialOutput(value any) []any {
 		return CommonOutput{Continue: output.Continue, StopReason: output.StopReason}
 	}
 	switch output := value.(type) {
+	case SessionStartOutput:
+		return []any{SessionStartOutput{CommonOutput: stop(output.CommonOutput)}}
 	case UserPromptSubmitOutput:
+		var kept UserPromptSubmitOutput
 		if isBlock(output.Decision) {
-			block := UserPromptSubmitOutput{Decision: output.Decision, Reason: output.Reason}
-			stopping := block
-			stopping.CommonOutput = stop(output.CommonOutput)
-			return []any{stopping, block}
+			kept.Decision, kept.Reason = output.Decision, output.Reason
 		}
+		stopping := kept
+		stopping.CommonOutput = stop(output.CommonOutput)
+		return []any{stopping, kept}
 	case PreToolUseOutput:
+		var kept PreToolUseOutput
 		if output.PermissionDecision == PermissionDecisionDeny {
-			block := PreToolUseOutput{PermissionDecision: output.PermissionDecision, PermissionDecisionReason: output.PermissionDecisionReason}
-			stopping := block
-			stopping.CommonOutput = stop(output.CommonOutput)
-			return []any{stopping, block}
+			kept.PermissionDecision, kept.PermissionDecisionReason = output.PermissionDecision, output.PermissionDecisionReason
 		}
+		stopping := kept
+		stopping.CommonOutput = stop(output.CommonOutput)
+		return []any{stopping, kept}
 	case PermissionRequestOutput:
 		if output.Decision != nil && output.Decision.Behavior == PermissionBehaviorDeny {
 			block := PermissionRequestDecision{Behavior: PermissionBehaviorDeny, Message: output.Decision.Message}
@@ -431,16 +438,20 @@ func essentialOutput(value any) []any {
 			}
 		}
 	case PostToolUseOutput:
-		if isBlock(output.Decision) || len(output.UpdatedToolOutput) > 0 || len(output.UpdatedMCPToolOutput) > 0 {
-			kept := output
-			kept.CommonOutput, kept.AdditionalContext = CommonOutput{}, ""
-			if !isBlock(kept.Decision) {
-				kept.Decision, kept.Reason = "", ""
-			}
-			stopping := kept
-			stopping.CommonOutput = stop(output.CommonOutput)
-			return []any{stopping, kept}
+		kept := PostToolUseOutput{UpdatedToolOutput: output.UpdatedToolOutput, UpdatedMCPToolOutput: output.UpdatedMCPToolOutput}
+		if isBlock(output.Decision) {
+			kept.Decision, kept.Reason = output.Decision, output.Reason
 		}
+		stopping := kept
+		stopping.CommonOutput = stop(output.CommonOutput)
+		return []any{stopping, kept}
+	case StopOutput:
+		// A block keeps the agent working, so never drop a request to end the run.
+		kept := StopOutput{CommonOutput: stop(output.CommonOutput)}
+		if isBlock(output.Decision) {
+			kept.Decision, kept.Reason = output.Decision, output.Reason
+		}
+		return []any{kept}
 	}
 	return nil
 }
