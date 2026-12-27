@@ -23,8 +23,8 @@ type Status struct {
 	// ModelBlocked means the server's files are present, the model check
 	// didn't find a downloadable model, and offline mode
 	// (LLAMA_ARG_OFFLINE) stops the download. A server that fails to run
-	// the check counts as not finding the model. Missing server files or a
-	// timed-out check leave this false.
+	// the check counts as not finding the model. Local paths, Ollama
+	// references, missing server files, and timed-out checks leave this false.
 	ModelBlocked bool
 	// DownloadBytes estimates missing files and any server upgrade, even
 	// when Installed is true. It excludes GPU files and models that
@@ -119,7 +119,7 @@ func inspect(ctx context.Context, opts Options, ollama string, modelTimeout time
 			status.Installed = false
 			if ready && probeCtx.Err() == nil && isOfflineEnv() {
 				_, local, _ := embedassets.LocalModelPath(ref)
-				status.ModelBlocked = !local
+				status.ModelBlocked = !local && !embedassets.IsOllamaRef(ref)
 			}
 			if prefetch := prefetchModelRef(InstallOptions{Model: opts.Model}); prefetch != "" {
 				status.DownloadBytes += prefetchDownloadBytes(prefetch)
