@@ -114,14 +114,37 @@ func TestModelCacheRetriesCanceledScan(t *testing.T) {
 
 func TestModelCacheRetainedSnapshot(t *testing.T) {
 	old, dir := isolateHub(t), t.TempDir()
-	hubModel(t, old, graniteRepo, "bert.pooling_type")
+	const pooled = "bert.pooling_type"
+	hubModel(t, old, graniteRepo, pooled)
 	require.NoError(t, keepModels(t.Context(), dir))
 
 	snapshot := filepath.Join(graniteRepo, "snapshots", "abc")
-	require.NoError(t, os.Remove(filepath.Join(old, snapshot, "model.gguf")))
+	hubFile(t, old, filepath.Join(snapshot, "model.gguf"), strings.Repeat("x", len(pooled)))
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.NoDirExists(t, filepath.Join(dir, "not-search"))
+
+	hubFile(t, old, filepath.Join(snapshot, "model.gguf"), pooled)
 	hubFile(t, old, filepath.Join(snapshot, "shard.gguf"), "weights")
 	require.NoError(t, keepModels(t.Context(), dir))
 	assert.FileExists(t, filepath.Join(dir, "hf", snapshot, "shard.gguf"))
+}
+
+func TestModelCachePartialChatSnapshot(t *testing.T) {
+	old, dir := isolateHub(t), t.TempDir()
+	const repo = "models--other--chat"
+	snapshot := filepath.Join(repo, "snapshots", "abc")
+	dst := filepath.Join(dir, "hf")
+	hubModel(t, old, repo, "chat")
+	hubFile(t, old, filepath.Join(snapshot, "shard.gguf"), "weights")
+	hubFile(t, dst, filepath.Join(snapshot, "model.gguf"), "chat")
+	ref := hubFile(t, dst, filepath.Join(repo, "refs", "main"), "abc")
+	require.NoError(t, keepModels(t.Context(), dir))
+	require.NoFileExists(t, filepath.Join(dst, snapshot, "shard.gguf"))
+
+	require.NoError(t, os.Remove(ref))
+	hubFile(t, dst, filepath.Join(snapshot, "shard.gguf"), "weights")
+	require.NoError(t, keepModels(t.Context(), dir))
+	assert.NoFileExists(t, ref)
 }
 
 func TestModelCacheInstall(t *testing.T) {

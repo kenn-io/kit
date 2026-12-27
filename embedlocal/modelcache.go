@@ -109,11 +109,8 @@ func keepRepo(ctx context.Context, src, dst, marks string) error {
 			continue
 		}
 		snapshot := filepath.Join("snapshots", commit)
-		keep := filepath.Base(src) == modelFolder(VisionModel)
-		if info, err := os.Stat(filepath.Join(dst, snapshot)); err == nil && info.IsDir() {
-			keep = true
-		}
-		files, err := modelFiles(ctx, filepath.Join(src, snapshot), marks, keep)
+		_, refErr := os.Stat(filepath.Join(dst, "refs", ref.Name()))
+		files, err := modelFiles(ctx, filepath.Join(src, snapshot), filepath.Join(dst, snapshot), marks, filepath.Base(src) == modelFolder(VisionModel), refErr == nil)
 		if err != nil {
 			continue
 		}
@@ -146,7 +143,7 @@ func keepRepo(ctx context.Context, src, dst, marks string) error {
 }
 
 // Keep every shard and quantization when one file identifies the snapshot.
-func modelFiles(ctx context.Context, root, marks string, keep bool) (map[string]string, error) {
+func modelFiles(ctx context.Context, root, dst, marks string, keep, complete bool) (map[string]string, error) {
 	files := make(map[string]string)
 	err := filepath.WalkDir(root+string(filepath.Separator), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
@@ -159,16 +156,26 @@ func modelFiles(ctx context.Context, root, marks string, keep bool) (map[string]
 		if err != nil {
 			return nil //nolint:nilerr // A broken or unreadable file must not hide other files in the snapshot.
 		}
-		files[strings.TrimPrefix(path, root+string(filepath.Separator))] = target
-		if !keep {
-			keep = isSearchModel(ctx, target, marks)
+		name := strings.TrimPrefix(path, root+string(filepath.Separator))
+		files[name] = target
+		if complete {
+			_, err := os.Stat(filepath.Join(dst, name))
+			complete = err == nil
 		}
 		return ctx.Err()
 	})
-	if !keep {
+	if err != nil {
 		return nil, err
 	}
-	return files, err
+	if keep || complete {
+		return files, nil
+	}
+	for _, target := range files {
+		if isSearchModel(ctx, target, marks) {
+			return files, ctx.Err()
+		}
+	}
+	return nil, ctx.Err()
 }
 
 func readableTarget(path string) (string, error) {
@@ -184,17 +191,18 @@ func readableTarget(path string) (string, error) {
 }
 
 func isSearchModel(ctx context.Context, target, marks string) bool {
-	var mark string
-	if info, err := os.Stat(target); err == nil {
-		key := fmt.Sprintf("%s\x00%d\x00%d", target, info.Size(), info.ModTime().UnixNano())
-		mark = filepath.Join(marks, fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
-		if _, err := os.Stat(mark); err == nil {
-			return false
-		}
+	info, err := os.Stat(target)
+	if err != nil {
+		return false
+	}
+	key := fmt.Sprintf("%s\x00%d\x00%d", target, info.Size(), info.ModTime().UnixNano())
+	mark := filepath.Join(marks, fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
+	if _, err := os.Stat(mark); err == nil {
+		return false
 	}
 	pooled, err := hasPooling(ctx, target)
 	// A failed scan must be retried. A missing mark only costs another scan.
-	if err == nil && !pooled && mark != "" {
+	if err == nil && !pooled {
 		if os.MkdirAll(marks, 0o700) == nil {
 			_ = os.WriteFile(mark, nil, 0o600)
 		}
