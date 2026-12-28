@@ -55,6 +55,35 @@ func readEntry(t *testing.T, agent agentmcp.Agent, path string) map[string]any {
 	return entry
 }
 
+func TestCodexEnvVars(t *testing.T) {
+	const agent = agentmcp.AgentCodex
+	token := map[string]any{"name": "TOKEN", "source": "OTHER"}
+	for _, tc := range []struct {
+		existing string
+		want     []any
+	}{
+		{`[{name = "TOKEN", source = "OTHER"}]`, []any{token, "SERVER"}},
+		{`["KEEP", {name = "TOKEN", source = "OTHER"}]`, []any{"KEEP", token, "SERVER"}},
+	} {
+		t.Run(tc.existing, func(t *testing.T) {
+			path := agentHome(t, agent)
+			config := "[mcp_servers.example]\ncommand = 'app'\nenv_vars = " + tc.existing + "\n"
+			require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+			opts := agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "app", EnvVars: []string{"TOKEN", "SERVER"}}}
+			check, err := agentmcp.Check(t.Context(), agent, opts.Name, opts.Server)
+			require.NoError(t, err)
+			require.Equal(t, agentmcp.CheckOutdated, check.State, check.Reason)
+			result, err := agentmcp.Install(agent, opts)
+			require.NoError(t, err)
+			require.True(t, result.Changed)
+			assert.Equal(t, tc.want, readEntry(t, agent, path)["env_vars"])
+			result, err = agentmcp.Install(agent, opts)
+			require.NoError(t, err)
+			assert.False(t, result.Changed)
+		})
+	}
+}
+
 func TestAdoptUnrecordedCodexBearerWithAuthorizationHeader(t *testing.T) {
 	for _, header := range []string{"Authorization", "authorization"} {
 		t.Run(header, func(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -15,7 +16,8 @@ var ErrCommandUnavailable = errors.New("manual MCP command unavailable")
 
 // Command renders a manual user registration for POSIX shells and PowerShell.
 // Commands can contain credentials and must be handled like config files.
-// Codex's CLI cannot express literal HTTP headers, so those return an error.
+// Codex's CLI cannot express literal HTTP headers or forward variables by
+// name, so headers and currently set EnvVars return an error.
 func Command(agent Agent, name string, server Server) (agenthook.Commands, error) {
 	entry, err := prepareConfig(agent, name, server)
 	if err != nil {
@@ -27,6 +29,11 @@ func Command(agent Agent, name string, server Server) (agenthook.Commands, error
 	allowed := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
 	if agent == AgentCodex {
 		allowed += ":@/."
+		for _, key := range server.EnvVars {
+			if _, set := os.LookupEnv(key); set {
+				return agenthook.Commands{}, fmt.Errorf("codex mcp add cannot forward %s by name: %w", key, ErrCommandUnavailable)
+			}
+		}
 	}
 	if strings.ContainsFunc(name, func(r rune) bool { return !strings.ContainsRune(allowed, r) }) {
 		return agenthook.Commands{}, fmt.Errorf("%s mcp add rejects server name %q: %w", agent, name, ErrCommandUnavailable)

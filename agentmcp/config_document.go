@@ -157,6 +157,23 @@ func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map
 		return slices.Contains([]string{"command", "args", "url", "type"}, k) || slices.Contains(stale, k) || k == "bearer_token_env_var" && v == owned
 	})
 	maps.Copy(merged, desired)
+	if names, ok := desired["env_vars"].([]string); ok && !oldURL {
+		// configedit decodes an array of only tables separately from a mixed array.
+		vars, _ := previous["env_vars"].([]any)
+		tables, _ := previous["env_vars"].([]map[string]any)
+		for _, table := range tables {
+			vars = append(vars, table)
+		}
+		for _, name := range names {
+			if !slices.ContainsFunc(vars, func(v any) bool {
+				table, _ := v.(map[string]any)
+				return v == name || table["name"] == name
+			}) {
+				vars = append(vars, name)
+			}
+		}
+		merged["env_vars"] = vars
+	}
 	for _, field := range []string{"env", "headers", "http_headers", "env_http_headers"} {
 		values := map[string]any{}
 		var saved map[string]any
