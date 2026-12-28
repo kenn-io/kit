@@ -13,10 +13,6 @@ import (
 // operating system and file system.
 var ErrNotPortable = errors.New("fsname: name is not portable")
 
-// consoleDeviceNames are Windows device names that pathologize does not
-// reserve. Like other device names they are reserved with any extension.
-var consoleDeviceNames = []string{"CONIN$", "CONOUT$"}
-
 // Check reports an error wrapping ErrNotPortable unless name is a single path
 // element that Clean would leave unchanged. It rejects empty names, "." and
 // "..", separators, characters invalid on any modern OS, invalid UTF-8,
@@ -38,19 +34,9 @@ func Check(name string) error {
 }
 
 // Clean returns a portable version of a single name. It never returns an
-// empty name. See pathologize.Clean for the rewriting rules; Clean also
-// defuses the Windows console device names CONIN$ and CONOUT$ the same way,
-// by appending an underscore to the reserved part.
+// empty name. See pathologize.Clean for the rewriting rules.
 func Clean(name string) string {
-	// Appending "_" can push a name past pathologize's length limit, so
-	// repeat until neither step changes the name, as pathologize.Clean does.
-	for {
-		cleaned := defuseConsoleName(pathologize.Clean(name))
-		if cleaned == name {
-			return cleaned
-		}
-		name = cleaned
-	}
+	return pathologize.Clean(name)
 }
 
 // Join cleans every element of parts, which may themselves contain "/" or
@@ -74,21 +60,3 @@ func Join(parts ...string) string {
 }
 
 func isSeparator(r rune) bool { return r == '/' || r == '\\' }
-
-// defuseConsoleName appends "_" to a console device name that makes up the
-// part of name before its first dot, ignoring case and trailing spaces, which
-// Windows ignores when it matches device names.
-func defuseConsoleName(name string) string {
-	stem, rest, hasExt := strings.Cut(name, ".")
-	trimmed := strings.TrimRight(stem, " ")
-	for _, device := range consoleDeviceNames {
-		if !strings.EqualFold(trimmed, device) {
-			continue
-		}
-		if hasExt {
-			return trimmed + "_." + rest
-		}
-		return trimmed + "_"
-	}
-	return name
-}
