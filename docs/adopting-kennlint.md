@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-28T09:49:28Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-28T10:18:18Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -79,7 +79,7 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
    not already build a custom golangci-lint):
 
    ```yaml
-   version: v2.13.1
+   version: v2.16.0
    plugins:
      - module: "go.kenn.io/kit"
        import: "go.kenn.io/kit/lint/gclplugin"
