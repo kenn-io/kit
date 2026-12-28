@@ -100,6 +100,7 @@ func TestReadImageUnsupported(t *testing.T) {
 	for _, data := range [][]byte{nil, []byte("RIFFxxxxWEBPVP8 ")} {
 		_, err := ReadImage(t.Context(), server.URL+"/v1", data)
 		require.ErrorIs(t, err, embedmodel.ErrUnsupportedContent)
+		assert.ErrorContains(t, err, "PNG or JPEG")
 	}
 	assert.Zero(t, calls.Load())
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,7 +28,7 @@ var ErrIncompleteOCR = errors.New("incomplete OCR response")
 func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error) {
 	mime := http.DetectContentType(image)
 	if mime != "image/png" && mime != "image/jpeg" {
-		return "", embedmodel.ErrUnsupportedContent
+		return "", fmt.Errorf("ReadImage accepts only PNG or JPEG: %w", embedmodel.ErrUnsupportedContent)
 	}
 	base, err := embedconfig.CanonicalEndpoint(baseURL, false)
 	if err != nil {
