@@ -159,17 +159,13 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		if len(server.Env) != 0 {
 			entry["env"] = server.Env
 		}
-		var names []string
 		for _, name := range server.EnvVars {
 			if !envName.MatchString(name) {
 				return nil, errors.New("MCP environment variable must be a valid identifier")
 			}
-			if agent == AgentCodex && !slices.Contains(names, name) {
-				names = append(names, name)
-			}
 		}
-		if len(names) != 0 {
-			entry["env_vars"] = names
+		if agent == AgentCodex && len(server.EnvVars) != 0 {
+			entry["env_vars"] = server.EnvVars
 		}
 		if agent == AgentClaude || agent == AgentDroid {
 			entry["type"] = "stdio"

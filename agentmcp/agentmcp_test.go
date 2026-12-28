@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestMarshalConfig(t *testing.T) {
-	forward := agentmcp.Server{Command: "app", EnvVars: []string{"EXAMPLE_TOKEN", "EXAMPLE_HOME", "EXAMPLE_TOKEN"}}
+	forward := agentmcp.Server{Command: "app", EnvVars: []string{"EXAMPLE_TOKEN", "EXAMPLE_HOME"}}
 	stdio := agentmcp.Server{Command: `C:\Program Files\example.exe`, Args: []string{"mcp", "--vault", `C:\Data Files\vault`}, Env: map[string]string{"EXAMPLE_HOME": `C:\Data Files\vault`}}
 	headers := map[string]string{"X-Client": "example"}
 	http := agentmcp.Server{URL: "https://example.com/mcp", Headers: headers, BearerTokenEnvVar: "EXAMPLE_TOKEN"}

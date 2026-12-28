@@ -15,19 +15,22 @@ import (
 )
 
 func TestCommandEnvVars(t *testing.T) {
-	const key = "EXAMPLE_TOKEN"
-	server := agentmcp.Server{Command: "app", EnvVars: []string{key}}
-	for _, value := range []string{"secret", ""} {
-		t.Setenv(key, value)
+	server := agentmcp.Server{Command: "app", EnvVars: []string{"EXAMPLE_TOKEN", "EXAMPLE_HOME"}}
+	for _, key := range server.EnvVars {
+		t.Setenv(key, "")
+		require.NoError(t, os.Unsetenv(key))
+	}
+	for _, set := range []bool{false, true} {
+		if set {
+			t.Setenv("EXAMPLE_TOKEN", "secret")
+		}
 		_, err := agentmcp.Command(agentmcp.AgentCodex, "example", server)
 		require.ErrorIs(t, err, agentmcp.ErrCommandUnavailable)
-		assert.ErrorContains(t, err, key)
+		assert.ErrorContains(t, err, "EXAMPLE_TOKEN")
+		assert.ErrorContains(t, err, "EXAMPLE_HOME")
 		assert.NotContains(t, err.Error(), "secret")
 	}
 	_, err := agentmcp.Command(agentmcp.AgentClaude, "example", server)
-	require.NoError(t, err)
-	require.NoError(t, os.Unsetenv(key))
-	_, err = agentmcp.Command(agentmcp.AgentCodex, "example", server)
 	require.NoError(t, err)
 }
 
