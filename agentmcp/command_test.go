@@ -31,9 +31,9 @@ func TestCommandEnvVars(t *testing.T) {
 		t.Setenv("EXAMPLE_HOME", value)
 		_, err := agentmcp.Command(agentmcp.AgentCodex, "example", server)
 		require.ErrorIs(t, err, agentmcp.ErrCommandUnavailable)
-		assert.ErrorContains(t, err, "EXAMPLE_HOME")
 		assert.NotContains(t, err.Error(), "EXAMPLE_TOKEN")
 		assert.NotContains(t, err.Error(), "secret")
+		require.ErrorContains(t, err, "EXAMPLE_HOME")
 	}
 	_, err := agentmcp.Command(agentmcp.AgentClaude, "example", server)
 	require.NoError(t, err)

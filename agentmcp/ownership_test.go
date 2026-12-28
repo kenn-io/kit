@@ -91,11 +91,11 @@ func TestCodexRejectsNonArrayEnvVars(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, config, 0o600))
 	opts := agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "app", EnvVars: []string{"SERVER"}}}
 
-	_, err := agentmcp.Install(agent, opts)
-	assert.ErrorContains(t, err, "env_vars must be an array of names or tables")
+	_, installErr := agentmcp.Install(agent, opts)
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, config, after)
+	require.ErrorContains(t, installErr, "env_vars must be an array of names or tables")
 }
 
 func TestAdoptUnrecordedCodexBearerWithAuthorizationHeader(t *testing.T) {
