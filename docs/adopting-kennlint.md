@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-24T02:30:03Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-28T09:49:28Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
