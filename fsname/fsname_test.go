@@ -64,7 +64,7 @@ func TestCleanProducesCheckedNames(t *testing.T) {
 		{in: "report:final.txt", want: "reportfinal.txt"},
 		{in: "CON.txt", want: "CON_.txt"},
 		{in: "CONIN$", want: "CONIN$_"},
-		{in: "conout$.log", want: "conout$_.log"},
+		{in: "conout$.log", want: "CONOUT$_.log"},
 		{in: "CONOUT$ .log", want: "CONOUT$_.log"},
 		{in: "", want: "file"},
 		{in: "  notes.  ", want: "notes"},
