@@ -2,7 +2,7 @@
 type: Explanation
 title: "MCP registration research"
 description: "Research on MCP server registration formats and discovery across agent tools."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T15:22:11Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-28T08:14:55Z" }
 ---
 
 # MCP registration research
