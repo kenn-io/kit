@@ -21,7 +21,7 @@ require (
 	github.com/charmbracelet/x/windows v0.2.2
 	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
-	github.com/ebitengine/purego v0.11.3
+	github.com/ebitengine/purego v0.12.0-alpha.1.0.20261015130536-d456b1bb95e8
 	github.com/fsouza/fake-gcs-server v1.56.1
 	github.com/gofrs/flock v0.13.2
 	github.com/golangci/plugin-module-register v0.1.2
@@ -206,8 +206,3 @@ tool (
 	go.uber.org/nilaway/cmd/nilaway
 	gotest.tools/gotestsum
 )
-
-// Only property tests use Hegel, but it requires this purego pre-release, which
-// kit's consumers would then get too. Excluding it keeps the stable version.
-// Remove this once a Hegel release requires only a stable purego.
-exclude github.com/ebitengine/purego v0.12.0-alpha.1.0.20261015130536-d456b1bb95e8
