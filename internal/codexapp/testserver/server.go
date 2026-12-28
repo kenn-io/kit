@@ -72,6 +72,11 @@ func Handshake(input *bufio.Scanner, output io.Writer) error {
 	if len(os.Args) != 3 || os.Args[1] != "app-server" || os.Args[2] != "--stdio" {
 		return errors.New("expected app-server --stdio")
 	}
+	return HandshakeStream(input, output)
+}
+
+// HandshakeStream checks initialization over input and output without checking os.Args.
+func HandshakeStream(input *bufio.Scanner, output io.Writer) error {
 	request, err := Read(input)
 	if err != nil {
 		return err
