@@ -202,3 +202,15 @@ hyphens; Codex also accepts `.`, `:`, `@`, and `/`. Codex 0.166.0's `mcp add`
 has no arbitrary-header flag, so literal headers return a renderer error. These
 limits don't apply to config writing or native checks. Command strings can
 contain credentials and need the same care as config files.
+
+`Server.EnvVars` becomes Codex's
+[`env_vars`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/config/src/mcp_types.rs#L101-L110),
+which names variables Codex passes from its own environment to a stdio command.
+Each entry is a name or a table with `name` and an optional `source`. The merge
+keeps the user's entries in order and appends only names that neither form
+already lists, so a user's `source` survives. Names the app stops supplying stay
+until removed. `codex mcp add` has no flag for these names and
+[writes an empty list](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/cli/src/mcp_cmd.rs#L319-L330),
+so `Command` returns `ErrCommandUnavailable` for Codex when `EnvVars` is
+non-empty: the printed command would drop the variables. Other agents ignore
+`EnvVars`.
