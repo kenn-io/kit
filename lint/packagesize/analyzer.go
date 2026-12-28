@@ -24,7 +24,7 @@ import (
 )
 
 // DefaultMaxLines is the limit for packages without a ceiling of their own.
-const DefaultMaxLines = 30_000
+const DefaultMaxLines = 100_000
 
 // Analyzer applies the default limit to every package.
 var Analyzer = New(Limits{})
