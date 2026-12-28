@@ -69,7 +69,7 @@ func TestReadImageResponse(t *testing.T) {
 		body, want string
 	}{
 		{"empty", screenshot, `{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}`, ""},
-		{"blank image", screenshot, `{"choices":[{"message":{"content":"` + "```markdown\\n\\n```" + `"},"finish_reason":"stop"}]}`, ""},
+		{"blank image", screenshot, `{"choices":[{"message":{"content":"` + "\\n```markdown\\n\\n```" + `"},"finish_reason":"stop"}]}`, ""},
 		{"length", screenshot, `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`, ""},
 		{"no choices", screenshot, `{"choices":[]}`, ""},
 		{"null", screenshot, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`, ""},

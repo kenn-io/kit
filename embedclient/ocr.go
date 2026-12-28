@@ -85,7 +85,7 @@ func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error
 	}
 	text := *choice.Message.Content
 	// GLM-OCR can wrap the entire answer, even for a blank image.
-	if body, ok := strings.CutPrefix(text, "```markdown\n"); ok {
+	if body, ok := strings.CutPrefix(strings.TrimSpace(text), "```markdown\n"); ok {
 		if content, rest, closed := strings.Cut(body, "\n```"); closed && rest == "" {
 			return content, nil
 		}
