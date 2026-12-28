@@ -391,6 +391,9 @@ func TestShellMultilineVersion(t *testing.T) {
 
 func gitBash(t *testing.T, f installerFixture) {
 	t.Helper()
+	if _, err := exec.LookPath("unzip"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("needs unzip")
+	}
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "uname"), []byte(`#!/bin/sh
