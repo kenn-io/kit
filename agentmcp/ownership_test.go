@@ -57,13 +57,13 @@ func readEntry(t *testing.T, agent agentmcp.Agent, path string) map[string]any {
 
 func TestCodexEnvVars(t *testing.T) {
 	const agent = agentmcp.AgentCodex
-	token := map[string]any{"name": "TOKEN", "source": "OTHER"}
+	token := map[string]any{"name": "TOKEN", "source": "local"}
 	for _, tc := range []struct {
 		existing string
 		want     []any
 	}{
-		{`[{name = "TOKEN", source = "OTHER"}]`, []any{token, "SERVER"}},
-		{`["KEEP", {name = "TOKEN", source = "OTHER"}]`, []any{"KEEP", token, "SERVER"}},
+		{`[{name = "TOKEN", source = "local"}]`, []any{token, "SERVER"}},
+		{`["KEEP", {name = "TOKEN", source = "local"}]`, []any{"KEEP", token, "SERVER"}},
 	} {
 		t.Run(tc.existing, func(t *testing.T) {
 			path := agentHome(t, agent)
