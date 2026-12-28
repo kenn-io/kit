@@ -211,6 +211,8 @@ keeps the user's entries in order and appends only names that neither form
 already lists, so a user's `source` survives. Names the app stops supplying stay
 until removed. `codex mcp add` has no flag for these names and
 [writes an empty list](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/cli/src/mcp_cmd.rs#L319-L330),
-so `Command` returns `ErrCommandUnavailable` for Codex when `EnvVars` is
-non-empty: the printed command would drop the variables. Other agents ignore
-`EnvVars`.
+so for Codex `Command` returns `ErrCommandUnavailable` when any variable in
+`EnvVars` is set in the environment, even to an empty string: the printed
+command would drop it. When none is set, `Command` prints the command, and a
+server added with it forwards none of these variables, even if one is set later.
+Other agents ignore `EnvVars`.
