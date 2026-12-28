@@ -343,6 +343,7 @@ func TestInspectMissingOfferedModels(t *testing.T) {
 		model string
 		bytes int64
 	}{
+		{OCRModel, ocrModelDownloadBytes},
 		{EmbeddingGemma300MModel, embeddingGemma300MDownloadBytes},
 		{Nemotron35Embed1BModel, nemotron35Embed1BDownloadBytes},
 	} {

@@ -100,6 +100,8 @@ func keepRepo(ctx context.Context, src, dst, marks string) error {
 	if err != nil {
 		return err
 	}
+	folder := filepath.Base(src)
+	reader := folder == modelFolder(VisionModel) || folder == modelFolder(OCRModel)
 	publish := make(map[string][]byte)
 	for _, ref := range refs {
 		data, err := os.ReadFile(filepath.Join(src, "refs", ref.Name()))
@@ -112,7 +114,7 @@ func keepRepo(ctx context.Context, src, dst, marks string) error {
 		}
 		snapshot := filepath.Join("snapshots", commit)
 		_, refErr := os.Stat(filepath.Join(dst, "refs", ref.Name()))
-		files, err := modelFiles(ctx, filepath.Join(src, snapshot), filepath.Join(dst, snapshot), marks, filepath.Base(src) == modelFolder(VisionModel), refErr == nil)
+		files, err := modelFiles(ctx, filepath.Join(src, snapshot), filepath.Join(dst, snapshot), marks, reader, refErr == nil)
 		if err != nil {
 			continue
 		}

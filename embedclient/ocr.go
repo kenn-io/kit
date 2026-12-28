@@ -1,0 +1,81 @@
+package embedclient
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/url"
+
+	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedlocal/embedassets"
+	"go.kenn.io/kit/embedmodel"
+)
+
+// OCRProcessor identifies text produced by ReadImage with the pinned server.
+// Change this identity whenever the recognition prompt changes.
+const OCRProcessor = "kennembed/" + embedassets.OCRModel + "@" + embedassets.OCRRevision
+
+// ReadImage returns the text in a PNG or JPEG using GLM-OCR at a Kennembed
+// /v1 base URL. Only ctx limits how long the read can take.
+func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error) {
+	mime := http.DetectContentType(image)
+	if mime != "image/png" && mime != "image/jpeg" {
+		return "", embedmodel.ErrUnsupportedContent
+	}
+	base, err := embedconfig.CanonicalEndpoint(baseURL, false)
+	if err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	origin, err := embedconfig.Origin(parsed)
+	if err != nil {
+		return "", err
+	}
+	c := Client{
+		api:         embedconfig.APIKit,
+		http:        pinClient(nil, origin, "", 0),
+		maxResponse: embedconfig.DefaultMaxResponseBytes,
+	}
+	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(image)
+	body, err := json.Marshal(map[string]any{
+		"model":                 embedassets.OCRModel,
+		"max_completion_tokens": 4096,
+		"messages": []map[string]any{{
+			"role": "user",
+			"content": []map[string]any{
+				{"type": "text", "text": "Text Recognition:"},
+				{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
+			},
+		}},
+	})
+	if err != nil {
+		return "", err
+	}
+	payload, err := retryCall(ctx, c.retry, false, func() ([]byte, error) {
+		return c.postJSON(ctx, base+"/chat/completions", body)
+	})
+	if err != nil {
+		return "", publicError(err)
+	}
+	var response struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content *string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(payload, &response); err != nil || len(response.Choices) != 1 || response.Choices[0].Message.Content == nil {
+		return "", errors.New("invalid OCR response")
+	}
+	choice := response.Choices[0]
+	if choice.FinishReason != "stop" {
+		return "", errors.New("incomplete OCR response")
+	}
+	return *choice.Message.Content, nil
+}

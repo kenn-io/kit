@@ -2,6 +2,8 @@
 
 - Accept a caller-owned `*http.Client` without modifying it. A nil client
   uses Transport.Timeout from embedconfig.
+- Let only the caller's context limit `ReadImage`; CPU reads can take several minutes.
+  Retry only a `TransportError` or a retryable `APIError` while the context is active.
 - With zero `Options.Retry`, retry only local Kennembed backpressure (loopback,
   `Server: kennembed`, rate-limit 429 and a positive `Retry-After`). Stop when
   the context ends. An explicit retry policy takes precedence. Retry only a `Retryable` `APIError` and a
