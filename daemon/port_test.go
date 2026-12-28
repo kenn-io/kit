@@ -41,13 +41,18 @@ func TestListenWithSavedPort(t *testing.T) {
 	}
 	_, port, err := net.SplitHostPort(second.Addr().String())
 	require.NoError(t, err)
-	for _, address := range []string{"[::1]:0", "[::1]:00", "[::1]:"} {
+	for _, address := range []string{"[::1]:0", "[::1]:00", "[::1]:+0", "[::1]:"} {
 		attempts = nil
 		reused, err := daemon.ListenWithSavedPort(t.Context(), address, path, listen)
 		require.NoError(t, err)
 		assert.Same(t, second, reused)
 		assert.Equal(t, []string{"[::1]:" + port}, attempts, address)
 	}
+
+	attempts = nil
+	_, err = daemon.ListenWithSavedPort(t.Context(), "[::1]:1", path, listen)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"[::1]:1"}, attempts)
 }
 
 func TestListenWithSavedPortInvalidFile(t *testing.T) {

@@ -25,7 +25,7 @@ func ListenWithSavedPort(ctx context.Context, address, portFile string, listen f
 	if err != nil {
 		return nil, err
 	}
-	if strings.Trim(port, "0") != "" {
+	if n, err := net.DefaultResolver.LookupPort(ctx, NetworkTCP, port); err != nil || n != 0 {
 		return listen(ctx, NetworkTCP, address)
 	}
 
