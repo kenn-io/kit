@@ -28,7 +28,7 @@
 //	    require-helpers: true     # require assert.New/require.New (default false)
 //	  enable: [packagesize]       # optional analyzers to run
 //	  packagesize:
-//	    max-lines: 30000          # largest package, tests included (default 30000)
+//	    max-lines: 100000         # largest package, tests included (default 100000)
 //	    ceilings:                 # larger packages, which may shrink but not grow
 //	      - example.org/app/internal/store=160000
 package gclplugin

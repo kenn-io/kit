@@ -389,6 +389,15 @@ func TestShellMultilineVersion(t *testing.T) {
 	assert.NotContains(t, string(out), "Downloading")
 }
 
+// needsUnzip skips a test that unpacks a real archive where unzip is missing.
+// CI has to have it.
+func needsUnzip(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("unzip"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("needs unzip")
+	}
+}
+
 func gitBash(t *testing.T, f installerFixture) {
 	t.Helper()
 	bin := t.TempDir()
@@ -407,6 +416,7 @@ esac
 }
 
 func TestShellGitBashSingleFileZip(t *testing.T) {
+	needsUnzip(t)
 	f := fixture(t, "windows")
 	gitBash(t, f)
 	out, err := shell(t, sample+"unix: {git_bash: true}\n").CombinedOutput()
@@ -427,6 +437,7 @@ func TestShellPathTrailingSlash(t *testing.T) {
 }
 
 func TestShellGitBashZipLayout(t *testing.T) {
+	needsUnzip(t)
 	f := fixture(t, "windows", "LICENSE", "NOTICE")
 	gitBash(t, f)
 	const settings = sample + "unix: {git_bash: true}\n"

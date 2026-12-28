@@ -1075,8 +1075,14 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 
 		repo.Run("-C", filepath.Join(wt.Dir, "dep"), "-c", "user.name="+gittest.UserName, "-c", "user.email="+gittest.UserEmail,
 			"commit", "--allow-empty", "-m", "advance submodule")
+		// Git versions differ in whether git add stages such a commit. If it does,
+		// the commit is rejected because no remote has it.
+		want := `new commit of submodule "dep" is not staged`
+		if repo.Run("-C", wt.Dir, "add", "--dry-run", "-A") != "" {
+			want = `new commit of submodule "dep" was not found on a branch of its remote`
+		}
 		_, err = wt.CapturePatch(t.Context())
-		require.ErrorContains(t, err, `new commit of submodule "dep" is not staged`)
+		require.ErrorContains(t, err, want)
 
 		// git add leaves a conflict in an ignored submodule unresolved.
 		head := repo.Run("-C", filepath.Join(wt.Dir, "dep"), "rev-parse", "HEAD")
@@ -1084,7 +1090,7 @@ func TestCapturePatchAllowsNormalFilesSymlinksAndValidSubmodules(t *testing.T) {
 		_, _, err = gitcmd.New().Run(t.Context(), wt.Dir, strings.NewReader(index), "update-index", "--index-info")
 		require.NoError(t, err)
 		_, err = wt.CapturePatch(t.Context())
-		require.ErrorContains(t, err, `new commit of submodule "dep" is not staged`)
+		require.ErrorContains(t, err, want)
 	})
 
 	t.Run("moved submodule that is not initialized", func(t *testing.T) {
