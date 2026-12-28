@@ -553,7 +553,7 @@ func TestEndpointRequestedModel(t *testing.T) {
 		{name: "face on current server", model: FaceModel, models: []string{TextModel, FaceModel}, found: true},
 		{name: "face on old server", model: FaceModel, restart: true},
 		{name: "vision on current server", model: VisionModel, models: []string{TextModel, VisionModel}, found: true},
-		{name: "OCR on current server", model: OCRModel, models: []string{TextModel, OCRModel}, found: true},
+		{name: "OCR on current server", model: OCRModel, models: []string{OCRModel}, found: true},
 		{name: "OCR on vision-only server", model: OCRModel, body: `{"models":["nomic-embed-text","Qwen/Qwen3-VL-2B-Instruct-GGUF:Q8_0"]}`, restart: true},
 		{name: "vision on old server", model: VisionModel, body: `{"models":["nomic-embed-text"]}`, restart: true},
 		{name: "server error", model: FaceModel, status: http.StatusInternalServerError, problem: "model discovery: HTTP 500"},

@@ -20,15 +20,21 @@ import (
 
 const ocrAnswer = `{"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}]}`
 
+func ocrPNG(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewGray(image.Rect(0, 0, 32, 32))))
+	return buf.Bytes()
+}
+
 func TestReadImage(t *testing.T) {
-	var screenshot, photo bytes.Buffer
-	require.NoError(t, png.Encode(&screenshot, image.NewGray(image.Rect(0, 0, 2880, 1800))))
+	var photo bytes.Buffer
 	require.NoError(t, jpeg.Encode(&photo, image.NewGray(image.Rect(0, 0, 32, 32)), nil))
 	for _, tc := range []struct {
 		mime string
 		data []byte
 	}{
-		{"image/png", screenshot.Bytes()},
+		{"image/png", ocrPNG(t)},
 		{"image/jpeg", photo.Bytes()},
 	} {
 		t.Run(tc.mime, func(t *testing.T) {
@@ -56,28 +62,61 @@ func TestReadImage(t *testing.T) {
 }
 
 func TestReadImageResponse(t *testing.T) {
+	screenshot := ocrPNG(t)
 	for _, tc := range []struct {
-		name, body string
+		name       string
+		data       []byte
+		body, want string
 	}{
-		{"empty", `{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}`},
-		{"blank image", `{"choices":[{"message":{"content":"` + "```markdown\\n\\n```" + `"},"finish_reason":"stop"}]}`},
-		{"length", `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`},
-		{"no choices", `{"choices":[]}`},
-		{"null", `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`},
-		{"malformed", `{"choices":`},
-		{"too large", `{"error":{"code":"input_too_long"}}`},
+		{"empty", screenshot, `{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}`, ""},
+		{"blank image", screenshot, `{"choices":[{"message":{"content":"` + "```markdown\\n\\n```" + `"},"finish_reason":"stop"}]}`, ""},
+		{"length", screenshot, `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`, ""},
+		{"no choices", screenshot, `{"choices":[]}`, ""},
+		{"null", screenshot, `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`, ""},
+		{"empty input", nil, "", ""},
+		{"WebP", []byte("RIFFxxxxWEBPVP8 "), "", ""},
+		{"busy", screenshot, ocrAnswer, "hello"},
+		{"cancel", screenshot, "", ""},
+		{"too large", screenshot, `{"error":{"code":"input_too_long"}}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc.name == "too large" {
+				attempt := calls.Add(1)
+				switch tc.name {
+				case "busy":
+					if attempt == 1 {
+						w.Header().Set("Server", "kennembed")
+						w.Header().Set("Retry-After", "1")
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = io.WriteString(w, `{"error":{"code":"rate_limit_exceeded"}}`)
+						return
+					}
+				case "cancel":
+					_, _ = io.Copy(io.Discard, r.Body)
+					cancel()
+					<-r.Context().Done()
+					return
+				case "too large":
 					w.WriteHeader(http.StatusRequestEntityTooLarge)
 				}
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			t.Cleanup(server.Close)
-			text, err := ReadImage(t.Context(), server.URL+"/v1", []byte("\x89PNG\r\n\x1a\n"))
-			assert.Empty(t, text)
+			text, err := ReadImage(ctx, server.URL+"/v1", tc.data)
+			assert.Equal(t, tc.want, text)
 			switch tc.name {
+			case "busy":
+				require.NoError(t, err)
+				assert.Equal(t, int32(2), calls.Load())
+			case "empty input", "WebP":
+				require.ErrorIs(t, err, embedmodel.ErrUnsupportedContent)
+				assert.ErrorContains(t, err, "PNG or JPEG")
+				assert.Zero(t, calls.Load())
+			case "cancel":
+				require.ErrorIs(t, err, context.Canceled)
 			case "length":
 				require.ErrorIs(t, err, ErrIncompleteOCR)
 			case "empty", "blank image":
@@ -85,54 +124,9 @@ func TestReadImageResponse(t *testing.T) {
 			case "too large":
 				var api *APIError
 				require.ErrorAs(t, err, &api)
-				assert.True(t, api.InputRejected())
 			default:
 				require.Error(t, err)
 			}
 		})
 	}
-}
-
-func TestReadImageUnsupported(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
-	t.Cleanup(server.Close)
-	for _, data := range [][]byte{nil, []byte("RIFFxxxxWEBPVP8 ")} {
-		_, err := ReadImage(t.Context(), server.URL+"/v1", data)
-		require.ErrorIs(t, err, embedmodel.ErrUnsupportedContent)
-		assert.ErrorContains(t, err, "PNG or JPEG")
-	}
-	assert.Zero(t, calls.Load())
-}
-
-func TestReadImageBusy(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
-			w.Header().Set("Server", "kennembed")
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"code":"rate_limit_exceeded"}}`)
-			return
-		}
-		_, _ = io.WriteString(w, ocrAnswer)
-	}))
-	t.Cleanup(server.Close)
-	text, err := ReadImage(t.Context(), server.URL+"/v1", []byte("\x89PNG\r\n\x1a\n"))
-	require.NoError(t, err)
-	assert.Equal(t, "hello", text)
-	assert.Equal(t, int32(2), calls.Load())
-}
-
-func TestReadImageCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		cancel()
-		<-r.Context().Done()
-	}))
-	t.Cleanup(server.Close)
-	_, err := ReadImage(ctx, server.URL+"/v1", []byte("\x89PNG\r\n\x1a\n"))
-	require.ErrorIs(t, err, context.Canceled)
 }

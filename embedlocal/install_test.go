@@ -827,51 +827,64 @@ func TestInstallPinnedBundleMetadataAndOfflineReuse(t *testing.T) {
 }
 
 func TestVisionPrefetch(t *testing.T) {
-	for _, tc := range []struct {
-		model string
-		bytes int64
-	}{
-		{VisionModel, 2_279_480_640},
-		{OCRModel, 1_434_837_056},
-	} {
-		t.Run(tc.model, func(t *testing.T) {
-			t.Setenv("LLAMA_ARG_OFFLINE", "")
-			assert.Equal(t, tc.model, prefetchModelRef(InstallOptions{Model: tc.model}))
-			assert.Equal(t, tc.bytes, prefetchDownloadBytes(tc.model))
-			assert.Empty(t, prefetchModelRef(InstallOptions{Model: tc.model, SourceDir: t.TempDir()}))
-			t.Setenv("LLAMA_ARG_OFFLINE", "1")
-			assert.Empty(t, prefetchModelRef(InstallOptions{Model: tc.model}))
-		})
-	}
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+	assert.Equal(t, VisionModel, prefetchModelRef(InstallOptions{Model: VisionModel}))
+	assert.Equal(t, int64(2_279_480_640), prefetchDownloadBytes(VisionModel))
+	assert.Empty(t, prefetchModelRef(InstallOptions{Model: VisionModel, SourceDir: t.TempDir()}))
+	t.Setenv("LLAMA_ARG_OFFLINE", "1")
+	assert.Empty(t, prefetchModelRef(InstallOptions{Model: VisionModel}))
 }
 
 func TestInstallVisionNeedsChatBundle(t *testing.T) {
-	for _, model := range []string{VisionModel, OCRModel} {
-		for _, state := range []string{"clean", "cached"} {
-			t.Run(model+"/"+state, func(t *testing.T) {
-				dir := t.TempDir()
-				if state == "cached" {
-					old := filepath.Join(dir, "bin", "v0.3.1")
-					require.NoError(t, os.MkdirAll(old, 0o700))
-					for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
-						if !strings.Contains(name, "mtmd") {
-							require.NoError(t, os.WriteFile(filepath.Join(old, name), []byte("fixture"), 0o755))
-						}
+	for _, state := range []string{"clean", "cached"} {
+		t.Run(state, func(t *testing.T) {
+			dir := t.TempDir()
+			if state == "cached" {
+				old := filepath.Join(dir, "bin", "v0.3.1")
+				require.NoError(t, os.MkdirAll(old, 0o700))
+				for _, name := range append(pinnedNativeFiles(t), embedassets.ExecutableName()) {
+					if !strings.Contains(name, "mtmd") {
+						require.NoError(t, os.WriteFile(filepath.Join(old, name), []byte("fixture"), 0o755))
 					}
 				}
-				status, inspectErr := Inspect(t.Context(), Options{DataDir: dir, Model: model})
-				_, installErr := Install(t.Context(), InstallOptions{DataDir: dir, Model: model})
-				if !slices.ContainsFunc(pinnedNativeFiles(t), func(n string) bool { return strings.Contains(n, "mtmd") }) {
-					require.ErrorContains(t, inspectErr, "does not support image chat")
-					assert.ErrorContains(t, installErr, "does not support image chat")
-					return
-				}
-				require.NoError(t, inspectErr)
-				assert.Positive(t, status.DownloadBytes)
-				assert.ErrorContains(t, installErr, "provide Confirm")
-			})
-		}
+			}
+			status, inspectErr := Inspect(t.Context(), Options{DataDir: dir, Model: VisionModel})
+			_, installErr := Install(t.Context(), InstallOptions{DataDir: dir, Model: VisionModel})
+			if !slices.ContainsFunc(pinnedNativeFiles(t), func(n string) bool { return strings.Contains(n, "mtmd") }) {
+				require.ErrorContains(t, inspectErr, "does not support image chat")
+				assert.ErrorContains(t, installErr, "does not support image chat")
+				return
+			}
+			require.NoError(t, inspectErr)
+			assert.Positive(t, status.DownloadBytes)
+			assert.ErrorContains(t, installErr, "provide Confirm")
+		})
 	}
+
+	t.Run("cached OCR model without image chat", func(t *testing.T) {
+		t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+		t.Setenv("LLAMA_ARG_OFFLINE", "")
+		dir := t.TempDir()
+		stageSelfBundle(t, dir)
+		current := filepath.Join(dir, "bin", embedassets.BundleTag)
+		inst := Installation{DataDir: dir, Executable: filepath.Join(current, embedassets.ExecutableName())}
+		require.NoError(t, resolveModelSubprocess(t.Context(), inst, OCRModel, false, nil))
+		old := filepath.Join(dir, "bin", "v0.3.1")
+		require.NoError(t, os.Rename(current, old))
+		for _, name := range pinnedNativeFiles(t) {
+			if isMTMD(name) {
+				require.NoError(t, os.Remove(filepath.Join(old, name)))
+			}
+		}
+		status, err := Inspect(t.Context(), Options{DataDir: dir, Model: OCRModel})
+		require.NoError(t, err)
+		assert.False(t, status.Installed)
+		_, err = Install(t.Context(), InstallOptions{
+			DataDir: dir, Model: OCRModel,
+			Confirm: func(context.Context, int64) (bool, error) { return false, nil },
+		})
+		require.ErrorContains(t, err, "download declined")
+	})
 }
 
 func TestInstallTextAliasesReuseCachedBundle(t *testing.T) {
@@ -1186,7 +1199,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		{EmbeddingGemma300MModel, embeddingGemma300MDownloadBytes},
 		{Nemotron35Embed1BModel, nemotron35Embed1BDownloadBytes},
 		{Nemotron35Embed8BModel, nemotron35Embed8BDownloadBytes},
-		{OCRModel, ocrModelDownloadBytes},
+		{OCRModel, 1_434_837_056},
 	} {
 		t.Run(tc.ref, func(t *testing.T) {
 			cacheDir := t.TempDir()
