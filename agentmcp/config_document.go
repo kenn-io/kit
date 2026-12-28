@@ -63,12 +63,16 @@ func planMapping(agent Agent, original []byte, doc map[string]any, name string, 
 	previous, present := servers[name]
 	fields, _ := previous.(map[string]any)
 	manager := ownership.ManagedBy(fields)
+	unchanged := false
 	if present {
 		if fields != nil {
 			fields = maps.Clone(fields)
 			dropEmptyFields(fields)
 			if agent == AgentCodex && !replace {
 				entry = mergeEntry(agent, fields, entry, owned)
+				if err := mergeEnvVars(fields, entry); err != nil {
+					return plan{}, err
+				}
 			}
 			previous = fields
 		}
@@ -80,24 +84,19 @@ func planMapping(agent Agent, original []byte, doc map[string]any, name string, 
 		if err != nil {
 			return plan{}, err
 		}
-		if bytes.Equal(before, after) {
-			return plan{
-				data:                 original,
-				present:              true,
-				previous:             fields,
-				written:              entry,
-				manager:              manager,
-				hasLiteralCredential: documentHasLiteralCredential(servers, name, entry),
-			}, nil
-		}
+		unchanged = bytes.Equal(before, after)
 	}
 	result := plan{
-		changed:              true,
+		changed:              !unchanged,
 		present:              present,
 		previous:             fields,
 		written:              entry,
 		manager:              manager,
 		hasLiteralCredential: documentHasLiteralCredential(servers, name, entry),
+	}
+	if unchanged {
+		result.data = original
+		return result, nil
 	}
 	if checkOnly {
 		return result, nil
@@ -157,23 +156,6 @@ func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map
 		return slices.Contains([]string{"command", "args", "url", "type"}, k) || slices.Contains(stale, k) || k == "bearer_token_env_var" && v == owned
 	})
 	maps.Copy(merged, desired)
-	if names, ok := desired["env_vars"].([]string); ok {
-		// configedit decodes an array of only tables separately from a mixed array.
-		vars, _ := previous["env_vars"].([]any)
-		tables, _ := previous["env_vars"].([]map[string]any)
-		for _, table := range tables {
-			vars = append(vars, table)
-		}
-		for _, name := range names {
-			if !slices.ContainsFunc(vars, func(v any) bool {
-				table, _ := v.(map[string]any)
-				return v == name || table["name"] == name
-			}) {
-				vars = append(vars, name)
-			}
-		}
-		merged["env_vars"] = vars
-	}
 	for _, field := range []string{"env", "headers", "http_headers", "env_http_headers"} {
 		values := map[string]any{}
 		var saved map[string]any
@@ -205,6 +187,37 @@ func mergeEntry(agent Agent, previous, desired map[string]any, owned string) map
 		}
 	}
 	return merged
+}
+
+// mergeEnvVars adds the user's saved Codex env_vars to the names in merged.
+func mergeEnvVars(previous, merged map[string]any) error {
+	names, ok := merged["env_vars"].([]string)
+	if !ok {
+		return nil
+	}
+	var vars []any
+	// configedit decodes an array of only tables separately from a mixed array.
+	switch saved := previous["env_vars"].(type) {
+	case nil:
+	case []any:
+		vars = saved
+	case []map[string]any:
+		for _, table := range saved {
+			vars = append(vars, table)
+		}
+	default:
+		return errors.New("env_vars must be an array of names or tables")
+	}
+	for _, name := range names {
+		if !slices.ContainsFunc(vars, func(v any) bool {
+			table, _ := v.(map[string]any)
+			return v == name || table["name"] == name
+		}) {
+			vars = append(vars, name)
+		}
+	}
+	merged["env_vars"] = vars
+	return nil
 }
 
 // dropEmptyFields removes the empty args and env written by agent add commands.
