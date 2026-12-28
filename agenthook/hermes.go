@@ -358,8 +358,7 @@ func yamlResolvedFieldSeen(
 	if value := yamlField(root, key); value != nil {
 		return resolveYAMLAlias(value)
 	}
-	merge := yamlField(root, "<<")
-	merge = resolveYAMLAlias(merge)
+	merge := resolveYAMLAlias(yamlMergeValue(root))
 	if merge == nil {
 		return nil
 	}
@@ -501,6 +500,17 @@ func yamlMappingField(root *yaml.Node, key, path string, create bool) (*yaml.Nod
 		return nil, fmt.Errorf("Hermes config %s field %q must be an object", path, key)
 	}
 	return value, nil
+}
+
+// yamlMergeValue returns what root's merge key "<<" adds. A quoted "<<" is an
+// ordinary key, so a command below it is not a hook.
+func yamlMergeValue(root *yaml.Node) *yaml.Node {
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if key := root.Content[i]; key.Value == "<<" && key.ShortTag() == "!!merge" {
+			return root.Content[i+1]
+		}
+	}
+	return nil
 }
 
 func yamlField(root *yaml.Node, key string) *yaml.Node {
