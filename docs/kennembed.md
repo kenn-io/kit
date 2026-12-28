@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T19:52:37Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T20:26:00Z" }
 ---
 
 # Installing the local embedding server
@@ -21,7 +21,7 @@ For text recognition, call `embedlocal.Install` with `Model: embedlocal.OCRModel
 
 Pass the installation's `DataDir` and `Executable` and the same `Model` to `embedlocal.Endpoint`. If the running server lacks the requested reader, `RestartRequiredError` identifies its PID.
 
-Call `embedclient.ReadImage(ctx, baseURL, image)` with the returned URL and a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Allow several minutes for CPU reads; only the context sets a deadline. A blank image can return an empty string. The answer can use whatever remains of the 8,192 tokens after the prompt and image. If the answer is cut short, the call returns `embedclient.ErrIncompleteOCR` and no partial text. Store `embedclient.OCRProcessor` with the text to identify the pinned model revision.
+Call `embedclient.ReadImage(ctx, baseURL, image)` with the returned URL and a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Allow several minutes for CPU reads; only the context sets a deadline. For an image without text, the call can return an empty string or the model's own description, such as a sentence saying the image is blank. The answer can use whatever remains of the 8,192 tokens after the prompt and image. If the answer is cut short, the call returns `embedclient.ErrIncompleteOCR` and no partial text. Store `embedclient.OCRProcessor` with the text to identify the pinned model revision.
 
 For general image chat, select `embedlocal.VisionModel` in both calls to install and discover Qwen.
 

@@ -24,6 +24,8 @@ var ErrIncompleteOCR = errors.New("incomplete OCR response")
 
 // ReadImage returns the text in a PNG or JPEG using GLM-OCR at a Kennembed
 // /v1 base URL. Only ctx limits how long the read can take.
+// For an image without text, the result can be empty or the model's own
+// description of the image.
 // If the answer runs out of context, ReadImage returns ErrIncompleteOCR and no text.
 func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error) {
 	mime := http.DetectContentType(image)
