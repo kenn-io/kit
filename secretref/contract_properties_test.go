@@ -1,3 +1,5 @@
+//go:build (linux && !android && (amd64 || arm64)) || (darwin && !ios && arm64) || (windows && (amd64 || arm64))
+
 package secretref_test
 
 import (
@@ -9,23 +11,38 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/secretref"
-	"pgregory.net/rapid"
+	"hegel.dev/go/hegel"
+)
+
+// cases is five times Hegel's default. Hegel reuses parts of earlier cases, so
+// 100 of them miss rare combinations that 100 independent ones would reach.
+const cases = 500
+
+// text draws strings in which half the characters are ones that parsers treat
+// specially, such as whitespace, quotes and escapes. hegel.Text rarely puts
+// them where they matter, such as at either end.
+var text = hegel.Map(
+	hegel.Lists(hegel.OneOf(
+		hegel.SampledFrom(strings.Split("Aa?~!@#$%^&*_-+=.,:; \t\r\n/\\|([{<'\"`\x00\v\x1b\x7f\ufeff\ufffd\u202eȺ", "")),
+		hegel.Characters(),
+	)),
+	func(chars []string) string { return strings.Join(chars, "") },
 )
 
 func TestLiteralAndTextKeepAllBytesProperty(t *testing.T) {
-	rapid.Check(t, func(ht *rapid.T) {
-		value := string(rapid.SliceOf(rapid.Byte()).Draw(ht, "bytes"))
+	hegel.Test(t, func(ht *hegel.T) {
+		value := string(hegel.Draw(ht, hegel.Binary(0, -1)))
 		ref := secretref.Ref{Env: "OLD", File: "/old"}
 		require.NoError(ht, ref.UnmarshalText([]byte(value)))
 		assert.Equal(ht, secretref.Ref{Value: value}, ref)
-	})
+	}, hegel.WithTestCases(cases))
 }
 
 func TestAllRefSourceRoundtripsProperty(t *testing.T) {
-	rapid.Check(t, func(ht *rapid.T) {
-		text := rapid.String().Draw(ht, "text")
+	hegel.Test(t, func(ht *hegel.T) {
+		text := hegel.Draw(ht, text)
 		ref := secretref.Literal(text)
-		switch rapid.IntRange(0, 3).Draw(ht, "choice") {
+		switch hegel.Draw(ht, hegel.Integers(0, 3)) {
 		case 1:
 			ref = secretref.Ref{Env: "ENV_" + strings.NewReplacer("=", "_", "\x00", "_").Replace(text)}
 		case 2:
@@ -52,5 +69,5 @@ func TestAllRefSourceRoundtripsProperty(t *testing.T) {
 		require.NoError(ht, err)
 		assert.Empty(ht, meta.Undecoded())
 		assert.Equal(ht, ref, fieldDoc.Key)
-	})
+	}, hegel.WithTestCases(cases))
 }

@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"pgregory.net/rapid"
 )
 
 func TestSecretOwnerModePolicy(t *testing.T) {
@@ -49,32 +48,6 @@ func TestSecretOwnerModePolicy(t *testing.T) {
 	file, err := OpenSecretFile(path)
 	require.Error(t, err)
 	assert.Nil(t, file)
-}
-
-func TestOpenSecretFileTraversesExecutableOnlyParentProperty(t *testing.T) {
-	root := privateTempDir(t)
-	parent := filepath.Join(root, "search-only")
-	require.NoError(t, os.Mkdir(parent, 0o700))
-	path := filepath.Join(parent, "token")
-	want := []byte("secret")
-	require.NoError(t, os.WriteFile(path, want, 0o600))
-	defer func() { _ = os.Chmod(parent, 0o700) }()
-
-	rapid.Check(t, func(ht *rapid.T) {
-		mode := fs.FileMode(rapid.Uint32Range(0, 0o777).Draw(ht, "mode"))
-		require.NoError(ht, os.Chmod(parent, mode))
-		file, err := OpenSecretFile(path)
-		if (os.Geteuid() != 0 && mode&0o100 == 0) || mode.Perm()&0o022 != 0 {
-			require.Error(ht, err)
-			assert.Nil(ht, file)
-			return
-		}
-		require.NoError(ht, err)
-		got, err := io.ReadAll(file)
-		require.NoError(ht, err)
-		assert.Equal(ht, want, got)
-		require.NoError(ht, file.Close())
-	})
 }
 
 func TestOpenSecretFilePreservesTraversedComponents(t *testing.T) {

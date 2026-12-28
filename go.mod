@@ -21,7 +21,7 @@ require (
 	github.com/charmbracelet/x/windows v0.2.2
 	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
-	github.com/ebitengine/purego v0.11.3
+	github.com/ebitengine/purego v0.12.0-alpha.1.0.20261015130536-d456b1bb95e8
 	github.com/fsouza/fake-gcs-server v1.56.1
 	github.com/gofrs/flock v0.13.2
 	github.com/golangci/plugin-module-register v0.1.2
@@ -66,9 +66,9 @@ require (
 	golang.org/x/tools v0.54.0
 	google.golang.org/api v0.319.0
 	gopkg.in/yaml.v3 v3.0.1
+	hegel.dev/go/hegel v0.11.2
 	modernc.org/sqlite v1.64.0
 	mvdan.cc/sh/v3 v3.15.0
-	pgregory.net/rapid v1.3.0
 )
 
 require (

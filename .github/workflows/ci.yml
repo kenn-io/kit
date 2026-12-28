@@ -23,6 +23,8 @@ env:
   # Module-relative source paths let every checkout share Go build cache entries.
   GOFLAGS: -trimpath
   GOWORK: "off"
+  # In CI, Hegel would otherwise try the same property test cases in every run.
+  HEGEL_DERANDOMIZE: "false"
 
 jobs:
   hygiene:
