@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -67,6 +68,23 @@ func TestDialTrustedSocketResolvesParentAfterLink(t *testing.T) {
 	conn, err := dialTrustedSocket(t.Context(), filepath.Join(beside, "link")+"/../d.sock")
 	require.NoError(t, err)
 	require.Equal(t, "beside the target", readSocketMessage(t, conn))
+}
+
+func TestDialTrustedSocketWithLongestName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Windows temp folder leaves no room for a long name")
+	}
+	root, err := os.MkdirTemp("/tmp", "k") //nolint:usetesting // The folder must be short so that the name can be long.
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	// The relative folder leaves the whole length limit to the name.
+	t.Chdir(root)
+	name := strings.Repeat("n", MaxUnixPathLen-1)
+	serveMessageAt(t, name, "long name")
+
+	conn, err := dialTrustedSocket(t.Context(), name)
+	require.NoError(t, err)
+	require.Equal(t, "long name", readSocketMessage(t, conn))
 }
 
 // serveSocketMessage sends message to each client of d.sock in a new private dir.
