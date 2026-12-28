@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -16,7 +17,8 @@ var ErrCommandUnavailable = errors.New("manual MCP command unavailable")
 // Command renders a manual user registration for POSIX shells and PowerShell.
 // Commands can contain credentials and must be handled like config files.
 // Codex's CLI cannot express literal HTTP headers or forward variables by
-// name, so non-empty Headers or EnvVars cause Command to return ErrCommandUnavailable.
+// name, so Command returns ErrCommandUnavailable for non-empty Headers, or when a
+// variable listed in EnvVars is set, even to an empty value.
 func Command(agent Agent, name string, server Server) (agenthook.Commands, error) {
 	entry, err := prepareConfig(agent, name, server)
 	if err != nil {
@@ -28,8 +30,8 @@ func Command(agent Agent, name string, server Server) (agenthook.Commands, error
 	allowed := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
 	if agent == AgentCodex {
 		allowed += ":@/."
-		if len(server.EnvVars) != 0 {
-			return agenthook.Commands{}, fmt.Errorf("codex mcp add cannot forward %s by name: %w", strings.Join(server.EnvVars, ", "), ErrCommandUnavailable)
+		if i := slices.IndexFunc(server.EnvVars, envSet); i >= 0 {
+			return agenthook.Commands{}, fmt.Errorf("codex mcp add cannot forward %s by name: %w", server.EnvVars[i], ErrCommandUnavailable)
 		}
 	}
 	if strings.ContainsFunc(name, func(r rune) bool { return !strings.ContainsRune(allowed, r) }) {
@@ -64,4 +66,9 @@ func Command(agent Agent, name string, server Server) (agenthook.Commands, error
 		args = append(args, server.Args...)
 	}
 	return agenthook.BuildCommand(string(agent), args...)
+}
+
+func envSet(name string) bool {
+	_, ok := os.LookupEnv(name)
+	return ok
 }
