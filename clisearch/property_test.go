@@ -1,16 +1,14 @@
+//go:build (linux && !android && (amd64 || arm64)) || (darwin && !ios && arm64) || (windows && (amd64 || arm64))
+
 package clisearch_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"math"
-	"math/rand"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"testing/quick"
 	"unicode"
 	"unicode/utf8"
 
@@ -19,88 +17,72 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/clisearch"
+	"hegel.dev/go/hegel"
 )
 
-// checkProperty runs f on n generated inputs. f reports failures through
-// testify and returns false to stop at the first counterexample.
-func checkProperty(t *testing.T, n int, f any) {
-	t.Helper()
-	require.NoError(t, quick.Check(f, &quick.Config{MaxCount: n}))
+// sizedBytes and sizedText draw the length first, because Hegel's own lengths
+// are mostly short. A failure still shrinks to the shortest value that causes it.
+func sizedBytes(maxSize int) hegel.Generator[[]byte] {
+	return hegel.Composite(func(tc hegel.TestCase) []byte {
+		size := hegel.Draw(tc, hegel.Integers(0, maxSize))
+		return hegel.Draw(tc, hegel.Binary(size, size))
+	})
 }
 
-// propertyQuery is arbitrary text, a sampled example or raw bytes. Samples
-// include blank text, which uniform generation almost never produces.
-type propertyQuery string
-
-func (propertyQuery) Generate(r *rand.Rand, size int) reflect.Value {
-	if r.Intn(2) == 0 {
-		raw := make([]byte, r.Intn(size+1))
-		r.Read(raw)
-		return reflect.ValueOf(propertyQuery(raw))
-	}
-	if r.Intn(2) == 0 {
-		samples := []string{"needle", "remove", "TICKET!", "migrat", "comment", "the and", "", " \t"}
-		return reflect.ValueOf(propertyQuery(samples[r.Intn(len(samples))]))
-	}
-	text, _ := quick.Value(reflect.TypeFor[string](), r)
-	return reflect.ValueOf(propertyQuery(text.String()))
+func sizedText(maxSize int) hegel.Generator[string] {
+	return hegel.Composite(func(tc hegel.TestCase) string {
+		size := hegel.Draw(tc, hegel.Integers(0, maxSize))
+		return hegel.Draw(tc, hegel.Text().MinSize(size).MaxSize(size))
+	})
 }
 
-// propertyLimit covers the full int domain but favors the accepted 1–20 range
-// and its boundaries. Uniform ints never land there.
-type propertyLimit int
-
-func (propertyLimit) Generate(r *rand.Rand, _ int) reflect.Value {
-	var limit int
-	switch r.Intn(4) {
-	case 0:
-		limit = []int{math.MinInt, -1, 0, 1, 19, 20, 21, math.MaxInt}[r.Intn(8)]
-	case 1:
-		limit = int(r.Uint64())
-	default:
-		limit = r.Intn(30) - 5
-	}
-	return reflect.ValueOf(propertyLimit(limit))
+// queries is arbitrary text, a sampled example or raw bytes. Samples include
+// blank text, which arbitrary text almost never produces.
+func queries() hegel.Generator[string] {
+	raw := hegel.Map(sizedBytes(50), func(b []byte) string { return string(b) })
+	samples := hegel.SampledFrom([]string{"needle", "remove", "TICKET!", "migrat", "comment", "the and", "", " \t"})
+	return hegel.OneOf(samples, sizedText(49), raw, raw)
 }
 
-// propertyLetters is a non-empty run of non-ASCII Unicode letters.
-type propertyLetters []string
+// limits covers the full int domain but favors the accepted 1–20 range and its
+// boundaries.
+func limits() hegel.Generator[int] {
+	near := hegel.Integers(-5, 24)
+	return hegel.OneOf(
+		near, near,
+		hegel.SampledFrom([]int{math.MinInt, -1, 0, 1, 19, 20, 21, math.MaxInt}),
+		hegel.Integers(math.MinInt, math.MaxInt),
+	)
+}
 
-func propertyLetter(r *rand.Rand) string {
-	for {
-		if c := rune(128 + r.Intn(unicode.MaxRune-127)); unicode.IsLetter(c) {
-			return string(c)
+// nonASCIILetters lists every letter outside ASCII that this Go version knows.
+func nonASCIILetters() []string {
+	var letters []string
+	for c := rune(utf8.RuneSelf); c <= unicode.MaxRune; c++ {
+		if unicode.IsLetter(c) {
+			letters = append(letters, string(c))
 		}
 	}
+	return letters
 }
 
-func (propertyLetters) Generate(r *rand.Rand, size int) reflect.Value {
-	letters := make(propertyLetters, 1+r.Intn(size))
-	for i := range letters {
-		letters[i] = propertyLetter(r)
+// drawPermutation returns a permutation of [0, n). Zero draws keep the order,
+// so a failure shrinks to the fewest swaps that still cause it.
+func drawPermutation(tc hegel.TestCase, n int) []int {
+	order := make([]int, n)
+	for i := range order {
+		order[i] = i
 	}
-	return reflect.ValueOf(letters)
-}
-
-func propertyTree() *cobra.Command {
-	root := &cobra.Command{Use: "tool"}
-	for i := range 30 {
-		cmd := runnable(fmt.Sprintf("item%02d", i), "needle comment details")
-		if i%3 == 0 {
-			cmd.Aliases = []string{"remove"}
-		}
-		if i%5 == 0 {
-			clisearch.SetKeywords(cmd, "issue", "migrate")
-		}
-		cmd.Flags().Bool("all", false, "include every record")
-		root.AddCommand(cmd)
+	for i := n - 1; i > 0; i-- {
+		j := i - hegel.Draw(tc, hegel.Integers(0, i))
+		order[i], order[j] = order[j], order[i]
 	}
-	return root
+	return order
 }
 
 func TestCommandSearchAgreementProperty(t *testing.T) {
-	checkProperty(t, 2000, func(generated propertyQuery, generatedLimit propertyLimit) bool {
-		query, limit := string(generated), int(generatedLimit)
+	hegel.Test(t, func(ht *hegel.T) {
+		query, limit := hegel.Draw(ht, queries()), hegel.Draw(ht, limits())
 		root := commandTree()
 		root.SilenceErrors = true
 		root.SilenceUsage = true
@@ -116,44 +98,19 @@ func TestCommandSearchAgreementProperty(t *testing.T) {
 		}
 		root.AddCommand(clisearch.NewCommand(root, opts))
 		root.SetArgs([]string{"cli", "search", fmt.Sprintf("--limit=%d", limit), "--", query})
-		err := root.ExecuteContext(t.Context())
+		err := root.ExecuteContext(ht.Context())
 		if strings.TrimSpace(query) == "" || limit < 1 || limit > 20 {
-			return assert.ErrorIs(t, err, sentinel)
+			require.ErrorIs(ht, err, sentinel)
+			return
 		}
-		return assert.NoError(t, err) &&
-			assert.Equal(t, clisearch.Response{Query: query, Results: clisearch.Search(root, query, limit, opts)}, got)
-	})
-}
-
-func BenchmarkSearch(b *testing.B) {
-	root := &cobra.Command{Use: "tool"}
-	for i := range 500 {
-		cmd := runnable(fmt.Sprintf("record%03d", i), "Search archived records by author and date")
-		cmd.Flags().String("author", "", "filter by author name")
-		cmd.Flags().String("since", "", "include records after date")
-		if i%10 == 0 {
-			clisearch.SetKeywords(cmd, "find history lookup")
-		}
-		root.AddCommand(cmd)
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		clisearch.Search(root, "find records by author", 5, clisearch.Options{})
-	}
-}
-
-func TestTypicalTextSize(t *testing.T) {
-	root := propertyTree()
-	var output bytes.Buffer
-	root.SetOut(&output)
-	require.NoError(t, clisearch.RenderText(root, clisearch.Response{Query: "comment", Results: clisearch.Search(root, "comment", 5, clisearch.Options{})}))
-	assert.Less(t, output.Len(), 1024)
-	t.Logf("five results and hint: %d bytes", output.Len())
+		require.NoError(ht, err)
+		assert.Equal(ht, clisearch.Response{Query: query, Results: clisearch.Search(root, query, limit, opts)}, got)
+	}, hegel.WithTestCases(2000))
 }
 
 func TestSearchSparseFieldProperty(t *testing.T) {
-	checkProperty(t, 1000, func(n uint16) bool {
-		count := int(n % 501)
+	hegel.Test(t, func(ht *hegel.T) {
+		count := hegel.Draw(ht, hegel.Integers(0, 500))
 		root := &cobra.Command{Use: "tool"}
 		keyword := runnable("target", "")
 		clisearch.SetKeywords(keyword, "needle")
@@ -162,13 +119,14 @@ func TestSearchSparseFieldProperty(t *testing.T) {
 			root.AddCommand(runnable(fmt.Sprintf("extra%d", i), "unrelated"))
 		}
 		got := clisearch.Search(root, "needle", 20, clisearch.Options{})
-		return assert.Len(t, got, 2) && assert.Equal(t, "tool target", got[0].Command)
-	})
+		require.Len(ht, got, 2)
+		assert.Equal(ht, "tool target", got[0].Command)
+	}, hegel.WithTestCases(1000))
 }
 
 func TestSearchCandidatePriorityProperty(t *testing.T) {
-	checkProperty(t, 1000, func(n uint8) bool {
-		count := int(n % 101)
+	hegel.Test(t, func(ht *hegel.T) {
+		count := hegel.Draw(ht, hegel.Integers(0, 100))
 		root := &cobra.Command{Use: "tool"}
 		root.AddCommand(runnable("exact", "quartz"), runnable("synonym", "zephyr"), runnable("prefix", "quartzen"), runnable("synprefix", "zephyren"))
 		for i := range count {
@@ -176,21 +134,26 @@ func TestSearchCandidatePriorityProperty(t *testing.T) {
 		}
 		got := clisearch.Search(root, "quartz", 20, clisearch.Options{Synonyms: map[string][]string{"quartz": {"zephyr"}}})
 		// Exact evidence must remain ahead even when expansions are rarer.
-		return assert.NotEmpty(t, got) && assert.Equal(t, "tool exact", got[0].Command)
-	})
+		require.NotEmpty(ht, got)
+		assert.Equal(ht, "tool exact", got[0].Command)
+	}, hegel.WithTestCases(1000))
 }
 
 func TestSearchArbitraryBytesKnownHitProperty(t *testing.T) {
 	root := &cobra.Command{Use: "tool"}
 	root.AddCommand(runnable("target", "quartz"))
-	checkProperty(t, 2000, func(raw []byte) bool {
+	hegel.Test(t, func(ht *hegel.T) {
+		raw := hegel.Draw(ht, sizedBytes(49))
 		got := clisearch.Search(root, string(raw)+" quartz", 5, clisearch.Options{})
-		return assert.Len(t, got, 1) && assert.Equal(t, "tool target", got[0].Command)
-	})
+		require.Len(ht, got, 1)
+		assert.Equal(ht, "tool target", got[0].Command)
+	}, hegel.WithTestCases(2000))
 }
 
 func TestSearchNormalizedFlagShadowProperty(t *testing.T) {
-	checkProperty(t, 1000, func(depth uint8, hidden, warm bool) bool {
+	hegel.Test(t, func(ht *hegel.T) {
+		depth := hegel.Draw(ht, hegel.Integers(0, 2))
+		hidden, warm := hegel.Draw(ht, hegel.Booleans()), hegel.Draw(ht, hegel.Booleans())
 		root := &cobra.Command{Use: "tool"}
 		armed := false
 		root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
@@ -205,25 +168,26 @@ func TestSearchNormalizedFlagShadowProperty(t *testing.T) {
 		leaf := runnable("leaf", "")
 		group.AddCommand(leaf)
 		sets := []*pflag.FlagSet{leaf.Flags(), leaf.PersistentFlags(), group.PersistentFlags()}
-		set := sets[depth%3]
+		set := sets[depth]
 		set.String("output_format", "", "localneedle")
 		if hidden {
-			require.NoError(t, set.MarkHidden("output_format"))
+			require.NoError(ht, set.MarkHidden("output_format"))
 		} else {
-			require.NoError(t, set.MarkDeprecated("output_format", "obsolete"))
+			require.NoError(ht, set.MarkDeprecated("output_format", "obsolete"))
 		}
 		if warm {
-			require.NoError(t, leaf.ParseFlags(nil))
+			require.NoError(ht, leaf.ParseFlags(nil))
 		}
 		// Arm the trap after fixture construction and optional Cobra warmup.
 		armed = true
-		return assert.Empty(t, clisearch.Search(root, "ancestorneedle", 20, clisearch.Options{}))
-	})
+		assert.Empty(ht, clisearch.Search(root, "ancestorneedle", 20, clisearch.Options{}))
+	}, hegel.WithTestCases(1000))
 }
 
 func TestSearchAlternativesDoNotAccumulateProperty(t *testing.T) {
-	checkProperty(t, 2000, func(seed uint, n uint8) bool {
-		count := 2 + int(n%4)
+	hegel.Test(t, func(ht *hegel.T) {
+		seed := hegel.Draw(ht, hegel.Integers[uint](0, math.MaxUint))
+		count := hegel.Draw(ht, hegel.Integers(2, 5))
 		query := fmt.Sprintf("target%d", seed)
 		alternatives := make([]string, count)
 		for i := range alternatives {
@@ -236,8 +200,8 @@ func TestSearchAlternativesDoNotAccumulateProperty(t *testing.T) {
 			runnable("multiple", strings.Join(alternatives, " ")),
 		)
 		got := clisearch.Search(root, query, 20, clisearch.Options{Synonyms: map[string][]string{query: alternatives}})
-		return assert.Equal(t, []string{"tool exact", "tool single", "tool multiple"}, paths(got))
-	})
+		assert.Equal(ht, []string{"tool exact", "tool single", "tool multiple"}, paths(got))
+	}, hegel.WithTestCases(2000))
 }
 
 func TestSearchInsertionOrderProperty(t *testing.T) {
@@ -245,8 +209,9 @@ func TestSearchInsertionOrderProperty(t *testing.T) {
 	sorting := cobra.EnableCommandSorting
 	cobra.EnableCommandSorting = false
 	t.Cleanup(func() { cobra.EnableCommandSorting = sorting })
-	checkProperty(t, 2000, func(n uint8, seed uint, permutation int64) bool {
-		count := 4 + int(n%37)
+	hegel.Test(t, func(ht *hegel.T) {
+		count := hegel.Draw(ht, hegel.Integers(4, 40))
+		seed := hegel.Draw(ht, hegel.Integers[uint](0, math.MaxUint))
 		term := fmt.Sprintf("needle%d", seed)
 		summaries := make([]string, count)
 		for i := range summaries {
@@ -262,16 +227,17 @@ func TestSearchInsertionOrderProperty(t *testing.T) {
 			}
 			return root
 		}
-		r := rand.New(rand.NewSource(permutation))
-		a := clisearch.Search(build(r.Perm(count)), term, 20, clisearch.Options{})
-		b := clisearch.Search(build(r.Perm(count)), term, 20, clisearch.Options{})
-		return assert.Len(t, a, min(count, 20)) && assert.Equal(t, a, b)
-	})
+		a := clisearch.Search(build(drawPermutation(ht, count)), term, 20, clisearch.Options{})
+		b := clisearch.Search(build(drawPermutation(ht, count)), term, 20, clisearch.Options{})
+		assert.Len(ht, a, min(count, 20))
+		assert.Equal(ht, a, b)
+	}, hegel.WithTestCases(2000))
 }
 
 func TestSearchQueryOrderDoesNotChangeRankingProperty(t *testing.T) {
-	checkProperty(t, 2000, func(seed uint, n, repeat uint8, permutation int64) bool {
-		count := 2 + int(n%4)
+	hegel.Test(t, func(ht *hegel.T) {
+		seed := hegel.Draw(ht, hegel.Integers[uint](0, math.MaxUint))
+		count := hegel.Draw(ht, hegel.Integers(2, 5))
 		terms := make([]string, count)
 		for i := range terms {
 			terms[i] = fmt.Sprintf("term%dq%d", seed, i)
@@ -283,22 +249,25 @@ func TestSearchQueryOrderDoesNotChangeRankingProperty(t *testing.T) {
 		}
 		forward := clisearch.Search(root, strings.Join(terms, " "), 20, clisearch.Options{})
 		// Different punctuation/case still denotes the same normalized terms.
-		reordered := append(slices.Clone(terms), terms[int(repeat)%count])
+		reordered := append(slices.Clone(terms), terms[hegel.Draw(ht, hegel.Integers(0, count-1))])
 		slices.Reverse(reordered)
 		reverse := clisearch.Search(root, strings.ToUpper(strings.Join(reordered, "! ")), 20, clisearch.Options{})
 		permuted := make([]string, len(reordered))
-		for i, j := range rand.New(rand.NewSource(permutation)).Perm(len(reordered)) {
+		for i, j := range drawPermutation(ht, len(reordered)) {
 			permuted[i] = reordered[j]
 		}
 		shuffled := clisearch.Search(root, strings.Join(permuted, " "), 20, clisearch.Options{})
-		return assert.Len(t, forward, len(terms)+1) && assert.Equal(t, "tool both", forward[0].Command) &&
-			assert.Equal(t, forward, reverse) && assert.Equal(t, forward, shuffled)
-	})
+		require.Len(ht, forward, len(terms)+1)
+		assert.Equal(ht, "tool both", forward[0].Command)
+		assert.Equal(ht, forward, reverse)
+		assert.Equal(ht, forward, shuffled)
+	}, hegel.WithTestCases(2000))
 }
 
 func TestSearchRepeatedQueryTermsDoNotChangeRankingProperty(t *testing.T) {
-	checkProperty(t, 2000, func(seed uint, n uint8) bool {
-		repeats := 2 + int(n%4)
+	hegel.Test(t, func(ht *hegel.T) {
+		seed := hegel.Draw(ht, hegel.Integers[uint](0, math.MaxUint))
+		repeats := hegel.Draw(ht, hegel.Integers(2, 5))
 		first := fmt.Sprintf("first%d", seed)
 		second := fmt.Sprintf("second%d", seed)
 		root := &cobra.Command{Use: "tool"}
@@ -306,22 +275,27 @@ func TestSearchRepeatedQueryTermsDoNotChangeRankingProperty(t *testing.T) {
 
 		got := clisearch.Search(root, first+" "+second, 5, clisearch.Options{})
 		repeated := clisearch.Search(root, strings.Repeat(first+" ", repeats)+second, 5, clisearch.Options{})
-		return assert.Len(t, got, 2) && assert.Equal(t, "tool repeated", got[0].Command) && assert.Equal(t, got, repeated)
-	})
+		require.Len(ht, got, 2)
+		assert.Equal(ht, "tool repeated", got[0].Command)
+		assert.Equal(ht, got, repeated)
+	}, hegel.WithTestCases(2000))
 }
 
 func TestSearchUnicodePrefixProperty(t *testing.T) {
-	checkProperty(t, 2000, func(letters propertyLetters, seed int64) bool {
-		prefix := strings.Join(letters, "")
-		word := prefix + propertyLetter(rand.New(rand.NewSource(seed)))
+	letter := hegel.SampledFrom(nonASCIILetters())
+	hegel.Test(t, func(ht *hegel.T) {
+		size := hegel.Draw(ht, hegel.Integers(1, 50))
+		prefix := strings.Join(hegel.Draw(ht, hegel.Lists(letter).MinSize(size).MaxSize(size)), "")
+		word := prefix + hegel.Draw(ht, letter)
 		root := &cobra.Command{Use: "tool"}
 		root.AddCommand(runnable("one", word))
 		got := clisearch.Search(root, prefix, 20, clisearch.Options{})
 		if utf8.RuneCountInString(prefix) < 3 {
-			return assert.Empty(t, got)
+			assert.Empty(ht, got)
+			return
 		}
-		return assert.Equal(t, []clisearch.Result{{Command: "tool one", Summary: word, Usage: "tool one"}}, got)
-	})
+		assert.Equal(ht, []clisearch.Result{{Command: "tool one", Summary: word, Usage: "tool one"}}, got)
+	}, hegel.WithTestCases(2000))
 }
 
 type failAtWriter struct {
@@ -338,9 +312,9 @@ func (w *failAtWriter) Write(p []byte) (int, error) {
 }
 
 func TestRenderTextErrorIdentityProperty(t *testing.T) {
-	checkProperty(t, 1000, func(n, failAt uint8) bool {
-		count := int(n % 21)
-		at := int(failAt) % (count + 1)
+	hegel.Test(t, func(ht *hegel.T) {
+		count := hegel.Draw(ht, hegel.Integers(0, 20))
+		at := hegel.Draw(ht, hegel.Integers(0, count))
 		root := &cobra.Command{Use: "tool"}
 		sentinel := errors.New("writer failure")
 		root.SetOut(&failAtWriter{remaining: at, err: sentinel})
@@ -348,6 +322,6 @@ func TestRenderTextErrorIdentityProperty(t *testing.T) {
 		for i := range response.Results {
 			response.Results[i] = clisearch.Result{Command: fmt.Sprintf("tool item%d", i), Summary: "quartz"}
 		}
-		return assert.ErrorIs(t, clisearch.RenderText(root, response), sentinel)
-	})
+		assert.ErrorIs(ht, clisearch.RenderText(root, response), sentinel)
+	}, hegel.WithTestCases(1000))
 }

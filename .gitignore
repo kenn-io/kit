@@ -5,3 +5,6 @@
 /gotestsum/
 /go.work
 /go.work.sum
+
+# Hegel property test failure databases
+.hegel/

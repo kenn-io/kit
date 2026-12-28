@@ -66,9 +66,9 @@ require (
 	golang.org/x/tools v0.54.0
 	google.golang.org/api v0.319.0
 	gopkg.in/yaml.v3 v3.0.1
+	hegel.dev/go/hegel v0.11.2
 	modernc.org/sqlite v1.64.0
 	mvdan.cc/sh/v3 v3.15.0
-	pgregory.net/rapid v1.3.0
 )
 
 require (
@@ -206,3 +206,8 @@ tool (
 	go.uber.org/nilaway/cmd/nilaway
 	gotest.tools/gotestsum
 )
+
+// Only property tests use Hegel, but it requires this purego pre-release, which
+// kit's consumers would then get too. Excluding it keeps the stable version.
+// Remove this once a Hegel release requires only a stable purego.
+exclude github.com/ebitengine/purego v0.12.0-alpha.1.0.20261015130536-d456b1bb95e8

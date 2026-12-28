@@ -15,5 +15,5 @@
   check ports.
 - Origin intentionally checks only scheme/hostname presence. Keep its behavior
   separate from full endpoint validation.
-- Property tests use rapid in `property_test.go`; keep them in this package
+- Property tests use Hegel in `property_test.go`; keep them in this package
   so the regular test run covers them.

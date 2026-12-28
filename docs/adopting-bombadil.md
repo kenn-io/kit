@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting Bombadil for UI property tests"
 description: "Add bounded, isolated browser property testing to Kenn applications without replacing deterministic regression tests."
-generated: { by: claude-code/claude-opus-5.5, at: "2026-11-29T13:25:32Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-28T18:28:57Z" }
 ---
 
 # Adopting Bombadil for UI property tests
@@ -13,7 +13,7 @@ that have a browser UI, alongside the unit and integration tests that exercise
 their Go packages. Kit itself has no application UI to explore, so this guide
 adds no browser dependency to Kit's Go module or default test targets.
 
-This is a different layer from Go property testing with Rapid. Bombadil
+This is a different layer from Go property testing with Hegel. Bombadil
 is useful for finding unexpected navigation, input and viewport interactions;
 it does not prove that every workflow works or that a layout matches a design.
 Keep deterministic regressions, accessibility checks and visual comparisons.

@@ -100,6 +100,11 @@ provider workflows to this repo unless the package already owns that concern.
   local helpers, name them `assert := assert.New(t)` or
   `require := require.New(t)`.
 - Prefer table tests when they make input and expected behavior clearer.
+- Write property tests with Hegel (`hegel.dev/go/hegel`), not Rapid,
+  `testing/quick`, or a seeded `math/rand` loop. Native `Fuzz*` targets stay for
+  coverage-guided byte input. Hegel has no engine for some platforms, such as
+  Intel Macs, so put properties in files with the build constraint used by
+  `pack/property_test.go` and keep deterministic tests out of those files.
 - Use `t.TempDir()` for files created by tests unless the test specifically
   needs a fixed OS temp path to exercise permissions or runtime-dir behavior.
 - Stop a worker, watcher, or server and wait for it to exit in a `t.Cleanup`
