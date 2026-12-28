@@ -1,7 +1,7 @@
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
 # faster engine. Each fastgcl release supports exactly one golangci-lint version,
 # so update both together.
-FASTGCL_VERSION := v0.0.5
+FASTGCL_VERSION := v0.0.6
 CUSTOM_GCL_DIR ?= .
 CUSTOM_GCL := $(CUSTOM_GCL_DIR)/custom-gcl
 
