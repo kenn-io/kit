@@ -23,9 +23,13 @@ func dialTrustedSocket(ctx context.Context, address string) (net.Conn, error) {
 	}
 	defer func() { _ = dir.Close() }()
 	conn, err := dialInFolder(ctx, dir, name)
+	if err == nil {
+		return conn, nil
+	}
 	if opErr, ok := errors.AsType[*net.OpError](err); ok {
 		// Report the caller's address in place of the one used to connect.
 		opErr.Addr = &net.UnixAddr{Name: address, Net: NetworkUnix}
+		return nil, err
 	}
-	return conn, err
+	return nil, fmt.Errorf("connect to daemon socket %s: %w", address, err)
 }

@@ -42,9 +42,27 @@ func FinalPath(handle windows.Handle) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	final := windows.UTF16ToString(buf[:n])
-	if rest, ok := strings.CutPrefix(final, `\\?\UNC\`); ok {
-		return `\\` + rest, nil
+	return trimExtended(windows.UTF16ToString(buf[:n])), nil
+}
+
+// Short returns path with each component replaced by its 8.3 short name. A
+// component keeps its long name if the volume stores no short one.
+func Short(path string) (string, error) {
+	path16, err := UTF16Ptr(path)
+	if err != nil {
+		return "", &fs.PathError{Op: "shortpath", Path: path, Err: err}
 	}
-	return strings.TrimPrefix(final, `\\?\`), nil
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetShortPathName(path16, &buf[0], uint32(len(buf)))
+	if err != nil {
+		return "", &fs.PathError{Op: "shortpath", Path: path, Err: err}
+	}
+	return trimExtended(windows.UTF16ToString(buf[:n])), nil
+}
+
+func trimExtended(path string) string {
+	if rest, ok := strings.CutPrefix(path, `\\?\UNC\`); ok {
+		return `\\` + rest
+	}
+	return strings.TrimPrefix(path, `\\?\`)
 }

@@ -4,6 +4,7 @@ package safefileio
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 )
 

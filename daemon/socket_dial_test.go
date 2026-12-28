@@ -51,11 +51,34 @@ func TestDialInFolderStaysInCheckedFolder(t *testing.T) {
 	require.Equal(t, "real", readSocketMessage(t, conn))
 }
 
+func TestDialTrustedSocketResolvesParentAfterLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows removes link/.. from a path before it opens the path")
+	}
+	root, err := os.MkdirTemp("", "kit-sock-") //nolint:usetesting // t.TempDir can be too long for a socket path.
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	beside, target := filepath.Join(root, "beside"), filepath.Join(root, "target")
+	serveSocketMessage(t, beside, "beside the link")
+	serveSocketMessage(t, target, "beside the target")
+	require.NoError(t, os.Mkdir(filepath.Join(target, "run"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(target, "run"), filepath.Join(beside, "link")))
+
+	conn, err := dialTrustedSocket(t.Context(), filepath.Join(beside, "link")+"/../d.sock")
+	require.NoError(t, err)
+	require.Equal(t, "beside the target", readSocketMessage(t, conn))
+}
+
 // serveSocketMessage sends message to each client of d.sock in a new private dir.
 func serveSocketMessage(t *testing.T, dir, message string) {
 	t.Helper()
 	require.NoError(t, safefileio.EnsurePrivateDir(dir))
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), NetworkUnix, filepath.Join(dir, "d.sock"))
+	serveMessageAt(t, filepath.Join(dir, "d.sock"), message)
+}
+
+func serveMessageAt(t *testing.T, address, message string) {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), NetworkUnix, address)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
