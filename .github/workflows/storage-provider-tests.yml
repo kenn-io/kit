@@ -37,13 +37,13 @@ jobs:
           cache: true
 
       - name: Sign in to Google Cloud
-        uses: google-github-actions/auth@v3.0.0
+        uses: google-github-actions/auth@v3.1.0
         with:
           workload_identity_provider: ${{ vars.STORAGE_TESTS_GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.STORAGE_TESTS_GCP_SERVICE_ACCOUNT }}
 
       - name: Sign in to AWS
-        uses: aws-actions/configure-aws-credentials@v6.3.2
+        uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           role-to-assume: ${{ vars.STORAGE_TESTS_AWS_ROLE_ARN }}
           aws-region: ${{ vars.STORAGE_TESTS_AWS_REGION }}
