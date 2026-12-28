@@ -5,8 +5,7 @@
 // Hugging Face cache (at install for Nomic, Granite 30M, and Nemotron 3.5 8B
 // when selected, or on first use for other models) or loaded directly from a
 // local GGUF file or Ollama store. Face models use pinned ONNX downloads.
-// Kennembed stores the pinned GLM-OCR files in DataDir/glm-ocr.
-// Install and Endpoint keep search and image chat GGUF snapshots in DataDir/hf,
+// Install and Endpoint keep search and image chat GGUFs in DataDir/hf,
 // including snapshots from the default Hugging Face cache. A server run
 // by hand uses that cache unless given Installation.Environ or an explicit
 // LLAMA_CACHE, HF_HUB_CACHE, HUGGINGFACE_HUB_CACHE, or HF_HOME.

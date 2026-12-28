@@ -10,11 +10,7 @@
 - Rename `DataDir/not-search` when `hasPooling` can recognize more models so it rechecks files it previously rejected.
 - Download into the default cache first so older servers can read the model, then retain it and verify it in `DataDir/hf` unless a folder override applies.
 - Pass `Granite30MModel` explicitly in Kenn apps.
-- Prefetch the default text model for an empty selector, a `nomic-embed-text*` alias, or `embedassets.DefaultTextHFRef`, and prefetch explicitly selected `VisionModel`, `OCRModel`, and `textinfo.go` models.
-  Skip `LLAMA_ARG_OFFLINE` and `SourceDir` installs and other references whose download sizes llama.cpp can't report.
-  Run the installed `kennembed --resolve-model <ref>` under the caller's context, checking with `--offline` first and calling `Confirm` before downloading.
-  Count the same models in `Inspect`, treating a timed-out check as missing.
-  Return exit status 2 from either check as a usage or configuration error.
+- `Install` prefetches the built-in default text model (`embedassets.DefaultTextHFRef`) when `InstallOptions.Model` is empty, a `nomic-embed-text*` alias, or that reference, by running the installed `kennembed --resolve-model <ref>` subprocess under the caller's context, also prefetching the explicitly selected `VisionModel` or `OCRModel` and models in the `textinfo.go` table with their known download sizes, and skipping other models, `LLAMA_ARG_OFFLINE` offline installs, and `SourceDir` installs. It checks `--resolve-model <ref> --offline` first so already-cached installs stay offline, and confirms with `Confirm` before any network download. Other Hugging Face references are not prefetched: llama.cpp's download plan has no file sizes, so `Confirm` could not be told their size; they download on first use. `Inspect` counts a model exactly when `Install` would confirm it, except that a model check that times out counts the model as missing. Exit status 2 from the check is a kennembed usage or config error, which both return.
 - When updating Kennembed, match `OCRRevision` and `ocrModelDownloadBytes` to the pinned reader and projector in its `embedserver/reader.go`.
 - Set `Status.Installed` when `Inspect` finds a usable server and the required model files, even if an upgrade is available.
   Keep content verification in `Install`.
