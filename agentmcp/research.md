@@ -2,7 +2,7 @@
 type: Explanation
 title: "MCP registration research"
 description: "Research on MCP server registration formats and discovery across agent tools."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-26T15:22:11Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-28T08:14:55Z" }
 ---
 
 # MCP registration research
@@ -202,3 +202,17 @@ hyphens; Codex also accepts `.`, `:`, `@`, and `/`. Codex 0.166.0's `mcp add`
 has no arbitrary-header flag, so literal headers return a renderer error. These
 limits don't apply to config writing or native checks. Command strings can
 contain credentials and need the same care as config files.
+
+`Server.EnvVars` becomes Codex's
+[`env_vars`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/config/src/mcp_types.rs#L101-L110),
+which names variables Codex passes from its own environment to a stdio command.
+Each entry is a name or a table with `name` and an optional `source`. The merge
+keeps the user's entries in order and appends only names that neither form
+already lists, so a user's `source` survives. Names the app stops supplying stay
+until removed. `codex mcp add` has no flag for these names and
+[writes an empty list](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/cli/src/mcp_cmd.rs#L319-L330),
+so for Codex `Command` returns `ErrCommandUnavailable` when any variable in
+`EnvVars` is set in the environment, even to an empty string: the printed
+command would drop it. When none is set, `Command` prints the command, and a
+server added with it forwards none of these variables, even if one is set later.
+Other agents ignore `EnvVars`.

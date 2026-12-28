@@ -48,6 +48,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestMarshalConfig(t *testing.T) {
+	forward := agentmcp.Server{Command: "app", EnvVars: []string{"EXAMPLE_TOKEN", "EXAMPLE_HOME"}}
 	stdio := agentmcp.Server{Command: `C:\Program Files\example.exe`, Args: []string{"mcp", "--vault", `C:\Data Files\vault`}, Env: map[string]string{"EXAMPLE_HOME": `C:\Data Files\vault`}}
 	headers := map[string]string{"X-Client": "example"}
 	http := agentmcp.Server{URL: "https://example.com/mcp", Headers: headers, BearerTokenEnvVar: "EXAMPLE_TOKEN"}
@@ -57,6 +58,8 @@ func TestMarshalConfig(t *testing.T) {
 		server              agentmcp.Server
 	}{
 		{"codex stdio", "mcp_servers", `{"command":"C:\\Program Files\\example.exe","args":["mcp","--vault","C:\\Data Files\\vault"],"env":{"EXAMPLE_HOME":"C:\\Data Files\\vault"}}`, agentmcp.AgentCodex, stdio},
+		{"codex env vars", "mcp_servers", `{"command":"app","env_vars":["EXAMPLE_TOKEN","EXAMPLE_HOME"]}`, agentmcp.AgentCodex, forward},
+		{"claude ignores env vars", "mcpServers", `{"command":"app","type":"stdio"}`, agentmcp.AgentClaude, forward},
 		{"claude http", "mcpServers", `{"type":"http","url":"https://example.com/mcp","headers":{"X-Client":"example","Authorization":"Bearer ${EXAMPLE_TOKEN}"}}`, agentmcp.AgentClaude, http},
 		{"codex http", "mcp_servers", `{"url":"https://example.com/mcp","http_headers":{"X-Client":"example"},"bearer_token_env_var":"EXAMPLE_TOKEN"}`, agentmcp.AgentCodex, http},
 		{"claude bearer only", "mcpServers", `{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${EXAMPLE_TOKEN}"}}`, agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "EXAMPLE_TOKEN"}},
@@ -104,6 +107,9 @@ func TestMarshalConfigInvalid(t *testing.T) {
 		server      agentmcp.Server
 	}{
 		{"unknown agent", "example", "unknown", agentmcp.Server{Command: "example"}},
+		{"empty env name", "example", agentmcp.AgentCodex, agentmcp.Server{Command: "app", EnvVars: []string{""}}},
+		{"invalid env name", "example", agentmcp.AgentCodex, agentmcp.Server{Command: "app", EnvVars: []string{"TOKEN=value"}}},
+		{"remote env vars", "example", agentmcp.AgentCodex, agentmcp.Server{URL: "https://example.com", EnvVars: []string{"TOKEN"}}},
 		{"empty name", " ", agentmcp.AgentClaude, agentmcp.Server{Command: "example"}},
 		{"stdio bearer", "example", agentmcp.AgentClaude, agentmcp.Server{Command: "example", BearerTokenEnvVar: "TOKEN"}},
 		{"invalid bearer name", "example", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "TOKEN:-literal-secret"}},

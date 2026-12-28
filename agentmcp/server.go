@@ -22,7 +22,7 @@ const (
 // Server describes a stdio command or remote endpoint. With no Transport,
 // URL selects streamable HTTP and Command selects stdio. Use TransportSSE
 // explicitly for SSE endpoints; this package never guesses from a URL suffix.
-// Command, Args, and Env belong to stdio; URL and Headers belong to HTTP.
+// Command, Args, Env, and EnvVars belong to stdio; URL and Headers belong to HTTP.
 // Gemini CLI and Qwen Code expand $NAME in Args, Env, and Headers, so their
 // profiles refuse that form. ${NAME} is a reference: most clients replace it
 // with the environment variable, so it cannot be passed as literal text.
@@ -33,6 +33,9 @@ type Server struct {
 	Env       map[string]string
 	URL       string
 	Headers   map[string]string
+	// EnvVars names variables Codex passes to the command when set.
+	// List names even when unset. Other agents ignore them.
+	EnvVars []string
 	// BearerTokenEnvVar references a client environment variable for Claude or
 	// Codex remote servers. It cannot accompany an Authorization header.
 	// Names must match [A-Za-z_][A-Za-z0-9_]*.
@@ -43,7 +46,7 @@ type Server struct {
 	PreviousBearerTokenEnvVar string
 }
 
-var bearerEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func validateURL(value string) error {
 	u, err := url.Parse(value)
@@ -79,7 +82,7 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		}
 	}
 	for _, name := range []string{server.BearerTokenEnvVar, server.PreviousBearerTokenEnvVar} {
-		if name != "" && !bearerEnvName.MatchString(name) {
+		if name != "" && !envName.MatchString(name) {
 			return nil, errors.New("MCP bearer token environment variable must be a valid identifier")
 		}
 	}
@@ -100,7 +103,7 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		if transport == TransportStdio {
 			return nil, errors.New("MCP stdio server cannot include a URL")
 		}
-		if server.Command != "" || len(server.Args) != 0 || len(server.Env) != 0 {
+		if server.Command != "" || len(server.Args) != 0 || len(server.Env) != 0 || len(server.EnvVars) != 0 {
 			return nil, errors.New("MCP HTTP server cannot include stdio fields")
 		}
 		if err := validateURL(server.URL); err != nil {
@@ -155,6 +158,14 @@ func (server Server) native(agent Agent) (map[string]any, error) {
 		}
 		if len(server.Env) != 0 {
 			entry["env"] = server.Env
+		}
+		for _, name := range server.EnvVars {
+			if !envName.MatchString(name) {
+				return nil, errors.New("MCP environment variable must be a valid identifier")
+			}
+		}
+		if agent == AgentCodex && len(server.EnvVars) != 0 {
+			entry["env_vars"] = server.EnvVars
 		}
 		if agent == AgentClaude || agent == AgentDroid {
 			entry["type"] = "stdio"
@@ -267,5 +278,5 @@ func isPureEnvRef(value string) bool {
 	if !strings.HasPrefix(rest, "${") || !strings.HasSuffix(rest, "}") {
 		return false
 	}
-	return bearerEnvName.MatchString(rest[2 : len(rest)-1])
+	return envName.MatchString(rest[2 : len(rest)-1])
 }

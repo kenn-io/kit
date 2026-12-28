@@ -2,6 +2,7 @@ package agentmcp_test
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"runtime"
 	"testing"
@@ -12,6 +13,31 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/agentmcp"
 )
+
+func TestCommandEnvVars(t *testing.T) {
+	server := agentmcp.Server{Command: "app", EnvVars: []string{"EXAMPLE_TOKEN", "EXAMPLE_HOME"}}
+	for _, key := range server.EnvVars {
+		t.Setenv(key, "")
+		require.NoError(t, os.Unsetenv(key))
+	}
+	t.Run("unset", func(t *testing.T) {
+		command, err := agentmcp.Command(agentmcp.AgentCodex, "example", server)
+		require.NoError(t, err)
+		argv, err := shlex.Split(command.POSIX)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"codex", "mcp", "add", "--", "example", "app"}, argv)
+	})
+	for _, value := range []string{"secret", ""} {
+		t.Setenv("EXAMPLE_HOME", value)
+		_, err := agentmcp.Command(agentmcp.AgentCodex, "example", server)
+		require.ErrorIs(t, err, agentmcp.ErrCommandUnavailable)
+		assert.NotContains(t, err.Error(), "EXAMPLE_TOKEN")
+		assert.NotContains(t, err.Error(), "secret")
+		require.ErrorContains(t, err, "EXAMPLE_HOME")
+	}
+	_, err := agentmcp.Command(agentmcp.AgentClaude, "example", server)
+	require.NoError(t, err)
+}
 
 func TestCommand(t *testing.T) {
 	for _, tc := range []struct {
