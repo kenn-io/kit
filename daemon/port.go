@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -14,8 +12,10 @@ import (
 
 // ListenWithSavedPort listens on a TCP address. For port zero, it tries the
 // port saved in portFile, then asks the OS for a free port if the saved port
-// is missing, invalid, or unavailable. It saves the selected port in the
-// caller's existing data directory. An explicit port bypasses the file.
+// is missing, invalid, or unavailable. An explicit nonzero port bypasses the file.
+// A fallback overwrites portFile, so callers must own the data directory or
+// verify that no other process owns it before calling ListenWithSavedPort.
+// Errors reading or saving the port don't prevent startup.
 // Pass nil for listen to use net.ListenConfig.Listen.
 func ListenWithSavedPort(ctx context.Context, address, portFile string, listen func(context.Context, string, string) (net.Listener, error)) (net.Listener, error) {
 	if listen == nil {
@@ -25,22 +25,16 @@ func ListenWithSavedPort(ctx context.Context, address, portFile string, listen f
 	if err != nil {
 		return nil, err
 	}
-	if port != "0" {
+	if strings.Trim(port, "0") != "" {
 		return listen(ctx, NetworkTCP, address)
 	}
 
-	data, err := os.ReadFile(portFile)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read saved port: %w", err)
-	}
+	data, _ := os.ReadFile(portFile)
 	saved := strings.TrimSpace(string(data))
 	if n, err := strconv.ParseUint(saved, 10, 16); err == nil && n != 0 {
 		ln, err := listen(ctx, NetworkTCP, net.JoinHostPort(host, saved))
 		if err == nil {
 			return ln, nil
-		}
-		if ctx.Err() != nil {
-			return nil, err
 		}
 	}
 
@@ -50,11 +44,7 @@ func ListenWithSavedPort(ctx context.Context, address, portFile string, listen f
 	}
 	_, actual, err := net.SplitHostPort(ln.Addr().String())
 	if err == nil {
-		err = atomicfile.WriteFile(portFile, []byte(actual+"\n"), atomicfile.WithPrivate())
-	}
-	if err != nil {
-		_ = ln.Close()
-		return nil, fmt.Errorf("save listener port: %w", err)
+		_ = atomicfile.WriteFile(portFile, []byte(actual+"\n"))
 	}
 	return ln, nil
 }

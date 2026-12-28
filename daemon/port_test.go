@@ -39,12 +39,15 @@ func TestListenWithSavedPort(t *testing.T) {
 		attempts = append(attempts, address)
 		return second, nil
 	}
-	reused, err := daemon.ListenWithSavedPort(t.Context(), "[::1]:0", path, listen)
-	require.NoError(t, err)
-	assert.Same(t, second, reused)
 	_, port, err := net.SplitHostPort(second.Addr().String())
 	require.NoError(t, err)
-	assert.Equal(t, []string{"[::1]:" + port}, attempts)
+	for _, address := range []string{"[::1]:0", "[::1]:00", "[::1]:"} {
+		attempts = nil
+		reused, err := daemon.ListenWithSavedPort(t.Context(), address, path, listen)
+		require.NoError(t, err)
+		assert.Same(t, second, reused)
+		assert.Equal(t, []string{"[::1]:" + port}, attempts, address)
+	}
 }
 
 func TestListenWithSavedPortInvalidFile(t *testing.T) {
@@ -62,18 +65,9 @@ func TestListenWithSavedPortInvalidFile(t *testing.T) {
 	assert.Equal(t, ln.Addr().String(), "127.0.0.1:"+strings.TrimSpace(string(data)))
 }
 
-func TestListenWithSavedPortSaveFailureClosesListener(t *testing.T) {
+func TestListenWithSavedPortSaveFailureKeepsListener(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "web.port")
-	var bound net.Listener
-	listen := func(ctx context.Context, network, address string) (net.Listener, error) {
-		ln, err := (&net.ListenConfig{}).Listen(ctx, network, address)
-		require.NoError(t, err)
-		bound = ln
-		return ln, nil
-	}
-	ln, err := daemon.ListenWithSavedPort(t.Context(), "127.0.0.1:0", path, listen)
-	require.Error(t, err)
-	assert.Nil(t, ln)
-	require.NotNil(t, bound)
-	assert.ErrorIs(t, bound.Close(), net.ErrClosed)
+	ln, err := daemon.ListenWithSavedPort(t.Context(), "127.0.0.1:0", path, nil)
+	require.NoError(t, err)
+	assert.NoError(t, ln.Close())
 }

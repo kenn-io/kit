@@ -12,6 +12,9 @@
 // callers need custom probing while retaining its start locking, re-discovery,
 // polling, and timeout behavior.
 //
+// ListenWithSavedPort reuses the last automatically assigned TCP port across
+// restarts when it's available.
+//
 // RuntimeStore.TryAcquireStartLock supports nonblocking startup markers and
 // probes. A successful caller holds the same lock as Manager.Ensure until it
 // invokes the release function. Callers may inspect and clean up their own
