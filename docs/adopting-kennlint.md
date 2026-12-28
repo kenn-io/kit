@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T16:24:13Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T19:07:55Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -117,7 +117,7 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
 4. Build the custom binary and run it:
 
    ```sh
-   go run go.kenn.io/fastgcl@v0.0.5 -destination . -name custom-gcl
+   go run go.kenn.io/fastgcl@v0.0.6 -destination . -name custom-gcl
    ./custom-gcl run ./...
    ```
 
