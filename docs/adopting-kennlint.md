@@ -117,7 +117,7 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
 4. Build the custom binary and run it:
 
    ```sh
-   go run go.kenn.io/fastgcl@v0.0.4 -destination . -name custom-gcl
+   go run go.kenn.io/fastgcl@v0.0.5 -destination . -name custom-gcl
    ./custom-gcl run ./...
    ```
 
