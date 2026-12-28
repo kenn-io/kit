@@ -113,7 +113,7 @@ func TestReadImageResponse(t *testing.T) {
 				assert.Equal(t, int32(2), calls.Load())
 			case "empty input", "WebP":
 				require.ErrorIs(t, err, embedmodel.ErrUnsupportedContent)
-				assert.ErrorContains(t, err, "PNG or JPEG")
+				require.ErrorContains(t, err, "PNG or JPEG")
 				assert.Zero(t, calls.Load())
 			case "cancel":
 				require.ErrorIs(t, err, context.Canceled)
