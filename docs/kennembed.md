@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T19:02:21Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-28T19:42:40Z" }
 ---
 
 # Installing the local embedding server
@@ -21,7 +21,7 @@ For text recognition, call `embedlocal.Install` with `Model: embedlocal.OCRModel
 
 Pass the installation's `DataDir` and `Executable` and the same `Model` to `embedlocal.Endpoint`. If the running server lacks the requested reader, `RestartRequiredError` identifies its PID.
 
-Call `embedclient.ReadImage(ctx, baseURL, image)` with the returned URL and a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Allow several minutes for CPU reads; only the context sets a deadline. A blank image can return an empty string. If the answer exceeds 4,096 tokens, the call returns an error and no partial text. Store `embedclient.OCRProcessor` with the text to identify the pinned model revision.
+Call `embedclient.ReadImage(ctx, baseURL, image)` with the returned URL and a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Allow several minutes for CPU reads; only the context sets a deadline. A blank image can return an empty string. The answer can use whatever remains of the 8,192 tokens after the prompt and image. If the answer is cut short, the call returns `embedclient.ErrIncompleteOCR` and no partial text. Store `embedclient.OCRProcessor` with the text to identify the pinned model revision.
 
 For general image chat, select `embedlocal.VisionModel` in both calls to install and discover Qwen.
 
@@ -199,7 +199,7 @@ Kit’s Go client automatically waits and retries when local Kennembed is busy. 
 
 Apps using `embedlocal` store Hugging Face snapshots in `~/.kenn/embeddings/hf` (or `DataDir/hf`) so clearing the system cache leaves search available offline. If you set `LLAMA_CACHE`, `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, or `HF_HOME`, apps keep using your chosen folder instead.
 
-Without an override, installation and server startup reuse referenced snapshots from the default Hugging Face cache under `XDG_CACHE_HOME` or `~/.cache`. They hard-link or copy all GGUF files in snapshots with pooling metadata and in Qwen and GLM-OCR snapshots. The original files stay in place. If a copy fails, search may be unavailable for that model until you fix the cause and retry installation or restart the server. If the default cache is on another drive, copying any large model can exceed the server start deadline (2 minutes by default) and keep search from starting. Run `Install` without a deadline to finish the copy.
+Without an override, installation and server startup reuse referenced snapshots from the default Hugging Face cache under `XDG_CACHE_HOME` or `~/.cache`. They hard-link or copy all GGUF files in snapshots with pooling metadata and in Qwen image chat snapshots. The original files stay in place. If a copy fails, search may be unavailable for that model until you fix the cause and retry installation or restart the server. If the default cache is on another drive, copying any large model can exceed the server start deadline (2 minutes by default) and keep search from starting. Run `Install` without a deadline to finish the copy.
 
 For models that use the Hugging Face cache, `Install` downloads into the default cache first so an older server can use the model, then verifies it in `DataDir/hf`. If an older app downloads a model while an updated server is running, restart the server or run `Install` from an updated app to reuse that download offline. A server you start by hand keeps the default cache. To use the app's models, set `LLAMA_CACHE` to the same `hf` directory or assign `installation.Environ()` to `exec.Cmd.Env` in Go.
 

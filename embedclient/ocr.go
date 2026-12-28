@@ -17,8 +17,12 @@ import (
 // Change this identity whenever the recognition prompt changes.
 const OCRProcessor = "kennembed/" + embedassets.OCRModel + "@" + embedassets.OCRRevision
 
+// ErrIncompleteOCR reports that the reader stopped before finishing the text.
+var ErrIncompleteOCR = errors.New("incomplete OCR response")
+
 // ReadImage returns the text in a PNG or JPEG using GLM-OCR at a Kennembed
 // /v1 base URL. Only ctx limits how long the read can take.
+// If the answer runs out of context, ReadImage returns ErrIncompleteOCR and no text.
 func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error) {
 	mime := http.DetectContentType(image)
 	if mime != "image/png" && mime != "image/jpeg" {
@@ -44,7 +48,7 @@ func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error
 	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(image)
 	body, err := json.Marshal(map[string]any{
 		"model":                 embedassets.OCRModel,
-		"max_completion_tokens": 4096,
+		"max_completion_tokens": 8192,
 		"messages": []map[string]any{{
 			"role": "user",
 			"content": []map[string]any{
@@ -75,7 +79,7 @@ func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error
 	}
 	choice := response.Choices[0]
 	if choice.FinishReason != "stop" {
-		return "", errors.New("incomplete OCR response")
+		return "", ErrIncompleteOCR
 	}
 	return *choice.Message.Content, nil
 }

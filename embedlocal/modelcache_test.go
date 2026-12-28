@@ -347,17 +347,12 @@ func TestModelCacheSnapshots(t *testing.T) {
 	hubFile(t, dst, "models--mine--split/refs/main", "abc")
 	hubModel(t, old, "models--mine--chat", "chat")
 	hubModel(t, old, "models--Qwen--Qwen3-VL-2B-Instruct-GGUF", "vision")
-	const ocrRepo = "models--ggml-org--GLM-OCR-GGUF"
-	hubModel(t, old, ocrRepo, "reader")
-	hubFile(t, old, ocrRepo+"/snapshots/abc/mmproj.gguf", "projector")
 	require.NoError(t, keepModels(t.Context(), dir))
 	assert.FileExists(t, filepath.Join(dst, "models--mine--split/snapshots/abc/model.gguf"))
 	assert.FileExists(t, filepath.Join(dst, "models--mine--split/snapshots/abc/second.gguf"))
 	assert.NoFileExists(t, filepath.Join(dst, "models--mine--split/snapshots/abc/config.json"))
 	assert.NoDirExists(t, filepath.Join(dst, "models--mine--split/snapshots/old"))
 	assert.NoDirExists(t, filepath.Join(dst, "models--mine--chat"))
-	assert.FileExists(t, filepath.Join(dst, ocrRepo, "snapshots/abc/model.gguf"))
-	assert.FileExists(t, filepath.Join(dst, ocrRepo, "snapshots/abc/mmproj.gguf"))
 	assert.FileExists(t, filepath.Join(dst, "models--Qwen--Qwen3-VL-2B-Instruct-GGUF/snapshots/abc/model.gguf"))
 }
 

@@ -40,7 +40,7 @@ func TestReadImage(t *testing.T) {
 				dataURL := "data:" + tc.mime + ";base64," + base64.StdEncoding.EncodeToString(tc.data)
 				assert.JSONEq(t, `{
  "model":"ggml-org/GLM-OCR-GGUF:Q8_0",
- "max_completion_tokens":4096,
+ "max_completion_tokens":8192,
  "messages":[{"role":"user","content":[
  {"type":"text","text":"Text Recognition:"},
  {"type":"image_url","image_url":{"url":"`+dataURL+`"}}
@@ -77,6 +77,8 @@ func TestReadImageResponse(t *testing.T) {
 			text, err := ReadImage(t.Context(), server.URL+"/v1", []byte("\x89PNG\r\n\x1a\n"))
 			assert.Empty(t, text)
 			switch tc.name {
+			case "length":
+				require.ErrorIs(t, err, ErrIncompleteOCR)
 			case "empty":
 				require.NoError(t, err)
 			case "too large":
