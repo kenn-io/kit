@@ -54,7 +54,7 @@ func NewPingHandler(opts PingHandlerOptions) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(info)
+		_ = json.NewEncoder(w).Encode(info) //nolint:errchkjson // the status is already sent, so a failed body write has nowhere to go
 	})
 }
 
