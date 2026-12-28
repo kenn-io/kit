@@ -60,6 +60,7 @@ func TestReadImageResponse(t *testing.T) {
 		name, body string
 	}{
 		{"empty", `{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}`},
+		{"blank image", `{"choices":[{"message":{"content":"` + "```markdown\\n\\n```" + `"},"finish_reason":"stop"}]}`},
 		{"length", `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`},
 		{"no choices", `{"choices":[]}`},
 		{"null", `{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}`},
@@ -79,7 +80,7 @@ func TestReadImageResponse(t *testing.T) {
 			switch tc.name {
 			case "length":
 				require.ErrorIs(t, err, ErrIncompleteOCR)
-			case "empty":
+			case "empty", "blank image":
 				require.NoError(t, err)
 			case "too large":
 				var api *APIError
