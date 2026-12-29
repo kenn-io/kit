@@ -41,6 +41,7 @@ func TestReadImage(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method)
 				assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+				assert.Empty(t, r.Header.Get("Authorization"))
 				body, err := io.ReadAll(r.Body)
 				assert.NoError(t, err)
 				dataURL := "data:" + tc.mime + ";base64," + base64.StdEncoding.EncodeToString(tc.data)
@@ -59,6 +60,32 @@ func TestReadImage(t *testing.T) {
 			assert.Equal(t, "hello", text)
 		})
 	}
+}
+
+func TestReadImageWithAPIKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer reader-key", r.Header.Get("Authorization"))
+		http.Redirect(w, r, "https://other.example.test/v1/chat/completions", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(server.Close)
+
+	reader := ImageReader{BaseURL: server.URL + "/v1", APIKey: "reader-key"}
+	_, err := ReadImageWith(t.Context(), reader, ocrPNG(t))
+	require.ErrorIs(t, err, ErrOrigin)
+}
+
+func TestReadImageWithPrivateHTTP(t *testing.T) {
+	// Stop at the transport without dialing a real private address.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	image := ocrPNG(t)
+	reader := ImageReader{BaseURL: "http://10.1.2.3:8080/v1"}
+	_, err := ReadImageWith(ctx, reader, image)
+	require.ErrorContains(t, err, "plaintext http requires loopback")
+
+	reader.TrustPrivateNetwork = true
+	_, err = ReadImageWith(ctx, reader, image)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestReadImageResponse(t *testing.T) {

@@ -28,11 +28,26 @@ var ErrIncompleteOCR = errors.New("incomplete OCR response")
 // description of the image.
 // If the answer runs out of context, ReadImage returns ErrIncompleteOCR and no text.
 func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error) {
+	return ReadImageWith(ctx, ImageReader{BaseURL: baseURL}, image)
+}
+
+// ImageReader configures a GLM-OCR endpoint.
+type ImageReader struct {
+	BaseURL string
+	// APIKey is an optional bearer token sent only to the BaseURL origin.
+	APIKey string
+	// TrustPrivateNetwork permits plain HTTP beyond loopback as described
+	// by embedconfig.CanonicalEndpoint.
+	TrustPrivateNetwork bool
+}
+
+// ReadImageWith works like ReadImage with the supplied endpoint settings.
+func ReadImageWith(ctx context.Context, reader ImageReader, image []byte) (string, error) {
 	mime := http.DetectContentType(image)
 	if mime != "image/png" && mime != "image/jpeg" {
 		return "", fmt.Errorf("ReadImage accepts only PNG or JPEG: %w", embedmodel.ErrUnsupportedContent)
 	}
-	base, err := embedconfig.CanonicalEndpoint(baseURL, false)
+	base, err := embedconfig.CanonicalEndpoint(reader.BaseURL, reader.TrustPrivateNetwork)
 	if err != nil {
 		return "", err
 	}
@@ -46,7 +61,7 @@ func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error
 	}
 	c := Client{
 		api:         embedconfig.APIKit,
-		http:        pinClient(nil, origin, "", 0),
+		http:        pinClient(nil, origin, reader.APIKey, 0),
 		maxResponse: embedconfig.DefaultMaxResponseBytes,
 	}
 	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(image)
