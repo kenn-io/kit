@@ -150,6 +150,8 @@ Restart Kennembed and omit `model` from `POST /v1/embeddings` to use this defaul
 
 `embedlocal.Options.DefaultModel` passes `--model` when `Endpoint` starts `kennembed`. When it is set, `Endpoint` refuses a running server with another default (`*embedlocal.DefaultModelError`), because a request with no model would get that server's model, and it uses Ollama only when the default is nomic. `GET /v1/models` reports the server's canonical default as `default`.
 
+To run your own server alongside the shared one, set `EphemeralPort: true` with a separate `DataDir` so a fixed `listen` port won't prevent the second server from starting.
+
 To pre-resolve or verify a model reference from the command line without starting the HTTP server, run `kennembed --resolve-model <ref-or-path>` (add `--offline` to require a local or cached hit).
 
 ### Limit work on a shared machine
