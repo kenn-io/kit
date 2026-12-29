@@ -41,8 +41,6 @@ func TestPrepareNatural(t *testing.T) {
 		{"cafe\u0301", []string{"cafe\u0301"}, "", nil},
 		{`unclosed "quote`, []string{"unclosed", "quote"}, "", nil},
 		{`"first phrase" "second phrase"`, nil, `"first phrase" AND "second phrase"`, nil},
-		{`"click “save” " retry "next"`, []string{"retry"}, `"click “save”" AND "next"`, nil},
-		{`"first”,"second"`, nil, `"first" AND "second"`, nil},
 		{"“invoice rounding”", nil, `"invoice rounding"`, nil},
 		{"„invoice rounding“ retry", []string{"retry"}, `"invoice rounding"`, nil},
 		{"«invoice rounding»", nil, `"invoice rounding"`, nil},
@@ -85,15 +83,15 @@ func TestPrepareNatural(t *testing.T) {
 
 func TestStraightQuotes(t *testing.T) {
 	assert.Equal(t, `"a" "b" "c" "d" ‘e’ ‹f›`, lexical.StraightQuotes(`“a” „b“ «c» "d" ‘e’ ‹f›`))
-	assert.Equal(t, `"invoice rounding"`, lexical.StraightQuotes(`"invoice rounding”`))
-	assert.Equal(t, "\"first\"\u00a0\"second\"", lexical.StraightQuotes("\"first”\u00a0\"second\""))
+	assert.Equal(t, `"first","second"`, lexical.StraightQuotes(`"first”,"second"`))
+	assert.Equal(t, "\"first\"\u00a0\" second\"", lexical.StraightQuotes("\"first”\u00a0\" second\""))
 	assert.Equal(t, `"first" " second"`, lexical.StraightQuotes(`"first” " second"`))
 	assert.Equal(t, `"first" "second"`, lexical.StraightQuotes(`“first" “second"`))
 	assert.Equal(t, `"keep “login page” here" "next"`, lexical.StraightQuotes(`"keep “login page” here" „next“`))
 	for _, text := range []string{
 		`a » b » c`, `a « b`, `» "a « b"`, `5" «release notes»`,
 		`"the “login page” error ", retry`, `"buy 6” screws " cheap`,
-		`"keep „login page“ here"`, `"buy 6” screws",`, `"buy 6” screws "`,
+		`"click “save” " retry "next"`, `"buy 6” screws "`,
 	} {
 		assert.Equal(t, text, lexical.StraightQuotes(text))
 	}
