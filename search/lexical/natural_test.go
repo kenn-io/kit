@@ -82,8 +82,13 @@ func TestPrepareNatural(t *testing.T) {
 }
 
 func TestStraightQuotes(t *testing.T) {
-	assert.Equal(t, `"a" "b" "c" "d" ‘e’ ‹f›`, lexical.StraightQuotes(`“a” „b“ «c» "d" ‘e’ ‹f›`))
-	for _, text := range []string{`a » b » c`, `a « b`, `» "a « b"`, `5" «release notes»`} {
+	assert.Equal(t, "\"a\xffb\"", lexical.StraightQuotes("“a\xffb”"))
+	assert.Equal(t, `"a" "b" "c" "d" ‘e’ ‹f› 6" «g»`, lexical.StraightQuotes(`“a” „b“ «c» "d" ‘e’ ‹f› 6” «g»`))
+	assert.Equal(t, `"keep “login page” here" "next"`, lexical.StraightQuotes(`"keep “login page” here" „next“`))
+	for _, text := range []string{
+		`a » b » c`, `a « b`, `» "a « b"`, `5" «release notes»`,
+		`"keep “login page”`,
+	} {
 		assert.Equal(t, text, lexical.StraightQuotes(text))
 	}
 }
