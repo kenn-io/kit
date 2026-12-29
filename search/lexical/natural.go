@@ -46,7 +46,8 @@ func isQuestionWord(word string) bool {
 }
 
 var (
-	curlyQuotes = regexp.MustCompile(`"[^"]*"?|[“”„](?:[^"“”„]*[“”„])?`)
+	curlyQuotes     = regexp.MustCompile(`"[^"]*"?|[“”„](?:[^"“”„]*[“”„])?`)
+	straightenCurly = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
 	// The first branch takes a quoted phrase, or all text after an unclosed
 	// quote, so a guillemet there cannot open or close a pair.
 	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
@@ -62,9 +63,7 @@ func StraightQuotes(text string) string {
 		if strings.HasPrefix(match, `"`) {
 			return match
 		}
-		marks := []rune(match)
-		marks[0], marks[len(marks)-1] = '"', '"'
-		return string(marks)
+		return straightenCurly.Replace(match)
 	})
 	return guillemetPairs.ReplaceAllStringFunc(text, func(match string) string {
 		if strings.HasPrefix(match, `"`) {
