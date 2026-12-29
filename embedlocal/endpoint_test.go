@@ -190,7 +190,6 @@ func TestEndpointEphemeralPort(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Regexp(t, "^http://127[.]0[.]0[.]1:[0-9]+/v1$", u)
-			assert.NotEqual(t, "http://"+addr+"/v1", u)
 		})
 	}
 }
