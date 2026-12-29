@@ -45,37 +45,21 @@ func isQuestionWord(word string) bool {
 	return false
 }
 
-// Match the whitespace strings.Fields uses to split query words.
-const querySpace = `\pZ\t-\r\x85`
+var phraseMarks = regexp.MustCompile(`"[^"]*"?|[“”„](?:[^"“”„]*[“”„])?|«[^«»"“”„]*»`)
 
-var (
-	// Consume both delimiters so a closing quote can't open another phrase.
-	// A quote between spaces can start the next phrase if a curly mark
-	// ended the previous one. Keep a complete curly pair inside the phrase.
-	quotedPhrases = regexp.MustCompile(`"[^"]*[^"` + querySpace + `]"[` + querySpace + `]|` +
-		`"[^"]*(?:[^"“”„` + querySpace + `]|[“„][^"“”„]*[“”])[` + querySpace + `]+"[` + querySpace + `]|` +
-		`"[^"]*"([` + querySpace + `]*$|[\p{Pe}\p{Po}])|["“”„][^"“”„]*["“”„]|[“”„]`)
-	curlyQuotes    = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
-	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
-)
-
-// StraightQuotes turns “ ” „ into straight quotes unless they're inside
-// a straight-quoted phrase. It then converts «…» pairs
-// outside quotes that contain no quotes or other guillemets.
+// StraightQuotes preserves straight-quoted phrases and everything after an
+// unclosed ". Elsewhere it converts “ ” „ and «…» pairs containing no quotes
+// or other guillemets to straight quotes.
 // Apps that parse queries themselves call it first, so these marks quote a
 // phrase there as they do in PrepareNatural.
 func StraightQuotes(text string) string {
-	text = quotedPhrases.ReplaceAllStringFunc(text, func(match string) string {
-		if strings.Count(match, `"`) == 2 {
-			return match
-		}
-		return curlyQuotes.Replace(match)
-	})
-	return guillemetPairs.ReplaceAllStringFunc(text, func(match string) string {
+	return phraseMarks.ReplaceAllStringFunc(text, func(match string) string {
 		if strings.HasPrefix(match, `"`) {
 			return match
 		}
-		return `"` + match[len("«"):len(match)-len("»")] + `"`
+		marks := []rune(match)
+		marks[0], marks[len(marks)-1] = '"', '"'
+		return string(marks)
 	})
 }
 
