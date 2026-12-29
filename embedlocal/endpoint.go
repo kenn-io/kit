@@ -90,6 +90,11 @@ type Options struct {
 	// SkipOllama skips Ollama and discovers kennembed, starting it only when
 	// Executable is supplied.
 	SkipOllama bool
+	// EphemeralPort starts kennembed on a free loopback port instead of the
+	// user's configured address. Use a separate DataDir to run alongside the
+	// shared server. Endpoint reuses a server already running in DataDir
+	// regardless of its port.
+	EphemeralPort bool
 }
 
 // DefaultDir returns the shared per-user embeddings data directory.
@@ -236,8 +241,11 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 		if current = err == nil; !current {
 			return fmt.Errorf("open embeddings log: %w", err)
 		}
-		// Leave --listen out: a flag would override the user's configured address.
 		args := []string{"--data-dir", opts.DataDir}
+		// Pass --listen only on request: it overrides the user's configured address.
+		if opts.EphemeralPort {
+			args = append(args, "--listen", "127.0.0.1:0")
+		}
 		if wantDefault != "" {
 			args = append(args, "--model", wantDefault)
 		}

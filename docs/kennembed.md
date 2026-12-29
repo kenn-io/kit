@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-29T04:28:21Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-29T06:18:36Z" }
 ---
 
 # Installing the local embedding server
@@ -149,6 +149,8 @@ model = "./models/text.gguf"
 Restart Kennembed and omit `model` from `POST /v1/embeddings` to use this default. Include any prefixes the model publisher specifies in the input strings. For example, Nomic Embed Text v1.5 uses `search_query: ` and `search_document: `.
 
 `embedlocal.Options.DefaultModel` passes `--model` when `Endpoint` starts `kennembed`. When it is set, `Endpoint` refuses a running server with another default (`*embedlocal.DefaultModelError`), because a request with no model would get that server's model, and it uses Ollama only when the default is nomic. `GET /v1/models` reports the server's canonical default as `default`.
+
+To run your own server alongside the shared one, set `EphemeralPort: true` with a separate `DataDir` so a fixed `listen` port won't prevent the second server from starting.
 
 To pre-resolve or verify a model reference from the command line without starting the HTTP server, run `kennembed --resolve-model <ref-or-path>` (add `--offline` to require a local or cached hit).
 

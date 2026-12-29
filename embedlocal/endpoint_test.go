@@ -165,6 +165,35 @@ func localServer(t *testing.T, dir, version string) *httptest.Server {
 	return server
 }
 
+func TestEndpointEphemeralPort(t *testing.T) {
+	held, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
+	addr := held.Addr().String()
+
+	for _, tc := range []struct {
+		name      string
+		ephemeral bool
+	}{
+		{"free port", true},
+		{"configured port", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, ollama, _, ready := startupFixture(t, http.StatusOK)
+			opts.EphemeralPort = tc.ephemeral
+			require.NoError(t, os.WriteFile(filepath.Join(opts.DataDir, "listen"), []byte(addr), 0o600))
+			ready()
+			u, err := endpoint(t.Context(), opts, ollama, 5*time.Second)
+			if !tc.ephemeral {
+				require.ErrorContains(t, err, addr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Regexp(t, "^http://127[.]0[.]0[.]1:[0-9]+/v1$", u)
+		})
+	}
+}
+
 func TestEndpointEarlyExit(t *testing.T) {
 	ollama := httptest.NewServer(http.NotFoundHandler())
 	defer ollama.Close()
@@ -466,8 +495,13 @@ func runServer(args []string) int {
 	dir := flags.String("data-dir", "", "")
 	listen := flags.String("listen", "127.0.0.1:0", "")
 	modelFlag := flags.String("model", "", "")
-	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) || flags.Changed("listen") {
+	if flags.Parse(args) != nil || !filepath.IsAbs(*dir) {
 		return 2
+	}
+	if !flags.Changed("listen") {
+		if addr, err := os.ReadFile(filepath.Join(*dir, "listen")); err == nil {
+			*listen = string(addr)
+		}
 	}
 	if *modelFlag != "" {
 		if err := os.WriteFile(filepath.Join(*dir, "model.arg"), []byte(*modelFlag), 0o600); err != nil {
@@ -508,6 +542,7 @@ func runServer(args []string) int {
 	}
 	listener, err := new(net.ListenConfig).Listen(context.Background(), "tcp", *listen)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 5
 	}
 	defer listener.Close()
