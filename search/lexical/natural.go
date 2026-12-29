@@ -45,10 +45,13 @@ func isQuestionWord(word string) bool {
 	return false
 }
 
+// Match the whitespace strings.Fields uses to split query words.
+const querySpace = `\pZ\t-\r\x85`
+
 var (
 	// Consume both delimiters so a closing quote can't open another phrase.
-	// Prefer a straight pair unless the second quote follows whitespace.
-	quotedPhrases  = regexp.MustCompile(`"[^"]*[^"\s]"|["“”„][^"“”„]*["“”„]|[“”„]`)
+	// Prefer a straight pair unless the second quote starts the next word.
+	quotedPhrases  = regexp.MustCompile(`"[^"]*"($|[` + querySpace + `])|"[^"]*[^"` + querySpace + `]"|["“”„][^"“”„]*["“”„]|[“”„]`)
 	curlyQuotes    = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
 	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
 )
@@ -60,7 +63,7 @@ var (
 // phrase there as they do in PrepareNatural.
 func StraightQuotes(text string) string {
 	text = quotedPhrases.ReplaceAllStringFunc(text, func(match string) string {
-		if strings.HasPrefix(match, `"`) && strings.HasSuffix(match, `"`) {
+		if strings.Count(match, `"`) == 2 {
 			return match
 		}
 		return curlyQuotes.Replace(match)
