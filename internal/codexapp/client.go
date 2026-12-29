@@ -82,6 +82,37 @@ func Start(ctx context.Context, executable, cwd string, limit time.Duration) (*C
 	return c, nil
 }
 
+// StartStream initializes a client over an existing request/response stream.
+// The caller context and limit bound the whole client lifetime; cancellation
+// closes both sides before Close waits for wait to return.
+func StartStream(ctx context.Context, limit time.Duration, input io.WriteCloser, output io.ReadCloser, wait func()) (*Client, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	afterDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(afterDone)
+		_ = input.Close()
+		_ = output.Close()
+	})
+	closeClient := func() {
+		_ = input.Close()
+		_ = output.Close()
+		if wait != nil {
+			wait()
+		}
+		if !stop() {
+			<-afterDone
+		}
+		cancel()
+	}
+	c := &Client{ctx: ctx, input: input, output: jsontext.NewDecoder(output)}
+	if err := c.initialize(); err != nil {
+		closeClient()
+		return nil, err
+	}
+	c.close = closeClient
+	return c, nil
+}
+
 func (c *Client) initialize() error {
 	if err := c.Call("initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "kit-agent-check", "version": "1"},

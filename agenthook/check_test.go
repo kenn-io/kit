@@ -2,6 +2,7 @@ package agenthook
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -228,16 +230,47 @@ func TestCodexTimingBudget(t *testing.T) {
 	assert.Less(t, codexAttemptLimit, codexCheckTimeout)
 }
 
+func serveInProcessCodex(in io.Reader, out io.Writer, cwd, mode, reply string) {
+	input := bufio.NewScanner(in)
+	if err := testserver.HandshakeStream(input, out); err != nil {
+		return
+	}
+	for {
+		request, err := testserver.Read(input)
+		if err != nil {
+			return
+		}
+		if mode == "rpc-timeout" {
+			input.Scan()
+			return
+		}
+		switch request.Method {
+		case "config/read":
+			if request.Params["includeLayers"] != false || request.Params["cwd"] != cwd {
+				return
+			}
+			_, _ = fmt.Fprintf(out, "{\"id\":%d,\"result\":{\"config\":{\"features\":{\"hooks\":true}}}}\n", request.ID)
+		case "hooks/list":
+			args, _ := request.Params["cwds"].([]any)
+			if len(args) != 1 || args[0] != cwd {
+				return
+			}
+			response := strings.ReplaceAll(reply, "CWD", cwd)
+			if runtime.GOOS == "windows" {
+				response = strings.ReplaceAll(reply, "CWD", strings.ReplaceAll(cwd, `\`, `\\`))
+			}
+			_, _ = fmt.Fprintf(out, "{\"id\":%d,\"result\":%s}\n", request.ID, response)
+		default:
+			return
+		}
+	}
+}
+
 func TestCheckCodexNativeStates(t *testing.T) {
 	read := systempath.ReadOverride
 	systempath.ReadOverride = func() (string, error) { return "", nil }
 	t.Cleanup(func() { systempath.ReadOverride = read })
 	executable := testserver.InstallExecutable(t, "codex")
-	timeouts := map[string]struct{ attempt, total, caller time.Duration }{
-		"delayed initialization": {8 * time.Second, 14 * time.Second, 0},
-		"retry first timeout":    {2200 * time.Millisecond, 3500 * time.Millisecond, 0},
-		"retry deadline":         {2200 * time.Millisecond, 3500 * time.Millisecond, 4500 * time.Millisecond},
-	}
 	for _, tc := range []struct {
 		name, mode, trust, extra string
 		want                     CheckState
@@ -257,7 +290,7 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"retry discovery", "first-discovery-eof", "trusted", "", CheckOK, "", "", 2, false, false},
 		{"retry first timeout", "first-rpc-timeout", "trusted", "", CheckOK, "", "", 2, false, false},
 		{"delayed initialization", "first-delayed-init", "trusted", "", CheckOK, "", "", 1, false, false},
-		{"retry deadline", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "", 2, false, false},
+		{"retry deadline", "rpc-timeout", "", "", CheckUnknown, "context deadline exceeded", "Codex config", 2, false, false},
 		{"native error is terminal", "rpc-error", "", "", CheckUnknown, "native failure", "", 1, false, false},
 		{"malformed response is terminal", "malformed", "", "", CheckUnknown, "", "", 1, false, false},
 		{"new hooks require review", "normal", "untrusted", "", CheckUntrusted, "", "", 1, false, false},
@@ -285,9 +318,8 @@ func TestCheckCodexNativeStates(t *testing.T) {
 		{"Windows command override", "windows-command", "trusted", "", CheckOK, "", "", 1, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			timing := timeouts[tc.name]
-			if timing.attempt != 0 {
-				setCodexTimeout(t, timing.attempt, timing.total)
+			if tc.name == "delayed initialization" {
+				setCodexTimeout(t, 8*time.Second, 14*time.Second)
 			}
 			if tc.mode == "windows-command" && runtime.GOOS != "windows" {
 				t.Skip("CommandWindows is selected on Windows")
@@ -381,32 +413,63 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				t.Setenv("PATH", t.TempDir())
 			}
 			ctx := t.Context()
-			if timing.caller != 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, timing.caller)
-				defer cancel()
-			}
-			// Expire only the first attempt after its helper blocks in config/read.
-			// Spending the real attempt limit here leaves too little of the total
-			// budget for the retry's process startup on loaded CI runners.
-			attemptDeadline := make(chan func(), 1)
-			if tc.name == "retry first timeout" {
-				start := codexStart
-				t.Cleanup(func() { codexStart = start })
-				first := true
-				codexStart = func(ctx context.Context, executable, cwd string, limit time.Duration) (*codexapp.Client, error) {
-					if first {
-						first = false
-						attemptCtx, expire := withManualDeadline(ctx)
-						t.Cleanup(expire)
-						attemptDeadline <- expire
-						ctx = attemptCtx
-					}
-					return start(ctx, executable, cwd, limit)
-				}
-			}
 			var result CheckResult
-			if tc.cancelDuringCleanup {
+			if tc.name == "retry first timeout" || tc.name == "retry deadline" {
+				// Run retry timeout budgets against an in-process app-server
+				// stream under virtual time so production limits are exercised
+				// without racing wall-clock stalls on CI runners.
+				synctest.Test(t, func(t *testing.T) {
+					start := codexStart
+					defer func() { codexStart = start }()
+					attempt := 0
+					codexStart = func(ctx context.Context, _, cwd string, limit time.Duration) (*codexapp.Client, error) {
+						attempt++
+						f, err := os.OpenFile(record, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+						if err != nil {
+							return nil, err
+						}
+						_, writeErr := f.WriteString("x")
+						closeErr := f.Close()
+						if err := cmp.Or(writeErr, closeErr); err != nil {
+							return nil, err
+						}
+						mode := tc.mode
+						if firstMode, ok := strings.CutPrefix(mode, "first-"); ok {
+							if attempt > 1 {
+								mode = "normal"
+							} else {
+								mode = firstMode
+							}
+						}
+						serverIn, clientIn := io.Pipe()
+						clientOut, serverOut := io.Pipe()
+						done := make(chan struct{})
+						go func() {
+							defer close(done)
+							defer serverIn.Close()
+							defer serverOut.Close()
+							serveInProcessCodex(serverIn, serverOut, cwd, mode, reply)
+						}()
+						return codexapp.StartStream(ctx, limit, clientIn, clientOut, func() { <-done })
+					}
+					checkCtx := t.Context()
+					if tc.name == "retry deadline" {
+						var cancel context.CancelFunc
+						checkCtx, cancel = context.WithTimeout(checkCtx, codexCheckTimeout+10*time.Second)
+						defer cancel()
+					}
+					started := time.Now()
+					result, err = Check(checkCtx, AgentCodex, opts)
+					elapsed := time.Since(started)
+					if tc.name == "retry deadline" {
+						require.NoError(t, checkCtx.Err())
+						assert.Equal(t, codexCheckTimeout, elapsed)
+					} else {
+						assert.GreaterOrEqual(t, elapsed, codexAttemptLimit)
+						assert.Less(t, elapsed, codexCheckTimeout)
+					}
+				})
+			} else if tc.cancelDuringCleanup {
 				var cancel context.CancelCauseFunc
 				ctx, cancel = context.WithCancelCause(ctx)
 				defer cancel(nil)
@@ -427,11 +490,9 @@ func TestCheckCodexNativeStates(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					require.FailNow(t, "cancellation must finish the check")
 				}
-			} else if tc.expireDuringRPC || tc.name == "retry first timeout" {
+			} else if tc.expireDuringRPC {
 				var expire func()
-				if tc.expireDuringRPC {
-					ctx, expire = withManualDeadline(ctx)
-				}
+				ctx, expire = withManualDeadline(ctx)
 				finished := make(chan struct{})
 				var checkResult CheckResult
 				var checkErr error
@@ -439,13 +500,6 @@ func TestCheckCodexNativeStates(t *testing.T) {
 					checkResult, checkErr = Check(ctx, AgentCodex, opts)
 					close(finished)
 				}()
-				if tc.name == "retry first timeout" {
-					select {
-					case expire = <-attemptDeadline:
-					case <-finished:
-						require.FailNow(t, "check returned before starting its first attempt", checkResult.Reason)
-					}
-				}
 				defer func() {
 					expire()
 					<-finished
@@ -463,37 +517,11 @@ func TestCheckCodexNativeStates(t *testing.T) {
 					require.FailNow(t, "the caller deadline must bound the native check")
 				}
 				result, err = checkResult, checkErr
-				if tc.expireDuringRPC {
-					require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
-				} else {
-					require.NoError(t, ctx.Err(), "only the first attempt should expire")
-				}
-			} else if tc.name == "retry deadline" {
-				// Guard against a check that ignores its deadline.
-				ctx, cancel := context.WithCancel(ctx)
-				defer cancel()
-				finished := make(chan struct{})
-				var checkResult CheckResult
-				var checkErr error
-				go func() {
-					checkResult, checkErr = Check(ctx, AgentCodex, opts)
-					close(finished)
-				}()
-				select {
-				case <-finished:
-				case <-time.After(5 * time.Second):
-					cancel()
-					<-finished
-					require.FailNow(t, "the caller deadline must bound the native check")
-				}
-				result, err = checkResult, checkErr
+				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded, "the caller deadline must bound the native check")
 			} else {
 				result, err = Check(ctx, AgentCodex, opts)
 			}
 			require.NoError(t, err)
-			if tc.name == "retry deadline" {
-				require.NoError(t, ctx.Err())
-			}
 			if tc.launches > 0 {
 				launches, err := os.ReadFile(record)
 				require.NoError(t, err)

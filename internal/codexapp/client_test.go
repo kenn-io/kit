@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -231,4 +232,31 @@ func TestClientCallResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStartStreamTimeoutAndClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		serverIn, clientIn := io.Pipe()
+		clientOut, serverOut := io.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer serverIn.Close()
+			defer serverOut.Close()
+			input := bufio.NewScanner(serverIn)
+			if err := testserver.HandshakeStream(input, serverOut); err != nil {
+				return
+			}
+			// Read the request and hang until the client closes the pipe on deadline.
+			_, _ = testserver.Read(input)
+			input.Scan()
+		}()
+		started := time.Now()
+		client, err := StartStream(t.Context(), DefaultLimit, clientIn, clientOut, func() { <-done })
+		require.NoError(t, err)
+		err = client.Call("example/read", nil, nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, DefaultLimit, time.Since(started))
+		client.Close()
+	})
 }
