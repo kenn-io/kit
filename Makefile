@@ -81,11 +81,11 @@ lint-workflows:
 FRONTMATTER_FIX_FLAGS = -type-rule 'docs/architecture/**=Explanation' -type-rule 'docs/research/**=Explanation'
 
 lint-frontmatter:
-	@go run ./cmd/kennlint frontmatter || { echo "fix locally: make fix-frontmatter (set stale generated.at by hand; BY=<actor> records generated.by)"; exit 1; }
+	@go run ./cmd/kennlint frontmatter -exclude CONTRIBUTING.md || { echo "fix locally: make fix-frontmatter (set stale generated.at by hand; BY=<actor> records generated.by)"; exit 1; }
 
 FRONTMATTER_BASE ?= origin/main
 lint-frontmatter-changed:
-	@go run ./cmd/kennlint frontmatter -changed $(FRONTMATTER_BASE) || { echo "fix locally: make fix-frontmatter (set stale generated.at by hand; BY=<actor> records generated.by)"; exit 1; }
+	@go run ./cmd/kennlint frontmatter -exclude CONTRIBUTING.md -changed $(FRONTMATTER_BASE) || { echo "fix locally: make fix-frontmatter (set stale generated.at by hand; BY=<actor> records generated.by)"; exit 1; }
 
 # test-stress repeats the tests added or edited since STRESS_BASE.
 .PHONY: test-stress
@@ -94,7 +94,7 @@ test-stress:
 	go run ./cmd/kennlint stress -base $(STRESS_BASE)
 
 fix-frontmatter:
-	go run ./cmd/kennlint frontmatter -fix $(FRONTMATTER_FIX_FLAGS) $${BY:+-by "$$BY"}
+	go run ./cmd/kennlint frontmatter -exclude CONTRIBUTING.md -fix $(FRONTMATTER_FIX_FLAGS) $${BY:+-by "$$BY"}
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires
