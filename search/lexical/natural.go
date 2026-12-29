@@ -46,14 +46,13 @@ func isQuestionWord(word string) bool {
 }
 
 var (
-	curlyQuotes    = regexp.MustCompile(`"[^"]*"?|[“”„]`)
+	curlyQuotes    = regexp.MustCompile(`"(?:[^"“”„]|“[^"“”„]*”|„[^"“”„]*[“”])*"|[“”„]`)
 	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
 )
 
-// StraightQuotes turns the marks “ ” „ into the straight quote ", and does the
-// same for a «…» pair that holds no quote mark or other guillemet. It preserves
-// text inside straight quotes or after an unclosed ", and unpaired guillemets
-// such as the one in Settings » Privacy.
+// StraightQuotes turns “ ” „ into straight quotes unless they form pairs
+// inside a complete straight-quoted phrase. It then converts «…» pairs
+// outside quotes that contain no quotes or other guillemets.
 // Apps that parse queries themselves call it first, so these marks quote a
 // phrase there as they do in PrepareNatural.
 func StraightQuotes(text string) string {
