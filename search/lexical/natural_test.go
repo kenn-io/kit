@@ -53,6 +53,7 @@ func TestPrepareNatural(t *testing.T) {
 		{"«“release notes”»", nil, `"release notes"`, nil},
 		{`5" «release notes»`, []string{"5", "release", "notes"}, "", nil},
 		{`5" screen «release notes»`, []string{"5", "screen", "release", "notes"}, "", nil},
+		{`6” screws «release notes»`, []string{"6", "screws", "release", "notes"}, "", nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			got, err := lexical.Literal().PrepareNatural(tc.query)
