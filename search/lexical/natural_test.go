@@ -41,6 +41,8 @@ func TestPrepareNatural(t *testing.T) {
 		{"cafe\u0301", []string{"cafe\u0301"}, "", nil},
 		{`unclosed "quote`, []string{"unclosed", "quote"}, "", nil},
 		{`"first phrase" "second phrase"`, nil, `"first phrase" AND "second phrase"`, nil},
+		{`"click “save” " retry "next"`, []string{"retry"}, `"click “save”" AND "next"`, nil},
+		{`"first”,"second"`, nil, `"first" AND "second"`, nil},
 		{"“invoice rounding”", nil, `"invoice rounding"`, nil},
 		{"„invoice rounding“ retry", []string{"retry"}, `"invoice rounding"`, nil},
 		{"«invoice rounding»", nil, `"invoice rounding"`, nil},

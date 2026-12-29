@@ -51,9 +51,9 @@ const querySpace = `\pZ\t-\r\x85`
 var (
 	// Consume both delimiters so a closing quote can't open another phrase.
 	// A quote between spaces can start the next phrase if a curly mark
-	// ended the previous one. Prefer a straight pair before punctuation or at end.
-	quotedPhrases = regexp.MustCompile(`"[^"]*[^"` + querySpace + `]"|` +
-		`"[^"]*[^"“”„` + querySpace + `][` + querySpace + `]+"[` + querySpace + `]|` +
+	// ended the previous one. Keep a complete curly pair inside the phrase.
+	quotedPhrases = regexp.MustCompile(`"[^"]*[^"` + querySpace + `]"[` + querySpace + `]|` +
+		`"[^"]*(?:[^"“”„` + querySpace + `]|[“„][^"“”„]*[“”])[` + querySpace + `]+"[` + querySpace + `]|` +
 		`"[^"]*"([` + querySpace + `]*$|[\p{Pe}\p{Po}])|["“”„][^"“”„]*["“”„]|[“”„]`)
 	curlyQuotes    = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
 	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
