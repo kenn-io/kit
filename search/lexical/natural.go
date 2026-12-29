@@ -46,21 +46,24 @@ func isQuestionWord(word string) bool {
 }
 
 var (
-	curlyQuotes    = regexp.MustCompile(`"(?:[^"“”„]|“[^"“”„]*”|„[^"“”„]*[“”])*"|[“”„]`)
+	// Consume both delimiters so a closing quote can't open another phrase.
+	// Prefer a straight pair unless the second quote follows whitespace.
+	quotedPhrases  = regexp.MustCompile(`"[^"]*[^"\s]"|["“”„][^"“”„]*["“”„]|[“”„]`)
+	curlyQuotes    = strings.NewReplacer("“", `"`, "”", `"`, "„", `"`)
 	guillemetPairs = regexp.MustCompile(`"[^"]*"?|«[^«»"]*»`)
 )
 
-// StraightQuotes turns “ ” „ into straight quotes unless they form pairs
-// inside a complete straight-quoted phrase. It then converts «…» pairs
+// StraightQuotes turns “ ” „ into straight quotes unless they're inside
+// a straight-quoted phrase. It then converts «…» pairs
 // outside quotes that contain no quotes or other guillemets.
 // Apps that parse queries themselves call it first, so these marks quote a
 // phrase there as they do in PrepareNatural.
 func StraightQuotes(text string) string {
-	text = curlyQuotes.ReplaceAllStringFunc(text, func(match string) string {
-		if strings.HasPrefix(match, `"`) {
+	text = quotedPhrases.ReplaceAllStringFunc(text, func(match string) string {
+		if strings.HasPrefix(match, `"`) && strings.HasSuffix(match, `"`) {
 			return match
 		}
-		return `"`
+		return curlyQuotes.Replace(match)
 	})
 	return guillemetPairs.ReplaceAllStringFunc(text, func(match string) string {
 		if strings.HasPrefix(match, `"`) {
