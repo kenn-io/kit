@@ -30,6 +30,7 @@ const Version = "2"
 // nomic-embed-text* aliases. FaceModel selects face model assets and capabilities.
 const (
 	VisionModel             = embedassets.VisionModel
+	OCRModel                = embedassets.OCRModel
 	TextModel               = embedassets.TextModel
 	FaceModel               = embedassets.FaceModel
 	Granite30MModel         = embedassets.Granite30MModel
@@ -75,7 +76,7 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects VisionModel for image chat, FaceModel for faces, or a text model
+	// Model selects VisionModel or OCRModel for image chat, FaceModel for faces, or a text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	// Empty falls back to TextModel. Kenn apps pass Granite30MModel explicitly.
 	Model string
@@ -116,6 +117,10 @@ func Endpoint(ctx context.Context, opts Options) (string, error) {
 	return endpoint(ctx, opts, "http://127.0.0.1:11434", 2*time.Minute)
 }
 
+func isImageReader(model string) bool {
+	return model == VisionModel || model == OCRModel
+}
+
 func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Duration) (string, error) {
 	if err := validateModelSelector(opts.Model); err != nil {
 		return "", err
@@ -128,8 +133,8 @@ func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Dur
 	discoveryModel := TextModel
 	if isFace {
 		discoveryModel = FaceModel
-	} else if strings.TrimSpace(opts.Model) == VisionModel {
-		discoveryModel = VisionModel
+	} else if model := strings.TrimSpace(opts.Model); isImageReader(model) {
+		discoveryModel = model
 	}
 	if !isFace && embedassets.IsDefaultTextAlias(opts.Model) && nomicDefault(wantDefault) && !opts.SkipOllama && probeOllama(ctx, ollama, opts.Model) {
 		return ollama + "/v1", nil
@@ -416,7 +421,7 @@ func modelEndpoint(ctx context.Context, rec daemon.RuntimeRecord, model, wantDef
 		return "", fmt.Errorf("model discovery: %w", err)
 	}
 	if !slices.Contains(available.Models, model) {
-		if model == VisionModel {
+		if isImageReader(model) {
 			return "", &RestartRequiredError{PID: rec.PID}
 		}
 		return "", ErrNotFound

@@ -18,6 +18,12 @@ const (
 // VisionModel identifies the chat reader and its matching projector.
 const VisionModel = "Qwen/Qwen3-VL-2B-Instruct-GGUF:Q8_0"
 
+// OCRModel identifies the GLM-OCR reader and its matching projector.
+const OCRModel = "ggml-org/GLM-OCR-GGUF:Q8_0"
+
+// OCRRevision pins the reader and projector used by the bundled server.
+const OCRRevision = "65a42de1148dbed2297e922b5dbc7d9b70c36578"
+
 // DefaultTextHFRef is the Hugging Face reference that the Ollama-compatible
 // default text model aliases resolve to.
 const DefaultTextHFRef = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"

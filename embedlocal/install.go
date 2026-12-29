@@ -41,7 +41,7 @@ import (
 // conventionally ~/.kenn/embeddings, and own the confirmation prompt.
 type InstallOptions struct {
 	DataDir string
-	// Model selects TextModel (Nomic), FaceModel, or any valid text model
+	// Model selects TextModel (Nomic), FaceModel, VisionModel, OCRModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	// Empty falls back to TextModel. Kenn apps pass Granite30MModel explicitly.
 	Model string
@@ -111,6 +111,7 @@ const (
 // Known GGUF download sizes for confirmation prompts before --resolve-model.
 const (
 	visionModelDownloadBytes        = 2_279_480_640
+	ocrModelDownloadBytes           = 1_434_837_056
 	defaultModelDownloadBytes       = 274_290_560
 	granite30MDownloadBytes         = 62_523_136
 	embeddingGemma300MDownloadBytes = 333_590_944
@@ -615,8 +616,8 @@ func prefetchModelRef(opts InstallOptions) string {
 		return ""
 	}
 	mod := strings.TrimSpace(opts.Model)
-	if mod == VisionModel {
-		return VisionModel
+	if isImageReader(mod) {
+		return mod
 	}
 	if embedassets.IsDefaultTextAlias(mod) || mod == embedassets.DefaultTextHFRef {
 		return embedassets.DefaultTextHFRef
@@ -630,7 +631,10 @@ func prefetchModelRef(opts InstallOptions) string {
 // prefetchDownloadBytes approximates the download size of a reference returned
 // by prefetchModelRef.
 func prefetchDownloadBytes(ref string) int64 {
-	if ref == VisionModel {
+	switch ref {
+	case OCRModel:
+		return ocrModelDownloadBytes
+	case VisionModel:
 		return visionModelDownloadBytes
 	}
 	info, ok := TextInfoFor(ref)
@@ -721,7 +725,7 @@ func orderRequiredFirst(assets []embedassets.Asset) []embedassets.Asset {
 func selectBundle(dir, model string) (string, bool, bool, error) {
 	isFace := embedassets.IsFaceModel(model)
 	pinned := filepath.Join(dir, "bin", embedassets.BundleTag)
-	if strings.TrimSpace(model) == VisionModel {
+	if isImageReader(strings.TrimSpace(model)) {
 		files, err := embedassets.CurrentBundleNativeFiles()
 		if err != nil {
 			return "", false, false, err

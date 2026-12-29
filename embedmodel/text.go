@@ -50,9 +50,8 @@ type Content struct {
 	Spans []SourceSpan
 }
 
-// ErrUnsupportedContent reports that the shared text path cannot encode this
-// input. Callers keep their existing image and file encoders.
-var ErrUnsupportedContent = errors.New("embed content is not text")
+// ErrUnsupportedContent reports that the requested operation can't process this kind of input.
+var ErrUnsupportedContent = errors.New("unsupported embed content")
 
 // BlankText reports whether text has nothing an embedding model can represent.
 // The rule matches vector.blank: empty, or every rune is whitespace, Unicode

@@ -1,5 +1,9 @@
 // Package embedclient calls Kit, OpenAI-compatible, and Vertex embedding endpoints.
 //
+// ReadImage sends a PNG or JPEG to Kennembed for text recognition. Only
+// the caller's context limits the read. While that context is active,
+// retry only a TransportError or an APIError whose Retryable method returns true.
+//
 // Vertex predict requests use task type RETRIEVAL_DOCUMENT for document roles
 // and RETRIEVAL_QUERY for query roles. Gemini embedding 2 uses
 // batchEmbedContents and ignores task types, so New requires a role prefix or
