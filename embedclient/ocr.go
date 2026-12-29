@@ -15,7 +15,8 @@ import (
 	"go.kenn.io/kit/embedmodel"
 )
 
-// OCRProcessor identifies text produced by ReadImage with the pinned server.
+// OCRProcessor identifies text produced by ReadImage or ReadImageWith
+// when the server uses the pinned model revision.
 // Change this identity whenever the recognition prompt changes.
 const OCRProcessor = "kennembed/" + embedassets.OCRModel + "@" + embedassets.OCRRevision
 

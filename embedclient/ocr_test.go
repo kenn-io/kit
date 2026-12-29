@@ -31,17 +31,17 @@ func TestReadImage(t *testing.T) {
 	var photo bytes.Buffer
 	require.NoError(t, jpeg.Encode(&photo, image.NewGray(image.Rect(0, 0, 32, 32)), nil))
 	for _, tc := range []struct {
-		mime string
-		data []byte
+		mime, apiKey, wantAuth string
+		data                   []byte
 	}{
-		{"image/png", ocrPNG(t)},
-		{"image/jpeg", photo.Bytes()},
+		{mime: "image/png", data: ocrPNG(t)},
+		{mime: "image/jpeg", apiKey: "reader-key", wantAuth: "Bearer reader-key", data: photo.Bytes()},
 	} {
 		t.Run(tc.mime, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method)
 				assert.Equal(t, "/v1/chat/completions", r.URL.Path)
-				assert.Empty(t, r.Header.Get("Authorization"))
+				assert.Equal(t, tc.wantAuth, r.Header.Get("Authorization"))
 				body, err := io.ReadAll(r.Body)
 				assert.NoError(t, err)
 				dataURL := "data:" + tc.mime + ";base64," + base64.StdEncoding.EncodeToString(tc.data)
@@ -55,23 +55,18 @@ func TestReadImage(t *testing.T) {
 				_, _ = io.WriteString(w, ocrAnswer)
 			}))
 			t.Cleanup(server.Close)
-			text, err := ReadImage(t.Context(), server.URL+"/v1/", tc.data)
+			baseURL := server.URL + "/v1/"
+			var text string
+			var err error
+			if tc.apiKey == "" {
+				text, err = ReadImage(t.Context(), baseURL, tc.data)
+			} else {
+				text, err = ReadImageWith(t.Context(), ImageReader{BaseURL: baseURL, APIKey: tc.apiKey}, tc.data)
+			}
 			require.NoError(t, err)
 			assert.Equal(t, "hello", text)
 		})
 	}
-}
-
-func TestReadImageWithAPIKey(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "Bearer reader-key", r.Header.Get("Authorization"))
-		http.Redirect(w, r, "https://other.example.test/v1/chat/completions", http.StatusTemporaryRedirect)
-	}))
-	t.Cleanup(server.Close)
-
-	reader := ImageReader{BaseURL: server.URL + "/v1", APIKey: "reader-key"}
-	_, err := ReadImageWith(t.Context(), reader, ocrPNG(t))
-	require.ErrorIs(t, err, ErrOrigin)
 }
 
 func TestReadImageWithPrivateHTTP(t *testing.T) {

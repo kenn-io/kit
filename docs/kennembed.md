@@ -23,6 +23,8 @@ Pass the installation's `DataDir` and `Executable` and the same `Model` to `embe
 
 Call `embedclient.ReadImage(ctx, baseURL, image)` with the returned URL and a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Allow several minutes for CPU reads; only the context sets a deadline. For an image without text, the call can return an empty string or the model's own description, such as a sentence saying the image is blank. The answer can use whatever remains of the 8,192 tokens after the prompt and image. If the answer is cut short, the call returns `embedclient.ErrIncompleteOCR` and no partial text. Store `embedclient.OCRProcessor` with the text to identify the pinned model revision.
 
+If the reader requires a key, call `embedclient.ReadImageWith(ctx, embedclient.ImageReader{BaseURL: baseURL, APIKey: key}, image)` instead. For plain HTTP beyond loopback, set `TrustPrivateNetwork: true` only if you trust the network carrying the image and key.
+
 For general image chat, select `embedlocal.VisionModel` in both calls to install and discover Qwen.
 
 Run `kennembed --resolve-model Qwen/Qwen3-VL-2B-Instruct-GGUF:Q8_0` to download the reader and its image projector (about 2.3 GB). The command prints both paths. The first chat request also downloads missing files.
