@@ -81,6 +81,8 @@ databases, command parsing, and shutdown policy belong to the caller.
 - Write runtime records with `atomicfile.WriteFile` (`WithoutSync`, mode 0644 on Unix).
   Use a record only while its process is alive, even if the file remains on disk.
   Store data that must survive a reboot in a separate file.
+  A power cut soon after a write can leave a damaged record.
+  If another process reuses its PID and no other record is accepted, `Discover` returns `ErrRuntimeRecordDamaged` until that process exits or the file is deleted.
   On Windows, create records and tokens with the user's SID as owner so a normal process can open them after an elevated launch.
   Its `.<name>.tmp-*` staging files and the write-check probe must stay outside
   the `<prefix>.<pid>.json` namespace that `List` and `CleanupDead` match, so
