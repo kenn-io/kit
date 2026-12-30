@@ -16,9 +16,9 @@ no file formats, locking, or caller policy. Link inspection belongs to
   MAX_PATH fails here.
 - Readers see the old or the new content, never a partial file: stage in a
   temporary file, fsync (unless `WithoutSync`), close, then rename.
-- Never fall back to copying. `WriteFile` and `Commit` publish through the
-  exported `Replace`: `os.Rename` on Unix; on Windows a POSIX-semantics rename
-  first, then `MoveFileEx(MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)`.
+- Never fall back to copying.
+  Use the same rename for `WriteFile`, `Commit`, and `Replace`: `os.Rename` on Unix, and a POSIX-semantics rename with a `MoveFileEx(MOVEFILE_REPLACE_EXISTING)` fallback on Windows.
+  Request write-through on both Windows paths unless `WriteFile` or `Commit` uses `WithoutSync`.
   `RenameNoReplace` on Windows uses `MOVEFILE_WRITE_THROUGH` only. Never add
   `MOVEFILE_COPY_ALLOWED`: a cross-volume staging directory must fail.
 - Windows `Replace` opens the source with `DELETE` only, all three share
