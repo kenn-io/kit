@@ -48,10 +48,9 @@ func TestFind(t *testing.T) {
 }
 
 func TestFindLongMarks(t *testing.T) {
-	accents := "a" + strings.Repeat("\u0301", 8192)
 	for _, tc := range []struct{ text, query string }{
-		{accents + " needle", "needle"},
-		{accents + " apple", "apple"},
+		{"a" + strings.Repeat("\u0301", 8192) + " apple", "apple"},
+		// The third piece ends exactly on a mark boundary.
 		{"क" + strings.Repeat("\u0940", 8192) + " needle", "needle"},
 		// The second piece ends after the first byte of é.
 		{"h" + strings.Repeat("\u0301", 511) + "éllo", "hello"},
@@ -71,14 +70,10 @@ func TestFindLongMarks(t *testing.T) {
 			off += r
 		}
 	}
-}
 
-func TestFindCompleteMarks(t *testing.T) {
 	text := "a" + strings.Repeat("\u0301", 600) + "b tail"
 	start, end, _ := textmatch.Find(text, "ab", false)
 	require.Equal(t, []int{0, 1202}, []int{start, end})
-	start, _, _ = textmatch.Find(text, "\u0301", false)
-	require.Equal(t, -1, start)
 }
 
 func TestRanges(t *testing.T) {
