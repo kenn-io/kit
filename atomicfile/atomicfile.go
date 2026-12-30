@@ -165,7 +165,7 @@ func (f *File) publish() error {
 		_, err = checkTarget(f.target)
 	}
 	if err == nil {
-		err = Replace(f.file.Name(), f.target)
+		err = replace(f.file.Name(), f.target, f.cfg.noSync)
 	}
 	if err != nil {
 		return discardStaged(f.file, err)

@@ -253,10 +253,8 @@ func (s RuntimeStore) Write(rec RuntimeRecord) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("marshal runtime record: %w", err)
 	}
-	if err := writeAtomicFile(final, body, runtimeRecordPermissions()); err != nil {
-		if errors.Is(err, atomicfile.ErrPublished) {
-			return final, fmt.Errorf("write runtime file: %w", err)
-		}
+	// A runtime record is useful only while its process is alive.
+	if err := writeAtomicFile(final, body, runtimeRecordPermissions(), atomicfile.WithoutSync()); err != nil {
 		return "", fmt.Errorf("write runtime file: %w", err)
 	}
 	return final, nil

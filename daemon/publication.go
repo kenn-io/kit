@@ -33,7 +33,6 @@ func WithTokenPrefix(prefix string) PublishOption {
 // this publication on shutdown. Callers must serialize Publish, cleanup, and
 // record updates for the same PID. The publication_id and token_path metadata
 // keys are reserved; record updates must preserve them.
-// A failure after the record is published does not restore an earlier record.
 func (s RuntimeStore) Publish(rec RuntimeRecord, token string, options ...PublishOption) (func() error, error) {
 	if _, err := s.recordPath(rec); err != nil {
 		return nil, err

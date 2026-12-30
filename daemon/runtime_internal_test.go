@@ -1,10 +1,10 @@
 package daemon
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,22 +36,23 @@ func TestRuntimeStoreWriteCheckStaysOutsideDiscoveryNamespaces(t *testing.T) {
 	assert.NotEqual(prefix+".listen.lock", name)
 }
 
-func TestRuntimeStoreWriteReturnsPathWhenRecordWasPublishedButNotDurable(t *testing.T) {
+func TestRuntimeStoreWriteSkipsDirectorySync(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions and an unprivileged user")
+	}
 	require := require.New(t)
 	store := RuntimeStore{Dir: t.TempDir()}
+	// Allow staging and renaming files, but not opening the directory for sync.
+	stage := t.TempDir()
+	require.NoError(os.Chmod(stage, 0o300))
+	t.Cleanup(func() { require.NoError(os.Chmod(stage, 0o700)) })
+
 	original := writeAtomicFile
 	writeAtomicFile = func(path string, data []byte, opts ...atomicfile.Option) error {
-		if err := original(path, data, opts...); err != nil {
-			return err
-		}
-		return errors.Join(atomicfile.ErrNotDurable, errors.New("injected directory sync failure"))
+		return original(path, data, append(opts, atomicfile.WithStagingDir(stage))...)
 	}
 	t.Cleanup(func() { writeAtomicFile = original })
 
-	path, err := store.Write(RuntimeRecord{PID: 1, Address: "127.0.0.1:7474"})
-
-	require.ErrorIs(err, atomicfile.ErrNotDurable)
-	assert.Equal(t, filepath.Join(store.Dir, "daemon.1.json"), path)
-	_, statErr := os.Stat(path)
-	require.NoError(statErr)
+	_, err := store.Write(RuntimeRecord{PID: os.Getpid(), Address: "127.0.0.1:7474"})
+	require.NoError(err)
 }
