@@ -32,11 +32,15 @@ var claudeCapabilities = Capabilities{
 // start, after white space, and after a few full-width marks.
 var mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@`)
 
-// escapeMentions keeps Claude Code from sending a file that the prompt text
-// mentions, which it does even without tools. Mentions inside the working
-// folder stay as written: they look like code, such as @property, and the
-// agent can read those files anyway. On Windows, that also changes C# strings
-// that start with a backslash, such as @"\d+".
+// EscapeClaudeMentions escapes @ paths in prompt text that can lead outside
+// the working folder. Claude Code expands them even with tools disabled.
+// Local mentions stay as written so code like @property survives.
+// On Windows, this also escapes C# strings like @"\d+".
+// The Claude adapter already applies this to prompt text.
+func EscapeClaudeMentions(text string) string {
+	return escapeMentions(text, runtime.GOOS == "windows")
+}
+
 func escapeMentions(text string, windows bool) string {
 	var escaped strings.Builder
 	done := 0
@@ -70,7 +74,7 @@ func leavesFolder(text string, windows bool) bool {
 
 func buildClaude(a *adapter, sessionID string, request Request) (Invocation, error) {
 	mode := request.Mode
-	request.Prompt.Text = escapeMentions(request.Prompt.Text, runtime.GOOS == "windows")
+	request.Prompt.Text = EscapeClaudeMentions(request.Prompt.Text)
 	args := a.base()
 	if err := validateClaudeRequest(mode, request); err != nil {
 		return Invocation{}, err
