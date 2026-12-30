@@ -41,24 +41,14 @@ func RenameNoReplace(oldpath, newpath string) error {
 // MOVEFILE_WRITE_THROUGH, without MOVEFILE_COPY_ALLOWED, which fails while
 // any other handle holds newpath open.
 func Replace(oldpath, newpath string) error {
-	return replace(oldpath, newpath, false)
-}
-
-func replace(oldpath, newpath string, noSync bool) error {
 	if err := checkNotDirectory(oldpath, newpath); err != nil {
 		return err
 	}
-	openFlags := uint32(windows.FILE_FLAG_OPEN_REPARSE_POINT | windows.FILE_FLAG_BACKUP_SEMANTICS)
-	moveFlags := uint32(windows.MOVEFILE_REPLACE_EXISTING)
-	if !noSync {
-		openFlags |= windows.FILE_FLAG_WRITE_THROUGH
-		moveFlags |= windows.MOVEFILE_WRITE_THROUGH
-	}
-	err := renamePOSIX(oldpath, newpath, openFlags)
+	err := renamePOSIX(oldpath, newpath)
 	if err == nil || !posixRenameUnsupported(err) {
 		return err
 	}
-	if err := moveFileEx(oldpath, newpath, moveFlags); err != nil {
+	if err := moveFileEx(oldpath, newpath, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
 		return &os.LinkError{Op: "MoveFileExW", Old: oldpath, New: newpath, Err: err}
 	}
 	return nil
@@ -114,7 +104,7 @@ type fileRenameInfo struct {
 // only for DELETE and shares everything, so it conflicts with other handles
 // no more than MoveFileEx does.
 //
-// FileRenameInfoEx has no write-through flag. Synced writes open the handle with
+// FileRenameInfoEx has no write-through flag. The handle is opened with
 // FILE_FLAG_WRITE_THROUGH instead, which is how MoveFileEx implements
 // MOVEFILE_WRITE_THROUGH for a same-volume rename (it opens the source with
 // FILE_WRITE_THROUGH). FlushFileBuffers is not used: it needs write access,
@@ -123,7 +113,7 @@ type fileRenameInfo struct {
 // newpath goes in FileName as a Win32 path with RootDirectory NULL, which
 // FILE_RENAME_INFO documents as accepting an absolute path or one relative to
 // the current directory. It gets the same long-path handling as oldpath.
-func renamePOSIX(oldpath, newpath string, openFlags uint32) error {
+func renamePOSIX(oldpath, newpath string) error {
 	oldPtr, err := winpath.UTF16Ptr(oldpath)
 	if err != nil {
 		return &os.LinkError{Op: "CreateFileW", Old: oldpath, New: newpath, Err: err}
@@ -134,7 +124,8 @@ func renamePOSIX(oldpath, newpath string, openFlags uint32) error {
 	}
 	h, err := windows.CreateFile(oldPtr, windows.DELETE|windows.SYNCHRONIZE,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-		windows.OPEN_EXISTING, openFlags, 0)
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_WRITE_THROUGH, 0)
 	if err != nil {
 		return &os.LinkError{Op: "CreateFileW", Old: oldpath, New: newpath, Err: err}
 	}

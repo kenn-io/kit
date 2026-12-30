@@ -22,7 +22,3 @@ import "os"
 func Replace(oldpath, newpath string) error {
 	return os.Rename(oldpath, newpath) //nolint:forbidigo // Replace is os.Rename off Windows
 }
-
-func replace(oldpath, newpath string, _ bool) error {
-	return Replace(oldpath, newpath)
-}

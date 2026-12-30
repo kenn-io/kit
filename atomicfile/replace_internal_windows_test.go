@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,25 +51,6 @@ func TestReplacePOSIXSemanticsBeatMoveFileEx(t *testing.T) {
 	data, err := io.ReadAll(held)
 	require.NoError(t, err)
 	assert.Equal(t, "old", string(data))
-}
-
-func TestWriteFileRenameWriteThrough(t *testing.T) {
-	original := setRenameInfo
-	t.Cleanup(func() { setRenameInfo = original })
-	var modes []uint32
-	setRenameInfo = func(h windows.Handle, class uint32, info *byte, size uint32) error {
-		const fileModeInformation = 16
-		var status windows.IO_STATUS_BLOCK
-		var mode uint32
-		require.NoError(t, windows.NtQueryInformationFile(h, &status, (*byte)(unsafe.Pointer(&mode)), uint32(unsafe.Sizeof(mode)), fileModeInformation))
-		modes = append(modes, mode&windows.FILE_WRITE_THROUGH)
-		return original(h, class, info, size)
-	}
-
-	path := filepath.Join(t.TempDir(), "record")
-	require.NoError(t, WriteFile(path, []byte("first")))
-	require.NoError(t, WriteFile(path, []byte("second"), WithoutSync()))
-	assert.Equal(t, []uint32{windows.FILE_WRITE_THROUGH, 0}, modes)
 }
 
 func TestReplaceFallsBackOnlyWhenPOSIXRenameUnsupported(t *testing.T) {
