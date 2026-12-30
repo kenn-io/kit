@@ -6,6 +6,10 @@ import (
 	"golang.org/x/text/cases"
 )
 
+// A streaming caller keeps an unfinished letter and rescans it with each
+// piece. Stop waiting once the letter and its marks reach this many bytes.
+const maxSegment = 1024
+
 // Find returns the first match of query as the half-open byte range
 // text[start:end]. The range covers whole letters with their accents, even
 // when only part of a letter matched: s in "Maß" returns the range of ß.
@@ -16,6 +20,11 @@ import (
 // the next piece. Keep text[resume:], append the next piece, and call Find
 // again. Offsets are relative to the text passed in that call. After a match
 // resume is end, which is where to look for the next one.
+//
+// If a letter and its marks reach at least 1 KiB and are still unfinished
+// at the end of a non-final piece, Find moves past them. A match can then
+// end inside the marks, a match across the split can be missed, and the
+// remaining marks can match on their own.
 func Find(text, query string, atEOF bool) (start, end, resume int) {
 	needle := []byte(Fold(query))
 	if len(needle) == 0 {
@@ -29,7 +38,7 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 	tail := make([]byte, 0, 64)
 	// Each folded byte points back to the start of its source segment.
 	origins := make([]int, 0, 64)
-	pos := 0
+	pos, long := 0, false
 	for pos < len(text) {
 		before := len(tail)
 		rest := text[pos:]
@@ -48,7 +57,14 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		} else {
 			part, n := next(rest, atEOF, fold)
 			if n == 0 {
-				break
+				if len(rest) < maxSegment {
+					break
+				}
+				part, n = next(rest, true, fold)
+				if n < maxSegment {
+					break
+				}
+				long = true
 			}
 			tail = append(tail, part...)
 			for range len(part) {
@@ -80,6 +96,10 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		for i := pos - (len(tail) - len(origins)); i < pos; i++ {
 			origins = append(origins, i)
 		}
+	}
+	if long {
+		// Keeping a partial match would also keep the entire run of marks.
+		return -1, 0, pos
 	}
 	for i := range tail {
 		if bytes.HasPrefix(needle, tail[i:]) {
