@@ -84,6 +84,25 @@ func TestResume(t *testing.T) {
 	}
 }
 
+func TestFindASCIIRuns(t *testing.T) {
+	for _, n := range []int{14, 15, 16, 525, 526, 527, 4096} {
+		prefix := strings.Repeat("x", n)
+		for _, tc := range []struct{ hit, query string }{
+			{"NEEDLE", "needle"},
+			{"ßEND", "send"},
+			{"CAFE\u0301", "café"},
+			{"A" + strings.Repeat("b", 600) + "C", "a" + strings.Repeat("B", 600) + "c"},
+		} {
+			text := prefix + tc.hit
+			start, end, resume := textmatch.Find(text+" more text", tc.query, false)
+			require.Equal(t, []int{n, len(text), len(text)}, []int{start, end, resume}, "prefix %d, hit %q", n, tc.hit)
+			start, _, resume = textmatch.Find(text, tc.query, false)
+			require.Equal(t, -1, start)
+			require.Equal(t, n, resume, "prefix %d, hit %q", n, tc.hit)
+		}
+	}
+}
+
 func TestFoldRunes(t *testing.T) {
 	for r := rune(0); r <= utf8.MaxRune; r++ {
 		s := string(r)

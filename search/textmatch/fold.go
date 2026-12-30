@@ -23,7 +23,7 @@ func Fold(text string) string {
 	out.Grow(len(text))
 	fold := cases.Fold()
 	for len(text) > 0 {
-		if n := asciiRun(text); n > 0 {
+		if n := asciiRun(text, true); n > 0 {
 			writeASCII(&out, text[:n])
 			text = text[n:]
 			continue
@@ -36,14 +36,14 @@ func Fold(text string) string {
 }
 
 // asciiRun returns the length of the leading ASCII bytes that only need
-// lowercasing. It excludes the last one before non-ASCII, which an accent can
-// join.
-func asciiRun(s string) int {
+// lowercasing. Leave the last byte for a possible accent unless we know
+// what follows it or have reached EOF.
+func asciiRun(s string, atEOF bool) int {
 	n := 0
 	for n < len(s) && s[n] < utf8.RuneSelf {
 		n++
 	}
-	if n > 0 && n < len(s) {
+	if n > 0 && (n < len(s) || !atEOF) {
 		n--
 	}
 	return n
