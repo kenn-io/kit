@@ -102,15 +102,15 @@ func TestReadImageWithModel(t *testing.T) {
 
 func TestReadImageWithUnsupportedModel(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("sent image to an unsupported reader")
+		assert.Fail(t, "sent image to an unsupported reader")
 		_, _ = io.WriteString(w, ocrAnswer)
 	}))
 	t.Cleanup(server.Close)
 	reader := ImageReader{BaseURL: server.URL + "/v1", Model: embedassets.VisionModel}
 	_, err := ReadImageWith(t.Context(), reader, ocrPNG(t))
 	require.ErrorContains(t, err, reader.Model)
-	assert.ErrorContains(t, err, embedassets.OCRModel)
-	assert.ErrorContains(t, err, embedassets.TinyOCRModel)
+	require.ErrorContains(t, err, embedassets.OCRModel)
+	require.ErrorContains(t, err, embedassets.TinyOCRModel)
 }
 
 func TestReadImageWithPrivateHTTP(t *testing.T) {
