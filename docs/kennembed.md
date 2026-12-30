@@ -2,7 +2,7 @@
 type: Guide
 title: "Installing the local embedding server"
 description: "Install and operate the local embedding server, any-GGUF text models, Ollama and offline setups, and face assets."
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-30T04:37:33Z" }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-30T04:50:07Z" }
 ---
 
 # Installing the local embedding server
@@ -49,7 +49,7 @@ if err != nil {
 return saveText(text, reader.Processor())
 ```
 
-`DownloadBytes` estimates the missing server and reader files but excludes GPU files. Tiny needs 6,243,229 bytes in `DataDir/pp-ocrv6-tiny`; GLM-OCR needs 1,434,837,056 bytes in `DataDir/glm-ocr`. Ask for approval using the byte count passed to `Confirm`. A first install on an NVIDIA computer can call it a second time for GPU files. If the running server lacks the requested reader, `RestartRequiredError` identifies its PID.
+`DownloadBytes` estimates the missing server and reader files but excludes GPU files. Tiny needs 6,243,229 bytes in `DataDir/pp-ocrv6-tiny`; GLM-OCR needs 1,434,837,056 bytes in `DataDir/glm-ocr`. After a server upgrade, until the new server is installed, both `DownloadBytes` and the `Confirm` count include an image reader's full size even if it is already on disk. Only missing files are downloaded. Ask for approval using the byte count passed to `Confirm`. A first install on an NVIDIA computer can call it a second time for GPU files. If the running server lacks the requested reader, `RestartRequiredError` identifies its PID.
 
 Pass a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Tiny reads opaque images: dark text on a transparent PNG can return empty text with no error, so pass an opaque image. Only the context sets a deadline. For an image without text, the result can be empty or describe the image. GLM-OCR shares 8,192 tokens between the prompt, image, and answer. A cut-off answer returns `embedclient.ErrIncompleteOCR` and no partial text. Store `reader.Processor()` with the text to identify the pinned model revision.
 
