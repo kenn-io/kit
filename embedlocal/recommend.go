@@ -42,13 +42,9 @@ func recommendOCR(goos, goarch string, smi func() ([]byte, error)) string {
 		return OCRModel
 	case goos == "linux" || goos == "windows":
 		output, err := smi()
-		if err == nil {
-			for row := range strings.SplitSeq(string(output), "\n") {
-				index, _, ok := strings.Cut(row, ",")
-				if _, err := strconv.ParseUint(strings.TrimSpace(index), 10, 32); ok && err == nil {
-					return OCRModel
-				}
-			}
+		index, _, _ := strings.Cut(string(output), ",")
+		if _, indexErr := strconv.ParseUint(strings.TrimSpace(index), 10, 32); err == nil && indexErr == nil {
+			return OCRModel
 		}
 	}
 	return TinyOCRModel
