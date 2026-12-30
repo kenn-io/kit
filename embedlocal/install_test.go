@@ -1200,6 +1200,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 		{Nemotron35Embed1BModel, nemotron35Embed1BDownloadBytes},
 		{Nemotron35Embed8BModel, nemotron35Embed8BDownloadBytes},
 		{OCRModel, 1_434_837_056},
+		{TinyOCRModel, 6_243_229},
 	} {
 		t.Run(tc.ref, func(t *testing.T) {
 			cacheDir := t.TempDir()
@@ -1209,7 +1210,7 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 			stageSelfBundle(t, dataDir)
 
 			var confirmed int64
-			_, err := Install(t.Context(), InstallOptions{
+			inst, err := Install(t.Context(), InstallOptions{
 				DataDir: dataDir,
 				Model:   tc.ref,
 				Confirm: func(_ context.Context, size int64) (bool, error) {
@@ -1219,6 +1220,9 @@ func TestInstallPrefetchesDefaultModelViaSubprocess(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantSize, confirmed)
+			if tc.ref == TinyOCRModel {
+				assert.Empty(t, inst.GPUPack)
+			}
 			calls, err := os.ReadFile(filepath.Join(cacheDir, "calls.log"))
 			require.NoError(t, err)
 			assert.Equal(t,

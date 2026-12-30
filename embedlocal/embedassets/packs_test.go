@@ -68,6 +68,14 @@ func TestPacksForProbeAndModel(t *testing.T) {
 			wantPacks: []string{PackLlamaCUDA, PackTensorRTRTX},
 		},
 		{
+			name:  "tiny OCR needs no GPU pack",
+			model: TinyOCRModel,
+			report: embedgpu.Report{
+				GOOS: "linux", GOARCH: "amd64",
+				NVIDIA: embedgpu.NVIDIA{Driver: "580.95", CUDADriver: 13040, Devices: []embedgpu.Device{rtx5070}},
+			},
+		},
+		{
 			name:  "RTX bare metal Linux x64 text model selects llama-cuda",
 			model: TextModel,
 			report: embedgpu.Report{

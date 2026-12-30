@@ -60,14 +60,36 @@ func TestRecommend(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRecommendedTextModelCanceled(t *testing.T) {
+func TestRecommendOCR(t *testing.T) {
+	for _, tc := range []struct {
+		name, os, arch, rows, want string
+		err                        error
+	}{
+		{name: "4 GB NVIDIA", os: "linux", arch: "amd64", rows: "0, 4096, 3900, 7.5, 580.95", want: OCRModel},
+		{name: "Windows NVIDIA", os: "windows", arch: "amd64", rows: "0, 8151, 7767, 12.0, 620.70.06\r\n", want: OCRModel},
+		{name: "no cards", os: "linux", arch: "amd64", rows: "No devices were found", want: TinyOCRModel},
+		{name: "empty", os: "linux", arch: "amd64", want: TinyOCRModel},
+		{name: "failure after partial output", os: "linux", arch: "amd64", rows: "0, 4096", err: errors.New("probe failed"), want: TinyOCRModel},
+		{name: "Apple silicon", os: "darwin", arch: "arm64", want: OCRModel},
+		{name: "Intel Mac", os: "darwin", arch: "amd64", want: TinyOCRModel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := recommendOCR(tc.os, tc.arch, func() ([]byte, error) { return []byte(tc.rows), tc.err })
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRecommendedModelsCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := RecommendedTextModel(ctx, CPUDefaultModel)
 	require.ErrorIs(t, err, context.Canceled)
+	_, err = RecommendedOCRModel(ctx)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestRecommendedTextModelProbe(t *testing.T) {
+func TestRecommendedModelsProbe(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("linux amd64 only")
 	}
@@ -79,6 +101,9 @@ func TestRecommendedTextModelProbe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, GPUDefaultModel, got.Name)
 	assert.EqualValues(t, 333590944, got.DownloadBytes)
+	reader, err := RecommendedOCRModel(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, OCRModel, reader)
 	for _, visible := range []string{"-1", ""} {
 		t.Run("hidden="+visible, func(t *testing.T) {
 			t.Setenv("CUDA_VISIBLE_DEVICES", visible)

@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/kit/embedmodel"
 )
 
-// OCRProcessor identifies text produced by ReadImage or ReadImageWith
+// OCRProcessor identifies text produced by GLM-OCR
 // when the server uses the pinned model revision.
 // Change this identity whenever the recognition prompt changes.
 const OCRProcessor = "kennembed/" + embedassets.OCRModel + "@" + embedassets.OCRRevision
@@ -32,9 +32,11 @@ func ReadImage(ctx context.Context, baseURL string, image []byte) (string, error
 	return ReadImageWith(ctx, ImageReader{BaseURL: baseURL}, image)
 }
 
-// ImageReader configures a GLM-OCR endpoint.
+// ImageReader configures a Kennembed text recognition endpoint.
 type ImageReader struct {
 	BaseURL string
+	// Model selects GLM-OCR (the default) or PP-OCRv6 tiny.
+	Model string
 	// APIKey is an optional bearer token sent only to the BaseURL origin.
 	APIKey string
 	// TrustPrivateNetwork permits plain HTTP beyond loopback as described
@@ -42,8 +44,24 @@ type ImageReader struct {
 	TrustPrivateNetwork bool
 }
 
+// Processor identifies the pinned reader that produced the text.
+// It returns an empty string for an unknown model.
+func (r ImageReader) Processor() string {
+	switch r.Model {
+	case "", embedassets.OCRModel:
+		return OCRProcessor
+	case embedassets.TinyOCRModel:
+		return "kennembed/" + embedassets.TinyOCRModel + "@" + embedassets.TinyOCRRevision
+	default:
+		return ""
+	}
+}
+
 // ReadImageWith works like ReadImage with the supplied endpoint settings.
 func ReadImageWith(ctx context.Context, reader ImageReader, image []byte) (string, error) {
+	if reader.Processor() == "" {
+		return "", fmt.Errorf("unsupported OCR model %q: use %q or %q", reader.Model, embedassets.OCRModel, embedassets.TinyOCRModel)
+	}
 	mime := http.DetectContentType(image)
 	if mime != "image/png" && mime != "image/jpeg" {
 		return "", fmt.Errorf("ReadImage accepts only PNG or JPEG: %w", embedmodel.ErrUnsupportedContent)
@@ -66,8 +84,11 @@ func ReadImageWith(ctx context.Context, reader ImageReader, image []byte) (strin
 		maxResponse: embedconfig.DefaultMaxResponseBytes,
 	}
 	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(image)
+	if reader.Model == "" {
+		reader.Model = embedassets.OCRModel
+	}
 	body, err := json.Marshal(map[string]any{
-		"model":                 embedassets.OCRModel,
+		"model":                 reader.Model,
 		"max_completion_tokens": 8192,
 		"messages": []map[string]any{{
 			"role": "user",
@@ -102,6 +123,9 @@ func ReadImageWith(ctx context.Context, reader ImageReader, image []byte) (strin
 		return "", ErrIncompleteOCR
 	}
 	text := *choice.Message.Content
+	if reader.Model != embedassets.OCRModel {
+		return text, nil
+	}
 	// GLM-OCR can wrap the entire answer, even for a blank image.
 	if body, ok := strings.CutPrefix(strings.TrimSpace(text), "```markdown\n"); ok {
 		if content, rest, closed := strings.Cut(body, "\n```"); closed && rest == "" {

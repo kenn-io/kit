@@ -30,6 +30,9 @@ type Status struct {
 	// when Installed is true. It excludes GPU files and models that
 	// Install doesn't prefetch. Use the byte count
 	// passed to Confirm for approval, which can exceed this estimate.
+	// After a server upgrade, until the new server is installed, both counts
+	// include an image reader's full size even if it is already on disk.
+	// Only missing files are downloaded.
 	DownloadBytes int64
 }
 

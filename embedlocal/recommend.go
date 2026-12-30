@@ -19,7 +19,39 @@ import (
 // return the current model, caller cancellation returns ctx.Err(), and an
 // unknown current model returns an error.
 func RecommendedTextModel(ctx context.Context, current string) (TextInfo, error) {
-	info, err := recommend(runtime.GOOS, runtime.GOARCH, func() ([]byte, error) {
+	info, err := recommend(runtime.GOOS, runtime.GOARCH, nvidiaSMI(ctx), availableMemory, current)
+	if err := ctx.Err(); err != nil {
+		return TextInfo{}, err
+	}
+	return info, err
+}
+
+// RecommendedOCRModel selects GLM-OCR on Apple silicon or a visible NVIDIA
+// card. Otherwise, including when probing fails, it selects the tiny CPU reader.
+func RecommendedOCRModel(ctx context.Context) (string, error) {
+	model := recommendOCR(runtime.GOOS, runtime.GOARCH, nvidiaSMI(ctx))
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return model, nil
+}
+
+func recommendOCR(goos, goarch string, smi func() ([]byte, error)) string {
+	switch {
+	case goos == "darwin" && goarch == "arm64":
+		return OCRModel
+	case goos == "linux" || goos == "windows":
+		output, err := smi()
+		index, _, _ := strings.Cut(string(output), ",")
+		if _, indexErr := strconv.ParseUint(strings.TrimSpace(index), 10, 32); err == nil && indexErr == nil {
+			return OCRModel
+		}
+	}
+	return TinyOCRModel
+}
+
+func nvidiaSMI(ctx context.Context) func() ([]byte, error) {
+	return func() ([]byte, error) {
 		if visible, set := os.LookupEnv("CUDA_VISIBLE_DEVICES"); set && (strings.TrimSpace(visible) == "" || strings.TrimSpace(visible) == "-1") {
 			return nil, nil
 		}
@@ -27,11 +59,7 @@ func RecommendedTextModel(ctx context.Context, current string) (TextInfo, error)
 		defer cancel()
 		// embedgpu.Run needs the installed bundle; nvidia-smi works before installation.
 		return binaryprobe.Run(ctx, "nvidia-smi", []string{"--query-gpu=index,memory.total,memory.free,compute_cap,driver_version", "--format=csv,noheader,nounits"})
-	}, availableMemory, current)
-	if err := ctx.Err(); err != nil {
-		return TextInfo{}, err
 	}
-	return info, err
 }
 
 func recommend(goos, goarch string, smi func() ([]byte, error), memory func() (uint64, uint64, bool), current string) (TextInfo, error) {
