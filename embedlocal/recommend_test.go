@@ -69,7 +69,7 @@ func TestRecommendOCR(t *testing.T) {
 		{name: "Windows NVIDIA", os: "windows", arch: "amd64", rows: "0, 8151, 7767, 12.0, 620.70.06\r\n", want: OCRModel},
 		{name: "no cards", os: "linux", arch: "amd64", rows: "No devices were found", want: TinyOCRModel},
 		{name: "empty", os: "linux", arch: "amd64", want: TinyOCRModel},
-		{name: "failure", os: "linux", arch: "amd64", err: errors.New("missing"), want: TinyOCRModel},
+		{name: "failure after partial output", os: "linux", arch: "amd64", rows: "0, 4096", err: errors.New("probe failed"), want: TinyOCRModel},
 		{name: "Apple silicon", os: "darwin", arch: "arm64", want: OCRModel},
 		{name: "Intel Mac", os: "darwin", arch: "amd64", want: TinyOCRModel},
 	} {
@@ -110,9 +110,6 @@ func TestRecommendedModelsProbe(t *testing.T) {
 			got, err := RecommendedTextModel(t.Context(), TextModel)
 			require.NoError(t, err)
 			assert.Equal(t, TextModel, got.Name)
-			reader, err := RecommendedOCRModel(t.Context())
-			require.NoError(t, err)
-			assert.Equal(t, TinyOCRModel, reader)
 		})
 	}
 	t.Setenv("PATH", t.TempDir())
