@@ -69,7 +69,8 @@ func WithFollowLink() Option {
 	return func(c *config) { c.followLink = true }
 }
 
-// WithoutSync skips the file and directory fsyncs. The write is still atomic
+// WithoutSync skips the file and directory fsyncs. On Windows, WriteFile and
+// Commit also skip write-through on rename. The write is still atomic
 // for readers but may not survive a crash; use it only for disposable data
 // such as caches.
 func WithoutSync() Option {
