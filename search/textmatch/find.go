@@ -23,12 +23,11 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		return -1, 0, len(text)
 	}
 	fold := cases.Fold()
-	// Double the window as we scan so nearby matches need little lookahead.
-	const batch = 512
 	// For long queries, avoid repeatedly searching a query-sized overlap.
-	maxWindow := max(batch, len(needle))
-	limit := 16
-	tail := make([]byte, 0, batch+64)
+	maxWindow := max(512, len(needle))
+	// Start with two letters and one byte of lookahead, then double on misses.
+	limit := 3
+	tail := make([]byte, 0, 64)
 	// Each folded byte points back to the start of its source segment.
 	origins := make([]int, 0, 64)
 	pos := 0
