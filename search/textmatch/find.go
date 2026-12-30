@@ -76,9 +76,6 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 			tail = tail[:copy(tail, tail[drop:])]
 			origins = origins[:copy(origins, origins[min(drop, len(origins)):])]
 		}
-		if run == 0 {
-			continue
-		}
 		// Only record offsets for ASCII bytes that survived trimming.
 		for i := pos - (len(tail) - len(origins)); i < pos; i++ {
 			origins = append(origins, i)
