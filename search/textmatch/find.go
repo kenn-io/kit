@@ -2,7 +2,6 @@ package textmatch
 
 import (
 	"bytes"
-	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 )
@@ -34,11 +33,8 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 	for pos < len(text) {
 		before := len(tail)
 		rest := text[pos:]
-		run := 0
-		if rest[0] < utf8.RuneSelf {
-			window := rest[:min(len(rest), limit)]
-			run = asciiRun(window, atEOF && len(window) == len(rest))
-		}
+		window := rest[:min(len(rest), limit)]
+		run := asciiRun(window, atEOF && len(window) == len(rest))
 		if run > 0 {
 			if run == limit-1 {
 				limit = min(2*limit, maxWindow)
