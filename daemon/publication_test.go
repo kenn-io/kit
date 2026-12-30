@@ -13,22 +13,34 @@ import (
 )
 
 func TestPublicationRollback(t *testing.T) {
-	require := require.New(t)
-	store := RuntimeStore{Dir: t.TempDir(), Prefix: "mcp"}
 	rec := RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}
 	original := writeAtomicFile
-	writeAtomicFile = func(string, []byte, ...atomicfile.Option) error { return os.ErrPermission }
+	writeAtomicFile = func(string, []byte, ...atomicfile.Option) error { return io.ErrShortWrite }
 	t.Cleanup(func() { writeAtomicFile = original })
 
-	cleanup, err := store.Publish(rec, "synthetic-token")
-	require.Nil(cleanup)
-	require.ErrorIs(err, os.ErrPermission)
-	entries, err := os.ReadDir(store.Dir)
-	require.NoError(err)
-	require.Empty(entries)
-	records, err := store.List()
-	require.NoError(err)
-	require.Empty(records)
+	t.Run("removes token", func(t *testing.T) {
+		require := require.New(t)
+		store := RuntimeStore{Dir: t.TempDir(), Prefix: "mcp"}
+		cleanup, err := store.Publish(rec, "synthetic-token")
+		require.Nil(cleanup)
+		require.ErrorIs(err, io.ErrShortWrite)
+		entries, err := os.ReadDir(store.Dir)
+		require.NoError(err)
+		require.Empty(entries)
+	})
+
+	t.Run("reports token removal failure", func(t *testing.T) {
+		require := require.New(t)
+		store := RuntimeStore{Dir: t.TempDir()}
+		originalRemove := removePublicationPath
+		removePublicationPath = func(string) error { return os.ErrPermission }
+		t.Cleanup(func() { removePublicationPath = originalRemove })
+
+		cleanup, err := store.Publish(rec, "synthetic-token")
+		require.Nil(cleanup)
+		require.ErrorIs(err, io.ErrShortWrite)
+		require.ErrorIs(err, os.ErrPermission)
+	})
 }
 
 func TestPublicationReplacementAndRefresh(t *testing.T) {
@@ -66,24 +78,6 @@ func TestPublicationReplacementAndRefresh(t *testing.T) {
 			require.Empty(entries)
 		})
 	}
-}
-
-func TestPublicationRollbackReportsCleanupError(t *testing.T) {
-	require := require.New(t)
-	store := RuntimeStore{Dir: t.TempDir()}
-	originalWrite := writeAtomicFile
-	originalRemove := removePublicationPath
-	writeAtomicFile = func(string, []byte, ...atomicfile.Option) error { return io.ErrShortWrite }
-	removePublicationPath = func(string) error { return os.ErrPermission }
-	t.Cleanup(func() {
-		writeAtomicFile = originalWrite
-		removePublicationPath = originalRemove
-	})
-
-	cleanup, err := store.Publish(RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, "synthetic-token")
-	require.Nil(cleanup)
-	require.ErrorIs(err, io.ErrShortWrite)
-	require.ErrorIs(err, os.ErrPermission)
 }
 
 func TestPublicationInvalidInputDoesNotPrepareDirectory(t *testing.T) {
