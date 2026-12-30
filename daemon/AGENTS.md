@@ -78,14 +78,13 @@ databases, command parsing, and shutdown policy belong to the caller.
   - `Stop` removes no files.
 - Unix sockets and runtime records must live under private current-user
   directories.
-- Write runtime records with `atomicfile.WriteFile` (fsynced, mode 0644 on Unix).
+- Write runtime records with `atomicfile.WriteFile` (`WithoutSync`, mode 0644 on Unix).
+  Use a record only while its process is alive, even if the file remains on disk.
+  Store data that must survive a reboot in a separate file.
   On Windows, create records and tokens with the user's SID as owner so a normal process can open them after an elevated launch.
   Its `.<name>.tmp-*` staging files and the write-check probe must stay outside
   the `<prefix>.<pid>.json` namespace that `List` and `CleanupDead` match, so
   leftovers are never read or removed as records.
-- When a runtime write returns an error wrapping `atomicfile.ErrPublished`,
-  `RuntimeStore.Write` returns the final path with that error because the
-  record is already visible there.
 - `RuntimeStore.Publish` marks each publication in metadata so cleanup leaves
   replacements alone, including identical records without tokens. Callers
   serialize publication, record updates, and cleanup for each PID, and retain

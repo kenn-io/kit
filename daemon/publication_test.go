@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,37 +13,22 @@ import (
 )
 
 func TestPublicationRollback(t *testing.T) {
-	for _, published := range []bool{false, true} {
-		t.Run(map[bool]string{false: "before write", true: "after write"}[published], func(t *testing.T) {
-			require := require.New(t)
-			store := RuntimeStore{Dir: t.TempDir(), Prefix: "mcp"}
-			rec := RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}
-			original := writeAtomicFile
-			writeAtomicFile = func(path string, data []byte, opts ...atomicfile.Option) error {
-				if published {
-					if err := original(path, data, opts...); err != nil {
-						return err
-					}
-					return atomicfile.ErrNotDurable
-				}
-				return os.ErrPermission
-			}
-			t.Cleanup(func() { writeAtomicFile = original })
-			cleanup, err := store.Publish(rec, "synthetic-token")
-			require.Nil(cleanup)
-			if published {
-				require.ErrorIs(err, atomicfile.ErrNotDurable)
-			} else {
-				require.ErrorIs(err, os.ErrPermission)
-			}
-			entries, err := os.ReadDir(store.Dir)
-			require.NoError(err)
-			require.Empty(entries)
-			records, err := store.List()
-			require.NoError(err)
-			require.Empty(records)
-		})
-	}
+	require := require.New(t)
+	store := RuntimeStore{Dir: t.TempDir(), Prefix: "mcp"}
+	rec := RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}
+	original := writeAtomicFile
+	writeAtomicFile = func(string, []byte, ...atomicfile.Option) error { return os.ErrPermission }
+	t.Cleanup(func() { writeAtomicFile = original })
+
+	cleanup, err := store.Publish(rec, "synthetic-token")
+	require.Nil(cleanup)
+	require.ErrorIs(err, os.ErrPermission)
+	entries, err := os.ReadDir(store.Dir)
+	require.NoError(err)
+	require.Empty(entries)
+	records, err := store.List()
+	require.NoError(err)
+	require.Empty(records)
 }
 
 func TestPublicationReplacementAndRefresh(t *testing.T) {
@@ -86,20 +71,19 @@ func TestPublicationReplacementAndRefresh(t *testing.T) {
 func TestPublicationRollbackReportsCleanupError(t *testing.T) {
 	require := require.New(t)
 	store := RuntimeStore{Dir: t.TempDir()}
-	original := writeAtomicFile
-	writeAtomicFile = func(path string, _ []byte, _ ...atomicfile.Option) error {
-		require.NoError(os.Mkdir(path, 0o700))
-		require.NoError(os.WriteFile(path+"/block", []byte("fixture"), 0o600))
-		return errors.Join(atomicfile.ErrNotDurable, os.ErrPermission)
-	}
-	t.Cleanup(func() { writeAtomicFile = original })
+	originalWrite := writeAtomicFile
+	originalRemove := removePublicationPath
+	writeAtomicFile = func(string, []byte, ...atomicfile.Option) error { return io.ErrShortWrite }
+	removePublicationPath = func(string) error { return os.ErrPermission }
+	t.Cleanup(func() {
+		writeAtomicFile = originalWrite
+		removePublicationPath = originalRemove
+	})
+
 	cleanup, err := store.Publish(RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, "synthetic-token")
 	require.Nil(cleanup)
+	require.ErrorIs(err, io.ErrShortWrite)
 	require.ErrorIs(err, os.ErrPermission)
-	require.ErrorContains(err, "publication record")
-	entries, err := os.ReadDir(store.Dir)
-	require.NoError(err)
-	require.Len(entries, 2)
 }
 
 func TestPublicationInvalidInputDoesNotPrepareDirectory(t *testing.T) {
@@ -196,41 +180,6 @@ func TestPublicationCleanupRecordFailureKeepsToken(t *testing.T) {
 			require.NoError(cleanup())
 		})
 	}
-}
-
-func TestPublicationRollbackRemovalFailureKeepsToken(t *testing.T) {
-	require := require.New(t)
-	store := RuntimeStore{Dir: t.TempDir()}
-	originalWrite := writeAtomicFile
-	originalRemove := removePublicationPath
-	var recordPath string
-	writeAtomicFile = func(path string, data []byte, opts ...atomicfile.Option) error {
-		recordPath = path
-		if err := originalWrite(path, data, opts...); err != nil {
-			return err
-		}
-		return atomicfile.ErrNotDurable
-	}
-	removePublicationPath = func(path string) error {
-		if path == recordPath {
-			return os.ErrPermission
-		}
-		return originalRemove(path)
-	}
-	t.Cleanup(func() {
-		writeAtomicFile = originalWrite
-		removePublicationPath = originalRemove
-	})
-	cleanup, err := store.Publish(RuntimeRecord{PID: os.Getpid(), Address: "localhost:1234"}, "synthetic-token")
-	require.Nil(cleanup)
-	require.ErrorIs(err, atomicfile.ErrNotDurable)
-	require.ErrorIs(err, os.ErrPermission)
-	records, err := store.List()
-	require.NoError(err)
-	require.Len(records, 1)
-	body, err := os.ReadFile(records[0].Metadata["token_path"])
-	require.NoError(err)
-	require.Equal("synthetic-token", string(body))
 }
 
 func TestPublicationCleanupMissingDirectory(t *testing.T) {
