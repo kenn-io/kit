@@ -59,6 +59,9 @@ func (r ImageReader) Processor() string {
 
 // ReadImageWith works like ReadImage with the supplied endpoint settings.
 func ReadImageWith(ctx context.Context, reader ImageReader, image []byte) (string, error) {
+	if reader.Processor() == "" {
+		return "", fmt.Errorf("unsupported OCR model %q: use %q or %q", reader.Model, embedassets.OCRModel, embedassets.TinyOCRModel)
+	}
 	mime := http.DetectContentType(image)
 	if mime != "image/png" && mime != "image/jpeg" {
 		return "", fmt.Errorf("ReadImage accepts only PNG or JPEG: %w", embedmodel.ErrUnsupportedContent)
