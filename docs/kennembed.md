@@ -9,7 +9,7 @@ generated: { by: codex/gpt-6.3-astra, at: "2026-12-29T19:05:08Z" }
 
 Apps share a verified server and installed models under `~/.kenn/embeddings` while retaining their own provider and enabled settings. See [embedlocal](https://pkg.go.dev/go.kenn.io/kit/embedlocal) for when to record and read the shared choice and how to handle errors. Completed installations work offline. Downloading missing files asks for their remaining download size. An optional `Progress` callback reports bytes downloaded for the bundle, face model files, and GPU packs. It excludes text and image reader prefetches, whose approximate size is included in `Confirm`. The installer serializes callers and reserves `.install-*` directories for temporary downloads.
 
-`InstallOptions.Model` selects `embedlocal.TextModel`, `embedlocal.FaceModel`, `embedlocal.VisionModel`, `embedlocal.OCRModel`, or any valid text model reference. Kenn apps pass `embedlocal.Granite30MModel` explicitly. An empty selector falls back to `TextModel`, the Nomic model. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the platform archive size when needed. Text models are not pinned in a catalog: after installing the server bundle and any eligible GPU pack, `Install` prefetches the built-in default text model (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) into llama.cpp's Hugging Face cache via `kennembed --resolve-model` when `Model` names it or is empty. It also prefetches the offered Granite 30M, EmbeddingGemma 300M, Nemotron 3.5 Embed 1B, and Nemotron 3.5 Embed 8B models when explicitly selected. See the [model comparison](embedding-models.md) for their quality and costs. Apps that need more than one model can call `Install` once for each. It skips the fetch for `LLAMA_ARG_OFFLINE` offline installs and `SourceDir` installs. Other text models are fetched on first use through llama.cpp's Hugging Face cache or loaded directly from disk. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. Face and image reader installations require the current bundle. Call `Install` before requesting inference.
+`InstallOptions.Model` selects `embedlocal.TextModel`, `embedlocal.FaceModel`, `embedlocal.VisionModel`, `embedlocal.OCRModel`, `embedlocal.TinyOCRModel`, or any valid text model reference. Kenn apps pass `embedlocal.Granite30MModel` explicitly. An empty selector falls back to `TextModel`, the Nomic model. Faces download only AuraFace-v1 and YuNet, 260,926,740 bytes, plus the platform archive size when needed. Text models are not pinned in a catalog: after installing the server bundle and any eligible GPU pack, `Install` prefetches the built-in default text model (`nomic-ai/nomic-embed-text-v1.5-GGUF:F16`) into llama.cpp's Hugging Face cache via `kennembed --resolve-model` when `Model` names it or is empty. It also prefetches the offered Granite 30M, EmbeddingGemma 300M, Nemotron 3.5 Embed 1B, and Nemotron 3.5 Embed 8B models when explicitly selected. See the [model comparison](embedding-models.md) for their quality and costs. Apps that need more than one model can call `Install` once for each. It skips the fetch for `LLAMA_ARG_OFFLINE` offline installs and `SourceDir` installs. Other text models are fetched on first use through llama.cpp's Hugging Face cache or loaded directly from disk. Text installations prefer the current bundle. When only an older complete bundle is cached, an approved install downloads the current one. Face and image reader installations require the current bundle. Call `Install` before requesting inference.
 
 Use the same model selector in `embedlocal.Options` when calling `Endpoint`. When `Model` is empty or a `nomic-embed-text*` alias, `DefaultModel` is empty or Nomic, and `SkipOllama` is false, discovery prefers Ollama if it has the requested tag (`latest` by default). The full Nomic Hugging Face reference does not trigger an Ollama probe. Granite and face discovery select kennembed directly. The server lists its text capability, image readers, and installed face models at `/v1/models`. It resolves individual GGUF references on demand.
 
@@ -17,13 +17,43 @@ This version of Kit requires kennembed protocol 2. Apps built with Kit v0.66.0 r
 
 ## Reading an image
 
-For text recognition, call `embedlocal.Install` with `Model: embedlocal.OCRModel` and a `Confirm` callback. The download estimate includes 1,434,837,056 bytes for the GLM-OCR reader and projector when missing. Kennembed stores them in `DataDir/glm-ocr`.
+Call `RecommendedOCRModel` once and keep the name for installation and every read. Kit recommends GLM-OCR on Apple silicon and on Linux or Windows with a visible NVIDIA card. Otherwise it recommends PP-OCRv6 tiny, which runs on the CPU and reads only level text.
 
-Pass the installation's `DataDir` and `Executable` and the same `Model` to `embedlocal.Endpoint`. If the running server lacks the requested reader, `RestartRequiredError` identifies its PID.
+```go
+model, err := embedlocal.RecommendedOCRModel(ctx)
+if err != nil {
+    return err
+}
+status, err := embedlocal.Inspect(ctx, embedlocal.Options{Model: model})
+if err != nil {
+    return err
+}
+showEstimate(status.DownloadBytes)
+dir, err := embedlocal.DefaultDir()
+if err != nil {
+    return err
+}
+inst, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: confirm})
+if err != nil {
+    return err
+}
+baseURL, err := embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: inst.DataDir, Executable: inst.Executable, Model: model})
+if err != nil {
+    return err
+}
+reader := embedclient.ImageReader{BaseURL: baseURL, Model: model}
+text, err := embedclient.ReadImageWith(ctx, reader, image)
+if err != nil {
+    return err
+}
+return saveText(text, reader.Processor())
+```
 
-Call `embedclient.ReadImage(ctx, baseURL, image)` with the returned URL and a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Allow several minutes for CPU reads; only the context sets a deadline. For an image without text, the call can return an empty string or the model's own description, such as a sentence saying the image is blank. The answer can use whatever remains of the 8,192 tokens after the prompt and image. If the answer is cut short, the call returns `embedclient.ErrIncompleteOCR` and no partial text. Store `embedclient.OCRProcessor` with the text to identify the pinned model revision.
+`DownloadBytes` estimates the missing server and reader files but excludes GPU files. Tiny needs 6,243,229 bytes in `DataDir/pp-ocrv6-tiny`; GLM-OCR needs 1,434,837,056 bytes in `DataDir/glm-ocr`. Ask for approval using the byte count passed to `Confirm`. A first install on an NVIDIA computer can call it a second time for GPU files. If the running server lacks the requested reader, `RestartRequiredError` identifies its PID.
 
-If the reader requires a key, call `embedclient.ReadImageWith(ctx, embedclient.ImageReader{BaseURL: baseURL, APIKey: key}, image)` instead. For plain HTTP beyond loopback, set `TrustPrivateNetwork: true` only if you trust the network carrying the image and key.
+Pass a PNG or JPEG up to 20 MiB and 8,192 pixels per side. Kennembed resizes large screenshots. Tiny reads opaque images: dark text on a transparent PNG can return empty text with no error, so pass an opaque image. Only the context sets a deadline. For an image without text, the result can be empty or describe the image. GLM-OCR shares 8,192 tokens between the prompt, image, and answer. A cut-off answer returns `embedclient.ErrIncompleteOCR` and no partial text. Store `reader.Processor()` with the text to identify the pinned model revision.
+
+Set `reader.APIKey` if the reader requires a key. For plain HTTP beyond loopback, set `TrustPrivateNetwork: true` only if you trust the network carrying the image and key. An empty `Model` and the simpler `embedclient.ReadImage` both use GLM-OCR.
 
 For general image chat, select `embedlocal.VisionModel` in both calls to install and discover Qwen.
 
@@ -267,7 +297,7 @@ Inspection checks the install lock with a shared reader that coexists with other
 
 To adopt a new release, review its generated `bundles.go` against the archives and checksums and replace `embedlocal/embedassets/bundles.go` with it. Check a fresh install before releasing Kit. The installer verifies the archive size and SHA-256.
 
-The current pin, [v0.5.0](https://github.com/kenn-io/kennembed/releases/tag/v0.5.0), serves protocol 2 and supports `--resolve-model` and `--version-json`. It rejects non-loopback `Host` and `Origin` headers and requires `Content-Type: application/json` on embedding and face requests.
+The current pin, [v0.6.0](https://github.com/kenn-io/kennembed/releases/tag/v0.6.0), serves protocol 2 and supports `--resolve-model` and `--version-json`. It rejects non-loopback `Host` and `Origin` headers and requires `Content-Type: application/json` on embedding and face requests.
 
 Run `kennembed --version-json` to inspect a bundle without starting the server or loading its configuration. The bundle workflow checks this record after extracting the native archive. It reports the version without the `v`, the full commit, the source revision’s timestamp (not the build time), and the distribution: `github-release` for tags or `github-artifact` for pull request builds. Developer builds omit the distribution and bundle version.
 

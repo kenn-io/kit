@@ -1,7 +1,7 @@
 // Package embedclient calls Kit, OpenAI-compatible, and Vertex embedding endpoints.
 //
 // ReadImage sends a PNG or JPEG to Kennembed for text recognition.
-// Use ReadImageWith if the reader requires an API key or uses plain HTTP
+// Use ReadImageWith to select PP-OCRv6 tiny, supply an API key, or use plain HTTP
 // on a trusted private network. Only the caller's context limits either read.
 // While that context is active, retry only a TransportError or an APIError
 // whose Retryable method returns true.

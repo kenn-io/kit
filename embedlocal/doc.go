@@ -19,6 +19,10 @@
 // after the first successful reply; on a GPU it keeps BatchItems and batches
 // across requests.
 //
+// For screenshots, use RecommendedOCRModel to choose OCRModel (GLM-OCR)
+// or TinyOCRModel (PP-OCRv6 tiny). Pass the same name to Inspect, Install,
+// Endpoint, and the image reader.
+//
 // Install and newly started servers use DataDir/hf for Hugging Face models.
 // They retain referenced GGUF snapshots with pooling metadata and the image
 // chat model from the default cache, leaving the originals in place. Setting

@@ -41,7 +41,7 @@ import (
 // conventionally ~/.kenn/embeddings, and own the confirmation prompt.
 type InstallOptions struct {
 	DataDir string
-	// Model selects TextModel (Nomic), FaceModel, VisionModel, OCRModel, or any valid text model
+	// Model selects TextModel (Nomic), FaceModel, VisionModel, OCRModel, TinyOCRModel, or any valid text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	// Empty falls back to TextModel. Kenn apps pass Granite30MModel explicitly.
 	Model string
@@ -108,10 +108,11 @@ const (
 	GPUPackFailed        GPUPackStatus = "failed"
 )
 
-// Known GGUF download sizes for confirmation prompts before --resolve-model.
+// Known model download sizes for confirmation prompts before --resolve-model.
 const (
 	visionModelDownloadBytes        = 2_279_480_640
 	ocrModelDownloadBytes           = 1_434_837_056
+	tinyOCRModelDownloadBytes       = 6_243_229
 	defaultModelDownloadBytes       = 274_290_560
 	granite30MDownloadBytes         = 62_523_136
 	embeddingGemma300MDownloadBytes = 333_590_944
@@ -158,6 +159,9 @@ func Install(ctx context.Context, opts InstallOptions) (Installation, error) {
 
 func defaultPackPlanner(model string) func(context.Context, string) (packPlan, error) {
 	return func(ctx context.Context, bundle string) (packPlan, error) {
+		if model == TinyOCRModel {
+			return packPlan{}, nil
+		}
 		report, err := probeBundleGPU(ctx, bundle)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -634,6 +638,8 @@ func prefetchDownloadBytes(ref string) int64 {
 	switch ref {
 	case OCRModel:
 		return ocrModelDownloadBytes
+	case TinyOCRModel:
+		return tinyOCRModelDownloadBytes
 	case VisionModel:
 		return visionModelDownloadBytes
 	}

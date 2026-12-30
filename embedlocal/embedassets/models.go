@@ -24,6 +24,12 @@ const OCRModel = "ggml-org/GLM-OCR-GGUF:Q8_0"
 // OCRRevision pins the reader and projector used by the bundled server.
 const OCRRevision = "65a42de1148dbed2297e922b5dbc7d9b70c36578"
 
+// TinyOCRModel identifies the CPU-only PP-OCRv6 tiny reader.
+const TinyOCRModel = "PaddlePaddle/PP-OCRv6_tiny"
+
+// TinyOCRRevision pins the detector and recognizer, in that order.
+const TinyOCRRevision = "2ba1506c0380b8f0b03dd142459aac66d4421f6c+2612ab37152ae0a677521bae4e1e3d4fb4cf7c30"
+
 // DefaultTextHFRef is the Hugging Face reference that the Ollama-compatible
 // default text model aliases resolve to.
 const DefaultTextHFRef = "nomic-ai/nomic-embed-text-v1.5-GGUF:F16"

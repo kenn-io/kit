@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/embedmodel"
 )
 
@@ -65,6 +68,34 @@ func TestReadImage(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "hello", text)
+		})
+	}
+}
+
+func TestReadImageWithModel(t *testing.T) {
+	const fenced = "```markdown\nhello\n```"
+	for _, tc := range []struct {
+		name, model, wantModel, wantText, processor string
+	}{
+		{"default", "", embedassets.OCRModel, "hello", OCRProcessor},
+		{"GLM", embedassets.OCRModel, embedassets.OCRModel, "hello", OCRProcessor},
+		{"tiny", embedassets.TinyOCRModel, "PaddlePaddle/PP-OCRv6_tiny", fenced, "kennembed/PaddlePaddle/PP-OCRv6_tiny@" + embedassets.TinyOCRRevision},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Model string `json:"model"`
+				}
+				assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+				assert.Equal(t, tc.wantModel, request.Model)
+				_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}]}`, fenced)
+			}))
+			t.Cleanup(server.Close)
+			reader := ImageReader{BaseURL: server.URL + "/v1", Model: tc.model}
+			assert.Equal(t, tc.processor, reader.Processor())
+			text, err := ReadImageWith(t.Context(), reader, ocrPNG(t))
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantText, text)
 		})
 	}
 }

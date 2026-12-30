@@ -31,6 +31,7 @@ const Version = "2"
 const (
 	VisionModel             = embedassets.VisionModel
 	OCRModel                = embedassets.OCRModel
+	TinyOCRModel            = embedassets.TinyOCRModel
 	TextModel               = embedassets.TextModel
 	FaceModel               = embedassets.FaceModel
 	Granite30MModel         = embedassets.Granite30MModel
@@ -76,7 +77,7 @@ var ErrNotFound = errors.New("local embeddings server not found")
 // permits discovery without starting a server.
 type Options struct {
 	DataDir, Executable string
-	// Model selects VisionModel or OCRModel for image chat, FaceModel for faces, or a text model
+	// Model selects VisionModel, OCRModel, or TinyOCRModel for image chat, FaceModel for faces, or a text model
 	// reference (local GGUF path, ollama:<name>[:tag], or HF <user>/<repo>[:quant]).
 	// Empty falls back to TextModel. Kenn apps pass Granite30MModel explicitly.
 	Model string
@@ -123,7 +124,7 @@ func Endpoint(ctx context.Context, opts Options) (string, error) {
 }
 
 func isImageReader(model string) bool {
-	return model == VisionModel || model == OCRModel
+	return model == VisionModel || model == OCRModel || model == TinyOCRModel
 }
 
 func endpoint(ctx context.Context, opts Options, ollama string, timeout time.Duration) (string, error) {
