@@ -49,16 +49,23 @@ func asciiRun(s string, atEOF bool) int {
 	return n
 }
 
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + 'a' - 'A'
+	}
+	return b
+}
+
 // writeASCII writes s, which is all ASCII, in lowercase. It copies the bytes
 // between capitals together and allocates nothing of its own.
 func writeASCII(out *strings.Builder, s string) {
 	start := 0
 	for i := range len(s) {
-		if s[i] >= 'A' && s[i] <= 'Z' {
+		if lower := lowerASCII(s[i]); lower != s[i] {
 			if i > start {
 				out.WriteString(s[start:i])
 			}
-			out.WriteByte(s[i] + 'a' - 'A')
+			out.WriteByte(lower)
 			start = i + 1
 		}
 	}
@@ -105,8 +112,8 @@ func next(s string, eof bool, fold cases.Caser) (string, int) {
 }
 
 func ascii(s string) string {
-	if s[0] >= 'A' && s[0] <= 'Z' {
-		i := s[0] - 'A'
+	if lower := lowerASCII(s[0]); lower != s[0] {
+		i := lower - 'a'
 		return "abcdefghijklmnopqrstuvwxyz"[i : i+1]
 	}
 	return s[:1]

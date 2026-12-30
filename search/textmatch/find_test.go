@@ -50,6 +50,7 @@ func TestFind(t *testing.T) {
 func TestRanges(t *testing.T) {
 	for _, tc := range []struct{ prefix, hit, query string }{
 		{"a", "ß", "s"},
+		{strings.Repeat("x", 15), "e\u0301", "é"},
 		{"Ａß", "u\u0308", "ü"},
 		{"", "１２", "12"},
 		{"a", "q\u0301", "q"},
@@ -85,7 +86,7 @@ func TestResume(t *testing.T) {
 }
 
 func TestFindASCIIRuns(t *testing.T) {
-	for _, n := range []int{14, 15, 16, 525, 526, 527, 4096} {
+	for _, n := range []int{14, 15, 16, 45, 46, 47, 490, 491, 492, 4096} {
 		prefix := strings.Repeat("x", n)
 		for _, tc := range []struct{ hit, query string }{
 			{"NEEDLE", "needle"},
@@ -151,6 +152,7 @@ func BenchmarkFind(b *testing.B) {
 	for _, tc := range []struct{ name, text, frequent string }{
 		{"Varied", varied.String() + strings.Repeat(" ", size-varied.Len()), "о"},
 		{"Repeated", strings.Repeat(line, size/len(line)) + strings.Repeat(" ", size%len(line)), "о"},
+		{"ASCII", strings.Repeat("1234567890123456789E", 32768/20), "e"},
 		{"English", "Search through the latest messages in this conversation.", "e"},
 		{"Russian", "В журнале нет новых сообщений.", "о"},
 	} {

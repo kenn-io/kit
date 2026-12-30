@@ -2,6 +2,7 @@ package textmatch
 
 import (
 	"bytes"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 )
@@ -22,8 +23,10 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		return -1, 0, len(text)
 	}
 	fold := cases.Fold()
-	// Start small for frequent matches, then search longer runs in batches.
+	// Double the window as we scan so nearby matches need little lookahead.
 	const batch = 512
+	// For long queries, avoid repeatedly searching a query-sized overlap.
+	maxWindow := max(batch, len(needle))
 	limit := 16
 	tail := make([]byte, 0, batch+64)
 	// Each folded byte points back to the start of its source segment.
@@ -32,18 +35,19 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 	for pos < len(text) {
 		before := len(tail)
 		rest := text[pos:]
-		window := rest[:min(len(rest), limit)]
-		run := asciiRun(window, atEOF && len(window) == len(rest))
+		run := 0
+		if rest[0] < utf8.RuneSelf {
+			window := rest[:min(len(rest), limit)]
+			run = asciiRun(window, atEOF && len(window) == len(rest))
+		}
 		if run > 0 {
 			if run == limit-1 {
-				limit = batch
+				limit = min(2*limit, maxWindow)
 			}
-			tail = append(tail, window[:run]...)
+			tail = append(tail, rest[:run]...)
 			added := tail[before:]
 			for i, b := range added {
-				if b >= 'A' && b <= 'Z' {
-					added[i] = b + 'a' - 'A'
-				}
+				added[i] = lowerASCII(b)
 			}
 			pos += run
 		} else {
@@ -76,6 +80,9 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 			drop := len(tail) - len(needle) + 1
 			tail = tail[:copy(tail, tail[drop:])]
 			origins = origins[:copy(origins, origins[min(drop, len(origins)):])]
+		}
+		if run == 0 {
+			continue
 		}
 		// Only record offsets for ASCII bytes that survived trimming.
 		for i := pos - (len(tail) - len(origins)); i < pos; i++ {
