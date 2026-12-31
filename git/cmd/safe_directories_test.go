@@ -603,6 +603,7 @@ func TestCachedTrustConcurrentEvaluation(t *testing.T) {
 					want = nil
 				}
 				assert.Equal(t, want, <-result)
+				require.NotNil(t, runner.trust.current)
 				if strings.HasPrefix(mode, "reverted") {
 					config, _ := envValue(runner.Env, "GIT_CONFIG_GLOBAL")
 					go func() { result <- runner.trust.read(t.Context(), runner.Env, "") }()
@@ -640,9 +641,17 @@ func TestCachedTrustConcurrentEvaluation(t *testing.T) {
 				defer cancel()
 				go func() { result <- runner.trust.read(ctx, runner.Env, "") }()
 				<-started
+				safeDirectoryFilesystem.mu.Lock()
+				pending := safeDirectoryFilesystem.done
+				safeDirectoryFilesystem.mu.Unlock()
 				cancel()
 				assert.Empty(t, <-result)
 				assert.Nil(t, runner.trust.current.scopes)
+				// Cancellation returns before the filesystem check and its Git
+				// process finish. Let them release admission before testing reuse.
+				if pending != nil {
+					<-pending
+				}
 				go func() { result <- runner.trust.read(t.Context(), runner.Env, "") }()
 				close(<-started)
 				if mode == "canceled discovery" {
