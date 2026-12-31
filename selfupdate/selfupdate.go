@@ -511,11 +511,11 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 	if runtime.GOOS == "windows" {
 		// Don't sweep a later install's rollback file after publishing ours.
 		earlierBackups = windowsBackups(dstDir, dstBase)
-		backupPath = strings.TrimSuffix(tmpPath, ".new") + ".old"
-		backupFile, err := os.OpenFile(backupPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		backupFile, err := os.CreateTemp(dstDir, "."+dstBase+".*.old")
 		if err != nil {
 			return fmt.Errorf("backup: %w", err)
 		}
+		backupPath = backupFile.Name()
 		if err := backupFile.Close(); err != nil {
 			_ = os.Remove(backupPath)
 			return fmt.Errorf("backup: %w", err)
@@ -540,11 +540,9 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 
 	installed = true
 	if movedAside {
-		// Another installer may need its backup until its staged file is gone.
-		for _, path := range append(earlierBackups, backupPath) {
-			if _, err := os.Lstat(strings.TrimSuffix(path, ".old") + ".new"); os.IsNotExist(err) {
-				_ = os.Remove(path)
-			}
+		_ = os.Remove(backupPath)
+		for _, path := range earlierBackups {
+			_ = os.Remove(path)
 		}
 	}
 	return nil

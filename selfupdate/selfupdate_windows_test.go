@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -25,6 +26,9 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 		return f.Name()
 	}
 	stale := backup()
+	// An interrupted update can leave both files with the same number.
+	unfinished := strings.TrimSuffix(stale, ".old") + ".new"
+	require.NoError(t, os.WriteFile(unfinished, []byte("unfinished"), 0o755))
 	// A missing destination can mean another installer has moved it aside.
 	require.NoError(t, InstallBinary(src, dst))
 	require.FileExists(t, stale)
@@ -43,6 +47,7 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 
 	require.NoError(t, InstallBinary(src, dst))
 	assert.NoFileExists(t, stale)
+	assert.FileExists(t, unfinished)
 	assert.FileExists(t, locked)
 	require.NoError(t, reader.Close())
 	require.NoError(t, InstallBinary(src, dst))
