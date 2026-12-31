@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -467,4 +468,213 @@ windows:
         Write-Info 'sample show ''100% $HOME'' ‘‘now’’'`)
 	assert.Contains(t, string(ps), `Write-WarningMessage 'Restart ‚‚sample‛‛'
             Write-WarningMessage 'sample status'`)
+}
+
+func TestPowerShellShadowedBinary(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	for _, tc := range []struct {
+		name     string
+		setup    func(t *testing.T, f installerFixture, olderDir string) (pathEnv, wantFile string)
+		wantWarn bool
+	}{
+		{
+			name: "earlier copy in PATH",
+			setup: func(t *testing.T, _ installerFixture, olderDir string) (string, string) {
+				t.Helper()
+				older := filepath.Join(olderDir, "sample.exe")
+				require.NoError(t, os.WriteFile(older, nil, 0o600))
+				return olderDir + sep + os.Getenv("PATH"), older
+			},
+			wantWarn: true,
+		},
+		{
+			name: "earlier cmd shim in PATHEXT",
+			setup: func(t *testing.T, _ installerFixture, olderDir string) (string, string) {
+				t.Helper()
+				t.Setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+				older := filepath.Join(olderDir, "sample.cmd")
+				require.NoError(t, os.WriteFile(older, nil, 0o600))
+				return olderDir + sep + os.Getenv("PATH"), older
+			},
+			wantWarn: true,
+		},
+		{
+			name: "later copy after install dir",
+			setup: func(t *testing.T, f installerFixture, olderDir string) (string, string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(olderDir, "sample.exe"), nil, 0o600))
+				return filepath.Dir(f.target) + sep + olderDir + sep + os.Getenv("PATH"), ""
+			},
+			wantWarn: false,
+		},
+		{
+			name: "earlier directory with same name",
+			setup: func(t *testing.T, f installerFixture, olderDir string) (string, string) {
+				t.Helper()
+				require.NoError(t, os.Mkdir(filepath.Join(olderDir, "sample.exe"), 0o755))
+				return olderDir + sep + filepath.Dir(f.target) + sep + os.Getenv("PATH"), ""
+			},
+			wantWarn: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, "windows")
+			olderDir := t.TempDir()
+			pathEnv, wantFile := tc.setup(t, f, olderDir)
+			t.Setenv("PATH", pathEnv)
+			out, err := powershell(t, renderPowerShell(t, sample)).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			if tc.wantWarn {
+				assert.Contains(t, string(out), wantFile)
+				assert.Contains(t, string(out), "earlier in PATH")
+			} else {
+				assert.NotContains(t, string(out), "earlier in PATH")
+			}
+		})
+	}
+}
+
+func TestPowerShellAddToUserPath(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		initialValue   string
+		initialKind    string
+		missing        bool
+		wantValue      func(dir string) string
+		wantKind       string
+		wantAdded      bool
+		wantBroadcasts int
+	}{
+		{
+			name:           "preserves variables and ExpandString",
+			initialValue:   `%NVM_HOME%;%USERPROFILE%\AppData\Local\Microsoft\WindowsApps`,
+			initialKind:    "ExpandString",
+			wantValue:      func(dir string) string { return `%NVM_HOME%;%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;` + dir },
+			wantKind:       "ExpandString",
+			wantAdded:      true,
+			wantBroadcasts: 1,
+		},
+		{
+			name:           "preserves String kind",
+			initialValue:   `C:\tools`,
+			initialKind:    "String",
+			wantValue:      func(dir string) string { return `C:\tools;` + dir },
+			wantKind:       "String",
+			wantAdded:      true,
+			wantBroadcasts: 1,
+		},
+		{
+			name:           "handles missing Path",
+			missing:        true,
+			wantValue:      func(dir string) string { return dir },
+			wantKind:       "ExpandString",
+			wantAdded:      true,
+			wantBroadcasts: 1,
+		},
+		{
+			name:           "recognizes variable entry already in Path",
+			initialValue:   `%NVM_HOME%;%SAMPLE_TEST_DIR%`,
+			initialKind:    "ExpandString",
+			wantValue:      func(string) string { return `%NVM_HOME%;%SAMPLE_TEST_DIR%` },
+			wantKind:       "ExpandString",
+			wantAdded:      false,
+			wantBroadcasts: 0,
+		},
+		{
+			name:           "avoids double semicolon on trailing separator",
+			initialValue:   `%NVM_HOME%;`,
+			initialKind:    "ExpandString",
+			wantValue:      func(dir string) string { return `%NVM_HOME%;` + dir },
+			wantKind:       "ExpandString",
+			wantAdded:      true,
+			wantBroadcasts: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, "windows")
+			dir := filepath.Dir(f.target)
+			t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
+			t.Setenv("NVM_HOME", filepath.Join(f.home, "nvm"))
+			t.Setenv("USERPROFILE", f.home)
+			t.Setenv("SAMPLE_TEST_DIR", dir)
+
+			stateFile := filepath.Join(t.TempDir(), "reg-state.txt")
+			t.Setenv("REG_STATE_FILE", stateFile)
+			t.Setenv("REG_INIT_MISSING", strconv.FormatBool(tc.missing))
+			t.Setenv("REG_INIT_VALUE", tc.initialValue)
+			t.Setenv("REG_INIT_KIND", tc.initialKind)
+
+			script := string(renderPowerShell(t, sample))
+			body := replacePowerShellFunction(t, script, "Open-UserEnvironmentKey", `    function Open-UserEnvironmentKey {
+        $script:fakeRegState = [pscustomobject]@{
+            Missing = ($env:REG_INIT_MISSING -eq 'true')
+            Value = $env:REG_INIT_VALUE
+            Kind = if ($env:REG_INIT_KIND) { [Microsoft.Win32.RegistryValueKind]::$($env:REG_INIT_KIND) } else { $null }
+            Writes = 0
+            Broadcasts = 0
+        }
+        $key = New-Object psobject
+        $key | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
+            param($name, $default, $options)
+            if ($name -ine 'Path') { throw "unexpected value name: $name" }
+            if ($options -ne [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) {
+                throw "must pass DoNotExpandEnvironmentNames, got: $options"
+            }
+            if ($script:fakeRegState.Missing) { return $default }
+            return $script:fakeRegState.Value
+        }
+        $key | Add-Member -MemberType ScriptMethod -Name GetValueKind -Value {
+            param($name)
+            if ($script:fakeRegState.Missing) { throw [System.IO.IOException]::new("missing value $name") }
+            return $script:fakeRegState.Kind
+        }
+        $key | Add-Member -MemberType ScriptMethod -Name SetValue -Value {
+            param($name, $value, $kind)
+            if ($name -ine 'Path') { throw "unexpected value name: $name" }
+            $script:fakeRegState.Missing = $false
+            $script:fakeRegState.Value = $value
+            $script:fakeRegState.Kind = $kind
+            $script:fakeRegState.Writes++
+        }
+        $key | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+            $s = $script:fakeRegState
+            Set-Content -LiteralPath $env:REG_STATE_FILE -Value @($s.Kind.ToString(), $s.Writes, $s.Broadcasts, $s.Value)
+        }
+        return $key
+    }`)
+			body = replacePowerShellFunction(t, body, "Send-EnvironmentChange", `    function Send-EnvironmentChange {
+        $script:fakeRegState.Broadcasts++
+        $s = $script:fakeRegState
+        Set-Content -LiteralPath $env:REG_STATE_FILE -Value @($s.Kind.ToString(), $s.Writes, $s.Broadcasts, $s.Value)
+    }`)
+
+			out, err := powershell(t, []byte(body)).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+
+			if tc.wantAdded {
+				assert.Contains(t, string(out), "Added "+dir+" to PATH")
+			} else {
+				assert.NotContains(t, string(out), "Added "+dir+" to PATH")
+			}
+
+			raw, err := os.ReadFile(stateFile)
+			require.NoError(t, err)
+			lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"), "\n")
+			require.Len(t, lines, 4, "state file: %q", string(raw))
+			assert.Equal(t, tc.wantKind, lines[0])
+			assert.Equal(t, strconv.Itoa(tc.wantBroadcasts), lines[1], "write count")
+			assert.Equal(t, strconv.Itoa(tc.wantBroadcasts), lines[2], "broadcast count")
+			assert.Equal(t, tc.wantValue(dir), lines[3])
+		})
+	}
+}
+
+func replacePowerShellFunction(t *testing.T, script, name, replacement string) string {
+	t.Helper()
+	header := "    function " + name + " {"
+	start := strings.Index(script, header)
+	require.NotEqual(t, -1, start, "missing function %s", name)
+	end := strings.Index(script[start:], "\n    }\n")
+	require.NotEqual(t, -1, end, "missing closing brace for function %s", name)
+	return script[:start] + replacement + script[start+end+len("\n    }"):]
 }

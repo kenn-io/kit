@@ -76,18 +76,98 @@ function Install-{{.Name}} {
 {{end}}
     }
 
-    function Add-ToUserPath([string]$Directory) {
-        $currentPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $normalized = $Directory.TrimEnd('\', '/')
-        $present = $currentPath -split ';' | Where-Object {
-            $_.TrimEnd('\', '/') -ieq $normalized
+    function Open-UserEnvironmentKey {
+        $subkey = 'Environment'
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subkey, $true)
+        if (-not $key) {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($subkey)
         }
-        if ($present) { return $false }
+        return $key
+    }
 
-        $newPath = if ($currentPath) { "$currentPath;$Directory" } else { $Directory }
-        [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
-        $env:Path = "$env:Path;$Directory"
+    function Send-EnvironmentChange {
+        if (-not ('KitInstall.NativeMethods' -as [type])) {
+            Add-Type -Namespace 'KitInstall' -Name 'NativeMethods' -MemberDefinition '
+                [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                public static extern IntPtr SendMessageTimeout(
+                    IntPtr hWnd, uint Msg, IntPtr wParam, string lParam,
+                    uint fuFlags, uint uTimeout, IntPtr lpdwResult);
+            '
+        }
+        [void][KitInstall.NativeMethods]::SendMessageTimeout(
+            [IntPtr]0xffff, 0x001A, [IntPtr]::Zero, 'Environment', 0x0002, 1000, [IntPtr]::Zero)
+    }
+
+    function Add-ToUserPath([string]$Directory) {
+        $key = Open-UserEnvironmentKey
+        try {
+            $rawPath = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $valueKind = if ($null -ne $rawPath) {
+                $key.GetValueKind('Path')
+            } else {
+                [Microsoft.Win32.RegistryValueKind]::ExpandString
+            }
+            $existingPath = if ($null -eq $rawPath) {
+                ''
+            } elseif ($valueKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                [Environment]::ExpandEnvironmentVariables([string]$rawPath)
+            } else {
+                [string]$rawPath
+            }
+            $normalized = $Directory.Replace('/', '\').TrimEnd('\')
+            $present = $existingPath -split ';' | Where-Object {
+                $_.Trim().Trim('"').Replace('/', '\').TrimEnd('\') -ieq $normalized
+            }
+            if ($present) { return $false }
+
+            $rawText = if ($null -eq $rawPath) { '' } else { [string]$rawPath }
+            $newPath = if (-not $rawText) {
+                $Directory
+            } elseif ($rawText.EndsWith(';')) {
+                "$rawText$Directory"
+            } else {
+                "$rawText;$Directory"
+            }
+            $key.SetValue('Path', $newPath, $valueKind)
+        } finally {
+            if ($key) { $key.Dispose() }
+        }
+        Send-EnvironmentChange
+        $sep = [string][IO.Path]::PathSeparator
+        $env:PATH = if (-not $env:PATH) {
+            $Directory
+        } elseif ($env:PATH.EndsWith($sep)) {
+            "$env:PATH$Directory"
+        } else {
+            "$env:PATH$sep$Directory"
+        }
         return $true
+    }
+
+    function Find-ShadowingCommand([string]$InstallDirectory, [string]$CommandName) {
+        if (-not $env:PATH) { return $null }
+        $targetDir = [IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\', '/')
+        $extensions = if ($env:PATHEXT) {
+            @($env:PATHEXT -split ';' | Where-Object { $_ } | ForEach-Object { $_.Trim().ToLowerInvariant() })
+        } else {
+            @('.exe')
+        }
+        if ($extensions -notcontains '.exe') { $extensions = @('.exe') + $extensions }
+        foreach ($rawEntry in $env:PATH.Split([IO.Path]::PathSeparator)) {
+            $entry = $rawEntry.Trim().Trim('"')
+            if (-not $entry) { continue }
+            try {
+                $fullDir = [IO.Path]::GetFullPath($entry)
+            } catch {
+                continue
+            }
+            if ($fullDir.TrimEnd('\', '/') -ieq $targetDir) { return $null }
+            foreach ($ext in $extensions) {
+                $candidate = Join-Path $fullDir "$CommandName$ext"
+                if ([IO.File]::Exists($candidate)) { return $candidate }
+            }
+        }
+        return $null
     }
 
     function Get-ExpectedChecksum([string]$Path, [string]$ArchiveName) {
@@ -251,6 +331,10 @@ function Install-{{.Name}} {
             if (Add-ToUserPath $installDirectory) {
                 Write-WarningMessage "Added $installDirectory to PATH; restart your terminal to use it."
             }
+        }
+        $shadow = Find-ShadowingCommand $installDirectory '{{.Name}}'
+        if ($shadow) {
+            Write-WarningMessage "Warning: $shadow is earlier in PATH and will run instead of $destination."
         }
 {{range lines .NextSteps}}        Write-Info '{{.}}'
 {{end}}    } finally {

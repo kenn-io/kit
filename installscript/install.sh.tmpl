@@ -261,6 +261,30 @@ configure_path() {
     fi
 }
 
+warn_shadowed() {
+    [ -n "$PATH" ] || return 0
+    trim_slashes "$install_dir"
+    install_trimmed=$trimmed
+    remaining=$PATH:
+    while [ -n "$remaining" ]; do
+        entry=${remaining%%:*}
+        remaining=${remaining#*:}
+        [ -n "$entry" ] || entry=.
+        trim_slashes "$entry"
+        if [ "$trimmed" = "$install_trimmed" ]; then return 0; fi
+        if [ "$trimmed" = / ]; then
+            candidate="/$binary"
+        else
+            candidate="$trimmed/$binary"
+        fi
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            if [ "$candidate" -ef "$dest" ] 2>/dev/null; then return 0; fi
+            printf 'Warning: %s is earlier in PATH and will run instead of %s.\n' "$candidate" "$dest" >&2
+            return 0
+        fi
+    done
+}
+
 resolve_install_dir() {
     install_dir="${ {{- .Prefix}}_INSTALL_DIR:-}"
 {{if not .Unix.UserOnly}}    if [ -z "$install_dir" ] && [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
@@ -291,6 +315,9 @@ main() {
 {{if .Unix.Arm}}        armv7*|armhf) arch=arm ;;
 {{end}}        *) fail "Unsupported architecture: $(uname -m)" ;;
     esac
+    if [ "$os" = darwin ] && [ "$arch" = amd64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        arch=arm64
+    fi
     resolve_install_dir
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
@@ -309,6 +336,7 @@ INSTALL_FAILURE
     [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed {{.Name}} in %s\n' "$install_dir"
     configure_path
+    warn_shadowed
 {{if .Unix.AfterUpgrade}}    if pgrep -a -x "$binary" >/dev/null 2>&1; then
 {{range lines .Unix.AfterUpgrade}}        printf '%s\n' '{{.}}'
 {{end}}    fi
