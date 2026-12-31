@@ -9,6 +9,8 @@
 // line or alone on the line above:
 //
 //	# kennlint:ignore script-pins: <reason>
+//
+// ScanRunners reports ad-hoc tool runners, such as npx, in the same files.
 package scriptpins
 
 import (
@@ -83,13 +85,16 @@ var (
 	placeholder   = regexp.MustCompile(`(?:^|[^\d.])(?:0\.0\.0|1\.2\.3)(?:[^\d.]|$)`)
 	pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}`)
 
-	ignore      = regexp.MustCompile(`#[ \t]*kennlint:ignore[ \t]+script-pins[ \t]*:[ \t]*\S`)
 	comment     = regexp.MustCompile(`^\s*#`)
 	instruction = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?(RUN|ARG|FROM)\s`)
 	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
 	argName     = regexp.MustCompile(`\s(\w+)=`)
 	reference   = regexp.MustCompile(`\$\{?(\w+)`)
 	hookEntry   = regexp.MustCompile(`\bentry\s*=\s*("""|''')?`)
+	taskRun     = regexp.MustCompile(`\brun(?:_windows)?\s*=\s*("""|''')?`)
+	taskString  = regexp.MustCompile(`^\s*[\w.:"-]+\s*=\s*("""|'''|["'\[])`)
+	miseConfig  = regexp.MustCompile(`(?:^|/)(?:\.?mise(?:\.[\w-]+)*\.toml|\.?mise/config(?:\.[\w-]+)*\.toml)$`)
+	tomlTable   = regexp.MustCompile(`^\s*\[+\s*([^\]]*?)\s*\]`)
 	shebang     = regexp.MustCompile(`^#!.*\b(?:ba|da|k|z)?sh\b`)
 )
 
@@ -111,6 +116,7 @@ const (
 	packageJSON
 	hookTOML
 	hookYAML
+	miseTOML
 )
 
 func classify(name string, src []byte) kind {
@@ -121,6 +127,8 @@ func classify(name string, src []byte) kind {
 		return packageJSON
 	case base == "prek.toml":
 		return hookTOML
+	case miseConfig.MatchString(name):
+		return miseTOML
 	case base == ".pre-commit-config.yaml", base == ".pre-commit-config.yml":
 		return hookYAML
 	case base == "makefile", base == "gnumakefile", ext == ".mk":
@@ -144,6 +152,24 @@ func classify(name string, src []byte) kind {
 // Scan returns the pins in src, in source order. The slash-separated name
 // decides how to read it; other files return no findings.
 func Scan(name string, src []byte) ([]Finding, error) {
+	if classify(name, src) == miseTOML {
+		return nil, nil
+	}
+	return scan(name, src, check{pins, ignoreComment("script-pins")})
+}
+
+// check is one set of rules.
+type check struct {
+	// find maps the offset of each finding in a command to its text.
+	find   func(command string, file kind) map[int]string
+	ignore *regexp.Regexp
+}
+
+func ignoreComment(name string) *regexp.Regexp {
+	return regexp.MustCompile(`#[ \t]*kennlint:ignore[ \t]+` + name + `[ \t]*:[ \t]*\S`)
+}
+
+func scan(name string, src []byte, c check) ([]Finding, error) {
 	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
 	lines := strings.Split(string(src), "\n")
 	keep := make([]bool, len(lines))
@@ -151,7 +177,7 @@ func Scan(name string, src []byte) ([]Finding, error) {
 	file := classify(name, src)
 	switch file {
 	case script, makefile, powershell:
-		return scanLines(lines, file), nil
+		return scanLines(lines, file, c), nil
 	case workflow:
 		err = keepYAML(src, lines, keep, "run")
 	case hookYAML:
@@ -161,7 +187,14 @@ func Scan(name string, src []byte) ([]Finding, error) {
 	case packageJSON:
 		err = keepScripts(src, keep)
 	case hookTOML:
-		keepEntries(lines, keep)
+		keepStrings(lines, keep, func(string) *regexp.Regexp { return hookEntry })
+	case miseTOML:
+		keepStrings(lines, keep, func(table string) *regexp.Regexp {
+			if table == "tasks" || table == "hooks" {
+				return taskString
+			}
+			return taskRun
+		})
 	default:
 		return nil, nil
 	}
@@ -173,7 +206,7 @@ func Scan(name string, src []byte) ([]Finding, error) {
 			lines[i] = ""
 		}
 	}
-	return scanLines(lines, file), nil
+	return scanLines(lines, file, c), nil
 }
 
 // keepYAML marks the values of every key named command, and of every entry in
@@ -299,21 +332,44 @@ func keepScripts(src []byte, keep []bool) error {
 	return nil
 }
 
-// keepEntries marks the entry values of hooks in prek.toml.
-func keepEntries(lines []string, keep []bool) {
+// keepStrings marks the TOML values that the key pattern of their table
+// matches, in every string style and in arrays. The group is what opens the
+// value.
+func keepStrings(lines []string, keep []bool, key func(table string) *regexp.Regexp) {
+	table := ""
 	for i := 0; i < len(lines); i++ {
-		m := hookEntry.FindStringSubmatchIndex(lines[i])
+		if m := tomlTable.FindStringSubmatch(lines[i]); m != nil {
+			table = m[1]
+			continue
+		}
+		m := key(table).FindStringSubmatchIndex(lines[i])
 		if m == nil {
 			continue
 		}
 		keep[i] = true
-		if m[2] < 0 || strings.Contains(lines[i][m[3]:], lines[i][m[2]:m[3]]) {
+		value := lines[i][m[1]:]
+		if m[2] >= 0 {
+			value = lines[i][m[2]:]
+		}
+		var last func(string) bool
+		switch {
+		case strings.HasPrefix(value, `"""`), strings.HasPrefix(value, "'''"):
+			if strings.Contains(value[3:], value[:3]) {
+				continue
+			}
+			last = func(line string) bool { return strings.Contains(line, value[:3]) }
+		case strings.HasPrefix(value, "[") && !strings.Contains(value, "]"):
+			last = func(line string) bool {
+				line = strings.TrimSpace(line)
+				return strings.HasPrefix(line, "]") || strings.HasSuffix(line, "]")
+			}
+		default:
 			continue
 		}
-		for quote := lines[i][m[2]:m[3]]; i+1 < len(lines); {
+		for i+1 < len(lines) {
 			i++
 			keep[i] = true
-			if strings.Contains(lines[i], quote) {
+			if last(lines[i]) {
 				break
 			}
 		}
@@ -325,7 +381,7 @@ type segment struct{ offset, line int }
 
 // scanLines applies the rules to each command, with its continuation lines
 // joined.
-func scanLines(lines []string, file kind) []Finding {
+func scanLines(lines []string, file kind, c check) []Finding {
 	continuation := `\`
 	if file == powershell {
 		continuation = "`"
@@ -346,14 +402,14 @@ func scanLines(lines []string, file kind) []Finding {
 			text, more = strings.CutSuffix(strings.TrimRight(lines[end], " \t"), continuation)
 			command.WriteString(text + " ")
 		}
-		for offset, text := range pins(command.String(), file) {
+		for offset, text := range c.find(command.String(), file) {
 			var at segment
 			for _, s := range segments {
 				if s.offset <= offset {
 					at = s
 				}
 			}
-			if !ignored(lines, start, at.line, end-1) {
+			if !ignored(c.ignore, lines, start, at.line, end-1) {
 				findings = append(findings, Finding{Line: at.line + 1, Column: offset - at.offset + 1, Text: text})
 			}
 		}
@@ -413,7 +469,7 @@ func pins(command string, file kind) map[int]string {
 
 // ignored reports a reasoned ignore comment on the pin's line, at the end of
 // its command, or alone on the line above either.
-func ignored(lines []string, start, line, end int) bool {
+func ignored(ignore *regexp.Regexp, lines []string, start, line, end int) bool {
 	above := func(n int) bool {
 		return n > 0 && comment.MatchString(lines[n-1]) && ignore.MatchString(lines[n-1])
 	}

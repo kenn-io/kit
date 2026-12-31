@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T16:34:21Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T16:51:21Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -497,6 +497,61 @@ OLD_VERSION=1.4.0
 ```
 
 `package.json` has no comments. Move such a command to a script or a mise task.
+
+## Banning ad-hoc tool runners
+
+```sh
+go run go.kenn.io/kit/cmd/kennlint@<kit version> tool-runners
+```
+
+`npx`, `uvx`, and `mise exec` choose a tool where they are called. `npx` and
+`uvx` can also download it, often with no recorded version.
+`kennlint tool-runners [path ...]` fails on such calls, with or without a
+version, so that scripts get their tools from `mise run <task>`, `mise.toml`,
+and `mise.lock`. It is a separate command, so neither a kit upgrade nor
+`script-pins` turns it on.
+
+It reads the files that `script-pins` reads, and the tasks and hooks of
+`mise.toml`. It reports:
+
+| Program | Commands                                        |
+| ------- | ----------------------------------------------- |
+| mise    | `mise exec`, `mise x`                           |
+| npm     | `npx`, `npm exec`, `npm x`                      |
+| pnpm    | `pnpm dlx`, `pnpx`                              |
+| Yarn    | `yarn dlx`                                      |
+| Bun     | `bunx`, `bun x`                                 |
+| uv      | `uvx`, `uv tool run`, `uv run --with <package>` |
+| pipx    | `pipx run`                                      |
+
+It finds them after options and other commands, such as `kit-retry 3 5 npx tool`,
+and in `$(...)`, `bash -c "..."`, and variables such as `TOOL := npx tool`. It
+skips comments, quoted messages, and commands that only name a runner, such as
+`command -v npx`. `mise run`, `npm run`, `bun run`, and `uv run` without `--with`
+pass. `script-pins` covers `go run pkg@version`.
+
+It does not see a command in a workflow value other than `run:` or `env:`, such
+as a matrix entry. In a here-document or a string of several lines, it reads
+each line as a command.
+
+To fix a finding, add the tool to the `tools` of a mise task, run `mise lock`,
+and call `mise run <task>`:
+
+```toml
+[tasks.docs]
+tools = { "pipx:zensical" = "latest" }
+run = "zensical build"
+```
+
+For a package that `package.json` already lists, add a `package.json` script
+that calls the program by name, and run it with `npm run` or `bun run`.
+
+A call that must stay, such as a test of the runner itself, takes a comment with
+a reason, on the same line or alone on the line above:
+
+```sh
+npx --version # kennlint:ignore tool-runners: checks the npm install
+```
 
 ## Checking GitHub Actions workflows
 

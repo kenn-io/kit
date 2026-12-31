@@ -24,7 +24,9 @@
   via `lint/workflowretry`. `kennlint script-pins` reports tool versions and
   checksums written in scripts via `lint/scriptpins`. It stays out of
   `kennlint workflows`, so a kit upgrade cannot fail a repository that has not
-  adopted it. Its `frontmatter`
+  adopted it. `kennlint tool-runners` reports `npx`, `uvx`, `mise exec`, and
+  similar commands with the same scanner. It is separate from `script-pins` for
+  the same reason. Its `frontmatter`
   command checks git-tracked Markdown metadata against the Kenn OKF profile.
   Fixes fill only absent fields, preserve bodies, and never bump
   timestamps. Meaningful edits require a changed

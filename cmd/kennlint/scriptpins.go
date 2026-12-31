@@ -16,9 +16,9 @@ import (
 // scriptPinSkipDirs hold fixtures and other projects' files.
 var scriptPinSkipDirs = []string{"testdata", "vendor", "node_modules"}
 
-// runScriptPins scans git-tracked files under each path (or the current
+// runScriptCheck scans git-tracked files under each path (or the current
 // directory) and prints one line per finding. It returns the number of findings.
-func runScriptPins(ctx context.Context, paths []string, stdout io.Writer) (int, error) {
+func runScriptCheck(ctx context.Context, paths []string, stdout io.Writer, scan func(string, []byte) ([]scriptpins.Finding, error), message func(scriptpins.Finding) string) (int, error) {
 	out, err := frontmatterGit(ctx, ".", append([]string{"ls-files", "-z", "--cached", "--deduplicate", "--"}, paths...)...)
 	if err != nil {
 		return 0, err
@@ -42,12 +42,12 @@ func runScriptPins(ctx context.Context, paths []string, stdout io.Writer) (int, 
 		if err != nil {
 			return total, err
 		}
-		findings, err := scriptpins.Scan(path, src)
+		findings, err := scan(path, src)
 		if err != nil {
 			return total, fmt.Errorf("%s: %w", path, err)
 		}
 		for _, f := range findings {
-			fmt.Fprintf(stdout, "%s:%d:%d: %s\n", path, f.Line, f.Column, f.Message())
+			fmt.Fprintf(stdout, "%s:%d:%d: %s\n", path, f.Line, f.Column, message(f))
 		}
 		total += len(findings)
 	}

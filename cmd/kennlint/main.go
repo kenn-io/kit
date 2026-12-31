@@ -5,6 +5,7 @@
 //	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
 //	kennlint script-pins [path ...]
+//	kennlint tool-runners [path ...]
 //	kennlint sql [path ...]
 //	kennlint benchfiles [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
@@ -37,6 +38,7 @@ import (
 	"go.kenn.io/kit/installscript"
 	"go.kenn.io/kit/lint"
 	"go.kenn.io/kit/lint/config"
+	"go.kenn.io/kit/lint/scriptpins"
 	"go.kenn.io/kit/lint/sqlcheck"
 )
 
@@ -46,6 +48,8 @@ const usage = `usage:
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint script-pins [path ...]            report tool versions and checksums in tracked scripts, Makefiles,
                                              Dockerfiles, workflows, package.json, and hooks (default: .)
+  kennlint tool-runners [path ...]           report npx, uvx, mise exec, and similar commands in the same files
+                                             and mise.toml tasks (default: .)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
   kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift tests (default: .)
                                              Skips .git, .worktrees, .claude, .t3, node_modules, .venv, venv,
@@ -119,12 +123,16 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		if n > 0 {
 			return 1
 		}
-	case "script-pins":
+	case "script-pins", "tool-runners":
+		scan, message := scriptpins.Scan, scriptpins.Finding.Message
+		if args[0] == "tool-runners" {
+			scan, message = scriptpins.ScanRunners, scriptpins.Finding.RunnerMessage
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		n, err := runScriptPins(ctx, args[1:], stdout)
+		n, err := runScriptCheck(ctx, args[1:], stdout, scan, message)
 		stop()
 		if err != nil {
-			fmt.Fprintf(stderr, "kennlint script-pins: %v\n", err)
+			fmt.Fprintf(stderr, "kennlint %s: %v\n", args[0], err)
 			return 2
 		}
 		if n > 0 {
