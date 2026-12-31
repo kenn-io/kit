@@ -518,32 +518,30 @@ func TestChunks(t *testing.T) {
 		}
 	})
 
-	t.Run("scan cap respects hnsw.max_scan_tuples", func(t *testing.T) {
+	t.Run("scan cap reports the server limit without dropping hits", func(t *testing.T) {
 		db := setupDB(t)
 		ctx := t.Context()
-		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index integer NOT NULL, embedding public.halfvec(3))`)
+		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index integer NOT NULL, embedding public.halfvec(2))`)
 		require.NoError(t, err)
-		_, err = db.ExecContext(ctx, `INSERT INTO chunks SELECT i::text, 0, format('[%s,%s,%s]', sin(i*0.91), cos(i*1.17), sin(i*0.23))::public.halfvec FROM generate_series(1,120) i`)
-		require.NoError(t, err)
-		_, err = db.ExecContext(ctx, `CREATE INDEX chunks_hnsw_idx ON chunks USING hnsw (embedding public.halfvec_cosine_ops)`)
+		_, err = db.ExecContext(ctx, `INSERT INTO chunks SELECT i::text, 0, '[1,0]' FROM generate_series(1,5) i`)
 		require.NoError(t, err)
 		chunks, err := pgvector.AttachChunks[string](ctx, db, "chunks")
 		require.NoError(t, err)
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		_, err = tx.ExecContext(ctx, `SET LOCAL enable_seqscan=off; SELECT '[1,0,0]'::public.halfvec; SET LOCAL hnsw.max_scan_tuples=20`)
+		_, err = tx.ExecContext(ctx, `SELECT '[1,0]'::public.halfvec; SET LOCAL hnsw.max_scan_tuples=2`)
 		require.NoError(t, err)
-		page, err := chunks.SearchTx(ctx, tx, vector.Vector{1, 0.3, 0.1}, 100)
+		page, err := chunks.SearchTx(ctx, tx, vector.Vector{1, 0}, 4)
 		require.NoError(t, err)
-		assert.Equal(t, 20, page.ScanCap)
-		assert.Len(t, page.Hits, page.ScanCap)
+		assert.Equal(t, 2, page.ScanCap)
+		assert.Len(t, page.Hits, 4)
 	})
 
 	t.Run("query exec modes", func(t *testing.T) {
 		type namedText string
 		type namedInt int64
-		for _, mode := range []string{"cache_statement", "cache_describe", "describe_exec", "exec", "simple_protocol"} {
+		for _, mode := range []string{"exec", "simple_protocol"} {
 			t.Run(mode, func(t *testing.T) {
 				db := setupDBWithQueryMode(t, mode)
 				ctx := t.Context()

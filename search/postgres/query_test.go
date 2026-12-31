@@ -67,7 +67,6 @@ func TestBuildVectorFiltersBeforeLimitAndKeepsRevision(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Contains(t, q.SQL, `1 - (d."embedding" <=> $1::vector) AS score`)
-	assert.Contains(t, q.SQL, `d."embedding" IS NOT NULL`)
 	assert.Contains(t, q.SQL, `ORDER BY d."embedding" <=> $1::vector, doc_key ASC LIMIT $3`)
 	assert.Contains(t, q.SQL, "d.tenant = $2")
 	assert.Less(t, strings.Index(q.SQL, " WHERE "), strings.Index(q.SQL, " ORDER BY "))

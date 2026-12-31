@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"iter"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,7 +31,9 @@ type Chunk[K comparable] struct {
 	Vector     vector.Vector
 }
 
-// ChunkPage contains raw hits and the maximum scan size used for the request.
+// ChunkPage contains raw hits and ScanCap, the smaller of the requested limit
+// and the server's index scan limit. There can be more matches once the number
+// of hits reaches ScanCap.
 type ChunkPage[K comparable] struct {
 	Hits    []vector.Hit[K]
 	ScanCap int
@@ -88,8 +89,10 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", chunkKeyArray(selected, c.keyBaseType)); err != nil {
-		return 0, fmt.Errorf("delete chunks: %w", err)
+	if len(selected) > 0 {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", chunkKeyArray(selected)); err != nil {
+			return 0, fmt.Errorf("delete chunks: %w", err)
+		}
 	}
 	if chunks == nil {
 		return 0, nil
@@ -177,57 +180,28 @@ func chunkKey(key any) (driver.Value, error) {
 	return value, nil
 }
 
-// chunkKeyArray converts validated driver values to a typed slice so pgx can
-// encode the array parameter without server-side statement description (as in
-// default_query_exec_mode=exec and simple_protocol).
-func chunkKeyArray(keys []any, keyBaseType string) any {
-	if len(keys) == 0 {
-		if keyBaseType == "pg_catalog.int8" {
-			return []int64{}
-		}
-		return []string{}
+// chunkKeyArray returns keys of one type as a typed slice. pgx cannot encode
+// []any in the query modes that skip server-side parameter types.
+func chunkKeyArray(keys []any) any {
+	if texts, ok := keysOf[string](keys); ok {
+		return texts
 	}
-	switch keys[0].(type) {
-	case string:
-		out := make([]string, len(keys))
-		for i, k := range keys {
-			s, ok := k.(string)
-			if !ok {
-				return chunkKeyMixedArray(keys, keyBaseType)
-			}
-			out[i] = s
-		}
-		return out
-	case int64:
-		out := make([]int64, len(keys))
-		for i, k := range keys {
-			n, ok := k.(int64)
-			if !ok {
-				return chunkKeyMixedArray(keys, keyBaseType)
-			}
-			out[i] = n
-		}
-		return out
+	if numbers, ok := keysOf[int64](keys); ok {
+		return numbers
 	}
 	return keys
 }
 
-func chunkKeyMixedArray(keys []any, keyBaseType string) any {
-	if keyBaseType != "pg_catalog.int8" {
-		return keys
-	}
-	out := make([]string, len(keys))
-	for i, k := range keys {
-		switch v := k.(type) {
-		case int64:
-			out[i] = strconv.FormatInt(v, 10)
-		case string:
-			out[i] = v
-		default:
-			return keys
+func keysOf[T any](keys []any) ([]T, bool) {
+	typed := make([]T, len(keys))
+	for i, key := range keys {
+		value, ok := key.(T)
+		if !ok {
+			return nil, false
 		}
+		typed[i] = value
 	}
-	return out
+	return typed, true
 }
 
 // chunkVector formats the original components so halfvec rounds them exactly
@@ -306,11 +280,8 @@ func (c *Chunks[K]) SearchTx(ctx context.Context, tx *sql.Tx, query vector.Vecto
 		return page, err
 	}
 	limit = max(limit, 0)
-	page.ScanCap = limit
-	if settings.maxScanTuples > 0 {
-		page.ScanCap = min(page.ScanCap, settings.maxScanTuples)
-	}
-	efSearch := min(max(page.ScanCap, 40), 1000)
+	page.ScanCap = min(limit, settings.maxScanTuples)
+	efSearch := min(max(limit, 40), 1000)
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL hnsw.ef_search = %d", efSearch)); err != nil {
 		return page, fmt.Errorf("set hnsw.ef_search: %w", err)
 	}
@@ -319,7 +290,7 @@ func (c *Chunks[K]) SearchTx(ctx context.Context, tx *sql.Tx, query vector.Vecto
 		return page, fmt.Errorf("set hnsw.iterative_scan: %w", err)
 	}
 	distance := fmt.Sprintf("embedding OPERATOR(%s.<=>) $1::%s.halfvec", c.ext, c.ext)
-	q := sqlquery.Query{SQL: fmt.Sprintf("WITH candidates AS MATERIALIZED (SELECT doc_key,chunk_index,%s AS distance FROM %s WHERE doc_key IS NOT NULL AND chunk_index IS NOT NULL AND embedding IS NOT NULL AND %s.l2_norm(embedding) > 0 ORDER BY %s LIMIT $2) SELECT doc_key,chunk_index,1-distance FROM candidates ORDER BY distance + 0, doc_key, chunk_index", distance, c.table, c.ext, distance), Args: []any{literal, page.ScanCap}}
+	q := sqlquery.Query{SQL: fmt.Sprintf("WITH candidates AS MATERIALIZED (SELECT doc_key,chunk_index,%s AS distance FROM %s WHERE doc_key IS NOT NULL AND chunk_index IS NOT NULL AND embedding IS NOT NULL AND %s.l2_norm(embedding) > 0 ORDER BY %s LIMIT $2) SELECT doc_key,chunk_index,1-distance FROM candidates ORDER BY distance + 0, doc_key, chunk_index", distance, c.table, c.ext, distance), Args: []any{literal, limit}}
 	hits, err := q.All(ctx, tx, func(rows *sql.Rows) (vector.Hit[K], error) {
 		var hit vector.Hit[K]
 		var score float64
