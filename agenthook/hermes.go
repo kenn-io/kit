@@ -103,8 +103,9 @@ func planHermesConfig(
 	for _, hook := range hooks {
 		text := shellText(command)
 		owner.want(hook.name, hook.matcher, text)
-		if hook.event == EventSessionEnd {
-			// Earlier kit versions installed SessionEnd under on_session_end.
+		if hook.event == EventSessionEnd && !owner.hasRecord() {
+			// Earlier kit versions installed SessionEnd under on_session_end. With
+			// a record, any other entry there is one the application added itself.
 			owner.adopt(hermesFormerSessionEndEvent, hook.matcher, text)
 		}
 	}

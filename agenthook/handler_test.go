@@ -763,7 +763,7 @@ func TestHandleAllowsNativeLifecyclePayloadWithoutClaudeEquivalent(t *testing.T)
 	}
 }
 
-func TestHandleDoesNotMapHermesOnSessionEndToSessionEnd(t *testing.T) {
+func TestHandleIgnoresFormerHermesSessionEnd(t *testing.T) {
 	var output bytes.Buffer
 	handler := &lifecycleHandler{}
 
@@ -775,7 +775,8 @@ func TestHandleDoesNotMapHermesOnSessionEndToSessionEnd(t *testing.T) {
 		handler,
 	)
 
-	require.ErrorContains(t, err, `unsupported Claude hook event "on_session_end"`)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{}`, output.String())
 	assert.Nil(t, handler.sessionEnd)
 }
 

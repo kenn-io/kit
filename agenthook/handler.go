@@ -127,6 +127,13 @@ func Handle(
 		return err
 	}
 
+	if agent == AgentHermes && envelope.HookEventName == hermesFormerSessionEndEvent {
+		// An entry from an earlier kit version still runs after every answer
+		// until the application installs its hooks again.
+		_, err := io.WriteString(output, "{}\n")
+		return err
+	}
+
 	result, err := dispatch(ctx, handler, spec, envelope.HookEventName, payload)
 	if err != nil {
 		return fmt.Errorf("handle %s agent hook: %w", envelope.HookEventName, err)

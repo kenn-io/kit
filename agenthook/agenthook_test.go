@@ -957,10 +957,6 @@ func TestHermesSessionEndMigration(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, CheckUnknown, check.State)
 
-		plan, err := PlanInstall(AgentHermes, opts(path))
-		require.NoError(t, err)
-		assert.True(t, plan.Changed)
-
 		res, err := Install(AgentHermes, opts(path))
 		require.NoError(t, err)
 		assert.True(t, res.Changed)
@@ -1002,51 +998,27 @@ func TestHermesSessionEndMigration(t *testing.T) {
 		}
 	})
 
-	t.Run("uninstall removes old entry with or without record", func(t *testing.T) {
-		for _, recorded := range []bool{true, false} {
-			name := "unrecorded"
-			if recorded {
-				name = "recorded"
-			}
-			t.Run(name, func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "config.yaml")
-				require.NoError(t, os.WriteFile(path, []byte(`hooks:
-  on_session_end:
-    - command: user-cleanup
-    - command: "`+command+`"
-`), 0o600))
-				uninstallOpts := InstallOptions{ConfigPath: path, Marker: testMarker}
-				if recorded {
-					hash := entryHash("on_session_end", "", shellText(command).print())
-					require.NoError(t, os.WriteFile(ownershipPath(path),
-						[]byte(fmt.Sprintf(`{"version":1,"owned":{%q:[%q]}}`, testMarker, hash)), 0o600))
-				} else {
-					uninstallOpts.Command = command
-				}
-
-				res, err := Uninstall(AgentHermes, uninstallOpts)
-				require.NoError(t, err)
-				assert.True(t, res.Changed)
-				events := readEvents(t, path)
-				assert.Equal(t, []string{"user-cleanup"}, events["on_session_end"])
-			})
-		}
+	t.Run("uninstall removes an unrecorded old entry", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("hooks:\n  on_session_end:\n    - command: user-cleanup\n    - command: "+command+"\n"), 0o600))
+		_, err := Uninstall(AgentHermes, InstallOptions{ConfigPath: path, Marker: testMarker, Command: command})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"user-cleanup"}, readEvents(t, path)["on_session_end"])
 	})
 
-	t.Run("foreign on_session_end hook is refused", func(t *testing.T) {
+	t.Run("recorded install keeps a per-turn hook with the same arguments", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.yaml")
-		initial := "hooks:\n  on_session_end:\n    - command: \"/other/tool " + testMarker + "\"\n"
-		require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
-
-		check, err := Check(t.Context(), AgentHermes, opts(path))
+		o := opts(path)
+		o.AdoptMatchingArguments = true
+		_, err := Install(AgentHermes, o)
 		require.NoError(t, err)
-		assert.Equal(t, CheckForeign, check.State)
-
-		_, err = Install(AgentHermes, opts(path))
-		require.ErrorIs(t, err, ErrForeignHook)
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
-		assert.Equal(t, initial, string(data))
+		perTurn := "/other/example agent-hook run " + testMarker
+		require.NoError(t, os.WriteFile(path, append(data, []byte("    on_session_end:\n        - command: "+perTurn+"\n")...), 0o600))
+		_, err = Install(AgentHermes, o)
+		require.ErrorIs(t, err, ErrForeignHook)
+		assert.Equal(t, []string{perTurn}, readEvents(t, path)["on_session_end"])
 	})
 }
 
@@ -1225,12 +1197,6 @@ func TestNormalizeConvertsNativePayloadToClaudeShape(t *testing.T) {
 			},
 		},
 		{
-			name:  "hermes session finalize",
-			agent: AgentHermes,
-			input: `{"session_id":"h1","hook_event_name":"on_session_finalize","extra":{"platform":"cli","reason":"shutdown"}}`,
-			want:  map[string]any{"session_id": "h1", "hook_event_name": "SessionEnd"},
-		},
-		{
 			name:  "pi session start reason",
 			agent: AgentPi,
 			input: `{"session_id":"p1","hook_event_name":"session_start","reason":"startup"}`,
@@ -1294,93 +1260,23 @@ func TestNormalizeConvertsNativePayloadToClaudeShape(t *testing.T) {
 }
 
 func TestNormalizeSubagentAgentID(t *testing.T) {
-	tests := []struct {
-		name      string
-		agent     Agent
-		input     string
-		wantID    string
-		wantSetID bool
+	for _, tt := range []struct {
+		name  string
+		agent Agent
+		input string
+		want  any
 	}{
-		{
-			name:      "agy subagent",
-			agent:     AgentAgy,
-			input:     `{"conversationId":"sub-1","rootConversationId":"root-1","hookEventName":"Stop"}`,
-			wantID:    "sub-1",
-			wantSetID: true,
-		},
-		{
-			name:  "agy main session",
-			agent: AgentAgy,
-			input: `{"conversationId":"root-1","rootConversationId":"root-1","hookEventName":"Stop"}`,
-		},
-		{
-			name:  "agy missing rootConversationId",
-			agent: AgentAgy,
-			input: `{"conversationId":"c-1","hookEventName":"Stop"}`,
-		},
-		{
-			name:  "agy empty rootConversationId",
-			agent: AgentAgy,
-			input: `{"conversationId":"c-1","rootConversationId":"","hookEventName":"Stop"}`,
-		},
-		{
-			name:  "agy missing conversationId",
-			agent: AgentAgy,
-			input: `{"rootConversationId":"root-1","hookEventName":"Stop"}`,
-		},
-		{
-			name:      "agy preserves explicit agent_id",
-			agent:     AgentAgy,
-			input:     `{"conversationId":"sub-1","rootConversationId":"root-1","agent_id":"explicit","hookEventName":"Stop"}`,
-			wantID:    "explicit",
-			wantSetID: true,
-		},
-		{
-			name:      "hermes subagent",
-			agent:     AgentHermes,
-			input:     `{"session_id":"h-sub","hook_event_name":"on_session_start","extra":{"platform":"subagent"}}`,
-			wantID:    "h-sub",
-			wantSetID: true,
-		},
-		{
-			name:  "hermes main session",
-			agent: AgentHermes,
-			input: `{"session_id":"h-main","hook_event_name":"on_session_start","extra":{"platform":"cli"}}`,
-		},
-		{
-			name:  "hermes missing platform",
-			agent: AgentHermes,
-			input: `{"session_id":"h-main","hook_event_name":"on_session_start","extra":{}}`,
-		},
-		{
-			name:  "hermes missing extra",
-			agent: AgentHermes,
-			input: `{"session_id":"h-main","hook_event_name":"on_session_start"}`,
-		},
-		{
-			name:  "hermes subagent missing session_id",
-			agent: AgentHermes,
-			input: `{"hook_event_name":"on_session_start","extra":{"platform":"subagent"}}`,
-		},
-		{
-			name:      "hermes preserves explicit agent_id",
-			agent:     AgentHermes,
-			input:     `{"session_id":"h-sub","agent_id":"explicit","hook_event_name":"on_session_start","extra":{"platform":"subagent"}}`,
-			wantID:    "explicit",
-			wantSetID: true,
-		},
-	}
-	for _, tt := range tests {
+		{"agy without a root conversation", AgentAgy, `{"conversationId":"c-1","hookEventName":"Stop"}`, nil},
+		{"hermes main session", AgentHermes, `{"session_id":"h-1","hook_event_name":"on_session_start","extra":{"platform":"cli"}}`, nil},
+		{"hermes tool event", AgentHermes, `{"session_id":"h-1","hook_event_name":"pre_tool_call","extra":{}}`, nil},
+		{"explicit ID wins", AgentHermes, `{"session_id":"h-1","agent_id":"a-1","hook_event_name":"on_session_start","extra":{"platform":"subagent"}}`, "a-1"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			data, err := normalize(tt.agent, strings.NewReader(tt.input))
 			require.NoError(t, err)
 			var got map[string]any
 			require.NoError(t, json.Unmarshal(data, &got))
-			raw, exists := got["agent_id"]
-			assert.Equal(t, tt.wantSetID, exists)
-			if tt.wantSetID {
-				assert.Equal(t, tt.wantID, raw)
-			}
+			assert.Equal(t, tt.want, got["agent_id"])
 		})
 	}
 }

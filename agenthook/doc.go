@@ -117,6 +117,8 @@
 // Installing a Hermes profile does not enable hooks_auto_accept. Hermes retains
 // its first-use consent flow for every event and command pair. Hermes runs Stop
 // (pre_verify) only after the agent changed code, not after ordinary answers.
+// AgentID names a Hermes subagent except on tool events, where Hermes does not
+// say that a subagent is running.
 //
 // Muse Code does not pass TMUX_PANE or an application's own environment
 // variables to user hooks; only basic system variables and Muse's own reach the
