@@ -149,6 +149,15 @@ func TestListenerStoreUpdateForeignRecord(t *testing.T) {
 	check()
 }
 
+func TestListenerStoreRelativeDir(t *testing.T) {
+	s := agentmcp.ListenerStore{Dir: "missing-mcp", Service: "test-mcp"}
+	_, err := s.List()
+	assert.ErrorContains(t, err, "must be absolute")
+	assert.ErrorContains(t, s.UpdateBackendURL("http://new"), "must be absolute")
+	_, err = s.Publish("localhost:8080", "", "")
+	assert.ErrorContains(t, err, "must be absolute")
+}
+
 func TestListenerStoreMissingDir(t *testing.T) {
 	s, _ := listenerStores(t)
 	rows, err := s.List()

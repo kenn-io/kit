@@ -2,7 +2,9 @@ package agentmcp
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -16,8 +18,11 @@ type ListenerStore struct {
 	Service string
 }
 
-func (s ListenerStore) runtimeStore() daemon.RuntimeStore {
-	return daemon.RuntimeStore{Dir: s.Dir, Prefix: "mcp"}
+func (s ListenerStore) runtimeStore() (daemon.RuntimeStore, error) {
+	if !filepath.IsAbs(s.Dir) {
+		return daemon.RuntimeStore{}, fmt.Errorf("runtime dir %q must be absolute", s.Dir)
+	}
+	return daemon.RuntimeStore{Dir: s.Dir, Prefix: "mcp"}, nil
 }
 
 // Serialize record changes across store instances. Each publication has its
@@ -35,7 +40,10 @@ func (s ListenerStore) Publish(address, token, backendURL string) (func() error,
 	if err != nil {
 		return nil, err
 	}
-	store := s.runtimeStore()
+	store, err := s.runtimeStore()
+	if err != nil {
+		return nil, err
+	}
 	rec := daemon.NewRuntimeRecord(s.Service, "", ep)
 	rec.Metadata = map[string]string{"url": base + "/mcp", "backend_url": backendURL}
 	path, err := store.Path(rec.PID)
@@ -62,23 +70,31 @@ func (s ListenerStore) Publish(address, token, backendURL string) (func() error,
 
 // List returns published listeners that may still be running, without reading tokens.
 func (s ListenerStore) List() ([]Listener, error) {
+	store, err := s.runtimeStore()
+	if err != nil {
+		return nil, err
+	}
 	if err := safefileio.ValidatePrivateDir(s.Dir); errors.Is(err, os.ErrNotExist) {
 		return []Listener{}, nil
 	} else if err != nil {
 		return nil, err
 	}
-	records, err := s.runtimeStore().List()
+	records, err := store.List()
 	if err != nil {
 		return nil, err
 	}
 	listeners := make([]Listener, 0, len(records))
 	for _, rec := range records {
-		if rec.Service != s.Service || !daemon.RuntimeProcessAlive(rec) || daemon.CompareRuntimeProcessIdentity(rec) == daemon.ProcessIdentityMismatch {
+		if rec.Service != s.Service {
+			continue
+		}
+		scope, live := daemon.RuntimeRecordLive(rec)
+		if !live {
 			continue
 		}
 		listeners = append(listeners, Listener{
 			PID:          rec.PID,
-			PIDUnchecked: daemon.RuntimeProcessScope(rec) != daemon.ProcessScopeLocal,
+			PIDUnchecked: scope != daemon.ProcessScopeLocal,
 			Transport:    "http",
 			URL:          rec.Metadata["url"],
 			BackendURL:   rec.Metadata["backend_url"],
@@ -90,7 +106,10 @@ func (s ListenerStore) List() ([]Listener, error) {
 
 // UpdateBackendURL changes this process's published backend, if any.
 func (s ListenerStore) UpdateBackendURL(backendURL string) error {
-	store := s.runtimeStore()
+	store, err := s.runtimeStore()
+	if err != nil {
+		return err
+	}
 	path, err := store.Path(os.Getpid())
 	if err != nil {
 		return err

@@ -89,7 +89,11 @@ func compareRuntimeProcessIdentity(rec RuntimeRecord, scope func(int, ProcessIde
 // whatever the local PID holds (see AGENTS.md). Use it in place of
 // ProcessAlive(rec.PID) wherever a record is skipped or deleted.
 func RuntimeProcessAlive(rec RuntimeRecord) bool {
-	switch RuntimeProcessScope(rec) {
+	return runtimeProcessAlive(rec, RuntimeProcessScope(rec))
+}
+
+func runtimeProcessAlive(rec RuntimeRecord, scope ProcessScope) bool {
+	switch scope {
 	case ProcessScopeLocal:
 		return ProcessAlive(rec.PID)
 	case ProcessScopeGone:
@@ -121,9 +125,7 @@ func RuntimeRecordBlocksStart(rec RuntimeRecord) bool {
 func runtimeRecordBlocksStart(rec RuntimeRecord, scope ProcessScope) bool {
 	switch scope {
 	case ProcessScopeLocal:
-		return compareRuntimeProcessIdentity(rec, func(int, ProcessIdentity) ProcessScope {
-			return scope
-		}) != ProcessIdentityMismatch
+		return !runtimeIdentityMismatch(rec, scope)
 	case ProcessScopeUnknown:
 		return true
 	default:
@@ -131,8 +133,21 @@ func runtimeRecordBlocksStart(rec RuntimeRecord, scope ProcessScope) bool {
 	}
 }
 
-// runtimeRecordLive is RuntimeProcessAlive without a definite identity
-// mismatch. Discover uses it to pick records worth probing.
+func runtimeIdentityMismatch(rec RuntimeRecord, scope ProcessScope) bool {
+	return compareRuntimeProcessIdentity(rec, func(int, ProcessIdentity) ProcessScope {
+		return scope
+	}) == ProcessIdentityMismatch
+}
+
+// RuntimeRecordLive returns the process scope and whether the recorded process
+// may still be alive. Unlike RuntimeProcessAlive, it rejects known PID reuse.
+// A live record still needs a probe to establish reachability.
+func RuntimeRecordLive(rec RuntimeRecord) (ProcessScope, bool) {
+	scope := RuntimeProcessScope(rec)
+	return scope, runtimeProcessAlive(rec, scope) && !runtimeIdentityMismatch(rec, scope)
+}
+
 func runtimeRecordLive(rec RuntimeRecord) bool {
-	return RuntimeProcessAlive(rec) && CompareRuntimeProcessIdentity(rec) != ProcessIdentityMismatch
+	_, live := RuntimeRecordLive(rec)
+	return live
 }
