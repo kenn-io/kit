@@ -26,7 +26,7 @@ func TestScanCommands(t *testing.T) {
 		{"shell assignment", "MINIKUBE_VERSION=1.39.0", []string{"MINIKUBE_VERSION=1.39.0"}},
 		{"quoted lowercase assignment", `readonly uv_version="0.13.4"`, []string{"uv_version=0.13.4"}},
 		{"assignment default", `TOOL_VERSION="${TOOL_VERSION:-19.1.1-ce.0}"`, []string{"TOOL_VERSION=19.1.1-ce.0"}},
-		{"parameter default", `curl "$base/${TOOL_VERSION:-1.2.3}"`, []string{"TOOL_VERSION=1.2.3"}},
+		{"parameter default", `curl "$base/${TOOL_VERSION:-1.4.2}"`, []string{"TOOL_VERSION=1.4.2"}},
 		{"checksum assignment", "UV_SHA256=" + sum, []string{sum}},
 		{"checksum argument", "kit-download https://example.com/tool tool " + sum, []string{sum}},
 		{"go run", "go run go.kenn.io/kit/cmd/kennlint@v0.38.0 config -check", []string{"go.kenn.io/kit/cmd/kennlint@v0.38.0"}},
@@ -41,7 +41,7 @@ func TestScanCommands(t *testing.T) {
 		{"uv with", "uv run --with 'polars[all]==2.0.0' x.py", []string{"polars[all]==2.0.0"}},
 		{"pip", "python -m pip install cmake==4.4.5", []string{"cmake==4.4.5"}},
 		{"mise exec", "mise exec node@26 -- npm ci", []string{"node@26"}},
-		{"mise install backend", "mise install github:jdx/tool@1.2.3", []string{"github:jdx/tool@1.2.3"}},
+		{"mise install backend", "mise install github:jdx/tool@1.4.2", []string{"github:jdx/tool@1.4.2"}},
 		{
 			"release download", `curl -fL "https://github.com/a/b/releases/download/v4.14.2/$FILE" -o x`,
 			[]string{"https://github.com/a/b/releases/download/v4.14.2/$FILE"},
@@ -51,14 +51,24 @@ func TestScanCommands(t *testing.T) {
 			[]string{"https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz"},
 		},
 
-		{"placeholders", "APP_VERSION=0.0.0-dev\nAPP_SHA256=" + strings.Repeat("a", 64), nil},
+		{"bare version", "version=2.0.1\nlocal url=$1 version=0.17.0", []string{"version=2.0.1", "version=0.17.0"}},
+		{
+			"every package", "npm exec --package=a@1.0.0 --package=@b/c@2.0.0 -- a; pip install d==3.0 'e==4.0' && go install x.org/f@v5.0.0 x.org/g@v6.0.0",
+			[]string{"a@1.0.0", "@b/c@2.0.0", "d==3.0", "e==4.0", "x.org/f@v5.0.0", "x.org/g@v6.0.0"},
+		},
+		{"command after mise exec", "mise exec -- go run x.org/f@v5.0.0", []string{"x.org/f@v5.0.0"}},
+		{"pseudo-version", "go run x.org/f@v0.0.0-20260808063849-8649a03c818a", []string{"x.org/f@v0.0.0-20260808063849-8649a03c818a"}},
+
+		{"placeholders", "APP_VERSION=0.0.0-dev\nAPP_VERSION=v1.2.3\nnpx tool@1.2.3\nAPP_SHA256=" + strings.Repeat("0123456789abcdef", 4), nil},
+		{"markup", `echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">'`, nil},
+		{"linker flag", "go build -ldflags '-X main.version=1.4.2'", nil},
 		{"values from elsewhere", "TOOL_VERSION=$(mise current tool)\ngo run example.com/tool@$TOOL_VERSION\nnpx tool@latest", nil},
-		{"not a tool version", "SCHEMA_VERSION=3\nAPI_VERSION=2026-01-02\nVERSION=1.2.3", nil},
-		{"image digest", "docker run tool:1.2.3@sha256:" + sum, nil},
-		{"program after a bare double dash", "mise exec -- ssh me@1.2.3.4", nil},
-		{"next command", "npx tool; ssh me@1.2.3.4", nil},
+		{"not a tool version", "SCHEMA_VERSION=3\nAPI_VERSION=2026-01-02", nil},
+		{"image digest", "docker run tool:1.4.2@sha256:" + sum, nil},
+		{"program after a bare double dash", "mise exec -- ssh me@1.4.2.4", nil},
+		{"next command", "npx tool; ssh me@1.4.2.4", nil},
 		{"unversioned download", "curl -O https://127.0.0.1/tool.tar.gz", nil},
-		{"commented out", "# go run example.com/tool@v1.2.3", nil},
+		{"commented out", "# go run example.com/tool@v1.4.2", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			findings, err := Scan("install.sh", []byte(tt.src))
@@ -69,7 +79,7 @@ func TestScanCommands(t *testing.T) {
 }
 
 func TestScanFileKinds(t *testing.T) {
-	pin := "go run example.com/tool@v1.2.3\n"
+	pin := "go run example.com/tool@v1.4.2\n"
 	for name, want := range map[string]int{
 		"a.sh": 1, "Makefile": 1, "build/rules.mk": 1, "a.ps1": 1, "a.py": 0, "README.md": 0, "go.mod": 0, "tool": 0,
 	} {
@@ -79,31 +89,31 @@ func TestScanFileKinds(t *testing.T) {
 	}
 	findings, err := Scan("scripts/tool", []byte("#!/usr/bin/env bash\n"+pin))
 	require.NoError(t, err)
-	assert.Equal(t, []Finding{{Line: 2, Column: 8, Text: "example.com/tool@v1.2.3"}}, findings)
+	assert.Equal(t, []Finding{{Line: 2, Column: 8, Text: "example.com/tool@v1.4.2"}}, findings)
 }
 
 func TestScanMakefile(t *testing.T) {
-	findings, err := Scan("Makefile", []byte("FASTGCL_VERSION := v0.0.6\nlint:\n\tkit-retry 3 5 go run \\\n\t\texample.com/lint@v1.2.3 -x\n"))
+	findings, err := Scan("Makefile", []byte("FASTGCL_VERSION := v0.0.6\nVERSION ?= 1.4.2\nlint:\n\tkit-retry 3 5 go run \\\n\t\texample.com/lint@v1.4.2 -x\n"))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
 		{Line: 1, Column: 1, Text: "FASTGCL_VERSION=v0.0.6"},
-		{Line: 4, Column: 3, Text: "example.com/lint@v1.2.3"},
+		{Line: 5, Column: 3, Text: "example.com/lint@v1.4.2"},
 	}, findings)
 }
 
 func TestScanPowerShell(t *testing.T) {
-	findings, err := Scan("build.ps1", []byte("$duckdbVersion = '2.0.1'\r\ngo install `\r\n  example.com/tool@v1.2.3\r\n"))
+	findings, err := Scan("build.ps1", []byte("$duckdbVersion = '2.0.1'\r\ngo install `\r\n  example.com/tool@v1.4.2\r\n"))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
 		{Line: 1, Column: 2, Text: "duckdbVersion=2.0.1"},
-		{Line: 3, Column: 3, Text: "example.com/tool@v1.2.3"},
+		{Line: 3, Column: 3, Text: "example.com/tool@v1.4.2"},
 	}, findings)
 }
 
 func TestScanWorkflow(t *testing.T) {
 	src := `on: push
 env:
-  TOOL_VERSION: 1.2.3
+  TOOL_VERSION: 1.4.2
 jobs:
   lint:
     defaults:
@@ -113,7 +123,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: example/setup@v1
         with:
-          tool-version: 1.2.3
+          tool-version: 1.4.2
       - run: go run example.com/a@v1.0.0
       - name: Block
         run: |
@@ -122,7 +132,8 @@ jobs:
 
           go run example.com/c@v1.0.0
         env:
-          URL: https://example.com/releases/download/v1.2.3/x
+          URL: https://example.com/a/releases/download/v1.4.2/x
+          SUM: "` + sum + `"
       - run: >-
           go run
           example.com/d@v1.0.0
@@ -130,10 +141,13 @@ jobs:
 	findings, err := Scan(".github/workflows/ci.yml", []byte(src))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
+		{Line: 3, Column: 3, Text: "TOOL_VERSION=1.4.2"},
 		{Line: 14, Column: 21, Text: "example.com/a@v1.0.0"},
 		{Line: 18, Column: 18, Text: "example.com/b@v1.0.0"},
 		{Line: 20, Column: 18, Text: "example.com/c@v1.0.0"},
-		{Line: 25, Column: 11, Text: "example.com/d@v1.0.0"},
+		{Line: 22, Column: 16, Text: "https://example.com/a/releases/download/v1.4.2/x"},
+		{Line: 23, Column: 17, Text: sum},
+		{Line: 26, Column: 11, Text: "example.com/d@v1.0.0"},
 	}, findings)
 
 	findings, err = Scan("compose.yml", []byte(src))
@@ -146,8 +160,8 @@ jobs:
 
 func TestScanDockerfile(t *testing.T) {
 	findings, err := Scan("docs/Dockerfile", []byte(`ARG GO_VERSION=1.27.5
-FROM golang:1.27.5@sha256:`+sum+`
-ENV TOOL_VERSION=1.2.3
+FROM golang:${GO_VERSION}@sha256:`+sum+`
+ARG TOOL_VERSION=1.4.2 TOOL_SHA256=`+sum+`
 RUN apt-get update && \
     # the tool
     go install example.com/a@v1.0.0
@@ -158,9 +172,61 @@ COPY --from=b@1.0.0 / /
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
+		{Line: 3, Column: 5, Text: "TOOL_VERSION=1.4.2"},
+		{Line: 3, Column: 36, Text: sum},
 		{Line: 6, Column: 16, Text: "example.com/a@v1.0.0"},
 		{Line: 8, Column: 16, Text: "b@1.0.0"},
 	}, findings)
+}
+
+func TestScanPackageScripts(t *testing.T) {
+	findings, err := Scan("web/package.json", []byte(`{
+	"version": "1.4.2",
+	"scripts": {
+		"deploy": "bunx vercel@59.1.3 deploy",
+		"render": "uvx --with \"brotli==1.2.1\" render"
+	},
+	"devDependencies": {"vite": "npm:vite@8.0.1"}
+}`))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{
+		{Line: 4, Column: 19, Text: "vercel@59.1.3"},
+		{Line: 5, Column: 27, Text: "brotli==1.2.1"},
+	}, findings)
+
+	_, err = Scan("package.json", []byte(`{"scripts": `))
+	require.Error(t, err)
+}
+
+func TestScanHooks(t *testing.T) {
+	findings, err := Scan("prek.toml", []byte(`minimum_prek_version = "0.6.2"
+[[repos.hooks]]
+entry = "uvx --with mdformat-gfm==1.0.0 mdformat"
+additional_dependencies = ["ruff==0.14.1"]
+[[repos.hooks]]
+# kennlint:ignore script-pins: formats the way the last release did
+entry = "uvx black==23.1.0"
+[[repos.hooks]]
+entry = '''
+npx prettier@3.2.1
+'''
+rev = "v4.5.0"
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{
+		{Line: 3, Column: 21, Text: "mdformat-gfm==1.0.0"},
+		{Line: 10, Column: 5, Text: "prettier@3.2.1"},
+	}, findings)
+
+	findings, err = Scan(".pre-commit-config.yaml", []byte(`repos:
+  - repo: local
+    rev: v4.5.0
+    hooks:
+      - id: huma
+        entry: go run go.kenn.io/kit/cmd/huma-check@v0.82.0 ./...
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{{Line: 6, Column: 23, Text: "go.kenn.io/kit/cmd/huma-check@v0.82.0"}}, findings)
 }
 
 func TestIgnoreNeedsAReasonAndCoversOneLine(t *testing.T) {

@@ -45,7 +45,7 @@ const usage = `usage:
   kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
   kennlint script-pins [path ...]            report tool versions and checksums in tracked scripts, Makefiles,
-                                             workflow run steps, and Dockerfile RUN lines (default: .)
+                                             Dockerfiles, workflows, package.json, and hooks (default: .)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
   kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift tests (default: .)
                                              Skips .git, .worktrees, .claude, .t3, node_modules, .venv, venv,

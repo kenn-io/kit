@@ -1,11 +1,12 @@
 // Package scriptpins reports tool versions and download checksums written in
-// shell and PowerShell scripts, Makefiles, workflow run steps, and Dockerfile
-// RUN instructions. Such a pin needs its own update rule, and without one it
-// goes stale unnoticed. mise.toml and mise.lock hold both instead.
+// scripts, Makefiles, Dockerfile RUN and ARG instructions, workflow run steps
+// and env values, and the commands of package.json and hook configurations.
+// Such a pin needs its own update rule, and without one it goes stale
+// unnoticed. mise.toml and mise.lock hold both instead.
 //
-// The scan matches text, because one rule set covers four languages. A line
-// with a verified exception takes a comment with a reason, on the same line or
-// alone on the line above:
+// The scan matches text, because one rule set covers all of these languages. A
+// line with a verified exception takes a comment with a reason, on the same
+// line or alone on the line above:
 //
 //	# kennlint:ignore script-pins: <reason>
 package scriptpins
@@ -13,6 +14,8 @@ package scriptpins
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
+	"errors"
 	"path"
 	"regexp"
 	"slices"
@@ -33,60 +36,96 @@ func (f Finding) Message() string {
 	return f.Text + `: tool version or checksum written in a script; add the tool to mise.toml as "latest", run ` + "`mise lock`, and use `mise run`"
 }
 
-const (
-	version = `v?\d+(?:\.\d+)+[\w.+-]*`
-	// args skips arguments up to the pinned one, within one command and
-	// before a bare "--".
-	args = `(?:\s+(?:[^\s;&|-][^\s;&|]*|-[^\s;&|-][^\s;&|]*|--[^\s;&|]+|-))*?\s+`
-	flag = `["']?(?:-[\w-]+=)?["']?`
-)
-
-// Each rule's first group starts the pin. A second group is the version of the
-// variable in the first.
-var rules = []*regexp.Regexp{
-	// NAME_VERSION=1.2.3, ${NAME_VERSION:-1.2.3}, and $NameVersion = '1.2.3'.
-	regexp.MustCompile(`(?i)\b([a-z]\w*version)\}?(?::?[-=]|\s*[:?+]{0,3}=\s*["']?(?:\$\{\w+:?[-=])?["']?)(` + version + `)`),
-	// go run example.com/cmd@v1.2.3.
-	regexp.MustCompile(`\bgo\s+(?:run|install)\b` + args + `["']?([\w.~/-]+@v\d[\w.+-]*)`),
-	// npx pkg@1.2.3 and its equivalents.
-	regexp.MustCompile(`\b(?:npx|bunx|bun\s+x|npm\s+(?:exec|x)|(?:pnpm|yarn)\s+dlx)\b` + args + flag + `((?:@[\w.-]+/)?[\w.-]+@v?\d[\w.+-]*)`),
-	regexp.MustCompile(`\b(?:npm|pnpm|bun)\s+(?:install|i|add)\b` + args + flag + `((?:@[\w.-]+/)?[\w.-]+@v?\d[\w.+-]*)`),
-	// uvx pkg==1.2.3 and its equivalents.
-	regexp.MustCompile(`\b(?:uvx?|pipx?|pip3)\b` + args + flag + `([A-Za-z0-9][\w.-]*(?:\[[\w,.-]+\])?==v?\d[\w.+-]*)`),
-	regexp.MustCompile(`\b(?:uvx|uv\s+tool\s+(?:run|install))\b` + args + flag + `([A-Za-z0-9][\w.-]*@v?\d[\w.+-]*)`),
-	// mise exec tool@1.2.3.
-	regexp.MustCompile(`\bmise\s+(?:install|i|exec|x|use)\b` + args + `["']?((?:\w+:)?[@\w./-]+@v?\d[\w.+-]*)`),
-	// A release download URL that contains a version.
-	regexp.MustCompile(`(https?://[^\s"'/]+/[^\s"']*/releases/download/[^\s"'/]*\d\.\d[^\s"']*)`),
-	regexp.MustCompile(`(https?://[^\s"'/]+/[^\s"']*\d\.\d[^\s"']*\.(?:tar\.\w+|tgz|zip|deb|rpm|pkg|dmg|msi|exe|AppImage)\b)`),
-}
-
 var (
-	// checksum matches 64 hex digits; the group is what comes before them.
-	checksum    = regexp.MustCompile(`(?:^|[^\w])([0-9a-fA-F]{64})\b`)
-	placeholder = regexp.MustCompile(`(?:^|\D)0\.0\.0(?:\D|$)`)
+	// NAME_VERSION=1.4.0, ${NAME_VERSION:-1.4.0}, and $NameVersion = '1.4.0'.
+	assignment = regexp.MustCompile(`(?i)(?:^|[^\w.-])(\w*version)\}?(?::?[-=]|\s*[:?+]{0,3}=\s*["']?(?:\$\{\w+:?[-=])?["']?)(v?\d+(?:\.\d+)+[\w.+-]*)`)
+
+	// markup ends inside a tag, such as <?xml version="1.0".
+	markup = regexp.MustCompile(`<\??\w[^<>]*$`)
+
+	// Download URLs that contain a version.
+	urls = []*regexp.Regexp{
+		regexp.MustCompile(`https?://[^\s"'/]+/[^\s"']*/releases/download/[^\s"'/]*\d\.\d[^\s"']*`),
+		regexp.MustCompile(`https?://[^\s"'/]+/[^\s"']*\d\.\d[^\s"']*\.(?:tar\.\w+|tgz|zip|deb|rpm|pkg|dmg|msi|exe|AppImage)\b`),
+	}
+
+	// commands pairs a package command with the form of a pinned package among
+	// its arguments.
+	commands = []struct{ name, pin *regexp.Regexp }{
+		{
+			regexp.MustCompile(`\bgo\s+(?:run|install)\s`),
+			argument(`[\w.~/-]+@v\d[\w.+-]*`),
+		},
+		{
+			regexp.MustCompile(`\b(?:npx|bunx|bun\s+x|npm\s+(?:exec|x)|(?:pnpm|yarn)\s+dlx|(?:npm|pnpm|bun)\s+(?:install|i|add))\s`),
+			argument(`(?:@[\w.-]+/)?[\w.-]+@v?\d[\w.+-]*`),
+		},
+		{
+			regexp.MustCompile(`\b(?:uvx?|pipx?|pip3)\s`),
+			argument(`[A-Za-z0-9][\w.-]*(?:\[[\w,.-]+\])?==v?\d[\w.+-]*`),
+		},
+		{
+			regexp.MustCompile(`\b(?:uvx|uv\s+tool\s+(?:run|install))\s`),
+			argument(`[A-Za-z0-9][\w.-]*@v?\d[\w.+-]*`),
+		},
+		{
+			regexp.MustCompile(`\bmise\s+(?:install|i|exec|x|use)\s`),
+			argument(`(?:\w+:)?[@\w./-]+@v?\d[\w.+-]*`),
+		},
+	}
+	word         = regexp.MustCompile(`[^\s;&|]+`)
+	commandBreak = regexp.MustCompile(`[;&|]|\s--(?:\s|$)`)
+
+	// checksum matches 64 hex digits. An image digest has "sha256:" before
+	// them; it names a container image, which mise does not install.
+	checksum = regexp.MustCompile(`(?:^|\W)(sha256:)?([0-9a-fA-F]{64})\b`)
+
+	placeholder   = regexp.MustCompile(`(?:^|[^\d.])(?:0\.0\.0|1\.2\.3)(?:[^\d.]|$)`)
+	pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}`)
+
 	ignore      = regexp.MustCompile(`#[ \t]*kennlint:ignore[ \t]+script-pins[ \t]*:[ \t]*\S`)
 	comment     = regexp.MustCompile(`^\s*#`)
-	run         = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?RUN\s`)
+	instruction = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?(RUN|ARG|FROM)\s`)
 	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
+	argName     = regexp.MustCompile(`\s(\w+)=`)
+	reference   = regexp.MustCompile(`\$\{?(\w+)`)
+	hookEntry   = regexp.MustCompile(`\bentry\s*=\s*("""|''')?`)
 	shebang     = regexp.MustCompile(`^#!.*\b(?:ba|da|k|z)?sh\b`)
 )
+
+// argument matches a whole command argument, as a flag value or on its own.
+// The group is the pin.
+func argument(pin string) *regexp.Regexp {
+	return regexp.MustCompile(`^\\?["']?(?:-[\w-]+=)?\\?["']?(` + pin + `)`)
+}
 
 type kind int
 
 const (
 	none kind = iota
 	script
+	makefile
 	powershell
 	workflow
 	dockerfile
+	packageJSON
+	hookTOML
+	hookYAML
 )
 
 func classify(name string, src []byte) kind {
 	name = strings.ToLower(name)
 	base := path.Base(name)
 	switch ext := path.Ext(base); {
-	case slices.Contains([]string{".sh", ".bash", ".zsh", ".mk"}, ext), base == "makefile", base == "gnumakefile":
+	case base == "package.json":
+		return packageJSON
+	case base == "prek.toml":
+		return hookTOML
+	case base == ".pre-commit-config.yaml", base == ".pre-commit-config.yml":
+		return hookYAML
+	case base == "makefile", base == "gnumakefile", ext == ".mk":
+		return makefile
+	case ext == ".sh", ext == ".bash", ext == ".zsh":
 		return script
 	case ext == ".ps1", ext == ".psm1":
 		return powershell
@@ -103,89 +142,182 @@ func classify(name string, src []byte) kind {
 }
 
 // Scan returns the pins in src, in source order. The slash-separated name
-// decides how to read it; files that hold no scripts return no findings.
+// decides how to read it; other files return no findings.
 func Scan(name string, src []byte) ([]Finding, error) {
-	lines := strings.Split(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n")
-	continuation := `\`
-	switch classify(name, src) {
-	case script:
-	case powershell:
-		continuation = "`"
+	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
+	lines := strings.Split(string(src), "\n")
+	keep := make([]bool, len(lines))
+	var err error
+	file := classify(name, src)
+	switch file {
+	case script, makefile, powershell:
+		return scanLines(lines, file), nil
 	case workflow:
-		keep, err := runSteps(src, lines)
-		if err != nil {
-			return nil, err
-		}
-		blankExcept(lines, keep)
+		err = keepYAML(src, lines, keep, "run")
+	case hookYAML:
+		err = keepYAML(src, lines, keep, "entry")
 	case dockerfile:
-		blankExcept(lines, runInstructions(lines))
+		keepInstructions(lines, keep)
+	case packageJSON:
+		err = keepScripts(src, keep)
+	case hookTOML:
+		keepEntries(lines, keep)
 	default:
 		return nil, nil
 	}
-	return scanLines(lines, continuation), nil
-}
-
-func blankExcept(lines []string, keep []bool) {
+	if err != nil {
+		return nil, err
+	}
 	for i := range lines {
 		if !keep[i] && !comment.MatchString(lines[i]) {
 			lines[i] = ""
 		}
 	}
+	return scanLines(lines, file), nil
 }
 
-// runSteps marks the lines of every run value. YAML indents them deeper than
-// the run key, in each scalar style. Folded lines gain a continuation.
-func runSteps(src []byte, lines []string) ([]bool, error) {
+// keepYAML marks the values of every key named command, and of every entry in
+// an env mapping. YAML indents a value deeper than its key, in each scalar
+// style. Folded lines gain a continuation, and env entries an equals sign.
+func keepYAML(src []byte, lines []string, keep []bool, command string) error {
 	var doc yaml.Node
 	if err := yaml.NewDecoder(bytes.NewReader(src)).Decode(&doc); err != nil && len(bytes.TrimSpace(src)) > 0 {
-		return nil, err
+		return err
 	}
-	keep := make([]bool, len(lines))
+	mark := func(key, value *yaml.Node) {
+		if value.Kind != yaml.ScalarNode {
+			return
+		}
+		keep[key.Line-1] = true
+		for n := key.Line; n < len(lines); n++ {
+			text := strings.TrimLeft(lines[n], " ")
+			if text != "" && len(lines[n])-len(text) < key.Column {
+				break
+			}
+			keep[n] = true
+			if n > key.Line && value.Style == yaml.FoldedStyle {
+				lines[n-1] += ` \`
+			}
+		}
+	}
 	var walk func(*yaml.Node)
 	walk = func(node *yaml.Node) {
-		for i, child := range node.Content {
-			if node.Kind == yaml.MappingNode && i%2 == 0 && child.Value == "run" && node.Content[i+1].Kind == yaml.ScalarNode {
-				keep[child.Line-1] = true
-				for n := child.Line; n < len(lines); n++ {
-					text := strings.TrimLeft(lines[n], " ")
-					if text != "" && len(lines[n])-len(text) < child.Column {
-						break
-					}
-					keep[n] = true
-					if n > child.Line && node.Content[i+1].Style == yaml.FoldedStyle {
-						lines[n-1] += ` \` // YAML folds these lines into one command
+		for i, value := range node.Content {
+			walk(value)
+			if node.Kind != yaml.MappingNode || i%2 == 0 {
+				continue
+			}
+			switch key := node.Content[i-1]; {
+			case key.Value == command:
+				mark(key, value)
+			case key.Value == "env" && value.Kind == yaml.MappingNode:
+				for j := 0; j+1 < len(value.Content); j += 2 {
+					name := value.Content[j]
+					mark(name, value.Content[j+1])
+					line := lines[name.Line-1]
+					if start := name.Column - 1; start <= len(line) {
+						lines[name.Line-1] = line[:start] + strings.Replace(line[start:], ":", "=", 1)
 					}
 				}
 			}
-			walk(child)
 		}
 	}
 	walk(&doc)
-	return keep, nil
+	return nil
 }
 
-// runInstructions marks the lines of RUN instructions, with their
-// continuations and here-documents.
-func runInstructions(lines []string) []bool {
-	keep := make([]bool, len(lines))
+// keepInstructions marks RUN instructions, with their continuations and
+// here-documents, and ARG instructions that no FROM uses. Renovate reads the
+// others itself.
+func keepInstructions(lines []string, keep []bool) {
+	images := map[string]bool{}
+	type span struct{ start, end int }
+	var args []span
 	for i := 0; i < len(lines); i++ {
-		if !run.MatchString(lines[i]) {
+		m := instruction.FindStringSubmatch(lines[i])
+		if m == nil {
 			continue
 		}
 		start := i
 		for i+1 < len(lines) && (strings.HasSuffix(strings.TrimSpace(lines[i]), `\`) || i > start && comment.MatchString(lines[i])) {
 			i++
 		}
-		if m := heredoc.FindStringSubmatch(strings.Join(lines[start:i+1], "\n")); m != nil {
-			for i+1 < len(lines) && strings.TrimSpace(lines[i]) != m[1] {
-				i++
+		text := strings.Join(lines[start:i+1], "\n")
+		switch strings.ToUpper(m[1]) {
+		case "FROM":
+			for _, name := range reference.FindAllStringSubmatch(text, -1) {
+				images[name[1]] = true
+			}
+		case "ARG":
+			args = append(args, span{start, i + 1})
+		case "RUN":
+			if end := heredoc.FindStringSubmatch(text); end != nil {
+				for i+1 < len(lines) && strings.TrimSpace(lines[i]) != end[1] {
+					i++
+				}
+			}
+			for n := start; n <= i; n++ {
+				keep[n] = true
 			}
 		}
-		for n := start; n <= i; n++ {
+	}
+	for _, arg := range args {
+		names := argName.FindAllStringSubmatch(strings.Join(lines[arg.start:arg.end], "\n"), -1)
+		if slices.ContainsFunc(names, func(name []string) bool { return images[name[1]] }) {
+			continue
+		}
+		for n := arg.start; n < arg.end; n++ {
 			keep[n] = true
 		}
 	}
-	return keep
+}
+
+// keepScripts marks the lines of the scripts object in a package.json file.
+func keepScripts(src []byte, keep []bool) error {
+	decoder := json.NewDecoder(bytes.NewReader(src))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return cmp.Or(err, errors.New("not a JSON object"))
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		start := decoder.InputOffset()
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		if key == "scripts" {
+			first := bytes.Count(src[:start], []byte("\n"))
+			last := first + bytes.Count(src[start:decoder.InputOffset()], []byte("\n"))
+			for n := first; n <= last; n++ {
+				keep[n] = true
+			}
+		}
+	}
+	return nil
+}
+
+// keepEntries marks the entry values of hooks in prek.toml.
+func keepEntries(lines []string, keep []bool) {
+	for i := 0; i < len(lines); i++ {
+		m := hookEntry.FindStringSubmatchIndex(lines[i])
+		if m == nil {
+			continue
+		}
+		keep[i] = true
+		if m[2] < 0 || strings.Contains(lines[i][m[3]:], lines[i][m[2]:m[3]]) {
+			continue
+		}
+		for quote := lines[i][m[2]:m[3]]; i+1 < len(lines); {
+			i++
+			keep[i] = true
+			if strings.Contains(lines[i], quote) {
+				break
+			}
+		}
+	}
 }
 
 // segment is where a line of the source starts in a joined command.
@@ -193,7 +325,11 @@ type segment struct{ offset, line int }
 
 // scanLines applies the rules to each command, with its continuation lines
 // joined.
-func scanLines(lines []string, continuation string) []Finding {
+func scanLines(lines []string, file kind) []Finding {
+	continuation := `\`
+	if file == powershell {
+		continuation = "`"
+	}
 	var findings []Finding
 	for start := 0; start < len(lines); {
 		var command strings.Builder
@@ -210,7 +346,7 @@ func scanLines(lines []string, continuation string) []Finding {
 			text, more = strings.CutSuffix(strings.TrimRight(lines[end], " \t"), continuation)
 			command.WriteString(text + " ")
 		}
-		for offset, text := range pins(command.String()) {
+		for offset, text := range pins(command.String(), file) {
 			var at segment
 			for _, s := range segments {
 				if s.offset <= offset {
@@ -230,25 +366,46 @@ func scanLines(lines []string, continuation string) []Finding {
 }
 
 // pins maps the offset of each pin in command to its text.
-func pins(command string) map[int]string {
+func pins(command string, file kind) map[int]string {
 	found := map[int]string{}
-	for _, rule := range rules {
-		for _, m := range rule.FindAllStringSubmatchIndex(command, -1) {
-			text := command[m[2]:m[3]]
-			if len(m) > 4 {
-				text += "=" + command[m[4]:m[5]]
+	add := func(offset int, text string) {
+		if !placeholder.MatchString(text) || pseudoVersion.MatchString(text) {
+			found[offset] = text
+		}
+	}
+	for _, m := range assignment.FindAllStringSubmatchIndex(command, -1) {
+		name := command[m[2]:m[3]]
+		// A Makefile's own VERSION is the version it builds.
+		if strings.EqualFold(name, "version") && (file == makefile || markup.MatchString(command[:m[2]])) {
+			continue
+		}
+		add(m[2], name+"="+command[m[4]:m[5]])
+	}
+	for _, url := range urls {
+		for _, m := range url.FindAllStringIndex(command, -1) {
+			add(m[0], command[m[0]:m[1]])
+		}
+	}
+	for _, c := range commands {
+		for _, m := range c.name.FindAllStringIndex(command, -1) {
+			// Start at the space, so that a bare "--" right after it counts.
+			start := m[1] - 1
+			arguments := command[start:]
+			if stop := commandBreak.FindStringIndex(arguments); stop != nil {
+				arguments = arguments[:stop[0]]
 			}
-			if !placeholder.MatchString(text) {
-				found[m[2]] = text
+			for _, w := range word.FindAllStringIndex(arguments, -1) {
+				if pin := c.pin.FindStringSubmatchIndex(arguments[w[0]:w[1]]); pin != nil {
+					add(start+w[0]+pin[2], arguments[w[0]+pin[2]:w[0]+pin[3]])
+				}
 			}
 		}
 	}
 	for _, m := range checksum.FindAllStringSubmatchIndex(command, -1) {
-		text := command[m[2]:m[3]]
-		// An image digest names a container image, which mise does not install.
-		// One digit repeated is a placeholder.
-		if !strings.HasSuffix(command[:m[2]], "sha256:") && strings.Trim(text, text[:1]) != "" {
-			found[m[2]] = text
+		text := command[m[4]:m[5]]
+		// A repeated pattern such as 0123456789abcdef is a test value.
+		if m[2] < 0 && strings.Repeat(text[:16], 4) != text {
+			found[m[4]] = text
 		}
 	}
 	return found

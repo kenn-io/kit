@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T16:15:37Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T16:34:21Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -447,25 +447,32 @@ It reads the git-tracked files under each path, or the current directory:
 - shell scripts (`.sh`, `.bash`, `.zsh`, or a shell `#!` line in a file without
   an extension) and PowerShell scripts (`.ps1`, `.psm1`)
 - Makefiles and `.mk` files
-- `run:` steps of YAML files under `.github` and of `action.yml` files
-- `RUN` instructions in Dockerfiles
+- `run:` steps and `env:` values in YAML files under `.github` and in
+  `action.yml` files
+- `RUN` instructions in Dockerfiles, and `ARG` instructions that no `FROM` line
+  uses
+- `scripts` in `package.json`, and hook `entry` commands in `prek.toml` and
+  `.pre-commit-config.yaml`
 
 It reports:
 
 | Pin              | Example                                                                       |
 | ---------------- | ----------------------------------------------------------------------------- |
-| Version variable | `TOOL_VERSION=1.2.3`, `${TOOL_VERSION:-1.2.3}`, `$toolVersion = '1.2.3'`      |
+| Version variable | `TOOL_VERSION=1.4.2`, `${TOOL_VERSION:-1.4.2}`, `$toolVersion = '1.4.2'`      |
 | SHA-256 checksum | `TOOL_SHA256=<64 hex digits>`, or the digits anywhere else in a command       |
-| Go command       | `go run example.com/tool@v1.2.3`, `go install ...`                            |
-| npm package      | `npx tool@1.2.3`, `bunx`, `npm exec`, `npm install`, `pnpm dlx`               |
-| Python package   | `uvx tool==1.2.3`, `uvx tool@1.2.3`, `uv run --with ...`, `pip install ...`   |
-| mise argument    | `mise exec tool@1.2.3`, `mise install ...`                                    |
-| Release download | `https://github.com/o/r/releases/download/v1.2.3/...`, or a versioned archive |
+| Go command       | `go run example.com/tool@v1.4.2`, `go install ...`                            |
+| npm package      | `npx tool@1.4.2`, `bunx`, `npm exec`, `npm install`, `pnpm dlx`               |
+| Python package   | `uvx tool==1.4.2`, `uvx tool@1.4.2`, `uv run --with ...`, `pip install ...`   |
+| mise argument    | `mise exec tool@1.4.2`, `mise install ...`                                    |
+| Release download | `https://github.com/o/r/releases/download/v1.4.2/...`, or a versioned archive |
 
-It skips `testdata`, `vendor`, and `node_modules` directories, comments,
-`0.0.0` placeholders, and `sha256:` image digests. It does not read `uses:`
-lines, `env:` and `with:` values, or `FROM` and `ARG` instructions. When one
-command names several packages, it reports the first.
+A bare `version=1.4.2` counts too, except in a Makefile, where it is the version
+of the project itself.
+
+It skips `testdata`, `vendor`, and `node_modules` directories, comments, the
+placeholders `0.0.0` and `1.2.3`, checksums that repeat a pattern, and `sha256:`
+image digests. It does not read `uses:` lines, `with:` values, or `FROM` and
+`ENV` instructions.
 
 To fix a finding, give the tool to a mise task, run `mise lock`, and commit
 `mise.lock`:
@@ -488,6 +495,8 @@ above:
 # kennlint:ignore script-pins: upgrade test starts from this release
 OLD_VERSION=1.4.0
 ```
+
+`package.json` has no comments. Move such a command to a script or a mise task.
 
 ## Checking GitHub Actions workflows
 
