@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -28,6 +29,11 @@ func TestListenerStoreList(t *testing.T) {
 	current := daemon.NewRuntimeRecord("test-mcp", "", daemon.Endpoint{Network: daemon.NetworkTCP, Address: "localhost:8080"})
 	current.Metadata = map[string]string{"url": "http://localhost:8080/mcp"}
 	dead := daemon.RuntimeRecord{PID: deadPID, Service: current.Service, Address: current.Address, Metadata: current.Metadata}
+	foreign := dead
+	foreign.Metadata = map[string]string{"url": current.Metadata["url"], "goos": "darwin"}
+	if runtime.GOOS == "darwin" {
+		foreign.Metadata["goos"] = "linux"
+	}
 	unknown := dead
 	unknown.ProcessIdentityV2 = "future-v1:unavailable"
 	reused := current
@@ -43,6 +49,7 @@ func TestListenerStoreList(t *testing.T) {
 		rec  daemon.RuntimeRecord
 		want []agentmcp.Listener
 	}{
+		{"other OS", foreign, []agentmcp.Listener{{PID: deadPID, PIDUnchecked: true, Transport: "http", URL: current.Metadata["url"]}}},
 		{"unknown scope", unknown, []agentmcp.Listener{{PID: deadPID, PIDUnchecked: true, Transport: "http", URL: current.Metadata["url"]}}},
 		{"dead", dead, []agentmcp.Listener{}},
 		{"reused PID", reused, []agentmcp.Listener{}},
@@ -70,6 +77,7 @@ func TestListenerStorePublish(t *testing.T) {
 	rec, err := store.Read(path)
 	require.NoError(t, err)
 	assert.Equal(t, s.Service, rec.Service)
+	assert.Equal(t, runtime.GOOS, rec.Metadata["goos"])
 	assert.Equal(t, "0.0.0.0:8080", rec.Address)
 	tokenPath := rec.Metadata["token_path"]
 	assert.FileExists(t, tokenPath)

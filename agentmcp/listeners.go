@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -45,7 +46,7 @@ func (s ListenerStore) Publish(address, token, backendURL string) (func() error,
 		return nil, err
 	}
 	rec := daemon.NewRuntimeRecord(s.Service, "", ep)
-	rec.Metadata = map[string]string{"url": base + "/mcp", "backend_url": backendURL}
+	rec.Metadata = map[string]string{"url": base + "/mcp", "backend_url": backendURL, "goos": runtime.GOOS}
 	path, err := store.Path(rec.PID)
 	if err != nil {
 		return nil, err
@@ -85,13 +86,17 @@ func (s ListenerStore) List() ([]Listener, error) {
 		if rec.Service != s.Service {
 			continue
 		}
-		scope, live := daemon.RuntimeRecordLive(rec)
-		if !live {
-			continue
+		unchecked := true
+		if origin := rec.Metadata["goos"]; origin == "" || origin == runtime.GOOS {
+			scope, live := daemon.RuntimeRecordLive(rec)
+			if !live {
+				continue
+			}
+			unchecked = scope != daemon.ProcessScopeLocal
 		}
 		listeners = append(listeners, Listener{
 			PID:          rec.PID,
-			PIDUnchecked: scope != daemon.ProcessScopeLocal,
+			PIDUnchecked: unchecked,
 			Transport:    "http",
 			URL:          rec.Metadata["url"],
 			BackendURL:   rec.Metadata["backend_url"],
