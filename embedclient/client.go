@@ -31,6 +31,8 @@ type Options struct {
 	// original unchanged. Nil uses Transport.Timeout and shares a copy of
 	// the default *http.Transport with HTTP/2 health checks enabled.
 	// Other default transport types are used as is.
+	// The copy omits handlers registered with RegisterProtocol. Callers that
+	// rely on one should pass their own client.
 	// For Vertex, a client with no timeout also uses Transport.Timeout.
 	HTTP *http.Client
 	// OllamaMetalRecovery recovers a response that contains an unusable
