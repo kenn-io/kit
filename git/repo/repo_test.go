@@ -417,6 +417,9 @@ func TestLocationsInRepositoryOfAnotherOwner(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	src, super := filepath.Join(root, "src"), filepath.Join(root, "super")
+	if runtime.GOOS != "windows" {
+		src += " " // a name can end in a space, except on Windows
+	}
 	lib, linked := filepath.Join(super, "lib"), filepath.Join(root, "linked")
 	git(t, root, "init", "-q", src)
 	commitFile(t, src, "pkg/a.txt")

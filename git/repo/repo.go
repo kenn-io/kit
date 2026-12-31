@@ -149,7 +149,10 @@ func mainCheckout(ctx context.Context, commonDir string) (root string, isBare bo
 	if err != nil {
 		return "", false, fmt.Errorf("inspect main repository: %w", err)
 	}
-	root = NormalizePath(top)
+	root = strings.TrimSuffix(top, "\n")
+	if runtime.GOOS == "windows" {
+		root = NormalizePath(root) // elsewhere it would cut a space off the name
+	}
 	if sameDir(root, commonDir) {
 		return "", false, fmt.Errorf("the working tree of %s is unknown", commonDir)
 	}
