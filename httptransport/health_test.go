@@ -1,18 +1,16 @@
 package httptransport
 
 import (
-	"context"
-	"crypto/tls"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/internal/httptransporttest"
 )
 
 func TestConfigureHTTP2HealthCheckPreservesSettings(t *testing.T) {
@@ -34,18 +32,6 @@ func TestConfigureHTTP2HealthCheckPreservesSettings(t *testing.T) {
 	}
 }
 
-type silentConn struct {
-	*tls.Conn
-	drop *atomic.Bool
-}
-
-func (c *silentConn) Write(p []byte) (int, error) {
-	if c.drop.Load() {
-		return len(p), nil
-	}
-	return c.Conn.Write(p)
-}
-
 func TestHTTP2HealthCheck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,21 +46,7 @@ func TestHTTP2HealthCheck(t *testing.T) {
 		tr := client.Transport.(*http.Transport)
 		ConfigureHTTP2HealthCheck(tr)
 
-		var dials atomic.Int32
-		var drop atomic.Bool
-		dial := tr.DialTLSContext
-		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			if err != nil || dials.Add(1) != 1 {
-				return conn, err
-			}
-			tc := conn.(*tls.Conn)
-			if err := tc.HandshakeContext(ctx); err != nil {
-				tc.Close()
-				return nil, err
-			}
-			return &silentConn{Conn: tc, drop: &drop}, nil
-		}
+		dials, silence := httptransporttest.InterceptFirst(tr)
 
 		get := func(path string) {
 			t.Helper()
@@ -87,12 +59,12 @@ func TestHTTP2HealthCheck(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, resp.StatusCode)
 		}
 		get("/slow")
-		require.Equal(t, int32(1), dials.Load())
+		require.Equal(t, int32(1), dials())
 
 		// Lose the first connection without a FIN or reset.
-		drop.Store(true)
+		silence()
 		time.Sleep(30 * time.Second)
 		get("/next")
-		assert.Equal(t, int32(2), dials.Load())
+		assert.Equal(t, int32(2), dials())
 	})
 }

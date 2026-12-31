@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"sync/atomic"
 	"testing"
 
@@ -70,6 +71,24 @@ func TestReadImage(t *testing.T) {
 			assert.Equal(t, "hello", text)
 		})
 	}
+}
+
+func TestReadImageReusesConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, ocrAnswer)
+	}))
+	t.Cleanup(server.Close)
+	data := ocrPNG(t)
+	url := server.URL + "/v1/"
+	_, err := ReadImage(t.Context(), url, data)
+	require.NoError(t, err)
+	var reused atomic.Bool
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+	})
+	_, err = ReadImage(ctx, url, data)
+	require.NoError(t, err)
+	assert.True(t, reused.Load())
 }
 
 func TestReadImageWithModel(t *testing.T) {

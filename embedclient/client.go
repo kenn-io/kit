@@ -28,7 +28,11 @@ type Options struct {
 	// Empty means the request does not add an Authorization header.
 	APIKey string
 	// HTTP is an optional caller-owned client. New clones it and leaves the
-	// original unchanged. Nil builds a client from Transport.Timeout.
+	// original unchanged. Nil uses Transport.Timeout and shares a copy of
+	// the default *http.Transport with HTTP/2 health checks enabled.
+	// Other default transport types are used as is.
+	// The copy omits handlers registered with RegisterProtocol. Callers that
+	// rely on one should pass their own client.
 	// For Vertex, a client with no timeout also uses Transport.Timeout.
 	HTTP *http.Client
 	// OllamaMetalRecovery recovers a response that contains an unusable
