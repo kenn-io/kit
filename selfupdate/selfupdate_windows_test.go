@@ -38,7 +38,9 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = reader.Close() }()
 
-	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.extra.123.old", ".tool[1].exe.4294967296.old"}
+	backupDir := filepath.Join(dir, ".tool[1].exe.789.old")
+	require.NoError(t, os.Mkdir(backupDir, 0o700))
+	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.extra.123.old", ".tool[1].exe.4294967296.old", ".tool[1].exe.00042.old"}
 	for _, name := range keep {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
 	}
@@ -47,6 +49,7 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	assert.NoFileExists(t, stale)
 	assert.FileExists(t, unfinished)
 	assert.FileExists(t, locked)
+	assert.DirExists(t, backupDir)
 	for _, name := range keep {
 		assert.FileExists(t, filepath.Join(dir, name))
 	}

@@ -555,7 +555,7 @@ func windowsBackups(dir, base string) []string {
 	var paths []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) {
+		if entry.IsDir() || len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) {
 			continue
 		}
 		token, ok := strings.CutSuffix(name[len(prefix):], ".old")
@@ -563,7 +563,7 @@ func windowsBackups(dir, base string) []string {
 			continue
 		}
 		// CreateTemp inserts a decimal uint32 in place of the star.
-		if _, err := strconv.ParseUint(token, 10, 32); err == nil {
+		if n, err := strconv.ParseUint(token, 10, 32); err == nil && strconv.FormatUint(n, 10) == token {
 			paths = append(paths, filepath.Join(dir, name))
 		}
 	}
