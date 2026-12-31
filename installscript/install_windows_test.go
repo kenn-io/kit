@@ -133,7 +133,11 @@ func TestPowerShellUserPathRegistry(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					f := fixture(t, "windows")
+					// The installer writes the long form of a short folder name.
 					dir := filepath.Dir(f.target)
+					require.NoError(t, os.MkdirAll(dir, 0o755))
+					dir, err := filepath.EvalSymlinks(dir)
+					require.NoError(t, err)
 					t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
 					t.Setenv("NVM_HOME", filepath.Join(f.home, "nvm"))
 
