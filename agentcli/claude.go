@@ -28,9 +28,18 @@ var claudeCapabilities = Capabilities{
 	DisableSessionStorage: true,
 }
 
-// mentionStart matches an @ where Claude Code 2.1.358 expands a mention: at the
-// start, after white space, and after a few full-width marks.
-var mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@`)
+// These follow the patterns in Claude Code 2.1.358.
+var (
+	// mentionStart matches an @ where a mention expands: at the start, after
+	// white space, and after a few full-width marks.
+	mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@`)
+	// mentionEnd matches the last character of an unquoted mention and the white
+	// space after it. U+0085 and a space after a backslash belong to the path.
+	mentionEnd = regexp.MustCompile(`[^\\][\s\v\p{Z}]`)
+	// parentStep matches a .. component and the character before it. It accepts
+	// every character that may end the path.
+	parentStep = regexp.MustCompile(`[@/]\.\.(?:[/\\\s\v\p{Z}\x{feff}\x{85}]|$)`)
+)
 
 // EscapeClaudeMentions escapes @ mentions whose paths start with / or ~
 // or contain a .. component. It checks only the path text and doesn't
@@ -42,34 +51,45 @@ func EscapeClaudeMentions(text string) string {
 }
 
 func escapeMentions(text string, windows bool) string {
+	mentions := mentionStart.FindAllStringIndex(text, -1)
+	if len(mentions) == 0 {
+		return text
+	}
+	paths := text
+	if windows {
+		paths = strings.ReplaceAll(text, `\`, "/")
+	}
+	// Search the whole text once, so many mentions in one word stay cheap.
+	ends := mentionEnd.FindAllStringIndex(text, -1)
+	parents := parentStep.FindAllStringIndex(paths, -1)
 	var escaped strings.Builder
 	done := 0
-	for _, match := range mentionStart.FindAllStringIndex(text, -1) {
-		if leavesFolder(text[match[1]:], windows) {
-			escaped.WriteString(text[done:match[1]-1] + `\@`)
-			done = match[1]
+	for _, mention := range mentions {
+		at := mention[1] - 1
+		for len(ends) > 0 && ends[0][0] < at {
+			ends = ends[1:]
+		}
+		for len(parents) > 0 && parents[0][0] < at {
+			parents = parents[1:]
+		}
+		path := paths[at+1:]
+		leaves := len(parents) > 0 && (len(ends) == 0 || parents[0][0] < ends[0][0])
+		if quoted, ok := strings.CutPrefix(path, `"`); ok {
+			path, _, _ = strings.Cut(quoted, `"`)
+			leaves = leaves || slices.Contains(strings.Split(path, "/"), "..")
+		}
+		if leaves || leavesAtStart(path, windows) {
+			escaped.WriteString(text[done:at] + `\@`)
+			done = at + 1
 		}
 	}
 	return escaped.String() + text[done:]
 }
 
-// leavesFolder reports whether the path at the start of text can lead out of
-// the working folder: it is absolute, in the home folder, or has a parent step.
-func leavesFolder(text string, windows bool) bool {
-	path := text[:min(len(text), 4096)] // Longer paths cannot be opened.
-	if quoted, ok := strings.CutPrefix(path, `"`); ok {
-		path, _, _ = strings.Cut(quoted, `"`)
-	} else if end := strings.IndexFunc(path, unicode.IsSpace); end >= 0 {
-		path = path[:end]
-	}
-	if windows {
-		path = strings.ReplaceAll(path, `\`, "/")
-		if len(path) > 1 && path[1] == ':' && unicode.IsLetter(rune(path[0])) {
-			return true
-		}
-	}
+// leavesAtStart reports whether path is absolute or in the home folder.
+func leavesAtStart(path string, windows bool) bool {
 	return strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") ||
-		slices.Contains(strings.Split(path, "/"), "..")
+		windows && len(path) > 1 && path[1] == ':' && unicode.IsLetter(rune(path[0]))
 }
 
 func buildClaude(a *adapter, sessionID string, request Request) (Invocation, error) {
