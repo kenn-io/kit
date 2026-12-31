@@ -290,7 +290,7 @@ jobs:
             --user clickhouse \
             --publish 127.0.0.1:9000:9000 \
             --env CLICKHOUSE_SKIP_USER_SETUP=1 \
-            clickhouse/clickhouse-server:26.2
+            clickhouse/clickhouse-server:26.2@sha256:c2f2605585899d5103a0447daadbc0005f362200d5f0fcca7f40db3ca0dd36dd
           for attempt in $(seq 1 60); do
             pg=$(docker exec kit-postgres-conformance pg_isready -U postgres || true)
             ch=$(docker exec kit-clickhouse-conformance clickhouse-client --query 'SELECT 1' || true)
@@ -312,7 +312,7 @@ jobs:
             --publish 127.0.0.1::9000 \
             --env RUSTFS_ACCESS_KEY=kit-test \
             --env RUSTFS_SECRET_KEY=kit-test-secret \
-            docker.io/rustfs/rustfs@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+            docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
           endpoint="http://$(docker port kit-s3-conformance 9000/tcp)"
           echo "KIT_S3_TEST_ENDPOINT=${endpoint}" >> "${GITHUB_ENV}"
           for attempt in $(seq 1 30); do
@@ -439,7 +439,7 @@ jobs:
             --publish 127.0.0.1::9000 \
             --env RUSTFS_ACCESS_KEY=kit-test \
             --env RUSTFS_SECRET_KEY=kit-test-secret \
-            docker.io/rustfs/rustfs@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+            docker.io/rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
           endpoint="http://$(docker port kit-s3-conformance 9000/tcp)"
           echo "KIT_S3_TEST_ENDPOINT=${endpoint}" >> "${GITHUB_ENV}"
           for attempt in $(seq 1 30); do
@@ -512,7 +512,7 @@ jobs:
             --user clickhouse \
             --publish 127.0.0.1:9000:9000 \
             --env CLICKHOUSE_SKIP_USER_SETUP=1 \
-            clickhouse/clickhouse-server:26.2
+            clickhouse/clickhouse-server:26.2@sha256:c2f2605585899d5103a0447daadbc0005f362200d5f0fcca7f40db3ca0dd36dd
           for attempt in $(seq 1 60); do
             pg=$(docker exec kit-postgres-conformance pg_isready -U postgres || true)
             ch=$(docker exec kit-clickhouse-conformance clickhouse-client --query 'SELECT 1' || true)
