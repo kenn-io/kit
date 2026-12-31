@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-02T16:55:38Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-31T22:51:06Z" }
 ---
 
 # Adopting packed content storage
@@ -277,9 +277,10 @@ exceeds the limit, and the duration counts entries whose payload is not read.
 
 Maintenance preserves authority ordering:
 
-- packing publishes and verifies a sealed pack before catalog adoption, then
-  removes exact unchanged loose sources;
-- repacking commits replacement mappings before retiring source packs; and
+- packing publishes a sealed pack and reads every object in it back before
+  catalog adoption, then removes exact unchanged loose sources;
+- repacking reads replacement packs back in the same way and commits their
+  mappings before retiring source packs; and
 - unpacking durably publishes every live loose object before atomically
   clearing packed metadata.
 

@@ -102,6 +102,9 @@
   source. Frames above `maxCopiedFrameBytes` keep the verified-stream
   `PrepareBlob` path. Sources are read under the store's limits, one source
   pack open at a time.
+- `Pack` and `Repack` read every entry of a sealed pack back before the catalog
+  change, because they delete the sources next. A valid footer does not prove
+  the payloads: they are written first and can be damaged separately.
 - Orphan reconciliation lists pack records once per pass. Pack records change
   only under the maintenance lease or during a restore that already excludes
   maintenance.

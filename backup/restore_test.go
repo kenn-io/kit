@@ -1599,15 +1599,17 @@ func corruptStoredBlob(t *testing.T, r *Repo, known map[pack.BlobID]IndexEntry, 
 	require.NoError(os.WriteFile(packPath, data, 0o600))
 }
 
-// seedLiveOverwriteTarget seeds a restore target with a live database and
-// WAL and returns the target path plus a check requiring both files
+// seedLiveOverwriteTarget seeds a restore target with a live database, its
+// WAL, and a WAL that an earlier restore set aside before it was killed. It
+// returns the target path plus a check requiring all three files
 // byte-identical — the assertion every preserves-target test ends with.
 func seedLiveOverwriteTarget(t *testing.T) (string, func()) {
 	t.Helper()
 	target := t.TempDir()
 	existing := map[string][]byte{
-		"app.db":     []byte("live database bytes"),
-		"app.db-wal": []byte("live wal bytes"),
+		"app.db":                                 []byte("live database bytes"),
+		"app.db-wal":                             []byte("live wal bytes"),
+		"app.db-wal.restore-" + pack.NewPackID(): []byte("wal bytes from a killed restore"),
 	}
 	for name, body := range existing {
 		require.NoError(t, os.WriteFile(filepath.Join(target, name), body, 0o600))

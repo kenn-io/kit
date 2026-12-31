@@ -434,7 +434,7 @@ func (m *Maintainer) rewriteSources(ctx context.Context, entries []IndexEntry, t
 		if err != nil {
 			return err
 		}
-		if err := validateSealedOutput(path, m.limits); err != nil {
+		if err := validateSealedOutput(ctx, path, m.limits); err != nil {
 			return err
 		}
 		if len(sealed) != len(current) {

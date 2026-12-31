@@ -724,11 +724,10 @@ func prepareRestoreTarget(target string, overwrite bool, dbFileName string) (*os
 	// so a source failure mid-restore leaves the live database usable.
 	//
 	// A restore killed mid-run leaves the database's staging temp
-	// (<db>.restore-<ulid>, restoreDB) at the target root, and one killed
-	// mid-publish leaves sidecar asides (<db>-wal.restore-<ulid>,
-	// setAsideDBSidecars) too; a later overwrite rerun would otherwise
-	// ignore them forever. Sweep only those exact top-level shapes — never
-	// a broad glob.
+	// (<db>.restore-<ulid>, restoreDB) at the target root; a later overwrite
+	// rerun would otherwise ignore it forever. Sidecar asides stay until
+	// publishRestoredDB has replaced the database, because a restore killed
+	// mid-publish may have left the live database's only WAL there.
 	if err := removeRestoreTempFiles(root, dbFileName); err != nil {
 		_ = root.Close()
 		return nil, err
@@ -736,16 +735,15 @@ func prepareRestoreTarget(target string, overwrite bool, dbFileName string) (*os
 	return root, nil
 }
 
-// removeRestoreTempFiles deletes the staging temp files a crashed restore
-// may have left at the target's top level: the database staging temp
-// (restoreDB) and sidecar asides (setAsideDBSidecars). The name shapes are
-// exact — dbFileName or a sidecar name, then ".restore-" and a 26-char
-// lowercase ULID. The sweep runs entirely through the already-verified root
-// — never a fresh pathname resolution of target — so a symlink swapped in
-// at target after openRestoreRoot proved it cannot redirect the list or the
-// removals outside the restore tree.
-func removeRestoreTempFiles(root *os.Root, dbFileName string) error {
-	names := append([]string{dbFileName}, sqliteSidecarNames(dbFileName)...)
+// removeRestoreTempFiles deletes the temp files restores made for the named
+// files at the target's top level: the database staging temp (restoreDB) or
+// sidecar asides (setAsideDBSidecars). The name shapes are exact — one of
+// names, then ".restore-" and a 26-char lowercase ULID. The sweep runs
+// entirely through the already-verified root — never a fresh pathname
+// resolution of target — so a symlink swapped in at target after
+// openRestoreRoot proved it cannot redirect the list or the removals outside
+// the restore tree.
+func removeRestoreTempFiles(root *os.Root, names ...string) error {
 	prefixes := make([]string, 0, len(names))
 	for _, name := range names {
 		prefixes = append(prefixes, name+".restore-")
@@ -1603,11 +1601,11 @@ func (s *restoreScratch) close() error {
 
 // publishRestoredDB swaps the fully materialized staging temp into place:
 // stale SQLite sidecars are set aside, the temp is renamed over dbRel, and
-// the asides are then removed. It runs only after every content blob the
-// snapshot references — pages, attachments, extras — has been read and
-// verified AND the staging database has passed its manifest-statistics check
-// and optional integrity_check, so this is the
-// single point where an Overwrite restore becomes destructive.
+// the asides are then removed, including those of earlier killed restores.
+// It runs only after every content blob the snapshot references — pages,
+// attachments, extras — has been read and verified AND the staging database
+// has passed its manifest-statistics check and optional integrity_check, so
+// this is the single point where an Overwrite restore becomes destructive.
 //
 // The sidecar set-aside must precede the rename: a crash between the two
 // steps must never leave the new database next to an old -wal/-shm pair or
@@ -1615,10 +1613,9 @@ func (s *restoreScratch) close() error {
 // normal open. Setting sidecars aside instead of removing them keeps a
 // FAILED rename rollbackable — the asides are renamed back, so the target's
 // live database keeps the WAL frames it needs — while a crashed publish
-// leaves the aside bytes on disk for manual recovery (a later overwrite
-// rerun sweeps them, removeRestoreTempFiles, because it replaces the
-// database anyway). The final rename replaces a preexisting symlink at
-// dbRel rather than following it.
+// leaves the aside bytes on disk for manual recovery until a later restore
+// has replaced the database. The final rename replaces a preexisting symlink
+// at dbRel rather than following it.
 func (s *restoreState) publishRestoredDB(tmpRel, dbRel string) error {
 	asides, err := setAsideDBSidecars(s.root, dbRel)
 	if err != nil {
@@ -1628,12 +1625,7 @@ func (s *restoreState) publishRestoredDB(tmpRel, dbRel string) error {
 		err = fmt.Errorf("backup: publishing restored database: %w", err)
 		return errors.Join(err, putBackDBSidecars(s.root, asides))
 	}
-	for _, aside := range asides {
-		if err := s.root.Remove(aside); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("backup: removing set-aside sidecar %s: %w", aside, err)
-		}
-	}
-	return nil
+	return removeRestoreTempFiles(s.root, sqliteSidecarNames(dbRel)...)
 }
 
 // runPackGroups fans packIDs out to s.jobs workers, stopping dispatch on

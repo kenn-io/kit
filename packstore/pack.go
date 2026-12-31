@@ -1339,7 +1339,7 @@ func (m *Maintainer) sealAndCommit(
 	if err != nil {
 		return err
 	}
-	if err := validateSealedOutput(path, m.limits); err != nil {
+	if err := validateSealedOutput(ctx, path, m.limits); err != nil {
 		return err
 	}
 	if err := ValidateIndexEntries(indexEntriesFromPack(packID, entries)); err != nil {
@@ -1423,12 +1423,26 @@ func checkPlainOutput(limits Limits, dataEnd, nextStored uint64, entryCount int)
 	return nil
 }
 
-func validateSealedOutput(path string, limits Limits) error {
+// validateSealedOutput reads every entry back, because the caller deletes the
+// sources once the catalog points at this pack.
+func validateSealedOutput(ctx context.Context, path string, limits Limits) (resultErr error) {
 	reader, err := OpenMaintenancePack(path, limits)
 	if err != nil {
 		return err
 	}
-	return reader.Close()
+	defer func() { resultErr = errors.Join(resultErr, reader.Close()) }()
+	entries := reader.Entries()
+	slices.SortFunc(entries, func(a, b pack.Entry) int { return cmp.Compare(a.Offset, b.Offset) })
+	for _, entry := range entries {
+		stream, err := reader.OpenBlob(ctx, Hash(entry.ID.String()))
+		if err != nil {
+			return fmt.Errorf("packstore: read back sealed pack %s: %w", path, err)
+		}
+		if err := errors.Join(stream.Verify(), stream.Close()); err != nil {
+			return fmt.Errorf("packstore: read back sealed pack %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 func (m *Maintainer) sweepLoose(ctx context.Context, refs map[Hash]Reference, allowOrphanRemoval bool, stats *PackStats, staging *[]string, countedCorrupt map[Hash]struct{}) error {
