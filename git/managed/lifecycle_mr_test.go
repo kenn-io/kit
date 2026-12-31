@@ -1263,10 +1263,18 @@ func TestMergeRequestRepositoriesAcceptNormalizedHostedIdentity(t *testing.T) {
 		"https://EXAMPLE.COM/Owner/Widget.git",
 		"https://example.com/Owner/Widget.git",
 	))
-	assert.False(t, mergeRequestRepositoriesEqual(
+	assert.True(t, mergeRequestRepositoriesEqual(
 		"https://example.com/Owner/Widget.git",
 		"https://example.com/owner/widget.git",
 	))
+	assert.True(t, mergeRequestRepositoriesEqual(
+		"https://github.com/Acme-Labs/Widget.git",
+		"github.com/acme-labs/widget",
+	))
+	assert.Equal(t,
+		"github.com/Acme-Labs/Widget",
+		CloneURLIdentity("https://github.com/Acme-Labs/Widget.git"),
+	)
 	for _, rawURL := range []string{
 		"https://example.com:8443/Owner/Widget.git",
 		"ssh://[2001:db8::1]:2222/Owner/Widget.git",
@@ -1275,7 +1283,33 @@ func TestMergeRequestRepositoriesAcceptNormalizedHostedIdentity(t *testing.T) {
 		assert.NotEqual(t, rawURL, identity)
 		assert.True(t, mergeRequestRepositoriesEqual(rawURL, identity),
 			"%s should match normalized identity %s", rawURL, identity)
+		assert.True(t, mergeRequestRepositoriesEqual(rawURL, strings.ToLower(identity)),
+			"%s should match lowercased identity %s", rawURL, strings.ToLower(identity))
 	}
+
+	// Local paths must remain case-exact when they do not resolve to the same file.
+	missingDir := t.TempDir()
+	assert.False(t, mergeRequestRepositoriesEqual(
+		filepath.Join(missingDir, "Repo.git"),
+		filepath.Join(missingDir, "repo.git"),
+	))
+	assert.False(t, mergeRequestRepositoriesEqual(
+		"file:///nonexistent/Repo.git",
+		"file:///nonexistent/repo.git",
+	))
+	assert.False(t, mergeRequestRepositoriesEqual("../Repo.git", "../repo.git"))
+	// file:path without // is an SCP-like SSH remote, not a local path.
+	assert.False(t, mergeRequestRepositoriesEqual("file:srv/a.git", "file:srv/b.git"))
+
+	target, err := prepareMergeRequestRemote(MergeRequestWorktreeOptions{
+		Number:              12,
+		HeadBranch:          "feature",
+		HeadRepoCloneURL:    "https://github.com/Acme-Labs/Widget.git",
+		ProjectRepoIdentity: "github.com/acme-labs/widget",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "origin", target.trackingRemote)
+	assert.Empty(t, target.forkCloneURL)
 }
 
 func TestCreateWorktreeFromMergeRequestInspectsConditionalIncludes(t *testing.T) {
@@ -1517,6 +1551,30 @@ func TestEnsureFetchRemoteAvoidsCaseInsensitiveCollision(t *testing.T) {
 	assert.Equal("Origin-2", name)
 	assert.Equal(upstreamURL, lifecycleGit(t, repo, "config", "--get", "remote.origin.url"))
 	assert.Equal(forkURL, lifecycleGit(t, repo, "config", "--get", "remote.Origin-2.url"))
+}
+
+func TestEnsureFetchRemoteMatchesHostedCaseAndKeepsLocalCaseExact(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "remote", "add", "alice", "git@github.com:Alice/Widget.git")
+
+	name, added, err := ensureFetchRemote(
+		t.Context(), repo, "Alice", "https://github.com/alice/widget.git",
+	)
+	require.NoError(err)
+	assert.Equal("alice", name)
+	assert.False(added)
+
+	base := t.TempDir()
+	lifecycleGit(t, repo, "remote", "add", "localfork", filepath.Join(base, "Fork.git"))
+	localName, localAdded, err := ensureFetchRemote(
+		t.Context(), repo, "localfork", filepath.Join(base, "fork.git"),
+	)
+	require.NoError(err)
+	assert.Equal("localfork-2", localName)
+	assert.True(localAdded)
 }
 
 func TestEnsureFetchRemoteDoesNotMutateAfterConfigReadFailure(t *testing.T) {
