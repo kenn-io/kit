@@ -35,6 +35,9 @@ func TestListenerStoreList(t *testing.T) {
 	}
 	unknown := dead
 	unknown.ProcessIdentityV2 = "future-v1:unavailable"
+	missing := current
+	missing.ProcessIdentity = ""
+	missing.ProcessIdentityV2 = ""
 	reused := current
 	if reused.ProcessIdentityV2 != "" {
 		reused.ProcessIdentityV2 += "0"
@@ -43,17 +46,22 @@ func TestListenerStoreList(t *testing.T) {
 	}
 	other := current
 	other.Service = "other"
-	for _, tc := range []struct {
+	type listCase struct {
 		name string
 		rec  daemon.RuntimeRecord
 		want []agentmcp.Listener
-	}{
+	}
+	cases := []listCase{
 		{"other OS", foreign, []agentmcp.Listener{{PID: deadPID, PIDUnchecked: true, Transport: "http", URL: current.Metadata["url"]}}},
 		{"unknown scope", unknown, []agentmcp.Listener{{PID: deadPID, PIDUnchecked: true, Transport: "http", URL: current.Metadata["url"]}}},
 		{"dead", dead, []agentmcp.Listener{}},
-		{"reused PID", reused, []agentmcp.Listener{}},
+		{"no identity", missing, []agentmcp.Listener{{PID: current.PID, PIDUnchecked: true, Transport: "http", URL: current.Metadata["url"]}}},
 		{"other service", other, []agentmcp.Listener{}},
-	} {
+	}
+	if current.ProcessIdentityV2 != "" || current.ProcessIdentity != "" {
+		cases = append(cases, listCase{"reused PID", reused, []agentmcp.Listener{}})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s, store := listenerStores(t)
 			path, err := store.Write(tc.rec)
@@ -82,7 +90,7 @@ func TestListenerStorePublish(t *testing.T) {
 	assert.FileExists(t, tokenPath)
 	rows, err := s.List()
 	require.NoError(t, err)
-	assert.Equal(t, []agentmcp.Listener{{PID: os.Getpid(), Transport: "http", URL: "http://127.0.0.1:8080/mcp", BackendURL: "http://old", TokenPath: tokenPath}}, rows)
+	assert.Equal(t, []agentmcp.Listener{{PID: os.Getpid(), PIDUnchecked: rec.ProcessIdentity == "" && rec.ProcessIdentityV2 == "", Transport: "http", URL: "http://127.0.0.1:8080/mcp", BackendURL: "http://old", TokenPath: tokenPath}}, rows)
 
 	require.NoError(t, s.UpdateBackendURL("http://new"))
 	updated, err := store.Read(path)
@@ -150,10 +158,36 @@ func TestListenerStoreUpdateForeignRecord(t *testing.T) {
 }
 
 func TestListenerStoreRelativeDir(t *testing.T) {
-	s := agentmcp.ListenerStore{Dir: "missing-mcp", Service: "test-mcp"}
-	_, err := s.List()
-	require.ErrorContains(t, err, "must be absolute")
-	assert.ErrorContains(t, s.UpdateBackendURL("http://new"), "must be absolute")
+	t.Chdir(t.TempDir())
+	relative := agentmcp.ListenerStore{Dir: "mcp", Service: "test-mcp"}
+	absolute := relative
+	dir, err := filepath.Abs(relative.Dir)
+	require.NoError(t, err)
+	absolute.Dir = dir
+
+	stop, err := relative.Publish("localhost:8080", "secret-token", "http://old")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, stop()) })
+	require.NoError(t, absolute.UpdateBackendURL("http://new"))
+	rows, err := relative.List()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "http://new", rows[0].BackendURL)
+	assert.True(t, filepath.IsAbs(rows[0].TokenPath))
+	other, err := absolute.List()
+	require.NoError(t, err)
+	assert.Equal(t, rows, other)
+
+	stopNext, err := absolute.Publish("localhost:8081", "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, stopNext()) })
+	rows, err = relative.List()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "http://localhost:8081/mcp", rows[0].URL, "republishing the same service through the absolute path must replace the original listener")
+
+	_, err = (agentmcp.ListenerStore{Service: relative.Service}).Publish("localhost:8082", "", "")
+	require.Error(t, err)
 }
 
 func TestListenerStoreMissingDir(t *testing.T) {

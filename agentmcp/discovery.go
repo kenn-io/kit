@@ -18,9 +18,8 @@ import (
 // identifies the backend served by this listener, not the MCP endpoint itself.
 type Listener struct {
 	PID int `json:"pid,omitzero"`
-	// PIDUnchecked means the caller can't check the publishing process by PID.
-	// Only ListenerStore.List sets it; Discover never does.
-	PIDUnchecked bool   `json:"-"`
+	// PIDUnchecked means the PID wasn't confirmed to belong to the publishing process.
+	PIDUnchecked bool   `json:"pid_unchecked,omitzero"`
 	Transport    string `json:"transport"`
 	URL          string `json:"url"`
 	BackendURL   string `json:"backend_url,omitzero"`
