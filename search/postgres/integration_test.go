@@ -32,7 +32,7 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 	title text NOT NULL,
 	body text NOT NULL,
 	revision int NOT NULL,
-	embedding vector(2) NOT NULL
+	embedding vector(2)
 ) ON COMMIT DROP`)
 	require.NoError(t, err)
 
@@ -49,7 +49,8 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 		('title', 't1', 'alpha contract', 'notes', 7, '[0,1]'),
 		('body', 't1', 'notes', 'alpha contract details', 8, '[0.2,0.8]'),
 		('kana', 't1', 'kana', $1, 3, '[0,1]'),
-		('reverse', 't1', 'reverse', $2, 4, '[0,1]')`, kana, reverse)
+		('reverse', 't1', 'reverse', $2, 4, '[0,1]'),
+		('unembedded', 't1', 'unembedded', 'notes', 9, NULL)`, kana, reverse)
 	require.NoError(t, err)
 
 	vectorExpr := "setweight(to_tsvector('simple', d.title), 'A') || setweight(to_tsvector('simple', d.body), 'B')"
@@ -58,7 +59,7 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 		Query:           postgres.QueryPlain,
 		Text:            "alpha contract",
 		RevisionColumn:  "revision",
-		SourcePredicate: sqlquery.Predicate{SQL: "d.tenant = ?", Args: []any{"t1"}},
+		SourcePredicate: sqlquery.Predicate{SQL: "d.tenant = ? -- caller's tenant", Args: []any{"t1"}},
 		ExtraSourceCols: []sqlquery.Column{{Name: "title", As: "title"}},
 		CandidateLimit:  5,
 	})
@@ -90,11 +91,11 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 		Distance:       postgres.DistanceCosine,
 		Query:          "[1,0]",
 		RevisionColumn: "revision",
-		CandidateLimit: 1,
+		CandidateLimit: 10,
 	})
 	require.NoError(t, err)
 	vectorHits := scanVector(t, tx, nearest)
-	require.Len(t, vectorHits, 1)
+	require.Len(t, vectorHits, 5, "the row without an embedding is left out")
 	assert.Equal(t, "near", vectorHits[0].id)
 	assert.Equal(t, 1, vectorHits[0].revision)
 
@@ -103,7 +104,7 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 		Distance:        postgres.DistanceCosine,
 		Query:           "[1,0]",
 		RevisionColumn:  "revision",
-		SourcePredicate: sqlquery.Predicate{SQL: "d.tenant = ?", Args: []any{"t1"}},
+		SourcePredicate: sqlquery.Predicate{SQL: "d.tenant = ? -- caller's tenant", Args: []any{"t1"}},
 		CandidateLimit:  1,
 	})
 	require.NoError(t, err)
@@ -133,7 +134,7 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 	} {
 		q, err := postgres.BuildLexical(postgres.LexicalRequest{
 			Mapping:         postgres.LexicalMapping{SourceTable: "docs", SourceKey: "id", Vector: "'all'::tsvector"},
-			TSQuery:         "'all'::tsquery",
+			TSQuery:         "'all'::tsquery -- caller's tsquery",
 			RevisionColumn:  "revision",
 			SourcePredicate: predicate,
 			CandidateLimit:  10,

@@ -355,8 +355,10 @@ that drives the real code.
   of the transaction during search, serialize replacements for the same
   document, and end the transaction. Triggers on the table must not skip inserts
   or deletes or change, move, or delete chunk rows. Pass keys as stored.
-  ScanCap is the maximum scan size; compare it with the raw hit count before
-  rolling up documents.
+  ScanCap is the smaller of the requested limit and `hnsw.max_scan_tuples`,
+  which pgvector treats as approximate. Compare it with the raw hit count before
+  rolling up documents, but do not take a short page as proof that there are no
+  more hits.
 - Shared storage uses a caller-installed chunk table with `generation_id bigint`,
   `doc_key` matching the document key and cascading on delete, `chunk_index`
   integer or bigint, unbounded halfvec `embedding`, and primary key

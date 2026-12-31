@@ -1,7 +1,6 @@
 package pgvector
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -9,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,7 +32,10 @@ type Chunk[K comparable] struct {
 	Vector     vector.Vector
 }
 
-// ChunkPage contains raw hits and the maximum scan size used for the request.
+// ChunkPage contains raw hits and ScanCap, the smaller of the requested limit
+// and the server's hnsw.max_scan_tuples. The server treats its limit as
+// approximate, so a page can hold more or fewer hits than ScanCap, and a short
+// page does not prove that there are no more.
 type ChunkPage[K comparable] struct {
 	Hits    []vector.Hit[K]
 	ScanCap int
@@ -88,7 +91,7 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", selected); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", chunkKeyArray(selected)); err != nil {
 		return 0, fmt.Errorf("delete chunks: %w", err)
 	}
 	if chunks == nil {
@@ -96,7 +99,7 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	}
 	selectedSet := make(map[any]struct{}, len(selected))
 	for _, key := range selected {
-		selectedSet[comparableChunkKey(key)] = struct{}{}
+		selectedSet[key] = struct{}{}
 	}
 	var args []any
 	var values []string
@@ -123,7 +126,7 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 		if err != nil {
 			return 0, fmt.Errorf("document key: %w", err)
 		}
-		if _, ok := selectedSet[comparableChunkKey(key)]; !ok {
+		if _, ok := selectedSet[key]; !ok {
 			return 0, errors.New("pgvector: chunk document is outside the selected keys")
 		}
 		n := len(args) + 1
@@ -142,13 +145,6 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	return count, nil
 }
 
-func comparableChunkKey(key any) any {
-	if b, ok := key.([]byte); ok {
-		return string(b)
-	}
-	return key
-}
-
 func selectedChunkKeys[K comparable](ctx context.Context, tx *sql.Tx, keys []K) ([]any, error) {
 	if tx == nil {
 		return nil, errors.New("pgvector: nil transaction")
@@ -162,7 +158,7 @@ func selectedChunkKeys[K comparable](ctx context.Context, tx *sql.Tx, keys []K) 
 		if err != nil {
 			return nil, fmt.Errorf("document key: %w", err)
 		}
-		if b, ok := value.([]byte); value == nil || (ok && b == nil) {
+		if value == nil {
 			return nil, errors.New("pgvector: selected document key is null")
 		}
 		selected[i] = value
@@ -172,10 +168,34 @@ func selectedChunkKeys[K comparable](ctx context.Context, tx *sql.Tx, keys []K) 
 
 func chunkKey(key any) (driver.Value, error) {
 	value, err := driver.DefaultParameterConverter.ConvertValue(key)
-	if b, ok := value.([]byte); ok {
-		value = bytes.Clone(b)
+	if err != nil {
+		return nil, err
 	}
-	return value, err
+	if b, ok := value.([]byte); ok {
+		if b == nil {
+			return nil, nil
+		}
+		return string(b), nil
+	}
+	return value, nil
+}
+
+// chunkKeyArray returns keys as text, which PostgreSQL casts to the key type.
+// pgx cannot encode []any in the query modes that skip server-side parameter
+// types.
+func chunkKeyArray(keys []any) any {
+	texts := make([]string, len(keys))
+	for i, key := range keys {
+		switch key := key.(type) {
+		case string:
+			texts[i] = key
+		case int64:
+			texts[i] = strconv.FormatInt(key, 10)
+		default:
+			return keys
+		}
+	}
+	return texts
 }
 
 // chunkVector formats the original components so halfvec rounds them exactly
@@ -196,17 +216,23 @@ func chunkVector(v vector.Vector) (string, error) {
 	return vectorliteral.Format(v), nil
 }
 
-func readHNSWSettings(ctx context.Context, tx *sql.Tx, ext, literal string) (string, string, error) {
+type hnswSettings struct {
+	efSearch      string
+	iterativeScan string
+	maxScanTuples int
+}
+
+func readHNSWSettings(ctx context.Context, tx *sql.Tx, ext, literal string) (hnswSettings, error) {
 	// Loading the type registers pgvector's transaction-local settings.
 	var loaded bool
 	if err := tx.QueryRowContext(ctx, "SELECT $1::"+ext+".halfvec IS NOT NULL", literal).Scan(&loaded); err != nil {
-		return "", "", fmt.Errorf("load pgvector: %w", err)
+		return hnswSettings{}, fmt.Errorf("load pgvector: %w", err)
 	}
-	var ef, iterative string
-	if err := tx.QueryRowContext(ctx, `SELECT current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).Scan(&ef, &iterative); err != nil {
-		return "", "", fmt.Errorf("read hnsw settings: %w", err)
+	var settings hnswSettings
+	if err := tx.QueryRowContext(ctx, `SELECT current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan'), current_setting('hnsw.max_scan_tuples')::int`).Scan(&settings.efSearch, &settings.iterativeScan, &settings.maxScanTuples); err != nil {
+		return hnswSettings{}, fmt.Errorf("read hnsw settings: %w", err)
 	}
-	return ef, iterative, nil
+	return settings, nil
 }
 
 // restoreHNSW undoes SearchTx's settings. It skips PostgreSQL errors, which
@@ -243,22 +269,22 @@ func (c *Chunks[K]) SearchTx(ctx context.Context, tx *sql.Tx, query vector.Vecto
 	if err != nil {
 		return page, err
 	}
-	previousEF, previousIterative, err := readHNSWSettings(ctx, tx, c.ext, literal)
+	settings, err := readHNSWSettings(ctx, tx, c.ext, literal)
 	if err != nil {
 		return page, err
 	}
 	limit = max(limit, 0)
+	page.ScanCap = min(limit, settings.maxScanTuples)
 	efSearch := min(max(limit, 40), 1000)
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL hnsw.ef_search = %d", efSearch)); err != nil {
 		return page, fmt.Errorf("set hnsw.ef_search: %w", err)
 	}
-	defer func() { resultErr = restoreHNSW(ctx, tx, resultErr, previousEF, previousIterative) }()
-	page.ScanCap = limit
+	defer func() { resultErr = restoreHNSW(ctx, tx, resultErr, settings.efSearch, settings.iterativeScan) }()
 	if _, err := tx.ExecContext(ctx, `SET LOCAL hnsw.iterative_scan = 'relaxed_order'`); err != nil {
 		return page, fmt.Errorf("set hnsw.iterative_scan: %w", err)
 	}
 	distance := fmt.Sprintf("embedding OPERATOR(%s.<=>) $1::%s.halfvec", c.ext, c.ext)
-	q := sqlquery.Query{SQL: fmt.Sprintf("WITH candidates AS MATERIALIZED (SELECT doc_key,chunk_index,%s AS distance FROM %s WHERE doc_key IS NOT NULL AND chunk_index IS NOT NULL AND embedding IS NOT NULL AND %s.l2_norm(embedding) > 0 ORDER BY %s LIMIT $2) SELECT doc_key,chunk_index,1-distance FROM candidates ORDER BY distance + 0, doc_key, chunk_index", distance, c.table, c.ext, distance), Args: []any{literal, page.ScanCap}}
+	q := sqlquery.Query{SQL: fmt.Sprintf("WITH candidates AS MATERIALIZED (SELECT doc_key,chunk_index,%s AS distance FROM %s WHERE doc_key IS NOT NULL AND chunk_index IS NOT NULL AND embedding IS NOT NULL AND %s.l2_norm(embedding) > 0 ORDER BY %s LIMIT $2) SELECT doc_key,chunk_index,1-distance FROM candidates ORDER BY distance + 0, doc_key, chunk_index", distance, c.table, c.ext, distance), Args: []any{literal, limit}}
 	hits, err := q.All(ctx, tx, func(rows *sql.Rows) (vector.Hit[K], error) {
 		var hit vector.Hit[K]
 		var score float64

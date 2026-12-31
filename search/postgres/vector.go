@@ -45,8 +45,9 @@ type VectorRequest struct {
 
 // BuildVector returns a candidate SELECT. Query is bound as $1 and cast to
 // vector. Callers pass a textual vector such as "[1,0]" or a driver value
-// that PostgreSQL accepts as vector. Output columns are doc_key, revision
-// when requested, score, then the extra columns.
+// that PostgreSQL accepts as vector. Rows with a NULL vector column are
+// excluded. Output columns are doc_key, revision when requested, score, then
+// the extra columns.
 func BuildVector(req VectorRequest) (sqlquery.Query, error) {
 	if err := checkIdentifier("source table", req.Mapping.SourceTable); err != nil {
 		return sqlquery.Query{}, err
@@ -113,11 +114,11 @@ func BuildVector(req VectorRequest) (sqlquery.Query, error) {
 	args = append(args, req.CandidateLimit)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "SELECT %s FROM %s AS d WHERE TRUE", strings.Join(projection, ", "), QuoteIdentifier(req.Mapping.SourceTable))
+	fmt.Fprintf(&b, "SELECT %s FROM %s AS d WHERE %s IS NOT NULL", strings.Join(projection, ", "), QuoteIdentifier(req.Mapping.SourceTable), col)
 	if predSQL != "" {
 		b.WriteString(" AND (")
 		b.WriteString(predSQL)
-		b.WriteString(")")
+		b.WriteString("\n)")
 	}
 	fmt.Fprintf(&b, " ORDER BY %s, doc_key ASC LIMIT $%d", distance, n)
 	return sqlquery.Query{SQL: b.String(), Args: args}, nil
