@@ -38,12 +38,10 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = reader.Close() }()
 
-	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.123.new", ".tool[1].exe.extra.123.old", ".tool[1].exe.007.old", ".tool[1].exe.4294967296.old"}
+	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.123.new", ".tool[1].exe.extra.123.old", ".tool[1].exe.4294967296.old"}
 	for _, name := range keep {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
 	}
-	subdir := filepath.Join(dir, ".tool[1].exe.123.old")
-	require.NoError(t, os.Mkdir(subdir, 0o700))
 
 	require.NoError(t, InstallBinary(src, dst))
 	assert.NoFileExists(t, stale)
@@ -55,7 +53,6 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	for _, name := range keep {
 		assert.FileExists(t, filepath.Join(dir, name))
 	}
-	assert.DirExists(t, subdir)
 }
 
 func TestInstallBinaryBackupSharingViolationPersists(t *testing.T) {

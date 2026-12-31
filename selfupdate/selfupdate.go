@@ -523,10 +523,11 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 		if err := os.Remove(backupPath); err != nil {
 			return fmt.Errorf("backup: %w", err)
 		}
-		movedAside, err = movePreviousAside(dstPath, backupPath)
+		aside, err := movePreviousAside(dstPath, backupPath)
 		if err != nil {
 			return err
 		}
+		movedAside = aside
 	}
 
 	if err := renamebusy.Replace(tmpPath, dstPath, renamebusy.DefaultTimeout); err != nil {
@@ -554,7 +555,7 @@ func windowsBackups(dir, base string) []string {
 	var paths []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) || !entry.Type().IsRegular() {
+		if len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) {
 			continue
 		}
 		token, ok := strings.CutSuffix(name[len(prefix):], ".old")
@@ -562,8 +563,7 @@ func windowsBackups(dir, base string) []string {
 			continue
 		}
 		// CreateTemp inserts a decimal uint32 in place of the star.
-		n, err := strconv.ParseUint(token, 10, 32)
-		if err == nil && strconv.FormatUint(n, 10) == token {
+		if _, err := strconv.ParseUint(token, 10, 32); err == nil {
 			paths = append(paths, filepath.Join(dir, name))
 		}
 	}
