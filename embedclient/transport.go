@@ -44,21 +44,14 @@ func (t *originTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // Share a connection pool even when callers build a client per request.
 var defaultPools sync.Map // *http.Transport -> *http.Transport
 
-func defaultPool(base *http.Transport) *http.Transport {
-	if pool, ok := defaultPools.Load(base); ok {
-		return pool.(*http.Transport)
-	}
-	tr := base.Clone()
-	httptransport.ConfigureHTTP2HealthCheck(tr)
-	pool, _ := defaultPools.LoadOrStore(base, tr)
-	return pool.(*http.Transport)
-}
-
 func pinClient(caller *http.Client, origin, apiKey string, timeout time.Duration) *http.Client {
 	if caller == nil {
 		caller = &http.Client{Timeout: timeout}
 		if base, ok := http.DefaultTransport.(*http.Transport); ok {
-			caller.Transport = defaultPool(base)
+			tr := base.Clone()
+			httptransport.ConfigureHTTP2HealthCheck(tr)
+			pool, _ := defaultPools.LoadOrStore(base, tr)
+			caller.Transport = pool.(*http.Transport)
 		}
 	}
 	clone := *caller
