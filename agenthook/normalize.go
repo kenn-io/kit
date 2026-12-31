@@ -172,6 +172,23 @@ func promoteAgyFields(payload map[string]json.RawMessage) error {
 	// agy 1.5 sends continuationActive on Stop once a Stop hook has asked it
 	// to continue. The hooks reference does not list it yet.
 	promoteFirst(payload, "stop_hook_active", payload, "continuationActive")
+	if _, exists := payload["agent_id"]; !exists {
+		conversationID, err := optionalStringField(payload, "conversationId")
+		if err != nil {
+			return err
+		}
+		rootConversationID, err := optionalStringField(payload, "rootConversationId")
+		if err != nil {
+			return err
+		}
+		if conversationID != "" && rootConversationID != "" && conversationID != rootConversationID {
+			encoded, err := json.Marshal(conversationID)
+			if err != nil {
+				return err
+			}
+			payload["agent_id"] = encoded
+		}
+	}
 	raw, ok := payload["toolCall"]
 	if !ok {
 		return nil
@@ -198,7 +215,40 @@ func promoteHermesExtra(payload map[string]json.RawMessage) error {
 	promoteFirst(payload, "turn_id", extra, "turn_id")
 	promoteFirst(payload, "tool_use_id", extra, "tool_call_id")
 	promoteFirst(payload, "tool_response", extra, "result")
+	if _, exists := payload["agent_id"]; !exists {
+		// Hermes subagents run with platform="subagent":
+		// https://github.com/NousResearch/hermes-agent/blob/main/agent/subagents/spawn.py
+		platform, err := optionalStringField(extra, "platform")
+		if err != nil {
+			return err
+		}
+		if platform == "subagent" {
+			sessionID, err := optionalStringField(payload, "session_id")
+			if err != nil {
+				return err
+			}
+			if sessionID != "" {
+				encoded, err := json.Marshal(sessionID)
+				if err != nil {
+					return err
+				}
+				payload["agent_id"] = encoded
+			}
+		}
+	}
 	return nil
+}
+
+func optionalStringField(fields map[string]json.RawMessage, key string) (string, error) {
+	raw, ok := fields[key]
+	if !ok {
+		return "", nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("field %q must be a string: %w", key, err)
+	}
+	return value, nil
 }
 
 func promoteFirst(

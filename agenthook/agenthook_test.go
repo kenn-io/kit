@@ -913,6 +913,115 @@ hooks:
 	assert.NotContains(string(data), testMarker)
 }
 
+func TestHermesSessionEndMigration(t *testing.T) {
+	command := "/opt/example agent-hook run " + testMarker
+	opts := func(path string) InstallOptions {
+		return InstallOptions{
+			ConfigPath: path,
+			Command:    command,
+			Marker:     testMarker,
+			Hooks:      []Hook{{Event: EventSessionEnd}},
+		}
+	}
+	readEvents := func(t *testing.T, path string) map[string][]string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var root struct {
+			Hooks map[string][]struct{ Command string }
+		}
+		require.NoError(t, yaml.Unmarshal(data, &root))
+		events := map[string][]string{}
+		for event, entries := range root.Hooks {
+			for _, entry := range entries {
+				events[event] = append(events[event], entry.Command)
+			}
+		}
+		return events
+	}
+
+	t.Run("recorded install migrates and keeps other entries", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		oldCommand := "/old/example agent-hook run " + testMarker
+		require.NoError(t, os.WriteFile(path, []byte(`hooks:
+  on_session_end:
+    - command: user-cleanup
+    - command: "`+oldCommand+`"
+    - command: "/opt/other --source other-app"
+`), 0o600))
+		hash := entryHash("on_session_end", "", shellText(oldCommand).print())
+		require.NoError(t, os.WriteFile(ownershipPath(path),
+			[]byte(fmt.Sprintf(`{"version":1,"owned":{%q:[%q]}}`, testMarker, hash)), 0o600))
+
+		check, err := Check(t.Context(), AgentHermes, opts(path))
+		require.NoError(t, err)
+		assert.Equal(t, CheckUnknown, check.State)
+
+		res, err := Install(AgentHermes, opts(path))
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		events := readEvents(t, path)
+		assert.Equal(t, []string{"user-cleanup", "/opt/other --source other-app"}, events["on_session_end"])
+		assert.Equal(t, []string{command}, events["on_session_finalize"])
+
+		again, err := PlanInstall(AgentHermes, opts(path))
+		require.NoError(t, err)
+		assert.False(t, again.Changed)
+	})
+
+	t.Run("unrecorded install adopts and removes old entry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			oldCommand  string
+			adoptByArgs bool
+		}{
+			{"exact command", command, false},
+			{"moved executable", "/old/example agent-hook run " + testMarker, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				require.NoError(t, os.WriteFile(path, []byte("hooks:\n  on_session_end:\n    - command: "+tc.oldCommand+"\n"), 0o600))
+				o := opts(path)
+				o.AdoptMatchingArguments = tc.adoptByArgs
+
+				check, err := Check(t.Context(), AgentHermes, o)
+				require.NoError(t, err)
+				assert.Equal(t, CheckUnknown, check.State)
+
+				res, err := Install(AgentHermes, o)
+				require.NoError(t, err)
+				assert.True(t, res.Changed)
+				events := readEvents(t, path)
+				assert.NotContains(t, events, "on_session_end")
+				assert.Equal(t, []string{command}, events["on_session_finalize"])
+			})
+		}
+	})
+
+	t.Run("uninstall removes an unrecorded old entry", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("hooks:\n  on_session_end:\n    - command: user-cleanup\n    - command: "+command+"\n"), 0o600))
+		_, err := Uninstall(AgentHermes, InstallOptions{ConfigPath: path, Marker: testMarker, Command: command})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"user-cleanup"}, readEvents(t, path)["on_session_end"])
+	})
+
+	t.Run("recorded install keeps a per-turn hook with the same arguments", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		o := opts(path)
+		o.AdoptMatchingArguments = true
+		_, err := Install(AgentHermes, o)
+		require.NoError(t, err)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		perTurn := "/other/example agent-hook run " + testMarker
+		require.NoError(t, os.WriteFile(path, append(data, []byte("    on_session_end:\n        - command: "+perTurn+"\n")...), 0o600))
+		_, err = Install(AgentHermes, o)
+		require.ErrorIs(t, err, ErrForeignHook)
+		assert.Equal(t, []string{perTurn}, readEvents(t, path)["on_session_end"])
+	})
+}
+
 func TestInstallHermesKeepsMergedHooksAndComments(t *testing.T) {
 	const command = "/opt/hook " + testMarker
 	for _, tc := range []struct{ name, config, comment, guards string }{
@@ -1146,6 +1255,28 @@ func TestNormalizeConvertsNativePayloadToClaudeShape(t *testing.T) {
 			for key, want := range tt.want {
 				assert.Equal(t, want, got[key], key)
 			}
+		})
+	}
+}
+
+func TestNormalizeSubagentAgentID(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		agent Agent
+		input string
+		want  any
+	}{
+		{"agy without a root conversation", AgentAgy, `{"conversationId":"c-1","hookEventName":"Stop"}`, nil},
+		{"hermes main session", AgentHermes, `{"session_id":"h-1","hook_event_name":"on_session_start","extra":{"platform":"cli"}}`, nil},
+		{"hermes tool event", AgentHermes, `{"session_id":"h-1","hook_event_name":"pre_tool_call","extra":{}}`, nil},
+		{"explicit ID wins", AgentHermes, `{"session_id":"h-1","agent_id":"a-1","hook_event_name":"on_session_start","extra":{"platform":"subagent"}}`, "a-1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := normalize(tt.agent, strings.NewReader(tt.input))
+			require.NoError(t, err)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(data, &got))
+			assert.Equal(t, tt.want, got["agent_id"])
 		})
 	}
 }

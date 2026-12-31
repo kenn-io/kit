@@ -218,6 +218,31 @@ func TestHandleNormalizesAgyPayloads(t *testing.T) {
 				t.Helper()
 				require.NotNil(t, h.stop)
 				assert.True(t, h.stop.StopHookActive)
+				assert.Empty(t, h.stop.AgentID)
+			},
+		},
+		{
+			name: "subagent stop populates AgentID",
+			payload: `{"conversationId":"sub-1","rootConversationId":"c-1","hookEventName":"Stop",` +
+				`"terminationReason":"NO_TOOL_CALL","fullyIdle":true}`,
+			output: `{"decision":"allow"}`,
+			check: func(t *testing.T, h *agyRecorder) {
+				t.Helper()
+				require.NotNil(t, h.stop)
+				assert.Equal(t, "sub-1", h.stop.SessionID)
+				assert.Equal(t, "sub-1", h.stop.AgentID)
+			},
+		},
+		{
+			name: "main session stop leaves AgentID empty",
+			payload: `{"conversationId":"c-1","rootConversationId":"c-1","hookEventName":"Stop",` +
+				`"terminationReason":"NO_TOOL_CALL","fullyIdle":true}`,
+			output: `{"decision":"allow"}`,
+			check: func(t *testing.T, h *agyRecorder) {
+				t.Helper()
+				require.NotNil(t, h.stop)
+				assert.Equal(t, "c-1", h.stop.SessionID)
+				assert.Empty(t, h.stop.AgentID)
 			},
 		},
 	}
