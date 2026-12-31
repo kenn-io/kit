@@ -99,7 +99,14 @@ func (s ListenerStore) List() ([]Listener, error) {
 			if !live {
 				continue
 			}
-			unchecked = scope != daemon.ProcessScopeLocal || daemon.CompareRuntimeProcessIdentity(rec) != daemon.ProcessIdentityMatch
+			if scope == daemon.ProcessScopeLocal {
+				identity := daemon.CompareRuntimeProcessIdentity(rec)
+				// The PID may have changed hands since RuntimeRecordLive.
+				if identity == daemon.ProcessIdentityMismatch {
+					continue
+				}
+				unchecked = identity != daemon.ProcessIdentityMatch
+			}
 		}
 		listeners = append(listeners, Listener{
 			PID:          rec.PID,
