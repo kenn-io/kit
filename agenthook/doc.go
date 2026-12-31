@@ -9,7 +9,8 @@
 // Copilot CLI, Cursor, Factory Droid, Gemini CLI, Hermes Agent, Muse Code,
 // omp, OpenCode, Pi, and Qwen Code. The agy profile maps UserPromptSubmit to
 // PreInvocation, which agy runs before every model call in a turn, and has no
-// SessionEnd or PostToolUse. Pi and
+// SessionEnd or PostToolUse. On Stop, agy sets fullyIdle to false in
+// CommonInput.Raw while the main agent waits for subagents. Pi and
 // OpenCode have no command-hook config, so their profiles write a kit-owned
 // module that runs the registered commands. The Pi module reports only from
 // Pi's interactive terminal, so print, json, and rpc runs, subagents included,
@@ -114,7 +115,12 @@
 // inspect a separate Codex or Claude Code user config.
 //
 // Installing a Hermes profile does not enable hooks_auto_accept. Hermes retains
-// its first-use consent flow for every event and command pair.
+// its first-use consent flow for every event and command pair. Hermes runs Stop
+// (pre_verify) only after the agent changed code, not after ordinary answers.
+//
+// Muse Code does not pass TMUX_PANE or an application's own environment
+// variables to user hooks; only basic system variables and Muse's own reach the
+// hook process.
 //
 // A command installed for multiple harnesses can use one typed Claude handler.
 // Embed NoopHandler and override only the events the application needs:

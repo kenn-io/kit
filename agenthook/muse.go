@@ -32,7 +32,9 @@ func museProfile() profileSpec {
 	spec.newConfigFields = map[string]any{"schema_version": 1}
 	// Muse reads Claude's JSON answers, without some fields, and sends SessionStart source
 	// and SessionEnd reason. It rejects Claude's exec form ("command" plus
-	// "args") but accepts commandWindows.
+	// "args") but accepts commandWindows. User hooks do not receive TMUX_PANE or
+	// an application's own environment variables; only managed hooks can allowlist
+	// extra variables with managed_hooks_env_vars.
 	spec.responseFormat = responseClaude
 	spec.sessionSourceRequirement = inputRequired
 	spec.sessionEndReasonRequirement = inputRequired

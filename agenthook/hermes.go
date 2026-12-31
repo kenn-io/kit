@@ -22,8 +22,15 @@ type hermesHook struct {
 	Extra   map[string]yaml.Node `yaml:",inline"`
 }
 
+// hermesFormerSessionEndEvent is the native event earlier kit versions used
+// for EventSessionEnd before moving to on_session_finalize.
+const hermesFormerSessionEndEvent = "on_session_end"
+
 // hermesHooks uses Claude-style field names as the package-facing vocabulary
 // and YAML tags as the single source of truth for Hermes' native event names.
+// pre_verify runs only after the agent changed code; on_session_finalize runs
+// on session teardown rather than after every turn:
+// https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks#on_session_finalize
 type hermesHooks struct {
 	SessionStart      []hermesHook            `yaml:"on_session_start,omitempty"`
 	UserPromptSubmit  []hermesHook            `yaml:"pre_llm_call,omitempty"`
@@ -31,7 +38,7 @@ type hermesHooks struct {
 	PostToolUse       []hermesHook            `yaml:"post_tool_call,omitempty"`
 	PermissionRequest []hermesHook            `yaml:"pre_approval_request,omitempty"`
 	Stop              []hermesHook            `yaml:"pre_verify,omitempty"`
-	SessionEnd        []hermesHook            `yaml:"on_session_end,omitempty"`
+	SessionEnd        []hermesHook            `yaml:"on_session_finalize,omitempty"`
 	Extra             map[string][]hermesHook `yaml:",inline"`
 }
 
@@ -94,7 +101,12 @@ func planHermesConfig(
 		return nil, false, fmt.Errorf("encode existing Hermes config %s: %w", path, err)
 	}
 	for _, hook := range hooks {
-		owner.want(hook.name, hook.matcher, shellText(command))
+		text := shellText(command)
+		owner.want(hook.name, hook.matcher, text)
+		if hook.event == EventSessionEnd {
+			// Earlier kit versions installed SessionEnd under on_session_end.
+			owner.adopt(hermesFormerSessionEndEvent, hook.matcher, text)
+		}
 	}
 	root := document.Content[0]
 	hooksNode, err := yamlMappingField(root, "hooks", path, !uninstall)

@@ -698,18 +698,33 @@ func TestHandleAllowsNativeLifecyclePayloadWithoutClaudeEquivalent(t *testing.T)
 			},
 		},
 		{
-			name:  "Hermes session end without Claude reason",
+			name:  "Hermes session finalize without Claude reason",
 			agent: AgentHermes,
 			payload: `{
   "session_id":"h1",
-  "hook_event_name":"on_session_end",
-  "turn_exit_reason":"text_response(stop)",
-  "completed":true
+  "hook_event_name":"on_session_finalize",
+  "extra":{"platform":"cli","reason":"shutdown"}
 }`,
 			check: func(t *testing.T, handler *lifecycleHandler) {
 				t.Helper()
 				require.NotNil(t, handler.sessionEnd)
 				assert.Empty(t, handler.sessionEnd.Reason)
+				assert.Empty(t, handler.sessionEnd.AgentID)
+			},
+		},
+		{
+			name:  "Hermes subagent session start populates AgentID",
+			agent: AgentHermes,
+			payload: `{
+  "session_id":"h-sub",
+  "hook_event_name":"on_session_start",
+  "extra":{"platform":"subagent"}
+}`,
+			check: func(t *testing.T, handler *lifecycleHandler) {
+				t.Helper()
+				require.NotNil(t, handler.sessionStart)
+				assert.Equal(t, "h-sub", handler.sessionStart.SessionID)
+				assert.Equal(t, "h-sub", handler.sessionStart.AgentID)
 			},
 		},
 		{
@@ -746,6 +761,22 @@ func TestHandleAllowsNativeLifecyclePayloadWithoutClaudeEquivalent(t *testing.T)
 			assert.JSONEq(t, `{}`, output.String())
 		})
 	}
+}
+
+func TestHandleDoesNotMapHermesOnSessionEndToSessionEnd(t *testing.T) {
+	var output bytes.Buffer
+	handler := &lifecycleHandler{}
+
+	err := Handle(
+		t.Context(),
+		AgentHermes,
+		strings.NewReader(`{"session_id":"h1","hook_event_name":"on_session_end","extra":{"platform":"cli"}}`),
+		&output,
+		handler,
+	)
+
+	require.ErrorContains(t, err, `unsupported Claude hook event "on_session_end"`)
+	assert.Nil(t, handler.sessionEnd)
 }
 
 func TestHandleRejectsUnsupportedClaudeStyleDecision(t *testing.T) {
