@@ -288,15 +288,7 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			continue
 		}
 		if other, err := os.Stat(loc.commonDir); err == nil && os.SameFile(common, other) {
-			report := path
-			if _, err := os.Stat(filepath.Join(path, ".git")); err != nil && sameDir(path, loc.gitDir) {
-				if loc.topLevel != "" {
-					report = loc.topLevel
-				} else if repo.topLevel != "" && sameDir(path, repo.gitDir) {
-					report = repo.topLevel
-				}
-			}
-			return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, report)
+			return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, path)
 		}
 	}
 	return repoPath, false, opCtx.Err()
@@ -368,7 +360,12 @@ func HooksPath(ctx context.Context, repoPath string) (string, error) {
 		return loc.hooks, nil
 	}
 	if loc.isBare {
-		return filepath.Join(loc.gitDir, loc.hooks), nil
+		// Git runs these hooks in the git directory, so ask from there.
+		out, err := runner.Output(ctx, loc.gitDir, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+		if err != nil {
+			return "", fmt.Errorf("git rev-parse --git-path hooks: %w", err)
+		}
+		return NormalizePath(string(out)), nil
 	}
 	// git reports the path relative to repoPath, which may be a
 	// subdirectory; rebase it onto the worktree root.

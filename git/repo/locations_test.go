@@ -33,20 +33,22 @@ func referenceMainRoot(ctx context.Context, path string) (string, error) {
 		commonDir = filepath.Join(gitDir, commonDir)
 	}
 	if gitDir != commonDir {
-		bareOut, err := runner.Output(ctx, commonDir, "rev-parse", "--is-bare-repository")
-		if err != nil {
-			return "", fmt.Errorf("git rev-parse --is-bare-repository: %w", err)
-		}
-		if strings.TrimSpace(string(bareOut)) == "true" {
+		bareOut, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "--bool", "core.bare")
+		if err == nil && strings.TrimSpace(string(bareOut)) == "true" {
 			return Root(ctx, path)
-		}
-		if top, err := Root(ctx, commonDir); err == nil {
-			return top, nil
 		}
 		if filepath.Base(commonDir) == ".git" {
 			return filepath.Dir(commonDir), nil
 		}
-		return Root(ctx, commonDir)
+		out, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "core.worktree")
+		if err != nil {
+			return "", fmt.Errorf("git config core.worktree for submodule worktree: %w", err)
+		}
+		worktree := NormalizePath(string(out))
+		if !filepath.IsAbs(worktree) {
+			worktree = filepath.Join(commonDir, worktree)
+		}
+		return filepath.Clean(worktree), nil
 	}
 	return Root(ctx, path)
 }

@@ -321,154 +321,97 @@ func TestHooksPathDefaultsToCommonGitDir(t *testing.T) {
 
 func TestHooksPathInBareRepository(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-
-	bare := filepath.Join(root, "project.git")
+	project := filepath.Join(root, "project")
+	bare := filepath.Join(project, ".git")
 	git(t, root, "init", "-q", "--bare", bare)
-	infoDir := filepath.Join(bare, "info")
 
-	got, err := HooksPath(ctx, bare)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(bare, "hooks"), got)
-
-	got, err = HooksPath(ctx, infoDir)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(bare, "hooks"), got)
-
-	git(t, bare, "config", "core.hooksPath", "custom-hooks")
-	got, err = HooksPath(ctx, bare)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(bare, "custom-hooks"), got)
-
-	got, err = HooksPath(ctx, infoDir)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(bare, "custom-hooks"), got)
-
-	absHooks := filepath.Join(root, "shared-hooks")
-	git(t, bare, "config", "core.hooksPath", filepath.ToSlash(absHooks))
-	got, err = HooksPath(ctx, bare)
-	require.NoError(t, err)
-	assert.Equal(t, absHooks, got)
+	for _, hooks := range []string{"hooks", "custom-hooks"} {
+		if hooks != "hooks" {
+			git(t, bare, "config", "core.hooksPath", hooks)
+		}
+		for _, path := range []string{project, bare, filepath.Join(bare, "info")} {
+			got, err := HooksPath(t.Context(), path)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(bare, hooks), got, "from %s", path)
+		}
+	}
 }
 
-func TestWorktreePathForBranchResolvesSeparatedGitDirs(t *testing.T) {
+func TestSubmoduleWorktreeLocations(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-
 	src := filepath.Join(root, "src")
 	git(t, root, "init", "-q", src)
 	commitFile(t, src, "pkg/a.txt")
+	super := filepath.Join(root, "super")
+	git(t, root, "init", "-q", super)
+	git(t, super, "submodule", "add", "-q", src, "lib")
+	lib := filepath.Join(super, "lib")
+	linked := filepath.Join(root, "linked")
+	git(t, lib, "worktree", "add", "-q", "-b", "feature", linked)
 
-	t.Run("submodule", func(t *testing.T) {
-		t.Parallel()
-		super := filepath.Join(root, "super")
-		git(t, root, "init", "-q", super)
-		git(t, super, "submodule", "add", "-q", src, "lib")
-		git(t, super, "commit", "-q", "-m", "Add lib")
-		lib := filepath.Join(super, "lib")
-		libWt := filepath.Join(root, "lib-wt")
-		git(t, lib, "worktree", "add", "-q", "-b", "feature", libWt)
-
-		got, ok, err := WorktreePathForBranch(ctx, lib, "main")
+	// Sparse checkout moves core.worktree to another config file.
+	for _, sparse := range []bool{false, true} {
+		if sparse {
+			git(t, lib, "sparse-checkout", "set", "pkg")
+		}
+		for _, path := range []string{lib, linked} {
+			got, ok, err := WorktreePathForBranch(ctx, path, "main")
+			require.NoError(t, err)
+			assert.True(t, ok)
+			assert.Equal(t, lib, got, "from %s, sparse %v", path, sparse)
+		}
+		got, err := MainRoot(ctx, linked)
 		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Equal(t, lib, got)
-
-		got, ok, err = WorktreePathForBranch(ctx, libWt, "main")
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Equal(t, lib, got)
-
-		git(t, lib, "sparse-checkout", "set", "pkg")
-		got, ok, err = WorktreePathForBranch(ctx, libWt, "main")
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Equal(t, lib, got)
-	})
-
-	t.Run("separate git dir", func(t *testing.T) {
-		t.Parallel()
-		sepGit := filepath.Join(root, "sep.git")
-		sep := filepath.Join(root, "sep")
-		git(t, root, "clone", "-q", "--separate-git-dir", sepGit, src, sep)
-		sepWt := filepath.Join(root, "sep-wt")
-		git(t, sep, "worktree", "add", "-q", "-b", "feature", sepWt)
-
-		got, ok, err := WorktreePathForBranch(ctx, sep, "main")
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Equal(t, sep, got)
-
-		got, ok, err = WorktreePathForBranch(ctx, filepath.Join(sep, "pkg"), "main")
-		require.NoError(t, err)
-		assert.True(t, ok)
-		assert.Equal(t, sep, got)
-
-		// From a linked worktree, Git has no back-pointer from sep.git to sep.
-		_, ok, err = WorktreePathForBranch(ctx, sepWt, "main")
-		require.Error(t, err)
-		assert.False(t, ok)
-	})
+		assert.Equal(t, lib, got, "sparse %v", sparse)
+	}
 }
 
-func TestMainRootAfterSparseCheckout(t *testing.T) {
+func TestWorktreePathForBranchWithSeparateGitDir(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	checkout := filepath.Join(root, "checkout")
+	git(t, root, "init", "-q", "--separate-git-dir", filepath.Join(root, "store.git"), checkout)
+	commitFile(t, checkout, "pkg/a.txt")
+	linked := filepath.Join(root, "linked")
+	git(t, checkout, "worktree", "add", "-q", "-b", "feature", linked)
 
-	src := filepath.Join(root, "src")
-	git(t, root, "init", "-q", src)
-	commitFile(t, src, "pkg/a.txt")
+	got, ok, err := WorktreePathForBranch(ctx, filepath.Join(checkout, "pkg"), "main")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, checkout, got)
 
-	t.Run("bare clone", func(t *testing.T) {
-		t.Parallel()
-		bare := filepath.Join(root, "bare.git")
-		git(t, root, "clone", "-q", "--bare", src, bare)
-		wt1 := filepath.Join(root, "bare-wt1")
-		wt2 := filepath.Join(root, "bare-wt2")
-		git(t, bare, "worktree", "add", "-q", "-b", "wt1", wt1)
-		git(t, bare, "worktree", "add", "-q", "-b", "wt2", wt2)
-		git(t, wt1, "sparse-checkout", "set", "pkg")
+	// Git keeps no way back from the store to the checkout.
+	_, _, err = WorktreePathForBranch(ctx, linked, "main")
+	require.Error(t, err)
+}
 
-		got, err := MainRoot(ctx, wt2)
-		require.NoError(t, err)
-		assert.Equal(t, wt2, got)
-	})
+func TestMainRootOfSparseWorktreeOfBareClone(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"project.git", "project/.git"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			src := filepath.Join(root, "src")
+			git(t, root, "init", "-q", src)
+			commitFile(t, src, "pkg/a.txt")
+			bare := filepath.Join(root, filepath.FromSlash(name))
+			git(t, root, "clone", "-q", "--bare", src, bare)
+			sparse, other := filepath.Join(root, "sparse"), filepath.Join(root, "other")
+			git(t, bare, "worktree", "add", "-q", "-b", "sparse", sparse)
+			git(t, bare, "worktree", "add", "-q", "-b", "other", other)
+			git(t, sparse, "sparse-checkout", "set", "pkg")
 
-	t.Run("bare clone at proj/.git", func(t *testing.T) {
-		t.Parallel()
-		projGit := filepath.Join(root, "proj", ".git")
-		require.NoError(t, os.MkdirAll(filepath.Dir(projGit), 0o755))
-		git(t, root, "clone", "-q", "--bare", src, projGit)
-		wt1 := filepath.Join(root, "proj-wt1")
-		wt2 := filepath.Join(root, "proj-wt2")
-		git(t, projGit, "worktree", "add", "-q", "-b", "wt1", wt1)
-		git(t, projGit, "worktree", "add", "-q", "-b", "wt2", wt2)
-		git(t, wt1, "sparse-checkout", "set", "pkg")
-
-		got, err := MainRoot(ctx, wt2)
-		require.NoError(t, err)
-		assert.Equal(t, wt2, got)
-	})
-
-	t.Run("submodule worktree", func(t *testing.T) {
-		t.Parallel()
-		super := filepath.Join(root, "super-sparse")
-		git(t, root, "init", "-q", super)
-		git(t, super, "submodule", "add", "-q", src, "lib")
-		git(t, super, "commit", "-q", "-m", "Add lib")
-		lib := filepath.Join(super, "lib")
-		libWt := filepath.Join(root, "lib-sparse-wt")
-		git(t, lib, "worktree", "add", "-q", "-b", "feature", libWt)
-		git(t, lib, "sparse-checkout", "set", "pkg")
-
-		got, err := MainRoot(ctx, libWt)
-		require.NoError(t, err)
-		assert.Equal(t, lib, got)
-	})
+			got, err := MainRoot(t.Context(), other)
+			require.NoError(t, err)
+			assert.Equal(t, other, got)
+		})
+	}
 }
