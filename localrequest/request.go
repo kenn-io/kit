@@ -32,8 +32,8 @@ func IsDirect(r *http.Request) bool {
 	if HasForwardingHeader(r.Header) {
 		return false
 	}
-	if socket, ok := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); ok {
-		return socket != nil
+	if _, ok := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); ok {
+		return true
 	}
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	return err == nil && peer.Addr().Zone() == "" && peer.Addr().IsLoopback()
