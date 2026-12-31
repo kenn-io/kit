@@ -124,6 +124,7 @@ func TestForgetUsesRepositoryLock(t *testing.T) {
 // operation, which then relies on the snapshots it can see.
 func TestForgetStopsRemovingAfterLosingLock(t *testing.T) {
 	setup := func(t *testing.T) (*Repo, []string) {
+		t.Helper()
 		r := initTestRepo(t)
 		var ids []string
 		for _, createdAt := range []string{"2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-07-03T00:00:00Z"} {
@@ -134,6 +135,7 @@ func TestForgetStopsRemovingAfterLosingLock(t *testing.T) {
 		return r, ids
 	}
 	remaining := func(t *testing.T, r *Repo) []string {
+		t.Helper()
 		snapshots, err := r.ListSnapshots()
 		require.NoError(t, err)
 		var ids []string
