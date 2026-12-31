@@ -1,7 +1,3 @@
-# fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
-# faster engine. Each fastgcl release supports exactly one golangci-lint version,
-# so update both together.
-FASTGCL_VERSION := v0.0.6
 CUSTOM_GCL_DIR ?= .
 CUSTOM_GCL := $(CUSTOM_GCL_DIR)/custom-gcl
 
@@ -35,8 +31,7 @@ clean:
 # because the analyzers are part of this repository. The Go build cache makes
 # that quick when nothing changed.
 custom-gcl:
-	.github/actions/kit-retry/kit-retry 3 5 go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) \
-		-destination $(CUSTOM_GCL_DIR) -name custom-gcl
+	.github/actions/kit-retry/kit-retry 3 5 mise run custom-gcl -- -destination $(CUSTOM_GCL_DIR)
 
 # LINT_GOOS=linux,windows lints for several systems in one run.
 LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)

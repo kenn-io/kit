@@ -48,3 +48,8 @@ checksum = "sha256:354a0c47e1baf08d60888988cd1d75395c256d101295076ffdee3f1c2fba3
 checksum_source = "mise-versions"
 url = "https://github.com/mattzcarey/everystate/releases/download/v0.4.13/everystate-win32-x64.tar.gz"
 url_api = "https://api.github.com/repos/mattzcarey/everystate/releases/assets/897226586"
+
+[[tools."go:go.kenn.io/fastgcl"]]
+version = "0.0.6"
+backend = "go:go.kenn.io/fastgcl"
+specifiers = ["v0.0.6"]

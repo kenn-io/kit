@@ -54,6 +54,15 @@ jobs:
         run: |
           go mod tidy -diff
 
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.6.2
+        with:
+          cache: true
+          install: true
+
+      - name: Check mise.lock is up to date
+        run: mise lock --check
+
       # On Windows this lints the packages that differ there and type checks the rest.
       - name: Run golangci-lint for Linux and Windows
         run: make lint LINT_GOOS=linux,windows

@@ -1,2 +1,20 @@
+# The oldest release tested that reads this lockfile format.
+min_version = "2026.11.16"
+
+# Only this repository's tools must be in mise.lock.
+[tool_config]
+locked = true
+
+[settings]
+lockfile = true
+
 [tools]
 "github:mattzcarey/everystate" = "v0.4.13"
+
+# fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml
+# and a faster engine. Each fastgcl release supports exactly one golangci-lint
+# version, so update both together.
+[tasks.custom-gcl]
+description = "Build golangci-lint with the plugins in .custom-gcl.yml"
+tools = { "go:go.kenn.io/fastgcl" = "v0.0.6" }
+run = "fastgcl -name custom-gcl"
