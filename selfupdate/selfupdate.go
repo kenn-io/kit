@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -476,6 +477,8 @@ func writeStagedBinary(srcPath, dstDir, dstBase string) (path string, err error)
 // InstallBinary replaces dstPath with srcPath using a staged sibling file.
 // On Windows, each backup, installation, and rollback rename can wait up to
 // two seconds for a sharing violation to clear.
+// Windows installs reserve sibling files named .<destination name>.<number>.old
+// as backups and try to delete them after a successful replacement.
 func InstallBinary(srcPath, dstPath string) error {
 	return installBinary(srcPath, dstPath, nil)
 }
@@ -504,7 +507,10 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 
 	movedAside := false
 	backupPath := ""
+	var earlierBackups []string
 	if runtime.GOOS == "windows" {
+		// Don't sweep a later install's rollback file after publishing ours.
+		earlierBackups = windowsBackups(dstDir, dstBase)
 		backupFile, err := os.CreateTemp(dstDir, "."+dstBase+".*.old")
 		if err != nil {
 			return fmt.Errorf("backup: %w", err)
@@ -534,10 +540,34 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 	}
 
 	installed = true
-	if backupPath != "" {
+	if movedAside {
 		_ = os.Remove(backupPath)
+		for _, path := range earlierBackups {
+			_ = os.Remove(path)
+		}
 	}
 	return nil
+}
+
+func windowsBackups(dir, base string) []string {
+	entries, _ := os.ReadDir(dir)
+	prefix := "." + base + "."
+	var paths []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) {
+			continue
+		}
+		token, ok := strings.CutSuffix(name[len(prefix):], ".old")
+		if !ok {
+			continue
+		}
+		// CreateTemp inserts a decimal uint32 in place of the star.
+		if n, err := strconv.ParseUint(token, 10, 32); err == nil && strconv.FormatUint(n, 10) == token {
+			paths = append(paths, filepath.Join(dir, name))
+		}
+	}
+	return paths
 }
 
 // ExtractTarGz extracts a .tar.gz archive into destDir and rejects entries

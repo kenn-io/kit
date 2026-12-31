@@ -25,6 +25,7 @@ executable path.
 - On Windows, backup, install, and rollback renames retry sharing violations
   for up to two seconds each through `internal/renamebusy`. Do not replace
   them with bare `atomicfile.Replace`.
+  List earlier backups before moving the destination aside and delete them only if that move and installation both succeed.
 - Keep cache-only update metadata from being installable; force a fresh check
   before install.
 - On Unix, hold `syscall.ForkLock` for reading from staging-file creation
