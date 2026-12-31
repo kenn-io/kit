@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitenv "go.kenn.io/kit/git/env"
 	gittest "go.kenn.io/kit/git/test"
 )
 
@@ -373,23 +374,82 @@ func TestSubmoduleWorktreeLocations(t *testing.T) {
 
 func TestWorktreePathForBranchWithSeparateGitDir(t *testing.T) {
 	t.Parallel()
+	for _, store := range []string{"store.git", "data/.git"} {
+		t.Run(store, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(filepath.Join(root, "data"), 0o755))
+			checkout := filepath.Join(root, "checkout")
+			git(t, root, "init", "-q", "--separate-git-dir", filepath.Join(root, filepath.FromSlash(store)), checkout)
+			commitFile(t, checkout, "pkg/a.txt")
+			linked := filepath.Join(root, "linked")
+			git(t, checkout, "worktree", "add", "-q", "-b", "feature", linked)
+
+			got, ok, err := WorktreePathForBranch(ctx, filepath.Join(checkout, "pkg"), "main")
+			require.NoError(t, err)
+			assert.True(t, ok)
+			assert.Equal(t, checkout, got)
+
+			if store == "store.git" {
+				// Git keeps no way back from the store to the checkout.
+				_, _, err = WorktreePathForBranch(ctx, linked, "main")
+				require.Error(t, err)
+			}
+
+			git(t, checkout, "config", "core.worktree", checkout)
+			got, ok, err = WorktreePathForBranch(ctx, linked, "main")
+			require.NoError(t, err)
+			assert.True(t, ok)
+			assert.Equal(t, checkout, got)
+			got, err = MainRoot(ctx, linked)
+			require.NoError(t, err)
+			assert.Equal(t, checkout, got)
+		})
+	}
+}
+
+// Git checks who owns a repository unless the user trusts the checkout. That
+// trust does not cover commands that run inside the Git directory.
+func TestLocationsInRepositoryOfAnotherOwner(t *testing.T) {
 	ctx := t.Context()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	checkout := filepath.Join(root, "checkout")
-	git(t, root, "init", "-q", "--separate-git-dir", filepath.Join(root, "store.git"), checkout)
-	commitFile(t, checkout, "pkg/a.txt")
-	linked := filepath.Join(root, "linked")
-	git(t, checkout, "worktree", "add", "-q", "-b", "feature", linked)
+	src, super := filepath.Join(root, "src"), filepath.Join(root, "super")
+	lib, linked := filepath.Join(super, "lib"), filepath.Join(root, "linked")
+	git(t, root, "init", "-q", src)
+	commitFile(t, src, "pkg/a.txt")
+	git(t, src, "worktree", "add", "-q", "-b", "feature", linked)
+	git(t, src, "config", "core.hooksPath", "hooks")
+	git(t, root, "init", "-q", super)
+	git(t, super, "submodule", "add", "-q", src, "lib")
 
-	got, ok, err := WorktreePathForBranch(ctx, filepath.Join(checkout, "pkg"), "main")
+	config := filepath.Join(root, "gitconfig")
+	for _, dir := range []string{src, linked, super, lib} {
+		git(t, root, "config", "--file", config, "--add", "safe.directory", filepath.ToSlash(dir))
+	}
+	original := runner
+	t.Cleanup(func() { runner = original })
+	runner = runner.WithEnv(append(gitenv.StripAll(os.Environ()),
+		"GIT_CONFIG_GLOBAL="+config, "GIT_CONFIG_NOSYSTEM=1", "GIT_TEST_ASSUME_DIFFERENT_OWNER=1"))
+	runner.StripEnv = false
+	_, err = Root(ctx, filepath.Join(src, ".git"))
+	require.ErrorContains(t, err, "dubious ownership")
+
+	got, err := MainRoot(ctx, linked)
 	require.NoError(t, err)
-	assert.True(t, ok)
-	assert.Equal(t, checkout, got)
-
-	// Git keeps no way back from the store to the checkout.
-	_, _, err = WorktreePathForBranch(ctx, linked, "main")
-	require.Error(t, err)
+	assert.Equal(t, src, got)
+	got, err = HooksPath(ctx, linked)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(src, "hooks"), got)
+	require.NoError(t, EnsureAbsoluteHooksPath(ctx, linked))
+	for path, want := range map[string]string{linked: src, lib: lib} {
+		got, ok, err := WorktreePathForBranch(ctx, path, "main")
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, want, got)
+	}
 }
 
 func TestMainRootOfSparseWorktreeOfBareClone(t *testing.T) {
