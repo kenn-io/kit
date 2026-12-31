@@ -32,7 +32,7 @@ behavior, or provider workflows live here.
   stay aligned when values contain Japanese, Chinese, or emoji.
 - **Build agent-aware CLIs.** `agentcli` builds command lines for supported
   coding-agent CLIs, `agenthook` installs hooks into agent harnesses,
-  `agentmcp` registers MCP servers in agent configuration files,
+  `agentmcp` publishes and lists running MCP servers and registers them in agent configuration files,
   [`agentsetup`](agentsetup/) supplies hook lifecycle commands and runs
   idempotent setup items with readiness reports, and
   `clisearch` finds runnable commands from task descriptions.
