@@ -64,6 +64,7 @@ func GitDir(ctx context.Context, path string) (string, error) {
 type location struct {
 	hooks     string // --git-path hooks, relative to the queried path or absolute
 	prefix    string // the queried path below topLevel
+	isBare    bool
 	gitDir    string
 	commonDir string
 	topLevel  string
@@ -76,7 +77,7 @@ func locate(ctx context.Context, path string) (location, error) {
 	// contains it. Git stops at the first question that it cannot answer.
 	next := "--kit-" + rand.Text()
 	out, err := runner.Output(ctx, path, "rev-parse",
-		"--git-path", "hooks", next, "--show-prefix", next,
+		"--git-path", "hooks", next, "--show-prefix", next, "--is-bare-repository", next,
 		"--path-format=absolute", "--git-dir", next, "--git-common-dir", next, "--show-toplevel")
 	loc, parseErr := parseLocation(string(out), next)
 	if parseErr != nil {
@@ -90,7 +91,8 @@ func locate(ctx context.Context, path string) (location, error) {
 
 func parseLocation(out, next string) (location, error) {
 	var loc location
-	fields := []*string{&loc.hooks, &loc.prefix, &loc.gitDir, &loc.commonDir, &loc.topLevel}
+	var bare string
+	fields := []*string{&loc.hooks, &loc.prefix, &bare, &loc.gitDir, &loc.commonDir, &loc.topLevel}
 	for i, answer := range strings.SplitN(out, "\n"+next+"\n", len(fields)) {
 		*fields[i] = NormalizePath(answer)
 	}
@@ -102,6 +104,7 @@ func parseLocation(out, next string) (location, error) {
 	if !filepath.IsAbs(loc.gitDir) || !filepath.IsAbs(loc.commonDir) {
 		return location{}, errors.New("no absolute paths in the answer; Git 2.31 or later is required")
 	}
+	loc.isBare = bare == "true"
 	return loc, nil
 }
 
@@ -115,24 +118,21 @@ func MainRoot(ctx context.Context, path string) (string, error) {
 }
 
 func (loc location) mainRoot(ctx context.Context, path string) (string, error) {
-	gitDir, commonDir := loc.gitDir, loc.commonDir
-	if gitDir != commonDir {
-		bareOut, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "--bool", "core.bare")
-		if err == nil && strings.TrimSpace(string(bareOut)) == "true" {
+	if loc.gitDir != loc.commonDir {
+		common, err := locate(ctx, loc.commonDir)
+		if err != nil {
+			return "", fmt.Errorf("inspect main repository: %w", err)
+		}
+		if common.isBare {
 			return loc.root(ctx, path)
 		}
-		if filepath.Base(commonDir) == ".git" {
-			return filepath.Dir(commonDir), nil
+		if common.topLevel != "" {
+			return common.topLevel, nil
 		}
-		out, err := runner.Output(ctx, "", "config", "--file", filepath.Join(commonDir, "config"), "core.worktree")
-		if err != nil {
-			return "", fmt.Errorf("git config core.worktree for submodule worktree: %w", err)
+		if filepath.Base(loc.commonDir) == ".git" {
+			return filepath.Dir(loc.commonDir), nil
 		}
-		worktree := NormalizePath(string(out))
-		if !filepath.IsAbs(worktree) {
-			worktree = filepath.Join(commonDir, worktree)
-		}
-		return filepath.Clean(worktree), nil
+		return common.root(ctx, loc.commonDir)
 	}
 	return loc.root(ctx, path)
 }
@@ -249,10 +249,24 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 		entries = append(entries, entry{currentPath, currentBranch})
 	}
 	for _, e := range entries {
-		if e.branch == branch {
-			if _, err := os.Stat(e.path); err == nil {
-				return e.path, true, nil
-			}
+		if e.branch != branch {
+			continue
+		}
+		if _, err := os.Stat(e.path); err != nil {
+			continue
+		}
+		// Normal checkouts contain a .git directory or gitdir file. For a
+		// submodule or --separate-git-dir main worktree, Git prints its
+		// internal git directory instead.
+		if _, err := os.Stat(filepath.Join(e.path, ".git")); err == nil {
+			return e.path, true, nil
+		}
+		checkout, ok, err := resolveGitDirCheckout(opCtx, repoPath, e.path, branch)
+		if err != nil {
+			return "", false, err
+		}
+		if ok {
+			return checkout, true, nil
 		}
 	}
 	if len(detached) == 0 {
@@ -274,10 +288,54 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			continue
 		}
 		if other, err := os.Stat(loc.commonDir); err == nil && os.SameFile(common, other) {
-			return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, path)
+			report := path
+			if _, err := os.Stat(filepath.Join(path, ".git")); err != nil && sameDir(path, loc.gitDir) {
+				if loc.topLevel != "" {
+					report = loc.topLevel
+				} else if repo.topLevel != "" && sameDir(path, repo.gitDir) {
+					report = repo.topLevel
+				}
+			}
+			return "", false, fmt.Errorf("branch %s is being rebased or bisected in %s", branch, report)
 		}
 	}
 	return repoPath, false, opCtx.Err()
+}
+
+func resolveGitDirCheckout(ctx context.Context, repoPath, path, branch string) (string, bool, error) {
+	wt, err := locate(ctx, path)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	if !sameDir(path, wt.gitDir) {
+		return "", false, nil
+	}
+	if wt.topLevel != "" {
+		return wt.topLevel, true, nil
+	}
+	repo, err := locate(ctx, repoPath)
+	if err != nil {
+		return "", false, err
+	}
+	if repo.topLevel != "" && sameDir(path, repo.gitDir) {
+		return repo.topLevel, true, nil
+	}
+	return "", false, fmt.Errorf("branch %s is checked out in %s, whose working tree path is unknown", branch, path)
+}
+
+func sameDir(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
 }
 
 // operationOn reports whether a rebase or bisect that started on branch is
@@ -294,10 +352,13 @@ func operationOn(gitDir, branch string) bool {
 
 // HooksPath returns the effective hooks directory, resolving relative paths
 // against the main repository root so linked worktrees share hooks correctly.
+// In a bare repository, relative paths resolve against the repository's git
+// directory, matching Git.
 //
 // The exception is a relative core.hooksPath naming a directory tracked by
-// git, such as a committed .githooks. Git resolves it from the root of the
-// worktree running the hook, so each worktree uses the copy on its own branch.
+// git, such as a committed .githooks or Husky's .husky/_ when .husky has
+// tracked files. Git resolves it from the root of the worktree running the
+// hook, so each worktree uses the copy on its own branch.
 func HooksPath(ctx context.Context, repoPath string) (string, error) {
 	loc, err := locate(ctx, repoPath)
 	if err != nil {
@@ -306,18 +367,17 @@ func HooksPath(ctx context.Context, repoPath string) (string, error) {
 	if filepath.IsAbs(loc.hooks) {
 		return loc.hooks, nil
 	}
+	if loc.isBare {
+		return filepath.Join(loc.gitDir, loc.hooks), nil
+	}
 	// git reports the path relative to repoPath, which may be a
 	// subdirectory; rebase it onto the worktree root.
 	hooksPath := filepath.Join(loc.prefix, loc.hooks)
 	// Without core.hooksPath the hooks are in the git directory, which is
 	// never tracked.
 	inGitDir := loc.topLevel != "" && filepath.Join(loc.topLevel, hooksPath) == filepath.Join(loc.commonDir, "hooks")
-	if !inGitDir && trackedHooksPath(ctx, repoPath) {
-		root, err := loc.root(ctx, repoPath)
-		if err != nil {
-			return "", fmt.Errorf("resolve worktree root for hooks path: %w", err)
-		}
-		return filepath.Join(root, hooksPath), nil
+	if !inGitDir && loc.topLevel != "" && hasTrackedHooksDir(ctx, loc.topLevel, hooksPath) {
+		return filepath.Join(loc.topLevel, hooksPath), nil
 	}
 	root, err := loc.mainRoot(ctx, repoPath)
 	if err != nil {
@@ -329,9 +389,10 @@ func HooksPath(ctx context.Context, repoPath string) (string, error) {
 // EnsureAbsoluteHooksPath rewrites relative core.hooksPath to an absolute path
 // rooted at the main repository, avoiding broken hooks in linked worktrees.
 //
-// A relative path naming a directory tracked by git is left alone. Its hooks
-// are branch content and every worktree already runs its own checked-out
-// copy; anchoring the shared value would make linked worktrees run the main
+// A relative path naming a directory tracked by git is left alone, including
+// Husky's <folder>/_ layout when <folder> has tracked files. Its hooks are
+// branch content and every worktree already runs its own checked-out copy;
+// anchoring the shared value would make linked worktrees run the main
 // checkout's hooks instead.
 func EnsureAbsoluteHooksPath(ctx context.Context, repoPath string) error {
 	out, err := runner.Output(ctx, repoPath, "config", "core.hooksPath")
@@ -342,10 +403,14 @@ func EnsureAbsoluteHooksPath(ctx context.Context, repoPath string) error {
 	if raw == "" || filepath.IsAbs(raw) || isGitTildePath(raw) {
 		return nil
 	}
-	if trackedHooksPath(ctx, repoPath) {
+	loc, err := locate(ctx, repoPath)
+	if err != nil {
+		return fmt.Errorf("resolve main repo root: %w", err)
+	}
+	if loc.topLevel != "" && hasTrackedHooksDir(ctx, loc.topLevel, raw) {
 		return nil
 	}
-	root, err := MainRoot(ctx, repoPath)
+	root, err := loc.mainRoot(ctx, repoPath)
 	if err != nil {
 		return fmt.Errorf("resolve main repo root: %w", err)
 	}
@@ -355,25 +420,19 @@ func EnsureAbsoluteHooksPath(ctx context.Context, repoPath string) error {
 	return nil
 }
 
-// trackedHooksPath reports whether core.hooksPath is a relative path naming a
-// directory with files tracked in repoPath's worktree. Paths under .git or
-// outside the working tree are never tracked.
-func trackedHooksPath(ctx context.Context, repoPath string) bool {
-	out, err := runner.Output(ctx, repoPath, "config", "core.hooksPath")
-	if err != nil {
-		return false
-	}
-	raw := NormalizePath(string(out))
-	if raw == "" || filepath.IsAbs(raw) || isGitTildePath(raw) {
-		return false
-	}
-	root, err := Root(ctx, repoPath)
-	if err != nil {
-		return false
-	}
-	// Git resolves a relative hooks path from the worktree root.
+// hasTrackedHooksDir reports whether raw (a relative hooks path) names a
+// directory with tracked files in root, or a <folder>/_ path (such as Husky's
+// .husky/_) whose parent <folder> has tracked files.
+func hasTrackedHooksDir(ctx context.Context, root, raw string) bool {
 	rel := filepath.ToSlash(filepath.Clean(raw))
-	files, err := runner.Output(ctx, root, "ls-files", "-z", "--", ":(literal)"+rel)
+	target := rel
+	if parent, ok := strings.CutSuffix(rel, "/_"); ok && parent != "." && filepath.IsLocal(filepath.FromSlash(parent)) {
+		target = parent
+	}
+	if target == "." || !filepath.IsLocal(filepath.FromSlash(target)) {
+		return false
+	}
+	files, err := runner.Output(ctx, root, "ls-files", "-z", "--", ":(literal)"+target+"/")
 	return err == nil && len(files) > 0
 }
 
