@@ -283,7 +283,7 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 		}
 	}
 	if existed {
-		if err := removeRestoreTempFiles(root, app.DBFileName()); err != nil {
+		if err := removeRestoreTempFiles(root, nil, app.DBFileName()); err != nil {
 			return nil, err
 		}
 	}
@@ -452,7 +452,7 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	if err := st.promoteExtras(extras); err != nil {
 		return nil, err
 	}
-	if err := st.publishRestoredDB(tmpRel, app.DBFileName()); err != nil {
+	if err := st.publishRestoredDB(tmpRel, app.DBFileName(), extras); err != nil {
 		return nil, err
 	}
 	published = true
@@ -728,7 +728,7 @@ func prepareRestoreTarget(target string, overwrite bool, dbFileName string) (*os
 	// rerun would otherwise ignore it forever. Sidecar asides stay until
 	// publishRestoredDB has replaced the database, because a restore killed
 	// mid-publish may have left the live database's only WAL there.
-	if err := removeRestoreTempFiles(root, dbFileName); err != nil {
+	if err := removeRestoreTempFiles(root, nil, dbFileName); err != nil {
 		_ = root.Close()
 		return nil, err
 	}
@@ -738,12 +738,13 @@ func prepareRestoreTarget(target string, overwrite bool, dbFileName string) (*os
 // removeRestoreTempFiles deletes the temp files restores made for the named
 // files at the target's top level: the database staging temp (restoreDB) or
 // sidecar asides (setAsideDBSidecars). The name shapes are exact — one of
-// names, then ".restore-" and a 26-char lowercase ULID. The sweep runs
+// names, then ".restore-" and a 26-char lowercase ULID. Files in restored
+// came from the snapshot under such a name and stay. The sweep runs
 // entirely through the already-verified root — never a fresh pathname
 // resolution of target — so a symlink swapped in at target after
 // openRestoreRoot proved it cannot redirect the list or the removals outside
 // the restore tree.
-func removeRestoreTempFiles(root *os.Root, names ...string) error {
+func removeRestoreTempFiles(root *os.Root, restored []stagedFile, names ...string) error {
 	prefixes := make([]string, 0, len(names))
 	for _, name := range names {
 		prefixes = append(prefixes, name+".restore-")
@@ -758,7 +759,8 @@ func removeRestoreTempFiles(root *os.Root, names ...string) error {
 		}
 		for _, prefix := range prefixes {
 			id, ok := strings.CutPrefix(e.Name(), prefix)
-			if !ok || !pack.IsValidPackID(id) {
+			if !ok || !pack.IsValidPackID(id) ||
+				slices.ContainsFunc(restored, func(f stagedFile) bool { return f.rel == e.Name() }) {
 				continue
 			}
 			if err := root.Remove(e.Name()); err != nil &&
@@ -1616,7 +1618,7 @@ func (s *restoreScratch) close() error {
 // leaves the aside bytes on disk for manual recovery until a later restore
 // has replaced the database. The final rename replaces a preexisting symlink
 // at dbRel rather than following it.
-func (s *restoreState) publishRestoredDB(tmpRel, dbRel string) error {
+func (s *restoreState) publishRestoredDB(tmpRel, dbRel string, extras []stagedFile) error {
 	asides, err := setAsideDBSidecars(s.root, dbRel)
 	if err != nil {
 		return errors.Join(err, putBackDBSidecars(s.root, asides))
@@ -1625,7 +1627,7 @@ func (s *restoreState) publishRestoredDB(tmpRel, dbRel string) error {
 		err = fmt.Errorf("backup: publishing restored database: %w", err)
 		return errors.Join(err, putBackDBSidecars(s.root, asides))
 	}
-	return removeRestoreTempFiles(s.root, sqliteSidecarNames(dbRel)...)
+	return removeRestoreTempFiles(s.root, extras, sqliteSidecarNames(dbRel)...)
 }
 
 // runPackGroups fans packIDs out to s.jobs workers, stopping dispatch on

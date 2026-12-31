@@ -864,6 +864,30 @@ func TestRestoreOverwriteSweepsOrphanedTempFiles(t *testing.T) {
 	require.NoError(statErr, "a non-temp file sharing the prefix must survive")
 }
 
+// A backup may include a file that an earlier killed restore set aside. The
+// sweep of such files must not remove the copy that this restore just wrote.
+func TestRestoreKeepsExtrasNamedLikeSetAsideSidecars(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	r := initTestRepo(t)
+	dbPath, attachmentsDir, dataDir, _ := seedBackupFixture(t)
+	name := "app.db-wal.restore-" + pack.NewPackID()
+	body := []byte("wal bytes from a killed restore")
+	require.NoError(os.WriteFile(filepath.Join(dataDir, name), body, 0o600))
+	opts := createOpts(dbPath, attachmentsDir, dataDir, t.TempDir())
+	opts.Extras = ExtrasSpec{Globs: []ExtrasGlobSpec{{Pattern: "app.db-wal.restore-*"}}}
+	_, err := Create(ctx, r, newTestApp(), opts)
+	require.NoError(err)
+
+	target := filepath.Join(t.TempDir(), "restored")
+	res, err := Restore(ctx, r, newTestApp(), RestoreOptions{TargetDir: target})
+	require.NoError(err)
+	require.Equal(1, res.ExtrasFiles)
+	got, err := os.ReadFile(filepath.Join(target, name))
+	require.NoError(err)
+	require.Equal(body, got)
+}
+
 func TestStageRootDatabaseHasNoPackCeilingAndUsesSweepableName(t *testing.T) {
 	require := require.New(t)
 	target := t.TempDir()
