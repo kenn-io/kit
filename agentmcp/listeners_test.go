@@ -118,6 +118,23 @@ func TestListenerStorePublishWithoutToken(t *testing.T) {
 	assert.Equal(t, "http://localhost:8080/mcp", rows[0].URL)
 }
 
+func TestListenerStoreUpdateOtherService(t *testing.T) {
+	first, _ := listenerStores(t)
+	stopFirst, err := first.Publish("localhost:8080", "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, stopFirst()) })
+	second := agentmcp.ListenerStore{Dir: first.Dir, Service: "other"}
+	stopSecond, err := second.Publish("localhost:8081", "", "http://second")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, stopSecond()) })
+
+	require.NoError(t, first.UpdateBackendURL("http://first"))
+	rows, err := second.List()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "http://second", rows[0].BackendURL)
+}
+
 func TestListenerStoreUpdateForeignRecord(t *testing.T) {
 	s, store := listenerStores(t)
 	foreign := daemon.NewRuntimeRecord(s.Service, "", daemon.Endpoint{Network: daemon.NetworkTCP, Address: "localhost:8080"})

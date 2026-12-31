@@ -136,7 +136,7 @@ func (s ListenerStore) UpdateBackendURL(backendURL string) error {
 	if err != nil {
 		return err
 	}
-	if !rec.StartedAt.Equal(*start) {
+	if rec.Service != s.Service || !rec.StartedAt.Equal(*start) {
 		return nil
 	}
 	rec.Metadata["backend_url"] = backendURL
