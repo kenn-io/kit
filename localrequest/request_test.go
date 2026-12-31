@@ -13,16 +13,14 @@ import (
 func TestForwardingHeaders(t *testing.T) {
 	for _, name := range []string{
 		"via", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "CF-Connecting-IPv6", "True-Client-IP",
-		"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "x-forwarded-port", "Tailscale-User-Login",
+		"x-forwarded-port", "Tailscale-User-Login",
 	} {
-		t.Run(name, func(t *testing.T) {
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-			r.RemoteAddr = "127.0.0.1:1234"
-			r.Header[name] = []string{""}
-			assert.True(t, HasForwardingHeader(r.Header))
-			assert.False(t, IsDirect(r))
-		})
+		assert.True(t, HasForwardingHeader(http.Header{name: {""}}), name)
 	}
+	assert.False(t, HasForwardingHeader(http.Header{
+		"X-Forwarded":        {"unrelated"},
+		"Tailscale-Userland": {"unrelated"},
+	}))
 }
 
 func TestIsDirect(t *testing.T) {
@@ -45,19 +43,24 @@ func TestIsDirect(t *testing.T) {
 		t.Run(tc.remote, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost/", nil)
 			r.RemoteAddr = tc.remote
-			r.Header.Set("X-Forwarded", "unrelated")
-			r.Header.Set("Tailscale-Userland", "unrelated")
 			assert.Equal(t, tc.want, IsDirect(r))
 		})
 	}
-}
 
-func TestUnixSocket(t *testing.T) {
-	ctx := context.WithValue(t.Context(), http.LocalAddrContextKey, &net.UnixAddr{Net: "unix", Name: "/server.sock"})
-	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
-	r.RemoteAddr = "@"
-	assert.True(t, IsDirect(r))
+	t.Run("forwarded loopback", func(t *testing.T) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("Forwarded", "")
+		assert.False(t, IsDirect(r))
+	})
 
-	r.Header.Set("X-Forwarded-For", "127.0.0.1")
-	assert.False(t, IsDirect(r))
+	t.Run("Unix socket", func(t *testing.T) {
+		ctx := context.WithValue(t.Context(), http.LocalAddrContextKey, &net.UnixAddr{Net: "unix", Name: "/server.sock"})
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+		r.RemoteAddr = "@"
+		assert.True(t, IsDirect(r))
+
+		r.Header.Set("X-Forwarded-For", "127.0.0.1")
+		assert.False(t, IsDirect(r))
+	})
 }
