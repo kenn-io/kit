@@ -23,12 +23,6 @@
     ghActionsLock: 'v0.3.0',
   },
   osvVulnerabilityAlerts: true,
-  // Security fixes share one PR. They skip the wait, so they cannot ride in
-  // the routine ecosystem PRs below.
-  vulnerabilityAlerts: {
-    groupName: 'security fixes',
-    groupSlug: 'security-fixes',
-  },
 
   // Routine updates arrive as one PR per ecosystem, majors included.
   separateMajorMinor: false,
