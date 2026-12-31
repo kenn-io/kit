@@ -158,12 +158,12 @@ func BuildLexical(req LexicalRequest) (sqlquery.Query, error) {
 	args = append(args, req.CandidateLimit)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "SELECT %s FROM %s AS d CROSS JOIN (SELECT %s AS tsq) AS q WHERE %s @@ q.tsq",
+	fmt.Fprintf(&b, "SELECT %s FROM %s AS d CROSS JOIN (SELECT %s\n AS tsq) AS q WHERE %s @@ q.tsq",
 		strings.Join(projection, ", "), QuoteIdentifier(req.Mapping.SourceTable), querySQL, vector)
 	if predSQL != "" {
 		b.WriteString(" AND (")
 		b.WriteString(predSQL)
-		b.WriteString(")")
+		b.WriteString("\n)")
 	}
 	fmt.Fprintf(&b, " ORDER BY score DESC, doc_key ASC LIMIT $%d", n)
 	return sqlquery.Query{SQL: b.String(), Args: args}, nil

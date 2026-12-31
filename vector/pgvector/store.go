@@ -275,11 +275,11 @@ func (s *Store[K, G]) queryGenerationWithPredicateTx(ctx context.Context, tx *sq
 	if indexed {
 		if callerTx {
 			queryLiteral, _ := args[0].(string)
-			previousEF, previousIterative, err := readHNSWSettings(ctx, tx, postgres.QuoteIdentifier(s.ext), queryLiteral)
+			settings, err := readHNSWSettings(ctx, tx, postgres.QuoteIdentifier(s.ext), queryLiteral)
 			if err != nil {
 				return nil, false, err
 			}
-			defer func() { resultErr = restoreHNSW(ctx, tx, resultErr, previousEF, previousIterative) }()
+			defer func() { resultErr = restoreHNSW(ctx, tx, resultErr, settings.efSearch, settings.iterativeScan) }()
 		}
 		if _, err = tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL hnsw.ef_search = %d`, min(max(limit, 40), 1000))); err != nil {
 			return nil, false, err
@@ -526,7 +526,7 @@ func (s *Store[K, G]) candidateQuery(row generationRow, query vector.Vector, lim
 			return "", nil, fmt.Errorf("pgvector: source predicate has %d placeholders, but %d args", used, len(predicate.Args))
 		}
 		args = append(args, predicate.Args...)
-		predicateSQL = " AND (" + predicateSQL + ")"
+		predicateSQL = " AND (" + predicateSQL + "\n)"
 	}
 	limitArg := len(args) + 1
 	args = append(args, limit)

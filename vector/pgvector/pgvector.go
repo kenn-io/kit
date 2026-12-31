@@ -89,10 +89,11 @@ func extensionSchema(ctx context.Context, db *sql.DB, shared bool) (string, erro
 	return schema, nil
 }
 
-// supportedVersion accepts numeric three-part versions at or above 0.8.0.
+// supportedVersion accepts dot-separated numeric versions with at least three
+// parts at or above 0.8.0.
 func supportedVersion(version string) bool {
 	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
+	if len(parts) < 3 {
 		return false
 	}
 	var numbers [3]uint64
@@ -101,7 +102,9 @@ func supportedVersion(version string) bool {
 		if err != nil {
 			return false
 		}
-		numbers[i] = n
+		if i < len(numbers) {
+			numbers[i] = n
+		}
 	}
 	return numbers[0] > 0 || numbers[1] >= 8
 }

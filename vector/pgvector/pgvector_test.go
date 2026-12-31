@@ -33,6 +33,11 @@ func (*queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEnd
 
 func setupDB(t *testing.T) *sql.DB {
 	t.Helper()
+	return setupDBWithQueryMode(t, "")
+}
+
+func setupDBWithQueryMode(t *testing.T, mode string) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("KIT_POSTGRES_TEST_DSN")
 	if dsn == "" {
 		t.Skip("KIT_POSTGRES_TEST_DSN is not set")
@@ -53,6 +58,9 @@ func setupDB(t *testing.T) *sql.DB {
 	require.NoError(t, err)
 	q := u.Query()
 	q.Set("search_path", name)
+	if mode != "" {
+		q.Set("default_query_exec_mode", mode)
+	}
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("pgx", u.String())
 	require.NoError(t, err)
@@ -141,7 +149,7 @@ func TestQueryGenerationWithPredicateFiltersBeforeLimit(t *testing.T) {
 	require.NoError(t, store.SaveVectors(ctx, "a", 2, 7, []vector.ChunkVector{{Vector: vector.Vector{0, 1}}}))
 
 	hits, err := store.QueryGenerationWithPredicate(ctx, "a", vector.Vector{1, 0}, 1, sqlquery.Predicate{
-		SQL:  "d.project_id = ?",
+		SQL:  "d.project_id = ? -- caller's project",
 		Args: []any{int64(1)},
 	})
 	require.NoError(t, err)

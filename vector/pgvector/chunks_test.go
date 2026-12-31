@@ -517,4 +517,111 @@ func TestChunks(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("scan cap respects hnsw.max_scan_tuples", func(t *testing.T) {
+		db := setupDB(t)
+		ctx := t.Context()
+		_, err := db.ExecContext(ctx, `CREATE TABLE chunks (doc_key text NOT NULL, chunk_index integer NOT NULL, embedding public.halfvec(3))`)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `INSERT INTO chunks SELECT i::text, 0, format('[%s,%s,%s]', sin(i*0.91), cos(i*1.17), sin(i*0.23))::public.halfvec FROM generate_series(1,120) i`)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `CREATE INDEX chunks_hnsw_idx ON chunks USING hnsw (embedding public.halfvec_cosine_ops)`)
+		require.NoError(t, err)
+		chunks, err := pgvector.AttachChunks[string](ctx, db, "chunks")
+		require.NoError(t, err)
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, `SET LOCAL enable_seqscan=off; SELECT '[1,0,0]'::public.halfvec; SET LOCAL hnsw.max_scan_tuples=20`)
+		require.NoError(t, err)
+		page, err := chunks.SearchTx(ctx, tx, vector.Vector{1, 0.3, 0.1}, 100)
+		require.NoError(t, err)
+		assert.Equal(t, 20, page.ScanCap)
+		assert.Len(t, page.Hits, page.ScanCap)
+	})
+
+	t.Run("query exec modes", func(t *testing.T) {
+		type namedText string
+		type namedInt int64
+		for _, mode := range []string{"cache_statement", "cache_describe", "describe_exec", "exec", "simple_protocol"} {
+			t.Run(mode, func(t *testing.T) {
+				db := setupDBWithQueryMode(t, mode)
+				ctx := t.Context()
+				_, err := db.ExecContext(ctx, `CREATE TABLE text_chunks (doc_key text NOT NULL, chunk_index integer NOT NULL, embedding public.halfvec(2), PRIMARY KEY(doc_key, chunk_index))`)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `CREATE TABLE int_chunks (doc_key bigint NOT NULL, chunk_index bigint NOT NULL, embedding public.halfvec(2), PRIMARY KEY(doc_key, chunk_index))`)
+				require.NoError(t, err)
+
+				// Named string keys, special characters, clear, and empty key list.
+				textChunks, err := pgvector.AttachChunks[namedText](ctx, db, "text_chunks")
+				require.NoError(t, err)
+				tx, err := db.BeginTx(ctx, nil)
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				n, err := textChunks.ReplaceTx(ctx, tx, []namedText{"a", "", "NULL", `{x,"y"}`}, func(yield func(pgvector.Chunk[namedText], error) bool) {
+					for _, k := range []namedText{"a", "", "NULL", `{x,"y"}`} {
+						if !yield(pgvector.Chunk[namedText]{Doc: k, Vector: vector.Vector{1, 0}}, nil) {
+							return
+						}
+					}
+				})
+				require.NoError(t, err)
+				assert.Equal(t, 4, n)
+				n, err = textChunks.ReplaceTx(ctx, tx, []namedText{"a", "NULL"}, nil)
+				require.NoError(t, err)
+				assert.Zero(t, n)
+				n, err = textChunks.ReplaceTx(ctx, tx, []namedText{}, nil)
+				require.NoError(t, err)
+				assert.Zero(t, n)
+				page, err := textChunks.SearchTx(ctx, tx, vector.Vector{1, 0}, 10)
+				require.NoError(t, err)
+				require.Len(t, page.Hits, 2)
+				assert.Equal(t, []namedText{"", `{x,"y"}`}, []namedText{page.Hits[0].Doc, page.Hits[1].Doc})
+
+				// []byte keys on a text table must round-trip as text, not bytea hex.
+				byteChunks, err := pgvector.AttachChunks[any](ctx, db, "text_chunks")
+				require.NoError(t, err)
+				n, err = byteChunks.ReplaceTx(ctx, tx, []any{[]byte("b1"), "b2"}, func(yield func(pgvector.Chunk[any], error) bool) {
+					if !yield(pgvector.Chunk[any]{Doc: []byte("b1"), ChunkIndex: 0, Vector: vector.Vector{0, 1}}, nil) {
+						return
+					}
+					yield(pgvector.Chunk[any]{Doc: "b2", ChunkIndex: 0, Vector: vector.Vector{0, 1}}, nil)
+				})
+				require.NoError(t, err)
+				assert.Equal(t, 2, n)
+				var stored string
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT string_agg(doc_key, ',' ORDER BY doc_key) FROM text_chunks WHERE doc_key IN ('b1', 'b2')`).Scan(&stored))
+				assert.Equal(t, "b1,b2", stored)
+				_, err = byteChunks.ReplaceTx(ctx, tx, []any{[]byte("b1")}, nil)
+				require.NoError(t, err)
+				require.NoError(t, tx.QueryRowContext(ctx, `SELECT string_agg(doc_key, ',' ORDER BY doc_key) FROM text_chunks WHERE doc_key IN ('b1', 'b2')`).Scan(&stored))
+				assert.Equal(t, "b2", stored)
+				_, err = byteChunks.ReplaceTx(ctx, tx, []any{[]byte(nil)}, nil)
+				require.ErrorContains(t, err, "selected document key is null")
+
+				// Named integer keys, clear, and empty key list on a bigint table.
+				intChunks, err := pgvector.AttachChunks[namedInt](ctx, db, "int_chunks")
+				require.NoError(t, err)
+				n, err = intChunks.ReplaceTx(ctx, tx, []namedInt{10, 20}, func(yield func(pgvector.Chunk[namedInt], error) bool) {
+					if !yield(pgvector.Chunk[namedInt]{Doc: 10, ChunkIndex: 1, Vector: vector.Vector{1, 0}}, nil) {
+						return
+					}
+					yield(pgvector.Chunk[namedInt]{Doc: 20, ChunkIndex: 2, Vector: vector.Vector{0, 1}}, nil)
+				})
+				require.NoError(t, err)
+				assert.Equal(t, 2, n)
+				n, err = intChunks.ReplaceTx(ctx, tx, []namedInt{10}, nil)
+				require.NoError(t, err)
+				assert.Zero(t, n)
+				n, err = intChunks.ReplaceTx(ctx, tx, nil, nil)
+				require.NoError(t, err)
+				assert.Zero(t, n)
+				intPage, err := intChunks.SearchTx(ctx, tx, vector.Vector{0, 1}, 10)
+				require.NoError(t, err)
+				require.Len(t, intPage.Hits, 1)
+				assert.Equal(t, namedInt(20), intPage.Hits[0].Doc)
+				assert.Equal(t, 2, intPage.Hits[0].ChunkIndex)
+			})
+		}
+	})
 }
