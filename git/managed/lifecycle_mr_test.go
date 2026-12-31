@@ -1272,6 +1272,9 @@ func TestMergeRequestRepositoriesAcceptNormalizedHostedIdentity(t *testing.T) {
 		filepath.Join(missing, "Widget.git"), filepath.Join(missing, "widget.git"),
 	))
 	assert.False(t, mergeRequestRepositoriesEqual("file:srv/a.git", "file:srv/b.git"))
+	assert.False(t, mergeRequestRepositoriesEqual(
+		"file://server/share/Widget.git", "file://server/share/widget.git",
+	))
 	for _, rawURL := range []string{
 		"https://example.com:8443/Owner/Widget.git",
 		"ssh://[2001:db8::1]:2222/Owner/Widget.git",
@@ -1533,6 +1536,11 @@ func TestEnsureFetchRemoteReusesRemoteWithOtherCase(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "alice", name)
 	assert.False(t, added)
+
+	lifecycleGit(t, repo, "remote", "set-url", "alice", "github.com/Alice/Widget")
+	_, added, err = ensureFetchRemote(t.Context(), repo, "Alice", "https://github.com/alice/widget.git")
+	require.NoError(t, err)
+	assert.True(t, added, "a relative local path is another repository")
 }
 
 func TestEnsureFetchRemoteDoesNotMutateAfterConfigReadFailure(t *testing.T) {

@@ -457,11 +457,14 @@ func mergeRequestRepositoriesEqual(left, right string) bool {
 		}
 		return filepath.Clean(leftPath) == filepath.Clean(rightPath)
 	}
-	// Hosts ignore case in owner and repository names, and callers can pass
-	// an identity in lower case.
+	same := func(a, b string) bool { return a == b }
+	if gitremote.RemoteHost(left) != "" {
+		// Like ValidateRemoteIdentity: forges ignore case in repository names,
+		// and callers can pass an identity in lower case.
+		same = strings.EqualFold
+	}
 	leftIdentity := CloneURLIdentity(left)
-	return strings.EqualFold(leftIdentity, strings.TrimSpace(right)) ||
-		strings.EqualFold(leftIdentity, CloneURLIdentity(right))
+	return same(leftIdentity, strings.TrimSpace(right)) || same(leftIdentity, CloneURLIdentity(right))
 }
 
 func localClonePath(raw string) (string, bool) {
@@ -664,7 +667,8 @@ func ensureFetchRemote(
 		}
 		existingURL := strings.TrimSpace(string(existing))
 		if existingURL == cloneURL ||
-			mergeRequestRepositoriesEqual(existingURL, cloneURL) {
+			CloneURLIdentity(existingURL) == CloneURLIdentity(cloneURL) ||
+			gitremote.RemoteHost(existingURL) != "" && mergeRequestRepositoriesEqual(cloneURL, existingURL) {
 			return existingName, false, nil
 		}
 		candidate = fmt.Sprintf("%s-%d", preferredName, attempt)
