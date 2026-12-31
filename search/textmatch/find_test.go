@@ -84,6 +84,25 @@ func TestResume(t *testing.T) {
 	}
 }
 
+func TestFindASCIIRuns(t *testing.T) {
+	for _, n := range []int{1, 2, 3, 6, 7, 8, 757} {
+		prefix := strings.Repeat("x", n)
+		for _, tc := range []struct{ hit, query string }{
+			{"NEEDLE", "needle"},
+			{"ßEND", "send"},
+			{"CAFE\u0301", "café"},
+			{"A" + strings.Repeat("b", 600) + "C", "a" + strings.Repeat("B", 600) + "c"},
+		} {
+			text := prefix + tc.hit
+			start, end, resume := textmatch.Find(text+" more text", tc.query, false)
+			require.Equal(t, []int{n, len(text), len(text)}, []int{start, end, resume}, "prefix %d, hit %q", n, tc.hit)
+			start, _, resume = textmatch.Find(text, tc.query, false)
+			require.Equal(t, -1, start)
+			require.Equal(t, n, resume, "prefix %d, hit %q", n, tc.hit)
+		}
+	}
+}
+
 func TestFoldRunes(t *testing.T) {
 	for r := rune(0); r <= utf8.MaxRune; r++ {
 		s := string(r)
@@ -132,6 +151,9 @@ func BenchmarkFind(b *testing.B) {
 	for _, tc := range []struct{ name, text, frequent string }{
 		{"Varied", varied.String() + strings.Repeat(" ", size-varied.Len()), "о"},
 		{"Repeated", strings.Repeat(line, size/len(line)) + strings.Repeat(" ", size%len(line)), "о"},
+		{"ASCII1", strings.Repeat("E", 32768), "e"},
+		{"ASCII2", strings.Repeat("1E", 32768/2), "e"},
+		{"ASCII20", strings.Repeat("1234567890123456789E", 32768/20), "e"},
 		{"English", "Search through the latest messages in this conversation.", "e"},
 		{"Russian", "В журнале нет новых сообщений.", "о"},
 	} {

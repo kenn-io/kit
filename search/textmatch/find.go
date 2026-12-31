@@ -22,33 +22,64 @@ func Find(text, query string, atEOF bool) (start, end, resume int) {
 		return -1, 0, len(text)
 	}
 	fold := cases.Fold()
+	// For long queries, avoid repeatedly searching a query-sized overlap.
+	maxWindow := max(512, len(needle))
+	// Start with two letters and one byte of lookahead, then double on misses.
+	limit := 3
 	tail := make([]byte, 0, 64)
 	// Each folded byte points back to the start of its source segment.
 	origins := make([]int, 0, 64)
 	pos := 0
 	for pos < len(text) {
-		part, n := next(text[pos:], atEOF, fold)
-		if n == 0 {
-			break
+		before := len(tail)
+		rest := text[pos:]
+		window := rest[:min(len(rest), limit)]
+		run := asciiRun(window, atEOF && len(window) == len(rest))
+		if run > 0 {
+			if run == limit-1 {
+				limit = min(2*limit, maxWindow)
+			}
+			tail = append(tail, rest[:run]...)
+			added := tail[before:]
+			for i, b := range added {
+				added[i] = lowerASCII(b)
+			}
+			pos += run
+		} else {
+			part, n := next(rest, atEOF, fold)
+			if n == 0 {
+				break
+			}
+			tail = append(tail, part...)
+			for range len(part) {
+				origins = append(origins, pos)
+			}
+			pos += n
 		}
-		tail = append(tail, part...)
-		for range len(part) {
-			origins = append(origins, pos)
-		}
-		pos += n
-		// Only a match ending in the new part hasn't been searched for.
-		from := max(0, len(tail)-len(part)-len(needle)+1)
+		// Only matches ending in the new bytes haven't been searched for.
+		from := max(0, before-len(needle)+1)
 		if i := bytes.Index(tail[from:], needle); i >= 0 {
-			return origins[from+i], pos, pos
+			hit := from + i
+			end = pos
+			if run > 0 {
+				// Each trailing ASCII byte corresponds to one input byte.
+				end -= len(tail) - (hit + len(needle))
+				if hit >= before {
+					return end - len(needle), end, end
+				}
+			}
+			return origins[hit], end, end
 		}
 		// Trimming at twice the query's length copies each byte at most once.
-		if len(tail) < 2*len(needle) {
-			continue
+		if len(tail) >= 2*len(needle) {
+			drop := len(tail) - len(needle) + 1
+			tail = tail[:copy(tail, tail[drop:])]
+			origins = origins[:copy(origins, origins[min(drop, len(origins)):])]
 		}
-		// Only a suffix shorter than the query can still match.
-		drop := len(tail) - len(needle) + 1
-		tail = tail[:copy(tail, tail[drop:])]
-		origins = origins[:copy(origins, origins[drop:])]
+		// Only record offsets for ASCII bytes that survived trimming.
+		for i := pos - (len(tail) - len(origins)); i < pos; i++ {
+			origins = append(origins, i)
+		}
 	}
 	for i := range tail {
 		if bytes.HasPrefix(needle, tail[i:]) {

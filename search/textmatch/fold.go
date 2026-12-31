@@ -23,7 +23,7 @@ func Fold(text string) string {
 	out.Grow(len(text))
 	fold := cases.Fold()
 	for len(text) > 0 {
-		if n := asciiRun(text); n > 0 {
+		if n := asciiRun(text, true); n > 0 {
 			writeASCII(&out, text[:n])
 			text = text[n:]
 			continue
@@ -36,17 +36,24 @@ func Fold(text string) string {
 }
 
 // asciiRun returns the length of the leading ASCII bytes that only need
-// lowercasing. It excludes the last one before non-ASCII, which an accent can
-// join.
-func asciiRun(s string) int {
+// lowercasing. Leave the last byte for a possible accent unless we know
+// what follows it or have reached EOF.
+func asciiRun(s string, atEOF bool) int {
 	n := 0
 	for n < len(s) && s[n] < utf8.RuneSelf {
 		n++
 	}
-	if n > 0 && n < len(s) {
+	if n > 0 && (n < len(s) || !atEOF) {
 		n--
 	}
 	return n
+}
+
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + 'a' - 'A'
+	}
+	return b
 }
 
 // writeASCII writes s, which is all ASCII, in lowercase. It copies the bytes
@@ -54,11 +61,11 @@ func asciiRun(s string) int {
 func writeASCII(out *strings.Builder, s string) {
 	start := 0
 	for i := range len(s) {
-		if s[i] >= 'A' && s[i] <= 'Z' {
+		if lower := lowerASCII(s[i]); lower != s[i] {
 			if i > start {
 				out.WriteString(s[start:i])
 			}
-			out.WriteByte(s[i] + 'a' - 'A')
+			out.WriteByte(lower)
 			start = i + 1
 		}
 	}
@@ -105,8 +112,8 @@ func next(s string, eof bool, fold cases.Caser) (string, int) {
 }
 
 func ascii(s string) string {
-	if s[0] >= 'A' && s[0] <= 'Z' {
-		i := s[0] - 'A'
+	if lower := lowerASCII(s[0]); lower != s[0] {
+		i := lower - 'a'
 		return "abcdefghijklmnopqrstuvwxyz"[i : i+1]
 	}
 	return s[:1]
