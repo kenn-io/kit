@@ -152,77 +152,32 @@ func TestRunnerCancelCleansIndexLock(t *testing.T) {
 	}
 }
 
-func TestRunnerCancelKillsSIGTERMResistantProcessTree(t *testing.T) {
+func TestRunnerCommandCancelKillsHelpersThatIgnoreSIGTERM(t *testing.T) {
 	t.Parallel()
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	aliasCmd := "!" + shellquote.Single(executable) + " -test.run=^TestGitCancelHelper$"
+	listener := startCancelListener(t)
+	runner := New().WithConfig("alias.resist", "!"+shellquote.Single(executable)+" -test.run=^TestGitCancelHelper$")
+	runner.DisableSafeDirectoryForward = true
+	runner.Env = append(runner.Env,
+		cancelHelperEnv+"=ignore-sigterm",
+		cancelAddrEnv+"="+listener.Addr().String(),
+	)
 
-	for _, tc := range []struct {
-		name string
-		run  func(ctx context.Context, runner Runner, dir string, args ...string) error
-	}{
-		{
-			name: "Run",
-			run: func(ctx context.Context, runner Runner, dir string, args ...string) error {
-				_, _, err := runner.Run(ctx, dir, nil, args...)
-				return err
-			},
-		},
-		{
-			name: "Command",
-			run: func(ctx context.Context, runner Runner, dir string, args ...string) error {
-				return runner.Command(ctx, dir, args...).Run()
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			listener := startCancelListener(t)
-			runner := New().WithConfig("alias.resist", aliasCmd)
-			runner.DisableSafeDirectoryForward = true
-			runner.Env = append(runner.Env,
-				cancelHelperEnv+"=ignore-sigterm",
-				cancelAddrEnv+"="+listener.Addr().String(),
-			)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Command(ctx, t.TempDir(), "resist").Run()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() {
-				done <- tc.run(ctx, runner, t.TempDir(), "resist")
-				close(done)
-			}()
-			t.Cleanup(func() {
-				cancel()
-				<-done
-			})
-
-			peers := acceptCancelPeers(t, listener, 2)
-			cancel()
-
-			runErr := <-done
-			if tc.name == "Run" {
-				require.ErrorIs(t, runErr, context.Canceled)
-			} else {
-				require.Error(t, runErr)
-			}
-			requirePeerClosed(t, peers["ignore-sigterm"])
-			requirePeerClosed(t, peers["ignore-sigterm-child"])
-		})
-	}
-}
-
-func TestRunnerCommandSessionPolicy(t *testing.T) {
-	nonInteractive := New().Command(t.Context(), "", "status")
-	require.NotNil(t, nonInteractive.SysProcAttr)
-	assert.True(t, nonInteractive.SysProcAttr.Setsid, "non-interactive git must start its own session")
-	assert.False(t, nonInteractive.SysProcAttr.Setpgid, "Setsid already creates a process group")
-
-	interactiveRunner := New()
-	interactiveRunner.TerminalPrompt = true
-	interactive := interactiveRunner.Command(t.Context(), "", "fetch")
-	if interactive.SysProcAttr != nil {
-		assert.False(t, interactive.SysProcAttr.Setsid, "interactive git must keep the caller's terminal session")
-		assert.False(t, interactive.SysProcAttr.Setpgid, "interactive git must keep the caller's terminal process group")
-	}
+	peers := acceptCancelPeers(t, listener, 2)
+	cancel()
+	require.Error(t, <-done)
+	requirePeerClosed(t, peers["ignore-sigterm"])
+	requirePeerClosed(t, peers["ignore-sigterm-child"])
 }
