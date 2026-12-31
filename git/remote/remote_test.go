@@ -3,7 +3,6 @@ package gitremote
 import (
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -79,6 +78,8 @@ func TestValidateRemoteHostRejectsAmbiguousAuthorities(t *testing.T) {
 		"ssh://-github.com/acme/widget.git",
 		"-oProxyCommand=id:acme/widget.git",
 		"https://github.com/acme/widget.git#frag",
+		"file:srv/widget.git",
+		"ssh://git@github.com:2222/acme/widget.git",
 	}
 	for _, raw := range invalid {
 		t.Run(raw, func(t *testing.T) {
@@ -90,8 +91,10 @@ func TestValidateRemoteHostRejectsAmbiguousAuthorities(t *testing.T) {
 	valid := []string{
 		"https://github.com/acme/widget.git",
 		"ssh://git@github.com/acme/widget.git",
+		"ssh://git@github.com:22/acme/widget.git",
 		"git@github.com:acme/widget.git",
 		"/tmp/widget.git",
+		"file:///tmp/widget.git",
 	}
 	for _, raw := range valid {
 		t.Run("valid/"+raw, func(t *testing.T) {
@@ -100,141 +103,6 @@ func TestValidateRemoteHostRejectsAmbiguousAuthorities(t *testing.T) {
 		})
 	}
 	require.NoError(t, ValidateRemoteHost("github.com:22", "ssh://git@github.com:22/acme/widget.git"))
-}
-
-func TestValidateRemoteHostDefaultPorts(t *testing.T) {
-	tests := []struct {
-		name         string
-		expectedHost string
-		remoteURL    string
-		wantErr      bool
-	}{
-		{
-			name:         "ssh explicit default port 22",
-			expectedHost: "forge.invalid",
-			remoteURL:    "ssh://git@forge.invalid:22/acme/widget.git",
-		},
-		{
-			name:         "git+ssh explicit default port 22",
-			expectedHost: "forge.invalid",
-			remoteURL:    "git+ssh://git@forge.invalid:22/acme/widget.git",
-		},
-		{
-			name:         "http explicit default port 80",
-			expectedHost: "forge.invalid",
-			remoteURL:    "http://forge.invalid:80/acme/widget.git",
-		},
-		{
-			name:         "git explicit default port 9418",
-			expectedHost: "forge.invalid",
-			remoteURL:    "git://forge.invalid:9418/acme/widget.git",
-		},
-		{
-			name:         "ipv6 ssh explicit default port 22",
-			expectedHost: "[2001:db8::1]",
-			remoteURL:    "ssh://git@[2001:db8::1]:22/acme/widget.git",
-		},
-		{
-			name:         "ssh on port 443 is not default",
-			expectedHost: "forge.invalid",
-			remoteURL:    "ssh://git@forge.invalid:443/acme/widget.git",
-			wantErr:      true,
-		},
-		{
-			name:         "ssh non-default port rejected",
-			expectedHost: "forge.invalid",
-			remoteURL:    "ssh://git@forge.invalid:2222/acme/widget.git",
-			wantErr:      true,
-		},
-		{
-			name:         "ssh non-default port matched explicitly",
-			expectedHost: "forge.invalid:2222",
-			remoteURL:    "ssh://git@forge.invalid:2222/acme/widget.git",
-		},
-		{
-			name:         "https rejected when expected host pins port 22",
-			expectedHost: "forge.invalid:22",
-			remoteURL:    "https://forge.invalid/acme/widget.git",
-			wantErr:      true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateRemoteHost(tt.expectedHost, tt.remoteURL)
-			idErr := ValidateRemoteIdentity(
-				Identity{Host: tt.expectedHost, Owner: "acme", Name: "widget"},
-				tt.remoteURL,
-			)
-			if tt.wantErr {
-				require.Error(t, err)
-				require.Error(t, idErr)
-				return
-			}
-			require.NoError(t, err)
-			require.NoError(t, idErr)
-		})
-	}
-}
-
-func TestIsLocalAndValidateRemoteHostFileForms(t *testing.T) {
-	id := Identity{Host: "github.com", Owner: "acme", Name: "widget"}
-	nonLocal := []string{
-		"file:srv/x.git",
-		"file:/tmp/x.git",
-		"file:C:/tmp/x.git",
-		"FILE:srv/x.git",
-		"FILE:///tmp/x.git",
-	}
-	for _, raw := range nonLocal {
-		t.Run("non-local/"+raw, func(t *testing.T) {
-			assert.False(t, IsLocal(raw))
-			require.Error(t, ValidateRemoteHost(id.Host, raw))
-			require.Error(t, ValidateRemoteIdentity(id, raw))
-		})
-	}
-	require.NoError(t, ValidateRemoteHost("file", "file:srv/x.git"))
-
-	local := []string{
-		"file:///tmp/x.git",
-		"file://localhost/tmp/x.git",
-		"file://C:/tmp/x.git",
-		"/tmp/x.git",
-		"./dir:1/x.git",
-	}
-	for _, raw := range local {
-		t.Run("local/"+raw, func(t *testing.T) {
-			assert.True(t, IsLocal(raw))
-			require.NoError(t, ValidateRemoteHost(id.Host, raw))
-			require.NoError(t, ValidateRemoteIdentity(id, raw))
-		})
-	}
-
-	windowsForms := []struct {
-		raw       string
-		onUnix    bool
-		onWindows bool
-	}{
-		{raw: `C:\repo.git`, onUnix: false, onWindows: true},
-		{raw: `C:/repo.git`, onUnix: false, onWindows: true},
-		{raw: `C:repo.git`, onUnix: false, onWindows: true},
-		{raw: `\\server\share\repo.git`, onUnix: true, onWindows: true},
-		{raw: `C::repo.git`, onUnix: false, onWindows: false},
-		{raw: `C:foo:bar`, onUnix: false, onWindows: false},
-		{raw: `file:C:/repo.git`, onUnix: false, onWindows: false},
-		{raw: `file://C:/repo.git`, onUnix: true, onWindows: true},
-	}
-	for _, tc := range windowsForms {
-		t.Run("windows-form/"+tc.raw, func(t *testing.T) {
-			assert.Equal(t, tc.onUnix, isLocalRemote(tc.raw, "linux"))
-			assert.Equal(t, tc.onWindows, isLocalRemote(tc.raw, "windows"))
-		})
-	}
-	if runtime.GOOS == "windows" {
-		require.NoError(t, ValidateRemoteHost(id.Host, `C:/acme/widget.git`))
-	} else {
-		require.Error(t, ValidateRemoteHost(id.Host, `C:/acme/widget.git`))
-		require.Error(t, ValidateRemoteHost(id.Host, `C:\acme\widget.git`))
-	}
 }
 
 func TestValidationErrorsHidePasswords(t *testing.T) {

@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/internal/redact"
@@ -111,11 +110,12 @@ func ValidateRemoteHost(expectedHost, remoteURL string) error {
 	if err := validateRemoteURLSyntax(remoteURL); err != nil {
 		return err
 	}
-	actualHost, defPort := remoteHostAndDefaultPort(remoteURL)
+	actualHost := RemoteHost(remoteURL)
 	if actualHost == "" {
 		return nil
 	}
-	if actualHost != normalizeHostForDefaultPort(expectedHost, defPort) {
+	expected := NormalizeHost(expectedHost)
+	if NormalizeHost(actualHost) != expected && cloneURLHost(remoteURL) != expected {
 		// The parsed host can be part of a password, so name the masked URL.
 		return fmt.Errorf("clone remote %q does not match configured platform host %q", redact.URL(remoteURL), expectedHost)
 	}
@@ -124,14 +124,11 @@ func ValidateRemoteHost(expectedHost, remoteURL string) error {
 
 func validateRemoteURLSyntax(remoteURL string) error {
 	remoteURL = strings.TrimSpace(remoteURL)
-	if remoteURL == "" {
+	if remoteURL == "" || IsLocal(remoteURL) {
 		return nil
 	}
 	if strings.ContainsAny(remoteURL, "\r\n\x00") {
 		return fmt.Errorf("remote URL %q contains a control character", redact.URL(remoteURL))
-	}
-	if IsLocal(remoteURL) {
-		return nil
 	}
 	if scheme, rest, ok := strings.Cut(remoteURL, "://"); ok {
 		if strings.ContainsRune(remoteURL, '#') {
@@ -239,32 +236,15 @@ func CloneURLIdentity(remoteURL string) string {
 }
 
 func cloneURLHost(remoteURL string) string {
-	host, _ := remoteHostAndDefaultPort(remoteURL)
-	return host
-}
-
-func remoteHostAndDefaultPort(remoteURL string) (host, defPort string) {
-	remoteURL = strings.TrimSpace(remoteURL)
-	if remoteURL == "" || IsLocal(remoteURL) {
-		return "", ""
-	}
 	if parsed, err := url.Parse(remoteURL); err == nil && parsed.Host != "" {
-		defPort = defaultPort(parsed.Scheme)
-		return normalizeHostForDefaultPort(parsed.Host, defPort), defPort
-	}
-	return NormalizeHost(RemoteHost(remoteURL)), "443"
-}
-
-func normalizeHostForDefaultPort(host, defPort string) string {
-	host = strings.TrimSpace(host)
-	if h, p, err := net.SplitHostPort(host); err == nil {
-		h = strings.ToLower(h)
-		if p == "" || (defPort != "" && p == defPort) {
-			return h
+		host := strings.ToLower(parsed.Hostname())
+		port := parsed.Port()
+		if port == "" || port == defaultPort(parsed.Scheme) {
+			return host
 		}
-		return net.JoinHostPort(h, p)
+		return net.JoinHostPort(host, port)
 	}
-	return strings.ToLower(strings.Trim(host, "[]"))
+	return NormalizeHost(RemoteHost(remoteURL))
 }
 
 func defaultPort(scheme string) string {
@@ -282,49 +262,32 @@ func defaultPort(scheme string) string {
 	}
 }
 
-// IsLocal reports whether remoteURL is a local filesystem remote under Git's
-// transport rules: file:// URLs, paths without a colon before the first slash,
-// and (on Windows) DOS drive-letter paths without a second colon.
+// IsLocal reports whether remoteURL is a local filesystem remote.
 func IsLocal(remoteURL string) bool {
-	return isLocalRemote(remoteURL, runtime.GOOS)
+	if filepath.VolumeName(remoteURL) != "" || isWindowsDrivePath(remoteURL) {
+		return true
+	}
+	// Git connects over SSH to a host named "file" when the slashes are missing.
+	scheme, _, ok := strings.Cut(remoteURL, "://")
+	return ok && strings.EqualFold(scheme, "file")
 }
 
-func isLocalRemote(remoteURL, goos string) bool {
-	remoteURL = strings.TrimSpace(remoteURL)
-	if remoteURL == "" {
-		return false
-	}
-	if strings.HasPrefix(remoteURL, "file://") {
-		return true
-	}
-	if strings.Contains(remoteURL, "://") {
-		return false
-	}
-	colon := strings.IndexByte(remoteURL, ':')
-	if colon < 0 {
-		return true
-	}
-	if slash := strings.IndexByte(remoteURL, '/'); slash >= 0 && slash < colon {
-		return true
-	}
-	if goos == "windows" {
-		return isWindowsDriveRemote(remoteURL)
-	}
-	return false
-}
-
-func isWindowsDriveRemote(value string) bool {
-	if len(value) < 2 || value[1] != ':' {
+func isWindowsDrivePath(value string) bool {
+	if len(value) < 3 || value[1] != ':' {
 		return false
 	}
 	drive := value[0]
 	if (drive < 'A' || drive > 'Z') && (drive < 'a' || drive > 'z') {
 		return false
 	}
-	return !strings.ContainsAny(value[2:], `:<>|"?*`)
+	return value[2] == '\\' || value[2] == '/'
 }
 
 // NormalizeHost lowercases host, trims IPv6 brackets, and removes :443.
 func NormalizeHost(host string) string {
-	return normalizeHostForDefaultPort(host, "443")
+	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if before, ok := strings.CutSuffix(host, ":443"); ok {
+		return before
+	}
+	return host
 }

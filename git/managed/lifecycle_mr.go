@@ -457,28 +457,11 @@ func mergeRequestRepositoriesEqual(left, right string) bool {
 		}
 		return filepath.Clean(leftPath) == filepath.Clean(rightPath)
 	}
-	left = strings.TrimSpace(left)
-	right = strings.TrimSpace(right)
-	leftHosted := isHostedCloneURL(left)
-	rightHosted := isHostedCloneURL(right)
-	if !leftHosted && !rightHosted {
-		return left == right
-	}
+	// Hosts ignore case in owner and repository names, and callers can pass
+	// an identity in lower case.
 	leftIdentity := CloneURLIdentity(left)
-	if leftHosted && strings.EqualFold(leftIdentity, right) {
-		return true
-	}
-	rightIdentity := CloneURLIdentity(right)
-	if rightHosted && strings.EqualFold(left, rightIdentity) {
-		return true
-	}
-	return leftHosted && rightHosted &&
-		strings.EqualFold(leftIdentity, rightIdentity)
-}
-
-func isHostedCloneURL(rawURL string) bool {
-	return gitremote.RemoteHost(rawURL) != "" &&
-		gitremote.RemoteRepoPath(rawURL) != ""
+	return strings.EqualFold(leftIdentity, strings.TrimSpace(right)) ||
+		strings.EqualFold(leftIdentity, CloneURLIdentity(right))
 }
 
 func localClonePath(raw string) (string, bool) {
@@ -486,16 +469,15 @@ func localClonePath(raw string) (string, bool) {
 	if value == "" {
 		return "", false
 	}
-	if strings.HasPrefix(value, "file://") {
-		if parsed, err := url.Parse(value); err == nil &&
-			(parsed.Host == "" || strings.EqualFold(parsed.Host, "localhost")) {
-			path := parsed.Path
-			if runtime.GOOS == "windows" && len(path) >= 3 &&
-				path[0] == '/' && path[2] == ':' {
-				path = path[1:]
-			}
-			return filepath.FromSlash(path), true
+	if parsed, err := url.Parse(value); err == nil &&
+		strings.EqualFold(parsed.Scheme, "file") && gitremote.IsLocal(value) &&
+		(parsed.Host == "" || strings.EqualFold(parsed.Host, "localhost")) {
+		path := parsed.Path
+		if runtime.GOOS == "windows" && len(path) >= 3 &&
+			path[0] == '/' && path[2] == ':' {
+			path = path[1:]
 		}
+		return filepath.FromSlash(path), true
 	}
 	if filepath.IsAbs(value) {
 		return filepath.Clean(value), true
