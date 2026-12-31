@@ -22,9 +22,12 @@ specific application or forge workflow.
 - `gitrepo.MainRoot` and `gitrepo.HooksPath` need Git 2.31.0+ for
   `rev-parse --path-format`. Older versions echo that option and print relative
   paths, so check that the answers are absolute.
-- Cancel the whole child process tree for non-interactive Git commands, and
-  bound pipe draining after cancellation. Interactive Unix Git must stay in
-  the caller's terminal process group.
+- Cancel the whole child process tree for non-interactive Git commands, sending
+  SIGTERM before SIGKILL on Unix so Git can remove lock files, and bound pipe
+  draining after cancellation. Detach non-interactive Unix Git from the
+  controlling terminal with a new session so helpers like SSH fail instead of
+  stopping on SIGTTIN; interactive Unix Git must stay in the caller's terminal
+  process group.
 - Return Git failures with captured stderr. Do not hide Git's message behind a
   generic error.
 - Keep remote and clone-path parsing in `gitremote`; do not duplicate it in
