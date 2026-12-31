@@ -12,6 +12,43 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.exe")
+	dst := filepath.Join(dir, "tool[1].exe")
+	require.NoError(t, os.WriteFile(src, []byte("new"), 0o755))
+	require.NoError(t, os.WriteFile(dst, []byte("original"), 0o755))
+	backup := func() string {
+		f, err := os.CreateTemp(dir, ".tool[1].exe.*.old")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		return f.Name()
+	}
+	stale := backup()
+	locked := backup()
+	reader, err := os.Open(locked)
+	require.NoError(t, err)
+	defer func() { _ = reader.Close() }()
+
+	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.123.new", ".tool[1].exe.extra.123.old"}
+	for _, name := range keep {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+	}
+	subdir := filepath.Join(dir, ".tool[1].exe.123.old")
+	require.NoError(t, os.Mkdir(subdir, 0o700))
+
+	require.NoError(t, InstallBinary(src, dst))
+	assert.NoFileExists(t, stale)
+	assert.FileExists(t, locked)
+	require.NoError(t, reader.Close())
+	require.NoError(t, InstallBinary(src, dst))
+	assert.NoFileExists(t, locked)
+	for _, name := range keep {
+		assert.FileExists(t, filepath.Join(dir, name))
+	}
+	assert.DirExists(t, subdir)
+}
+
 func TestInstallBinaryBackupSharingViolationPersists(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()

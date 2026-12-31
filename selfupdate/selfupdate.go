@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -504,7 +505,10 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 
 	movedAside := false
 	backupPath := ""
+	var earlierBackups []string
 	if runtime.GOOS == "windows" {
+		// Don't sweep a later install's rollback file after publishing ours.
+		earlierBackups = windowsBackups(dstDir, dstBase)
 		backupFile, err := os.CreateTemp(dstDir, "."+dstBase+".*.old")
 		if err != nil {
 			return fmt.Errorf("backup: %w", err)
@@ -536,8 +540,33 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 	installed = true
 	if backupPath != "" {
 		_ = os.Remove(backupPath)
+		// Windows keeps running executables locked. Retry on the next install.
+		for _, path := range earlierBackups {
+			_ = os.Remove(path)
+		}
 	}
 	return nil
+}
+
+func windowsBackups(dir, base string) []string {
+	entries, _ := os.ReadDir(dir)
+	var paths []string
+	for _, entry := range entries {
+		name, ok := strings.CutPrefix(entry.Name(), "."+base+".")
+		if !ok || !entry.Type().IsRegular() {
+			continue
+		}
+		token, ok := strings.CutSuffix(name, ".old")
+		if !ok {
+			continue
+		}
+		// CreateTemp inserts a decimal uint32 in place of the star.
+		n, err := strconv.ParseUint(token, 10, 32)
+		if err == nil && strconv.FormatUint(n, 10) == token {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return paths
 }
 
 // ExtractTarGz extracts a .tar.gz archive into destDir and rejects entries
