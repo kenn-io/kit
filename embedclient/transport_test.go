@@ -16,35 +16,18 @@ import (
 	"go.kenn.io/kit/internal/httptransporttest"
 )
 
-func TestEmbedCustomDefaultAndCallerTransport(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, map[string]any{
-			"data": []map[string]any{{"index": 0, "embedding": []float64{1, 0}}},
-		})
-	}))
-	t.Cleanup(server.Close)
+func TestEmbedUsesCustomDefaultTransport(t *testing.T) {
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
 	customErr := errors.New("custom transport")
 	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, customErr
 	})
-	opts := embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: server.URL}}
+	opts := embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: "https://example.com"}}
 	client, err := embedclient.New(opts)
 	require.NoError(t, err)
 	_, err = client.Embed(t.Context(), oneText())
 	require.ErrorIs(t, err, customErr)
-
-	tr := server.Client().Transport.(*http.Transport)
-	tr.HTTP2 = &http.HTTP2Config{PingTimeout: time.Minute}
-	opts.HTTP = server.Client()
-	client, err = embedclient.New(opts)
-	require.NoError(t, err)
-	_, err = client.Embed(t.Context(), oneText())
-	require.NoError(t, err)
-	assert.Same(t, tr, opts.HTTP.Transport)
-	assert.Zero(t, tr.HTTP2.SendPingTimeout)
-	assert.Equal(t, time.Minute, tr.HTTP2.PingTimeout)
 }
 
 func TestEmbedReplacesSilentHTTP2Connection(t *testing.T) {

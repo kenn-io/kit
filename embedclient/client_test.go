@@ -240,18 +240,23 @@ func TestEmbedUsesCallerClientWithoutMutatingIt(t *testing.T) {
 		})
 	}))
 	t.Cleanup(srv.Close)
-	owned := &http.Client{Timeout: 5 * time.Second}
-	client, err := embedclient.New(embedclient.Options{
-		Model:      unitModel(),
-		Deployment: embedconfig.Deployment{BaseURL: srv.URL},
-		APIKey:     "resolved-key",
-		HTTP:       owned,
-	})
-	require.NoError(t, err)
-	_, err = client.Embed(t.Context(), oneText())
-	require.NoError(t, err)
-	assert.Nil(t, owned.Transport)
-	assert.Equal(t, 5*time.Second, owned.Timeout)
+	tr := srv.Client().Transport.(*http.Transport)
+	tr.HTTP2 = &http.HTTP2Config{PingTimeout: time.Minute}
+	for _, transport := range []http.RoundTripper{nil, tr} {
+		owned := &http.Client{Timeout: 5 * time.Second, Transport: transport}
+		client, err := embedclient.New(embedclient.Options{
+			Model:      unitModel(),
+			Deployment: embedconfig.Deployment{BaseURL: srv.URL},
+			APIKey:     "resolved-key",
+			HTTP:       owned,
+		})
+		require.NoError(t, err)
+		_, err = client.Embed(t.Context(), oneText())
+		require.NoError(t, err)
+		assert.Equal(t, transport, owned.Transport)
+		assert.Equal(t, 5*time.Second, owned.Timeout)
+	}
+	assert.Zero(t, tr.HTTP2.SendPingTimeout)
 }
 
 func TestEmbedRefusesCrossOriginRedirect(t *testing.T) {
