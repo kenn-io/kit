@@ -2,7 +2,6 @@ package installscript_test
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,6 +82,27 @@ func TestPowerShellUserPathRegistry(t *testing.T) {
 					wantAdded: true,
 				},
 				{
+					name: "keeps an empty REG_SZ",
+					setup: func(t *testing.T, k registry.Key, _ string) {
+						t.Helper()
+						require.NoError(t, k.SetStringValue("Path", ""))
+					},
+					wantValue: func(dir string) string { return dir },
+					wantType:  registry.SZ,
+					wantAdded: true,
+				},
+				{
+					name: "reads a REG_SZ entry literally",
+					setup: func(t *testing.T, k registry.Key, dir string) {
+						t.Helper()
+						t.Setenv("SAMPLE_TEST_DIR", dir)
+						require.NoError(t, k.SetStringValue("Path", `%SAMPLE_TEST_DIR%`))
+					},
+					wantValue: func(dir string) string { return `%SAMPLE_TEST_DIR%;` + dir },
+					wantType:  registry.SZ,
+					wantAdded: true,
+				},
+				{
 					name:      "handles missing Path",
 					setup:     func(*testing.T, registry.Key, string) {},
 					wantValue: func(dir string) string { return dir },
@@ -117,10 +137,7 @@ func TestPowerShellUserPathRegistry(t *testing.T) {
 					t.Setenv("SAMPLE_NO_MODIFY_PATH", "")
 					t.Setenv("NVM_HOME", filepath.Join(f.home, "nvm"))
 
-					var id [8]byte
-					_, err := rand.Read(id[:])
-					require.NoError(t, err)
-					subkey := `Software\kenn-kit-installscript-test-` + hex.EncodeToString(id[:])
+					subkey := `Software\kenn-kit-installscript-test-` + rand.Text()
 					k, _, err := registry.CreateKey(registry.CURRENT_USER, subkey, registry.ALL_ACCESS)
 					require.NoError(t, err)
 					t.Cleanup(func() {
@@ -152,6 +169,27 @@ func TestPowerShellUserPathRegistry(t *testing.T) {
 					assert.Equal(t, tc.wantValue(dir), gotVal)
 				})
 			}
+		})
+	}
+}
+
+func TestPowerShellNamesOlderCopy(t *testing.T) {
+	for _, older := range []string{"sample.exe", "sample.cmd"} {
+		t.Run(older, func(t *testing.T) {
+			f := fixture(t, "windows")
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, older), nil, 0o600))
+			path := os.Getenv("PATH")
+
+			t.Setenv("PATH", filepath.Dir(f.target)+";"+dir+";"+path)
+			out, err := powershell(t, renderPowerShell(t, sample)).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.NotContains(t, string(out), "earlier in PATH")
+
+			t.Setenv("PATH", dir+";"+filepath.Dir(f.target)+";"+path)
+			out, err = powershell(t, renderPowerShell(t, sample)).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.Contains(t, string(out), filepath.Join(dir, older)+" is earlier in PATH")
 		})
 	}
 }

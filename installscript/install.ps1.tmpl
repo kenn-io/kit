@@ -80,10 +80,17 @@ function Install-{{.Name}} {
         # GetEnvironmentVariable would replace %VARIABLES% with fixed folders.
         $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
         try {
-            $currentPath = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-            $kind = if ($currentPath) { $key.GetValueKind('Path') } else { 'ExpandString' }
+            $currentPath = ''
+            $kind = 'ExpandString'
+            if ($key.GetValueNames() -contains 'Path') {
+                $currentPath = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+                # Never write over a value that could not be read.
+                if ($null -eq $currentPath) { throw 'Cannot read your Path from the registry.' }
+                $kind = $key.GetValueKind('Path')
+            }
+            $expanded = if ($kind -eq 'ExpandString') { [Environment]::ExpandEnvironmentVariables($currentPath) } else { $currentPath }
             $normalized = $Directory.TrimEnd('\', '/')
-            $present = [Environment]::ExpandEnvironmentVariables($currentPath) -split ';' | Where-Object {
+            $present = $expanded -split ';' | Where-Object {
                 $_.TrimEnd('\', '/') -ieq $normalized
             }
             if ($present) { return $false }
@@ -93,36 +100,11 @@ function Install-{{.Name}} {
         } finally {
             $key.Dispose()
         }
-        # Removing a user variable tells running programs that the environment changed.
-        [Environment]::SetEnvironmentVariable('{{.Prefix}}_INSTALL_NOTIFY', [NullString]::Value, 'User')
+        # Removing a variable that does not exist tells running programs that the
+        # environment changed, and changes nothing else.
+        [Environment]::SetEnvironmentVariable([guid]::NewGuid().ToString(), [NullString]::Value, 'User')
         $env:Path = "$env:Path;$Directory"
         return $true
-    }
-
-    function Find-ShadowingCommand([string]$InstallDirectory, [string]$CommandName) {
-        if (-not $env:PATH) { return $null }
-        $targetDir = [IO.Path]::GetFullPath($InstallDirectory).TrimEnd('\', '/')
-        $extensions = if ($env:PATHEXT) {
-            @($env:PATHEXT -split ';' | Where-Object { $_ } | ForEach-Object { $_.Trim().ToLowerInvariant() })
-        } else {
-            @('.exe')
-        }
-        if ($extensions -notcontains '.exe') { $extensions = @('.exe') + $extensions }
-        foreach ($rawEntry in $env:PATH.Split([IO.Path]::PathSeparator)) {
-            $entry = $rawEntry.Trim().Trim('"')
-            if (-not $entry) { continue }
-            try {
-                $fullDir = [IO.Path]::GetFullPath($entry)
-            } catch {
-                continue
-            }
-            if ($fullDir.TrimEnd('\', '/') -ieq $targetDir) { return $null }
-            foreach ($ext in $extensions) {
-                $candidate = Join-Path $fullDir "$CommandName$ext"
-                if ([IO.File]::Exists($candidate)) { return $candidate }
-            }
-        }
-        return $null
     }
 
     function Get-ExpectedChecksum([string]$Path, [string]$ArchiveName) {
@@ -287,9 +269,9 @@ function Install-{{.Name}} {
                 Write-WarningMessage "Added $installDirectory to PATH; restart your terminal to use it."
             }
         }
-        $shadow = Find-ShadowingCommand $installDirectory '{{.Name}}'
-        if ($shadow) {
-            Write-WarningMessage "Warning: $shadow is earlier in PATH and will run instead of $destination."
+        $first = Get-Command '{{.Name}}' -CommandType Application, ExternalScript -ErrorAction Ignore | Select-Object -First 1
+        if ($first -and [IO.Path]::GetFullPath($first.Path) -ine [IO.Path]::GetFullPath($destination)) {
+            Write-WarningMessage "Warning: $($first.Path) is earlier in PATH and will run instead of $destination."
         }
 {{range lines .NextSteps}}        Write-Info '{{.}}'
 {{end}}    } finally {

@@ -262,24 +262,15 @@ configure_path() {
 }
 
 warn_shadowed() {
-    [ -n "$PATH" ] || return 0
-    trim_slashes "$install_dir"
-    install_trimmed=$trimmed
     remaining=$PATH:
     while [ -n "$remaining" ]; do
         entry=${remaining%%:*}
         remaining=${remaining#*:}
-        [ -n "$entry" ] || entry=.
-        trim_slashes "$entry"
-        if [ "$trimmed" = "$install_trimmed" ]; then return 0; fi
-        if [ "$trimmed" = / ]; then
-            candidate="/$binary"
-        else
-            candidate="$trimmed/$binary"
-        fi
+        trim_slashes "${entry:-.}"
+        candidate="${trimmed%/}/$binary"
         if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-            if [ "$candidate" -ef "$dest" ] 2>/dev/null; then return 0; fi
-            printf 'Warning: %s is earlier in PATH and will run instead of %s.\n' "$candidate" "$dest" >&2
+            [ "$candidate" -ef "$dest" ] ||
+                printf 'Warning: %s is earlier in PATH and will run instead of %s.\n' "$candidate" "$dest" >&2
             return 0
         fi
     done
