@@ -104,7 +104,11 @@
   pack open at a time.
 - `Pack` and `Repack` read every entry of a sealed pack back before the catalog
   change, because they delete the sources next. A valid footer does not prove
-  the payloads: they are written first and can be damaged separately.
+  the payloads: they are written first and can be damaged separately. Frames
+  that `Repack` copied were decoded and hashed in the same run, so only their
+  CRC32C is checked again; a second decode makes merges of small packs miss
+  short maintenance deadlines. Reuse one `frameVerifier` for a pack instead of
+  allocating a decoder for each entry.
 - Orphan reconciliation lists pack records once per pass. Pack records change
   only under the maintenance lease or during a restore that already excludes
   maintenance.

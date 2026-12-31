@@ -418,6 +418,7 @@ func (m *Maintainer) rewriteSources(ctx context.Context, entries []IndexEntry, t
 	var result rewriteResult
 	var writer *pack.Writer
 	var current []rewriteSourceEntry
+	copied := make(map[pack.BlobID]bool, len(entries))
 	abort := func() {
 		if writer != nil {
 			_ = writer.Abort()
@@ -434,7 +435,7 @@ func (m *Maintainer) rewriteSources(ctx context.Context, entries []IndexEntry, t
 		if err != nil {
 			return err
 		}
-		if err := validateSealedOutput(ctx, path, m.limits); err != nil {
+		if err := m.validateSealedOutput(ctx, path, copied); err != nil {
 			return err
 		}
 		if len(sealed) != len(current) {
@@ -455,7 +456,9 @@ func (m *Maintainer) rewriteSources(ctx context.Context, entries []IndexEntry, t
 		return nil
 	}
 	// Sources are read under the store's read policy, as packed streams are.
-	sources := newSourceFrames(m.layout, m.store.limits)
+	verifier := m.acquireFrameVerifier()
+	defer m.releaseFrameVerifier(verifier)
+	sources := newSourceFrames(m.layout, m.store.limits, verifier)
 	defer sources.Close()
 	for _, indexed := range entries {
 		if err := ctx.Err(); err != nil {
@@ -513,6 +516,7 @@ func (m *Maintainer) rewriteSources(ctx context.Context, entries []IndexEntry, t
 		if prepared != nil {
 			sealed, err = writer.AppendPrepared(ctx, prepared)
 		} else {
+			copied[source.ID] = true
 			sealed, err = writer.AppendEncoded(source.ID, frame, source.RawLen, source.Flags&pack.BlobCompressed != 0)
 		}
 		if err != nil {

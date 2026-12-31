@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting packed content storage"
 description: "Integrate packed content storage and maintain its publication and recovery guarantees."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-31T22:51:06Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2026-12-31T23:15:05Z" }
 ---
 
 # Adopting packed content storage
@@ -279,8 +279,8 @@ Maintenance preserves authority ordering:
 
 - packing publishes a sealed pack and reads every object in it back before
   catalog adoption, then removes exact unchanged loose sources;
-- repacking reads replacement packs back in the same way and commits their
-  mappings before retiring source packs; and
+- repacking also reads replacement packs back, then commits their mappings
+  before retiring source packs; and
 - unpacking durably publishes every live loose object before atomically
   clearing packed metadata.
 

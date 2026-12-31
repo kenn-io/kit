@@ -1339,7 +1339,7 @@ func (m *Maintainer) sealAndCommit(
 	if err != nil {
 		return err
 	}
-	if err := validateSealedOutput(ctx, path, m.limits); err != nil {
+	if err := m.validateSealedOutput(ctx, path, nil); err != nil {
 		return err
 	}
 	if err := ValidateIndexEntries(indexEntriesFromPack(packID, entries)); err != nil {
@@ -1424,21 +1424,27 @@ func checkPlainOutput(limits Limits, dataEnd, nextStored uint64, entryCount int)
 }
 
 // validateSealedOutput reads every entry back, because the caller deletes the
-// sources once the catalog points at this pack.
-func validateSealedOutput(ctx context.Context, path string, limits Limits) (resultErr error) {
-	reader, err := OpenMaintenancePack(path, limits)
+// sources once the catalog points at this pack. Entries in copied hold frames
+// that this run already decoded and hashed, so their CRC32C is enough to prove
+// that the same bytes are in the pack.
+func (m *Maintainer) validateSealedOutput(ctx context.Context, path string, copied map[pack.BlobID]bool) (resultErr error) {
+	reader, err := OpenMaintenancePack(path, m.limits)
 	if err != nil {
 		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, reader.Close()) }()
 	entries := reader.Entries()
 	slices.SortFunc(entries, func(a, b pack.Entry) int { return cmp.Compare(a.Offset, b.Offset) })
+	verifier := m.acquireFrameVerifier()
+	defer m.releaseFrameVerifier(verifier)
 	for _, entry := range entries {
-		stream, err := reader.OpenBlob(ctx, Hash(entry.ID.String()))
-		if err != nil {
-			return fmt.Errorf("packstore: read back sealed pack %s: %w", path, err)
+		frame := io.NewSectionReader(reader.reader.file, int64(entry.Offset), int64(entry.StoredLen))
+		if copied[entry.ID] {
+			err = verifier.verifyStored(ctx, frame, entry, io.Discard)
+		} else {
+			err = verifier.verify(ctx, frame, entry)
 		}
-		if err := errors.Join(stream.Verify(), stream.Close()); err != nil {
+		if err != nil {
 			return fmt.Errorf("packstore: read back sealed pack %s: %w", path, err)
 		}
 	}

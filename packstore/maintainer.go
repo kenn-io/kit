@@ -2,6 +2,7 @@ package packstore
 
 import (
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -32,6 +33,8 @@ type Maintainer struct {
 	beforeCandidatePath  func(int)
 	// verificationClock times MaxVerifyDuration; tests replace it per Maintainer.
 	verificationClock func() time.Time
+	// frameVerifiers holds idle *frameVerifier values built for limits.
+	frameVerifiers sync.Pool
 }
 
 // NewMaintainer constructs a lifecycle engine over an application catalog.
@@ -61,6 +64,22 @@ func NewMaintainer(catalog Catalog, layout Layout, opts MaintainerOptions) (*Mai
 		openIdentityPin:      openLooseIdentityPin,
 		verificationClock:    time.Now,
 	}, nil
+}
+
+func (m *Maintainer) acquireFrameVerifier() *frameVerifier {
+	if cached := m.frameVerifiers.Get(); cached != nil {
+		return cached.(*frameVerifier)
+	}
+	return newFrameVerifier(m.limits)
+}
+
+// releaseFrameVerifier detaches the last frame, so that an idle verifier keeps
+// no file or frame alive. A decoder that cannot be reset is dropped.
+func (m *Maintainer) releaseFrameVerifier(v *frameVerifier) {
+	if v.decoder != nil && v.decoder.Reset(nil) != nil {
+		return
+	}
+	m.frameVerifiers.Put(v)
 }
 
 // Store returns the shared mixed reader owned by this maintainer.
