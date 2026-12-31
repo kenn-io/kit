@@ -477,6 +477,8 @@ func writeStagedBinary(srcPath, dstDir, dstBase string) (path string, err error)
 // InstallBinary replaces dstPath with srcPath using a staged sibling file.
 // On Windows, each backup, installation, and rollback rename can wait up to
 // two seconds for a sharing violation to clear.
+// Windows installs reserve sibling files named .<destination name>.<number>.old
+// as backups and try to delete them after a successful replacement.
 func InstallBinary(srcPath, dstPath string) error {
 	return installBinary(srcPath, dstPath, nil)
 }
@@ -509,11 +511,11 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 	if runtime.GOOS == "windows" {
 		// Don't sweep a later install's rollback file after publishing ours.
 		earlierBackups = windowsBackups(dstDir, dstBase)
-		backupFile, err := os.CreateTemp(dstDir, "."+dstBase+".*.old")
+		backupPath = strings.TrimSuffix(tmpPath, ".new") + ".old"
+		backupFile, err := os.OpenFile(backupPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			return fmt.Errorf("backup: %w", err)
 		}
-		backupPath = backupFile.Name()
 		if err := backupFile.Close(); err != nil {
 			_ = os.Remove(backupPath)
 			return fmt.Errorf("backup: %w", err)
@@ -521,11 +523,10 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 		if err := os.Remove(backupPath); err != nil {
 			return fmt.Errorf("backup: %w", err)
 		}
-		aside, err := movePreviousAside(dstPath, backupPath)
+		movedAside, err = movePreviousAside(dstPath, backupPath)
 		if err != nil {
 			return err
 		}
-		movedAside = aside
 	}
 
 	if err := renamebusy.Replace(tmpPath, dstPath, renamebusy.DefaultTimeout); err != nil {
@@ -539,10 +540,11 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 
 	installed = true
 	if movedAside {
-		_ = os.Remove(backupPath)
-		// Windows keeps running executables locked. Retry on the next install.
-		for _, path := range earlierBackups {
-			_ = os.Remove(path)
+		// Another installer may need its backup until its staged file is gone.
+		for _, path := range append(earlierBackups, backupPath) {
+			if _, err := os.Lstat(strings.TrimSuffix(path, ".old") + ".new"); os.IsNotExist(err) {
+				_ = os.Remove(path)
+			}
 		}
 	}
 	return nil

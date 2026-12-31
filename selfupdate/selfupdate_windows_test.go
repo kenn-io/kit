@@ -3,6 +3,7 @@ package selfupdate
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,7 +34,7 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = reader.Close() }()
 
-	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.123.new", ".tool[1].exe.extra.123.old"}
+	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.123.new", ".tool[1].exe.extra.123.old", ".tool[1].exe.007.old", ".tool[1].exe.4294967296.old"}
 	for _, name := range keep {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
 	}
@@ -99,6 +100,11 @@ func TestInstallBinaryWaitsForRollbackReader(t *testing.T) {
 				require.NoError(t, os.WriteFile(src, []byte("new"), 0o755))
 				require.NoError(t, os.WriteFile(dst, []byte("original"), 0o755))
 
+				other := filepath.Join(dir, ".tool.exe.123.old")
+				if tt.rollback {
+					require.NoError(t, os.WriteFile(other, []byte("earlier"), 0o755))
+				}
+
 				// Block the backup move until the staged file has a reader.
 				destination, err := os.Open(dst)
 				require.NoError(t, err)
@@ -112,12 +118,9 @@ func TestInstallBinaryWaitsForRollbackReader(t *testing.T) {
 				reader, err := os.Open(staged[0])
 				require.NoError(t, err)
 				defer func() { _ = reader.Close() }()
-				var wantRemaining []string
 				if !tt.rollback {
 					// A backup created after the scan belongs to another install.
-					late := filepath.Join(dir, ".tool.exe.123.old")
-					require.NoError(t, os.WriteFile(late, []byte("late"), 0o755))
-					wantRemaining = []string{late}
+					require.NoError(t, os.WriteFile(other, []byte("late"), 0o755))
 				}
 				require.NoError(t, destination.Close())
 
@@ -126,7 +129,7 @@ func TestInstallBinaryWaitsForRollbackReader(t *testing.T) {
 					var backups []string
 					require.Eventually(t, func() bool {
 						paths, err := filepath.Glob(filepath.Join(dir, ".tool.exe.*.old"))
-						backups = paths
+						backups = slices.DeleteFunc(paths, func(path string) bool { return path == other })
 						_, statErr := os.Stat(dst)
 						return err == nil && len(backups) == 1 && os.IsNotExist(statErr)
 					}, time.Second, 5*time.Millisecond)
@@ -158,7 +161,7 @@ func TestInstallBinaryWaitsForRollbackReader(t *testing.T) {
 				assert.Equal(t, tt.want, string(data))
 				staging, err := filepath.Glob(filepath.Join(dir, ".tool.exe.*"))
 				require.NoError(t, err)
-				assert.Equal(t, wantRemaining, staging)
+				assert.Equal(t, []string{other}, staging)
 			})
 		})
 	}
