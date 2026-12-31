@@ -99,7 +99,8 @@ type MergeRequestWorktreeOptions struct {
 	ProjectRepoIdentity string
 	// Platform is the project's platform kind ("github", "gitlab", ...);
 	// it selects the remote ref that carries the merge request head when
-	// the head must be fetched by number rather than by branch.
+	// the head must be fetched by number rather than by branch, and tells
+	// whether letter case counts in repository names.
 	Platform string
 }
 
@@ -274,7 +275,7 @@ func CreateWorktreeFromMergeRequest(
 		target.trackingMergeRef != ""
 	if trackingEnabled && target.forkCloneURL != "" {
 		remote, added, err := ensureFetchRemote(
-			ctx, root, forkRemoteName(target.forkCloneURL), target.forkCloneURL,
+			ctx, root, forkRemoteName(target.forkCloneURL), target.forkCloneURL, opts.Platform,
 		)
 		if err != nil {
 			return CreateWorktreeResult{}, err
@@ -361,7 +362,7 @@ func prepareMergeRequestRemote(
 	cloneURL := strings.TrimSpace(opts.HeadRepoCloneURL)
 	sameRepo := headBranch != "" && cloneURL != "" &&
 		opts.ProjectRepoIdentity != "" &&
-		mergeRequestRepositoriesEqual(cloneURL, opts.ProjectRepoIdentity)
+		mergeRequestRepositoriesEqual(opts.Platform, cloneURL, opts.ProjectRepoIdentity)
 	if sameRepo {
 		return mergeRequestRemoteTarget{
 			checkoutFetch: []string{
@@ -443,7 +444,7 @@ func clearTemporaryMergeRequestRef(
 	return nil
 }
 
-func mergeRequestRepositoriesEqual(left, right string) bool {
+func mergeRequestRepositoriesEqual(platform, left, right string) bool {
 	leftPath, leftLocal := localClonePath(left)
 	rightPath, rightLocal := localClonePath(right)
 	if leftLocal || rightLocal {
@@ -458,13 +459,22 @@ func mergeRequestRepositoriesEqual(left, right string) bool {
 		return filepath.Clean(leftPath) == filepath.Clean(rightPath)
 	}
 	same := func(a, b string) bool { return a == b }
-	if gitremote.RemoteHost(left) != "" {
-		// Like ValidateRemoteIdentity: forges ignore case in repository names,
-		// and callers can pass an identity in lower case.
-		same = strings.EqualFold
+	if platformIgnoresRepositoryCase(platform) && gitremote.RemoteHost(left) != "" {
+		same = strings.EqualFold // callers can pass an identity in lower case
 	}
 	leftIdentity := CloneURLIdentity(left)
 	return same(leftIdentity, strings.TrimSpace(right)) || same(leftIdentity, CloneURLIdentity(right))
+}
+
+// platformIgnoresRepositoryCase reports whether names that differ only in case
+// always mean the same repository. Elsewhere they can be two repositories, and
+// taking them for one could push to the wrong one.
+func platformIgnoresRepositoryCase(platform string) bool {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "github", "gitlab", "gitea", "forgejo", "bitbucket":
+		return true
+	}
+	return false
 }
 
 func localClonePath(raw string) (string, bool) {
@@ -620,7 +630,7 @@ func classifyChangeRequestRemoteFailure(
 // whether it had to add one. Name collisions with other URLs fall back to
 // numbered suffixes.
 func ensureFetchRemote(
-	ctx context.Context, root, preferredName, cloneURL string,
+	ctx context.Context, root, preferredName, cloneURL, platform string,
 ) (name string, added bool, err error) {
 	const maxAttempts = 100
 	out, err := runLifecycleGit(ctx, root, "remote")
@@ -668,7 +678,7 @@ func ensureFetchRemote(
 		existingURL := strings.TrimSpace(string(existing))
 		if existingURL == cloneURL ||
 			CloneURLIdentity(existingURL) == CloneURLIdentity(cloneURL) ||
-			gitremote.RemoteHost(existingURL) != "" && mergeRequestRepositoriesEqual(cloneURL, existingURL) {
+			gitremote.RemoteHost(existingURL) != "" && mergeRequestRepositoriesEqual(platform, cloneURL, existingURL) {
 			return existingName, false, nil
 		}
 		candidate = fmt.Sprintf("%s-%d", preferredName, attempt)
