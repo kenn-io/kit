@@ -480,7 +480,7 @@ To fix a finding, give the tool to a mise task, run `mise lock`, and commit
 ```toml
 [tasks.lab]
 description = "Run the Kubernetes lab"
-tools = { minikube = "latest", kubectl = "latest" }
+tools = { minikube = "1.39.0", kubectl = "1.38.0" }
 run = "scripts/lab.sh"
 ```
 
