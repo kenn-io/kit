@@ -32,10 +32,10 @@ var claudeCapabilities = Capabilities{
 // start, after white space, and after a few full-width marks.
 var mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@`)
 
-// EscapeClaudeMentions escapes @ paths in prompt text that can lead outside
-// the working folder. Claude Code expands them even with tools disabled.
-// Local mentions stay as written so code like @property survives.
-// On Windows, this also escapes C# strings like @"\d+".
+// EscapeClaudeMentions escapes @ mentions whose paths start with / or ~
+// or contain a .. component. It checks only the path text and doesn't
+// follow symlinks. On Windows, it escapes paths with drive letters and
+// treats backslashes as separators, so it also escapes C# strings like @"\d+".
 // The Claude adapter already applies this to prompt text.
 func EscapeClaudeMentions(text string) string {
 	return escapeMentions(text, runtime.GOOS == "windows")
