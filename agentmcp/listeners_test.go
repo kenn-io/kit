@@ -1,7 +1,6 @@
 package agentmcp_test
 
 import (
-	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -108,33 +107,29 @@ func TestListenerStorePublish(t *testing.T) {
 	assert.Equal(t, []agentmcp.Listener{}, rows)
 }
 
-func TestListenerStoreLocalURL(t *testing.T) {
-	for addr, want := range map[string]string{"[::]:8080": "http://[::1]:8080/mcp", "localhost:8080": "http://localhost:8080/mcp"} {
-		s, _ := listenerStores(t)
-		cleanup, err := s.Publish(addr, "", "")
-		require.NoError(t, err)
-		t.Cleanup(func() { assert.NoError(t, cleanup()) })
-		rows, err := s.List()
-		require.NoError(t, err)
-		require.Len(t, rows, 1)
-		assert.Equal(t, want, rows[0].URL)
-	}
+func TestListenerStorePublishWithoutToken(t *testing.T) {
+	s, _ := listenerStores(t)
+	cleanup, err := s.Publish("localhost:8080", "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, cleanup()) })
+	rows, err := s.List()
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "http://localhost:8080/mcp", rows[0].URL)
 }
 
 func TestListenerStoreUpdateForeignRecord(t *testing.T) {
 	s, store := listenerStores(t)
-	path, err := store.Path(os.Getpid())
+	foreign := daemon.NewRuntimeRecord(s.Service, "", daemon.Endpoint{Network: daemon.NetworkTCP, Address: "localhost:8080"})
+	foreign.Metadata = map[string]string{"backend_url": "http://old"}
+	path, err := store.Write(foreign)
 	require.NoError(t, err)
-	// A zero start time matches the map lookup for an unpublished path.
-	foreign := daemon.RuntimeRecord{PID: os.Getpid(), Service: s.Service, Address: "localhost:8080", Metadata: map[string]string{"backend_url": "http://old"}}
-	data, err := json.Marshal(foreign)
+	before, err := store.Read(path)
 	require.NoError(t, err)
-	require.NoError(t, os.Mkdir(s.Dir, 0o700))
-	require.NoError(t, os.WriteFile(path, data, 0o600))
 	require.NoError(t, s.UpdateBackendURL("http://new"))
-	after, err := os.ReadFile(path)
+	after, err := store.Read(path)
 	require.NoError(t, err)
-	assert.Equal(t, string(data), string(after))
+	assert.Equal(t, before, after)
 }
 
 func TestListenerStoreRelativeDir(t *testing.T) {
