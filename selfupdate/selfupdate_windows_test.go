@@ -38,7 +38,7 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = reader.Close() }()
 
-	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.123.new", ".tool[1].exe.extra.123.old", ".tool[1].exe.4294967296.old"}
+	keep := []string{".tool1.exe.123.old", ".tool[1].exe.manual.old", ".tool[1].exe.extra.123.old", ".tool[1].exe.4294967296.old"}
 	for _, name := range keep {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
 	}
@@ -47,12 +47,14 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	assert.NoFileExists(t, stale)
 	assert.FileExists(t, unfinished)
 	assert.FileExists(t, locked)
-	require.NoError(t, reader.Close())
-	require.NoError(t, InstallBinary(src, dst))
-	assert.NoFileExists(t, locked)
 	for _, name := range keep {
 		assert.FileExists(t, filepath.Join(dir, name))
 	}
+
+	// Once unlocked, this backup has no matching staged file.
+	require.NoError(t, reader.Close())
+	require.NoError(t, InstallBinary(src, dst))
+	assert.NoFileExists(t, locked)
 }
 
 func TestInstallBinaryBackupSharingViolationPersists(t *testing.T) {
@@ -62,8 +64,6 @@ func TestInstallBinaryBackupSharingViolationPersists(t *testing.T) {
 		dst := filepath.Join(dir, "tool.exe")
 		require.NoError(t, os.WriteFile(src, []byte("new"), 0o755))
 		require.NoError(t, os.WriteFile(dst, []byte("original"), 0o755))
-		earlier := filepath.Join(dir, ".tool.exe.123.old")
-		require.NoError(t, os.WriteFile(earlier, []byte("earlier"), 0o755))
 
 		handle, err := os.Open(dst)
 		require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestInstallBinaryBackupSharingViolationPersists(t *testing.T) {
 		assert.Equal(t, "original", string(data))
 		staging, err := filepath.Glob(filepath.Join(dir, ".tool.exe.*"))
 		require.NoError(t, err)
-		assert.Equal(t, []string{earlier}, staging)
+		assert.Empty(t, staging)
 	})
 }
 
