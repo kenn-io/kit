@@ -78,6 +78,8 @@ func TestValidateRemoteHostRejectsAmbiguousAuthorities(t *testing.T) {
 		"ssh://-github.com/acme/widget.git",
 		"-oProxyCommand=id:acme/widget.git",
 		"https://github.com/acme/widget.git#frag",
+		"file:srv/widget.git",
+		"ssh://git@github.com:2222/acme/widget.git",
 	}
 	for _, raw := range invalid {
 		t.Run(raw, func(t *testing.T) {
@@ -89,8 +91,10 @@ func TestValidateRemoteHostRejectsAmbiguousAuthorities(t *testing.T) {
 	valid := []string{
 		"https://github.com/acme/widget.git",
 		"ssh://git@github.com/acme/widget.git",
+		"ssh://git@github.com:22/acme/widget.git",
 		"git@github.com:acme/widget.git",
 		"/tmp/widget.git",
+		"file:///tmp/widget.git",
 	}
 	for _, raw := range valid {
 		t.Run("valid/"+raw, func(t *testing.T) {

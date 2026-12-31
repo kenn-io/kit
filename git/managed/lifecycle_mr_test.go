@@ -1259,13 +1259,25 @@ func TestCreateWorktreeFromMergeRequestRejectsConfigFromMaterializedTree(t *test
 
 func TestMergeRequestRepositoriesAcceptNormalizedHostedIdentity(t *testing.T) {
 	t.Parallel()
-	assert.True(t, mergeRequestRepositoriesEqual(
+	assert.True(t, mergeRequestRepositoriesEqual("github",
 		"https://EXAMPLE.COM/Owner/Widget.git",
 		"https://example.com/Owner/Widget.git",
 	))
-	assert.False(t, mergeRequestRepositoriesEqual(
-		"https://example.com/Owner/Widget.git",
-		"https://example.com/owner/widget.git",
+	assert.True(t, mergeRequestRepositoriesEqual("github",
+		"git@example.com:Owner/Widget.git",
+		"example.com/owner/widget",
+	))
+	assert.False(t, mergeRequestRepositoriesEqual("",
+		"git@example.com:Owner/Widget.git",
+		"example.com/owner/widget",
+	), "an unknown platform can have both repositories")
+	missing := t.TempDir()
+	assert.False(t, mergeRequestRepositoriesEqual("github",
+		filepath.Join(missing, "Widget.git"), filepath.Join(missing, "widget.git"),
+	))
+	assert.False(t, mergeRequestRepositoriesEqual("github", "file:srv/a.git", "file:srv/b.git"))
+	assert.False(t, mergeRequestRepositoriesEqual("github",
+		"file://server/share/Widget.git", "file://server/share/widget.git",
 	))
 	for _, rawURL := range []string{
 		"https://example.com:8443/Owner/Widget.git",
@@ -1273,7 +1285,7 @@ func TestMergeRequestRepositoriesAcceptNormalizedHostedIdentity(t *testing.T) {
 	} {
 		identity := CloneURLIdentity(rawURL)
 		assert.NotEqual(t, rawURL, identity)
-		assert.True(t, mergeRequestRepositoriesEqual(rawURL, identity),
+		assert.True(t, mergeRequestRepositoriesEqual("github", rawURL, identity),
 			"%s should match normalized identity %s", rawURL, identity)
 	}
 }
@@ -1494,7 +1506,7 @@ func TestEnsureFetchRemoteSkipsPushOnlyNameCollision(t *testing.T) {
 		"remote.fork.pushurl", filepath.Join(t.TempDir(), "push-only.git"))
 	cloneURL := filepath.Join(t.TempDir(), "fork.git")
 
-	name, _, err := ensureFetchRemote(t.Context(), repo, "fork", cloneURL)
+	name, _, err := ensureFetchRemote(t.Context(), repo, "fork", cloneURL, "")
 
 	require.NoError(err)
 	assert.Equal("fork-2", name)
@@ -1511,12 +1523,33 @@ func TestEnsureFetchRemoteAvoidsCaseInsensitiveCollision(t *testing.T) {
 	forkURL := filepath.Join(t.TempDir(), "fork.git")
 	lifecycleGit(t, repo, "remote", "add", "origin", upstreamURL)
 
-	name, _, err := ensureFetchRemote(t.Context(), repo, "Origin", forkURL)
+	name, _, err := ensureFetchRemote(t.Context(), repo, "Origin", forkURL, "")
 
 	require.NoError(err)
 	assert.Equal("Origin-2", name)
 	assert.Equal(upstreamURL, lifecycleGit(t, repo, "config", "--get", "remote.origin.url"))
 	assert.Equal(forkURL, lifecycleGit(t, repo, "config", "--get", "remote.Origin-2.url"))
+}
+
+func TestEnsureFetchRemoteReusesRemoteWithOtherCase(t *testing.T) {
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "remote", "add", "alice", "git@github.com:Alice/Widget.git")
+
+	name, added, err := ensureFetchRemote(t.Context(), repo, "Alice", "https://github.com/alice/widget.git", "github")
+	require.NoError(t, err)
+	assert.Equal(t, "alice", name)
+	assert.False(t, added)
+
+	_, added, err = ensureFetchRemote(t.Context(), repo, "Alice", "https://github.com/alice/widget.git", "")
+	require.NoError(t, err)
+	assert.True(t, added, "an unknown platform can have both repositories")
+
+	lifecycleGit(t, repo, "remote", "remove", "Alice-2")
+	lifecycleGit(t, repo, "remote", "set-url", "alice", "github.com/Alice/Widget")
+	_, added, err = ensureFetchRemote(t.Context(), repo, "Alice", "https://github.com/alice/widget.git", "github")
+	require.NoError(t, err)
+	assert.True(t, added, "a relative local path is another repository")
 }
 
 func TestEnsureFetchRemoteDoesNotMutateAfterConfigReadFailure(t *testing.T) {
@@ -1541,7 +1574,7 @@ func TestEnsureFetchRemoteDoesNotMutateAfterConfigReadFailure(t *testing.T) {
 	)
 
 	_, _, err := ensureFetchRemote(
-		ctx, repo, "fork", filepath.Join(t.TempDir(), "fork.git"),
+		ctx, repo, "fork", filepath.Join(t.TempDir(), "fork.git"), "",
 	)
 
 	require.Error(err)

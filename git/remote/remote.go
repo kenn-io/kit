@@ -114,7 +114,8 @@ func ValidateRemoteHost(expectedHost, remoteURL string) error {
 	if actualHost == "" {
 		return nil
 	}
-	if NormalizeHost(actualHost) != NormalizeHost(expectedHost) {
+	expected := NormalizeHost(expectedHost)
+	if NormalizeHost(actualHost) != expected && cloneURLHost(remoteURL) != expected {
 		// The parsed host can be part of a password, so name the masked URL.
 		return fmt.Errorf("clone remote %q does not match configured platform host %q", redact.URL(remoteURL), expectedHost)
 	}
@@ -266,10 +267,9 @@ func IsLocal(remoteURL string) bool {
 	if filepath.VolumeName(remoteURL) != "" || isWindowsDrivePath(remoteURL) {
 		return true
 	}
-	if u, err := url.Parse(remoteURL); err == nil && strings.EqualFold(u.Scheme, "file") {
-		return true
-	}
-	return false
+	// Git connects over SSH to a host named "file" when the slashes are missing.
+	scheme, _, ok := strings.Cut(remoteURL, "://")
+	return ok && strings.EqualFold(scheme, "file")
 }
 
 func isWindowsDrivePath(value string) bool {
