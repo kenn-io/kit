@@ -184,7 +184,7 @@ func TestListenerStoreRelativeDir(t *testing.T) {
 	rows, err = relative.List()
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, "http://localhost:8081/mcp", rows[0].URL)
+	assert.Equal(t, "http://localhost:8081/mcp", rows[0].URL, "republishing the same service through the absolute path must replace the original listener")
 
 	_, err = (agentmcp.ListenerStore{Service: relative.Service}).Publish("localhost:8082", "", "")
 	require.Error(t, err)
