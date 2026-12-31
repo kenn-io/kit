@@ -76,71 +76,26 @@ function Install-{{.Name}} {
 {{end}}
     }
 
-    function Open-UserEnvironmentKey {
-        $subkey = 'Environment'
-        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subkey, $true)
-        if (-not $key) {
-            $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($subkey)
-        }
-        return $key
-    }
-
-    function Send-EnvironmentChange {
-        if (-not ('KitInstall.NativeMethods' -as [type])) {
-            Add-Type -Namespace 'KitInstall' -Name 'NativeMethods' -MemberDefinition '
-                [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-                public static extern IntPtr SendMessageTimeout(
-                    IntPtr hWnd, uint Msg, IntPtr wParam, string lParam,
-                    uint fuFlags, uint uTimeout, IntPtr lpdwResult);
-            '
-        }
-        [void][KitInstall.NativeMethods]::SendMessageTimeout(
-            [IntPtr]0xffff, 0x001A, [IntPtr]::Zero, 'Environment', 0x0002, 1000, [IntPtr]::Zero)
-    }
-
     function Add-ToUserPath([string]$Directory) {
-        $key = Open-UserEnvironmentKey
+        # GetEnvironmentVariable would replace %VARIABLES% with fixed folders.
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
         try {
-            $rawPath = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-            $valueKind = if ($null -ne $rawPath) {
-                $key.GetValueKind('Path')
-            } else {
-                [Microsoft.Win32.RegistryValueKind]::ExpandString
-            }
-            $existingPath = if ($null -eq $rawPath) {
-                ''
-            } elseif ($valueKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
-                [Environment]::ExpandEnvironmentVariables([string]$rawPath)
-            } else {
-                [string]$rawPath
-            }
-            $normalized = $Directory.Replace('/', '\').TrimEnd('\')
-            $present = $existingPath -split ';' | Where-Object {
-                $_.Trim().Trim('"').Replace('/', '\').TrimEnd('\') -ieq $normalized
+            $currentPath = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+            $kind = if ($currentPath) { $key.GetValueKind('Path') } else { 'ExpandString' }
+            $normalized = $Directory.TrimEnd('\', '/')
+            $present = [Environment]::ExpandEnvironmentVariables($currentPath) -split ';' | Where-Object {
+                $_.TrimEnd('\', '/') -ieq $normalized
             }
             if ($present) { return $false }
 
-            $rawText = if ($null -eq $rawPath) { '' } else { [string]$rawPath }
-            $newPath = if (-not $rawText) {
-                $Directory
-            } elseif ($rawText.EndsWith(';')) {
-                "$rawText$Directory"
-            } else {
-                "$rawText;$Directory"
-            }
-            $key.SetValue('Path', $newPath, $valueKind)
+            $newPath = if ($currentPath) { "$($currentPath.TrimEnd(';'));$Directory" } else { $Directory }
+            $key.SetValue('Path', $newPath, $kind)
         } finally {
-            if ($key) { $key.Dispose() }
+            $key.Dispose()
         }
-        Send-EnvironmentChange
-        $sep = [string][IO.Path]::PathSeparator
-        $env:PATH = if (-not $env:PATH) {
-            $Directory
-        } elseif ($env:PATH.EndsWith($sep)) {
-            "$env:PATH$Directory"
-        } else {
-            "$env:PATH$sep$Directory"
-        }
+        # Removing a user variable tells running programs that the environment changed.
+        [Environment]::SetEnvironmentVariable('{{.Prefix}}_INSTALL_NOTIFY', [NullString]::Value, 'User')
+        $env:Path = "$env:Path;$Directory"
         return $true
     }
 

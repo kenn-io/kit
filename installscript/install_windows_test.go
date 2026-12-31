@@ -130,10 +130,9 @@ func TestPowerShellUserPathRegistry(t *testing.T) {
 					tc.setup(t, k, dir)
 
 					script := string(renderPowerShell(t, sample))
-					const target = "$subkey = 'Environment'"
+					const target = "CreateSubKey('Environment')"
 					require.Contains(t, script, target)
-					body := strings.Replace(script, target, "$subkey = '"+subkey+"'", 1)
-					require.NotEqual(t, script, body)
+					body := strings.Replace(script, target, "CreateSubKey('"+subkey+"')", 1)
 
 					path := filepath.Join(t.TempDir(), "install.ps1")
 					require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
