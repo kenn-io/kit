@@ -35,7 +35,7 @@ type Finding struct {
 
 // Message renders the diagnostic for a finding.
 func (f Finding) Message() string {
-	return f.Text + `: tool version or checksum written in a script; add the tool to mise.toml as "latest", run ` + "`mise lock`, and use `mise run`"
+	return f.Text + `: tool version or checksum written in a script; add the tool to mise.toml with an exact version, run ` + "`mise lock`, and use `mise run`"
 }
 
 var (

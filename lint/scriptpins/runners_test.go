@@ -143,7 +143,7 @@ func TestScanRunnersFileKinds(t *testing.T) {
 		{
 			"mise", "mise.toml",
 			`[tools]
-npx = "latest"
+npx = "11.0.0"
 [tasks]
 short = "npx tool"
 [tasks.lint]

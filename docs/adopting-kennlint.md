@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T16:51:21Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T19:03:25Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -114,10 +114,21 @@ When an external engine ceiling forces a large Go fixture (for example, an integ
    go run go.kenn.io/kit/cmd/kennlint@<kit version> config
    ```
 
-4. Build the custom binary and run it:
+4. Build the custom binary with a [mise](https://mise.jdx.dev) task and run it.
+   Add the task to `mise.toml`:
+
+   ```toml
+   [tasks.custom-gcl]
+   description = "Build golangci-lint with the plugins in .custom-gcl.yml"
+   tools = { "go:go.kenn.io/fastgcl" = "v0.0.6" }
+   run = "fastgcl -name custom-gcl"
+   ```
+
+   Then lock fastgcl, commit `mise.lock`, and build:
 
    ```sh
-   go run go.kenn.io/fastgcl@v0.0.6 -destination . -name custom-gcl
+   mise lock
+   mise run custom-gcl
    ./custom-gcl run ./...
    ```
 
@@ -480,7 +491,7 @@ To fix a finding, give the tool to a mise task, run `mise lock`, and commit
 ```toml
 [tasks.lab]
 description = "Run the Kubernetes lab"
-tools = { minikube = "latest", kubectl = "latest" }
+tools = { minikube = "1.39.0", kubectl = "1.38.0" }
 run = "scripts/lab.sh"
 ```
 
@@ -539,7 +550,7 @@ and call `mise run <task>`:
 
 ```toml
 [tasks.docs]
-tools = { "pipx:zensical" = "latest" }
+tools = { "pipx:zensical" = "0.1.8" }
 run = "zensical build"
 ```
 

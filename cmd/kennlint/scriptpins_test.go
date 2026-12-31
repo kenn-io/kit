@@ -25,7 +25,7 @@ func TestScriptPinsScansTrackedFiles(t *testing.T) {
 	require.NoError(t, os.Remove("scripts/deleted.sh"))
 	repo.WriteFile("untracked.sh", "npx tool@1.4.2\n")
 
-	const message = ": tool version or checksum written in a script; add the tool to mise.toml as \"latest\", run `mise lock`, and use `mise run`\n"
+	const message = ": tool version or checksum written in a script; add the tool to mise.toml with an exact version, run `mise lock`, and use `mise run`\n"
 	var stdout, stderr bytes.Buffer
 	assert.Equal(1, runCLI([]string{"script-pins"}, &stdout, &stderr))
 	assert.Equal("Makefile:1:1: TOOL_VERSION=v1.4.2"+message+"scripts/a.sh:1:5: tool@1.4.2"+message, stdout.String())
