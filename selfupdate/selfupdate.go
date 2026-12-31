@@ -538,7 +538,7 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 	}
 
 	installed = true
-	if backupPath != "" {
+	if movedAside {
 		_ = os.Remove(backupPath)
 		// Windows keeps running executables locked. Retry on the next install.
 		for _, path := range earlierBackups {
@@ -550,20 +550,21 @@ func installBinary(srcPath, dstPath string, verify func(string) error) error {
 
 func windowsBackups(dir, base string) []string {
 	entries, _ := os.ReadDir(dir)
+	prefix := "." + base + "."
 	var paths []string
 	for _, entry := range entries {
-		name, ok := strings.CutPrefix(entry.Name(), "."+base+".")
-		if !ok || !entry.Type().IsRegular() {
+		name := entry.Name()
+		if len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) || !entry.Type().IsRegular() {
 			continue
 		}
-		token, ok := strings.CutSuffix(name, ".old")
+		token, ok := strings.CutSuffix(name[len(prefix):], ".old")
 		if !ok {
 			continue
 		}
 		// CreateTemp inserts a decimal uint32 in place of the star.
 		n, err := strconv.ParseUint(token, 10, 32)
 		if err == nil && strconv.FormatUint(n, 10) == token {
-			paths = append(paths, filepath.Join(dir, entry.Name()))
+			paths = append(paths, filepath.Join(dir, name))
 		}
 	}
 	return paths

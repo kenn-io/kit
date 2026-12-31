@@ -15,9 +15,8 @@ import (
 func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "source.exe")
-	dst := filepath.Join(dir, "tool[1].exe")
+	dst := filepath.Join(dir, "Tool[1].exe")
 	require.NoError(t, os.WriteFile(src, []byte("new"), 0o755))
-	require.NoError(t, os.WriteFile(dst, []byte("original"), 0o755))
 	backup := func() string {
 		f, err := os.CreateTemp(dir, ".tool[1].exe.*.old")
 		require.NoError(t, err)
@@ -25,6 +24,10 @@ func TestInstallBinaryCleansEarlierBackups(t *testing.T) {
 		return f.Name()
 	}
 	stale := backup()
+	// A missing destination can mean another installer has moved it aside.
+	require.NoError(t, InstallBinary(src, dst))
+	require.FileExists(t, stale)
+
 	locked := backup()
 	reader, err := os.Open(locked)
 	require.NoError(t, err)
@@ -56,6 +59,8 @@ func TestInstallBinaryBackupSharingViolationPersists(t *testing.T) {
 		dst := filepath.Join(dir, "tool.exe")
 		require.NoError(t, os.WriteFile(src, []byte("new"), 0o755))
 		require.NoError(t, os.WriteFile(dst, []byte("original"), 0o755))
+		earlier := filepath.Join(dir, ".tool.exe.123.old")
+		require.NoError(t, os.WriteFile(earlier, []byte("earlier"), 0o755))
 
 		handle, err := os.Open(dst)
 		require.NoError(t, err)
@@ -72,7 +77,7 @@ func TestInstallBinaryBackupSharingViolationPersists(t *testing.T) {
 		assert.Equal(t, "original", string(data))
 		staging, err := filepath.Glob(filepath.Join(dir, ".tool.exe.*"))
 		require.NoError(t, err)
-		assert.Empty(t, staging)
+		assert.Equal(t, []string{earlier}, staging)
 	})
 }
 
@@ -107,6 +112,13 @@ func TestInstallBinaryWaitsForRollbackReader(t *testing.T) {
 				reader, err := os.Open(staged[0])
 				require.NoError(t, err)
 				defer func() { _ = reader.Close() }()
+				var wantRemaining []string
+				if !tt.rollback {
+					// A backup created after the scan belongs to another install.
+					late := filepath.Join(dir, ".tool.exe.123.old")
+					require.NoError(t, os.WriteFile(late, []byte("late"), 0o755))
+					wantRemaining = []string{late}
+				}
 				require.NoError(t, destination.Close())
 
 				var backup *os.File
@@ -146,7 +158,7 @@ func TestInstallBinaryWaitsForRollbackReader(t *testing.T) {
 				assert.Equal(t, tt.want, string(data))
 				staging, err := filepath.Glob(filepath.Join(dir, ".tool.exe.*"))
 				require.NoError(t, err)
-				assert.Empty(t, staging)
+				assert.Equal(t, wantRemaining, staging)
 			})
 		})
 	}
