@@ -651,3 +651,96 @@ exit 1
 	require.NoError(t, err)
 	assert.True(t, bytes.Equal(want, got))
 }
+
+func TestShellMacOSAppleSiliconUnderRosetta(t *testing.T) {
+	for _, tc := range []struct {
+		name, sysctl, wantArch string
+	}{
+		{"apple silicon", "echo 1", "arm64"},
+		{"intel mac", "echo 0", "amd64"},
+		{"missing sysctl oid", "exit 1", "amd64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixtureArch(t, "darwin", tc.wantArch)
+			skipRetryDelay(t)
+			bin := t.TempDir()
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "uname"), []byte(`#!/bin/sh
+case "$1" in
+    -s) echo Darwin ;;
+    -m) echo x86_64 ;;
+esac
+`), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "sysctl"), []byte(`#!/bin/sh
+if [ "$1" = -n ] && [ "$2" = hw.optional.arm64 ]; then
+    `+tc.sysctl+`
+    exit $?
+fi
+exit 1
+`), 0o755))
+			out, err := shell(t, sample).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			assert.Contains(t, string(out), "Downloading sample_1.2.3_darwin_"+tc.wantArch+".tar.gz")
+			assert.FileExists(t, f.target)
+		})
+	}
+}
+
+func TestShellShadowedBinary(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		setup    func(t *testing.T, f installerFixture, olderDir string) string
+		wantWarn bool
+	}{
+		{
+			name: "earlier copy in PATH",
+			setup: func(t *testing.T, _ installerFixture, olderDir string) string {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(olderDir, "sample"), []byte("#!/bin/sh\n"), 0o755))
+				return olderDir + ":" + os.Getenv("PATH")
+			},
+			wantWarn: true,
+		},
+		{
+			name: "later copy after install dir",
+			setup: func(t *testing.T, f installerFixture, olderDir string) string {
+				t.Helper()
+				require.NoError(t, os.WriteFile(filepath.Join(olderDir, "sample"), []byte("#!/bin/sh\n"), 0o755))
+				return filepath.Dir(f.target) + ":" + olderDir + ":" + os.Getenv("PATH")
+			},
+			wantWarn: false,
+		},
+		{
+			name: "earlier symlink to installed binary",
+			setup: func(t *testing.T, f installerFixture, olderDir string) string {
+				t.Helper()
+				require.NoError(t, os.Symlink(f.target, filepath.Join(olderDir, "sample")))
+				return olderDir + ":" + os.Getenv("PATH")
+			},
+			wantWarn: false,
+		},
+		{
+			name: "earlier directory with same name",
+			setup: func(t *testing.T, f installerFixture, olderDir string) string {
+				t.Helper()
+				require.NoError(t, os.Mkdir(filepath.Join(olderDir, "sample"), 0o755))
+				return olderDir + ":" + filepath.Dir(f.target) + ":" + os.Getenv("PATH")
+			},
+			wantWarn: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixture(t, runtime.GOOS)
+			olderDir := t.TempDir()
+			t.Setenv("PATH", tc.setup(t, f, olderDir))
+			out, err := shell(t, sample).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			if tc.wantWarn {
+				assert.Contains(t, string(out), filepath.Join(olderDir, "sample"))
+				assert.Contains(t, string(out), "earlier in PATH")
+			} else {
+				assert.NotContains(t, string(out), "earlier in PATH")
+			}
+		})
+	}
+}
