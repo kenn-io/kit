@@ -2,11 +2,13 @@ package managedworktree
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,12 +22,35 @@ import (
 
 func lifecycleGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", args...)
-	cmd.Dir = dir
-	cmd.Env = lifecycleGitEnv(t)
+	// Disable automatic maintenance through the shared runner so detached Git
+	// processes cannot change the template while another test copies it.
+	cmd := lifecycleTestRunner(t).Command(t.Context(), dir, args...)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v: %s", args, out)
 	return strings.TrimSpace(string(out))
+}
+
+func TestLifecycleGitDoesNotStartMaintenance(t *testing.T) {
+	isolateLifecycleGitConfig(t)
+	root := initLifecycleRepo(t)
+	trace := filepath.Join(t.TempDir(), "git-trace.json")
+	lifecycleGit(t, root, "config", "--global", "trace2.eventTarget", trace)
+	lifecycleGit(t, root, "commit", "--allow-empty", "-m", "fixture update")
+	events, err := os.ReadFile(trace)
+	require.NoError(t, err)
+	sawCommit := false
+	for line := range strings.SplitSeq(strings.TrimSpace(string(events)), "\n") {
+		var event struct {
+			Event string   `json:"event"`
+			Argv  []string `json:"argv"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &event))
+		if event.Event == "start" && slices.Contains(event.Argv, "commit") {
+			sawCommit = true
+		}
+		assert.NotContains(t, event.Argv, "maintenance", "fixture commands must not leave maintenance modifying repositories")
+	}
+	require.True(t, sawCommit, "trace must record the fixture commit")
 }
 
 func isolateLifecycleGitConfig(t *testing.T) {
