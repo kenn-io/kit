@@ -24,6 +24,9 @@ func TestEscapeMentions(t *testing.T) {
 		"@a\\ b/../../key @a\\ b ../key":         "\\@a\\ b/../../key @a\\ b ../key",
 		"@\"a\"/../../key @\"a b\" ../key":       "\\@\"a\"/../../key @\"a b\" ../key",
 		"import a from '@/a'":                    "import a from '@/a'",
+		"@..\ufeff @src/..\\key @..\u0085":       "\\@..\ufeff \\@src/..\\key \\@..\u0085",
+		"@Html.Partial(\"../Shared\")":           "@Html.Partial(\"../Shared\")",
+		"@\"Use src/.. as the root\"":            "@\"Use src/.. as the root\"",
 		"git@example.com:../repo \\@/etc/passwd": "git@example.com:../repo \\@/etc/passwd",
 	} {
 		assert.Equal(t, want, escapeMentions(text, false))

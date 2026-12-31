@@ -2,7 +2,6 @@ package agentcli
 
 import (
 	"fmt"
-	"math"
 	"regexp"
 	"runtime"
 	"slices"
@@ -37,8 +36,9 @@ var (
 	// mentionEnd matches the last character of an unquoted mention and the white
 	// space after it. U+0085 and a space after a backslash belong to the path.
 	mentionEnd = regexp.MustCompile(`[^\\][\s\v\p{Z}]`)
-	// parentStep matches a .. component and the character before it.
-	parentStep = regexp.MustCompile(`[@"/]\.\.(?:[/"\s\v\p{Z}]|$)`)
+	// parentStep matches a .. component and the character before it. It accepts
+	// every character that may end the path.
+	parentStep = regexp.MustCompile(`[@/]\.\.(?:[/\\\s\v\p{Z}\x{feff}\x{85}]|$)`)
 )
 
 // EscapeClaudeMentions escapes @ mentions whose paths start with / or ~
@@ -51,6 +51,10 @@ func EscapeClaudeMentions(text string) string {
 }
 
 func escapeMentions(text string, windows bool) string {
+	mentions := mentionStart.FindAllStringIndex(text, -1)
+	if len(mentions) == 0 {
+		return text
+	}
 	paths := text
 	if windows {
 		paths = strings.ReplaceAll(text, `\`, "/")
@@ -60,34 +64,26 @@ func escapeMentions(text string, windows bool) string {
 	parents := parentStep.FindAllStringIndex(paths, -1)
 	var escaped strings.Builder
 	done := 0
-	for _, match := range mentionStart.FindAllStringIndex(text, -1) {
-		at := match[1] - 1
-		path, last := paths[at+1:], at
-		if quoted, ok := strings.CutPrefix(path, `"`); ok {
-			path = quoted
-			length := strings.IndexByte(quoted, '"')
-			if length < 0 {
-				length = len(quoted) - 1
-			}
-			last = at + 2 + length
+	for _, mention := range mentions {
+		at := mention[1] - 1
+		for len(ends) > 0 && ends[0][0] < at {
+			ends = ends[1:]
 		}
-		if leavesAtStart(path, windows) || firstFrom(parents, at) < firstFrom(ends, last) {
+		for len(parents) > 0 && parents[0][0] < at {
+			parents = parents[1:]
+		}
+		path := paths[at+1:]
+		leaves := len(parents) > 0 && (len(ends) == 0 || parents[0][0] < ends[0][0])
+		if quoted, ok := strings.CutPrefix(path, `"`); ok {
+			path, _, _ = strings.Cut(quoted, `"`)
+			leaves = leaves || slices.Contains(strings.Split(path, "/"), "..")
+		}
+		if leaves || leavesAtStart(path, windows) {
 			escaped.WriteString(text[done:at] + `\@`)
 			done = at + 1
 		}
 	}
 	return escaped.String() + text[done:]
-}
-
-// firstFrom returns where the first of the sorted matches at or after from starts.
-func firstFrom(matches [][]int, from int) int {
-	i, _ := slices.BinarySearchFunc(matches, from, func(match []int, from int) int {
-		return match[0] - from
-	})
-	if i == len(matches) {
-		return math.MaxInt
-	}
-	return matches[i][0]
 }
 
 // leavesAtStart reports whether path is absolute or in the home folder.
