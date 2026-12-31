@@ -57,6 +57,10 @@ behavior, or provider workflows live here.
   stop hooks of an [fx](https://pkg.go.dev/go.uber.org/fx) application so a
   process releases its database, locks, and listeners on every exit path.
   `pathenv` finds tools installed after a Windows daemon started.
+- **Recognize direct local requests.** [`localrequest`](localrequest/) reports
+  whether an HTTP request came over a Unix socket or from a loopback address
+  without forwarding headers. Apps can use it in place of their own copies of
+  this check. A local proxy that adds no such headers looks like a direct client.
 - **Add embeddings and vector search.** `embedclient`, `embedconfig`,
   `embedfit`, `embedlocal`, `embedmodel`, and [Kennembed](https://github.com/kenn-io/kennembed) cover endpoints,
   token budgets, and a local embedding server; `vector` searches the
