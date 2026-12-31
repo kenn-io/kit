@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,8 +33,9 @@ type Chunk[K comparable] struct {
 }
 
 // ChunkPage contains raw hits and ScanCap, the smaller of the requested limit
-// and the server's index scan limit. There can be more matches once the number
-// of hits reaches ScanCap.
+// and the server's hnsw.max_scan_tuples. The server treats its limit as
+// approximate, so a page can hold more or fewer hits than ScanCap, and a short
+// page does not prove that there are no more.
 type ChunkPage[K comparable] struct {
 	Hits    []vector.Hit[K]
 	ScanCap int
@@ -89,10 +91,8 @@ func (c *Chunks[K]) ReplaceTx(ctx context.Context, tx *sql.Tx, keys []K, chunks 
 	if err != nil {
 		return 0, err
 	}
-	if len(selected) > 0 {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", chunkKeyArray(selected)); err != nil {
-			return 0, fmt.Errorf("delete chunks: %w", err)
-		}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM "+c.table+" WHERE doc_key"+chunkKeyEqual+"ANY($1::"+c.keyBaseType+"[])", chunkKeyArray(selected)); err != nil {
+		return 0, fmt.Errorf("delete chunks: %w", err)
 	}
 	if chunks == nil {
 		return 0, nil
@@ -180,28 +180,22 @@ func chunkKey(key any) (driver.Value, error) {
 	return value, nil
 }
 
-// chunkKeyArray returns keys of one type as a typed slice. pgx cannot encode
-// []any in the query modes that skip server-side parameter types.
+// chunkKeyArray returns keys as text, which PostgreSQL casts to the key type.
+// pgx cannot encode []any in the query modes that skip server-side parameter
+// types.
 func chunkKeyArray(keys []any) any {
-	if texts, ok := keysOf[string](keys); ok {
-		return texts
-	}
-	if numbers, ok := keysOf[int64](keys); ok {
-		return numbers
-	}
-	return keys
-}
-
-func keysOf[T any](keys []any) ([]T, bool) {
-	typed := make([]T, len(keys))
+	texts := make([]string, len(keys))
 	for i, key := range keys {
-		value, ok := key.(T)
-		if !ok {
-			return nil, false
+		switch key := key.(type) {
+		case string:
+			texts[i] = key
+		case int64:
+			texts[i] = strconv.FormatInt(key, 10)
+		default:
+			return keys
 		}
-		typed[i] = value
 	}
-	return typed, true
+	return texts
 }
 
 // chunkVector formats the original components so halfvec rounds them exactly

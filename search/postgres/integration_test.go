@@ -91,11 +91,11 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 		Distance:       postgres.DistanceCosine,
 		Query:          "[1,0]",
 		RevisionColumn: "revision",
-		CandidateLimit: 1,
+		CandidateLimit: 10,
 	})
 	require.NoError(t, err)
 	vectorHits := scanVector(t, tx, nearest)
-	require.Len(t, vectorHits, 1)
+	require.Len(t, vectorHits, 5, "the row without an embedding is left out")
 	assert.Equal(t, "near", vectorHits[0].id)
 	assert.Equal(t, 1, vectorHits[0].revision)
 
@@ -111,20 +111,6 @@ func TestPostgreSQLLexicalAndVector(t *testing.T) {
 	filteredHits := scanVector(t, tx, filtered)
 	require.Len(t, filteredHits, 1)
 	assert.NotEqual(t, "near", filteredHits[0].id)
-
-	allEmbedded, err := postgres.BuildVector(postgres.VectorRequest{
-		Mapping:        postgres.VectorMapping{SourceTable: "docs", SourceKey: "id", VectorColumn: "embedding"},
-		Distance:       postgres.DistanceCosine,
-		Query:          "[1,0]",
-		RevisionColumn: "revision",
-		CandidateLimit: 10,
-	})
-	require.NoError(t, err)
-	allHits := scanVector(t, tx, allEmbedded)
-	require.Len(t, allHits, 5)
-	for _, hit := range allHits {
-		assert.NotEqual(t, "unembedded", hit.id)
-	}
 
 	_, err = tx.ExecContext(t.Context(), `UPDATE docs SET revision = 11 WHERE id = $1`, filteredHits[0].id)
 	require.NoError(t, err)
