@@ -1,0 +1,183 @@
+package scriptpins
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const sum = "1ae72b4718729e2ccc4f1ae2c6d1e531ca8467800e0546e9130b3886023a60ab"
+
+func texts(findings []Finding) []string {
+	var out []string
+	for _, f := range findings {
+		out = append(out, f.Text)
+	}
+	return out
+}
+
+func TestScanCommands(t *testing.T) {
+	for _, tt := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"shell assignment", "MINIKUBE_VERSION=1.39.0", []string{"MINIKUBE_VERSION=1.39.0"}},
+		{"quoted lowercase assignment", `readonly uv_version="0.13.4"`, []string{"uv_version=0.13.4"}},
+		{"assignment default", `TOOL_VERSION="${TOOL_VERSION:-19.1.1-ce.0}"`, []string{"TOOL_VERSION=19.1.1-ce.0"}},
+		{"parameter default", `curl "$base/${TOOL_VERSION:-1.2.3}"`, []string{"TOOL_VERSION=1.2.3"}},
+		{"checksum assignment", "UV_SHA256=" + sum, []string{sum}},
+		{"checksum argument", "kit-download https://example.com/tool tool " + sum, []string{sum}},
+		{"go run", "go run go.kenn.io/kit/cmd/kennlint@v0.38.0 config -check", []string{"go.kenn.io/kit/cmd/kennlint@v0.38.0"}},
+		{"go install after flags", "GOBIN=/x go install -tags a example.com/quill@v0.7.1", []string{"example.com/quill@v0.7.1"}},
+		{"npx", "npx --yes prettier@3.2.1 --check .", []string{"prettier@3.2.1"}},
+		{"bunx", "bunx vercel@59.1.3 deploy", []string{"vercel@59.1.3"}},
+		{"npm exec package flag", "npm exec --package=@scope/tool@2 -- tool", []string{"@scope/tool@2"}},
+		{"pnpm dlx", "pnpm dlx cspell@8.1.0", []string{"cspell@8.1.0"}},
+		{"npm install", "npm install -g npm@12.2.1", []string{"npm@12.2.1"}},
+		{"uvx", "uvx --from fonttools==4.60.1 python3", []string{"fonttools==4.60.1"}},
+		{"uvx at", "uvx ruff@0.14.1 check", []string{"ruff@0.14.1"}},
+		{"uv with", "uv run --with 'polars[all]==2.0.0' x.py", []string{"polars[all]==2.0.0"}},
+		{"pip", "python -m pip install cmake==4.4.5", []string{"cmake==4.4.5"}},
+		{"mise exec", "mise exec node@26 -- npm ci", []string{"node@26"}},
+		{"mise install backend", "mise install github:jdx/tool@1.2.3", []string{"github:jdx/tool@1.2.3"}},
+		{
+			"release download", `curl -fL "https://github.com/a/b/releases/download/v4.14.2/$FILE" -o x`,
+			[]string{"https://github.com/a/b/releases/download/v4.14.2/$FILE"},
+		},
+		{
+			"versioned archive", "curl -O https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz",
+			[]string{"https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz"},
+		},
+
+		{"placeholders", "APP_VERSION=0.0.0-dev\nAPP_SHA256=" + strings.Repeat("a", 64), nil},
+		{"values from elsewhere", "TOOL_VERSION=$(mise current tool)\ngo run example.com/tool@$TOOL_VERSION\nnpx tool@latest", nil},
+		{"not a tool version", "SCHEMA_VERSION=3\nAPI_VERSION=2026-01-02\nVERSION=1.2.3", nil},
+		{"image digest", "docker run tool:1.2.3@sha256:" + sum, nil},
+		{"program after a bare double dash", "mise exec -- ssh me@1.2.3.4", nil},
+		{"next command", "npx tool; ssh me@1.2.3.4", nil},
+		{"unversioned download", "curl -O https://127.0.0.1/tool.tar.gz", nil},
+		{"commented out", "# go run example.com/tool@v1.2.3", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			findings, err := Scan("install.sh", []byte(tt.src))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, texts(findings))
+		})
+	}
+}
+
+func TestScanFileKinds(t *testing.T) {
+	pin := "go run example.com/tool@v1.2.3\n"
+	for name, want := range map[string]int{
+		"a.sh": 1, "Makefile": 1, "build/rules.mk": 1, "a.ps1": 1, "a.py": 0, "README.md": 0, "go.mod": 0, "tool": 0,
+	} {
+		findings, err := Scan(name, []byte(pin))
+		require.NoError(t, err)
+		assert.Len(t, findings, want, name)
+	}
+	findings, err := Scan("scripts/tool", []byte("#!/usr/bin/env bash\n"+pin))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{{Line: 2, Column: 8, Text: "example.com/tool@v1.2.3"}}, findings)
+}
+
+func TestScanMakefile(t *testing.T) {
+	findings, err := Scan("Makefile", []byte("FASTGCL_VERSION := v0.0.6\nlint:\n\tkit-retry 3 5 go run \\\n\t\texample.com/lint@v1.2.3 -x\n"))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{
+		{Line: 1, Column: 1, Text: "FASTGCL_VERSION=v0.0.6"},
+		{Line: 4, Column: 3, Text: "example.com/lint@v1.2.3"},
+	}, findings)
+}
+
+func TestScanPowerShell(t *testing.T) {
+	findings, err := Scan("build.ps1", []byte("$duckdbVersion = '2.0.1'\r\ngo install `\r\n  example.com/tool@v1.2.3\r\n"))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{
+		{Line: 1, Column: 2, Text: "duckdbVersion=2.0.1"},
+		{Line: 3, Column: 3, Text: "example.com/tool@v1.2.3"},
+	}, findings)
+}
+
+func TestScanWorkflow(t *testing.T) {
+	src := `on: push
+env:
+  TOOL_VERSION: 1.2.3
+jobs:
+  lint:
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: example/setup@v1
+        with:
+          tool-version: 1.2.3
+      - run: go run example.com/a@v1.0.0
+      - name: Block
+        run: |
+          # go run example.com/no@v1.0.0
+          go run example.com/b@v1.0.0
+
+          go run example.com/c@v1.0.0
+        env:
+          URL: https://example.com/releases/download/v1.2.3/x
+      - run: >-
+          go run
+          example.com/d@v1.0.0
+`
+	findings, err := Scan(".github/workflows/ci.yml", []byte(src))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{
+		{Line: 14, Column: 21, Text: "example.com/a@v1.0.0"},
+		{Line: 18, Column: 18, Text: "example.com/b@v1.0.0"},
+		{Line: 20, Column: 18, Text: "example.com/c@v1.0.0"},
+		{Line: 25, Column: 11, Text: "example.com/d@v1.0.0"},
+	}, findings)
+
+	findings, err = Scan("compose.yml", []byte(src))
+	require.NoError(t, err)
+	assert.Empty(t, findings)
+
+	_, err = Scan(".github/workflows/ci.yml", []byte("jobs: ["))
+	require.Error(t, err)
+}
+
+func TestScanDockerfile(t *testing.T) {
+	findings, err := Scan("docs/Dockerfile", []byte(`ARG GO_VERSION=1.27.5
+FROM golang:1.27.5@sha256:`+sum+`
+ENV TOOL_VERSION=1.2.3
+RUN apt-get update && \
+    # the tool
+    go install example.com/a@v1.0.0
+RUN <<EOF
+npm install -g b@1.0.0
+EOF
+COPY --from=b@1.0.0 / /
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{
+		{Line: 6, Column: 16, Text: "example.com/a@v1.0.0"},
+		{Line: 8, Column: 16, Text: "b@1.0.0"},
+	}, findings)
+}
+
+func TestIgnoreNeedsAReasonAndCoversOneLine(t *testing.T) {
+	for _, tt := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"same line", "A_VERSION=1.0.0 # kennlint:ignore script-pins: old release under test\nB_VERSION=1.0.0", []string{"B_VERSION=1.0.0"}},
+		{"line above", "# kennlint:ignore script-pins: old release under test\nA_VERSION=1.0.0\nB_VERSION=1.0.0", []string{"B_VERSION=1.0.0"}},
+		{"above a continued command", "# kennlint:ignore script-pins: old release under test\ngo install \\\n  example.com/a@v1.0.0", nil},
+		{"no reason", "A_VERSION=1.0.0 # kennlint:ignore script-pins:", []string{"A_VERSION=1.0.0"}},
+		{"other rule", "A_VERSION=1.0.0 # kennlint:ignore benchtest: reason", []string{"A_VERSION=1.0.0"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			findings, err := Scan("a.sh", []byte(tt.src))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, texts(findings))
+		})
+	}
+}

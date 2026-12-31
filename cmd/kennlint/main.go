@@ -4,6 +4,7 @@
 //	kennlint run [-optional] [analysis flags] ./...
 //	kennlint workflows [path ...]
 //	kennlint workflow-retries [path ...]
+//	kennlint script-pins [path ...]
 //	kennlint sql [path ...]
 //	kennlint benchfiles [path ...]
 //	kennlint frontmatter [-changed REF] [-fix] [-type-rule GLOB=TYPE] [-by ACTOR] [-description TEXT] [-exclude GLOB] [path ...]
@@ -43,6 +44,8 @@ const usage = `usage:
   kennlint run [-optional] [analysis flags] [packages]   run the kit analyzers (go vet style)
   kennlint workflows [path ...]              check workflow YAML for forbidden triggers and downloads missing retries (default: .github)
   kennlint workflow-retries [path ...]       alias for workflows (default: .github)
+  kennlint script-pins [path ...]            report tool versions and checksums in tracked scripts, Makefiles,
+                                             workflow run steps, and Dockerfile RUN lines (default: .)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
   kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift tests (default: .)
                                              Skips .git, .worktrees, .claude, .t3, node_modules, .venv, venv,
@@ -111,6 +114,17 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		n, err := runWorkflows(args[1:], stdout)
 		if err != nil {
 			fmt.Fprintf(stderr, "kennlint %s: %v\n", args[0], err)
+			return 2
+		}
+		if n > 0 {
+			return 1
+		}
+	case "script-pins":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		n, err := runScriptPins(ctx, args[1:], stdout)
+		stop()
+		if err != nil {
+			fmt.Fprintf(stderr, "kennlint script-pins: %v\n", err)
 			return 2
 		}
 		if n > 0 {

@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T19:07:55Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T16:15:37Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -429,6 +429,65 @@ The canonical configuration is `lint/config/golangci.yml`. Analyzers live in
 `lint/<name>/` with `analysistest` fixtures under `testdata/`. Changes there
 land in every repository on its next kit upgrade and `kennlint config` run, so
 prefer additive changes and describe the rationale in the pull request.
+
+## Banning tool versions in scripts
+
+```sh
+go run go.kenn.io/kit/cmd/kennlint@<kit version> script-pins
+```
+
+A tool version or download checksum written in a script needs its own update
+rule, and without one it goes stale unnoticed. `kennlint script-pins [path ...]`
+fails on each one, so tools come from `mise.toml` and `mise.lock`, which
+Renovate updates. It is a separate command, so a kit upgrade does not turn it
+on.
+
+It reads the git-tracked files under each path, or the current directory:
+
+- shell scripts (`.sh`, `.bash`, `.zsh`, or a shell `#!` line in a file without
+  an extension) and PowerShell scripts (`.ps1`, `.psm1`)
+- Makefiles and `.mk` files
+- `run:` steps of YAML files under `.github` and of `action.yml` files
+- `RUN` instructions in Dockerfiles
+
+It reports:
+
+| Pin              | Example                                                                       |
+| ---------------- | ----------------------------------------------------------------------------- |
+| Version variable | `TOOL_VERSION=1.2.3`, `${TOOL_VERSION:-1.2.3}`, `$toolVersion = '1.2.3'`      |
+| SHA-256 checksum | `TOOL_SHA256=<64 hex digits>`, or the digits anywhere else in a command       |
+| Go command       | `go run example.com/tool@v1.2.3`, `go install ...`                            |
+| npm package      | `npx tool@1.2.3`, `bunx`, `npm exec`, `npm install`, `pnpm dlx`               |
+| Python package   | `uvx tool==1.2.3`, `uvx tool@1.2.3`, `uv run --with ...`, `pip install ...`   |
+| mise argument    | `mise exec tool@1.2.3`, `mise install ...`                                    |
+| Release download | `https://github.com/o/r/releases/download/v1.2.3/...`, or a versioned archive |
+
+It skips `testdata`, `vendor`, and `node_modules` directories, comments,
+`0.0.0` placeholders, and `sha256:` image digests. It does not read `uses:`
+lines, `env:` and `with:` values, or `FROM` and `ARG` instructions. When one
+command names several packages, it reports the first.
+
+To fix a finding, give the tool to a mise task, run `mise lock`, and commit
+`mise.lock`:
+
+```toml
+[tasks.lab]
+description = "Run the Kubernetes lab"
+tools = { minikube = "latest", kubectl = "latest" }
+run = "scripts/lab.sh"
+```
+
+`mise run lab` then puts the locked versions on PATH, and the script calls
+`minikube` by name.
+
+Some lines hold a version on purpose, such as an old release in a compatibility
+test. Put a comment with a reason at the end of the line, or alone on the line
+above:
+
+```sh
+# kennlint:ignore script-pins: upgrade test starts from this release
+OLD_VERSION=1.4.0
+```
 
 ## Checking GitHub Actions workflows
 
