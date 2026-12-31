@@ -1,4 +1,4 @@
-// Package agentmcp discovers published MCP listeners and registers servers in
+// Package agentmcp publishes, lists, and discovers MCP listeners and registers servers in
 // agent configuration files. Callers choose executables, server names, and
 // target agents; this package does not maintain an application catalog.
 package agentmcp
@@ -17,11 +17,14 @@ import (
 // Listener is one entry in a CLI's `mcp status --json` response. BackendURL
 // identifies the backend served by this listener, not the MCP endpoint itself.
 type Listener struct {
-	PID        int    `json:"pid"`
-	Transport  string `json:"transport"`
-	URL        string `json:"url"`
-	BackendURL string `json:"backend_url"`
-	TokenPath  string `json:"token_path"`
+	PID int `json:"pid,omitzero"`
+	// PIDUnchecked means the caller can't check the publishing process by PID.
+	// Only ListenerStore.List sets it; Discover never does.
+	PIDUnchecked bool   `json:"-"`
+	Transport    string `json:"transport"`
+	URL          string `json:"url"`
+	BackendURL   string `json:"backend_url,omitzero"`
+	TokenPath    string `json:"token_path,omitzero"`
 }
 
 // Discover runs executable with `mcp status --json` and returns all advertised

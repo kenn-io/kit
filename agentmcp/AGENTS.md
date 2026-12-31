@@ -1,5 +1,6 @@
 # Agent MCP Package Invariants
 
+- Keep the `mcp` prefix and `url`, `backend_url`, and `token_path` keys so installed versions can read each other's records. List servers even when their processes can't be checked.
 - Claude Code and Codex fingerprints cover only `replacedKeys` (launch
   fields); env and headers merge per key and stay out. Other agents
   fingerprint the whole entry. Changing the keys or the fingerprint encoding
