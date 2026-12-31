@@ -25,11 +25,11 @@ func (s ListenerStore) runtimeStore() (daemon.RuntimeStore, error) {
 	return daemon.RuntimeStore{Dir: s.Dir, Prefix: "mcp"}, nil
 }
 
-// Serialize record changes across store instances. Each publication has its
-// own pointer so cleanup of an older one can't forget its replacement.
+// Serialize record changes across store instances.
 var (
-	listenerMu     sync.Mutex
-	listenerStarts = make(map[string]*time.Time)
+	listenerMu sync.Mutex
+	// listenerStarts maps each record path this process published to its StartedAt.
+	listenerStarts = make(map[string]time.Time)
 )
 
 // Publish advertises the bound TCP address and returns a cleanup for shutdown.
@@ -57,13 +57,10 @@ func (s ListenerStore) Publish(address, token, backendURL string) (func() error,
 	if err != nil {
 		return nil, err
 	}
-	listenerStarts[path] = &rec.StartedAt
+	listenerStarts[path] = rec.StartedAt
 	return func() error {
 		listenerMu.Lock()
 		defer listenerMu.Unlock()
-		if listenerStarts[path] == &rec.StartedAt {
-			delete(listenerStarts, path)
-		}
 		return cleanup()
 	}, nil
 }
@@ -116,8 +113,8 @@ func (s ListenerStore) UpdateBackendURL(backendURL string) error {
 	}
 	listenerMu.Lock()
 	defer listenerMu.Unlock()
-	start := listenerStarts[path]
-	if start == nil {
+	start, published := listenerStarts[path]
+	if !published {
 		return nil
 	}
 	// Read prepares the directory. Don't recreate it after removal.
@@ -127,17 +124,11 @@ func (s ListenerStore) UpdateBackendURL(backendURL string) error {
 		return err
 	}
 	rec, err := store.Read(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
-	if rec.PID != os.Getpid() || rec.Service != s.Service || !rec.StartedAt.Equal(*start) {
+	if !rec.StartedAt.Equal(start) {
 		return nil
-	}
-	if rec.Metadata == nil {
-		rec.Metadata = make(map[string]string)
 	}
 	rec.Metadata["backend_url"] = backendURL
 	_, err = store.Write(rec)
