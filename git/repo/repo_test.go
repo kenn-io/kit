@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitenv "go.kenn.io/kit/git/env"
 	gittest "go.kenn.io/kit/git/test"
 )
 
@@ -241,6 +242,24 @@ func TestHooksPathAndEnsureAbsoluteHooksPath(t *testing.T) {
 			wantHooks: ownCopy(".githooks"),
 		},
 		{
+			name:      "husky tracked parent dir stays per worktree",
+			raw:       ".husky/_",
+			track:     ".husky",
+			wantHooks: ownCopy(".husky/_"),
+		},
+		{
+			name:      "husky untracked parent dir uses main checkout",
+			raw:       ".husky/_",
+			anchored:  true,
+			wantHooks: mainCopy(".husky/_"),
+		},
+		{
+			name:      "root underscore without parent dir uses main checkout",
+			raw:       "_",
+			anchored:  true,
+			wantHooks: mainCopy("_"),
+		},
+		{
 			name: "tilde path is left for git",
 			raw:  "~/hooks",
 		},
@@ -299,4 +318,163 @@ func TestHooksPathDefaultsToCommonGitDir(t *testing.T) {
 	got, err := HooksPath(t.Context(), wt)
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(main, ".git", "hooks"), got)
+}
+
+func TestHooksPathInBareRepository(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	project := filepath.Join(root, "project")
+	bare := filepath.Join(project, ".git")
+	git(t, root, "init", "-q", "--bare", bare)
+
+	for _, hooks := range []string{"hooks", "custom-hooks"} {
+		if hooks != "hooks" {
+			git(t, bare, "config", "core.hooksPath", hooks)
+		}
+		for _, path := range []string{project, bare, filepath.Join(bare, "info")} {
+			got, err := HooksPath(t.Context(), path)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(bare, hooks), got, "from %s", path)
+		}
+	}
+}
+
+func TestSubmoduleWorktreeLocations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	src := filepath.Join(root, "src")
+	git(t, root, "init", "-q", src)
+	commitFile(t, src, "pkg/a.txt")
+	super := filepath.Join(root, "super")
+	git(t, root, "init", "-q", super)
+	git(t, super, "submodule", "add", "-q", src, "lib")
+	lib := filepath.Join(super, "lib")
+	linked := filepath.Join(root, "linked")
+	git(t, lib, "worktree", "add", "-q", "-b", "feature", linked)
+
+	// Sparse checkout moves core.worktree to another config file.
+	for _, sparse := range []bool{false, true} {
+		if sparse {
+			git(t, lib, "sparse-checkout", "set", "pkg")
+		}
+		for _, path := range []string{lib, linked} {
+			got, ok, err := WorktreePathForBranch(ctx, path, "main")
+			require.NoError(t, err)
+			assert.True(t, ok)
+			assert.Equal(t, lib, got, "from %s, sparse %v", path, sparse)
+		}
+		got, err := MainRoot(ctx, linked)
+		require.NoError(t, err)
+		assert.Equal(t, lib, got, "sparse %v", sparse)
+	}
+}
+
+func TestWorktreePathForBranchWithSeparateGitDir(t *testing.T) {
+	t.Parallel()
+	for _, store := range []string{"store.git", "data/.git"} {
+		t.Run(store, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(filepath.Join(root, "data"), 0o755))
+			checkout := filepath.Join(root, "checkout")
+			git(t, root, "init", "-q", "--separate-git-dir", filepath.Join(root, filepath.FromSlash(store)), checkout)
+			commitFile(t, checkout, "pkg/a.txt")
+			linked := filepath.Join(root, "linked")
+			git(t, checkout, "worktree", "add", "-q", "-b", "feature", linked)
+
+			got, ok, err := WorktreePathForBranch(ctx, filepath.Join(checkout, "pkg"), "main")
+			require.NoError(t, err)
+			assert.True(t, ok)
+			assert.Equal(t, checkout, got)
+
+			if store == "store.git" {
+				// Git keeps no way back from the store to the checkout.
+				_, _, err = WorktreePathForBranch(ctx, linked, "main")
+				require.Error(t, err)
+			}
+
+			git(t, checkout, "config", "core.worktree", checkout)
+			got, ok, err = WorktreePathForBranch(ctx, linked, "main")
+			require.NoError(t, err)
+			assert.True(t, ok)
+			assert.Equal(t, checkout, got)
+			got, err = MainRoot(ctx, linked)
+			require.NoError(t, err)
+			assert.Equal(t, checkout, got)
+		})
+	}
+}
+
+// Git checks who owns a repository unless the user trusts the checkout. That
+// trust does not cover commands that run inside the Git directory.
+func TestLocationsInRepositoryOfAnotherOwner(t *testing.T) {
+	ctx := t.Context()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	src, super := filepath.Join(root, "src"), filepath.Join(root, "super")
+	if runtime.GOOS != "windows" {
+		src += " " // a name can end in a space, except on Windows
+	}
+	lib, linked := filepath.Join(super, "lib"), filepath.Join(root, "linked")
+	git(t, root, "init", "-q", src)
+	commitFile(t, src, "pkg/a.txt")
+	git(t, src, "worktree", "add", "-q", "-b", "feature", linked)
+	git(t, src, "config", "core.hooksPath", "hooks")
+	git(t, root, "init", "-q", super)
+	git(t, super, "submodule", "add", "-q", src, "lib")
+
+	config := filepath.Join(root, "gitconfig")
+	for _, dir := range []string{src, linked, super, lib} {
+		git(t, root, "config", "--file", config, "--add", "safe.directory", filepath.ToSlash(dir))
+	}
+	original := runner
+	t.Cleanup(func() { runner = original })
+	runner = runner.WithEnv(append(gitenv.StripAll(os.Environ()),
+		"GIT_CONFIG_GLOBAL="+config, "GIT_CONFIG_NOSYSTEM=1", "GIT_TEST_ASSUME_DIFFERENT_OWNER=1"))
+	runner.StripEnv = false
+	_, err = Root(ctx, filepath.Join(src, ".git"))
+	require.ErrorContains(t, err, "dubious ownership")
+
+	got, err := MainRoot(ctx, linked)
+	require.NoError(t, err)
+	assert.Equal(t, src, got)
+	got, err = HooksPath(ctx, linked)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(src, "hooks"), got)
+	require.NoError(t, EnsureAbsoluteHooksPath(ctx, linked))
+	for path, want := range map[string]string{linked: src, lib: lib} {
+		got, ok, err := WorktreePathForBranch(ctx, path, "main")
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, want, got)
+	}
+}
+
+func TestMainRootOfSparseWorktreeOfBareClone(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"project.git", "project/.git"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			src := filepath.Join(root, "src")
+			git(t, root, "init", "-q", src)
+			commitFile(t, src, "pkg/a.txt")
+			bare := filepath.Join(root, filepath.FromSlash(name))
+			git(t, root, "clone", "-q", "--bare", src, bare)
+			sparse, other := filepath.Join(root, "sparse"), filepath.Join(root, "other")
+			git(t, bare, "worktree", "add", "-q", "-b", "sparse", sparse)
+			git(t, bare, "worktree", "add", "-q", "-b", "other", other)
+			git(t, sparse, "sparse-checkout", "set", "pkg")
+
+			got, err := MainRoot(t.Context(), other)
+			require.NoError(t, err)
+			assert.Equal(t, other, got)
+		})
+	}
 }

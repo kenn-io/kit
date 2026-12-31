@@ -62,6 +62,14 @@ func referenceHooksPath(ctx context.Context, repoPath string) (string, error) {
 	if filepath.IsAbs(hooksPath) {
 		return hooksPath, nil
 	}
+	bareOut, err := runner.Output(ctx, repoPath, "rev-parse", "--is-bare-repository")
+	if err == nil && strings.TrimSpace(string(bareOut)) == "true" {
+		gitDirOut, err := runner.Output(ctx, repoPath, "rev-parse", "--absolute-git-dir")
+		if err != nil {
+			return "", fmt.Errorf("git rev-parse --absolute-git-dir: %w", err)
+		}
+		return filepath.Join(NormalizePath(string(gitDirOut)), hooksPath), nil
+	}
 	// git reports the path relative to repoPath, which may be a
 	// subdirectory; rebase it onto the worktree root.
 	prefix, err := runner.Output(ctx, repoPath, "rev-parse", "--show-prefix")
@@ -69,11 +77,7 @@ func referenceHooksPath(ctx context.Context, repoPath string) (string, error) {
 		return "", fmt.Errorf("git rev-parse --show-prefix: %w", err)
 	}
 	hooksPath = filepath.Join(NormalizePath(string(prefix)), hooksPath)
-	if trackedHooksPath(ctx, repoPath) {
-		root, err := Root(ctx, repoPath)
-		if err != nil {
-			return "", fmt.Errorf("resolve worktree root for hooks path: %w", err)
-		}
+	if root, err := Root(ctx, repoPath); err == nil && hasTrackedHooksDir(ctx, root, hooksPath) {
 		return filepath.Join(root, hooksPath), nil
 	}
 	root, err := referenceMainRoot(ctx, repoPath)
@@ -277,14 +281,14 @@ func TestLocationFromGitWithoutPathFormat(t *testing.T) {
 	root, err := filepath.Abs("checkout")
 	require.NoError(t, err)
 
-	loc, err := parseLocation(answers(".git/hooks", "", filepath.Join(root, ".git"), filepath.Join(root, ".git"), root), next)
+	loc, err := parseLocation(answers(".git/hooks", "", "false", filepath.Join(root, ".git"), filepath.Join(root, ".git"), root), next)
 	require.NoError(t, err)
 	assert.Equal(t, root, loc.topLevel)
 
 	for name, out := range map[string]string{
-		"checkout":             answers(".git/hooks", "", "--path-format=absolute\n.git", ".git", root),
-		"folder in a checkout": answers("../.git/hooks", "sub/", "--path-format=absolute\n"+filepath.Join(root, ".git"), "../.git", root),
-		"linked worktree":      answers(filepath.Join(root, ".git", "hooks"), "", "--path-format=absolute\n"+filepath.Join(root, ".git", "worktrees", "wt"), filepath.Join(root, ".git"), root),
+		"checkout":             answers(".git/hooks", "", "false", "--path-format=absolute\n.git", ".git", root),
+		"folder in a checkout": answers("../.git/hooks", "sub/", "false", "--path-format=absolute\n"+filepath.Join(root, ".git"), "../.git", root),
+		"linked worktree":      answers(filepath.Join(root, ".git", "hooks"), "", "false", "--path-format=absolute\n"+filepath.Join(root, ".git", "worktrees", "wt"), filepath.Join(root, ".git"), root),
 	} {
 		_, err := parseLocation(out, next)
 		require.ErrorContains(t, err, "Git 2.31 or later is required", name)
