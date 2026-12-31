@@ -125,7 +125,7 @@ See `docs/adopting-kennlint.md` for the consumer workflow.
   anchored regexes and check counts against a complete, unsuppressed report.
   Keep an empty list for an adopted rule after its last entry is removed.
 - The canonical configuration must stay valid for the golangci-lint version in
-  the kit `Makefile`, and `kennlint config` must render it without warnings.
+  `.custom-gcl.yml`, and `kennlint config` must render it without warnings.
   Adding a linter to the canonical config affects every consuming repository;
   measure the finding count on at least two consumers before adding one.
 - Kit itself lints clean with the rendered configuration.
