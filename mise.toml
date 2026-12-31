@@ -1,12 +1,9 @@
 # The oldest release tested that reads this lockfile format.
 min_version = "2026.11.16"
 
-# Only this repository's tools must be in mise.lock.
-[tool_config]
-locked = true
-
 [settings]
 lockfile = true
+locked = true
 
 [tools]
 "github:mattzcarey/everystate" = "v0.4.13"
