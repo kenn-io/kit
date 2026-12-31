@@ -50,6 +50,7 @@ execution-plan framework or an ORM.
 - Japanese `が` and `か`, Russian `й` and `и`, and marks in other scripts stay
   different, inside longer text too: `か` doesn't find "がっこう".
 - Composed and decomposed text give the same answer.
+- Allow only `Find` to split a letter from its marks, and only when they're unfinished at the end of a non-final piece and at least 1 KiB long.
 - A mark that never composes with its letter matches as plain text does: `नमस`
   finds "नमस्ते", and `क` finds "क़". Keep this, so a word matches while it is
   being typed.

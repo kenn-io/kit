@@ -47,6 +47,35 @@ func TestFind(t *testing.T) {
 	}
 }
 
+func TestFindLongMarks(t *testing.T) {
+	for _, tc := range []struct{ text, query string }{
+		{"a" + strings.Repeat("\u0301", 8192) + " apple", "apple"},
+		// The third piece ends exactly on a mark boundary.
+		{"क" + strings.Repeat("\u0940", 8192) + " needle", "needle"},
+		// The second piece ends after the first byte of é.
+		{"h" + strings.Repeat("\u0301", 511) + "éllo", "hello"},
+	} {
+		start, end, _ := textmatch.Find(tc.text, tc.query, true)
+		require.GreaterOrEqual(t, start, 0)
+		off := 0
+		for cut := 0; cut < len(tc.text); {
+			cut = min(cut+512, len(tc.text))
+			require.Less(t, cut-off, 2048)
+			a, b, r := textmatch.Find(tc.text[off:cut], tc.query, cut == len(tc.text))
+			if a >= 0 {
+				require.Equal(t, []int{start, end}, []int{off + a, off + b})
+				break
+			}
+			require.Less(t, cut, len(tc.text), "missed %q", tc.query)
+			off += r
+		}
+	}
+
+	text := "a" + strings.Repeat("\u0301", 600) + "b tail"
+	start, end, _ := textmatch.Find(text, "ab", false)
+	require.Equal(t, []int{0, 1202}, []int{start, end})
+}
+
 func TestRanges(t *testing.T) {
 	for _, tc := range []struct{ prefix, hit, query string }{
 		{"a", "ß", "s"},
