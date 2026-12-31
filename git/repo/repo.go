@@ -420,19 +420,14 @@ func EnsureAbsoluteHooksPath(ctx context.Context, repoPath string) error {
 	return nil
 }
 
-// hasTrackedHooksDir reports whether raw (a relative hooks path) names a
-// directory with tracked files in root, or a <folder>/_ path (such as Husky's
-// .husky/_) whose parent <folder> has tracked files.
+// hasTrackedHooksDir reports whether the relative hooks path raw names a
+// directory with files tracked in root. Husky's generated .husky/_ counts when
+// .husky has tracked files, because its scripts run the hooks there. Paths
+// under .git or outside the working tree are never tracked.
 func hasTrackedHooksDir(ctx context.Context, root, raw string) bool {
-	rel := filepath.ToSlash(filepath.Clean(raw))
-	target := rel
-	if parent, ok := strings.CutSuffix(rel, "/_"); ok && parent != "." && filepath.IsLocal(filepath.FromSlash(parent)) {
-		target = parent
-	}
-	if target == "." || !filepath.IsLocal(filepath.FromSlash(target)) {
-		return false
-	}
-	files, err := runner.Output(ctx, root, "ls-files", "-z", "--", ":(literal)"+target+"/")
+	// Git resolves a relative hooks path from the worktree root.
+	rel := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(raw)), "/_")
+	files, err := runner.Output(ctx, root, "ls-files", "-z", "--", ":(literal)"+rel)
 	return err == nil && len(files) > 0
 }
 
