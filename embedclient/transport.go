@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/httptransport"
 )
 
 // ErrOrigin reports that a request left the configured endpoint origin.
@@ -42,6 +43,11 @@ func (t *originTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func pinClient(caller *http.Client, origin, apiKey string, timeout time.Duration) *http.Client {
 	if caller == nil {
 		caller = &http.Client{Timeout: timeout}
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr := base.Clone()
+			httptransport.ConfigureHTTP2HealthCheck(tr)
+			caller.Transport = tr
+		}
 	}
 	clone := *caller
 	clone.Transport = &originTransport{base: caller.Transport, origin: origin, apiKey: apiKey}
