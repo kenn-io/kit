@@ -1,6 +1,7 @@
 package agentmcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"fmt"
@@ -422,9 +423,10 @@ func TestDiscover(t *testing.T) {
 	require.NoError(t, err)
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenPath, []byte("test-token\n"), 0o600))
-	want := []agentmcp.Listener{{PID: 123, Transport: "http", URL: "http://127.0.0.1:1234/mcp", BackendURL: "unix:///example.sock", TokenPath: tokenPath}, {Transport: "http", URL: "http://127.0.0.1:5678/mcp"}}
+	want := []agentmcp.Listener{{PID: 123, PIDUnchecked: true, Transport: "http", URL: "http://127.0.0.1:1234/mcp", BackendURL: "unix:///example.sock", TokenPath: tokenPath}, {Transport: "http", URL: "http://127.0.0.1:5678/mcp"}}
 	data, err := json.Marshal(want)
 	require.NoError(t, err)
+	assert.Equal(t, 1, bytes.Count(data, []byte(`"pid_unchecked"`)))
 	t.Setenv("KIT_MCP_TEST_RESPONSE", string(data))
 	listeners, err := agentmcp.Discover(t.Context(), executable)
 	require.NoError(t, err)

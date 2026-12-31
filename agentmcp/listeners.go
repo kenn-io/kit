@@ -2,7 +2,6 @@ package agentmcp
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,15 +14,19 @@ import (
 
 // ListenerStore publishes and lists HTTP MCP servers for one service.
 type ListenerStore struct {
-	Dir     string // Absolute path to the application's private MCP directory.
+	Dir     string // The application's private MCP directory. Relative paths resolve against the current directory on each call.
 	Service string
 }
 
 func (s ListenerStore) runtimeStore() (daemon.RuntimeStore, error) {
-	if !filepath.IsAbs(s.Dir) {
-		return daemon.RuntimeStore{}, fmt.Errorf("runtime dir %q must be absolute", s.Dir)
+	if s.Dir == "" {
+		return daemon.RuntimeStore{}, errors.New("runtime dir is empty")
 	}
-	return daemon.RuntimeStore{Dir: s.Dir, Prefix: "mcp"}, nil
+	dir, err := filepath.Abs(s.Dir)
+	if err != nil {
+		return daemon.RuntimeStore{}, err
+	}
+	return daemon.RuntimeStore{Dir: dir, Prefix: "mcp"}, nil
 }
 
 // Serialize record changes across store instances.
@@ -76,7 +79,7 @@ func (s ListenerStore) List() ([]Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := safefileio.ValidatePrivateDir(s.Dir); errors.Is(err, os.ErrNotExist) {
+	if err := safefileio.ValidatePrivateDir(store.Dir); errors.Is(err, os.ErrNotExist) {
 		return []Listener{}, nil
 	} else if err != nil {
 		return nil, err
@@ -97,6 +100,14 @@ func (s ListenerStore) List() ([]Listener, error) {
 				continue
 			}
 			unchecked = scope != daemon.ProcessScopeLocal
+			if scope == daemon.ProcessScopeLocal {
+				switch daemon.CompareRuntimeProcessIdentity(rec) {
+				case daemon.ProcessIdentityMismatch:
+					continue
+				case daemon.ProcessIdentityUnknown:
+					unchecked = true
+				}
+			}
 		}
 		listeners = append(listeners, Listener{
 			PID:          rec.PID,
