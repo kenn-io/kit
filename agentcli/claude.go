@@ -2,11 +2,10 @@ package agentcli
 
 import (
 	"fmt"
-	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // NewClaude returns an adapter with the configured executable and arguments.
@@ -28,10 +27,6 @@ var claudeCapabilities = Capabilities{
 	DisableSessionStorage: true,
 }
 
-// mentionStart matches an @ where Claude Code 2.1.358 expands a mention: at the
-// start, after white space, and after a few full-width marks.
-var mentionStart = regexp.MustCompile(`(?:^|[\s\v\p{Z}\x{feff}\x{85}、。！？])@`)
-
 // EscapeClaudeMentions escapes @ mentions whose paths start with / or ~
 // or contain a .. component. It checks only the path text and doesn't
 // follow symlinks. On Windows, it escapes paths with drive letters and
@@ -44,32 +39,146 @@ func EscapeClaudeMentions(text string) string {
 func escapeMentions(text string, windows bool) string {
 	var escaped strings.Builder
 	done := 0
-	for _, match := range mentionStart.FindAllStringIndex(text, -1) {
-		if leavesFolder(text[match[1]:], windows) {
-			escaped.WriteString(text[done:match[1]-1] + `\@`)
-			done = match[1]
+	// Cache the end and rightmost ".." component of the current unquoted
+	// mention span. Multiple @ marks inside one non-whitespace span (such as
+	// after "、", U+0085, or "\ ") share the same end, so scanning each span
+	// once keeps runtime linear in len(text).
+	spanEnd := 0
+	lastDotDot := -1
+	for pos := 0; pos < len(text); {
+		rel := strings.IndexByte(text[pos:], '@')
+		if rel < 0 {
+			break
+		}
+		at := pos + rel
+		start := at + 1
+		pos = start
+		if !isMentionStart(text, at) {
+			continue
+		}
+		leave := false
+		if start < len(text) && text[start] == '"' {
+			quoted := text[start+1:]
+			if end := strings.IndexByte(quoted, '"'); end >= 0 {
+				quoted = quoted[:end]
+			}
+			leave = leavesFolder(quoted, windows)
+		}
+		if !leave {
+			if start >= spanEnd {
+				spanEnd = findUnquotedEnd(text, start)
+				if idx := lastDotDotIndex(text[start:spanEnd], windows); idx >= 0 {
+					lastDotDot = start + idx
+				} else {
+					lastDotDot = -1
+				}
+			}
+			leave = startsOutsideFolder(text[start:spanEnd], windows) || lastDotDot > start
+		}
+		if leave {
+			escaped.WriteString(text[done:at])
+			escaped.WriteString(`\@`)
+			done = start
 		}
 	}
-	return escaped.String() + text[done:]
+	if done == 0 {
+		return text
+	}
+	escaped.WriteString(text[done:])
+	return escaped.String()
 }
 
-// leavesFolder reports whether the path at the start of text can lead out of
-// the working folder: it is absolute, in the home folder, or has a parent step.
-func leavesFolder(text string, windows bool) bool {
-	path := text[:min(len(text), 4096)] // Longer paths cannot be opened.
-	if quoted, ok := strings.CutPrefix(path, `"`); ok {
-		path, _, _ = strings.Cut(quoted, `"`)
-	} else if end := strings.IndexFunc(path, unicode.IsSpace); end >= 0 {
-		path = path[:end]
+// isMentionStart reports whether the @ at text[at] can start a mention in
+// Claude Code 2.1.358: at the start of text, after white space, or after a
+// few full-width marks.
+func isMentionStart(text string, at int) bool {
+	if at == 0 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:at])
+	switch r {
+	case '\ufeff', '、', '。', '！', '？':
+		return true
+	}
+	return unicode.IsSpace(r)
+}
+
+// leavesFolder reports whether path can lead out of the working folder: it is
+// absolute, in the home folder, on a Windows drive, or has a ".." component.
+func leavesFolder(path string, windows bool) bool {
+	return startsOutsideFolder(path, windows) || lastDotDotIndex(path, windows) >= 0
+}
+
+func startsOutsideFolder(path string, windows bool) bool {
+	if path == "" {
+		return false
+	}
+	if path[0] == '/' || path[0] == '~' {
+		return true
 	}
 	if windows {
-		path = strings.ReplaceAll(path, `\`, "/")
-		if len(path) > 1 && path[1] == ':' && unicode.IsLetter(rune(path[0])) {
+		if path[0] == '\\' {
+			return true
+		}
+		if len(path) > 1 && path[1] == ':' && (('A' <= path[0] && path[0] <= 'Z') || ('a' <= path[0] && path[0] <= 'z')) {
 			return true
 		}
 	}
-	return strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") ||
-		slices.Contains(strings.Split(path, "/"), "..")
+	return len(path) >= 2 && path[0] == '.' && path[1] == '.' && (len(path) == 2 || isPathSep(path[2], windows))
+}
+
+// findUnquotedEnd returns the byte index in text where the unquoted @path
+// mention starting at start ends. It stops at the first whitespace character
+// where Claude Code also ends a mention, skipping backslash-escaped ASCII
+// spaces ("\ ") that Claude Code keeps inside an unquoted path.
+func findUnquotedEnd(text string, start int) int {
+	for i := start; i < len(text); {
+		b := text[i]
+		if b < utf8.RuneSelf {
+			if b == ' ' && i > start && text[i-1] == '\\' {
+				i++
+				continue
+			}
+			if isMentionEndSpace(rune(b)) {
+				return i
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if isMentionEndSpace(r) {
+			return i
+		}
+		i += size
+	}
+	return len(text)
+}
+
+// isMentionEndSpace reports whether r ends an unquoted @path mention in Claude
+// Code. JavaScript's \s excludes U+0085 (NEL), which unicode.IsSpace includes;
+// U+FEFF (BOM) is also excluded as a fail-closed choice in case invisible
+// characters are stripped before mention parsing.
+func isMentionEndSpace(r rune) bool {
+	return r != '\u0085' && unicode.IsSpace(r)
+}
+
+func isPathSep(b byte, windows bool) bool {
+	return b == '/' || (windows && b == '\\')
+}
+
+// lastDotDotIndex returns the starting byte offset in path of the rightmost
+// ".." component, or -1 if path has none.
+func lastDotDotIndex(path string, windows bool) int {
+	end := len(path)
+	for i := len(path); i >= 0; i-- {
+		if i == 0 || isPathSep(path[i-1], windows) {
+			if end-i == 2 && path[i] == '.' && path[i+1] == '.' {
+				return i
+			}
+			end = i - 1
+		}
+	}
+	return -1
 }
 
 func buildClaude(a *adapter, sessionID string, request Request) (Invocation, error) {
