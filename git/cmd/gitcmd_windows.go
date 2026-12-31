@@ -1,10 +1,10 @@
-//go:build aix || android || darwin || dragonfly || freebsd || illumos || ios || linux || netbsd || openbsd || solaris || windows
+//go:build windows
 
 package gitcmd
 
 import (
+	"context"
 	"os/exec"
-	"runtime"
 
 	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/kit/processtree"
@@ -13,8 +13,10 @@ import (
 func prepareGitCommand(cmd *exec.Cmd, nonInteractive bool) {
 	if nonInteractive {
 		consolewindow.Hide(cmd)
-	} else if runtime.GOOS != "windows" {
-		return // A prompt needs the terminal's process group.
 	}
 	processtree.KillOnCancel(cmd)
+}
+
+func runGitCommand(_ context.Context, cmd *exec.Cmd, _ bool) error {
+	return cmd.Run()
 }

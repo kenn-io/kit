@@ -186,9 +186,11 @@ func (r Runner) Run(ctx context.Context, dir string, stdin io.Reader, args ...st
 		cmd.Stderr = &stderr.buffer
 	}
 
-	err := cmd.Run()
+	err := runGitCommand(ctx, cmd, !r.TerminalPrompt)
 	if err != nil && ctx.Err() != nil {
-		err = errors.Join(err, ctx.Err())
+		if !errors.Is(err, ctx.Err()) {
+			err = errors.Join(err, ctx.Err())
+		}
 	} else if r.AcceptSuccessfulWaitDelay && errors.Is(err, exec.ErrWaitDelay) &&
 		cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil

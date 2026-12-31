@@ -1,7 +1,14 @@
-//go:build js || plan9 || wasip1
+//go:build !unix && !windows
 
 package gitcmd
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
 func prepareGitCommand(*exec.Cmd, bool) {}
+
+func runGitCommand(_ context.Context, cmd *exec.Cmd, _ bool) error {
+	return cmd.Run()
+}
