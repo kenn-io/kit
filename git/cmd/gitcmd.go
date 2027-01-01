@@ -476,7 +476,10 @@ func nullGlobalConfigPath() string {
 func readSafeDirectories(ctx context.Context, env []string, dir string) []string {
 	var dirs []string
 	for _, scope := range safeDirectoryScopes(env) {
-		entries, _, err := readSafeDirectoryScope(ctx, env, dir, scope)
+		entries, _, err := readSafeDirectoryScope(ctx, env, dir, scope, nil)
+		if errors.Is(err, errFilesystemAbandoned) || errors.Is(err, errGlobalReadFailed) || ctx.Err() != nil {
+			return nil
+		}
 		if err != nil {
 			continue
 		}

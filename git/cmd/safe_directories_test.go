@@ -22,6 +22,7 @@ import (
 func TestCachedTrustFilesystemBound(t *testing.T) {
 	for _, mode := range []string{"cancel", "timeout", "contention"} {
 		t.Run(mode, func(t *testing.T) {
+			probePaths := []string{filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")}
 			synctest.Test(t, func(t *testing.T) {
 				originalAdmission := safeDirectoryFilesystem
 				safeDirectoryFilesystem = &safeDirectoryFilesystemAdmission{}
@@ -85,6 +86,9 @@ func TestCachedTrustFilesystemBound(t *testing.T) {
 				assert.False(t, evaluateFilesystem(t.Context(), func(context.Context) { called = true }))
 				assert.Zero(t, time.Since(before))
 				assert.False(t, called)
+				_, _, abandonErr := readSafeDirectoryFiles(t.Context(), nil, "", probePaths)
+				require.ErrorIs(t, abandonErr, errFilesystemAbandoned)
+				assert.Zero(t, time.Since(before))
 				close(release)
 				synctest.Wait()
 				require.Error(t, callbackErr)
@@ -94,6 +98,96 @@ func TestCachedTrustFilesystemBound(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAbandonedGlobalProbeDiscardsSystemTrust(t *testing.T) {
+	dir := t.TempDir()
+	systemCfg := filepath.Join(dir, "system")
+	home := filepath.Join(dir, "home")
+	xdg := filepath.Join(dir, "xdg")
+	require.NoError(t, os.MkdirAll(filepath.Join(xdg, "git"), 0o700))
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[safe]\n directory =\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory =\n"), 0o600))
+
+	originalAdmission := safeDirectoryFilesystem
+	safeDirectoryFilesystem = &safeDirectoryFilesystemAdmission{}
+	t.Cleanup(func() { safeDirectoryFilesystem = originalAdmission })
+
+	started, release := make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
+	blockCtx, cancel := context.WithCancel(t.Context())
+	go func() {
+		defer close(done)
+		evaluateFilesystem(blockCtx, func(context.Context) {
+			close(started)
+			<-release
+		})
+	}()
+	t.Cleanup(func() {
+		close(release)
+		<-done
+	})
+	<-started
+	cancel()
+	// Wait until evaluateFilesystem's owner context is canceled so the admission
+	// slot is occupied by an abandoned probe.
+	<-blockCtx.Done()
+
+	runner := New()
+	env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=") ||
+			strings.HasPrefix(entry, "GIT_CONFIG_NOSYSTEM=") ||
+			strings.HasPrefix(entry, "GIT_CONFIG_SYSTEM=")
+	})
+	runner.Env = append(slices.Clone(env), "GIT_CONFIG_SYSTEM="+systemCfg, "HOME="+home, "XDG_CONFIG_HOME="+xdg)
+
+	// Because global config evaluation is abandoned, system trust must not be
+	// forwarded on its own (global config revoked /system).
+	cmd := runner.Command(t.Context(), dir, "status")
+	assert.Empty(t, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+	assert.Empty(t, readSafeDirectories(t.Context(), runner.Env, dir))
+}
+
+func TestFailedCombinedGlobalReadDiscardsSystemTrust(t *testing.T) {
+	dir := t.TempDir()
+	systemCfg := filepath.Join(dir, "system")
+	home := filepath.Join(dir, "home")
+	xdg := filepath.Join(dir, "xdg")
+	extra := filepath.Join(dir, "extra")
+	require.NoError(t, os.MkdirAll(filepath.Join(xdg, "git"), 0o700))
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+	require.NoError(t, os.WriteFile(extra, []byte("[safe]\n directory =\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[include]\n path = "+filepath.ToSlash(extra)+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory = /after\n"), 0o600))
+
+	env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=") ||
+			strings.HasPrefix(entry, "GIT_CONFIG_NOSYSTEM=") ||
+			strings.HasPrefix(entry, "GIT_CONFIG_SYSTEM=")
+	})
+	env = append(env, "GIT_CONFIG_SYSTEM="+systemCfg, "HOME="+home, "XDG_CONFIG_HOME="+xdg)
+
+	// Warm a runner cache while TMPDIR is healthy so global scope has readWithGit=true.
+	warmRunner := New()
+	warmRunner.Env = slices.Clone(env)
+	for range 2 {
+		assert.Equal(t, []string{"/system", "", "/after"}, warmRunner.trust.read(t.Context(), warmRunner.Env, dir))
+	}
+
+	// Point os.TempDir at a missing path so os.CreateTemp fails on combined global reads.
+	missingTmp := filepath.Join(dir, "no-such-tmp")
+	t.Setenv("TMPDIR", missingTmp)
+	t.Setenv("TMP", missingTmp)
+	t.Setenv("TEMP", missingTmp)
+
+	coldRunner := New()
+	coldRunner.Env = slices.Clone(env)
+	assert.Empty(t, gitConfigValues(strings.Join(coldRunner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+	assert.Empty(t, gitConfigValues(strings.Join(warmRunner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+	assert.Empty(t, readSafeDirectories(t.Context(), env, dir))
 }
 
 func TestSafeDirectoryFingerprintStreaming(t *testing.T) {
@@ -349,15 +443,150 @@ func TestCachedTrust(t *testing.T) {
 		runner.Env = slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool { return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=") })
 		runner.Env = append(runner.Env, "HOME="+home, "XDG_CONFIG_HOME="+xdg, "GIT_CONFIG_NOSYSTEM=1")
 		for range 3 {
-			assert.Equal(t, []string{"/home", "", "/after"}, runner.trust.read(t.Context(), runner.Env, dir))
+			assert.Equal(t, []string{"/xdg", "/home", "", "/after"}, runner.trust.read(t.Context(), runner.Env, dir))
 		}
+		require.NoError(t, os.WriteFile(user, []byte("[safe]\n directory = /home\n"), 0o600))
+		for range 2 {
+			assert.Equal(t, []string{"/xdg", "/home"}, runner.trust.read(t.Context(), runner.Env, dir))
+		}
+		require.NoError(t, os.WriteFile(fallback, []byte("[safe]\n directory = /xdg-updated\n"), 0o600))
+		assert.Equal(t, []string{"/xdg-updated", "/home"}, runner.trust.read(t.Context(), runner.Env, dir))
 		require.NoError(t, os.Remove(user))
-		assert.Equal(t, []string{"/xdg"}, runner.trust.read(t.Context(), runner.Env, dir))
+		assert.Equal(t, []string{"/xdg-updated"}, runner.trust.read(t.Context(), runner.Env, dir))
 		require.NoError(t, os.WriteFile(user, []byte("[safe]\n directory = /preferred\n"), 0o600))
-		assert.Equal(t, []string{"/preferred"}, runner.trust.read(t.Context(), runner.Env, dir))
+		assert.Equal(t, []string{"/xdg-updated", "/preferred"}, runner.trust.read(t.Context(), runner.Env, dir))
 		require.NoError(t, os.Remove(user))
 		require.NoError(t, os.Remove(fallback))
 		assert.Empty(t, runner.trust.read(t.Context(), runner.Env, dir))
+	})
+	t.Run("GIT_CONFIG suppresses global forwarding without GIT_CONFIG_GLOBAL", func(t *testing.T) {
+		dir := t.TempDir()
+		home, xdg := filepath.Join(dir, "home"), filepath.Join(dir, "xdg")
+		user, fallback := filepath.Join(home, ".gitconfig"), filepath.Join(xdg, "git", "config")
+		for _, path := range []string{user, fallback} {
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		}
+		require.NoError(t, os.WriteFile(user, []byte("[safe]\n directory = /home\n"), 0o600))
+		require.NoError(t, os.WriteFile(fallback, []byte("[safe]\n directory = /xdg\n"), 0o600))
+		for _, gitConfig := range []string{"", filepath.Join(dir, "override")} {
+			if gitConfig != "" {
+				require.NoError(t, os.WriteFile(gitConfig, []byte("[user]\n name = Test\n"), 0o600))
+			}
+			runner := New()
+			env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+				return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=") || strings.HasPrefix(entry, "GIT_CONFIG=")
+			})
+			env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+xdg, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG="+gitConfig)
+			assert.Empty(t, runner.trust.read(t.Context(), env, dir))
+		}
+	})
+	t.Run("HOME symlink parent traversal preserves real target", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation requires privileges on Windows")
+		}
+		dir := t.TempDir()
+		realParent := filepath.Join(dir, "real-parent")
+		realSub := filepath.Join(realParent, "sub")
+		require.NoError(t, os.MkdirAll(realSub, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(realParent, ".gitconfig"), []byte("[safe]\n directory = /from-real-parent\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitconfig"), []byte("[safe]\n directory = /from-lexical-parent\n"), 0o600))
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.Symlink(realSub, link))
+
+		runner := New()
+		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+			return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=")
+		})
+		env = append(env, "HOME="+link+"/..", "XDG_CONFIG_HOME="+filepath.Join(dir, "empty-xdg"), "GIT_CONFIG_NOSYSTEM=1")
+		assert.Equal(t, []string{"/from-real-parent"}, runner.trust.read(t.Context(), env, dir))
+	})
+	t.Run("cross-file hasconfig include across XDG and .gitconfig", func(t *testing.T) {
+		dir := t.TempDir()
+		home, xdg := filepath.Join(dir, "home"), filepath.Join(dir, "xdg")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(xdg, "git"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "inc.gitconfig"), []byte("[safe]\n directory = /middle\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[safe]\n directory = /first\n[includeIf \"hasconfig:remote.*.url:https://example.com/repo.git\"]\n path = inc.gitconfig\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[remote \"origin\"]\n url = https://example.com/repo.git\n[safe]\n directory =\n directory = /last\n"), 0o600))
+
+		runner := New()
+		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+			return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=")
+		})
+		env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+xdg, "GIT_CONFIG_NOSYSTEM=1")
+		for range 3 {
+			assert.Equal(t, []string{"/first", "/middle", "", "/last"}, runner.trust.read(t.Context(), env, dir))
+		}
+	})
+	t.Run("relative HOME with relative repo dir", func(t *testing.T) {
+		dir := t.TempDir()
+		repoDir := filepath.Join(dir, "repo")
+		homeDir := filepath.Join(repoDir, "home")
+		require.NoError(t, os.MkdirAll(filepath.Join(homeDir, ".config", "git"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".config", "git", "config"), []byte("[safe]\n directory = /rel-xdg\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".gitconfig"), []byte("[safe]\n directory = /rel-home\n"), 0o600))
+
+		t.Chdir(dir)
+		runner := New()
+		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+			return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=") || strings.HasPrefix(entry, "XDG_CONFIG_HOME=")
+		})
+		env = append(env, "HOME=home", "GIT_CONFIG_NOSYSTEM=1")
+		assert.Equal(t, []string{"/rel-xdg", "/rel-home"}, runner.trust.read(t.Context(), env, "repo"))
+	})
+	t.Run("XDG only without HOME", func(t *testing.T) {
+		dir := t.TempDir()
+		xdg := filepath.Join(dir, "xdg")
+		require.NoError(t, os.MkdirAll(filepath.Join(xdg, "git"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[safe]\n directory = /xdg-only\n"), 0o600))
+		runner := New()
+		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return strings.EqualFold(key, "GIT_CONFIG_GLOBAL") ||
+				strings.EqualFold(key, "HOME") ||
+				strings.EqualFold(key, "HOMEDRIVE") ||
+				strings.EqualFold(key, "HOMEPATH") ||
+				strings.EqualFold(key, "USERPROFILE") ||
+				strings.EqualFold(key, "XDG_CONFIG_HOME")
+		})
+		env = append(env, "XDG_CONFIG_HOME="+xdg, "GIT_CONFIG_NOSYSTEM=1")
+		for range 3 {
+			assert.Equal(t, []string{"/xdg-only"}, runner.trust.read(t.Context(), env, dir))
+		}
+	})
+	t.Run("relative symlinked dir with relative HOME", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires native Unix symlink parent traversal")
+		}
+		dir := t.TempDir()
+		realParent := filepath.Join(dir, "real")
+		realSub := filepath.Join(realParent, "sub")
+		require.NoError(t, os.MkdirAll(realSub, 0o700))
+		require.NoError(t, os.Symlink(realSub, filepath.Join(dir, "alias")))
+
+		// Lexical parent decoy vs real symlink parent target.
+		decoyHome := filepath.Join(dir, "home")
+		realHome := filepath.Join(realParent, "home")
+		for _, pair := range []struct {
+			home, val string
+		}{
+			{decoyHome, "/decoy"},
+			{realHome, "/real"},
+		} {
+			require.NoError(t, os.MkdirAll(filepath.Join(pair.home, ".config", "git"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(pair.home, ".config", "git", "config"), []byte("[safe]\n directory = "+pair.val+"-xdg\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(pair.home, ".gitconfig"), []byte("[safe]\n directory = "+pair.val+"\n"), 0o600))
+		}
+
+		t.Chdir(dir)
+		runner := New()
+		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+			return strings.HasPrefix(entry, "GIT_CONFIG_GLOBAL=") || strings.HasPrefix(entry, "XDG_CONFIG_HOME=")
+		})
+		env = append(env, "HOME=home", "GIT_CONFIG_NOSYSTEM=1")
+		for range 3 {
+			assert.Equal(t, []string{"/real-xdg", "/real"}, runner.trust.read(t.Context(), env, "alias/.."))
+		}
 	})
 	t.Run("home share", func(t *testing.T) {
 		if runtime.GOOS != "windows" {
@@ -555,6 +784,8 @@ func TestCachedTrustConcurrentEvaluation(t *testing.T) {
 				read := func() { go func() { result <- runner.trust.read(t.Context(), runner.Env, dir) }() }
 				read()
 				close(<-started)
+				close(<-started)
+				close(<-started)
 				assert.Equal(t, []string{"/share"}, <-result)
 				read()
 				before := <-started
@@ -563,6 +794,8 @@ func TestCachedTrustConcurrentEvaluation(t *testing.T) {
 				after := <-started
 				require.NoError(t, os.Rename(share+"-offline", share))
 				close(after)
+				close(<-started)
+				close(<-started)
 				close(<-started)
 				assert.Equal(t, []string{"/share"}, <-result)
 				require.Nil(t, runner.trust.current.scopes)
