@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -54,6 +58,9 @@ func TestCreateCanceledDuringCheckout(t *testing.T) {
 // TestMain hides the developer's Git config, because ApplyPatch follows its
 // line-ending settings.
 func TestMain(m *testing.M) {
+	if addr := os.Getenv("KIT_TEST_APPLY_GATE_ADDR"); addr != "" {
+		os.Exit(runApplyGateWrapper(addr, os.Getenv("KIT_TEST_REAL_GIT"), os.Args[1:]))
+	}
 	for key, value := range map[string]string{
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_CONFIG_GLOBAL":   filepath.Join(os.TempDir(), "kit-no-such-directory", "gitconfig"),
@@ -62,7 +69,29 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
-	m.Run()
+	os.Exit(m.Run())
+}
+
+func runApplyGateWrapper(addr, realGit string, args []string) int {
+	if slices.Contains(args, "apply") {
+		conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", addr)
+		if err != nil {
+			return 2
+		}
+		_, _ = io.Copy(io.Discard, conn)
+		_ = conn.Close()
+	}
+	cmd := exec.CommandContext(context.Background(), realGit, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			return exitErr.ExitCode()
+		}
+		return 1
+	}
+	return 0
 }
 
 func TestCreateCaptureAndApplyPatch(t *testing.T) {
@@ -1276,4 +1305,137 @@ func TestCapturePatchLeavesOutGloballyIgnoredFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, patch, "new.txt")
 	assert.NotContains(t, patch, "secret")
+}
+
+func TestCapturePatchExcludesUntrackedAppleDoubleFiles(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := gittest.NewRepoWithCommit(t)
+	repo.CommitFile("._tracked", "v1\n", "add tracked dot-underscore file")
+	appleDoublePayload := append([]byte{0x00, 0x05, 0x16, 0x07}, []byte("appledouble-meta")...)
+
+	wt := newTestWorktree(t, repo, Options{})
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "._f"), appleDoublePayload, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "._.git"), appleDoublePayload, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "._[x] meta.txt"), appleDoublePayload, 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(wt.Dir, "sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "sub", "._nested"), appleDoublePayload, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "sub", "real.txt"), []byte("hello\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "._tracked"), []byte("v2\n"), 0o644))
+	// Renaming an ordinary file to a ._* name must NOT be dropped as AppleDouble.
+	require.NoError(t, os.Rename(filepath.Join(wt.Dir, "base.txt"), filepath.Join(wt.Dir, "._base.txt")))
+
+	patch, err := wt.CapturePatch(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, patch, "sub/real.txt")
+	assert.Contains(t, patch, "._tracked")
+	assert.Contains(t, patch, "._base.txt")
+	assert.NotContains(t, patch, "._f")
+	assert.NotContains(t, patch, "._.git")
+	assert.NotContains(t, patch, "._[x] meta.txt")
+	assert.NotContains(t, patch, "._nested")
+
+	// Applying succeeds even when the target tree also holds AppleDouble files.
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "._f"), appleDoublePayload, 0o644))
+	require.NoError(t, ApplyPatch(ctx, repo.Root, patch))
+	got, err := os.ReadFile(filepath.Join(repo.Root, "sub", "real.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "hello\n", string(got))
+	gotTracked, err := os.ReadFile(filepath.Join(repo.Root, "._tracked"))
+	require.NoError(t, err)
+	assert.Equal(t, "v2\n", string(gotTracked))
+	gotRenamed, err := os.ReadFile(filepath.Join(repo.Root, "._base.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "base\n", string(gotRenamed))
+}
+
+func TestCheckPatchExistingFileReturnsPatchConflictError(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := gittest.NewRepoWithCommit(t)
+	wt := newTestWorktree(t, repo, Options{})
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "added.txt"), []byte("from patch\n"), 0o644))
+
+	patch, err := wt.CapturePatch(ctx)
+	require.NoError(t, err)
+
+	// Target checkout already has the same new file.
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "added.txt"), []byte("already here\n"), 0o644))
+	err = CheckPatch(ctx, repo.Root, patch)
+	var conflictErr *PatchConflictError
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Contains(t, conflictErr.Detail, "already exists")
+}
+
+func TestCreateWithRelativeParentDir(t *testing.T) {
+	ctx := t.Context()
+	repo := gittest.NewRepoWithCommit(t)
+	cwdDir := t.TempDir()
+	relParent := "worktrees"
+	require.NoError(t, os.MkdirAll(filepath.Join(cwdDir, relParent), 0o755))
+	t.Chdir(cwdDir)
+
+	wt, err := Create(ctx, repo.Root, "HEAD", Options{ParentDir: relParent})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		// Cleanup runs after t.Context() is canceled.
+		_ = wt.Close(context.WithoutCancel(ctx))
+	})
+
+	assert.True(t, filepath.IsAbs(wt.Dir))
+	expectedParent, err := filepath.EvalSymlinks(filepath.Join(cwdDir, relParent))
+	require.NoError(t, err)
+	actualParent, err := filepath.EvalSymlinks(filepath.Dir(wt.Dir))
+	require.NoError(t, err)
+	assert.Equal(t, expectedParent, actualParent)
+	assert.FileExists(t, filepath.Join(wt.Dir, "base.txt"))
+
+	if runtime.GOOS != "windows" {
+		realParent := filepath.Join(cwdDir, "real-parent")
+		realSub := filepath.Join(realParent, "sub")
+		require.NoError(t, os.MkdirAll(realSub, 0o755))
+		require.NoError(t, os.Symlink(realSub, filepath.Join(cwdDir, "link")))
+
+		linkParent := "link" + string(filepath.Separator) + ".."
+		wtLink, err := Create(ctx, repo.Root, "HEAD", Options{ParentDir: linkParent})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = wtLink.Close(context.WithoutCancel(ctx))
+		})
+		wantReal, err := filepath.EvalSymlinks(realParent)
+		require.NoError(t, err)
+		gotReal, err := filepath.EvalSymlinks(filepath.Dir(wtLink.Dir))
+		require.NoError(t, err)
+		assert.Equal(t, wantReal, gotReal)
+		assert.FileExists(t, filepath.Join(wtLink.Dir, "base.txt"))
+	}
+}
+
+func TestListSubmodulePathsFromSubfolder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dep := gittest.NewRepoWithCommit(t)
+	repo := gittest.NewRepoWithCommit(t)
+	repo.CommitFile("sub/dir/note.txt", "note\n", "add subfolder")
+	repo.Run("-c", "protocol.file.allow=always", "submodule", "add", "file://"+filepath.ToSlash(dep.Root), "lib/dep")
+	repo.Run("commit", "-m", "add submodule")
+
+	paths, err := ListSubmodulePaths(ctx, gitcmd.New(), filepath.Join(repo.Root, "sub", "dir"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lib/dep"}, paths)
+}
+
+func TestApplyPatchPreCanceledLeavesWorkingTreeUntouched(t *testing.T) {
+	t.Parallel()
+	repo := gittest.NewRepoWithCommit(t)
+	wt := newTestWorktree(t, repo, Options{})
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "new.txt"), []byte("hello\n"), 0o644))
+	patch, err := wt.CapturePatch(t.Context())
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = ApplyPatch(ctx, repo.Root, patch)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NoFileExists(t, filepath.Join(repo.Root, "new.txt"))
 }

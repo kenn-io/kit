@@ -19,6 +19,7 @@ import (
 	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/git/internal/branchname"
 )
 
 var runner = gitcmd.New()
@@ -242,16 +243,12 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 	if err != nil {
 		return "", false, fmt.Errorf("git worktree list: %w", err)
 	}
-	type entry struct {
-		path, branch string
-		isMain       bool
-	}
-	var entries []entry
+	var entries []worktreeEntry
 	var detached []string
 	var currentPath, currentBranch string
 	worktrees := 0 // Git lists the main worktree first
 	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSuffix(line, "\r")
 		if path, ok := strings.CutPrefix(line, "worktree "); ok {
 			currentPath = NormalizePath(path)
 			currentBranch = ""
@@ -265,40 +262,29 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 			currentBranch = ""
 		} else if line == "" && currentPath != "" {
 			if currentBranch != "" {
-				entries = append(entries, entry{currentPath, currentBranch, worktrees == 1})
+				entries = append(entries, worktreeEntry{currentPath, currentBranch, worktrees == 1})
 			}
 			currentPath, currentBranch = "", ""
 		}
 	}
 	if currentPath != "" && currentBranch != "" {
-		entries = append(entries, entry{currentPath, currentBranch, worktrees == 1})
+		entries = append(entries, worktreeEntry{currentPath, currentBranch, worktrees == 1})
 	}
-	for _, e := range entries {
-		if e.branch != branch {
-			continue
+	precompose := branchname.PrecomposeUnicode(opCtx, repoPath, runner.Output)
+	if path, ok, err := findWorktreeEntry(opCtx, repoPath, branch, entries, false); ok || err != nil {
+		return path, ok, err
+	}
+	allowPrecomposedFallback := false
+	if precompose {
+		exactExists, err := branchname.ExactLocalExists(opCtx, repoPath, branch, runner.Output)
+		if err != nil {
+			return "", false, err
 		}
-		path := e.path
-		if e.isMain {
-			// Git prints its own directory here for a submodule or a clone with
-			// a separate Git directory.
-			repo, err := locate(opCtx, repoPath)
-			if err != nil {
-				return "", false, err
-			}
-			path = repo.topLevel
-			if path == "" || repo.gitDir != repo.commonDir {
-				var isBare bool
-				path, isBare, err = mainCheckout(opCtx, repo.commonDir)
-				if err != nil {
-					return "", false, fmt.Errorf("find the checkout of branch %s: %w", branch, err)
-				}
-				if isBare {
-					continue
-				}
-			}
-		}
-		if _, err := os.Stat(path); err == nil {
-			return path, true, nil
+		allowPrecomposedFallback = !exactExists
+	}
+	if allowPrecomposedFallback {
+		if path, ok, err := findWorktreeEntry(opCtx, repoPath, branch, entries, true); ok || err != nil {
+			return path, ok, err
 		}
 	}
 	if len(detached) == 0 {
@@ -316,7 +302,7 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 		// The folder can be gone or hold another repository by now. A prefix
 		// means that Git found the checkout around it.
 		loc, err := locate(opCtx, path)
-		if err != nil || loc.prefix != "" || !operationOn(loc.gitDir, branch) {
+		if err != nil || loc.prefix != "" || !operationOn(loc.gitDir, branch, allowPrecomposedFallback) {
 			continue
 		}
 		if other, err := os.Stat(loc.commonDir); err == nil && os.SameFile(common, other) {
@@ -324,6 +310,43 @@ func WorktreePathForBranch(ctx context.Context, repoPath, branch string) (string
 		}
 	}
 	return repoPath, false, opCtx.Err()
+}
+
+type worktreeEntry struct {
+	path, branch string
+	isMain       bool
+}
+
+func findWorktreeEntry(ctx context.Context, repoPath, branch string, entries []worktreeEntry, precompose bool) (string, bool, error) {
+	for _, e := range entries {
+		if !branchname.Match(e.branch, branch, precompose) {
+			continue
+		}
+		path := e.path
+		if e.isMain {
+			// Git prints its own directory here for a submodule or a clone with
+			// a separate Git directory.
+			repo, err := locate(ctx, repoPath)
+			if err != nil {
+				return "", false, err
+			}
+			path = repo.topLevel
+			if path == "" || repo.gitDir != repo.commonDir {
+				var isBare bool
+				path, isBare, err = mainCheckout(ctx, repo.commonDir)
+				if err != nil {
+					return "", false, fmt.Errorf("find the checkout of branch %s: %w", branch, err)
+				}
+				if isBare {
+					continue
+				}
+			}
+		}
+		if _, err := os.Stat(path); err == nil {
+			return path, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func sameDir(a, b string) bool {
@@ -340,10 +363,10 @@ func sameDir(a, b string) bool {
 
 // operationOn reports whether a rebase or bisect that started on branch is
 // running in gitDir. Git keeps the branch name there while HEAD is detached.
-func operationOn(gitDir, branch string) bool {
+func operationOn(gitDir, branch string, precompose bool) bool {
 	for _, name := range []string{"rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"} {
 		data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(name)))
-		if err == nil && strings.TrimPrefix(strings.TrimSpace(string(data)), "refs/heads/") == branch {
+		if err == nil && branchname.Match(strings.TrimPrefix(strings.TrimRight(string(data), "\r\n"), "refs/heads/"), branch, precompose) {
 			return true
 		}
 	}

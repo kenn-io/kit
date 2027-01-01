@@ -15,8 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	"go.kenn.io/kit/consolewindow"
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/git/internal/branchname"
 	gitworktree "go.kenn.io/kit/git/worktree"
 	"go.kenn.io/kit/internal/removetree"
 	"go.kenn.io/kit/pathresolve"
@@ -232,7 +235,7 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 	if err != nil {
 		return CreateWorktreeResult{}, err
 	}
-	branch := strings.TrimSpace(opts.Branch)
+	branch := strings.Trim(opts.Branch, " \t\r\n")
 	if opts.Mode > CheckoutDetached || opts.Checkout > CheckoutIsolated || opts.FailureCleanup > CleanupDeferred {
 		return CreateWorktreeResult{}, ErrInvalidWorktreeOptions
 	}
@@ -335,6 +338,18 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 	if opts.Checkout == CheckoutIsolated {
 		addRunner = isolation.runner
 	}
+	// Capture whether the precomposed form of a new branch already existed so
+	// snapshotCreateWorktreeResult never adopts a pre-existing branch if a
+	// checkout hook switches HEAD during worktree add.
+	var nfcExistedBefore bool
+	if mode == CheckoutNewBranch && branch != "" {
+		if nfc := norm.NFC.String(branch); nfc != branch {
+			nfcExistedBefore, err = branchname.ExactLocalExists(ctx, root, nfc, runLifecycleGit)
+			if err != nil {
+				return CreateWorktreeResult{}, err
+			}
+		}
+	}
 	out, addErr := runLifecycleGitWithRunner(ctx, addRunner, root, args...)
 	if addErr != nil && !gitcmd.IsExitCode(addErr, 0) {
 		return failedWorktreeAdd(ctx, root, path, branch, mode == CheckoutNewBranch), classifyWorktreeGitError(out, addErr)
@@ -343,7 +358,7 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 	// from recording the evidence needed to honor the cleanup policy.
 	captureCtx, cancelCapture := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	evidenceCtx := withLifecycleExecution(captureCtx, addRunner, lifecycleGitRunner(ctx), lifecycleHookRunner(ctx))
-	result, err := snapshotCreateWorktreeResult(evidenceCtx, root, path, branch, mode == CheckoutNewBranch)
+	result, err := snapshotCreateWorktreeResult(evidenceCtx, root, path, branch, mode == CheckoutNewBranch, nfcExistedBefore)
 	cancelCapture()
 	cause := errors.Join(addErr, ctx.Err(), err)
 	result.checkoutDeferred = opts.NoCheckout
@@ -352,6 +367,7 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 	}
 	// Checkout hooks may move HEAD. Keep the acquired commit and branch as the
 	// cleanup anchors, independently of later materialization and hooks.
+	branch = result.Branch
 	result.headOID, result.branchOID = startOID, startOID
 	result.headRef = ""
 	if branch != "" {
@@ -410,8 +426,20 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 	return result, nil
 }
 
-func snapshotCreateWorktreeResult(ctx context.Context, root, path, branch string, branchCreated bool) (CreateWorktreeResult, error) {
+func snapshotCreateWorktreeResult(ctx context.Context, root, path, branch string, branchCreated, nfcExistedBefore bool) (CreateWorktreeResult, error) {
 	result := creationResult(ctx, root, path, branch, branchCreated)
+	headOID, headRef, err := lifecycleWorktreeHead(ctx, path)
+	if err != nil {
+		return result, err
+	}
+	if branch != "" && strings.HasPrefix(headRef, "refs/heads/") {
+		headBranch := strings.TrimPrefix(headRef, "refs/heads/")
+		if canAdoptPrecomposedBranch(ctx, root, headBranch, branch, branchCreated, nfcExistedBefore) {
+			branch = headBranch
+			result.Branch = branch
+			result.ownedBranch = branch
+		}
+	}
 	if branch != "" {
 		out, err := runLifecycleGit(ctx, root, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
 		if err != nil {
@@ -419,12 +447,30 @@ func snapshotCreateWorktreeResult(ctx context.Context, root, path, branch string
 		}
 		result.branchOID = strings.TrimSpace(string(out))
 	}
-	headOID, headRef, err := lifecycleWorktreeHead(ctx, path)
-	if err != nil {
-		return result, err
-	}
 	result.headOID, result.headRef = headOID, headRef
 	return snapshotAcquisition(ctx, result)
+}
+
+// canAdoptPrecomposedBranch reports whether Git precomposed requestedBranch
+// into headBranch (for example NFD -> NFC on macOS) rather than a hook
+// switching HEAD to a different pre-existing branch.
+func canAdoptPrecomposedBranch(ctx context.Context, root, headBranch, requestedBranch string, branchCreated, nfcExistedBefore bool) bool {
+	// Git precomposition only maps non-NFC input to its NFC spelling; never
+	// adopt an NFD or unrelated branch that a checkout hook switched HEAD to.
+	nfc := norm.NFC.String(requestedBranch)
+	if requestedBranch == nfc || headBranch != nfc {
+		return false
+	}
+	if branchCreated && nfcExistedBefore {
+		return false
+	}
+	if !branchname.PrecomposeUnicode(ctx, root, runLifecycleGit) {
+		return false
+	}
+	// If Git still has an exact ref under requestedBranch, it did not
+	// precompose the branch name; headBranch is a distinct ref.
+	exactExists, err := branchname.ExactLocalExists(ctx, root, requestedBranch, runLifecycleGit)
+	return err == nil && !exactExists
 }
 
 func (r CreateWorktreeResult) rollbackOwned(ctx context.Context, policy RollbackPolicy) (RollbackResult, error) {
@@ -537,7 +583,7 @@ func lifecycleWorktreeHead(
 	if refOut, refErr := runLifecycleGit(
 		ctx, path, "symbolic-ref", "--quiet", "HEAD",
 	); refErr == nil {
-		symbolicRef = strings.TrimSpace(string(refOut))
+		symbolicRef = strings.TrimRight(string(refOut), "\r\n")
 	} else if !gitcmd.IsExitCode(refErr, 1) {
 		return "", "", fmt.Errorf(
 			"resolve worktree symbolic HEAD: %w: %s",
@@ -611,7 +657,7 @@ func RemoveWorktreeFromDisk(
 	if err != nil {
 		return RemoveWorktreeResult{}, err
 	}
-	branch := strings.TrimSpace(opts.Branch)
+	branch := strings.Trim(opts.Branch, " \t\r\n")
 	hookScript, err := resolveHookScript(root, opts.TeardownScript)
 	if err != nil {
 		return RemoveWorktreeResult{}, err
@@ -629,19 +675,23 @@ func RemoveWorktreeFromDisk(
 	if statErr == nil && !info.IsDir() {
 		return RemoveWorktreeResult{}, fmt.Errorf("worktree path is not a directory: %s", path)
 	}
+	var registeredBranch string
 	if pathExists {
-		err = verifyRemovalTarget(ctx, root, path, branch)
+		_, registeredBranch, err = verifyRemovalTarget(ctx, root, path, branch)
 	} else {
-		err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
+		_, registeredBranch, err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
 	}
 	if err != nil {
 		return RemoveWorktreeResult{}, err
+	}
+	if opts.RemoveBranch && len(branches) == 1 && registeredBranch != "" {
+		branches[0].Name = registeredBranch
 	}
 	registration, err := removalRegistration(ctx, root, path)
 	if err != nil {
 		return RemoveWorktreeResult{}, err
 	}
-	if pathWithinRoot(canonicalizePath(path), registration) {
+	if pathWithinRoot(canonicalizePath(path), registration) || pathWithinRootByIdentity(path, registration) {
 		return RemoveWorktreeResult{}, fmt.Errorf("worktree contains the repository itself: %s", path)
 	}
 	result := RemoveWorktreeResult{Remaining: RollbackResult{Path: path, Registration: registration}}
@@ -658,13 +708,24 @@ func RemoveWorktreeFromDisk(
 		}
 		result.HookRan, result.HookScript = true, hookScript
 	}
+	var registeredPath, verifiedBranch string
+	recheckBranch := branch
+	if registeredBranch != "" {
+		recheckBranch = registeredBranch
+	}
 	if pathExists {
-		err = verifyRemovalTarget(ctx, root, path, branch)
+		registeredPath, verifiedBranch, err = verifyRemovalTarget(ctx, root, path, recheckBranch)
 	} else {
-		err = verifyRegisteredRemovalTarget(ctx, root, path, branch)
+		registeredPath, verifiedBranch, err = verifyRegisteredRemovalTarget(ctx, root, path, recheckBranch)
 	}
 	if err != nil {
 		return result, err
+	}
+	if verifiedBranch != registeredBranch {
+		return result, fmt.Errorf(
+			"worktree branch changed during removal: expected %q, found %q",
+			registeredBranch, verifiedBranch,
+		)
 	}
 	if pathExists && !opts.Force {
 		if err := refuseNestedWorktree(ctx, root, path); err != nil {
@@ -700,6 +761,10 @@ func RemoveWorktreeFromDisk(
 	}
 	if pathExists {
 		args = append(args, path)
+	} else if registeredPath != "" {
+		// Use Git's recorded spelling when the folder is gone so case or
+		// Unicode normalization differences do not break stale removal.
+		args = append(args, registeredPath)
 	} else {
 		// Git resolves links only while the parent folder exists.
 		args = append(args, canonicalizePath(path))
@@ -788,51 +853,62 @@ func worktreeHasInitializedSubmodules(
 
 func verifyRemovalTarget(
 	ctx context.Context, root, path, expectedBranch string,
-) error {
-	if err := verifyRemovalTargetRepository(ctx, root, path, expectedBranch); err != nil {
-		return err
+) (string, string, error) {
+	registeredPath, registeredBranch, err := verifyRemovalTargetRepository(ctx, root, path, expectedBranch)
+	if err != nil {
+		return "", "", err
 	}
 	_, headRef, err := lifecycleWorktreeHead(ctx, path)
 	if err != nil {
-		return err
+		return "", "", err
 	}
+	wantBranch := strings.Trim(expectedBranch, " \t\r\n")
 	wantRef := ""
-	if branch := strings.TrimSpace(expectedBranch); branch != "" {
-		wantRef = "refs/heads/" + branch
+	if wantBranch != "" {
+		wantRef = "refs/heads/" + wantBranch
 	}
-	if headRef != wantRef {
-		return fmt.Errorf(
+	actualBranch := ""
+	if headRef != "" {
+		actualBranch = strings.TrimPrefix(headRef, "refs/heads/")
+	}
+	matched := headRef == wantRef
+	if !matched && wantBranch != "" && strings.HasPrefix(headRef, "refs/heads/") {
+		matched = branchMatchesForLookup(ctx, root, actualBranch, wantBranch, branchname.PrecomposeUnicode(ctx, root, runLifecycleGit))
+	}
+	if !matched {
+		return "", "", fmt.Errorf(
 			"worktree branch changed: expected %q, found %q",
 			wantRef, headRef,
 		)
 	}
-	return nil
+	return registeredPath, registeredBranch, nil
 }
 
 // verifyRemovalTargetRepository checks the registration and repository of a
 // linked checkout. Callers that already read HEAD compare its branch themselves.
-func verifyRemovalTargetRepository(ctx context.Context, root, path, expectedBranch string) error {
-	if err := verifyRegisteredRemovalTarget(ctx, root, path, expectedBranch); err != nil {
-		return err
+func verifyRemovalTargetRepository(ctx context.Context, root, path, expectedBranch string) (string, string, error) {
+	registeredPath, registeredBranch, err := verifyRegisteredRemovalTarget(ctx, root, path, expectedBranch)
+	if err != nil {
+		return "", "", err
 	}
 	// Without this file, Git would look for a repository in the parent folders.
 	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("worktree has no .git file, so Git cannot check its files; an interrupted removal can cause this: %s", path)
+		return "", "", fmt.Errorf("worktree has no .git file, so Git cannot check its files; an interrupted removal can cause this: %s", path)
 	}
 	rootCommon, err := lifecycleCommonGitDir(ctx, root)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	pathCommon, err := lifecycleCommonGitDir(ctx, path)
 	if err != nil {
-		return fmt.Errorf("inspect worktree repository: %w", err)
+		return "", "", fmt.Errorf("inspect worktree repository: %w", err)
 	}
-	if !pathsEqualForGOOS(rootCommon, pathCommon, runtime.GOOS) {
-		return fmt.Errorf(
+	if !sameWorktreePath(rootCommon, pathCommon) {
+		return "", "", fmt.Errorf(
 			"worktree path belongs to a different repository: %s", path,
 		)
 	}
-	return nil
+	return registeredPath, registeredBranch, nil
 }
 
 // refuseNestedWorktree returns an error when path contains the folder of
@@ -843,17 +919,18 @@ func refuseNestedWorktree(ctx context.Context, root, path string) error {
 	if err != nil {
 		return fmt.Errorf("list registered worktrees: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	outer := comparableWorktreePath(path)
 	for field := range strings.SplitSeq(string(out), "\x00") {
 		nested, ok := strings.CutPrefix(field, "worktree ")
 		if !ok {
 			continue
 		}
-		inner := comparableWorktreePath(nested)
-		if inner == outer || !pathWithinRoot(outer, inner) {
+		if sameWorktreePath(nested, path) {
 			continue
 		}
 		if _, err := os.Lstat(nested); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if !pathWithinRootByIdentity(path, nested) && !pathWithinRootByIdentity(path, canonicalizePath(nested)) {
 			continue
 		}
 		return fmt.Errorf("worktree %s contains another worktree: %s", path, nested)
@@ -868,41 +945,180 @@ func pathsEqualForGOOS(left, right, goos string) bool {
 	return left == right
 }
 
+// branchMatchesForLookup refuses NFC/NFD fallback when expected already names
+// a distinct local ref in Git (possible on Linux even with precomposeunicode).
+func branchMatchesForLookup(ctx context.Context, root, actual, expected string, precompose bool) bool {
+	if actual == expected {
+		return true
+	}
+	if !branchname.Match(actual, expected, precompose) {
+		return false
+	}
+	exactExists, err := branchname.ExactLocalExists(ctx, root, expected, runLifecycleGit)
+	return err == nil && !exactExists
+}
+
 func verifyRegisteredRemovalTarget(
 	ctx context.Context, root, path, expectedBranch string,
-) error {
+) (string, string, error) {
 	out, err := runLifecycleGit(
 		ctx, root, "worktree", "list", "--porcelain",
 	)
 	if err != nil {
-		return fmt.Errorf(
+		return "", "", fmt.Errorf(
 			"list registered worktrees: %w: %s",
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	wantPath := comparableWorktreePath(path)
-	wantBranch := strings.TrimSpace(expectedBranch)
+	wantBranch := strings.Trim(expectedBranch, " \t\r\n")
+	precompose := branchname.PrecomposeUnicode(ctx, root, runLifecycleGit)
 	for index, entry := range gitworktree.ParsePorcelain(string(out)) {
-		if comparableWorktreePath(entry.Path) != wantPath {
+		if !sameWorktreePath(entry.Path, path) {
 			continue
 		}
 		// Git documents the primary worktree as the first porcelain entry.
 		// It is never a valid managed-worktree removal target.
 		if index == 0 {
-			return fmt.Errorf(
+			return "", "", fmt.Errorf(
 				"refusing to remove primary worktree: %s", path,
 			)
 		}
-		if entry.Branch != wantBranch ||
-			(wantBranch == "" && !entry.Detached) {
-			return fmt.Errorf(
+		if (wantBranch == "" && !entry.Detached) ||
+			(wantBranch != "" && !branchMatchesForLookup(ctx, root, entry.Branch, wantBranch, precompose)) {
+			return "", "", fmt.Errorf(
 				"stale worktree registration branch changed: expected %q, found %q",
 				wantBranch, entry.Branch,
 			)
 		}
-		return nil
+		return entry.Path, entry.Branch, nil
 	}
-	return fmt.Errorf("worktree registration not found: %s", path)
+	return "", "", fmt.Errorf("worktree registration not found: %s", path)
+}
+
+// sameWorktreePath reports whether left and right name the same filesystem
+// location. When both exist, os.SameFile is authoritative (covering macOS and
+// Windows case/Unicode aliases while distinguishing case-sensitive NTFS/APFS
+// directories). When only one exists, they cannot be aliases on this
+// filesystem. When neither exists, ancestor identity and platform rules apply.
+func sameWorktreePath(left, right string) bool {
+	leftInfo, leftErr := os.Stat(left)
+	rightInfo, rightErr := os.Stat(right)
+	if leftErr == nil && rightErr == nil {
+		return os.SameFile(leftInfo, rightInfo)
+	}
+	if leftErr == nil || rightErr == nil {
+		return false
+	}
+	if !errors.Is(leftErr, fs.ErrNotExist) || !errors.Is(rightErr, fs.ErrNotExist) {
+		return false
+	}
+	return sameMissingWorktreePath(left, right, runtime.GOOS)
+}
+
+func sameMissingWorktreePath(left, right, goos string) bool {
+	leftAnc, leftInfo, leftTail, ok := splitExistingAncestor(left)
+	if !ok {
+		return false
+	}
+	_, rightInfo, rightTail, ok := splitExistingAncestor(right)
+	if !ok || !os.SameFile(leftInfo, rightInfo) || len(leftTail) != len(rightTail) {
+		return false
+	}
+	caseInsensitive := (goos == "windows" || goos == "darwin") && dirIsCaseInsensitive(leftAnc, leftInfo)
+	normalizeUnicode := goos == "darwin"
+	for i := range leftTail {
+		l, r := leftTail[i], rightTail[i]
+		if normalizeUnicode {
+			l, r = norm.NFC.String(l), norm.NFC.String(r)
+		}
+		if caseInsensitive {
+			if !strings.EqualFold(l, r) {
+				return false
+			}
+		} else if l != r {
+			return false
+		}
+	}
+	return true
+}
+
+func splitExistingAncestor(path string) (string, os.FileInfo, []string, bool) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	current := canonicalizePath(abs)
+	var tail []string
+	for {
+		info, statErr := os.Stat(current)
+		if statErr == nil {
+			slices.Reverse(tail)
+			return current, info, tail, true
+		}
+		parent := filepath.Dir(current)
+		if !errors.Is(statErr, fs.ErrNotExist) || parent == current {
+			return "", nil, nil, false
+		}
+		tail = append(tail, filepath.Base(current))
+		current = parent
+	}
+}
+
+func dirIsCaseInsensitive(dir string, info os.FileInfo) bool {
+	// Probe an existing child inside dir first so per-directory case
+	// sensitivity (e.g. NTFS on Windows) is measured on dir itself rather than
+	// its parent.
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			swapped, ok := swapFirstASCIILetterCase(name)
+			if !ok {
+				continue
+			}
+			origInfo, origErr := os.Lstat(filepath.Join(dir, name))
+			if origErr != nil {
+				continue
+			}
+			otherInfo, otherErr := os.Lstat(filepath.Join(dir, swapped))
+			if otherErr != nil {
+				return false
+			}
+			return os.SameFile(origInfo, otherInfo)
+		}
+	}
+	for cur, curInfo := dir, info; ; {
+		base := filepath.Base(cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		if swapped, ok := swapFirstASCIILetterCase(base); ok {
+			if otherInfo, err := os.Stat(filepath.Join(parent, swapped)); err == nil {
+				return os.SameFile(curInfo, otherInfo)
+			}
+			return false
+		}
+		parentInfo, err := os.Stat(parent)
+		if err != nil {
+			return false
+		}
+		cur, curInfo = parent, parentInfo
+	}
+}
+
+func swapFirstASCIILetterCase(name string) (string, bool) {
+	buf := []byte(name)
+	for i, b := range buf {
+		if b >= 'a' && b <= 'z' {
+			buf[i] = b - ('a' - 'A')
+			return string(buf), true
+		}
+		if b >= 'A' && b <= 'Z' {
+			buf[i] = b + ('a' - 'A')
+			return string(buf), true
+		}
+	}
+	return "", false
 }
 
 func comparableWorktreePath(path string) string {

@@ -50,3 +50,25 @@ func TestParsePorcelainHandlesCRLFAndQuotedPaths(t *testing.T) {
 	assert.Equal("/repo/quoted\tpath", entries[1].Path)
 	assert.True(entries[1].Detached)
 }
+
+func TestParsePorcelainDecodesQuotedReasons(t *testing.T) {
+	assert := assert.New(t)
+	entries := ParsePorcelain(
+		"worktree /repo\nHEAD abc123\ndetached\n" +
+			"locked \"f\\303\\274r Review\"\n" +
+			"prunable \"line1\\nline2\"\n",
+	)
+
+	require.Len(t, entries, 1)
+	assert.True(entries[0].Locked)
+	assert.Equal("für Review", entries[0].LockedReason)
+	assert.True(entries[0].Prunable)
+	assert.Equal("line1\nline2", entries[0].PrunableReason)
+}
+
+func TestParsePorcelainPreservesNonbreakingSpaceInBranch(t *testing.T) {
+	entries := ParsePorcelain("worktree /repo\nHEAD abc123\nbranch refs/heads/fix/cr\u00e8me\u00a0\n")
+
+	require.Len(t, entries, 1)
+	assert.Equal(t, "fix/cr\u00e8me\u00a0", entries[0].Branch)
+}
