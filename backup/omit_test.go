@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,15 +40,17 @@ func seedOmitFixture(t *testing.T, pageSize int) (string, *sql.DB) {
 	t.Helper()
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "app.db")
-	db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL")
+	db, err := sql.Open("sqlite3", path)
 	require.NoError(err)
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(t.Context(), fmt.Sprintf("PRAGMA page_size=%d; VACUUM;", pageSize)+frozenTestSchema+`
+	_, err = db.ExecContext(t.Context(), fmt.Sprintf("PRAGMA page_size=%d; PRAGMA journal_mode=WAL;", pageSize)+frozenTestSchema+`
 		INSERT INTO notes (created_at) VALUES ('2026-01-01T00:00:00Z');
 		CREATE TABLE rows_kept (id INTEGER PRIMARY KEY, body TEXT, key TEXT);
 		CREATE INDEX rows_kept_key ON rows_kept (key);
 		CREATE TABLE keyed_kept (key TEXT PRIMARY KEY, body BLOB) WITHOUT ROWID;
+		CREATE TABLE long_kept (body BLOB);
+		INSERT INTO long_kept VALUES (zeroblob(5000));
 		CREATE TABLE derived (id INTEGER PRIMARY KEY, body TEXT);
 		CREATE INDEX derived_body ON derived (body);
 		CREATE TABLE removed (id INTEGER PRIMARY KEY, body TEXT);
@@ -107,6 +110,7 @@ func TestOmittedTablesAreNotStored(t *testing.T) {
 			require.NoError(err)
 			require.Equal([]string{"derived"}, first.OmittedTables)
 			require.Equal(omittedTablesManifestVersion, first.MinReaderVersion)
+			require.EqualValues(pageSize, first.DB.PageSize)
 
 			_, err = db.ExecContext(t.Context(), `
 				INSERT INTO rows_kept VALUES (601, 'added later', 'z');
@@ -144,53 +148,161 @@ func TestOmittedTablesAreNotStored(t *testing.T) {
 	}
 }
 
-func rootPage(t *testing.T, db *sql.DB, name string) int64 {
+func tableRoot(t *testing.T, db *sql.DB, name string) int64 {
 	t.Helper()
 	var page int64
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT rootpage FROM sqlite_master WHERE name = ?", name).Scan(&page))
 	return page
 }
 
-func TestDamageDecidesByTable(t *testing.T) {
-	// An interior page holds its last child at byte 8.
-	const pageSize, lastChild = 4096, 8
-	damage := func(t *testing.T, table string) (string, *sql.DB) {
-		t.Helper()
-		path, db := seedOmitFixture(t, pageSize)
-		root, target := rootPage(t, db, table), rootPage(t, db, "keyed_kept")
-		_, err := db.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)")
-		require.NoError(t, err)
-		f, err := os.OpenFile(path, os.O_RDWR, 0)
-		require.NoError(t, err)
-		_, err = f.WriteAt(binary.BigEndian.AppendUint32(nil, uint32(target)), (root-1)*pageSize+lastChild)
-		require.NoError(t, err)
-		require.NoError(t, f.Close())
-		return path, db
-	}
-	app := &omittingApp{version: "test", tables: []string{"derived"}}
+const (
+	fixturePageSize = 4096
+	// Offsets in the header of a b-tree page.
+	cellCount, lastChild = 3, 8
+)
 
-	t.Run("an omitted table that points into a kept one", func(t *testing.T) {
-		require := require.New(t)
-		path, db := damage(t, "derived")
-		repo := initTestRepo(t)
-		_, err := Create(t.Context(), repo, app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
-		require.NoError(err)
-		restored, err := Restore(t.Context(), repo, app, RestoreOptions{
-			TargetDir: filepath.Join(t.TempDir(), "restored"), SkipIntegrityCheck: true,
+// damageFixture returns a fixture whose file one function changed behind
+// SQLite's back. at is the offset of a page in the file.
+func damageFixture(t *testing.T, change func(db *sql.DB, file *os.File, at func(page int64) int64)) (string, *sql.DB) {
+	t.Helper()
+	path, db := seedOmitFixture(t, fixturePageSize)
+	_, err := db.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)")
+	require.NoError(t, err)
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	require.NoError(t, err)
+	change(db, f, func(page int64) int64 { return (page - 1) * fixturePageSize })
+	require.NoError(t, f.Close())
+	return path, db
+}
+
+func readUint(t *testing.T, f *os.File, off int64, size int) int64 {
+	t.Helper()
+	buf := make([]byte, 8)
+	_, err := f.ReadAt(buf[8-size:], off)
+	require.NoError(t, err)
+	return int64(binary.BigEndian.Uint64(buf))
+}
+
+func writeUint(t *testing.T, f *os.File, off int64, size int, value int64) {
+	t.Helper()
+	_, err := f.WriteAt(binary.BigEndian.AppendUint64(nil, uint64(value))[8-size:], off)
+	require.NoError(t, err)
+}
+
+func TestDamageInAnOmittedTableKeepsTheOthers(t *testing.T) {
+	require := require.New(t)
+	path, db := damageFixture(t, func(db *sql.DB, f *os.File, at func(int64) int64) {
+		writeUint(t, f, at(tableRoot(t, db, "derived"))+lastChild, 4, tableRoot(t, db, "keyed_kept"))
+	})
+	app := &omittingApp{version: "test", tables: []string{"derived"}}
+	repo := initTestRepo(t)
+	_, err := Create(t.Context(), repo, app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
+	require.NoError(err)
+	restored, err := Restore(t.Context(), repo, app, RestoreOptions{
+		TargetDir: filepath.Join(t.TempDir(), "restored"), SkipIntegrityCheck: true,
+	})
+	require.NoError(err)
+	const query = "SELECT key, body FROM keyed_kept ORDER BY key"
+	require.Equal(dumpTable(t, db, query), dumpTable(t, copyKeptTables(t, restored.DBPath), query))
+}
+
+// Every case hides rows that are still in the file. Without an error, the
+// snapshot would leave those rows out.
+func TestDamageInAKeptTableFailsTheBackup(t *testing.T) {
+	for name, test := range map[string]struct {
+		change  func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64)
+		message string
+	}{
+		"a page of another table as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, tableRoot(t, db, "notes"))
+		}, "twice"},
+		"a page of an omitted table as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			child := readUint(t, f, at(tableRoot(t, db, "derived"))+12, 2)
+			page := readUint(t, f, at(tableRoot(t, db, "derived"))+child, 4)
+			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, page)
+		}, "out of order"},
+		"a page of an index as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, tableRoot(t, db, "derived_body"))
+		}, "another tree"},
+		"a lost branch": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			count := at(tableRoot(t, db, "rows_kept")) + cellCount
+			writeUint(t, f, count, 2, readUint(t, f, count, 2)-1)
+		}, "do not fill"},
+		"a lost branch of a table without row IDs": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			count := at(tableRoot(t, db, "keyed_kept")) + cellCount
+			writeUint(t, f, count, 2, readUint(t, f, count, 2)-1)
+		}, "do not fill"},
+		"a value that continues after its end": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			// The only cell ends the page, and the number of its next page ends the cell.
+			next := readUint(t, f, at(tableRoot(t, db, "long_kept")+1)-4, 4)
+			writeUint(t, f, at(next), 4, next)
+		}, "continues a value"},
+		"a page that is also free": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			writeUint(t, f, freeListOffset, 4, tableRoot(t, db, "rows_kept"))
+		}, "both free and in use"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, _ := damageFixture(t, func(db *sql.DB, f *os.File, at func(int64) int64) { test.change(t, db, f, at) })
+			repo := initTestRepo(t)
+			app := &omittingApp{version: "test", tables: []string{"derived"}}
+			_, err := Create(t.Context(), repo, app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
+			require.ErrorContains(t, err, test.message)
+			latest, err := repo.LatestSnapshot()
+			require.NoError(t, err)
+			assert.Nil(t, latest)
 		})
-		require.NoError(err)
-		const query = "SELECT key, body FROM keyed_kept ORDER BY key"
-		require.Equal(dumpTable(t, db, query), dumpTable(t, copyKeptTables(t, restored.DBPath), query))
-	})
-	t.Run("a kept table", func(t *testing.T) {
-		path, _ := damage(t, "rows_kept")
-		repo := initTestRepo(t)
-		_, err := Create(t.Context(), repo, app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
-		require.ErrorContains(t, err, "twice")
-		latest, err := repo.LatestSnapshot()
+	}
+}
+
+// Deletes and updates leave free blocks and lost bytes in pages. SQLite finds
+// such a database healthy, so a backup must accept it.
+func TestOmittingAcceptsAFragmentedDatabase(t *testing.T) {
+	path, db := seedOmitFixture(t, 1024)
+	random := rand.New(rand.NewPCG(1, 2))
+	app := &omittingApp{version: "test", tables: []string{"derived"}}
+	repo := initTestRepo(t)
+	opts := createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir())
+	for range 5 {
+		for range 300 {
+			id, size := random.IntN(600)+1, random.IntN(60)
+			for _, statement := range []string{
+				"DELETE FROM rows_kept WHERE id = ?1 + 300 AND ?2 % 3 = 0",
+				"UPDATE rows_kept SET body = hex(zeroblob(?2)), key = ?1 || hex(zeroblob(?2 / 2)) WHERE id = ?1",
+				"UPDATE keyed_kept SET body = zeroblob(?2 * ?2) WHERE key = printf('%0*d', ?1 % 700 + 1, ?1)",
+				"INSERT OR IGNORE INTO rows_kept VALUES (?1 * 7, hex(zeroblob(?2)), ?2)",
+			} {
+				_, err := db.ExecContext(t.Context(), statement, id, size)
+				require.NoError(t, err)
+			}
+		}
+		var check string
+		require.NoError(t, db.QueryRowContext(t.Context(), "PRAGMA integrity_check").Scan(&check))
+		require.Equal(t, "ok", check)
+		_, err := Create(t.Context(), repo, app, opts)
 		require.NoError(t, err)
-		assert.Nil(t, latest)
-	})
+	}
+}
+
+func TestDeltaOfASnapshotWithOmittedTablesNeedsTheSameReader(t *testing.T) {
+	path, db := seedOmitFixture(t, 4096)
+	repo := initTestRepo(t)
+	app := &omittingApp{version: "test", tables: []string{"derived"}}
+	opts := createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir())
+	_, err := Create(t.Context(), repo, app, opts)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), "DROP TABLE derived; VACUUM")
+	require.NoError(t, err)
+	app.tables = nil
+	second, err := Create(t.Context(), repo, app, opts)
+	require.NoError(t, err)
+	require.Positive(t, second.DB.MapChainDepth)
+	assert.Empty(t, second.OmittedTables)
+	assert.Equal(t, omittedTablesManifestVersion, second.MinReaderVersion)
+
+	second.MinReaderVersion = MinReaderVersion
+	second.OmittedTables = []string{"derived"}
+	_, err = repo.WriteManifest(second)
+	require.ErrorContains(t, err, "omitted tables require")
 }
 
 func TestOmittingUnknownTableFails(t *testing.T) {

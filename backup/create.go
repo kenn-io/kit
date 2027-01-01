@@ -273,6 +273,11 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 		manifestVersion = max(manifestVersion, omittedTablesManifestVersion)
 		manifestMinReader = max(manifestMinReader, omittedTablesManifestVersion)
 	}
+	if chainDepth > 0 && parent.MinReaderVersion >= omittedTablesManifestVersion {
+		// A reader follows the page maps of a delta through its parent.
+		manifestVersion = max(manifestVersion, omittedTablesManifestVersion)
+		manifestMinReader = max(manifestMinReader, omittedTablesManifestVersion)
+	}
 	m := &Manifest{
 		FormatVersion:    manifestVersion,
 		MinReaderVersion: manifestMinReader,

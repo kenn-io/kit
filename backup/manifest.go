@@ -142,6 +142,9 @@ func (r *Repo) WriteManifest(m *Manifest) (string, error) {
 	if err := validateAuxiliaryManifest(m); err != nil {
 		return "", err
 	}
+	if err := validateOmittedTables(m); err != nil {
+		return "", err
+	}
 	createdAt, err := time.Parse(time.RFC3339, m.CreatedAt)
 	if err != nil {
 		return "", fmt.Errorf("backup: manifest created_at %q: %w", m.CreatedAt, err)

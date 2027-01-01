@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: claude-code/claude-opus-5.6, at: "2027-01-01T09:30:22Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2027-01-01T13:14:42Z" }
 ---
 
 # Backup Repository Format
@@ -147,7 +147,9 @@ pages, and treats each page outside them as all zero bytes. That covers the
 omitted tables, their indexes, and free pages. Blank pages are hashed, mapped,
 and stored like other pages, and identical blobs are stored once. Walking the
 tables that stay means that damage in an omitted table cannot blank a page that
-another table needs. Damage in a table that stays fails the backup.
+another table needs. Damage in a table that stays could hide rows that are still
+in the file, so the walk checks the structure of each page as SQLite's
+`quick_check` does, and any damage fails the backup.
 
 The walk reads the tables that stay a second time. Auto-vacuum databases are not
 supported.
@@ -158,6 +160,9 @@ tables, whose pages are blank, and the blank pages take up space. The applicatio
 must copy the other tables into a new database first, for example with
 `VACUUM INTO` after it removes the omitted tables from `sqlite_schema`. `Restore`
 refuses to run SQLite's integrity check on such a snapshot.
+
+A delta that builds on such a snapshot requires reader version 8 too, even when
+it omits nothing itself.
 
 ## Portable Metadata
 
