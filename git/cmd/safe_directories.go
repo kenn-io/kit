@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"go.kenn.io/kit/internal/contextio"
 )
@@ -416,6 +417,18 @@ func appendRawPath(base string, elems ...string) string {
 	return out
 }
 
+// isMissingGlobalConfigErr reports whether err means an optional global Git
+// config file cannot be reached (absent, non-directory parent such as
+// XDG_CONFIG_HOME=/dev/null, or unreadable home directory/file). Native Git
+// treats all of these as missing when checking safe.directory.
+func isMissingGlobalConfigErr(err error) bool {
+	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM)
+}
+
 // readSafeDirectoryFiles reads all global config files in one Git invocation
 // via a temporary wrapper config that includes them in Git's evaluation order,
 // so cross-file includeIf hasconfig directives see keys from both files while
@@ -464,11 +477,24 @@ func readSafeDirectoryFiles(
 			if checkCtx.Err() != nil {
 				return
 			}
-			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			info, err := os.Stat(path)
+			if isMissingGlobalConfigErr(err) {
 				continue
-			} else if err != nil {
+			}
+			if err != nil {
 				statErr = err
 				return
+			}
+			if info.Mode().IsRegular() {
+				file, openErr := os.Open(path)
+				if isMissingGlobalConfigErr(openErr) {
+					continue
+				}
+				if openErr != nil {
+					statErr = openErr
+					return
+				}
+				_ = file.Close()
 			}
 			existing = append(existing, path)
 		}
@@ -614,8 +640,10 @@ func readSafeDirectorySnapshot(
 	ctx context.Context, env []string, dir, scope string, previous safeDirectoryScope,
 ) (safeDirectoryScope, error) {
 	next := safeDirectoryScope{paths: previous.paths}
+	_, hasGlobalOverride := envValue(env, "GIT_CONFIG_GLOBAL")
+	implicitGlobal := scope == "global" && !hasGlobalOverride
 	maxPaths := 1
-	if _, override := envValue(env, "GIT_CONFIG_GLOBAL"); scope == "global" && !override {
+	if implicitGlobal {
 		maxPaths = 2
 	}
 	if len(previous.paths) == 0 || len(previous.paths) > maxPaths {
@@ -645,7 +673,7 @@ func readSafeDirectorySnapshot(
 		if ctx.Err() != nil {
 			return next, ctx.Err()
 		}
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || (implicitGlobal && isMissingGlobalConfigErr(err)) {
 			_, _ = fmt.Fprintf(preHash, "%s\x00missing\x00", candidate)
 			continue
 		}
@@ -656,7 +684,7 @@ func readSafeDirectorySnapshot(
 			return next, fmt.Errorf("%s: not a regular file", candidate)
 		}
 		file, err := os.Open(candidate)
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || (implicitGlobal && isMissingGlobalConfigErr(err)) {
 			_, _ = fmt.Fprintf(preHash, "%s\x00missing\x00", candidate)
 			continue
 		}

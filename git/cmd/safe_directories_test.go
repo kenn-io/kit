@@ -2,6 +2,7 @@ package gitcmd
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -188,6 +189,93 @@ func TestFailedCombinedGlobalReadDiscardsSystemTrust(t *testing.T) {
 	assert.Empty(t, gitConfigValues(strings.Join(coldRunner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
 	assert.Empty(t, gitConfigValues(strings.Join(warmRunner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
 	assert.Empty(t, readSafeDirectories(t.Context(), env, dir))
+}
+
+func TestUnreachableGlobalConfigPreservesSystemTrust(t *testing.T) {
+	baseEnv := func(t *testing.T, systemCfg string) []string {
+		t.Helper()
+		env := slices.DeleteFunc(safeDirectoryTestEnv(t, ""), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return strings.EqualFold(key, "GIT_CONFIG_GLOBAL") ||
+				strings.EqualFold(key, "GIT_CONFIG_NOSYSTEM") ||
+				strings.EqualFold(key, "GIT_CONFIG_SYSTEM") ||
+				strings.EqualFold(key, "HOME") ||
+				strings.EqualFold(key, "XDG_CONFIG_HOME")
+		})
+		return append(env, "GIT_CONFIG_SYSTEM="+systemCfg)
+	}
+
+	t.Run("XDG_CONFIG_HOME is not a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		home := filepath.Join(dir, "home")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory = /home\n"), 0o600))
+
+		xdg := filepath.Join(dir, "not-a-dir")
+		require.NoError(t, os.WriteFile(xdg, nil, 0o600))
+		if runtime.GOOS != "windows" {
+			xdg = "/dev/null"
+		}
+
+		runner := New()
+		runner.Env = append(baseEnv(t, systemCfg), "HOME="+home, "XDG_CONFIG_HOME="+xdg)
+		for range 3 {
+			assert.Equal(t, []string{"/system", "/home"}, runner.trust.read(t.Context(), runner.Env, dir))
+		}
+		cmd := runner.Command(t.Context(), dir, "status")
+		assert.Equal(t, []string{"/system", "/home"}, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+	})
+
+	t.Run("unreadable HOME directory", func(t *testing.T) {
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		home := filepath.Join(dir, "unreadable-home")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+		require.NoError(t, os.Chmod(home, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+
+		if _, err := os.Stat(filepath.Join(home, ".gitconfig")); !errors.Is(err, os.ErrPermission) {
+			t.Skip("filesystem does not enforce 0000 directory permissions for current user")
+		}
+
+		runner := New()
+		runner.Env = append(baseEnv(t, systemCfg), "HOME="+home)
+		for range 3 {
+			assert.Equal(t, []string{"/system"}, runner.trust.read(t.Context(), runner.Env, dir))
+		}
+		cmd := runner.Command(t.Context(), dir, "status")
+		assert.Equal(t, []string{"/system"}, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+	})
+
+	t.Run("unreadable gitconfig file", func(t *testing.T) {
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		home := filepath.Join(dir, "home")
+		gitconfig := filepath.Join(home, ".gitconfig")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory = /system\n"), 0o600))
+		require.NoError(t, os.WriteFile(gitconfig, []byte("[safe]\n directory = /home\n"), 0o600))
+		require.NoError(t, os.Chmod(gitconfig, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(gitconfig, 0o600) })
+
+		if f, err := os.Open(gitconfig); err == nil {
+			_ = f.Close()
+			t.Skip("filesystem does not enforce 0000 file permissions for current user")
+		} else if !errors.Is(err, os.ErrPermission) {
+			t.Skipf("unexpected open error: %v", err)
+		}
+
+		runner := New()
+		runner.Env = append(baseEnv(t, systemCfg), "HOME="+home)
+		for range 3 {
+			assert.Equal(t, []string{"/system"}, runner.trust.read(t.Context(), runner.Env, dir))
+		}
+		cmd := runner.Command(t.Context(), dir, "status")
+		assert.Equal(t, []string{"/system"}, gitConfigValues(strings.Join(cmd.Env, "\n"), "safe.directory"))
+	})
 }
 
 func TestSafeDirectoryFingerprintStreaming(t *testing.T) {
