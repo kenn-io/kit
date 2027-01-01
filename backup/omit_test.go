@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -95,11 +96,11 @@ func dumpTable(t *testing.T, db *sql.DB, query string) []string {
 
 func TestOmittedTablesAreNotStored(t *testing.T) {
 	for _, pageSize := range []int{512, 4096, 65536} {
-		t.Run(fmt.Sprint(pageSize), func(t *testing.T) {
+		t.Run(strconv.Itoa(pageSize), func(t *testing.T) {
 			require := require.New(t)
 			path, db := seedOmitFixture(t, pageSize)
 			repo := initTestRepo(t)
-			app := &omittingApp{testApp: testApp{version: "test"}, tables: []string{"derived"}}
+			app := &omittingApp{version: "test", tables: []string{"derived"}}
 			opts := createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir())
 
 			first, err := Create(t.Context(), repo, app, opts)
@@ -166,7 +167,7 @@ func TestDamageDecidesByTable(t *testing.T) {
 		require.NoError(t, f.Close())
 		return path, db
 	}
-	app := &omittingApp{testApp: testApp{version: "test"}, tables: []string{"derived"}}
+	app := &omittingApp{version: "test", tables: []string{"derived"}}
 
 	t.Run("an omitted table that points into a kept one", func(t *testing.T) {
 		require := require.New(t)
@@ -194,7 +195,7 @@ func TestDamageDecidesByTable(t *testing.T) {
 
 func TestOmittingUnknownTableFails(t *testing.T) {
 	path, _ := seedOmitFixture(t, 4096)
-	app := &omittingApp{testApp: testApp{version: "test"}, tables: []string{"derived", "no_such_table"}}
+	app := &omittingApp{version: "test", tables: []string{"derived", "no_such_table"}}
 	_, err := Create(t.Context(), initTestRepo(t), app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
 	require.ErrorContains(t, err, "no_such_table")
 }
