@@ -23,9 +23,14 @@ import (
 // indexes, and it does not store free pages.
 //
 // The schema of a restored database still names the omitted tables, but their
-// pages are blank, so reading them fails. Before any other use, the application
-// must copy the remaining tables into a new database, for example by removing
-// the omitted tables from sqlite_schema and running VACUUM INTO.
+// pages are blank, so reading them fails. App.RestoredStats and
+// App.RestoredContentPaths must not read them. Before any other use, the
+// application must copy the remaining tables into a new database, for example by
+// removing the omitted tables from sqlite_schema and running VACUUM INTO. Remove
+// the virtual table that an omitted table belongs to as well, and the triggers
+// and views that use it. Restore therefore needs AllowOmittedTables.
+//
+// The names are those of ordinary tables in sqlite_schema, not of virtual tables.
 type TableOmitter interface {
 	OmittedTables(ctx context.Context) ([]string, error)
 }
@@ -130,9 +135,9 @@ func findKeptPages(ctx context.Context, file io.ReaderAt, session *FrozenSession
 	if binary.BigEndian.Uint32(header[52:]) != 0 {
 		return nil, errors.New("backup: omitting tables from an auto-vacuum database is not supported")
 	}
-	w := &pageWalker{
-		file: file, pageSize: int(session.PageSize), usable: int(session.PageSize) - int(header[20]),
-		found: newPageSet(session.PageCount), earlier: newPageSet(0),
+	w := newPageWalker(file, int(session.PageSize), int(header[20]), session.PageCount)
+	if w.usable < 480 {
+		return nil, errors.New("backup: the database header is damaged")
 	}
 	if err := w.walk(ctx, keepRoots); err != nil {
 		return nil, err
@@ -142,16 +147,10 @@ func findKeptPages(ctx context.Context, file io.ReaderAt, session *FrozenSession
 	if err := w.walk(ctx, omitRoots); err != nil {
 		return nil, err
 	}
-	if err := w.claimFreePages(ctx, binary.BigEndian.Uint32(header[freeListOffset:])); err != nil {
+	if err := w.claimFreePages(ctx, binary.BigEndian.Uint32(header[freeListOffset:]), binary.BigEndian.Uint32(header[freeListOffset+4:])); err != nil {
 		return nil, fmt.Errorf("backup: reading the free-page list: %w", err)
 	}
-	known := keep.len() + w.found.len()
-	// SQLite never uses the page at this offset, where it puts file locks.
-	const lockOffset = 1 << 30
-	if session.PageCount > lockOffset/uint64(session.PageSize) {
-		known++
-	}
-	if known != session.PageCount {
+	if known := keep.len() + w.found.len(); known != session.PageCount {
 		return nil, fmt.Errorf("backup: the database is damaged: %d of its %d pages belong to no table", session.PageCount-known, session.PageCount)
 	}
 	return keep, nil
@@ -201,6 +200,19 @@ type pageWalker struct {
 	found, earlier *pageSet
 }
 
+func newPageWalker(file io.ReaderAt, pageSize, reserved int, pageCount uint64) *pageWalker {
+	w := &pageWalker{
+		file: file, pageSize: pageSize, usable: pageSize - reserved,
+		found: newPageSet(pageCount), earlier: newPageSet(0),
+	}
+	// SQLite puts its file locks at this offset and never uses the page there. A
+	// reference to it is damage.
+	if lockPage := uint64(1<<30) / uint64(pageSize); lockPage < pageCount {
+		w.found.add(lockPage)
+	}
+	return w
+}
+
 func (w *pageWalker) walk(ctx context.Context, roots []treePage) (err error) {
 	for level := roots; len(level) > 0; {
 		if level, err = w.walkLevel(ctx, level); err != nil {
@@ -212,8 +224,9 @@ func (w *pageWalker) walk(ctx context.Context, roots []treePage) (err error) {
 
 // claimFreePages adds the free pages. Each page of the list names the next one,
 // and then counts and names other free pages.
-func (w *pageWalker) claimFreePages(ctx context.Context, page uint32) error {
+func (w *pageWalker) claimFreePages(ctx context.Context, page, want uint32) error {
 	buf := make([]byte, w.pageSize)
+	before := w.found.len()
 	for page != 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -234,6 +247,9 @@ func (w *pageWalker) claimFreePages(ctx context.Context, page uint32) error {
 			}
 		}
 		page = binary.BigEndian.Uint32(buf)
+	}
+	if got := w.found.len() - before; got != uint64(want) {
+		return fmt.Errorf("it holds %d pages, but the database header counts %d", got, want)
 	}
 	return nil
 }
@@ -270,7 +286,7 @@ func (w *pageWalker) walkLevel(ctx context.Context, pages []treePage) ([]treePag
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := w.walkPage(buf, page, out); err != nil {
+				if err := w.walkPage(ctx, buf, page, out); err != nil {
 					return err
 				}
 			}
@@ -302,7 +318,7 @@ const (
 	tableLeaf     = 13
 )
 
-func (w *pageWalker) walkPage(buf []byte, at treePage, children *[]treePage) error {
+func (w *pageWalker) walkPage(ctx context.Context, buf []byte, at treePage, children *[]treePage) error {
 	if err := w.claim(at.page); err != nil {
 		return err
 	}
@@ -375,7 +391,7 @@ func (w *pageWalker) walkPage(buf []byte, at treePage, children *[]treePage) err
 				if cell+4 > len(data) {
 					return damaged("a cell ends outside it")
 				}
-				if err := w.claimOverflow(binary.BigEndian.Uint32(data[cell:]), payload-uint64(local)); err != nil {
+				if err := w.claimOverflow(ctx, binary.BigEndian.Uint32(data[cell:]), payload-uint64(local)); err != nil {
 					return err
 				}
 				cell += 4
@@ -413,7 +429,7 @@ func spaceAddsUp(data []byte, start, pointersEnd int, used []span) bool {
 			return false
 		}
 		next, size := int(binary.BigEndian.Uint16(data[block:])), int(binary.BigEndian.Uint16(data[block+2:]))
-		if next != 0 && next <= block {
+		if size < 4 || next != 0 && next < block+size {
 			return false
 		}
 		used = append(used, span{block, block + size})
@@ -449,10 +465,13 @@ func (w *pageWalker) localPayload(payload uint64, tableLeaf bool) int {
 }
 
 // claimOverflow follows the chain of pages that holds the rest of a payload.
-func (w *pageWalker) claimOverflow(page uint32, remaining uint64) error {
+func (w *pageWalker) claimOverflow(ctx context.Context, page uint32, remaining uint64) error {
 	var next [4]byte
 	content := uint64(w.usable - 4)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := w.claim(page); err != nil {
 			return err
 		}

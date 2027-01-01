@@ -50,7 +50,7 @@ func seedOmitFixture(t *testing.T, pageSize int) (string, *sql.DB) {
 		CREATE INDEX rows_kept_key ON rows_kept (key);
 		CREATE TABLE keyed_kept (key TEXT PRIMARY KEY, body BLOB) WITHOUT ROWID;
 		CREATE TABLE long_kept (body BLOB);
-		INSERT INTO long_kept VALUES (zeroblob(5000));
+		INSERT INTO long_kept VALUES (printf('%05000d', 7));
 		CREATE TABLE plain_kept (body TEXT);
 		CREATE TABLE derived (id INTEGER PRIMARY KEY, body TEXT);
 		CREATE INDEX derived_body ON derived (body);
@@ -123,12 +123,13 @@ func TestOmittedTablesAreNotStored(t *testing.T) {
 			require.NoError(err)
 			require.Empty(verified.Problems)
 
-			_, err = Restore(t.Context(), repo, app, RestoreOptions{TargetDir: filepath.Join(t.TempDir(), "refused")})
-			require.ErrorContains(err, "SkipIntegrityCheck")
+			_, err = Restore(t.Context(), repo, app, RestoreOptions{TargetDir: filepath.Join(t.TempDir(), "refused"), SkipIntegrityCheck: true})
+			require.ErrorContains(err, "AllowOmittedTables")
 			restored, err := Restore(t.Context(), repo, app, RestoreOptions{
-				SnapshotID: second.SnapshotID, TargetDir: filepath.Join(t.TempDir(), "restored"), SkipIntegrityCheck: true,
+				SnapshotID: second.SnapshotID, TargetDir: filepath.Join(t.TempDir(), "restored"), AllowOmittedTables: true,
 			})
 			require.NoError(err)
+			require.Equal([]string{"derived"}, restored.OmittedTables)
 			content, err := os.ReadFile(restored.DBPath)
 			require.NoError(err)
 			require.NotContains(string(content), "DERIVED-TEXT")
@@ -139,6 +140,8 @@ func TestOmittedTablesAreNotStored(t *testing.T) {
 				"SELECT id, body || key FROM rows_kept ORDER BY id",
 				"SELECT key, id FROM rows_kept INDEXED BY rows_kept_key ORDER BY key",
 				"SELECT key, body FROM keyed_kept ORDER BY key",
+				"SELECT rowid, body FROM long_kept",
+				"SELECT name, sql FROM sqlite_schema WHERE tbl_name <> 'derived' ORDER BY name",
 			} {
 				require.Equal(dumpTable(t, db, query), dumpTable(t, usable, query))
 			}
@@ -321,6 +324,25 @@ func TestOmittingUnknownTableFails(t *testing.T) {
 	app := &omittingApp{version: "test", tables: []string{"derived", "no_such_table"}}
 	_, err := Create(t.Context(), initTestRepo(t), app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
 	require.ErrorContains(t, err, "no_such_table")
+}
+
+func TestOmittingFromAnAutoVacuumDatabaseFails(t *testing.T) {
+	path, db := seedOmitFixture(t, 4096)
+	_, err := db.ExecContext(t.Context(), "PRAGMA journal_mode=DELETE; PRAGMA auto_vacuum=INCREMENTAL; VACUUM; PRAGMA journal_mode=WAL")
+	require.NoError(t, err)
+	app := &omittingApp{version: "test", tables: []string{"derived"}}
+	_, err = Create(t.Context(), initTestRepo(t), app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
+	require.ErrorContains(t, err, "auto-vacuum")
+}
+
+func TestPageOfTheFileLocksIsNeverUsed(t *testing.T) {
+	const pageSize, lockPage = 65536, 1<<30/65536 + 1
+	w := newPageWalker(nil, pageSize, 0, lockPage+1)
+	require.ErrorContains(t, w.claim(lockPage), "twice")
+	require.NoError(t, w.claim(lockPage-1))
+	require.NoError(t, w.claim(lockPage+1))
+	require.EqualValues(t, 3, w.found.len(), "the lock page counts as known")
+	require.EqualValues(t, 0, newPageWalker(nil, pageSize, 0, lockPage-1).found.len())
 }
 
 func TestKeptPagesReader(t *testing.T) {

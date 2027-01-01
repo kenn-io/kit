@@ -52,8 +52,11 @@ type RestoreOptions struct {
 	// SkipIntegrityCheck omits SQLite's full PRAGMA integrity_check after
 	// materialization. Database pages and content blobs remain SHA-256 verified,
 	// and restored application statistics are still compared with the manifest.
-	// A snapshot with OmittedTables requires it.
 	SkipIntegrityCheck bool
+	// AllowOmittedTables accepts a snapshot that omits tables (TableOmitter).
+	// The caller must finish the restored database before use. SQLite's
+	// integrity check does not run, because it cannot pass before that.
+	AllowOmittedTables bool
 	// Progress, if non-nil, receives structured progress events as Restore
 	// runs. nil means fully silent.
 	Progress func(ProgressEvent)
@@ -129,7 +132,10 @@ type RestoreResult struct {
 	// DatabaseIntegrityChecked reports whether Restore ran SQLite's full
 	// PRAGMA integrity_check against the staged database.
 	DatabaseIntegrityChecked bool
-	Duration                 time.Duration
+	// OmittedTables names the tables that the restored database lacks. The
+	// database is not ready for use while there are any.
+	OmittedTables []string
+	Duration      time.Duration
 }
 
 // Restore materializes one snapshot into TargetDir and then proves the
@@ -188,8 +194,11 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	if len(m.Auxiliary) > 0 && opts.AuxiliaryTarget == nil {
 		return nil, errors.New("backup: snapshot carries auxiliary artifacts but no AuxiliaryTarget was provided")
 	}
-	if len(m.OmittedTables) > 0 && !opts.SkipIntegrityCheck {
-		return nil, errors.New("backup: snapshot omits tables, so SQLite's integrity check cannot pass until the application removes them; set SkipIntegrityCheck")
+	if len(m.OmittedTables) > 0 {
+		if !opts.AllowOmittedTables {
+			return nil, errors.New("backup: snapshot omits tables, so the application must finish the restored database; set AllowOmittedTables if it does")
+		}
+		opts.SkipIntegrityCheck = true
 	}
 	known, err := r.LoadBlobIndex()
 	if err != nil {
@@ -294,8 +303,9 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	st.root = root
 
 	res = &RestoreResult{
-		SnapshotID: m.SnapshotID,
-		DBPath:     filepath.Join(opts.TargetDir, app.DBFileName()),
+		OmittedTables: m.OmittedTables,
+		SnapshotID:    m.SnapshotID,
+		DBPath:        filepath.Join(opts.TargetDir, app.DBFileName()),
 	}
 	if pm != nil {
 		res.DBBytes = int64(pm.PageCount * uint64(pm.PageSize))
