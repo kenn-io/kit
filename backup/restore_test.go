@@ -864,6 +864,30 @@ func TestRestoreOverwriteSweepsOrphanedTempFiles(t *testing.T) {
 	require.NoError(statErr, "a non-temp file sharing the prefix must survive")
 }
 
+// A backup may include a file that an earlier killed restore set aside. The
+// sweep of such files must not remove the copy that this restore just wrote.
+func TestRestoreKeepsExtrasNamedLikeSetAsideSidecars(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	r := initTestRepo(t)
+	dbPath, attachmentsDir, dataDir, _ := seedBackupFixture(t)
+	name := "app.db-wal.restore-" + pack.NewPackID()
+	body := []byte("wal bytes from a killed restore")
+	require.NoError(os.WriteFile(filepath.Join(dataDir, name), body, 0o600))
+	opts := createOpts(dbPath, attachmentsDir, dataDir, t.TempDir())
+	opts.Extras = ExtrasSpec{Globs: []ExtrasGlobSpec{{Pattern: "app.db-wal.restore-*"}}}
+	_, err := Create(ctx, r, newTestApp(), opts)
+	require.NoError(err)
+
+	target := filepath.Join(t.TempDir(), "restored")
+	res, err := Restore(ctx, r, newTestApp(), RestoreOptions{TargetDir: target})
+	require.NoError(err)
+	require.Equal(1, res.ExtrasFiles)
+	got, err := os.ReadFile(filepath.Join(target, name))
+	require.NoError(err)
+	require.Equal(body, got)
+}
+
 func TestStageRootDatabaseHasNoPackCeilingAndUsesSweepableName(t *testing.T) {
 	require := require.New(t)
 	target := t.TempDir()
@@ -1599,15 +1623,17 @@ func corruptStoredBlob(t *testing.T, r *Repo, known map[pack.BlobID]IndexEntry, 
 	require.NoError(os.WriteFile(packPath, data, 0o600))
 }
 
-// seedLiveOverwriteTarget seeds a restore target with a live database and
-// WAL and returns the target path plus a check requiring both files
+// seedLiveOverwriteTarget seeds a restore target with a live database, its
+// WAL, and a WAL that an earlier restore set aside before it was killed. It
+// returns the target path plus a check requiring all three files
 // byte-identical — the assertion every preserves-target test ends with.
 func seedLiveOverwriteTarget(t *testing.T) (string, func()) {
 	t.Helper()
 	target := t.TempDir()
 	existing := map[string][]byte{
-		"app.db":     []byte("live database bytes"),
-		"app.db-wal": []byte("live wal bytes"),
+		"app.db":                                 []byte("live database bytes"),
+		"app.db-wal":                             []byte("live wal bytes"),
+		"app.db-wal.restore-" + pack.NewPackID(): []byte("wal bytes from a killed restore"),
 	}
 	for name, body := range existing {
 		require.NoError(t, os.WriteFile(filepath.Join(target, name), body, 0o600))

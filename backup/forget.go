@@ -91,6 +91,10 @@ func Forget(ctx context.Context, r *Repo, opts ForgetOptions) (_ *ForgetResult, 
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
+		// An operation that took the lock over may rely on this snapshot.
+		if err := lock.refresh(); err != nil {
+			return result, err
+		}
 		if err := snapshots.Remove(id + manifestExt); err != nil {
 			return result, fmt.Errorf("backup: forgetting snapshot %s: %w", id, err)
 		}

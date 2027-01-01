@@ -169,6 +169,34 @@ func TestRetireEmptyKeepsPackWhenCatalogStillHasMappings(t *testing.T) {
 	assert.FileExists(t, layout.PackPath(entry.PackID))
 }
 
+func TestRepackKeepsSourceWhenReplacementIsDamaged(t *testing.T) {
+	require := require.New(t)
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	live, deadA, deadB := buildSparsePack(t, layout)
+	catalog.members[live.Hash] = Reference{Hash: live.Hash}
+	for _, entry := range []IndexEntry{live, deadA, deadB} {
+		catalog.entries[entry.Hash] = entry
+	}
+	catalog.packs[live.PackID] = PackRecord{
+		PackID: live.PackID, EntryCount: 3,
+		StoredBytes: live.StoredLen + deadA.StoredLen + deadB.StoredLen,
+		CreatedAt:   time.Now().Add(-48 * time.Hour),
+	}
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	damageNextSealedPack(t, layout)
+
+	stats, err := maintainer.Repack(t.Context(), RepackOptions{
+		Now: time.Now(), Selection: RepackSelection{MinAge: time.Nanosecond, MinDeadStored: 1},
+	})
+	require.ErrorIs(err, pack.ErrCorrupt)
+	require.Zero(stats.PacksRewritten)
+	entries, _ := catalog.snapshot()
+	require.Equal(live, entries[live.Hash])
+	got, _ := readStoreTest(t, maintainer.store, live.Hash)
+	require.Equal([]byte("live sparse content"), got)
+}
+
 func buildSparsePack(t *testing.T, layout Layout) (IndexEntry, IndexEntry, IndexEntry) {
 	t.Helper()
 	return buildSparsePackWithContent(t, layout, "live sparse content", "dead sparse content")

@@ -25,6 +25,11 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out
         uses: actions/checkout@v7.0.1
         with:
