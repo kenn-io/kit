@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -360,7 +359,10 @@ func TestOmittingFromADatabaseWithReservedBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(driverConn any) error {
 		const reserveBytes = 38 // SQLITE_FCNTL_RESERVE_BYTES
-		return driverConn.(*sqlite3.SQLiteConn).SetFileControlInt("main", reserveBytes, 32)
+		// The driver has no such method in a build without cgo.
+		return driverConn.(interface {
+			SetFileControlInt(dbName string, op, arg int) error
+		}).SetFileControlInt("main", reserveBytes, 32)
 	}))
 	for _, statement := range []string{"PRAGMA journal_mode=DELETE", "VACUUM", "PRAGMA journal_mode=WAL"} {
 		_, err = conn.ExecContext(t.Context(), statement)
