@@ -67,7 +67,6 @@ func TestScanRunnersFindsCommandsBehindOthers(t *testing.T) {
 		"command -v npx >/dev/null && npx tool",
 		"case $os in *linux*) npx tool ;;",
 		"command -v npx;npx tool",
-		"check $(command -v npx) && sudo -u root npx tool",
 		`TOOL="npx tool"`,
 		`TOOL="kit-retry 3 5 npx tool"`,
 		"TOOL=(npx tool)",
@@ -95,6 +94,7 @@ func TestScanRunnersSkipsText(t *testing.T) {
 		`echo TOOL="npx tool"`,
 		`echo bash -c "npx tool"`,
 		"sudo -E echo npx tool",
+		"sudo -u root echo npx tool",
 		"MESSAGE='Use $(npx tool) for formatting'",
 		"MESSAGE='`npx tool` formats'",
 		"bash -c 'true # npx tool'",
@@ -119,13 +119,13 @@ func TestScanRunnersFileKinds(t *testing.T) {
 	}{
 		{
 			"makefile", "Makefile",
-			"NPX ?= npx\nZENSICAL := uvx --from zensical zensical\nHELP := run npx tool\nFLAGS := $(shell mise exec -- go env GOFLAGS)\nlint:\n\t@npx tool\n\t-npx tool\n$(error run npx tool; npx tool)\nOUT = '$(shell npx tool)'\n",
-			[]Finding{{1, 8, "npx"}, {2, 13, "uvx"}, {4, 18, "mise exec"}, {6, 3, "npx"}, {7, 3, "npx"}, {9, 16, "npx"}},
+			"NPX ?= npx\nZENSICAL := uvx --from zensical zensical\nHELP := run npx tool\nFLAGS := $(shell mise exec -- go env GOFLAGS)\nlint:\n\t@npx tool\n\t-npx tool\n$(error run npx tool; npx tool)\nOUT = '$(shell npx tool)'\nifeq ($(shell command -v npx 2>/dev/null),)\n\t@echo '$(shell npx tool)' '$$(npx tool)'\n",
+			[]Finding{{1, 8, "npx"}, {2, 13, "uvx"}, {4, 18, "mise exec"}, {6, 3, "npx"}, {7, 3, "npx"}, {9, 16, "npx"}, {11, 17, "npx"}},
 		},
 		{
 			"powershell", "build.ps1",
-			"& bunx playwright test\r\n$out = npx tool\r\nnpx.cmd `\r\n  tool\r\nWrite-Host npx tool\r\n",
-			[]Finding{{1, 3, "bunx"}, {2, 8, "npx"}, {3, 1, "npx.cmd"}},
+			"& bunx playwright test\r\n$out = npx tool\r\nnpx.cmd `\r\n  tool\r\nWrite-Host npx tool\r\n.\\bin\\npx.cmd tool\r\n& \"C:\\Program Files\\npx.cmd\" tool\r\nWrite-Host \"C:\\Program Files\\npx.cmd\" tool\r\n",
+			[]Finding{{1, 3, "bunx"}, {2, 8, "npx"}, {3, 1, "npx.cmd"}, {6, 1, `.\bin\npx.cmd`}, {7, 4, `C:\Program Files\npx.cmd`}},
 		},
 		{
 			"workflow", ".github/workflows/ci.yml",
@@ -154,8 +154,8 @@ jobs:
 		},
 		{
 			"dockerfile", "Dockerfile",
-			"COPY --from=uv /uv /uvx /bin/\nRUN npm ci && \\\n    npx tool\nRUN [\"npx\", \"tool\"]\nRUN --network=none npx tool\nRUN command -v npx node\nONBUILD RUN --network=none cp /uv /uvx /bin/\n",
-			[]Finding{{3, 5, "npx"}, {4, 7, "npx"}, {5, 20, "npx"}},
+			"COPY --from=uv /uv /uvx /bin/\nRUN npm ci && \\\n    npx tool\nRUN [\"npx\", \"tool\"]\nRUN --network=none npx tool\nRUN command -v npx node\nONBUILD RUN --network=none cp /uv /uvx /bin/\nRUN [\"echo\", \"npx\", \"tool\"]\nRUN [\"echo\", \"npx tool\"]\nRUN [\"sh\", \\\n  \"-c\", \"npx tool\"]\nRUN [ -d web ] && npx tool\n",
+			[]Finding{{3, 5, "npx"}, {4, 7, "npx"}, {5, 20, "npx"}, {11, 10, "npx"}, {12, 19, "npx"}},
 		},
 		{
 			"package.json", "package.json",
@@ -241,14 +241,24 @@ run = "npx tool"
 }
 
 func TestScanRunnersRejectsMalformedConfiguration(t *testing.T) {
-	for _, tt := range []struct{ file, src string }{
-		{"mise.toml", "[tasks.a]\nrun = \"npx tool\n"},
-		{"prek.toml", "[[repos.hooks]\n"},
-		{"package.json", `{"scripts": {"a": "npx tool"`},
-		{".github/workflows/ci.yml", "jobs: [\n"},
+	for _, tt := range []struct{ file, src, want string }{
+		{"mise.toml", "[tasks.a]\nrun = \n", "line 2, column 7: invalid TOML: "},
+		{"prek.toml", "[[repos.hooks]\n", "line 1, column "},
+		{"package.json", `{"scripts": {"a": "npx tool"`, "invalid JSON: "},
+		{"package.json", `{"scripts": []}`, "scripts is not a JSON object"},
 	} {
-		_, err := ScanRunners(tt.file, []byte(tt.src))
-		assert.Error(t, err, tt.file)
+		for _, scan := range []func(string, []byte) ([]Finding, error){Scan, ScanRunners} {
+			_, err := scan(tt.file, []byte(tt.src))
+			assert.ErrorContains(t, err, tt.want, tt.file)
+		}
+	}
+}
+
+func TestScanRunnersReadsPackagesWithoutScripts(t *testing.T) {
+	for _, src := range []string{"", "\n", `{"scripts": null}`, "\ufeff{}"} {
+		findings, err := ScanRunners("package.json", []byte(src))
+		require.NoError(t, err, "%q", src)
+		assert.Empty(t, findings, "%q", src)
 	}
 }
 

@@ -7,7 +7,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	pathpkg "path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -16,6 +18,18 @@ import (
 
 // scriptPinSkipDirs hold fixtures and other projects' files.
 var scriptPinSkipDirs = []string{"testdata", "vendor", "node_modules"}
+
+// skipScript reports whether file is in a skipped directory. Naming that
+// directory, or something in it, scans it.
+func skipScript(file string, paths []string) bool {
+	skipped := func(file string) bool {
+		return slices.ContainsFunc(strings.Split(file, "/"), func(dir string) bool { return slices.Contains(scriptPinSkipDirs, dir) })
+	}
+	return skipped(file) && !slices.ContainsFunc(paths, func(path string) bool {
+		below, ok := strings.CutPrefix(file, pathpkg.Clean(filepath.ToSlash(path)))
+		return ok && (below == "" || below[0] == '/') && !skipped(below)
+	})
+}
 
 // runScriptCheck scans git-tracked files under each path (or the current
 // directory) and prints one line per finding. It returns the number of
@@ -27,6 +41,13 @@ func runScriptCheck(ctx context.Context, paths []string, stdout io.Writer, scan 
 		args = append(args, "--error-unmatch")
 	}
 	out, err := frontmatterGit(ctx, ".", append(append(args, "--"), paths...)...)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		for _, path := range paths {
+			if files, err := frontmatterGit(ctx, ".", "ls-files", "--", path); err == nil && len(files) == 0 {
+				return 0, fmt.Errorf("no tracked file matches %q; check the spelling, or `git add` it", path)
+			}
+		}
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -39,7 +60,10 @@ func runScriptCheck(ctx context.Context, paths []string, stdout io.Writer, scan 
 	dir := strings.TrimSuffix(string(prefix), "\n")
 	total := 0
 	for path := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
-		if path == "" || slices.ContainsFunc(strings.Split(path, "/"), func(dir string) bool { return slices.Contains(scriptPinSkipDirs, dir) }) {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		if path == "" || skipScript(path, paths) {
 			continue
 		}
 		info, err := os.Lstat(path)

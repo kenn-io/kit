@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2027-01-01T13:15:23Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2027-01-01T20:24:25Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -443,8 +443,13 @@ prefer additive changes and describe the rationale in the pull request.
 
 ## Banning tool versions in scripts
 
-```sh
-go run go.kenn.io/kit/cmd/kennlint@<kit version> script-pins
+Add a mise task, and run it in CI with `mise run script-pins`:
+
+```toml
+[tasks.script-pins]
+description = "Report tool versions written in scripts"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "<kit version>" }
+run = "kennlint script-pins"
 ```
 
 A tool version or download checksum written in a script needs its own update
@@ -480,10 +485,10 @@ It reports:
 A bare `version=1.4.2` counts too, except in a Makefile, where it is the version
 of the project itself.
 
-It skips `testdata`, `vendor`, and `node_modules` directories, comments, the
-placeholders `0.0.0` and `1.2.3`, checksums that repeat a pattern, and `sha256:`
-image digests. It does not read `uses:` lines, `with:` values, or `FROM` and
-`ENV` instructions.
+It skips `testdata`, `vendor`, and `node_modules` directories unless you name
+one, or a file in it. It also skips comments, the placeholders `0.0.0` and
+`1.2.3`, checksums that repeat a pattern, and `sha256:` image digests. It does
+not read `uses:` lines, `with:` values, or `FROM` and `ENV` instructions.
 
 To fix a finding, give the tool to a mise task, run `mise lock`, and commit
 `mise.lock`:
@@ -511,8 +516,13 @@ OLD_VERSION=1.4.0
 
 ## Banning ad-hoc tool runners
 
-```sh
-go run go.kenn.io/kit/cmd/kennlint@<kit version> tool-runners
+Add a mise task, and run it in CI with `mise run tool-runners`:
+
+```toml
+[tasks.tool-runners]
+description = "Report ad-hoc tool runners"
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "<kit version>" }
+run = "kennlint tool-runners"
 ```
 
 `npx`, `uvx`, and `mise exec` choose a tool where they are called. `npx` and
@@ -543,8 +553,10 @@ pass. `script-pins` covers `go run pkg@version`.
 
 It does not see a command in a workflow value other than `run:` or `env:`, such
 as a matrix entry. In a here-document or a string of several lines, it reads
-each line as a command. Both commands exit 2 on a file that they cannot parse,
-and on a path that names no tracked file.
+each line as a command.
+
+`script-pins` and `tool-runners` exit 2 on a file that they cannot parse, and on
+a path that names no tracked file.
 
 To fix a finding, add the tool, with an exact version, to the `tools` of a mise
 task that calls it by name. Run `mise lock`, and call `mise run <task>`:

@@ -17,6 +17,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -36,7 +37,7 @@ type Finding struct {
 
 // Message renders the diagnostic for a finding.
 func (f Finding) Message() string {
-	return f.Text + `: tool version or checksum written in a script; add the tool to mise.toml with an exact version, run ` + "`mise lock`, and use `mise run`"
+	return f.Text + `: tool version or checksum written in a script; add the tool to mise.toml with an exact version, run ` + "`mise lock`, and use `mise run`; to keep it, add `# kennlint:ignore script-pins: <reason>`"
 }
 
 var (
@@ -88,6 +89,9 @@ var (
 
 	comment     = regexp.MustCompile(`^\s*#`)
 	instruction = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?(RUN|ARG|FROM)\s`)
+	execForm    = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?RUN\s+(?:--\S+\s+)*`)
+	execToken   = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[\[\],]`)
+	plainWord   = regexp.MustCompile(`^"[\w./@:=+-]+"$`)
 	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
 	argName     = regexp.MustCompile(`\s(\w+)=`)
 	reference   = regexp.MustCompile(`\$\{?(\w+)`)
@@ -150,7 +154,9 @@ func classify(name string, src []byte) kind {
 // decides how to read it; other files return no findings.
 func Scan(name string, src []byte) ([]Finding, error) {
 	if classify(name, src) == miseTOML {
-		return nil, nil
+		// mise.toml is where versions belong. Only check that it parses.
+		_, err := tomlTexts(string(src), miseCommand)
+		return nil, err
 	}
 	return scan(name, src, check{pins, ignoreComment("script-pins")})
 }
@@ -167,7 +173,7 @@ func ignoreComment(name string) *regexp.Regexp {
 }
 
 func scan(name string, src []byte, c check) ([]Finding, error) {
-	source := strings.ReplaceAll(string(src), "\r\n", "\n")
+	source := strings.ReplaceAll(strings.TrimPrefix(string(src), "\ufeff"), "\r\n", "\n")
 	file := classify(name, src)
 	var texts []text
 	var err error
@@ -344,6 +350,7 @@ func instructions(source string) string {
 					i++
 				}
 			}
+			copy(lines[start:], strings.Split(unquoteExec(text), "\n"))
 			for n := start; n <= i; n++ {
 				keep[n] = true
 			}
@@ -366,14 +373,42 @@ func instructions(source string) string {
 	return strings.Join(lines, "\n")
 }
 
+// unquoteExec turns RUN ["tool", "a b"] into RUN tool "a b", with spaces that
+// keep every character in place. A RUN without a JSON array is a shell command.
+func unquoteExec(run string) string {
+	start := len(execForm.FindString(run))
+	if start == 0 || json.Unmarshal([]byte(strings.ReplaceAll(run[start:], "\\\n", "\n")), new([]string)) != nil {
+		return run
+	}
+	return run[:start] + execToken.ReplaceAllStringFunc(run[start:], func(token string) string {
+		switch {
+		case len(token) == 1:
+			return " "
+		case plainWord.MatchString(token):
+			return " " + token[1:len(token)-1] + " "
+		}
+		return token
+	})
+}
+
 // scriptTexts returns the commands in the scripts object of a package.json
 // file.
 func scriptTexts(source string) ([]text, error) {
+	if strings.TrimSpace(source) == "" {
+		return nil, nil
+	}
+	if err := json.Unmarshal([]byte(source), new(any)); err != nil {
+		return nil, fmt.Errorf("invalid JSON: %w", err)
+	}
 	decoder := json.NewDecoder(strings.NewReader(source))
 	// object calls entry at the value of each key.
-	object := func(entry func(key json.Token) error) error {
-		if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-			return cmp.Or(err, errors.New("not a JSON object"))
+	object := func(name string, entry func(key json.Token) error) error {
+		token, err := decoder.Token()
+		if err != nil || token == nil {
+			return err
+		}
+		if token != json.Delim('{') {
+			return fmt.Errorf("%s is not a JSON object", name)
 		}
 		for decoder.More() {
 			key, err := decoder.Token()
@@ -384,15 +419,15 @@ func scriptTexts(source string) ([]text, error) {
 				return err
 			}
 		}
-		_, err := decoder.Token()
+		_, err = decoder.Token()
 		return err
 	}
 	var texts []text
-	return texts, object(func(key json.Token) error {
+	err := object("the file", func(key json.Token) error {
 		if key != "scripts" {
 			return decoder.Decode(new(json.RawMessage))
 		}
-		return object(func(json.Token) error {
+		return object("scripts", func(json.Token) error {
 			start := int(decoder.InputOffset())
 			var value any
 			if err := decoder.Decode(&value); err != nil {
@@ -405,6 +440,7 @@ func scriptTexts(source string) ([]text, error) {
 			return nil
 		})
 	})
+	return texts, err
 }
 
 // miseCommand reports whether a key of mise.toml holds commands.
@@ -468,7 +504,12 @@ func tomlTexts(source string, command func(key []string) bool) ([]text, error) {
 			table = keys(nil, node)
 		}
 	}
-	return texts, parser.Error()
+	err := parser.Error()
+	if at, ok := errors.AsType[*unstable.ParserError](err); ok && len(at.Highlight) > 0 {
+		start := parser.Shape(parser.Range(at.Highlight)).Start
+		err = fmt.Errorf("line %d, column %d: invalid TOML: %w", start.Line, start.Column, err)
+	}
+	return texts, err
 }
 
 // segment is where a line of a text starts in a joined command.

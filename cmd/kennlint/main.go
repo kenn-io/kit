@@ -49,7 +49,7 @@ const usage = `usage:
   kennlint script-pins [path ...]            report tool versions and checksums in tracked scripts, Makefiles,
                                              Dockerfiles, workflows, package.json, and hooks (default: .)
   kennlint tool-runners [path ...]           report npx, uvx, mise exec, and similar commands in the same files
-                                             and mise.toml tasks (default: .)
+                                             and mise.toml commands (default: .)
   kennlint sql [path ...]                    report CHECK constraints and enum types in .sql files (default: .)
   kennlint benchfiles [path ...]             report wall-clock and memory probes in TS/JS, Python, Rust, and Swift tests (default: .)
                                              Skips .git, .worktrees, .claude, .t3, node_modules, .venv, venv,

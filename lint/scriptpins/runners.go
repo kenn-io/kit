@@ -23,7 +23,7 @@ const (
 
 	// before is what can come before a program's name, and its directory.
 	before = "(?:^|[\\s;&|(\"'`=]|:-)[@+-]*"
-	dir    = `(?:[^\s"'=]*/)?`
+	dir    = `(?:[^\s"'=]*[/\\]|[A-Za-z]:\\[^"';&|]*\\)?`
 	// windows is the extension of a program on Windows.
 	windows = `(?:\.(?:cmd|exe|ps1))?`
 
@@ -146,22 +146,28 @@ func position(prefix string, file kind) place {
 	for i := 0; i < len(prefix); i++ {
 		top, c := &stack[len(stack)-1], prefix[i]
 		substitution := strings.HasPrefix(prefix[i:], "$(")
-		single := top.end == '\'' && !top.command
+		// Make expands $(...) in single quotes too, and leaves $$(...) to the
+		// shell.
+		expands := file == makefile && substitution && !strings.HasSuffix(prefix[:i], "$")
+		single := top.end == '\'' && !top.command && !expands
 		switch {
 		case c == '\\' && file != powershell && top.end != '\'', c == '`' && file == powershell:
 			i++
 		case c == top.end && len(stack) > 1:
 			stack = stack[:len(stack)-1]
-		case single && top.literal:
-		case single && file != makefile && (substitution || c == '`'):
-			// Single quotes keep a substitution as text. Make expands it.
+		case single && (top.literal || substitution || c == '`'):
+			// Single quotes keep a substitution as text.
 			if substitution {
 				i++
 			}
 		case substitution:
-			message := file == makefile && makeMessage.MatchString(prefix[i:])
+			next := frame{end: ')', literal: expands && makeMessage.MatchString(prefix[i:])}
+			if expands && strings.HasPrefix(prefix[i:], "$(shell ") {
+				i += len("shell")
+			}
 			i++
-			push(frame{start: i + 1, end: ')', literal: message})
+			next.start = i + 1
+			push(next)
 		case c == '`':
 			push(frame{start: i + 1, end: '`'})
 		case top.literal:

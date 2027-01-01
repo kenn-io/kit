@@ -26,7 +26,7 @@ func TestScriptPinsScansTrackedFiles(t *testing.T) {
 	require.NoError(t, os.Remove("scripts/deleted.sh"))
 	repo.WriteFile("untracked.sh", "npx tool@1.4.2\n")
 
-	const message = ": tool version or checksum written in a script; add the tool to mise.toml with an exact version, run `mise lock`, and use `mise run`\n"
+	const message = ": tool version or checksum written in a script; add the tool to mise.toml with an exact version, run `mise lock`, and use `mise run`; to keep it, add `# kennlint:ignore script-pins: <reason>`\n"
 	var stdout, stderr bytes.Buffer
 	assert.Equal(1, runCLI([]string{"script-pins"}, &stdout, &stderr))
 	assert.Equal("Makefile:1:1: TOOL_VERSION=v1.4.2"+message+"scripts/a.sh:1:5: tool@1.4.2"+message, stdout.String())
@@ -39,6 +39,12 @@ func TestScriptPinsScansTrackedFiles(t *testing.T) {
 	stdout.Reset()
 	assert.Equal(0, runCLI([]string{"script-pins", ".github"}, &stdout, &stderr))
 	assert.Empty(stdout.String())
+
+	for _, path := range []string{"scripts/testdata", "./scripts/testdata/fixture.sh"} {
+		stdout.Reset()
+		assert.Equal(1, runCLI([]string{"script-pins", path}, &stdout, &stderr))
+		assert.Equal("scripts/testdata/fixture.sh:1:5: tool@1.4.2"+message, stdout.String())
+	}
 
 	repo.WriteFile(".github/workflows/ci.yml", "jobs: [\n")
 	assert.Equal(2, runCLI([]string{"script-pins", ".github"}, &stdout, &stderr))
@@ -57,7 +63,7 @@ func TestScriptChecksReadTheNamedPaths(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			t.Chdir(repo.Root)
 			assert.Equal(2, runCLI([]string{command, ".github", "missing"}, &stdout, &stderr))
-			assert.Contains(stderr.String(), "'missing' did not match any file")
+			assert.Contains(stderr.String(), command+": no tracked file matches \"missing\"; ")
 
 			t.Chdir(filepath.Join(repo.Root, ".github", "workflows"))
 			assert.Equal(1, runCLI([]string{command}, &stdout, &stderr))
