@@ -145,14 +145,13 @@ them in `omitted_tables` and requires reader version 8.
 `Create` walks the b-trees of every table that stays, including the overflow
 pages, and treats each page outside them as all zero bytes. That covers the
 omitted tables, their indexes, and free pages. Blank pages are hashed, mapped,
-and stored like other pages, and identical blobs are stored once. Walking the
-tables that stay means that damage in an omitted table cannot blank a page that
-another table needs. Damage in a table that stays could hide rows that are still
-in the file, so the walk checks the structure of each page as SQLite's
-`quick_check` does, and any damage fails the backup.
+and stored like other pages, and identical blobs are stored once.
 
-The walk reads the tables that stay a second time. Auto-vacuum databases are not
-supported.
+A blank page is lost for good, so any doubt fails the backup. SQLite's
+`quick_check` must accept each table that stays, and every other page must belong
+to an omitted table or be free. Damage in an omitted table can therefore fail a
+backup too. `Create` reads the database twice more for this. Auto-vacuum databases
+are not supported.
 
 The stored header has an empty free-page list, because the list would name blank
 pages. The restored file is not ready for use: its schema still names the omitted

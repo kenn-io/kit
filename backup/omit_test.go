@@ -51,6 +51,12 @@ func seedOmitFixture(t *testing.T, pageSize int) (string, *sql.DB) {
 		CREATE TABLE keyed_kept (key TEXT PRIMARY KEY, body BLOB) WITHOUT ROWID;
 		CREATE TABLE long_kept (body BLOB);
 		INSERT INTO long_kept VALUES (zeroblob(5000));
+		CREATE TABLE plain_kept (body TEXT);
+		CREATE TABLE indexed_kept (id INTEGER PRIMARY KEY, key TEXT);
+		CREATE INDEX indexed_kept_key ON indexed_kept (key);
+		CREATE TABLE keyed_indexed_kept (key TEXT PRIMARY KEY, value INT CHECK (value > 0)) WITHOUT ROWID;
+		CREATE INDEX keyed_indexed_kept_value ON keyed_indexed_kept (value);
+		CREATE INDEX keyed_indexed_kept_some ON keyed_indexed_kept (value) WHERE value > 1;
 		CREATE TABLE derived (id INTEGER PRIMARY KEY, body TEXT);
 		CREATE INDEX derived_body ON derived (body);
 		CREATE TABLE removed (id INTEGER PRIMARY KEY, body TEXT);
@@ -189,64 +195,77 @@ func writeUint(t *testing.T, f *os.File, off int64, size int, value int64) {
 	require.NoError(t, err)
 }
 
-func TestDamageInAnOmittedTableKeepsTheOthers(t *testing.T) {
-	require := require.New(t)
-	path, db := damageFixture(t, func(db *sql.DB, f *os.File, at func(int64) int64) {
-		writeUint(t, f, at(tableRoot(t, db, "derived"))+lastChild, 4, tableRoot(t, db, "keyed_kept"))
-	})
-	app := &omittingApp{version: "test", tables: []string{"derived"}}
-	repo := initTestRepo(t)
-	_, err := Create(t.Context(), repo, app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
-	require.NoError(err)
-	restored, err := Restore(t.Context(), repo, app, RestoreOptions{
-		TargetDir: filepath.Join(t.TempDir(), "restored"), SkipIntegrityCheck: true,
-	})
-	require.NoError(err)
-	const query = "SELECT key, body FROM keyed_kept ORDER BY key"
-	require.Equal(dumpTable(t, db, query), dumpTable(t, copyKeptTables(t, restored.DBPath), query))
-}
-
-// Every case hides rows that are still in the file. Without an error, the
-// snapshot would leave those rows out.
-func TestDamageInAKeptTableFailsTheBackup(t *testing.T) {
+// Every case hides rows that are still in the file, or could. Without an error,
+// the snapshot would leave those rows out.
+func TestDamageFailsTheBackup(t *testing.T) {
+	type change = func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64)
+	setLastChild := func(table string, target func(t *testing.T, db *sql.DB) int64) change {
+		return func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
+			writeUint(t, f, at(tableRoot(t, db, table))+lastChild, 4, target(t, db))
+		}
+	}
+	countOneLess := func(table string) change {
+		return func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
+			count := at(tableRoot(t, db, table)) + cellCount
+			writeUint(t, f, count, 2, readUint(t, f, count, 2)-1)
+		}
+	}
+	// oldRoot writes back the root page from before statement, as if the disk
+	// had lost that write.
+	oldRoot := func(table, statement string) change {
+		return func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
+			page := make([]byte, fixturePageSize)
+			_, err := f.ReadAt(page, at(tableRoot(t, db, table)))
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), statement)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)")
+			require.NoError(t, err)
+			_, err = f.WriteAt(page, at(tableRoot(t, db, table)))
+			require.NoError(t, err)
+		}
+	}
 	for name, test := range map[string]struct {
-		change  func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64)
+		change  change
 		message string
 	}{
-		"a page of another table as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+		"a page of another table as child": {setLastChild("rows_kept", func(t *testing.T, db *sql.DB) int64 {
 			t.Helper()
-			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, tableRoot(t, db, "notes"))
-		}, "twice"},
-		"a page of an omitted table as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			return tableRoot(t, db, "notes")
+		}), "damaged"},
+		"an omitted table that points into a kept one": {setLastChild("derived", func(t *testing.T, db *sql.DB) int64 {
 			t.Helper()
-			child := readUint(t, f, at(tableRoot(t, db, "derived"))+12, 2)
-			page := readUint(t, f, at(tableRoot(t, db, "derived"))+child, 4)
-			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, page)
-		}, "out of order"},
-		"a page of an index as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
-			t.Helper()
-			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, tableRoot(t, db, "derived_body"))
-		}, "another tree"},
-		"a lost branch": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
-			t.Helper()
-			count := at(tableRoot(t, db, "rows_kept")) + cellCount
-			writeUint(t, f, count, 2, readUint(t, f, count, 2)-1)
-		}, "do not fill"},
-		"a lost branch of a table without row IDs": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
-			t.Helper()
-			count := at(tableRoot(t, db, "keyed_kept")) + cellCount
-			writeUint(t, f, count, 2, readUint(t, f, count, 2)-1)
-		}, "do not fill"},
+			return tableRoot(t, db, "keyed_kept")
+		}), "twice"},
+		"a lost branch": {countOneLess("rows_kept"), "damaged"},
+		"a lost branch of a table without row IDs": {countOneLess("keyed_kept"), "damaged"},
+		"a lost branch of an omitted table":        {countOneLess("derived"), "belong to no table"},
 		"a value that continues after its end": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
 			t.Helper()
 			// The only cell ends the page, and the number of its next page ends the cell.
 			next := readUint(t, f, at(tableRoot(t, db, "long_kept")+1)-4, 4)
 			writeUint(t, f, at(next), 4, next)
-		}, "continues a value"},
+		}, "damaged"},
 		"a page that is also free": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
 			t.Helper()
 			writeUint(t, f, freeListOffset, 4, tableRoot(t, db, "rows_kept"))
-		}, "both free and in use"},
+		}, "damaged"},
+		"a lost write to a table without indexes": {oldRoot("plain_kept", `
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+			INSERT INTO plain_kept SELECT hex(zeroblob(1000)) FROM n`), "belong to no table"},
+		"a lost write to a table with an index": {oldRoot("indexed_kept",
+			"INSERT INTO indexed_kept VALUES (1, 'a'), (2, 'b')"), "wrong # of entries in index indexed_kept_key"},
+		"a lost write to a table without row IDs": {oldRoot("keyed_indexed_kept",
+			"INSERT INTO keyed_indexed_kept VALUES ('a', 1), ('b', 2)"), "wrong # of entries in index keyed_indexed_kept_value"},
+		"an unreadable row": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
+			// The record header starts after the two-byte payload size and the row ID.
+			cell := readUint(t, f, at(tableRoot(t, db, "long_kept"))+8, 2)
+			writeUint(t, f, at(tableRoot(t, db, "long_kept"))+cell+3, 1, 1)
+		}, "damaged"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path, _ := damageFixture(t, func(db *sql.DB, f *os.File, at func(int64) int64) { test.change(t, db, f, at) })
