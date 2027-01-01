@@ -214,30 +214,37 @@ func TestDamageInAKeptTableFailsTheBackup(t *testing.T) {
 		message string
 	}{
 		"a page of another table as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
 			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, tableRoot(t, db, "notes"))
 		}, "twice"},
 		"a page of an omitted table as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
 			child := readUint(t, f, at(tableRoot(t, db, "derived"))+12, 2)
 			page := readUint(t, f, at(tableRoot(t, db, "derived"))+child, 4)
 			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, page)
 		}, "out of order"},
 		"a page of an index as child": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
 			writeUint(t, f, at(tableRoot(t, db, "rows_kept"))+lastChild, 4, tableRoot(t, db, "derived_body"))
 		}, "another tree"},
 		"a lost branch": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
 			count := at(tableRoot(t, db, "rows_kept")) + cellCount
 			writeUint(t, f, count, 2, readUint(t, f, count, 2)-1)
 		}, "do not fill"},
 		"a lost branch of a table without row IDs": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
 			count := at(tableRoot(t, db, "keyed_kept")) + cellCount
 			writeUint(t, f, count, 2, readUint(t, f, count, 2)-1)
 		}, "do not fill"},
 		"a value that continues after its end": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
 			// The only cell ends the page, and the number of its next page ends the cell.
 			next := readUint(t, f, at(tableRoot(t, db, "long_kept")+1)-4, 4)
 			writeUint(t, f, at(next), 4, next)
 		}, "continues a value"},
 		"a page that is also free": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
 			writeUint(t, f, freeListOffset, 4, tableRoot(t, db, "rows_kept"))
 		}, "both free and in use"},
 	} {
