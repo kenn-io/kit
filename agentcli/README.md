@@ -78,13 +78,13 @@ Interactive Muse Code takes a prompt only when starting a session, because
 | Codex | interactive, noninteractive | argument when interactive, stdin when noninteractive | `resume ID`, `exec resume ID` | text, JSONL | low, medium, high, xhigh, maximum |
 | Claude Code | interactive, noninteractive | argument when interactive, stdin when noninteractive | `--resume ID` | text, JSON, JSONL | low, medium, high, xhigh, maximum |
 | Gemini | interactive, noninteractive | stdin through `--prompt`, noninteractive only | `--resume ID` | text, JSON, JSONL | none |
-| GitHub Copilot | interactive, noninteractive | `--prompt`, noninteractive only | `--resume=ID` | text, JSONL | low, medium, high, xhigh, maximum |
+| GitHub Copilot | interactive, noninteractive | stdin, noninteractive only | `--resume=ID` | text, JSONL | low, medium, high, xhigh, maximum |
 | OpenCode | interactive, noninteractive | stdin, noninteractive only | `--session ID`, `run --session ID` | text, JSONL | none |
 | Cursor Agent | interactive, noninteractive | stdin, noninteractive only | `--resume ID` | text, JSON, JSONL | none |
 | Kiro | noninteractive | argument | `chat --resume-id ID` | text | low, medium, high, xhigh, maximum |
 | Kilo | noninteractive | stdin | `run --session ID` | text, JSONL | low, medium, high, xhigh, maximum |
 | Factory Droid | interactive, noninteractive | stdin, noninteractive only | `--resume ID`, `exec --session-id ID` | text, JSON, JSONL | low, medium, high, xhigh, maximum, noninteractive only |
-| Pi | interactive, noninteractive | argument and `@file` | `--session ID` | text, JSONL | low, medium, high, xhigh, maximum |
+| Pi | interactive, noninteractive | argument when interactive, stdin when noninteractive, and `@file` | `--session ID` | text, JSONL | low, medium, high, xhigh, maximum |
 | Hermes | interactive | none | `--resume ID` | text | none |
 | Qwen Code | interactive | none | `--resume ID` | text | none |
 | Muse Code | interactive, noninteractive | argument, start only when interactive | `resume ID`, `exec --session-id ID` | text, JSONL | low, medium, high, xhigh, maximum |
@@ -96,6 +96,32 @@ model-dependent reasoning values, and Kilo passes the value as a
 provider-specific model variant, so the selected model remains the final
 authority for those two commands.
 
+On Windows, passing prompt text as a command-line argument to a `.cmd` or `.bat`
+shim lets `cmd.exe` execute shell metacharacters, so adapters that deliver
+prompts as arguments refuse `.cmd` and `.bat` executables (resolved through
+`pathenv.LookPath`, matching `consolewindow.CommandContext`; callers using a
+custom `cmd.Env` `PATH` must pass a non-batch executable directly). Prefer
+stdin-based noninteractive modes or pass the underlying executable directly.
+Argument-based prompts also return `ErrPromptTooLarge` when they exceed the
+platform's safe command-line length (counting the full escaped `CreateProcessW`
+UTF-16 command line on Windows).
+
+Noninteractive Pi delivers `Prompt.Text` on stdin alongside any `@file`
+arguments; Pi trims piped stdin and places it before attached file contents.
+
+Cursor stops with "Workspace Trust Required" in directories it has not opened
+before (such as fresh Git worktrees) unless approvals are bypassed. Set
+`Request.TrustWorkspace` to opt into `--trust` for folders you trust; leave it
+false for untrusted checkouts because `--trust` also loads workspace hooks and
+MCP servers.
+
+When `Request.DisableUserConfig` is set for Codex, Kit preserves host-level
+`cli_auth_credentials_store` from the user's Codex config (so keyring logins
+keep working) and, on Windows when a sandbox applies (explicit sandbox or
+noninteractive default), forwards `windows.sandbox` (`"elevated"`,
+`"unelevated"`, or `"mxc"`, defaulting to `"elevated"`) unless the caller sets
+those keys in `ConfigOverrides`.
+
 The remaining controls are intentionally uneven:
 
 | Agent | JSON Schema | Execution controls | Customization controls |
@@ -105,7 +131,7 @@ The remaining controls are intentionally uneven:
 | Gemini | none | plan or bypass approval mode | none |
 | GitHub Copilot | none | allow and deny tools; full permission bypass | disable built-in MCP servers or context instructions |
 | OpenCode | none | none | none |
-| Cursor Agent | none | plan or bypass mode | none |
+| Cursor Agent | none | plan or bypass mode; opt-in workspace trust (`--trust`) | none |
 | Kiro | none | trusted-tool allowlist or trust all tools | none |
 | Kilo | none | automatic approval | none |
 | Factory Droid | none | tool allowlist and denylist; low, medium, or high autonomy; permission bypass | disable built-in skills |

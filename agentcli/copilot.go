@@ -26,9 +26,12 @@ func buildCopilot(a *adapter, sessionID string, request Request) (Invocation, er
 			return Invocation{}, err
 		}
 	} else {
-		// Copilot requires --allow-all-tools in noninteractive prompt mode. Callers
-		// can still restrict automatic tool use with --deny-tool rules.
-		args = append(args, "--silent", "--allow-all-tools")
+		args = append(args, "--silent")
+		// Omit --allow-all-tools when AllowedTools is set so Copilot does not
+		// auto-approve tools outside the allowlist.
+		if len(request.AllowedTools) == 0 {
+			args = append(args, "--allow-all-tools")
+		}
 	}
 	if request.OutputFormat == OutputJSONL {
 		args = append(args, "--stream", "off", "--output-format", "json")
@@ -57,12 +60,9 @@ func buildCopilot(a *adapter, sessionID string, request Request) (Invocation, er
 	if request.DisableContextFiles {
 		args = append(args, "--no-custom-instructions")
 	}
-	if len(request.Prompt.Files) != 0 {
-		return Invocation{}, fmt.Errorf("build %s invocation: agent does not support prompt file arguments", Copilot)
+	stdin, err := stdinPrompt(request.Prompt)
+	if err != nil {
+		return Invocation{}, fmt.Errorf("build %s invocation: %w", Copilot, err)
 	}
-	if request.Prompt.Text != "" {
-		// A separate value that starts with a dash would be read as options.
-		args = append(args, "--prompt="+request.Prompt.Text)
-	}
-	return Invocation{Argv: args}, nil
+	return Invocation{Argv: args, Stdin: stdin}, nil
 }
