@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T13:49:39Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2027-01-01T09:30:22Z" }
 ---
 
 # Backup Repository Format
