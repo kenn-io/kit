@@ -41,9 +41,51 @@ func TestFingerprintGolden(t *testing.T) {
 
 func TestNewRecordStateLeavesTakeoverRecordUnchanged(t *testing.T) {
 	for _, records := range []map[string][]string{{}, {"example": {}}, {"example": {"older"}}} {
-		state := newRecordState("sidecar", records, "example", "", "new")
+		state := newRecordState("sidecar", records, "example", "", "new", true)
 		assert.Equal(t, state.before, state.interim)
 	}
+}
+
+func TestFreshInstallKilledAfterConfigWriteKeepsOwnership(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.json")
+	type simulatedKill struct{}
+	var writeOrder []string
+	killAfterConfig := func(target string, data []byte, opts ...atomicfile.Option) error {
+		writeOrder = append(writeOrder, target)
+		if err := atomicfile.WriteFile(target, data, opts...); err != nil {
+			return err
+		}
+		if target == path {
+			// Abort immediately after the config becomes visible so no
+			// post-write recovery or finalization code in install runs.
+			panic(simulatedKill{})
+		}
+		return nil
+	}
+
+	opts := InstallOptions{ConfigPath: path, Name: "example", Server: Server{Command: "v1"}}
+	killed := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if _, ok := r.(simulatedKill); ok {
+					killed = true
+					return
+				}
+				panic(r)
+			}
+		}()
+		_, _ = install(AgentClaude, opts, killAfterConfig)
+	}()
+	require.True(t, killed)
+	require.Equal(t, []string{ownershipPath(path), path}, writeOrder, "sidecar must be written before the config with no post-write finalization")
+
+	// A follow-up install with a new command owns the entry and updates it
+	// without requiring ReplaceForeign.
+	next, err := Install(AgentClaude, InstallOptions{ConfigPath: path, Name: "example", Server: Server{Command: "v2"}})
+	require.NoError(t, err)
+	assert.True(t, next.Changed)
+	assert.Contains(t, string(next.Data), `"v2"`)
 }
 
 func TestPublishedTakeoverFinalizesSidecar(t *testing.T) {

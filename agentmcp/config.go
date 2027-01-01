@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -26,7 +27,11 @@ import (
 // ConfigPath overrides the user config path with a file using the same top-level
 // schema. Nested Claude local-scope entries and Copilot bare server maps are not
 // handled by this option. Use a stable, application-namespaced Name.
+// WorkspaceDir bounds ConfigPath and any symlinks it traverses to that workspace
+// directory; it requires ConfigPath. When ConfigPath targets a non-user file and
+// WorkspaceDir is empty, links must stay within ConfigPath's directory.
 type InstallOptions struct {
+	WorkspaceDir   string
 	ConfigPath     string
 	Name           string
 	Server         Server
@@ -44,6 +49,7 @@ type Result struct {
 	Foreign    *ForeignServer
 
 	state             recordState
+	allowedRoot       string
 	literalCredential bool
 }
 
@@ -59,6 +65,8 @@ func MarshalConfig(agent Agent, name string, server Server) ([]byte, error) {
 	return p.data, err
 }
 
+var errInvalidCodexServerName = errors.New("codex rejects MCP server name")
+
 func prepareConfig(agent Agent, name string, server Server) (map[string]any, error) {
 	if _, ok := LookupProfile(agent); !ok {
 		return nil, fmt.Errorf("unsupported MCP agent %q", agent)
@@ -66,7 +74,21 @@ func prepareConfig(agent Agent, name string, server Server) (map[string]any, err
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("MCP server name is required")
 	}
-	return server.native(agent)
+	entry, err := server.native(agent)
+	if err != nil {
+		return nil, err
+	}
+	if agent == AgentCodex && !validCodexServerName(name) {
+		return nil, fmt.Errorf("%w %q: must match ^[a-zA-Z0-9_:@/.-]+$", errInvalidCodexServerName, name)
+	}
+	return entry, nil
+}
+
+func validCodexServerName(name string) bool {
+	const allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:@/."
+	return name != "" && !strings.ContainsFunc(name, func(r rune) bool {
+		return !strings.ContainsRune(allowed, r)
+	})
 }
 
 // plan is a computed registration. previous is the entry found under the
@@ -99,10 +121,15 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	path := opts.ConfigPath
-	if path == "" {
-		path, err = ConfigPath(agent)
-		if err != nil {
+	path, allowedRoot, err := resolveInstallPath(agent, opts)
+	if err != nil {
+		return Result{}, err
+	}
+	if allowedRoot != "" {
+		if err := checkConfinedPath(path, allowedRoot, "MCP config"); err != nil {
+			return Result{}, err
+		}
+		if err := checkConfinedPath(ownershipPath(path), allowedRoot, "MCP ownership"); err != nil {
 			return Result{}, err
 		}
 	}
@@ -135,13 +162,14 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	state := newRecordState(sidecar, records, opts.Name, old, written)
+	state := newRecordState(sidecar, records, opts.Name, old, written, foreign != nil)
 	return Result{
 		Agent:             agent,
 		ConfigPath:        path,
 		Changed:           p.changed,
 		Data:              p.data,
 		state:             state,
+		allowedRoot:       allowedRoot,
 		literalCredential: p.hasLiteralCredential,
 	}, nil
 }
@@ -176,7 +204,7 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 	}
 	if result.Changed || result.literalCredential && !isPrivate(result.ConfigPath) {
 		preserveMode := !result.literalCredential
-		if err := writeConfig(result.ConfigPath, result.Data, preserveMode, writeFile); err != nil {
+		if err := writeConfig(result.ConfigPath, result.allowedRoot, result.Data, preserveMode, writeFile); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				if finErr := state.write(state.interim, state.after, writeFile); finErr != nil {
 					return result, errors.Join(err, finErr)
@@ -209,7 +237,12 @@ func isPrivate(path string) bool {
 	return safefileio.ValidatePrivateCurrentUserFile(file) == nil
 }
 
-func writeConfig(path string, data []byte, preserveMode bool, writeFile atomicWriter) error {
+func writeConfig(path, allowedRoot string, data []byte, preserveMode bool, writeFile atomicWriter) error {
+	if allowedRoot != "" {
+		if err := checkConfinedPath(path, allowedRoot, "MCP config"); err != nil {
+			return err
+		}
+	}
 	writePath := path
 	var options []atomicfile.Option
 	if preserveMode {
@@ -225,6 +258,13 @@ func writeConfig(path string, data []byte, preserveMode bool, writeFile atomicWr
 		if err != nil {
 			return fmt.Errorf("resolve MCP config link: %w", err)
 		}
+		writePath, err = filepath.Abs(writePath)
+		if err != nil {
+			return fmt.Errorf("resolve MCP config link: %w", err)
+		}
+		if allowedRoot != "" && !isWithinDir(allowedRoot, writePath) {
+			return fmt.Errorf("MCP config %s resolves outside %s", path, allowedRoot)
+		}
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("inspect MCP config: %w", err)
 	}
@@ -235,4 +275,67 @@ func writeConfig(path string, data []byte, preserveMode bool, writeFile atomicWr
 		return fmt.Errorf("write MCP config: %w", err)
 	}
 	return nil
+}
+
+// resolveInstallPath chooses the target config path and, for non-user or
+// workspace-scoped installs, the canonical directory that symlinks must stay
+// inside. User-global configs return an empty allowedRoot so dotfile symlinks
+// continue to work.
+func resolveInstallPath(agent Agent, opts InstallOptions) (string, string, error) {
+	if opts.WorkspaceDir != "" && opts.ConfigPath == "" {
+		return "", "", errors.New("MCP WorkspaceDir requires ConfigPath")
+	}
+	if opts.ConfigPath == "" {
+		path, err := ConfigPath(agent)
+		return path, "", err
+	}
+	path := opts.ConfigPath
+	if opts.WorkspaceDir != "" {
+		root, err := pathresolve.EvalSymlinksAllowMissing(opts.WorkspaceDir)
+		if err != nil {
+			return "", "", fmt.Errorf("resolve MCP workspace %s: %w", opts.WorkspaceDir, err)
+		}
+		return path, root, nil
+	}
+	if userPath, err := ConfigPath(agent); err == nil && sameConfigLocation(path, userPath) {
+		return path, "", nil
+	}
+	root, err := pathresolve.EvalSymlinksAllowMissing(filepath.Dir(path))
+	if err != nil {
+		return "", "", fmt.Errorf("resolve MCP config directory %s: %w", filepath.Dir(path), err)
+	}
+	return path, root, nil
+}
+
+func sameConfigLocation(a, b string) bool {
+	dirA, errA := pathresolve.EvalSymlinksAllowMissing(filepath.Dir(a))
+	dirB, errB := pathresolve.EvalSymlinksAllowMissing(filepath.Dir(b))
+	if errA != nil || errB != nil {
+		return false
+	}
+	pathA := filepath.Join(dirA, filepath.Base(a))
+	pathB := filepath.Join(dirB, filepath.Base(b))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(pathA, pathB)
+	}
+	return pathA == pathB
+}
+
+func checkConfinedPath(path, allowedRoot, label string) error {
+	resolved, err := pathresolve.EvalSymlinksAllowMissing(path)
+	if err != nil {
+		return fmt.Errorf("resolve %s %s: %w", label, path, err)
+	}
+	if !isWithinDir(allowedRoot, resolved) {
+		return fmt.Errorf("%s %s resolves outside %s", label, path, allowedRoot)
+	}
+	return nil
+}
+
+func isWithinDir(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }

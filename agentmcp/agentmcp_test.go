@@ -119,6 +119,9 @@ func TestMarshalConfigInvalid(t *testing.T) {
 		{"conflicting bearer", "example", agentmcp.AgentClaude, agentmcp.Server{URL: "https://example.com/mcp", BearerTokenEnvVar: "TOKEN", Headers: map[string]string{"authorization": "Bearer literal"}}},
 		{"gemini expands a password", "example", agentmcp.AgentGemini, agentmcp.Server{Command: "example", Env: map[string]string{"PASSWORD": "pa$word-123"}}},
 		{"qwen expands an argument", "example", agentmcp.AgentQwen, agentmcp.Server{Command: "example", Args: []string{"cost-$HOME"}}},
+		{"codex rejects space in server name", "Sample Server", agentmcp.AgentCodex, agentmcp.Server{Command: "example"}},
+		{"codex rejects hash in server name", "a#b", agentmcp.AgentCodex, agentmcp.Server{Command: "example"}},
+		{"codex rejects non-ASCII server name", "café", agentmcp.AgentCodex, agentmcp.Server{Command: "example"}},
 		{"invalid transport", "example", agentmcp.AgentCodex, agentmcp.Server{Transport: "unknown", URL: "https://example.com/mcp"}},
 	} {
 		t.Run(tt.label, func(t *testing.T) {
@@ -484,6 +487,201 @@ func TestInstallSymlink(t *testing.T) {
 	data, err := os.ReadFile(target)
 	require.NoError(t, err)
 	assert.Equal(t, result.Data, data)
+}
+
+func TestInstallRefusesWorkspaceSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "outside.json")
+	const original = `{"keep":"outside"}`
+	require.NoError(t, os.WriteFile(outsideFile, []byte(original), 0o600))
+
+	t.Run("direct workspace config symlink without WorkspaceDir", func(t *testing.T) {
+		workspace := t.TempDir()
+		link := filepath.Join(workspace, ".mcp.json")
+		require.NoError(t, os.Symlink(outsideFile, link))
+
+		opts := agentmcp.InstallOptions{ConfigPath: link, Name: "example", Server: agentmcp.Server{Command: "example"}}
+		_, err := agentmcp.PlanInstall(agentmcp.AgentClaude, opts)
+		require.ErrorContains(t, err, "outside")
+		_, err = agentmcp.Install(agentmcp.AgentClaude, opts)
+		require.ErrorContains(t, err, "outside")
+
+		data, err := os.ReadFile(outsideFile)
+		require.NoError(t, err)
+		assert.Equal(t, original, string(data))
+	})
+
+	t.Run("parent directory symlink inside WorkspaceDir", func(t *testing.T) {
+		workspace := t.TempDir()
+		require.NoError(t, os.Symlink(outsideDir, filepath.Join(workspace, ".cursor")))
+		opts := agentmcp.InstallOptions{
+			WorkspaceDir: workspace,
+			ConfigPath:   filepath.Join(workspace, ".cursor", "mcp.json"),
+			Name:         "example",
+			Server:       agentmcp.Server{Command: "example"},
+		}
+		_, err := agentmcp.Install(agentmcp.AgentCursor, opts)
+		require.ErrorContains(t, err, "outside")
+		assert.NoFileExists(t, filepath.Join(outsideDir, "mcp.json"))
+	})
+
+	t.Run("dangling workspace config symlink outside workspace", func(t *testing.T) {
+		workspace := t.TempDir()
+		missingOutside := filepath.Join(outsideDir, "new-outside.json")
+		link := filepath.Join(workspace, ".mcp.json")
+		require.NoError(t, os.Symlink(missingOutside, link))
+
+		opts := agentmcp.InstallOptions{WorkspaceDir: workspace, ConfigPath: link, Name: "example", Server: agentmcp.Server{Command: "example"}}
+		_, err := agentmcp.Install(agentmcp.AgentClaude, opts)
+		require.ErrorContains(t, err, "outside")
+		assert.NoFileExists(t, missingOutside)
+	})
+
+	t.Run("symlink staying inside WorkspaceDir is allowed", func(t *testing.T) {
+		workspace := t.TempDir()
+		shared := filepath.Join(workspace, "shared")
+		require.NoError(t, os.MkdirAll(shared, 0o700))
+		target := filepath.Join(shared, "mcp.json")
+		require.NoError(t, os.WriteFile(target, []byte("{}"), 0o600))
+		cursorDir := filepath.Join(workspace, ".cursor")
+		require.NoError(t, os.MkdirAll(cursorDir, 0o700))
+		link := filepath.Join(cursorDir, "mcp.json")
+		require.NoError(t, os.Symlink(filepath.Join("..", "shared", "mcp.json"), link))
+
+		opts := agentmcp.InstallOptions{WorkspaceDir: workspace, ConfigPath: link, Name: "example", Server: agentmcp.Server{Command: "example"}}
+		res, err := agentmcp.Install(agentmcp.AgentCursor, opts)
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		data, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, res.Data, data)
+	})
+
+	t.Run("relative path symlink staying inside WorkspaceDir is allowed", func(t *testing.T) {
+		workspace := t.TempDir()
+		shared := filepath.Join(workspace, "shared")
+		require.NoError(t, os.MkdirAll(shared, 0o700))
+		target := filepath.Join(shared, "mcp.json")
+		require.NoError(t, os.WriteFile(target, []byte("{}"), 0o600))
+		cursorDir := filepath.Join(workspace, ".cursor")
+		require.NoError(t, os.MkdirAll(cursorDir, 0o700))
+		link := filepath.Join(cursorDir, "mcp.json")
+		require.NoError(t, os.Symlink(filepath.Join("..", "shared", "mcp.json"), link))
+
+		t.Chdir(workspace)
+		opts := agentmcp.InstallOptions{WorkspaceDir: ".", ConfigPath: filepath.Join(".cursor", "mcp.json"), Name: "example", Server: agentmcp.Server{Command: "example"}}
+		res, err := agentmcp.Install(agentmcp.AgentCursor, opts)
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		data, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, res.Data, data)
+	})
+
+	t.Run("relative path traversing symlinked parent inside WorkspaceDir is allowed", func(t *testing.T) {
+		workspace := t.TempDir()
+		nested := filepath.Join(workspace, "nested")
+		require.NoError(t, os.MkdirAll(filepath.Join(nested, "sub"), 0o700))
+		target := filepath.Join(nested, "real.json")
+		require.NoError(t, os.WriteFile(target, []byte("{}"), 0o600))
+		require.NoError(t, os.Symlink("real.json", filepath.Join(nested, "mcp.json")))
+		require.NoError(t, os.Symlink(filepath.Join("nested", "sub"), filepath.Join(workspace, "alias")))
+
+		t.Chdir(workspace)
+		opts := agentmcp.InstallOptions{WorkspaceDir: ".", ConfigPath: "alias" + string(filepath.Separator) + ".." + string(filepath.Separator) + "mcp.json", Name: "example", Server: agentmcp.Server{Command: "example"}}
+		res, err := agentmcp.Install(agentmcp.AgentClaude, opts)
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		data, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, res.Data, data)
+	})
+
+	t.Run("user global config still follows dotfile symlink", func(t *testing.T) {
+		claudeDir := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+		dotfile := filepath.Join(t.TempDir(), "claude.json")
+		require.NoError(t, os.WriteFile(dotfile, []byte("{}"), 0o600))
+		link := filepath.Join(claudeDir, ".claude.json")
+		require.NoError(t, os.Symlink(dotfile, link))
+
+		res, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{Name: "example", Server: agentmcp.Server{Command: "example"}})
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		data, err := os.ReadFile(dotfile)
+		require.NoError(t, err)
+		assert.Equal(t, res.Data, data)
+	})
+
+	t.Run("WorkspaceDir requires ConfigPath", func(t *testing.T) {
+		_, err := agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{WorkspaceDir: t.TempDir(), Name: "example", Server: agentmcp.Server{Command: "example"}})
+		require.ErrorContains(t, err, "ConfigPath")
+	})
+}
+
+func TestInstallLoneSurrogateJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".claude.json")
+	original := `{"history":"cut \ud83d","mcpServers":{"other":{"command":"other","args":["half \ud83d"]}}}`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	opts := agentmcp.InstallOptions{ConfigPath: path, Name: "example", Server: agentmcp.Server{Command: "example"}}
+	res, err := agentmcp.Install(agentmcp.AgentClaude, opts)
+	require.NoError(t, err)
+	assert.True(t, res.Changed)
+	assert.Contains(t, string(res.Data), `"history":"cut \ud83d"`)
+	assert.Contains(t, string(res.Data), `"half \ud83d"`)
+	assert.Contains(t, string(res.Data), `"example"`)
+
+	again, err := agentmcp.Install(agentmcp.AgentClaude, opts)
+	require.NoError(t, err)
+	assert.False(t, again.Changed)
+	assert.Equal(t, res.Data, again.Data)
+
+	badPath := filepath.Join(t.TempDir(), ".claude.json")
+	badOriginal := []byte("{\"history\":\"bad \xff\",\"mcpServers\":{}}")
+	require.NoError(t, os.WriteFile(badPath, badOriginal, 0o600))
+	_, err = agentmcp.Install(agentmcp.AgentClaude, agentmcp.InstallOptions{ConfigPath: badPath, Name: "example", Server: agentmcp.Server{Command: "example"}})
+	require.ErrorContains(t, err, "UTF-8")
+	after, err := os.ReadFile(badPath)
+	require.NoError(t, err)
+	assert.Equal(t, badOriginal, after)
+}
+
+func TestInstallWhitespaceOnlyConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		agent agentmcp.Agent
+		data  []byte
+	}{
+		{"claude newline", agentmcp.AgentClaude, []byte("\n")},
+		{"cursor spaces", agentmcp.AgentCursor, []byte("  \t\r\n")},
+		{"gemini bom newline", agentmcp.AgentGemini, append([]byte{0xef, 0xbb, 0xbf}, []byte("\n")...)},
+		{"codex newline", agentmcp.AgentCodex, []byte("\n  \n")},
+		{"hermes newline", agentmcp.AgentHermes, []byte("\n  \n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config")
+			require.NoError(t, os.WriteFile(path, tc.data, 0o600))
+			res, err := agentmcp.Install(tc.agent, agentmcp.InstallOptions{
+				ConfigPath: path,
+				Name:       "example",
+				Server:     agentmcp.Server{Command: "example"},
+			})
+			require.NoError(t, err)
+			assert.True(t, res.Changed)
+			doc := decodeConfig(t, tc.agent, bytes.TrimPrefix(res.Data, []byte{0xef, 0xbb, 0xbf}))
+			key := "mcpServers"
+			if tc.agent == agentmcp.AgentCodex || tc.agent == agentmcp.AgentHermes {
+				key = "mcp_servers"
+			}
+			servers, ok := doc[key].(map[string]any)
+			require.True(t, ok)
+			assert.Contains(t, servers, "example")
+		})
+	}
 }
 
 func TestCommentedConfig(t *testing.T) {
