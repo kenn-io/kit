@@ -1,5 +1,7 @@
 package agentcli
 
+import "fmt"
+
 // NewMuse returns an adapter with the configured executable and arguments.
 func NewMuse(command Command) (Adapter, error) {
 	return newAdapter(Muse, command, "muse", museCapabilities, buildMuse)
@@ -74,8 +76,13 @@ func buildMuse(a *adapter, sessionID string, request Request) (Invocation, error
 		return Invocation{Argv: append(args, "resume", sessionID)}, nil
 	}
 	// muse exec reads its prompt only from an argument or a named file.
-	if request.Prompt.Text != "" {
-		args = append(args, "--", request.Prompt.Text)
+	if request.Prompt.Text != "" || len(request.Prompt.Files) != 0 {
+		args = append(args, "--")
+		var err error
+		args, err = a.appendArgumentPrompt(args, request.Prompt, false)
+		if err != nil {
+			return Invocation{}, fmt.Errorf("build %s invocation: %w", Muse, err)
+		}
 	}
 	return Invocation{Argv: args}, nil
 }

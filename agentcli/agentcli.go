@@ -11,9 +11,38 @@ package agentcli
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf16"
+
+	"go.kenn.io/kit/pathenv"
 )
+
+// ErrPromptTooLarge reports that a prompt delivered as a command-line argument
+// exceeds the safe command-line length limit for the current operating system.
+var ErrPromptTooLarge = errors.New("agent prompt exceeds command-line argument limit")
+
+// Test hooks for platform-dependent prompt validation; restored in tests.
+var (
+	currentGOOS               = runtime.GOOS
+	lookPath                  = pathenv.LookPath
+	maxArgPromptBytesOverride int
+)
+
+func maxArgPromptBytes() int {
+	if maxArgPromptBytesOverride > 0 {
+		return maxArgPromptBytesOverride
+	}
+	if currentGOOS == "windows" {
+		// Windows CreateProcessW limits the full escaped command line
+		// (including the terminating NUL) to 32,767 UTF-16 code units.
+		return 32767
+	}
+	// Stay below Linux's 128 KiB MAX_ARG_STRLEN per-argument limit.
+	return 120 * 1024
+}
 
 // Name identifies a supported agent CLI family.
 type Name string
@@ -187,7 +216,12 @@ type Request struct {
 	DisableBuiltInMCPs     bool
 	DisableUserConfig      bool
 	DisableSessionStorage  bool
-	ConfigOverrides        []string
+	// TrustWorkspace opts in to trusting an unopened working directory (such as
+	// a fresh Git worktree) on agents that otherwise refuse to start without
+	// bypassing approvals (Cursor's --trust). Keep false for untrusted
+	// checkouts because trusting a folder can load its hooks and MCP servers.
+	TrustWorkspace  bool
+	ConfigOverrides []string
 }
 
 // DisableScope describes what a CLI must turn off to disable hooks.
@@ -235,6 +269,7 @@ type Capabilities struct {
 	DisableBuiltInMCPs     bool
 	DisableUserConfig      bool
 	DisableSessionStorage  bool
+	TrustWorkspace         bool
 	ConfigOverrides        bool
 }
 
@@ -441,6 +476,7 @@ func validateSupportedRequest(name Name, mode Mode, request Request, capabilitie
 		{request.DisableBuiltInMCPs, capabilities.DisableBuiltInMCPs, "disable built-in MCP servers", ""},
 		{request.DisableUserConfig, capabilities.DisableUserConfig, "disable user config", ""},
 		{request.DisableSessionStorage, capabilities.DisableSessionStorage, "disable session storage", ""},
+		{request.TrustWorkspace, capabilities.TrustWorkspace, "trust workspace", ""},
 		{len(request.ConfigOverrides) != 0, capabilities.ConfigOverrides, "config overrides", ""},
 	}
 	for _, check := range checks {
@@ -451,7 +487,7 @@ func validateSupportedRequest(name Name, mode Mode, request Request, capabilitie
 	return nil
 }
 
-func appendArgumentPrompt(args []string, prompt Prompt, supportsFiles bool) ([]string, error) {
+func (a *adapter) appendArgumentPrompt(args []string, prompt Prompt, supportsFiles bool) ([]string, error) {
 	if len(prompt.Files) != 0 && !supportsFiles {
 		return nil, errors.New("agent does not support prompt file arguments")
 	}
@@ -459,12 +495,154 @@ func appendArgumentPrompt(args []string, prompt Prompt, supportsFiles bool) ([]s
 		if strings.TrimSpace(file) == "" {
 			return nil, errors.New("agent prompt file path is empty")
 		}
-		args = append(args, "@"+file)
+	}
+	promptArgs := make([]string, 0, len(prompt.Files)+1)
+	for _, file := range prompt.Files {
+		promptArgs = append(promptArgs, "@"+file)
 	}
 	if prompt.Text != "" {
-		args = append(args, prompt.Text)
+		promptArgs = append(promptArgs, prompt.Text)
 	}
-	return args, nil
+	if err := a.validateArgumentPrompt(args, promptArgs); err != nil {
+		return nil, err
+	}
+	return append(args, promptArgs...), nil
+}
+
+func (a *adapter) validateArgumentPrompt(baseArgs, promptArgs []string) error {
+	if len(promptArgs) == 0 {
+		return nil
+	}
+	if currentGOOS == "windows" {
+		if err := validateWindowsArgumentExecutable(a.name, a.executable); err != nil {
+			return err
+		}
+		limit := maxArgPromptBytes()
+		full := slices.Concat(baseArgs, promptArgs)
+		if cmdLen := windowsCommandLineUTF16Len(full); cmdLen > limit {
+			return fmt.Errorf("agent %q Windows command line (%d UTF-16 units) exceeds %d-unit limit: %w", a.name, cmdLen, limit, ErrPromptTooLarge)
+		}
+		return nil
+	}
+	limit := maxArgPromptBytes()
+	total := 0
+	for _, arg := range promptArgs {
+		if len(arg) > limit {
+			return fmt.Errorf("agent %q prompt argument (%d bytes) exceeds %d-byte limit: %w", a.name, len(arg), limit, ErrPromptTooLarge)
+		}
+		total += len(arg)
+	}
+	if total > limit {
+		return fmt.Errorf("agent %q prompt (%d bytes) exceeds %d-byte limit: %w", a.name, total, limit, ErrPromptTooLarge)
+	}
+	return nil
+}
+
+// windowsCommandLineUTF16Len computes the UTF-16 code unit length of the
+// CreateProcessW command line (including spaces between arguments and the
+// terminating NUL) matching Go's syscall.EscapeArg rules.
+func windowsCommandLineUTF16Len(argv []string) int {
+	total := 1 // terminating NUL
+	for i, arg := range argv {
+		if i > 0 {
+			total++ // separating space
+		}
+		total += len(utf16.Encode([]rune(escapeWindowsArg(arg))))
+	}
+	return total
+}
+
+// escapeWindowsArg matches Go's syscall.EscapeArg (src/syscall/exec_windows.go):
+// surrounding quotes are added only when s is empty or contains space or tab.
+func escapeWindowsArg(s string) string {
+	if len(s) == 0 {
+		return `""`
+	}
+	hasSpace := false
+	hasQuote := false
+	for i := range len(s) {
+		switch s[i] {
+		case ' ', '\t':
+			hasSpace = true
+		case '"':
+			hasQuote = true
+		}
+	}
+	if !hasSpace && !hasQuote {
+		return s
+	}
+	var b strings.Builder
+	if hasSpace {
+		b.WriteByte('"')
+	}
+	slashes := 0
+	for i := range len(s) {
+		switch s[i] {
+		case '\\':
+			slashes++
+		case '"':
+			for range slashes*2 + 1 {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			slashes = 0
+		default:
+			for range slashes {
+				b.WriteByte('\\')
+			}
+			slashes = 0
+			b.WriteByte(s[i])
+		}
+	}
+	if hasSpace {
+		for range slashes * 2 {
+			b.WriteByte('\\')
+		}
+		b.WriteByte('"')
+	} else {
+		for range slashes {
+			b.WriteByte('\\')
+		}
+	}
+	return b.String()
+}
+
+func validateWindowsArgumentExecutable(name Name, executable string) error {
+	trimmed := strings.TrimSpace(executable)
+	cleaned := strings.TrimRight(trimmed, ". ")
+	ext := filepath.Ext(cleaned)
+	if isBatchExt(ext) {
+		return fmt.Errorf(
+			"agent %q cannot pass prompt arguments to Windows batch file %q; pass the underlying executable or use stdin prompt delivery",
+			name, trimmed,
+		)
+	}
+	if strings.ContainsAny(trimmed, `/\`) && !isWindowsAbsPath(trimmed) && ext == "" {
+		return fmt.Errorf(
+			"agent %q cannot pass prompt arguments to relative extensionless Windows executable %q (cmd.Dir lookup could resolve a batch file); pass an absolute path or explicit .exe",
+			name, trimmed,
+		)
+	}
+	if resolved, err := lookPath(trimmed); err == nil && isBatchExt(filepath.Ext(strings.TrimRight(resolved, ". "))) {
+		return fmt.Errorf(
+			"agent %q cannot pass prompt arguments to Windows batch file %q; pass the underlying executable or use stdin prompt delivery",
+			name, resolved,
+		)
+	}
+	return nil
+}
+
+func isWindowsAbsPath(p string) bool {
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) {
+		return true
+	}
+	return len(p) >= 3 &&
+		((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) &&
+		p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}
+
+func isBatchExt(ext string) bool {
+	return strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat")
 }
 
 func stdinPrompt(prompt Prompt) (*string, error) {
