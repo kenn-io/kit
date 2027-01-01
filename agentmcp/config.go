@@ -258,12 +258,10 @@ func writeConfig(path, allowedRoot string, data []byte, preserveMode bool, write
 		if err != nil {
 			return fmt.Errorf("resolve MCP config link: %w", err)
 		}
-		writePath, err = filepath.Abs(writePath)
-		if err != nil {
-			return fmt.Errorf("resolve MCP config link: %w", err)
-		}
-		if allowedRoot != "" && !isWithinDir(allowedRoot, writePath) {
-			return fmt.Errorf("MCP config %s resolves outside %s", path, allowedRoot)
+		if allowedRoot != "" {
+			if err := checkConfinedPath(writePath, allowedRoot, "MCP config"); err != nil {
+				return err
+			}
 		}
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("inspect MCP config: %w", err)

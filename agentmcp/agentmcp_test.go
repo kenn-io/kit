@@ -581,6 +581,32 @@ func TestInstallRefusesWorkspaceSymlinkEscape(t *testing.T) {
 		assert.Equal(t, res.Data, data)
 	})
 
+	t.Run("relative path symlink inside symlinked cwd is allowed", func(t *testing.T) {
+		// Reproduces macOS (/var -> /private/var) where os.Getwd() returns a
+		// symlinked path while allowedRoot is canonicalized.
+		realWorkspace := filepath.Join(t.TempDir(), "real")
+		shared := filepath.Join(realWorkspace, "shared")
+		require.NoError(t, os.MkdirAll(shared, 0o700))
+		target := filepath.Join(shared, "mcp.json")
+		require.NoError(t, os.WriteFile(target, []byte("{}"), 0o600))
+		cursorDir := filepath.Join(realWorkspace, ".cursor")
+		require.NoError(t, os.MkdirAll(cursorDir, 0o700))
+		require.NoError(t, os.Symlink(filepath.Join("..", "shared", "mcp.json"), filepath.Join(cursorDir, "mcp.json")))
+
+		symlinkedWorkspace := filepath.Join(t.TempDir(), "cwd-link")
+		require.NoError(t, os.Symlink(realWorkspace, symlinkedWorkspace))
+
+		t.Chdir(symlinkedWorkspace)
+		t.Setenv("PWD", symlinkedWorkspace)
+		opts := agentmcp.InstallOptions{WorkspaceDir: ".", ConfigPath: filepath.Join(".cursor", "mcp.json"), Name: "example", Server: agentmcp.Server{Command: "example"}}
+		res, err := agentmcp.Install(agentmcp.AgentCursor, opts)
+		require.NoError(t, err)
+		assert.True(t, res.Changed)
+		data, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, res.Data, data)
+	})
+
 	t.Run("relative path traversing symlinked parent inside WorkspaceDir is allowed", func(t *testing.T) {
 		workspace := t.TempDir()
 		nested := filepath.Join(workspace, "nested")
