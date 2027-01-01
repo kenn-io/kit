@@ -3,6 +3,7 @@
 package processtree
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -24,6 +25,10 @@ func init() {
 		if err := child.Start(); err != nil {
 			os.Exit(2)
 		}
+		// Report the child we started instead of inferring it from other processes.
+		if _, err := fmt.Fprintln(os.Stdout, child.Process.Pid); err != nil {
+			os.Exit(2)
+		}
 		go func() {
 			if child.Wait() != nil {
 				os.Exit(1)
@@ -35,7 +40,9 @@ func init() {
 func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	h := newHelpers(t)
 	cmd := command(t.Context(), h, grandparentRole)
-	cmd.Stdout = nil // Wait must return while the helper lives.
+	cmd.Stdout = nil // The child does not inherit this pipe, so Wait can return.
+	output, err := cmd.StdoutPipe()
+	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	defer func() {
 		if cmd.ProcessState == nil {
@@ -44,6 +51,9 @@ func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 		}
 	}()
 	peers := h.accept(t, 3)
+	var middlePID uint32
+	_, err = fmt.Fscan(output, &middlePID)
+	require.NoError(t, err)
 
 	children, err := snapshotProcesses()
 	require.NoError(t, err)
@@ -64,15 +74,14 @@ func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	require.NotZero(t, self.created)
 	// A process from an earlier owner of the root's PID can retain that parent ID.
 	children[rootPID] = append(children[rootPID], self)
-	// The root can also have a console host, which has no children.
-	var intermediates []windowsProcess
+	var middle windowsProcess
 	for _, child := range children[rootPID] {
-		if child.created >= rootCreated && len(children[child.pid]) > 0 {
-			intermediates = append(intermediates, child)
+		if child.pid == middlePID {
+			middle = child
+			break
 		}
 	}
-	require.Len(t, intermediates, 1)
-	middle := intermediates[0]
+	require.NotZero(t, middle.created, "the reported child must be in the snapshot")
 	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, middle.pid)
 	require.NoError(t, err)
 	defer func() {
