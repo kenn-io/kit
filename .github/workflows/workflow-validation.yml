@@ -21,6 +21,11 @@ jobs:
     runs-on: namespace-profile-linux-4cpu
     timeout-minutes: 10
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false

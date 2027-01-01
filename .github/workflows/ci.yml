@@ -33,6 +33,11 @@ jobs:
     timeout-minutes: 12
 
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
@@ -115,6 +120,11 @@ jobs:
             parts: 3
 
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
@@ -253,6 +263,11 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
@@ -351,6 +366,11 @@ jobs:
     timeout-minutes: 14
 
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
@@ -425,6 +445,11 @@ jobs:
     timeout-minutes: 14
 
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
@@ -481,6 +506,11 @@ jobs:
     timeout-minutes: 12
 
     steps:
+      - name: Record job activity
+        uses: step-security/harden-runner@v2.24.1
+        with:
+          egress-policy: audit
+
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
