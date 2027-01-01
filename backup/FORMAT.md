@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: claude-code/claude-opus-5.6, at: "2027-01-01T15:51:32Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2027-01-01T16:12:04Z" }
 ---
 
 # Backup Repository Format
@@ -158,7 +158,9 @@ The stored header has an empty free-page list, because the list would name blank
 pages. The restored file is not ready for use: its schema still names the omitted
 tables, whose pages are blank, and the blank pages take up space. The application
 must copy the other tables into a new database first, for example with
-`VACUUM INTO` after it removes the omitted tables from `sqlite_schema`. An omitted
+`VACUUM INTO` after it deletes the rows of `sqlite_schema` whose `tbl_name` is an
+omitted table. That includes the indexes. Until then, `App.RestoredStats` and
+`App.RestoredContentPaths` must not read the omitted tables. An omitted
 table that stores a virtual table, such as an FTS5 index, leaves that virtual
 table unusable, so the application must remove it too, with the triggers and
 views that use it. `Restore` refuses such a snapshot unless `AllowOmittedTables`

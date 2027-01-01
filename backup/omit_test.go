@@ -9,9 +9,11 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -65,15 +67,19 @@ func seedOmitFixture(t *testing.T, pageSize int) (string, *sql.DB) {
 	return path, db
 }
 
-// copyKeptTables does what TableOmitter asks of an application after a restore.
-func copyKeptTables(t *testing.T, restored string) *sql.DB {
+// copyTablesExcept does what TableOmitter asks of an application after a restore.
+func copyTablesExcept(t *testing.T, restored string, omitted []string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite3", restored)
 	require.NoError(t, err)
 	db.SetMaxOpenConns(1)
 	usable := filepath.Join(t.TempDir(), "usable.db")
-	_, err = db.ExecContext(t.Context(), "PRAGMA writable_schema=ON; DELETE FROM sqlite_schema WHERE tbl_name = 'derived'")
+	_, err = db.ExecContext(t.Context(), "PRAGMA writable_schema=ON")
 	require.NoError(t, err)
+	for _, table := range omitted {
+		_, err = db.ExecContext(t.Context(), "DELETE FROM sqlite_schema WHERE tbl_name = ?", table)
+		require.NoError(t, err)
+	}
 	_, err = db.ExecContext(t.Context(), "PRAGMA writable_schema=RESET; VACUUM INTO '"+usable+"'")
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
@@ -135,7 +141,7 @@ func TestOmittedTablesAreNotStored(t *testing.T) {
 			require.NotContains(string(content), "DERIVED-TEXT")
 			require.NotContains(string(content), "REMOVED-TEXT")
 
-			usable := copyKeptTables(t, restored.DBPath)
+			usable := copyTablesExcept(t, restored.DBPath, app.tables)
 			for _, query := range []string{
 				"SELECT id, body || key FROM rows_kept ORDER BY id",
 				"SELECT key, id FROM rows_kept INDEXED BY rows_kept_key ORDER BY key",
@@ -247,6 +253,16 @@ func TestDamageFailsTheBackup(t *testing.T) {
 			next := readUint(t, f, at(tableRoot(t, db, "long_kept")+1)-4, 4)
 			writeUint(t, f, at(next), 4, next)
 		}, "continues a value"},
+		"a wrong number of free pages": {func(t *testing.T, _ *sql.DB, f *os.File, _ func(int64) int64) {
+			t.Helper()
+			writeUint(t, f, freeListOffset+4, 4, readUint(t, f, freeListOffset+4, 4)-1)
+		}, "database header counts"},
+		"a free block that is too small": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
+			t.Helper()
+			page := at(tableRoot(t, db, "plain_kept"))
+			writeUint(t, f, page+1, 2, 4000)
+			writeUint(t, f, page+4000, 4, 2)
+		}, "do not fill"},
 		"a page that is also free": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
 			t.Helper()
 			writeUint(t, f, freeListOffset, 4, tableRoot(t, db, "rows_kept"))
@@ -266,6 +282,104 @@ func TestDamageFailsTheBackup(t *testing.T) {
 			assert.Nil(t, latest)
 		})
 	}
+}
+
+// A page can be in an omitted table in one snapshot and in a kept one in the next.
+func TestOmittedTablesCanChangeBetweenSnapshots(t *testing.T) {
+	path, db := seedOmitFixture(t, 4096)
+	repo := initTestRepo(t)
+	opts := createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir())
+	app := &omittingApp{version: "test"}
+	queries := map[string]string{
+		"derived":    "SELECT id, body FROM derived ORDER BY id",
+		"rows_kept":  "SELECT id, body || key FROM rows_kept ORDER BY id",
+		"keyed_kept": "SELECT key, body FROM keyed_kept ORDER BY key",
+	}
+	type snapshot struct {
+		id      string
+		omitted []string
+		rows    map[string][]string
+	}
+	var snapshots []snapshot
+	for i, omitted := range [][]string{{"derived"}, {"rows_kept"}, {"derived", "rows_kept"}, nil, {"derived"}} {
+		_, err := db.ExecContext(t.Context(), fmt.Sprintf(`
+			DELETE FROM derived WHERE id %% 7 = %[1]d;
+			INSERT INTO rows_kept VALUES (%[1]d + 1000, hex(zeroblob(4000)), 'new %[1]d');`, i))
+		require.NoError(t, err)
+		app.tables = omitted
+		m, err := Create(t.Context(), repo, app, opts)
+		require.NoError(t, err)
+		s := snapshot{m.SnapshotID, omitted, map[string][]string{}}
+		for table, query := range queries {
+			s.rows[table] = dumpTable(t, db, query)
+		}
+		snapshots = append(snapshots, s)
+	}
+	for _, s := range snapshots {
+		restored, err := Restore(t.Context(), repo, app, RestoreOptions{
+			SnapshotID: s.id, TargetDir: filepath.Join(t.TempDir(), "restored"), AllowOmittedTables: true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, s.omitted, restored.OmittedTables)
+		usable := copyTablesExcept(t, restored.DBPath, s.omitted)
+		for table, query := range queries {
+			if !slices.Contains(s.omitted, table) {
+				assert.Equal(t, s.rows[table], dumpTable(t, usable, query), table)
+			}
+		}
+	}
+}
+
+func TestBeforePublicationCanFinishADatabaseWithOmittedTables(t *testing.T) {
+	path, db := seedOmitFixture(t, 4096)
+	repo := initTestRepo(t)
+	app := &omittingApp{version: "test", tables: []string{"derived"}}
+	_, err := Create(t.Context(), repo, app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
+	require.NoError(t, err)
+	restored, err := Restore(t.Context(), repo, app, RestoreOptions{
+		TargetDir: filepath.Join(t.TempDir(), "restored"), AllowOmittedTables: true,
+		BeforePublication: func(_ context.Context, target RestorePublicationTarget) error {
+			finished := copyTablesExcept(t, target.DBPath, target.OmittedTables)
+			_, err := finished.ExecContext(t.Context(), "VACUUM INTO '"+target.DBPath+".new'")
+			require.NoError(t, err)
+			return os.Rename(target.DBPath+".new", target.DBPath)
+		},
+	})
+	require.NoError(t, err)
+	usable, err := sql.Open("sqlite3", restored.DBPath)
+	require.NoError(t, err)
+	defer usable.Close()
+	const query = "SELECT id, body || key FROM rows_kept ORDER BY id"
+	require.Equal(t, dumpTable(t, db, query), dumpTable(t, usable, query))
+}
+
+func TestOmittingFromADatabaseWithReservedBytes(t *testing.T) {
+	path, db := seedOmitFixture(t, 4096)
+	conn, err := db.Conn(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, conn.Raw(func(driverConn any) error {
+		const reserveBytes = 38 // SQLITE_FCNTL_RESERVE_BYTES
+		return driverConn.(*sqlite3.SQLiteConn).SetFileControlInt("main", reserveBytes, 32)
+	}))
+	for _, statement := range []string{"PRAGMA journal_mode=DELETE", "VACUUM", "PRAGMA journal_mode=WAL"} {
+		_, err = conn.ExecContext(t.Context(), statement)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.Close())
+	header, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.EqualValues(t, 32, header[20])
+
+	repo := initTestRepo(t)
+	app := &omittingApp{version: "test", tables: []string{"derived"}}
+	_, err = Create(t.Context(), repo, app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
+	require.NoError(t, err)
+	restored, err := Restore(t.Context(), repo, app, RestoreOptions{
+		TargetDir: filepath.Join(t.TempDir(), "restored"), AllowOmittedTables: true,
+	})
+	require.NoError(t, err)
+	const query = "SELECT id, body || key FROM rows_kept ORDER BY id"
+	require.Equal(t, dumpTable(t, db, query), dumpTable(t, copyTablesExcept(t, restored.DBPath, app.tables), query))
 }
 
 // Deletes and updates leave free blocks and lost bytes in pages. SQLite finds
@@ -333,6 +447,24 @@ func TestOmittingFromAnAutoVacuumDatabaseFails(t *testing.T) {
 	app := &omittingApp{version: "test", tables: []string{"derived"}}
 	_, err = Create(t.Context(), initTestRepo(t), app, createOpts(path, t.TempDir(), filepath.Dir(path), t.TempDir()))
 	require.ErrorContains(t, err, "auto-vacuum")
+}
+
+func TestTreeWithoutEndFails(t *testing.T) {
+	// Each page is an interior page with the next one as its only child.
+	const pageSize, pages = 512, 100
+	file := make([]byte, pages*pageSize)
+	for page := uint32(2); page <= pages; page++ {
+		data := file[(page-1)*pageSize:]
+		data[0] = tableInterior
+		binary.BigEndian.PutUint16(data[5:], pageSize)
+		binary.BigEndian.PutUint32(data[lastChild:], page+1)
+	}
+	w := newPageWalker(bytes.NewReader(file), pageSize, 0, pages)
+	require.ErrorContains(t, w.walk(t.Context(), []treePage{rootPage(2)}, 1), "too deep")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w = newPageWalker(bytes.NewReader(file), pageSize, 0, pages)
+	require.ErrorIs(t, w.walk(ctx, []treePage{rootPage(2)}, 1), context.Canceled)
 }
 
 func TestPageOfTheFileLocksIsNeverUsed(t *testing.T) {

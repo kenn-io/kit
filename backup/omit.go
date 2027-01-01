@@ -26,9 +26,10 @@ import (
 // pages are blank, so reading them fails. App.RestoredStats and
 // App.RestoredContentPaths must not read them. Before any other use, the
 // application must copy the remaining tables into a new database, for example by
-// removing the omitted tables from sqlite_schema and running VACUUM INTO. Remove
-// the virtual table that an omitted table belongs to as well, and the triggers
-// and views that use it. Restore therefore needs AllowOmittedTables.
+// running VACUUM INTO after it deletes the rows of sqlite_schema whose tbl_name is
+// an omitted table, which includes the indexes. It must also delete the virtual
+// table that an omitted table belongs to, and the triggers and views that use it.
+// Restore therefore needs AllowOmittedTables.
 //
 // The names are those of ordinary tables in sqlite_schema, not of virtual tables.
 type TableOmitter interface {
@@ -123,7 +124,7 @@ func (s *pageSet) add(page uint64) bool {
 // It is not used here, because it reads one page at a time. That took 24 minutes
 // on a 100 GB database, and the write-ahead log of the application grows meanwhile.
 // What only quick_check finds is as unreadable in the original as in the backup.
-func findKeptPages(ctx context.Context, file io.ReaderAt, session *FrozenSession, omit []string) (*pageSet, error) {
+func findKeptPages(ctx context.Context, file io.ReaderAt, session *FrozenSession, omit []string, jobs int) (*pageSet, error) {
 	keepRoots, omitRoots, err := tableRoots(ctx, session.Tx(), omit)
 	if err != nil {
 		return nil, err
@@ -139,13 +140,16 @@ func findKeptPages(ctx context.Context, file io.ReaderAt, session *FrozenSession
 	if w.usable < 480 {
 		return nil, errors.New("backup: the database header is damaged")
 	}
-	if err := w.walk(ctx, keepRoots); err != nil {
-		return nil, err
+	if jobs > 0 {
+		w.jobs = jobs
+	}
+	if err := w.walk(ctx, keepRoots, 1); err != nil {
+		return nil, fmt.Errorf("backup: following the tables to keep: %w", err)
 	}
 	keep := w.found
 	w.found, w.earlier = newPageSet(session.PageCount), keep
-	if err := w.walk(ctx, omitRoots); err != nil {
-		return nil, err
+	if err := w.walk(ctx, omitRoots, 1); err != nil {
+		return nil, fmt.Errorf("backup: following the omitted tables: %w", err)
 	}
 	if err := w.claimFreePages(ctx, binary.BigEndian.Uint32(header[freeListOffset:]), binary.BigEndian.Uint32(header[freeListOffset+4:])); err != nil {
 		return nil, fmt.Errorf("backup: reading the free-page list: %w", err)
@@ -196,6 +200,7 @@ type pageWalker struct {
 	file     io.ReaderAt
 	pageSize int
 	usable   int
+	jobs     int
 	// found collects the pages of a walk. None of them may be in earlier.
 	found, earlier *pageSet
 }
@@ -204,6 +209,7 @@ func newPageWalker(file io.ReaderAt, pageSize, reserved int, pageCount uint64) *
 	w := &pageWalker{
 		file: file, pageSize: pageSize, usable: pageSize - reserved,
 		found: newPageSet(pageCount), earlier: newPageSet(0),
+		jobs: 4 * runtime.GOMAXPROCS(0),
 	}
 	// SQLite puts its file locks at this offset and never uses the page there. A
 	// reference to it is damage.
@@ -213,14 +219,29 @@ func newPageWalker(file io.ReaderAt, pageSize, reserved int, pageCount uint64) *
 	return w
 }
 
-func (w *pageWalker) walk(ctx context.Context, roots []treePage) (err error) {
-	for level := roots; len(level) > 0; {
-		if level, err = w.walkLevel(ctx, level); err != nil {
-			return fmt.Errorf("backup: following the tables of the database: %w", err)
+// walk finds the given pages and everything below them. It finishes one part of
+// a level before the next, so that its memory does not grow with the database: a
+// list of all pages of a 100 GB database takes more than 1 GB.
+func (w *pageWalker) walk(ctx context.Context, pages []treePage, depth int) error {
+	if len(pages) > 0 && depth > maxTreeDepth {
+		return fmt.Errorf("database page %d is damaged: its tree is too deep", pages[0].page)
+	}
+	slices.SortFunc(pages, func(a, b treePage) int { return cmp.Compare(a.page, b.page) }) // read the file in order
+	const partBytes = 16 << 20
+	for part := range slices.Chunk(pages, max(1, partBytes/w.pageSize)) {
+		children, err := w.walkPages(ctx, part)
+		if err != nil {
+			return err
+		}
+		if err := w.walk(ctx, children, depth+1); err != nil {
+			return err
 		}
 	}
 	return nil
 }
+
+// maxTreeDepth is SQLite's own limit.
+const maxTreeDepth = 20
 
 // claimFreePages adds the free pages. Each page of the list names the next one,
 // and then counts and names other free pages.
@@ -268,14 +289,13 @@ func rootPage(page uint32) treePage {
 	return treePage{page: page, low: math.MinInt64, high: math.MaxInt64}
 }
 
-// walkLevel finds the given b-tree pages with their overflow pages, and returns
+// walkPages finds the given b-tree pages with their overflow pages, and returns
 // their children.
-func (w *pageWalker) walkLevel(ctx context.Context, pages []treePage) ([]treePage, error) {
-	const batch = 1024
-	slices.SortFunc(pages, func(a, b treePage) int { return cmp.Compare(a.page, b.page) }) // read the file in order
+func (w *pageWalker) walkPages(ctx context.Context, pages []treePage) ([]treePage, error) {
+	const batch = 64
 	children := make([][]treePage, (len(pages)+batch-1)/batch)
 	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(4 * runtime.GOMAXPROCS(0))
+	g.SetLimit(w.jobs)
 	index := 0
 	for part := range slices.Chunk(pages, batch) {
 		out := &children[index]

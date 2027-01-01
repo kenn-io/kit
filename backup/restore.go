@@ -55,7 +55,9 @@ type RestoreOptions struct {
 	SkipIntegrityCheck bool
 	// AllowOmittedTables accepts a snapshot that omits tables (TableOmitter).
 	// The caller must finish the restored database before use. SQLite's
-	// integrity check does not run, because it cannot pass before that.
+	// integrity check does not run, because it cannot pass before that. Finish
+	// it in BeforePublication, or restore to a new directory: with Overwrite,
+	// the unfinished database would replace the existing one.
 	AllowOmittedTables bool
 	// Progress, if non-nil, receives structured progress events as Restore
 	// runs. nil means fully silent.
@@ -103,6 +105,9 @@ type RestoreOptions struct {
 type RestorePublicationTarget struct {
 	TargetDir string
 	DBPath    string
+	// OmittedTables names the tables that the database still has to lose
+	// (RestoreOptions.AllowOmittedTables).
+	OmittedTables []string
 	// LooseContent reports verified physical representations when
 	// LooseCompression is enabled, including objects retained without compression.
 	LooseContent []packstore.WriteResult
@@ -209,14 +214,15 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 		jobs = runtime.GOMAXPROCS(0)
 	}
 	st := &restoreState{
-		repo:        r,
-		app:         app,
-		known:       known,
-		jobs:        jobs,
-		progress:    newProgressEmitter(opts.Progress),
-		target:      opts.TargetDir,
-		sqlite:      sqliteOpener(opts.SQLiteOpener),
-		compression: opts.LooseCompression,
+		omittedTables: m.OmittedTables,
+		repo:          r,
+		app:           app,
+		known:         known,
+		jobs:          jobs,
+		progress:      newProgressEmitter(opts.Progress),
+		target:        opts.TargetDir,
+		sqlite:        sqliteOpener(opts.SQLiteOpener),
+		compression:   opts.LooseCompression,
 	}
 
 	// Source preflight runs BEFORE the target is touched: materializing the
@@ -831,14 +837,15 @@ func verifyRestoreRoot(target string, root *os.Root) error {
 // restoreState carries the shared read machinery for one Restore run. mu
 // guards progress counters and the first-error slot while pack workers run.
 type restoreState struct {
-	compression  packstore.LooseCompressionOptions
-	looseContent []packstore.WriteResult // protected by mu while pack workers run
-	recipes      map[pack.BlobID]objectRecipe
-	repo         *Repo
-	app          App
-	known        map[pack.BlobID]IndexEntry
-	jobs         int
-	progress     *progressEmitter
+	compression   packstore.LooseCompressionOptions
+	omittedTables []string
+	looseContent  []packstore.WriteResult // protected by mu while pack workers run
+	recipes       map[pack.BlobID]objectRecipe
+	repo          *Repo
+	app           App
+	known         map[pack.BlobID]IndexEntry
+	jobs          int
+	progress      *progressEmitter
 	// root confines every restore write beneath the verified target directory;
 	// its methods refuse any path that escapes via symlink. target is the
 	// caller-supplied path root was opened at; SQLite opens must go by path,
@@ -1384,7 +1391,7 @@ func (s *restoreState) prepareBeforePublication(
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
-	if err := callback(ctx, RestorePublicationTarget{TargetDir: s.target, DBPath: privateDB, LooseContent: s.looseContent}); err != nil {
+	if err := callback(ctx, RestorePublicationTarget{TargetDir: s.target, DBPath: privateDB, OmittedTables: s.omittedTables, LooseContent: s.looseContent}); err != nil {
 		return "", 0, fmt.Errorf("backup: preparing restored application state: %w", err)
 	}
 	info, err := scratch.root.Lstat(privateDBRel)
