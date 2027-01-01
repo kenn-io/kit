@@ -228,10 +228,18 @@ func (w *pageWalker) walk(ctx context.Context, pages []treePage, depth int) erro
 	}
 	slices.SortFunc(pages, func(a, b treePage) int { return cmp.Compare(a.page, b.page) }) // read the file in order
 	const partBytes = 16 << 20
-	for part := range slices.Chunk(pages, max(1, partBytes/w.pageSize)) {
+	size := max(1, partBytes/w.pageSize)
+	for len(pages) > 0 {
+		part := pages[:min(size, len(pages))]
+		pages = pages[len(part):]
 		children, err := w.walkPages(ctx, part)
 		if err != nil {
 			return err
+		}
+		if len(children) == 0 {
+			// This is the lowest level, where nearly all pages are. Its parts
+			// add no memory, and reading is faster in long runs.
+			size = len(pages)
 		}
 		if err := w.walk(ctx, children, depth+1); err != nil {
 			return err
@@ -292,7 +300,7 @@ func rootPage(page uint32) treePage {
 // walkPages finds the given b-tree pages with their overflow pages, and returns
 // their children.
 func (w *pageWalker) walkPages(ctx context.Context, pages []treePage) ([]treePage, error) {
-	const batch = 64
+	batch := min(1024, max(64, len(pages)/w.jobs))
 	children := make([][]treePage, (len(pages)+batch-1)/batch)
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(w.jobs)
