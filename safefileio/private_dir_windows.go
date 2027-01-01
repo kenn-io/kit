@@ -138,31 +138,45 @@ func ValidatePrivateDirForWrite(path string) error {
 	return validatePrivateDir(path, true)
 }
 
-// ValidateTrustedDir verifies that only the current user and Windows
-// administrative principals have access to the directory at path. Unlike a
+// OpenTrustedDir opens the directory at path after verifying that only the
+// current user and Windows administrative principals have access to it. Unlike a
 // private directory it may be a link or inherit its access list. It never
 // changes the directory.
-func ValidateTrustedDir(path string) error {
+//
+// Another user who controls a link or a parent folder in path can redirect path
+// at any time. Reach the files through the final path of the returned handle.
+// Nobody can rename or delete the directory while the handle is open.
+func OpenTrustedDir(path string) (*os.File, error) {
 	if path == "" {
-		return errors.New("path is empty")
+		return nil, errors.New("path is empty")
 	}
 	path16, err := winpath.UTF16Ptr(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	// Windows ignores the missing FILE_SHARE_DELETE unless the handle can also
+	// read, write, or delete, so READ_CONTROL alone would not hold the directory.
 	handle, err := windows.CreateFile(
 		path16,
-		windows.READ_CONTROL,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.READ_CONTROL|windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 		nil,
 		windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS,
 		0,
 	)
 	if err != nil {
-		return &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	defer func() { _ = windows.CloseHandle(handle) }()
+	dir := os.NewFile(uintptr(handle), path)
+	if err := validateTrustedDir(path, handle); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+func validateTrustedDir(path string, handle windows.Handle) error {
 	userSID, err := currentWindowsUserSID()
 	if err != nil {
 		return err

@@ -55,9 +55,12 @@ func TestPrivateDirACLPolicy(t *testing.T) {
 	require.NoError(t, safefileio.ValidatePrivateDir(dir))
 	link := dir + "-link"
 	require.NoError(t, os.Symlink(dir, link))
-	require.NoError(t, safefileio.ValidateTrustedDir(link))
+	opened, err := safefileio.OpenTrustedDir(link)
+	require.NoError(t, err)
+	require.NoError(t, opened.Close())
 	require.NoError(t, exec.CommandContext(t.Context(), "chmod", "+a", "everyone allow list,search", dir).Run())
 	require.Error(t, safefileio.ValidatePrivateDir(dir))
-	require.ErrorContains(t, safefileio.ValidateTrustedDir(link), "allowing ACL")
+	_, err = safefileio.OpenTrustedDir(link)
+	require.ErrorContains(t, err, "allowing ACL")
 	require.Error(t, safefileio.EnsurePrivateDir(dir))
 }

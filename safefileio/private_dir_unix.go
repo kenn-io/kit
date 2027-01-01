@@ -119,21 +119,34 @@ func ValidatePrivateDir(path string) error {
 	return validateDirAccess(path)
 }
 
-// ValidateTrustedDir verifies that only the current user and root can place
-// files in the directory at path. Unlike a private directory it may be a link,
-// belong to root, or let others read it. On macOS and Windows, an access list
-// that lets others in is refused even when they can only read. It never changes
-// the directory.
-func ValidateTrustedDir(path string) error {
+// OpenTrustedDir opens the directory at path after verifying that only the
+// current user and root can place files in it. Unlike a private directory it
+// may be a link, belong to root, or let others read it. On macOS and Windows,
+// an access list that lets others in is refused even when they can only read.
+// It never changes the directory.
+//
+// Another user who controls a link or a parent folder in path can redirect path
+// at any time. Reach the files through the returned handle, which stays on the
+// verified directory. On Linux and macOS the handle may not allow listing it.
+func OpenTrustedDir(path string) (*os.File, error) {
 	if path == "" {
-		return errors.New("path is empty")
+		return nil, errors.New("path is empty")
 	}
-	info, err := os.Stat(path)
+	dir, err := os.OpenFile(path, openDirFlags|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateTrustedDir(path, dir); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+func validateTrustedDir(path string, dir *os.File) error {
+	info, err := dir.Stat()
 	if err != nil {
 		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", path)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
@@ -145,8 +158,7 @@ func ValidateTrustedDir(path string) error {
 	if info.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("%s is writable by other users", path)
 	}
-	// The added "/." makes the check follow a link.
-	return validateDirAccess(path + "/.")
+	return validateOpenDirAccess(dir)
 }
 
 // ValidatePrivateDirForWrite is unsupported outside Windows.

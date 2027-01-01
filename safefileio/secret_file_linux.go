@@ -6,6 +6,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// openDirFlags opens a directory without needing permission to list it.
+const openDirFlags = unix.O_PATH
+
 func validateSecretAccess(file *os.File) error      { return validateLinuxPrivateAccess(file) }
 func validateSecretParentAccess(dir *os.File) error { return verifyParentAccessPolicy(dir) }
 
