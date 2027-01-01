@@ -14,7 +14,6 @@
 package scriptpins
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -22,7 +21,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/pelletier/go-toml/v2/unstable"
 	"gopkg.in/yaml.v3"
 )
 
@@ -90,11 +91,7 @@ var (
 	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
 	argName     = regexp.MustCompile(`\s(\w+)=`)
 	reference   = regexp.MustCompile(`\$\{?(\w+)`)
-	hookEntry   = regexp.MustCompile(`\bentry\s*=\s*("""|''')?`)
-	taskRun     = regexp.MustCompile(`\brun(?:_windows)?\s*=\s*("""|''')?`)
-	taskString  = regexp.MustCompile(`^\s*[\w.:"-]+\s*=\s*("""|'''|["'\[])`)
 	miseConfig  = regexp.MustCompile(`(?:^|/)(?:\.?mise(?:\.[\w-]+)*\.toml|\.?mise/config(?:\.[\w-]+)*\.toml)$`)
-	tomlTable   = regexp.MustCompile(`^\s*\[+\s*([^\]]*?)\s*\]`)
 	shebang     = regexp.MustCompile(`^#!.*\b(?:ba|da|k|z)?sh\b`)
 )
 
@@ -170,69 +167,125 @@ func ignoreComment(name string) *regexp.Regexp {
 }
 
 func scan(name string, src []byte, c check) ([]Finding, error) {
-	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
-	lines := strings.Split(string(src), "\n")
-	keep := make([]bool, len(lines))
-	var err error
+	source := strings.ReplaceAll(string(src), "\r\n", "\n")
 	file := classify(name, src)
+	var texts []text
+	var err error
 	switch file {
 	case script, makefile, powershell:
-		return scanLines(lines, file, c), nil
-	case workflow:
-		err = keepYAML(src, lines, keep, "run")
-	case hookYAML:
-		err = keepYAML(src, lines, keep, "entry")
+		texts = []text{whole(source)}
 	case dockerfile:
-		keepInstructions(lines, keep)
+		texts = []text{whole(instructions(source))}
+	case workflow:
+		texts, err = yamlTexts(source, "run")
+	case hookYAML:
+		texts, err = yamlTexts(source, "entry")
 	case packageJSON:
-		err = keepScripts(src, keep)
+		texts, err = scriptTexts(source)
 	case hookTOML:
-		keepStrings(lines, keep, func(string) *regexp.Regexp { return hookEntry })
+		texts, err = tomlTexts(source, func(key []string) bool { return key[len(key)-1] == "entry" })
 	case miseTOML:
-		keepStrings(lines, keep, func(table string) *regexp.Regexp {
-			if table == "tasks" || table == "hooks" {
-				return taskString
-			}
-			return taskRun
-		})
-	default:
+		texts, err = tomlTexts(source, miseCommand)
+	case none:
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	for i := range lines {
-		if !keep[i] && !comment.MatchString(lines[i]) {
-			lines[i] = ""
-		}
+	lines := strings.Split(source, "\n")
+	starts := lineStarts(source)
+	var findings []Finding
+	for _, t := range texts {
+		findings = append(findings, scanText(t, lines, starts, file, c)...)
 	}
-	return scanLines(lines, file, c), nil
+	slices.SortFunc(findings, func(a, b Finding) int {
+		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
+	})
+	return findings, nil
 }
 
-// keepYAML marks the values of every key named command, and of every entry in
-// an env mapping. YAML indents a value deeper than its key, in each scalar
-// style. Folded lines gain a continuation, and env entries an equals sign.
-func keepYAML(src []byte, lines []string, keep []bool, command string) error {
-	var doc yaml.Node
-	if err := yaml.NewDecoder(bytes.NewReader(src)).Decode(&doc); err != nil && len(bytes.TrimSpace(src)) > 0 {
-		return err
+// text is one or more lines of commands, without the quotes and escapes of the
+// file that holds them. at maps the start of each character, and the end, to
+// an offset in the file.
+type text struct {
+	value string
+	at    []int
+}
+
+func whole(source string) text {
+	at := make([]int, len(source)+1)
+	for i := range at {
+		at[i] = i
 	}
-	mark := func(key, value *yaml.Node) {
-		if value.Kind != yaml.ScalarNode {
-			return
-		}
-		keep[key.Line-1] = true
-		for n := key.Line; n < len(lines); n++ {
-			text := strings.TrimLeft(lines[n], " ")
-			if text != "" && len(lines[n])-len(text) < key.Column {
+	return text{source, at}
+}
+
+// decoded locates the characters of value, which a parser read from the source
+// at pos. It skips what the parser dropped, such as indentation.
+func decoded(source string, pos int, value string, escapes bool) text {
+	at := make([]int, len(value)+1)
+	for i, r := range value {
+		size := 1
+		for ; pos < len(source); pos++ {
+			if escapes && source[pos] == '\\' {
+				rest := strings.TrimLeft(source[pos+1:], " \t")
+				if strings.HasPrefix(rest, "\n") {
+					pos = len(source) - len(rest)
+					continue
+				}
+				// The digits of a longer escape are skipped like indentation.
+				size = 2
 				break
 			}
-			keep[n] = true
-			if n > key.Line && value.Style == yaml.FoldedStyle {
-				lines[n-1] += ` \`
+			if strings.HasPrefix(source[pos:], string(r)) {
+				size = len(string(r))
+				break
+			}
+			// A folded line break becomes a space.
+			if unicode.IsSpace(r) && unicode.IsSpace(rune(source[pos])) {
+				break
 			}
 		}
+		at[i] = pos
+		pos = min(pos+size, len(source))
 	}
+	at[len(value)] = pos
+	return text{value, at}
+}
+
+// lineStarts returns the offset of each line.
+func lineStarts(source string) []int {
+	starts := []int{0}
+	for i := range len(source) {
+		if source[i] == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	return starts
+}
+
+// yamlTexts returns the values of every key named command, and of every entry
+// in an env mapping, which read NAME= value.
+func yamlTexts(source, command string) ([]text, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(source), &doc); err != nil {
+		return nil, err
+	}
+	starts := lineStarts(source)
+	scalar := func(node *yaml.Node) text {
+		pos := starts[node.Line-1] + node.Column - 1
+		switch node.Style &^ yaml.TaggedStyle {
+		case yaml.DoubleQuotedStyle:
+			pos += strings.IndexByte(source[pos:], '"') + 1
+		case yaml.SingleQuotedStyle:
+			pos += strings.IndexByte(source[pos:], '\'') + 1
+		case yaml.LiteralStyle, yaml.FoldedStyle:
+			pos = starts[min(node.Line, len(starts)-1)]
+		default: // A plain scalar starts at its first character.
+		}
+		return decoded(source, pos, node.Value, node.Style&yaml.DoubleQuotedStyle != 0)
+	}
+	var texts []text
 	var walk func(*yaml.Node)
 	walk = func(node *yaml.Node) {
 		for i, value := range node.Content {
@@ -241,28 +294,30 @@ func keepYAML(src []byte, lines []string, keep []bool, command string) error {
 				continue
 			}
 			switch key := node.Content[i-1]; {
-			case key.Value == command:
-				mark(key, value)
+			case key.Value == command && value.Kind == yaml.ScalarNode:
+				texts = append(texts, scalar(value))
 			case key.Value == "env" && value.Kind == yaml.MappingNode:
-				for j := 0; j+1 < len(value.Content); j += 2 {
-					name := value.Content[j]
-					mark(name, value.Content[j+1])
-					line := lines[name.Line-1]
-					if start := name.Column - 1; start <= len(line) {
-						lines[name.Line-1] = line[:start] + strings.Replace(line[start:], ":", "=", 1)
+				for entry := range slices.Chunk(value.Content, 2) {
+					if entry[1].Kind != yaml.ScalarNode {
+						continue
 					}
+					name, t := scalar(entry[0]), scalar(entry[1])
+					end := name.at[len(name.value)]
+					texts = append(texts, text{name.value + "= " + t.value, slices.Concat(name.at, []int{end}, t.at)})
 				}
 			}
 		}
 	}
 	walk(&doc)
-	return nil
+	return texts, nil
 }
 
-// keepInstructions marks RUN instructions, with their continuations and
-// here-documents, and ARG instructions that no FROM uses. Renovate reads the
-// others itself.
-func keepInstructions(lines []string, keep []bool) {
+// instructions blanks everything but RUN instructions, with their continuations
+// and here-documents, and ARG instructions that no FROM uses. Renovate reads
+// the others itself.
+func instructions(source string) string {
+	lines := strings.Split(source, "\n")
+	keep := make([]bool, len(lines))
 	images := map[string]bool{}
 	type span struct{ start, end int }
 	var args []span
@@ -303,121 +358,171 @@ func keepInstructions(lines []string, keep []bool) {
 			keep[n] = true
 		}
 	}
-}
-
-// keepScripts marks the lines of the scripts object in a package.json file.
-func keepScripts(src []byte, keep []bool) error {
-	decoder := json.NewDecoder(bytes.NewReader(src))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return cmp.Or(err, errors.New("not a JSON object"))
-	}
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		start := decoder.InputOffset()
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return err
-		}
-		if key == "scripts" {
-			first := bytes.Count(src[:start], []byte("\n"))
-			last := first + bytes.Count(src[start:decoder.InputOffset()], []byte("\n"))
-			for n := first; n <= last; n++ {
-				keep[n] = true
-			}
+	for i, line := range lines {
+		if !keep[i] && !comment.MatchString(line) {
+			lines[i] = strings.Repeat(" ", len(line))
 		}
 	}
-	return nil
+	return strings.Join(lines, "\n")
 }
 
-// keepStrings marks the TOML values that the key pattern of their table
-// matches, in every string style and in arrays. The group is what opens the
-// value.
-func keepStrings(lines []string, keep []bool, key func(table string) *regexp.Regexp) {
-	table := ""
-	for i := 0; i < len(lines); i++ {
-		if m := tomlTable.FindStringSubmatch(lines[i]); m != nil {
-			table = m[1]
-			continue
+// scriptTexts returns the commands in the scripts object of a package.json
+// file.
+func scriptTexts(source string) ([]text, error) {
+	decoder := json.NewDecoder(strings.NewReader(source))
+	// object calls entry at the value of each key.
+	object := func(entry func(key json.Token) error) error {
+		if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+			return cmp.Or(err, errors.New("not a JSON object"))
 		}
-		m := key(table).FindStringSubmatchIndex(lines[i])
-		if m == nil {
-			continue
-		}
-		keep[i] = true
-		value := lines[i][m[1]:]
-		if m[2] >= 0 {
-			value = lines[i][m[2]:]
-		}
-		var last func(string) bool
-		switch {
-		case strings.HasPrefix(value, `"""`), strings.HasPrefix(value, "'''"):
-			if strings.Contains(value[3:], value[:3]) {
-				continue
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
 			}
-			last = func(line string) bool { return strings.Contains(line, value[:3]) }
-		case strings.HasPrefix(value, "[") && !strings.Contains(value, "]"):
-			last = func(line string) bool {
-				line = strings.TrimSpace(line)
-				return strings.HasPrefix(line, "]") || strings.HasSuffix(line, "]")
+			if err := entry(key); err != nil {
+				return err
 			}
-		default:
-			continue
 		}
-		for i+1 < len(lines) {
-			i++
-			keep[i] = true
-			if last(lines[i]) {
-				break
+		_, err := decoder.Token()
+		return err
+	}
+	var texts []text
+	return texts, object(func(key json.Token) error {
+		if key != "scripts" {
+			return decoder.Decode(new(json.RawMessage))
+		}
+		return object(func(json.Token) error {
+			start := int(decoder.InputOffset())
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				return err
 			}
+			if command, ok := value.(string); ok {
+				start += strings.IndexByte(source[start:], '"') + 1
+				texts = append(texts, decoded(source, start, command, true))
+			}
+			return nil
+		})
+	})
+}
+
+// miseCommand reports whether a key of mise.toml holds commands.
+func miseCommand(key []string) bool {
+	switch key[0] {
+	case "tasks", "hooks":
+		if len(key) == 2 {
+			return true
+		}
+	case "task_templates", "watch_files", "deps":
+	default:
+		return false
+	}
+	// A deeper key, such as tasks.lint.env.run, is not a command.
+	return len(key) <= 3 && slices.Contains([]string{"run", "run_windows", "script", "scripts"}, key[len(key)-1])
+}
+
+// tomlTexts returns the strings, also in arrays and inline tables, whose key
+// holds commands.
+func tomlTexts(source string, command func(key []string) bool) ([]text, error) {
+	keys := func(path []string, node *unstable.Node) []string {
+		path = slices.Clone(path)
+		for it := node.Key(); it.Next(); {
+			path = append(path, string(it.Node().Data))
+		}
+		return path
+	}
+	var texts []text
+	var walk func(path []string, value *unstable.Node)
+	walk = func(path []string, value *unstable.Node) {
+		switch value.Kind {
+		case unstable.String:
+			if !command(path) {
+				return
+			}
+			start := int(value.Raw.Offset)
+			quote := source[start : start+1]
+			start++
+			if strings.HasPrefix(source[start:], quote+quote) && value.Raw.Length > 2 {
+				start += 2
+			}
+			texts = append(texts, decoded(source, start, string(value.Data), quote == `"`))
+		case unstable.Array:
+			for it := value.Children(); it.Next(); {
+				walk(path, it.Node())
+			}
+		case unstable.InlineTable:
+			for it := value.Children(); it.Next(); {
+				walk(keys(path, it.Node()), it.Node().Value())
+			}
+		default: // Numbers, booleans, and dates hold no command.
 		}
 	}
+	var parser unstable.Parser
+	parser.Reset([]byte(source))
+	var table []string
+	for parser.NextExpression() {
+		if node := parser.Expression(); node.Kind == unstable.KeyValue {
+			walk(keys(table, node), node.Value())
+		} else {
+			table = keys(nil, node)
+		}
+	}
+	return texts, parser.Error()
 }
 
-// segment is where a line of the source starts in a joined command.
-type segment struct{ offset, line int }
+// segment is where a line of a text starts in a joined command.
+type segment struct{ offset, start int }
 
-// scanLines applies the rules to each command, with its continuation lines
-// joined.
-func scanLines(lines []string, file kind, c check) []Finding {
+// scanText applies the rules to each command, with its continuation lines
+// joined. lines and starts describe the file.
+func scanText(t text, lines []string, starts []int, file kind, c check) []Finding {
 	continuation := `\`
 	if file == powershell {
 		continuation = "`"
 	}
+	// position returns the 0-based line and column of an offset in the text.
+	position := func(offset int) (int, int) {
+		line, found := slices.BinarySearch(starts, t.at[offset])
+		if !found {
+			line--
+		}
+		return line, t.at[offset] - starts[line]
+	}
 	var findings []Finding
-	for start := 0; start < len(lines); {
+	commands := strings.Split(t.value, "\n")
+	textStarts := lineStarts(t.value)
+	for start := 0; start < len(commands); {
 		var command strings.Builder
 		var segments []segment
 		end := start
-		for more := true; more && end < len(lines); end++ {
-			if comment.MatchString(lines[end]) {
+		for more := true; more && end < len(commands); end++ {
+			if comment.MatchString(commands[end]) {
 				// A Dockerfile drops comments between continuation lines.
 				more = end > start
 				continue
 			}
-			segments = append(segments, segment{command.Len(), end})
-			var text string
-			text, more = strings.CutSuffix(strings.TrimRight(lines[end], " \t"), continuation)
-			command.WriteString(text + " ")
+			segments = append(segments, segment{command.Len(), textStarts[end]})
+			var joined string
+			joined, more = strings.CutSuffix(strings.TrimRight(commands[end], " \t"), continuation)
+			command.WriteString(joined + " ")
 		}
-		for offset, text := range c.find(command.String(), file) {
+		first, _ := position(textStarts[start])
+		last, _ := position(textStarts[end-1] + len(commands[end-1]))
+		for offset, found := range c.find(command.String(), file) {
 			var at segment
 			for _, s := range segments {
 				if s.offset <= offset {
 					at = s
 				}
 			}
-			if !ignored(c.ignore, lines, start, at.line, end-1) {
-				findings = append(findings, Finding{Line: at.line + 1, Column: offset - at.offset + 1, Text: text})
+			line, column := position(at.start + offset - at.offset)
+			if !ignored(c.ignore, lines, first, line, last) {
+				findings = append(findings, Finding{Line: line + 1, Column: column + 1, Text: found})
 			}
 		}
 		start = end
 	}
-	slices.SortFunc(findings, func(a, b Finding) int {
-		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
-	})
 	return findings
 }
 

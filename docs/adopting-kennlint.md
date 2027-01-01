@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2026-12-31T19:03:25Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2027-01-01T13:15:23Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -522,8 +522,8 @@ version, so that scripts get their tools from `mise run <task>`, `mise.toml`,
 and `mise.lock`. It is a separate command, so neither a kit upgrade nor
 `script-pins` turns it on.
 
-It reads the files that `script-pins` reads, and the tasks and hooks of
-`mise.toml`. It reports:
+It reads the files that `script-pins` reads, and the commands of `mise.toml`:
+tasks, task templates, hooks, `watch_files`, and `deps`. It reports:
 
 | Program | Commands                                        |
 | ------- | ----------------------------------------------- |
@@ -543,10 +543,11 @@ pass. `script-pins` covers `go run pkg@version`.
 
 It does not see a command in a workflow value other than `run:` or `env:`, such
 as a matrix entry. In a here-document or a string of several lines, it reads
-each line as a command.
+each line as a command. Both commands exit 2 on a file that they cannot parse,
+and on a path that names no tracked file.
 
-To fix a finding, add the tool to the `tools` of a mise task, run `mise lock`,
-and call `mise run <task>`:
+To fix a finding, add the tool, with an exact version, to the `tools` of a mise
+task that calls it by name. Run `mise lock`, and call `mise run <task>`:
 
 ```toml
 [tasks.docs]
@@ -557,12 +558,19 @@ run = "zensical build"
 For a package that `package.json` already lists, add a `package.json` script
 that calls the program by name, and run it with `npm run` or `bun run`.
 
+`uv run --with <package>` adds a Python package for one run. Declare the package
+in the project's dependencies or in the script's
+[inline metadata](https://docs.astral.sh/uv/guides/scripts/), and use plain
+`uv run`.
+
 A call that must stay, such as a test of the runner itself, takes a comment with
 a reason, on the same line or alone on the line above:
 
 ```sh
 npx --version # kennlint:ignore tool-runners: checks the npm install
 ```
+
+`package.json` has no comments. Move such a call to a script or a mise task.
 
 ## Checking GitHub Actions workflows
 

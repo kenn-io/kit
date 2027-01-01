@@ -30,6 +30,7 @@ func TestScanRunnersForms(t *testing.T) {
 		{"uv run with", "uv run --quiet --python 3.14 --with tomli python -B", []string{"uv run --quiet --python 3.14 --with"}},
 		{"uv run with equals", "uv run --with=tomli x.py", []string{"uv run --with"}},
 		{"two runners", "mise exec -- bunx tool", []string{"mise exec", "bunx"}},
+		{"windows extensions", "mise.exe exec -- tool\nnpm.cmd exec tool\nuv.exe run --with tomli x.py", []string{"mise.exe exec", "npm.cmd exec", "uv.exe run --with"}},
 		{"path", "./node_modules/.bin/npx tool", []string{"./node_modules/.bin/npx"}},
 
 		{"locked commands", "mise run lint\nmise install\nnpm run x\nbun run exec\nnpm ci\nuv sync --frozen", nil},
@@ -64,12 +65,17 @@ func TestScanRunnersFindsCommandsBehindOthers(t *testing.T) {
 		`echo "it's done" && npx tool`,
 		`bash -c "cd web && npx tool"`,
 		"command -v npx >/dev/null && npx tool",
-		"*linux*) npx tool ;;",
+		"case $os in *linux*) npx tool ;;",
+		"command -v npx;npx tool",
+		"check $(command -v npx) && sudo -u root npx tool",
 		`TOOL="npx tool"`,
 		`TOOL="kit-retry 3 5 npx tool"`,
 		"TOOL=(npx tool)",
 		`make e2e TOOL="npx tool"`,
 		`RUNNER="${RUNNER:-npx}"`,
+		"RUNNER=${RUNNER:-npx}",
+		"${RUNNER:-npx} tool",
+		`bash -c 'cd "$(npx tool)"'`,
 	} {
 		findings, err := ScanRunners("a.sh", []byte(src))
 		require.NoError(t, err)
@@ -86,12 +92,18 @@ func TestScanRunnersSkipsText(t *testing.T) {
 		`say "npx tool builds the site; npx tool checks it"`,
 		`SKIPPED+=("$NAME before npx tool")`,
 		`MESSAGE="Install it, or run npx tool"`,
-		"command -v npx || exit 1",
+		`echo TOOL="npx tool"`,
+		`echo bash -c "npx tool"`,
+		"sudo -E echo npx tool",
+		"MESSAGE='Use $(npx tool) for formatting'",
+		"MESSAGE='`npx tool` formats'",
+		"bash -c 'true # npx tool'",
+		"check npx || exit 1",
 		"command -v npx uvx",
 		"for runner in npx uvx; do",
 		"[[ $runner == npx ]] && exit",
 		"grep -r npx .",
-		"ln -sf /usr/local/bin/bun /usr/local/bin/bunx && true",
+		"ln -sf /usr/local/bin/bunx /usr/local/bin/tool",
 		"cp /uv /uvx /usr/local/bin/",
 	} {
 		findings, err := ScanRunners("a.sh", []byte(src))
@@ -107,8 +119,8 @@ func TestScanRunnersFileKinds(t *testing.T) {
 	}{
 		{
 			"makefile", "Makefile",
-			"NPX ?= npx\nZENSICAL := uvx --from zensical zensical\nHELP := run npx tool\nFLAGS := $(shell mise exec -- go env GOFLAGS)\nlint:\n\t@npx tool\n\t-npx tool\n",
-			[]Finding{{1, 8, "npx"}, {2, 13, "uvx"}, {4, 18, "mise exec"}, {6, 3, "npx"}, {7, 3, "npx"}},
+			"NPX ?= npx\nZENSICAL := uvx --from zensical zensical\nHELP := run npx tool\nFLAGS := $(shell mise exec -- go env GOFLAGS)\nlint:\n\t@npx tool\n\t-npx tool\n$(error run npx tool; npx tool)\nOUT = '$(shell npx tool)'\n",
+			[]Finding{{1, 8, "npx"}, {2, 13, "uvx"}, {4, 18, "mise exec"}, {6, 3, "npx"}, {7, 3, "npx"}, {9, 16, "npx"}},
 		},
 		{
 			"powershell", "build.ps1",
@@ -121,14 +133,39 @@ func TestScanRunnersFileKinds(t *testing.T) {
 			[]Finding{{5, 14, "npx"}, {8, 11, "mise exec"}, {9, 15, "npx"}},
 		},
 		{
+			"workflow strings", ".github/workflows/ci.yml",
+			`env:
+  TOOL: npx tool
+  MESSAGE: "Run npx tool"
+jobs:
+  a:
+    steps:
+      - run: "check \"it's\" npx tool"
+      - run: 'check ''a'' npx tool'
+      - run: "check a \
+          npx tool"
+      - run: >-
+          check a
+          npx tool
+      - run: check a
+          npx tool # npx other
+`,
+			[]Finding{{2, 9, "npx"}, {7, 30, "npx"}, {8, 27, "npx"}, {10, 11, "npx"}, {13, 11, "npx"}, {15, 11, "npx"}},
+		},
+		{
 			"dockerfile", "Dockerfile",
-			"COPY --from=uv /uv /uvx /bin/\nRUN npm ci && \\\n    npx tool\nRUN [\"npx\", \"tool\"]\n",
-			[]Finding{{3, 5, "npx"}, {4, 7, "npx"}},
+			"COPY --from=uv /uv /uvx /bin/\nRUN npm ci && \\\n    npx tool\nRUN [\"npx\", \"tool\"]\nRUN --network=none npx tool\nRUN command -v npx node\nONBUILD RUN --network=none cp /uv /uvx /bin/\n",
+			[]Finding{{3, 5, "npx"}, {4, 7, "npx"}, {5, 20, "npx"}},
 		},
 		{
 			"package.json", "package.json",
 			"{\n  \"description\": \"npx tool\",\n  \"scripts\": {\n    \"lint\": \"FOO=1 npx tool\",\n    \"test\": \"sh -c \\\"npx tool\\\"\",\n    \"npx\": \"tool .\"\n  }\n}\n",
 			[]Finding{{4, 20, "npx"}, {5, 22, "npx"}},
+		},
+		{
+			"package.json on one line", "package.json",
+			`{"description":"npx tool","scripts":{"a":"echo \"ready; npx tool\"","b":"\u0061 \"x\" && npx tool","c":["npx tool"]},"files":["npx tool"]}`,
+			[]Finding{{1, 90, "npx"}},
 		},
 		{
 			"prek", "prek.toml",
@@ -164,6 +201,34 @@ depends = ["npx tool"]
 `,
 			[]Finding{{4, 10, "npx"}, {7, 8, "npx"}, {8, 16, "npx"}, {12, 4, "npx"}, {17, 1, "npx"}},
 		},
+		{
+			"mise values", "mise.toml",
+			`[tasks]
+inline = { description = "npx tool", run = "npx tool" }
+[tasks.list]
+run = ["[ -d node_modules ] || npm ci", # npx tool
+  { task = "npx tool" }, """npx tool""", "true # npx tool"]
+[tasks.env.env]
+run = "npx tool"
+[tasks.joined]
+run = """
+check \
+  "a" npx tool
+"""
+[hooks]
+enter = "npx tool"
+preinstall = [{ script = "npx tool" }]
+[[watch_files]]
+run = "npx tool"
+[deps.web]
+run = "npx tool"
+[task_templates.a]
+run = "npx tool"
+[env]
+run = "npx tool"
+`,
+			[]Finding{{2, 45, "npx"}, {5, 29, "npx"}, {11, 7, "npx"}, {14, 10, "npx"}, {15, 27, "npx"}, {17, 8, "npx"}, {19, 8, "npx"}, {21, 8, "npx"}},
+		},
 		{"mise in a config directory", ".config/mise/config.toml", "[tasks.a]\nrun = \"npx tool\"\n", []Finding{{2, 8, "npx"}}},
 		{"other files", "README.md", "npx tool\n", nil},
 	} {
@@ -172,6 +237,18 @@ depends = ["npx tool"]
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, findings)
 		})
+	}
+}
+
+func TestScanRunnersRejectsMalformedConfiguration(t *testing.T) {
+	for _, tt := range []struct{ file, src string }{
+		{"mise.toml", "[tasks.a]\nrun = \"npx tool\n"},
+		{"prek.toml", "[[repos.hooks]\n"},
+		{"package.json", `{"scripts": {"a": "npx tool"`},
+		{".github/workflows/ci.yml", "jobs: [\n"},
+	} {
+		_, err := ScanRunners(tt.file, []byte(tt.src))
+		assert.Error(t, err, tt.file)
 	}
 }
 

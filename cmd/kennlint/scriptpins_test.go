@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,6 +45,27 @@ func TestScriptPinsScansTrackedFiles(t *testing.T) {
 	assert.Contains(stderr.String(), "kennlint script-pins: .github/workflows/ci.yml:")
 }
 
+func TestScriptChecksReadTheNamedPaths(t *testing.T) {
+	isolateFrontmatterGit(t)
+	repo := gittest.NewRepoWithCommit(t)
+	repo.WriteFile(".github/workflows/ci.yml", "env:\n  TOOL: npx tool@1.4.2\n")
+	repo.Run("add", ".")
+
+	for _, command := range []string{"script-pins", "tool-runners"} {
+		t.Run(command, func(t *testing.T) {
+			assert := assert.New(t)
+			var stdout, stderr bytes.Buffer
+			t.Chdir(repo.Root)
+			assert.Equal(2, runCLI([]string{command, ".github", "missing"}, &stdout, &stderr))
+			assert.Contains(stderr.String(), "'missing' did not match any file")
+
+			t.Chdir(filepath.Join(repo.Root, ".github", "workflows"))
+			assert.Equal(1, runCLI([]string{command}, &stdout, &stderr))
+			assert.Regexp(`^ci\.yml:2:`, stdout.String())
+		})
+	}
+}
+
 func TestToolRunnersScansTrackedFiles(t *testing.T) {
 	assert := assert.New(t)
 	isolateFrontmatterGit(t)
@@ -55,11 +77,16 @@ func TestToolRunnersScansTrackedFiles(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	assert.Equal(1, runCLI([]string{"tool-runners"}, &stdout, &stderr))
-	assert.Equal("scripts/a.sh:1:1: npx: ad-hoc tool runner; add the tool to a task's `tools` in mise.toml, run `mise lock`, and call `mise run <task>`; for a package in package.json, use a package.json script\n", stdout.String())
+	assert.Equal("scripts/a.sh:1:1: npx: ad-hoc tool runner; add the tool, with an exact version, to the `tools` of a mise task that calls it by name, run `mise lock`, and use `mise run <task>`; a package.json script can call an installed package by name; to keep the call, add `# kennlint:ignore tool-runners: <reason>`\n", stdout.String())
 
 	stdout.Reset()
 	assert.Equal(0, runCLI([]string{"tool-runners", "scripts/b.sh"}, &stdout, &stderr))
 	assert.Empty(stdout.String())
+
+	repo.WriteFile("scripts/c.sh", "uv run --with tomli x.py\n")
+	repo.Run("add", ".")
+	assert.Equal(1, runCLI([]string{"tool-runners", "scripts/c.sh"}, &stdout, &stderr))
+	assert.Equal("scripts/c.sh:1:1: uv run --with: one-off Python package; declare it in the project or in the script's inline metadata, and use plain `uv run`; to keep the call, add `# kennlint:ignore tool-runners: <reason>`\n", stdout.String())
 
 	repo.WriteFile("package.json", "[]\n")
 	repo.Run("add", ".")
