@@ -52,6 +52,7 @@ type RestoreOptions struct {
 	// SkipIntegrityCheck omits SQLite's full PRAGMA integrity_check after
 	// materialization. Database pages and content blobs remain SHA-256 verified,
 	// and restored application statistics are still compared with the manifest.
+	// A snapshot with OmittedTables requires it.
 	SkipIntegrityCheck bool
 	// Progress, if non-nil, receives structured progress events as Restore
 	// runs. nil means fully silent.
@@ -186,6 +187,9 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	}
 	if len(m.Auxiliary) > 0 && opts.AuxiliaryTarget == nil {
 		return nil, errors.New("backup: snapshot carries auxiliary artifacts but no AuxiliaryTarget was provided")
+	}
+	if len(m.OmittedTables) > 0 && !opts.SkipIntegrityCheck {
+		return nil, errors.New("backup: snapshot omits tables, so SQLite's integrity check cannot pass until the application removes them; set SkipIntegrityCheck")
 	}
 	known, err := r.LoadBlobIndex()
 	if err != nil {

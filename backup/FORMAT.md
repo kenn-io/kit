@@ -54,7 +54,7 @@ Compatibility is enforced at three levels, all of which must pass:
 
 1. **Repository level.** `config.toml` records `repo_id` (a lowercase-hex UUID; readers refuse any other shape, because the ID is embedded verbatim in local cache filenames), `format_version` (what wrote it), and `min_reader_version` (the oldest format a reader must understand). `Open` refuses a repository whose `min_reader_version` exceeds the reader's supported version, with an explicit error telling the caller to upgrade the reader. A future format change that old readers can safely ignore bumps only `format_version`; a change they cannot safely ignore also bumps `min_reader_version`. An application may also raise a repository's `min_reader_version`, up to the supported version, to keep older builds from opening that repository; reader version 7 is a repository gate only and carries no layout, so a later layout change needs a higher version.
 2. **Object level.** Every binary object begins with a 4-byte magic and a version field, and every decoder rejects an unknown magic or version. A reader can therefore never misparse an object from a future format as if it were current.
-3. **Snapshot level.** Each manifest records its own `format_version`, `min_reader_version`, and the application version string that wrote it (wire key `msgvault_version`, frozen for compatibility across every application built on this engine), so compatibility can evolve per-snapshot within one repository (for example, when a future version introduces encrypted snapshots alongside existing plaintext ones). Version 2 marks snapshots whose attachment population records storage paths beyond the canonical `<aa>/<hash>` derivation: version-1 readers placed every restored attachment at the canonical path and would materialize a database pointing at files that do not exist, so they must refuse these snapshots. Snapshots whose recorded paths are all canonical keep version 1. Version 3 marks snapshots whose application metadata is a portable logical blob rather than SQLite page-map chains. Version 4 marks snapshots with application-defined auxiliary artifacts. Version 5 adds chunk recipes for content and portable metadata; version 6 extends recipes to operational extras (see [Large Logical Objects](#large-logical-objects)). A manifest whose `min_reader_version` a reader accepts must contain only fields that reader knows: the content-derived ID covers only known fields, so an unknown field would otherwise ride along in an authenticated manifest, and readers refuse it as forged rather than ignore it.
+3. **Snapshot level.** Each manifest records its own `format_version`, `min_reader_version`, and the application version string that wrote it (wire key `msgvault_version`, frozen for compatibility across every application built on this engine), so compatibility can evolve per-snapshot within one repository (for example, when a future version introduces encrypted snapshots alongside existing plaintext ones). Version 2 marks snapshots whose attachment population records storage paths beyond the canonical `<aa>/<hash>` derivation: version-1 readers placed every restored attachment at the canonical path and would materialize a database pointing at files that do not exist, so they must refuse these snapshots. Snapshots whose recorded paths are all canonical keep version 1. Version 3 marks snapshots whose application metadata is a portable logical blob rather than SQLite page-map chains. Version 4 marks snapshots with application-defined auxiliary artifacts. Version 5 adds chunk recipes for content and portable metadata; version 6 extends recipes to operational extras (see [Large Logical Objects](#large-logical-objects)). Version 8 marks snapshots with omitted tables (see [Omitted Tables](#omitted-tables)). A manifest whose `min_reader_version` a reader accepts must contain only fields that reader knows: the content-derived ID covers only known fields, so an unknown field would otherwise ride along in an authenticated manifest, and readers refuse it as forged rather than ignore it.
 
 Integrity is separate from versioning: every metadata object ends with a SHA-256 trailer over everything before it, checked before any field is interpreted, and pack entries carry CRC32-C over the stored bytes.
 
@@ -135,6 +135,29 @@ A keyframe must cover `[0, page_count)` with no gaps; deltas are sparse. Delta a
 **Capture grouping:** contiguous dirty ranges of ≥ 256 pages become dedicated blobs, split at 1024 pages (4 MiB); smaller scattered ranges are grouped into shared blobs of at most 1024 pages.
 
 **Keyframe cadence:** a snapshot writes fresh keyframes (instead of deltas) when the chain would exceed 30 deltas or when the accumulated deltas' stored size exceeds the previous keyframe's, bounding both chain-walk depth and wasted space. Chain walks independently enforce cycle detection and the depth bound, so corrupted parent links fail deterministically.
+
+## Omitted Tables
+
+An application can leave out tables that it can rebuild, such as full-text
+indexes, by implementing `TableOmitter` on its `FrozenView`. The manifest lists
+them in `omitted_tables` and requires reader version 8.
+
+`Create` walks the b-trees of every table that stays, including the overflow
+pages, and treats each page outside them as all zero bytes. That covers the
+omitted tables, their indexes, and free pages. Blank pages are hashed, mapped,
+and stored like other pages, and identical blobs are stored once. Walking the
+tables that stay means that damage in an omitted table cannot blank a page that
+another table needs. Damage in a table that stays fails the backup.
+
+The walk reads the tables that stay a second time. Auto-vacuum databases are not
+supported.
+
+The stored header has an empty free-page list, because the list would name blank
+pages. The restored file is not ready for use: its schema still names the omitted
+tables, whose pages are blank, and the blank pages take up space. The application
+must copy the other tables into a new database first, for example with
+`VACUUM INTO` after it removes the omitted tables from `sqlite_schema`. `Restore`
+refuses to run SQLite's integrity check on such a snapshot.
 
 ## Portable Metadata
 

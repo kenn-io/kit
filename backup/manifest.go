@@ -26,17 +26,20 @@ type Manifest struct {
 	// AppVersion records the application version that wrote the snapshot. The
 	// wire key is frozen at format v1: renaming it would break every existing
 	// repo's snapshot-ID recompute.
-	AppVersion  string              `json:"msgvault_version"`
-	SnapshotID  string              `json:"snapshot_id"`
-	ParentID    string              `json:"parent_id"`
-	CreatedAt   string              `json:"created_at"`
-	Options     ManifestOptions     `json:"options"`
-	DB          ManifestDB          `json:"db"`
-	Metadata    *ManifestMetadata   `json:"metadata,omitempty"`
-	Auxiliary   []ManifestAuxiliary `json:"auxiliary,omitempty"`
-	Attachments ManifestAttachments `json:"attachments"`
-	Extras      ManifestExtras      `json:"extras"`
-	Excluded    []string            `json:"excluded"`
+	AppVersion string            `json:"msgvault_version"`
+	SnapshotID string            `json:"snapshot_id"`
+	ParentID   string            `json:"parent_id"`
+	CreatedAt  string            `json:"created_at"`
+	Options    ManifestOptions   `json:"options"`
+	DB         ManifestDB        `json:"db"`
+	Metadata   *ManifestMetadata `json:"metadata,omitempty"`
+	// OmittedTables names the tables whose pages the snapshot does not store
+	// (TableOmitter).
+	OmittedTables []string            `json:"omitted_tables,omitempty"`
+	Auxiliary     []ManifestAuxiliary `json:"auxiliary,omitempty"`
+	Attachments   ManifestAttachments `json:"attachments"`
+	Extras        ManifestExtras      `json:"extras"`
+	Excluded      []string            `json:"excluded"`
 	// Stats is the application-defined stats payload. The engine treats it as
 	// opaque bytes: recorded at create, byte-compared at restore.
 	Stats           json.RawMessage `json:"stats"`
@@ -341,6 +344,14 @@ func invalidManifestNull(dec *json.Decoder, typ reflect.Type) bool {
 	return false
 }
 
+func validateOmittedTables(m *Manifest) error {
+	if len(m.OmittedTables) > 0 && (m.FormatVersion < omittedTablesManifestVersion ||
+		m.MinReaderVersion < omittedTablesManifestVersion) {
+		return fmt.Errorf("backup: omitted tables require manifest and reader version %d", omittedTablesManifestVersion)
+	}
+	return nil
+}
+
 func checkManifest(id string, m *Manifest) error {
 	// The snapshot ID is content-derived, so recomputing it authenticates
 	// every manifest field against the filename. Without this, corrupted or
@@ -367,6 +378,9 @@ func checkManifest(id string, m *Manifest) error {
 		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
 	if err := validateAuxiliaryManifest(m); err != nil {
+		return fmt.Errorf("backup: snapshot %s: %w", id, err)
+	}
+	if err := validateOmittedTables(m); err != nil {
 		return fmt.Errorf("backup: snapshot %s: %w", id, err)
 	}
 	return nil

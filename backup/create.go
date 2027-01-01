@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -130,6 +131,19 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 		return nil, err
 	}
 
+	omitted, err := omittedTables(ctx, view)
+	if err != nil {
+		return nil, err
+	}
+	var pages io.ReaderAt = dbFile
+	if len(omitted) > 0 {
+		keep, err := findKeptPages(ctx, dbFile, session, omitted)
+		if err != nil {
+			return nil, err
+		}
+		pages = &keptPagesReader{file: dbFile, pageSize: int64(session.PageSize), keep: keep}
+	}
+
 	if parentHash != nil && parentHash.PageSize != session.PageSize {
 		parentHash = nil // page size changed (e.g. VACUUM INTO); full re-capture
 	}
@@ -140,7 +154,7 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 	// the manifest still records the true parent snapshot either way.
 	parentMapUsable := parentHash != nil
 	pageBytes := int64(session.PageSize)
-	scan, err := ScanPages(ctx, dbFile, session.PageSize, session.PageCount, parentHash, func(done, total uint64) {
+	scan, err := ScanPages(ctx, pages, session.PageSize, session.PageCount, parentHash, func(done, total uint64) {
 		pr.emit(ProgressEvent{
 			Stage:      ProgressStageScan,
 			Done:       int64(done),
@@ -168,7 +182,7 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 		}
 	}()
 
-	delta, err := storePageBlobs(ctx, dbFile, scan, appender, opts.Jobs, pr)
+	delta, err := storePageBlobs(ctx, pages, scan, appender, opts.Jobs, pr)
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +269,10 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 		manifestVersion = max(manifestVersion, chunkedExtrasManifestVersion)
 		manifestMinReader = max(manifestMinReader, chunkedExtrasManifestVersion)
 	}
+	if len(omitted) > 0 {
+		manifestVersion = max(manifestVersion, omittedTablesManifestVersion)
+		manifestMinReader = max(manifestMinReader, omittedTablesManifestVersion)
+	}
 	m := &Manifest{
 		FormatVersion:    manifestVersion,
 		MinReaderVersion: manifestMinReader,
@@ -274,7 +292,8 @@ func Create(ctx context.Context, r *Repo, app App, opts CreateOptions) (_ *Manif
 			PageHashMap:   hashBlob.String(),
 			MapChainDepth: chainDepth,
 		},
-		Auxiliary: manifestAuxiliary,
+		OmittedTables: omitted,
+		Auxiliary:     manifestAuxiliary,
 		Attachments: ManifestAttachments{
 			Layout:    []string{"loose"},
 			Rows:      info.Rows,
@@ -520,7 +539,7 @@ type pageBlobResult struct {
 // already hold) trial-compresses one planned dirty-page blob. Runs on a
 // worker; dbFile reads use ReadAt, which is concurrent-safe.
 func buildPageBlob(
-	dbFile *os.File, pageSize uint32, plan BlobPlan, index int,
+	dbFile io.ReaderAt, pageSize uint32, plan BlobPlan, index int,
 	preKnown map[pack.BlobID]struct{}, level int,
 ) pageBlobResult {
 	content, err := BuildBlobContent(dbFile, pageSize, plan)
@@ -545,14 +564,14 @@ func buildPageBlob(
 // this phase, not the scan, is most of the wall clock.
 func storePageBlobs(
 	ctx context.Context,
-	dbFile *os.File, scan *ScanResult, appender *PackAppender, jobs int, pr *progressEmitter,
+	dbFile io.ReaderAt, scan *ScanResult, appender *PackAppender, jobs int, pr *progressEmitter,
 ) (*PageMap, error) {
 	return storePlannedPageBlobs(ctx, dbFile, scan.PageSize, scan.PageCount, PlanBlobs(scan.Dirty), appender, jobs, pr)
 }
 
 func storePlannedPageBlobs(
 	ctx context.Context,
-	dbFile *os.File, pageSize uint32, pageCount uint64, plans []BlobPlan, appender *PackAppender, jobs int, pr *progressEmitter,
+	dbFile io.ReaderAt, pageSize uint32, pageCount uint64, plans []BlobPlan, appender *PackAppender, jobs int, pr *progressEmitter,
 ) (*PageMap, error) {
 	delta := &PageMap{PageSize: pageSize, PageCount: pageCount}
 	if len(plans) == 0 {

@@ -60,7 +60,7 @@ const (
 	// Repo.Open and LoadManifest refuse anything whose min_reader_version
 	// exceeds this. Version 7 is a repository gate an application can raise
 	// with Repo.RequireReaderVersion; it changes no layout.
-	SupportedReaderVersion = 7
+	SupportedReaderVersion = 8
 
 	// dbPathManifestVersion marks snapshots whose attachment population
 	// records storage paths beyond the canonical loose "<aa>/<hash>"
@@ -81,6 +81,10 @@ const (
 	chunkedObjectManifestVersion = 5
 	// chunkedExtrasManifestVersion extends recipes to operational extras.
 	chunkedExtrasManifestVersion = 6
+	// omittedTablesManifestVersion marks snapshots with blank pages in place
+	// of tables the application rebuilds. An older reader would restore the
+	// blank pages without saying so.
+	omittedTablesManifestVersion = 8
 
 	repoConfigName   = "config.toml"
 	snapshotsDirName = "snapshots"
