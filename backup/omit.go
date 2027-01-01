@@ -1,16 +1,17 @@
 package backup
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/bits"
 	"runtime"
 	"slices"
-	"strings"
 	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
@@ -109,15 +110,17 @@ func (s *pageSet) add(page uint64) bool {
 
 // findKeptPages returns every page that the tables outside omit use.
 //
-// A blank page is lost for good, so all doubt is an error. SQLite must find the
-// tables to keep healthy, and every other page must belong to an omitted table
-// or be free. A page that belongs to nothing can hold rows that damage cut off.
+// A blank page is lost for good. Every page must therefore have a sound structure
+// and belong to one table or be free: a page that belongs to nothing, or a gap in
+// a page, can hold rows that damage cut off.
+//
+// SQLite's quick_check finds more, such as an index that disagrees with its table.
+// It is not used here, because it reads one page at a time. That took 24 minutes
+// on a 100 GB database, and the write-ahead log of the application grows meanwhile.
+// What only quick_check finds is as unreadable in the original as in the backup.
 func findKeptPages(ctx context.Context, file io.ReaderAt, session *FrozenSession, omit []string) (*pageSet, error) {
-	tables, keepRoots, omitRoots, err := tableRoots(ctx, session.Tx(), omit)
+	keepRoots, omitRoots, err := tableRoots(ctx, session.Tx(), omit)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkTables(ctx, session.Tx(), tables); err != nil {
 		return nil, err
 	}
 	header := make([]byte, 100)
@@ -154,59 +157,37 @@ func findKeptPages(ctx context.Context, file io.ReaderAt, session *FrozenSession
 	return keep, nil
 }
 
-// tableRoots returns the tables to keep, and the root pages of the tables and
-// indexes to keep and to omit.
-func tableRoots(ctx context.Context, tx *sql.Tx, omit []string) (tables []string, keep, omitted []uint32, err error) {
+// tableRoots returns the root pages of the tables and indexes to keep and to omit.
+func tableRoots(ctx context.Context, tx *sql.Tx, omit []string) (keep, omitted []treePage, err error) {
 	rows, err := tx.QueryContext(ctx, "SELECT type, name, tbl_name, rootpage FROM sqlite_master WHERE rootpage > 0")
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("backup: listing table roots: %w", err)
+		return nil, nil, fmt.Errorf("backup: listing table roots: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	tables, keep = []string{"sqlite_schema"}, []uint32{1}
+	keep = []treePage{rootPage(1)}
 	missing := slices.Clone(omit)
 	for rows.Next() {
 		var kind, name, table string
 		var root uint32
 		if err := rows.Scan(&kind, &name, &table, &root); err != nil {
-			return nil, nil, nil, fmt.Errorf("backup: reading table root: %w", err)
+			return nil, nil, fmt.Errorf("backup: reading table root: %w", err)
 		}
-		if slices.Contains(omit, table) {
-			omitted = append(omitted, root)
-			missing = slices.DeleteFunc(missing, func(s string) bool { return kind == "table" && s == name })
+		if !slices.Contains(omit, table) {
+			keep = append(keep, rootPage(root))
 			continue
 		}
-		keep = append(keep, root)
+		omitted = append(omitted, rootPage(root))
 		if kind == "table" {
-			tables = append(tables, name)
+			missing = slices.DeleteFunc(missing, func(s string) bool { return s == name })
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, nil, fmt.Errorf("backup: listing table roots: %w", err)
+		return nil, nil, fmt.Errorf("backup: listing table roots: %w", err)
 	}
 	if len(missing) > 0 {
-		return nil, nil, nil, fmt.Errorf("backup: omitted tables %q are not ordinary tables in the database", missing)
+		return nil, nil, fmt.Errorf("backup: omitted tables %q are not ordinary tables in the database", missing)
 	}
-	return tables, keep, omitted, nil
-}
-
-// checkTables runs SQLite's own check on each table. It also compares the number
-// of rows with the indexes, which still list rows that a table lost.
-func checkTables(ctx context.Context, tx *sql.Tx, tables []string) error {
-	// A row that breaks a CHECK constraint is not damage.
-	if _, err := tx.ExecContext(ctx, "PRAGMA ignore_check_constraints = ON"); err != nil {
-		return fmt.Errorf("backup: preparing to check the tables: %w", err)
-	}
-	for _, table := range tables {
-		var result string
-		query := `PRAGMA quick_check("` + strings.ReplaceAll(table, `"`, `""`) + `")`
-		if err := tx.QueryRowContext(ctx, query).Scan(&result); err != nil {
-			return fmt.Errorf("backup: checking table %s: %w", table, err)
-		}
-		if result != "ok" {
-			return fmt.Errorf("backup: table %s is damaged: %s", table, result)
-		}
-	}
-	return nil
+	return keep, omitted, nil
 }
 
 // pageWalker follows b-trees as the SQLite file format defines them
@@ -220,7 +201,7 @@ type pageWalker struct {
 	found, earlier *pageSet
 }
 
-func (w *pageWalker) walk(ctx context.Context, roots []uint32) (err error) {
+func (w *pageWalker) walk(ctx context.Context, roots []treePage) (err error) {
 	for level := roots; len(level) > 0; {
 		if level, err = w.walkLevel(ctx, level); err != nil {
 			return fmt.Errorf("backup: following the tables of the database: %w", err)
@@ -257,12 +238,26 @@ func (w *pageWalker) claimFreePages(ctx context.Context, page uint32) error {
 	return nil
 }
 
+// treePage is a b-tree page to walk, with what its parent says about it.
+type treePage struct {
+	page uint32
+	// kind is the kind of the parent, or 0 for a root.
+	kind byte
+	// The rows of a table page have keys above low, unless it is the smallest
+	// integer, up to and including high.
+	low, high int64
+}
+
+func rootPage(page uint32) treePage {
+	return treePage{page: page, low: math.MinInt64, high: math.MaxInt64}
+}
+
 // walkLevel finds the given b-tree pages with their overflow pages, and returns
 // their children.
-func (w *pageWalker) walkLevel(ctx context.Context, pages []uint32) ([]uint32, error) {
+func (w *pageWalker) walkLevel(ctx context.Context, pages []treePage) ([]treePage, error) {
 	const batch = 1024
-	slices.Sort(pages) // read the file in order
-	children := make([][]uint32, (len(pages)+batch-1)/batch)
+	slices.SortFunc(pages, func(a, b treePage) int { return cmp.Compare(a.page, b.page) }) // read the file in order
+	children := make([][]treePage, (len(pages)+batch-1)/batch)
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(4 * runtime.GOMAXPROCS(0))
 	index := 0
@@ -299,68 +294,141 @@ func (w *pageWalker) claim(page uint32) error {
 	return nil
 }
 
-func (w *pageWalker) walkPage(buf []byte, page uint32, children *[]uint32) error {
-	if err := w.claim(page); err != nil {
+// The kinds of b-tree page.
+const (
+	indexInterior = 2
+	tableInterior = 5
+	indexLeaf     = 10
+	tableLeaf     = 13
+)
+
+func (w *pageWalker) walkPage(buf []byte, at treePage, children *[]treePage) error {
+	if err := w.claim(at.page); err != nil {
 		return err
 	}
-	if _, err := w.file.ReadAt(buf, int64(page-1)*int64(w.pageSize)); err != nil {
-		return fmt.Errorf("reading database page %d: %w", page, err)
+	if _, err := w.file.ReadAt(buf, int64(at.page-1)*int64(w.pageSize)); err != nil {
+		return fmt.Errorf("reading database page %d: %w", at.page, err)
 	}
-	damaged := func() error { return fmt.Errorf("database page %d is damaged", page) }
+	damaged := func(what string) error { return fmt.Errorf("database page %d is damaged: %s", at.page, what) }
 	data := buf[:w.usable]
 	start := 0
-	if page == 1 {
+	if at.page == 1 {
 		start = 100
 	}
 	kind := data[start]
 	headerSize := 8
-	interior := kind == 2 || kind == 5
+	interior := kind == indexInterior || kind == tableInterior
 	if interior {
 		headerSize = 12
-		*children = append(*children, binary.BigEndian.Uint32(data[start+8:]))
-	} else if kind != 10 && kind != 13 {
-		return damaged()
+	} else if kind != indexLeaf && kind != tableLeaf {
+		return damaged("unknown kind")
+	}
+	inTable := kind == tableInterior || kind == tableLeaf
+	if at.kind != 0 && inTable != (at.kind == tableInterior) {
+		return damaged("it belongs to another tree")
 	}
 	cells := int(binary.BigEndian.Uint16(data[start+3:]))
-	if start+headerSize+2*cells > len(data) {
-		return damaged()
+	pointers := start + headerSize
+	if pointers+2*cells > len(data) {
+		return damaged("too many cells")
 	}
+	used := make([]span, 0, cells+1)
+	low := at.low
 	for i := range cells {
-		cell := int(binary.BigEndian.Uint16(data[start+headerSize+2*i:]))
+		first := int(binary.BigEndian.Uint16(data[pointers+2*i:]))
+		cell := first
+		child := treePage{kind: kind, low: low, high: at.high}
 		if interior {
 			if cell+4 > len(data) {
-				return damaged()
+				return damaged("a cell ends outside it")
 			}
-			*children = append(*children, binary.BigEndian.Uint32(data[cell:]))
+			child.page = binary.BigEndian.Uint32(data[cell:])
 			cell += 4
 		}
-		if kind == 5 {
-			continue // an interior table cell holds only a child and a key
-		}
-		payload, n := sqliteVarint(data, cell)
-		if n == 0 {
-			return damaged()
-		}
-		cell += n
-		if kind == 13 {
-			if _, n = sqliteVarint(data, cell); n == 0 {
-				return damaged()
+		var payload uint64
+		if kind != tableInterior {
+			var n int
+			if payload, n = sqliteVarint(data, cell); n == 0 {
+				return damaged("a cell ends outside it")
 			}
 			cell += n
 		}
-		local := w.localPayload(payload, kind == 13)
-		if uint64(local) == payload {
-			continue
+		if inTable {
+			key, n := sqliteVarint(data, cell)
+			if n == 0 {
+				return damaged("a cell ends outside it")
+			}
+			cell += n
+			row := int64(key)
+			if row > at.high || row < low || row == low && low != math.MinInt64 {
+				return damaged("its rows are out of order")
+			}
+			low, child.high = row, row
 		}
-		if cell+local+4 > len(data) {
-			return damaged()
+		if interior {
+			*children = append(*children, child)
 		}
-		next := binary.BigEndian.Uint32(data[cell+local:])
-		if err := w.claimOverflow(next, payload-uint64(local)); err != nil {
-			return err
+		if kind != tableInterior {
+			local := w.localPayload(payload, kind == tableLeaf)
+			cell += local
+			if uint64(local) < payload {
+				if cell+4 > len(data) {
+					return damaged("a cell ends outside it")
+				}
+				if err := w.claimOverflow(binary.BigEndian.Uint32(data[cell:]), payload-uint64(local)); err != nil {
+					return err
+				}
+				cell += 4
+			}
 		}
+		used = append(used, span{first, max(cell, first+4)}) // SQLite gives a cell at least 4 bytes
+	}
+	if interior {
+		*children = append(*children, treePage{
+			page: binary.BigEndian.Uint32(data[start+8:]), kind: kind, low: low, high: at.high,
+		})
+	}
+	if !spaceAddsUp(data, start, pointers+2*cells, used) {
+		return damaged("its cells do not fill the space in use")
 	}
 	return nil
+}
+
+// span is a range of bytes in a page.
+type span struct{ start, end int }
+
+// spaceAddsUp reports whether the cells, the free blocks, and the recorded
+// number of lost bytes fill the content area of a page exactly. A cell that the
+// page no longer counts, and with it a whole branch of the tree, leaves a gap.
+func spaceAddsUp(data []byte, start, pointersEnd int, used []span) bool {
+	content := int(binary.BigEndian.Uint16(data[start+5:]))
+	if content == 0 {
+		content = 65536
+	}
+	if content < pointersEnd || content > len(data) {
+		return false
+	}
+	for block := int(binary.BigEndian.Uint16(data[start+1:])); block != 0; {
+		if block+4 > len(data) {
+			return false
+		}
+		next, size := int(binary.BigEndian.Uint16(data[block:])), int(binary.BigEndian.Uint16(data[block+2:]))
+		if next != 0 && next <= block {
+			return false
+		}
+		used = append(used, span{block, block + size})
+		block = next
+	}
+	slices.SortFunc(used, func(a, b span) int { return cmp.Compare(a.start, b.start) })
+	end, lost := content, 0
+	for _, s := range used {
+		if s.start < end {
+			return false
+		}
+		lost += s.start - end
+		end = s.end
+	}
+	return end <= len(data) && lost+len(data)-end == int(data[start+7])
 }
 
 // localPayload returns how much of a payload its b-tree page holds.
@@ -380,6 +448,7 @@ func (w *pageWalker) localPayload(payload uint64, tableLeaf bool) int {
 	return local
 }
 
+// claimOverflow follows the chain of pages that holds the rest of a payload.
 func (w *pageWalker) claimOverflow(page uint32, remaining uint64) error {
 	var next [4]byte
 	content := uint64(w.usable - 4)
@@ -387,14 +456,18 @@ func (w *pageWalker) claimOverflow(page uint32, remaining uint64) error {
 		if err := w.claim(page); err != nil {
 			return err
 		}
-		if remaining <= content {
-			return nil
-		}
-		remaining -= content
 		if _, err := w.file.ReadAt(next[:], int64(page-1)*int64(w.pageSize)); err != nil {
 			return fmt.Errorf("reading database page %d: %w", page, err)
 		}
-		page = binary.BigEndian.Uint32(next[:])
+		following := binary.BigEndian.Uint32(next[:])
+		if remaining <= content {
+			if following != 0 {
+				return fmt.Errorf("database page %d is damaged: it continues a value that ends there", page)
+			}
+			return nil
+		}
+		remaining -= content
+		page = following
 	}
 }
 

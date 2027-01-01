@@ -147,11 +147,12 @@ pages, and treats each page outside them as all zero bytes. That covers the
 omitted tables, their indexes, and free pages. Blank pages are hashed, mapped,
 and stored like other pages, and identical blobs are stored once.
 
-A blank page is lost for good, so any doubt fails the backup. SQLite's
-`quick_check` must accept each table that stays, and every other page must belong
-to an omitted table or be free. Damage in an omitted table can therefore fail a
-backup too. `Create` reads the database twice more for this. Auto-vacuum databases
-are not supported.
+A blank page is lost for good. The backup therefore fails unless each page has a
+sound structure and belongs to one table or is free. Damage in an omitted table
+can fail a backup too. This is not a full health check: `Create` does not compare
+indexes with their tables or decode rows, as SQLite's `integrity_check` does. Such
+damage reaches the backup as it is in the original. `Create` reads the database
+once more for the walk. Auto-vacuum databases are not supported.
 
 The stored header has an empty free-page list, because the list would name blank
 pages. The restored file is not ready for use: its schema still names the omitted

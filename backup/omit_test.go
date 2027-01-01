@@ -52,11 +52,6 @@ func seedOmitFixture(t *testing.T, pageSize int) (string, *sql.DB) {
 		CREATE TABLE long_kept (body BLOB);
 		INSERT INTO long_kept VALUES (zeroblob(5000));
 		CREATE TABLE plain_kept (body TEXT);
-		CREATE TABLE indexed_kept (id INTEGER PRIMARY KEY, key TEXT);
-		CREATE INDEX indexed_kept_key ON indexed_kept (key);
-		CREATE TABLE keyed_indexed_kept (key TEXT PRIMARY KEY, value INT CHECK (value > 0)) WITHOUT ROWID;
-		CREATE INDEX keyed_indexed_kept_value ON keyed_indexed_kept (value);
-		CREATE INDEX keyed_indexed_kept_some ON keyed_indexed_kept (value) WHERE value > 1;
 		CREATE TABLE derived (id INTEGER PRIMARY KEY, body TEXT);
 		CREATE INDEX derived_body ON derived (body);
 		CREATE TABLE removed (id INTEGER PRIMARY KEY, body TEXT);
@@ -235,37 +230,27 @@ func TestDamageFailsTheBackup(t *testing.T) {
 		"a page of another table as child": {setLastChild("rows_kept", func(t *testing.T, db *sql.DB) int64 {
 			t.Helper()
 			return tableRoot(t, db, "notes")
-		}), "damaged"},
+		}), "twice"},
 		"an omitted table that points into a kept one": {setLastChild("derived", func(t *testing.T, db *sql.DB) int64 {
 			t.Helper()
 			return tableRoot(t, db, "keyed_kept")
 		}), "twice"},
-		"a lost branch": {countOneLess("rows_kept"), "damaged"},
-		"a lost branch of a table without row IDs": {countOneLess("keyed_kept"), "damaged"},
-		"a lost branch of an omitted table":        {countOneLess("derived"), "belong to no table"},
+		"a lost branch": {countOneLess("rows_kept"), "do not fill"},
+		"a lost branch of a table without row IDs": {countOneLess("keyed_kept"), "do not fill"},
+		"a lost branch of an omitted table":        {countOneLess("derived"), "do not fill"},
 		"a value that continues after its end": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
 			t.Helper()
 			// The only cell ends the page, and the number of its next page ends the cell.
 			next := readUint(t, f, at(tableRoot(t, db, "long_kept")+1)-4, 4)
 			writeUint(t, f, at(next), 4, next)
-		}, "damaged"},
+		}, "continues a value"},
 		"a page that is also free": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
 			t.Helper()
 			writeUint(t, f, freeListOffset, 4, tableRoot(t, db, "rows_kept"))
-		}, "damaged"},
+		}, "twice"},
 		"a lost write to a table without indexes": {oldRoot("plain_kept", `
 			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
 			INSERT INTO plain_kept SELECT hex(zeroblob(1000)) FROM n`), "belong to no table"},
-		"a lost write to a table with an index": {oldRoot("indexed_kept",
-			"INSERT INTO indexed_kept VALUES (1, 'a'), (2, 'b')"), "wrong # of entries in index indexed_kept_key"},
-		"a lost write to a table without row IDs": {oldRoot("keyed_indexed_kept",
-			"INSERT INTO keyed_indexed_kept VALUES ('a', 1), ('b', 2)"), "wrong # of entries in index keyed_indexed_kept_value"},
-		"an unreadable row": {func(t *testing.T, db *sql.DB, f *os.File, at func(int64) int64) {
-			t.Helper()
-			// The record header starts after the two-byte payload size and the row ID.
-			cell := readUint(t, f, at(tableRoot(t, db, "long_kept"))+8, 2)
-			writeUint(t, f, at(tableRoot(t, db, "long_kept"))+cell+3, 1, 1)
-		}, "damaged"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path, _ := damageFixture(t, func(db *sql.DB, f *os.File, at func(int64) int64) { test.change(t, db, f, at) })
