@@ -151,7 +151,7 @@ func (e lifecycleExecution) setUpstream(ctx context.Context, root, path string, 
 		return fmt.Errorf("resolve tracking branch: %w", err)
 	}
 	// --short would answer heads/<branch> when a tag has the same name.
-	branch := strings.TrimPrefix(strings.TrimSpace(string(branchOut)), "refs/heads/")
+	branch := strings.TrimPrefix(strings.TrimRight(string(branchOut), "\r\n"), "refs/heads/")
 	remote, ref := policy.Remote, policy.Ref
 	if policy.Action == UpstreamTrack {
 		if _, err := e.run(ctx, root, "check-ref-format", ref); err != nil {
@@ -418,7 +418,7 @@ func snapshotAcquisition(ctx context.Context, r CreateWorktreeResult) (CreateWor
 	if err != nil {
 		return r, err
 	}
-	r.registration = filepath.Clean(strings.TrimSpace(string(registration)))
+	r.registration = filepath.Clean(strings.TrimRight(string(registration), "\r\n"))
 	r.pathInfo, err = os.Lstat(r.ownedPath)
 	if err != nil || !r.pathInfo.IsDir() {
 		return r, fmt.Errorf("capture worktree directory: %w", errors.Join(err, ErrWorktreeCleanupIncomplete))
@@ -487,7 +487,7 @@ func (r CreateWorktreeResult) verifyAcquisition(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !sameWorktreePath(strings.TrimSpace(string(registration)), r.registration) {
+	if !sameWorktreePath(strings.TrimRight(string(registration), "\r\n"), r.registration) {
 		return errors.New("worktree registration no longer matches acquisition")
 	}
 	_, headRef, err := lifecycleWorktreeHead(ctx, r.ownedPath)

@@ -992,6 +992,45 @@ func TestRemoveWorktreePreservesTrailingNonbreakingSpaceInBranch(t *testing.T) {
 	assert.True(t, branchExistsInRepo(t, repo, nbspBranch), "NBSP-suffixed branch must remain intact")
 }
 
+func TestCreateWorktreeTrimsTrailingNonbreakingSpaceInBranch(t *testing.T) {
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	baseDir := t.TempDir()
+
+	res, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		BaseDir:     baseDir,
+		Branch:      "feature\u00a0",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "feature", res.Branch)
+	assert.True(t, branchExistsInRepo(t, repo, "feature"))
+	assert.False(t, branchExistsInRepo(t, repo, "feature\u00a0"))
+
+	_, err = RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:  repo,
+		Path:         res.Path,
+		Branch:       "feature\u00a0",
+		RemoveBranch: true,
+	})
+	require.NoError(t, err)
+	assert.NoDirExists(t, res.Path)
+	assert.False(t, branchExistsInRepo(t, repo, "feature"))
+
+	// An externally created branch ending in U+00A0 must not make setUpstream
+	// alter tracking on the non-NBSP branch.
+	lifecycleGit(t, repo, "branch", "feature")
+	lifecycleGit(t, repo, "config", "branch.feature.remote", "origin")
+	lifecycleGit(t, repo, "config", "branch.feature.merge", "refs/heads/keep")
+	nbspDest := filepath.Join(t.TempDir(), "wt-nbsp")
+	lifecycleGit(t, repo, "worktree", "add", "-b", "feature\u00a0", nbspDest)
+
+	exec := newLifecycleExecution(lifecycleRunner(t.Context()), nil, nil)
+	require.NoError(t, exec.setUpstream(t.Context(), repo, nbspDest, UpstreamPolicy{Action: UpstreamClear}))
+	assert.Equal(t, "origin", strings.TrimSpace(lifecycleGit(t, repo, "config", "--get", "branch.feature.remote")))
+	assert.Equal(t, "refs/heads/keep", strings.TrimSpace(lifecycleGit(t, repo, "config", "--get", "branch.feature.merge")))
+}
+
 func TestRemoveWorktreeRejectsTeardownBranchSwitchToNFDOrNFC(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {

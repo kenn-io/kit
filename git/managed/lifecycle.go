@@ -235,7 +235,7 @@ func createWorktreeOnDisk(ctx context.Context, opts CreateWorktreeOptions, prepa
 	if err != nil {
 		return CreateWorktreeResult{}, err
 	}
-	branch := strings.Trim(opts.Branch, " \t\r\n")
+	branch := strings.TrimSpace(opts.Branch)
 	if opts.Mode > CheckoutDetached || opts.Checkout > CheckoutIsolated || opts.FailureCleanup > CleanupDeferred {
 		return CreateWorktreeResult{}, ErrInvalidWorktreeOptions
 	}
@@ -657,7 +657,7 @@ func RemoveWorktreeFromDisk(
 	if err != nil {
 		return RemoveWorktreeResult{}, err
 	}
-	branch := strings.Trim(opts.Branch, " \t\r\n")
+	branch := strings.TrimSpace(opts.Branch)
 	hookScript, err := resolveHookScript(root, opts.TeardownScript)
 	if err != nil {
 		return RemoveWorktreeResult{}, err
@@ -862,7 +862,7 @@ func verifyRemovalTarget(
 	if err != nil {
 		return "", "", err
 	}
-	wantBranch := strings.Trim(expectedBranch, " \t\r\n")
+	wantBranch := strings.TrimSpace(expectedBranch)
 	wantRef := ""
 	if wantBranch != "" {
 		wantRef = "refs/heads/" + wantBranch
@@ -970,7 +970,7 @@ func verifyRegisteredRemovalTarget(
 			err, strings.TrimSpace(string(out)),
 		)
 	}
-	wantBranch := strings.Trim(expectedBranch, " \t\r\n")
+	wantBranch := strings.TrimSpace(expectedBranch)
 	precompose := branchname.PrecomposeUnicode(ctx, root, runLifecycleGit)
 	for index, entry := range gitworktree.ParsePorcelain(string(out)) {
 		if !sameWorktreePath(entry.Path, path) {
