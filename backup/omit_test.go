@@ -351,6 +351,7 @@ func TestBeforePublicationCanFinishADatabaseWithOmittedTables(t *testing.T) {
 	defer usable.Close()
 	const query = "SELECT id, body || key FROM rows_kept ORDER BY id"
 	require.Equal(t, dumpTable(t, db, query), dumpTable(t, usable, query))
+	require.Empty(t, dumpTable(t, usable, "SELECT name, type FROM sqlite_schema WHERE tbl_name = 'derived'"))
 }
 
 func TestOmittingFromADatabaseWithReservedBytes(t *testing.T) {
