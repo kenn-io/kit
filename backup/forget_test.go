@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -117,6 +118,65 @@ func TestForgetUsesRepositoryLock(t *testing.T) {
 	require.ErrorIs(err, ErrRepoLocked)
 	_, err = r.LoadManifest(id)
 	require.NoError(err)
+}
+
+// A process suspended past lockStaleAfter can lose its lock to another
+// operation, which then relies on the snapshots it can see.
+func TestForgetStopsRemovingAfterLosingLock(t *testing.T) {
+	setup := func(t *testing.T) (*Repo, []string) {
+		t.Helper()
+		r := initTestRepo(t)
+		var ids []string
+		for _, createdAt := range []string{"2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z", "2026-07-03T00:00:00Z"} {
+			id, err := r.WriteManifest(testManifest(createdAt, "", 0))
+			require.NoError(t, err)
+			ids = append(ids, id)
+		}
+		return r, ids
+	}
+	remaining := func(t *testing.T, r *Repo) []string {
+		t.Helper()
+		snapshots, err := r.ListSnapshots()
+		require.NoError(t, err)
+		var ids []string
+		for _, m := range snapshots {
+			ids = append(ids, m.SnapshotID)
+		}
+		return ids
+	}
+
+	t.Run("before the first removal", func(t *testing.T) {
+		require := require.New(t)
+		r, ids := setup(t)
+		var successor *RepoLock
+		result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: ids[:2], Precondition: func() error {
+			var err error
+			successor, err = r.AcquireExclusiveLock("create", true)
+			return err
+		}})
+		require.ErrorIs(err, errLockLost)
+		require.Empty(result.Forgotten)
+		require.NoError(successor.Release())
+		require.ElementsMatch(ids, remaining(t, r))
+	})
+
+	t.Run("between removals", func(t *testing.T) {
+		require := require.New(t)
+		r, ids := setup(t)
+		oldRead := readHeartbeatLock
+		t.Cleanup(func() { readHeartbeatLock = oldRead })
+		checks := 0
+		readHeartbeatLock = func(f io.Reader) ([]byte, error) {
+			if checks++; checks > 1 {
+				return []byte(`{"id":"successor"}`), nil
+			}
+			return oldRead(f)
+		}
+		result, err := Forget(t.Context(), r, ForgetOptions{SnapshotIDs: ids[:2]})
+		require.ErrorIs(err, errLockLost)
+		require.Len(result.Forgotten, 1)
+		require.Len(remaining(t, r), 2)
+	})
 }
 
 func TestForgetPreconditionRunsUnderLockBeforeDeletion(t *testing.T) {
