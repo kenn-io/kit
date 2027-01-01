@@ -271,7 +271,7 @@ function Install-{{.Name}} {
         }
         $first = Get-Command '{{.Name}}' -CommandType Application, ExternalScript -ErrorAction Ignore | Select-Object -First 1
         if ($first -and [IO.Path]::GetFullPath($first.Path) -ine [IO.Path]::GetFullPath($destination)) {
-            Write-WarningMessage "Warning: {{.Name}} resolves to $($first.Path). The install path is $destination."
+            Write-WarningMessage "Warning: PATH finds {{.Name}} at $($first.Path). The install path is $destination."
         }
 {{range lines .NextSteps}}        Write-Info '{{.}}'
 {{end}}    } finally {
