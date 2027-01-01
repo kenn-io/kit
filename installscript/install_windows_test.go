@@ -188,12 +188,12 @@ func TestPowerShellNamesOlderCopy(t *testing.T) {
 			t.Setenv("PATH", filepath.Dir(f.target)+";"+dir+";"+path)
 			out, err := powershell(t, renderPowerShell(t, sample)).CombinedOutput()
 			require.NoError(t, err, "%s", out)
-			assert.NotContains(t, string(out), "earlier in PATH")
+			assert.NotContains(t, string(out), "sample resolves to")
 
 			t.Setenv("PATH", dir+";"+filepath.Dir(f.target)+";"+path)
 			out, err = powershell(t, renderPowerShell(t, sample)).CombinedOutput()
 			require.NoError(t, err, "%s", out)
-			assert.Contains(t, string(out), filepath.Join(dir, older)+" is earlier in PATH")
+			assert.Contains(t, string(out), "sample resolves to "+filepath.Join(dir, older)+". The install path is "+f.target+".")
 		})
 	}
 }
