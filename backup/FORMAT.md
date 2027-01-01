@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-31T23:15:05Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2027-01-01T17:03:15Z" }
 ---
 
 # Backup Repository Format
@@ -601,9 +601,18 @@ scrub. Only plain repositories are currently supported, as with `Open`.
 Publication follows this order:
 
 1. Seal and sync replacement packs.
-2. Write and sync one merged index containing every live blob.
-3. Remove every previously inventoried index, syncing the index directory.
-4. Remove obsolete packs, syncing each affected shard directory.
+2. Read every copied blob back from its replacement pack and check its content
+   hash.
+3. Write and sync one merged index containing every live blob, then read it back
+   and check its hash.
+4. Remove every previously inventoried index, syncing the index directory.
+5. Remove obsolete packs, syncing each affected shard directory.
+
+If a read-back fails, `Prune` returns an error and keeps every old index and
+pack. It removes a damaged merged index at once, because every operation loads
+all indexes. A damaged replacement pack stays unindexed until the next `Prune`
+collects it. The operating system can answer a read-back from memory, so this
+check cannot find every disk fault.
 
 The index loader unions **all** index files. During index retirement, old and
 new indexes may select either copy; both packs remain present until every old
