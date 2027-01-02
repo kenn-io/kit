@@ -71,6 +71,8 @@ func TestScanCommands(t *testing.T) {
 		{"next command", "npx tool; ssh me@1.4.2.4", nil},
 		{"unversioned download", "curl -O https://127.0.0.1/tool.tar.gz", nil},
 		{"commented out", "# go run example.com/tool@v1.4.2", nil},
+		{"comment after a command", "echo hi # go run example.com/tool@v1.4.2", nil},
+		{"hash in a string or a word", `echo "a # b" 'c # d' e\ #f x#y; npx tool@1.4.2`, []string{"tool@1.4.2"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			findings, err := Scan("install.sh", []byte(tt.src))
@@ -146,6 +148,13 @@ jobs:
         env:
           "QUOTED_VERSION": "1.4.2"
           run: npx tool # 1
+      - shell: pwsh
+        run: |
+          go install ` + "`" + `
+            example.com/f@v1.0.0
+      - run: |
+          echo ` + "`date `" + `
+          example.com/no@v1.0.0
 `
 	findings, err := Scan(".github/workflows/ci.yml", []byte(src))
 	require.NoError(t, err)
@@ -159,6 +168,7 @@ jobs:
 		{Line: 28, Column: 11, Text: "example.com/d@v1.0.0"},
 		{Line: 30, Column: 11, Text: "example.com/e@v1.0.0"},
 		{Line: 32, Column: 12, Text: "QUOTED_VERSION=1.4.2"},
+		{Line: 37, Column: 13, Text: "example.com/f@v1.0.0"},
 	}, findings)
 
 	findings, err = Scan("compose.yml", []byte(src))
@@ -227,6 +237,7 @@ EOF
 ENV AFTER_VERSION=1.4.2
 RUN ["go", "install", "example.com/c@v1.0.0"]
 ARG GO_VERSION=1.27.4
+RUN ["sh", "-c", "go install example.com/d@v1.0.0"]
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
@@ -236,6 +247,7 @@ ARG GO_VERSION=1.27.4
 		{Line: 8, Column: 16, Text: "b@1.0.0"},
 		{Line: 11, Column: 24, Text: "example.com/c@v1.0.0"},
 		{Line: 12, Column: 5, Text: "GO_VERSION=1.27.4"},
+		{Line: 13, Column: 30, Text: "example.com/d@v1.0.0"},
 	}, findings)
 }
 
