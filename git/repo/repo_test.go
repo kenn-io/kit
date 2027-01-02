@@ -478,3 +478,58 @@ func TestMainRootOfSparseWorktreeOfBareClone(t *testing.T) {
 		})
 	}
 }
+
+func TestWorktreePathForBranchPrecomposedUnicode(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo := filepath.Join(root, "repo")
+	wt := filepath.Join(root, "wt")
+	git(t, root, "init", "-q", repo)
+	commitFile(t, repo, "a.txt")
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+	git(t, repo, "worktree", "add", "-q", "-b", nfcBranch, wt)
+
+	git(t, repo, "config", "core.precomposeunicode", "true")
+	got, ok, err := WorktreePathForBranch(t.Context(), repo, nfdBranch)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, wt, got)
+
+	git(t, repo, "config", "core.precomposeunicode", "false")
+	_, ok, err = WorktreePathForBranch(t.Context(), repo, nfdBranch)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	if runtime.GOOS != "darwin" {
+		// When a distinct NFD branch ref exists, lookup must not match the NFC worktree.
+		git(t, repo, "config", "core.precomposeunicode", "true")
+		git(t, repo, "branch", nfdBranch)
+		_, ok, err = WorktreePathForBranch(t.Context(), repo, nfdBranch)
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		// A mixed spelling must not match an NFD-only worktree.
+		nfdTwo := "fix/a\u0301-e\u0301"
+		mixedTwo := "fix/\u00e1-e\u0301"
+		wtNFD := filepath.Join(root, "wt-nfd")
+		git(t, repo, "worktree", "add", "-q", "-b", nfdTwo, wtNFD)
+		_, ok, err = WorktreePathForBranch(t.Context(), repo, mixedTwo)
+		require.NoError(t, err)
+		assert.False(t, ok)
+	}
+
+	// Trailing U+00A0 (NBSP) is a valid Git branch byte and must not be stripped.
+	nbspBranch := "fix/nbsp\u00a0"
+	wtNBSP := filepath.Join(root, "wt-nbsp")
+	git(t, repo, "worktree", "add", "-q", "-b", nbspBranch, wtNBSP)
+	git(t, repo, "config", "core.precomposeunicode", "true")
+	_, ok, err = WorktreePathForBranch(t.Context(), repo, "fix/nbsp")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	got, ok, err = WorktreePathForBranch(t.Context(), repo, nbspBranch)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, wtNBSP, got)
+}

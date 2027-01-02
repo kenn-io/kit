@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	gitcmd "go.kenn.io/kit/git/cmd"
+	"go.kenn.io/kit/git/internal/branchname"
 )
 
 // MoveWorktreeOptions relocates an existing linked checkout. Path must be absent;
@@ -74,7 +77,7 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	}
 	branch := strings.TrimPrefix(headRef, "refs/heads/")
 	// HEAD was just read, so check only the registration and repository here.
-	if err = verifyRemovalTargetRepository(ctx, root, source, branch); err != nil {
+	if _, _, err = verifyRemovalTargetRepository(ctx, root, source, branch); err != nil {
 		return empty, err
 	}
 	// Git would keep the old path of a worktree inside this one.
@@ -122,6 +125,13 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 		if err != nil {
 			return empty, err
 		}
+		var nfcExistedBefore bool
+		if nfc := norm.NFC.String(branch); nfc != branch {
+			nfcExistedBefore, err = branchname.ExactLocalExists(ctx, root, nfc, runLifecycleGit)
+			if err != nil {
+				return empty, err
+			}
+		}
 		var out []byte
 		var checkoutErr error
 		if isolated {
@@ -133,6 +143,12 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 			return failedWorktreeAdd(ctx, root, source, branch, true), classifyWorktreeGitError(out, checkoutErr)
 		}
 		captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if _, headRef, headErr := lifecycleWorktreeHead(captureCtx, source); headErr == nil && strings.HasPrefix(headRef, "refs/heads/") {
+			headBranch := strings.TrimPrefix(headRef, "refs/heads/")
+			if canAdoptPrecomposedBranch(captureCtx, root, headBranch, branch, true, nfcExistedBefore) {
+				branch = headBranch
+			}
+		}
 		prepared, err = snapshotNewBranchAcquisition(captureCtx, root, source, branch, oid)
 		cancel()
 		if cause := errors.Join(checkoutErr, ctx.Err(), err); cause != nil {
@@ -157,7 +173,7 @@ func MoveWorktreeOnDisk(ctx context.Context, opts MoveWorktreeOptions) (CreateWo
 	if opts.NewBranch != "" {
 		result, captureErr = snapshotNewBranchAcquisition(captureCtx, root, path, branch, prepared.headOID)
 	} else {
-		result, captureErr = snapshotCreateWorktreeResult(captureCtx, root, path, branch, false)
+		result, captureErr = snapshotCreateWorktreeResult(captureCtx, root, path, branch, false, false)
 		// A moved checkout created with NoCheckout keeps its absent index; let
 		// rollback recognize that untouched state instead of seeing deletions.
 		var deferredErr error

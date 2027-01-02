@@ -23,10 +23,10 @@ type PorcelainEntry struct {
 // versions can extend the format compatibly.
 func ParsePorcelain(output string) []PorcelainEntry {
 	output = strings.ReplaceAll(output, "\r\n", "\n")
-	blocks := strings.Split(strings.TrimSpace(output), "\n\n")
+	blocks := strings.Split(strings.Trim(output, "\n"), "\n\n")
 	entries := make([]PorcelainEntry, 0, len(blocks))
 	for _, block := range blocks {
-		block = strings.TrimSpace(block)
+		block = strings.Trim(block, "\n")
 		if block == "" {
 			continue
 		}
@@ -40,7 +40,7 @@ func ParsePorcelain(output string) []PorcelainEntry {
 				entry.Head = strings.TrimSpace(strings.TrimPrefix(line, "HEAD "))
 			case strings.HasPrefix(line, "branch "):
 				entry.Branch = strings.TrimPrefix(
-					strings.TrimSpace(strings.TrimPrefix(line, "branch ")),
+					strings.TrimPrefix(line, "branch "),
 					"refs/heads/",
 				)
 			case line == "bare":
@@ -51,12 +51,12 @@ func ParsePorcelain(output string) []PorcelainEntry {
 				entry.Locked = true
 			case strings.HasPrefix(line, "locked "):
 				entry.Locked = true
-				entry.LockedReason = strings.TrimSpace(strings.TrimPrefix(line, "locked "))
+				entry.LockedReason = decodePorcelainValue(strings.TrimSpace(strings.TrimPrefix(line, "locked ")))
 			case line == "prunable":
 				entry.Prunable = true
 			case strings.HasPrefix(line, "prunable "):
 				entry.Prunable = true
-				entry.PrunableReason = strings.TrimSpace(strings.TrimPrefix(line, "prunable "))
+				entry.PrunableReason = decodePorcelainValue(strings.TrimSpace(strings.TrimPrefix(line, "prunable ")))
 			}
 		}
 		if entry.Path != "" {
