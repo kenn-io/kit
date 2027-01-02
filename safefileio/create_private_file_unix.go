@@ -8,7 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // CreatePrivateFile creates a new regular file at path, opened read-write,
@@ -24,11 +28,7 @@ func CreatePrivateFile(path string) (*os.File, error) {
 	if err := privateFileCreationSupported(); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(
-		path,
-		os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
-		0o600,
-	)
+	file, err := createPrivateFilePinned(path)
 	if err != nil {
 		return nil, err
 	}
@@ -36,6 +36,78 @@ func CreatePrivateFile(path string) (*os.File, error) {
 		return nil, errors.Join(err, discardCreatedFile(path, file))
 	}
 	return file, nil
+}
+
+// createPrivateFilePinned opens path's actual parent directory without
+// lexically cleaning symlink/.. components, checks the parent filesystem on
+// that pinned handle before creating anything, and creates the target entry
+// relative to the same handle with openat(O_CREAT|O_EXCL|O_NOFOLLOW).
+func createPrivateFilePinned(path string) (*os.File, error) {
+	parentPath, baseName, ok := splitUncleanParent(path)
+	if !ok {
+		// Paths ending in "/", ".", or ".." cannot create a regular file; let
+		// os.OpenFile return the platform's exact error without creating one.
+		return os.OpenFile(
+			path,
+			os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+			0o600,
+		)
+	}
+	dir, err := openPrivateParentDir(parentPath)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer func() { _ = dir.Close() }()
+
+	if fsErr := checkPrivateParentFilesystem(dir); fsErr != nil {
+		// Preserve CreatePrivateFile's fs.ErrExist contract for pre-existing
+		// entries (including dangling symlinks) and EACCES on unsearchable
+		// parents before reporting the unsupported filesystem.
+		var st unix.Stat_t
+		statErr := unix.Fstatat(int(dir.Fd()), baseName, &st, unix.AT_SYMLINK_NOFOLLOW)
+		runtime.KeepAlive(dir)
+		if statErr == nil {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EEXIST}
+		}
+		if errors.Is(statErr, syscall.EACCES) {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: statErr}
+		}
+		return nil, fsErr
+	}
+
+	fd, err := unix.Openat(
+		int(dir.Fd()),
+		baseName,
+		unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC,
+		0o600,
+	)
+	runtime.KeepAlive(dir)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// splitUncleanParent splits path into its uncleaned parent directory and final
+// entry name without resolving ".." lexically, matching kernel path lookup.
+// It returns ok=false when path ends in "/", ".", or "..".
+func splitUncleanParent(path string) (parent, base string, ok bool) {
+	if path == "" || strings.HasSuffix(path, "/") {
+		return "", "", false
+	}
+	i := strings.LastIndexByte(path, '/')
+	switch {
+	case i < 0:
+		parent, base = ".", path
+	case i == 0:
+		parent, base = "/", path[1:]
+	default:
+		parent, base = path[:i], path[i+1:]
+	}
+	if base == "" || base == "." || base == ".." {
+		return "", "", false
+	}
+	return parent, base, true
 }
 
 func securePrivateFile(file *os.File) error {

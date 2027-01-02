@@ -65,13 +65,25 @@ no file formats, locking, or caller policy. Link inspection belongs to
   parent's volume.
 - No-replace publication never checks-then-renames. `RenameNoReplace` uses
   `renameat2(RENAME_NOREPLACE)`, `renamex_np(RENAME_EXCL)`, or `MoveFileEx`
-  without replace, and fails with `errors.ErrUnsupported` elsewhere. An
+  without replace, and fails with `errors.ErrUnsupported` elsewhere. Filesystems
+  that support neither hard links nor atomic no-replace rename (such as ExFAT on
+  macOS) fail closed in `PublishNoReplace` and `WriteNew` with an error wrapping
+  `errors.ErrUnsupported`. An
   existing entry, including a dangling link, fails with an error wrapping
   `fs.ErrExist`. `PublishNoReplace` tries a hard link first; keep the
   `linkFile` variable so tests can force the rename fallback. `WriteNew`
   publishes through `publishNew`: `PublishNoReplace` on Unix, but
   `RenameNoReplace` on Windows, because `CreateHardLink` has no
   write-through and `SyncDir` cannot make the new name durable there.
+- Staging temp names truncate long target basenames on a UTF-8 rune boundary so
+  the staging filename stays within 255 bytes (`NAME_MAX`) even for 250–255 byte
+  target names.
+- `WithPreserveOwner` preserves Unix uid/gid of an existing regular target (or
+  matches the parent directory owner on new files) before `Chmod` so privileged
+  writers such as root under `sudo` do not replace a user's file with one owned
+  by root. It cannot be combined with `WithPrivate`.
+- Unix `Replace` wraps `syscall.EBUSY` with guidance that the target may be a
+  single-file mount and mounting its parent directory allows atomic replacement.
 - Never repair permissions of an existing file. The staged file gets its mode
   before any data is written (exact `WithPerm`, default 0600, the existing
   regular target's bits with `WithPreserveMode`, or `WithCreatePerm` bits

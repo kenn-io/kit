@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -170,4 +171,33 @@ func TestCommitWithFollowLinkAcceptsSameTargetSpelledDifferently(t *testing.T) {
 	data, err := os.ReadFile(target)
 	require.NoError(err)
 	assert.Equal(t, "new", string(data))
+}
+
+func TestWriteFileAndWriteNewSupportMaxLengthNames(t *testing.T) {
+	tests := []struct {
+		name     string
+		filename string
+	}{
+		{name: "250 ASCII bytes", filename: strings.Repeat("a", 250)},
+		{name: "255 ASCII bytes", filename: strings.Repeat("b", 255)},
+		{name: "255 multibyte UTF-8 bytes", filename: strings.Repeat("あ", 85)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			dir := t.TempDir()
+			target := filepath.Join(dir, tt.filename)
+
+			require.NoError(atomicfile.WriteNew(target, []byte("first")))
+			assert.Equal(t, "first", readString(t, target))
+
+			require.NoError(atomicfile.WriteFile(target, []byte("second")))
+			assert.Equal(t, "second", readString(t, target))
+
+			entries, err := os.ReadDir(dir)
+			require.NoError(err)
+			require.Len(entries, 1, "no staging file may remain after publish")
+			assert.Equal(t, tt.filename, entries[0].Name())
+		})
+	}
 }

@@ -3,9 +3,11 @@
 //
 // WriteFile and Create stage the new content in a temporary file next to the
 // target, fsync it, and rename it over the target. WriteNew publishes only
-// when nothing exists at the target. Both refuse to replace a symlink or
-// junction at the target unless WithFollowLink asks to write through it, and
-// neither ever falls back to copying across volumes.
+// when nothing exists at the target; it requires a filesystem that supports
+// hard links or atomic no-replace rename (filesystems such as ExFAT on macOS
+// fail closed with an error wrapping errors.ErrUnsupported). Both refuse to
+// replace a symlink or junction at the target unless WithFollowLink asks to
+// write through it, and neither ever falls back to copying across volumes.
 //
 // Callers that stage a file themselves can publish it with Replace, the
 // rename WriteFile and Commit use, or with RenameNoReplace. On Windows

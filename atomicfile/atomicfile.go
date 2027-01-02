@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"go.kenn.io/kit/fslink"
 	"go.kenn.io/kit/safefileio"
@@ -115,7 +116,7 @@ func Create(path string, opts ...Option) (*File, error) {
 	if cfg.preserveMode && info != nil && info.Mode().IsRegular() {
 		perm, umask = info.Mode().Perm(), false
 	}
-	staged, err := stage(cfg, target, perm, umask)
+	staged, err := stage(cfg, target, info, perm, umask)
 	if err != nil {
 		return nil, fmt.Errorf("atomicfile: create %s: %w", path, err)
 	}
@@ -234,7 +235,10 @@ func (f *File) Abort() error {
 // WriteNew atomically creates the file at path with data only when nothing
 // exists there. The staged file is fsynced and published without replacing
 // anything: with PublishNoReplace on Unix, and with RenameNoReplace on
-// Windows, where a hard link is not written through. Any leftover staging
+// Windows, where a hard link is not written through. Filesystems that support
+// neither hard links nor atomic no-replace rename (for example, ExFAT on
+// macOS) fail closed with an error wrapping errors.ErrUnsupported rather than
+// falling back to a racy check-then-rename. Any leftover staging
 // name is removed, and path's directory (and a different staging directory)
 // is fsynced. An existing entry at path, including a link, fails with an
 // error wrapping fs.ErrExist and is left untouched. WithFollowLink is
@@ -264,7 +268,7 @@ func writeNew(path string, data []byte, opts []Option) error {
 	if err != nil {
 		return err
 	}
-	staged, err := stage(cfg, path, cfg.perm, cfg.createPerm)
+	staged, err := stage(cfg, path, nil, cfg.perm, cfg.createPerm)
 	if err != nil {
 		return err
 	}
@@ -288,23 +292,37 @@ func writeNew(path string, data []byte, opts []Option) error {
 // exist. It first hard-links staging to final, which leaves staging in place
 // for the caller to remove. Where hard links are unavailable it falls back to
 // RenameNoReplace. Neither step replaces or copies over an existing final;
-// when both fail the joined error wraps fs.ErrExist if final existed.
+// when both fail the joined error wraps fs.ErrExist if final existed, and
+// wraps errors.ErrUnsupported when the filesystem supports neither primitive
+// (for example, ExFAT on macOS).
 func PublishNoReplace(staging, final string) error {
 	linkErr := linkFile(staging, final)
 	if linkErr == nil {
 		return nil
 	}
-	if renameErr := RenameNoReplace(staging, final); renameErr != nil {
-		return errors.Join(
-			fmt.Errorf("atomicfile: publish %s: hard link: %w", final, linkErr),
-			fmt.Errorf("atomicfile: publish %s: no-replace rename: %w", final, renameErr),
+	renameErr := renameNoReplace(staging, final)
+	if renameErr == nil {
+		return nil
+	}
+	err := errors.Join(
+		fmt.Errorf("atomicfile: publish %s: hard link: %w", final, linkErr),
+		fmt.Errorf("atomicfile: publish %s: no-replace rename: %w", final, renameErr),
+	)
+	if errors.Is(linkErr, errors.ErrUnsupported) && errors.Is(renameErr, errors.ErrUnsupported) {
+		return fmt.Errorf(
+			"filesystem does not support hard links or atomic no-replace rename (for example, ExFAT on macOS): %w",
+			err,
 		)
 	}
-	return nil
+	return err
 }
 
-// linkFile is replaced by tests to force the PublishNoReplace fallback.
-var linkFile = os.Link
+// linkFile and renameNoReplace are replaced by tests to exercise
+// PublishNoReplace fallback and unsupported-filesystem paths.
+var (
+	linkFile        = os.Link
+	renameNoReplace = RenameNoReplace
+)
 
 // resolveTarget returns the path whose entry a replace should swap. A link at
 // path's final component is refused unless follow is set, in which case the
@@ -372,26 +390,75 @@ func checkTarget(target string) (fs.FileInfo, error) {
 	return info, nil
 }
 
+const (
+	// maxStagingNameBytes matches NAME_MAX (255 bytes) on modern filesystems
+	// so valid long target names do not fail staging with ENAMETOOLONG.
+	maxStagingNameBytes = 255
+	// maxTempRandomDigits is the maximum decimal width of a uint32 random
+	// suffix produced by createTemp, os.CreateTemp, and safefileio.CreatePrivateTemp.
+	maxTempRandomDigits = 10
+)
+
+func stagingPattern(base string, dotPrefix bool) string {
+	prefix := ""
+	if dotPrefix {
+		prefix = "."
+	}
+	const suffix = ".tmp-*"
+	maxBase := maxStagingNameBytes - (len(prefix) + len(".tmp-") + maxTempRandomDigits)
+	if len(base) > maxBase {
+		base = truncateUTF8(base, maxBase)
+	}
+	return prefix + base + suffix
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for n < len(s) {
+		_, size := utf8.DecodeRuneInString(s[n:])
+		if n+size > maxBytes {
+			break
+		}
+		n += size
+	}
+	return s[:n]
+}
+
 // stage creates the staging file for target with perm, or a private file
 // when cfg.private is set. With umask the process umask filters perm, as it
 // does for os.WriteFile; otherwise perm is applied exactly.
-func stage(cfg config, target string, perm fs.FileMode, umask bool) (*os.File, error) {
-	dir, pattern := filepath.Dir(target), "."+filepath.Base(target)+".tmp-*"
+func stage(cfg config, target string, targetInfo fs.FileInfo, perm fs.FileMode, umask bool) (*os.File, error) {
+	dir, pattern := filepath.Dir(target), stagingPattern(filepath.Base(target), true)
 	if cfg.stagingDir != "" {
-		dir, pattern = cfg.stagingDir, filepath.Base(target)+".tmp-*"
+		dir, pattern = cfg.stagingDir, stagingPattern(filepath.Base(target), false)
 	}
 	if cfg.private {
 		return safefileio.CreatePrivateTemp(dir, pattern)
 	}
+	var (
+		file *os.File
+		err  error
+	)
 	if umask {
-		return createTemp(dir, pattern, perm)
+		file, err = createTemp(dir, pattern, perm)
+	} else {
+		file, err = os.CreateTemp(dir, pattern)
 	}
-	file, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return nil, err
 	}
-	if err := file.Chmod(perm); err != nil {
-		return nil, discardStaged(file, err)
+	if cfg.preserveOwner {
+		if err := applyPreservedOwner(file, target, targetInfo, perm, umask); err != nil {
+			return nil, discardStaged(file, err)
+		}
+	}
+	if !umask {
+		if err := file.Chmod(perm); err != nil {
+			return nil, discardStaged(file, err)
+		}
 	}
 	return file, nil
 }

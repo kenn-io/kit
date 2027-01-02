@@ -3,6 +3,7 @@
 package atomicfile
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -70,4 +71,30 @@ func TestPublishNoReplaceHardLinkLeavesStaging(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(t, "staged", string(data))
 	assert.FileExists(t, staging)
+}
+
+func TestPublishNoReplaceReportsUnsupportedFilesystem(t *testing.T) {
+	require := require.New(t)
+	dir := t.TempDir()
+	staging := filepath.Join(dir, "staging")
+	final := filepath.Join(dir, "final")
+	require.NoError(os.WriteFile(staging, []byte("staged"), 0o600))
+	require.NoError(os.WriteFile(final, []byte("existing"), 0o600))
+
+	origLink := linkFile
+	origRename := renameNoReplace
+	linkFile = func(string, string) error { return errors.ErrUnsupported }
+	renameNoReplace = func(string, string) error { return errors.ErrUnsupported }
+	t.Cleanup(func() {
+		linkFile = origLink
+		renameNoReplace = origRename
+	})
+
+	err := PublishNoReplace(staging, final)
+	require.ErrorIs(err, errors.ErrUnsupported)
+	assert.Contains(t, err.Error(), "ExFAT")
+
+	existing, err := os.ReadFile(final)
+	require.NoError(err)
+	assert.Equal(t, "existing", string(existing))
 }

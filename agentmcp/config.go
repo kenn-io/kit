@@ -3,12 +3,14 @@ package agentmcp
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/internal/configfile"
 	"go.kenn.io/kit/pathresolve"
 	"go.kenn.io/kit/safefileio"
 )
@@ -36,6 +38,13 @@ type InstallOptions struct {
 	Name           string
 	Server         Server
 	ReplaceForeign bool
+	// AllowInPlaceOnBusy falls back to overwriting an existing regular config
+	// file in place when atomic replacement fails with EBUSY (for example, on
+	// a single-file container bind mount). By default atomic replacement fails
+	// closed. When the config holds a literal credential, the existing file
+	// must already satisfy private current-user permissions before it is
+	// modified in place.
+	AllowInPlaceOnBusy bool
 }
 
 // Result contains the planned or completed config mutation. Data can include
@@ -204,12 +213,17 @@ func install(agent Agent, opts InstallOptions, writeFile atomicWriter) (Result, 
 	}
 	if result.Changed || result.literalCredential && !isPrivate(result.ConfigPath) {
 		preserveMode := !result.literalCredential
-		if err := writeConfig(result.ConfigPath, result.allowedRoot, result.Data, preserveMode, writeFile); err != nil {
+		if err := writeConfig(result.ConfigPath, result.allowedRoot, result.Data, preserveMode, opts.AllowInPlaceOnBusy, writeFile); err != nil {
 			if errors.Is(err, atomicfile.ErrPublished) {
 				if finErr := state.write(state.interim, state.after, writeFile); finErr != nil {
 					return result, errors.Join(err, finErr)
 				}
 				return result, err
+			}
+			if errors.Is(err, configfile.ErrUncertainState) {
+				// File contents on disk are uncertain; keep the interim
+				// sidecar covering both old and new entries.
+				return Result{}, err
 			}
 			// Config was not published; roll back the interim record so the
 			// unwritten entry is not claimed.
@@ -237,22 +251,29 @@ func isPrivate(path string) bool {
 	return safefileio.ValidatePrivateCurrentUserFile(file) == nil
 }
 
-func writeConfig(path, allowedRoot string, data []byte, preserveMode bool, writeFile atomicWriter) error {
+func writeConfig(path, allowedRoot string, data []byte, preserveMode, allowInPlaceOnBusy bool, writeFile atomicWriter) error {
 	if allowedRoot != "" {
 		if err := checkConfinedPath(path, allowedRoot, "MCP config"); err != nil {
 			return err
 		}
 	}
 	writePath := path
+	followLink := false
+	var targetInfo fs.FileInfo
 	var options []atomicfile.Option
 	if preserveMode {
-		options = []atomicfile.Option{atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode()}
+		options = []atomicfile.Option{
+			atomicfile.WithPerm(0o600),
+			atomicfile.WithPreserveMode(),
+			atomicfile.WithPreserveOwner(),
+		}
 	} else {
 		options = []atomicfile.Option{atomicfile.WithPrivate()}
 	}
 	info, err := os.Lstat(writePath)
 	switch {
 	case err == nil && info.Mode()&os.ModeSymlink != 0:
+		followLink = true
 		options = append(options, atomicfile.WithFollowLink())
 		writePath, err = pathresolve.EvalSymlinks(writePath)
 		if err != nil {
@@ -263,13 +284,33 @@ func writeConfig(path, allowedRoot string, data []byte, preserveMode bool, write
 				return err
 			}
 		}
+		if resolvedInfo, statErr := os.Lstat(writePath); statErr == nil && resolvedInfo.Mode().IsRegular() {
+			targetInfo = resolvedInfo
+		}
+	case err == nil && info.Mode().IsRegular():
+		targetInfo = info
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("inspect MCP config: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(writePath), 0o700); err != nil {
+	if err := configfile.MkdirAllPreserveOwner(filepath.Dir(writePath), 0o700); err != nil {
 		return fmt.Errorf("create MCP config directory: %w", err)
 	}
 	if err := writeFile(path, data, options...); err != nil {
+		if allowInPlaceOnBusy && configfile.IsReplaceBusyError(err) {
+			if allowedRoot != "" {
+				if confErr := checkConfinedPath(path, allowedRoot, "MCP config"); confErr != nil {
+					return confErr
+				}
+			}
+			var validate func(*os.File) error
+			if !preserveMode {
+				validate = safefileio.ValidatePrivateCurrentUserFile
+			}
+			if ipErr := configfile.WriteInPlace(path, data, followLink, writePath, targetInfo, validate); ipErr != nil {
+				return fmt.Errorf("write MCP config in place after EBUSY: %w", ipErr)
+			}
+			return nil
+		}
 		return fmt.Errorf("write MCP config: %w", err)
 	}
 	return nil

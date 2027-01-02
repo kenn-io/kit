@@ -13,14 +13,15 @@ const defaultPerm fs.FileMode = 0o600
 type Option func(*config)
 
 type config struct {
-	perm         fs.FileMode
-	permSet      bool
-	createPerm   bool
-	preserveMode bool
-	private      bool
-	followLink   bool
-	noSync       bool
-	stagingDir   string
+	perm          fs.FileMode
+	permSet       bool
+	createPerm    bool
+	preserveMode  bool
+	preserveOwner bool
+	private       bool
+	followLink    bool
+	noSync        bool
+	stagingDir    string
 }
 
 // WithPerm sets the permission bits of the written file. The bits are
@@ -48,6 +49,17 @@ func WithCreatePerm(perm fs.FileMode) Option {
 // filtered by the umask, or the default applies.
 func WithPreserveMode() Option {
 	return func(c *config) { c.preserveMode = true }
+}
+
+// WithPreserveOwner keeps the Unix owner and group of an existing regular
+// target, or matches the parent directory's owner and group when creating a
+// new file. If a privileged writer (such as root under sudo) cannot match that
+// owner, creation fails instead of replacing a user's file with a root-owned
+// one. Non-root writers ignore EPERM when a new file's parent directory belongs
+// to another user (such as /tmp). It is a no-op on non-Unix platforms and
+// cannot be combined with WithPrivate.
+func WithPreserveOwner() Option {
+	return func(c *config) { c.preserveOwner = true }
 }
 
 // WithPrivate stages the file with safefileio.CreatePrivateTemp, so the
@@ -92,8 +104,8 @@ func newConfig(opts []Option) (config, error) {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	if cfg.private && (cfg.permSet || cfg.createPerm || cfg.preserveMode) {
-		return config{}, errors.New("WithPrivate cannot be combined with WithPerm, WithCreatePerm or WithPreserveMode")
+	if cfg.private && (cfg.permSet || cfg.createPerm || cfg.preserveMode || cfg.preserveOwner) {
+		return config{}, errors.New("WithPrivate cannot be combined with WithPerm, WithCreatePerm, WithPreserveMode or WithPreserveOwner")
 	}
 	if cfg.permSet && cfg.createPerm {
 		return config{}, errors.New("WithPerm cannot be combined with WithCreatePerm")
