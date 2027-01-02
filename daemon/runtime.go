@@ -325,8 +325,15 @@ func (s RuntimeStore) List() ([]RuntimeRecord, error) {
 // records returns the records whose filename PID matches their own, reading
 // each validated file once when validateDir accepts the directory as it is.
 // failOnRead sends a record that can't be read to repair instead of skipping it.
+// A missing runtime directory returns no records without creating it.
 func (s RuntimeStore) records(prefix string, validateDir func(string) error, failOnRead bool) ([]RuntimeRecord, error) {
-	if s.validateFiles() && s.validateDir() == nil && validateDir(s.Dir) == nil {
+	if err := s.validateDir(); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(filepath.Clean(s.Dir)); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if s.validateFiles() && validateDir(s.Dir) == nil {
 		if records, err := s.scanValidated(prefix, true, failOnRead); err == nil {
 			return records, nil
 		}
@@ -428,10 +435,12 @@ func sortRuntimeRecords(records []RuntimeRecord) {
 }
 
 // CleanupDead removes runtime files whose filename PID matches the record PID
-// and whose process is no longer alive (see RuntimeProcessAlive). Records this
-// caller can't judge (see AGENTS.md), malformed files, and PID-mismatched files
-// are left in place for human inspection. An addressless record is also kept
-// while its filename PID is live.
+// and whose process is no longer alive (see RuntimeProcessAlive), along with
+// any private token file created by Publish in the runtime directory and
+// referenced solely by a removed record. Records this caller can't judge (see
+// AGENTS.md), malformed files, and PID-mismatched files are left in place for
+// human inspection. An addressless record is also kept while its filename PID
+// is live.
 func (s RuntimeStore) CleanupDead() (int, error) {
 	prefix, err := s.validatePrefix()
 	if err != nil {
@@ -441,13 +450,87 @@ func (s RuntimeStore) CleanupDead() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	cleanDir := filepath.Clean(s.Dir)
+	dirInfo, dirErr := os.Stat(cleanDir)
+	dead := make([]bool, len(records))
+	keptTokens := make(map[string]struct{})
+	for i, rec := range records {
+		if (rec.Address != "" || !ProcessAlive(rec.PID)) && !RuntimeProcessAlive(rec) {
+			dead[i] = true
+			continue
+		}
+		if base, ok := tokenBaseInDir(dirInfo, dirErr, rec.Metadata["token_path"]); ok {
+			keptTokens[base] = struct{}{}
+		}
+	}
 	removed := 0
-	for _, rec := range records {
-		if (rec.Address != "" || !ProcessAlive(rec.PID)) && !RuntimeProcessAlive(rec) && os.Remove(rec.SourcePath) == nil {
+	for i, rec := range records {
+		if !dead[i] {
+			continue
+		}
+		if rec.Metadata[publicationIDKey] != "" {
+			if err := s.removeDeadToken(prefix, cleanDir, dirInfo, dirErr, rec.Metadata["token_path"], keptTokens); err != nil {
+				continue
+			}
+		}
+		if removePublicationPath(rec.SourcePath) == nil {
 			removed++
 		}
 	}
 	return removed, nil
+}
+
+func tokenBaseInDir(dirInfo os.FileInfo, dirErr error, tokenPath string) (string, bool) {
+	if tokenPath == "" || dirErr != nil {
+		return "", false
+	}
+	cleanToken := filepath.Clean(tokenPath)
+	tokenDirInfo, err := os.Stat(filepath.Dir(cleanToken))
+	if err != nil || !os.SameFile(dirInfo, tokenDirInfo) {
+		return "", false
+	}
+	base := filepath.Base(cleanToken)
+	if base == "" || base == "." || base == ".." {
+		return "", false
+	}
+	return base, true
+}
+
+func (s RuntimeStore) removeDeadToken(
+	prefix, cleanDir string,
+	dirInfo os.FileInfo,
+	dirErr error,
+	tokenPath string,
+	keptTokens map[string]struct{},
+) error {
+	base, ok := tokenBaseInDir(dirInfo, dirErr, tokenPath)
+	if !ok {
+		return nil
+	}
+	if _, isRecord := pidFromName(prefix, base); isRecord {
+		return nil
+	}
+	if base == prefix+".lock" || base == prefix+".listen.lock" {
+		return nil
+	}
+	if _, kept := keptTokens[base]; kept {
+		return nil
+	}
+	target := filepath.Join(cleanDir, base)
+	info, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	if err := removePublicationPath(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 type recordFile struct {

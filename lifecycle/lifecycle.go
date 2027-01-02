@@ -162,7 +162,9 @@
 // the workers, and the store closes after every worker has returned.
 //
 // The process builds the graph and runs it until its context ends or a
-// component calls fx.Shutdowner.Shutdown:
+// component calls fx.Shutdowner.Shutdown (passing a non-zero fx.ExitCode causes
+// Run to return an *ExitError, or an *UnwindError wrapping it when stopping
+// also fails):
 //
 //	app, err := lifecycle.New(ctx, logger,
 //		fx.Provide(openStore, newServer, newWorkers),
@@ -237,6 +239,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -250,7 +253,7 @@ import (
 type App struct {
 	hooks *hooks
 	// shutdown is set once a component has requested shutdown.
-	shutdown    *latch
+	shutdown    *shutdownSignal
 	stopTimeout time.Duration
 	// running holds one token while hooks run, so no stop hook runs beside a
 	// start hook. It is a channel because a goroutine waiting on a channel is
@@ -288,7 +291,7 @@ type App struct {
 func New(ctx context.Context, logger *slog.Logger, opts ...fx.Option) (*App, error) {
 	a := &App{
 		hooks:    &hooks{},
-		shutdown: newLatch(),
+		shutdown: newShutdownSignal(),
 		stopping: newLatch(),
 		running:  make(chan struct{}, 1),
 	}
@@ -401,6 +404,18 @@ func (a *App) start(ctx context.Context) (*stopBudget, error) {
 	}
 }
 
+// ExitError reports that a component requested shutdown through fx.Shutdowner
+// with a non-zero fx.ExitCode. Run returns it after stopping the application,
+// or wraps it as the Cause of an *UnwindError when stopping also fails.
+type ExitError struct {
+	Code int
+}
+
+// Error returns a message naming the requested exit code.
+func (e *ExitError) Error() string {
+	return fmt.Sprintf("lifecycle: shutdown requested with exit code %d", e.Code)
+}
+
 // UnwindError is a failure whose unwinding failed too. New, Start, Run and
 // OneShot return one when the stop they run after a failure reports an error
 // or runs out of time. They return the failure as its own error value when
@@ -509,9 +524,14 @@ func (a *App) Done() <-chan struct{} { return a.shutdown.done }
 // component requests shutdown, or Stop is called. Run returns what the stop
 // hooks reported, also when another caller's Stop ran them.
 //
+// When a component requested shutdown with a non-zero fx.ExitCode, Run returns
+// an *ExitError with that code, or an *UnwindError with that *ExitError as
+// Cause when the stop hooks report an error too.
+//
 // A stop asked for before startup finishes cancels the context of the start
 // hook that is running. It is a clean exit, whatever that hook returns: Run
-// then returns only what the stop hooks reported.
+// then returns only what the stop hooks reported (plus any non-zero
+// fx.ExitCode).
 //
 // The exception is a start hook whose error matches ErrStopUnfinished. As in
 // Start, Run then runs no stop hook and returns an error that wraps the
@@ -539,9 +559,13 @@ func (a *App) Run(ctx context.Context) error {
 	stoppedEarly := startCtx.Err() != nil || a.shutdown.isSet() || a.stopping.isSet()
 	cancelStart()
 	if err != nil {
+		exitCode := a.shutdown.code()
 		unwindErr := a.unwind(ctx, budget)
+		if errors.Is(err, ErrStopUnfinished) {
+			return withExitCode(exitCode, unwindErr)
+		}
 		if stoppedEarly {
-			return unwindErr
+			return withExitCode(exitCode, unwindErr)
 		}
 		return afterStart(err, unwindErr)
 	}
@@ -551,7 +575,15 @@ func (a *App) Run(ctx context.Context) error {
 	case <-a.Done():
 	case <-a.stopping.done:
 	}
-	return a.unwind(ctx, budget)
+	exitCode := a.shutdown.code()
+	return withExitCode(exitCode, a.unwind(ctx, budget))
+}
+
+func withExitCode(code int, unwindErr error) error {
+	if code == 0 {
+		return unwindErr
+	}
+	return withUnwind(&ExitError{Code: code}, unwindErr)
 }
 
 // unwind stops the application within the fx stop timeout and within what
@@ -654,11 +686,63 @@ func (l *latch) isSet() bool {
 	}
 }
 
-// shutdowner is the fx.Shutdowner the components see.
-type shutdowner struct{ requested *latch }
+// shutdownSignal is a latch that also carries the exit code of the first
+// shutdown request. exitCode is written inside once.Do before done is closed,
+// so reading exitCode after observing done closed is race-free.
+type shutdownSignal struct {
+	once     sync.Once
+	done     chan struct{}
+	exitCode int
+}
 
-func (s shutdowner) Shutdown(...fx.ShutdownOption) error {
-	s.requested.set()
+func newShutdownSignal() *shutdownSignal {
+	return &shutdownSignal{done: make(chan struct{})}
+}
+
+func (s *shutdownSignal) set(code int) {
+	s.once.Do(func() {
+		s.exitCode = code
+		close(s.done)
+	})
+}
+
+func (s *shutdownSignal) isSet() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *shutdownSignal) code() int {
+	if !s.isSet() {
+		return 0
+	}
+	return s.exitCode
+}
+
+var exitCodeOptionType = reflect.TypeOf(fx.ExitCode(0))
+
+func shutdownExitCode(opts []fx.ShutdownOption) int {
+	code := 0
+	for _, opt := range opts {
+		if opt == nil || exitCodeOptionType == nil {
+			continue
+		}
+		val := reflect.ValueOf(opt)
+		if val.Type() == exitCodeOptionType && val.CanInt() {
+			code = int(val.Int())
+		}
+	}
+	return code
+}
+
+// shutdowner is the fx.Shutdowner the components see.
+type shutdowner struct{ requested *shutdownSignal }
+
+func (s shutdowner) Shutdown(opts ...fx.ShutdownOption) error {
+	s.requested.set(shutdownExitCode(opts))
 	return nil
 }
 

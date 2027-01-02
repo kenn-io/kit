@@ -13,3 +13,7 @@ func detachChild(cmd *exec.Cmd) {
 	}
 	cmd.SysProcAttr.Setsid = true
 }
+
+func defaultDetachedDir() string {
+	return "/"
+}

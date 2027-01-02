@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -275,4 +276,209 @@ func deadPID(t *testing.T) int {
 		t.Skipf("pid %d is alive on this host", pid)
 	}
 	return pid
+}
+
+func TestCleanupDeadRemovesDeadTokenAndProtectsUnsafeTargets(t *testing.T) {
+	t.Run("removes token of dead published daemon", func(t *testing.T) {
+		store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
+		pid := deadPID(t)
+		_, err := store.Publish(daemon.RuntimeRecord{
+			PID:     pid,
+			Network: daemon.NetworkTCP,
+			Address: "127.0.0.1:7474",
+		}, "secret-token")
+		require.NoError(t, err)
+
+		records, err := store.List()
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		tokenPath := records[0].Metadata["token_path"]
+		require.FileExists(t, tokenPath)
+
+		removed, err := store.CleanupDead()
+		require.NoError(t, err)
+		assert.Equal(t, 1, removed)
+		assert.NoFileExists(t, records[0].SourcePath)
+		assert.NoFileExists(t, tokenPath)
+	})
+
+	t.Run("keeps token referenced by live record", func(t *testing.T) {
+		store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
+		dead := deadPID(t)
+		_, err := store.Publish(daemon.RuntimeRecord{
+			PID:     dead,
+			Network: daemon.NetworkTCP,
+			Address: "127.0.0.1:7474",
+		}, "shared-token")
+		require.NoError(t, err)
+		records, err := store.List()
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		tokenPath := records[0].Metadata["token_path"]
+
+		liveRec := daemon.NewRuntimeRecord("tool", "v1", daemon.Endpoint{
+			Network: daemon.NetworkTCP,
+			Address: "127.0.0.1:7475",
+		})
+		liveRec.Metadata = map[string]string{"token_path": tokenPath}
+		_, err = store.Write(liveRec)
+		require.NoError(t, err)
+
+		removed, err := store.CleanupDead()
+		require.NoError(t, err)
+		assert.Equal(t, 1, removed)
+		assert.FileExists(t, tokenPath)
+	})
+
+	t.Run("keeps token of dead record written without Publish", func(t *testing.T) {
+		store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
+		sharedToken := filepath.Join(store.Dir, "auth-token")
+		require.NoError(t, os.WriteFile(sharedToken, []byte("long-lived"), 0o600))
+
+		pid := deadPID(t)
+		recPath, err := store.Write(daemon.RuntimeRecord{
+			PID:      pid,
+			Network:  daemon.NetworkTCP,
+			Address:  "127.0.0.1:7474",
+			Metadata: map[string]string{"token_path": sharedToken},
+		})
+		require.NoError(t, err)
+
+		removed, err := store.CleanupDead()
+		require.NoError(t, err)
+		assert.Equal(t, 1, removed)
+		assert.NoFileExists(t, recPath)
+		assert.FileExists(t, sharedToken)
+	})
+
+	t.Run("removes token spelled through symlinked parent dir", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink parent test requires POSIX symlinks")
+		}
+		base := t.TempDir()
+		realParent := filepath.Join(base, "real")
+		linkParent := filepath.Join(base, "link")
+		require.NoError(t, os.Mkdir(realParent, 0o700))
+		require.NoError(t, os.Symlink(realParent, linkParent))
+
+		pid := deadPID(t)
+		storeViaLink := daemon.RuntimeStore{Dir: filepath.Join(linkParent, "run"), Prefix: "tool"}
+		_, err := storeViaLink.Publish(daemon.RuntimeRecord{
+			PID:     pid,
+			Network: daemon.NetworkTCP,
+			Address: "127.0.0.1:7474",
+		}, "secret-token")
+		require.NoError(t, err)
+
+		storeViaReal := daemon.RuntimeStore{Dir: filepath.Join(realParent, "run"), Prefix: "tool"}
+		records, err := storeViaReal.List()
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		tokenFile := filepath.Join(storeViaReal.Dir, filepath.Base(records[0].Metadata["token_path"]))
+		require.FileExists(t, tokenFile)
+
+		removed, err := storeViaReal.CleanupDead()
+		require.NoError(t, err)
+		assert.Equal(t, 1, removed)
+		assert.NoFileExists(t, tokenFile)
+	})
+
+	t.Run("ignores token_path outside runtime dir or pointing to lock or symlink", func(t *testing.T) {
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		require.NoError(t, os.WriteFile(outside, []byte("keep"), 0o600))
+
+		store := daemon.RuntimeStore{Dir: t.TempDir(), Prefix: "tool"}
+		lockPath, err := store.LockPath()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(lockPath, nil, 0o600))
+
+		pid := deadPID(t)
+		_, err = store.Write(daemon.RuntimeRecord{
+			PID:      pid,
+			Network:  daemon.NetworkTCP,
+			Address:  "127.0.0.1:7474",
+			Metadata: map[string]string{"publication_id": "pub-1", "token_path": outside},
+		})
+		require.NoError(t, err)
+		_, err = store.Write(daemon.RuntimeRecord{
+			PID:      pid + 1,
+			Network:  daemon.NetworkTCP,
+			Address:  "127.0.0.1:7475",
+			Metadata: map[string]string{"publication_id": "pub-2", "token_path": lockPath},
+		})
+		require.NoError(t, err)
+
+		var linkPath string
+		if runtime.GOOS != "windows" {
+			linkPath = filepath.Join(store.Dir, "tool-token-link")
+			require.NoError(t, os.Symlink(outside, linkPath))
+			_, err = store.Write(daemon.RuntimeRecord{
+				PID:      pid + 2,
+				Network:  daemon.NetworkTCP,
+				Address:  "127.0.0.1:7476",
+				Metadata: map[string]string{"publication_id": "pub-3", "token_path": linkPath},
+			})
+			require.NoError(t, err)
+		}
+
+		removed, err := store.CleanupDead()
+		require.NoError(t, err)
+		if runtime.GOOS != "windows" {
+			assert.Equal(t, 3, removed)
+			_, lstatErr := os.Lstat(linkPath)
+			require.NoError(t, lstatErr, "symlink token_path must not be removed")
+		} else {
+			assert.Equal(t, 2, removed)
+		}
+		assert.FileExists(t, outside)
+		assert.FileExists(t, lockPath)
+	})
+}
+
+func TestReadOnlyDiscoveryDoesNotCreateMissingRuntimeDir(t *testing.T) {
+	t.Run("writable parent stays untouched", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "not-created")
+		store := daemon.RuntimeStore{Dir: missing}
+
+		records, err := store.List()
+		require.NoError(t, err)
+		assert.Empty(t, records)
+
+		_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{})
+		require.NoError(t, err)
+		assert.False(t, found)
+
+		_, _, found, err = (daemon.Manager{Store: store}).Find(t.Context())
+		require.NoError(t, err)
+		assert.False(t, found)
+
+		removed, err := store.CleanupDead()
+		require.NoError(t, err)
+		assert.Zero(t, removed)
+
+		_, err = os.Lstat(missing)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("read-only parent returns absent without error", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX read-only parent check requires non-root Unix")
+		}
+		parent := t.TempDir()
+		require.NoError(t, os.Chmod(parent, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+
+		store := daemon.RuntimeStore{Dir: filepath.Join(parent, "runtime")}
+		records, err := store.List()
+		require.NoError(t, err)
+		assert.Empty(t, records)
+
+		_, _, found, err := daemon.Discover(t.Context(), store, daemon.DiscoverOptions{})
+		require.NoError(t, err)
+		assert.False(t, found)
+
+		_, _, found, err = (daemon.Manager{Store: store}).Find(t.Context())
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
 }

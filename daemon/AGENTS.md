@@ -128,6 +128,20 @@ databases, command parsing, and shutdown policy belong to the caller.
   `ProcessIdentityUnknown`.
 - Auto-start goes through the caller-provided `StartFunc`; this package must not
   invent application launch commands.
+- `CleanupDead` removes dead runtime records along with any regular token file
+  directly inside the runtime directory created by `Publish` (marked by
+  `publication_id`) and not referenced by another kept record. It removes the
+  token before the record so a failed token deletion leaves the record for retry,
+  compares directories by file identity (`os.SameFile`), and never deletes
+  unmarked records' tokens, symlinks, lock files, runtime records, or paths
+  outside the runtime directory.
+- Read-only discovery (`RuntimeStore.List`, `Discover`, `Manager.Find`) and
+  `CleanupDead` treat a missing runtime directory as empty and never create it.
+- `Endpoint.HTTPClient` clones Go's default transport limits (including
+  `IdleConnTimeout` and `MaxIdleConns`) for both TCP and Unix endpoints.
+- `StartDetached` uses a neutral working directory (`/` on Unix, the system
+  drive root on Windows) when `Dir` is empty so a detached daemon does not hold
+  the caller's working directory open.
 - `StartDetached` reaps the child itself, so a caller cannot call `Wait`. A
   caller that needs to know the child died during startup uses `Exited`.
 - `StartupError` must read only from the caller's offset, so it can't report an

@@ -951,3 +951,139 @@ func TestFailedUnwindingIsReportedApartFromItsCause(t *testing.T) {
 		})
 	}
 }
+
+func TestRunReturnsExitErrorForNonZeroShutdownExitCode(t *testing.T) {
+	t.Run("non-zero exit code after startup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var stopped stopLog
+			var shutdown fx.Shutdowner
+			app, err := lifecycle.New(t.Context(), nil,
+				fx.Populate(&shutdown),
+				fx.Invoke(func(lc fx.Lifecycle) { lc.Append(stopped.hook("server")) }),
+			)
+			require.NoError(t, err)
+
+			done := make(chan error, 1)
+			go func() { done <- app.Run(t.Context()) }()
+			synctest.Wait()
+
+			require.NoError(t, shutdown.Shutdown(fx.ExitCode(2)))
+			// A second shutdown request must not overwrite the first exit code.
+			require.NoError(t, shutdown.Shutdown(fx.ExitCode(5)))
+
+			err = <-done
+			exitErr, ok := errors.AsType[*lifecycle.ExitError](err)
+			require.True(t, ok, "expected *lifecycle.ExitError, got %v", err)
+			require.Equal(t, 2, exitErr.Code)
+			require.Equal(t, stopLog{"server"}, stopped)
+		})
+	})
+
+	t.Run("zero exit code returns nil", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var shutdown fx.Shutdowner
+			app, err := lifecycle.New(t.Context(), nil, fx.Populate(&shutdown))
+			require.NoError(t, err)
+
+			done := make(chan error, 1)
+			go func() { done <- app.Run(t.Context()) }()
+			synctest.Wait()
+
+			require.NoError(t, shutdown.Shutdown(fx.ExitCode(0)))
+			require.NoError(t, <-done)
+		})
+	})
+
+	t.Run("last exit code option in one call wins", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var shutdown fx.Shutdowner
+			app, err := lifecycle.New(t.Context(), nil, fx.Populate(&shutdown))
+			require.NoError(t, err)
+
+			done := make(chan error, 1)
+			go func() { done <- app.Run(t.Context()) }()
+			synctest.Wait()
+
+			require.NoError(t, shutdown.Shutdown(fx.ExitCode(1), fx.ExitCode(3)))
+			exitErr, ok := errors.AsType[*lifecycle.ExitError](<-done)
+			require.True(t, ok)
+			require.Equal(t, 3, exitErr.Code)
+		})
+	})
+
+	t.Run("non-zero exit code during startup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var stopped stopLog
+			ranSecond := false
+			app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle, shutdown fx.Shutdowner) {
+				lc.Append(stopped.hook("store"))
+				lc.Append(fx.Hook{OnStart: func(context.Context) error {
+					return shutdown.Shutdown(fx.ExitCode(4))
+				}})
+				lc.Append(fx.Hook{OnStart: func(context.Context) error {
+					ranSecond = true
+					return nil
+				}})
+			}))
+			require.NoError(t, err)
+
+			err = app.Run(t.Context())
+			exitErr, ok := errors.AsType[*lifecycle.ExitError](err)
+			require.True(t, ok, "expected *lifecycle.ExitError, got %v", err)
+			require.Equal(t, 4, exitErr.Code)
+			require.False(t, ranSecond)
+			require.Equal(t, stopLog{"store"}, stopped)
+		})
+	})
+
+	t.Run("stop hook failure wraps ExitError in UnwindError", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			closeErr := errors.New("close store: disk full")
+			var shutdown fx.Shutdowner
+			app, err := lifecycle.New(t.Context(), nil,
+				fx.Populate(&shutdown),
+				fx.Invoke(func(lc fx.Lifecycle) {
+					lc.Append(fx.StopHook(func() error { return closeErr }))
+				}),
+			)
+			require.NoError(t, err)
+
+			done := make(chan error, 1)
+			go func() { done <- app.Run(t.Context()) }()
+			synctest.Wait()
+
+			require.NoError(t, shutdown.Shutdown(fx.ExitCode(7)))
+			err = <-done
+			unwound, ok := errors.AsType[*lifecycle.UnwindError](err)
+			require.True(t, ok, "expected *lifecycle.UnwindError, got %v", err)
+			exitErr, ok := errors.AsType[*lifecycle.ExitError](unwound.Cause)
+			require.True(t, ok, "expected Cause to be *lifecycle.ExitError, got %v", unwound.Cause)
+			require.Equal(t, 7, exitErr.Code)
+			require.ErrorIs(t, unwound.Unwind, closeErr)
+			require.ErrorIs(t, err, closeErr)
+		})
+	})
+
+	t.Run("start hook returning ErrStopUnfinished after non-zero Shutdown keeps both", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var stopped stopLog
+			app, err := lifecycle.New(t.Context(), nil, fx.Invoke(func(lc fx.Lifecycle, shutdown fx.Shutdowner) {
+				lc.Append(stopped.hook("store"))
+				lc.Append(fx.Hook{OnStart: func(context.Context) error {
+					if err := shutdown.Shutdown(fx.ExitCode(6)); err != nil {
+						return err
+					}
+					return lifecycle.ErrStopUnfinished
+				}})
+			}))
+			require.NoError(t, err)
+
+			err = app.Run(t.Context())
+			require.ErrorIs(t, err, lifecycle.ErrStopUnfinished)
+			exitErr, ok := errors.AsType[*lifecycle.ExitError](err)
+			require.True(t, ok, "expected *lifecycle.ExitError, got %v", err)
+			require.Equal(t, 6, exitErr.Code)
+			require.Empty(t, stopped, "stop hooks must not run after ErrStopUnfinished")
+		})
+	})
+}

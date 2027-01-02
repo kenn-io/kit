@@ -276,7 +276,9 @@ type HTTPClientOptions struct {
 
 // HTTPClient returns a client configured to dial the endpoint. It refuses HTTP
 // redirects so requests cannot be sent to a different host. It also refuses a
-// Unix socket in a folder where another user could have placed it.
+// Unix socket in a folder where another user could have placed it. Both TCP
+// and Unix transports inherit Go's default idle connection limits so short-lived
+// clients do not accumulate idle connections.
 func (e Endpoint) HTTPClient(opts HTTPClientOptions) *http.Client {
 	client := &http.Client{
 		Timeout: opts.Timeout,
@@ -284,33 +286,35 @@ func (e Endpoint) HTTPClient(opts HTTPClientOptions) *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
-	if e.IsUnix() {
-		client.Transport = &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				// Split keeps a link before "..", which Dir would resolve wrongly.
-				folder, _ := filepath.Split(e.Address)
-				if err := safefileio.ValidateTrustedDir(cmp.Or(folder, ".")); err != nil {
-					return nil, fmt.Errorf("daemon socket folder: %w", err)
-				}
-				return (&net.Dialer{}).DialContext(ctx, NetworkUnix, e.Address)
-			},
-			DisableKeepAlives:     opts.DisableKeepAlives,
-			Proxy:                 nil,
-			ResponseHeaderTimeout: opts.ResponseHeaderTimeout,
-		}
-		return client
-	}
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		client.Transport = &http.Transport{Proxy: nil}
-		return client
-	}
-	transport := base.Clone()
+	transport := cloneBaseTransport()
 	transport.Proxy = nil
 	transport.ResponseHeaderTimeout = opts.ResponseHeaderTimeout
 	transport.DisableKeepAlives = opts.DisableKeepAlives
+	if e.IsUnix() {
+		transport.DialTLSContext = nil
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			// Split keeps a link before "..", which Dir would resolve wrongly.
+			folder, _ := filepath.Split(e.Address)
+			if err := safefileio.ValidateTrustedDir(cmp.Or(folder, ".")); err != nil {
+				return nil, fmt.Errorf("daemon socket folder: %w", err)
+			}
+			return (&net.Dialer{}).DialContext(ctx, NetworkUnix, e.Address)
+		}
+	}
 	client.Transport = transport
 	return client
+}
+
+func cloneBaseTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return &http.Transport{
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 }
 
 // DefaultSocketPath returns a per-user socket path under XDG_RUNTIME_DIR when
