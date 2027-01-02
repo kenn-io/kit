@@ -3,6 +3,7 @@
 package processtree
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -24,6 +25,10 @@ func init() {
 		if err := child.Start(); err != nil {
 			os.Exit(2)
 		}
+		// Report the child we started instead of inferring it from other processes.
+		if _, err := fmt.Fprintln(os.Stdout, child.Process.Pid); err != nil {
+			os.Exit(2)
+		}
 		go func() {
 			if child.Wait() != nil {
 				os.Exit(1)
@@ -35,7 +40,9 @@ func init() {
 func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	h := newHelpers(t)
 	cmd := command(t.Context(), h, grandparentRole)
-	cmd.Stdout = nil // Wait must return while the helper lives.
+	cmd.Stdout = nil // The child does not inherit this pipe, so Wait can return.
+	output, err := cmd.StdoutPipe()
+	require.NoError(t, err)
 	require.NoError(t, cmd.Start())
 	defer func() {
 		if cmd.ProcessState == nil {
@@ -44,35 +51,30 @@ func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 		}
 	}()
 	peers := h.accept(t, 3)
+	var middlePID uint32
+	_, err = fmt.Fscan(output, &middlePID)
+	require.NoError(t, err)
 
 	children, err := snapshotProcesses()
 	require.NoError(t, err)
 	rootPID := uint32(cmd.Process.Pid)
 	var rootCreated int64
-	var self windowsProcess
 	for _, siblings := range children {
 		for _, process := range siblings {
-			switch process.pid {
-			case rootPID:
+			if process.pid == rootPID {
 				rootCreated = process.created
-			case uint32(os.Getpid()):
-				self = process
 			}
 		}
 	}
 	require.NotZero(t, rootCreated)
-	require.NotZero(t, self.created)
-	// A process from an earlier owner of the root's PID can retain that parent ID.
-	children[rootPID] = append(children[rootPID], self)
-	// The root can also have a console host, which has no children.
-	var intermediates []windowsProcess
+	var middle windowsProcess
 	for _, child := range children[rootPID] {
-		if child.created >= rootCreated && len(children[child.pid]) > 0 {
-			intermediates = append(intermediates, child)
+		if child.pid == middlePID {
+			middle = child
+			break
 		}
 	}
-	require.Len(t, intermediates, 1)
-	middle := intermediates[0]
+	require.NotZero(t, middle.created, "the reported child must be in the snapshot")
 	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, middle.pid)
 	require.NoError(t, err)
 	defer func() {
@@ -94,4 +96,27 @@ func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	peers[helperRole].requireRunning(t)
 	require.NoError(t, killChildren(rootPID, rootCreated, children))
 	peers[helperRole].requireGone(t)
+}
+
+func TestKillChildrenSkipsProcessOlderThanParent(t *testing.T) {
+	// Windows gives out multiples of 4 from the low end as process IDs, and none of
+	// these creation times can match a live process, so nothing can be killed.
+	const (
+		root uint32 = 0xfffffff0 - 4*iota
+		stale
+		current
+		staleChild
+		currentChild
+	)
+	children := map[uint32][]windowsProcess{
+		// A process from an earlier owner of the root's PID can retain that parent ID.
+		root:    {{pid: stale, created: 99}, {pid: current, created: 100}},
+		stale:   {{pid: staleChild, created: 101}},
+		current: {{pid: currentChild, created: 100}},
+	}
+	require.NoError(t, killChildren(root, 100, children))
+	// The walk removes each process it visits, so only the stale branch remains.
+	require.Equal(t, map[uint32][]windowsProcess{
+		stale: {{pid: staleChild, created: 101}},
+	}, children)
 }
