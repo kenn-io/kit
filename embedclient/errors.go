@@ -18,7 +18,6 @@ import (
 // ErrInvalidVector reports that the provider returned a vector that failed
 // validation: wrong width, a null or non-finite component, or a zero norm.
 // A *VectorError identifies the input when the provider returned a vector.
-// A provider that failed to serialize a non-finite value may only report a 500.
 var ErrInvalidVector = errors.New("embed vector is invalid")
 
 // ErrResponseTooLarge reports a response body above Transport.MaxResponseBytes.
@@ -118,9 +117,9 @@ func (r Reason) String() string {
 	}
 }
 
-// APIError reports a non-2xx response or a repeated invalid vector on success.
-// StatusCode records the actual HTTP status. The provider body is read only
-// to classify the error and is never kept or echoed.
+// APIError is a non-2xx embedding response, or a repeated invalid vector in
+// any successful one, with StatusCode 200. Reason classifies it; the
+// provider body is read only to classify and is never kept or echoed.
 // Message holds guidance for selected errors from a Kit service.
 type APIError struct {
 	StatusCode int
@@ -162,8 +161,10 @@ func (e *APIError) Is(target error) bool {
 	return target == embedmodel.ErrUnsupportedContent && e.Reason == ReasonUnsupportedContent
 }
 
-// InputRejected reports a length or policy refusal, or repeated invalid
-// vectors for this input while the model can embed other text.
+// InputRejected reports that the endpoint refused this input itself: it is
+// too long, refused by policy, or repeatedly gets an invalid vector.
+// The same input will fail again, and other inputs may succeed. A 400 Kit cannot attribute to the input is not an input
+// rejection.
 func (e *APIError) InputRejected() bool {
 	return e.Reason == ReasonInputTooLong || e.Reason == ReasonContentPolicy || e.Reason == ReasonInputFailed
 }

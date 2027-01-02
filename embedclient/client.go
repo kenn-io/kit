@@ -234,7 +234,7 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.splitBatch(ctx, inputs, limit)
 	}
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
-	if !isRecoveryError && errors.Is(err, ErrInvalidVector) && ctx.Err() == nil {
+	if !isRecoveryError && errors.Is(err, ErrInvalidVector) {
 		return c.retryInvalid(ctx, inputs, err)
 	}
 	_, requestLimited := errors.AsType[*requestLimitError](err)
@@ -260,10 +260,7 @@ func (c *Client) retryInvalid(ctx context.Context, inputs []encoded, cause error
 		return nil, publicError(err)
 	}
 	vectors, err := c.post(ctx, inputs)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if !errors.Is(err, ErrInvalidVector) {
+	if ctx.Err() != nil || !errors.Is(err, ErrInvalidVector) {
 		return vectors, publicError(err)
 	}
 	if api, ok := errors.AsType[*APIError](err); ok {

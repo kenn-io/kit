@@ -34,7 +34,7 @@
   Kit cannot attribute to the input is `ReasonUnknown` or
   `ReasonInvalidRequest`, so a misconfigured endpoint never looks like a bad
   document. A 401 or 403 is `CredentialsRejected` unless the reason is
-  `ReasonInvalidRequest`; neither case is a reason to skip one document. Retry 408, 429, and 5xx unless they reject the input.
+  `ReasonInvalidRequest`; neither case is a reason to skip one document. 408, 429, and 5xx are `Retryable`.
   `CredentialsRejected` and `Retryable` read the status and the reason, so
   they also classify upstream credential failures reported through Kit.
 - A transport failure is a `*TransportError`, including a failure while
