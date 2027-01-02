@@ -983,6 +983,61 @@ func TestTeardownHookReceivesRegisteredUnicodePathAndBranch(t *testing.T) {
 	assert.Equal(t, string(setupRecorded), string(teardownRecorded))
 }
 
+func TestSetupAndTeardownHooksMatchThroughUnicodeNormalizedSymlink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX symlinks and hook scripts")
+	}
+	repo := initLifecycleRepo(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	nfcParent := filepath.Join(base, "cr\u00e8me")
+	nfdParent := filepath.Join(base, "cre\u0300me")
+	require.NoError(t, os.MkdirAll(nfcParent, 0o700))
+	if err := os.Symlink(nfcParent, nfdParent); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			t.Skip("filesystem collapses NFC and NFD directory names")
+		}
+		require.NoError(t, err)
+	}
+
+	setupOut := filepath.Join(t.TempDir(), "setup.out")
+	teardownOut := filepath.Join(t.TempDir(), "teardown.out")
+	setupScript := filepath.Join(repo, "setup.sh")
+	teardownScript := filepath.Join(repo, "teardown.sh")
+	data, err := os.ReadFile(writeHookScript(t, t.TempDir(), setupOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(setupScript, data))
+	data, err = os.ReadFile(writeHookScript(t, t.TempDir(), teardownOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(teardownScript, data))
+
+	wtPath := filepath.Join(nfdParent, "wt")
+	_, err = CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		Path:        wtPath,
+		Branch:      "feat/unicode-symlink-hook",
+		SetupScript: "setup.sh",
+	})
+	require.NoError(t, err)
+
+	_, err = RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:    repo,
+		Path:           wtPath,
+		Branch:         "feat/unicode-symlink-hook",
+		RemoveBranch:   true,
+		TeardownScript: "teardown.sh",
+	})
+	require.NoError(t, err)
+
+	setupRecorded, err := os.ReadFile(setupOut)
+	require.NoError(t, err)
+	teardownRecorded, err := os.ReadFile(teardownOut)
+	require.NoError(t, err)
+	assert.Equal(t, string(setupRecorded), string(teardownRecorded))
+}
+
 func TestRemoveWorktreeRefusesDistinctNFDBranchWithPrecompose(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("macOS Git precomposes branch names so distinct NFC and NFD refs cannot coexist")

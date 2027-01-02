@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -173,38 +174,47 @@ func windowsHomeAvailable(ctx context.Context, env []string) (available, applica
 // read reuses include-free scopes while their root bytes stay unchanged;
 // includes always run Git.
 func (c *safeDirectoryCache) read(ctx context.Context, env []string, dir string) []string {
+	dirs, _ := c.readWithError(ctx, env, dir)
+	return dirs
+}
+
+func (c *safeDirectoryCache) readWithError(ctx context.Context, env []string, dir string) ([]string, error) {
 	if c == nil || !configPathsReusable(env) {
-		return readSafeDirectories(ctx, env, dir)
+		return readSafeDirectoriesWithError(ctx, env, dir)
 	}
 	c.mu.Lock()
 	previous := c.current
 	c.mu.Unlock()
 	observed, ok := observeTrust(ctx, env, previous)
 	if !ok {
-		return readSafeDirectories(ctx, env, dir)
+		return readSafeDirectoriesWithError(ctx, env, dir)
 	}
 	next := &safeDirectorySnapshot{identity: observed.identity, executable: observed.executable}
 	var values []string
+	var err error
 	if previous == nil {
-		values = readSafeDirectories(ctx, env, dir)
+		values, err = readSafeDirectoriesWithError(ctx, env, dir)
 	} else {
 		next.scopes, values, ok = reuseSafeDirectoryScopes(ctx, env, dir, observed, previous)
 		if !ok {
-			return readSafeDirectories(ctx, env, dir)
+			return readSafeDirectoriesWithError(ctx, env, dir)
 		}
 	}
 	if ctx.Err() != nil {
-		return nil
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
 	}
 	if !observed.homeUnchanged(ctx, env) {
-		return readSafeDirectories(ctx, env, dir)
+		return readSafeDirectoriesWithError(ctx, env, dir)
 	}
 	c.mu.Lock()
 	if c.current == previous && ctx.Err() == nil {
 		c.current = next
 	}
 	c.mu.Unlock()
-	return values
+	return values, nil
 }
 
 // reuseSafeDirectoryScopes reads every scope through the previous snapshot. It
@@ -529,7 +539,16 @@ func readSafeDirectoryFiles(
 		if len(existing) < 2 || checkCtx.Err() != nil {
 			return
 		}
-		wrap, err := os.CreateTemp("", "kit-gitconfig-*")
+		tmpDir := os.TempDir()
+		if !filepath.IsAbs(tmpDir) {
+			absTmpDir, absErr := anchorRawPath("", tmpDir)
+			if absErr != nil {
+				readErr = absErr
+				return
+			}
+			tmpDir = absTmpDir
+		}
+		wrap, err := os.CreateTemp(tmpDir, "kit-gitconfig-*")
 		if err != nil {
 			readErr = err
 			return
@@ -544,14 +563,6 @@ func readSafeDirectoryFiles(
 		}()
 		if checkCtx.Err() != nil {
 			return
-		}
-		if !filepath.IsAbs(createdPath) {
-			absPath, absErr := anchorRawPath("", createdPath)
-			if absErr != nil {
-				readErr = absErr
-				return
-			}
-			createdPath = absPath
 		}
 		var buf strings.Builder
 		buf.WriteString("[include]\n")
@@ -580,19 +591,21 @@ func readSafeDirectoryFiles(
 		if checkCtx.Err() != nil {
 			return
 		}
-		cmd := gitCommand(checkCtx, true,
-			"config", "--file", createdPath, "--includes", "--show-origin", "-z", "--get-regexp", safeDirectoryKeys)
+		wrapperArgs := []string{
+			"config", "--file", createdPath, "--includes", "--show-origin", "-z", "--get-regexp", safeDirectoryKeys,
+		}
+		cmd := gitCommand(checkCtx, true, wrapperArgs...)
 		cmd.Env, cmd.Dir = env, dir
 		cmdOut, err := cmd.Output()
 		if err != nil {
-			readErr = &GitError{Err: err}
+			readErr = newSafeDirectoryGitError(dir, wrapperArgs, err)
 			return
 		}
 		out = cmdOut
 	}) {
 		return nil, false, errFilesystemAbandoned
 	}
-	if readErr != nil && !IsExitCode(readErr, 1) {
+	if readErr != nil {
 		return fail(readErr)
 	}
 	if len(existing) == 0 {
@@ -606,6 +619,9 @@ func readSafeDirectoryFiles(
 		}
 		entries, includes := decodeSafeDirectoryOutput(out)
 		return entries, includes, nil
+	}
+	if len(out) == 0 {
+		return fail(errors.New("combined global git config returned empty output"))
 	}
 	entries, includes := decodeSafeDirectoryOriginOutput(out, wrapPath, wrapResolved)
 	return entries, includes, nil
@@ -696,9 +712,25 @@ func safeDirectoryOutput(
 	cmd.Env, cmd.Dir = env, dir
 	out, err := cmd.Output()
 	if err != nil {
-		return out, &GitError{Err: err}
+		return out, newSafeDirectoryGitError(dir, args, err)
 	}
 	return out, nil
+}
+
+func newSafeDirectoryGitError(dir string, args []string, err error) *GitError {
+	var stderr string
+	var state *os.ProcessState
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		stderr = strings.TrimSpace(string(exitErr.Stderr))
+		state = exitErr.ProcessState
+	}
+	return &GitError{
+		Dir:          dir,
+		Args:         append([]string(nil), args...),
+		Stderr:       stderr,
+		Err:          err,
+		processState: state,
+	}
 }
 
 func readSafeDirectorySnapshot(
