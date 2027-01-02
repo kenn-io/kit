@@ -885,6 +885,370 @@ func TestPathsEqualForGOOSHonorsWindowsCasing(t *testing.T) {
 	))
 }
 
+func TestSameMissingWorktreePathHandlesDarwinNormalization(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	nfc := filepath.Join(base, "cr\u00e8me")
+	nfd := filepath.Join(base, "cre\u0300me")
+	assert.True(t, sameMissingWorktreePath(nfc, nfd, "darwin"))
+	assert.False(t, sameMissingWorktreePath(nfc, nfd, "linux"))
+}
+
+func TestRemoveWorktreeMatchesPrecomposedBranchName(t *testing.T) {
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+
+	dest := filepath.Join(t.TempDir(), "wt-accent")
+	res, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		Branch:      nfcBranch,
+		Path:        dest,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, nfcBranch, res.Branch)
+
+	// Removing using the NFD spelling succeeds and deletes the NFC branch.
+	rmRes, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:  repo,
+		Path:         dest,
+		Branch:       nfdBranch,
+		RemoveBranch: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, rmRes.CheckoutRemoved)
+	assert.True(t, rmRes.RegistrationRemoved)
+	assert.Equal(t, []string{nfcBranch}, rmRes.BranchesRemoved)
+	assert.False(t, branchExistsInRepo(t, repo, nfcBranch))
+}
+
+func TestTeardownHookReceivesRegisteredUnicodePathAndBranch(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX hook script")
+	}
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	nfcPath := filepath.Join(base, "cr\u00e8me")
+	nfdPath := filepath.Join(base, "cre\u0300me")
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+
+	setupOut := filepath.Join(t.TempDir(), "setup.out")
+	teardownOut := filepath.Join(t.TempDir(), "teardown.out")
+	setupScript := filepath.Join(repo, "setup.sh")
+	teardownScript := filepath.Join(repo, "teardown.sh")
+	data, err := os.ReadFile(writeHookScript(t, t.TempDir(), setupOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(setupScript, data))
+	data, err = os.ReadFile(writeHookScript(t, t.TempDir(), teardownOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(teardownScript, data))
+
+	_, err = CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		Path:        nfcPath,
+		Branch:      nfcBranch,
+		SetupScript: "setup.sh",
+	})
+	require.NoError(t, err)
+
+	// On filesystems where NFC and NFD paths alias (macOS APFS/HFS+), pass the
+	// NFD path as well as the NFD branch; on byte-exact filesystems, pass the
+	// registered path with the NFD branch and assert registeredHookPath directly.
+	removePath := nfcPath
+	if _, statErr := os.Stat(nfdPath); statErr == nil {
+		removePath = nfdPath
+	}
+	assert.Equal(t, nfcPath, registeredHookPath(nfdPath, nfcPath))
+
+	_, err = RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:    repo,
+		Path:           removePath,
+		Branch:         nfdBranch,
+		RemoveBranch:   true,
+		TeardownScript: "teardown.sh",
+	})
+	require.NoError(t, err)
+
+	setupRecorded, err := os.ReadFile(setupOut)
+	require.NoError(t, err)
+	teardownRecorded, err := os.ReadFile(teardownOut)
+	require.NoError(t, err)
+	assert.Equal(t, string(setupRecorded), string(teardownRecorded))
+}
+
+func TestSetupAndTeardownHooksMatchThroughUnicodeNormalizedSymlink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX symlinks and hook scripts")
+	}
+	repo := initLifecycleRepo(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	nfcParent := filepath.Join(base, "cr\u00e8me")
+	nfdParent := filepath.Join(base, "cre\u0300me")
+	require.NoError(t, os.MkdirAll(nfcParent, 0o700))
+	if err := os.Symlink(nfcParent, nfdParent); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			t.Skip("filesystem collapses NFC and NFD directory names")
+		}
+		require.NoError(t, err)
+	}
+
+	setupOut := filepath.Join(t.TempDir(), "setup.out")
+	teardownOut := filepath.Join(t.TempDir(), "teardown.out")
+	setupScript := filepath.Join(repo, "setup.sh")
+	teardownScript := filepath.Join(repo, "teardown.sh")
+	data, err := os.ReadFile(writeHookScript(t, t.TempDir(), setupOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(setupScript, data))
+	data, err = os.ReadFile(writeHookScript(t, t.TempDir(), teardownOut, 0))
+	require.NoError(t, err)
+	require.NoError(t, writeExecutableFixtureFile(teardownScript, data))
+
+	wtPath := filepath.Join(nfdParent, "wt")
+	_, err = CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		Path:        wtPath,
+		Branch:      "feat/unicode-symlink-hook",
+		SetupScript: "setup.sh",
+	})
+	require.NoError(t, err)
+
+	_, err = RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:    repo,
+		Path:           wtPath,
+		Branch:         "feat/unicode-symlink-hook",
+		RemoveBranch:   true,
+		TeardownScript: "teardown.sh",
+	})
+	require.NoError(t, err)
+
+	setupRecorded, err := os.ReadFile(setupOut)
+	require.NoError(t, err)
+	teardownRecorded, err := os.ReadFile(teardownOut)
+	require.NoError(t, err)
+	assert.Equal(t, string(setupRecorded), string(teardownRecorded))
+}
+
+func TestRemoveWorktreeRefusesDistinctNFDBranchWithPrecompose(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS Git precomposes branch names so distinct NFC and NFD refs cannot coexist")
+	}
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+
+	// Create two distinct refs at different commits: NFC checked out, NFD not checked out.
+	dest := filepath.Join(t.TempDir(), "wt-nfc")
+	lifecycleGit(t, repo, "worktree", "add", "-b", nfcBranch, dest)
+	lifecycleGit(t, repo, "branch", nfdBranch)
+
+	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:  repo,
+		Path:         dest,
+		Branch:       nfdBranch,
+		RemoveBranch: true,
+	})
+	require.ErrorContains(t, err, "branch changed")
+	assert.DirExists(t, dest)
+	assert.True(t, branchExistsInRepo(t, repo, nfcBranch))
+	assert.True(t, branchExistsInRepo(t, repo, nfdBranch))
+
+	// A mixed Unicode spelling must not match an NFD worktree either.
+	nfdTwo := "fix/a\u0301-e\u0301"
+	mixedTwo := "fix/\u00e1-e\u0301"
+	destNFD := filepath.Join(t.TempDir(), "wt-nfd-two")
+	lifecycleGit(t, repo, "worktree", "add", "-b", nfdTwo, destNFD)
+	_, err = RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:  repo,
+		Path:         destNFD,
+		Branch:       mixedTwo,
+		RemoveBranch: true,
+	})
+	require.ErrorContains(t, err, "branch changed")
+	assert.DirExists(t, destNFD)
+	assert.True(t, branchExistsInRepo(t, repo, nfdTwo))
+}
+
+func TestRemoveWorktreePreservesTrailingNonbreakingSpaceInBranch(t *testing.T) {
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+	nbspBranch := nfcBranch + "\u00a0"
+
+	// Create the separate unmerged NFC branch, then check out the NBSP-suffixed
+	// branch in the linked worktree.
+	lifecycleGit(t, repo, "branch", nfcBranch)
+	dest := filepath.Join(t.TempDir(), "wt-nbsp")
+	lifecycleGit(t, repo, "worktree", "add", "-b", nbspBranch, dest)
+
+	_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:  repo,
+		Path:         dest,
+		Branch:       nfdBranch,
+		RemoveBranch: true,
+	})
+	require.ErrorContains(t, err, "branch changed")
+	assert.DirExists(t, dest)
+	assert.True(t, branchExistsInRepo(t, repo, nfcBranch), "distinct NFC branch must not be deleted")
+	assert.True(t, branchExistsInRepo(t, repo, nbspBranch), "NBSP-suffixed branch must remain intact")
+}
+
+func TestCreateWorktreeTrimsTrailingNonbreakingSpaceInBranch(t *testing.T) {
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	baseDir := t.TempDir()
+
+	res, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		BaseDir:     baseDir,
+		Branch:      "feature\u00a0",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "feature", res.Branch)
+	assert.True(t, branchExistsInRepo(t, repo, "feature"))
+	assert.False(t, branchExistsInRepo(t, repo, "feature\u00a0"))
+
+	_, err = RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+		ProjectRoot:  repo,
+		Path:         res.Path,
+		Branch:       "feature\u00a0",
+		RemoveBranch: true,
+	})
+	require.NoError(t, err)
+	assert.NoDirExists(t, res.Path)
+	assert.False(t, branchExistsInRepo(t, repo, "feature"))
+
+	// An externally created branch ending in U+00A0 must not make setUpstream
+	// alter tracking on the non-NBSP branch.
+	lifecycleGit(t, repo, "branch", "feature")
+	lifecycleGit(t, repo, "config", "branch.feature.remote", "origin")
+	lifecycleGit(t, repo, "config", "branch.feature.merge", "refs/heads/keep")
+	nbspDest := filepath.Join(t.TempDir(), "wt-nbsp")
+	lifecycleGit(t, repo, "worktree", "add", "-b", "feature\u00a0", nbspDest)
+
+	exec := newLifecycleExecution(lifecycleRunner(t.Context()), nil, nil)
+	require.NoError(t, exec.setUpstream(t.Context(), repo, nbspDest, UpstreamPolicy{Action: UpstreamClear}))
+	assert.Equal(t, "origin", strings.TrimSpace(lifecycleGit(t, repo, "config", "--get", "branch.feature.remote")))
+	assert.Equal(t, "refs/heads/keep", strings.TrimSpace(lifecycleGit(t, repo, "config", "--get", "branch.feature.merge")))
+}
+
+func TestRemoveWorktreeRejectsTeardownBranchSwitchToNFDOrNFC(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		t.Skip("requires distinct NFC and NFD refs and POSIX hook script")
+	}
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+
+	t.Run("NFC to NFD", func(t *testing.T) {
+		t.Parallel()
+		repo := initLifecycleRepo(t)
+		lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+		dest := filepath.Join(t.TempDir(), "wt-nfc")
+		lifecycleGit(t, repo, "worktree", "add", "-b", nfcBranch, dest)
+		require.NoError(t, os.WriteFile(filepath.Join(dest, "unmerged.txt"), []byte("keep\n"), 0o644))
+		lifecycleGit(t, dest, "add", "unmerged.txt")
+		lifecycleGit(t, dest, "commit", "-qm", "unmerged work")
+
+		hook := filepath.Join(repo, "teardown.sh")
+		require.NoError(t, writeExecutableFixtureFile(hook, []byte("#!/bin/sh\ngit checkout -qb "+nfdBranch+"\n")))
+
+		_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+			ProjectRoot:    repo,
+			Path:           dest,
+			Branch:         nfcBranch,
+			RemoveBranch:   true,
+			TeardownScript: hook,
+		})
+		require.ErrorContains(t, err, "branch changed")
+		assert.DirExists(t, dest)
+		assert.True(t, branchExistsInRepo(t, repo, nfcBranch), "original NFC branch must not be deleted")
+	})
+
+	t.Run("NFD to NFC", func(t *testing.T) {
+		t.Parallel()
+		repo := initLifecycleRepo(t)
+		lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+		dest := filepath.Join(t.TempDir(), "wt-nfd")
+		lifecycleGit(t, repo, "worktree", "add", "-b", nfdBranch, dest)
+
+		hook := filepath.Join(repo, "teardown.sh")
+		script := "#!/bin/sh\ngit checkout -qb " + nfcBranch + "\ngit update-ref -d refs/heads/" + nfdBranch + "\n"
+		require.NoError(t, writeExecutableFixtureFile(hook, []byte(script)))
+
+		_, err := RemoveWorktreeFromDisk(t.Context(), RemoveWorktreeOptions{
+			ProjectRoot:    repo,
+			Path:           dest,
+			Branch:         nfdBranch,
+			RemoveBranch:   true,
+			TeardownScript: hook,
+		})
+		require.ErrorContains(t, err, "branch changed")
+		assert.DirExists(t, dest)
+		assert.True(t, branchExistsInRepo(t, repo, nfcBranch), "newly switched NFC branch must not be deleted")
+	})
+}
+
+func TestCreateWorktreeRollbackDoesNotDeletePreexistingNFCBranchWhenHookSwitchesHead(t *testing.T) {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		t.Skip("requires distinct NFC and NFD refs and POSIX hook script")
+	}
+	t.Parallel()
+	repo := initLifecycleRepo(t)
+	lifecycleGit(t, repo, "config", "core.precomposeunicode", "true")
+	nfcBranch := "fix/cr\u00e8me"
+	nfdBranch := "fix/cre\u0300me"
+	lifecycleGit(t, repo, "branch", nfcBranch)
+
+	hooksDir := filepath.Join(repo, ".git", "hooks")
+	hookScript := "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/" + nfcBranch + "\n"
+	require.NoError(t, writeExecutableFixtureFile(filepath.Join(hooksDir, "post-checkout"), []byte(hookScript)))
+
+	dest := filepath.Join(t.TempDir(), "wt-hook")
+	res, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo,
+		Branch:      nfdBranch,
+		Path:        dest,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, nfdBranch, res.Branch)
+
+	_, rbErr := res.Rollback(t.Context())
+	require.ErrorIs(t, rbErr, ErrWorktreeCleanupIncomplete)
+	assert.True(t, branchExistsInRepo(t, repo, nfcBranch), "pre-existing NFC branch must not be deleted")
+
+	// Reverse direction: request NFC while NFD already exists and the hook
+	// switches HEAD to NFD and deletes the newly created NFC branch.
+	repo2 := initLifecycleRepo(t)
+	lifecycleGit(t, repo2, "config", "core.precomposeunicode", "true")
+	lifecycleGit(t, repo2, "branch", nfdBranch)
+	hookScript2 := "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/" + nfdBranch + "\ngit update-ref -d refs/heads/" + nfcBranch + "\n"
+	require.NoError(t, writeExecutableFixtureFile(filepath.Join(repo2, ".git", "hooks", "post-checkout"), []byte(hookScript2)))
+
+	dest2 := filepath.Join(t.TempDir(), "wt-hook-reverse")
+	res2, err := CreateWorktreeOnDisk(t.Context(), CreateWorktreeOptions{
+		ProjectRoot: repo2,
+		Branch:      nfcBranch,
+		Path:        dest2,
+	})
+	require.Error(t, err)
+	assert.True(t, branchExistsInRepo(t, repo2, nfdBranch), "pre-existing NFD branch must not be deleted")
+	_ = res2
+}
+
 func TestRemoveWorktreeFromDiskKeepsBranchWithoutRemoveBranch(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

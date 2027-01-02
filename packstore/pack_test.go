@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1204,6 +1205,61 @@ func TestPackPreservesCatalogCandidateOrder(t *testing.T) {
 		got[i] = Hash(entry.ID.String())
 	}
 	require.Equal(want, got)
+}
+
+// damageNextSealedPack flips one payload byte of the next pack that is
+// published, before maintenance reads it again.
+func damageNextSealedPack(t *testing.T, layout Layout) {
+	t.Helper()
+	sealed := func() []string {
+		packs, err := filepath.Glob(filepath.Join(layout.PacksDir(), "*", "*"+PackExt))
+		require.NoError(t, err)
+		return packs
+	}
+	existing := sealed()
+	originalSyncDir := pack.SyncDir
+	t.Cleanup(func() { pack.SyncDir = originalSyncDir })
+	pack.SyncDir = func(dir string) error {
+		for _, path := range sealed() {
+			if slices.Contains(existing, path) {
+				continue
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			data[pack.MinEntryOffset] ^= 0x01
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			pack.SyncDir = originalSyncDir
+		}
+		return originalSyncDir(dir)
+	}
+}
+
+func TestPackKeepsLooseSourceWhenSealedPackIsDamaged(t *testing.T) {
+	require := require.New(t)
+	layout := layoutForStoreTest(t)
+	catalog := newMaintenanceCatalog()
+	content := []byte("the only copy of this content")
+	hash := writeMaintenanceLoose(t, layout, content)
+	catalog.addLoose(hash, layout.LoosePath(hash))
+	maintainer := newMaintainerForTest(t, catalog, layout, DefaultLimits())
+	damageNextSealedPack(t, layout)
+
+	stats, err := maintainer.Pack(t.Context(), PackOptions{})
+	require.ErrorIs(err, pack.ErrCorrupt)
+	require.Zero(stats.BlobsPacked)
+	entries, packs := catalog.snapshot()
+	require.Empty(entries)
+	require.Empty(packs)
+	require.FileExists(layout.LoosePath(hash))
+
+	// The next pass discards the damaged pack and packs the content again.
+	stats, err = maintainer.Pack(t.Context(), PackOptions{})
+	require.NoError(err)
+	require.Equal(1, stats.PacksRemoved)
+	require.Equal(1, stats.BlobsPacked)
+	require.NoFileExists(layout.LoosePath(hash))
+	got, _ := readStoreTest(t, maintainer.store, hash)
+	require.Equal(content, got)
 }
 
 func TestPackCommitFailureLeavesRecoverableOrphanAndLooseSource(t *testing.T) {

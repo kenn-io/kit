@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -97,11 +99,15 @@ type recordState struct {
 	before, interim, after []byte
 }
 
-func newRecordState(path string, records map[string][]string, name, old, written string) recordState {
+func newRecordState(path string, records map[string][]string, name, old, written string, takeover bool) recordState {
 	before := ownership.Encode(records)
 	interim := before
-	if old != "" {
-		hashes := append(slices.Clone(records[name]), old, written)
+	if !takeover {
+		hashes := slices.Clone(records[name])
+		if old != "" {
+			hashes = append(hashes, old)
+		}
+		hashes = append(hashes, written)
 		hashes = slices.Compact(slices.Sorted(slices.Values(hashes)))
 		interim = ownership.Record(records, name, hashes)
 	}
@@ -115,12 +121,19 @@ func newRecordState(path string, records map[string][]string, name, old, written
 
 func (s recordState) write(from, to []byte, writeFile atomicWriter) error {
 	return ownership.Write(s.path, "agent MCP", from, to, func(path string, data []byte) error {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
 		return writeFile(path, data, atomicfile.WithPerm(0o600), atomicfile.WithPreserveMode())
 	})
 }
 
+func ownershipPath(configPath string) string {
+	return ownership.Path(configPath, ".agentmcp")
+}
+
 func loadOwnership(configPath string) (string, map[string][]string, error) {
-	path := ownership.Path(configPath, ".agentmcp")
+	path := ownershipPath(configPath)
 	records, err := ownership.Load(path, "agent MCP")
 	return path, records, err
 }

@@ -83,7 +83,14 @@
 // request timed out" for a timeout and "embed request failed" for other
 // transport failures.
 // VectorError names the input whose vector failed validation, and matches
-// ErrInvalidVector.
+// ErrInvalidVector. If a vector is invalid or the server reports a non-finite
+// JSON value in a 500, EmbedTexts tries a fixed sentence after configured
+// retries and optional Ollama recovery. Only EmbedTexts without a named
+// formatter can give the sentence the same role, prefix, and suffix as every
+// input in the request, so only those calls run this check.
+// If the sentence succeeds, the client resends only the failed request with the same retry policy.
+// A second invalid result gives an APIError with ReasonInputFailed, so callers can isolate
+// the bad input without skipping documents when the model itself fails.
 //
 // Embed and EmbedTexts apply the role prefix and suffix to raw content.
 // EncodeFunc sends its strings unchanged, so text from embedfit.Prepared is

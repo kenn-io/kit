@@ -9,11 +9,13 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"go.kenn.io/kit/internal/contextio"
 )
@@ -172,66 +174,88 @@ func windowsHomeAvailable(ctx context.Context, env []string) (available, applica
 // read reuses include-free scopes while their root bytes stay unchanged;
 // includes always run Git.
 func (c *safeDirectoryCache) read(ctx context.Context, env []string, dir string) []string {
+	dirs, _ := c.readWithError(ctx, env, dir)
+	return dirs
+}
+
+func (c *safeDirectoryCache) readWithError(ctx context.Context, env []string, dir string) ([]string, error) {
 	if c == nil || !configPathsReusable(env) {
-		return readSafeDirectories(ctx, env, dir)
+		return readSafeDirectoriesWithError(ctx, env, dir)
 	}
 	c.mu.Lock()
 	previous := c.current
 	c.mu.Unlock()
 	observed, ok := observeTrust(ctx, env, previous)
 	if !ok {
-		return readSafeDirectories(ctx, env, dir)
+		return readSafeDirectoriesWithError(ctx, env, dir)
 	}
 	next := &safeDirectorySnapshot{identity: observed.identity, executable: observed.executable}
 	var values []string
+	var err error
 	if previous == nil {
-		values = readSafeDirectories(ctx, env, dir)
+		values, err = readSafeDirectoriesWithError(ctx, env, dir)
 	} else {
-		next.scopes, values, ok = reuseSafeDirectoryScopes(ctx, env, dir, observed, previous)
-		if !ok {
-			return readSafeDirectories(ctx, env, dir)
+		var reused bool
+		next.scopes, values, err, reused = reuseSafeDirectoryScopes(ctx, env, dir, observed, previous)
+		if !reused {
+			return readSafeDirectoriesWithError(ctx, env, dir)
 		}
 	}
 	if ctx.Err() != nil {
-		return nil
+		return nil, ctx.Err()
 	}
 	if !observed.homeUnchanged(ctx, env) {
-		return readSafeDirectories(ctx, env, dir)
+		return readSafeDirectoriesWithError(ctx, env, dir)
+	}
+	if err != nil {
+		if next.scopes != nil {
+			c.mu.Lock()
+			if c.current == previous && ctx.Err() == nil {
+				c.current = next
+			}
+			c.mu.Unlock()
+		}
+		return nil, err
 	}
 	c.mu.Lock()
 	if c.current == previous && ctx.Err() == nil {
 		c.current = next
 	}
 	c.mu.Unlock()
-	return values
+	return values, nil
 }
 
 // reuseSafeDirectoryScopes reads every scope through the previous snapshot. It
-// returns false when the snapshot does not apply or a check was abandoned.
+// returns reused=false when the snapshot does not apply or a check was
+// abandoned.
 func reuseSafeDirectoryScopes(
 	ctx context.Context,
 	env []string,
 	dir string,
 	observed trustObservation,
 	previous *safeDirectorySnapshot,
-) (map[string]safeDirectoryScope, []string, bool) {
+) (map[string]safeDirectoryScope, []string, error, bool) {
 	if observed.identity != previous.identity || !observed.sameExecutable {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	scopes, ok := nextSafeDirectoryScopes(ctx, env, dir, observed, previous)
 	if !ok {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	var values []string
 	for _, scope := range safeDirectoryScopes(env) {
 		var entries []string
-		scopes[scope], entries, ok = readCachedScope(ctx, env, dir, scope, scopes[scope])
+		var scopeErr error
+		scopes[scope], entries, scopeErr, ok = readCachedScope(ctx, env, dir, scope, scopes[scope])
 		if !ok {
-			return nil, nil, false
+			return nil, nil, nil, false
+		}
+		if scopeErr != nil {
+			return scopes, nil, scopeErr, true
 		}
 		values = append(values, entries...)
 	}
-	return scopes, values, true
+	return scopes, values, nil, true
 }
 
 // observeTrust identifies the Git executable, environment, and Windows home
@@ -323,35 +347,362 @@ func discoveredWindowsHome(env []string, homeAvailable bool, paths []string) boo
 // returns false when the filesystem check was abandoned.
 func readCachedScope(
 	ctx context.Context, env []string, dir, scope string, previous safeDirectoryScope,
-) (safeDirectoryScope, []string, bool) {
+) (safeDirectoryScope, []string, error, bool) {
 	if !previous.readWithGit {
 		var cached safeDirectoryScope
 		var err error
 		if !evaluateFilesystem(ctx, func(checkCtx context.Context) {
 			cached, err = readSafeDirectorySnapshot(checkCtx, env, dir, scope, previous)
 		}) {
-			return safeDirectoryScope{}, nil, false
+			return safeDirectoryScope{}, nil, nil, false
 		}
 		if err == nil && !cached.readWithGit {
-			return cached, cached.values, true
+			return cached, cached.values, nil, true
 		}
 	}
-	entries, includes, err := readSafeDirectoryScope(ctx, env, dir, scope)
-	if err != nil && !IsExitCode(err, 1) {
-		return safeDirectoryScope{paths: previous.paths, readWithGit: true}, nil, true
+	entries, includes, err := readSafeDirectoryScope(ctx, env, dir, scope, previous.paths)
+	if errors.Is(err, errFilesystemAbandoned) {
+		return safeDirectoryScope{}, nil, nil, false
 	}
-	return safeDirectoryScope{paths: previous.paths, readWithGit: includes}, entries, true
+	if errors.Is(err, errGlobalReadFailed) {
+		return safeDirectoryScope{paths: previous.paths, readWithGit: true}, nil, err, true
+	}
+	if err != nil && !IsExitCode(err, 1) {
+		return safeDirectoryScope{paths: previous.paths, readWithGit: true}, nil, nil, true
+	}
+	return safeDirectoryScope{paths: previous.paths, readWithGit: includes}, entries, nil, true
 }
+
+var (
+	errFilesystemAbandoned = errors.New("safe.directory filesystem check abandoned")
+	errGlobalReadFailed    = errors.New("safe.directory global config read failed")
+)
 
 const safeDirectoryKeys = `^(safe\.directory|include\.path|includeif\..*\.path)$`
 
 func readSafeDirectoryScope(
-	ctx context.Context, env []string, dir, scope string,
+	ctx context.Context, env []string, dir, scope string, paths []string,
 ) ([]string, bool, error) {
+	// Per git/AGENTS.md: use native scoped reads whenever GIT_CONFIG is set
+	// (including empty), or when GIT_CONFIG_GLOBAL selects a single global file.
+	_, hasGitConfig := envValue(env, "GIT_CONFIG")
+	_, hasGlobalOverride := envValue(env, "GIT_CONFIG_GLOBAL")
+	if scope == "global" && !hasGitConfig && !hasGlobalOverride {
+		globalPaths := paths
+		if len(globalPaths) == 0 {
+			var err error
+			globalPaths, err = discoverGlobalConfigPaths(ctx, env, dir)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if len(globalPaths) == 0 {
+			return nil, false, nil
+		}
+		return readSafeDirectoryFiles(ctx, env, dir, globalPaths)
+	}
 	out, err := safeDirectoryOutput(ctx, env, dir,
 		"config", "--"+scope, "--includes", "-z", "--get-regexp", safeDirectoryKeys)
+	if scope == "global" && !hasGitConfig && err != nil && !IsExitCode(err, 1) {
+		return nil, false, fmt.Errorf("%w: %w", errGlobalReadFailed, err)
+	}
 	entries, includes := decodeSafeDirectoryOutput(out)
 	return entries, includes, err
+}
+
+func globalPathsDiscoverableWithGit(env []string) bool {
+	home, _ := envValue(env, "HOME")
+	xdg, _ := envValue(env, "XDG_CONFIG_HOME")
+	for _, path := range []string{home, xdg} {
+		if strings.ContainsAny(path, "\r\n") || hasParentComponent(path) {
+			return false
+		}
+	}
+	return true
+}
+
+func discoverGlobalConfigPaths(ctx context.Context, env []string, dir string) ([]string, error) {
+	if globalPathsDiscoverableWithGit(env) {
+		out, err := safeDirectoryOutput(ctx, env, dir, "var", "GIT_CONFIG_GLOBAL")
+		if err != nil {
+			if IsExitCode(err, 1) {
+				// Git exits 1 when no global config paths exist (for example,
+				// neither HOME nor XDG_CONFIG_HOME is set).
+				return nil, nil
+			}
+			return nil, fmt.Errorf("%w: %w", errGlobalReadFailed, err)
+		}
+		return strings.FieldsFunc(string(out), isLineBreak), nil
+	}
+	home, hasHome := envValue(env, "HOME")
+	xdg, hasXDG := envValue(env, "XDG_CONFIG_HOME")
+	var paths []string
+	// Preserve raw path components (such as symlink/..) without filepath.Clean.
+	if hasXDG && xdg != "" {
+		paths = append(paths, appendRawPath(xdg, "git", "config"))
+	} else if hasHome && home != "" {
+		paths = append(paths, appendRawPath(home, ".config", "git", "config"))
+	}
+	if hasHome && home != "" {
+		paths = append(paths, appendRawPath(home, ".gitconfig"))
+	}
+	return paths, nil
+}
+
+func anchorRawPath(dir, path string) (string, error) {
+	if runtime.GOOS == "windows" && dir == "" && (filepath.VolumeName(path) != "" || strings.HasPrefix(path, `\`) || strings.HasPrefix(path, "/")) {
+		return filepath.Abs(path)
+	}
+	base := dir
+	if base == "" {
+		var err error
+		base, err = os.Getwd()
+		if err != nil {
+			return "", err
+		}
+	} else if !filepath.IsAbs(base) {
+		if runtime.GOOS == "windows" && (filepath.VolumeName(base) != "" || strings.HasPrefix(base, `\`) || strings.HasPrefix(base, "/")) {
+			var err error
+			base, err = filepath.Abs(base)
+			if err != nil {
+				return "", err
+			}
+		} else {
+			wd, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			base = appendRawPath(wd, base)
+		}
+	}
+	return appendRawPath(base, path), nil
+}
+
+func appendRawPath(base string, elems ...string) string {
+	out := base
+	for _, elem := range elems {
+		if !strings.HasSuffix(out, "/") && (os.PathSeparator != '\\' || !strings.HasSuffix(out, `\`)) {
+			out += string(filepath.Separator)
+		}
+		out += elem
+	}
+	return out
+}
+
+// isMissingGlobalConfigErr reports whether err means an optional global Git
+// config file cannot be reached (absent, non-directory parent such as
+// XDG_CONFIG_HOME=/dev/null, or unreadable home directory/file). Native Git
+// treats all of these as missing when checking safe.directory.
+func isMissingGlobalConfigErr(err error) bool {
+	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM)
+}
+
+// readSafeDirectoryFiles reads all global config files in one Git invocation
+// via a temporary wrapper config that includes them in Git's evaluation order,
+// so cross-file includeIf hasconfig directives see keys from both files while
+// ignoring the repository's .git/config.
+func readSafeDirectoryFiles(
+	ctx context.Context, env []string, dir string, paths []string,
+) ([]string, bool, error) {
+	fail := func(err error) ([]string, bool, error) {
+		return nil, false, fmt.Errorf("%w: %w", errGlobalReadFailed, err)
+	}
+	candidates := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if !filepath.IsAbs(path) {
+			var err error
+			// Relative include paths would resolve against the wrapper file's
+			// directory; anchor to an absolute base without cleaning raw ..
+			// components in dir or path.
+			path, err = anchorRawPath(dir, path)
+			if err != nil {
+				return fail(err)
+			}
+		}
+		candidates = append(candidates, path)
+	}
+	var existing []string
+	var out []byte
+	var wrapPath, wrapResolved string
+	var readErr error
+	if !evaluateFilesystem(ctx, func(checkCtx context.Context) {
+		for _, path := range candidates {
+			if checkCtx.Err() != nil {
+				return
+			}
+			info, err := os.Stat(path)
+			if isMissingGlobalConfigErr(err) {
+				continue
+			}
+			if err != nil {
+				readErr = err
+				return
+			}
+			if info.Mode().IsRegular() {
+				file, openErr := os.Open(path)
+				if isMissingGlobalConfigErr(openErr) {
+					continue
+				}
+				if openErr != nil {
+					readErr = openErr
+					return
+				}
+				_ = file.Close()
+			}
+			existing = append(existing, path)
+		}
+		if len(existing) < 2 || checkCtx.Err() != nil {
+			return
+		}
+		tmpDir := os.TempDir()
+		if !filepath.IsAbs(tmpDir) {
+			absTmpDir, absErr := anchorRawPath("", tmpDir)
+			if absErr != nil {
+				readErr = absErr
+				return
+			}
+			tmpDir = absTmpDir
+		}
+		wrap, err := os.CreateTemp(tmpDir, "kit-gitconfig-*")
+		if err != nil {
+			readErr = err
+			return
+		}
+		createdPath := wrap.Name()
+		closed := false
+		defer func() {
+			if !closed {
+				_ = wrap.Close()
+			}
+			_ = os.Remove(createdPath)
+		}()
+		if checkCtx.Err() != nil {
+			return
+		}
+		var buf strings.Builder
+		buf.WriteString("[include]\n")
+		for _, p := range existing {
+			buf.WriteString("\tpath = \"")
+			buf.WriteString(escapeGitConfigString(p))
+			buf.WriteString("\"\n")
+		}
+		if _, err := wrap.WriteString(buf.String()); err != nil {
+			readErr = err
+			return
+		}
+		closed = true
+		if err := wrap.Close(); err != nil {
+			readErr = err
+			return
+		}
+		if checkCtx.Err() != nil {
+			return
+		}
+		wrapPath = createdPath
+		wrapResolved = createdPath
+		if resolved, err := filepath.EvalSymlinks(createdPath); err == nil {
+			wrapResolved = resolved
+		}
+		if checkCtx.Err() != nil {
+			return
+		}
+		wrapperArgs := []string{
+			"config", "--file", createdPath, "--includes", "--show-origin", "-z", "--get-regexp", safeDirectoryKeys,
+		}
+		cmd := gitCommand(checkCtx, true, wrapperArgs...)
+		cmd.Env, cmd.Dir = env, dir
+		cmdOut, err := cmd.Output()
+		if err != nil {
+			readErr = newSafeDirectoryGitError(dir, wrapperArgs, err)
+			return
+		}
+		out = cmdOut
+	}) {
+		return nil, false, errFilesystemAbandoned
+	}
+	if readErr != nil {
+		return fail(readErr)
+	}
+	if len(existing) == 0 {
+		return nil, false, nil
+	}
+	if len(existing) == 1 {
+		out, err := safeDirectoryOutput(ctx, env, dir,
+			"config", "--file", existing[0], "--includes", "-z", "--get-regexp", safeDirectoryKeys)
+		if err != nil && !IsExitCode(err, 1) {
+			return fail(err)
+		}
+		entries, includes := decodeSafeDirectoryOutput(out)
+		return entries, includes, nil
+	}
+	if len(out) == 0 {
+		return fail(errors.New("combined global git config returned empty output"))
+	}
+	entries, includes := decodeSafeDirectoryOriginOutput(out, wrapPath, wrapResolved)
+	return entries, includes, nil
+}
+
+func escapeGitConfigString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := range len(s) {
+		switch s[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\b':
+			b.WriteString(`\b`)
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func decodeSafeDirectoryOriginOutput(out []byte, ignoreOriginPath, ignoreOriginResolved string) ([]string, bool) {
+	var entries []string
+	includes := false
+	ignoreRaw := filepath.ToSlash(ignoreOriginPath)
+	ignoreSlash := filepath.ToSlash(filepath.Clean(ignoreOriginPath))
+	ignoreResolved := filepath.ToSlash(filepath.Clean(ignoreOriginResolved))
+	sameOrigin := func(a, b string) bool {
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(a, b)
+		}
+		return a == b
+	}
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		origin := fields[i]
+		key, value, _ := strings.Cut(fields[i+1], "\n")
+		if key == "" {
+			continue
+		}
+		if key == "safe.directory" {
+			entries = append(entries, value)
+			continue
+		}
+		if filePath, ok := strings.CutPrefix(origin, "file:"); ok {
+			raw := filepath.ToSlash(filePath)
+			cleaned := filepath.ToSlash(filepath.Clean(filePath))
+			if sameOrigin(raw, ignoreRaw) || sameOrigin(cleaned, ignoreSlash) || sameOrigin(cleaned, ignoreResolved) {
+				continue
+			}
+		}
+		includes = true
+	}
+	return entries, includes
 }
 
 func decodeSafeDirectoryOutput(out []byte) ([]string, bool) {
@@ -380,114 +731,166 @@ func safeDirectoryOutput(
 	cmd.Env, cmd.Dir = env, dir
 	out, err := cmd.Output()
 	if err != nil {
-		return out, &GitError{Err: err}
+		return out, newSafeDirectoryGitError(dir, args, err)
 	}
 	return out, nil
+}
+
+func newSafeDirectoryGitError(dir string, args []string, err error) *GitError {
+	var stderr string
+	var state *os.ProcessState
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		stderr = strings.TrimSpace(string(exitErr.Stderr))
+		state = exitErr.ProcessState
+	}
+	return &GitError{
+		Dir:          dir,
+		Args:         append([]string(nil), args...),
+		Stderr:       stderr,
+		Err:          err,
+		processState: state,
+	}
 }
 
 func readSafeDirectorySnapshot(
 	ctx context.Context, env []string, dir, scope string, previous safeDirectoryScope,
 ) (safeDirectoryScope, error) {
 	next := safeDirectoryScope{paths: previous.paths}
-	expected := 1
-	if _, override := envValue(env, "GIT_CONFIG_GLOBAL"); scope == "global" && !override {
-		expected = 2
+	_, hasGlobalOverride := envValue(env, "GIT_CONFIG_GLOBAL")
+	implicitGlobal := scope == "global" && !hasGlobalOverride
+	maxPaths := 1
+	if implicitGlobal {
+		maxPaths = 2
 	}
-	if len(previous.paths) != expected {
+	if len(previous.paths) == 0 || len(previous.paths) > maxPaths {
 		return next, errors.ErrUnsupported
 	}
-	var file *os.File
-	var path string
-	for _, candidate := range slices.Backward(previous.paths) {
+	type openedFile struct {
+		path string
+		file *os.File
+	}
+	var opened []openedFile
+	defer func() {
+		for _, item := range opened {
+			if item.file != nil {
+				_ = item.file.Close()
+			}
+		}
+	}()
+	preHash := sha256.New()
+	for _, candidate := range previous.paths {
 		if err := ctx.Err(); err != nil {
 			return next, err
 		}
-		path = candidate
-		if !filepath.IsAbs(path) {
+		if !filepath.IsAbs(candidate) {
 			return next, errors.ErrUnsupported
 		}
-		info, err := os.Stat(path)
+		info, err := os.Stat(candidate)
 		if ctx.Err() != nil {
 			return next, ctx.Err()
 		}
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || (implicitGlobal && isMissingGlobalConfigErr(err)) {
+			_, _ = fmt.Fprintf(preHash, "%s\x00missing\x00", candidate)
 			continue
 		}
 		if err != nil {
 			return next, err
 		}
 		if !info.Mode().IsRegular() {
-			return next, fmt.Errorf("%s: not a regular file", path)
+			return next, fmt.Errorf("%s: not a regular file", candidate)
 		}
-		file, err = os.Open(path)
-		if errors.Is(err, os.ErrNotExist) {
+		file, err := os.Open(candidate)
+		if errors.Is(err, os.ErrNotExist) || (implicitGlobal && isMissingGlobalConfigErr(err)) {
+			_, _ = fmt.Fprintf(preHash, "%s\x00missing\x00", candidate)
 			continue
 		}
 		if err != nil {
 			return next, err
 		}
-		break
+		opened = append(opened, openedFile{path: candidate, file: file})
+		fileHash := sha256.New()
+		size, err := io.Copy(fileHash, &contextio.Reader{Context: ctx, Reader: file})
+		if ctx.Err() != nil {
+			return next, ctx.Err()
+		}
+		if err != nil {
+			return next, err
+		}
+		_, _ = fmt.Fprintf(preHash, "%s\x00%d\x00%x\x00", candidate, size, fileHash.Sum(nil))
 	}
-	if file == nil {
-		next.valid = ctx.Err() == nil
-		return next, ctx.Err()
-	}
-	defer file.Close()
-	hash := sha256.New()
-	size, err := io.Copy(hash, &contextio.Reader{Context: ctx, Reader: file})
-	if ctx.Err() != nil {
-		return next, ctx.Err()
-	}
-	if err != nil {
-		return next, err
-	}
-	fingerprint := fingerprintSafeDirectoryBytes(path, size, hash.Sum(nil))
+	var fingerprint [32]byte
+	copy(fingerprint[:], preHash.Sum(nil))
 	if previous.valid && previous.fingerprint == fingerprint {
 		return previous, nil
 	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return next, err
-	}
-	if ctx.Err() != nil {
+	if len(opened) == 0 {
+		next.fingerprint = fingerprint
+		next.valid = ctx.Err() == nil
 		return next, ctx.Err()
 	}
-	parseCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd := gitCommand(parseCtx, true,
-		"config", "--no-includes", "--file", "-", "-z", "--get-regexp", safeDirectoryKeys)
-	cmd.Env, cmd.Dir = env, dir
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return next, err
-	}
-	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		return next, err
-	}
-	hash.Reset()
-	size, copyErr := io.Copy(stdin, io.TeeReader(&contextio.Reader{Context: ctx, Reader: file}, hash))
-	copyErr = errors.Join(copyErr, file.Close(), stdin.Close())
-	if copyErr != nil {
+	postHash := sha256.New()
+	openIdx := 0
+	var allValues []string
+	hasIncludes := false
+	for _, candidate := range previous.paths {
+		if openIdx >= len(opened) || opened[openIdx].path != candidate {
+			_, _ = fmt.Fprintf(postHash, "%s\x00missing\x00", candidate)
+			continue
+		}
+		file := opened[openIdx].file
+		opened[openIdx].file = nil
+		openIdx++
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			_ = file.Close()
+			return next, err
+		}
+		if ctx.Err() != nil {
+			_ = file.Close()
+			return next, ctx.Err()
+		}
+		parseCtx, cancel := context.WithCancel(ctx)
+		cmd := gitCommand(parseCtx, true,
+			"config", "--no-includes", "--file", "-", "-z", "--get-regexp", safeDirectoryKeys)
+		cmd.Env, cmd.Dir = env, dir
+		var output bytes.Buffer
+		cmd.Stdout = &output
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			_ = file.Close()
+			return next, err
+		}
+		if err := cmd.Start(); err != nil {
+			_ = stdin.Close()
+			cancel()
+			_ = file.Close()
+			return next, err
+		}
+		fileHash := sha256.New()
+		size, copyErr := io.Copy(stdin, io.TeeReader(&contextio.Reader{Context: ctx, Reader: file}, fileHash))
+		copyErr = errors.Join(copyErr, file.Close(), stdin.Close())
+		if copyErr != nil {
+			cancel()
+		}
+		waitErr := cmd.Wait()
 		cancel()
+		if ctx.Err() != nil {
+			return next, ctx.Err()
+		}
+		if copyErr != nil {
+			return next, copyErr
+		}
+		if waitErr != nil && !IsExitCode(&GitError{Err: waitErr}, 1) {
+			return next, waitErr
+		}
+		_, _ = fmt.Fprintf(postHash, "%s\x00%d\x00%x\x00", candidate, size, fileHash.Sum(nil))
+		values, includes := decodeSafeDirectoryOutput(output.Bytes())
+		allValues = append(allValues, values...)
+		hasIncludes = hasIncludes || includes
 	}
-	waitErr := cmd.Wait()
-	if ctx.Err() != nil {
-		return next, ctx.Err()
-	}
-	if copyErr != nil {
-		return next, copyErr
-	}
-	if waitErr != nil && !IsExitCode(&GitError{Err: waitErr}, 1) {
-		return next, waitErr
-	}
-	next.fingerprint = fingerprintSafeDirectoryBytes(path, size, hash.Sum(nil))
-	next.values, next.readWithGit = decodeSafeDirectoryOutput(output.Bytes())
+	copy(next.fingerprint[:], postHash.Sum(nil))
+	next.values = allValues
+	next.readWithGit = hasIncludes
 	next.valid = true
 	return next, nil
-}
-
-func fingerprintSafeDirectoryBytes(path string, size int64, digest []byte) [32]byte {
-	return sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%x", path, size, digest)))
 }

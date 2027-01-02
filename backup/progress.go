@@ -4,6 +4,9 @@ package backup
 type ProgressStage string
 
 const (
+	// ProgressStagePruneReadBack covers reading rewritten blobs back from disk
+	// before the packs they came from are deleted.
+	ProgressStagePruneReadBack ProgressStage = "prune_read_back"
 	// ProgressStagePruneIndexes covers retiring superseded repository indexes.
 	ProgressStagePruneIndexes ProgressStage = "prune_indexes"
 	// ProgressStagePrunePacks covers deleting obsolete pack files.

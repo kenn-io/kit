@@ -53,6 +53,12 @@ type RestoreOptions struct {
 	// materialization. Database pages and content blobs remain SHA-256 verified,
 	// and restored application statistics are still compared with the manifest.
 	SkipIntegrityCheck bool
+	// AllowOmittedTables accepts a snapshot that omits tables (TableOmitter).
+	// The caller must finish the restored database before use. SQLite's
+	// integrity check does not run, because it cannot pass before that. Finish
+	// it in BeforePublication, or restore to a new directory: with Overwrite,
+	// the unfinished database would replace the existing one.
+	AllowOmittedTables bool
 	// Progress, if non-nil, receives structured progress events as Restore
 	// runs. nil means fully silent.
 	Progress func(ProgressEvent)
@@ -99,6 +105,9 @@ type RestoreOptions struct {
 type RestorePublicationTarget struct {
 	TargetDir string
 	DBPath    string
+	// OmittedTables names the tables that the database still has to lose
+	// (RestoreOptions.AllowOmittedTables).
+	OmittedTables []string
 	// LooseContent reports verified physical representations when
 	// LooseCompression is enabled, including objects retained without compression.
 	LooseContent []packstore.WriteResult
@@ -128,7 +137,10 @@ type RestoreResult struct {
 	// DatabaseIntegrityChecked reports whether Restore ran SQLite's full
 	// PRAGMA integrity_check against the staged database.
 	DatabaseIntegrityChecked bool
-	Duration                 time.Duration
+	// OmittedTables names the tables that the restored database lacks. The
+	// database is not ready for use while there are any.
+	OmittedTables []string
+	Duration      time.Duration
 }
 
 // Restore materializes one snapshot into TargetDir and then proves the
@@ -187,6 +199,12 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	if len(m.Auxiliary) > 0 && opts.AuxiliaryTarget == nil {
 		return nil, errors.New("backup: snapshot carries auxiliary artifacts but no AuxiliaryTarget was provided")
 	}
+	if len(m.OmittedTables) > 0 {
+		if !opts.AllowOmittedTables {
+			return nil, errors.New("backup: snapshot omits tables, so the application must finish the restored database; set AllowOmittedTables if it does")
+		}
+		opts.SkipIntegrityCheck = true
+	}
 	known, err := r.LoadBlobIndex()
 	if err != nil {
 		return nil, err
@@ -196,14 +214,15 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 		jobs = runtime.GOMAXPROCS(0)
 	}
 	st := &restoreState{
-		repo:        r,
-		app:         app,
-		known:       known,
-		jobs:        jobs,
-		progress:    newProgressEmitter(opts.Progress),
-		target:      opts.TargetDir,
-		sqlite:      sqliteOpener(opts.SQLiteOpener),
-		compression: opts.LooseCompression,
+		omittedTables: m.OmittedTables,
+		repo:          r,
+		app:           app,
+		known:         known,
+		jobs:          jobs,
+		progress:      newProgressEmitter(opts.Progress),
+		target:        opts.TargetDir,
+		sqlite:        sqliteOpener(opts.SQLiteOpener),
+		compression:   opts.LooseCompression,
 	}
 
 	// Source preflight runs BEFORE the target is touched: materializing the
@@ -283,15 +302,16 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 		}
 	}
 	if existed {
-		if err := removeRestoreTempFiles(root, app.DBFileName()); err != nil {
+		if err := removeRestoreTempFiles(root, nil, app.DBFileName()); err != nil {
 			return nil, err
 		}
 	}
 	st.root = root
 
 	res = &RestoreResult{
-		SnapshotID: m.SnapshotID,
-		DBPath:     filepath.Join(opts.TargetDir, app.DBFileName()),
+		OmittedTables: m.OmittedTables,
+		SnapshotID:    m.SnapshotID,
+		DBPath:        filepath.Join(opts.TargetDir, app.DBFileName()),
 	}
 	if pm != nil {
 		res.DBBytes = int64(pm.PageCount * uint64(pm.PageSize))
@@ -452,7 +472,7 @@ func Restore(ctx context.Context, r *Repo, app App, opts RestoreOptions) (res *R
 	if err := st.promoteExtras(extras); err != nil {
 		return nil, err
 	}
-	if err := st.publishRestoredDB(tmpRel, app.DBFileName()); err != nil {
+	if err := st.publishRestoredDB(tmpRel, app.DBFileName(), extras); err != nil {
 		return nil, err
 	}
 	published = true
@@ -724,28 +744,27 @@ func prepareRestoreTarget(target string, overwrite bool, dbFileName string) (*os
 	// so a source failure mid-restore leaves the live database usable.
 	//
 	// A restore killed mid-run leaves the database's staging temp
-	// (<db>.restore-<ulid>, restoreDB) at the target root, and one killed
-	// mid-publish leaves sidecar asides (<db>-wal.restore-<ulid>,
-	// setAsideDBSidecars) too; a later overwrite rerun would otherwise
-	// ignore them forever. Sweep only those exact top-level shapes — never
-	// a broad glob.
-	if err := removeRestoreTempFiles(root, dbFileName); err != nil {
+	// (<db>.restore-<ulid>, restoreDB) at the target root; a later overwrite
+	// rerun would otherwise ignore it forever. Sidecar asides stay until
+	// publishRestoredDB has replaced the database, because a restore killed
+	// mid-publish may have left the live database's only WAL there.
+	if err := removeRestoreTempFiles(root, nil, dbFileName); err != nil {
 		_ = root.Close()
 		return nil, err
 	}
 	return root, nil
 }
 
-// removeRestoreTempFiles deletes the staging temp files a crashed restore
-// may have left at the target's top level: the database staging temp
-// (restoreDB) and sidecar asides (setAsideDBSidecars). The name shapes are
-// exact — dbFileName or a sidecar name, then ".restore-" and a 26-char
-// lowercase ULID. The sweep runs entirely through the already-verified root
-// — never a fresh pathname resolution of target — so a symlink swapped in
-// at target after openRestoreRoot proved it cannot redirect the list or the
-// removals outside the restore tree.
-func removeRestoreTempFiles(root *os.Root, dbFileName string) error {
-	names := append([]string{dbFileName}, sqliteSidecarNames(dbFileName)...)
+// removeRestoreTempFiles deletes the temp files restores made for the named
+// files at the target's top level: the database staging temp (restoreDB) or
+// sidecar asides (setAsideDBSidecars). The name shapes are exact — one of
+// names, then ".restore-" and a 26-char lowercase ULID. Files in restored
+// came from the snapshot under such a name and stay. The sweep runs
+// entirely through the already-verified root — never a fresh pathname
+// resolution of target — so a symlink swapped in at target after
+// openRestoreRoot proved it cannot redirect the list or the removals outside
+// the restore tree.
+func removeRestoreTempFiles(root *os.Root, restored []stagedFile, names ...string) error {
 	prefixes := make([]string, 0, len(names))
 	for _, name := range names {
 		prefixes = append(prefixes, name+".restore-")
@@ -760,7 +779,8 @@ func removeRestoreTempFiles(root *os.Root, dbFileName string) error {
 		}
 		for _, prefix := range prefixes {
 			id, ok := strings.CutPrefix(e.Name(), prefix)
-			if !ok || !pack.IsValidPackID(id) {
+			if !ok || !pack.IsValidPackID(id) ||
+				slices.ContainsFunc(restored, func(f stagedFile) bool { return f.rel == e.Name() }) {
 				continue
 			}
 			if err := root.Remove(e.Name()); err != nil &&
@@ -817,14 +837,15 @@ func verifyRestoreRoot(target string, root *os.Root) error {
 // restoreState carries the shared read machinery for one Restore run. mu
 // guards progress counters and the first-error slot while pack workers run.
 type restoreState struct {
-	compression  packstore.LooseCompressionOptions
-	looseContent []packstore.WriteResult // protected by mu while pack workers run
-	recipes      map[pack.BlobID]objectRecipe
-	repo         *Repo
-	app          App
-	known        map[pack.BlobID]IndexEntry
-	jobs         int
-	progress     *progressEmitter
+	compression   packstore.LooseCompressionOptions
+	omittedTables []string
+	looseContent  []packstore.WriteResult // protected by mu while pack workers run
+	recipes       map[pack.BlobID]objectRecipe
+	repo          *Repo
+	app           App
+	known         map[pack.BlobID]IndexEntry
+	jobs          int
+	progress      *progressEmitter
 	// root confines every restore write beneath the verified target directory;
 	// its methods refuse any path that escapes via symlink. target is the
 	// caller-supplied path root was opened at; SQLite opens must go by path,
@@ -1370,7 +1391,7 @@ func (s *restoreState) prepareBeforePublication(
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
-	if err := callback(ctx, RestorePublicationTarget{TargetDir: s.target, DBPath: privateDB, LooseContent: s.looseContent}); err != nil {
+	if err := callback(ctx, RestorePublicationTarget{TargetDir: s.target, DBPath: privateDB, OmittedTables: s.omittedTables, LooseContent: s.looseContent}); err != nil {
 		return "", 0, fmt.Errorf("backup: preparing restored application state: %w", err)
 	}
 	info, err := scratch.root.Lstat(privateDBRel)
@@ -1603,11 +1624,11 @@ func (s *restoreScratch) close() error {
 
 // publishRestoredDB swaps the fully materialized staging temp into place:
 // stale SQLite sidecars are set aside, the temp is renamed over dbRel, and
-// the asides are then removed. It runs only after every content blob the
-// snapshot references — pages, attachments, extras — has been read and
-// verified AND the staging database has passed its manifest-statistics check
-// and optional integrity_check, so this is the
-// single point where an Overwrite restore becomes destructive.
+// the asides are then removed, including those of earlier killed restores.
+// It runs only after every content blob the snapshot references — pages,
+// attachments, extras — has been read and verified AND the staging database
+// has passed its manifest-statistics check and optional integrity_check, so
+// this is the single point where an Overwrite restore becomes destructive.
 //
 // The sidecar set-aside must precede the rename: a crash between the two
 // steps must never leave the new database next to an old -wal/-shm pair or
@@ -1615,11 +1636,10 @@ func (s *restoreScratch) close() error {
 // normal open. Setting sidecars aside instead of removing them keeps a
 // FAILED rename rollbackable — the asides are renamed back, so the target's
 // live database keeps the WAL frames it needs — while a crashed publish
-// leaves the aside bytes on disk for manual recovery (a later overwrite
-// rerun sweeps them, removeRestoreTempFiles, because it replaces the
-// database anyway). The final rename replaces a preexisting symlink at
-// dbRel rather than following it.
-func (s *restoreState) publishRestoredDB(tmpRel, dbRel string) error {
+// leaves the aside bytes on disk for manual recovery until a later restore
+// has replaced the database. The final rename replaces a preexisting symlink
+// at dbRel rather than following it.
+func (s *restoreState) publishRestoredDB(tmpRel, dbRel string, extras []stagedFile) error {
 	asides, err := setAsideDBSidecars(s.root, dbRel)
 	if err != nil {
 		return errors.Join(err, putBackDBSidecars(s.root, asides))
@@ -1628,12 +1648,7 @@ func (s *restoreState) publishRestoredDB(tmpRel, dbRel string) error {
 		err = fmt.Errorf("backup: publishing restored database: %w", err)
 		return errors.Join(err, putBackDBSidecars(s.root, asides))
 	}
-	for _, aside := range asides {
-		if err := s.root.Remove(aside); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("backup: removing set-aside sidecar %s: %w", aside, err)
-		}
-	}
-	return nil
+	return removeRestoreTempFiles(s.root, extras, sqliteSidecarNames(dbRel)...)
 }
 
 // runPackGroups fans packIDs out to s.jobs workers, stopping dispatch on

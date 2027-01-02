@@ -140,7 +140,7 @@ func (e lifecycleExecution) setUpstream(ctx context.Context, root, path string, 
 	if err != nil {
 		return err
 	}
-	if comparableWorktreePath(strings.TrimSpace(string(rootCommon))) != comparableWorktreePath(strings.TrimSpace(string(pathCommon))) {
+	if !sameWorktreePath(strings.TrimSpace(string(rootCommon)), strings.TrimSpace(string(pathCommon))) {
 		return fmt.Errorf("%w: worktree belongs to another repository", ErrInvalidWorktreeOptions)
 	}
 	branchOut, err := e.run(ctx, path, "symbolic-ref", "--quiet", "HEAD")
@@ -151,7 +151,7 @@ func (e lifecycleExecution) setUpstream(ctx context.Context, root, path string, 
 		return fmt.Errorf("resolve tracking branch: %w", err)
 	}
 	// --short would answer heads/<branch> when a tag has the same name.
-	branch := strings.TrimPrefix(strings.TrimSpace(string(branchOut)), "refs/heads/")
+	branch := strings.TrimPrefix(strings.TrimRight(string(branchOut), "\r\n"), "refs/heads/")
 	remote, ref := policy.Remote, policy.Ref
 	if policy.Action == UpstreamTrack {
 		if _, err := e.run(ctx, root, "check-ref-format", ref); err != nil {
@@ -311,8 +311,8 @@ func (e lifecycleExecution) trackingOID(ctx context.Context, root, remote, ref s
 }
 
 func (e lifecycleExecution) validateRoutingOrigins(ctx context.Context, path, common, registration string, entries []gitcmd.Config) error {
-	localConfig := comparableWorktreePath(filepath.Join(common, "config"))
-	worktreeConfig := comparableWorktreePath(filepath.Join(registration, "config.worktree"))
+	localConfig := filepath.Join(common, "config")
+	worktreeConfig := filepath.Join(registration, "config.worktree")
 	for _, entry := range entries {
 		out, err := e.run(ctx, path, "config", "--null", "--show-origin", "--get-all", entry.Key)
 		if gitcmd.IsExitCode(err, 1) {
@@ -330,8 +330,7 @@ func (e lifecycleExecution) validateRoutingOrigins(ctx context.Context, path, co
 			if !filepath.IsAbs(origin) {
 				origin = filepath.Join(path, origin)
 			}
-			origin = comparableWorktreePath(origin)
-			if origin != localConfig && origin != worktreeConfig {
+			if !sameWorktreePath(origin, localConfig) && !sameWorktreePath(origin, worktreeConfig) {
 				return fmt.Errorf("%w: %s is configured outside repository or worktree files", ErrInvalidWorktreeOptions, entry.Key)
 			}
 		}
@@ -419,7 +418,7 @@ func snapshotAcquisition(ctx context.Context, r CreateWorktreeResult) (CreateWor
 	if err != nil {
 		return r, err
 	}
-	r.registration = filepath.Clean(strings.TrimSpace(string(registration)))
+	r.registration = filepath.Clean(strings.TrimRight(string(registration), "\r\n"))
 	r.pathInfo, err = os.Lstat(r.ownedPath)
 	if err != nil || !r.pathInfo.IsDir() {
 		return r, fmt.Errorf("capture worktree directory: %w", errors.Join(err, ErrWorktreeCleanupIncomplete))
@@ -488,14 +487,15 @@ func (r CreateWorktreeResult) verifyAcquisition(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if comparableWorktreePath(strings.TrimSpace(string(registration))) != comparableWorktreePath(r.registration) {
+	if !sameWorktreePath(strings.TrimRight(string(registration), "\r\n"), r.registration) {
 		return errors.New("worktree registration no longer matches acquisition")
 	}
 	_, headRef, err := lifecycleWorktreeHead(ctx, r.ownedPath)
 	if err != nil {
 		return err
 	}
-	return verifyRemovalTarget(ctx, r.projectRoot, r.ownedPath, strings.TrimPrefix(headRef, "refs/heads/"))
+	_, _, err = verifyRemovalTarget(ctx, r.projectRoot, r.ownedPath, strings.TrimPrefix(headRef, "refs/heads/"))
+	return err
 }
 
 func prepareBranchRemovals(ctx context.Context, root, observedBranch string, opts RemoveWorktreeOptions) ([]BranchRemoval, error) {
@@ -601,7 +601,7 @@ func removalRegistration(ctx context.Context, root, path string) (string, error)
 		// Resolve the checkout path before appending .git: when the checkout
 		// is gone, resolving its missing .git path cannot reach a linked parent.
 		if filepath.Base(target) == ".git" &&
-			comparableWorktreePath(filepath.Dir(target)) == comparableWorktreePath(path) {
+			sameWorktreePath(filepath.Dir(target), path) {
 			return registration, nil
 		}
 	}

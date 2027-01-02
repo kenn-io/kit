@@ -222,14 +222,28 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	// fresh read that a concurrent response may have raised, keeps both
 	// halves nonempty.
 	var limit int
-	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
+	send := func() ([][]float32, error) {
 		// A failed attempt, or another call during the backoff, can teach a
 		// smaller hint, so every attempt checks it.
 		if limit = c.requestItems(); len(inputs) > limit {
 			return nil, errBatchLowered
 		}
 		return c.post(ctx, inputs)
-	})
+	}
+	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, send)
+	if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) && inputs[0].check != nil {
+		if probeErr := c.checkModel(ctx, inputs[0].check, err); probeErr != nil {
+			return nil, probeErr
+		}
+		vectors, err = retryCall(ctx, c.retry, len(inputs) > 1, send)
+		if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) {
+			if api, ok := errors.AsType[*APIError](err); ok {
+				api.Reason = ReasonInputFailed
+				return nil, err
+			}
+			return nil, errors.Join(&APIError{StatusCode: http.StatusOK, Reason: ReasonInputFailed}, err)
+		}
+	}
 	if errors.Is(err, errBatchLowered) {
 		return c.splitBatch(ctx, inputs, limit)
 	}
@@ -245,6 +259,19 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return vectors, publicError(err)
 	}
 	return c.splitBatch(ctx, inputs, len(inputs)/2)
+}
+
+// A rejected probe says nothing about the caller's input. Keep the original
+// failure so callers do not skip a document when the model itself is broken.
+func (c *Client) checkModel(ctx context.Context, check []encoded, cause error) error {
+	_, err := retryCall(ctx, c.retry, false, func() ([][]float32, error) {
+		return c.post(ctx, check)
+	})
+	api, ok := errors.AsType[*APIError](err)
+	if errors.Is(err, ErrInvalidVector) || (ok && api.InputRejected()) {
+		return errors.Join(cause, ctx.Err())
+	}
+	return publicError(err)
 }
 
 // splitBatch posts inputs[:middle] and then inputs[middle:], each through
@@ -268,7 +295,19 @@ func (c *Client) EmbedTexts(ctx context.Context, role embedconfig.Role, texts []
 	for i, text := range texts {
 		inputs[i] = embedmodel.Content{Role: role, Text: text}
 	}
-	return c.Embed(ctx, inputs)
+	prepared, err := c.prepare(inputs, true)
+	if err != nil || len(prepared) == 0 {
+		return nil, err
+	}
+	// The caller applies a named formatter, so Kit cannot format the sentence.
+	if c.roles.DocumentFormatter == "" && c.roles.QueryFormatter == "" {
+		text, _ := embedmodel.Format(role, "The quick brown fox jumps over the lazy dog.", c.roles)
+		check := []encoded{{role: role, text: text}}
+		for i := range prepared {
+			prepared[i].check = check
+		}
+	}
+	return c.embedPrepared(ctx, prepared)
 }
 
 // EncodeFunc adapts one role to vector.EncodeFunc.
@@ -318,6 +357,9 @@ type encoded struct {
 	role  embedconfig.Role
 	text  string
 	input Input
+	// check is an ordinary sentence with the same role and formatting. Without
+	// it, an invalid vector is never blamed on the input.
+	check []encoded
 }
 
 func (c *Client) prepare(inputs []embedmodel.Content, format bool) ([]encoded, error) {
@@ -376,14 +418,22 @@ func (c *Client) post(ctx context.Context, inputs []encoded) ([][]float32, error
 		return nil, err
 	}
 	payload, err := c.postJSON(ctx, c.endpoint, body)
-	if err != nil {
-		return nil, err
-	}
 	var vectors [][]float32
 	var problems []error
-	if c.api == embedconfig.APIVertex {
+	switch {
+	case c.ollamaRecovery && errors.Is(err, ErrInvalidVector):
+		// A serialization failure gives no index, so recover the whole request.
+		vectors = make([][]float32, len(texts))
+		problems = make([]error, len(texts))
+		for i := range texts {
+			problems[i] = &VectorError{Index: i, Err: err}
+		}
+		err = nil
+	case err != nil:
+		return nil, err
+	case c.api == embedconfig.APIVertex:
 		vectors, problems, err = c.classifyVertex(payload, len(texts))
-	} else {
+	default:
 		vectors, problems, err = c.classify(payload, len(texts))
 	}
 	if err != nil {

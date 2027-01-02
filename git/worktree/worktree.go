@@ -12,16 +12,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	gitenv "go.kenn.io/kit/git/env"
 	"go.kenn.io/kit/internal/removetree"
+	"go.kenn.io/kit/pathresolve"
 )
 
 // Worktree is a temporary linked worktree. Call Close when finished.
@@ -74,9 +77,29 @@ func Create(ctx context.Context, repoPath, ref string, opts Options) (_ *Worktre
 	if prefix == "" {
 		prefix = "kit-worktree-"
 	}
-	worktreeDir, err := os.MkdirTemp(opts.ParentDir, prefix)
+	parentDir := opts.ParentDir
+	if parentDir != "" {
+		// Resolve symlinks before filepath.Abs so link/.. traverses the real target.
+		resolved, evalErr := pathresolve.EvalSymlinks(parentDir)
+		if evalErr != nil {
+			return nil, fmt.Errorf("resolve worktree parent dir: %w", evalErr)
+		}
+		parentDir, err = filepath.Abs(resolved)
+		if err != nil {
+			return nil, fmt.Errorf("resolve worktree parent dir: %w", err)
+		}
+	}
+	worktreeDir, err := os.MkdirTemp(parentDir, prefix)
 	if err != nil {
 		return nil, err
+	}
+	if resolved, evalErr := pathresolve.EvalSymlinks(worktreeDir); evalErr == nil {
+		worktreeDir = resolved
+	}
+	worktreeDir, err = filepath.Abs(worktreeDir)
+	if err != nil {
+		_ = os.RemoveAll(worktreeDir)
+		return nil, fmt.Errorf("resolve worktree dir: %w", err)
 	}
 	wt := &Worktree{Dir: worktreeDir, Repo: repoPath, runner: runner}
 	defer func() {
@@ -241,12 +264,13 @@ func (w *Worktree) submoduleUpdate(ctx context.Context, allowFileProtocol bool, 
 }
 
 // ListSubmodulePaths returns registered gitlink paths from the repository index
-// without shell expansion.
+// without shell expansion, relative to the repository root even when repoPath
+// is a subdirectory.
 func ListSubmodulePaths(ctx context.Context, runner gitcmd.Runner, repoPath string) ([]string, error) {
 	if runner.Env == nil {
 		runner = gitcmd.New()
 	}
-	out, err := runner.Output(ctx, repoPath, "ls-files", "-z", "--stage")
+	out, err := runner.Output(ctx, repoPath, "ls-files", "-z", "--stage", "--full-name", "--", ":/")
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
@@ -316,6 +340,8 @@ func formatQuotedPaths(paths []string) string {
 // out cannot be checked, so it fails too.
 //
 // Files that the user's own core.excludesFile ignores stay out, as in git status.
+// Untracked macOS AppleDouble metadata files (._*) are also left out so patches
+// captured on ExFAT/FAT volumes apply cleanly.
 // Other user and system configuration, such as filters, does not apply.
 func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 	original := w
@@ -327,8 +353,30 @@ func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 	if err := w.checkUntrackedEmbeddedRepos(ctx); err != nil {
 		return "", err
 	}
-	if _, _, err := w.runner.Run(ctx, w.Dir, nil, "add", "-A", "--sparse"); err != nil {
-		return "", fmt.Errorf("git add in worktree: %w", err)
+	appleDouble, err := w.untrackedAppleDoubleFiles(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(appleDouble) == 0 {
+		if _, _, err := w.runner.Run(ctx, w.Dir, nil, "add", "-A", "--sparse"); err != nil {
+			return "", fmt.Errorf("git add in worktree: %w", err)
+		}
+	} else {
+		// Stage tracked modifications and deletions first, then stage untracked
+		// files while excluding only verified AppleDouble metadata files.
+		if _, _, err := w.runner.Run(ctx, w.Dir, nil, "add", "-u", "--sparse"); err != nil {
+			return "", fmt.Errorf("git add in worktree: %w", err)
+		}
+		var pathspecs bytes.Buffer
+		pathspecs.WriteString(".\x00")
+		for _, path := range appleDouble {
+			pathspecs.WriteString(":(literal,exclude)")
+			pathspecs.WriteString(path)
+			pathspecs.WriteByte(0)
+		}
+		if _, _, err := w.runner.Run(ctx, w.Dir, &pathspecs, "add", "-A", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return "", fmt.Errorf("git add in worktree: %w", err)
+		}
 	}
 	raw, err := w.diffStaged(ctx, "--raw", "-z", "--no-renames")
 	if err != nil {
@@ -348,6 +396,58 @@ func (w *Worktree) CapturePatch(ctx context.Context) (string, error) {
 	}
 	diff, err := w.diffStaged(ctx, "-p", "--binary")
 	return string(diff), err
+}
+
+// untrackedAppleDoubleFiles returns repo-relative paths of untracked ._*
+// regular files whose header matches the RFC 1740 AppleDouble magic number
+// (0x00051607). Ordinary user files named ._* (for example from a rename) are
+// left alone so they are still captured in patches.
+func (w *Worktree) untrackedAppleDoubleFiles(ctx context.Context) ([]string, error) {
+	out, err := w.runner.Output(ctx, w.Dir, "status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=all", "--", ":(glob)._*", ":(glob)**/._*")
+	if err != nil {
+		return nil, fmt.Errorf("git status in worktree: %w", err)
+	}
+	var excluded []string
+	entries := bytes.Split(out, []byte{0})
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
+		if len(entry) < 4 || entry[2] != ' ' {
+			continue
+		}
+		x, y := entry[0], entry[1]
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			i++
+			continue
+		}
+		if x != '?' || y != '?' {
+			continue
+		}
+		rel := string(entry[3:])
+		if strings.HasSuffix(rel, "/") {
+			continue
+		}
+		if isAppleDoubleFile(filepath.Join(w.Dir, filepath.FromSlash(rel))) {
+			excluded = append(excluded, rel)
+		}
+	}
+	return excluded, nil
+}
+
+var appleDoubleMagic = [4]byte{0x00, 0x05, 0x16, 0x07}
+
+func isAppleDoubleFile(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var header [4]byte
+	_, err = io.ReadFull(f, header[:])
+	return err == nil && header == appleDoubleMagic
 }
 
 // diffStaged compares the index with BaseSHA, or with HEAD when it is empty.
@@ -696,8 +796,14 @@ func (w *Worktree) checkSubmodulesClean(ctx context.Context) error {
 	return nil
 }
 
+const patchApplyTimeout = 10 * time.Minute
+
 // ApplyPatch applies a binary patch to the working tree containing repoPath.
 // Patch paths are relative to the top of that working tree.
+//
+// Once git apply begins modifying the working tree, ApplyPatch lets it finish
+// (up to a bounded timeout) even if ctx is canceled, so an interrupted request
+// does not leave half the patch on disk.
 //
 // Like git apply, it refuses a rename that changes only letter case on a
 // filesystem that ignores case.
@@ -740,13 +846,41 @@ func applyPatch(ctx context.Context, repoPath, patch string, checkOnly bool) err
 		args = append(args, "--check")
 	}
 	args = append(args, "--binary", "-")
-	_, stderr, err := runner.Run(ctx, root, strings.NewReader(patch), args...)
+	var stderr []byte
+	var runCtx context.Context
+	if checkOnly {
+		runCtx = ctx
+		_, stderr, err = runner.Run(ctx, root, strings.NewReader(patch), args...)
+	} else {
+		// Prepare the git apply environment (including any safe.directory
+		// reads) under the caller's context, and detach from cancellation only
+		// after all pre-apply config probes succeed so git apply never starts
+		// on a canceled context.
+		prepared := runner.Command(ctx, root, args...)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), patchApplyTimeout)
+		defer cancel()
+		// prepared.Env already contains the stripped environment, config
+		// overrides, and forwarded safe.directory entries; disabling forwarding
+		// ensures no further config probes run before git apply starts.
+		applyRunner := gitcmd.Runner{
+			Env:                         prepared.Env,
+			DisableSafeDirectoryForward: true,
+		}
+		_, stderr, err = applyRunner.Run(runCtx, root, strings.NewReader(patch), args...)
+	}
 	if err == nil {
 		return nil
 	}
 	msg := strings.TrimSpace(string(stderr))
 	if checkOnly && isPatchConflict(msg) {
 		return &PatchConflictError{Detail: msg}
+	}
+	if !checkOnly && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("git apply timed out (working tree may be partially modified): %w", err)
 	}
 	if msg == "" {
 		return err
@@ -794,6 +928,8 @@ func forwardUserConfig(ctx context.Context, runner gitcmd.Runner, dir, valueType
 		// The repository's own setting, or the caller's, comes first.
 		if _, err := runner.Output(ctx, dir, "config", "--get", key); err == nil {
 			continue
+		} else if ctx.Err() != nil {
+			return runner, ctx.Err()
 		}
 		out, err := user.Output(ctx, dir, "config", "--type="+valueType, "--get", key)
 		if gitcmd.IsExitCode(err, 1) {
@@ -808,7 +944,10 @@ func forwardUserConfig(ctx context.Context, runner gitcmd.Runner, dir, valueType
 }
 
 func isPatchConflict(msg string) bool {
-	return strings.Contains(msg, "patch failed") || strings.Contains(msg, "does not apply")
+	return strings.Contains(msg, "patch failed") ||
+		strings.Contains(msg, "does not apply") ||
+		strings.Contains(msg, "already exists in working directory") ||
+		strings.Contains(msg, "already exists in index")
 }
 
 // UsesFileProtocolSubmodules scans .gitmodules files for local/file URLs.

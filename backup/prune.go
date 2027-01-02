@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -39,11 +40,12 @@ type PruneResult struct {
 // encoded payload still needed. Mostly-live packs retain their unused bytes.
 // An empty repository has no live content, including after Forget(AllowEmpty).
 //
-// Replacement packs and a merged live index become durable before old indexes
-// are removed and synced. Only then are obsolete packs removed. Cancellation or
-// failure may leave extra copies; retrying collects them. Prune requires no
-// source application data. It checks reference structure and verifies every
-// copied blob, but is not a substitute for a full Verify of unchanged content.
+// Replacement packs and a merged live index become durable and are read back
+// before old indexes are removed and synced. Only then are obsolete packs
+// removed. Cancellation or failure may leave extra copies; retrying collects
+// them. Prune requires no source application data. It checks reference structure
+// and verifies every copied blob, but is not a substitute for a full Verify of
+// unchanged content.
 func Prune(ctx context.Context, r *Repo, app App, opts PruneOptions) (_ *PruneResult, retErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -94,10 +96,18 @@ func Prune(ctx context.Context, r *Repo, app App, opts PruneOptions) (_ *PruneRe
 	for _, entry := range live {
 		entries = append(entries, entry)
 	}
+	index, err := EncodeIndex(entries)
+	if err != nil {
+		return result, err
+	}
 	if err := lock.refresh(); err != nil {
 		return result, err
 	}
-	if _, err := r.WriteIndex(entries); err != nil {
+	indexID, err := r.writeEncodedIndex(index)
+	if err != nil {
+		return result, err
+	}
+	if err := readBackPruneIndex(ctx, r, dirs, lock, indexID+indexExt, index); err != nil {
 		return result, err
 	}
 	progress.emit(ProgressEvent{Stage: ProgressStageSeal, Done: 1, Total: 1, Final: true})
@@ -148,7 +158,8 @@ func collectPruneReferences(ctx context.Context, r *Repo, app App, known map[pac
 func rewritePrunePacks(ctx context.Context, r *Repo, app App, known, live map[pack.BlobID]IndexEntry, plan *prunePlan, progress *progressEmitter) error {
 	// Only copied entries go through the appender; retaining the old known
 	// map there would deduplicate against the very packs being retired.
-	appender := NewPackAppender(r, map[pack.BlobID]IndexEntry{}, pack.DefaultZstdLevel, nil, app.PackFileExtension())
+	copied := map[pack.BlobID]IndexEntry{}
+	appender := NewPackAppender(r, copied, pack.DefaultZstdLevel, nil, app.PackFileExtension())
 	defer appender.Abort()
 	repackIDs := make(map[string]bool, len(plan.result.PacksToRepack))
 	for _, id := range plan.result.PacksToRepack {
@@ -185,6 +196,9 @@ func rewritePrunePacks(ctx context.Context, r *Repo, app App, known, live map[pa
 	if err != nil {
 		return err
 	}
+	if err := readBackPrunePacks(ctx, r, copied, entries, app.PackFileExtension(), progress); err != nil {
+		return err
+	}
 	for _, entry := range entries {
 		live[entry.Blob] = entry
 	}
@@ -196,6 +210,42 @@ func rewritePrunePacks(ctx context.Context, r *Repo, app App, known, live map[pa
 		plan.result.BytesWritten += info.Size()
 	}
 	return nil
+}
+
+// readBackPrunePacks reads every copied blob from its sealed replacement pack.
+// The packs it came from hold the only other copy and are about to be deleted.
+// A damaged replacement stays unindexed, so the next Prune collects it.
+func readBackPrunePacks(ctx context.Context, r *Repo, copied map[pack.BlobID]IndexEntry, entries []IndexEntry, ext string, progress *progressEmitter) (retErr error) {
+	readers := &packReaders{repo: r, known: copied, ext: ext, readers: map[string]*cachedPack{}}
+	defer func() { retErr = errors.Join(retErr, readers.close()) }()
+	for i, entry := range entries {
+		stream, err := readers.open(ctx, entry.Blob)
+		if err == nil {
+			err = errors.Join(stream.Verify(), stream.Close())
+		}
+		if err != nil {
+			return fmt.Errorf("backup: reading back blob %s from replacement pack %s: %w", entry.Blob, entry.PackID, err)
+		}
+		progress.emit(ProgressEvent{Stage: ProgressStagePruneReadBack, Done: int64(i + 1), Total: int64(len(entries)), Final: i+1 == len(entries)})
+	}
+	return nil
+}
+
+// readBackPruneIndex checks the merged index before it becomes the only one.
+// It compares bytes because an outdated index has a valid hash too, but can
+// refer to packs that are about to be deleted. Every operation loads all
+// indexes, so a wrong one must not stay published.
+func readBackPruneIndex(ctx context.Context, r *Repo, dirs *pruneDirs, lock *RepoLock, name string, want []byte) error {
+	got, err := os.ReadFile(r.Path(indexesDirName, name))
+	if err == nil && !bytes.Equal(got, want) {
+		err = errors.New("content differs from what was written")
+	}
+	if err == nil {
+		return nil
+	}
+	// A canceled caller must not leave the repository unreadable.
+	return errors.Join(fmt.Errorf("backup: reading back merged index %s: %w", name, err),
+		dirs.retireIndexes(context.WithoutCancel(ctx), lock, []string{name}, nil))
 }
 
 func copyPruneBlob(ctx context.Context, r *Repo, known map[pack.BlobID]IndexEntry, id pack.BlobID, ext string, appender *PackAppender) error {

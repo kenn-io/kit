@@ -73,6 +73,10 @@ func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	require.NotZero(t, rootCreated)
 	require.NotZero(t, self.created)
 	// A process from an earlier owner of the root's PID can retain that parent ID.
+	// This entry is the test process itself. Keep its real identity, but count the
+	// root as strictly newer even when both have the same creation time, or
+	// killChildren would stop this test.
+	rootCreated = max(rootCreated, self.created+1)
 	children[rootPID] = append(children[rootPID], self)
 	var middle windowsProcess
 	for _, child := range children[rootPID] {

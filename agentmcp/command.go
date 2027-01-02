@@ -21,6 +21,9 @@ var ErrCommandUnavailable = errors.New("manual MCP command unavailable")
 // variable listed in EnvVars is set, even to an empty value.
 func Command(agent Agent, name string, server Server) (agenthook.Commands, error) {
 	entry, err := prepareConfig(agent, name, server)
+	if errors.Is(err, errInvalidCodexServerName) {
+		return agenthook.Commands{}, fmt.Errorf("%s mcp add rejects server name %q: %w", agent, name, ErrCommandUnavailable)
+	}
 	if err != nil {
 		return agenthook.Commands{}, err
 	}

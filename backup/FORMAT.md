@@ -2,7 +2,7 @@
 type: Reference
 title: "Backup Repository Format"
 description: "On-disk layout and interoperability rules for backup repositories."
-generated: { by: claude-code/claude-opus-5.6, at: "2026-12-23T13:49:39Z" }
+generated: { by: claude-code/claude-opus-5.6, at: "2027-01-02T11:25:32Z" }
 ---
 
 # Backup Repository Format
@@ -54,7 +54,7 @@ Compatibility is enforced at three levels, all of which must pass:
 
 1. **Repository level.** `config.toml` records `repo_id` (a lowercase-hex UUID; readers refuse any other shape, because the ID is embedded verbatim in local cache filenames), `format_version` (what wrote it), and `min_reader_version` (the oldest format a reader must understand). `Open` refuses a repository whose `min_reader_version` exceeds the reader's supported version, with an explicit error telling the caller to upgrade the reader. A future format change that old readers can safely ignore bumps only `format_version`; a change they cannot safely ignore also bumps `min_reader_version`. An application may also raise a repository's `min_reader_version`, up to the supported version, to keep older builds from opening that repository; reader version 7 is a repository gate only and carries no layout, so a later layout change needs a higher version.
 2. **Object level.** Every binary object begins with a 4-byte magic and a version field, and every decoder rejects an unknown magic or version. A reader can therefore never misparse an object from a future format as if it were current.
-3. **Snapshot level.** Each manifest records its own `format_version`, `min_reader_version`, and the application version string that wrote it (wire key `msgvault_version`, frozen for compatibility across every application built on this engine), so compatibility can evolve per-snapshot within one repository (for example, when a future version introduces encrypted snapshots alongside existing plaintext ones). Version 2 marks snapshots whose attachment population records storage paths beyond the canonical `<aa>/<hash>` derivation: version-1 readers placed every restored attachment at the canonical path and would materialize a database pointing at files that do not exist, so they must refuse these snapshots. Snapshots whose recorded paths are all canonical keep version 1. Version 3 marks snapshots whose application metadata is a portable logical blob rather than SQLite page-map chains. Version 4 marks snapshots with application-defined auxiliary artifacts. Version 5 adds chunk recipes for content and portable metadata; version 6 extends recipes to operational extras (see [Large Logical Objects](#large-logical-objects)). A manifest whose `min_reader_version` a reader accepts must contain only fields that reader knows: the content-derived ID covers only known fields, so an unknown field would otherwise ride along in an authenticated manifest, and readers refuse it as forged rather than ignore it.
+3. **Snapshot level.** Each manifest records its own `format_version`, `min_reader_version`, and the application version string that wrote it (wire key `msgvault_version`, frozen for compatibility across every application built on this engine), so compatibility can evolve per-snapshot within one repository (for example, when a future version introduces encrypted snapshots alongside existing plaintext ones). Version 2 marks snapshots whose attachment population records storage paths beyond the canonical `<aa>/<hash>` derivation: version-1 readers placed every restored attachment at the canonical path and would materialize a database pointing at files that do not exist, so they must refuse these snapshots. Snapshots whose recorded paths are all canonical keep version 1. Version 3 marks snapshots whose application metadata is a portable logical blob rather than SQLite page-map chains. Version 4 marks snapshots with application-defined auxiliary artifacts. Version 5 adds chunk recipes for content and portable metadata; version 6 extends recipes to operational extras (see [Large Logical Objects](#large-logical-objects)). Version 8 marks snapshots with omitted tables (see [Omitted Tables](#omitted-tables)). A manifest whose `min_reader_version` a reader accepts must contain only fields that reader knows: the content-derived ID covers only known fields, so an unknown field would otherwise ride along in an authenticated manifest, and readers refuse it as forged rather than ignore it.
 
 Integrity is separate from versioning: every metadata object ends with a SHA-256 trailer over everything before it, checked before any field is interpreted, and pack entries carry CRC32-C over the stored bytes.
 
@@ -135,6 +135,39 @@ A keyframe must cover `[0, page_count)` with no gaps; deltas are sparse. Delta a
 **Capture grouping:** contiguous dirty ranges of ≥ 256 pages become dedicated blobs, split at 1024 pages (4 MiB); smaller scattered ranges are grouped into shared blobs of at most 1024 pages.
 
 **Keyframe cadence:** a snapshot writes fresh keyframes (instead of deltas) when the chain would exceed 30 deltas or when the accumulated deltas' stored size exceeds the previous keyframe's, bounding both chain-walk depth and wasted space. Chain walks independently enforce cycle detection and the depth bound, so corrupted parent links fail deterministically.
+
+## Omitted Tables
+
+An application can leave out tables that it can rebuild, such as full-text
+indexes, by implementing `TableOmitter` on its `FrozenView`. The manifest lists
+them in `omitted_tables` and requires reader version 8.
+
+`Create` walks the b-trees of every table that stays, including the overflow
+pages, and treats each page outside them as all zero bytes. That covers the
+omitted tables, their indexes, and free pages. Blank pages are hashed, mapped,
+and stored like other pages, and identical blobs are stored once.
+
+A blank page is lost for good. The backup therefore fails unless each page has a
+sound structure and belongs to one table or is free. Damage in an omitted table
+can fail a backup too. This is not a full health check: `Create` does not compare
+indexes with their tables or decode rows, as SQLite's `integrity_check` does. Such
+damage reaches the backup as it is in the original. `Create` reads the database
+once more for the walk. Auto-vacuum databases are not supported.
+
+The stored header has an empty free-page list, because the list would name blank
+pages. The restored file is not ready for use: its schema still names the omitted
+tables, whose pages are blank, and the blank pages take up space. The application
+must copy the other tables into a new database first, for example with
+`VACUUM INTO` after it deletes the rows of `sqlite_schema` whose `tbl_name` is an
+omitted table. That includes the indexes. Until then, `App.RestoredStats` and
+`App.RestoredContentPaths` must not read the omitted tables. An omitted
+table that stores a virtual table, such as an FTS5 index, leaves that virtual
+table unusable, so the application must remove it too, with the triggers and
+views that use it. `Restore` refuses such a snapshot unless `AllowOmittedTables`
+is set, and then does not run SQLite's integrity check.
+
+A delta that builds on such a snapshot requires reader version 8 too, even when
+it omits nothing itself.
 
 ## Portable Metadata
 
@@ -383,7 +416,7 @@ process can leave sealed packs unindexed; `Prune` reclaims those too.
 
 ## Locking
 
-`create` holds an exclusive lock; `verify` holds a shared lock (concurrent verifies allowed). Locks are JSON files under `locks/` recording hostname, PID, operation, and acquisition time; holders refresh the file mtime every 30 seconds after re-verifying they still own the file, and locks older than 30 minutes are reaped as stale. A holder that was suspended for longer can lose its lock that way, so `create` checks that it still holds the lock before it writes the manifest, and `Prune` checks before it deletes files. Acquisition uses a plant-then-recheck handshake on both sides to close the create/verify race window, and release re-reads the file and removes it only if every field still matches the holder's own record.
+`create` holds an exclusive lock; `verify` holds a shared lock (concurrent verifies allowed). Locks are JSON files under `locks/` recording hostname, PID, operation, and acquisition time; holders refresh the file mtime every 30 seconds after re-verifying they still own the file, and locks older than 30 minutes are reaped as stale. A holder that was suspended for longer can lose its lock that way, so `create` checks that it still holds the lock before it writes the manifest, and `Prune` and `Forget` check before each file they delete. Acquisition uses a plant-then-recheck handshake on both sides to close the create/verify race window, and release re-reads the file and removes it only if every field still matches the holder's own record.
 
 ## Freeze Protocol
 
@@ -404,7 +437,7 @@ all come from that one view, which remains open until metadata capture finishes.
 
 `Restore` materializes one snapshot into a target directory as a usable copy of the application's data. For a page-map snapshot, the database is written run-by-run at `page × page_size`. For a portable snapshot, the application consumes the verified logical metadata stream and builds its current runtime database at Kit's private staging path. Content files are written at the storage paths the restored database records for each hash (applications may namespace paths beyond the loose `<hash[:2]>/<hash>` layout; paths are re-validated as local before writing), and captured extras at their recorded relative paths and file modes (tree entry paths are re-validated as local and traversal-free before writing). It refuses a non-empty target unless `Overwrite` is set.
 
-Restore is destructive only after the source has proven itself, in two layers. A preflight runs before the target is touched: the snapshot's map chains must materialize, every referenced blob (pages, attachments, extras) must resolve through the index, and the extras tree's paths must pass restore's locality, reserved-name, and collision rules. Failures the index cannot reveal — unreadable or corrupt pack bytes — are covered by ordering instead: the database is materialized and page-verified in a staging temp, attachments are then read (each re-deriving its SHA-256) and written to their content-addressed paths, extras are read and staged as temp siblings of their final paths, and the restored manifest statistics are reproduced against the staging temp. Callers may additionally request SQLite's full `PRAGMA integrity_check`; this can be expensive for large databases and is distinct from restore's cryptographic page verification. Only after those checks do the staged extras get renamed over their live counterparts and the database published: the target's stale SQLite sidecars are set aside (renamed, so a failed publish puts them back rather than stranding the old database without its WAL), the temp is renamed over the existing database, and the asides are removed. An `--overwrite` target's live database and extras files therefore survive any content or proof failure up to that final swap; partial attachment writes are benign because the paths are content-addressed — a write to a path the live tree already uses is byte-identical, and a write to a new path is an orphan the live database never references. One caveat: that argument holds only for the canonical `<hash[:2]>/<hash>` layout. An application that namespaces attachment paths (reader version 2) can record different content at the same path across snapshots, so a failed overwrite restore may leave such a path already rewritten; no current application does this, and an application adopting namespaced paths onto live overwrite targets should derive the path from the content hash to stay in the benign case. Content-path derivation and the checks both read the staging temp, never the not-yet-replaced database.
+Restore is destructive only after the source has proven itself, in two layers. A preflight runs before the target is touched: the snapshot's map chains must materialize, every referenced blob (pages, attachments, extras) must resolve through the index, and the extras tree's paths must pass restore's locality, reserved-name, and collision rules. Failures the index cannot reveal — unreadable or corrupt pack bytes — are covered by ordering instead: the database is materialized and page-verified in a staging temp, attachments are then read (each re-deriving its SHA-256) and written to their content-addressed paths, extras are read and staged as temp siblings of their final paths, and the restored manifest statistics are reproduced against the staging temp. Callers may additionally request SQLite's full `PRAGMA integrity_check`; this can be expensive for large databases and is distinct from restore's cryptographic page verification. Only after those checks do the staged extras get renamed over their live counterparts and the database published: the target's stale SQLite sidecars are set aside (renamed, so a failed publish puts them back rather than stranding the old database without its WAL), the temp is renamed over the existing database, and the asides are removed. An `--overwrite` target's live database and extras files therefore survive any content or proof failure up to that final swap. A restore killed during the swap can leave the old database in place with its sidecars set aside as `<name>.restore-<id>`; later restores keep those files until one has replaced the database. Partial attachment writes are benign because the paths are content-addressed — a write to a path the live tree already uses is byte-identical, and a write to a new path is an orphan the live database never references. One caveat: that argument holds only for the canonical `<hash[:2]>/<hash>` layout. An application that namespaces attachment paths (reader version 2) can record different content at the same path across snapshots, so a failed overwrite restore may leave such a path already rewritten; no current application does this, and an application adopting namespaced paths onto live overwrite targets should derive the path from the content hash to stay in the benign case. Content-path derivation and the checks both read the staging temp, never the not-yet-replaced database.
 
 Restore is self-proving, in layers. During materialization every blob read re-derives its SHA-256 identity (the pack reader's normal contract) and every database page is additionally checked against the snapshot's page-hash map before it is written — so a page-map bug cannot silently place correct bytes at the wrong offset. After materialization the restored database reproduces the manifest's recorded stats (via `App.RestoredStats`) through exactly the queries capture ran inside the freeze window. Unless `SkipIntegrityCheck` is set, it also passes `PRAGMA integrity_check`; callers restoring large databases may omit that SQLite scan without disabling cryptographic page or blob verification. The end-to-end test further proves the restored file is byte-identical to the live database as it existed at capture time, including for parent snapshots restored from an incremental chain. All files, and the directory entries naming them, are fsynced before Restore reports success. Pack reads are grouped by pack with a `Jobs` worker bound (1 = strictly serial for spinning-disk repositories); serial and parallel restores produce byte-identical trees. Restoring an old SQLite-page snapshot for use with a newer application version still goes through the application's normal schema migration at first open. A portable snapshot instead rebuilds the current runtime schema during restore, so runtime database migrations are not part of that archive's compatibility contract.
 
@@ -601,9 +634,18 @@ scrub. Only plain repositories are currently supported, as with `Open`.
 Publication follows this order:
 
 1. Seal and sync replacement packs.
-2. Write and sync one merged index containing every live blob.
-3. Remove every previously inventoried index, syncing the index directory.
-4. Remove obsolete packs, syncing each affected shard directory.
+2. Read every copied blob back from its replacement pack and check its content
+   hash.
+3. Write and sync one merged index containing every live blob, then read it back
+   and compare it with what was written.
+4. Remove every previously inventoried index, syncing the index directory.
+5. Remove obsolete packs, syncing each affected shard directory.
+
+If a read-back fails, `Prune` returns an error and keeps every old index and
+pack. It removes a wrong merged index at once, because every operation loads
+all indexes. A damaged replacement pack stays unindexed until the next `Prune`
+collects it. The operating system can answer a read-back from memory, so this
+check cannot find every disk fault.
 
 The index loader unions **all** index files. During index retirement, old and
 new indexes may select either copy; both packs remain present until every old

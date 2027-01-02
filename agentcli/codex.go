@@ -2,6 +2,11 @@ package agentcli
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 // NewCodex returns an adapter with the configured executable and arguments.
@@ -39,6 +44,27 @@ func buildCodex(a *adapter, sessionID string, request Request) (Invocation, erro
 		args = append(args, "resume")
 	}
 
+	if request.DisableUserConfig {
+		// Preserve host-level settings that --ignore-user-config drops: the
+		// credential store (so keyring logins do not fail with 401) and, on
+		// Windows with a sandbox, the Windows sandbox backend (which Codex
+		// otherwise leaves unset, causing every command to be rejected).
+		hostCfg := loadCodexHostConfig()
+		if store := hostCfg.CLIAuthCredentialsStore; isValidCodexCredentialsStore(store) &&
+			!hasCodexConfigOverride(request.ConfigOverrides, "cli_auth_credentials_store") {
+			args = append(args, "-c", fmt.Sprintf("cli_auth_credentials_store=%q", store))
+		}
+		if currentGOOS == "windows" && request.Approval != ApprovalBypass &&
+			request.Sandbox != SandboxDangerFullAccess &&
+			(request.Sandbox != SandboxDefault || mode == NonInteractive) &&
+			!hasCodexConfigOverride(request.ConfigOverrides, "windows.sandbox") {
+			winSandbox := hostCfg.Windows.Sandbox
+			if !isValidCodexWindowsSandbox(winSandbox) {
+				winSandbox = "elevated"
+			}
+			args = append(args, "-c", fmt.Sprintf("windows.sandbox=%q", winSandbox))
+		}
+	}
 	for _, override := range request.ConfigOverrides {
 		args = append(args, "-c", override)
 	}
@@ -101,7 +127,7 @@ func buildCodex(a *adapter, sessionID string, request Request) (Invocation, erro
 		if request.Prompt.Text != "" {
 			args = append(args, "--")
 		}
-		args, err = appendArgumentPrompt(args, request.Prompt, false)
+		args, err = a.appendArgumentPrompt(args, request.Prompt, false)
 	} else {
 		stdin, err = stdinPrompt(request.Prompt)
 		if stdin != nil {
@@ -130,4 +156,66 @@ func validateCodexRequest(mode Mode, request Request) error {
 		return fmt.Errorf("agent %q cannot combine approval bypass with sandbox %q", Codex, request.Sandbox)
 	}
 	return nil
+}
+
+type codexHostConfig struct {
+	CLIAuthCredentialsStore string `toml:"cli_auth_credentials_store"`
+	Windows                 struct {
+		Sandbox string `toml:"sandbox"`
+	} `toml:"windows"`
+}
+
+func loadCodexHostConfig() codexHostConfig {
+	path := codexUserConfigPath()
+	if path == "" {
+		return codexHostConfig{}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return codexHostConfig{}
+	}
+	var cfg codexHostConfig
+	if _, err := toml.Decode(string(data), &cfg); err != nil {
+		return codexHostConfig{}
+	}
+	return cfg
+}
+
+func codexUserConfigPath() string {
+	if dir := strings.TrimSpace(os.Getenv("CODEX_HOME")); dir != "" {
+		return filepath.Join(dir, "config.toml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".codex", "config.toml")
+}
+
+func isValidCodexCredentialsStore(value string) bool {
+	switch value {
+	case "file", "keyring", "auto", "ephemeral":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidCodexWindowsSandbox(value string) bool {
+	switch value {
+	case "elevated", "unelevated", "mxc":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasCodexConfigOverride(overrides []string, key string) bool {
+	for _, override := range overrides {
+		k, _, ok := strings.Cut(override, "=")
+		if ok && strings.TrimSpace(k) == key {
+			return true
+		}
+	}
+	return false
 }
