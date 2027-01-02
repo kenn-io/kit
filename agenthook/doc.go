@@ -9,7 +9,12 @@
 // Copilot CLI, Cursor, Factory Droid, Gemini CLI, Hermes Agent, Muse Code,
 // omp, OpenCode, Pi, and Qwen Code. The agy profile maps UserPromptSubmit to
 // PreInvocation, which agy runs before every model call in a turn, and has no
-// SessionEnd or PostToolUse. On Stop, agy sets fullyIdle to false in
+// SessionEnd or PostToolUse. For agy's Bash (run_command) tool, Handle copies
+// CommandLine to command on input while keeping the original fields, and maps
+// PreToolUseOutput.UpdatedInput to overwrite (translating command back to
+// CommandLine). Antigravity CLI, Gemini CLI, and Hermes Agent shallow-merge
+// UpdatedInput into the original tool arguments rather than replacing the whole
+// object as Claude Code does. On Stop, agy sets fullyIdle to false in
 // CommonInput.Raw while the main agent waits for subagents. Pi and
 // OpenCode have no command-hook config, so their profiles write a kit-owned
 // module that runs the registered commands. The Pi module reports only from

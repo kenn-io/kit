@@ -995,7 +995,7 @@ func TestHandleRejectsUnsupportedClaudeStylePreToolUseControls(t *testing.T) {
 	}{
 		{name: "codex ask", agent: AgentCodex, output: PreToolUseOutput{PermissionDecision: PermissionDecisionAsk}, wantErr: "does not support permissionDecision"},
 		{name: "codex defer", agent: AgentCodex, output: PreToolUseOutput{PermissionDecision: PermissionDecisionDefer}, wantErr: "does not support permissionDecision"},
-		{name: "codex updatedInput", agent: AgentCodex, output: PreToolUseOutput{UpdatedInput: json.RawMessage(`{"command":"pwd"}`)}, wantErr: "does not support updatedInput"},
+		{name: "codex allow reason without updatedInput", agent: AgentCodex, output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow, PermissionDecisionReason: "safe"}, wantErr: "requires deny or updatedInput"},
 		{name: "codex continue false", agent: AgentCodex, output: PreToolUseOutput{CommonOutput: CommonOutput{Continue: &stop}}, wantErr: "does not support continue=false"},
 		{name: "droid defer", agent: AgentDroid, output: PreToolUseOutput{PermissionDecision: PermissionDecisionDefer}, wantErr: "does not support permissionDecision"},
 		{name: "qwen defer", agent: AgentQwen, output: PreToolUseOutput{PermissionDecision: PermissionDecisionDefer}, wantErr: "does not support permissionDecision"},
@@ -1125,10 +1125,175 @@ func TestHandlePostToolUseReachesTheModel(t *testing.T) {
 }
 
 func TestHandleReadsCopilotPermissionRequest(t *testing.T) {
-	var output bytes.Buffer
-	require.NoError(t, Handle(t.Context(), AgentCopilot, strings.NewReader(
-		`{"hookName":"permissionRequest","sessionId":"s1","cwd":"/repo","toolName":"bash","toolInput":{"command":"ls"}}`), &output, NoopHandler{}))
-	assert.JSONEq(t, `{}`, output.String())
+	for _, toolName := range []string{"bash", "powershell"} {
+		t.Run(toolName, func(t *testing.T) {
+			var output bytes.Buffer
+			var got PermissionRequestInput
+			handler := &recordingPermissionHandler{fn: func(input PermissionRequestInput) { got = input }}
+			require.NoError(t, Handle(t.Context(), AgentCopilot, strings.NewReader(
+				`{"hookName":"permissionRequest","sessionId":"s1","cwd":"/repo","toolName":"`+toolName+`","toolInput":{"command":"ls"}}`), &output, handler))
+			assert.JSONEq(t, `{}`, output.String())
+			assert.Equal(t, ToolBash, got.ToolName)
+			assert.JSONEq(t, `{"command":"ls"}`, string(got.ToolInput))
+		})
+	}
+}
+
+type recordingPermissionHandler struct {
+	NoopHandler
+	fn func(PermissionRequestInput)
+}
+
+func (h *recordingPermissionHandler) PermissionRequest(_ context.Context, input PermissionRequestInput) (PermissionRequestOutput, error) {
+	h.fn(input)
+	return PermissionRequestOutput{}, nil
+}
+
+func TestHandleCodexPreToolUseRewriteAndAllowContext(t *testing.T) {
+	payload := `{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`
+	for _, tc := range []struct {
+		name   string
+		output PreToolUseOutput
+		want   string
+	}{
+		{
+			name:   "updatedInput implies allow",
+			output: PreToolUseOutput{UpdatedInput: json.RawMessage(`{"command":"pwd"}`)},
+			want:   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"command":"pwd"}}}`,
+		},
+		{
+			name:   "allow with updatedInput and context",
+			output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow, UpdatedInput: json.RawMessage(`{"command":"pwd"}`), AdditionalContext: "safer"},
+			want:   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"command":"pwd"},"additionalContext":"safer"}}`,
+		},
+		{
+			name:   "allow with reason and updatedInput",
+			output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow, PermissionDecisionReason: "rewritten", UpdatedInput: json.RawMessage(`{"command":"pwd"}`)},
+			want:   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"rewritten","updatedInput":{"command":"pwd"}}}`,
+		},
+		{
+			name:   "allow with context omits allow",
+			output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow, AdditionalContext: "remember tests"},
+			want:   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"remember tests"}}`,
+		},
+		{
+			name:   "bare allow omits allow",
+			output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow},
+			want:   `{}`,
+		},
+		{
+			name:   "deny with updatedInput reduces to deny",
+			output: PreToolUseOutput{PermissionDecision: PermissionDecisionDeny, PermissionDecisionReason: "blocked", UpdatedInput: json.RawMessage(`{"command":"pwd"}`)},
+			want:   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"blocked"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			require.NoError(t, Handle(t.Context(), AgentCodex, strings.NewReader(payload), &output, preToolHandler{output: tc.output}))
+			assert.JSONEq(t, tc.want, output.String())
+		})
+	}
+}
+
+func TestHandleHermesPromptBlockAndToolModify(t *testing.T) {
+	t.Run("block prompt", func(t *testing.T) {
+		var output bytes.Buffer
+		err := Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_llm_call","extra":{"user_message":"secret"}}`),
+			&output, promptHandler{output: UserPromptSubmitOutput{Decision: DecisionBlock, Reason: "contains secret"}},
+		)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"decision":"block","reason":"contains secret"}`, output.String())
+	})
+
+	t.Run("block prompt with context keeps block", func(t *testing.T) {
+		var output bytes.Buffer
+		err := Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_llm_call","extra":{"user_message":"secret"}}`),
+			&output, promptHandler{output: UserPromptSubmitOutput{Decision: DecisionBlock, AdditionalContext: "ignored"}},
+		)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"decision":"block","reason":"Blocked by hook"}`, output.String())
+	})
+
+	t.Run("modify tool input", func(t *testing.T) {
+		for _, decision := range []PermissionDecision{"", PermissionDecisionAllow} {
+			var output bytes.Buffer
+			err := Handle(
+				t.Context(), AgentHermes,
+				strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"rm -rf /"}}`),
+				&output, preToolHandler{output: PreToolUseOutput{
+					PermissionDecision: decision,
+					UpdatedInput:       json.RawMessage(`{"command":"echo safe"}`),
+				}},
+			)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"decision":"modify","tool_input":{"command":"echo safe"}}`, output.String())
+		}
+	})
+
+	t.Run("deny with updatedInput reduces to block", func(t *testing.T) {
+		var output bytes.Buffer
+		err := Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"rm -rf /"}}`),
+			&output, preToolHandler{output: PreToolUseOutput{
+				PermissionDecision:       PermissionDecisionDeny,
+				PermissionDecisionReason: "destructive",
+				UpdatedInput:             json.RawMessage(`{"command":"echo safe"}`),
+			}},
+		)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"decision":"block","reason":"destructive"}`, output.String())
+	})
+
+	t.Run("bare allow without updatedInput still fails", func(t *testing.T) {
+		var output bytes.Buffer
+		err := Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"ls"}}`),
+			&output, preToolHandler{output: PreToolUseOutput{PermissionDecision: PermissionDecisionAllow}},
+		)
+		require.ErrorContains(t, err, "unsupported PreToolUse output fields")
+		assert.Empty(t, output.String())
+	})
+
+	t.Run("modify with reason or context reduces to modify", func(t *testing.T) {
+		for _, out := range []PreToolUseOutput{
+			{PermissionDecision: PermissionDecisionAllow, PermissionDecisionReason: "sanitized", UpdatedInput: json.RawMessage(`{"command":"echo safe"}`)},
+			{UpdatedInput: json.RawMessage(`{"command":"echo safe"}`), AdditionalContext: "sanitized"},
+		} {
+			var output bytes.Buffer
+			err := Handle(
+				t.Context(), AgentHermes,
+				strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"rm -rf /"}}`),
+				&output, preToolHandler{output: out},
+			)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"decision":"modify","tool_input":{"command":"echo safe"}}`, output.String())
+		}
+	})
+
+	t.Run("rejects ask and prompt reason without block", func(t *testing.T) {
+		var output bytes.Buffer
+		err := Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_tool_call","tool_name":"terminal","tool_input":{"command":"ls"}}`),
+			&output, preToolHandler{output: PreToolUseOutput{PermissionDecision: PermissionDecisionAsk}},
+		)
+		require.ErrorContains(t, err, `does not support permission decision "ask"`)
+		assert.Empty(t, output.String())
+
+		err = Handle(
+			t.Context(), AgentHermes,
+			strings.NewReader(`{"session_id":"h1","hook_event_name":"pre_llm_call","extra":{"user_message":"hi"}}`),
+			&output, promptHandler{output: UserPromptSubmitOutput{Reason: "why"}},
+		)
+		require.ErrorContains(t, err, "reason requires a block decision")
+		assert.Empty(t, output.String())
+	})
 }
 
 func TestHandleRejectsSessionStopWhereIgnored(t *testing.T) {

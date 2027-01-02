@@ -149,8 +149,9 @@ func Handle(
 }
 
 type handledOutput struct {
-	value any
-	tool  string // the tool of a PostToolUse event
+	value     any
+	tool      string          // the tool of a PreToolUse or PostToolUse event
+	toolInput json.RawMessage // normalized tool_input of a PreToolUse event
 }
 
 func dispatch(
@@ -181,7 +182,7 @@ func dispatch(
 			return handledOutput{}, err
 		}
 		output, err := handler.PreToolUse(ctx, input)
-		return handledOutput{value: output}, err
+		return handledOutput{value: output, tool: input.ToolName, toolInput: input.ToolInput}, err
 	case EventPostToolUse:
 		var input PostToolUseInput
 		if err := decodeTypedInput(spec, event, payload, &input.CommonInput, &input); err != nil {
@@ -335,7 +336,7 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 		if err != nil {
 			return nil, err
 		}
-		return encodeAgentResponse(spec, event, value)
+		return encodeAgentResponse(spec, event, output.tool, output.toolInput, value)
 	}
 	value := withDefaultReason(output.value)
 	response, err := encode(value)
@@ -362,10 +363,10 @@ func encodeResponse(spec profileSpec, event Event, output handledOutput) ([]byte
 	return append(data, '\n'), nil
 }
 
-func encodeAgentResponse(spec profileSpec, event Event, value any) (map[string]any, error) {
+func encodeAgentResponse(spec profileSpec, event Event, tool string, toolInput json.RawMessage, value any) (map[string]any, error) {
 	switch spec.responseFormat {
 	case responseAgy:
-		return encodeAgyResponse(event, value)
+		return encodeAgyResponse(event, tool, toolInput, value)
 	case responseClaude:
 		return encodeClaudeResponse(spec, event, value)
 	case responseCopilot:
@@ -441,8 +442,11 @@ func essentialOutput(value any) []any {
 		return []any{stopping, kept}
 	case PreToolUseOutput:
 		var kept PreToolUseOutput
-		if output.PermissionDecision == PermissionDecisionDeny {
+		switch {
+		case output.PermissionDecision == PermissionDecisionDeny:
 			kept.PermissionDecision, kept.PermissionDecisionReason = output.PermissionDecision, output.PermissionDecisionReason
+		case len(output.UpdatedInput) > 0 && (output.PermissionDecision == "" || output.PermissionDecision == PermissionDecisionAllow):
+			kept.PermissionDecision, kept.UpdatedInput = output.PermissionDecision, output.UpdatedInput
 		}
 		stopping := kept
 		stopping.CommonOutput = stop(output.CommonOutput)

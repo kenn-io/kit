@@ -92,12 +92,17 @@ func normalize(agent Agent, input io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("normalize %s hook payload: %w", spec.profile.DisplayName, err)
 	}
 	if err := normalizePayloadString(payload, "tool_name", func(value string) string {
-		if value == spec.shellToolName {
+		if value == spec.shellToolName || (agent == AgentCopilot && isCopilotShellTool(value)) {
 			return ToolBash
 		}
 		return value
 	}); err != nil {
 		return nil, fmt.Errorf("normalize %s hook payload: %w", spec.profile.DisplayName, err)
+	}
+	if agent == AgentAgy {
+		if err := promoteAgyBashCommand(payload); err != nil {
+			return nil, fmt.Errorf("normalize Antigravity CLI hook payload: %w", err)
+		}
 	}
 
 	data, err = json.Marshal(payload)
@@ -199,6 +204,37 @@ func promoteAgyFields(payload map[string]json.RawMessage) error {
 	}
 	promoteFirst(payload, "tool_name", call, "name")
 	promoteFirst(payload, "tool_input", call, "args")
+	promoteFirst(payload, "tool_use_id", call, "id")
+	return nil
+}
+
+// promoteAgyBashCommand copies Antigravity CLI's CommandLine to command so
+// Claude-style Bash hooks see the command while keeping the original fields.
+func promoteAgyBashCommand(payload map[string]json.RawMessage) error {
+	toolName, err := optionalStringField(payload, "tool_name")
+	if err != nil || toolName != ToolBash {
+		return err
+	}
+	raw, ok := payload["tool_input"]
+	if !ok {
+		return nil
+	}
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) == nil && args != nil {
+		cmdLine, hasCmdLine := args["CommandLine"]
+		if !hasCmdLine {
+			return nil
+		}
+		// Always mirror CommandLine into command so a model-supplied command
+		// argument cannot hide the command Antigravity actually executes.
+		// Original arguments stay intact in CommonInput.Raw under toolCall.
+		args["command"] = cmdLine
+		encoded, err := json.Marshal(args)
+		if err != nil {
+			return err
+		}
+		payload["tool_input"] = encoded
+	}
 	return nil
 }
 
