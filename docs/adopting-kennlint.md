@@ -2,7 +2,7 @@
 type: Guide
 title: "Adopting the shared Go lint policy (kennlint)"
 description: "Adopt the shared Go lint policy, workflow checks, Markdown frontmatter validation, and repeated runs of changed tests."
-generated: { by: claude-code/claude-opus-5-6, at: "2027-01-02T12:57:29Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2027-01-02T14:49:04Z" }
 ---
 
 # Adopting the shared Go lint policy (kennlint)
@@ -503,9 +503,10 @@ run = "scripts/lab.sh"
 `mise run lab` then puts the locked versions on PATH, and the script calls
 `minikube` by name.
 
-For an `ARG` in a Dockerfile, copy `mise.toml` and `mise.lock` into the image,
-run the task there, and delete the `ARG`. For an `env:` value in a workflow, run
-the task in the step that reads the value, and delete the value.
+For an `ARG` in a Dockerfile, install mise in the image, copy `mise.toml` and
+`mise.lock` into it, run the task with `RUN mise run <task>`, and delete the
+`ARG`. For an `env:` value in a workflow, run the task in the step that reads the
+value, and delete the value.
 
 Some lines hold a version on purpose, such as an old release in a compatibility
 test. Put a comment with a reason at the end of the line, or alone on the line
@@ -516,7 +517,11 @@ above:
 OLD_VERSION=1.4.0
 ```
 
-`package.json` has no comments. Move such a command to a script or a mise task.
+For a Dockerfile `ARG`, use the line above. Docker reads a comment at the end of
+the line as part of the instruction.
+
+`package.json` has no comments. Move such a command to a shell script, with the
+comment there, or to a mise task.
 
 `script-pins` exits 2 on a file that it cannot parse, and on a path that names no
 tracked file.

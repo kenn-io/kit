@@ -15,17 +15,24 @@ var (
 	// templates are the expressions of GitHub Actions and mise.
 	templates = regexp.MustCompile(`(?s)\$?\{\{.*?\}\}|\{%.*?%\}`)
 
-	powershellTokens = tokens("`")
-	shellTokens      = tokens(`\\`)
+	powershellTokens = tokens("`", `<#.*?#>|`)
+	shellTokens      = tokens(`\\`, "")
 
 	recipePrefix = regexp.MustCompile(`^\s*[@+-]*`)
 	makeComment  = regexp.MustCompile(`(?s)(?:^|[^\\])(#.*)`)
+	// inlineRecipe is the start of a rule such as "lint: ; command".
+	inlineRecipe = regexp.MustCompile(`^[^#=;]*:[^#=;]*;`)
 )
 
 // tokens matches a continued line, a comment, a quoted string, a separator,
 // or a word, for text without a parser.
-func tokens(escape string) *regexp.Regexp {
-	return regexp.MustCompile(`(?s)` + escape + `[ \t]*\n|#[^\n]*|"(?:[^"` + escape + `]|` + escape + `.)*"|'[^']*'|[;|&(){}\n]|[^\s;|&(){}"'#][^\s;|&(){}"']*`)
+func tokens(escape, blockComment string) *regexp.Regexp {
+	return regexp.MustCompile(`(?s)` + escape + `[ \t]*\n|` + blockComment + `#[^\n]*|"(?:[^"` + escape + `]|` + escape + `.)*"|'[^']*'|[;|&(){}\n]|[^\s;|&(){}"'#][^\s;|&(){}"']*`)
+}
+
+// isComment reports whether tokens matched a comment.
+func isComment(token string) bool {
+	return token[0] == '#' || strings.HasPrefix(token, "<#")
 }
 
 // parseShell parses a script, and returns the text that the offsets of the
@@ -42,6 +49,45 @@ func parseShell(source text) (*syntax.File, text) {
 	return nil, source
 }
 
+// openHeredoc returns the delimiter of the first here-document in a command
+// whose end is missing.
+func openHeredoc(command text) string {
+	script, command := parseShell(command)
+	if script == nil {
+		return ""
+	}
+	for node := range syntax.Preorder(script) {
+		redirect, ok := node.(*syntax.Redirect)
+		if ok && (redirect.Op == syntax.Hdoc || redirect.Op == syntax.DashHdoc) && !redirect.ClosePos.IsValid() {
+			start, end := offsets(redirect.Word)
+			return strings.Trim(command.value[start:end], `"'\`)
+		}
+	}
+	return ""
+}
+
+// withoutArguments blanks the build arguments with these names.
+func withoutArguments(arg text, names map[string]bool) text {
+	out := []byte(arg.value)
+	script, _ := parseShell(arg)
+	if script == nil {
+		return arg
+	}
+	syntax.Walk(script, func(node syntax.Node) bool {
+		switch node.(type) {
+		case *syntax.Assign, *syntax.Word:
+			start, end := offsets(node)
+			if name, _, _ := strings.Cut(arg.value[start:end], "="); names[name] {
+				copy(out[start:end], strings.Repeat(" ", end-start))
+			}
+			return false
+		}
+		return true
+	})
+	arg.value = string(out)
+	return arg
+}
+
 func offsets(node syntax.Node) (start, end int) {
 	return int(node.Pos().Offset()), int(node.End().Offset()) //nolint:gosec // Offsets fit in the file that was read.
 }
@@ -53,7 +99,7 @@ type makeLine struct {
 	recipe bool
 }
 
-// makeLines splits a Makefile. It leaves out whole-line comments.
+// makeLines splits a Makefile.
 func makeLines(source string) iter.Seq[makeLine] {
 	return func(yield func(makeLine) bool) {
 		define := false
@@ -67,13 +113,20 @@ func makeLines(source string) iter.Seq[makeLine] {
 			}
 			start = line.end
 			switch {
-			case strings.HasPrefix(first, "#"):
-				continue
 			case first == "define", first == "endef":
 				define = first == "define"
 				continue
+			case define, strings.HasPrefix(source[line.start:], "\t"):
+				line.recipe = true
+			default:
+				if head := len(inlineRecipe.FindString(source[line.start:line.end])); head > 0 {
+					if !yield(makeLine{start: line.start, end: line.start + head}) {
+						return
+					}
+					line.start += head
+					line.recipe = true
+				}
 			}
-			line.recipe = define || source[line.start:line.end] != "" && source[line.start] == '\t'
 			if !yield(line) {
 				return
 			}
@@ -95,8 +148,12 @@ func withoutComments(source text, file kind) text {
 			}
 		}
 	}
-	commands := func(from, to int, token *regexp.Regexp) {
-		if token == shellTokens {
+	token := shellTokens
+	if file == powershell {
+		token = powershellTokens
+	}
+	commands := func(from, to int) {
+		if file != powershell {
 			if script, _ := parseShell(source.slice(from, to)); script != nil {
 				for node := range syntax.Preorder(script) {
 					if comment, ok := node.(*syntax.Comment); ok {
@@ -108,25 +165,27 @@ func withoutComments(source text, file kind) text {
 			}
 		}
 		for _, m := range token.FindAllStringIndex(source.value[from:to], -1) {
-			if source.value[from+m[0]] == '#' {
+			if isComment(source.value[from+m[0] : from+m[1]]) {
 				blank(from+m[0], from+m[1])
 			}
 		}
 	}
-	switch file {
-	case makefile:
+	switch {
+	case source.words != nil:
+		for _, word := range source.words {
+			commands(word.start, word.end)
+		}
+	case file == makefile:
 		for line := range makeLines(source.value) {
 			value := source.value[line.start:line.end]
 			if line.recipe {
-				commands(line.start+len(recipePrefix.FindString(value)), line.end, shellTokens)
+				commands(line.start+len(recipePrefix.FindString(value)), line.end)
 			} else if m := makeComment.FindStringSubmatchIndex(value); m != nil {
 				blank(line.start+m[2], line.end)
 			}
 		}
-	case powershell:
-		commands(0, len(out), powershellTokens)
 	default:
-		commands(0, len(out), shellTokens)
+		commands(0, len(out))
 	}
 	source.value = string(out)
 	return source

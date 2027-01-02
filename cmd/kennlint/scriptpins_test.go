@@ -20,16 +20,17 @@ func TestScriptPinsScansTrackedFiles(t *testing.T) {
 	repo.WriteFile("Makefile", "TOOL_VERSION := v1.4.2\n")
 	repo.WriteFile("scripts/a.sh", "npx tool@1.4.2\n")
 	repo.WriteFile("scripts/testdata/fixture.sh", "npx tool@1.4.2\n")
+	repo.WriteFile(".vendor/a.sh", "npx tool@1.4.2\n")
 	repo.WriteFile("scripts/deleted.sh", "npx tool@1.4.2\n")
 	repo.WriteFile(".github/workflows/ci.yml", "jobs: {}\n")
 	repo.Run("add", ".")
 	require.NoError(t, os.Remove("scripts/deleted.sh"))
 	repo.WriteFile("untracked.sh", "npx tool@1.4.2\n")
 
-	const message = ": tool version or checksum written in a script; add the tool to mise.toml with an exact version, run `mise lock`, and use `mise run`; to keep it, add `# kennlint:ignore script-pins: <reason>`\n"
+	const message = ": tool version or checksum written in a script; add the tool to mise.toml with an exact version, run `mise lock`, and use `mise run`; to keep it, put `# kennlint:ignore script-pins: <reason>` on the line above the command\n"
 	var stdout, stderr bytes.Buffer
 	assert.Equal(1, runCLI([]string{"script-pins"}, &stdout, &stderr))
-	assert.Equal("Makefile:1:1: TOOL_VERSION=v1.4.2"+message+"scripts/a.sh:1:5: tool@1.4.2"+message, stdout.String())
+	assert.Equal(".vendor/a.sh:1:5: tool@1.4.2"+message+"Makefile:1:1: TOOL_VERSION=v1.4.2"+message+"scripts/a.sh:1:5: tool@1.4.2"+message, stdout.String())
 	assert.Empty(stderr.String())
 
 	stdout.Reset()
@@ -66,7 +67,7 @@ func TestScriptPinsReadsTheNamedPaths(t *testing.T) {
 	assert.Contains(stderr.String(), "script-pins: no tracked file matches \"missing\"; ")
 
 	assert.Equal(1, runCLI([]string{"script-pins", "package.json"}, &stdout, &stderr))
-	assert.Contains(stdout.String(), "; to keep it, move the command to a script or a mise task, because package.json has no comments\n")
+	assert.Contains(stdout.String(), "; to keep it, move the command to a shell script or a mise task, because package.json has no comments; if it is still reported there, put `# kennlint:ignore script-pins: <reason>` on the line above the command\n")
 
 	stdout.Reset()
 	t.Chdir(filepath.Join(repo.Root, ".github", "workflows"))
