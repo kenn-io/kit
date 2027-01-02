@@ -1,6 +1,16 @@
 # Agent Hook Package Invariants
 
 - Before Claude's check runs Apple's git, check that developer tools are selected.
+- Claude Code's `disableAllHooks` check mirrors 2.1.353+ precedence: shared
+  project `.claude/settings.json` can disable hooks but cannot override
+  user-level `disableAllHooks: true`, while `.claude/settings.local.json` (and
+  the Unix main-checkout local file) overrides both. Non-boolean values in any
+  layer remain an error.
+- OpenCode `InstallContext` and `Check` probe `opencode --version` through
+  `internal/binaryprobe.Run` (with a 5s timeout) so 1.x is refused before
+  writing `plugins/agenthook/tui.js`; `exec.ErrNotFound`, `>= 2`, and `0.0.0-*`
+  dev/beta builds are allowed, while other probe failures are surfaced.
+  `PlanInstall` stays offline.
 - The exported event and tool vocabulary follows Claude Code. Agent-specific
   names belong in profiles; callers should not need native event names to
   describe equivalent hooks.

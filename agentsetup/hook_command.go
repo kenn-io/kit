@@ -3,7 +3,6 @@ package agentsetup
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/agenthook"
@@ -32,13 +31,18 @@ const (
 //
 // Install and uninstall leave marker hooks the application did not write,
 // print one line naming each, and fail; --replace takes them over.
+//
+// The returned group command refuses unknown subcommands with suggestions and
+// prints help when invoked with no subcommand. Because it is runnable, parent
+// PersistentPreRun hooks run on bare invocations unless they check
+// cliargs.HelpOnlyAnnotation.
 func NewHookCommand(options func(agenthook.Agent, HookOperation) (agenthook.InstallOptions, error)) *cobra.Command {
 	h := &hookCommand{options: options}
 	group := &cobra.Command{
 		Use:         "agent-hook",
 		Short:       "Manage agent hook registrations",
 		Annotations: map[string]string{cliargs.HelpOnlyAnnotation: "true"},
-		Args:        unknownSubcommand,
+		Args:        cliargs.UnknownSubcommand,
 		RunE:        func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringArrayVar(&h.harnesses, "harness", nil, "coding-agent harness to configure (required)")
@@ -159,18 +163,4 @@ func (h *hookCommand) status(cmd *cobra.Command, _ []string) error {
 		return ErrNotReady
 	}
 	return nil
-}
-
-func unknownSubcommand(cmd *cobra.Command, args []string) error {
-	err := cobra.NoArgs(cmd, args)
-	if err == nil || cmd.DisableSuggestions {
-		return err
-	}
-	if cmd.SuggestionsMinimumDistance <= 0 {
-		cmd.SuggestionsMinimumDistance = 2
-	}
-	if suggestions := cmd.SuggestionsFor(args[0]); len(suggestions) > 0 {
-		return fmt.Errorf("%w\n\nDid you mean this?\n\t%s", err, strings.Join(suggestions, "\n\t"))
-	}
-	return err
 }

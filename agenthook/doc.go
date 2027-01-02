@@ -30,9 +30,9 @@
 // hooks remain. A root index.ts, index.js, or package.json pi.extensions in
 // Pi's extensions directory stops Pi from loading the module. It needs Pi
 // 0.80.4 or later. The OpenCode 2.x TUI plugin reports the root session its
-// terminal shows and that session's lifecycle events. InstallContext refuses to
-// write the plugin when opencode on PATH reports version 1.x, and Check reports
-// that version.
+// terminal shows and that session's lifecycle events. InstallContext and Check
+// run `opencode --version` when opencode is on PATH, refusing to write the
+// plugin on 1.x and reporting probe failures; PlanInstall stays offline.
 // The omp profile installs extensions/agenthook-omp.js in the selected agent
 // directory. Set ConfigPath explicitly when using omp's CLI-only --profile.
 // Its main interactive session reports submissions at the input boundary,

@@ -88,11 +88,11 @@ type Result struct {
 	state ownershipState
 }
 
-// PlanInstall computes an install without writing the config file. Marker
-// hooks the application did not write return ErrForeignHook, listed in
-// Result.Foreign, unless ReplaceForeign is set.
+// PlanInstall computes an install without writing the config file or probing
+// external agent binaries. Marker hooks the application did not write return
+// ErrForeignHook, listed in Result.Foreign, unless ReplaceForeign is set.
 func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
-	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts)
+	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -112,7 +112,7 @@ func PlanInstall(agent Agent, opts InstallOptions) (Result, error) {
 	return Result{Agent: agent, ConfigPath: path, Changed: changed, Data: data, state: owner.state(false, changed)}, nil
 }
 
-func prepareRegistration(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, InstallOptions, []string, error) {
+func prepareRegistration(agent Agent, opts InstallOptions, uninstall bool) (profileSpec, string, []nativeHook, InstallOptions, []string, error) {
 	opts.Marker = strings.TrimSpace(opts.Marker)
 	commands, err := resolveCommands(opts)
 	if err != nil {
@@ -137,7 +137,7 @@ func prepareRegistration(agent Agent, opts InstallOptions) (profileSpec, string,
 		// Removal matches the written argv joined by spaces, so validate that.
 		opts.Command = strings.Join(argv, " ")
 	}
-	spec, path, hooks, err := prepareInstall(agent, opts)
+	spec, path, hooks, err := prepareInstall(agent, opts, uninstall)
 	if err != nil {
 		return profileSpec{}, "", nil, opts, nil, err
 	}
@@ -194,7 +194,7 @@ func InstallContext(ctx context.Context, agent Agent, opts InstallOptions) (Resu
 			return Result{}, err
 		}
 		if reason != "" {
-			return Result{}, errors.New(reason)
+			return Result{}, fmt.Errorf("%s; %s", reason, openCodeNextStep)
 		}
 	}
 	// Record the old and new entries before the config. A record published
@@ -247,7 +247,7 @@ func PlanUninstall(agent Agent, opts InstallOptions) (Result, error) {
 		err   error
 	)
 	if strings.TrimSpace(opts.Executable) != "" || strings.TrimSpace(opts.Command) != "" {
-		spec, path, hooks, opts, argv, err = prepareRegistration(agent, opts)
+		spec, path, hooks, opts, argv, err = prepareRegistration(agent, opts, true)
 	} else {
 		path, err = resolveConfigPath(agent, opts.ConfigPath)
 	}
@@ -317,7 +317,7 @@ func Uninstall(agent Agent, opts InstallOptions) (Result, error) {
 	return result, errors.Join(foreignErr, published)
 }
 
-func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []nativeHook, error) {
+func prepareInstall(agent Agent, opts InstallOptions, uninstall bool) (profileSpec, string, []nativeHook, error) {
 	spec, ok := profiles[agent]
 	if !ok {
 		return profileSpec{}, "", nil, fmt.Errorf("unsupported agent hook integration %q", agent)
@@ -358,10 +358,10 @@ func prepareInstall(agent Agent, opts InstallOptions) (profileSpec, string, []na
 			)
 		}
 		timeout := int(hook.Timeout / spec.timeoutUnit)
-		if agent == AgentCodex && (hook.Event == EventInterrupt || hook.Event == EventSessionEnd) && hook.Timeout > 3*time.Second {
+		if !uninstall && agent == AgentCodex && (hook.Event == EventInterrupt || hook.Event == EventSessionEnd) && hook.Timeout > 3*time.Second {
 			return profileSpec{}, "", nil, fmt.Errorf("Codex %s hook timeout must not exceed 3 seconds", hook.Event)
 		}
-		if spec.format == formatHermesYAML && hook.Timeout > 300*time.Second {
+		if !uninstall && spec.format == formatHermesYAML && hook.Timeout > 300*time.Second {
 			return profileSpec{}, "", nil, errors.New("Hermes hook timeout must not exceed 300 seconds")
 		}
 		matcher := strings.TrimSpace(hook.Matcher)

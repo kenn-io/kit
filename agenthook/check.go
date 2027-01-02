@@ -51,13 +51,14 @@ func checkWorkspace(ctx context.Context, agent Agent, dir string) (string, bool)
 }
 
 // Check inspects registrations without running hooks or changing hook config or trust.
-// Starting Codex app-server may create state files and install bundled skills.
+// Starting Codex app-server may create state files and install bundled skills,
+// and checking OpenCode runs `opencode --version` when opencode is on PATH.
 // A transient failure can cause Check to start Codex a second time.
 // Invalid install options return an error. Inspection failures return unknown.
 func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, error) {
 	// Check always diagnoses current ownership rather than simulating takeover.
 	opts.ReplaceForeign = false
-	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts)
+	spec, path, hooks, opts, argv, err := prepareRegistration(agent, opts, false)
 	if err != nil {
 		return CheckResult{}, err
 	}
@@ -80,7 +81,7 @@ func Check(ctx context.Context, agent Agent, opts InstallOptions) (CheckResult, 
 				return set(CheckUnknown, err.Error(), "Check the opencode executable on PATH")
 			}
 			if reason != "" {
-				return set(CheckUnknown, reason, "Install OpenCode 2 (@opencode/cli)")
+				return set(CheckUnknown, reason, openCodeNextStep)
 			}
 		}
 		return set(CheckUnknown, "Hook inspection is unavailable for this agent", "Inspect hooks in the agent")

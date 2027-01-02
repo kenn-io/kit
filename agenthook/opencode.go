@@ -3,6 +3,7 @@ package agenthook
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,7 +14,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
-	"go.kenn.io/kit/consolewindow"
+	"go.kenn.io/kit/internal/binaryprobe"
 )
 
 //go:embed opencode_plugin.js
@@ -62,19 +63,17 @@ func openCodeDefaultDir() (string, error) {
 	return userDotDir(filepath.Join(".config", "opencode"))
 }
 
+const openCodeNextStep = "Install OpenCode 2 (@opencode/cli)"
+
 var (
 	openCodeVersionTimeout = 5 * time.Second
 	openCodeVersionProbe   = probeOpenCodeVersion
 )
 
 func probeOpenCodeVersion(ctx context.Context) (string, error) {
-	path, err := exec.LookPath("opencode")
-	if err != nil {
-		return "", err
-	}
 	ctx, cancel := context.WithTimeout(ctx, openCodeVersionTimeout)
 	defer cancel()
-	out, err := consolewindow.CommandContext(ctx, path, "--version").Output()
+	out, err := binaryprobe.Run(ctx, "opencode", []string{"--version"})
 	if err != nil {
 		return "", err
 	}
@@ -100,20 +99,30 @@ func parseOpenCodeVersion(output string) (version string, major int, ok bool) {
 	return "", 0, false
 }
 
+func isOpenCodeDevVersion(version string) bool {
+	return version == "0.0.0" || strings.HasPrefix(version, "0.0.0-") || strings.HasPrefix(version, "0.0.0+")
+}
+
 func checkOpenCodeVersion(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	out, probeErr := openCodeVersionProbe(ctx)
 	if probeErr != nil {
+		if errors.Is(probeErr, exec.ErrNotFound) {
+			return "", nil
+		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", nil
+		return "", fmt.Errorf("check OpenCode version: %w", probeErr)
 	}
 	version, major, ok := parseOpenCodeVersion(out)
-	if !ok || major >= 2 {
+	if !ok {
+		return "", fmt.Errorf("check OpenCode version: could not parse %q", strings.TrimSpace(out))
+	}
+	if major >= 2 || isOpenCodeDevVersion(version) {
 		return "", nil
 	}
-	return fmt.Sprintf("OpenCode %s does not load plugins/agenthook/tui.js; OpenCode 2 (@opencode/cli) is required", version), nil
+	return fmt.Sprintf("OpenCode %s does not load plugins/agenthook/tui.js", version), nil
 }

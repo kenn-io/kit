@@ -27,6 +27,8 @@ func Hooks(agent string, opts agenthook.InstallOptions) Item {
 		status := Status{State: State(r.State), Reason: r.Reason, NextStep: r.NextStep, ConfigPath: r.ConfigPath, HookCount: r.HookCount}
 		if status.State == StateForeign {
 			status.NextStep = thenSetup(ctx, hookForeignStep(opts.Marker, r.ConfigPath))
+		} else if a == agenthook.AgentOpenCode && strings.Contains(status.NextStep, "@opencode/cli") {
+			status.NextStep = thenSetup(ctx, status.NextStep)
 		}
 		return status, nil
 	}}

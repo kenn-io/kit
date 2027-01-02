@@ -282,7 +282,10 @@ func TestSetupRefusesOpenCodeV1WithActionableNextStep(t *testing.T) {
 	require.Len(t, report.Rows, 1)
 	assert.Equal(t, agentsetup.StateFailed, report.Rows[0].State)
 	assert.Contains(t, report.Rows[0].Reason, "OpenCode 1.19.6")
-	assert.Contains(t, report.Rows[0].NextStep, "@opencode/cli")
+	assert.Equal(t, "Install OpenCode 2 (@opencode/cli), then run app setup --agent opencode", report.Rows[0].NextStep)
 	assert.Equal(t, 1, report.ExitCode())
 	assert.NoFileExists(t, configPath)
+	var text bytes.Buffer
+	require.NoError(t, report.WriteText(&text, "app setup --check"))
+	assert.Contains(t, text.String(), "Install OpenCode 2 (@opencode/cli), then run app setup --agent opencode")
 }

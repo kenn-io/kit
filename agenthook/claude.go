@@ -44,7 +44,11 @@ func claudeProfile() profileSpec {
 
 // https://code.claude.com/docs/en/settings#settings-precedence
 func claudeHooksDisabled(ctx context.Context, user map[string]any, cwd string) (bool, error) {
-	paths := []string{filepath.Join(cwd, ".claude", "settings.json"), filepath.Join(cwd, ".claude", "settings.local.json")}
+	projectSettings, _, err := readJSONConfig(filepath.Join(cwd, ".claude", "settings.json"))
+	if err != nil {
+		return false, err
+	}
+	localPaths := []string{filepath.Join(cwd, ".claude", "settings.local.json")}
 	if runtime.GOOS != "windows" {
 		// Claude keeps local settings at the main checkout root on Unix.
 		// https://code.claude.com/docs/en/settings#where-claude-code-keeps-the-local-file-in-a-git-repository
@@ -57,20 +61,27 @@ func claudeHooksDisabled(ctx context.Context, user map[string]any, cwd string) (
 			return false, err
 		}
 		if root != "" && !sameConfigPath(root, cwd) && !sameConfigPath(root, home) && claudeRootSettingsOwned(root) {
-			paths = append(paths, filepath.Join(root, ".claude", "settings.local.json"))
+			localPaths = append(localPaths, filepath.Join(root, ".claude", "settings.local.json"))
 		}
 	}
-	layers := []map[string]any{user}
-	for _, path := range paths {
+	type settingsLayer struct {
+		settings map[string]any
+		project  bool
+	}
+	layers := []settingsLayer{
+		{settings: user},
+		{settings: projectSettings, project: true},
+	}
+	for _, path := range localPaths {
 		settings, _, err := readJSONConfig(path)
 		if err != nil {
 			return false, err
 		}
-		layers = append(layers, settings)
+		layers = append(layers, settingsLayer{settings: settings})
 	}
 	disabled := false
-	for i, settings := range layers {
-		value, exists := settings["disableAllHooks"]
+	for _, layer := range layers {
+		value, exists := layer.settings["disableAllHooks"]
 		if !exists {
 			continue
 		}
@@ -78,10 +89,10 @@ func claudeHooksDisabled(ctx context.Context, user map[string]any, cwd string) (
 		if !ok {
 			return false, errors.New("Claude Code setting disableAllHooks must be a boolean")
 		}
-		// Shared project settings can turn hooks off, but cannot override
-		// user-level disableAllHooks: true (Claude Code 2.1.353+). Local
-		// settings remain authoritative over both.
-		if i == 1 {
+		if layer.project {
+			// Shared project settings can turn hooks off, but cannot override
+			// user-level disableAllHooks: true (Claude Code 2.1.353+). Local
+			// settings remain authoritative over both.
 			disabled = disabled || v
 			continue
 		}
