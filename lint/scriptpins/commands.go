@@ -21,11 +21,20 @@ type argument struct {
 // words can also be a message.
 type commandFunc func(source text, words []argument, value bool)
 
+// assigned matches the words before the quoted value of a PowerShell variable.
+var assigned = regexp.MustCompile(`^(?:\$[\w:]+)?\+?=$`)
+
 var makeAssignment = regexp.MustCompile(`^\s*(?:(?:export|override)\s+)*[\w.-]+\s*(?:!|\?|\+|:{1,3})?=`)
 
 // visitCommands calls visit for each command in the source.
 func visitCommands(source text, file kind, visit commandFunc) {
 	switch {
+	case source.words != nil:
+		words := make([]argument, len(source.words))
+		for i, w := range source.words {
+			words[i] = argument{text: source.slice(w.start, w.end), start: w.start, end: w.end}
+		}
+		command(source, words, false, visit)
 	case source.name > 0:
 		shellCommands(source.slice(source.name, len(source.value)), true, visit)
 	case file == makefile:
@@ -33,6 +42,7 @@ func visitCommands(source text, file kind, visit commandFunc) {
 	case file == powershell:
 		tokenCommands(source, powershellTokens, false, visit)
 	default:
+		source.file = file
 		shellCommands(source, false, visit)
 	}
 }
@@ -49,8 +59,12 @@ func shellCommands(source text, value bool, visit commandFunc) {
 		switch node := node.(type) {
 		case *syntax.Stmt:
 			for _, redirect := range node.Redirs {
-				if redirect.Hdoc != nil && readsScript(source, node.Cmd) {
+				switch {
+				case !readsScript(source, node.Cmd):
+				case redirect.Hdoc != nil:
 					shellCommands(source.slice(offsets(redirect.Hdoc)), false, visit)
+				case redirect.Op == syntax.WordHdoc:
+					shellCommands(shellWord(source, redirect.Word).text, false, visit)
 				}
 			}
 		case *syntax.CallExpr:
@@ -105,11 +119,11 @@ func values(w argument, visit commandFunc) {
 	}
 }
 
-// readsScript reports whether a command runs its here-document. Without a
-// command, as in a Dockerfile's RUN <<EOF, the here-document is the script.
+// readsScript reports whether a command runs its here-document. In a
+// Dockerfile's RUN <<EOF, the here-document is the script.
 func readsScript(source text, cmd syntax.Command) bool {
 	if cmd == nil {
-		return true
+		return source.file == dockerfile
 	}
 	call, ok := cmd.(*syntax.CallExpr)
 	return ok && hasShell(shellWords(source, call.Args))
@@ -198,7 +212,7 @@ func tokenCommands(source text, token *regexp.Regexp, value bool, visit commandF
 		first := source.value[m[0]]
 		quoted := first == '"' || first == '\''
 		switch {
-		case first == '#', m[1]-m[0] > 1 && source.value[m[1]-1] == '\n':
+		case isComment(source.value[m[0]:m[1]]), m[1]-m[0] > 1 && source.value[m[1]-1] == '\n':
 			continue
 		case strings.IndexByte(";|&(){}\n", first) >= 0:
 			end()
@@ -208,7 +222,7 @@ func tokenCommands(source text, token *regexp.Regexp, value bool, visit commandF
 			w.end--
 		}
 		w.text = source.slice(w.start, w.end)
-		if quoted && len(words) > 0 && words[len(words)-1].value == "=" {
+		if quoted && len(words) > 0 && assigned.MatchString(words[len(words)-1].value) {
 			values(w, visit)
 		}
 		words = append(words, w)
@@ -220,6 +234,13 @@ func tokenCommands(source text, token *regexp.Regexp, value bool, visit commandF
 // Makefile.
 func makeCommands(source text, visit commandFunc) {
 	for line := range makeLines(source.value) {
+		if !line.recipe {
+			// A # inside $(...) does not start a comment.
+			outside := expandMake(source.slice(line.start, line.end), func(text, []argument, bool) {})
+			if m := makeComment.FindStringSubmatchIndex(outside.value); m != nil {
+				line.end = line.start + m[2]
+			}
+		}
 		expanded := expandMake(source.slice(line.start, line.end), visit)
 		if line.recipe {
 			shellCommands(expanded.slice(len(recipePrefix.FindString(expanded.value)), len(expanded.value)), false, visit)

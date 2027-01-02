@@ -82,9 +82,8 @@ func runners(source text, file kind) []match {
 		}
 		for first := true; i < len(words); first = false {
 			length, end := runner(words[i:], i == program)
-			// Without arguments, a runner is called later, by a command that
-			// uses the value.
-			if length == 0 || length == len(words)-i && !value {
+			// Without arguments, a runner that is not the program is a name.
+			if length == 0 || length == len(words)-i && !value && i != program {
 				if value && first {
 					return
 				}

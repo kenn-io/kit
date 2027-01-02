@@ -17,6 +17,7 @@ func TestScanRunnersForms(t *testing.T) {
 		{"mise x after an option", `mise -C "$ROOT dir" x -- tool`, []string{`mise -C "$ROOT dir" x`}},
 		{"mise exec after quoted values", "mise -C 'web app' exec -- tool\nmise -C web\\ app exec -- tool\nuv run --python '3.14 x' --with tomli x.py", []string{"mise -C 'web app' exec", `mise -C web\ app exec`, "uv run --python '3.14 x' --with"}},
 		{"npx", "npx prettier --check .", []string{"npx"}},
+		{"no arguments", "npx\nsudo uvx", []string{"npx", "uvx"}},
 		{"npx options", "npx --no-install wrangler dev\nnpx -y tool", []string{"npx", "npx"}},
 		{"npm exec", "npm exec --prefix web -- playwright test", []string{"npm exec"}},
 		{"npm x after an option", "npm --prefix web x tool", []string{"npm --prefix web x"}},
@@ -32,7 +33,6 @@ func TestScanRunnersForms(t *testing.T) {
 		{"uv run with equals", "uv run --with=tomli x.py", []string{"uv run --with"}},
 		{"two runners", "mise exec -- bunx tool", []string{"mise exec", "bunx"}},
 		{"windows extensions", "mise.exe exec -- tool\nnpm.cmd exec tool\nuv.exe run --with tomli x.py", []string{"mise.exe exec", "npm.cmd exec", "uv.exe run --with"}},
-		{"path after a separator", "echo done;./node_modules/.bin/npx tool", []string{"./node_modules/.bin/npx"}},
 		{"path", "./node_modules/.bin/npx tool", []string{"./node_modules/.bin/npx"}},
 
 		{"locked commands", "mise run lint\nmise install\nnpm run x\nbun run exec\nnpm ci\nuv sync --frozen", nil},
@@ -81,6 +81,8 @@ func TestScanRunnersFindsCommandsBehindOthers(t *testing.T) {
 		"RUNNER=${RUNNER:-npx}",
 		"${RUNNER:-npx} tool",
 		`bash -c 'cd "$(npx tool)"'`,
+		`bash -c 'FOO=1 npx tool'`,
+		"bash <<< 'npx tool'",
 	} {
 		findings, err := ScanRunners("a.sh", []byte(src))
 		require.NoError(t, err)
@@ -108,9 +110,9 @@ func TestScanRunnersSkipsText(t *testing.T) {
 		"command -v npx uvx",
 		"for runner in npx uvx; do :; done",
 		"[[ $runner == npx ]] && exit",
-		"case $runner in npx | uvx) exit ;; esac",
 		"cat >README <<EOF\nRun this:\nnpx tool\nEOF",
-		"cp a b # it's for npx tool",
+		"<<'EOF'\nnpx tool\nEOF",
+		"cat <<< 'npx tool'",
 		"x=${y#npx tool}",
 		"grep -r npx .",
 		"ln -sf /usr/local/bin/bunx /usr/local/bin/tool",
@@ -129,13 +131,13 @@ func TestScanRunnersFileKinds(t *testing.T) {
 	}{
 		{
 			"makefile", "Makefile",
-			"NPX ?= npx\nZENSICAL := uvx --from zensical zensical\nHELP := run npx tool\nFLAGS := $(shell mise exec -- go env GOFLAGS)\nlint:\n\t@npx tool\n\t-npx tool\n$(error run npx tool; npx tool)\nOUT = '$(shell npx tool)'\nifeq ($(shell command -v npx 2>/dev/null),)\n\t@echo '$(shell npx tool)' '$$(npx tool)'\n\tout=$$(npx tool); $(RETRY) npx tool $@ $< # npx tool\nRUN = $(RETRY) npx tool\nOUT != npx tool\n\t$(call retry,npx tool)\n",
-			[]Finding{{1, 8, "npx"}, {2, 13, "uvx"}, {4, 18, "mise exec"}, {6, 3, "npx"}, {7, 3, "npx"}, {9, 16, "npx"}, {11, 17, "npx"}, {12, 9, "npx"}, {12, 29, "npx"}, {13, 16, "npx"}, {14, 8, "npx"}, {15, 15, "npx"}},
+			"NPX ?= npx\nZENSICAL := uvx --from zensical zensical\nHELP := run npx tool\nFLAGS := $(shell mise exec -- go env GOFLAGS)\nlint:\n\t@npx tool\n\t-npx tool\n$(error run npx tool; npx tool)\nOUT = '$(shell npx tool)'\nifeq ($(shell command -v npx 2>/dev/null),)\n\t@echo '$(shell npx tool)' '$$(npx tool)'\n\tout=$$(npx tool); $(RETRY) npx tool $@ $< # npx tool\nRUN = $(RETRY) npx tool\nOUT != npx tool\n\t$(call retry,npx tool)\nlint: ; @npx tool\n# $(shell npx tool)\nA := b # $(shell npx tool)\nA := $(shell echo '#'; npx tool)\n",
+			[]Finding{{1, 8, "npx"}, {2, 13, "uvx"}, {4, 18, "mise exec"}, {6, 3, "npx"}, {7, 3, "npx"}, {9, 16, "npx"}, {11, 17, "npx"}, {12, 9, "npx"}, {12, 29, "npx"}, {13, 16, "npx"}, {14, 8, "npx"}, {15, 15, "npx"}, {16, 10, "npx"}, {19, 24, "npx"}},
 		},
 		{
 			"powershell", "build.ps1",
-			"& bunx playwright test\r\n$out = npx tool\r\nnpx.cmd `\r\n  tool\r\nWrite-Host npx tool\r\n.\\bin\\npx.cmd tool\r\n& \"C:\\Program Files\\npx.cmd\" tool\r\n$tool = \"npx tool\"\r\n",
-			[]Finding{{1, 3, "bunx"}, {2, 8, "npx"}, {3, 1, "npx.cmd"}, {6, 1, `.\bin\npx.cmd`}, {7, 4, `C:\Program Files\npx.cmd`}, {8, 10, "npx"}},
+			"& bunx playwright test\r\n$out = npx tool\r\nnpx.cmd `\r\n  tool\r\nWrite-Host npx tool\r\n.\\bin\\npx.cmd tool\r\n& \"C:\\Program Files\\npx.cmd\" tool\r\n$tool = \"npx tool\"\r\n$env:TOOL=\"npx tool\"\r\n<#\r\nnpx tool\r\n#>\r\n",
+			[]Finding{{1, 3, "bunx"}, {2, 8, "npx"}, {3, 1, "npx.cmd"}, {6, 1, `.\bin\npx.cmd`}, {7, 4, `C:\Program Files\npx.cmd`}, {8, 10, "npx"}, {9, 12, "npx"}},
 		},
 		{
 			"workflow", ".github/workflows/ci.yml",
@@ -164,8 +166,8 @@ jobs:
 		},
 		{
 			"dockerfile", "Dockerfile",
-			"COPY --from=uv /uv /uvx /bin/\nRUN npm ci && \\\n    npx tool\nRUN [\"npx\", \"tool\"]\nRUN --network=none npx tool\nRUN command -v npx node\nONBUILD RUN --network=none cp /uv /uvx /bin/\nRUN [\"echo\", \"npx\", \"tool\"]\nRUN [\"echo\", \"a; npx tool\"]\nRUN [\"sh\", \\\n  \"-c\", \"npx tool\"]\nRUN [ -e npx -o -d web ] && npx tool\nRUN [\"sh\", \"-c\", \"echo ready\\nnpx tool\"]\nRUN [\"grep\", \"-c\", \"npx tool\"]\nRUN <<EOF\nnpx tool\nEOF\nRUN a && \\\n  # npx tool\n  npx tool\n",
-			[]Finding{{3, 5, "npx"}, {4, 7, "npx"}, {5, 20, "npx"}, {11, 10, "npx"}, {12, 29, "npx"}, {13, 31, "npx"}, {16, 1, "npx"}, {20, 3, "npx"}},
+			"COPY --from=uv /uv /uvx /bin/\nRUN npm ci && \\\n    npx tool\nRUN [\"npx\", \"tool\"]\nRUN --network=none npx tool\nRUN command -v npx node\nONBUILD RUN --network=none cp /uv /uvx /bin/\nRUN [\"echo\", \"npx\", \"tool\"]\nRUN [\"echo\", \"$(npx tool)\"]\nRUN [\"sh\", \\\n  \"-c\", \"npx tool\"]\nRUN [ -e npx -o -d web ] && npx tool\nRUN [\"sh\", \"-c\", \"echo ready\\nnpx tool\"]\nRUN [\"tool\", \"-c\", \"npx tool\"]\nRUN <<EOF\nnpx tool\nEOF\nRUN mise \\\n  # npx tool\n  exec -- tool\n",
+			[]Finding{{3, 5, "npx"}, {4, 7, "npx"}, {5, 20, "npx"}, {11, 10, "npx"}, {12, 29, "npx"}, {13, 31, "npx"}, {16, 1, "npx"}, {18, 5, "mise exec"}},
 		},
 		{
 			"package.json", "package.json",

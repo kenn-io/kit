@@ -46,7 +46,7 @@ func (f Finding) Message() string {
 
 var (
 	// NAME_VERSION=1.4.0, ${NAME_VERSION:-1.4.0}, and $NameVersion = '1.4.0'.
-	assignment = regexp.MustCompile(`(?i)(?:^|[^\w.-])(\w*version)\}?(?::?[-=]|\s*[:?+]{0,3}=\s*["']?(?:\$\{\w+:?[-=])?["']?)(v?\d+(?:\.\d+)+[\w.+-]*)`)
+	assignment = regexp.MustCompile(`(?i)(?:\$\{(\w*version):?-["']?|(?:^|[^\w.-])(\w*version)\}?\s*[:?+]{0,3}=\s*["']?(?:\$\{\w+:?[-=])?["']?)(v?\d+(?:\.\d+)+[\w.+-]*)`)
 
 	// markup ends inside a tag, such as <?xml version="1.0".
 	markup = regexp.MustCompile(`<\??\w[^<>]*$`)
@@ -95,11 +95,6 @@ var (
 	comment     = regexp.MustCompile(`^\s*#`)
 	instruction = regexp.MustCompile(`(?i)^\s*(?:ONBUILD\s+)?(RUN|ARG|FROM)\s`)
 	runFlags    = regexp.MustCompile(`^\s*(?:--\S+\s+)*`)
-	execToken   = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[\[\],]`)
-	plainWord   = regexp.MustCompile(`^"[\w./@:=+-]+"$`)
-	execEscape  = regexp.MustCompile(`\\.`)
-	heredoc     = regexp.MustCompile(`<<-?\s*["']?(\w+)`)
-	argName     = regexp.MustCompile(`(?:^|\s)(\w+)=`)
 	reference   = regexp.MustCompile(`\$\{?(\w+)`)
 	miseConfig  = regexp.MustCompile(`(?:^|/)(?:\.?mise(?:\.[\w-]+)*\.toml|\.?mise/config(?:\.[\w-]+)*\.toml)$`)
 	shebang     = regexp.MustCompile(`^#!.*\b(?:ba|da|k|z)?sh\b`)
@@ -221,6 +216,16 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 		}
 		return strings.HasSuffix(strings.TrimRight(lines[n], " \t"), continuation(file))
 	}
+	// An ignore comment in quotes is text.
+	comments := []byte(source)
+	for _, t := range texts {
+		if t.name == 0 {
+			for _, m := range c.ignore.FindAllStringIndex(withoutComments(t, cmp.Or(t.file, file)).value, -1) {
+				comments[t.at[m[0]]] = ' '
+			}
+		}
+	}
+	commentLines := strings.Split(string(comments), "\n")
 	var findings []Finding
 	for _, t := range texts {
 		file := cmp.Or(t.file, file)
@@ -236,7 +241,8 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 			for end+1 < len(lines) && continues(end, file) {
 				end++
 			}
-			if !ignored(c.ignore, lines, start, line, end) {
+			// package.json has no comments, so a match there is other text.
+			if file == packageJSON || !ignored(c.ignore, commentLines, start, line, end) {
 				findings = append(findings, Finding{Line: line + 1, Column: m.at - starts[line] + 1, Text: m.text})
 			}
 		}
@@ -244,7 +250,7 @@ func scan(name string, src []byte, c check) ([]Finding, error) {
 	slices.SortFunc(findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
 	})
-	return findings, nil
+	return slices.Compact(findings), nil
 }
 
 // text is one or more lines of commands, without the quotes and escapes of the
@@ -257,7 +263,12 @@ type text struct {
 	name int
 	// file is set when the text is in another language than the file says.
 	file kind
+	// words are the arguments of a command that no shell splits.
+	words []span
 }
+
+// span is a part of a text.
+type span struct{ start, end int }
 
 func (t text) slice(from, to int) text {
 	return text{value: t.value[from:to], at: t.at[from : to+1]}
@@ -338,25 +349,27 @@ func yamlTexts(source, command string) ([]text, error) {
 		return decoded(source, pos, node.Value, node.Style&yaml.DoubleQuotedStyle != 0)
 	}
 	var texts []text
-	var walk func(node *yaml.Node, shell string)
-	walk = func(node *yaml.Node, shell string) {
+	// A job can have any name, such as env.
+	var walk func(node *yaml.Node, shell string, jobs bool)
+	walk = func(node *yaml.Node, shell string, jobs bool) {
 		shell = stepShell(node, shell)
 		for i, value := range node.Content {
 			if node.Kind != yaml.MappingNode {
-				walk(value, shell)
+				walk(value, shell, false)
 				continue
 			}
 			if i%2 == 0 {
 				continue
 			}
 			switch key := node.Content[i-1]; {
+			case jobs:
+				walk(value, shell, false)
 			case key.Value == "with":
 			case key.Value == command && value.Kind == yaml.ScalarNode:
 				t := scalar(value)
-				if isPowerShell(shell, t) {
-					t.file = powershell
+				for _, t.file = range languages(shell, t) {
+					texts = append(texts, t)
 				}
-				texts = append(texts, t)
 			case key.Value == "env" && value.Kind == yaml.MappingNode:
 				for entry := range slices.Chunk(value.Content, 2) {
 					if entry[1].Kind != yaml.ScalarNode {
@@ -371,11 +384,11 @@ func yamlTexts(source, command string) ([]text, error) {
 					})
 				}
 			default:
-				walk(value, shell)
+				walk(value, shell, key.Value == "jobs")
 			}
 		}
 	}
-	walk(&doc, "")
+	walk(&doc, "", false)
 	return texts, nil
 }
 
@@ -388,25 +401,51 @@ func stepShell(node *yaml.Node, inherited string) string {
 			return shell.Value
 		}
 	}
-	if runner := yamlnode.MappingValue(node, "runs-on"); inherited == "" && runner != nil && strings.HasPrefix(runner.Value, "windows") {
+	runner := yamlnode.MappingValue(node, "runs-on")
+	switch {
+	case inherited != "" || runner == nil:
+		return inherited
+	case strings.Contains(runner.Value, expression):
+		return expression
+	case isWindows(runner):
 		return "pwsh"
 	}
 	return inherited
 }
 
-// isPowerShell reports the language of a step. A matrix can choose its shell or
-// its runner, so text that is not a shell script also counts as PowerShell.
-func isPowerShell(shell string, step text) bool {
-	if shell == "" || strings.Contains(shell, "${{") {
-		script, _ := parseShell(step)
-		return script == nil
+// isWindows reports whether a label of a runner names Windows.
+func isWindows(runner *yaml.Node) bool {
+	switch {
+	case runner == nil:
+		return false
+	case runner.Kind == yaml.MappingNode:
+		return isWindows(yamlnode.MappingValue(runner, "labels"))
 	}
-	return strings.HasPrefix(shell, "pwsh") || strings.HasPrefix(shell, "powershell")
+	return strings.HasPrefix(strings.ToLower(runner.Value), "windows") || slices.ContainsFunc(runner.Content, isWindows)
+}
+
+// expression starts a value that GitHub computes, such as ${{ matrix.os }}.
+const expression = "${{"
+
+// languages returns the languages to read a step in. An expression for its
+// shell or its runner can select either.
+func languages(shell string, step text) []kind {
+	switch {
+	case strings.Contains(shell, expression):
+		return []kind{script, powershell}
+	case strings.HasPrefix(shell, "pwsh"), strings.HasPrefix(shell, "powershell"):
+		return []kind{powershell}
+	case shell == "":
+		if parsed, _ := parseShell(step); parsed == nil {
+			return []kind{powershell}
+		}
+	}
+	return []kind{script}
 }
 
 // dockerTexts returns the RUN instructions of a Dockerfile, with their
-// here-documents, and the ARG instructions that no FROM uses. FROM sees only
-// those before the first one. Renovate reads the others itself.
+// here-documents, and the ARG values that no FROM uses. FROM sees only those
+// before the first one. Renovate reads the others itself.
 func dockerTexts(source string) []text {
 	lines := strings.Split(source, "\n")
 	starts := lineStarts(source)
@@ -428,14 +467,21 @@ func dockerTexts(source string) []text {
 				lines[i] = strings.Repeat(" ", len(lines[i])-1) + `\`
 			}
 		}
-		if end := heredoc.FindStringSubmatch(strings.Join(lines[start:i+1], "\n")); name == "RUN" && end != nil {
-			for i+1 < len(lines) && strings.TrimSpace(lines[i]) != end[1] {
+		instruction := func() text {
+			t := file.slice(starts[start], starts[i]+len(lines[i]))
+			t.value = strings.Join(lines[start:i+1], "\n")
+			return t.slice(m[1], len(t.value))
+		}
+		for name == "RUN" && i+1 < len(lines) {
+			end := openHeredoc(instruction())
+			if end == "" {
+				break
+			}
+			for i++; i+1 < len(lines) && strings.TrimSpace(lines[i]) != end; {
 				i++
 			}
 		}
-		t := file.slice(starts[start], starts[i]+len(lines[i]))
-		t.value = strings.Join(lines[start:i+1], "\n")
-		t = t.slice(m[1], len(t.value))
+		t := instruction()
 		switch name {
 		case "FROM":
 			stage = true
@@ -449,40 +495,44 @@ func dockerTexts(source string) []text {
 				args = append(args, t)
 			}
 		case "RUN":
-			t = t.slice(len(runFlags.FindString(t.value)), len(t.value))
-			t.value = shellForm(t.value)
-			texts = append(texts, t)
+			texts = append(texts, execForm(t.slice(len(runFlags.FindString(t.value)), len(t.value))))
 		}
 	}
-	args = slices.DeleteFunc(args, func(arg text) bool {
-		return slices.ContainsFunc(argName.FindAllStringSubmatch(arg.value, -1), func(name []string) bool { return images[name[1]] })
-	})
+	for i, arg := range args {
+		args[i] = withoutArguments(arg, images)
+	}
 	return append(args, texts...)
 }
 
-// shellForm turns the JSON array of a RUN instruction into a shell command of
-// the same length: tool "a b". Other commands are already in that form.
-func shellForm(run string) string {
-	if json.Unmarshal([]byte(strings.ReplaceAll(run, "\\\n", "")), new([]string)) != nil {
+// execForm reads a RUN instruction that is a JSON array, such as
+// ["tool", "a b"]. Other instructions stay as they are.
+func execForm(run text) text {
+	source := strings.ReplaceAll(run.value, "\\\n", "  ")
+	var values []string
+	if json.Unmarshal([]byte(source), &values) != nil {
 		return run
 	}
-	return execToken.ReplaceAllStringFunc(run, func(token string) string {
-		if len(token) == 1 {
-			return " "
+	var exec text
+	decoder := json.NewDecoder(strings.NewReader(source))
+	_, _ = decoder.Token() // The opening bracket.
+	for _, value := range values {
+		start := int(decoder.InputOffset())
+		_, _ = decoder.Token()
+		argument := jsonString(source, start, value)
+		start = len(exec.value)
+		exec.words = append(exec.words, span{start, start + len(value)})
+		exec.value += value + " "
+		for _, at := range argument.at {
+			exec.at = append(exec.at, run.at[at])
 		}
-		if plainWord.MatchString(token) {
-			return " " + token[1:len(token)-1] + " "
-		}
-		return execEscape.ReplaceAllStringFunc(token, func(escape string) string {
-			switch escape {
-			case `\n`, `\r`:
-				return " \n"
-			case `\t`:
-				return "  "
-			}
-			return escape
-		})
-	})
+	}
+	exec.at = append(exec.at, run.at[len(run.value)])
+	return exec
+}
+
+// jsonString locates the characters of the next JSON string from start.
+func jsonString(source string, start int, value string) text {
+	return decoded(source, start+strings.IndexByte(source[start:], '"')+1, value, true)
 }
 
 // scriptTexts returns the commands in the scripts object of a package.json
@@ -528,8 +578,7 @@ func scriptTexts(source string) ([]text, error) {
 				return err
 			}
 			if command, ok := value.(string); ok {
-				start += strings.IndexByte(source[start:], '"') + 1
-				texts = append(texts, decoded(source, start, command, true))
+				texts = append(texts, jsonString(source, start, command))
 			}
 			return nil
 		})
@@ -598,42 +647,33 @@ func continuation(file kind) string {
 	return `\`
 }
 
-// segment is where a line of a text starts in a joined command.
-type segment struct{ offset, start int }
-
 // pinned returns the pins in each command of source, with its continuation
 // lines joined.
 func pinned(source text, file kind) []match {
 	source = withoutComments(source, file)
 	var found []match
-	lines := strings.Split(source.value, "\n")
-	starts := lineStarts(source.value)
-	for next := 0; next < len(lines); {
-		var command strings.Builder
-		var segments []segment
-		for more := true; more && next < len(lines); next++ {
-			if comment.MatchString(lines[next]) {
-				break
-			}
-			segments = append(segments, segment{command.Len(), starts[next]})
-			var joined string
-			joined, more = strings.CutSuffix(strings.TrimRight(lines[next], " \t"), continuation(file))
-			command.WriteString(joined + " ")
-		}
-		if len(segments) == 0 {
-			next++
-			continue
-		}
+	var command strings.Builder
+	var at []int
+	end := func() {
 		for offset, pin := range pins(command.String(), file) {
-			at := segments[0]
-			for _, s := range segments {
-				if s.offset <= offset {
-					at = s
-				}
-			}
-			found = append(found, match{source.at[at.start+offset-at.offset], pin})
+			found = append(found, match{at[offset], pin})
+		}
+		command.Reset()
+		at = nil
+	}
+	starts := lineStarts(source.value)
+	for i, line := range strings.Split(source.value, "\n") {
+		more := false
+		if !comment.MatchString(line) {
+			line, more = strings.CutSuffix(strings.TrimRight(line, " \t"), continuation(file))
+			command.WriteString(line)
+			at = append(at, source.at[starts[i]:starts[i]+len(line)]...)
+		}
+		if !more {
+			end()
 		}
 	}
+	end()
 	return found
 }
 
@@ -646,12 +686,13 @@ func pins(command string, file kind) map[int]string {
 		}
 	}
 	for _, m := range assignment.FindAllStringSubmatchIndex(command, -1) {
-		name := command[m[2]:m[3]]
+		start, end := max(m[2], m[4]), max(m[3], m[5])
+		name := command[start:end]
 		// A Makefile's own VERSION is the version it builds.
-		if strings.EqualFold(name, "version") && (file == makefile || markup.MatchString(command[:m[2]])) {
+		if strings.EqualFold(name, "version") && (file == makefile || markup.MatchString(command[:start])) {
 			continue
 		}
-		add(m[2], name+"="+command[m[4]:m[5]])
+		add(start, name+"="+command[m[6]:m[7]])
 	}
 	for _, url := range urls {
 		for _, m := range url.FindAllStringIndex(command, -1) {

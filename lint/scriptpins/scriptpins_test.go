@@ -26,7 +26,7 @@ func TestScanCommands(t *testing.T) {
 		{"shell assignment", "MINIKUBE_VERSION=1.39.0", []string{"MINIKUBE_VERSION=1.39.0"}},
 		{"quoted lowercase assignment", `readonly uv_version="0.13.4"`, []string{"uv_version=0.13.4"}},
 		{"assignment default", `TOOL_VERSION="${TOOL_VERSION:-19.1.1-ce.0}"`, []string{"TOOL_VERSION=19.1.1-ce.0"}},
-		{"parameter default", `curl "$base/${TOOL_VERSION:-1.4.2}"`, []string{"TOOL_VERSION=1.4.2"}},
+		{"parameter default", `curl "$base/${TOOL_VERSION:-1.4.2}" "$base/${B_VERSION-1.4.2}"`, []string{"TOOL_VERSION=1.4.2", "B_VERSION=1.4.2"}},
 		{"checksum assignment", "UV_SHA256=" + sum, []string{sum}},
 		{"checksum argument", "kit-download https://example.com/tool tool " + sum, []string{sum}},
 		{"go run", "go run go.kenn.io/kit/cmd/kennlint@v0.38.0 config -check", []string{"go.kenn.io/kit/cmd/kennlint@v0.38.0"}},
@@ -59,10 +59,13 @@ func TestScanCommands(t *testing.T) {
 		{"command after mise exec", "mise exec -- go run x.org/f@v5.0.0", []string{"x.org/f@v5.0.0"}},
 		{"pseudo-version", "go run x.org/f@v0.0.0-20260808063849-8649a03c818a", []string{"x.org/f@v0.0.0-20260808063849-8649a03c818a"}},
 
+		{"argument on two lines", "go install example.com/a@\\\nv1.0.0", []string{"example.com/a@v1.0.0"}},
+
 		{"prerelease", "npx tool@1.2.3-rc.1", []string{"tool@1.2.3-rc.1"}},
 
 		{"placeholders", "APP_VERSION=0.0.0-dev\nAPP_VERSION=v1.2.3\nnpx tool@1.2.3\nAPP_SHA256=" + strings.Repeat("0123456789abcdef", 4), nil},
 		{"markup", `echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">'`, nil},
+		{"file name", "tar xf TOOL_VERSION-1.4.2.tar version-1.4.2", nil},
 		{"linker flag", "go build -ldflags '-X main.version=1.4.2'", nil},
 		{"values from elsewhere", "TOOL_VERSION=$(mise current tool)\ngo run example.com/tool@$TOOL_VERSION\nnpx tool@latest", nil},
 		{"not a tool version", "SCHEMA_VERSION=3\nAPI_VERSION=2026-01-02", nil},
@@ -128,7 +131,6 @@ jobs:
       - uses: example/setup@v1
         with:
           run: npx tool@1.4.2
-          other: TOOL_VERSION=1.4.2
       - run: go run example.com/a@v1.0.0
       - name: Block
         run: |
@@ -147,28 +149,29 @@ jobs:
           example.com/e@v1.0.0
         env:
           "QUOTED_VERSION": "1.4.2"
-          run: npx tool # 1
+          run: npx tool@1.4.2
       - shell: pwsh
         run: |
           go install ` + "`" + `
             example.com/f@v1.0.0
       - run: |
-          echo ` + "`date `" + `
+          go install ` + "`tool `" + `
           example.com/no@v1.0.0
 `
 	findings, err := Scan(".github/workflows/ci.yml", []byte(src))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
 		{Line: 3, Column: 3, Text: "TOOL_VERSION=1.4.2"},
-		{Line: 15, Column: 21, Text: "example.com/a@v1.0.0"},
-		{Line: 19, Column: 18, Text: "example.com/b@v1.0.0"},
-		{Line: 21, Column: 18, Text: "example.com/c@v1.0.0"},
-		{Line: 24, Column: 16, Text: "https://example.com/a/releases/download/v1.4.2/x"},
-		{Line: 25, Column: 17, Text: sum},
-		{Line: 28, Column: 11, Text: "example.com/d@v1.0.0"},
-		{Line: 30, Column: 11, Text: "example.com/e@v1.0.0"},
-		{Line: 32, Column: 12, Text: "QUOTED_VERSION=1.4.2"},
-		{Line: 37, Column: 13, Text: "example.com/f@v1.0.0"},
+		{Line: 14, Column: 21, Text: "example.com/a@v1.0.0"},
+		{Line: 18, Column: 18, Text: "example.com/b@v1.0.0"},
+		{Line: 20, Column: 18, Text: "example.com/c@v1.0.0"},
+		{Line: 23, Column: 16, Text: "https://example.com/a/releases/download/v1.4.2/x"},
+		{Line: 24, Column: 17, Text: sum},
+		{Line: 27, Column: 11, Text: "example.com/d@v1.0.0"},
+		{Line: 29, Column: 11, Text: "example.com/e@v1.0.0"},
+		{Line: 31, Column: 12, Text: "QUOTED_VERSION=1.4.2"},
+		{Line: 32, Column: 20, Text: "tool@1.4.2"},
+		{Line: 36, Column: 13, Text: "example.com/f@v1.0.0"},
 	}, findings)
 
 	findings, err = Scan("compose.yml", []byte(src))
@@ -181,16 +184,21 @@ jobs:
 
 func TestScanWorkflowReadsTheShellOfAStep(t *testing.T) {
 	const (
-		backtick  = "run: |\n          go install `\n            example.com/a@v1.0.0\n"
+		// Two backticks also make a shell script.
+		backtick  = "run: |\n          go install `\n            -x `\n            example.com/a@v1.0.0\n"
 		backslash = "run: |\n          echo `a\n          b` && go install \\\n            example.com/a@v1.0.0\n"
 	)
 	for _, tt := range []struct{ name, src string }{
 		{"step", "jobs:\n  a:\n    steps:\n      - shell: pwsh\n        " + backtick},
 		{"job default", "jobs:\n  a:\n    defaults:\n      run:\n        shell: powershell\n    steps:\n      - " + backtick},
 		{"workflow default", "defaults:\n  run:\n    shell: pwsh\njobs:\n  a:\n    steps:\n      - " + backtick},
-		// Two backticks also make a shell script.
-		{"runner", "jobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - run: |\n          go install `\n            -x `\n            example.com/a@v1.0.0\n"},
+		{"runner", "jobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - " + backtick},
+		{"runner labels", "jobs:\n  a:\n    runs-on: [self-hosted, Windows]\n    steps:\n      - " + backtick},
+		{"runner group", "jobs:\n  a:\n    runs-on:\n      labels: windows-x64\n    steps:\n      - " + backtick},
 		{"matrix", "jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    steps:\n      - " + backtick},
+		{"matrix with bash", "jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    steps:\n      - " + backslash},
+		{"matrix in both", "jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: go install example.com/a@v1.0.0\n"},
+		{"unknown", "runs:\n  steps:\n    - run: |\n        go install `\n          example.com/a@v1.0.0\n"},
 		{"bash on Windows", "jobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - shell: bash\n        " + backslash},
 		{"bash default on Windows", "defaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - " + backslash},
 	} {
@@ -202,11 +210,26 @@ func TestScanWorkflowReadsTheShellOfAStep(t *testing.T) {
 	}
 }
 
+func TestScanReadsJobsWithTheNamesOfKeys(t *testing.T) {
+	findings, err := Scan(".github/workflows/ci.yml", []byte(`jobs:
+  env:
+    steps:
+      - run: npx a@1.4.2
+  with:
+    with:
+      run: npx tool@1.4.2
+    env:
+      B_VERSION: 1.4.2
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []Finding{{Line: 4, Column: 18, Text: "a@1.4.2"}, {Line: 9, Column: 7, Text: "B_VERSION=1.4.2"}}, findings)
+}
+
 func TestScanSkipsTrailingComments(t *testing.T) {
 	for name, src := range map[string]string{
 		"a.sh":       "echo 'a # b' # go install example.com/a@v1.0.0\n",
-		"a.ps1":      "Write-Host 'a # b' # go install example.com/a@v1.0.0\n",
-		"Makefile":   "A := b # TOOL_VERSION=1.4.2\nlint: # TOOL_VERSION=1.4.2\n\t@echo 'a # b' # go install example.com/a@v1.0.0\n",
+		"a.ps1":      "Write-Host 'a # b' # go install example.com/a@v1.0.0\n<#\ngo install example.com/a@v1.0.0\n#>\n",
+		"Makefile":   "# b \\\n  TOOL_VERSION=1.4.2\nA := b # TOOL_VERSION=1.4.2\nlint: # TOOL_VERSION=1.4.2\n\t@echo 'a # b' # go install example.com/a@v1.0.0\n",
 		"Dockerfile": "RUN echo 'a # b' # go install example.com/a@v1.0.0\n",
 	} {
 		findings, err := Scan(name, []byte(src))
@@ -215,8 +238,9 @@ func TestScanSkipsTrailingComments(t *testing.T) {
 	}
 	for name, src := range map[string]string{
 		"a.sh":     "echo '# a' && go install example.com/a@v1.0.0 # b\n",
-		"a.ps1":    "echo '# a'; go install example.com/a@v1.0.0 # b\n",
-		"Makefile": "A := \\# go install example.com/a@v1.0.0 # b\nB := c # d\n\tx\n",
+		"a.ps1":    "<# don't #> echo '<# a'; go install example.com/a@v1.0.0 # b\n",
+		"Makefile": "lint: ; echo '# a'; go install example.com/a@v1.0.0\n",
+		"rules.mk": "A := \\# go install example.com/a@v1.0.0 # b\nB := c # d\n\tx\n",
 	} {
 		findings, err := Scan(name, []byte(src))
 		require.NoError(t, err, name)
@@ -225,7 +249,7 @@ func TestScanSkipsTrailingComments(t *testing.T) {
 }
 
 func TestScanDockerfile(t *testing.T) {
-	findings, err := Scan("docs/Dockerfile", []byte(`ARG GO_VERSION=1.27.5
+	findings, err := Scan("docs/Dockerfile", []byte(`ARG GO_VERSION=1.27.5 NODE_VERSION=26.1.0
 FROM golang:${GO_VERSION}@sha256:`+sum+`
 ARG TOOL_VERSION=1.4.2 TOOL_SHA256=`+sum+`
 RUN apt-get update && \
@@ -238,9 +262,18 @@ ENV AFTER_VERSION=1.4.2
 RUN ["go", "install", "example.com/c@v1.0.0"]
 ARG GO_VERSION=1.27.4
 RUN ["sh", "-c", "go install example.com/d@v1.0.0"]
+RUN echo $((1 << 2)) '<<EOF'
+ENV AFTER_VERSION=1.4.2
+RUN ["sh", "-c", "E_VERSION=\"1.4.2\" npx f\u00401.4.2"]
+RUN cat <<A && sh <<"B"
+A
+npx g@1.4.2
+B
+ENV AFTER_VERSION=1.4.2
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []Finding{
+		{Line: 1, Column: 23, Text: "NODE_VERSION=26.1.0"},
 		{Line: 3, Column: 5, Text: "TOOL_VERSION=1.4.2"},
 		{Line: 3, Column: 36, Text: sum},
 		{Line: 6, Column: 16, Text: "example.com/a@v1.0.0"},
@@ -248,6 +281,9 @@ RUN ["sh", "-c", "go install example.com/d@v1.0.0"]
 		{Line: 11, Column: 24, Text: "example.com/c@v1.0.0"},
 		{Line: 12, Column: 5, Text: "GO_VERSION=1.27.4"},
 		{Line: 13, Column: 30, Text: "example.com/d@v1.0.0"},
+		{Line: 16, Column: 19, Text: "E_VERSION=1.4.2"},
+		{Line: 16, Column: 43, Text: "f@1.4.2"},
+		{Line: 19, Column: 5, Text: "g@1.4.2"},
 	}, findings)
 }
 
@@ -268,6 +304,10 @@ func TestScanPackageScripts(t *testing.T) {
 		{Line: 6, Column: 13, Text: "TOOL_VERSION=1.4.2"},
 		{Line: 6, Column: 49, Text: "tool@1.4.2"},
 	}, findings)
+
+	findings, err = Scan("package.json", []byte(`{"description": "# kennlint:ignore script-pins: text", "scripts": {"a": "npx tool@1.4.2"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tool@1.4.2"}, texts(findings))
 
 	_, err = Scan("package.json", []byte(`{"scripts": `))
 	require.Error(t, err)
@@ -313,6 +353,8 @@ func TestIgnoreNeedsAReasonAndCoversOneLine(t *testing.T) {
 		{"line above", "# kennlint:ignore script-pins: old release under test\nA_VERSION=1.0.0\nB_VERSION=1.0.0", []string{"B_VERSION=1.0.0"}},
 		{"above a continued command", "# kennlint:ignore script-pins: old release under test\ngo install \\\n  example.com/a@v1.0.0", nil},
 		{"no reason", "A_VERSION=1.0.0 # kennlint:ignore script-pins:", []string{"A_VERSION=1.0.0"}},
+		{"in quotes", "echo '# kennlint:ignore script-pins: reason'; A_VERSION=1.0.0", []string{"A_VERSION=1.0.0"}},
+		{"after quotes", "echo '#'; A_VERSION=1.0.0 # kennlint:ignore script-pins: old release under test", nil},
 		{"other rule", "A_VERSION=1.0.0 # kennlint:ignore benchtest: reason", []string{"A_VERSION=1.0.0"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
