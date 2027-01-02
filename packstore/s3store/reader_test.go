@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/pack"
@@ -559,4 +563,129 @@ func TestDownloadPackRangesClassifiesShortResponse(t *testing.T) {
 	_, _, err := backend.downloadPackRanges(t.Context(), "0123456789abcdef0123456789abcdef")
 	require.ErrorIs(t, err, packstore.ErrPhysicalCorrupt)
 	require.NotErrorIs(t, err, packstore.ErrStoreUnavailable)
+}
+
+func TestDownloadPackRangesConnectionDropIsUnavailable(t *testing.T) {
+	const totalLen = 64 << 10
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(totalLen))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, buf, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprintf(
+			buf,
+			"HTTP/1.1 206 Partial Content\r\nContent-Length: %d\r\nContent-Range: bytes 0-%d/%d\r\n\r\n",
+			totalLen, totalLen-1, totalLen,
+		)
+		_, _ = buf.Write(bytes.Repeat([]byte("a"), 1024))
+		_ = buf.Flush()
+	}))
+	t.Cleanup(server.Close)
+
+	client := s3.NewFromConfig(aws.Config{
+		Region: "us-east-1",
+		Credentials: credentials.NewStaticCredentialsProvider(
+			"test-access-key", "test-secret-key", "",
+		),
+		HTTPClient: server.Client(),
+	}, func(options *s3.Options) {
+		options.BaseEndpoint = aws.String(server.URL)
+		options.UsePathStyle = true
+		options.DisableLogOutputChecksumValidationSkipped = true
+	})
+	backend := &Backend{
+		client: client, bucket: "test-bucket",
+		part: defaultPartBytes, page: defaultInventorySize,
+		limits: packstore.DefaultLimits(),
+	}
+
+	_, _, err := backend.downloadPackRanges(t.Context(), "0123456789abcdef0123456789abcdef")
+
+	require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
+	require.NotErrorIs(t, err, packstore.ErrPhysicalCorrupt)
+}
+
+func TestDownloadPackRangesLocalWriteFailureNotCorrupt(t *testing.T) {
+	stagedPath := filepath.Join(t.TempDir(), "readonly-stage")
+	require.NoError(t, os.WriteFile(stagedPath, nil, 0o600))
+	original := createPackRangeTemp
+	createPackRangeTemp = func(string) (*os.File, error) {
+		return os.Open(stagedPath)
+	}
+	t.Cleanup(func() { createPackRangeTemp = original })
+
+	payload := []byte("pack bytes")
+	backend := newHTTPBackend(packstore.DefaultLimits(), func(request *http.Request) (*http.Response, error) {
+		header := make(http.Header)
+		header.Set("Content-Length", strconv.Itoa(len(payload)))
+		if request.Method == http.MethodHead {
+			return &http.Response{
+				StatusCode: http.StatusOK, Header: header,
+				Body:          io.NopCloser(bytes.NewReader(nil)),
+				ContentLength: int64(len(payload)), Request: request,
+			}, nil
+		}
+		header.Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+		return &http.Response{
+			StatusCode: http.StatusPartialContent, Header: header,
+			Body:          io.NopCloser(bytes.NewReader(payload)),
+			ContentLength: int64(len(payload)), Request: request,
+		}, nil
+	})
+
+	_, _, err := backend.downloadPackRanges(t.Context(), "0123456789abcdef0123456789abcdef")
+
+	require.Error(t, err)
+	require.NotErrorIs(t, err, packstore.ErrPhysicalCorrupt)
+	require.NotErrorIs(t, err, packstore.ErrStoreUnavailable)
+	assert.NoFileExists(t, stagedPath)
+}
+
+func TestDownloadPackRangesPreservesErrorWithFinalBytes(t *testing.T) {
+	payload := []byte("exact")
+	for _, tt := range []struct {
+		name     string
+		finalErr error
+		wantErr  error
+	}{
+		{name: "unexpected EOF with final bytes", finalErr: io.ErrUnexpectedEOF, wantErr: packstore.ErrStoreUnavailable},
+		{name: "canceled with final bytes", finalErr: context.Canceled, wantErr: context.Canceled},
+		{name: "deadline joined to EOF", finalErr: errors.Join(io.EOF, context.DeadlineExceeded), wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := newHTTPBackend(packstore.DefaultLimits(), func(request *http.Request) (*http.Response, error) {
+				header := make(http.Header)
+				header.Set("Content-Length", strconv.Itoa(len(payload)))
+				if request.Method == http.MethodHead {
+					return &http.Response{
+						StatusCode: http.StatusOK, Header: header,
+						Body:          io.NopCloser(bytes.NewReader(nil)),
+						ContentLength: int64(len(payload)), Request: request,
+					}, nil
+				}
+				header.Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+				return &http.Response{
+					StatusCode: http.StatusPartialContent, Header: header,
+					Body:          io.NopCloser(&errorWithFinalBytes{data: bytes.Clone(payload), err: tt.finalErr}),
+					ContentLength: int64(len(payload)), Request: request,
+				}, nil
+			})
+
+			_, _, err := backend.downloadPackRanges(t.Context(), "0123456789abcdef0123456789abcdef")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.NotErrorIs(t, err, packstore.ErrPhysicalCorrupt)
+		})
+	}
 }

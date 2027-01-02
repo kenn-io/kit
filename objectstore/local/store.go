@@ -20,6 +20,7 @@
 package local
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -30,7 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/atomicfile"
@@ -40,6 +41,8 @@ import (
 )
 
 const stagingPrefix = ".objectstore-"
+
+var errStopScan = errors.New("objectstore local: stop scan")
 
 // Store is an immutable local namespace. Use New to construct it.
 // Independent operations may run concurrently; callers must coordinate Delete
@@ -247,6 +250,9 @@ func (s *Store) Inspect(ctx context.Context, key string) (objectstore.Metadata, 
 	if err != nil {
 		return objectstore.Metadata{}, objectError("inspect", key, err)
 	}
+	if info.IsDir() {
+		return objectstore.Metadata{}, objectError("inspect", key, fs.ErrNotExist)
+	}
 	if !info.Mode().IsRegular() {
 		return objectstore.Metadata{}, fmt.Errorf("objectstore local: %q is not a regular file", key)
 	}
@@ -272,6 +278,9 @@ func (s *Store) OpenRange(ctx context.Context, key, revision string, offset, len
 	}
 	file, info, err := openRegular(path, os.O_RDONLY)
 	if err != nil {
+		if info != nil && info.IsDir() {
+			err = fs.ErrNotExist
+		}
 		return nil, objectError("open range", key, err)
 	}
 	if offset > info.Size() || length > info.Size()-offset {
@@ -285,7 +294,8 @@ func (s *Store) OpenRange(ctx context.Context, key, revision string, offset, len
 
 // ListPage lists files (including foreign names and links) in lexical key
 // order. Its opaque token is bound to the prefix; pages are not snapshots.
-// Each page scans the namespace, retaining at most limit+1 object records.
+// Each page visits only directories that can hold keys under prefix after the
+// cursor, stopping once limit+1 object records are collected.
 // Listing never reads object contents or changes entries. A zero limit uses
 // 1000, the default of the S3 and GCS stores.
 func (s *Store) ListPage(ctx context.Context, prefix, token string, limit int) (objectstore.Page, error) {
@@ -314,32 +324,20 @@ func (s *Store) ListPage(ctx context.Context, prefix, token string, limit int) (
 		}
 		after = last
 	}
-	err := scanFiles(ctx, s.root, func(path string, entry fs.DirEntry) error {
-		key, err := filepath.Rel(s.root, path)
-		if err != nil {
-			return err
-		}
-		key = filepath.ToSlash(key)
-		if !strings.HasPrefix(key, prefix) || key <= after {
-			return nil
-		}
-		position := sort.Search(len(page.Objects), func(i int) bool { return page.Objects[i].Key >= key })
-		if position > limit {
-			return nil
-		}
+	err := scanOrdered(ctx, s.root, "", prefix, after, func() int {
+		return limit + 1 - len(page.Objects)
+	}, func(key, _ string, entry fs.DirEntry) error {
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		page.Objects = append(page.Objects, objectstore.Metadata{})
-		copy(page.Objects[position+1:], page.Objects[position:])
-		page.Objects[position] = metadata(key, info)
-		if len(page.Objects)-1 > limit {
-			page.Objects = page.Objects[:len(page.Objects)-1]
+		page.Objects = append(page.Objects, metadata(key, info))
+		if len(page.Objects) > limit {
+			return errStopScan
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopScan) {
 		return objectstore.Page{}, fmt.Errorf("objectstore local: list: %w", err)
 	}
 	if len(page.Objects) > limit {
@@ -371,6 +369,11 @@ func (s *Store) Delete(ctx context.Context, key, revision string) error {
 	if err != nil {
 		return objectError("delete", key, err)
 	}
+	if info.IsDir() {
+		// A directory key counts as absent, and a retry after a failed
+		// deletion sync still needs its parent synced without touching the dir.
+		return s.syncDeletion(ctx, path)
+	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("objectstore local: %q is not a regular file", key)
 	}
@@ -398,42 +401,232 @@ func (s *Store) syncDeletion(ctx context.Context, path string) error {
 	}
 }
 
-// Read directory entries in batches rather than materializing the inventory.
-// Recursion retains one directory handle and one batch per namespace depth.
-func scanFiles(ctx context.Context, directory string, visit func(string, fs.DirEntry) error) (resultErr error) {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	dir, err := os.Open(directory)
-	if err != nil {
-		return err
-	}
-	defer func() { resultErr = errors.Join(resultErr, dir.Close()) }()
+func scanFiles(ctx context.Context, directory string, visit func(string, fs.DirEntry) error) error {
+	return scanOrdered(ctx, directory, "", "", "", nil, func(_, path string, entry fs.DirEntry) error {
+		return visit(path, entry)
+	})
+}
+
+const listReadDirBatchSize = 128
+
+// scanOrdered visits files under directory in exact lexical key order,
+// pruning sibling subtrees that cannot match localPrefix or fall after
+// localAfter. When remaining is non-nil, each directory retains at most
+// remaining() smallest file entries in memory via a bounded max-heap; if any
+// kept file disappears concurrently, the directory resumes strictly after the
+// heap pivot without duplicating or skipping entries. Each directory handle is
+// closed before descending.
+func scanOrdered(
+	ctx context.Context,
+	directory, dirPrefix, localPrefix, localAfter string,
+	remaining func() int,
+	visit func(key, path string, entry fs.DirEntry) error,
+) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entries, readErr := dir.ReadDir(128)
+		maxFiles := 0
+		if remaining != nil {
+			maxFiles = remaining()
+			if maxFiles <= 0 {
+				return errStopScan
+			}
+		}
+		entries, pivot, truncated, err := readMatchingDirEntries(ctx, directory, localPrefix, localAfter, maxFiles)
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(entries, compareDirEntry)
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			path := filepath.Join(directory, entry.Name())
+			name := entry.Name()
+			path := filepath.Join(directory, name)
 			if entry.IsDir() {
-				if err := scanFiles(ctx, path, visit); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				nextPrefix, _ := matchDirPrefix(name, localPrefix)
+				nextAfter, _ := matchDirAfter(name, localAfter)
+				if err := scanOrdered(ctx, path, dirPrefix+name+"/", nextPrefix, nextAfter, remaining, visit); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					return err
 				}
-			} else if err := visit(path, entry); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+			} else {
+				if err := visit(dirPrefix+name, path, entry); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+			}
+		}
+		if !truncated {
+			return nil
+		}
+		// Reaching here without errStopScan means at least one kept file
+		// vanished before visit succeeded; resume strictly after pivot.
+		localAfter = pivot
+	}
+}
+
+func readMatchingDirEntries(
+	ctx context.Context,
+	directory, localPrefix, localAfter string,
+	maxFiles int,
+) (entries []fs.DirEntry, pivot string, truncated bool, resultErr error) {
+	dir, err := os.Open(directory)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, dir.Close()) }()
+	var dirs, files []fs.DirEntry
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", false, err
+		}
+		batch, readErr := dir.ReadDir(listReadDirBatchSize)
+		for _, entry := range batch {
+			name := entry.Name()
+			if entry.IsDir() {
+				if _, ok := matchDirPrefix(name, localPrefix); !ok {
+					continue
+				}
+				if _, ok := matchDirAfter(name, localAfter); !ok {
+					continue
+				}
+				dirs = append(dirs, entry)
+				continue
+			}
+			if localPrefix != "" && !strings.HasPrefix(name, localPrefix) {
+				continue
+			}
+			if localAfter != "" && name <= localAfter {
+				continue
+			}
+			if maxFiles <= 0 {
+				files = append(files, entry)
+				continue
+			}
+			if len(files) < maxFiles {
+				files = pushMaxFileHeap(files, entry)
+			} else {
+				truncated = true
+				if name < files[0].Name() {
+					files[0] = entry
+					siftDownMaxFileHeap(files, 0)
+				}
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
-			return nil
+			break
 		}
 		if readErr != nil {
-			return readErr
+			return nil, "", false, readErr
 		}
 	}
+	if truncated && len(files) > 0 {
+		pivot = files[0].Name()
+		// Defer subdirectories after pivot to the continuation pass (if any)
+		// so pass 1 visits exactly {sortKey <= pivot} and pass 2 visits {> pivot}.
+		keptDirs := dirs[:0]
+		for _, d := range dirs {
+			if compareKeyComponent(d.Name(), true, pivot, false) < 0 {
+				keptDirs = append(keptDirs, d)
+			}
+		}
+		dirs = keptDirs
+	}
+	files = append(files, dirs...)
+	return files, pivot, truncated, nil
+}
+
+func pushMaxFileHeap(h []fs.DirEntry, entry fs.DirEntry) []fs.DirEntry {
+	h = append(h, entry)
+	for i := len(h) - 1; i > 0; {
+		parent := (i - 1) / 2
+		if h[parent].Name() >= h[i].Name() {
+			break
+		}
+		h[parent], h[i] = h[i], h[parent]
+		i = parent
+	}
+	return h
+}
+
+func siftDownMaxFileHeap(h []fs.DirEntry, i int) {
+	n := len(h)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			return
+		}
+		largest := left
+		if right := left + 1; right < n && h[right].Name() > h[left].Name() {
+			largest = right
+		}
+		if h[i].Name() >= h[largest].Name() {
+			return
+		}
+		h[i], h[largest] = h[largest], h[i]
+		i = largest
+	}
+}
+
+func compareDirEntry(a, b fs.DirEntry) int {
+	return compareKeyComponent(a.Name(), a.IsDir(), b.Name(), b.IsDir())
+}
+
+// compareKeyComponent compares sibling sort keys where a directory "name" has
+// sort key "name/" and a non-directory entry has sort key "name". Because '/'
+// cannot appear in a directory entry name, this defines the exact lexical order
+// across sibling files and subdirectories without allocating.
+func compareKeyComponent(aName string, aDir bool, bName string, bDir bool) int {
+	common := min(len(aName), len(bName))
+	if c := strings.Compare(aName[:common], bName[:common]); c != 0 {
+		return c
+	}
+	if len(aName) == len(bName) {
+		switch {
+		case aDir == bDir:
+			return 0
+		case aDir:
+			return 1
+		default:
+			return -1
+		}
+	}
+	if len(aName) < len(bName) {
+		if aDir {
+			return cmp.Compare('/', bName[len(aName)])
+		}
+		return -1
+	}
+	if bDir {
+		return cmp.Compare(aName[len(bName)], '/')
+	}
+	return 1
+}
+
+func matchDirPrefix(name, localPrefix string) (string, bool) {
+	if localPrefix == "" {
+		return "", true
+	}
+	if len(localPrefix) <= len(name) {
+		return "", strings.HasPrefix(name, localPrefix)
+	}
+	if localPrefix[len(name)] == '/' && strings.HasPrefix(localPrefix, name) {
+		return localPrefix[len(name)+1:], true
+	}
+	return "", false
+}
+
+func matchDirAfter(name, localAfter string) (string, bool) {
+	if localAfter == "" {
+		return "", true
+	}
+	if len(localAfter) > len(name) && localAfter[len(name)] == '/' && strings.HasPrefix(localAfter, name) {
+		return localAfter[len(name)+1:], true
+	}
+	if compareKeyComponent(name, true, localAfter, false) >= 0 {
+		return "", true
+	}
+	return "", false
 }
 
 func (s *Store) path(ctx context.Context, key string) (string, error) {

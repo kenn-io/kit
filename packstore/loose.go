@@ -259,7 +259,7 @@ func (s *filesystemLooseStore) WriteBytes(ctx context.Context, content []byte, o
 		StoredSize: size,
 	}
 	if opts.MaxBytes > 0 && size > opts.MaxBytes {
-		return *identity, fmt.Errorf("%w: content is %d bytes, limit is %d", ErrContentMismatch, size, opts.MaxBytes)
+		return *identity, fmt.Errorf("%w: %w", ErrContentMismatch, newLimitError(LimitBlobRawBytes, uint64(size), uint64(opts.MaxBytes)))
 	}
 	if opts.ExpectedHash != "" && hash != opts.ExpectedHash {
 		return *identity, fmt.Errorf("%w: expected hash %s, got %s", ErrContentMismatch, opts.ExpectedHash, hash)
@@ -407,7 +407,7 @@ func (s *filesystemLooseStore) publish(
 		return identity, err
 	}
 	if opts.MaxBytes > 0 && size > opts.MaxBytes {
-		return identity, fmt.Errorf("%w: content is %d bytes, limit is %d", ErrContentMismatch, size, opts.MaxBytes)
+		return identity, fmt.Errorf("%w: %w", ErrContentMismatch, newLimitError(LimitBlobRawBytes, uint64(size), uint64(opts.MaxBytes)))
 	}
 	if known == nil {
 		hash, err := ParseHash(hex.EncodeToString(hasher.Sum(nil)))
@@ -839,7 +839,7 @@ func validateWriteOptions(opts WriteOptions) error {
 		return ErrInvalidPolicy
 	}
 	if opts.SizeKnown && opts.MaxBytes > 0 && opts.ExpectedSize > opts.MaxBytes {
-		return fmt.Errorf("%w: expected size is %d bytes, limit is %d", ErrContentMismatch, opts.ExpectedSize, opts.MaxBytes)
+		return fmt.Errorf("%w: %w", ErrContentMismatch, newLimitError(LimitBlobRawBytes, uint64(opts.ExpectedSize), uint64(opts.MaxBytes)))
 	}
 	return nil
 }

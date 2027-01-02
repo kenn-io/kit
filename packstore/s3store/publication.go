@@ -57,6 +57,8 @@ func (b *Backend) PublishLoose(
 	result, err := b.multipartPublish(ctx, key, src, multipartPublishOptions{
 		maxBytes: opts.MaxBytes, exactSize: opts.ExpectedSize,
 		sizeKnown: opts.SizeKnown, expectedDigest: hash.String(),
+		limitDimension:      packstore.LimitBlobRawBytes,
+		wrapLimitAsMismatch: true,
 	})
 	if err != nil {
 		return packstore.LooseReceipt{}, err
@@ -141,8 +143,18 @@ func (b *Backend) RepairLoose(
 			"s3store: stage repair source: %w", err,
 		)
 	}
-	if (opts.MaxBytes > 0 && size > opts.MaxBytes) ||
-		size != opts.ExpectedSize ||
+	if opts.MaxBytes > 0 && size > opts.MaxBytes {
+		return packstore.LooseReceipt{}, fmt.Errorf(
+			"%w: %w",
+			packstore.ErrContentMismatch,
+			&packstore.LimitError{
+				Dimension: packstore.LimitBlobRawBytes,
+				Actual:    uint64(size),
+				Limit:     uint64(opts.MaxBytes),
+			},
+		)
+	}
+	if size != opts.ExpectedSize ||
 		hex.EncodeToString(hasher.Sum(nil)) != hash.String() {
 		return packstore.LooseReceipt{}, packstore.ErrContentMismatch
 	}
@@ -343,10 +355,12 @@ type publicationResult struct {
 }
 
 type multipartPublishOptions struct {
-	maxBytes       int64
-	exactSize      int64
-	sizeKnown      bool
-	expectedDigest string
+	maxBytes            int64
+	exactSize           int64
+	sizeKnown           bool
+	expectedDigest      string
+	limitDimension      packstore.LimitDimension
+	wrapLimitAsMismatch bool
 }
 
 func (b *Backend) multipartPublish(
@@ -427,11 +441,19 @@ func (b *Backend) multipartPublish(
 		}
 		result.size += int64(n)
 		if opts.maxBytes > 0 && result.size > opts.maxBytes {
-			return publicationResult{}, &packstore.LimitError{
-				Dimension: packstore.LimitPackContainerBytes,
+			dimension := opts.limitDimension
+			if dimension == "" {
+				dimension = packstore.LimitPackContainerBytes
+			}
+			limitErr := error(&packstore.LimitError{
+				Dimension: dimension,
 				Actual:    uint64(result.size),
 				Limit:     uint64(opts.maxBytes),
+			})
+			if opts.wrapLimitAsMismatch {
+				limitErr = fmt.Errorf("%w: %w", packstore.ErrContentMismatch, limitErr)
 			}
+			return publicationResult{}, limitErr
 		}
 		if opts.sizeKnown && result.size > opts.exactSize {
 			return publicationResult{}, fmt.Errorf(
@@ -508,8 +530,13 @@ func normalizeLoosePublishOptions(
 	}
 	if opts.SizeKnown && opts.MaxBytes > 0 && opts.ExpectedSize > opts.MaxBytes {
 		return packstore.PublishOptions{}, fmt.Errorf(
-			"%w: expected size is %d bytes, limit is %d",
-			packstore.ErrContentMismatch, opts.ExpectedSize, opts.MaxBytes,
+			"%w: %w",
+			packstore.ErrContentMismatch,
+			&packstore.LimitError{
+				Dimension: packstore.LimitBlobRawBytes,
+				Actual:    uint64(opts.ExpectedSize),
+				Limit:     uint64(opts.MaxBytes),
+			},
 		)
 	}
 	return opts, nil

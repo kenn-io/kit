@@ -1661,3 +1661,21 @@ func indexEntryFromPack(entry pack.Entry, packID string) (IndexEntry, error) {
 		Flags: uint8(entry.Flags), CRC32C: entry.CRC32C,
 	}, nil
 }
+
+func TestFilesystemBackendPublishLooseMaxBytesReportsBlobTooLarge(t *testing.T) {
+	content := []byte("oversized loose blob")
+	hash := hashForTest(content)
+	backend := attachedFilesystemBackend(t, "archive", "epoch-1")
+
+	_, err := backend.PublishLoose(t.Context(), hash, bytes.NewReader(content), PublishOptions{
+		MaxBytes: 5,
+	})
+
+	require.ErrorIs(t, err, ErrContentMismatch)
+	require.ErrorIs(t, err, ErrBlobTooLarge)
+	limit, ok := errors.AsType[*LimitError](err)
+	require.True(t, ok)
+	assert.Equal(t, LimitBlobRawBytes, limit.Dimension)
+	assert.Equal(t, uint64(6), limit.Actual)
+	assert.Equal(t, uint64(5), limit.Limit)
+}

@@ -661,3 +661,182 @@ func TestPublishLeavesReusedStagingName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "other", string(other))
 }
+
+func TestDirectoryKeyCountsAsMissing(t *testing.T) {
+	root := t.TempDir()
+	store, err := New(root)
+	require.NoError(t, err)
+	data := []byte("nested payload")
+	_, err = store.Publish(t.Context(), "a/b", bytes.NewReader(data), int64(len(data)), sha256.Sum256(data))
+	require.NoError(t, err)
+
+	_, err = store.Inspect(t.Context(), "a")
+	require.ErrorIs(t, err, objectstore.ErrNotFound)
+
+	reader, err := store.OpenRange(t.Context(), "a", "", 0, 1)
+	require.ErrorIs(t, err, objectstore.ErrNotFound)
+	assert.Nil(t, reader)
+
+	require.ErrorIs(t, store.Delete(t.Context(), "a", "rev"), errors.ErrUnsupported)
+	require.NoError(t, store.Delete(t.Context(), "a", ""))
+
+	stored, err := os.ReadFile(filepath.Join(root, "a", "b"))
+	require.NoError(t, err)
+	assert.Equal(t, data, stored)
+
+	// A directory key still syncs its parent so a Delete retry after a failed
+	// parent sync does not silently report durability.
+	syncErr := errors.New("parent sync failed")
+	store.syncDir = func(string) error { return syncErr }
+	require.ErrorIs(t, store.Delete(t.Context(), "a", ""), syncErr)
+	stored, err = os.ReadFile(filepath.Join(root, "a", "b"))
+	require.NoError(t, err)
+	assert.Equal(t, data, stored)
+}
+
+func TestListPageLexicalOrderAcrossSlashesAndPrefixes(t *testing.T) {
+	root := t.TempDir()
+	store, err := New(root)
+	require.NoError(t, err)
+	want := []string{
+		"a-file",
+		"a.dir/x",
+		"a.file",
+		"a/b-file",
+		"a/b.file",
+		"a/b/c",
+		"a/b0",
+		"a/z",
+		"a0",
+		"a1/x",
+	}
+	for _, key := range want {
+		path := filepath.Join(root, filepath.FromSlash(key))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(key), 0o600))
+	}
+	// Empty directories must not appear or break pagination.
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a", "empty"), 0o700))
+
+	for _, limit := range []int{1, 2, 3, 5} {
+		var got []string
+		token := ""
+		for {
+			page, err := store.ListPage(t.Context(), "", token, limit)
+			require.NoError(t, err)
+			for _, obj := range page.Objects {
+				got = append(got, obj.Key)
+			}
+			if page.NextToken == "" {
+				break
+			}
+			token = page.NextToken
+		}
+		assert.Equal(t, want, got, "limit=%d", limit)
+	}
+
+	// Prefix jumping across nested directories, partial names, missing dirs, and file parents.
+	for _, tt := range []struct {
+		prefix string
+		want   []string
+	}{
+		{prefix: "a/", want: []string{"a/b-file", "a/b.file", "a/b/c", "a/b0", "a/z"}},
+		{prefix: "a/b", want: []string{"a/b-file", "a/b.file", "a/b/c", "a/b0"}},
+		{prefix: "a/b/", want: []string{"a/b/c"}},
+		{prefix: "missing/nested/", want: nil},
+		{prefix: "a-file/child", want: nil},
+	} {
+		var got []string
+		token := ""
+		for {
+			page, err := store.ListPage(t.Context(), tt.prefix, token, 2)
+			require.NoError(t, err)
+			for _, obj := range page.Objects {
+				got = append(got, obj.Key)
+			}
+			if page.NextToken == "" {
+				break
+			}
+			token = page.NextToken
+		}
+		assert.Equal(t, tt.want, got, "prefix=%q", tt.prefix)
+	}
+}
+
+func TestListPageSkipsPrunedAndPostLimitDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires non-root Unix permissions to verify pruned directories are not opened")
+	}
+	root := t.TempDir()
+	store, err := New(root)
+	require.NoError(t, err)
+	for _, key := range []string{"00/a", "10/a", "20/a", "20/b", "30/a", "99/a"} {
+		path := filepath.Join(root, filepath.FromSlash(key))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(key), 0o600))
+	}
+
+	// Lock the trailing directory so opening it would fail with EACCES.
+	tailDir := filepath.Join(root, "99")
+	require.NoError(t, os.Chmod(tailDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(tailDir, 0o700) })
+
+	// Page 1 needs only 00/a and 10/a (plus 20/a for NextToken); it must not open 99/.
+	page1, err := store.ListPage(t.Context(), "", "", 2)
+	require.NoError(t, err)
+	require.Len(t, page1.Objects, 2)
+	assert.Equal(t, "00/a", page1.Objects[0].Key)
+	assert.Equal(t, "10/a", page1.Objects[1].Key)
+	require.NotEmpty(t, page1.NextToken)
+
+	// Lock 00/ (strictly before cursor "10/a"); resuming from page1.NextToken
+	// must prune 00/ and stop before opening 99/.
+	headDir := filepath.Join(root, "00")
+	require.NoError(t, os.Chmod(headDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(headDir, 0o700) })
+
+	page2, err := store.ListPage(t.Context(), "", page1.NextToken, 2)
+	require.NoError(t, err)
+	require.Len(t, page2.Objects, 2)
+	assert.Equal(t, "20/a", page2.Objects[0].Key)
+	assert.Equal(t, "20/b", page2.Objects[1].Key)
+
+	// Lock 10/ too; a prefix query under 20/ must jump directly to 20/ without
+	// opening 00/, 10/, or 99/.
+	midDir := filepath.Join(root, "10")
+	require.NoError(t, os.Chmod(midDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(midDir, 0o700) })
+
+	prefixed, err := store.ListPage(t.Context(), "20/", "", 10)
+	require.NoError(t, err)
+	require.Len(t, prefixed.Objects, 2)
+	assert.Equal(t, "20/a", prefixed.Objects[0].Key)
+	assert.Equal(t, "20/b", prefixed.Objects[1].Key)
+}
+
+func TestScanOrderedResumesPastHeapPivotWhenKeptFileVanishes(t *testing.T) {
+	root := t.TempDir()
+	for _, key := range []string{"a", "b", "c", "d", "e/x", "f"} {
+		path := filepath.Join(root, filepath.FromSlash(key))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(key), 0o600))
+	}
+
+	const wantCount = 4
+	var got []string
+	err := scanOrdered(t.Context(), root, "", "", "", func() int {
+		return wantCount - len(got)
+	}, func(key, path string, _ fs.DirEntry) error {
+		if key == "b" {
+			require.NoError(t, os.Remove(path))
+			return fs.ErrNotExist
+		}
+		got = append(got, key)
+		if len(got) >= wantCount {
+			return errStopScan
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, errStopScan)
+	assert.Equal(t, []string{"a", "c", "d", "e/x"}, got)
+}

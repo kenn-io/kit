@@ -140,7 +140,7 @@ func (b *FilesystemBackend) publishLooseRoot(
 		return result, err
 	}
 	if opts.MaxBytes > 0 && size > opts.MaxBytes {
-		return result, fmt.Errorf("%w: content is %d bytes, limit is %d", ErrContentMismatch, size, opts.MaxBytes)
+		return result, fmt.Errorf("%w: %w", ErrContentMismatch, newLimitError(LimitBlobRawBytes, uint64(size), uint64(opts.MaxBytes)))
 	}
 	actual, err := ParseHash(hex.EncodeToString(hasher.Sum(nil)))
 	if err != nil {
