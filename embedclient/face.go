@@ -24,7 +24,8 @@ const (
 	faceBatchItems = 8
 )
 
-// FaceBox uses normalized coordinates in the already oriented preview.
+// FaceBox uses normalized coordinates in a preview whose pixels are already
+// rotated to match any EXIF orientation, with the orientation tag removed.
 type FaceBox struct {
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
@@ -66,6 +67,8 @@ type FaceResponse struct {
 }
 
 // EmbedFaces returns one unit vector or nil per box, in request order.
+// The server ignores EXIF orientation tags, so preview pixels must already be
+// rotated for display with any EXIF orientation tag removed before calling.
 func (c *Client) EmbedFaces(ctx context.Context, preview []byte, boxes []FaceBox) (FaceResponse, error) {
 	var result FaceResponse
 	if len(boxes) == 0 {

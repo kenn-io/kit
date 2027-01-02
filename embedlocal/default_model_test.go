@@ -102,3 +102,32 @@ func TestEndpointRejectsInvalidDefault(t *testing.T) {
 	_, err := endpoint(t.Context(), Options{DataDir: t.TempDir(), DefaultModel: "bare-unknown-name", SkipOllama: true}, "", time.Second)
 	require.ErrorContains(t, err, "DefaultModel")
 }
+
+func TestEndpointRefusesOldServerWithoutModelsWhenDefaultSet(t *testing.T) {
+	dir := t.TempDir()
+	ping := daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: Version})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" {
+			ping.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	require.NoError(t, err)
+	record := daemon.NewRuntimeRecord(Service, Version, ep)
+	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(record)
+	require.NoError(t, err)
+
+	// Without DefaultModel, an older text server without /v1/models stays usable.
+	got, err := endpoint(t.Context(), Options{DataDir: dir, SkipOllama: true}, "", time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, server.URL+"/v1", got)
+
+	// With DefaultModel set, a server that cannot confirm its default requires restart.
+	_, err = endpoint(t.Context(), Options{DataDir: dir, DefaultModel: "org/a:Q8_0", SkipOllama: true}, "", time.Second)
+	restart, ok := errors.AsType[*RestartRequiredError](err)
+	require.True(t, ok, "want RestartRequiredError, got %v", err)
+	assert.Equal(t, record.PID, restart.PID)
+}

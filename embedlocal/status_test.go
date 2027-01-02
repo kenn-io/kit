@@ -3,6 +3,7 @@ package embedlocal
 import (
 	"bufio"
 	"context"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal/embedassets"
+	"go.kenn.io/kit/provenance"
 )
 
 func TestInspectModelDataDir(t *testing.T) {
@@ -372,4 +374,111 @@ func TestInspectNemotronModel(t *testing.T) {
 	got, err = Inspect(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Zero(t, got.DownloadBytes)
+}
+
+func TestInspectRunningServerBuildComparison(t *testing.T) {
+	t.Setenv("KIT_EMBEDLOCAL_TEST_CACHE", t.TempDir())
+	t.Setenv("LLAMA_ARG_OFFLINE", "")
+
+	t1 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	commitA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	commitB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	for _, tc := range []struct {
+		name        string
+		running     *provenance.Info
+		installed   provenance.Info
+		wantRestart bool
+	}{
+		{
+			name:        "older running release requires restart",
+			running:     &provenance.Info{SchemaVersion: 1, Version: "0.5.0", Commit: commitA, SourceTime: t1, Distribution: "github-release"},
+			installed:   provenance.Info{SchemaVersion: 1, Version: "0.6.0", Commit: commitB, SourceTime: t2, Distribution: "github-release"},
+			wantRestart: true,
+		},
+		{
+			name:        "same release does not require restart",
+			running:     &provenance.Info{SchemaVersion: 1, Version: "0.6.0", Commit: commitA, SourceTime: t1, Distribution: "github-release"},
+			installed:   provenance.Info{SchemaVersion: 1, Version: "0.6.0", Commit: commitA, SourceTime: t1, Distribution: "github-release"},
+			wantRestart: false,
+		},
+		{
+			name:        "newer running release does not require restart",
+			running:     &provenance.Info{SchemaVersion: 1, Version: "0.7.0", Commit: commitB, SourceTime: t2, Distribution: "github-release"},
+			installed:   provenance.Info{SchemaVersion: 1, Version: "0.6.0", Commit: commitA, SourceTime: t1, Distribution: "github-release"},
+			wantRestart: false,
+		},
+		{
+			name:        "newer commit with later source time requires restart",
+			running:     &provenance.Info{SchemaVersion: 1, Version: "", Commit: commitA, SourceTime: t1},
+			installed:   provenance.Info{SchemaVersion: 1, Version: "", Commit: commitB, SourceTime: t2},
+			wantRestart: true,
+		},
+		{
+			name:        "older installed commit does not require restart",
+			running:     &provenance.Info{SchemaVersion: 1, Version: "", Commit: commitB, SourceTime: t2},
+			installed:   provenance.Info{SchemaVersion: 1, Version: "", Commit: commitA, SourceTime: t1},
+			wantRestart: false,
+		},
+		{
+			name:        "legacy ping without build does not flag v0.6.0",
+			running:     nil,
+			installed:   provenance.Info{SchemaVersion: 1, Version: "0.6.0", Commit: commitA, SourceTime: t1, Distribution: "github-release"},
+			wantRestart: false,
+		},
+		{
+			name:        "legacy ping without build flags newer release",
+			running:     nil,
+			installed:   provenance.Info{SchemaVersion: 1, Version: "0.7.0", Commit: commitB, SourceTime: t2, Distribution: "github-release"},
+			wantRestart: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stageSelfBundle(t, dir)
+			installedJSON, err := json.Marshal(tc.installed)
+			require.NoError(t, err)
+			t.Setenv("KIT_EMBEDLOCAL_TEST_VERSION_JSON", string(installedJSON))
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/ping" {
+					http.NotFound(w, r)
+					return
+				}
+				payload := struct {
+					OK      bool             `json:"ok"`
+					Service string           `json:"service"`
+					Version string           `json:"version"`
+					PID     int              `json:"pid"`
+					Build   *provenance.Info `json:"build,omitzero"`
+				}{
+					OK:      true,
+					Service: Service,
+					Version: Version,
+					PID:     os.Getpid(),
+					Build:   tc.running,
+				}
+				assert.NoError(t, json.MarshalWrite(w, payload))
+			}))
+			defer server.Close()
+
+			ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+			require.NoError(t, err)
+			record := daemon.NewRuntimeRecord(Service, Version, ep)
+			_, err = (daemon.RuntimeStore{Dir: dir, Prefix: Service}).Write(record)
+			require.NoError(t, err)
+
+			got, err := Inspect(t.Context(), Options{DataDir: dir, Model: Granite30MModel, SkipOllama: true})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantRestart, got.RestartRequired)
+			assert.Equal(t, record.PID, got.RunningPID)
+			if tc.running != nil {
+				assert.Equal(t, *tc.running, got.RunningBuild)
+			} else {
+				assert.Zero(t, got.RunningBuild)
+			}
+			assert.Equal(t, tc.installed, got.InstalledBuild)
+		})
+	}
 }

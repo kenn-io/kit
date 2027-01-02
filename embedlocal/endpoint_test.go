@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/embedlocal/embedassets"
 	"go.kenn.io/kit/porttest"
 )
 
@@ -482,6 +483,12 @@ func TestMain(m *testing.M) {
 			os.Exit(runServer(os.Args[1:]))
 		case "--resolve-model":
 			os.Exit(runResolveModelHelper(os.Args[1:]))
+		case "--version-json":
+			if payload := os.Getenv("KIT_EMBEDLOCAL_TEST_VERSION_JSON"); payload != "" {
+				_, _ = os.Stdout.WriteString(payload)
+				os.Exit(0)
+			}
+			os.Exit(1)
 		case "--probe-gpu":
 			os.Exit(1)
 		}
@@ -548,6 +555,13 @@ func runServer(args []string) int {
 	defer listener.Close()
 	mux := http.NewServeMux()
 	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: Service, Version: Version}))
+	defaultModel := *modelFlag
+	if defaultModel == "" {
+		defaultModel = embedassets.DefaultTextHFRef
+	}
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.MarshalWrite(w, map[string]any{"models": []string{TextModel}, "default": defaultModel})
+	})
 	stop := make(chan struct{})
 	mux.HandleFunc("GET /v1/fixture", func(w http.ResponseWriter, r *http.Request) {
 		path, err := fixtureModel(r.URL.Query().Get("model"), true)

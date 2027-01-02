@@ -30,6 +30,7 @@ const (
 	ollamaMediaTypeManifest     = "application/vnd.docker.distribution.manifest.v2+json"
 	ollamaMediaTypeManifestList = "application/vnd.ollama.manifest.list.v2+json"
 	ollamaMediaTypeModel        = "application/vnd.ollama.image.model"
+	ollamaMediaTypeAdapter      = "application/vnd.ollama.image.adapter"
 	ollamaMediaTypeTensor       = "application/vnd.ollama.image.tensor"
 )
 
@@ -71,10 +72,10 @@ func IsOllamaRef(name string) bool {
 }
 
 // OllamaModelsDir returns the local Ollama model store directory, honoring
-// OLLAMA_MODELS (matching Ollama's envconfig.Models) and falling back to
-// ~/.ollama/models. It never creates directories.
+// OLLAMA_MODELS (matching Ollama's envconfig.Models, including trimming outer
+// quotes) and falling back to ~/.ollama/models. It never creates directories.
 func OllamaModelsDir() (string, error) {
-	if s := strings.TrimSpace(os.Getenv("OLLAMA_MODELS")); s != "" {
+	if s := strings.Trim(strings.TrimSpace(os.Getenv("OLLAMA_MODELS")), `"'`); s != "" {
 		return s, nil
 	}
 	home, err := os.UserHomeDir()
@@ -268,6 +269,8 @@ func ResolveOllamaModel(modelsDir, ref string) (string, error) {
 	hasTensorLayer := false
 	for _, layer := range selected.Layers {
 		switch layer.MediaType {
+		case ollamaMediaTypeAdapter:
+			return "", fmt.Errorf("ollama model %q includes an adapter layer (%s), which is not supported", strings.TrimPrefix(ref, OllamaPrefix), ollamaMediaTypeAdapter)
 		case ollamaMediaTypeModel:
 			if modelDigest == "" {
 				modelDigest = layer.Digest
