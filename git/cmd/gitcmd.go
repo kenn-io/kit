@@ -567,10 +567,10 @@ func (r Runner) commandEnv(ctx context.Context, dir string, args []string) ([]st
 		var trustedDirs []string
 		trustedDirs, trustErr = r.trust.readWithError(ctx, base, dir)
 		if trustErr != nil {
-			// When system config remains active, clear safe.directory at
-			// command scope so a failed global read cannot leave revoked
-			// system entries trusted.
-			if !r.NoSystemConfig {
+			// When system or global config remains active, clear safe.directory
+			// at command scope so a failed global read cannot leave unrevoked
+			// entries trusted.
+			if !r.NoSystemConfig || !r.NullGlobalConfig {
 				config = append(config, Config{Key: "safe.directory", Value: ""})
 			}
 		} else {

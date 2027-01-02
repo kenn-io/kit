@@ -346,6 +346,49 @@ func TestGlobalDiscoveryFailureDiscardsSystemTrust(t *testing.T) {
 		}
 	})
 
+	t.Run("corrupted GIT_CONFIG_GLOBAL resets trust when NullGlobalConfig or NoSystemConfig is false", func(t *testing.T) {
+		dir := t.TempDir()
+		systemCfg := filepath.Join(dir, "system")
+		home := filepath.Join(dir, "home")
+		override := filepath.Join(dir, "override")
+		require.NoError(t, os.MkdirAll(home, 0o700))
+		require.NoError(t, os.WriteFile(systemCfg, []byte("[safe]\n directory =\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[safe]\n directory = /home-trusted\n"), 0o600))
+		require.NoError(t, os.WriteFile(override, []byte("[safe]\n directory =\n"), 0o600))
+
+		env := append(baseEnv(t, systemCfg), "HOME="+home, "GIT_CONFIG_GLOBAL="+override)
+		for _, tc := range []struct {
+			name             string
+			noSystemConfig   bool
+			nullGlobalConfig bool
+			wantSafeDirs     []string
+		}{
+			{name: "both disabled", noSystemConfig: true, nullGlobalConfig: true, wantSafeDirs: nil},
+			{name: "system active", noSystemConfig: false, nullGlobalConfig: true, wantSafeDirs: []string{""}},
+			{name: "global active", noSystemConfig: true, nullGlobalConfig: false, wantSafeDirs: []string{""}},
+			{name: "both active", noSystemConfig: false, nullGlobalConfig: false, wantSafeDirs: []string{""}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, os.WriteFile(override, []byte("[safe]\n directory =\n"), 0o600))
+				runner := New()
+				runner.Env = slices.Clone(env)
+				runner.NoSystemConfig = tc.noSystemConfig
+				runner.NullGlobalConfig = tc.nullGlobalConfig
+
+				// Warm the runner cache twice while override is valid.
+				for range 2 {
+					assert.Equal(t, []string{"", ""}, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+				}
+
+				// Corrupt GIT_CONFIG_GLOBAL: StripEnv removes GIT_CONFIG_GLOBAL,
+				// so when NullGlobalConfig is false Git reads ~/.gitconfig unless
+				// safe.directory is explicitly reset at command scope.
+				require.NoError(t, os.WriteFile(override, []byte("[broken\n"), 0o600))
+				assert.Equal(t, tc.wantSafeDirs, gitConfigValues(strings.Join(runner.Command(t.Context(), dir, "status").Env, "\n"), "safe.directory"))
+			})
+		}
+	})
+
 	t.Run("disappearing wrapper exit 1 discards system trust and surfaces error", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("requires POSIX wrapper script")
