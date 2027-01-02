@@ -314,7 +314,7 @@ func TestInvalidVectorRetry(t *testing.T) {
 			assert.Equal(t, tc.calls != 3, api.Retryable())
 			if tc.calls == 3 {
 				assert.Equal(t, embedclient.ReasonInputFailed, api.Reason)
-				assert.ErrorIs(t, err, embedclient.ErrInvalidVector)
+				require.ErrorIs(t, err, embedclient.ErrInvalidVector)
 			}
 			if tc.status == 429 {
 				assert.Equal(t, 7*time.Second, api.RetryAfter)
