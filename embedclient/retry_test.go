@@ -287,6 +287,7 @@ func TestInvalidVectorRetry(t *testing.T) {
 		{"positive infinity", response{500, `{"error":"json: unsupported value: +Inf"}`}, ok, 3, 500},
 		{"negative infinity", response{500, "json: unsupported value: -Inf"}, ok, 3, 500},
 		{"broken model", invalid, zero, 2, 500},
+		{"probe refused", invalid, response{413, ""}, 2, 500},
 		{"rate limited", zero, response{429, ""}, 2, 429},
 		{"plain 500", response{500, "internal error"}, ok, 1, 500},
 		{"oversized 500", response{500, invalid.body + strings.Repeat(" ", 4096)}, ok, 1, 500},
@@ -383,4 +384,105 @@ func TestInvalidVectorRetryAfterSplit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(5), calls.Load())
 	assert.Equal(t, [][]float32{{1, 0}, {0, 1}}, got)
+}
+
+func TestInvalidVectorRetryBeforeBackoff(t *testing.T) {
+	var calls atomic.Int32
+	client := retryClient(t, embedclient.Retry{MaxAttempts: 3, InitialBackoff: time.Millisecond}, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if readBody(t, r)["input"].([]any)[0] == "alpha" {
+			http.Error(w, "json: unsupported value: NaN", http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
+	})
+	_, err := client.Embed(t.Context(), oneText())
+	var api *embedclient.APIError
+	require.ErrorAs(t, err, &api)
+	assert.True(t, api.InputRejected())
+	assert.Equal(t, int32(3), calls.Load())
+}
+
+func TestInvalidVectorRetryBackpressure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		client, err := embedclient.New(embedclient.Options{
+			Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: "http://127.0.0.1:1"},
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				calls++
+				body := `{"data":[{"embedding":[1,0]}]}`
+				switch calls {
+				case 1:
+					body = `{"data":[{"embedding":[0,0]}]}`
+				case 2, 4:
+					return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"1"}, "Server": {"kennembed"}}, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})},
+		})
+		require.NoError(t, err)
+		start := time.Now()
+		_, err = client.Embed(t.Context(), oneText())
+		require.NoError(t, err)
+		assert.Equal(t, 5, calls)
+		assert.Equal(t, 2*time.Second, time.Since(start))
+	})
+}
+
+func TestInvalidVectorRetrySplitsRefusedResend(t *testing.T) {
+	var calls atomic.Int32
+	client := newClient(t, unitModel(), embedconfig.Roles{}, embedconfig.Batch{Items: 2}, func(w http.ResponseWriter, r *http.Request) {
+		input := readBody(t, r)["input"].([]any)
+		switch calls.Add(1) {
+		case 1:
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,0]}]}`)
+		case 3:
+			assert.Equal(t, []any{"a", "b"}, input)
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		default:
+			assert.Len(t, input, 1)
+			_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
+		}
+	})
+	got, err := client.EmbedTexts(t.Context(), embedconfig.RoleDocument, []string{"a", "b"})
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
+	assert.Equal(t, int32(5), calls.Load())
+}
+
+func TestInvalidVectorRetryRecoveryFailure(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/embeddings":
+			switch calls.Add(1) {
+			case 1:
+				http.Error(w, "json: unsupported value: NaN", http.StatusInternalServerError)
+			case 2:
+				_, _ = io.WriteString(w, `{"data":[{"embedding":[1,0]}]}`)
+			default:
+				_, _ = io.WriteString(w, `{"data":[{"embedding":[0,0]}]}`)
+			}
+		case "/api/ps":
+			_, _ = io.WriteString(w, `{"models":[]}`)
+		case "/api/embed":
+			if readBody(t, r)["options"] != nil {
+				http.Error(w, "CPU failed", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = io.WriteString(w, `{"embeddings":[[0,0]]}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client, err := embedclient.New(embedclient.Options{
+		Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: srv.URL + "/v1"},
+		OllamaMetalRecovery: true,
+	})
+	require.NoError(t, err)
+	_, err = client.Embed(t.Context(), oneText())
+	var api *embedclient.APIError
+	require.ErrorAs(t, err, &api)
+	assert.Equal(t, http.StatusServiceUnavailable, api.StatusCode)
+	assert.False(t, api.InputRejected())
 }

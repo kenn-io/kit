@@ -222,20 +222,32 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	// fresh read that a concurrent response may have raised, keeps both
 	// halves nonempty.
 	var limit int
-	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, func() ([][]float32, error) {
+	send := func() ([][]float32, error) {
 		// A failed attempt, or another call during the backoff, can teach a
 		// smaller hint, so every attempt checks it.
 		if limit = c.requestItems(); len(inputs) > limit {
 			return nil, errBatchLowered
 		}
 		return c.post(ctx, inputs)
-	})
-	if errors.Is(err, errBatchLowered) {
-		return c.splitBatch(ctx, inputs, limit)
 	}
+	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, send)
 	_, isRecoveryError := errors.AsType[*recoveryError](err)
 	if !isRecoveryError && errors.Is(err, ErrInvalidVector) {
-		return c.retryInvalid(ctx, inputs, err)
+		if probeErr := c.checkModel(ctx, inputs[0].role, err); probeErr != nil {
+			return nil, probeErr
+		}
+		vectors, err = retryCall(ctx, c.retry, len(inputs) > 1, send)
+		_, isRecoveryError = errors.AsType[*recoveryError](err)
+		if !isRecoveryError && ctx.Err() == nil && errors.Is(err, ErrInvalidVector) {
+			if api, ok := errors.AsType[*APIError](err); ok {
+				api.Reason = ReasonInputFailed
+				return nil, err
+			}
+			return nil, errors.Join(&APIError{StatusCode: http.StatusOK, Reason: ReasonInputFailed}, err)
+		}
+	}
+	if errors.Is(err, errBatchLowered) {
+		return c.splitBatch(ctx, inputs, limit)
 	}
 	_, requestLimited := errors.AsType[*requestLimitError](err)
 	apiErr, isAPIError := errors.AsType[*APIError](err)
@@ -250,24 +262,17 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 	return c.splitBatch(ctx, inputs, len(inputs)/2)
 }
 
-// Retry only the failed request, and only if the model can still embed
-// an ordinary sentence. A broken model must not make callers skip documents.
-func (c *Client) retryInvalid(ctx context.Context, inputs []encoded, cause error) ([][]float32, error) {
-	health := encoded{role: inputs[0].role, text: "The quick brown fox jumps over the lazy dog."}
-	if _, err := c.post(ctx, []encoded{health}); errors.Is(err, ErrInvalidVector) {
-		return nil, cause
-	} else if err != nil {
-		return nil, publicError(err)
+// A rejected probe says nothing about the caller's input. Keep the original
+// failure so callers do not skip a document when the model itself is broken.
+func (c *Client) checkModel(ctx context.Context, role embedconfig.Role, cause error) error {
+	_, err := retryCall(ctx, c.retry, false, func() ([][]float32, error) {
+		return c.post(ctx, []encoded{{role: role, text: "The quick brown fox jumps over the lazy dog."}})
+	})
+	api, ok := errors.AsType[*APIError](err)
+	if errors.Is(err, ErrInvalidVector) || (ok && api.InputRejected()) {
+		return cause
 	}
-	vectors, err := c.post(ctx, inputs)
-	if ctx.Err() != nil || !errors.Is(err, ErrInvalidVector) {
-		return vectors, publicError(err)
-	}
-	if api, ok := errors.AsType[*APIError](err); ok {
-		api.Reason = ReasonInputFailed
-		return nil, err
-	}
-	return nil, errors.Join(&APIError{StatusCode: http.StatusOK, Reason: ReasonInputFailed}, err)
+	return publicError(err)
 }
 
 // splitBatch posts inputs[:middle] and then inputs[middle:], each through
