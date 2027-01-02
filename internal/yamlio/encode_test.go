@@ -115,3 +115,32 @@ unsafe_colon: ["a: b", "a:", ":leading"]
 	require.NoError(t, err)
 	assert.Equal(t, text, string(secondEncoded))
 }
+
+func TestEncodeQuotesUnstyledStringTimestampInFlowMapping(t *testing.T) {
+	t.Parallel()
+
+	// Programmatically built !!str nodes holding RFC3339 timestamps inside flow
+	// mappings must stay !!str (quoted), not turn into !!timestamp.
+	root := &yaml.Node{
+		Kind: yaml.MappingNode,
+		Tag:  "!!map",
+		Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: "generated"},
+			{
+				Kind:  yaml.MappingNode,
+				Tag:   "!!map",
+				Style: yaml.FlowStyle,
+				Content: []*yaml.Node{
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: "by"},
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: "editor"},
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: "at"},
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: "2026-12-30T04:50:07Z"},
+				},
+			},
+		},
+	}
+
+	encoded, err := yamlio.Encode(root, 2)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `at: "2026-12-30T04:50:07Z"`)
+}

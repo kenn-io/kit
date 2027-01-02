@@ -165,9 +165,11 @@ func prepareForEncode(n *yaml.Node, inFlow bool, placeholders *placeholderTable)
 		if !utf8.ValidString(n.Value) {
 			return
 		}
-		protectColon := inFlow && n.Style == 0 &&
-			(n.ShortTag() == "!!str" || n.ShortTag() == "!!timestamp" || n.Tag == "") &&
-			strings.ContainsRune(n.Value, ':') && canKeepFlowPlainColon(n.Value)
+		isFlowTime := n.ShortTag() == "!!timestamp" ||
+			((n.ShortTag() == "!!str" || n.Tag == "") && yaml11SexagesimalRE.MatchString(n.Value))
+		protectColon := inFlow && n.Style == 0 && isFlowTime &&
+			strings.ContainsRune(n.Value, ':') && canKeepFlowPlainColon(n.Value) &&
+			(n.Tag == "" || plainScalarTag(n.Value) == n.ShortTag())
 		if protectColon && n.ShortTag() == "!!timestamp" {
 			// Clear the implicit tag so yaml.v3 does not emit an explicit !!timestamp
 			// tag when the placeholder hides the colons from its tag resolver.
@@ -179,6 +181,17 @@ func prepareForEncode(n *yaml.Node, inFlow bool, placeholders *placeholderTable)
 	case yaml.AliasNode:
 		// Aliases carry only the target anchor name.
 	}
+}
+
+func plainScalarTag(value string) string {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(value), &doc); err != nil {
+		return ""
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.ScalarNode {
+		return ""
+	}
+	return doc.Content[0].ShortTag()
 }
 
 func hasSupplementaryRune(s string) bool {
