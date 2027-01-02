@@ -231,7 +231,7 @@ func (c *Client) postBatch(ctx context.Context, inputs []encoded) ([][]float32, 
 		return c.post(ctx, inputs)
 	}
 	vectors, err := retryCall(ctx, c.retry, len(inputs) > 1, send)
-	if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) {
+	if ctx.Err() == nil && errors.Is(err, ErrInvalidVector) && inputs[0].input.MediaType == "" {
 		if probeErr := c.checkModel(ctx, inputs[0].role, err); probeErr != nil {
 			return nil, probeErr
 		}
@@ -269,7 +269,7 @@ func (c *Client) checkModel(ctx context.Context, role embedconfig.Role, cause er
 	})
 	api, ok := errors.AsType[*APIError](err)
 	if errors.Is(err, ErrInvalidVector) || (ok && api.InputRejected()) {
-		return cause
+		return errors.Join(cause, ctx.Err())
 	}
 	return publicError(err)
 }

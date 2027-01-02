@@ -324,6 +324,32 @@ func TestInvalidVectorRetry(t *testing.T) {
 	}
 }
 
+func TestInvalidVectorProbeRetryCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		client, err := embedclient.New(embedclient.Options{
+			Model: unitModel(), Deployment: embedconfig.Deployment{BaseURL: "http://127.0.0.1:1"},
+			Retry: embedclient.Retry{MaxAttempts: 2, InitialBackoff: time.Second},
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				calls++
+				if calls == 1 {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[{"embedding":[0,0]}]}`))}, nil
+				}
+				time.AfterFunc(time.Millisecond, cancel)
+				return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader("json: unsupported value: NaN"))}, nil
+			})},
+		})
+		require.NoError(t, err)
+		_, err = client.Embed(ctx, oneText())
+		assert.Equal(t, 2, calls)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.ErrorIs(t, err, embedclient.ErrInvalidVector)
+	})
+}
+
 func TestInvalidVectorRetryCancellation(t *testing.T) {
 	for name, cancelOn := range map[string]int{"probe": 2, "resend": 3} {
 		t.Run(name, func(t *testing.T) {
@@ -354,6 +380,24 @@ func TestInvalidVectorRetryCancellation(t *testing.T) {
 			assert.NotErrorAs(t, err, &api)
 		})
 	}
+}
+
+func TestInvalidVectorMediaFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		input := readBody(t, r)["inputs"].([]any)[0].(map[string]any)
+		if input["text"] != nil {
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[0,0]}]}`)
+	}))
+	t.Cleanup(server.Close)
+	client, err := embedclient.New(embedclient.Options{Model: unitModel(), Deployment: embedconfig.Deployment{API: embedconfig.APIKit, BaseURL: server.URL}})
+	require.NoError(t, err)
+	_, err = client.EmbedInputs(t.Context(), []embedclient.Input{{Role: embedconfig.RoleDocument, MediaType: "image/png", Data: []byte{1}}})
+	require.ErrorIs(t, err, embedclient.ErrInvalidVector)
+	var api *embedclient.APIError
+	assert.NotErrorAs(t, err, &api)
 }
 
 func TestInvalidVectorRetryAfterSplit(t *testing.T) {
