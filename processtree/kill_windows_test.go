@@ -59,25 +59,14 @@ func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	require.NoError(t, err)
 	rootPID := uint32(cmd.Process.Pid)
 	var rootCreated int64
-	var self windowsProcess
 	for _, siblings := range children {
 		for _, process := range siblings {
-			switch process.pid {
-			case rootPID:
+			if process.pid == rootPID {
 				rootCreated = process.created
-			case uint32(os.Getpid()):
-				self = process
 			}
 		}
 	}
 	require.NotZero(t, rootCreated)
-	require.NotZero(t, self.created)
-	// A process from an earlier owner of the root's PID can retain that parent ID.
-	// This entry is the test process itself. Keep its real identity, but count the
-	// root as strictly newer even when both have the same creation time, or
-	// killChildren would stop this test.
-	rootCreated = max(rootCreated, self.created+1)
-	children[rootPID] = append(children[rootPID], self)
 	var middle windowsProcess
 	for _, child := range children[rootPID] {
 		if child.pid == middlePID {
@@ -107,4 +96,27 @@ func TestKillChildrenAfterIntermediateExit(t *testing.T) {
 	peers[helperRole].requireRunning(t)
 	require.NoError(t, killChildren(rootPID, rootCreated, children))
 	peers[helperRole].requireGone(t)
+}
+
+func TestKillChildrenSkipsProcessOlderThanParent(t *testing.T) {
+	// Windows gives out multiples of 4 from the low end as process IDs, and none of
+	// these creation times can match a live process, so nothing can be killed.
+	const (
+		root uint32 = 0xfffffff0 - 4*iota
+		stale
+		current
+		staleChild
+		currentChild
+	)
+	children := map[uint32][]windowsProcess{
+		// A process from an earlier owner of the root's PID can retain that parent ID.
+		root:    {{pid: stale, created: 99}, {pid: current, created: 100}},
+		stale:   {{pid: staleChild, created: 101}},
+		current: {{pid: currentChild, created: 100}},
+	}
+	require.NoError(t, killChildren(root, 100, children))
+	// The walk removes each process it visits, so only the stale branch remains.
+	require.Equal(t, map[uint32][]windowsProcess{
+		stale: {{pid: staleChild, created: 101}},
+	}, children)
 }
